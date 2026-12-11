@@ -21,7 +21,8 @@
       { "name": "PREVIEW_ROOMS", "class_name": "PreviewRoom" },
       { "name": "REGISTRY_ROOMS", "class_name": "RegistryRoom" },
       { "name": "CHAT_ROOMS", "class_name": "ChatRoom" },
-      { "name": "USER_DIRECTORY", "class_name": "UserDirectory" }
+      { "name": "USER_DIRECTORY", "class_name": "UserDirectory" },
+      { "name": "ORG_ROOMS", "class_name": "OrgRoom" }
     ]
   },
   "migrations": [
@@ -35,7 +36,15 @@
         "ChatRoom",
         "UserDirectory"
       ]
+    },
+    {
+      "tag": "v2",
+      "new_sqlite_classes": ["OrgRoom"]
     }
+  ],
+  "workflows": [
+    { "name": "zeron-account-purge", "binding": "ACCOUNT_PURGE", "class_name": "AccountPurgeWorkflow" },
+    { "name": "zeron-org-purge", "binding": "ORG_PURGE", "class_name": "OrgPurgeWorkflow" }
   ],
   "r2_buckets": [
     { "binding": "BLOBS", "bucket_name": "zeron-blobs" },
