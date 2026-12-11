@@ -1,0 +1,52 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  // Minimal self-hosted Zeron Edge configuration (multi-device sync + WorkOS auth).
+  // Deploy with:
+  //   npx wrangler deploy -c wrangler.selfhost.jsonc
+  //   npx wrangler secret put WORKOS_API_KEY -c wrangler.selfhost.jsonc
+  //   npx wrangler secret put WORKOS_WEBHOOK_SECRET -c wrangler.selfhost.jsonc
+  "name": "zeron-edge",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-07-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "rules": [{ "type": "Text", "globs": ["**/*.sh"], "fallthrough": true }],
+  "alias": {
+    "loro-crdt": "loro-crdt/base64"
+  },
+  "durable_objects": {
+    "bindings": [
+      { "name": "SESSION_ROOMS", "class_name": "SessionRoom" },
+      { "name": "DEVICE_ROOMS", "class_name": "DeviceRoom" },
+      { "name": "PREVIEW_ROOMS", "class_name": "PreviewRoom" },
+      { "name": "REGISTRY_ROOMS", "class_name": "RegistryRoom" },
+      { "name": "CHAT_ROOMS", "class_name": "ChatRoom" },
+      { "name": "USER_DIRECTORY", "class_name": "UserDirectory" }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": [
+        "SessionRoom",
+        "DeviceRoom",
+        "PreviewRoom",
+        "RegistryRoom",
+        "ChatRoom",
+        "UserDirectory"
+      ]
+    }
+  ],
+  "r2_buckets": [
+    { "binding": "BLOBS", "bucket_name": "zeron-blobs" },
+    { "binding": "RELEASES", "bucket_name": "zeron-releases" }
+  ],
+  "vars": {
+    "AUTH_MODE": "workos",
+    "WORKOS_CLIENT_ID": "client_01M9KEABSAKHEM424ZD9814JC2",
+    "CHAT_RELAY_LAYER": "1"
+  },
+  "observability": {
+    "enabled": true
+  }
+}

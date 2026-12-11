@@ -131,7 +131,7 @@ use zgx_desktop::{
 };
 use zgx_script::{ScriptHost, Shared, Value};
 
-const APP_ID: &str = if cfg!(feature = "beta") { "zeron" } else { "zeron-zgx" };
+const APP_ID: &str = if cfg!(feature = "beta") { "zeron-tcd" } else { "zeron-zgx" };
 
 const ONBOARDING_SIZE: (f64, f64) = (680., 500.);
 
@@ -277,7 +277,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     if cfg!(feature = "beta") {
         application = application
-            .application_id("sh.zeron.app")?
+            .application_id("dev.thecalmdeveloper.zeron")?
             .on_application_event(|event, _| {
                 if let zgx_desktop::ApplicationEvent::OpenUrls(urls) = event {
                     for url in urls {
@@ -1000,7 +1000,7 @@ fn run_menu_command(host: &ScriptHost, id: &str) {
 
 fn intro_window() -> WindowOptions {
     WindowOptions {
-        title: "Zeron".into(),
+        title: "Zeron - TCD Edition".into(),
         transparent: true,
         decorations: false,
         resizable: false,
@@ -1017,7 +1017,7 @@ fn zeron_glass() -> Glass {
 
 fn zeron_window(width: f64, height: f64) -> WindowOptions {
     WindowOptions {
-        title: "Zeron".into(),
+        title: "Zeron - TCD Edition".into(),
         width,
         height,
         decorations: cfg!(target_os = "macos"),
@@ -1038,7 +1038,7 @@ fn onboarding_window() -> WindowOptions {
 fn main_window() -> WindowOptions {
     placed(WindowOptions {
         min_size: Some((760., 500.)),
-        frame_autosave: Some("zeron-zgx-main".into()),
+        frame_autosave: Some("zeron-tcd-main".into()),
         ..zeron_window(1240., 820.)
     })
 }

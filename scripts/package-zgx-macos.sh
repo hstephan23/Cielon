@@ -15,9 +15,10 @@ NUMBER="${BASH_REMATCH[3]}"
 [[ "$CORE" == "$WORKSPACE" ]] || die "ZGX_VERSION $VERSION isn't the workspace's $WORKSPACE or a beta of it"
 ARCH="$(uname -m)"
 OUT_DIR="$ROOT/target/package-zgx"
-APP="$OUT_DIR/Zeron.app"
-DMG="$OUT_DIR/zeron-$VERSION-macos-$ARCH.dmg"
-APP_TARBALL="$OUT_DIR/zeron-$VERSION-macos-$ARCH-app.tar.gz"
+APP_NAME="Zeron - TCD Edition.app"
+APP="$OUT_DIR/$APP_NAME"
+DMG="$OUT_DIR/zeron-tcd-$VERSION-macos-$ARCH.dmg"
+APP_TARBALL="$OUT_DIR/zeron-tcd-$VERSION-macos-$ARCH-app.tar.gz"
 ENTITLEMENTS="$ROOT/dist/macos/Zeron.entitlements"
 read -r -a CARGO_EXTRA <<<"${CARGO_FLAGS:-}"
 mkdir -p "$OUT_DIR"
@@ -188,12 +189,21 @@ cp "$ROOT/THIRD_PARTY_NOTICES.md" "$ROOT/LICENSE" "$APP/Contents/Resources/licen
 cp "$ROOT/crates/voice/NOTICE.md" "$APP/Contents/Resources/licenses/speech-models.txt"
 
 "$ROOT/scripts/macos-app-icon.sh" "$APP/Contents/Resources"
+if [[ -f "$APP/Contents/Resources/Assets.car" ]]; then
+  if [[ -n "${ZGX_ICON_COMPOSER:-}" ]]; then
+    plutil -replace CFBundleIconName -string "$(basename "$ZGX_ICON_COMPOSER" .icon)" "$PLIST"
+  elif [[ -d "$ROOT/dist/macos/ZeronTCD.icon" ]]; then
+    plutil -replace CFBundleIconName -string "ZeronTCD" "$PLIST"
+  fi
+else
+  plutil -remove CFBundleIconName "$PLIST" 2>/dev/null || true
+fi
 
 if [[ -n "${CODESIGN_IDENTITY:-}" ]]; then
-  codesign --entitlements "$ENTITLEMENTS" --force --options runtime --timestamp --sign "$CODESIGN_IDENTITY" --identifier sh.zeron.app.engine "$APP/Contents/MacOS/Zeron Engine"
+  codesign --entitlements "$ENTITLEMENTS" --force --options runtime --timestamp --sign "$CODESIGN_IDENTITY" --identifier dev.thecalmdeveloper.zeron.engine "$APP/Contents/MacOS/Zeron Engine"
   codesign --entitlements "$ENTITLEMENTS" --force --options runtime --timestamp --sign "$CODESIGN_IDENTITY" "$APP"
 else
-  codesign --force --entitlements "$ENTITLEMENTS" --sign - --identifier sh.zeron.app.engine "$APP/Contents/MacOS/Zeron Engine"
+  codesign --force --entitlements "$ENTITLEMENTS" --sign - --identifier dev.thecalmdeveloper.zeron.engine "$APP/Contents/MacOS/Zeron Engine"
   codesign --force --entitlements "$ENTITLEMENTS" --sign - "$APP"
 fi
 codesign --verify --strict --verbose=2 "$APP"
@@ -214,7 +224,7 @@ if $NOTARIZE; then
   xcrun stapler staple "$APP"
 fi
 
-tar -czf "$APP_TARBALL" -C "$OUT_DIR" Zeron.app
+tar -czf "$APP_TARBALL" -C "$OUT_DIR" "$APP_NAME"
 echo "packaged: $APP_TARBALL"
 echo "size: $(du -sh "$APP" | cut -f1) ($(du -sk "$APP" | cut -f1) KB) · interface $(du -h "$APP/Contents/MacOS/zeron" | cut -f1) · engine $(du -h "$APP/Contents/MacOS/Zeron Engine" | cut -f1)"
 
@@ -230,11 +240,12 @@ BG_TIFF="$OUT_DIR/dmg-background.tiff"
 tiffutil -cathidpicheck "$ROOT/dist/macos/dmg-background.png" \
   "$ROOT/dist/macos/dmg-background@2x.png" -out "$BG_TIFF" >/dev/null 2>&1
 
-VOLUME="Zeron${NUMBER:+ Beta}" APP="$APP" DMG="$DMG" BG_TIFF="$BG_TIFF" python3 - <<'PY'
+VOLUME="Zeron - TCD Edition${NUMBER:+ Beta}" APP_NAME="$APP_NAME" APP="$APP" DMG="$DMG" BG_TIFF="$BG_TIFF" python3 - <<'PY'
 import os
 import dmgbuild
 
 app = os.environ["APP"]
+app_name = os.environ["APP_NAME"]
 dmgbuild.build_dmg(
     filename=os.environ["DMG"],
     volume_name=os.environ["VOLUME"],
@@ -254,7 +265,7 @@ dmgbuild.build_dmg(
         "window_rect": ((200, 120), (660, 400)),
         "icon_size": 104,
         "text_size": 12,
-        "icon_locations": {"Zeron.app": (165, 195), "Applications": (495, 195)},
+        "icon_locations": {app_name: (165, 195), "Applications": (495, 195)},
     },
 )
 PY

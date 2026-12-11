@@ -3,8 +3,8 @@ use std::process::Command;
 
 use anyhow::{Context, bail};
 
-const LAUNCHD_LABEL: &str = "sh.zeron.app";
-const SYSTEMD_UNIT: &str = "zeron.service";
+const LAUNCHD_LABEL: &str = "dev.thecalmdeveloper.zeron";
+const SYSTEMD_UNIT: &str = "zeron-tcd.service";
 
 const CAPTURED_ENV: &[&str] = &[
     "PATH",
@@ -398,7 +398,7 @@ mod tests {
             &[("ZERON_EDGE_URL".into(), "https://e?a=1&b=2".into())],
             Path::new("/Users/x/.zeron/daemon.log"),
         );
-        assert!(plist.contains("<key>Label</key><string>sh.zeron.app</string>"));
+        assert!(plist.contains("<key>Label</key><string>dev.thecalmdeveloper.zeron</string>"));
         assert!(plist.contains("<string>/Users/x/zeron &amp; co/zeron</string>"));
         assert!(plist.contains("<string>https://e?a=1&amp;b=2</string>"));
         assert!(plist.contains("<string>headless</string>"));

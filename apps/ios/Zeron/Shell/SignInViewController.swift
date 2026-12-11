@@ -2,12 +2,12 @@ import AuthenticationServices
 import UIKit
 
 enum Endpoints {
-    static let edgeURL = URL(string: "https://edge.zeron.sh")!
+    static let edgeURL = URL(string: "https://zeron-edge.harrison-b86.workers.dev")!
     static var workosClientId: String {
         #if DEBUG
         if let id = debugOverride("-workos", key: "debugWorkosClientId") { return id }
         #endif
-        return "client_01KWD0EAKZKD50YCQJNYSRE4BY"
+        return "client_01M9KEABSAKHEM424ZD9814JC2"
     }
     static let callbackScheme = "zeron"
 

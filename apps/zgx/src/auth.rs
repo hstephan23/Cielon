@@ -19,9 +19,9 @@ const STAGING: Env = Env {
 };
 const PRODUCTION: Env = Env {
     name: "production",
-    edge: "https://edge.zeron.sh",
-    client: "client_01KWD0EAKZKD50YCQJNYSRE4BY",
-    port: 27641,
+    edge: "https://zeron-edge.harrison-b86.workers.dev",
+    client: "client_01M9KEABSAKHEM424ZD9814JC2",
+    port: 27642,
 };
 
 const SIGN_IN_WAIT: Duration = Duration::from_secs(10 * 60);
@@ -102,10 +102,15 @@ mod endpoint_tests {
             let at = endpoint_with(vars);
             assert_eq!(
                 (at.name, at.edge.as_str(), at.client.as_str(), at.port),
-                ("production", "https://edge.zeron.sh", "client_01KWD0EAKZKD50YCQJNYSRE4BY", 27641)
+                (
+                    "production",
+                    "https://zeron-edge.harrison-b86.workers.dev",
+                    "client_01M9KEABSAKHEM424ZD9814JC2",
+                    27642
+                )
             );
         }
-        assert_eq!(endpoint().edge, "https://edge.zeron.sh");
+        assert_eq!(endpoint().edge, "https://zeron-edge.harrison-b86.workers.dev");
     }
 
     #[cfg(not(feature = "beta"))]

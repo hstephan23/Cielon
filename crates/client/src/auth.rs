@@ -11,8 +11,8 @@ use crate::lock;
 
 pub const EARLY_REFRESH_SECS: i64 = 60;
 
-pub const PRODUCTION_EDGE_URL: &str = "https://edge.zeron.sh";
-pub const WORKOS_CLIENT_ID: &str = "client_01KWD0EAKZKD50YCQJNYSRE4BY";
+pub const PRODUCTION_EDGE_URL: &str = "https://zeron-edge.harrison-b86.workers.dev";
+pub const WORKOS_CLIENT_ID: &str = "client_01M9KEABSAKHEM424ZD9814JC2";
 pub const WORKOS_API_BASE: &str = "https://api.workos.com";
 pub const CALLBACK_SCHEME: &str = "zeron";
 

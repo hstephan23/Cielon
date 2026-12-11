@@ -5,7 +5,7 @@
     <key>CFBundleDevelopmentRegion</key>
     <string>en</string>
     <key>CFBundleDisplayName</key>
-    <string>Zeron</string>
+    <string>Zeron - TCD Edition</string>
     <key>CFBundleExecutable</key>
     <string>zeron</string>
     <key>CFBundleIconFile</key>
@@ -13,11 +13,11 @@
     <key>CFBundleIconName</key>
     <string>Zeron</string>
     <key>CFBundleIdentifier</key>
-    <string>sh.zeron.app</string>
+    <string>dev.thecalmdeveloper.zeron</string>
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>
-    <string>Zeron</string>
+    <string>Zeron - TCD Edition</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
@@ -30,10 +30,10 @@
     <array>
         <dict>
             <key>CFBundleURLName</key>
-            <string>sh.zeron.app.conversation</string>
+            <string>dev.thecalmdeveloper.zeron.conversation</string>
             <key>CFBundleURLSchemes</key>
             <array>
-                <string>zeron</string>
+                <string>zeron-tcd</string>
             </array>
         </dict>
     </array>
