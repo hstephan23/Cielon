@@ -2,6 +2,16 @@ import type { Verified } from "./auth";
 
 const LEGACY_ROOTS = new Set(["session", "tail", "stats", "diff", "snapshot", "append", "workspace"]);
 
+const deviceRouteRefusal = (auth: Verified, method: string, url: URL, deviceParts: readonly string[]): string | undefined => {
+  if (deviceParts[0] === auth.deviceId) return undefined;
+  if (deviceParts[1] === "status" && deviceParts.length === 2 && method === "GET") return undefined;
+  if (deviceParts[1] === "ws" && deviceParts.length === 2 && (url.searchParams.get("role") ?? "client") === "client") {
+    return undefined;
+  }
+  if (deviceParts[1] === "nudge" && deviceParts.length === 2 && method === "POST") return undefined;
+  return "a runner reaches another device's room only as a client";
+};
+
 export const runnerRefusal = (auth: Verified, method: string, url: URL): string | undefined => {
   if (auth.kind !== "runner") return undefined;
   const parts = url.pathname.split("/").filter(Boolean);
@@ -29,11 +39,15 @@ export const runnerRefusal = (auth: Verified, method: string, url: URL): string 
       }
       return "runner tokens may only request vault grants";
     case "device":
-      if (parts[1] === auth.deviceId) return undefined;
-      if (parts[2] === "status" && parts.length === 3 && method === "GET") return undefined;
-      if (parts[2] === "ws" && parts.length === 3 && (url.searchParams.get("role") ?? "client") === "client") return undefined;
-      if (parts[2] === "nudge" && parts.length === 3 && method === "POST") return undefined;
-      return "a runner reaches another device's room only as a client";
+      return deviceRouteRefusal(auth, method, url, parts.slice(1));
+    case "org":
+      if (parts[2] === "device" && parts.length >= 4) {
+        return deviceRouteRefusal(auth, method, url, parts.slice(3));
+      }
+      if (parts[2] === "shares" && parts[3] === "children" && parts.length === 4 && method === "POST") {
+        return undefined;
+      }
+      return "runner tokens cannot use this route";
     case "registry":
       if (parts[2] === "ws" || (parts[2] === "rows" && method === "GET") || (parts[2] === "push" && method === "POST")) {
         return undefined;
@@ -41,6 +55,7 @@ export const runnerRefusal = (auth: Verified, method: string, url: URL): string 
       return "runner tokens may only sync registry rows";
     case "preview":
       if (parts.length === 3 && parts[2] === "ws") return undefined;
+      if (parts.length === 4 && parts[1] === "chat" && parts[3] === "ws") return undefined;
       return "runner tokens cannot use this route";
     case "chat2":
     case "blob":

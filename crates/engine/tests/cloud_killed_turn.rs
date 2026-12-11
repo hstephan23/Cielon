@@ -145,6 +145,8 @@ impl Disk {
                 status: Some(MessageStatus::Complete),
                 continuation_of: None,
                 duration_ms: None,
+                author_user_id: None,
+                author_name: None,
             })
             .unwrap();
         self
@@ -164,6 +166,8 @@ impl Disk {
                 status: Some(MessageStatus::Streaming),
                 continuation_of: None,
                 duration_ms: None,
+                author_user_id: None,
+                author_name: None,
             })
             .unwrap();
         self
@@ -183,6 +187,8 @@ impl Disk {
                 expires_at: None,
                 status: SessionCommandStatus::Pending,
                 resolution: None,
+                author_user_id: None,
+                verified_by_edge: None,
             })
             .unwrap();
         if status != SessionCommandStatus::Pending {

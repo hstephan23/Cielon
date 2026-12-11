@@ -93,6 +93,7 @@ pub struct EdgeConfig {
     pub url: String,
     pub token: Arc<dyn zeron_rpc::TokenSource>,
     pub device_id: String,
+    pub org_id: Option<String>,
 }
 
 impl std::fmt::Debug for EdgeConfig {
@@ -110,11 +111,19 @@ impl EdgeConfig {
             url: url.into(),
             token,
             device_id: String::new(),
+            org_id: None,
         }
     }
 
     pub fn with_device(mut self, device_id: impl Into<String>) -> Self {
         self.device_id = device_id.into();
+        self
+    }
+
+    pub fn with_org(mut self, org_id: Option<String>) -> Self {
+        self.org_id = org_id
+            .map(|org| org.trim().to_string())
+            .filter(|org| !org.is_empty());
         self
     }
 
@@ -168,6 +177,17 @@ impl zeron_sync::UrlProvider for EdgeRoomUrl {
             if !device.is_empty() {
                 url.push_str(&format!("&device={device}"));
             }
+            if let Some(chat_id) = base
+                .split('/')
+                .skip_while(|seg| *seg != "chat2")
+                .nth(1)
+                .filter(|seg| !seg.is_empty())
+            {
+                let mut parsed = reqwest::Url::parse(&url)
+                    .map_err(|e| zeron_sync::SyncError::Protocol(e.to_string()))?;
+                parsed.query_pairs_mut().append_pair("chatId", chat_id);
+                url = parsed.into();
+            }
             if let Some(host) = host {
                 let mut parsed = reqwest::Url::parse(&url)
                     .map_err(|e| zeron_sync::SyncError::Protocol(e.to_string()))?;
@@ -215,6 +235,8 @@ fn sidecar_tombstone_body(part_id: &str, content_type: &str) -> Vec<u8> {
             status: Some(zeron_doc::MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            author_user_id: None,
+            author_name: None,
         };
         serde_json::to_vec(&vec![entry])
             .unwrap_or_else(|_| b"[]".to_vec())
@@ -280,6 +302,8 @@ struct DocHostInner {
     wake_checks: AtomicUsize,
     dispatching: Arc<AtomicUsize>,
     workspace: OnceLock<WorkspaceHost>,
+    org_sync: Mutex<Option<crate::org_sync::OrgSync>>,
+    chat2_read_only: Mutex<HashSet<String>>,
     repos: OnceLock<crate::repos::Repos>,
     project_action_runtime: OnceLock<(ProjectActionsStore, Terminals)>,
     shutdown: CancellationToken,
@@ -584,6 +608,8 @@ pub struct ChatDocHandle {
     checkpointing: Arc<AtomicBool>,
     retired: AtomicBool,
     chat2: Mutex<Option<zeron_sync::ChatClient>>,
+    chat2_attached: Arc<tokio::sync::Notify>,
+    desired_presence: Mutex<Option<zeron_proto::PresenceState>>,
     sync_started: AtomicBool,
     sync_requested: AtomicBool,
     sync_background: AtomicBool,
@@ -607,6 +633,8 @@ pub struct ChatDocHandle {
     relay: Mutex<Option<Arc<relay::ChatRelayState>>>,
     reopen: Mutex<ReopenRefresh>,
     sync_caught_up_logged: AtomicBool,
+    command_authors: Mutex<HashMap<String, zeron_proto::CommandAuthor>>,
+    queued_authors: Mutex<HashMap<String, (Option<String>, Option<String>)>>,
     _sub: loro::Subscription,
 }
 
@@ -750,8 +778,65 @@ impl ChatDocHandle {
         lock(&self.relay).as_ref().is_some_and(|state| state.republishes_queue_rows())
     }
 
-    pub(crate) fn is_relay_host(&self) -> bool {
+    pub fn is_relay_host(&self) -> bool {
         lock(&self.relay).as_ref().is_some_and(|state| state.is_hosting())
+    }
+
+    pub fn chat2_presence_snapshot(&self) -> Vec<zeron_proto::PresenceMember> {
+        lock(&self.chat2)
+            .as_ref()
+            .map(zeron_sync::ChatClient::presence_snapshot)
+            .unwrap_or_default()
+    }
+
+    pub fn chat2_send_presence_state(&self, state: zeron_proto::PresenceState) {
+        *lock(&self.desired_presence) = Some(state);
+        if let Some(client) = lock(&self.chat2).as_ref() {
+            client.send_presence_state(state);
+        }
+    }
+
+    pub fn chat2_comments_snapshot(&self) -> (u64, Vec<zeron_proto::SessionComment>) {
+        lock(&self.chat2)
+            .as_ref()
+            .map(zeron_sync::ChatClient::comments_snapshot)
+            .unwrap_or((0, Vec::new()))
+    }
+
+    pub fn chat2_merge_comments(&self, head_seq: u64, comments: Vec<zeron_proto::SessionComment>) {
+        if let Some(client) = lock(&self.chat2).as_ref() {
+            client.merge_comments(head_seq, comments);
+        }
+    }
+
+    pub fn chat2_request_comments(&self, after_seq: u64) {
+        if let Some(client) = lock(&self.chat2).as_ref() {
+            let _ = client.request_comments(after_seq);
+        }
+    }
+
+    pub fn subscribe_chat2_events(
+        &self,
+    ) -> Option<tokio::sync::broadcast::Receiver<zeron_sync::ChatEvent>> {
+        lock(&self.chat2).as_ref().map(zeron_sync::ChatClient::events)
+    }
+
+    pub fn chat2_attached_notify(&self) -> Arc<tokio::sync::Notify> {
+        self.chat2_attached.clone()
+    }
+
+    pub async fn wait_chat2_events(
+        &self,
+    ) -> tokio::sync::broadcast::Receiver<zeron_sync::ChatEvent> {
+        loop {
+            let notified = self.chat2_attached.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if let Some(rx) = self.subscribe_chat2_events() {
+                return rx;
+            }
+            notified.await;
+        }
     }
 
     pub(crate) fn has_checkpoint_barrier(&self) -> bool {
@@ -1485,22 +1570,60 @@ impl ChatDocHandle {
         text: &str,
         created_at: i64,
     ) -> Result<(), DocError> {
-        if self.doc.read_entries_shared()?.iter().any(|e| e.id == message_id) {
-            return Ok(());
-        }
-        self.doc.push_message(&SessionMessageEntry {
-            id: message_id.to_string(),
-            role: MessageRole::User,
-            parts: vec![MessagePart::Text {
-                id: "t0".into(),
-                text: text.to_string(),
-            }],
+        self.write_user_message_with_author(message_id, text, created_at, None, None)
+    }
+
+    pub fn write_user_message_with_author(
+        &self,
+        message_id: &str,
+        text: &str,
+        created_at: i64,
+        author_user_id: Option<&str>,
+        author_name: Option<&str>,
+    ) -> Result<(), DocError> {
+        self.doc.write_user_message_with_author(
+            message_id,
+            &self.device_id,
+            text,
             created_at,
-            device_id: self.device_id.clone(),
-            status: Some(MessageStatus::Complete),
-            continuation_of: None,
-            duration_ms: None,
-        })
+            author_user_id,
+            author_name,
+        )
+    }
+
+    pub fn record_command_author(&self, author: zeron_proto::CommandAuthor) {
+        let mut authors = lock(&self.command_authors);
+        if authors.len() >= 1024 {
+            authors.clear();
+        }
+        authors.insert(author.command_id.clone(), author);
+    }
+
+    pub fn cached_command_author(&self, command_id: &str) -> Option<zeron_proto::CommandAuthor> {
+        lock(&self.command_authors).get(command_id).cloned()
+    }
+
+    pub fn record_queued_author(
+        &self,
+        message_id: &str,
+        author_user_id: Option<String>,
+        author_name: Option<String>,
+    ) {
+        if author_user_id.is_none() && author_name.is_none() {
+            return;
+        }
+        let mut queued = lock(&self.queued_authors);
+        if queued.len() >= 512 {
+            queued.clear();
+        }
+        queued.insert(message_id.to_owned(), (author_user_id, author_name));
+    }
+
+    pub fn take_queued_author(
+        &self,
+        message_id: &str,
+    ) -> Option<(Option<String>, Option<String>)> {
+        lock(&self.queued_authors).remove(message_id)
     }
 
     pub fn write_provider_switch(
@@ -1545,6 +1668,8 @@ impl ChatDocHandle {
             status: Some(MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            author_user_id: None,
+            author_name: None,
         })?;
         self.doc.mark_provider_switched()?;
         Ok(true)
@@ -1601,6 +1726,8 @@ impl ChatDocHandle {
             status: Some(MessageStatus::Aborted),
             continuation_of: None,
             duration_ms: None,
+            author_user_id: None,
+            author_name: None,
         })?;
         self.doc
             .append_error_part(&id, &format!("{id}-note"), note)?;
@@ -1684,6 +1811,8 @@ impl DocHost {
                 wake_checks: AtomicUsize::new(0),
                 dispatching: Arc::new(AtomicUsize::new(0)),
                 workspace: OnceLock::new(),
+                org_sync: Mutex::new(None),
+                chat2_read_only: Mutex::new(HashSet::new()),
                 repos: OnceLock::new(),
                 project_action_runtime: OnceLock::new(),
                 shutdown: CancellationToken::new(),
@@ -1982,6 +2111,84 @@ impl DocHost {
 
     pub fn set_repos(&self, repos: crate::repos::Repos) {
         let _ = self.inner.repos.set(repos);
+    }
+
+    pub fn set_org_sync(&self, org_sync: crate::org_sync::OrgSync) {
+        let mut rx = org_sync.watch_shares();
+        *lock(&self.inner.org_sync) = Some(org_sync);
+        if tokio::runtime::Handle::try_current().is_ok() {
+            let weak_host = self.downgrade();
+            self.spawn_worker(async move {
+                while rx.changed().await.is_ok() {
+                    let Some(host) = weak_host.upgrade() else {
+                        return;
+                    };
+                    let handles: Vec<_> = lock(&host.inner.handles).values().cloned().collect();
+                    for handle in handles {
+                        if let Some(ro) = host.org_read_only_override(&handle.chat_id) {
+                            if let Some(client) = lock(&handle.chat2).as_ref() {
+                                client.set_read_only(ro);
+                            }
+                            host.set_chat2_read_only_cached(&handle.chat_id, ro);
+                        }
+                    }
+                }
+            });
+        }
+    }
+
+    pub fn org_sync(&self) -> Option<crate::org_sync::OrgSync> {
+        lock(&self.inner.org_sync).clone()
+    }
+
+    pub fn edge_config(&self) -> Option<EdgeConfig> {
+        self.inner.config.edge.clone()
+    }
+
+    fn org_read_only_override(&self, chat_id: &str) -> Option<bool> {
+        let org_sync = self.org_sync()?;
+        if let Some(share) = org_sync.share_for(chat_id) {
+            return Some(share.is_read_only());
+        }
+        if let Some(ws) = self.workspace()
+            && let Ok(Some(chat)) = ws.chat(chat_id)
+            && let Some(parent) = chat.parent_chat_id.as_deref()
+            && let Some(parent_share) = org_sync.share_for(parent)
+        {
+            return Some(parent_share.is_read_only());
+        }
+        None
+    }
+
+    fn set_chat2_read_only_cached(&self, chat_id: &str, read_only: bool) {
+        let mut guard = lock(&self.inner.chat2_read_only);
+        if read_only {
+            guard.insert(chat_id.to_string());
+        } else {
+            guard.remove(chat_id);
+        }
+    }
+
+    pub fn is_read_only(&self, chat_id: &str) -> bool {
+        if let Some(ro) = self.org_read_only_override(chat_id) {
+            return ro;
+        }
+        // Check the cached ChatClient read-only flag instead of locking `inner.handles`,
+        // because eviction (`pinned` -> `is_host` -> `is_read_only`) holds `inner.handles`.
+        lock(&self.inner.chat2_read_only).contains(chat_id)
+    }
+
+    pub fn ensure_writable(&self, chat_id: &str) -> Result<(), EngineError> {
+        if self.is_read_only(chat_id) {
+            return Err(EngineError::PermissionDenied("read_only".into()));
+        }
+        Ok(())
+    }
+
+    pub fn merge_comment_if_open(&self, chat_id: &str, comment: zeron_proto::SessionComment) {
+        if let Some(handle) = lock(&self.inner.handles).get(chat_id).cloned() {
+            handle.chat2_merge_comments(comment.seq, vec![comment]);
+        }
     }
 
     pub fn set_project_action_runtime(
@@ -2467,6 +2674,8 @@ impl DocHost {
             retired: AtomicBool::new(false),
             checkpointing: Arc::new(AtomicBool::new(false)),
             chat2: Mutex::new(None),
+            chat2_attached: Arc::new(tokio::sync::Notify::new()),
+            desired_presence: Mutex::new(None),
             sync_started: AtomicBool::new(false),
             sync_requested: AtomicBool::new(false),
             sync_background: AtomicBool::new(false),
@@ -2498,13 +2707,16 @@ impl DocHost {
             relay: Mutex::new(None),
             reopen: Mutex::new(ReopenRefresh::default()),
             sync_caught_up_logged: AtomicBool::new(false),
+            command_authors: Mutex::new(HashMap::new()),
+            queued_authors: Mutex::new(HashMap::new()),
             _sub: sub,
         });
         self.arm_existing_queue_edit_expiries(&handle);
 
         if self.inner.config.edge.is_some() {
+            let read_only = self.is_read_only(chat_id);
             if room_gen >= 2 {
-                if !self.inner.store.chat_outbox_initialized(chat_id)? {
+                if !read_only && !self.inner.store.chat_outbox_initialized(chat_id)? {
                     match crate::chat2_host::publication_updates(doc.doc())
                         .map_err(EngineError::Other)?
                     {
@@ -2525,12 +2737,19 @@ impl DocHost {
                     }
                 }
                 let weak_push = Arc::downgrade(&handle);
+                let weak_host = self.downgrade();
                 let publication_store = self.inner.store.clone();
                 let own_order = Mutex::new(crate::chat2_host::OwnOpsOrder::new(doc.doc()));
                 let sub = doc
                     .doc()
                     .subscribe_local_update(Box::new(move |bytes: &Vec<u8>| {
                         if let Some(handle) = weak_push.upgrade() {
+                            if weak_host
+                                .upgrade()
+                                .is_some_and(|host| host.is_read_only(&handle.chat_id))
+                            {
+                                return true;
+                            }
                             handle.wake_checkpoint_if_parked_for_size();
                             let exported = {
                                 let mut order = lock(&own_order);
@@ -3162,9 +3381,10 @@ impl DocHost {
                     chat.clone(),
                     device.clone(),
                 ).with_host_device(remote_host.clone()).with_priority(priority).with_relay(relay.is_some()));
+                let read_only = host.is_read_only(&chat);
                 let dial = tokio::time::timeout(
                     std::time::Duration::from_secs(60),
-                    zeron_sync::ChatClient::connect_via_relay(
+                    zeron_sync::ChatClient::connect_via_relay_with_options(
                         url.clone(),
                         sink.clone(),
                         fetcher.clone(),
@@ -3172,6 +3392,7 @@ impl DocHost {
                         cursor,
                         transport,
                         relay.clone(),
+                        read_only,
                     ),
                 )
                 .await;
@@ -3185,11 +3406,16 @@ impl DocHost {
                         };
                         let mut events = client.events();
                         let mut lifecycle_events = client.events();
-                        {
+                        let initial_client_read_only = {
                             let mut client_slot = lock(&handle.chat2);
                             if host.inner.edge_disconnected.load(Ordering::Acquire) || cancel.is_cancelled() { return; }
+                            if let Some(desired) = *lock(&handle.desired_presence) {
+                                client.send_presence_state(desired);
+                            }
+                            let ro = client.is_read_only();
                             *client_slot = Some(client);
                             let client_ref = client_slot.as_ref().unwrap();
+                            handle.chat2_attached.notify_waiters();
                             let promoted_oversized = handle.release_checkpoint_barrier_with_client(
                                 &host.inner.store,
                                 Some(client_ref),
@@ -3208,7 +3434,9 @@ impl DocHost {
                                     client_ref.notify_checkpoint_needed();
                                 }
                             }
-                        }
+                            ro
+                        };
+                        host.set_chat2_read_only_cached(&chat, initial_client_read_only);
                         tracing::info!(chat = %chat, "chat2 client admitted (catch-up pending)");
                         match relay_state.clone() {
                             Some(state) => host.spawn_relay_maintenance(&handle, state, cancel.clone()),
@@ -3317,6 +3545,11 @@ impl DocHost {
                                 use zeron_sync::chat_client::ChatEvent;
                                 loop {
                                     match events.recv().await {
+                                        Ok(ChatEvent::DriverCommand(author)) => {
+                                            if let Some(handle) = weak.upgrade() {
+                                                handle.record_command_author(author);
+                                            }
+                                        }
                                         Ok(ChatEvent::ServerReset) if is_host => {
                                             let Some(handle) = weak.upgrade() else { return };
                                             tracing::warn!(chat = %chat, "chat2 room reset; posting seed checkpoint");
@@ -3324,12 +3557,23 @@ impl DocHost {
                                         }
                                         Ok(ChatEvent::PushRejected) => {
                                             let Some(handle) = weak.upgrade() else { return };
+                                            let ro = lock(&handle.chat2)
+                                                .as_ref()
+                                                .is_some_and(zeron_sync::ChatClient::is_read_only);
+                                            host.set_chat2_read_only_cached(&chat, ro);
                                             if host.can_post_checkpoint(&handle, "push-rejected") {
                                                 tracing::warn!(chat = %chat, "chat2 push rejected; compensating via checkpoint");
                                                 host.spawn_chat2_checkpoint(&handle, "push-rejected");
                                             }
                                         }
-                                        Ok(_) => {}
+                                        Ok(_) => {
+                                            if let Some(handle) = weak.upgrade() {
+                                                let ro = lock(&handle.chat2)
+                                                    .as_ref()
+                                                    .is_some_and(zeron_sync::ChatClient::is_read_only);
+                                                host.set_chat2_read_only_cached(&chat, ro);
+                                            }
+                                        }
                                         Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
                                         Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
                                     }
@@ -3711,7 +3955,10 @@ impl DocHost {
     }
 
     async fn chat2_maintenance(&self, handle: &Arc<ChatDocHandle>) {
-        if handle.retired.load(Ordering::Relaxed) {
+        if handle.retired.load(Ordering::Relaxed)
+            || self.is_read_only(&handle.chat_id)
+            || !self.is_host(&handle.chat_id)
+        {
             return;
         }
         if lock(&handle.relay).as_ref().is_some_and(|state| state.relaying()) {
@@ -3772,17 +4019,20 @@ impl DocHost {
         self.spawn_chat2_checkpoint(handle, "threshold");
     }
 
-    fn can_post_checkpoint(&self, handle: &ChatDocHandle, reason: &str) -> bool {
+    pub(crate) fn can_post_checkpoint(&self, handle: &ChatDocHandle, reason: &str) -> bool {
+        if self.is_read_only(&handle.chat_id) || !self.is_host(&handle.chat_id) {
+            return false;
+        }
         if let Some(workspace) = self.workspace()
             && let Ok(Some(chat)) = workspace.chat(&handle.chat_id)
         {
             return relay::posts_checkpoint(
                 reason,
                 chat.room_gen.unwrap_or(1),
-                workspace.is_host(&handle.chat_id),
+                true,
             );
         }
-        true
+        relay::posts_checkpoint(reason, 1, true)
     }
 
     async fn poll_host_checkpoint_for_rejection(&self, handle: &Arc<ChatDocHandle>) {
@@ -4408,6 +4658,7 @@ impl DocHost {
         payload: SessionCommandPayload,
         transfers: Vec<crate::uploads::AttachmentTransfer>,
     ) -> Result<String, EngineError> {
+        self.ensure_writable(chat_id)?;
         tracing::debug!(target: "first_word", chat = %chat_id, "queue command");
         let handle = self.open(chat_id)?;
         if matches!(
@@ -4437,10 +4688,19 @@ impl DocHost {
             expires_at: Some(now + self.command_ttl(chat_id)),
             status: SessionCommandStatus::Pending,
             resolution: None,
+            author_user_id: None,
+            verified_by_edge: None,
         };
         handle.doc.queue_command(&entry)?;
         if is_message {
             self.unarchive_on_send(chat_id);
+        }
+        if self.remote_host_for(chat_id).is_some()
+            && self.org_sync().and_then(|o| o.share_for(chat_id)).is_some()
+            && let Some(chat2) = lock(&handle.chat2).as_ref()
+            && !chat2.is_read_only()
+        {
+            let _ = chat2.send_driver_cmd(&id);
         }
         self.nudge_remote_host(chat_id);
         self.spawn_command_delivery(chat_id, entry, transfers);
@@ -4513,6 +4773,7 @@ impl DocHost {
         transfers: Vec<crate::uploads::AttachmentTransfer>,
         config: Option<zeron_proto::ChatConfig>,
     ) -> Result<String, EngineError> {
+        self.ensure_writable(chat_id)?;
         let handle = self.open(chat_id)?;
         let id = new_id();
         let item = QueuedMessage {
@@ -4544,6 +4805,7 @@ impl DocHost {
         id: &str,
         text: &str,
     ) -> Result<bool, EngineError> {
+        self.ensure_writable(chat_id)?;
         let handle = self.open(chat_id)?;
         let changed = handle.doc.set_queued_text(id, text, now_ms())?;
         if changed {
@@ -4558,6 +4820,7 @@ impl DocHost {
         id: &str,
         to_index: usize,
     ) -> Result<bool, EngineError> {
+        self.ensure_writable(chat_id)?;
         let handle = self.open(chat_id)?;
         let changed = handle.doc.move_queued(id, to_index)?;
         if changed {
@@ -4571,6 +4834,7 @@ impl DocHost {
         chat_id: &str,
         id: &str,
     ) -> Result<bool, EngineError> {
+        self.ensure_writable(chat_id)?;
         if !self.is_host(chat_id) {
             return Err(EngineError::Other(format!(
                 "device {} does not host chat {chat_id}",
@@ -4593,6 +4857,7 @@ impl DocHost {
         owner_device_id: &str,
         owner_instance_id: &str,
     ) -> Result<BeginQueueEditOutcome, EngineError> {
+        self.ensure_writable(chat_id)?;
         if !self.is_host(chat_id) {
             return Err(EngineError::Other(format!(
                 "device {} does not host chat {chat_id}",
@@ -4657,6 +4922,7 @@ impl DocHost {
         id: &str,
         lease_id: &str,
     ) -> Result<RenewQueueEditOutcome, EngineError> {
+        self.ensure_writable(chat_id)?;
         if !self.is_host(chat_id) {
             return Err(EngineError::Other(format!(
                 "device {} does not host chat {chat_id}",
@@ -4754,6 +5020,7 @@ impl DocHost {
         expected_text_hash: Option<&str>,
         attachments: Option<&[String]>,
     ) -> Result<FinishQueueEditOutcome, EngineError> {
+        self.ensure_writable(chat_id)?;
         if !self.is_host(chat_id) {
             return Err(EngineError::Other(format!(
                 "device {} does not host chat {chat_id}",
@@ -4923,6 +5190,7 @@ impl DocHost {
     }
 
     pub async fn send_queued_now(&self, chat_id: &str, id: &str) -> Result<bool, EngineError> {
+        self.ensure_writable(chat_id)?;
         if !self.is_host(chat_id) {
             return Err(EngineError::Other(format!(
                 "device {} does not host chat {chat_id}",
@@ -4964,6 +5232,7 @@ impl DocHost {
     }
 
     pub async fn steer_queued_now(&self, chat_id: &str, id: &str) -> Result<bool, EngineError> {
+        self.ensure_writable(chat_id)?;
         if !self.is_host(chat_id) {
             return Err(EngineError::Other(format!(
                 "device {} does not host chat {chat_id}",
@@ -5250,19 +5519,45 @@ impl DocHost {
         };
         let chat_id = &handle.chat_id;
         let message_id = item.id.clone();
+        let queued_author = handle.take_queued_author(&message_id);
         if !self.missing_row_attachments(item).is_empty() {
+            if let Some((uid, name)) = queued_author {
+                handle.record_queued_author(&message_id, uid, name);
+            }
             return Err(EngineError::Other(
                 "this message's images are still uploading".into(),
             ));
         }
         let mut attachments = item.attachments.clone();
         let held = lock(&handle.held_sends).remove(&item.id);
-        let mut prompt = if held.is_some() {
+        let raw_prompt = if held.is_some() {
             item.text.clone()
         } else {
             queued_message_prompt(&item.text, &attachments)
         };
-        self.resolve_attachment_refs(&mut prompt, &mut attachments);
+        let mut resolved_prompt = raw_prompt;
+        self.resolve_attachment_refs(&mut resolved_prompt, &mut attachments);
+        let share = self.org_sync().and_then(|o| o.share_for(chat_id));
+        if let Some((uid, name)) = &queued_author {
+            if let Err(err) = handle.write_user_message_with_author(
+                &message_id,
+                &resolved_prompt,
+                item.issued_at.min(now_ms()),
+                uid.as_deref(),
+                name.as_deref(),
+            ) {
+                tracing::warn!(chat = %chat_id, error = %err, "queued author canonical write failed");
+            }
+        }
+        let is_shared_multi = Self::is_shared_multi_participant(
+            handle,
+            share.as_ref(),
+            queued_author.as_ref().and_then(|(u, _)| u.as_deref()),
+        );
+        let speaker = queued_author
+            .as_ref()
+            .and_then(|(u, n)| n.clone().or_else(|| u.clone()));
+        let prompt = Self::format_speaker_prompt(&resolved_prompt, speaker.as_deref(), is_shared_multi);
         if send == QueueSend::Steer
             && item
                 .config
@@ -5281,6 +5576,9 @@ impl DocHost {
             {
                 SteerOutcome::Accepted => return Ok(()),
                 SteerOutcome::DeferredByUpdate => {
+                    if let Some((uid, name)) = queued_author {
+                        handle.record_queued_author(&message_id, uid, name);
+                    }
                     return Err(EngineError::Other(
                         "agent update pending; the message remains queued".into(),
                     ));
@@ -5344,13 +5642,15 @@ impl DocHost {
         }
     }
 
-    fn remote_host_for(&self, chat_id: &str) -> Option<String> {
-        let workspace = self.workspace()?;
-        let host_device = match workspace.chat(chat_id) {
-            Ok(Some(chat)) => chat.device_id,
-            _ => return None,
-        };
-        (host_device != self.inner.config.device_id).then_some(host_device)
+    pub(crate) fn remote_host_for(&self, chat_id: &str) -> Option<String> {
+        if let Some(workspace) = self.workspace()
+            && let Ok(Some(chat)) = workspace.chat(chat_id)
+        {
+            return (chat.device_id != self.inner.config.device_id).then_some(chat.device_id);
+        }
+        let share = self.org_sync()?.share_for(chat_id)?;
+        (!share.host_device_id.is_empty() && share.host_device_id != self.inner.config.device_id)
+            .then_some(share.host_device_id)
     }
 
     fn spawn_command_delivery(
@@ -5368,6 +5668,13 @@ impl DocHost {
             let Some(target) = host.remote_host_for(&chat) else {
                 return;
             };
+            if let Some(org) = host.org_sync()
+                && org.share_for(&chat).is_some()
+                && org.has_edge()
+                && let Err(err) = org.record_command_author(&chat, &entry.id).await
+            {
+                tracing::debug!(chat = %chat, command = %entry.id, error = %err, "command author REST registration failed");
+            }
             if !transfers.is_empty() && !host.deliver_attachments(&chat, &transfers).await {
                 return;
             }
@@ -5474,36 +5781,47 @@ impl DocHost {
         chat_id: &str,
         entry: &SessionCommandEntry,
     ) -> Result<&'static str, String> {
-        let supported = self
-            .workspace()
-            .and_then(|ws| ws.read_devices().ok())
-            .into_iter()
-            .flatten()
-            .find(|d| d.id == target)
-            .and_then(|d| d.version.as_deref().and_then(zeron_proto::version_triple))
-            .is_some_and(|v| v >= RELAY_MIN_VERSION);
-        if !supported {
-            return Err("host does not support relay delivery (version gate)".into());
+        let shared_driver = self
+            .org_sync()
+            .and_then(|o| o.share_for(chat_id))
+            .is_some_and(|s| s.role != zeron_proto::ShareRole::Owner);
+        if !shared_driver {
+            let supported = self
+                .workspace()
+                .and_then(|ws| ws.read_devices().ok())
+                .into_iter()
+                .flatten()
+                .find(|d| d.id == target)
+                .and_then(|d| d.version.as_deref().and_then(zeron_proto::version_triple))
+                .is_some_and(|v| v >= RELAY_MIN_VERSION);
+            if !supported {
+                return Err("host does not support relay delivery (version gate)".into());
+            }
         }
         let links = self
             .inner
             .links
             .get()
             .ok_or_else(|| "peer links not wired".to_string())?;
+        let dial_chat = shared_driver.then_some(chat_id);
         let client = links
-            .client(target)
+            .client_for_chat(target, dial_chat)
             .await
             .map_err(|e| format!("peer link: {e}"))?;
         let params = serde_json::json!({ "chatId": chat_id, "entry": entry });
         let call = client.call(zeron_rpc::methods::RELAY_COMMAND, params);
         match tokio::time::timeout(RELAY_CALL_TIMEOUT, call).await {
             Err(_) => {
-                links.invalidate(target);
+                links.invalidate_chat(target, dial_chat);
                 Err("relay call timed out; peer link suspect".into())
             }
             Ok(Err(zeron_rpc::RpcError::Failed(err))) => Err(format!("host refused: {err}")),
+            Ok(Err(zeron_rpc::RpcError::PermissionDenied(err))) => {
+                links.invalidate_chat(target, dial_chat);
+                Err(format!("host denied: {err}"))
+            }
             Ok(Err(err)) => {
-                links.invalidate(target);
+                links.invalidate_chat(target, dial_chat);
                 Err(format!("relay call failed: {err}"))
             }
             Ok(Ok(reply)) => Ok(match reply.get("outcome").and_then(|v| v.as_str()) {
@@ -5645,6 +5963,8 @@ impl DocHost {
                 expires_at: Some(now + self.command_ttl(chat_id)),
                 status: SessionCommandStatus::Pending,
                 resolution: None,
+                author_user_id: None,
+                verified_by_edge: None,
             };
             tracing::info!(chat = %chat_id, old = %old.id, new = %reissue.id,
                 "retry re-issues a dead send attempt");
@@ -5668,6 +5988,7 @@ impl DocHost {
         chat_id: &str,
         entry: SessionCommandEntry,
     ) -> Result<&'static str, EngineError> {
+        self.ensure_writable(chat_id)?;
         let handle = self.open(chat_id)?;
         let missing = self.missing_attachments(&entry);
         if !missing.is_empty() {
@@ -6192,8 +6513,27 @@ impl DocHost {
         })
     }
 
-    fn is_host(&self, chat_id: &str) -> bool {
-        self.workspace().is_none_or(|ws| ws.is_host(chat_id))
+    pub(crate) fn is_host(&self, chat_id: &str) -> bool {
+        if self.is_read_only(chat_id) {
+            return false;
+        }
+        if let Some(ws) = self.workspace() {
+            if let Ok(Some(chat)) = ws.chat(chat_id) {
+                return chat.device_id == self.inner.config.device_id;
+            }
+            if let Some(org_sync) = self.org_sync()
+                && let Some(share) = org_sync.share_for(chat_id)
+            {
+                return share.host_device_id == self.inner.config.device_id;
+            }
+            return ws.is_host(chat_id);
+        }
+        if let Some(org_sync) = self.org_sync()
+            && let Some(share) = org_sync.share_for(chat_id)
+        {
+            return share.host_device_id == self.inner.config.device_id;
+        }
+        true
     }
 
     pub(crate) fn harness_for(&self, chat_id: &str) -> HarnessId {
@@ -6539,6 +6879,153 @@ impl DocHost {
         (at < stop_at).then_some(message_id)
     }
 
+    fn is_shared_multi_participant(
+        handle: &ChatDocHandle,
+        share: Option<&zeron_proto::ShareSummary>,
+        author_user_id: Option<&str>,
+    ) -> bool {
+        let Some(share) = share else {
+            return false;
+        };
+        if !share.members.is_empty()
+            || author_user_id.is_some_and(|uid| uid != share.owner_user_id)
+        {
+            return true;
+        }
+        handle.doc.read_entries_shared().is_ok_and(|entries| {
+            let mut uids: HashSet<&str> = entries
+                .iter()
+                .filter_map(|e| e.author_user_id.as_deref())
+                .collect();
+            if let Some(u) = author_user_id {
+                uids.insert(u);
+            }
+            uids.len() > 1
+        })
+    }
+
+    fn format_speaker_prompt(
+        prompt: &str,
+        speaker: Option<&str>,
+        include_speaker: bool,
+    ) -> String {
+        let Some(name) = speaker.map(str::trim).filter(|n| !n.is_empty()) else {
+            return prompt.to_string();
+        };
+        if !include_speaker
+            || prompt.trim().is_empty()
+            || prompt.trim_start().starts_with('/')
+            || zeron_proto::invocation::leading_command(prompt).is_some()
+        {
+            return prompt.to_string();
+        }
+        format!("[From {name}]: {prompt}")
+    }
+
+    async fn lookup_verified_command_author(
+        &self,
+        handle: &ChatDocHandle,
+        chat_id: &str,
+        command_id: &str,
+    ) -> Option<zeron_proto::CommandAuthor> {
+        if let Some(author) = handle.cached_command_author(command_id) {
+            return Some(author);
+        }
+        if let Some(author) = lock(&handle.chat2)
+            .as_ref()
+            .and_then(|c| c.command_author(command_id))
+        {
+            handle.record_command_author(author.clone());
+            return Some(author);
+        }
+        let org = self.org_sync()?;
+        if !org.has_edge() {
+            return None;
+        }
+        for attempt in 0..3 {
+            if attempt > 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+            }
+            match org.fetch_command_author(chat_id, command_id).await {
+                Ok(Some(author)) => {
+                    handle.record_command_author(author.clone());
+                    return Some(author);
+                }
+                Ok(None) => {
+                    if let Some(author) = handle.cached_command_author(command_id).or_else(|| {
+                        lock(&handle.chat2)
+                            .as_ref()
+                            .and_then(|c| c.command_author(command_id))
+                    }) {
+                        handle.record_command_author(author.clone());
+                        return Some(author);
+                    }
+                }
+                Err(err) => {
+                    tracing::debug!(
+                        chat = %chat_id,
+                        command = %command_id,
+                        error = %err,
+                        "fetch_command_author failed"
+                    );
+                }
+            }
+        }
+        None
+    }
+
+    async fn verify_shared_command(
+        &self,
+        handle: &ChatDocHandle,
+        chat_id: &str,
+        entry: &SessionCommandEntry,
+        share: &zeron_proto::ShareSummary,
+    ) -> Result<(Option<String>, Option<String>), (SessionCommandStatus, Option<String>)> {
+        if share.frozen {
+            return Err((
+                SessionCommandStatus::Rejected,
+                Some("shared session is frozen".into()),
+            ));
+        }
+        let rpc_grant = zeron_rpc::caller().peer_grant().cloned();
+        let verified_uid = if entry.issued_by == self.inner.config.device_id && rpc_grant.is_none()
+        {
+            self.org_sync()
+                .and_then(|o| o.current_user_id())
+                .or_else(|| Some(share.owner_user_id.clone()))
+        } else {
+            let author = self
+                .lookup_verified_command_author(handle, chat_id, &entry.id)
+                .await;
+            let Some(author) = author else {
+                return Err((
+                    SessionCommandStatus::Rejected,
+                    Some("unverified command author".into()),
+                ));
+            };
+            if !author.role.can_drive() {
+                return Err((
+                    SessionCommandStatus::Rejected,
+                    Some("viewer cannot issue commands on shared session".into()),
+                ));
+            }
+            if let Some(grant) = rpc_grant
+                && author.author_user_id != grant.user_id
+            {
+                return Err((
+                    SessionCommandStatus::Rejected,
+                    Some("command author does not match caller grant".into()),
+                ));
+            }
+            Some(author.author_user_id)
+        };
+        let verified_name = match (&verified_uid, self.org_sync()) {
+            (Some(uid), Some(org)) => org.resolve_member_name(uid).await,
+            _ => None,
+        };
+        Ok((verified_uid, verified_name))
+    }
+
     async fn execute(
         &self,
         sessions: &SessionsEngine,
@@ -6546,6 +7033,22 @@ impl DocHost {
         entry: &SessionCommandEntry,
     ) -> Result<(SessionCommandStatus, Option<String>), EngineError> {
         let chat_id = &handle.chat_id;
+        let share = self.org_sync().and_then(|o| o.share_for(chat_id));
+        let (verified_uid, verified_name) = if let Some(share_ref) = share.as_ref() {
+            match self
+                .verify_shared_command(handle, chat_id, entry, share_ref)
+                .await
+            {
+                Ok(v) => v,
+                Err(rejected) => return Ok(rejected),
+            }
+        } else {
+            (None, None)
+        };
+        let is_shared_multi =
+            Self::is_shared_multi_participant(handle, share.as_ref(), verified_uid.as_deref());
+        let speaker = verified_name.clone().or_else(|| verified_uid.clone());
+
         if let Some(message_id) = self.cancelled_by_stop(handle, entry) {
             let (prompt, attachments) = match &entry.payload {
                 SessionCommandPayload::Run { request, .. } => {
@@ -6656,6 +7159,11 @@ impl DocHost {
                     || sessions.transport_restart_blocked_by_busy(chat_id, harness, &request)
                     || sessions.defers_to_turn_end(chat_id, Some((harness, &request)))
                 {
+                    handle.record_queued_author(
+                        message_id,
+                        verified_uid.clone(),
+                        verified_name.clone(),
+                    );
                     self.hold_until_turn_end(
                         handle,
                         message_id,
@@ -6670,13 +7178,17 @@ impl DocHost {
                     ));
                 }
                 sessions.note_provider_switch(chat_id, harness, handle, Some(message_id));
-                if let Err(err) = handle.write_user_message(
+                if let Err(err) = handle.write_user_message_with_author(
                     message_id,
                     &request.prompt,
                     entry.issued_at.min(now_ms()),
+                    verified_uid.as_deref(),
+                    verified_name.as_deref(),
                 ) {
                     tracing::warn!(chat = %chat_id, error = %err, "canonical user-message write failed");
                 }
+                request.prompt =
+                    Self::format_speaker_prompt(&request.prompt, speaker.as_deref(), is_shared_multi);
                 self.dispatch_with_source_context(
                     sessions,
                     chat_id,
@@ -6692,9 +7204,13 @@ impl DocHost {
                 self.deliver_prompt(
                     sessions,
                     handle,
+                    &entry.id,
                     prompt,
                     message_id.clone(),
                     entry.issued_at,
+                    verified_uid,
+                    verified_name,
+                    is_shared_multi,
                 )
                 .await
             }
@@ -6727,6 +7243,15 @@ impl DocHost {
                 request_id,
                 answers,
             } => {
+                if let Some(share_ref) = &share
+                    && share_ref.owner_only_approvals
+                    && verified_uid.as_deref() != Some(share_ref.owner_user_id.as_str())
+                {
+                    return Ok((
+                        SessionCommandStatus::Rejected,
+                        Some("Only the session owner can answer approval prompts".into()),
+                    ));
+                }
                 if sessions.respond_input(chat_id, request_id, answers.clone())? {
                     return Ok((SessionCommandStatus::Applied, None));
                 }
@@ -6856,33 +7381,54 @@ impl DocHost {
         &self,
         sessions: &SessionsEngine,
         handle: &Arc<ChatDocHandle>,
+        command_id: &str,
         prompt: &str,
         message_id: Option<String>,
         issued_at: i64,
+        verified_uid: Option<String>,
+        verified_name: Option<String>,
+        is_shared_multi: bool,
     ) -> Result<(SessionCommandStatus, Option<String>), EngineError> {
         let chat_id = &handle.chat_id;
-        let prompt = self.resolve_prompt_attachments(prompt);
+        let raw_prompt = self.resolve_prompt_attachments(prompt);
+        let speaker = verified_name.clone().or_else(|| verified_uid.clone());
+        let effective_message_id = message_id
+            .or_else(|| verified_uid.as_ref().map(|_| command_id.to_owned()));
         let unsteerable_turn =
             sessions.turn_in_flight(chat_id) && !sessions.live_run_steerable(chat_id);
-        if !prompt.trim().is_empty()
+        if !raw_prompt.trim().is_empty()
             && (unsteerable_turn || sessions.defers_to_turn_end(chat_id, None))
         {
-            let id = message_id.unwrap_or_else(new_id);
-            self.hold_until_turn_end(handle, &id, &prompt, issued_at, true, None)?;
+            let id = effective_message_id.unwrap_or_else(new_id);
+            handle.record_queued_author(&id, verified_uid, verified_name);
+            self.hold_until_turn_end(handle, &id, &raw_prompt, issued_at, true, None)?;
             return Ok((
                 SessionCommandStatus::Applied,
                 Some("held until the turn ends".into()),
             ));
         }
         if !sessions.live_run_update_pending(chat_id)
-            && let Some(message_id) = message_id.as_deref()
-            && let Err(err) =
-                handle.write_user_message(message_id, &prompt, issued_at.min(now_ms()))
+            && let Some(mid) = effective_message_id.as_deref()
+            && let Err(err) = handle.write_user_message_with_author(
+                mid,
+                &raw_prompt,
+                issued_at.min(now_ms()),
+                verified_uid.as_deref(),
+                verified_name.as_deref(),
+            )
         {
             tracing::warn!(chat = %chat_id, error = %err, "canonical user-message write failed");
         }
+        let harness_prompt =
+            Self::format_speaker_prompt(&raw_prompt, speaker.as_deref(), is_shared_multi);
         match sessions
-            .steer_now(chat_id, &prompt, Vec::new(), message_id.clone(), issued_at)
+            .steer_now(
+                chat_id,
+                &harness_prompt,
+                Vec::new(),
+                effective_message_id.clone(),
+                issued_at,
+            )
             .await?
         {
             SteerOutcome::Accepted => {
@@ -6890,24 +7436,36 @@ impl DocHost {
                 Ok((SessionCommandStatus::Applied, None))
             }
             SteerOutcome::NotSteerable => {
-                if let Some(message_id) = message_id.as_deref() {
-                    handle.write_user_message(message_id, &prompt, issued_at.min(now_ms()))?;
+                if let Some(mid) = effective_message_id.as_deref() {
+                    handle.write_user_message_with_author(
+                        mid,
+                        &raw_prompt,
+                        issued_at.min(now_ms()),
+                        verified_uid.as_deref(),
+                        verified_name.as_deref(),
+                    )?;
                 }
                 let request = sessions
                     .last_request(chat_id)
-                    .or_else(|| self.request_from_chat_row(chat_id, &prompt));
+                    .or_else(|| self.request_from_chat_row(chat_id, &harness_prompt));
                 let Some(mut request) = request else {
                     return Ok((
                         SessionCommandStatus::Rejected,
                         Some("no live run and no prior run config".into()),
                     ));
                 };
-                request.prompt = prompt;
+                request.prompt = harness_prompt;
                 request.resume = None;
                 request.attachments = Vec::new();
                 let harness = self.harness_for_request(chat_id, &request);
-                self.dispatch_with_source_context(sessions, chat_id, harness, request, message_id)
-                    .await?;
+                self.dispatch_with_source_context(
+                    sessions,
+                    chat_id,
+                    harness,
+                    request,
+                    effective_message_id,
+                )
+                .await?;
                 handle.queue_paused.store(false, Ordering::Release);
                 Ok((
                     SessionCommandStatus::Applied,
@@ -6915,8 +7473,9 @@ impl DocHost {
                 ))
             }
             SteerOutcome::DeferredByUpdate => {
-                let id = message_id.unwrap_or_else(new_id);
-                self.hold_until_turn_end(handle, &id, &prompt, issued_at, true, None)?;
+                let id = effective_message_id.unwrap_or_else(new_id);
+                handle.record_queued_author(&id, verified_uid, verified_name);
+                self.hold_until_turn_end(handle, &id, &raw_prompt, issued_at, true, None)?;
                 self.drain_queue(handle).await;
                 Ok((
                     SessionCommandStatus::Applied,
@@ -7316,6 +7875,8 @@ mod transfer_progress_tests {
                     status: None,
                     continuation_of: None,
                     duration_ms: None,
+                    author_user_id: None,
+                    author_name: None,
                 })
                 .unwrap();
         }
@@ -7375,6 +7936,8 @@ mod transfer_progress_tests {
                     status: None,
                     continuation_of: None,
                     duration_ms: None,
+                    author_user_id: None,
+                    author_name: None,
                 })
                 .unwrap();
         }
@@ -7416,6 +7979,8 @@ mod transfer_progress_tests {
                     status: None,
                     continuation_of: None,
                     duration_ms: None,
+                    author_user_id: None,
+                    author_name: None,
                 })
                 .unwrap();
         }
@@ -9173,3 +9738,435 @@ mod remote_delivery;
 
 #[path = "doc_host_attachments.rs"]
 mod attachment_store;
+
+#[cfg(test)]
+mod m3_co_driving_tests {
+    use super::*;
+    use std::time::Duration;
+    use async_trait::async_trait;
+    use futures::stream::BoxStream;
+    use crate::HarnessRegistry;
+    use zeron_harness::{Harness, HarnessError, RunControls};
+    use zeron_proto::{
+        AccessMode, AgentEvent, DoneStatus, HarnessId, Model, OrgShareRole, ReasoningLevel,
+        RunRequest, SessionHostKind, ShareMember, ShareRole, ShareSummary, SteeringMode,
+    };
+
+    struct PromptCaptureHarness {
+        prompts: Arc<std::sync::Mutex<Vec<String>>>,
+        notify: Arc<tokio::sync::Notify>,
+    }
+
+    #[async_trait]
+    impl Harness for PromptCaptureHarness {
+        fn id(&self) -> HarnessId {
+            HarnessId::Mock
+        }
+        fn display_name(&self) -> &str {
+            "Mock"
+        }
+        fn supports_steering(&self) -> bool {
+            true
+        }
+        fn steering_mode(&self) -> SteeringMode {
+            SteeringMode::StepBoundary
+        }
+        fn reasoning_levels(&self) -> &[ReasoningLevel] {
+            &[ReasoningLevel::Medium]
+        }
+        async fn models(&self) -> Result<Vec<Model>, HarnessError> {
+            Ok(vec![Model {
+                default: true,
+                id: "mock-1".into(),
+                label: "Mock 1".into(),
+                provider: None,
+                description: None,
+                reasoning_levels: vec![ReasoningLevel::Medium],
+                options: vec![],
+            }])
+        }
+        fn access_modes(&self) -> &[AccessMode] {
+            &[AccessMode::FullAccess]
+        }
+        async fn run(
+            &self,
+            request: RunRequest,
+            _controls: RunControls,
+        ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
+            self.prompts
+                .lock()
+                .unwrap()
+                .push(request.prompt.clone());
+            self.notify.notify_waiters();
+            Ok(Box::pin(futures::stream::iter(vec![
+                Ok(AgentEvent::TextDelta { text: "ok".into() }),
+                Ok(AgentEvent::Done {
+                    status: DoneStatus::Completed,
+                    result: None,
+                    error: None,
+                    session_id: None,
+                }),
+            ])))
+        }
+    }
+
+    async fn spawn_author_edge_stub(
+        authors: HashMap<String, serde_json::Value>,
+    ) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let authors = Arc::new(authors);
+        let task = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let authors = authors.clone();
+                tokio::spawn(async move {
+                    let mut raw = Vec::new();
+                    let mut buf = [0u8; 2048];
+                    let header_end = loop {
+                        let n = socket.read(&mut buf).await.unwrap_or(0);
+                        if n == 0 {
+                            return;
+                        }
+                        raw.extend_from_slice(&buf[..n]);
+                        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                            break pos + 4;
+                        }
+                    };
+                    let header = String::from_utf8_lossy(&raw[..header_end]);
+                    let req_line = header.lines().next().unwrap_or("");
+                    let path = req_line
+                        .split_whitespace()
+                        .nth(1)
+                        .unwrap_or("/")
+                        .split('?')
+                        .next()
+                        .unwrap_or("/");
+                    let (status, body) = if let Some(cmd_id) =
+                        path.strip_prefix("/chat2/c-shared/command-authors/")
+                        && let Some(val) = authors.get(cmd_id)
+                    {
+                        ("200 OK", val.to_string())
+                    } else {
+                        ("404 Not Found", serde_json::json!({ "error": "not found" }).to_string())
+                    };
+                    let reply = format!(
+                        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = socket.write_all(reply.as_bytes()).await;
+                });
+            }
+        });
+        (addr, task)
+    }
+
+    fn shared_summary(device_id: &str, owner_only_approvals: bool, members: Vec<ShareMember>) -> ShareSummary {
+        ShareSummary {
+            chat_id: "c-shared".into(),
+            root_chat_id: "c-shared".into(),
+            org_id: "org-1".into(),
+            owner_user_id: "u-owner".into(),
+            host_device_id: device_id.into(),
+            host_kind: SessionHostKind::Local,
+            space_id: None,
+            repo_id: None,
+            github_repo: None,
+            branch: None,
+            title: "Co-Drive".into(),
+            org_role: OrgShareRole::Viewer,
+            local_terminal_opt_in: false,
+            local_write_opt_in: false,
+            owner_only_approvals,
+            frozen: false,
+            acl_version: 1,
+            updated_at: 100,
+            role: ShareRole::Owner,
+            members,
+        }
+    }
+
+    fn dummy_run_req(cwd: &str, prompt: &str) -> RunRequest {
+        RunRequest {
+            prompt: prompt.into(),
+            harness: Some(HarnessId::Mock),
+            model: Some("mock-1".into()),
+            reasoning: None,
+            model_options: Default::default(),
+            cwd: cwd.into(),
+            sandbox: zeron_proto::SandboxLevel::DangerFullAccess,
+            auto_approve: true,
+            access: AccessMode::FullAccess,
+            plan: false,
+            code_mode: false,
+            zeron_mcp_only: false,
+            attachments: Vec::new(),
+            worktree: None,
+            resume: None,
+            env: Default::default(),
+            extra_mcp: Vec::new(),
+            system_instructions: None,
+            disable_native_subagents: false,
+            mcp: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn host_verifies_command_authors_enforces_owner_only_approvals_and_formats_speaker() {
+        let mut authors = HashMap::new();
+        authors.insert(
+            "cmd-viewer".into(),
+            serde_json::json!({
+                "commandId": "cmd-viewer",
+                "authorUserId": "u-bob",
+                "role": "viewer",
+                "createdAt": 100
+            }),
+        );
+        authors.insert(
+            "cmd-driver-input".into(),
+            serde_json::json!({
+                "commandId": "cmd-driver-input",
+                "authorUserId": "u-alice",
+                "role": "driver",
+                "createdAt": 100
+            }),
+        );
+        authors.insert(
+            "cmd-owner-input".into(),
+            serde_json::json!({
+                "commandId": "cmd-owner-input",
+                "authorUserId": "u-owner",
+                "role": "owner",
+                "createdAt": 100
+            }),
+        );
+        authors.insert(
+            "cmd-alice-run".into(),
+            serde_json::json!({
+                "commandId": "cmd-alice-run",
+                "authorUserId": "u-alice",
+                "role": "driver",
+                "createdAt": 100
+            }),
+        );
+        let (addr, server) = spawn_author_edge_stub(authors).await;
+
+        let root = tempfile::tempdir().unwrap();
+        let prompts = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let notify = Arc::new(tokio::sync::Notify::new());
+        let registry = Arc::new(HarnessRegistry::new());
+        registry.register(Arc::new(PromptCaptureHarness {
+            prompts: prompts.clone(),
+            notify: notify.clone(),
+        }));
+        let edge = crate::EdgeConfig::with_static_token(format!("http://{addr}"), "tok-1")
+            .with_device("host-dev")
+            .with_org(Some("org-1".into()));
+        let core = crate::EngineCore::assemble_with_identity(
+            root.path(),
+            registry,
+            HarnessId::Mock,
+            Some(edge),
+            "org-1",
+            "u-owner",
+        )
+        .unwrap();
+        core.workspace
+            .create_chat(
+                "c-shared",
+                None,
+                Some(&core.device_id),
+                None,
+                Some(root.path().to_string_lossy().into_owned()),
+            )
+            .unwrap();
+        core.org_sync.register_member_name("u-alice", "Alice");
+        core.org_sync.register_member_name("u-owner", "Owner");
+        let members = vec![
+            ShareMember {
+                user_id: "u-owner".into(),
+                role: ShareRole::Owner,
+                invited_by: "u-owner".into(),
+                created_at: 1,
+            },
+            ShareMember {
+                user_id: "u-alice".into(),
+                role: ShareRole::Driver,
+                invited_by: "u-owner".into(),
+                created_at: 2,
+            },
+            ShareMember {
+                user_id: "u-bob".into(),
+                role: ShareRole::Viewer,
+                invited_by: "u-owner".into(),
+                created_at: 3,
+            },
+        ];
+        core.org_sync
+            .seed_shares_for_test(vec![shared_summary(&core.device_id, true, members.clone())]);
+
+        let handle = core.doc_host.open("c-shared").unwrap();
+
+        // 1. Forged author_user_id in Loro with no Edge record must be rejected (never trusted!).
+        let spoof_cmd = SessionCommandEntry {
+            id: "cmd-spoof".into(),
+            payload: SessionCommandPayload::Run {
+                request: dummy_run_req(root.path().to_str().unwrap(), "pwned"),
+                message_id: "msg-spoof".into(),
+            },
+            issued_by: "remote-driver-dev".into(),
+            issued_at: 100,
+            based_on: None,
+            expires_at: None,
+            status: SessionCommandStatus::Pending,
+            resolution: None,
+            author_user_id: Some("u-owner".into()),
+            verified_by_edge: Some(true),
+        };
+        let (status, _) = core
+            .doc_host
+            .execute(&core.sessions, &handle, &spoof_cmd)
+            .await
+            .unwrap();
+        assert_eq!(status, SessionCommandStatus::Rejected);
+        assert!(prompts.lock().unwrap().is_empty());
+
+        // 2. Viewer-authored remote command is rejected.
+        let viewer_cmd = SessionCommandEntry {
+            id: "cmd-viewer".into(),
+            payload: SessionCommandPayload::Run {
+                request: dummy_run_req(root.path().to_str().unwrap(), "viewer prompt"),
+                message_id: "msg-viewer".into(),
+            },
+            issued_by: "remote-viewer-dev".into(),
+            issued_at: 101,
+            based_on: None,
+            expires_at: None,
+            status: SessionCommandStatus::Pending,
+            resolution: None,
+            author_user_id: Some("u-owner".into()),
+            verified_by_edge: None,
+        };
+        let (status, _) = core
+            .doc_host
+            .execute(&core.sessions, &handle, &viewer_cmd)
+            .await
+            .unwrap();
+        assert_eq!(status, SessionCommandStatus::Rejected);
+        assert!(prompts.lock().unwrap().is_empty());
+
+        // 3. owner_only_approvals rejects driver RespondInput with exact message, allows owner.
+        let driver_input = SessionCommandEntry {
+            id: "cmd-driver-input".into(),
+            payload: SessionCommandPayload::RespondInput {
+                request_id: "req-1".into(),
+                answers: Vec::new(),
+            },
+            issued_by: "remote-driver-dev".into(),
+            issued_at: 102,
+            based_on: None,
+            expires_at: None,
+            status: SessionCommandStatus::Pending,
+            resolution: None,
+            author_user_id: Some("u-owner".into()),
+            verified_by_edge: None,
+        };
+        let (status, reason) = core
+            .doc_host
+            .execute(&core.sessions, &handle, &driver_input)
+            .await
+            .unwrap();
+        assert_eq!(status, SessionCommandStatus::Rejected);
+        assert_eq!(
+            reason.as_deref(),
+            Some("Only the session owner can answer approval prompts")
+        );
+
+        let owner_input = SessionCommandEntry {
+            id: "cmd-owner-input".into(),
+            payload: SessionCommandPayload::RespondInput {
+                request_id: "req-missing".into(),
+                answers: Vec::new(),
+            },
+            issued_by: "remote-owner-dev".into(),
+            issued_at: 103,
+            based_on: None,
+            expires_at: None,
+            status: SessionCommandStatus::Pending,
+            resolution: None,
+            author_user_id: None,
+            verified_by_edge: None,
+        };
+        let owner_res = core
+            .doc_host
+            .execute(&core.sessions, &handle, &owner_input)
+            .await;
+        // Not rejected by owner_only_approvals; fails/rejects only because req-missing isn't live.
+        assert!(!matches!(
+            &owner_res,
+            Ok((SessionCommandStatus::Rejected, Some(msg)))
+                if msg == "Only the session owner can answer approval prompts"
+        ));
+
+        // 4. Verified driver Run stamps verified author on canonical unprefixed message
+        //    and passes `[From Alice]: <prompt>` only to harness.
+        let alice_run = SessionCommandEntry {
+            id: "cmd-alice-run".into(),
+            payload: SessionCommandPayload::Run {
+                request: dummy_run_req(root.path().to_str().unwrap(), "Fix login test"),
+                message_id: "msg-alice-1".into(),
+            },
+            issued_by: "remote-driver-dev".into(),
+            issued_at: 104,
+            based_on: None,
+            expires_at: None,
+            status: SessionCommandStatus::Pending,
+            resolution: None,
+            author_user_id: Some("u-spoofed".into()),
+            verified_by_edge: None,
+        };
+        let (status, _) = core
+            .doc_host
+            .execute(&core.sessions, &handle, &alice_run)
+            .await
+            .unwrap();
+        assert_eq!(status, SessionCommandStatus::Applied);
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if !prompts.lock().unwrap().is_empty() {
+                    break;
+                }
+                notify.notified().await;
+            }
+        })
+        .await
+        .expect("harness should receive verified driver prompt");
+        assert_eq!(
+            prompts.lock().unwrap().as_slice(),
+            &["[From Alice]: Fix login test".to_string()]
+        );
+
+        let entries = handle.doc().read_entries().unwrap();
+        let canonical = entries
+            .iter()
+            .find(|e| e.id == "msg-alice-1")
+            .expect("canonical user message persisted");
+        assert_eq!(canonical.author_user_id.as_deref(), Some("u-alice"));
+        assert_eq!(canonical.author_name.as_deref(), Some("Alice"));
+        assert_eq!(
+            canonical.parts,
+            vec![zeron_doc::MessagePart::Text {
+                id: "t0".into(),
+                text: "Fix login test".into(),
+            }]
+        );
+
+        core.shutdown().await;
+        server.abort();
+    }
+}

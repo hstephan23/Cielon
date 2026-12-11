@@ -419,6 +419,8 @@ fn entry(id: &str, payload: SessionCommandPayload, issued_at: i64) -> SessionCom
         expires_at: None,
         status: SessionCommandStatus::Pending,
         resolution: None,
+        author_user_id: None,
+        verified_by_edge: None,
     }
 }
 
@@ -750,6 +752,8 @@ async fn a_row_on_a_machines_disk_waits_for_the_turn_the_kill_cut_off() {
         status: Some(MessageStatus::Complete),
         continuation_of: None,
         duration_ms: None,
+        author_user_id: None,
+        author_name: None,
     })
     .unwrap();
     doc.push_message(&zeron_doc::SessionMessageEntry {
@@ -764,6 +768,8 @@ async fn a_row_on_a_machines_disk_waits_for_the_turn_the_kill_cut_off() {
         status: Some(MessageStatus::Streaming),
         continuation_of: None,
         duration_ms: None,
+        author_user_id: None,
+        author_name: None,
     })
     .unwrap();
     doc.push_queued(&QueuedMessage::new("row-1", "and then this", "phone"))

@@ -36,6 +36,7 @@ for _, module in {
 end
 
 local seen_told: string? = nil
+local fork_modal_used = ui.shared("chat.fork_modal_used", false)
 
 return function(): Node
 	route.make()
@@ -562,6 +563,13 @@ return function(): Node
 			end),
 			boundary.screen(boundary.named("shell.boundary.screen.new_project"), "@app/screens/shell/add_project", function(AddProject): Node
 				return AddProject()
+			end),
+			ui.presence(function(): string?
+				return if fork_modal_used:get() then "fork" else nil
+			end, function(): Node
+				return boundary.screen(boundary.named("multiplayer.fork.modal_title"), "@app/screens/chat/fork_modal", function(ForkModal): Node
+					return ForkModal.Modal()
+				end)
 			end),
 		},
 	}

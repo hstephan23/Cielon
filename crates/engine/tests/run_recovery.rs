@@ -353,6 +353,8 @@ fn manufacture_crash(
         status: Some(status),
         continuation_of: None,
         duration_ms: None,
+        author_user_id: None,
+        author_name: None,
     };
     doc.push_message(&entry(
         "msg-user-1",

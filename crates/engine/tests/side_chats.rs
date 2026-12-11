@@ -64,6 +64,8 @@ fn message(id: &str, role: MessageRole, text: &str, status: MessageStatus) -> Se
         device_id: "device".into(),
         status: Some(status),
         continuation_of: None,
+        author_user_id: None,
+        author_name: None,
     }
 }
 

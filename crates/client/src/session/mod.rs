@@ -693,6 +693,8 @@ impl SessionCore {
             expires_at: Some(now + zeron_doc::command_ttl_ms(cloud)),
             status: SessionCommandStatus::Pending,
             resolution: None,
+            author_user_id: None,
+            verified_by_edge: None,
         };
         let id = entry.id.clone();
         self.write(|doc| doc.queue_command(&entry))?;
@@ -1001,6 +1003,8 @@ fn derive_pending(
                             status: Some(MessageStatus::Complete),
                             continuation_of: None,
                             duration_ms: None,
+                            author_user_id: None,
+                            author_name: None,
                         }),
                         echo: Some(LocalEcho {
                             state: pending.state,
@@ -1105,6 +1109,8 @@ fn refresh_setup_placeholder(st: &mut CoreState, machine: MachineWait) -> bool {
                 status: Some(MessageStatus::Streaming),
                 continuation_of: None,
                 duration_ms: None,
+                author_user_id: None,
+                author_name: None,
             }),
             echo: None,
             append: None,
@@ -1947,6 +1953,8 @@ mod setup_placeholder_tests {
                     status: Some(MessageStatus::Complete),
                     continuation_of: None,
                     duration_ms: None,
+                    author_user_id: None,
+                    author_name: None,
                 }),
                 echo: Some(LocalEcho { state: pending.state, sent_at_ms: 1_000 }),
                 append: None,
@@ -2031,6 +2039,8 @@ mod setup_placeholder_tests {
             expires_at: None,
             status: SessionCommandStatus::Pending,
             resolution: None,
+            author_user_id: None,
+            verified_by_edge: None,
         }];
         let late = 1_000 + crate::connectivity::UNDELIVERED_GRACE_MS + 1;
         derive_pending(&mut st, "phone", false, false, late);

@@ -77,6 +77,10 @@ pub struct SessionCommandEntry {
     pub status: SessionCommandStatus,
     #[serde(default)]
     pub resolution: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author_user_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verified_by_edge: Option<bool>,
 }
 
 impl SessionCommandEntry {
@@ -158,6 +162,8 @@ mod tests {
             expires_at: None,
             status: SessionCommandStatus::Pending,
             resolution: None,
+            author_user_id: None,
+            verified_by_edge: None,
         }
     }
 

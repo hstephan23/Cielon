@@ -481,6 +481,8 @@ fn queue_as_viewer(doc: &SessionDoc, id: &str, payload: SessionCommandPayload) {
         expires_at: None,
         status: SessionCommandStatus::Pending,
         resolution: None,
+        author_user_id: None,
+        verified_by_edge: None,
     })
     .expect("queue command");
 }
@@ -1215,6 +1217,8 @@ async fn recover_stale_journal_stamps_aborted_on_boot() {
             status: Some(MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            author_user_id: None,
+            author_name: None,
         })
         .unwrap();
         let mut writer = SegmentWriter::begin(&doc, "m-assist", device_id, 2).unwrap();
@@ -1323,6 +1327,8 @@ async fn recover_stale_journal_settles_chips_in_completed_local_entries() {
             status: Some(MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            author_user_id: None,
+            author_name: None,
         })
         .unwrap();
     }
@@ -1391,6 +1397,8 @@ async fn subagent_done_without_a_live_sink_updates_a_persisted_chip() {
             status: Some(MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            author_user_id: None,
+            author_name: None,
         })
         .unwrap();
     core.sessions
@@ -1700,6 +1708,8 @@ async fn closing_a_dead_runs_question_records_it_without_a_new_turn() {
             status: Some(MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            author_user_id: None,
+            author_name: None,
         })
         .unwrap();
     queue_as_viewer(

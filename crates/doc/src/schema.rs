@@ -40,6 +40,10 @@ pub struct SessionMessageEntry {
     pub continuation_of: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author_user_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author_name: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -642,6 +646,106 @@ impl SessionDoc {
         Ok(())
     }
 
+    pub fn forked_from(&self) -> Option<zeron_proto::ForkOrigin> {
+        let Some(loro::ValueOrContainer::Value(LoroValue::String(raw))) =
+            self.doc.get_map("meta").get("forkedFrom")
+        else {
+            return None;
+        };
+        serde_json::from_str(&raw).ok()
+    }
+
+    pub fn set_forked_from(&self, origin: &zeron_proto::ForkOrigin) -> Result<(), DocError> {
+        if self.forked_from().as_ref() != Some(origin) {
+            self.doc
+                .get_map("meta")
+                .insert("forkedFrom", serde_json::to_string(origin)?)?;
+            self.commit();
+        }
+        Ok(())
+    }
+
+    pub fn root_chat_id(&self) -> Option<String> {
+        match self.doc.get_map("meta").get("rootChatId") {
+            Some(loro::ValueOrContainer::Value(LoroValue::String(s))) => Some(s.to_string()),
+            _ => None,
+        }
+    }
+
+    pub fn set_root_chat_id(&self, root_chat_id: &str) -> Result<(), DocError> {
+        if self.root_chat_id().as_deref() != Some(root_chat_id) {
+            self.doc
+                .get_map("meta")
+                .insert("rootChatId", root_chat_id)?;
+            self.commit();
+        }
+        Ok(())
+    }
+
+    pub fn fork_handoff_summary(&self) -> Option<String> {
+        match self.doc.get_map("meta").get("forkHandoffSummary") {
+            Some(loro::ValueOrContainer::Value(LoroValue::String(s))) => Some(s.to_string()),
+            _ => None,
+        }
+    }
+
+    pub fn set_fork_handoff_summary(&self, summary: &str) -> Result<(), DocError> {
+        if self.fork_handoff_summary().as_deref() != Some(summary) {
+            self.doc
+                .get_map("meta")
+                .insert("forkHandoffSummary", summary)?;
+            self.commit();
+        }
+        Ok(())
+    }
+
+    pub fn clear_fork_handoff_summary(&self) -> Result<(), DocError> {
+        if self.fork_handoff_summary().is_some() {
+            self.doc.get_map("meta").delete("forkHandoffSummary")?;
+            self.commit();
+        }
+        Ok(())
+    }
+
+    pub fn write_user_message(
+        &self,
+        message_id: &str,
+        device_id: &str,
+        text: &str,
+        created_at: i64,
+    ) -> Result<(), DocError> {
+        self.write_user_message_with_author(message_id, device_id, text, created_at, None, None)
+    }
+
+    pub fn write_user_message_with_author(
+        &self,
+        message_id: &str,
+        device_id: &str,
+        text: &str,
+        created_at: i64,
+        author_user_id: Option<&str>,
+        author_name: Option<&str>,
+    ) -> Result<(), DocError> {
+        if self.read_entries_shared()?.iter().any(|e| e.id == message_id) {
+            return Ok(());
+        }
+        self.push_message(&SessionMessageEntry {
+            id: message_id.to_string(),
+            role: MessageRole::User,
+            parts: vec![MessagePart::Text {
+                id: "t0".into(),
+                text: text.to_string(),
+            }],
+            created_at,
+            device_id: device_id.to_string(),
+            status: Some(MessageStatus::Complete),
+            continuation_of: None,
+            duration_ms: None,
+            author_user_id: author_user_id.map(str::to_string),
+            author_name: author_name.map(str::to_string),
+        })
+    }
+
     pub fn provider_switched(&self) -> bool {
         matches!(
             self.doc.get_map("meta").get("providerSwitched"),
@@ -1083,6 +1187,12 @@ impl SessionDoc {
         if let Some(expires_at) = entry.expires_at {
             map.insert("expiresAt", expires_at)?;
         }
+        if let Some(author_user_id) = &entry.author_user_id {
+            map.insert("authorUserId", author_user_id.as_str())?;
+        }
+        if let Some(verified_by_edge) = entry.verified_by_edge {
+            map.insert("verifiedByEdge", verified_by_edge)?;
+        }
         map.insert(
             "status",
             serde_json::to_value(entry.status)?
@@ -1428,6 +1538,12 @@ fn write_entry_scalar_fields(map: &LoroMap, entry: &SessionMessageEntry) -> Resu
     if let Some(duration_ms) = entry.duration_ms {
         map.insert("durationMs", duration_ms)?;
     }
+    if let Some(author_user_id) = &entry.author_user_id {
+        map.insert("authorUserId", author_user_id.as_str())?;
+    }
+    if let Some(author_name) = &entry.author_name {
+        map.insert("authorName", author_name.as_str())?;
+    }
     Ok(())
 }
 
@@ -1574,6 +1690,10 @@ fn entry_from_json(v: serde_json::Value) -> Result<SessionMessageEntry, DocError
         continuation_of: Option<String>,
         #[serde(default)]
         duration_ms: Option<i64>,
+        #[serde(default)]
+        author_user_id: Option<String>,
+        #[serde(default)]
+        author_name: Option<String>,
     }
     match serde_json::from_value::<RawEntry>(v.clone()) {
         Ok(raw) => Ok(SessionMessageEntry {
@@ -1585,6 +1705,8 @@ fn entry_from_json(v: serde_json::Value) -> Result<SessionMessageEntry, DocError
             status: raw.status,
             continuation_of: raw.continuation_of,
             duration_ms: raw.duration_ms,
+            author_user_id: raw.author_user_id,
+            author_name: raw.author_name,
         }),
         Err(strict_err) => salvage_entry(v, strict_err),
     }
@@ -1640,6 +1762,8 @@ fn salvage_entry(
             .and_then(|s| serde_json::from_value(s.clone()).ok()),
         continuation_of: str_field("continuationOf"),
         duration_ms: obj.get("durationMs").and_then(|x| x.as_i64()),
+        author_user_id: str_field("authorUserId"),
+        author_name: str_field("authorName"),
     })
 }
 
@@ -1824,6 +1948,8 @@ impl<'a> SegmentWriter<'a> {
                 status: Some(MessageStatus::Streaming),
                 continuation_of: None,
                 duration_ms: None,
+                author_user_id: None,
+                author_name: None,
             },
         )?;
         map.insert_container("parts", LoroList::new())?;
@@ -2155,6 +2281,8 @@ mod tests {
             status: None,
             continuation_of: None,
             duration_ms: None,
+            author_user_id: None,
+            author_name: None,
         };
         for i in 0..200 {
             doc.push_message(&entry(&format!("row-{i}"))).unwrap();
@@ -2217,6 +2345,8 @@ mod tests {
             status: None,
             continuation_of: None,
             duration_ms: None,
+            author_user_id: None,
+            author_name: None,
         };
         let b = Arc::new(SessionDoc::init("b").unwrap());
         for i in 0..5 {
@@ -2262,6 +2392,8 @@ mod tests {
             status: None,
             continuation_of: None,
             duration_ms: None,
+            author_user_id: None,
+            author_name: None,
         };
         let shared: Arc<OnceLock<Arc<SessionDoc>>> = Arc::default();
         let update: Arc<Mutex<Option<Vec<u8>>>> = Arc::default();
@@ -2330,6 +2462,8 @@ mod tests {
             status: None,
             continuation_of: None,
             duration_ms: None,
+            author_user_id: None,
+            author_name: None,
         };
         let a = SessionDoc::init("moves").unwrap();
         for i in 0..20 {
@@ -2442,6 +2576,8 @@ mod tests {
             status: None,
             continuation_of: continuation_of.map(Into::into),
             duration_ms: None,
+            author_user_id: None,
+            author_name: None,
         };
         for i in 0..50 {
             doc.push_message(&entry(&format!("row-{i}"), None)).unwrap();
@@ -2492,6 +2628,8 @@ mod tests {
                 expires_at: None,
                 status: SessionCommandStatus::Pending,
                 resolution: None,
+                author_user_id: None,
+                verified_by_edge: None,
             })
             .unwrap();
             assert_eq!(check(&doc, "a command"), 0);
@@ -2523,6 +2661,8 @@ mod tests {
             device_id: "dev".into(),
             status: Some(MessageStatus::Complete),
             continuation_of: None,
+            author_user_id: None,
+            author_name: None,
         })
         .unwrap();
         let entries = doc.read_entries().unwrap();
@@ -2567,6 +2707,8 @@ mod tests {
             device_id: "dev".into(),
             status: Some(MessageStatus::Complete),
             continuation_of: None,
+            author_user_id: None,
+            author_name: None,
         })
         .unwrap();
         doc.mark_provider_switched().unwrap();
@@ -2593,6 +2735,8 @@ mod tests {
                 status: Some(MessageStatus::Complete),
                 continuation_of: (segment > 0).then(|| "segment-0".into()),
                 duration_ms: None,
+                author_user_id: None,
+                author_name: None,
             })
             .unwrap();
         }
@@ -2630,6 +2774,8 @@ mod tests {
                 status: Some(MessageStatus::Complete),
                 continuation_of: continuation_of.map(Into::into),
                 duration_ms: None,
+                author_user_id: None,
+                author_name: None,
             })
             .unwrap();
         };
@@ -2742,6 +2888,8 @@ mod tests {
             status: Some(MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            author_user_id: None,
+            author_name: None,
         }
     }
 
@@ -3004,6 +3152,8 @@ mod tests {
             status: Some(MessageStatus::Aborted),
             continuation_of: None,
             duration_ms: None,
+            author_user_id: None,
+            author_name: None,
         })
         .unwrap();
         let picked = vec![zeron_proto::UserInputAnswer {
@@ -3046,6 +3196,8 @@ mod tests {
             status: Some(MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            author_user_id: None,
+            author_name: None,
         })
         .unwrap();
         assert_eq!(doc.read_entries().unwrap()[0].parts[0], answered);
@@ -3476,6 +3628,8 @@ mod tests {
             status: Some(MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            author_user_id: None,
+            author_name: None,
         })
         .unwrap();
         let entries = doc.read_entries().unwrap();
@@ -3524,6 +3678,8 @@ mod tests {
             expires_at: None,
             status: SessionCommandStatus::Pending,
             resolution: None,
+            author_user_id: None,
+            verified_by_edge: None,
         };
         doc.queue_command(&entry).unwrap();
         doc.set_command_status("c1", SessionCommandStatus::Applied, None)
@@ -3635,5 +3791,79 @@ mod context_usage_tests {
         assert_eq!(rebuilt.context_usage(), host.context_usage());
         rebuilt.clear_context_usage().unwrap();
         assert_eq!(rebuilt.context_usage(), None);
+    }
+}
+
+#[cfg(test)]
+mod multiplayer_doc_m3_tests {
+    use super::*;
+
+    #[test]
+    fn message_and_command_author_fields_and_fork_meta_round_trip() {
+        let doc = SessionDoc::init("m3-doc").unwrap();
+        doc.write_user_message_with_author(
+            "m-1",
+            "dev-1",
+            "hello world",
+            1_000,
+            Some("user-alice"),
+            Some("Alice"),
+        )
+        .unwrap();
+        doc.queue_command(&SessionCommandEntry {
+            id: "cmd-1".into(),
+            payload: crate::commands::SessionCommandPayload::Steer {
+                prompt: "steer".into(),
+                message_id: Some("m-2".into()),
+            },
+            issued_by: "dev-2".into(),
+            issued_at: 1_500,
+            based_on: None,
+            expires_at: None,
+            status: SessionCommandStatus::Pending,
+            resolution: None,
+            author_user_id: Some("user-bob".into()),
+            verified_by_edge: Some(true),
+        })
+        .unwrap();
+        let origin = zeron_proto::ForkOrigin {
+            source_chat_id: "src-1".into(),
+            at_message_id: Some("m-1".into()),
+            forked_at_ms: 2_000,
+            forked_by_user_id: Some("user-alice".into()),
+        };
+        doc.set_forked_from(&origin).unwrap();
+        doc.set_root_chat_id("root-1").unwrap();
+        doc.set_fork_handoff_summary("Summary of prior chat").unwrap();
+
+        let replica = SessionDoc::from_doc(LoroDoc::new());
+        replica.doc().import(&doc.export_snapshot().unwrap()).unwrap();
+
+        let msgs = replica.read_entries().unwrap();
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(msgs[0].author_user_id.as_deref(), Some("user-alice"));
+        assert_eq!(msgs[0].author_name.as_deref(), Some("Alice"));
+
+        let cmds = replica.read_commands().unwrap();
+        assert_eq!(cmds.len(), 1);
+        assert_eq!(cmds[0].author_user_id.as_deref(), Some("user-bob"));
+        assert_eq!(cmds[0].verified_by_edge, Some(true));
+
+        assert_eq!(replica.forked_from().as_ref(), Some(&origin));
+        assert_eq!(replica.root_chat_id().as_deref(), Some("root-1"));
+        assert_eq!(
+            replica.fork_handoff_summary().as_deref(),
+            Some("Summary of prior chat")
+        );
+
+        let rebuilt = crate::rebuild_thin_doc(&replica).unwrap().doc;
+        assert_eq!(rebuilt.forked_from().as_ref(), Some(&origin));
+        assert_eq!(rebuilt.root_chat_id().as_deref(), Some("root-1"));
+        assert_eq!(
+            rebuilt.fork_handoff_summary().as_deref(),
+            Some("Summary of prior chat")
+        );
+        rebuilt.clear_fork_handoff_summary().unwrap();
+        assert_eq!(rebuilt.fork_handoff_summary(), None);
     }
 }

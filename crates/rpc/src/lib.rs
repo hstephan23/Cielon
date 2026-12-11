@@ -12,14 +12,21 @@ mod server;
 mod ws;
 
 pub use caller::{Caller, caller, with_caller};
-pub use client::{RpcClient, RpcSubscription, connect_ipc, connect_ipc_as_agent, connect_ws};
+pub use client::{
+    RpcClient, RpcSubscription, connect_ipc, connect_ipc_as_agent, connect_ipc_with_token_file,
+    connect_ws,
+};
 pub use device_room::{
     CallerProof, CallerProofFn, DeviceFrameHeader, DeviceLink, HostRelay, HostRelayConfig,
-    LinkCache, LinkCacheConfig, caller_proof_message,
-    NudgeHandler, PeerLiveness, PeerLivenessProbe, StaticToken, TokenError, TokenSource,
-    decode_device_frame, device_room_ws_url, encode_device_frame, is_liveness_probe,
+    LinkCache, LinkCacheConfig, NudgeHandler, PeerLiveness, PeerLivenessProbe, StaticToken,
+    TokenError, TokenSource, caller_proof_message, decode_device_frame, device_room_ws_url,
+    device_room_ws_url_for_org, device_room_ws_url_for_org_chat, encode_device_frame,
+    is_liveness_probe,
 };
-pub use server::{agent_service, serve_connection, serve_ws_listener, serve_ws_listener_scoped};
+pub use server::{
+    IpcActivity, agent_service, serve_connection, serve_ws_listener, serve_ws_listener_scoped,
+    serve_ws_listener_scoped_tracked,
+};
 
 pub mod methods {
     pub const VOICE_CAPABILITIES_V2: &str = "VoiceCapabilitiesV2";
@@ -108,6 +115,7 @@ pub mod methods {
     pub const ACCESS_TOKEN: &str = "AccessToken";
     pub const STEP_UP: &str = "StepUp";
     pub const DELETE_ACCOUNT: &str = "DeleteAccount";
+    pub const DELETE_ORG: &str = "DeleteOrg";
     pub const LIST_ORGS: &str = "ListOrgs";
     pub const CREATE_ORG: &str = "CreateOrg";
     pub const SELECT_ORG: &str = "SelectOrg";
@@ -306,6 +314,19 @@ pub mod methods {
     pub const CANCEL_MCP_AUTH: &str = "CancelMcpAuth";
     pub const DISCONNECT_MCP_AUTH: &str = "DisconnectMcpAuth";
     pub const REFRESH_MCP_SERVERS: &str = "RefreshMcpServers";
+    pub const WATCH_SHARED_CHATS: &str = "WatchSharedChats";
+    pub const GET_CHAT_SHARE: &str = "GetChatShare";
+    pub const UPDATE_CHAT_SHARE: &str = "UpdateChatShare";
+    pub const DELETE_CHAT_SHARE: &str = "DeleteChatShare";
+    pub const ADD_CHAT_SHARE_MEMBER: &str = "AddChatShareMember";
+    pub const REMOVE_CHAT_SHARE_MEMBER: &str = "RemoveChatShareMember";
+    pub const WATCH_CHAT_PRESENCE: &str = "WatchChatPresence";
+    pub const SET_CHAT_PRESENCE: &str = "SetChatPresence";
+    pub const WATCH_CHAT_COMMENTS: &str = "WatchChatComments";
+    pub const POST_CHAT_COMMENT: &str = "PostChatComment";
+    pub const EDIT_CHAT_COMMENT: &str = "EditChatComment";
+    pub const DELETE_CHAT_COMMENT: &str = "DeleteChatComment";
+    pub const FORK_CHAT: &str = "ForkChat";
 }
 
 pub fn local_only(method: &str) -> bool {
@@ -318,6 +339,7 @@ pub fn local_only(method: &str) -> bool {
             | methods::QUIT_CHECK
             | methods::APP_QUITTING
             | methods::DELETE_ACCOUNT
+            | methods::DELETE_ORG
             | methods::REVIEW_TEMPLATE
             | methods::NEW_PLUGIN
             | methods::SIGN_PLUGIN
@@ -465,6 +487,8 @@ pub enum RpcError {
     BadParams(String),
     #[error("capability error: {0}")]
     Capability(String),
+    #[error("permission denied: {0}")]
+    PermissionDenied(String),
     #[error("{0}")]
     Failed(String),
     #[error("transport: {0}")]
@@ -1032,6 +1056,7 @@ mod tests {
             methods::ACCESS_TOKEN,
             methods::STEP_UP,
             methods::DELETE_ACCOUNT,
+            methods::DELETE_ORG,
             methods::SIGN_IN,
             methods::COMPLETE_SIGN_IN,
             methods::SIGN_OUT,
@@ -1085,6 +1110,7 @@ mod tests {
         assert!(peer_refused(methods::REVIEW_TEMPLATE, &serde_json::json!({})));
         assert!(peer_refused(methods::SIGN_PLUGIN, &serde_json::json!({})));
         assert!(peer_refused(methods::DELETE_ACCOUNT, &serde_json::json!({})));
+        assert!(peer_refused(methods::DELETE_ORG, &serde_json::json!({})));
     }
 
     #[test]
@@ -1178,5 +1204,54 @@ mod tests {
         drop(items);
         let echoed = client.call("Echo", serde_json::json!(2)).await.unwrap();
         assert_eq!(echoed, serde_json::json!(2));
+    }
+
+    #[tokio::test]
+    async fn ipc_activity_tracks_full_clients_without_counting_agents() {
+        let dir = tempfile::tempdir().unwrap();
+        let tokens = ipc_auth::issue_tokens(dir.path()).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let activity = Arc::new(IpcActivity::default());
+        let server = tokio::spawn(serve_ws_listener_scoped_tracked(
+            listener,
+            Arc::new(TestService),
+            tokens.clone(),
+            Some(activity.clone()),
+        ));
+
+        assert_eq!(activity.active_clients(), 0);
+        let initial_epoch = activity.epoch();
+
+        let agent = connect_ipc_as_agent(port, Some(dir.path())).await.unwrap();
+        assert!(matches!(
+            agent.call(methods::LIST_PLUGINS, serde_json::json!({})).await,
+            Err(RpcError::UnknownMethod(ref method)) if method == methods::LIST_PLUGINS
+        ));
+        assert_eq!(activity.active_clients(), 0);
+
+        let full = connect_ipc_with_token_file(
+            port,
+            Some(&ipc_auth::token_path(dir.path())),
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            full.call("Echo", serde_json::json!(2)).await.unwrap(),
+            serde_json::json!(2)
+        );
+        assert_eq!(activity.active_clients(), 1);
+        assert!(activity.epoch() > initial_epoch);
+
+        drop(full);
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+        while activity.active_clients() != 0 {
+            assert!(tokio::time::Instant::now() < deadline);
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+
+        drop(agent);
+        server.abort();
     }
 }

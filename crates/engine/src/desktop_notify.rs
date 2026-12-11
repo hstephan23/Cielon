@@ -284,6 +284,7 @@ struct Notifier {
     settling: HashMap<String, (String, chrono::DateTime<chrono::Utc>)>,
     connectivity: ConnectivityNotificationState,
     updates_seen: HashSet<String>,
+    seen_org_notifications: HashSet<String>,
 }
 
 impl Notifier {
@@ -297,7 +298,68 @@ impl Notifier {
             settling: HashMap::new(),
             connectivity: ConnectivityNotificationState::default(),
             updates_seen: HashSet::new(),
+            seen_org_notifications: HashSet::new(),
         }
+    }
+
+    fn org_notification(
+        &mut self,
+        notif: &zeron_proto::OrgNotification,
+        current_user_id: Option<&str>,
+    ) {
+        if current_user_id.is_some_and(|me| !me.is_empty() && notif.actor_user_id == me)
+            || (!notif.recipient_user_id.is_empty()
+                && notif.actor_user_id == notif.recipient_user_id)
+        {
+            return;
+        }
+        if notif.read_at.is_some() {
+            return;
+        }
+        if !self.seen_org_notifications.insert(notif.id.clone()) {
+            return;
+        }
+        let (title, body) = match notif.kind.as_str() {
+            "share_invited" => {
+                let chat_title = notif
+                    .payload
+                    .get("title")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let role = notif
+                    .payload
+                    .get("role")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let body = match (chat_title, role) {
+                    (Some(t), Some(r)) => format!("{t} ({r})"),
+                    (Some(t), None) => t.to_string(),
+                    (None, Some(r)) => format!("Invited as {r}"),
+                    (None, None) => "You were invited to a shared session".to_string(),
+                };
+                ("Shared session invite", body)
+            }
+            "mention" => {
+                let preview = notif
+                    .payload
+                    .get("bodyPreview")
+                    .or_else(|| notif.payload.get("body"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let body = preview
+                    .unwrap_or("Someone @mentioned you in a shared session")
+                    .to_string();
+                ("Mentioned in session", body)
+            }
+            _ => return,
+        };
+        if self.allowed().is_none() {
+            return;
+        }
+        (self.post)(title, &body, notif.chat_id.as_deref());
     }
 
     fn allowed(&self) -> Option<Prefs> {
@@ -440,6 +502,8 @@ pub(crate) fn spawn(core: &crate::EngineCore, data_dir: PathBuf) -> tokio::task:
     let mut chats = core.workspace.watch_chats();
     let mut connectivity = core.doc_host.watch_connectivity();
     let mut updates = core.harness_updates.watch();
+    let org_sync = core.org_sync.clone();
+    let mut org_notifications = Some(org_sync.subscribe_notifications());
     let mut notifier = Notifier::new(
         data_dir,
         core.device_id.clone(),
@@ -478,6 +542,25 @@ pub(crate) fn spawn(core: &crate::EngineCore, data_dir: PathBuf) -> tokio::task:
                     if changed.is_err() { break; }
                     updates.borrow_and_update();
                     updates_due.get_or_insert(tokio::time::Instant::now() + UPDATE_DEBOUNCE);
+                }
+                result = async {
+                    match org_notifications.as_mut() {
+                        Some(rx) => Some(rx.recv().await),
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    match result {
+                        Some(Ok(notif)) => {
+                            notifier.org_notification(
+                                &notif,
+                                org_sync.current_user_id().as_deref(),
+                            );
+                        }
+                        Some(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => {}
+                        Some(Err(tokio::sync::broadcast::error::RecvError::Closed)) | None => {
+                            org_notifications = None;
+                        }
+                    }
                 }
                 _ = async {
                     match settles_at {
@@ -717,6 +800,89 @@ mod tests {
                 agent_updates: true
             }
         );
+    }
+
+    #[test]
+    fn org_notifications_notify_once_and_ignore_self_authored() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut notifier, posted, focus) = notifier(dir.path());
+        let mk_notif = |id: &str, kind: &str, actor: &str, chat_id: Option<&str>, payload| {
+            zeron_proto::OrgNotification {
+                id: id.into(),
+                recipient_user_id: "user-me".into(),
+                kind: kind.into(),
+                chat_id: chat_id.map(str::to_string),
+                actor_user_id: actor.into(),
+                payload,
+                created_at: 1000,
+                read_at: None,
+            }
+        };
+
+        // 1. Self-authored notifications are ignored even when actor != recipient or equal.
+        let self_notif = mk_notif(
+            "n-self",
+            "mention",
+            "user-me",
+            Some("chat-1"),
+            serde_json::json!({ "bodyPreview": "hello" }),
+        );
+        notifier.org_notification(&self_notif, Some("user-me"));
+        assert!(posted.lock().unwrap().is_empty());
+
+        // 2. share_invited fires a notification and deduplicates by id.
+        let invite = mk_notif(
+            "n-inv-1",
+            "share_invited",
+            "user-alice",
+            Some("chat-shared"),
+            serde_json::json!({ "title": "Auth refactor", "role": "driver" }),
+        );
+        notifier.org_notification(&invite, Some("user-me"));
+        notifier.org_notification(&invite, Some("user-me"));
+        {
+            let items = posted.lock().unwrap();
+            assert_eq!(items.len(), 1);
+            assert_eq!(items[0].0, "Shared session invite");
+            assert_eq!(items[0].1, "Auth refactor (driver)");
+            assert_eq!(items[0].2.as_deref(), Some("chat-shared"));
+        }
+
+        // 3. mention fires with bodyPreview.
+        let mention = mk_notif(
+            "n-men-1",
+            "mention",
+            "user-bob",
+            Some("chat-shared"),
+            serde_json::json!({ "commentId": "c-1", "bodyPreview": "@me check this diff" }),
+        );
+        notifier.org_notification(&mention, Some("user-me"));
+        {
+            let items = posted.lock().unwrap();
+            assert_eq!(items.len(), 2);
+            assert_eq!(items[1].0, "Mentioned in session");
+            assert_eq!(items[1].1, "@me check this diff");
+            assert_eq!(items[1].2.as_deref(), Some("chat-shared"));
+        }
+
+        // 4. Already-read and background-focused notifications are suppressed (still deduped).
+        let already_read = zeron_proto::OrgNotification {
+            read_at: Some(2000),
+            ..mk_notif("n-read", "mention", "user-bob", Some("c"), serde_json::json!({}))
+        };
+        notifier.org_notification(&already_read, Some("user-me"));
+        focus.set("window", true);
+        let while_focused = mk_notif(
+            "n-focused",
+            "share_invited",
+            "user-bob",
+            Some("chat-2"),
+            serde_json::json!({ "title": "Quiet" }),
+        );
+        notifier.org_notification(&while_focused, Some("user-me"));
+        focus.set("window", false);
+        notifier.org_notification(&while_focused, Some("user-me"));
+        assert_eq!(posted.lock().unwrap().len(), 2);
     }
 
     type Posted = Arc<Mutex<Vec<(String, String, Option<String>)>>>;

@@ -1,4 +1,4 @@
-import { AUTH_USER_HEADER, type Env } from "./env";
+import { AUTH_USER_HEADER, PREVIEW_CHAT_ID_HEADER, USER_ID_HEADER, type Env } from "./env";
 import { isPurged, PURGE_PATH, purgedResponse, wipeRoom } from "./room-purge";
 
 const ID = /^[A-Za-z0-9_-]{1,128}$/;
@@ -13,6 +13,8 @@ type Attachment = {
   messages: number;
   publisher?: boolean;
   peers?: string[];
+  chatId?: string;
+  userId?: string;
 };
 
 export const PREVIEW_PUBLISHER_HEADER = "x-zeron-preview-publisher";
@@ -62,7 +64,8 @@ export class PreviewRoom {
     state.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
   }
   async fetch(request: Request): Promise<Response> {
-    if (!request.headers.get(AUTH_USER_HEADER)) return new Response("Unauthorized", { status: 401 });
+    const headerUserId = request.headers.get(USER_ID_HEADER) ?? request.headers.get(AUTH_USER_HEADER);
+    if (!headerUserId) return new Response("Unauthorized", { status: 401 });
     const path = new URL(request.url).pathname;
     if (isPurged(this.state.storage.sql)) return path === PURGE_PATH ? Response.json({ ok: true }) : purgedResponse();
     if (path === PURGE_PATH && request.method === "POST") {
@@ -70,19 +73,72 @@ export class PreviewRoom {
       await wipeRoom(this.state);
       return Response.json({ ok: true });
     }
+    if (path === "/revoke-peer" && request.method === "POST") {
+      const body = (await request.json().catch(() => null)) as {
+        userId?: unknown;
+        excludeUserIds?: unknown;
+      } | null;
+      const targetUserId = typeof body?.userId === "string" && body.userId.length > 0 ? body.userId : undefined;
+      const exclude = new Set(
+        Array.isArray(body?.excludeUserIds)
+          ? body.excludeUserIds.filter((id): id is string => typeof id === "string")
+          : []
+      );
+      let closed = 0;
+      const seen = new Set<WebSocket>();
+      const candidates = targetUserId
+        ? this.state.getWebSockets(`peer-user:${targetUserId}`)
+        : this.state.getWebSockets();
+      for (const ws of candidates) {
+        seen.add(ws);
+        const info = this.info(ws);
+        if (targetUserId && info?.userId !== targetUserId) continue;
+        if (!targetUserId && info?.userId && exclude.has(info.userId)) continue;
+        await this.remove(ws);
+        try {
+          ws.close(4403, "access_revoked");
+          closed += 1;
+        } catch {
+        }
+      }
+      if (targetUserId) {
+        for (const ws of this.state.getWebSockets()) {
+          if (seen.has(ws)) continue;
+          const info = this.info(ws);
+          if (info?.userId === targetUserId) {
+            await this.remove(ws);
+            try {
+              ws.close(4403, "access_revoked");
+              closed += 1;
+            } catch {
+            }
+          }
+        }
+      }
+      return Response.json({ closed });
+    }
     if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") return new Response("Expected WebSocket", { status: 426 });
     const device = new URL(request.url).searchParams.get("device") ?? "";
     if (!ID.test(device)) return new Response("Invalid device", { status: 400 });
-    const existing = this.sockets().find(ws => this.info(ws).device === device);
+    const scopedChatId = request.headers.get(PREVIEW_CHAT_ID_HEADER) ?? undefined;
+    const publisher = request.headers.get(PREVIEW_PUBLISHER_HEADER) === "1";
+    const existing = this.sockets().find(
+      ws => this.info(ws).device === device && (!scopedChatId || this.info(ws).userId === headerUserId)
+    );
     const signIn = request.headers.get(PREVIEW_SIGN_IN_HEADER) === "1";
     if (!previewAdmits(this.sockets().length, !!existing, signIn)) return new Response("Device limit reached", { status: 429 });
     if (existing) { existing.serializeAttachment({ ...this.info(existing), device: "" }); existing.close(1000, "Device reconnected"); }
-    this.state.storage.sql.exec("DELETE FROM preview_catalog WHERE device = ?", device);
+    if (!scopedChatId || publisher) {
+      this.state.storage.sql.exec("DELETE FROM preview_catalog WHERE device = ?", device);
+    }
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
-    this.state.acceptWebSocket(server);
+    const tags: string[] = [];
+    if (scopedChatId && !publisher) {
+      tags.push(`peer-user:${headerUserId}`);
+    }
+    this.state.acceptWebSocket(server, tags);
     const now = Date.now();
-    const publisher = request.headers.get(PREVIEW_PUBLISHER_HEADER) === "1";
     server.serializeAttachment({
       device,
       connection: crypto.randomUUID(),
@@ -90,12 +146,20 @@ export class PreviewRoom {
       lastSeen: now,
       budgetAt: now,
       messages: 0,
-      ...(publisher ? { publisher, peers: [] } : {})
+      ...(publisher ? { publisher, peers: [] } : {}),
+      ...(scopedChatId ? { chatId: scopedChatId, userId: headerUserId } : {})
     } satisfies Attachment);
-    this.broadcast({ type: "catalog", device, services: [] }, server);
+    if (!scopedChatId || publisher) {
+      this.broadcast({ type: "catalog", device, services: [] }, server);
+    }
     for (const other of publisher ? [] : this.sockets()) {
       const peer = this.info(other).device;
-      if (peer && peer !== device) this.send(server, { type: "catalog", device: peer, services: this.catalog(peer) });
+      if (peer && peer !== device) {
+        const services = scopedChatId
+          ? this.catalog(peer).filter(s => s.chatId === scopedChatId)
+          : this.catalog(peer);
+        this.send(server, { type: "catalog", device: peer, services });
+      }
     }
     await this.state.storage.setAlarm(now + 30000);
     return new Response(null, { status: 101, webSocket: client });
@@ -112,8 +176,15 @@ export class PreviewRoom {
     try { value = JSON.parse(message); } catch { ws.close(1008, "Invalid signaling JSON"); return; }
     if (!value || typeof value !== "object") { ws.close(1008, "Invalid signaling message"); return; }
     if (value.type === "catalog") {
-      const services = previewCatalog(value.services, info.device);
-      if (!services) { ws.close(1008, "Invalid preview catalog"); return; }
+      if (info.chatId && !info.publisher) {
+        ws.close(1008, "Only the session owner may publish previews");
+        return;
+      }
+      const rawServices = previewCatalog(value.services, info.device);
+      if (!rawServices) { ws.close(1008, "Invalid preview catalog"); return; }
+      const services = info.chatId
+        ? rawServices.filter(s => s.chatId === info.chatId)
+        : rawServices;
       this.state.storage.sql.exec("INSERT OR REPLACE INTO preview_catalog(device, services) VALUES (?, ?)", info.device, JSON.stringify(services));
       this.broadcast({ type: "catalog", device: info.device, services }, ws);
     } else if (value.type === "signal" && typeof value.to === "string" && ID.test(value.to) && value.to !== info.device) {

@@ -221,6 +221,8 @@ mod tests {
             device_id: "dev-a".into(),
             status: Some(MessageStatus::Complete),
             continuation_of: None,
+            author_user_id: None,
+            author_name: None,
         }
     }
 

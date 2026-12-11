@@ -21,7 +21,8 @@ import {
   notificationFor,
   parsePrefs,
   type Category,
-  type PushPrefs
+  type PushPrefs,
+  type SharePushKind
 } from "./push-notify";
 
 const RUNNER_FULL_TRIES = 3;
@@ -91,7 +92,7 @@ interface Notification {
 interface PushLogEntry {
   at: number;
   chatId: string;
-  category: Category;
+  category: Category | SharePushKind;
   device: string;
   result: string;
 }
@@ -452,6 +453,50 @@ export class RegistryRoom implements DurableObject {
         );
         return json({ ok: true });
       }
+    }
+
+    if (url.pathname === "/push-notify" && request.method === "POST") {
+      const config = apnsConfig(this.env);
+      if (!config) return json({ sent: 0, configured: false });
+      let body: { chatId?: unknown; category?: unknown; collapseId?: unknown; payload?: unknown };
+      try {
+        body = (await request.json()) as {
+          chatId?: unknown;
+          category?: unknown;
+          collapseId?: unknown;
+          payload?: unknown;
+        };
+      } catch {
+        return json({ error: "bad_request" }, 400);
+      }
+      const chatId = typeof body.chatId === "string" ? body.chatId : "";
+      const category: SharePushKind = body.category === "mention" ? "mention" : "share_invited";
+      const collapseId = typeof body.collapseId === "string" && body.collapseId.length > 0 ? body.collapseId : chatId || "share";
+      const targets = this.pushTargets();
+      if (targets.length === 0 || body.payload === undefined) {
+        return json({ sent: 0, configured: true, targets: targets.length });
+      }
+      const now = Date.now();
+      const log: PushLogEntry[] = [];
+      let sent = 0;
+      await Promise.allSettled(
+        targets.map(async (target) => {
+          const entry: PushLogEntry = { at: now, chatId, category, device: target.device, result: "pending" };
+          log.push(entry);
+          try {
+            const r = await sendApns(config, target.environment, target.token, body.payload, collapseId);
+            entry.result = r.reason ? `${r.status} ${r.reason}` : String(r.status);
+            if (r.status >= 200 && r.status < 300) sent += 1;
+            if (isDeadToken(r)) {
+              this.sql.exec("DELETE FROM push_targets WHERE device = ? AND token = ?", target.device, target.token);
+            }
+          } catch (err) {
+            entry.result = `error ${(err as Error).message}`;
+          }
+        })
+      );
+      this.appendPushLog(log);
+      return json({ sent, configured: true, targets: targets.length });
     }
 
     if (url.pathname === "/rows" && request.method === "GET") {

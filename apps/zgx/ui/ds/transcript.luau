@@ -1,5 +1,6 @@
 local opened_at = 0
 local Icon = require("@self/icon")
+local Avatar = require("@self/avatar")
 local Markdown = require("@self/markdown")
 local UserMessage = require("@self/user_message")
 local Lightbox = require("@self/lightbox")
@@ -43,6 +44,8 @@ export type Message = {
 	from_mark: Mark.Name?,
 	to_mark: Mark.Name?,
 	sender: { chat: string, title: string }?,
+	author_user_id: string?,
+	author_name: string?,
 }
 
 export type Props = {
@@ -410,6 +413,50 @@ local function sender_line(m: Message, props: Props): Node
 		end
 		return ui.row { w_full = true, justify = "end", ui.row(line) }
 	end, { w_full = true, pb = ui.raw(6, "Zeron's USER_CAPTION_GAP") })
+end
+
+local function author_line(row: State<Message>): Node
+	return ui.presence(function(): string?
+		local now = row:get()
+		if now.sender ~= nil or now.author_name == nil or now.author_name == "" then
+			return nil
+		end
+		return `{now.author_user_id or ""}:{now.author_name}`
+	end, function(): Node
+		local now = row:peek()
+		local name = now.author_name or ""
+		local seed = if now.author_user_id and now.author_user_id ~= "" then now.author_user_id else name
+		return ui.row {
+			w_full = true,
+			justify = "end",
+			pb = "$space.1",
+			selectable = false,
+			ui.row {
+				class = "message-author",
+				role = "group",
+				label = locale.t("multiplayer.author.sent_by", { name = name }),
+				items = "center",
+				gap = "$space.1",
+				px = "$space.2",
+				py = "$zeron.space.hair",
+				max_w = "80%",
+				rounded = "$radius.full",
+				bg = "$zeron.secondary.bg",
+				border = 1,
+				border_color = "$border.subtle",
+				Avatar { seed = seed, size = 14, label = name },
+				ui.text {
+					name,
+					literal = true,
+					truncate = true,
+					text_size = "$font.size.xs",
+					line_height = "$font.line.xs",
+					weight = "$font.weight.medium",
+					color = "$text.secondary",
+				},
+			},
+		}
+	end)
 end
 
 local function seed_of(id: string): number
@@ -2224,7 +2271,7 @@ local function Transcript(props: Props): Node
 						class = "message message-user",
 						provide = { message = m.id },
 						w_full = true,
-						if m.sender then sender_line(m, props) else nil,
+						if m.sender then sender_line(m, props) else author_line(state),
 						UserMessage {
 							id = m.id,
 							text = m.text,

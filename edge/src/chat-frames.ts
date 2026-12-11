@@ -23,7 +23,14 @@ export const FRAME = {
   queueReq: 0x12,
   queueDone: 0x13,
   delivered: 0x14,
-  legacyPeer: 0x15
+  legacyPeer: 0x15,
+
+  commentPost: 0x16,
+  commentEvent: 0x17,
+  commentsSync: 0x18,
+
+  driverCmd: 0x19,
+  driverCmdBroadcast: 0x1a
 } as const;
 
 export const RELAY_FRAME_TYPES: ReadonlySet<number> = new Set([

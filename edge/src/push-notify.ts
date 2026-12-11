@@ -64,6 +64,8 @@ export const parsePrefs = (raw: unknown): PushPrefs => {
   };
 };
 
+export type SharePushKind = "share_invited" | "mention";
+
 export const apnsPayload = (chatId: string, title: string, category: Category) => ({
   aps: {
     alert: { title, body: bodyFor(category) },
@@ -73,3 +75,33 @@ export const apnsPayload = (chatId: string, title: string, category: Category) =
   chatId,
   category
 });
+
+export const apnsSharePayload = (
+  chatId: string,
+  kind: SharePushKind,
+  opts?: {
+    readonly title?: string;
+    readonly actorUserId?: string;
+    readonly role?: string;
+    readonly bodyPreview?: string;
+  }
+) => {
+  const chatTitle = opts?.title?.trim() || "Shared session";
+  const title = kind === "mention" ? `Mentioned in ${chatTitle}` : chatTitle;
+  const body =
+    kind === "mention"
+      ? opts?.bodyPreview?.trim() || "Mentioned you in Team Notes"
+      : opts?.role
+        ? `Invited you as ${opts.role}`
+        : "Shared a session with you";
+  return {
+    aps: {
+      alert: { title, body },
+      sound: "default",
+      "thread-id": chatId
+    },
+    chatId,
+    category: kind,
+    ...(opts?.actorUserId ? { actorUserId: opts.actorUserId } : {})
+  };
+};

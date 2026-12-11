@@ -951,7 +951,9 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
     let v = view.clone();
     host.action("chat.open", move |id| {
         let id = text(&id);
-        v.open_chat((!id.is_empty()).then_some(id));
+        let id = (!id.is_empty()).then_some(id);
+        crate::multiplayer::on_chat_open(id.as_deref());
+        v.open_chat(id);
     });
     let lanes: Rc<RefCell<HashMap<String, Rc<View>>>> = Rc::default();
     {
@@ -1074,7 +1076,11 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
         } }
     });
     host.async_action("chat.interrupt", move |id| async move {
-        command(&text(&id), json!({ "kind": "interrupt" })).await?;
+        let id = text(&id);
+        if is_read_only_share(&id) {
+            return Err("forbidden".to_string());
+        }
+        command(&id, json!({ "kind": "interrupt" })).await?;
         Ok(Value::Nil)
     });
     host.async_action("chat.stop_task", move |args| async move { stop_task(args).await.map_err(String::from) });
@@ -1510,6 +1516,13 @@ impl Chats {
             view.publish_session();
         }
     }
+}
+
+pub(crate) fn refresh_sessions() {
+    CHATS.with(|c| c.publish_views());
+}
+
+impl Chats {
 
     fn advance_connect_turn(&self) -> u64 {
         let conn = self.connect_turn.get().wrapping_add(1);
@@ -3266,7 +3279,11 @@ impl View {
         self.follow_held(&held);
         self.publish_messages();
         self.publish_session();
-        if let Some(id) = self.open_id().filter(|id| chats.marks_seen(id)) {
+        let open_id = self.open_id();
+        crate::multiplayer::on_chat_open(open_id.as_deref());
+        if let Some(id) = open_id
+            .filter(|id| chats.marks_seen(id) && !crate::multiplayer::share_for(id).is_some_and(|s| s.role == "viewer" || s.frozen))
+        {
             engine::get().spawn(async move {
                 let _ = engine::get().call("Mutate", json!({ "op": "markChatSeen", "chatId": id })).await;
             });
@@ -3756,7 +3773,10 @@ impl View {
         let chats = CHATS.with(Rc::clone);
         let id = req.field("session").map(text).filter(|s| !s.is_empty()).ok_or("missing")?;
         let fresh = req.field("fresh").is_some_and(Value::truthy);
-        let chat = chats.chat(&id).unwrap_or(Json::Null);
+        if is_read_only_share(&id) {
+            return Err("forbidden");
+        }
+        let chat = chat_or_share(&chats, &id).unwrap_or(Json::Null);
         if chat.is_null() && !fresh {
             return Err("missing");
         }
@@ -4116,6 +4136,9 @@ impl View {
 
     async fn respond(self: &Rc<Self>, args: Value) -> Result<(), Outcome> {
         let id = args.field("id").map(text).unwrap_or_default();
+        if is_read_only_share(&id) {
+            return Err("forbidden");
+        }
         let request = args.field("request").map(text).unwrap_or_default();
         let decision = args.field("decision").map(text).unwrap_or_default();
         let questions = {
@@ -4213,8 +4236,11 @@ impl View {
     async fn begin_edit(self: &Rc<Self>, args: Value) -> Result<Value, Outcome> {
         let chats = CHATS.with(Rc::clone);
         let id = args.field("id").map(text).unwrap_or_default();
+        if is_read_only_share(&id) {
+            return Err("forbidden");
+        }
         let item = args.field("item").map(text).unwrap_or_default();
-        let chat = chats.chat(&id).ok_or("missing")?;
+        let chat = chat_or_share(&chats, &id).ok_or("missing")?;
         let mut params = json!({
             "chatId": id,
             "id": item,
@@ -4295,6 +4321,9 @@ impl View {
     async fn finish_edit(self: &Rc<Self>, args: Value) -> Result<(), Outcome> {
         let chats = CHATS.with(Rc::clone);
         let id = args.field("id").map(text).unwrap_or_default();
+        if is_read_only_share(&id) {
+            return Err("forbidden");
+        }
         let action = args.field("action").map(text).unwrap_or_else(|| "cancel".into());
         let lease = self
             .open
@@ -4304,7 +4333,7 @@ impl View {
             .and_then(|o| o.editing.take())
             .ok_or("missing")?;
         self.publish_session();
-        let chat = chats.chat(&id).ok_or("missing")?;
+        let chat = chat_or_share(&chats, &id).ok_or("missing")?;
         let mut params = json!({
             "chatId": id,
             "id": lease.item,
@@ -4349,8 +4378,11 @@ impl View {
     async fn queue_op(self: &Rc<Self>, args: Value) -> Result<(), Outcome> {
         let chats = CHATS.with(Rc::clone);
         let id = args.field("id").map(text).unwrap_or_default();
+        if is_read_only_share(&id) {
+            return Err("forbidden");
+        }
         let item = args.field("item").map(text).unwrap_or_default();
-        let chat = chats.chat(&id).ok_or("missing")?;
+        let chat = chat_or_share(&chats, &id).ok_or("missing")?;
         let mut params = json!({ "chatId": id, "id": item });
         let target = chats.target(&chat);
         let routed = |mut p: Json| {
@@ -5913,6 +5945,12 @@ pub(crate) fn message(entry: &Json, model: Option<&str>) -> Option<Value> {
                 }
             }
             let created = entry["createdAt"].as_f64().unwrap_or(0.) / 1000.;
+            let opt_str = |key: &str| {
+                entry[key]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .map_or(Value::Nil, Value::from)
+            };
             Some(Value::record([
                 ("id", Value::from(id)),
                 ("role", Value::from("user")),
@@ -5921,6 +5959,8 @@ pub(crate) fn message(entry: &Json, model: Option<&str>) -> Option<Value> {
                 ("at", stamp(created as i64).map_or(Value::Nil, |at| Value::from(at.as_str()))),
                 ("copy", copy_value(&words)),
                 ("sender", sender),
+                ("author_user_id", opt_str("authorUserId")),
+                ("author_name", opt_str("authorName")),
             ]))
         }
         "assistant" => {
@@ -6999,18 +7039,49 @@ fn chat_offline(no_connection: bool, unreachable: bool) -> bool {
     no_connection && unreachable
 }
 
+fn is_read_only_share(id: &str) -> bool {
+    crate::multiplayer::share_for(id).is_some_and(|s| s.role == "viewer" || s.frozen)
+}
+
+fn chat_or_share(chats: &Chats, id: &str) -> Option<Json> {
+    chats.chat(id).or_else(|| {
+        crate::multiplayer::share_for(id).map(|share| {
+            json!({
+                "id": share.chat_id,
+                "deviceId": share.host_device_id,
+                "spaceId": share.space_id,
+                "branch": share.branch,
+                "title": share.title,
+                "cloud": share.host_kind != "local",
+                "cloudKind": share.host_kind,
+            })
+        })
+    })
+}
+
 fn session_value(chats: &Chats, open: &Open, offline: bool) -> Value {
     let chat = chats.chat(&open.id);
-    let state = if open.heard && (chat.is_some() || !open.entries.is_empty() || !chats.chats_heard.get()) {
+    let share = crate::multiplayer::share_for(&open.id);
+    let state = if open.heard && (chat.is_some() || share.is_some() || !open.entries.is_empty() || !chats.chats_heard.get()) {
         "ready"
-    } else if chats.chats_heard.get() && chat.is_none() {
+    } else if chats.chats_heard.get() && chat.is_none() && share.is_none() {
         "missing"
     } else if offline {
         "offline"
     } else {
         "loading"
     };
-    let chat = chat.unwrap_or(Json::Null);
+    let chat = chat.unwrap_or_else(|| match &share {
+        Some(share) => json!({
+            "id": share.chat_id,
+            "title": share.title,
+            "spaceId": share.space_id,
+            "deviceId": share.host_device_id,
+            "branch": share.branch,
+            "cloud": share.host_kind != "local",
+        }),
+        None => Json::Null,
+    });
     let config = &chats.shown_config(&open.id, &chat);
     let s = |j: &Json| j.as_str().map(Value::from).unwrap_or(Value::Nil);
     let harness = config["harness"].as_str().unwrap_or("claude-code");
@@ -7085,9 +7156,18 @@ fn session_value(chats: &Chats, open: &Open, offline: bool) -> Value {
         ("queue", Value::List(queue.into())),
         ("waiting", waiting_value(&open.waiting)),
         ("cloud", Value::Bool(chat["cloud"].as_bool() == Some(true))),
+        ("shared", Value::Bool(share.is_some())),
+        ("role", Value::from(share.as_ref().map_or("owner", |s| s.role.as_str()))),
+        ("frozen", Value::Bool(share.as_ref().is_some_and(|s| s.frozen))),
         ("todos", todos(open)),
         ("tasks", Value::List(tasks.into())),
     ];
+    if let Some(owner_user_id) = share.as_ref().map(|s| s.owner_user_id.as_str()).filter(|s| !s.is_empty()) {
+        fields.push(("owner_user_id", Value::from(owner_user_id)));
+    }
+    if let Some(host_kind) = share.as_ref().map(|s| s.host_kind.as_str()).filter(|s| !s.is_empty()) {
+        fields.push(("host_kind", Value::from(host_kind)));
+    }
     if let Some(branch) = chat["branch"].as_str() {
         fields.push(("branch", Value::from(branch)));
     }
@@ -10298,5 +10378,48 @@ mod approval_parts_tests {
         );
         let words = "Grok wants to modify a.rs. Allow it?";
         assert_eq!(approval_parts(words, None), (None, Some(words.to_owned())));
+    }
+}
+
+#[cfg(test)]
+mod author_attribution_tests {
+    use super::{Value, message, text};
+    use serde_json::json;
+
+    #[test]
+    fn user_message_serializes_author_attribution_for_coauthored_and_legacy_entries() {
+        let legacy = json!({
+            "id": "u_legacy",
+            "role": "user",
+            "createdAt": 1760000000000_i64,
+            "parts": [{ "id": "p1", "kind": "text", "text": "Hello" }]
+        });
+        let legacy_val = message(&legacy, None).expect("legacy user message");
+        assert_eq!(legacy_val.field("author_user_id"), Some(&Value::Nil));
+        assert_eq!(legacy_val.field("author_name"), Some(&Value::Nil));
+
+        let empty_author = json!({
+            "id": "u_empty",
+            "role": "user",
+            "createdAt": 1760000000000_i64,
+            "authorUserId": "",
+            "authorName": "   ",
+            "parts": [{ "id": "p1", "kind": "text", "text": "Empty" }]
+        });
+        let empty_val = message(&empty_author, None).expect("empty author user message");
+        assert_eq!(empty_val.field("author_user_id"), Some(&Value::Nil));
+        assert_eq!(empty_val.field("author_name"), Some(&Value::Nil));
+
+        let coauthored = json!({
+            "id": "u_co",
+            "role": "user",
+            "createdAt": 1760000001000_i64,
+            "authorUserId": "user_grace",
+            "authorName": "Grace Hopper",
+            "parts": [{ "id": "p1", "kind": "text", "text": "Check the auth guard" }]
+        });
+        let co_val = message(&coauthored, None).expect("coauthored user message");
+        assert_eq!(co_val.field("author_user_id").map(text).as_deref(), Some("user_grace"));
+        assert_eq!(co_val.field("author_name").map(text).as_deref(), Some("Grace Hopper"));
     }
 }

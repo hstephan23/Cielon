@@ -1533,7 +1533,20 @@ M.Sidebar = ui.component(function(props: Props): Node
 		end,
 		notice = if props.island
 			then nil
-			else ui.column { w_full = true, gap = "$zeron.list.gap", project_filter(), filter_notice() },
+			else ui.column {
+				w_full = true,
+				gap = "$zeron.list.gap",
+				ui.show(auth.signed_in, function(): Node?
+					local switcher: any = boundary.load("@app/screens/shell/org_switcher")
+					return if switcher then switcher.View() else nil
+				end),
+				project_filter(),
+				filter_notice(),
+				ui.show(auth.signed_in, function(): Node?
+					local shared_sec: any = boundary.load("@app/screens/shell/shared_section")
+					return if shared_sec then shared_sec.View() else nil
+				end),
+			},
 		tip = if props.island then nil else foot_notes(),
 		offset = if props.island then nil else shared.offset,
 		folded = if props.island then nil else shared.folded,

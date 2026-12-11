@@ -578,6 +578,8 @@ impl DocHost {
                         expires_at: Some(now + self.command_ttl(&send.chat_id)),
                         status: SessionCommandStatus::Pending,
                         resolution: None,
+                        author_user_id: None,
+                        verified_by_edge: None,
                     };
                     handle.doc.queue_command(&entry)?;
                     escort = Some(entry);
@@ -770,6 +772,8 @@ impl DocHost {
             expires_at: Some(now + CLOUD_COMMAND_TTL_MS),
             status: SessionCommandStatus::Rejected,
             resolution: Some("attachments never arrived".into()),
+            author_user_id: None,
+            verified_by_edge: None,
         };
         let recorded = handle.doc.queue_command(&entry).and_then(|()| {
             handle.doc.set_command_status(

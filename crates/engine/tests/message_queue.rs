@@ -733,6 +733,8 @@ async fn batched_remote_steers_preserve_every_message_in_order_exactly_once() {
                 expires_at: None,
                 status: zeron_doc::SessionCommandStatus::Pending,
                 resolution: None,
+                author_user_id: None,
+                verified_by_edge: None,
             })
             .unwrap();
     }
@@ -2015,6 +2017,8 @@ async fn a_send_issued_before_the_running_turn_started_is_the_next_turn_not_a_st
             expires_at: Some(issued_at + 3_600_000),
             status: zeron_doc::SessionCommandStatus::Pending,
             resolution: None,
+            author_user_id: None,
+            verified_by_edge: None,
         }
     };
     let doc = core.doc_host.open(CHAT).unwrap();

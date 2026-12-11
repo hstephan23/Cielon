@@ -392,7 +392,7 @@ mod tests {
         })
         .await
         .unwrap();
-        let peer = zeron_rpc::Caller::Peer { device: None };
+        let peer = zeron_rpc::Caller::Peer { device: None, grant: None };
         let mut theirs = mgr.watch_stream(peer.clone());
         theirs.next().await.unwrap();
         assert!(mgr.request_change(ask(add_preset("linear", None))).await.is_err(), "a peer isn't a window");
