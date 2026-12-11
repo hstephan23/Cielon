@@ -25,6 +25,7 @@ pub fn launch(config: &EngineConfig, app_exe: &Path) -> std::io::Result<Child> {
             edge_token: config.edge_token.clone(),
             org_id: config.org_id.clone(),
             idle_exit_secs: config.idle_exit_secs,
+            callback_port: None,
         },
         app_exe,
     )

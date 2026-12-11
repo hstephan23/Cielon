@@ -75,6 +75,7 @@ pub struct LaunchConfig {
     pub edge_token: Option<String>,
     pub org_id: Option<String>,
     pub idle_exit_secs: Option<u64>,
+    pub callback_port: Option<u16>,
 }
 
 pub fn launch(config: &LaunchConfig, app_exe: &Path) -> std::io::Result<Child> {
@@ -100,6 +101,9 @@ pub fn launch(config: &LaunchConfig, app_exe: &Path) -> std::io::Result<Child> {
         Some(secs) => command.env("ZERON_IDLE_EXIT_SECS", secs.to_string()),
         None => command.env_remove("ZERON_IDLE_EXIT_SECS"),
     };
+    if let Some(port) = config.callback_port {
+        command.env("ZERON_CALLBACK_PORT", port.to_string());
+    }
     spawn_detached(&mut command)
 }
 

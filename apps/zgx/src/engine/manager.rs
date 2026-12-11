@@ -296,6 +296,7 @@ fn launch_detached(
             edge_token: None,
             org_id: org_id.map(str::to_owned),
             idle_exit_secs,
+            callback_port: Some(config.callback_port),
         },
         &exe,
     )?;
