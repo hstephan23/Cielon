@@ -4614,8 +4614,7 @@
       "generic": "Could not update multiplayer state"
     },
     "author": {
-      "sent_by": "Sent by {name}",
-      "human_only": "Didn't call @zeron"
+      "sent_by": "Sent by {name}"
     },
     "fork": {
       "button": "Fork",

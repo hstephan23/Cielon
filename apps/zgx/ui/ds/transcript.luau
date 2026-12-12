@@ -419,30 +419,14 @@ end
 local function author_line(row: State<Message>): Node
 	return ui.presence(function(): string?
 		local now = row:get()
-		if now.sender ~= nil then
+		if now.sender ~= nil or now.author_name == nil or now.author_name == "" then
 			return nil
 		end
-		local has_name = now.author_name ~= nil and now.author_name ~= ""
-		local human_only = now.human_only == true
-		if not has_name and not human_only then
-			return nil
-		end
-		return `{now.author_user_id or ""}:{now.author_name or ""}:{if human_only then "1" else "0"}`
+		return `{now.author_user_id or ""}:{now.author_name}`
 	end, function(): Node
 		local now = row:peek()
 		local name = now.author_name or ""
-		local has_name = name ~= ""
-		local human_only = now.human_only == true
 		local seed = if now.author_user_id and now.author_user_id ~= "" then now.author_user_id else name
-		local note = locale.s("multiplayer.author.human_only")
-		local caption = if has_name and human_only
-			then `{name} · {note}`
-			elseif has_name then name
-			else note
-		local aria = if has_name and human_only
-			then `{locale.s("multiplayer.author.sent_by", { name = name })} · {note}`
-			elseif has_name then locale.t("multiplayer.author.sent_by", { name = name })
-			else note
 		return ui.row {
 			w_full = true,
 			justify = "end",
@@ -451,7 +435,7 @@ local function author_line(row: State<Message>): Node
 			ui.row {
 				class = "message-author",
 				role = "group",
-				label = aria,
+				label = locale.t("multiplayer.author.sent_by", { name = name }),
 				items = "center",
 				gap = "$space.1",
 				px = "$space.2",
@@ -461,9 +445,9 @@ local function author_line(row: State<Message>): Node
 				bg = "$zeron.secondary.bg",
 				border = 1,
 				border_color = "$border.subtle",
-				if has_name then Avatar { seed = seed, size = 14, label = name } else nil,
+				Avatar { seed = seed, size = 14, label = name },
 				ui.text {
-					caption,
+					name,
 					literal = true,
 					truncate = true,
 					text_size = "$font.size.xs",
