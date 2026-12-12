@@ -1142,13 +1142,15 @@
         "all": "Nothing to mention yet",
         "files": "No files",
         "chats": "No other chats",
-        "attachments": "Nothing attached to this message"
+        "attachments": "Nothing attached to this message",
+        "people": "No people"
       },
       "none": {
         "all": "Nothing matches “{q}”",
         "files": "No files match “{q}”",
         "chats": "No chats match “{q}”",
-        "attachments": "No attachments match “{q}”"
+        "attachments": "No attachments match “{q}”",
+        "people": "No people match “{q}”"
       },
       "placeholder": "Search files, chats, attachments"
     }
@@ -3527,7 +3529,8 @@
       "mention_sections": {
         "files": "Files",
         "chats": "Chats",
-        "attachments": "Attachments"
+        "attachments": "Attachments",
+        "people": "People"
       },
       "attachment_kind": {
         "comment": "Comment",

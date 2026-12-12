@@ -8,6 +8,7 @@ export type ChipData = {
 	label: string,
 	link: string?,
 	cargo_id: string?,
+	user_id: string?,
 	mention: number?,
 	icon: string?,
 	file_icon: string?,
@@ -85,6 +86,8 @@ local function ui_glyph_of(data: ChipData): string
 		return "magic-stick"
 	elseif data.kind == "command" then
 		return "command"
+	elseif data.kind == "person" then
+		return "user-rounded"
 	end
 	return "paperclip"
 end
@@ -220,6 +223,18 @@ function M.from_mention(item: any, trigger: string, token: string): ChipSpec?
 				label = item.label,
 				link = item.link,
 				icon = "side-chat",
+				trigger = "@",
+				value = item.value,
+			}
+		elseif item.section == "people" then
+			local fallback = if string.sub(token, 1, 1) == "@" then string.sub(token, 2) else token
+			local label = if type(item.label) == "string" and item.label ~= "" then item.label else fallback
+			data = {
+				kind = "person",
+				label = label,
+				link = item.link or token,
+				user_id = item.user_id,
+				icon = item.icon or "user-rounded",
 				trigger = "@",
 				value = item.value,
 			}

@@ -817,7 +817,7 @@ function M.View(): Node
 	return ui.row {
 		id = "titlebar-share-controls",
 		items = "center",
-		gap = "$space.2",
+		gap = "$space.1",
 		ui.show(function(): boolean
 			return #presence_people:get() > 0
 		end, function(): Node
@@ -825,6 +825,7 @@ function M.View(): Node
 				id = "presence-stack",
 				items = "center",
 				gap = "$space.1",
+				mr = "$space.1",
 				ds.AvatarStack {
 					people = presence_people:get(),
 					size = 20,
@@ -850,7 +851,7 @@ function M.View(): Node
 		end),
 		ds.Button {
 			id = "share-team-notes-btn",
-			size = "sm",
+			size = "xs",
 			tone = "ghost",
 			on_click = open_notes_panel,
 			ui.row {
@@ -887,8 +888,8 @@ function M.View(): Node
 			return sess ~= nil and sess.id == id and sess.shared == true
 		end, ds.Button {
 			id = "share-fork-btn",
-			size = "sm",
-			tone = "secondary",
+			size = "xs",
+			tone = "ghost",
 			on_click = function()
 				local id = chat_id:peek()
 				if id and id ~= "" then
@@ -909,8 +910,8 @@ function M.View(): Node
 		ui.show(can_manage, function(): Node
 			local trigger = ds.Button {
 				id = "share-popover-trigger",
-				size = "sm",
-				tone = "secondary",
+				size = "xs",
+				tone = "ghost",
 				on_click = function()
 					local next_open = not popover_open:peek()
 					popover_open:set(next_open)
@@ -921,6 +922,24 @@ function M.View(): Node
 				ui.row {
 					items = "center",
 					gap = "$space.1",
+					ui.show(function(): boolean
+						local active_share = share:get()
+						if active_share ~= nil then
+							return true
+						end
+						local id = chat_id:get()
+						local sess = chat_store.session:get()
+						return id ~= nil and sess ~= nil and sess.id == id and sess.shared == true
+					end, ui.div {
+						w = 5,
+						h = 5,
+						shrink = 0,
+						rounded = "$radius.full",
+						bg = function(): string
+							local active_share = share:get()
+							return if active_share and active_share.frozen then "$zeron.tone.warning.ink" else "$zeron.tone.success.ink"
+						end,
+					}),
 					ds.Icon { name = "users-group-rounded", size = 14 },
 					ui.text {
 						locale.t("multiplayer.share.button"),
@@ -931,6 +950,14 @@ function M.View(): Node
 			}
 			return share_popover(trigger)
 		end),
+		ui.div {
+			w = 1,
+			h = 14,
+			shrink = 0,
+			mx = "$space.1",
+			bg = "$border.subtle",
+			aria_hidden = true,
+		},
 	}
 end
 
