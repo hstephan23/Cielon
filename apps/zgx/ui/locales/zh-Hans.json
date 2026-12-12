@@ -4614,8 +4614,7 @@
       "generic": "无法更新多人协作状态"
     },
     "author": {
-      "sent_by": "由 {name} 发送",
-      "human_only": "未呼叫 @zeron"
+      "sent_by": "由 {name} 发送"
     },
     "fork": {
       "button": "分叉",

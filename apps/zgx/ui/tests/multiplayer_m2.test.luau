@@ -257,7 +257,7 @@ test("multiplayer-m2: chat composer @mention lists Zeron and members and require
 	expect(sent[1].text).to_contain("@grace")
 	expect(sent[1].human_only).to_be(true)
 	expect(sent[1].mentions ~= nil and sent[1].mentions[1] == "user_grace").to_be(true)
-	expect(app:tree("#transcript")).to_contain("Didn't call @zeron")
+	expect(app:tree("#transcript")).never.to_contain("Didn't call @zeron")
 
 	-- Mentioning both a teammate and @zeron calls the agent.
 	app:fill('#chat-composer >> role:textbox', "@grace @zeron please check this")
