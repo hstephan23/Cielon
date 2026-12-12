@@ -4531,6 +4531,7 @@
       "title": "Shared",
       "untitled": "Untitled session",
       "frozen_pill": "Frozen",
+      "org_tag": "Org",
       "empty_filter": "No shared sessions match this filter",
       "loading": "Loading shared sessions…",
       "disconnected_notice": "Shared feed disconnected",

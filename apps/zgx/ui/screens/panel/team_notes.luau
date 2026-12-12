@@ -28,27 +28,6 @@ local function resolve_chat_id(props: { session: any }): string?
 	return if rs then rs.id else nil
 end
 
-local function parse_timestamp(raw: any): number?
-	if type(raw) == "number" then
-		return if raw > 1e12 then math.floor(raw / 1000) else math.floor(raw)
-	end
-	if type(raw) ~= "string" or raw == "" then
-		return nil
-	end
-	local y, mo, d, h, mi, sec = string.match(raw, "^(%d%d%d%d)-(%d%d)-(%d%d)[T ](%d%d):(%d%d):(%d%d)")
-	if not y then
-		return nil
-	end
-	return os.time({
-		year = tonumber(y) :: number,
-		month = tonumber(mo) :: number,
-		day = tonumber(d) :: number,
-		hour = tonumber(h) :: number,
-		min = tonumber(mi) :: number,
-		sec = tonumber(sec) :: number,
-	})
-end
-
 local function trailing_mention_query(text: string): string?
 	local q = string.match(text, "^@([%w_%-%.]*)$")
 	if q ~= nil then
@@ -431,7 +410,7 @@ function M.Tab(props: { session: any, key: string?, tab: any? }): Node
 						name = author.name,
 						src = author.avatar,
 					},
-					at = parse_timestamp(comment.created_at),
+					at = multiplayer.parse_timestamp(comment.created_at),
 					body = comment.body,
 					mine = mine,
 					edited = is_edited,

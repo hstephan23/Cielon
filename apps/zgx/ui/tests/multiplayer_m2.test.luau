@@ -27,41 +27,34 @@ local function mount_signed_in(seed: boolean?): any
 	return app
 end
 
-test("multiplayer-m2: shared sidebar shows badges and filters and opens shared sessions with presence", function()
+test("multiplayer-m2: shared sidebar shows host metadata, org tags, deduplicates Activity, and opens shared sessions with presence", function()
 	local app = mount_signed_in(true)
 
 	expect(app:has("#shell-sidebar >> #shared-section")).to_be(true)
+	expect(app:has("#shared-filter-pills")).to_be(false)
 	expect(app:has('#shell-sidebar >> #shared-row-sh_org_cloud_driver >> "Org auth refactor"')).to_be(true)
 	expect(app:has('#shell-sidebar >> #shared-row-sh_org_cloud_driver >> "Org Cloud"')).to_be(true)
 	expect(app:has('#shell-sidebar >> #shared-row-sh_org_cloud_driver >> "Driver"')).to_be(true)
+	expect(app:has('#shell-sidebar >> #shared-row-sh_org_cloud_driver >> "· Org"')).to_be(false)
 
 	expect(app:has('#shell-sidebar >> #shared-row-sh_direct_viewer >> "Billing webhook audit"')).to_be(true)
 	expect(app:has('#shell-sidebar >> #shared-row-sh_direct_viewer >> "Personal Cloud"')).to_be(true)
 	expect(app:has('#shell-sidebar >> #shared-row-sh_direct_viewer >> "Viewer"')).to_be(true)
+	expect(app:has('#shell-sidebar >> #shared-row-sh_direct_viewer >> "· Org"')).to_be(false)
 
 	expect(app:has('#shell-sidebar >> #shared-row-sh_frozen_local >> "Frozen prod trace"')).to_be(true)
 	expect(app:has('#shell-sidebar >> #shared-row-sh_frozen_local >> "grace-mbp"')).to_be(true)
+	expect(app:has('#shell-sidebar >> #shared-row-sh_frozen_local >> "· Org"')).to_be(true)
 	expect(app:has('#shell-sidebar >> #shared-row-sh_frozen_local >> "Frozen"')).to_be(true)
 
-	-- Filter: Shared with me -> direct shares only
-	app:click("#shared-filter-direct")
-	app:frames(10)
-	expect(app:has("#shared-row-sh_direct_viewer")).to_be(true)
-	expect(app:has("#shared-row-sh_org_cloud_driver")).to_be(false)
-
-	-- Filter: Org-wide -> org-shared sessions only
-	app:click("#shared-filter-org")
-	app:frames(10)
-	expect(app:has("#shared-row-sh_org_cloud_driver")).to_be(true)
-	expect(app:has("#shared-row-sh_frozen_local")).to_be(true)
-	expect(app:has("#shared-row-sh_direct_viewer")).to_be(false)
-
-	-- Filter: All -> shows all three
-	app:click("#shared-filter-all")
-	app:frames(10)
-	expect(app:has("#shared-row-sh_org_cloud_driver")).to_be(true)
-	expect(app:has("#shared-row-sh_direct_viewer")).to_be(true)
-	expect(app:has("#shared-row-sh_frozen_local")).to_be(true)
+	-- Shared sessions in Activity are deduplicated into the Shared section
+	expect(app:count('#shell-sidebar >> "Fix the build"')).to_be(1)
+	app:command("multiplayer_stub.seed_owned_local_share")
+	app:frames(20)
+	expect(app:has('#shell-sidebar >> #shared-row-a1 >> "Fix the build"')).to_be(true)
+	expect(app:has('#shell-sidebar >> #shared-row-a1 >> "MacBook Pro"')).to_be(true)
+	expect(app:has('#shell-sidebar >> #shared-row-a1 >> "Owner"')).to_be(true)
+	expect(app:count('#shell-sidebar >> "Fix the build"')).to_be(1)
 
 	-- Click opens the shared session and shows live presence + Team Notes badge
 	app:click("#shared-row-sh_org_cloud_driver")

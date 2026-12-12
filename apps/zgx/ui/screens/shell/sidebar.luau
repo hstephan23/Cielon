@@ -8,6 +8,7 @@ local function project_editor(): any
 	return require("@app/screens/shell/project_editor")
 end
 local auth = require("@account/auth")
+local multiplayer = require("@account/multiplayer")
 local PrivateText = require("@ds/private_text")
 local status = require("@ds/status")
 local route = require("@app/screens/shell/route")
@@ -407,8 +408,19 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 	end
 	local loose = made[NO_PROJECT]
 	local just_group = if just then by[just] else nil
+	local shared_ids: { [string]: boolean } = {}
+	if auth.signed_in:get() then
+		for _, sh in multiplayer.shares:get() do
+			if type(sh.chat_id) == "string" and sh.chat_id ~= "" then
+				shared_ids[sh.chat_id] = true
+			end
+		end
+	end
 	local listed: { [any]: boolean } = {}
 	for _, c in now.chats do
+		if shared_ids[c.id] then
+			continue
+		end
 		local group = if c.project then by[c.project] else nil
 		if group then
 			listed[group] = true
@@ -430,6 +442,9 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 		end
 	end
 	for _, c in now.chats do
+		if shared_ids[c.id] then
+			continue
+		end
 		if just and not (just_group and c.project and by[c.project] == just_group) then
 			continue
 		end
