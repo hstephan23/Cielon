@@ -792,7 +792,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 						role = "user",
 						text = typed,
 						attachments = Carried.shown(pack),
-						waiting = "sending",
+						waiting = if mention_info.human_only then nil else "sending",
 						human_only = if mention_info.human_only then true else nil,
 						author_user_id = if mention_info.human_only then author_uid else nil,
 						author_name = if mention_info.human_only then author_name else nil,
