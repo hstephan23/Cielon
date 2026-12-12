@@ -422,6 +422,27 @@ function M.mention_handle(member: any, you_user_id: string?): string
 	return M.member_user_id(member, you_user_id) or "member"
 end
 
+function M.parse_timestamp(raw: any): number?
+	if type(raw) == "number" then
+		return if raw > 1e12 then math.floor(raw / 1000) else math.floor(raw)
+	end
+	if type(raw) ~= "string" or raw == "" then
+		return nil
+	end
+	local y, mo, d, h, mi, sec = string.match(raw, "^(%d%d%d%d)-(%d%d)-(%d%d)[T ](%d%d):(%d%d):(%d%d)")
+	if not y then
+		return nil
+	end
+	return os.time({
+		year = tonumber(y) :: number,
+		month = tonumber(mo) :: number,
+		day = tonumber(d) :: number,
+		hour = tonumber(h) :: number,
+		min = tonumber(mi) :: number,
+		sec = tonumber(sec) :: number,
+	})
+end
+
 function M.get_share(chat_id: string): any
 	return ui.call("multiplayer.get_share", { chat_id = chat_id })
 end

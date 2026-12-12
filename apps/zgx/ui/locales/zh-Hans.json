@@ -4531,6 +4531,7 @@
       "title": "已共享",
       "untitled": "未命名会话",
       "frozen_pill": "已冻结",
+      "org_tag": "组织",
       "empty_filter": "没有符合此筛选条件的共享会话",
       "loading": "正在加载共享会话…",
       "disconnected_notice": "共享列表已断开",
