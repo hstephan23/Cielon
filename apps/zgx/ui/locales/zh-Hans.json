@@ -1142,13 +1142,15 @@
         "all": "暂无可提及的内容",
         "files": "没有文件",
         "chats": "没有其他对话",
-        "attachments": "这条消息没有附件"
+        "attachments": "这条消息没有附件",
+        "people": "没有成员"
       },
       "none": {
         "all": "没有与“{q}”匹配的内容",
         "files": "没有与“{q}”匹配的文件",
         "chats": "没有与“{q}”匹配的对话",
-        "attachments": "没有与“{q}”匹配的附件"
+        "attachments": "没有与“{q}”匹配的附件",
+        "people": "没有与“{q}”匹配的成员"
       },
       "placeholder": "搜索文件、对话和附件"
     }
@@ -3527,7 +3529,8 @@
       "mention_sections": {
         "files": "文件",
         "chats": "对话",
-        "attachments": "附件"
+        "attachments": "附件",
+        "people": "成员"
       },
       "attachment_kind": {
         "comment": "评论",

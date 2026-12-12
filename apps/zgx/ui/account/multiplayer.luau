@@ -392,6 +392,36 @@ function M.resolve_member(user_id: string?, members: { any }?, me_override: any?
 	}
 end
 
+function M.mention_handle(member: any, you_user_id: string?): string
+	if type(member) == "table" then
+		if type(member.username) == "string" and member.username ~= "" then
+			local clean = string.gsub(member.username, "^@+", "")
+			if clean ~= "" then
+				return clean
+			end
+		end
+		if type(member.handle) == "string" and member.handle ~= "" then
+			local clean = string.gsub(member.handle, "^@+", "")
+			if clean ~= "" then
+				return clean
+			end
+		end
+		if type(member.email) == "string" and member.email ~= "" then
+			local local_part = string.match(member.email, "^([^@]+)@")
+			if local_part and local_part ~= "" then
+				return local_part
+			end
+		end
+		if type(member.name) == "string" and member.name ~= "" then
+			local compact = string.lower((string.gsub(member.name, "%s+", "")))
+			if compact ~= "" then
+				return compact
+			end
+		end
+	end
+	return M.member_user_id(member, you_user_id) or "member"
+end
+
 function M.get_share(chat_id: string): any
 	return ui.call("multiplayer.get_share", { chat_id = chat_id })
 end

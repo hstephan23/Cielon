@@ -2,6 +2,7 @@
 
 local auth = require("@account/auth")
 local multiplayer = require("@account/multiplayer")
+local sessions = require("@account/sessions")
 local route = require("@app/screens/shell/route")
 local settings_store = require("@app/screens/settings/store")
 local ds = require("@ds")
@@ -32,12 +33,36 @@ local function matches_filter(share: multiplayer.ShareSummary, filter: FilterKin
 	end
 end
 
+local function device_name(device_id: string): string?
+	for _, device in sessions.devices:get() or {} do
+		if device.id == device_id and device.name and device.name ~= "" then
+			return device.name
+		end
+	end
+	return nil
+end
+
+local function looks_like_device_uuid(id: string): boolean
+	local lower = string.lower(id)
+	if string.match(lower, "^%x%x%x%x%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%x%x%x%x%x%x%x%x$") then
+		return true
+	end
+	return string.sub(lower, 1, 4) == "dev_" and #lower > 12
+end
+
 local function host_label(share: multiplayer.ShareSummary): any
 	if share.host_kind == "org_cloud" then
 		return locale.t("multiplayer.host.org_cloud")
 	elseif share.host_kind == "personal_cloud" then
 		return locale.t("multiplayer.host.personal_cloud")
 	elseif share.host_device_id and share.host_device_id ~= "" then
+		local known = device_name(share.host_device_id)
+		if known then
+			return known
+		end
+		if looks_like_device_uuid(share.host_device_id) then
+			return locale.t("multiplayer.host.local")
+		end
 		return share.host_device_id
 	else
 		return locale.t("multiplayer.host.local")
@@ -105,11 +130,12 @@ function M.View(): Node
 			cursor = "pointer",
 			label = label_msg,
 			bg = function()
-				return if active() then "$surface.raised" else nil
+				return if active() then "$surface.raised" else "#00000000"
 			end,
-			border = function()
-				return if active() then "$border.subtle" else nil
-			end,
+			border = 0,
+			hover = { bg = "$hover" },
+			active = { bg = "$pressed" },
+			focus = { outline = 0, border = 0 },
 			on_click = function()
 				filter:set(kind)
 			end,
@@ -144,8 +170,12 @@ function M.View(): Node
 				if active_session() then
 					return "$zeron.menu.selected"
 				end
-				return if hovered:get() then "$hover" else nil
+				return if hovered:get() then "$hover" else "#00000000"
 			end,
+			border = 0,
+			hover = {},
+			active = { bg = "$pressed" },
+			focus = { outline = 0, border = 0 },
 			on_hover = function(over: boolean)
 				hovered:set(over)
 			end,
@@ -199,14 +229,28 @@ function M.View(): Node
 				ui.row {
 					w_full = true,
 					items = "center",
-					gap = "$space.1",
-					wrap = true,
-					ds.Badge {
-						host_label(share),
-						icon = host_icon(share.host_kind),
-						tone = "neutral",
-						look = "outline",
-						size = "sm",
+					gap = "$space.2",
+					ui.row {
+						grow = 1,
+						min_w = 0,
+						items = "center",
+						gap = "$space.1",
+						color = "$text.tertiary",
+						ds.Icon { name = host_icon(share.host_kind), size = 11 },
+						ds.FadeText {
+							function(): string
+								local resolved = host_label(share)
+								if type(resolved) == "table" and resolved.get then
+									return resolved:get()
+								end
+								return tostring(resolved)
+							end,
+							literal = true,
+							min_w = 0,
+							grow = 1,
+							text_size = "$font.size.xs",
+							color = "$text.tertiary",
+						},
 					},
 					ds.Badge {
 						role_label(share.role),
@@ -241,6 +285,11 @@ function M.View(): Node
 			py = "$space.1",
 			rounded = "$radius.md",
 			cursor = "pointer",
+			bg = "#00000000",
+			border = 0,
+			hover = { bg = "$hover" },
+			active = { bg = "$pressed" },
+			focus = { outline = 0, border = 0 },
 			label = locale.t("multiplayer.shared.title"),
 			on_click = function()
 				expanded:toggle()

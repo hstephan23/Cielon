@@ -177,7 +177,7 @@ export type Props = {
 	on_mention: ((item: any, trigger: string, token: string) -> ())?,
 	mention_empty: { [string]: string }?,
 	draft_key: (() -> any)?,
-	mention_sections: { [string]: { { id: string, label: any } } }?,
+	mention_sections: { [string]: { { id: string, label: any } } | () -> { { id: string, label: any } } }?,
 }
 
 local BRANCH_MIN = 156

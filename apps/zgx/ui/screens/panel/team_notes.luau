@@ -49,26 +49,12 @@ local function parse_timestamp(raw: any): number?
 	})
 end
 
-local function mention_token(member: any, my_id: string?): string
-	if type(member.username) == "string" and member.username ~= "" then
-		return member.username
+local function trailing_mention_query(text: string): string?
+	local q = string.match(text, "^@([%w_%-%.]*)$")
+	if q ~= nil then
+		return q
 	end
-	if type(member.handle) == "string" and member.handle ~= "" then
-		return member.handle
-	end
-	if type(member.email) == "string" and member.email ~= "" then
-		local local_part = string.match(member.email, "^([^@]+)@")
-		if local_part and local_part ~= "" then
-			return local_part
-		end
-	end
-	if type(member.name) == "string" and member.name ~= "" then
-		local first = string.lower((string.gsub(member.name, "%s+", "")))
-		if first ~= "" then
-			return first
-		end
-	end
-	return multiplayer.member_user_id(member, my_id) or "member"
+	return string.match(text, "%s@([%w_%-%.]*)$")
 end
 
 local function trim(text: string): string
@@ -84,12 +70,12 @@ local function collect_mentions(body: string, picked: { string }, members: { any
 			table.insert(out, uid)
 		end
 	end
-	for token in string.gmatch(body, "@([%w_%-%.]+)") do
+	for token in string.gmatch(` {body}`, "%s@([%w_%-%.]+)") do
 		local q = string.lower(token)
 		for _, m in members do
 			local uid = multiplayer.member_user_id(m, my_id)
 			if uid and not seen[uid] then
-				local tok = string.lower(mention_token(m, my_id))
+				local tok = string.lower(multiplayer.mention_handle(m, my_id))
 				local name_l = if type(m.name) == "string" then string.lower(m.name) else ""
 				if tok == q or string.lower(uid) == q or (name_l ~= "" and string.find(name_l, q, 1, true) == 1) then
 					seen[uid] = true
@@ -153,9 +139,28 @@ function M.Tab(props: { session: any, key: string?, tab: any? }): Node
 
 	local comments_state = multiplayer.comments_state
 
+	local mention_index = ui.use_state(1)
+
+	local function ensure_members_loaded()
+		if #settings_store.members:peek() > 0 or not auth.signed_in:peek() then
+			return
+		end
+		local st = settings_store.status:peek()
+		if settings_store.org:peek() == nil then
+			if st.orgs ~= "loading" then
+				settings_store.load_orgs(function(ok: boolean)
+					if ok and #settings_store.members:peek() == 0 and settings_store.status:peek().members ~= "loading" then
+						settings_store.load_members()
+					end
+				end)
+			end
+		elseif st.members ~= "loading" then
+			settings_store.load_members()
+		end
+	end
+
 	local mention_query = ui.computed(function(): string?
-		local q = string.match(draft:get(), "@([%w_%-%.]*)$")
-		return q
+		return trailing_mention_query(draft:get())
 	end)
 
 	local mention_candidates = ui.computed(function(): { any }
@@ -183,6 +188,23 @@ function M.Tab(props: { session: any, key: string?, tab: any? }): Node
 			end
 		end
 		return out
+	end)
+
+	local last_mention_key = ""
+	ui.effect(function()
+		local q = mention_query:get()
+		if q ~= nil then
+			ensure_members_loaded()
+		end
+		local forced = picker_forced:get()
+		local list = mention_candidates:get()
+		local key = `{if forced then "1" else "0"}:{q or ""}:{#list}`
+		if key ~= last_mention_key then
+			last_mention_key = key
+			mention_index:set(1)
+		elseif #list > 0 and mention_index:peek() > #list then
+			mention_index:set(1)
+		end
 	end)
 
 	local last_commenting = ui.use_state(false)
@@ -221,9 +243,12 @@ function M.Tab(props: { session: any, key: string?, tab: any? }): Node
 		local me: any = auth.user:peek()
 		local my_id = if me and type(me.id) == "string" then me.id else nil
 		local uid = multiplayer.member_user_id(member, my_id)
-		local token = mention_token(member, my_id)
+		local token = multiplayer.mention_handle(member, my_id)
 		local cur = draft:peek()
-		local replaced, count = string.gsub(cur, "@([%w_%-%.]*)$", `@{token} `, 1)
+		local replaced, count = string.gsub(cur, "^@([%w_%-%.]*)$", `@{token} `, 1)
+		if count == 0 then
+			replaced, count = string.gsub(cur, "(%s)@([%w_%-%.]*)$", `%1@{token} `, 1)
+		end
 		if count > 0 then
 			draft:set(replaced)
 		else
@@ -238,6 +263,7 @@ function M.Tab(props: { session: any, key: string?, tab: any? }): Node
 			end
 		end
 		picker_forced:set(false)
+		mention_index:set(1)
 	end
 
 	local function submit_note()
@@ -517,7 +543,7 @@ function M.Tab(props: { session: any, key: string?, tab: any? }): Node
 			},
 		},
 		ui.show(function(): boolean
-			return #mention_candidates:get() > 0
+			return #mention_candidates:get() > 0 or picker_forced:get()
 		end, ui.column {
 			id = "team-notes-mention-picker",
 			w_full = true,
@@ -532,14 +558,36 @@ function M.Tab(props: { session: any, key: string?, tab: any? }): Node
 				local my_id = if me and type(me.id) == "string" then me.id else nil
 				local uid = multiplayer.member_user_id(member, my_id) or ""
 				local who = multiplayer.resolve_member(uid, settings_store.members:get(), me)
+				local function is_selected(): boolean
+					local list = mention_candidates:get()
+					local idx = mention_index:get()
+					return list[idx] == member
+				end
 				return ui.button {
 					id = `team-note-mention-{uid}`,
+					role = "option",
+					selected = is_selected,
 					w_full = true,
 					px = "$space.2",
 					py = "$space.1",
 					rounded = "$radius.sm",
 					cursor = "pointer",
+					bg = function(): string
+						return if is_selected() then "$hover" else "#00000000"
+					end,
+					border = 0,
+					hover = {},
+					active = { bg = "$pressed" },
+					focus = { outline = 0, border = 0 },
 					label = who.name,
+					on_hover = function(inside: boolean)
+						if inside then
+							local pos = table.find(mention_candidates:peek(), member)
+							if pos then
+								mention_index:set(pos)
+							end
+						end
+					end,
 					on_click = function()
 						insert_mention(member)
 					end,
@@ -547,7 +595,7 @@ function M.Tab(props: { session: any, key: string?, tab: any? }): Node
 						id = who.user_id,
 						name = who.name,
 						src = who.avatar,
-						detail = `@{mention_token(member, my_id)}`,
+						detail = `@{multiplayer.mention_handle(member, my_id)}`,
 						size = 20,
 					},
 				}
@@ -555,6 +603,27 @@ function M.Tab(props: { session: any, key: string?, tab: any? }): Node
 				key = function(member: any): string
 					return multiplayer.member_user_id(member) or tostring(member.name or "")
 				end,
+			}),
+			ui.show(function(): boolean
+				return #mention_candidates:get() == 0 and picker_forced:get()
+			end, ui.row {
+				id = "team-notes-mention-empty",
+				w_full = true,
+				px = "$space.2",
+				py = "$space.1",
+				items = "center",
+				ui.text {
+					function(): string
+						local st = settings_store.status:get()
+						if st.orgs == "loading" or st.members == "loading" then
+							return locale.s("ds.mention_launcher.loading")
+						end
+						return locale.s("ds.mention_launcher.empty.people")
+					end,
+					literal = true,
+					text_size = "$font.size.xs",
+					color = "$text.tertiary",
+				},
 			}),
 		}),
 		ui.div {
@@ -577,6 +646,31 @@ function M.Tab(props: { session: any, key: string?, tab: any? }): Node
 					placeholder = locale.t("multiplayer.notes.placeholder"),
 					rows = 2,
 					max_rows = 5,
+					on_key = function(e: any): boolean
+						local list = mention_candidates:peek()
+						if #list == 0 then
+							if e.key == "Escape" and picker_forced:peek() then
+								picker_forced:set(false)
+								return true
+							end
+							return false
+						end
+						if e.key == "ArrowDown" or e.key == "ArrowUp" then
+							local step = if e.key == "ArrowDown" then 1 else -1
+							mention_index:set((mention_index:peek() - 1 + step) % #list + 1)
+							return true
+						elseif (e.key == "Enter" and not e.cmd) or e.key == "Tab" then
+							local chosen = list[mention_index:peek()] or list[1]
+							if chosen then
+								insert_mention(chosen)
+								return true
+							end
+						elseif e.key == "Escape" then
+							picker_forced:set(false)
+							return true
+						end
+						return false
+					end,
 					on_submit = function()
 						submit_note()
 					end,
@@ -600,7 +694,11 @@ function M.Tab(props: { session: any, key: string?, tab: any? }): Node
 					size = "xs",
 					tone = "ghost",
 					on_click = function()
-						picker_forced:toggle()
+						local next_open = not picker_forced:peek()
+						picker_forced:set(next_open)
+						if next_open then
+							ensure_members_loaded()
+						end
 					end,
 					locale.t("multiplayer.notes.mention_btn"),
 				},

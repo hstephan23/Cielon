@@ -1,7 +1,10 @@
 -- What a chat's composer offers as `@`, `/` and `$` are typed, for whichever composer shows that chat (the chat page's, a side chat's): the files of where it work
 
+local auth = require("@account/auth")
 local files = require("@app/screens/files/api")
+local multiplayer = require("@account/multiplayer")
 local sessions = require("@account/sessions")
+local settings_store = require("@app/screens/settings/store")
 local Carried = require("@app/screens/chat/carried")
 local ChatLinks = require("@app/screens/chat/chat_links")
 local locale = require("@ds/locale")
@@ -120,6 +123,51 @@ function M.bind(b: Bind): { [string]: any }
 		end
 		return out
 	end
+	local function people(): { any }
+		if not auth.signed_in:get() then
+			return {}
+		end
+		local members = settings_store.members:get()
+		if type(members) ~= "table" or #members == 0 then
+			return {}
+		end
+		local me: any = auth.user:get()
+		local my_id = if me and type(me.id) == "string" then me.id else nil
+		local seen: { [string]: boolean } = {}
+		local out = {}
+		for _, m in members do
+			local uid = multiplayer.member_user_id(m, my_id)
+			if uid and not seen[uid] then
+				seen[uid] = true
+				local who = multiplayer.resolve_member(uid, members, me)
+				local handle = multiplayer.mention_handle(m, my_id)
+				local parts: { string } = {}
+				if handle ~= "" and string.lower(handle) ~= string.lower(who.name) then
+					table.insert(parts, `@{handle}`)
+				elseif type(who.email) == "string" and who.email ~= "" and who.email ~= who.name then
+					table.insert(parts, who.email)
+				end
+				if type(who.role) == "string" and who.role ~= "" then
+					table.insert(parts, who.role)
+				end
+				local detail = if #parts > 0 then table.concat(parts, " · ") else nil
+				table.insert(out, {
+					section = "people",
+					value = handle,
+					label = who.name,
+					detail = detail,
+					user_id = uid,
+					icon = "user-rounded",
+					link = `@{handle}`,
+					avatar = {
+						seed = uid,
+						src = settings_store.photo_file(who.avatar),
+					},
+				})
+			end
+		end
+		return out
+	end
 	local at_typed = ui.computed(function(): boolean
 		return Draft.holds(b.text, "@")
 	end)
@@ -133,6 +181,9 @@ function M.bind(b: Bind): { [string]: any }
 			table.insert(at, item)
 		end
 		if at_typed:get() then
+			for _, p in people() do
+				table.insert(at, p)
+			end
 			for _, c in chats() do
 				table.insert(at, c)
 			end
@@ -248,13 +299,42 @@ function M.bind(b: Bind): { [string]: any }
 			end)
 		end)
 	end)
-	local sections = {}
+	ui.effect(function()
+		if not auth.signed_in:get() or not at_typed:get() then
+			return
+		end
+		if #settings_store.members:peek() > 0 then
+			return
+		end
+		local st = settings_store.status:peek()
+		if settings_store.org:peek() == nil then
+			if st.orgs ~= "loading" then
+				settings_store.load_orgs(function(ok: boolean)
+					if ok and #settings_store.members:peek() == 0 and settings_store.status:peek().members ~= "loading" then
+						settings_store.load_members()
+					end
+				end)
+			end
+		elseif st.members ~= "loading" then
+			settings_store.load_members()
+		end
+	end)
+	local base_sections = {}
 	for _, s in SECTIONS do
-		table.insert(sections, { id = s.id, label = ui.t(s.key) })
+		table.insert(base_sections, { id = s.id, label = ui.t(s.key) })
+	end
+	local people_section = { id = "people", label = ui.t("chat.composer.mention_sections.people") }
+	local function at_sections(): { { id: string, label: any } }
+		if not auth.signed_in:get() or #settings_store.members:get() == 0 then
+			return base_sections
+		end
+		local out = table.clone(base_sections)
+		table.insert(out, people_section)
+		return out
 	end
 	return {
 		lists = lists,
-		sections = { ["@"] = sections },
+		sections = { ["@"] = at_sections },
 		on_mention = function(item: any, trigger: string, token: string)
 			if item.zeron then
 				b.run(item.zeron)

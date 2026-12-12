@@ -220,3 +220,71 @@ test("multiplayer-m2: Viewer and Frozen sessions display read-only banner and gu
 	expect(app:has('#session-readonly-banner >> "This session is frozen — reading history and Team Notes only"')).to_be(true)
 	expect(app:tree('#chat-composer >> role:button "Send message"')).to_contain("disabled")
 end)
+
+test("multiplayer-m2: local share UUID host_device_id resolves to device name or falls back to Local", function()
+	local app = mount_signed_in(true)
+	app:command("multiplayer_stub.seed_uuid_local_shares")
+	app:frames(20)
+
+	expect(app:has('#shell-sidebar >> #shared-row-sh_known_uuid >> "Harrison\'s MacBook"')).to_be(true)
+	expect(app:has('#shell-sidebar >> #shared-row-sh_known_uuid >> "42c3145a-d8ab-4435-bc91-abe6a6ba4947"')).to_be(false)
+
+	expect(app:has('#shell-sidebar >> #shared-row-sh_unknown_uuid >> "Local"')).to_be(true)
+	expect(app:has('#shell-sidebar >> #shared-row-sh_unknown_uuid >> "99999999-8888-7777-6666-555555555555"')).to_be(false)
+
+	expect(app:has('#shell-sidebar >> #shared-row-sh_frozen_local >> "grace-mbp"')).to_be(true)
+end)
+
+test("multiplayer-m2: chat composer @mention lists and inserts org members", function()
+	local app = mount_signed_in(true)
+	app:click("#shared-row-sh_org_cloud_driver")
+	app:frames(20)
+
+	app:fill('#chat-composer >> role:textbox', "@")
+	app:frames(20)
+	expect(app:has("#mention-launcher")).to_be(true)
+	expect(app:has('#mention-launcher >> role:tab "People"')).to_be(true)
+	expect(app:has('#mention-launcher >> "Grace Hopper"')).to_be(true)
+	expect(app:has('#mention-launcher >> "Alan Turing"')).to_be(true)
+
+	app:fill('#chat-composer >> role:textbox', "@gra")
+	app:frames(15)
+	expect(app:has('#mention-launcher >> "Grace Hopper"')).to_be(true)
+	expect(app:has('#mention-launcher >> "Alan Turing"')).to_be(false)
+
+	app:key("Enter")
+	app:frames(15)
+	expect(app:has("#mention-launcher")).to_be(false)
+
+	app:click('#chat-composer >> role:button "Send message"')
+	app:frames(20)
+	local sent = app:state("fixture_sent") :: { any }
+	expect(sent ~= nil and #sent > 0).to_be(true)
+	expect(sent[#sent].text).to_contain("@grace")
+end)
+
+test("multiplayer-m2: Team Notes @mention ignores emails and supports keyboard insertion", function()
+	local app = mount_signed_in(true)
+	app:click("#shared-row-sh_org_cloud_driver")
+	app:frames(20)
+	app:click("#titlebar >> #share-team-notes-btn")
+	app:frames(20)
+
+	app:fill('#team-notes-input-wrap >> role:textbox', "Email user@example.com")
+	app:frames(10)
+	expect(app:has("#team-notes-mention-picker")).to_be(false)
+
+	app:fill('#team-notes-input-wrap >> role:textbox', "Please check @gra")
+	app:frames(10)
+	expect(app:has("#team-notes-mention-picker")).to_be(true)
+	expect(app:has("#team-note-mention-user_grace")).to_be(true)
+	expect(app:has("#team-note-mention-user_alan")).to_be(false)
+
+	app:key("Enter")
+	app:frames(10)
+	expect(app:has("#team-notes-mention-picker")).to_be(false)
+
+	app:click("#team-notes-post-btn")
+	app:frames(20)
+	expect(has_call(app, "multiplayer.post_comment:sh_org_cloud_driver:user_grace:Please check @grace")).to_be(true)
+end)

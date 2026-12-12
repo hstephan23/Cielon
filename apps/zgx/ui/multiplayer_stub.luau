@@ -762,6 +762,56 @@ ui.command {
 }
 
 ui.command {
+	id = "multiplayer_stub.seed_uuid_local_shares",
+	title = "Seed local shares with UUID host_device_id values (known and unknown)",
+	run = function()
+		local cur_now: any = table.clone((sessions.now:peek() or {}) :: any)
+		local devs: { any } = table.clone(cur_now.devices or {})
+		table.insert(devs, {
+			id = "42c3145a-d8ab-4435-bc91-abe6a6ba4947",
+			name = "Harrison's MacBook",
+			platform = "macos",
+			here = false,
+		})
+		cur_now.devices = devs
+		sessions.now:set(cur_now)
+
+		upsert_share({
+			chat_id = "sh_known_uuid",
+			org_id = "org_1",
+			owner_user_id = "user_ada",
+			host_device_id = "42c3145a-d8ab-4435-bc91-abe6a6ba4947",
+			host_kind = "local",
+			title = "Known UUID host",
+			org_role = "none",
+			local_terminal_opt_in = false,
+			local_write_opt_in = false,
+			owner_only_approvals = true,
+			frozen = false,
+			acl_version = 1,
+			role = "owner",
+			members = {},
+		})
+		upsert_share({
+			chat_id = "sh_unknown_uuid",
+			org_id = "org_1",
+			owner_user_id = "user_ada",
+			host_device_id = "99999999-8888-7777-6666-555555555555",
+			host_kind = "local",
+			title = "Unknown UUID host",
+			org_role = "none",
+			local_terminal_opt_in = false,
+			local_write_opt_in = false,
+			owner_only_approvals = true,
+			frozen = false,
+			acl_version = 1,
+			role = "owner",
+			members = {},
+		})
+	end,
+}
+
+ui.command {
 	id = "multiplayer_stub.policy_restrict_all",
 	title = "Disable whole-org sharing and local-host drivers in stub policies",
 	run = function()
