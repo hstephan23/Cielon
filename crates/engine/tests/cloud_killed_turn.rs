@@ -147,6 +147,7 @@ impl Disk {
                 duration_ms: None,
                 author_user_id: None,
                 author_name: None,
+                human_only: false,
             })
             .unwrap();
         self
@@ -168,6 +169,7 @@ impl Disk {
                 duration_ms: None,
                 author_user_id: None,
                 author_name: None,
+                human_only: false,
             })
             .unwrap();
         self

@@ -804,11 +804,17 @@ local function Composer(): Node
 		local attachments = pack.attachments
 		local words = Carried.settle(Invocations.encode(if pack.typed ~= "" then pack.typed else text), carried)
 		local text_out = Carried.text(words, pack)
+		local mention_info = Completions.analyze_mentions(words, raw_atoms)
+		local author_uid, author_name = Completions.current_author()
 		local id = session_id:peek()
 		own_notice:set(nil)
 		if id then
 			local pick = shared.picks:peek()[id]
 			local req: { [string]: any } = { session = id, text = text_out, attachments = attachments, appshots = Appshots.of_cargo(carried) }
+			if mention_info.human_only then
+				req.human_only = true
+				req.mentions = mention_info.mentions
+			end
 			if pick then
 				for k, v in pick do
 					req[k] = v
@@ -829,7 +835,7 @@ local function Composer(): Node
 				local queued = message_id == nil
 				req.message_id = message_id
 				store.send(req :: any):after(function()
-					if not queued and (req.model or req.effort or req.fast ~= nil or req.options) then
+					if not queued and not mention_info.human_only and (req.model or req.effort or req.fast ~= nil or req.options) then
 						local all = table.clone(shared.picks:peek())
 						if same_pick(all[id], pick) then
 							all[id] = nil
@@ -848,14 +854,14 @@ local function Composer(): Node
 				Held.add(id, { id = store.new_id(), at = os.time(), text = words, req = req })
 				return
 			end
-			if running:peek() then
+			if not mention_info.human_only and running:peek() then
 				deliver(nil)
 				return
 			end
 			local mid = store.new_id()
 			local catalog = store.catalog:peek()
 			local from_h = T.session_harness(catalog, store.session:peek())
-			local sw = T.switch_row(catalog, from_h, req.harness, mid)
+			local sw = if mention_info.human_only then nil else T.switch_row(catalog, from_h, req.harness, mid)
 			local lane = foot_lane(id)
 			local lists = { store.messages }
 			if lane then
@@ -876,6 +882,9 @@ local function Composer(): Node
 							text = words,
 							attachments = Carried.shown(pack),
 							waiting = "sending",
+							human_only = if mention_info.human_only then true else nil,
+							author_user_id = if mention_info.human_only then author_uid else nil,
+							author_name = if mention_info.human_only then author_name else nil,
 						}
 					end
 				end
@@ -897,6 +906,8 @@ local function Composer(): Node
 			options = options:peek(),
 			access = access:peek(),
 			plan = plan:peek(),
+			human_only = if mention_info.human_only then true else nil,
+			mentions = if mention_info.human_only then mention_info.mentions else nil,
 		}
 		for _, m in store.catalog:peek().models do
 			if m.value == req.model then

@@ -520,6 +520,7 @@ pub(crate) fn debug_input(entries: Vec<DebugEntry>, working: bool) -> Transcript
                     duration_ms: None,
                     author_user_id: None,
                     author_name: None,
+                    human_only: false,
                 })
             })
             .collect(),

@@ -269,6 +269,7 @@ fn host_answers(edge: &MockEdge, host_doc: &LoroDoc) -> Option<String> {
         duration_ms: None,
         author_user_id: None,
         author_name: None,
+        human_only: false,
     };
     session
         .push_message(&entry(&message_id, MessageRole::User, "ios-live", &prompt))

@@ -515,6 +515,7 @@ async fn a_killed_turn_waits_for_the_check_too() {
             duration_ms: None,
             author_user_id: None,
             author_name: None,
+            human_only: false,
         })
         .unwrap();
     }

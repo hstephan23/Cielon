@@ -223,6 +223,7 @@ mod tests {
             continuation_of: None,
             author_user_id: None,
             author_name: None,
+            human_only: false,
         }
     }
 

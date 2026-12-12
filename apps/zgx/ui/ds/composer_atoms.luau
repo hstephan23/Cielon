@@ -82,7 +82,7 @@ local function ui_glyph_of(data: ChipData): string
 		return "gallery"
 	elseif data.kind == "annotation" then
 		return "cursor"
-	elseif data.kind == "skill" then
+	elseif data.kind == "skill" or data.kind == "agent" then
 		return "magic-stick"
 	elseif data.kind == "command" then
 		return "command"
@@ -96,7 +96,7 @@ local CHIP_PADDING = { 2, 7, 2.4 }
 local CHIP_RADIUS = 5
 
 function M.style_of(data: ChipData): { [string]: any }
-	local is_action = data.kind == "command" or data.kind == "skill"
+	local is_action = data.kind == "command" or data.kind == "skill" or data.kind == "agent"
 	local color = if is_action then "$zeron.composer.token.action" else "$text.primary"
 	local icon: { [string]: any }
 	if data.file_icon or data.kind == "file" then
@@ -227,17 +227,28 @@ function M.from_mention(item: any, trigger: string, token: string): ChipSpec?
 				value = item.value,
 			}
 		elseif item.section == "people" then
-			local fallback = if string.sub(token, 1, 1) == "@" then string.sub(token, 2) else token
-			local label = if type(item.label) == "string" and item.label ~= "" then item.label else fallback
-			data = {
-				kind = "person",
-				label = label,
-				link = item.link or token,
-				user_id = item.user_id,
-				icon = item.icon or "user-rounded",
-				trigger = "@",
-				value = item.value,
-			}
+			if item.is_agent == true then
+				data = {
+					kind = "agent",
+					label = if type(item.label) == "string" and item.label ~= "" then item.label else "Zeron",
+					link = item.link or "@zeron",
+					icon = item.icon or "magic-stick",
+					trigger = "@",
+					value = item.value or "zeron",
+				}
+			else
+				local fallback = if string.sub(token, 1, 1) == "@" then string.sub(token, 2) else token
+				local label = if type(item.label) == "string" and item.label ~= "" then item.label else fallback
+				data = {
+					kind = "person",
+					label = label,
+					link = item.link or token,
+					user_id = item.user_id,
+					icon = item.icon or "user-rounded",
+					trigger = "@",
+					value = item.value,
+				}
+			end
 		else
 			local label = if string.sub(token, 1, 1) == "@" then string.sub(token, 2) else item.label
 			data = {

@@ -70,6 +70,8 @@ export type Request = {
 	cwd: string?,
 	worktree: boolean?,
 	message_id: string?,
+	human_only: boolean?,
+	mentions: { string }?,
 }
 
 M.session = ui.shared("chat.session", nil :: Session?)

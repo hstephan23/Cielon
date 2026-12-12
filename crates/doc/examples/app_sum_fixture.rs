@@ -23,6 +23,7 @@ fn main() {
         duration_ms: None,
         author_user_id: None,
         author_name: None,
+        human_only: false,
     };
     let reply = |parts: Vec<MessagePart>, status: MessageStatus, duration: Option<i64>| SessionMessageEntry {
         id: "a1".into(),
@@ -35,6 +36,7 @@ fn main() {
         duration_ms: duration,
         author_user_id: None,
         author_name: None,
+        human_only: false,
     };
     let versions = vec![
         vec![user.clone(), reply(vec![text("a1-t", "I'll ")], MessageStatus::Streaming, None)],

@@ -53,6 +53,7 @@ async fn seed_local(data_dir: &std::path::Path) -> (String, String, String) {
         duration_ms: None,
         author_user_id: None,
         author_name: None,
+        human_only: false,
     })
     .expect("push message");
     let bytes = doc.export_snapshot().expect("snapshot");

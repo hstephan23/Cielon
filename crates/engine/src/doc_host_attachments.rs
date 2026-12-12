@@ -69,6 +69,9 @@ impl DocHost {
                     SessionCommandPayload::Steer { prompt, message_id } => {
                         (message_id.clone(), prompt.clone())
                     }
+                    SessionCommandPayload::PostMessage {
+                        text, message_id, ..
+                    } => (Some(message_id.clone()), text.clone()),
                     _ => return None,
                 };
                 if message_id.as_ref().is_some_and(|id| landed.contains(id)) {

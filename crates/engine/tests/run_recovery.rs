@@ -355,6 +355,7 @@ fn manufacture_crash(
         duration_ms: None,
         author_user_id: None,
         author_name: None,
+        human_only: false,
     };
     doc.push_message(&entry(
         "msg-user-1",

@@ -343,6 +343,7 @@ mod tests {
             duration_ms: None,
             author_user_id: None,
             author_name: None,
+            human_only: false,
         });
         let list = subagents(&[entry]);
         assert_eq!(list.len(), 3);

@@ -237,6 +237,7 @@ fn sidecar_tombstone_body(part_id: &str, content_type: &str) -> Vec<u8> {
             duration_ms: None,
             author_user_id: None,
             author_name: None,
+            human_only: false,
         };
         serde_json::to_vec(&vec![entry])
             .unwrap_or_else(|_| b"[]".to_vec())
@@ -351,7 +352,10 @@ fn command_transfers(entry: &SessionCommandEntry) -> Vec<crate::uploads::Attachm
             .filter(|p| crate::uploads::is_pending_ref(p))
             .cloned()
             .collect(),
-        SessionCommandPayload::Steer { prompt, .. } => crate::uploads::pending_refs_in(prompt),
+        SessionCommandPayload::Steer { prompt, .. }
+        | SessionCommandPayload::PostMessage { text: prompt, .. } => {
+            crate::uploads::pending_refs_in(prompt)
+        }
         _ => Vec::new(),
     };
     refs.iter()
@@ -1620,6 +1624,24 @@ impl ChatDocHandle {
         )
     }
 
+    pub fn write_human_message_with_author(
+        &self,
+        message_id: &str,
+        text: &str,
+        created_at: i64,
+        author_user_id: Option<&str>,
+        author_name: Option<&str>,
+    ) -> Result<(), DocError> {
+        self.doc.write_human_message_with_author(
+            message_id,
+            &self.device_id,
+            text,
+            created_at,
+            author_user_id,
+            author_name,
+        )
+    }
+
     pub fn record_command_author(&self, author: zeron_proto::CommandAuthor) {
         let mut authors = lock(&self.command_authors);
         if authors.len() >= 1024 {
@@ -1679,7 +1701,7 @@ impl ChatDocHandle {
             None => entries
                 .iter()
                 .rev()
-                .take_while(|entry| entry.role == MessageRole::User)
+                .take_while(|entry| entry.role == MessageRole::User && !entry.human_only)
                 .count(),
         };
         self.doc.insert_message_before_last(before, &SessionMessageEntry {
@@ -1699,6 +1721,7 @@ impl ChatDocHandle {
             duration_ms: None,
             author_user_id: None,
             author_name: None,
+            human_only: false,
         })?;
         self.doc.mark_provider_switched()?;
         Ok(true)
@@ -1757,6 +1780,7 @@ impl ChatDocHandle {
             duration_ms: None,
             author_user_id: None,
             author_name: None,
+            human_only: false,
         })?;
         self.doc
             .append_error_part(&id, &format!("{id}-note"), note)?;
@@ -2045,7 +2069,10 @@ impl DocHost {
         let Ok(entries) = handle.doc.read_entries_shared() else {
             return;
         };
-        let Some(last) = entries.last().filter(|entry| entry.role == MessageRole::User) else {
+        let Some(last) = entries
+            .last()
+            .filter(|entry| entry.role == MessageRole::User && !entry.human_only)
+        else {
             return;
         };
         let lost = commands.iter().any(|c| {
@@ -4736,7 +4763,9 @@ impl DocHost {
         });
         let is_message = matches!(
             payload,
-            SessionCommandPayload::Run { .. } | SessionCommandPayload::Steer { .. }
+            SessionCommandPayload::Run { .. }
+                | SessionCommandPayload::Steer { .. }
+                | SessionCommandPayload::PostMessage { .. }
         );
         let entry = SessionCommandEntry {
             id: id.clone(),
@@ -5597,6 +5626,7 @@ impl DocHost {
         let mut resolved_prompt = raw_prompt;
         self.resolve_attachment_refs(&mut resolved_prompt, &mut attachments);
         let share = self.org_sync().and_then(|o| o.share_for(chat_id));
+        let human_ctx = Self::collect_pending_human_context(handle);
         if let Some((uid, name)) = &queued_author {
             if let Err(err) = handle.write_user_message_with_author(
                 &message_id,
@@ -5616,7 +5646,10 @@ impl DocHost {
         let speaker = queued_author
             .as_ref()
             .and_then(|(u, n)| n.clone().or_else(|| u.clone()));
-        let prompt = Self::format_speaker_prompt(&resolved_prompt, speaker.as_deref(), is_shared_multi);
+        let prompt = Self::prepend_human_context(
+            &Self::format_speaker_prompt(&resolved_prompt, speaker.as_deref(), is_shared_multi),
+            human_ctx.as_deref(),
+        );
         if send == QueueSend::Steer
             && item
                 .config
@@ -6784,7 +6817,10 @@ impl DocHost {
                 .filter(|p| crate::uploads::is_pending_ref(p))
                 .cloned()
                 .collect(),
-            SessionCommandPayload::Steer { prompt, .. } => crate::uploads::pending_refs_in(prompt),
+            SessionCommandPayload::Steer { prompt, .. }
+            | SessionCommandPayload::PostMessage { text: prompt, .. } => {
+                crate::uploads::pending_refs_in(prompt)
+            }
             _ => Vec::new(),
         };
         if refs.is_empty() {
@@ -6981,6 +7017,56 @@ impl DocHost {
         format!("[From {name}]: {prompt}")
     }
 
+    fn collect_pending_human_context(handle: &ChatDocHandle) -> Option<String> {
+        let entries = handle.doc.read_entries_shared().ok()?;
+        let mut lines: Vec<String> = entries
+            .iter()
+            .rev()
+            .take_while(|e| e.role == MessageRole::User && e.human_only)
+            .filter_map(|e| {
+                let body = e
+                    .parts
+                    .iter()
+                    .filter_map(|p| match p {
+                        MessagePart::Text { text, .. } => Some(text.as_str()),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let trimmed = body.trim();
+                if trimmed.is_empty() {
+                    return None;
+                }
+                let speaker = e
+                    .author_name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .or(e.author_user_id.as_deref())
+                    .unwrap_or("Teammate");
+                Some(format!("{speaker}: {trimmed}"))
+            })
+            .collect();
+        if lines.is_empty() {
+            return None;
+        }
+        lines.reverse();
+        Some(format!(
+            "[Team discussion since your last reply — for context only]\n{}\n[End of team discussion]",
+            lines.join("\n")
+        ))
+    }
+
+    fn prepend_human_context(prompt: &str, human_ctx: Option<&str>) -> String {
+        let Some(ctx) = human_ctx else {
+            return prompt.to_string();
+        };
+        if prompt.trim_start().starts_with('/') {
+            return prompt.to_string();
+        }
+        format!("{ctx}\n\n{prompt}")
+    }
+
     async fn lookup_verified_command_author(
         &self,
         handle: &ChatDocHandle,
@@ -7108,7 +7194,9 @@ impl DocHost {
             Self::is_shared_multi_participant(handle, share.as_ref(), verified_uid.as_deref());
         let speaker = verified_name.clone().or_else(|| verified_uid.clone());
 
-        if let Some(message_id) = self.cancelled_by_stop(handle, entry) {
+        if !matches!(entry.payload, SessionCommandPayload::PostMessage { .. })
+            && let Some(message_id) = self.cancelled_by_stop(handle, entry)
+        {
             let (prompt, attachments) = match &entry.payload {
                 SessionCommandPayload::Run { request, .. } => {
                     (request.prompt.clone(), request.attachments.clone())
@@ -7237,6 +7325,7 @@ impl DocHost {
                     ));
                 }
                 sessions.note_provider_switch(chat_id, harness, handle, Some(message_id));
+                let human_ctx = Self::collect_pending_human_context(handle);
                 if let Err(err) = handle.write_user_message_with_author(
                     message_id,
                     &request.prompt,
@@ -7246,8 +7335,14 @@ impl DocHost {
                 ) {
                     tracing::warn!(chat = %chat_id, error = %err, "canonical user-message write failed");
                 }
-                request.prompt =
-                    Self::format_speaker_prompt(&request.prompt, speaker.as_deref(), is_shared_multi);
+                request.prompt = Self::prepend_human_context(
+                    &Self::format_speaker_prompt(
+                        &request.prompt,
+                        speaker.as_deref(),
+                        is_shared_multi,
+                    ),
+                    human_ctx.as_deref(),
+                );
                 self.dispatch_with_source_context(
                     sessions,
                     chat_id,
@@ -7272,6 +7367,42 @@ impl DocHost {
                     is_shared_multi,
                 )
                 .await
+            }
+            SessionCommandPayload::PostMessage {
+                text,
+                message_id,
+                mentions,
+            } => {
+                let resolved = self.resolve_prompt_attachments(text);
+                handle.write_human_message_with_author(
+                    message_id,
+                    &resolved,
+                    entry.issued_at.min(now_ms()),
+                    verified_uid.as_deref(),
+                    verified_name.as_deref(),
+                )?;
+                if share.is_some()
+                    && !mentions.is_empty()
+                    && let Some(org) = self.org_sync()
+                {
+                    let chat_id = chat_id.clone();
+                    let message_id = message_id.clone();
+                    let mentions = mentions.clone();
+                    let preview: String = resolved.chars().take(200).collect();
+                    self.spawn_worker(async move {
+                        if let Err(err) = org
+                            .notify_chat_mentions(&chat_id, &message_id, &mentions, &preview)
+                            .await
+                        {
+                            tracing::warn!(
+                                chat = %chat_id,
+                                error = %err,
+                                "human-only mention notification failed"
+                            );
+                        }
+                    });
+                }
+                Ok((SessionCommandStatus::Applied, None))
             }
             SessionCommandPayload::Interrupt {} => {
                 self.await_earlier_prompts(sessions, handle, &entry.id)
@@ -7381,7 +7512,7 @@ impl DocHost {
             entries
                 .iter()
                 .rev()
-                .find(|e| e.role == MessageRole::User)
+                .find(|e| e.role == MessageRole::User && !e.human_only)
                 .map(|e| e.id.clone())
         }) else {
             return false;
@@ -7466,6 +7597,7 @@ impl DocHost {
                 Some("held until the turn ends".into()),
             ));
         }
+        let human_ctx = Self::collect_pending_human_context(handle);
         if !sessions.live_run_update_pending(chat_id)
             && let Some(mid) = effective_message_id.as_deref()
             && let Err(err) = handle.write_user_message_with_author(
@@ -7478,8 +7610,10 @@ impl DocHost {
         {
             tracing::warn!(chat = %chat_id, error = %err, "canonical user-message write failed");
         }
-        let harness_prompt =
-            Self::format_speaker_prompt(&raw_prompt, speaker.as_deref(), is_shared_multi);
+        let harness_prompt = Self::prepend_human_context(
+            &Self::format_speaker_prompt(&raw_prompt, speaker.as_deref(), is_shared_multi),
+            human_ctx.as_deref(),
+        );
         match sessions
             .steer_now(
                 chat_id,
@@ -7936,6 +8070,7 @@ mod transfer_progress_tests {
                     duration_ms: None,
                     author_user_id: None,
                     author_name: None,
+                    human_only: false,
                 })
                 .unwrap();
         }
@@ -7997,6 +8132,7 @@ mod transfer_progress_tests {
                     duration_ms: None,
                     author_user_id: None,
                     author_name: None,
+                    human_only: false,
                 })
                 .unwrap();
         }
@@ -8040,6 +8176,7 @@ mod transfer_progress_tests {
                     duration_ms: None,
                     author_user_id: None,
                     author_name: None,
+                    human_only: false,
                 })
                 .unwrap();
         }
@@ -10457,6 +10594,213 @@ mod m3_co_driving_tests {
         .await
         .expect("Share removal clears cache and redials against Edge ACL -> Failed");
         assert!(!core.doc_host.is_read_only("c-reconcile"));
+
+        core.shutdown().await;
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn post_message_writes_human_only_without_running_agent_and_injects_context_on_next_turn() {
+        let mut authors = HashMap::new();
+        authors.insert(
+            "cmd-alice-human".into(),
+            serde_json::json!({
+                "commandId": "cmd-alice-human",
+                "authorUserId": "u-alice",
+                "role": "driver",
+                "createdAt": 100
+            }),
+        );
+        authors.insert(
+            "cmd-owner-human".into(),
+            serde_json::json!({
+                "commandId": "cmd-owner-human",
+                "authorUserId": "u-owner",
+                "role": "owner",
+                "createdAt": 101
+            }),
+        );
+        authors.insert(
+            "cmd-alice-run".into(),
+            serde_json::json!({
+                "commandId": "cmd-alice-run",
+                "authorUserId": "u-alice",
+                "role": "driver",
+                "createdAt": 102
+            }),
+        );
+        let (addr, server) = spawn_author_edge_stub(authors).await;
+
+        let root = tempfile::tempdir().unwrap();
+        let prompts = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let notify = Arc::new(tokio::sync::Notify::new());
+        let registry = Arc::new(HarnessRegistry::new());
+        registry.register(Arc::new(PromptCaptureHarness {
+            prompts: prompts.clone(),
+            notify: notify.clone(),
+        }));
+        let edge = crate::EdgeConfig::with_static_token(format!("http://{addr}"), "tok-1")
+            .with_device("host-dev")
+            .with_org(Some("org-1".into()));
+        let core = crate::EngineCore::assemble_with_identity(
+            root.path(),
+            registry,
+            HarnessId::Mock,
+            Some(edge),
+            "org-1",
+            "u-owner",
+        )
+        .unwrap();
+        core.workspace
+            .create_chat(
+                "c-shared",
+                None,
+                Some(&core.device_id),
+                None,
+                Some(root.path().to_string_lossy().into_owned()),
+            )
+            .unwrap();
+        core.org_sync.register_member_name("u-alice", "Alice");
+        core.org_sync.register_member_name("u-owner", "Owner");
+        let members = vec![
+            ShareMember {
+                user_id: "u-owner".into(),
+                role: ShareRole::Owner,
+                invited_by: "u-owner".into(),
+                created_at: 1,
+            },
+            ShareMember {
+                user_id: "u-alice".into(),
+                role: ShareRole::Driver,
+                invited_by: "u-owner".into(),
+                created_at: 2,
+            },
+        ];
+        core.org_sync
+            .seed_shares_for_test(vec![shared_summary(&core.device_id, true, members)]);
+
+        let handle = core.doc_host.open("c-shared").unwrap();
+
+        let post1 = SessionCommandEntry {
+            id: "cmd-alice-human".into(),
+            payload: SessionCommandPayload::PostMessage {
+                text: "@owner check this race".into(),
+                message_id: "msg-h1".into(),
+                mentions: vec!["u-owner".into()],
+            },
+            issued_by: "remote-driver-dev".into(),
+            issued_at: 200,
+            based_on: None,
+            expires_at: None,
+            status: SessionCommandStatus::Pending,
+            resolution: None,
+            author_user_id: None,
+            verified_by_edge: None,
+        };
+        let (st1, _) = core
+            .doc_host
+            .execute(&core.sessions, &handle, &post1)
+            .await
+            .unwrap();
+        assert_eq!(st1, SessionCommandStatus::Applied);
+        assert!(prompts.lock().unwrap().is_empty());
+        assert!(!core.sessions.turn_in_flight("c-shared"));
+
+        let post2 = SessionCommandEntry {
+            id: "cmd-owner-human".into(),
+            payload: SessionCommandPayload::PostMessage {
+                text: "@alice looks fixable".into(),
+                message_id: "msg-h2".into(),
+                mentions: vec!["u-alice".into()],
+            },
+            issued_by: core.device_id.clone(),
+            issued_at: 205,
+            based_on: None,
+            expires_at: None,
+            status: SessionCommandStatus::Pending,
+            resolution: None,
+            author_user_id: None,
+            verified_by_edge: None,
+        };
+        let (st2, _) = core
+            .doc_host
+            .execute(&core.sessions, &handle, &post2)
+            .await
+            .unwrap();
+        assert_eq!(st2, SessionCommandStatus::Applied);
+        assert!(prompts.lock().unwrap().is_empty());
+
+        let entries_before = handle.doc().read_entries().unwrap();
+        assert_eq!(entries_before.len(), 2);
+        assert!(entries_before[0].human_only);
+        assert!(entries_before[1].human_only);
+        assert_eq!(entries_before[0].author_name.as_deref(), Some("Alice"));
+        assert_eq!(entries_before[1].author_name.as_deref(), Some("Owner"));
+
+        // Slash commands skip team discussion context injection.
+        let pending_ctx = DocHost::collect_pending_human_context(&handle);
+        assert!(pending_ctx.is_some());
+        assert_eq!(
+            DocHost::prepend_human_context("/compact", pending_ctx.as_deref()),
+            "/compact"
+        );
+
+        let alice_run = SessionCommandEntry {
+            id: "cmd-alice-run".into(),
+            payload: SessionCommandPayload::Run {
+                request: dummy_run_req(root.path().to_str().unwrap(), "now fix it"),
+                message_id: "msg-run-1".into(),
+            },
+            issued_by: "remote-driver-dev".into(),
+            issued_at: 210,
+            based_on: None,
+            expires_at: None,
+            status: SessionCommandStatus::Pending,
+            resolution: None,
+            author_user_id: None,
+            verified_by_edge: None,
+        };
+        let (st_run, _) = core
+            .doc_host
+            .execute(&core.sessions, &handle, &alice_run)
+            .await
+            .unwrap();
+        assert_eq!(st_run, SessionCommandStatus::Applied);
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if !prompts.lock().unwrap().is_empty() {
+                    break;
+                }
+                notify.notified().await;
+            }
+        })
+        .await
+        .expect("harness should receive agent prompt with team context");
+
+        assert_eq!(
+            prompts.lock().unwrap().as_slice(),
+            &[
+                "[Team discussion since your last reply — for context only]\nAlice: @owner check this race\nOwner: @alice looks fixable\n[End of team discussion]\n\n[From Alice]: now fix it".to_string()
+            ]
+        );
+
+        let canonical_run = handle
+            .doc()
+            .read_entries()
+            .unwrap()
+            .into_iter()
+            .find(|e| e.id == "msg-run-1")
+            .expect("canonical run entry persisted");
+        assert!(!canonical_run.human_only);
+        assert_eq!(
+            canonical_run.parts,
+            vec![zeron_doc::MessagePart::Text {
+                id: "t0".into(),
+                text: "now fix it".into(),
+            }]
+        );
+        assert_eq!(DocHost::collect_pending_human_context(&handle), None);
 
         core.shutdown().await;
         server.abort();

@@ -311,6 +311,10 @@ export class ChatRoom implements DurableObject {
       return this.handlePostCommandAuthorHttp(request, access);
     }
 
+    if (url.pathname === "/mentions" && request.method === "POST") {
+      return this.handlePostMentionsHttp(request, access, requestChatId);
+    }
+
     const commandAuthorMatch = url.pathname.match(/^\/command-authors\/([^/]+)$/);
     if (commandAuthorMatch && request.method === "GET") {
       let commandId: string;
@@ -2358,6 +2362,54 @@ export class ChatRoom implements DurableObject {
       this.broadcastDriverCmd(result.record);
     }
     return json(result.record);
+  }
+
+  private async handlePostMentionsHttp(
+    request: Request,
+    access: CallerAccess,
+    chatId: string
+  ): Promise<Response> {
+    if (this.isAccessReadOnly(access)) {
+      return json(
+        {
+          error: access.frozen ? "session_frozen" : "forbidden",
+          message: access.frozen ? "Session is frozen (read-only)." : "Viewers have read-only access."
+        },
+        403
+      );
+    }
+    const rawText = await request.text();
+    if (rawText.length > 8192) return json({ error: "too_large" }, 413);
+    let raw: unknown;
+    try {
+      raw = JSON.parse(rawText);
+    } catch {
+      return json({ error: "invalid" }, 400);
+    }
+    if (!isPlainObject(raw) || typeof raw.messageId !== "string" || !COMMAND_ID_RE.test(raw.messageId)) {
+      return json({ error: "invalid", message: "Invalid messageId." }, 400);
+    }
+    const mentionsParsed = parseMentions(raw.mentions);
+    if (!mentionsParsed.ok) return json({ error: "invalid", message: mentionsParsed.message }, 400);
+    const bodyPreview = typeof raw.bodyPreview === "string" ? raw.bodyPreview.slice(0, 200) : "";
+    const actorUserId = request.headers.get(AUTH_USER_HEADER)!;
+    const orgId = access.orgId ?? getMeta(this.ctx.storage.sql, "orgId") ?? undefined;
+    if (mentionsParsed.mentions.length > 0 && orgId && this.env.ORG_ROOMS) {
+      await callOrgRoom(
+        this.env,
+        orgId,
+        (room) =>
+          room.recordMentionNotifications({
+            chatId,
+            commentId: raw.messageId as string,
+            actorUserId,
+            mentions: mentionsParsed.mentions,
+            bodyPreview
+          }),
+        { safeToRetry: false }
+      );
+    }
+    return json({ ok: true, notified: mentionsParsed.mentions.length });
   }
 
   private handleGetCommandAuthorHttp(commandId: string): Response {

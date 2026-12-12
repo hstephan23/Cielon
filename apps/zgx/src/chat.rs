@@ -658,6 +658,7 @@ struct Pending {
     at: Option<String>,
     held: bool,
     row: bool,
+    human_only: bool,
     transfers: Vec<Json>,
 }
 
@@ -674,6 +675,7 @@ impl Pending {
             ("attachments", carried_value(&self.paths, &quotes, &picks, &comments, &chats)),
             ("waiting", Value::from(self.waiting)),
             ("held", Value::Bool(self.held)),
+            ("human_only", Value::Bool(self.human_only)),
             ("here", Value::Bool(true)),
             ("at", self.at.as_deref().map_or(Value::Nil, Value::from)),
             ("copy", copy_value(&words)),
@@ -1015,6 +1017,7 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
             at: stamp(now_seconds()),
             held: false,
             row: false,
+            human_only: req.field("human_only").is_some_and(Value::truthy),
             transfers: Vec::new(),
         });
     });
@@ -3790,6 +3793,15 @@ impl View {
         }
         let target = chats.send_target(&id, &chat);
         let words = req.field("text").map(text).unwrap_or_default();
+        let human_only = req.field("human_only").is_some_and(Value::truthy);
+        let mentions: Vec<String> = req
+            .field("mentions")
+            .map(Value::list)
+            .unwrap_or_default()
+            .into_iter()
+            .map(text)
+            .filter(|s| !s.is_empty())
+            .collect();
         let message_id = req
             .field("message_id")
             .map(text)
@@ -3808,10 +3820,11 @@ impl View {
             at: stamp(now_seconds()),
             held: false,
             row: false,
+            human_only,
             transfers: Vec::new(),
         });
         drop(pending);
-        if !fresh && !chats.running(&id) {
+        if !human_only && !fresh && !chats.running(&id) {
             let to_h = req
                 .field("harness")
                 .map(text)
@@ -3918,7 +3931,7 @@ impl View {
         let words = crate::appshots::with_appshots(&words, &shots);
         let prompt = with_attachments(&words, &paths, images);
         let config = merged_config(&chat["config"], &req);
-        if !fresh && chats.running(&id) {
+        if !human_only && !fresh && chats.running(&id) {
             self.forget_pending(&id, &message_id);
             self.publish_messages();
             let mut params = json!({ "chatId": id, "text": words, "holdForTurnEnd": true });
@@ -3949,6 +3962,44 @@ impl View {
             eprintln!("zeron-zgx: chat: {id}: no agent to send with (the chat isn't known here yet)");
             self.mark_failed(&id, &message_id, None);
             return Err("missing");
+        }
+        if human_only {
+            let mut post = json!({ "kind": "postMessage", "text": prompt, "messageId": message_id });
+            if !mentions.is_empty() {
+                post["mentions"] = json!(mentions);
+            }
+            let sent = if fresh && !config["harness"].is_null() {
+                let switching = changes_agent(&chat["config"], &config);
+                let engine = engine::get();
+                match first_send(
+                    switching,
+                    engine.call("Mutate", json!({ "op": "setChatConfig", "chatId": id, "config": config })),
+                    command_with(&id, post.clone(), &transfers),
+                )
+                .await
+                {
+                    Ok(sent) => sent,
+                    Err(e) => {
+                        eprintln!("zeron-zgx: chat: {id}: a new chat's agent wasn't set: {e}");
+                        chats.starting.borrow_mut().remove(&id);
+                        chats.publish_views();
+                        self.mark_failed(&id, &message_id, None);
+                        return Err(engine::outcome(&e));
+                    }
+                }
+            } else {
+                command_with(&id, post.clone(), &transfers).await
+            };
+            if sent.is_err() {
+                if let Some(pending) = self.pending.borrow_mut().get_mut(&id)
+                    && let Some(p) = pending.iter_mut().find(|p| p.id == message_id)
+                {
+                    p.transfers = transfers;
+                }
+                self.mark_failed(&id, &message_id, Some(post));
+            }
+            self.publish_messages();
+            return sent;
         }
         let set_config = fresh.then(|| json!({ "op": "setChatConfig", "chatId": id, "config": config }));
         let switching = fresh && changes_agent(&chat["config"], &config);
@@ -4055,6 +4106,7 @@ impl View {
                             at: stamp(send["createdAt"].as_i64().unwrap_or(0) / 1000),
                             held: true,
                             row,
+                            human_only: false,
                             transfers: Vec::new(),
                         });
                         changed = true;
@@ -5965,6 +6017,7 @@ pub(crate) fn message(entry: &Json, model: Option<&str>) -> Option<Value> {
                 ("sender", sender),
                 ("author_user_id", opt_str("authorUserId")),
                 ("author_name", opt_str("authorName")),
+                ("human_only", Value::Bool(entry["humanOnly"].as_bool() == Some(true))),
             ]))
         }
         "assistant" => {
@@ -10132,6 +10185,7 @@ mod tests {
                 at: None,
                 held: false,
                 row: false,
+                human_only: false,
                 transfers: Vec::new(),
             }],
         );
@@ -10431,5 +10485,20 @@ mod author_attribution_tests {
         let co_val = message(&coauthored, None).expect("coauthored user message");
         assert_eq!(co_val.field("author_user_id").map(text).as_deref(), Some("user_grace"));
         assert_eq!(co_val.field("author_name").map(text).as_deref(), Some("Grace Hopper"));
+        assert_eq!(co_val.field("human_only"), Some(&Value::Bool(false)));
+        assert_eq!(legacy_val.field("human_only"), Some(&Value::Bool(false)));
+
+        let human_only = json!({
+            "id": "u_human",
+            "role": "user",
+            "createdAt": 1760000002000_i64,
+            "authorUserId": "user_grace",
+            "authorName": "Grace Hopper",
+            "humanOnly": true,
+            "parts": [{ "id": "p1", "kind": "text", "text": "@ada check this" }]
+        });
+        let human_val = message(&human_only, None).expect("human_only user message");
+        assert_eq!(human_val.field("human_only"), Some(&Value::Bool(true)));
+        assert_eq!(human_val.field("author_name").map(text).as_deref(), Some("Grace Hopper"));
     }
 }

@@ -376,6 +376,23 @@ impl DemoHost {
                         None,
                     );
                 }
+                SessionCommandPayload::PostMessage {
+                    text, message_id, ..
+                } => {
+                    let body = self.adopt_attachments(&client, &host, &text);
+                    let issued_by = command.issued_by.clone();
+                    let issued_at = command.issued_at;
+                    let _ = core.write(|doc| {
+                        doc.write_human_message_with_author(
+                            &message_id,
+                            &issued_by,
+                            &body,
+                            issued_at,
+                            None,
+                            None,
+                        )
+                    });
+                }
                 SessionCommandPayload::Interrupt {} => {
                     if let Some((_, token)) = lock(&self.turns).remove(chat_id) {
                         token.cancel();

@@ -66,6 +66,7 @@ fn message(id: &str, role: MessageRole, text: &str, status: MessageStatus) -> Se
         continuation_of: None,
         author_user_id: None,
         author_name: None,
+        human_only: false,
     }
 }
 
