@@ -271,6 +271,7 @@ pub(crate) fn entry(
         duration_ms: (role == MessageRole::Assistant).then_some(48_000),
         author_user_id: None,
         author_name: None,
+        human_only: false,
     }
 }
 

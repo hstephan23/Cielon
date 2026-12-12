@@ -9,6 +9,7 @@ use crate::constants::COMMAND_DEFAULT_TTL_MS;
 pub enum SessionCommandKind {
     Run,
     Steer,
+    PostMessage,
     Interrupt,
     RespondInput,
 }
@@ -37,6 +38,13 @@ pub enum SessionCommandPayload {
         prompt: String,
         message_id: Option<String>,
     },
+    #[serde(rename_all = "camelCase")]
+    PostMessage {
+        text: String,
+        message_id: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        mentions: Vec<String>,
+    },
     Interrupt {},
     #[serde(rename_all = "camelCase")]
     RespondInput {
@@ -50,6 +58,7 @@ impl SessionCommandPayload {
         match self {
             SessionCommandPayload::Run { .. } => SessionCommandKind::Run,
             SessionCommandPayload::Steer { .. } => SessionCommandKind::Steer,
+            SessionCommandPayload::PostMessage { .. } => SessionCommandKind::PostMessage,
             SessionCommandPayload::Interrupt {} => SessionCommandKind::Interrupt,
             SessionCommandPayload::RespondInput { .. } => SessionCommandKind::RespondInput,
         }
@@ -311,6 +320,38 @@ mod tests {
         let cx1 = cx(&entries, &NEVER, &NEVER, 3_000, None);
         assert_eq!(evaluate_command(&r1, &cx1), CommandDisposition::Execute);
         assert_eq!(evaluate_command(&r2, &cx1), CommandDisposition::Execute);
+    }
+
+    #[test]
+    fn post_message_round_trips_and_not_superseded() {
+        let p = entry(
+            "pm1",
+            SessionCommandPayload::PostMessage {
+                text: "@grace check this".into(),
+                message_id: "msg-1".into(),
+                mentions: vec!["user_grace".into()],
+            },
+            1_000,
+        );
+        let json = serde_json::to_value(&p).unwrap();
+        assert_eq!(json["payload"]["kind"], "postMessage");
+        let parsed: SessionCommandEntry = serde_json::from_value(json).unwrap();
+        assert_eq!(parsed, p);
+
+        let entries = vec![
+            p.clone(),
+            entry("i1", SessionCommandPayload::Interrupt {}, 2_000),
+            entry(
+                "r1",
+                SessionCommandPayload::Run {
+                    request: run_request(),
+                    message_id: "msg-2".into(),
+                },
+                3_000,
+            ),
+        ];
+        let cx = cx(&entries, &NEVER, &NEVER, 4_000, None);
+        assert_eq!(evaluate_command(&p, &cx), CommandDisposition::Execute);
     }
 
     #[test]

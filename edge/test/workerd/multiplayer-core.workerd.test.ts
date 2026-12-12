@@ -1612,4 +1612,97 @@ describe("Wave 1 hardening: blob continuity lifecycle, hostKind, and monotonic a
     expect(((await s4.json()) as { share: { aclVersion: number } }).share.aclVersion).toBe(4);
     peerWs.close();
   });
+
+  it("POST /chat2/:id/mentions notifies mentioned org members and rejects viewers and frozen sessions", async () => {
+    const orgId = newId("org");
+    const ownerId = newUserId("owner");
+    const driverId = newUserId("driver");
+    const viewerId = newUserId("viewer");
+    const outsiderId = newUserId("out");
+
+    await seedOrg(orgId, [
+      { userId: ownerId, role: "admin" },
+      { userId: driverId, role: "member" },
+      { userId: viewerId, role: "member" }
+    ]);
+
+    const ownerTok = `${ownerId}@${orgId}`;
+    const driverTok = `${driverId}@${orgId}`;
+    const viewerTok = `${viewerId}@${orgId}`;
+    const chatId = newId("chat_mentions");
+
+    const createShare = await api("PUT", `/org/${orgId}/shares/${chatId}`, ownerTok, {
+      hostKind: "local",
+      hostDeviceId: "dev-owner",
+      members: [
+        { userId: driverId, role: "driver" },
+        { userId: viewerId, role: "viewer" }
+      ]
+    });
+    expect(createShare.status).toBe(200);
+    await createShare.body?.cancel();
+
+    // Viewer cannot notify mentions for chat messages.
+    const viewerRes = await api("POST", `/chat2/${chatId}/mentions`, viewerTok, {
+      messageId: "msg_viewer_1",
+      mentions: [ownerId],
+      bodyPreview: "@owner look"
+    });
+    expect(viewerRes.status).toBe(403);
+    await viewerRes.body?.cancel();
+
+    // Driver can record mention notifications for accessible recipients (ignores self & outsider).
+    const driverRes = await api("POST", `/chat2/${chatId}/mentions`, driverTok, {
+      messageId: "msg_driver_1",
+      mentions: [ownerId, viewerId, driverId, outsiderId],
+      bodyPreview: "@owner @viewer please review"
+    });
+    expect(driverRes.status).toBe(200);
+    expect(await driverRes.json()).toMatchObject({ ok: true });
+
+    const ownerNotesRes = await api("GET", `/org/${orgId}/notifications`, ownerTok);
+    expect(ownerNotesRes.status).toBe(200);
+    const { notifications: ownerNotes } = (await ownerNotesRes.json()) as { notifications: OrgNotification[] };
+    expect(
+      ownerNotes.some(
+        (n) =>
+          n.kind === "mention" &&
+          n.chatId === chatId &&
+          n.payload?.commentId === "msg_driver_1" &&
+          n.actorUserId === driverId &&
+          n.recipientUserId === ownerId
+      )
+    ).toBe(true);
+
+    const viewerNotesRes = await api("GET", `/org/${orgId}/notifications`, viewerTok);
+    expect(viewerNotesRes.status).toBe(200);
+    const { notifications: viewerNotes } = (await viewerNotesRes.json()) as { notifications: OrgNotification[] };
+    expect(
+      viewerNotes.some(
+        (n) =>
+          n.kind === "mention" &&
+          n.chatId === chatId &&
+          n.payload?.commentId === "msg_driver_1" &&
+          n.recipientUserId === viewerId
+      )
+    ).toBe(true);
+
+    const driverNotesRes = await api("GET", `/org/${orgId}/notifications`, driverTok);
+    expect(driverNotesRes.status).toBe(200);
+    const { notifications: driverNotes } = (await driverNotesRes.json()) as { notifications: OrgNotification[] };
+    expect(driverNotes.some((n) => n.payload?.commentId === "msg_driver_1")).toBe(false);
+
+    // Frozen session rejects /mentions.
+    const freezeRes = await api("PUT", `/org/${orgId}/shares/${chatId}`, ownerTok, { frozen: true });
+    expect(freezeRes.status).toBe(200);
+    await freezeRes.body?.cancel();
+
+    const frozenRes = await api("POST", `/chat2/${chatId}/mentions`, driverTok, {
+      messageId: "msg_driver_2",
+      mentions: [ownerId],
+      bodyPreview: "@owner after freeze"
+    });
+    expect(frozenRes.status).toBe(403);
+    await frozenRes.body?.cancel();
+  });
 });

@@ -1424,6 +1424,32 @@ impl OrgSync {
         }
     }
 
+    /// Record @mention notifications for an inline human-only chat message.
+    pub async fn notify_chat_mentions(
+        &self,
+        chat_id: &str,
+        message_id: &str,
+        mentions: &[String],
+        body_preview: &str,
+    ) -> Result<(), EngineError> {
+        let path = format!("/chat2/{chat_id}/mentions");
+        let res = self
+            .http_send(
+                reqwest::Method::POST,
+                &path,
+                Some(serde_json::json!({
+                    "messageId": message_id,
+                    "mentions": mentions,
+                    "bodyPreview": body_preview,
+                })),
+            )
+            .await?;
+        if !res.status().is_success() {
+            return Err(http_status_to_engine_error(res).await);
+        }
+        Ok(())
+    }
+
     pub async fn fetch_command_author(
         &self,
         chat_id: &str,

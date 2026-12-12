@@ -1804,6 +1804,7 @@ impl EngineRpc {
                 duration_ms: None,
                 author_user_id: None,
                 author_name: None,
+                human_only: false,
             })
             .map_err(failed)?;
 
@@ -5170,6 +5171,7 @@ impl RpcService for EngineRpc {
                             continuation_of: None,
                             author_user_id: None,
                             author_name: None,
+                            human_only: false,
                         })
                         .map_err(|e| RpcError::Failed(e.to_string()))?;
                 }
@@ -8368,6 +8370,7 @@ mod tests {
                 duration_ms: None,
                 author_user_id: None,
                 author_name: None,
+                human_only: false,
             })
             .unwrap();
         let held = handle.clone();
@@ -8900,6 +8903,7 @@ mod context_usage_tests {
                     duration_ms: None,
                     author_user_id: None,
                     author_name: None,
+                    human_only: false,
                 })
                 .unwrap()
         };
@@ -9021,6 +9025,7 @@ mod context_usage_tests {
             duration_ms: None,
             author_user_id: None,
             author_name: None,
+            human_only: false,
         };
         handle.doc().push_message(&entry("local-before")).unwrap();
         source.update_context_usage(Some(10), Some(100)).unwrap();
@@ -9363,6 +9368,7 @@ mod cold_open_tests {
                 duration_ms: None,
                 author_user_id: None,
                 author_name: None,
+                human_only: false,
             };
         }
         let mut parts = vec![MessagePart::Reasoning { id: format!("{id}-r"), text: words.text(900) }];
@@ -9391,6 +9397,7 @@ mod cold_open_tests {
             duration_ms: Some(1_000),
             author_user_id: None,
             author_name: None,
+            human_only: false,
         }
     }
 
@@ -10106,6 +10113,7 @@ mod cold_open_tests {
                 duration_ms: None,
                 author_user_id: None,
                 author_name: None,
+                human_only: false,
             })
             .unwrap();
         rpc.handle(
@@ -11071,6 +11079,7 @@ mod m3_tests {
                 duration_ms: None,
                 author_user_id: Some("u-alice".into()),
                 author_name: Some("Alice".into()),
+                human_only: false,
             })
             .unwrap();
         src_doc
@@ -11128,6 +11137,7 @@ mod m3_tests {
                 duration_ms: None,
                 author_user_id: None,
                 author_name: None,
+                human_only: false,
             })
             .unwrap();
         src_doc
@@ -11146,6 +11156,7 @@ mod m3_tests {
                 duration_ms: None,
                 author_user_id: None,
                 author_name: None,
+                human_only: false,
             })
             .unwrap();
 
@@ -12453,6 +12464,7 @@ mod m3_tests {
                 duration_ms: None,
                 author_user_id: None,
                 author_name: None,
+                human_only: false,
             })
             .unwrap();
         let RpcReply::Value(fork_v) = rpc

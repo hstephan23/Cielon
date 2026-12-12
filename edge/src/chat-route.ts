@@ -73,6 +73,7 @@ export function chatRoute(
         rows: ["GET", "POST"],
         comments: ["GET", "POST"],
         "command-authors": ["POST"],
+        mentions: ["POST"],
         tail: ["GET", "PUT"], diff: ["GET", "PUT"], stats: ["GET"], reset: ["POST"]
       };
       if (!routes[route]?.includes(request.method)) return new Response("not found", { status: 404 });

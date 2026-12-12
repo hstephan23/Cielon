@@ -254,6 +254,7 @@ fn message(id: &str, role: MessageRole, device: &str, text: &str) -> SessionMess
         duration_ms: None,
         author_user_id: None,
         author_name: None,
+        human_only: false,
     }
 }
 

@@ -228,7 +228,7 @@ test("multiplayer-m2: local share UUID host_device_id resolves to device name or
 	expect(app:has('#shell-sidebar >> #shared-row-sh_frozen_local >> "grace-mbp"')).to_be(true)
 end)
 
-test("multiplayer-m2: chat composer @mention lists and inserts org members", function()
+test("multiplayer-m2: chat composer @mention lists Zeron and members and requires @zeron when mentioning people", function()
 	local app = mount_signed_in(true)
 	app:click("#shared-row-sh_org_cloud_driver")
 	app:frames(20)
@@ -237,6 +237,7 @@ test("multiplayer-m2: chat composer @mention lists and inserts org members", fun
 	app:frames(20)
 	expect(app:has("#mention-launcher")).to_be(true)
 	expect(app:has('#mention-launcher >> role:tab "People"')).to_be(true)
+	expect(app:has('#mention-launcher >> "Zeron"')).to_be(true)
 	expect(app:has('#mention-launcher >> "Grace Hopper"')).to_be(true)
 	expect(app:has('#mention-launcher >> "Alan Turing"')).to_be(true)
 
@@ -252,8 +253,31 @@ test("multiplayer-m2: chat composer @mention lists and inserts org members", fun
 	app:click('#chat-composer >> role:button "Send message"')
 	app:frames(20)
 	local sent = app:state("fixture_sent") :: { any }
-	expect(sent ~= nil and #sent > 0).to_be(true)
-	expect(sent[#sent].text).to_contain("@grace")
+	expect(sent ~= nil and #sent == 1).to_be(true)
+	expect(sent[1].text).to_contain("@grace")
+	expect(sent[1].human_only).to_be(true)
+	expect(sent[1].mentions ~= nil and sent[1].mentions[1] == "user_grace").to_be(true)
+	expect(app:tree("#transcript")).to_contain("Didn't call @zeron")
+
+	-- Mentioning both a teammate and @zeron calls the agent.
+	app:fill('#chat-composer >> role:textbox', "@grace @zeron please check this")
+	app:frames(15)
+	app:key("Escape")
+	app:frames(10)
+	app:click('#chat-composer >> role:button "Send message"')
+	app:frames(20)
+	sent = app:state("fixture_sent") :: { any }
+	expect(#sent).to_be(2)
+	expect(sent[2].human_only == true).to_be(false)
+
+	-- Plain message without @name calls the agent.
+	app:fill('#chat-composer >> role:textbox', "Plain agent message")
+	app:frames(15)
+	app:click('#chat-composer >> role:button "Send message"')
+	app:frames(20)
+	sent = app:state("fixture_sent") :: { any }
+	expect(#sent).to_be(3)
+	expect(sent[3].human_only == true).to_be(false)
 end)
 
 test("multiplayer-m2: Team Notes @mention ignores emails and supports keyboard insertion", function()

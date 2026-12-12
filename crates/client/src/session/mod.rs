@@ -989,6 +989,11 @@ fn command_uploads(payload: &SessionCommandPayload) -> Vec<String> {
             .into_iter()
             .map(|image| image.path)
             .collect(),
+        SessionCommandPayload::PostMessage { text, .. } => attachments::parse_user_message(text)
+            .images
+            .into_iter()
+            .map(|image| image.path)
+            .collect(),
         _ => Vec::new(),
     };
     refs.iter()
@@ -1026,6 +1031,9 @@ fn derive_pending(
                 prompt,
                 message_id: Some(message_id),
             } => (message_id, prompt, PendingKind::Steer),
+            SessionCommandPayload::PostMessage {
+                text, message_id, ..
+            } => (message_id, text, PendingKind::Steer),
             _ => continue,
         };
         if st.tracker.contains_id(message_id) {
@@ -1101,7 +1109,9 @@ fn derive_pending(
             images: parsed.images.into_iter().map(|i| i.path).collect(),
             kind: match &send.payload.body {
                 HeldBody::Command {
-                    payload: SessionCommandPayload::Steer { .. },
+                    payload:
+                        SessionCommandPayload::Steer { .. }
+                        | SessionCommandPayload::PostMessage { .. },
                 } => PendingKind::Steer,
                 _ => PendingKind::Run,
             },
@@ -1141,6 +1151,7 @@ fn derive_pending(
                             duration_ms: None,
                             author_user_id: None,
                             author_name: None,
+                            human_only: false,
                         }),
                         echo: Some(LocalEcho {
                             state: pending.state,
@@ -1254,6 +1265,7 @@ fn refresh_setup_placeholder(st: &mut CoreState, machine: MachineWait) -> bool {
                 duration_ms: None,
                 author_user_id: None,
                 author_name: None,
+                human_only: false,
             }),
             echo: None,
             append: None,
@@ -2230,6 +2242,7 @@ impl SessionHandle {
                     message_id: Some(message_id),
                     ..
                 } => message_id.clone(),
+                SessionCommandPayload::PostMessage { message_id, .. } => message_id.clone(),
                 _ => continue,
             };
             if landed(&message_id) {
@@ -2271,6 +2284,13 @@ impl SessionHandle {
                     SessionCommandPayload::Run { request, .. } => request.attachments.clone(),
                     SessionCommandPayload::Steer { prompt, .. } => {
                         attachments::parse_user_message(prompt)
+                            .images
+                            .into_iter()
+                            .map(|image| image.path)
+                            .collect()
+                    }
+                    SessionCommandPayload::PostMessage { text, .. } => {
+                        attachments::parse_user_message(text)
                             .images
                             .into_iter()
                             .map(|image| image.path)
@@ -2382,6 +2402,7 @@ mod setup_placeholder_tests {
                     duration_ms: None,
                     author_user_id: None,
                     author_name: None,
+                    human_only: false,
                 }),
                 echo: Some(LocalEcho { state: pending.state, sent_at_ms: 1_000 }),
                 append: None,

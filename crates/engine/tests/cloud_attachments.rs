@@ -754,6 +754,7 @@ async fn a_row_on_a_machines_disk_waits_for_the_turn_the_kill_cut_off() {
         duration_ms: None,
         author_user_id: None,
         author_name: None,
+        human_only: false,
     })
     .unwrap();
     doc.push_message(&zeron_doc::SessionMessageEntry {
@@ -770,6 +771,7 @@ async fn a_row_on_a_machines_disk_waits_for_the_turn_the_kill_cut_off() {
         duration_ms: None,
         author_user_id: None,
         author_name: None,
+        human_only: false,
     })
     .unwrap();
     doc.push_queued(&QueuedMessage::new("row-1", "and then this", "phone"))

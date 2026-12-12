@@ -214,6 +214,7 @@ fn host_marks(edge: &MockEdge, status: zeron_doc::SessionCommandStatus, ran: boo
                 duration_ms: None,
                 author_user_id: None,
                 author_name: None,
+                human_only: false,
             })
             .unwrap();
     }

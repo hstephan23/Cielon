@@ -1219,6 +1219,7 @@ async fn recover_stale_journal_stamps_aborted_on_boot() {
             duration_ms: None,
             author_user_id: None,
             author_name: None,
+            human_only: false,
         })
         .unwrap();
         let mut writer = SegmentWriter::begin(&doc, "m-assist", device_id, 2).unwrap();
@@ -1329,6 +1330,7 @@ async fn recover_stale_journal_settles_chips_in_completed_local_entries() {
             duration_ms: None,
             author_user_id: None,
             author_name: None,
+            human_only: false,
         })
         .unwrap();
     }
@@ -1399,6 +1401,7 @@ async fn subagent_done_without_a_live_sink_updates_a_persisted_chip() {
             duration_ms: None,
             author_user_id: None,
             author_name: None,
+            human_only: false,
         })
         .unwrap();
     core.sessions
@@ -1710,6 +1713,7 @@ async fn closing_a_dead_runs_question_records_it_without_a_new_turn() {
             duration_ms: None,
             author_user_id: None,
             author_name: None,
+            human_only: false,
         })
         .unwrap();
     queue_as_viewer(

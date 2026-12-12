@@ -1673,7 +1673,7 @@ impl SessionsEngine {
                 .unwrap_or_default()
                 .iter()
                 .rev()
-                .find(|entry| entry.role == MessageRole::User)
+                .find(|entry| entry.role == MessageRole::User && !entry.human_only)
                 .is_some_and(|entry| entry.id != user_id);
         let mut runs = lock(&self.inner.runs);
         let stops = self.inner.user_stop_count(chat_id);
@@ -2454,7 +2454,7 @@ impl SessionsEngine {
             let prompt = entries
                 .iter()
                 .rev()
-                .find(|e| e.role == MessageRole::User)
+                .find(|e| e.role == MessageRole::User && !e.human_only)
                 .and_then(|e| {
                     e.parts.iter().find_map(|p| match p {
                         MessagePart::Text { text, .. } => Some((e.id.clone(), text.clone())),
@@ -2468,7 +2468,11 @@ impl SessionsEngine {
                     .iter()
                     .rev()
                     .find(|e| e.status == Some(MessageStatus::Streaming))
-                    .or_else(|| entries.last().filter(|e| e.role == MessageRole::User))
+                    .or_else(|| {
+                        entries
+                            .last()
+                            .filter(|e| e.role == MessageRole::User && !e.human_only)
+                    })
                     .is_some_and(|e| now - e.created_at < RESUME_FRESH_MS),
             };
             let tail = self
@@ -4552,15 +4556,20 @@ fn format_history_prompt(
                     .author_name
                     .clone()
                     .or_else(|| entry.author_user_id.clone()),
+                entry.human_only,
             )
         })
-        .filter(|(_, text, _)| !text.is_empty())
-        .map(|(role, text, author)| {
-            if let Some(author) = author {
+        .filter(|(_, text, _, _)| !text.is_empty())
+        .map(|(role, text, author, human_only)| {
+            let mut obj = if let Some(author) = author {
                 serde_json::json!({ "role": role, "author": author, "text": text })
             } else {
                 serde_json::json!({ "role": role, "text": text })
+            };
+            if human_only {
+                obj["humanOnly"] = serde_json::json!(true);
             }
+            obj
         })
         .collect();
     let mut budget = HISTORY_REPLAY_CHARS;
@@ -4976,6 +4985,7 @@ impl SubagentSink {
             duration_ms: None,
             author_user_id: None,
             author_name: None,
+            human_only: false,
         };
         if let Err(err) = self.doc.push_message(&entry) {
             tracing::warn!(doc = %self.doc_id, error = %err, "subagent steer write failed");
@@ -8639,6 +8649,7 @@ mod tests {
             duration_ms: None,
             author_user_id: None,
             author_name: None,
+            human_only: false,
         })
         .unwrap();
         let current = format!("Current {skill}\nKeep **Markdown**");
@@ -8682,6 +8693,7 @@ mod tests {
                 duration_ms: None,
                 author_user_id: None,
                 author_name: None,
+                human_only: false,
             })
             .unwrap();
         }
@@ -9754,6 +9766,7 @@ mod tests {
             duration_ms: None,
             author_user_id: None,
             author_name: None,
+            human_only: false,
         };
         let entries = vec![
             entry("u1", MessageRole::User, "first"),
@@ -10857,6 +10870,7 @@ mod tests {
                 continuation_of: None,
                 author_user_id: None,
                 author_name: None,
+                human_only: false,
             })
             .unwrap();
 
@@ -11173,6 +11187,7 @@ mod tests {
             duration_ms: None,
             author_user_id: None,
             author_name: None,
+            human_only: false,
         };
         let legacy_entry = tool_entry(
             "m1",
@@ -11249,6 +11264,7 @@ mod tests {
             duration_ms: None,
             author_user_id: None,
             author_name: None,
+            human_only: false,
         };
         journal
             .append_with_execution_key(
@@ -11405,6 +11421,7 @@ mod tests {
             duration_ms: None,
             author_user_id: None,
             author_name: None,
+            human_only: false,
         };
         let prompt = format_history_prompt(&[entry], "next", "intro").unwrap();
         assert!(!prompt.contains("PRIVATE_ARG"), "{prompt}");
@@ -11747,6 +11764,7 @@ mod tests {
             duration_ms: None,
             author_user_id: None,
             author_name: None,
+            human_only: false,
         };
         assert!(!history_used_legacy_zeron_mcp(
             &[normalized_entry],
@@ -11869,6 +11887,7 @@ mod tests {
                 duration_ms: None,
                 author_user_id: None,
                 author_name: None,
+                human_only: false,
             })
             .unwrap();
         handle
@@ -11888,6 +11907,7 @@ mod tests {
                 duration_ms: None,
                 author_user_id: None,
                 author_name: None,
+                human_only: false,
             })
             .unwrap();
 

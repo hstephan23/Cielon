@@ -66,6 +66,9 @@ impl HeldPayload {
                         ..
                     },
             } => Some(message_id),
+            HeldBody::Command {
+                payload: SessionCommandPayload::PostMessage { message_id, .. },
+            } => Some(message_id),
             _ => None,
         }
     }
@@ -78,6 +81,9 @@ impl HeldPayload {
             HeldBody::Command {
                 payload: SessionCommandPayload::Steer { prompt, .. },
             } => prompt,
+            HeldBody::Command {
+                payload: SessionCommandPayload::PostMessage { text, .. },
+            } => text,
             HeldBody::Command { .. } => "",
             HeldBody::Row { item } => &item.text,
         }

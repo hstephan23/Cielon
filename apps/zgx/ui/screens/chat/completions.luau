@@ -134,7 +134,17 @@ function M.bind(b: Bind): { [string]: any }
 		local me: any = auth.user:get()
 		local my_id = if me and type(me.id) == "string" then me.id else nil
 		local seen: { [string]: boolean } = {}
-		local out = {}
+		local out: { any } = {
+			{
+				section = "people",
+				value = "zeron",
+				label = "Zeron",
+				detail = locale.s("chat.composer.mention_zeron_detail"),
+				is_agent = true,
+				icon = "magic-stick",
+				link = "@zeron",
+			},
+		}
 		for _, m in members do
 			local uid = multiplayer.member_user_id(m, my_id)
 			if uid and not seen[uid] then
@@ -361,6 +371,93 @@ function M.bind(b: Bind): { [string]: any }
 		command_of = function(draft: string): string?
 			return ZeronCommands.of_text(draft, (lists:peek() or {})["/"] or {})
 		end,
+	}
+end
+
+function M.current_author(): (string?, string?)
+	if not auth.signed_in:peek() then
+		return nil, nil
+	end
+	local me: any = auth.user:peek()
+	local my_id = if me and type(me.id) == "string" and me.id ~= "" then me.id else nil
+	if not my_id then
+		return nil, nil
+	end
+	local members = settings_store.members:peek()
+	local who = multiplayer.resolve_member(my_id, if type(members) == "table" then members else nil, me)
+	return my_id, if who.name ~= "" then who.name else nil
+end
+
+function M.analyze_mentions(
+	text: string,
+	atoms: { any }?
+): { human_only: boolean, mentions: { string }, mentions_zeron: boolean }
+	local mentions_zeron = false
+	local mentions: { string } = {}
+	local seen: { [string]: boolean } = {}
+	local function add_user(uid: string?)
+		if type(uid) == "string" and uid ~= "" and not seen[uid] then
+			seen[uid] = true
+			table.insert(mentions, uid)
+		end
+	end
+	for _, atom in atoms or {} do
+		local d = if type(atom) == "table" then atom.data else nil
+		if type(d) == "table" then
+			if d.kind == "agent" or (d.kind == "person" and type(d.value) == "string" and string.lower(d.value) == "zeron") then
+				mentions_zeron = true
+			elseif d.kind == "person" then
+				add_user(d.user_id)
+			end
+		end
+	end
+	local by_handle: { [string]: string } = {}
+	if auth.signed_in:peek() then
+		local members = settings_store.members:peek()
+		if type(members) == "table" and #members > 0 then
+			local me: any = auth.user:peek()
+			local my_id = if me and type(me.id) == "string" then me.id else nil
+			for _, m in members do
+				local uid = multiplayer.member_user_id(m, my_id)
+				if uid then
+					local handle = multiplayer.mention_handle(m, my_id)
+					if handle ~= "" then
+						by_handle[string.lower(handle)] = uid
+					end
+				end
+			end
+		end
+	end
+	local pos = 1
+	while pos <= #text do
+		local at_s = string.find(text, "@", pos, true)
+		if not at_s then
+			break
+		end
+		local prev = if at_s > 1 then string.sub(text, at_s - 1, at_s - 1) else ""
+		local email_mid = prev ~= "" and string.match(prev, "[%w._%%+%-]") ~= nil
+		if email_mid then
+			pos = at_s + 1
+		else
+			local raw_handle = string.match(text, "^([%w._%-]+)", at_s + 1)
+			if raw_handle then
+				pos = at_s + 1 + #raw_handle
+				local handle = string.lower(string.gsub(raw_handle, "[.,;:!?]+$", ""))
+				if handle == "zeron" then
+					mentions_zeron = true
+				elseif handle ~= "" and by_handle[handle] then
+					add_user(by_handle[handle])
+				end
+			else
+				pos = at_s + 1
+			end
+		end
+	end
+	local is_slash = string.match(text, "^%s*/") ~= nil
+	return {
+		human_only = not is_slash and #mentions > 0 and not mentions_zeron,
+		mentions = mentions,
+		mentions_zeron = mentions_zeron,
 	}
 end
 

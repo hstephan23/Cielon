@@ -289,6 +289,7 @@ mod tests {
             duration_ms: None,
             author_user_id: None,
             author_name: None,
+            human_only: false,
         }
     }
 
@@ -425,6 +426,7 @@ mod tests {
                 duration_ms: None,
                 author_user_id: None,
                 author_name: None,
+                human_only: false,
             })
             .unwrap();
         let rebuilt = rebuild_thin_doc(&source).unwrap();
@@ -486,6 +488,7 @@ mod tests {
                 continuation_of: None,
                 author_user_id: None,
                 author_name: None,
+                human_only: false,
             })
             .unwrap();
         let rebuilt = rebuild_thin_doc(&source).unwrap();
@@ -564,6 +567,7 @@ mod tests {
                 continuation_of: None,
                 author_user_id: None,
                 author_name: None,
+                human_only: false,
             })
             .unwrap();
 
@@ -699,6 +703,7 @@ mod tests {
                 continuation_of: None,
                 author_user_id: None,
                 author_name: None,
+                human_only: false,
             })
             .unwrap();
 

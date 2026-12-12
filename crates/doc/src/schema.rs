@@ -26,6 +26,10 @@ pub enum MessageRole {
     System,
 }
 
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionMessageEntry {
@@ -44,6 +48,8 @@ pub struct SessionMessageEntry {
     pub author_user_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub author_name: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub human_only: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -726,6 +732,47 @@ impl SessionDoc {
         author_user_id: Option<&str>,
         author_name: Option<&str>,
     ) -> Result<(), DocError> {
+        self.write_user_message_inner(
+            message_id,
+            device_id,
+            text,
+            created_at,
+            author_user_id,
+            author_name,
+            false,
+        )
+    }
+
+    pub fn write_human_message_with_author(
+        &self,
+        message_id: &str,
+        device_id: &str,
+        text: &str,
+        created_at: i64,
+        author_user_id: Option<&str>,
+        author_name: Option<&str>,
+    ) -> Result<(), DocError> {
+        self.write_user_message_inner(
+            message_id,
+            device_id,
+            text,
+            created_at,
+            author_user_id,
+            author_name,
+            true,
+        )
+    }
+
+    fn write_user_message_inner(
+        &self,
+        message_id: &str,
+        device_id: &str,
+        text: &str,
+        created_at: i64,
+        author_user_id: Option<&str>,
+        author_name: Option<&str>,
+        human_only: bool,
+    ) -> Result<(), DocError> {
         if self.read_entries_shared()?.iter().any(|e| e.id == message_id) {
             return Ok(());
         }
@@ -743,6 +790,7 @@ impl SessionDoc {
             duration_ms: None,
             author_user_id: author_user_id.map(str::to_string),
             author_name: author_name.map(str::to_string),
+            human_only,
         })
     }
 
@@ -1544,6 +1592,9 @@ fn write_entry_scalar_fields(map: &LoroMap, entry: &SessionMessageEntry) -> Resu
     if let Some(author_name) = &entry.author_name {
         map.insert("authorName", author_name.as_str())?;
     }
+    if entry.human_only {
+        map.insert("humanOnly", true)?;
+    }
     Ok(())
 }
 
@@ -1694,6 +1745,8 @@ fn entry_from_json(v: serde_json::Value) -> Result<SessionMessageEntry, DocError
         author_user_id: Option<String>,
         #[serde(default)]
         author_name: Option<String>,
+        #[serde(default)]
+        human_only: bool,
     }
     match serde_json::from_value::<RawEntry>(v.clone()) {
         Ok(raw) => Ok(SessionMessageEntry {
@@ -1707,6 +1760,7 @@ fn entry_from_json(v: serde_json::Value) -> Result<SessionMessageEntry, DocError
             duration_ms: raw.duration_ms,
             author_user_id: raw.author_user_id,
             author_name: raw.author_name,
+            human_only: raw.human_only,
         }),
         Err(strict_err) => salvage_entry(v, strict_err),
     }
@@ -1764,6 +1818,10 @@ fn salvage_entry(
         duration_ms: obj.get("durationMs").and_then(|x| x.as_i64()),
         author_user_id: str_field("authorUserId"),
         author_name: str_field("authorName"),
+        human_only: obj
+            .get("humanOnly")
+            .and_then(|x| x.as_bool())
+            .unwrap_or(false),
     })
 }
 
@@ -1950,6 +2008,7 @@ impl<'a> SegmentWriter<'a> {
                 duration_ms: None,
                 author_user_id: None,
                 author_name: None,
+                human_only: false,
             },
         )?;
         map.insert_container("parts", LoroList::new())?;
@@ -2283,6 +2342,7 @@ mod tests {
             duration_ms: None,
             author_user_id: None,
             author_name: None,
+            human_only: false,
         };
         for i in 0..200 {
             doc.push_message(&entry(&format!("row-{i}"))).unwrap();
@@ -2347,6 +2407,7 @@ mod tests {
             duration_ms: None,
             author_user_id: None,
             author_name: None,
+            human_only: false,
         };
         let b = Arc::new(SessionDoc::init("b").unwrap());
         for i in 0..5 {
@@ -2394,6 +2455,7 @@ mod tests {
             duration_ms: None,
             author_user_id: None,
             author_name: None,
+            human_only: false,
         };
         let shared: Arc<OnceLock<Arc<SessionDoc>>> = Arc::default();
         let update: Arc<Mutex<Option<Vec<u8>>>> = Arc::default();
@@ -2464,6 +2526,7 @@ mod tests {
             duration_ms: None,
             author_user_id: None,
             author_name: None,
+            human_only: false,
         };
         let a = SessionDoc::init("moves").unwrap();
         for i in 0..20 {
@@ -2578,6 +2641,7 @@ mod tests {
             duration_ms: None,
             author_user_id: None,
             author_name: None,
+            human_only: false,
         };
         for i in 0..50 {
             doc.push_message(&entry(&format!("row-{i}"), None)).unwrap();
@@ -2663,6 +2727,7 @@ mod tests {
             continuation_of: None,
             author_user_id: None,
             author_name: None,
+            human_only: false,
         })
         .unwrap();
         let entries = doc.read_entries().unwrap();
@@ -2709,6 +2774,7 @@ mod tests {
             continuation_of: None,
             author_user_id: None,
             author_name: None,
+            human_only: false,
         })
         .unwrap();
         doc.mark_provider_switched().unwrap();
@@ -2737,6 +2803,7 @@ mod tests {
                 duration_ms: None,
                 author_user_id: None,
                 author_name: None,
+                human_only: false,
             })
             .unwrap();
         }
@@ -2776,6 +2843,7 @@ mod tests {
                 duration_ms: None,
                 author_user_id: None,
                 author_name: None,
+                human_only: false,
             })
             .unwrap();
         };
@@ -2890,6 +2958,7 @@ mod tests {
             duration_ms: None,
             author_user_id: None,
             author_name: None,
+            human_only: false,
         }
     }
 
@@ -3154,6 +3223,7 @@ mod tests {
             duration_ms: None,
             author_user_id: None,
             author_name: None,
+            human_only: false,
         })
         .unwrap();
         let picked = vec![zeron_proto::UserInputAnswer {
@@ -3198,6 +3268,7 @@ mod tests {
             duration_ms: None,
             author_user_id: None,
             author_name: None,
+            human_only: false,
         })
         .unwrap();
         assert_eq!(doc.read_entries().unwrap()[0].parts[0], answered);
@@ -3630,6 +3701,7 @@ mod tests {
             duration_ms: None,
             author_user_id: None,
             author_name: None,
+            human_only: false,
         })
         .unwrap();
         let entries = doc.read_entries().unwrap();
@@ -3865,5 +3937,31 @@ mod multiplayer_doc_m3_tests {
         );
         rebuilt.clear_fork_handoff_summary().unwrap();
         assert_eq!(rebuilt.fork_handoff_summary(), None);
+
+        let human_doc = SessionDoc::init("chat-human").unwrap();
+        human_doc
+            .write_human_message_with_author(
+                "msg-human-1",
+                "dev-1",
+                "@grace take a look",
+                1_760_000_000_001,
+                Some("user-alice"),
+                Some("Alice"),
+            )
+            .unwrap();
+        let human_replica = SessionDoc::from_doc(LoroDoc::new());
+        human_replica
+            .doc()
+            .import(&human_doc.export_snapshot().unwrap())
+            .unwrap();
+        let human_msgs = human_replica.read_entries().unwrap();
+        assert_eq!(human_msgs.len(), 1);
+        assert!(human_msgs[0].human_only);
+        assert_eq!(human_msgs[0].author_user_id.as_deref(), Some("user-alice"));
+        let raw_json = serde_json::to_value(&human_msgs[0]).unwrap();
+        assert_eq!(raw_json["humanOnly"], serde_json::json!(true));
+        let non_human_json = serde_json::to_value(&msgs[0]).unwrap();
+        assert!(!msgs[0].human_only);
+        assert!(non_human_json.get("humanOnly").is_none());
     }
 }
