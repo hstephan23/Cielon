@@ -18,6 +18,8 @@ local signing_keys = {
 	{ key = "k_mac", fingerprint = "a1b2 c3d4 e5f6 0718 2930 4a5b 6c7d 8e9f", device_name = "Ada's MacBook Pro", device_id = "d_mac", this_device = true, created_at = 1790000000 },
 }
 local signing_in: { ok: any, bad: any }? = nil
+local hold_mutations = false
+local held_mutations: { { ok: ((any) -> ())?, bad: ((any) -> ())?, value: any, word: string? } } = {}
 local function waiting(): any
 	local p = {}
 	function p.after(_self: any, ok: ((any) -> ())?, bad: ((any) -> ())?)
@@ -61,12 +63,23 @@ local function settled(value: any, word: string?): any
 	return p
 end
 
+local function maybe_held(value: any, word: string?): any
+	if hold_mutations then
+		local p = { done = false, value = if word then nil else value, error = if word then { message = word } else nil }
+		function p.after(_self: any, ok: ((any) -> ())?, bad: ((any) -> ())?)
+			table.insert(held_mutations, { ok = ok, bad = bad, value = value, word = word })
+		end
+		return p
+	end
+	return settled(value, word)
+end
+
 local function change(value: any): any
 	if refuse:peek() then
 		refuse:set(false)
-		return settled(nil, "refused")
+		return maybe_held(nil, "refused")
 	end
-	return settled(value)
+	return maybe_held(value)
 end
 
 local me = { first_name = "Ada", last_name = "Lovelace", name = "Ada Lovelace", email = "ada@example.net" }
@@ -99,6 +112,12 @@ local policies = {
 	defaultLocalApprovalOwnerOnly = true,
 	orgCloudEnabled = false,
 	orgCloudMemberMonthlyCreditCap = nil,
+}
+local features = {
+	multiplayer = true,
+	driving = true,
+	orgCloud = true,
+	orgCatalog = true,
 }
 local pending_invitations: { any } = {}
 local engine: { [string]: any } = {
@@ -454,9 +473,9 @@ apis.create_org = function(name: string): any
 end
 apis.switch_org = function(id: string): any
 	log(`account.switch_org:{id}`)
-	local r = change(nil)
-	if r.error then
-		return r
+	if refuse:peek() then
+		refuse:set(false)
+		return settled(nil, "refused")
 	end
 	local cur = table.clone(auth.account:peek() :: any)
 	cur.organization_id = id
@@ -538,24 +557,37 @@ apis.decline_invitation = function(id: string): any
 end
 apis.org_policies = function(id: string): any
 	log(`account.org_policies:{id}`)
-	return settled(table.clone(policies))
+	local out = table.clone(policies) :: any
+	out.features = table.clone(features)
+	return settled(out)
 end
-apis.update_org_policies = function(id: string, patch: { [string]: any }): any
+apis.update_org_policies = function(id: string, patch: { [string]: any }, clear: { string }?): any
 	log(`account.update_org_policies:{id}`)
-	local r = change(nil)
-	if r.error then
-		return r
+	if refuse:peek() then
+		refuse:set(false)
+		return maybe_held(nil, "refused")
 	end
 	for k, v in patch do
 		(policies :: any)[k] = v
 	end
-	return settled(table.clone(policies))
+	if clear then
+		for _, k in clear do
+			(policies :: any)[k] = nil
+		end
+	end
+	if patch.orgCloudEnabled ~= nil then
+		ui.shared("cloud_stub_org_enabled", false):set(patch.orgCloudEnabled == true)
+	end
+	if patch.allowLocalVaultLeases ~= nil then
+		ui.shared("cloud_stub_org_leases", false):set(patch.allowLocalVaultLeases == true)
+	end
+	return maybe_held(table.clone(policies))
 end
 apis.invite = function(_org: string, emails: { string }): any
 	log(`account.invite:{#emails}`)
 	if refuse:peek() then
 		refuse:set(false)
-		return settled(nil, "refused")
+		return maybe_held(nil, "refused")
 	end
 	local sent, failed = {}, {}
 	for _, e in emails do
@@ -566,7 +598,7 @@ apis.invite = function(_org: string, emails: { string }): any
 			table.insert(invitations, 1, { id = `inv_{e}`, email = e, state = "pending", created_at = "2026-10-31T10:00:00Z" })
 		end
 	end
-	return settled({ sent = sent, failed = failed })
+	return maybe_held({ sent = sent, failed = failed })
 end
 local agents = require("@account/agents")
 local function agents_of(target: string?): any
@@ -804,9 +836,100 @@ ui.command {
 		role:set("member")
 	end,
 }
+ui.command {
+	id = "settings_stub.disable_all_features",
+	title = "Disable org rollout features in stub",
+	run = function()
+		features.multiplayer = false
+		features.driving = false
+		features.orgCloud = false
+		features.orgCatalog = false
+		require("@app/screens/settings/store").load_policies()
+	end,
+}
+ui.command {
+	id = "settings_stub.enable_all_features",
+	title = "Enable org rollout features in stub",
+	run = function()
+		features.multiplayer = true
+		features.driving = true
+		features.orgCloud = true
+		features.orgCatalog = true
+		require("@app/screens/settings/store").load_policies()
+	end,
+}
+
+ui.command {
+	id = "settings_stub.seed_second_org",
+	title = "Seed a second organization org_2",
+	run = function()
+		local exists = false
+		for _, o in orgs do
+			if o.organization_id == "org_2" then
+				exists = true
+				break
+			end
+		end
+		if not exists then
+			table.insert(orgs, { id = "om_ada_2", organization_id = "org_2", name = "Babbage Labs", role = "admin" })
+		end
+		require("@app/screens/settings/store").load_orgs()
+	end,
+}
+
+ui.command {
+	id = "settings_stub.switch_to_org_2",
+	title = "Switch active organization to org_2",
+	run = function()
+		require("@app/screens/settings/store").switch_org("org_2")
+	end,
+}
+
+ui.command {
+	id = "settings_stub.hold_mutations",
+	title = "Hold org mutation responses pending",
+	run = function()
+		hold_mutations = true
+	end,
+}
+
+ui.command {
+	id = "settings_stub.release_mutations_fail",
+	title = "Release held org mutations with refused error",
+	run = function()
+		hold_mutations = false
+		local items = held_mutations
+		held_mutations = {}
+		for _, item in items do
+			if item.bad then
+				item.bad({ message = item.word or "refused" })
+			end
+		end
+	end,
+}
+
+ui.command {
+	id = "settings_stub.release_mutations_ok",
+	title = "Release held org mutations with success",
+	run = function()
+		hold_mutations = false
+		local items = held_mutations
+		held_mutations = {}
+		for _, item in items do
+			if item.word then
+				if item.bad then
+					item.bad({ message = item.word })
+				end
+			elseif item.ok then
+				item.ok(item.value)
+			end
+		end
+	end,
+}
 
 require("./cloud_stub")
 require("./registry_stub")
 require("./multiplayer_stub")
+require("./org_catalog_stub")
 
 return M

@@ -36,6 +36,7 @@ export interface ShareRecord {
 
 export interface SessionComment {
   readonly seq: number;
+  readonly revSeq?: number;
   readonly id: string;
   readonly chatId: string;
   readonly authorUserId: string;

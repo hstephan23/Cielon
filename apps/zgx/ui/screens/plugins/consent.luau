@@ -116,6 +116,9 @@ local function section(heading: string | Message, lines: { words.Line }): Node
 end
 
 local function author(it: any): Node
+	if it.author and it.author.org_verified == true then
+		return ds.Badge { ui.t("plugins.consent.org_verified"), tone = "success", icon = "shield-check" }
+	end
 	local kind = it.author and it.author.kind
 	if kind == "you" then
 		return ds.Badge { ui.t("plugins.consent.made_by_you"), tone = "success", icon = "shield-check" }
@@ -158,7 +161,7 @@ local Sheet = ui.component(function(props: { it: any, elsewhere: string? }): Nod
 	local lines = words.lines(shown, asked(it))
 	local grew = words.diff(shown)
 	local again = it.allowed and #it.allowed > 0 and it.status == "pending"
-	local unknown = not (it.author and (it.author.kind == "you" or it.author.kind == "verified"))
+	local unknown = not (it.author and (it.author.kind == "you" or it.author.kind == "verified" or it.author.org_verified == true))
 	local claimable = unknown and it.status ~= "tampered" and not elsewhere
 	local v = version(it)
 

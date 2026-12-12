@@ -620,7 +620,11 @@ fn keep_known(known: &mut HashMap<String, Remote>, remote: Remote) {
 }
 
 fn known_key(device: &str) -> &str {
-    if device == CLOUD || zeron_proto::is_cloud_device(device, "") { CLOUD } else { device }
+    if device == CLOUD || device == "org-cloud" || crate::cloud::is_cloud_device(device, "") {
+        CLOUD
+    } else {
+        device
+    }
 }
 
 const CLOUD: &str = "cloud";
@@ -4670,14 +4674,14 @@ async fn off_thread<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static
 const ATTACHMENT_STORE_V1: &str = "attachment-store-v1";
 
 fn store_takes_files(target: Option<&str>, capabilities: &Json) -> bool {
-    target.is_some_and(|device| zeron_proto::is_cloud_device(device, ""))
+    target.is_some_and(|device| crate::cloud::is_cloud_device(device, ""))
         && capabilities
             .as_array()
             .is_some_and(|list| list.iter().any(|c| c.as_str() == Some(ATTACHMENT_STORE_V1)))
 }
 
 async fn goes_through_store(target: Option<&str>) -> bool {
-    if !target.is_some_and(|device| zeron_proto::is_cloud_device(device, "")) {
+    if !target.is_some_and(|device| crate::cloud::is_cloud_device(device, "")) {
         return false;
     }
     match engine::get().call("EngineInfo", json!({})).await {
@@ -7233,7 +7237,8 @@ fn todos(open: &Open) -> Value {
 const SEND_GRACE_SECONDS: f64 = 60.;
 
 fn on_cloud(chat: &Json) -> bool {
-    chat["cloud"].as_bool() == Some(true) || chat["deviceId"].as_str().is_some_and(|d| zeron_proto::is_cloud_device(d, ""))
+    chat["cloud"].as_bool() == Some(true)
+        || chat["deviceId"].as_str().is_some_and(|d| crate::cloud::is_cloud_device(d, ""))
 }
 
 fn from_its_send(row: Value, id: &str, prompt: Option<&(String, f64)>) -> Value {
@@ -7395,7 +7400,7 @@ fn waiting_value(items: &[Json]) -> Value {
 }
 
 fn offered(h: &Json, device: &str) -> bool {
-    let session_machine = device.starts_with("cloud-");
+    let session_machine = crate::cloud::is_cloud_device_id(device);
     h["id"].as_str() != Some("mock")
         && h["installed"].as_bool() != Some(false)
         && (session_machine || h["enabled"].as_bool() != Some(false))
@@ -8162,7 +8167,9 @@ mod tests {
     #[test]
     fn every_cloud_chat_shares_cloud_s_one_catalog() {
         assert_eq!(known_key("cloud"), "cloud");
+        assert_eq!(known_key("org-cloud"), "cloud");
         assert_eq!(known_key("cloud-0929bb0c-b8d5-471c-bb9f-4c9d0017d910"), "cloud");
+        assert_eq!(known_key("org-cloud-0929bb0c-b8d5-471c-bb9f-4c9d0017d910"), "cloud");
         assert_eq!(known_key("a1720f07-d07e-4637-b2f4-dfe950814e42"), "a1720f07-d07e-4637-b2f4-dfe950814e42");
         let mut known = HashMap::new();
         let remote = |device: &str| Remote {
@@ -8173,6 +8180,7 @@ mod tests {
         };
         keep_known(&mut known, remote("cloud"));
         keep_known(&mut known, remote("cloud-1"));
+        keep_known(&mut known, remote("org-cloud-1"));
         assert_eq!(known.len(), 1);
         assert!(known["cloud"].ready);
     }
@@ -9800,7 +9808,9 @@ mod tests {
     fn a_cloud_chats_own_agent_stays_offered_without_an_account() {
         let codex = json!({ "id": "codex", "installed": true, "enabled": false });
         assert!(super::offered(&codex, "cloud-s-chat-1"));
+        assert!(super::offered(&codex, "org-cloud-s-chat-1"));
         assert!(!super::offered(&codex, "cloud"));
+        assert!(!super::offered(&codex, "org-cloud"));
         assert!(!super::offered(&codex, "mac"));
         assert!(!super::offered(&json!({ "id": "mock" }), "cloud-s-chat-1"));
         assert!(!super::offered(&json!({ "id": "claude-code", "installed": false }), "cloud-s-chat-1"));

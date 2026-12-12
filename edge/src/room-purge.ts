@@ -49,3 +49,30 @@ export const deletePrefix = async (bucket: R2Bucket, prefix: string): Promise<nu
   } while (cursor);
   return deleted;
 };
+
+/** Delete objects under a shared chat prefix that belong to `userId` (optionally also
+ * deleting legacy metadata-less objects when chat ownership was verified). */
+export const deleteOwnedSharedPrefix = async (
+  bucket: R2Bucket,
+  prefix: string,
+  userId: string,
+  includeLegacyWithoutOwner = false
+): Promise<number> => {
+  let deleted = 0;
+  let cursor: string | undefined;
+  do {
+    const page = await bucket.list({ prefix, cursor, limit: 1000, include: ["customMetadata"] });
+    const keys = page.objects
+      .filter((o) => {
+        const metaOwner = o.customMetadata?.ownerUserId;
+        return metaOwner === userId || (includeLegacyWithoutOwner && metaOwner === undefined);
+      })
+      .map((o) => o.key);
+    if (keys.length > 0) {
+      await bucket.delete(keys);
+      deleted += keys.length;
+    }
+    cursor = page.truncated ? page.cursor : undefined;
+  } while (cursor);
+  return deleted;
+};

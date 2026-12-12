@@ -19,6 +19,7 @@ final class CoreSessionSource: SessionSource {
     private var harnessesDevice = ""
     private var defaultModels: [String: ModelPickerRow] = [:]
     private var defaultModelsLoading: Set<String> = []
+    private var sharedSession = false
     private weak var engine: TranscriptView?
 
     init(app: AppModel, client: CoreClient, handle: SessionHandle, chatId: String) {
@@ -29,6 +30,42 @@ final class CoreSessionSource: SessionSource {
         token = app.observeSession(chatId) { [weak self] in self?.refresh() }
         appToken = app.observe { [weak self] in self?.refresh() }
         refresh()
+    }
+
+    deinit {
+        if sharedSession {
+            let handle = self.handle
+            Task { try? await handle.setPresence(state: .left) }
+        }
+    }
+
+    var isSharedSession: Bool { sharedSession }
+    var shareRole: ShareRole { handle.shareRole() }
+    var isReadOnly: Bool { handle.isReadOnly() }
+    var isFrozen: Bool { handle.isFrozen() }
+    var hostKind: SessionHostKind { handle.hostKind() }
+    var presence: [PresenceMember] { handle.presence() }
+    var comments: [SessionComment] { handle.comments() }
+    var commentsState: SubscriptionState { handle.commentsState() }
+
+    func postComment(body: String, replyToMessageId: String?) async throws -> SessionComment {
+        try await handle.postComment(body: body, replyToMessageId: replyToMessageId)
+    }
+
+    func editComment(commentId: String, body: String) async throws -> SessionComment {
+        try await handle.editComment(commentId: commentId, body: body)
+    }
+
+    func deleteComment(commentId: String) async throws {
+        try await handle.deleteComment(commentId: commentId)
+    }
+
+    func setPresence(state: PresenceState) async throws {
+        try await handle.setPresence(state: state)
+    }
+
+    func messageText(entryId: String) -> String? {
+        handle.messageText(entryId: entryId)
     }
 
     func attach(_ engine: TranscriptView) {
@@ -59,11 +96,20 @@ final class CoreSessionSource: SessionSource {
     private func refresh() {
         let c = handle.composer()
         let row = app?.row(chatId)
+        let shared = app?.sharedChat(chatId)
+        let role = handle.shareRole()
+        let readOnly = handle.isReadOnly()
+        let frozen = handle.isFrozen()
+        let kind = handle.hostKind()
+        let members = handle.presence()
+        let notes = handle.comments()
+        let isShared = shared != nil || role != .owner || frozen || !members.isEmpty || !notes.isEmpty
+        sharedSession = isShared
         hostDevice = c.host.deviceId
         hostSwitchesProviders = c.host.capabilities.providerSwitch
         turnRunning = c.live.turnRunning
         let sendPending = c.sendState == .sending || c.sendState == .queued
-        canSwitchProvider = hostSwitchesProviders && !turnRunning && !sendPending
+        canSwitchProvider = hostSwitchesProviders && !turnRunning && !sendPending && !readOnly && !frozen
         if canSwitchProvider, harnessesDevice != hostDevice {
             let device = hostDevice
             harnessesDevice = device
@@ -80,13 +126,22 @@ final class CoreSessionSource: SessionSource {
             }
         }
         var next = SessionChrome()
-        next.title = c.title
-        let project = row?.project?.name ?? "No project"
-        let hostName = row?.isCloud == true ? row?.deviceName : c.host.name
+        next.title = c.title.isEmpty ? (shared?.title ?? "") : c.title
+        let project = row?.project?.name ?? shared?.githubRepo ?? shared?.repoId ?? "No project"
+        let hostName = row?.isCloud == true ? row?.deviceName : (shared?.hostDeviceName ?? c.host.name)
         next.subtitle = hostName.map { "\(project) @ \($0)" } ?? project
         next.running = c.live.turnRunning && c.live.canInterrupt
         next.canSteer = c.host.capabilities.midTurnSteering ?? false
-        next.placeholder = "Message \(row?.harnessLabel ?? "the agent")"
+        next.placeholder = frozen ? "Frozen shared session — read-only"
+            : readOnly ? "Viewer — read-only"
+            : "Message \(row?.harnessLabel ?? "the agent")"
+        next.isSharedSession = isShared
+        next.shareRole = role
+        next.isReadOnly = readOnly
+        next.isFrozen = frozen
+        next.hostKind = kind
+        next.presence = members
+        next.commentsCount = notes.filter { $0.deletedAt == nil }.count
         var chips: [ComposerChip] = []
         if let model = row?.modelLabel ?? row.flatMap({ defaultModel(for: $0)?.label }) ?? row?.harnessLabel {
             chips.append(ComposerChip(id: "model", title: model, symbol: nil, icon: BrandMarks.image(for: row?.harness ?? "claude-code", side: 13)))
@@ -97,7 +152,7 @@ final class CoreSessionSource: SessionSource {
         if let pr = row?.pullRequest {
             let state: SessionRowVM.PR = switch pr.state { case .open: .open; case .merged: .merged; case .closed: .closed }
             chips.append(ComposerChip(id: "pr", title: "\(pr.number)", symbol: nil, tint: PRBadgeView.tone(state), icon: PRIcon.image(side: 12)))
-        } else if let b = row?.branch, !b.isEmpty {
+        } else if let b = row?.branch ?? shared?.branch, !b.isEmpty {
             chips.append(ComposerChip(id: "branch", title: b, symbol: nil, icon: BranchIcon.sized()))
         }
         if let usage = c.contextUsage, let tokens = usage.tokens, let window = usage.window, window > 0 {
@@ -159,6 +214,11 @@ final class CoreSessionSource: SessionSource {
 
     @discardableResult
     func send(text: String, images: [StagedImage], mode: DeliveryMode) -> Bool {
+        guard !isReadOnly, !isFrozen else {
+            sendFailure = isFrozen ? "Frozen shared session — fork to continue working." : "Viewer — read-only."
+            refresh()
+            return false
+        }
         do {
             if mode == .interrupt, chrome.running { try handle.interrupt() }
             _ = try handle.send(request: SendRequest(text: text, attachments: images.map(\.outgoing), worktree: nil, busy: mode == .steer ? .steer : .queue))
@@ -176,14 +236,17 @@ final class CoreSessionSource: SessionSource {
     private var sendFailure: String?
 
     func stop() {
+        guard !isReadOnly, !isFrozen else { return }
         try? handle.interrupt()
     }
 
     func answer(requestId: String, answers: [(questionId: String, labels: [String])]) {
+        guard !isReadOnly, !isFrozen else { return }
         try? handle.respondInput(requestId: requestId, answers: answers.map { UserInputAnswer(questionId: $0.questionId, labels: $0.labels) })
     }
 
     func queueAction(_ id: String, _ action: QueueAction) {
+        guard !isReadOnly, !isFrozen else { return }
         switch action {
         case .sendNow: Task { _ = try? await handle.deliverQueuedNow(id: id) }
         case .remove: Task { _ = try? await handle.removeQueued(id: id) }
@@ -235,6 +298,7 @@ final class CoreSessionSource: SessionSource {
     }
 
     func retryDelivery() {
+        guard !isReadOnly, !isFrozen else { return }
         try? handle.retryDelivery()
     }
 
@@ -245,6 +309,7 @@ final class CoreSessionSource: SessionSource {
         case "model":
             return nil
         case "effort":
+            guard !isReadOnly, !isFrozen else { return nil }
             return UIMenu(title: "Reasoning effort", children: [UIDeferredMenuElement { [weak self] done in
                 guard let self else { return done([]) }
                 Task { @MainActor in
@@ -269,7 +334,7 @@ final class CoreSessionSource: SessionSource {
     }
 
     func modelPicker() -> UIViewController? {
-        guard let row = app?.row(chatId) else { return nil }
+        guard !isReadOnly, !isFrozen, let row = app?.row(chatId) else { return nil }
         let harness = row.harness ?? "claude-code"
         let rows: (String) async -> [ModelPickerRow] = { [weak self] id in
             guard let self else { return [] }

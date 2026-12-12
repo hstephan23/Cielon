@@ -642,7 +642,7 @@ impl CredentialBroker {
             Err(err) => return all(GrantOutcome::Unavailable(format!("no runner token: {err}"))),
         };
         let identity = &self.inner.identity;
-        let url = format!("{}/vault/{}/grants", identity.edge_url(), identity.org_id());
+        let url = format!("{}/grants", identity.vault_base_url());
         let names: Vec<&str> = providers.iter().map(|p| p.as_str()).collect();
         for attempt in 0..2 {
             let body = identity.grants_request(&names);
@@ -795,7 +795,7 @@ impl CredentialBroker {
             }
         };
         let identity = &self.inner.identity;
-        let url = format!("{}/vault/{}/grant", identity.edge_url(), identity.org_id());
+        let url = format!("{}/grant", identity.vault_base_url());
         for attempt in 0..2 {
             let body = identity.grant_request_with_refresh(
                 provider.as_str(),
@@ -4104,5 +4104,176 @@ mod tests {
 
         broker.shutdown();
         upstream_task.abort();
+    }
+
+    #[tokio::test]
+    async fn org_cloud_and_personal_runners_route_and_sign_vault_grants_by_device_prefix() {
+        use ring::signature::{ED25519, UnparsedPublicKey};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        struct DummyTokens;
+        #[async_trait::async_trait]
+        impl zeron_rpc::TokenSource for DummyTokens {
+            async fn token(&self) -> Result<String, zeron_rpc::TokenError> {
+                Ok("runner-tok".into())
+            }
+        }
+
+        let seen: Arc<Mutex<Vec<(String, Value)>>> = Arc::default();
+        let seen_srv = seen.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let seen_srv = seen_srv.clone();
+                tokio::spawn(async move {
+                    let mut raw = Vec::new();
+                    let mut buf = [0u8; 4096];
+                    let header_end = loop {
+                        let n = sock.read(&mut buf).await.unwrap_or(0);
+                        if n == 0 {
+                            return;
+                        }
+                        raw.extend_from_slice(&buf[..n]);
+                        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                            break pos + 4;
+                        }
+                    };
+                    let head = String::from_utf8_lossy(&raw[..header_end]).into_owned();
+                    let path = head
+                        .lines()
+                        .next()
+                        .unwrap_or("")
+                        .split_whitespace()
+                        .nth(1)
+                        .unwrap_or("/")
+                        .to_owned();
+                    let len = head
+                        .lines()
+                        .find_map(|l| {
+                            let (k, v) = l.split_once(':')?;
+                            k.trim().eq_ignore_ascii_case("content-length").then(|| v.trim().parse().ok()).flatten()
+                        })
+                        .unwrap_or(0);
+                    while raw.len() < header_end + len {
+                        let n = sock.read(&mut buf).await.unwrap_or(0);
+                        if n == 0 {
+                            break;
+                        }
+                        raw.extend_from_slice(&buf[..n]);
+                    }
+                    let body: Value =
+                        serde_json::from_slice(&raw[header_end..header_end + len]).unwrap_or(Value::Null);
+                    lock(&seen_srv).push((path.clone(), body.clone()));
+                    let reply = if path.ends_with("/grants") {
+                        let providers = body["providers"].as_array().cloned().unwrap_or_default();
+                        let grants: Vec<Value> = providers
+                            .iter()
+                            .map(|p| {
+                                json!({
+                                    "provider": p,
+                                    "accessToken": format!("tok-{}", p.as_str().unwrap_or("")),
+                                    "expiresAt": crate::now_ms() + 3_600_000,
+                                    "generation": 1
+                                })
+                            })
+                            .collect();
+                        json!({ "grants": grants, "missing": [] })
+                    } else {
+                        json!({
+                            "provider": body["provider"],
+                            "accessToken": "tok-single",
+                            "expiresAt": crate::now_ms() + 3_600_000,
+                            "generation": 1
+                        })
+                    };
+                    let payload = reply.to_string();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        payload.len(),
+                        payload
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                    let _ = sock.shutdown().await;
+                });
+            }
+        });
+
+        let edge_url = format!("http://{addr}");
+        let make_broker = |dir: &Path, device_id: &str| {
+            let identity = Arc::new(crate::runner::RunnerIdentity::generate_for_test(
+                "org-1",
+                "user-1",
+                device_id,
+                &edge_url,
+            ));
+            let config = BrokerConfig {
+                data_dir: dir.join("data"),
+                home: dir.join("home"),
+                github_api: edge_url.clone(),
+                claude_config_dir: dir.join("home/.claude"),
+                claude_config_file: dir.join("home/.claude.json"),
+                claude_env_login: false,
+                codex_env_login: false,
+                github_repo: None,
+                agents: AgentPaths::under(&dir.join("home")),
+                env_logins: BTreeSet::new(),
+                install_missing: false,
+                antigravity_ccpa_upstream: None,
+            };
+            (CredentialBroker::new(config, identity.clone(), Arc::new(DummyTokens)), identity)
+        };
+
+        let org_dir = tempfile::tempdir().unwrap();
+        let (org_broker, org_id) = make_broker(org_dir.path(), "org-cloud-runner-1");
+        assert!(matches!(
+            org_broker.grant_for_run(VaultProvider::Codex).await,
+            GrantOutcome::Granted(_)
+        ));
+        let batch = org_broker
+            .grants_for_run(&[VaultProvider::Claude, VaultProvider::OpenaiKey])
+            .await;
+        assert_eq!(batch.len(), 2);
+
+        let personal_dir = tempfile::tempdir().unwrap();
+        let (personal_broker, personal_id) = make_broker(personal_dir.path(), "cloud-runner-1");
+        assert!(matches!(
+            personal_broker.grant_for_run(VaultProvider::Codex).await,
+            GrantOutcome::Granted(_)
+        ));
+        let personal_batch = personal_broker
+            .grants_for_run(&[VaultProvider::Claude, VaultProvider::OpenaiKey])
+            .await;
+        assert_eq!(personal_batch.len(), 2);
+
+        let reqs = lock(&seen).clone();
+        assert_eq!(reqs.len(), 4);
+        assert_eq!(reqs[0].0, "/vault/org/org-1/grant");
+        assert_eq!(reqs[1].0, "/vault/org/org-1/grants");
+        assert_eq!(reqs[2].0, "/vault/org-1/grant");
+        assert_eq!(reqs[3].0, "/vault/org-1/grants");
+
+        let verify = |id: &crate::runner::RunnerIdentity, principal: &str, subject: &str, body: &Value| {
+            let key = UnparsedPublicKey::new(&ED25519, B64URL.decode(id.public_key()).unwrap());
+            let ts = body["ts"].as_i64().unwrap();
+            let sig = B64URL.decode(body["sig"].as_str().unwrap()).unwrap();
+            let msg = format!(
+                "zeron-vault-grant\n{principal}\n{}\n{subject}\n{ts}",
+                id.device_id()
+            );
+            key.verify(msg.as_bytes(), &sig)
+                .expect("signature verifies with expected principal");
+        };
+        verify(&org_id, "org-1", "codex", &reqs[0].1);
+        verify(&org_id, "org-1", "claude,openai-key", &reqs[1].1);
+        verify(&personal_id, "user-1", "codex", &reqs[2].1);
+        verify(&personal_id, "user-1", "claude,openai-key", &reqs[3].1);
+
+        org_broker.shutdown();
+        personal_broker.shutdown();
+        server.abort();
     }
 }

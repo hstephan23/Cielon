@@ -7,6 +7,7 @@ local Icon = require("@ds/icon")
 local Tile = require("@ds/tile")
 local Tooltip = require("@ds/tooltip")
 local sessions = require("@account/sessions")
+local cloud = require("@account/cloud")
 local route = require("@app/screens/shell/route")
 local boundary = require("@app/screens/shell/boundary")
 local store = require("@app/screens/chat/store")
@@ -758,7 +759,7 @@ local function lanes(props: Props, sid: string): Node
 			end
 			return { id = d.id, name = d.name, here = d.here }
 		end
-		if id and (id == "cloud" or string.sub(id, 1, 6) == "cloud-") then
+		if id and (id == "cloud" or id == "org-cloud" or cloud.on_device(id)) then
 			return { id = "cloud", name = locale.s("settings.projects.cloud"), here = false, cloud = true }
 		end
 		return if id then { id = "none", name = locale.s("ds.sidebar.unknown_device") } else nil

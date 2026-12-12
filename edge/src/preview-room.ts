@@ -64,21 +64,18 @@ export class PreviewRoom {
     state.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
   }
   async fetch(request: Request): Promise<Response> {
-    const headerUserId = request.headers.get(USER_ID_HEADER) ?? request.headers.get(AUTH_USER_HEADER);
-    if (!headerUserId) return new Response("Unauthorized", { status: 401 });
     const path = new URL(request.url).pathname;
     if (isPurged(this.state.storage.sql)) return path === PURGE_PATH ? Response.json({ ok: true }) : purgedResponse();
-    if (path === PURGE_PATH && request.method === "POST") {
-      for (const ws of this.state.getWebSockets()) ws.serializeAttachment({ ...this.info(ws), device: "" });
-      await wipeRoom(this.state);
-      return Response.json({ ok: true });
-    }
     if (path === "/revoke-peer" && request.method === "POST") {
       const body = (await request.json().catch(() => null)) as {
         userId?: unknown;
+        chatId?: unknown;
         excludeUserIds?: unknown;
+        reason?: unknown;
       } | null;
       const targetUserId = typeof body?.userId === "string" && body.userId.length > 0 ? body.userId : undefined;
+      const targetChatId = typeof body?.chatId === "string" && body.chatId.length > 0 ? body.chatId : undefined;
+      const reason = typeof body?.reason === "string" && body.reason.length > 0 ? body.reason : "membership_revoked";
       const exclude = new Set(
         Array.isArray(body?.excludeUserIds)
           ? body.excludeUserIds.filter((id): id is string => typeof id === "string")
@@ -93,10 +90,11 @@ export class PreviewRoom {
         seen.add(ws);
         const info = this.info(ws);
         if (targetUserId && info?.userId !== targetUserId) continue;
+        if (targetChatId && info?.chatId !== targetChatId) continue;
         if (!targetUserId && info?.userId && exclude.has(info.userId)) continue;
         await this.remove(ws);
         try {
-          ws.close(4403, "access_revoked");
+          ws.close(4403, reason);
           closed += 1;
         } catch {
         }
@@ -105,10 +103,11 @@ export class PreviewRoom {
         for (const ws of this.state.getWebSockets()) {
           if (seen.has(ws)) continue;
           const info = this.info(ws);
+          if (targetChatId && info?.chatId !== targetChatId) continue;
           if (info?.userId === targetUserId) {
             await this.remove(ws);
             try {
-              ws.close(4403, "access_revoked");
+              ws.close(4403, reason);
               closed += 1;
             } catch {
             }
@@ -116,6 +115,13 @@ export class PreviewRoom {
         }
       }
       return Response.json({ closed });
+    }
+    const headerUserId = request.headers.get(USER_ID_HEADER) ?? request.headers.get(AUTH_USER_HEADER);
+    if (!headerUserId) return new Response("Unauthorized", { status: 401 });
+    if (path === PURGE_PATH && request.method === "POST") {
+      for (const ws of this.state.getWebSockets()) ws.serializeAttachment({ ...this.info(ws), device: "" });
+      await wipeRoom(this.state);
+      return Response.json({ ok: true });
     }
     if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") return new Response("Expected WebSocket", { status: 426 });
     const device = new URL(request.url).searchParams.get("device") ?? "";
@@ -133,10 +139,7 @@ export class PreviewRoom {
     }
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
-    const tags: string[] = [];
-    if (scopedChatId && !publisher) {
-      tags.push(`peer-user:${headerUserId}`);
-    }
+    const tags: string[] = [`peer-user:${headerUserId}`];
     this.state.acceptWebSocket(server, tags);
     const now = Date.now();
     server.serializeAttachment({
@@ -146,8 +149,9 @@ export class PreviewRoom {
       lastSeen: now,
       budgetAt: now,
       messages: 0,
+      userId: headerUserId,
       ...(publisher ? { publisher, peers: [] } : {}),
-      ...(scopedChatId ? { chatId: scopedChatId, userId: headerUserId } : {})
+      ...(scopedChatId ? { chatId: scopedChatId } : {})
     } satisfies Attachment);
     if (!scopedChatId || publisher) {
       this.broadcast({ type: "catalog", device, services: [] }, server);

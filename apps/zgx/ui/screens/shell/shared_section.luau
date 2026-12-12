@@ -228,7 +228,8 @@ function M.View(): Node
 	end
 
 	return ui.show(function(): boolean
-		return #multiplayer.shares:get() > 0 or multiplayer.state:get() == "loading"
+		local st = multiplayer.state:get()
+		return #multiplayer.shares:get() > 0 or st == "loading" or st == "disconnected" or st == "failed"
 	end, ui.column {
 		id = "shared-section",
 		w_full = true,
@@ -273,7 +274,66 @@ function M.View(): Node
 		ui.show(expanded, ui.column {
 			w_full = true,
 			gap = "$space.1",
-			ui.row {
+			ui.presence(function(): string?
+				local st = multiplayer.state:get()
+				return if st == "disconnected" or st == "failed" then st else nil
+			end, function(st: string): Node
+				local is_failed = st == "failed"
+				return ui.row {
+					id = "shared-state-notice",
+					w_full = true,
+					items = "center",
+					gap = "$space.2",
+					px = "$space.2",
+					py = "$space.1",
+					rounded = "$radius.md",
+					bg = if is_failed then "$zeron.tone.danger.wash" else "$zeron.tone.warning.wash",
+					border = 1,
+					border_color = if is_failed then "$zeron.tone.danger.edge" else "$zeron.tone.warning.edge",
+					ui.div {
+						shrink = 0,
+						color = if is_failed then "$zeron.tone.danger.ink" else "$zeron.tone.warning.ink",
+						ds.Icon { name = if is_failed then "danger-triangle" else "wifi-off", size = 14 },
+					},
+					ds.FadeText {
+						if is_failed
+							then locale.t("multiplayer.shared.failed_notice")
+							else locale.t("multiplayer.shared.disconnected_notice"),
+						grow = 1,
+						min_w = 0,
+						text_size = "$font.size.xs",
+						color = "$text.secondary",
+					},
+					ds.Button {
+						id = "shared-retry-btn",
+						size = "xs",
+						tone = "secondary",
+						on_click = function()
+							multiplayer.retry_shares()
+						end,
+						locale.t("common.retry"),
+					},
+				}
+			end),
+			ui.show(function(): boolean
+				return multiplayer.state:get() == "loading"
+			end, ui.row {
+				id = "shared-state-loading",
+				w_full = true,
+				items = "center",
+				gap = "$space.2",
+				px = "$space.2",
+				py = "$space.1",
+				ds.ProgressRing { size = 12, tone = "neutral", label = locale.t("multiplayer.shared.loading") },
+				ui.text {
+					locale.t("multiplayer.shared.loading"),
+					text_size = "$font.size.xs",
+					color = "$text.tertiary",
+				},
+			}),
+			ui.show(function(): boolean
+				return #multiplayer.shares:get() > 0
+			end, ui.row {
 				id = "shared-filter-pills",
 				w_full = true,
 				gap = "$space.1",
@@ -281,14 +341,14 @@ function M.View(): Node
 				filter_pill("shared-filter-all", "all", locale.t("multiplayer.filter.all")),
 				filter_pill("shared-filter-direct", "direct", locale.t("multiplayer.filter.direct")),
 				filter_pill("shared-filter-org", "org", locale.t("multiplayer.filter.org")),
-			},
+			}),
 			ui.each(visible, share_row, {
 				key = function(share: multiplayer.ShareSummary): string
 					return `{share.chat_id}:{share.acl_version}:{tostring(share.frozen)}:{share.role}:{share.org_role}:{share.title or ""}`
 				end,
 			}),
 			ui.show(function(): boolean
-				return #visible:get() == 0 and multiplayer.state:get() ~= "loading"
+				return #multiplayer.shares:get() > 0 and #visible:get() == 0
 			end, ui.div {
 				id = "shared-empty-filter",
 				px = "$space.2",

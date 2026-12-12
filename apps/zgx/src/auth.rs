@@ -327,7 +327,17 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     host.async_action("account.update_org_policies", move |args| {
         let a = a.clone();
         let id = org_arg(&args);
-        let patch = args.field("policies").map(crate::plugins::value_json).unwrap_or_else(|| json!({}));
+        let mut patch = args.field("policies").map(crate::plugins::value_json).unwrap_or_else(|| json!({}));
+        if let Some(Value::List(clear)) = args.field("clear")
+            && let Some(obj) = patch.as_object_mut()
+        {
+            for key in clear.iter() {
+                let k = text(key);
+                if !k.is_empty() {
+                    obj.insert(k, Json::Null);
+                }
+            }
+        }
         { let allowed = crate::plugins::preview::refuse("account.update_org_policies"); async move { allowed?; a.update_org_policies(id, patch).await.map_err(String::from) } }
     });
     let a = auth.clone();
@@ -500,6 +510,9 @@ impl Auth {
         }
         engine::get().set_observed_org(observed_org);
         engine::get().session(now_signed_in);
+        if was_signed_in && !now_signed_in {
+            crate::multiplayer::clear_for_sign_out();
+        }
         if changed {
             crate::errors::record_breadcrumb("auth", if now_signed_in { "signed_in" } else { "signed_out" });
             self.publish();
@@ -609,6 +622,7 @@ impl Auth {
         *self.session.borrow_mut() = Session::SignedOut;
         self.failure.set(None);
         engine::get().session(false);
+        crate::multiplayer::clear_for_sign_out();
         self.publish();
         eprintln!("zeron-zgx: account: signed out");
     }
@@ -806,26 +820,24 @@ impl Auth {
             Session::SignedIn { user, .. } => user.clone(),
             _ => return Err("signed_out"),
         };
-        engine::get().switch_org(&id, &user.id).await.map_err(|error| match error.as_str() {
-            "cancelled" => "cancelled",
-            "timed out" => "timed_out",
-            "invalid" => "invalid",
-            "offline" => "offline",
-            other => select_org_outcome(other),
-        })?;
-        match engine::get().call("SelectOrg", json!({ "organizationId": id })).await {
-            Ok(_) => {
-                self.access.borrow_mut().take();
-                crate::errors::set_bearer(None);
-                *self.session.borrow_mut() = Session::SignedIn {
-                    user,
-                    org: Some(id.clone()),
-                };
-                self.publish();
-                Ok(Value::record([("organization_id", Value::from(id.as_str()))]))
-            }
-            Err(error) => Err(select_org_outcome(&error)),
+        let prepared = engine::get()
+            .prepare_org_switch(&id, &user.id)
+            .await
+            .map_err(|error| switch_org_error(&error))?;
+        let previous_session = self.session.borrow().clone();
+        self.access.borrow_mut().take();
+        crate::errors::set_bearer(None);
+        *self.session.borrow_mut() = Session::SignedIn {
+            user,
+            org: Some(id.clone()),
+        };
+        self.publish();
+        if let Err(error) = engine::get().commit_org_switch(prepared) {
+            *self.session.borrow_mut() = previous_session;
+            self.publish();
+            return Err(switch_org_error(&error));
         }
+        Ok(Value::record([("organization_id", Value::from(id.as_str()))]))
     }
 
     async fn leave_org(&self, id: String) -> Result<Value, Outcome> {
@@ -1079,6 +1091,16 @@ fn id_arg(args: &Value) -> String {
         .unwrap_or_else(|| text(args))
 }
 
+fn switch_org_error(error: &str) -> Outcome {
+    match error {
+        "cancelled" => "cancelled",
+        "timed out" => "timed_out",
+        "invalid" => "invalid",
+        "offline" => "offline",
+        other => select_org_outcome(other),
+    }
+}
+
 fn select_org_outcome(error: &str) -> Outcome {
     let lower = error.to_ascii_lowercase();
     if lower.contains("could not switch") || lower.contains("no longer be a member") {
@@ -1173,8 +1195,19 @@ fn pending_invitations_value(body: &Json) -> Value {
 }
 
 fn policies_value(body: &Json) -> Value {
-    let source = body.get("policies").unwrap_or(body);
-    crate::plugins::json_value(source)
+    let mut source = body.get("policies").unwrap_or(body).clone();
+    if let Some(obj) = source.as_object_mut()
+        && let Some(features) = body.get("features").filter(|v| v.is_object())
+    {
+        let normalized = json!({
+            "multiplayer": features.get("multiplayer").and_then(Json::as_bool).unwrap_or(true),
+            "driving": features.get("driving").and_then(Json::as_bool).unwrap_or(true),
+            "orgCloud": features.get("orgCloud").and_then(Json::as_bool).unwrap_or(true),
+            "orgCatalog": features.get("orgCatalog").and_then(Json::as_bool).unwrap_or(true),
+        });
+        obj.insert("features".to_string(), normalized);
+    }
+    crate::plugins::json_value(&source)
 }
 
 enum Http {
@@ -1388,9 +1421,18 @@ mod tests {
                 "defaultLocalApprovalOwnerOnly": true,
                 "orgCloudEnabled": false,
                 "orgCloudMemberMonthlyCreditCap": null
+            },
+            "features": {
+                "driving": false,
+                "orgCatalog": false
             }
         }));
         assert_eq!(policies.field("allowWholeOrgShare"), Some(&Value::Bool(true)));
         assert_eq!(policies.field("allowLocalHostDrivers"), Some(&Value::Bool(false)));
+        let features = policies.field("features").expect("features field");
+        assert_eq!(features.field("multiplayer"), Some(&Value::Bool(true)));
+        assert_eq!(features.field("driving"), Some(&Value::Bool(false)));
+        assert_eq!(features.field("orgCloud"), Some(&Value::Bool(true)));
+        assert_eq!(features.field("orgCatalog"), Some(&Value::Bool(false)));
     }
 }

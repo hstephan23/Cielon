@@ -3,6 +3,9 @@
 local host = require("@app/screens/settings/host")
 local api = require("@account/api")
 local auth = require("@account/auth")
+local org_cloud = require("@account/org_cloud")
+local org_vault = require("@account/org_vault")
+local org_catalog = require("@account/org_catalog")
 local toast = require("@ds/toast")
 local PrivateText = require("@ds/private_text")
 
@@ -31,6 +34,28 @@ export type Invitation = { id: string, email: string, state: string?, expires_at
 export type Org = { organization_id: string, name: string, role: string? }
 export type PendingInvitation = api.PendingInvitation
 export type OrgPolicies = api.OrgPolicies
+export type OrgFeatures = api.OrgFeatures
+
+local function default_features(): OrgFeatures
+	return {
+		multiplayer = true,
+		driving = true,
+		orgCloud = true,
+		orgCatalog = true,
+	}
+end
+
+local function normalize_features(raw: any): OrgFeatures
+	if type(raw) ~= "table" then
+		return default_features()
+	end
+	return {
+		multiplayer = if raw.multiplayer ~= nil then raw.multiplayer == true else true,
+		driving = if raw.driving ~= nil then raw.driving == true else true,
+		orgCloud = if raw.orgCloud ~= nil then raw.orgCloud == true else true,
+		orgCatalog = if raw.orgCatalog ~= nil then raw.orgCatalog == true else true,
+	}
+end
 
 M.me = ui.state("settings_me", nil :: Me?)
 M.card = ui.state("settings_card", nil :: api.Card?)
@@ -41,7 +66,24 @@ M.members = ui.state("settings_members", {} :: { Member })
 M.invitations = ui.state("settings_invitations", {} :: { Invitation })
 M.pending_invitations = ui.state("settings_pending_invitations", {} :: { PendingInvitation })
 M.policies = ui.state("settings_org_policies", nil :: OrgPolicies?)
+M.features = ui.state("settings_org_features", default_features() :: OrgFeatures)
 M.status = ui.state("settings_status", {} :: { [string]: string })
+
+ui.effect(function()
+	local p: any = M.policies:get()
+	if type(p) == "table" and type(p.features) == "table" then
+		local next_f = normalize_features(p.features)
+		local cur = M.features:peek()
+		if
+			cur.multiplayer ~= next_f.multiplayer
+			or cur.driving ~= next_f.driving
+			or cur.orgCloud ~= next_f.orgCloud
+			or cur.orgCatalog ~= next_f.orgCatalog
+		then
+			M.features:set(next_f)
+		end
+	end
+end)
 local photo_cache = ui.persist("account_photo", { user = "", avatar = "" })
 
 local function set_status(what: string, s: string)
@@ -74,11 +116,24 @@ M.admin = ui.computed(function(): boolean
 end)
 
 local latest: { [string]: number } = {}
-local function ask(what: string): () -> boolean
+local org_gen = 0
+
+local function bump_latest(what: string)
 	latest[what] = (latest[what] or 0) + 1
+end
+
+local function ask(what: string): () -> boolean
+	bump_latest(what)
 	local mine = latest[what]
 	return function()
 		return latest[what] == mine
+	end
+end
+
+local function in_org_scope(target_org: string): () -> boolean
+	local my_gen = org_gen
+	return function(): boolean
+		return my_gen == org_gen and org_id() == target_org
 	end
 end
 
@@ -256,6 +311,7 @@ function M.load_policies(target_org_id: string?)
 	end
 	if not id then
 		M.policies:set(nil)
+		M.features:set(default_features())
 		set_status("policies", "ready")
 		return
 	end
@@ -266,6 +322,7 @@ function M.load_policies(target_org_id: string?)
 	api.org_policies(id):after(function(p: any)
 		if current() then
 			M.policies:set(p)
+			M.features:set(normalize_features(if type(p) == "table" then p.features else nil))
 			set_status("policies", "ready")
 		end
 	end, function()
@@ -395,14 +452,22 @@ function M.rename_org(name: string, done: ((ok: boolean) -> ())?)
 	if not before then
 		return
 	end
+	local target_org = before.organization_id
+	local still_in_scope = in_org_scope(target_org)
 	local o = table.clone(before) :: any
 	o.name = name
 	M.org:set(o)
-	host.call("account.rename_org", { organization_id = before.organization_id, name = name }):after(function()
+	host.call("account.rename_org", { organization_id = target_org, name = name }):after(function()
+		if not still_in_scope() then
+			return
+		end
 		if done then
 			done(true)
 		end
 	end, function(err: any)
+		if not still_in_scope() then
+			return
+		end
 		M.org:set(before)
 		failed(ui.t("settings.store.couldnt_rename_org"), err)
 		if done then
@@ -426,9 +491,18 @@ function M.remove(id: string)
 	if not o or not at then
 		return
 	end
+	local target_org = o.organization_id
+	local still_in_scope = in_org_scope(target_org)
 	local member = M.members:peek()[at]
 	M.members:remove(at)
-	host.call("account.remove_member", { organization_id = o.organization_id, id = id }):after(function() end, function(err: any)
+	host.call("account.remove_member", { organization_id = target_org, id = id }):after(function()
+		if not still_in_scope() then
+			return
+		end
+	end, function(err: any)
+		if not still_in_scope() then
+			return
+		end
 		local now = M.members:peek()
 		M.members:insert(math.min(at, #now + 1), member)
 		local who = member.name or member.email
@@ -446,8 +520,17 @@ function M.set_role(id: string, role: string)
 	if before == role then
 		return
 	end
+	local target_org = o.organization_id
+	local still_in_scope = in_org_scope(target_org)
 	M.members:set_key({ at, "role" }, role)
-	host.call("account.set_role", { organization_id = o.organization_id, id = id, role = role }):after(function() end, function(err: any)
+	host.call("account.set_role", { organization_id = target_org, id = id, role = role }):after(function()
+		if not still_in_scope() then
+			return
+		end
+	end, function(err: any)
+		if not still_in_scope() then
+			return
+		end
 		local i = index_of(M.members:peek(), id)
 		if i then
 			M.members:set_key({ i, "role" }, before)
@@ -462,9 +545,18 @@ function M.revoke(id: string)
 	if not o or not at then
 		return
 	end
+	local target_org = o.organization_id
+	local still_in_scope = in_org_scope(target_org)
 	local invitation = M.invitations:peek()[at]
 	M.invitations:remove(at)
-	host.call("account.revoke_invite", { organization_id = o.organization_id, id = id }):after(function() end, function(err: any)
+	host.call("account.revoke_invite", { organization_id = target_org, id = id }):after(function()
+		if not still_in_scope() then
+			return
+		end
+	end, function(err: any)
+		if not still_in_scope() then
+			return
+		end
 		local now = M.invitations:peek()
 		M.invitations:insert(math.min(at, #now + 1), invitation)
 		failed(ui.t("settings.store.couldnt_revoke"), err)
@@ -477,11 +569,19 @@ function M.resend(id: string)
 	if not o or not at then
 		return
 	end
+	local target_org = o.organization_id
+	local still_in_scope = in_org_scope(target_org)
 	local email = M.invitations:peek()[at].email
-	host.call("account.resend_invite", { organization_id = o.organization_id, id = id }):after(function()
+	host.call("account.resend_invite", { organization_id = target_org, id = id }):after(function()
+		if not still_in_scope() then
+			return
+		end
 		toast.show { title = ui.t("settings.store.invitation_resent"):get(), body = if PrivateText.hidden:peek() then nil else email, tone = "success" }
 		M.load_invitations()
 	end, function(err: any)
+		if not still_in_scope() then
+			return
+		end
 		failed(ui.t("settings.store.couldnt_resend"), err)
 	end)
 end
@@ -492,10 +592,18 @@ function M.invite(emails: { string }, done: (invited: api.Invited?, word: string
 		done(nil, "failed")
 		return
 	end
-	api.invite(o.organization_id, emails):after(function(invited: api.Invited)
+	local target_org = o.organization_id
+	local still_in_scope = in_org_scope(target_org)
+	api.invite(target_org, emails):after(function(invited: api.Invited)
+		if not still_in_scope() then
+			return
+		end
 		M.load_invitations()
 		done(invited, nil)
 	end, function(err: any)
+		if not still_in_scope() then
+			return
+		end
 		done(nil, said(err))
 	end)
 end
@@ -560,10 +668,20 @@ function M.delete_account(confirm: string, done: (word: string?) -> (), signing_
 end
 
 local function clear_org_scope()
+	org_gen += 1
+	bump_latest("org")
+	bump_latest("members")
+	bump_latest("invitations")
+	bump_latest("policies")
+	org_cloud.clear()
+	org_vault.clear()
+	org_catalog.clear()
+	auth.shared_org_name:set(nil)
 	ui.batch(function()
 		M.members:set({})
 		M.invitations:set({})
 		M.policies:set(nil)
+		M.features:set(default_features())
 		set_status("members", "loading")
 		set_status("invitations", "loading")
 		set_status("policies", "loading")
@@ -627,7 +745,7 @@ function M.create_org(name: string, done: ((ok: boolean, word: string?) -> ())?)
 	end)
 end
 
-function M.update_policy(patch: { [string]: any }, done: ((ok: boolean) -> ())?)
+function M.update_policy(patch: { [string]: any }, done: ((ok: boolean) -> ())?, clear: { string }?)
 	local o = M.org:peek()
 	local id = if o then o.organization_id else org_id()
 	if not id then
@@ -636,20 +754,35 @@ function M.update_policy(patch: { [string]: any }, done: ((ok: boolean) -> ())?)
 		end
 		return
 	end
+	local still_in_scope = in_org_scope(id)
 	local before = M.policies:peek()
 	if before then
 		local next = table.clone(before) :: any
 		for k, v in patch do
 			next[k] = v
 		end
+		if clear then
+			for _, k in clear do
+				next[k] = nil
+			end
+		end
 		M.policies:set(next)
 	end
-	api.update_org_policies(id, patch):after(function(updated: any)
+	api.update_org_policies(id, patch, clear):after(function(updated: any)
+		if not still_in_scope() then
+			return
+		end
 		M.policies:set(updated)
+		if type(updated) == "table" and type(updated.features) == "table" then
+			M.features:set(normalize_features(updated.features))
+		end
 		if done then
 			done(true)
 		end
 	end, function(err: any)
+		if not still_in_scope() then
+			return
+		end
 		M.policies:set(before)
 		failed(ui.t("settings.store.couldnt_save_policies"), err)
 		if done then
@@ -771,6 +904,14 @@ function M.cancel_delete()
 end
 
 function M.forget()
+	org_gen += 1
+	for _, key in { "me", "card", "orgs", "org", "members", "invitations", "pending_invitations", "policies", "switch_org" } do
+		bump_latest(key)
+	end
+	org_cloud.clear()
+	org_vault.clear()
+	org_catalog.clear()
+	auth.shared_org_name:set(nil)
 	ui.batch(function()
 		M.me:set(nil)
 		M.card:set(nil)
@@ -781,6 +922,7 @@ function M.forget()
 		M.invitations:set({})
 		M.pending_invitations:set({})
 		M.policies:set(nil)
+		M.features:set(default_features())
 		M.status:set({})
 		photo_cache:set({ user = "", avatar = "" })
 	end)

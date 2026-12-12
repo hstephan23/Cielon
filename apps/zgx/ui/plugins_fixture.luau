@@ -299,6 +299,8 @@ ui.command {
 
 publish()
 
+require("./org_catalog_stub")
+
 ui.command { id = "theme_light", title = "Light theme", run = function() ui.theme.follow_system(false); ui.theme.current:set("zeron-light") end }
 
 return ui.scroll {

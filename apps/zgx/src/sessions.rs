@@ -294,7 +294,7 @@ fn place_of(chat: &Json) -> Place {
 }
 
 fn deleted_with(chats: &[Json], root: &str) -> (u32, u32) {
-    let on_cloud = |c: &Json| c["deviceId"].as_str().unwrap_or_default().starts_with("cloud-");
+    let on_cloud = |c: &Json| crate::cloud::is_cloud_device_id(c["deviceId"].as_str().unwrap_or_default());
     let root_cloud = chats.iter().find(|c| c["id"].as_str() == Some(root)).is_some_and(on_cloud);
     let (mut subagents, mut sides) = (0, 0);
     let mut seen: HashSet<&str> = HashSet::from([root]);
@@ -531,11 +531,25 @@ fn top_row(
     let created = c["createdAt"].as_str().and_then(unix_seconds).unwrap_or(0);
     let updated = c["lastMessageAt"].as_str().and_then(unix_seconds).unwrap_or(created);
     let opt = |v: Option<&str>| v.filter(|s| !s.is_empty()).map_or(Value::Nil, Value::from);
+    let device_id = c["deviceId"].as_str().unwrap_or_default();
+    let is_org_cloud = zeron_proto::is_org_cloud_device(device_id);
+    let is_cloud = is_org_cloud
+        || zeron_proto::is_cloud_device(device_id, "")
+        || c["cloud"].as_bool() == Some(true);
+    let host_kind = if is_org_cloud {
+        "org_cloud"
+    } else if is_cloud {
+        "personal_cloud"
+    } else {
+        "local"
+    };
     let value = Value::record([
         ("id", Value::from(id)),
         ("title", Value::from(chat_title(c["title"].as_str()))),
         ("project", opt(project)),
-        ("device", Value::from(c["deviceId"].as_str().unwrap_or_default())),
+        ("device", Value::from(device_id)),
+        ("cloud", Value::Bool(is_cloud)),
+        ("host_kind", Value::from(host_kind)),
         ("branch", opt(c["branch"].as_str())),
         ("cwd", opt(c["cwd"].as_str())),
         ("source_branch", opt(c["sourceContext"]["branch"].as_str())),
@@ -1279,6 +1293,11 @@ impl Sessions {
         if let Some(reach) = field("reach").filter(|r| matches!(r.as_str(), "devices" | "isolated")) {
             params["cloudReach"] = Json::from(reach);
         }
+        if let Some(scope) = field("cloud_scope").filter(|s| matches!(s.as_str(), "personal" | "org")) {
+            if scope == "org" {
+                params["cloudScope"] = Json::from(scope);
+            }
+        }
         if let Some(config) = args
             .field("config")
             .filter(|c| !matches!(c, Value::Nil))
@@ -1376,8 +1395,7 @@ pub(crate) fn uses_cloud() -> bool {
 pub(crate) fn is_cloud(d: &Json) -> bool {
     let id = d["id"].as_str().unwrap_or_default();
     let platform = d["platform"].as_str().unwrap_or_default();
-    platform == "cloud"
-        || id.starts_with("cloud-")
+    crate::cloud::is_cloud_device(id, platform)
         || d["capabilities"]
             .as_array()
             .is_some_and(|c| c.iter().any(|c| matches!(c.as_str(), Some("cloud-session" | "cloud-account"))))
@@ -1419,6 +1437,16 @@ fn fail(error: &str) -> Outcome {
 
 pub(crate) fn cloud_words(error: &str) -> String {
     let lower = error.to_ascii_lowercase();
+    for code in [
+        "member_spend_cap_exceeded",
+        "org_cloud_disabled",
+        "local_vault_leases_disabled",
+        "membership_revoked",
+    ] {
+        if lower.contains(code) {
+            return code.to_string();
+        }
+    }
     if lower.contains("credit") {
         return "You're out of Cloud credits. Add some in Settings → Billing.".into();
     }
@@ -1886,6 +1914,17 @@ mod tests {
         assert_eq!(super::deleted_with(all, "c"), (1, 1));
         assert_eq!(super::deleted_with(all, "others"), (0, 0));
         assert_eq!(super::deleted_with(all, "gone"), (0, 0));
+
+        let org_chats = serde_json::json!([
+            { "id": "oc", "deviceId": "org-cloud-1" },
+            { "id": "oc-side", "deviceId": "org-cloud-1", "parentChatId": "oc", "childKind": "side" },
+            { "id": "oc-sub", "deviceId": "org-cloud-2", "parentChatId": "oc", "childKind": "subagent" },
+        ]);
+        assert_eq!(super::deleted_with(org_chats.as_array().unwrap(), "oc"), (1, 1));
+        assert!(super::is_cloud(&serde_json::json!({ "id": "org-cloud-1" })));
+        assert_eq!(super::cloud_words("member_spend_cap_exceeded: Monthly cap reached"), "member_spend_cap_exceeded");
+        assert_eq!(super::cloud_words("org_cloud_disabled"), "org_cloud_disabled");
+        assert_eq!(super::cloud_words("membership_revoked"), "membership_revoked");
     }
 
     #[test]
@@ -2290,6 +2329,34 @@ mod tests {
         assert!(super::plain_id("3f2a9c1e-0b4d-4e7a-9c3b-1d2e3f4a5b6c"));
         assert!(!super::plain_id("short"));
         assert!(!super::plain_id("../../etc/passwd-xxxxxxxx"));
+    }
+
+    #[test]
+    fn top_row_exposes_cloud_and_host_kind() {
+        let s = Sessions::default();
+        s.set_chats(json!([
+            { "id": "c_local", "title": "Local", "deviceId": "laptop-1" },
+            { "id": "c_personal", "title": "Personal", "deviceId": "cloud-1" },
+            { "id": "c_org", "title": "Org", "deviceId": "org-cloud-1" },
+            { "id": "c_flag", "title": "Flag", "deviceId": "custom-host", "cloud": true },
+        ]));
+        let v = s.value();
+
+        let local = chat(&v, "c_local");
+        assert_eq!(local.field("cloud"), Some(&zgx_script::Value::Bool(false)));
+        assert_eq!(local.field("host_kind").map(crate::auth::text).as_deref(), Some("local"));
+
+        let personal = chat(&v, "c_personal");
+        assert_eq!(personal.field("cloud"), Some(&zgx_script::Value::Bool(true)));
+        assert_eq!(personal.field("host_kind").map(crate::auth::text).as_deref(), Some("personal_cloud"));
+
+        let org = chat(&v, "c_org");
+        assert_eq!(org.field("cloud"), Some(&zgx_script::Value::Bool(true)));
+        assert_eq!(org.field("host_kind").map(crate::auth::text).as_deref(), Some("org_cloud"));
+
+        let flagged = chat(&v, "c_flag");
+        assert_eq!(flagged.field("cloud"), Some(&zgx_script::Value::Bool(true)));
+        assert_eq!(flagged.field("host_kind").map(crate::auth::text).as_deref(), Some("personal_cloud"));
     }
 }
 

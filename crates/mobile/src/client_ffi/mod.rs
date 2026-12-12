@@ -1,5 +1,6 @@
 mod cloud;
 pub(crate) mod companions;
+mod multiplayer;
 mod providers;
 pub use providers::UsageWindowInfo;
 mod session;
@@ -12,6 +13,8 @@ use std::sync::Arc;
 use zeron_client as zc;
 
 pub use cloud::*;
+#[allow(unused_imports)]
+pub use multiplayer::*;
 pub use session::*;
 pub use types::*;
 

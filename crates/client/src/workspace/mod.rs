@@ -118,6 +118,15 @@ impl WorkspaceStore {
         read(&self.snapshot).clone()
     }
 
+    pub(crate) fn bump_revision(&self) -> u64 {
+        let _serial = lock(&self.recompute);
+        let mut next = (*self.snapshot()).clone();
+        let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
+        next.revision = revision;
+        *write(&self.snapshot) = Arc::new(next);
+        revision
+    }
+
     pub(crate) fn recompute(
         &self,
         self_device_id: &str,

@@ -12,6 +12,9 @@ local function item(): any
 end
 
 local function signer(it: any): Node
+	if it.author and it.author.org_verified == true then
+		return ds.Badge { ui.t("plugins.consent.org_verified"), tone = "success", icon = "shield-check" }
+	end
 	local kind = it.author and it.author.kind
 	if kind == "you" then
 		return ds.Badge { ui.t("templates.consent.made_by_you"), tone = "success", icon = "shield-check" }
@@ -22,6 +25,12 @@ local function signer(it: any): Node
 end
 
 local function whom(it: any): string
+	if it.author and it.author.org_verified == true then
+		if type(it.author.org_label) == "string" and it.author.org_label ~= "" then
+			return it.author.org_label
+		end
+		return ui.t("templates.consent.whom_org"):get()
+	end
 	local kind = it.author and it.author.kind
 	if kind == "verified" then
 		return ui.t("templates.consent.whom_verified", { username = it.author.username }):get()
@@ -70,7 +79,7 @@ local function body(key: string): Node
 		}
 	end
 	local it = item()
-	local unknown = not (it.author and (it.author.kind == "you" or it.author.kind == "verified"))
+	local unknown = not (it.author and (it.author.kind == "you" or it.author.kind == "verified" or it.author.org_verified == true))
 	local ignored: { string } = it.ignored or {}
 	local made_for = if it.zeron_version and it.zeron_version ~= "" then it.zeron_version else nil
 	local files = tonumber(it.files) or 0

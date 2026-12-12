@@ -15,6 +15,8 @@ local art = require("@app/screens/shell/art")
 local shared = require("@app/screens/chat/shared")
 local sessions = require("@account/sessions")
 local cloud = require("@account/cloud")
+local org_cloud = require("@account/org_cloud")
+local locale = require("@ds/locale")
 local LinkNotice = require("@app/screens/chat/link_notice")
 local CloudTray = require("@app/screens/chat/cloud_tray")
 local Held = require("@app/screens/chat/held")
@@ -355,12 +357,16 @@ local function Composer(): Node
 		end
 		return d
 	end
+	local function catalog_device_of(d: string?): string?
+		return if d == Where.ORG_CLOUD then Where.CLOUD else d
+	end
 	local function shows_catalog_of(d: string?): boolean
+		local cat_d = catalog_device_of(d)
 		local shown = (store.catalog:get() :: any).device
-		return shown == d or (shown == nil and (d == nil or d == sessions.now:get().here))
+		return shown == cat_d or (shown == nil and (cat_d == nil or cat_d == sessions.now:get().here))
 	end
 	ui.effect(function()
-		local d = run_device()
+		local d = catalog_device_of(run_device())
 		if d ~= catalog_device:peek() then
 			catalog_device:set(d)
 			store.catalog_on(d)
@@ -371,7 +377,7 @@ local function Composer(): Node
 		if session_id:get() ~= nil then
 			return
 		end
-		local d = run_device()
+		local d = catalog_device_of(run_device())
 		if d == Where.CLOUD then
 			if (cat :: any).device ~= Where.CLOUD then
 				return
@@ -925,7 +931,14 @@ local function Composer(): Node
 			slide_to = chat_id
 			route.open_session(chat_id)
 			sessions
-				.create({ id = chat_id, project = plan.project, branch = plan.branch, cloud = true, reach = reach:peek() })
+				.create({
+					id = chat_id,
+					project = plan.project,
+					branch = plan.branch,
+					cloud = true,
+					cloud_scope = plan.cloud_scope,
+					reach = reach:peek(),
+				})
 				:after(function(made: any)
 					local cwd = if type(made) == "table" then made.cwd else nil
 					req.cwd = if type(cwd) == "string" and cwd ~= "" then cwd else nil
@@ -933,8 +946,11 @@ local function Composer(): Node
 					store.created(chat_id)
 					store.send(req):after(function() end, function(_e: any) end)
 				end, function(e: any)
-					local why = if type(e) == "table" and type(e.message) == "string" and string.find(e.message, " ", 1, true)
-						then e.message
+					local msg = if type(e) == "table" and type(e.message) == "string" then e.message else nil
+					local mapped = if msg then org_cloud.error_text(msg) else nil
+					local why = if mapped and mapped ~= msg
+						then mapped
+						elseif msg and string.find(msg, " ", 1, true) then msg
 						else nil
 					store.create_failed(chat_id)
 					if route.current:peek().name == "session" and route.current:peek().session == chat_id then
@@ -1049,6 +1065,12 @@ local function Composer(): Node
 					on = d.name
 					break
 				end
+			end
+			if on == nil and cloud.is_org_device(dev) then
+				local org_name = org_cloud.org_name()
+				on = if org_name
+					then locale.s("chat.where.org_cloud_named", { org = org_name })
+					else locale.s("chat.where.org_cloud")
 			end
 		end
 		local is_cloud = cloud.on_device(dev)
@@ -1178,7 +1200,12 @@ local function Composer(): Node
 				end
 			end,
 			reach = reach,
-			reach_default = cloud.reach,
+			reach_default = function(): string?
+				if device:get() == Where.ORG_CLOUD then
+					return org_cloud.reach()
+				end
+				return cloud.reach()
+			end,
 			cargo = shared.cargo,
 			on_remove_cargo = shared.remove_cargo,
 			cargo_chip = Carried.chip_spec,

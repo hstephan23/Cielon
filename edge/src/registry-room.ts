@@ -9,7 +9,7 @@ import {
   type RunnerReach,
   type RunnerScope
 } from "./registry-runner";
-import { CLOUD_DEVICE_PREFIX } from "./cloud/policy";
+import { isAnyCloudDevice } from "./cloud/policy";
 import { RUNNER_DROP_PATH, type RunnerDrop } from "./runner-revocation";
 import { AUTH_USER_HEADER, RUNNER_ACCOUNT_HEADER, RUNNER_DEVICE_HEADER, apnsConfig, type Env } from "./env";
 import { isDeadToken, sendApns, type ApnsEnvironment } from "./apns";
@@ -240,7 +240,7 @@ export class RegistryRoom implements DurableObject {
   }
 
   private delegatesTo(device: string, target: string): boolean {
-    if (!target.startsWith(CLOUD_DEVICE_PREFIX)) return false;
+    if (!isAnyCloudDevice(target)) return false;
     for (const raw of this.sql.exec<{ fields: string }>(
       "SELECT fields FROM rows WHERE kind = 'chats' AND deleted = 0"
     )) {

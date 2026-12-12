@@ -74,7 +74,7 @@ function M.add(page: Page)
 end
 
 local TITLE_H = 38
-local EXTRAS_BEFORE = "Zeron"
+local EXTRAS_BEFORE = "Organization"
 
 M.add {
 	id = "archived",
@@ -105,6 +105,7 @@ local TITLE_KEYS: { [string]: { string } } = {
 	projects = { "Projects", "settings.projects.title" },
 	organization = { "Organization", "settings.organization.title" },
 	members = { "Members", "settings.members.title" },
+	org_catalog = { "Org Catalog", "settings.org_catalog.title" },
 	profile = { "Account", "settings.profile.title" },
 	cloud = { "Cloud", "settings.cloud.title" },
 	billing = { "Billing", "settings.billing.title" },

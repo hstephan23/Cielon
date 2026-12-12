@@ -1,8 +1,34 @@
 import { DurableObject } from "cloudflare:workers";
-import { AUTH_ORG_ADMIN_HEADER, AUTH_ORG_HEADER, AUTH_USER_HEADER, apnsConfig, type Env } from "./env";
+import {
+  AUTH_ORG_ADMIN_HEADER,
+  AUTH_ORG_HEADER,
+  AUTH_USER_HEADER,
+  ORG_FEATURES_HEADER,
+  RUNNER_DEVICE_HEADER,
+  apnsConfig,
+  type Env
+} from "./env";
+import {
+  featureDisabledResponse,
+  intersectOrgFeatures,
+  orgFeatures,
+  parseOrgFeaturesHeader,
+  type OrgFeatures
+} from "./org-features";
 import { callDurableObjectRpc } from "./forward";
 import { json, readJsonBody } from "./http";
 import { apnsSharePayload } from "./push-notify";
+import { isOrgCloudDevice, orgCloudAccountName } from "./cloud/policy";
+import {
+  ID_RE as CATALOG_ID_RE,
+  VERSION_RE as CATALOG_VERSION_RE,
+  isOrgCatalogKind,
+  parseOrgSigningKey,
+  pluginKeyFingerprint,
+  type OrgCatalogItem,
+  type OrgCatalogKind,
+  type OrgSigningKey
+} from "./org-catalog";
 import {
   ALL_POLICY_KEYS,
   DEFAULT_ORG_POLICIES,
@@ -31,6 +57,7 @@ import {
 import { callUserDirectory, type OrgMembershipStatus } from "./user-directory";
 
 export { DEFAULT_ORG_POLICIES, orgRoomName, parseOrgPolicyPatch, type OrgPolicies } from "./org-policies";
+export type { OrgCatalogItem, OrgCatalogKind, OrgSigningKey } from "./org-catalog";
 export type {
   AclSyncPayload,
   ChatAccessDetail,
@@ -54,6 +81,15 @@ const USER_ID_RE = /^[A-Za-z0-9_.:-]{1,128}$/;
 const MAX_SHARE_BODY_BYTES = 64 * 1024;
 const MAX_SHARE_MEMBERS = 500;
 const MAX_CHILD_DEPTH = 16;
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
+
+const safeDecode = (segment: string): string | undefined => {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return undefined;
+  }
+};
 
 interface OrgSocketState {
   readonly userId: string;
@@ -100,6 +136,37 @@ interface NotificationRow {
   payload_json: string;
   created_at: number;
   read_at: number | null;
+}
+
+interface OrgSigningKeyRow {
+  key: string;
+  fingerprint: string;
+  label: string;
+  added_by: string;
+  created_at: number;
+  revoked_at: number | null;
+  revoked_by: string | null;
+}
+
+interface CatalogItemRow {
+  kind: OrgCatalogKind;
+  id: string;
+  version: string;
+  name: string;
+  description: string;
+  sha256: string;
+  r2_key: string;
+  signing_key: string;
+  signature: string;
+  payload_prefix: string;
+  recommended: number;
+  auto_load_cloud: number;
+  published_by: string;
+  published_at: number;
+  deleted_at: number | null;
+  key_fingerprint: string | null;
+  key_label: string | null;
+  key_revoked_at: number | null;
 }
 
 const isPlainObject = (value: unknown): value is Record<string, unknown> =>
@@ -166,6 +233,41 @@ const toNotification = (row: NotificationRow): OrgNotification => {
     payload,
     createdAt: row.created_at,
     readAt: row.read_at
+  };
+};
+
+const toOrgSigningKey = (row: OrgSigningKeyRow): OrgSigningKey => ({
+  key: row.key,
+  fingerprint: row.fingerprint,
+  label: row.label,
+  addedBy: row.added_by,
+  createdAt: row.created_at,
+  revokedAt: row.revoked_at,
+  revokedBy: row.revoked_by
+});
+
+const toOrgCatalogItem = async (row: CatalogItemRow): Promise<OrgCatalogItem> => {
+  const keyExists = row.key_fingerprint !== null && row.key_fingerprint !== undefined;
+  const signerRevoked = row.key_revoked_at !== null && row.key_revoked_at !== undefined;
+  const signerFingerprint = row.key_fingerprint ?? (await pluginKeyFingerprint(row.signing_key));
+  return {
+    kind: row.kind,
+    id: row.id,
+    version: row.version,
+    name: row.name,
+    description: row.description,
+    sha256: row.sha256,
+    r2Key: row.r2_key,
+    signingKey: row.signing_key,
+    signerFingerprint,
+    signerLabel: row.key_label ?? "",
+    signerRevoked,
+    orgVerified: keyExists && !signerRevoked,
+    signature: row.signature,
+    recommended: row.recommended !== 0,
+    autoLoadCloud: row.auto_load_cloud !== 0,
+    publishedBy: row.published_by,
+    publishedAt: row.published_at
   };
 };
 
@@ -258,6 +360,50 @@ export class OrgRoom extends DurableObject<Env> {
     ctx.storage.sql.exec(
       "CREATE INDEX IF NOT EXISTS org_notifications_recipient ON org_notifications (recipient_user_id, created_at DESC)"
     );
+    ctx.storage.sql.exec(
+      `CREATE TABLE IF NOT EXISTS org_signing_keys (
+        key TEXT PRIMARY KEY,
+        fingerprint TEXT NOT NULL,
+        label TEXT NOT NULL,
+        added_by TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        revoked_at INTEGER,
+        revoked_by TEXT
+      )`
+    );
+    ctx.storage.sql.exec(
+      `CREATE TABLE IF NOT EXISTS catalog_items (
+        kind TEXT NOT NULL,
+        id TEXT NOT NULL,
+        version TEXT NOT NULL,
+        name TEXT NOT NULL,
+        description TEXT NOT NULL,
+        sha256 TEXT NOT NULL,
+        r2_key TEXT NOT NULL,
+        signing_key TEXT NOT NULL,
+        signature TEXT NOT NULL,
+        payload_prefix TEXT NOT NULL,
+        recommended INTEGER NOT NULL DEFAULT 0,
+        auto_load_cloud INTEGER NOT NULL DEFAULT 0,
+        published_by TEXT NOT NULL,
+        published_at INTEGER NOT NULL,
+        deleted_at INTEGER,
+        PRIMARY KEY (kind, id, version)
+      )`
+    );
+    ctx.storage.sql.exec(
+      "CREATE INDEX IF NOT EXISTS catalog_items_active ON catalog_items (deleted_at, kind, published_at)"
+    );
+    ctx.storage.sql.exec(
+      `CREATE TABLE IF NOT EXISTS share_acl_versions (
+        chat_id TEXT PRIMARY KEY,
+        max_acl_version INTEGER NOT NULL
+      )`
+    );
+    ctx.storage.sql.exec(
+      `INSERT OR IGNORE INTO share_acl_versions (chat_id, max_acl_version)
+       SELECT chat_id, acl_version FROM shares`
+    );
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
   }
 
@@ -310,6 +456,81 @@ export class OrgRoom extends DurableObject<Env> {
       .map((r) => r.user_id as string);
   }
 
+  private listUnreadNotifications(userId: string, limit = 50): OrgNotification[] {
+    const rows = this.ctx.storage.sql
+      .exec(
+        "SELECT * FROM org_notifications WHERE recipient_user_id = ? AND read_at IS NULL ORDER BY created_at DESC, rowid DESC LIMIT ?",
+        userId,
+        limit
+      )
+      .toArray() as unknown as NotificationRow[];
+    return rows.reverse().map(toNotification);
+  }
+
+  private listSigningKeys(): OrgSigningKey[] {
+    const rows = this.ctx.storage.sql
+      .exec("SELECT * FROM org_signing_keys ORDER BY created_at ASC, key ASC")
+      .toArray() as unknown as OrgSigningKeyRow[];
+    return rows.map(toOrgSigningKey);
+  }
+
+  private async listCatalogItems(options: { kind?: OrgCatalogKind; autoLoadCloud?: boolean } = {}): Promise<OrgCatalogItem[]> {
+    const rows = this.ctx.storage.sql
+      .exec(
+        `SELECT
+           c.kind, c.id, c.version, c.name, c.description, c.sha256, c.r2_key,
+           c.signing_key, c.signature, c.payload_prefix, c.recommended, c.auto_load_cloud,
+           c.published_by, c.published_at, c.deleted_at,
+           k.fingerprint AS key_fingerprint,
+           k.label AS key_label,
+           k.revoked_at AS key_revoked_at
+         FROM catalog_items c
+         LEFT JOIN org_signing_keys k ON k.key = c.signing_key
+         WHERE c.deleted_at IS NULL
+           AND (? IS NULL OR c.kind = ?)
+           AND (? = 0 OR c.auto_load_cloud = 1)
+         ORDER BY c.published_at DESC, c.kind ASC, c.id ASC, c.version ASC`,
+        options.kind ?? null,
+        options.kind ?? null,
+        options.autoLoadCloud ? 1 : 0
+      )
+      .toArray() as unknown as CatalogItemRow[];
+    return Promise.all(rows.map(toOrgCatalogItem));
+  }
+
+  private async readCatalogItem(kind: OrgCatalogKind, id: string, version: string): Promise<OrgCatalogItem | undefined> {
+    const row = this.ctx.storage.sql
+      .exec(
+        `SELECT
+           c.kind, c.id, c.version, c.name, c.description, c.sha256, c.r2_key,
+           c.signing_key, c.signature, c.payload_prefix, c.recommended, c.auto_load_cloud,
+           c.published_by, c.published_at, c.deleted_at,
+           k.fingerprint AS key_fingerprint,
+           k.label AS key_label,
+           k.revoked_at AS key_revoked_at
+         FROM catalog_items c
+         LEFT JOIN org_signing_keys k ON k.key = c.signing_key
+         WHERE c.kind = ? AND c.id = ? AND c.version = ? AND c.deleted_at IS NULL`,
+        kind,
+        id,
+        version
+      )
+      .toArray()[0] as unknown as CatalogItemRow | undefined;
+    return row ? toOrgCatalogItem(row) : undefined;
+  }
+
+  private async requireAdminCaller(
+    orgId: string,
+    userId: string,
+    isRunner: boolean,
+    hintedAdmin?: boolean
+  ): Promise<Response | undefined> {
+    if (isRunner) return json({ error: "forbidden" }, 403);
+    const { active, isAdmin } = await this.resolveIsAdmin(orgId, userId, hintedAdmin);
+    if (!active || !isAdmin) return json({ error: "forbidden" }, 403);
+    return undefined;
+  }
+
   private readPolicies(): OrgPolicies {
     const out: OrgPolicies = { ...DEFAULT_ORG_POLICIES };
     for (const row of this.ctx.storage.sql.exec("SELECT key, value_json FROM policies")) {
@@ -346,6 +567,32 @@ export class OrgRoom extends DurableObject<Env> {
       }
     });
     return this.readPolicies();
+  }
+
+  private effectiveFeatures(request: Request, orgId: string, userId: string): OrgFeatures {
+    const doFeatures = orgFeatures(this.env, { userId, orgId });
+    const headerFeatures = parseOrgFeaturesHeader(request.headers.get(ORG_FEATURES_HEADER));
+    return headerFeatures ? intersectOrgFeatures(doFeatures, headerFeatures) : doFeatures;
+  }
+
+  private nextAclVersionFor(chatId: string, currentRow?: ShareRow): number {
+    const tracked = this.ctx.storage.sql
+      .exec("SELECT max_acl_version FROM share_acl_versions WHERE chat_id = ?", chatId)
+      .toArray()[0] as { max_acl_version?: number } | undefined;
+    const prev = Math.max(
+      currentRow?.acl_version ?? 0,
+      typeof tracked?.max_acl_version === "number" ? tracked.max_acl_version : 0
+    );
+    return prev + 1;
+  }
+
+  private recordMaxAclVersion(chatId: string, aclVersion: number): void {
+    this.ctx.storage.sql.exec(
+      `INSERT INTO share_acl_versions (chat_id, max_acl_version) VALUES (?, ?)
+       ON CONFLICT (chat_id) DO UPDATE SET max_acl_version = MAX(share_acl_versions.max_acl_version, excluded.max_acl_version)`,
+      chatId,
+      aclVersion
+    );
   }
 
   private readShareRow(chatId: string): ShareRow | undefined {
@@ -566,7 +813,13 @@ export class OrgRoom extends DurableObject<Env> {
             })
           );
         } else if (beforeRole !== null) {
-          ws.send(JSON.stringify({ type: "share_remove", chatId }));
+          ws.send(
+            JSON.stringify({
+              type: "share_remove",
+              chatId,
+              ...(afterShare ? { aclVersion: afterShare.acl_version } : {})
+            })
+          );
         }
       } catch {
       }
@@ -583,6 +836,8 @@ export class OrgRoom extends DurableObject<Env> {
         readonly userId?: string;
         readonly chatId?: string;
         readonly excludeUserIds?: readonly string[];
+        readonly reason?: string;
+        readonly allForUser?: boolean;
       };
     }>,
     orgId: string
@@ -610,11 +865,12 @@ export class OrgRoom extends DurableObject<Env> {
         }
       }
       if (target.chatId && this.env.PREVIEW_ROOMS) {
-        const previewBody = JSON.stringify({
-          ...(target.body.userId ? { userId: target.body.userId } : {}),
-          ...(target.body.excludeUserIds ? { excludeUserIds: target.body.excludeUserIds } : {})
-        });
         for (const previewChatId of new Set([target.chatId, ...(target.childChatIds ?? [])])) {
+          const previewBody = JSON.stringify({
+            ...(target.body.userId ? { userId: target.body.userId } : { chatId: previewChatId }),
+            ...(target.body.excludeUserIds ? { excludeUserIds: target.body.excludeUserIds } : {}),
+            ...(target.body.reason ? { reason: target.body.reason } : {})
+          });
           const stub = this.env.PREVIEW_ROOMS.get(
             this.env.PREVIEW_ROOMS.idFromName(`preview-chat1/${previewChatId}`)
           );
@@ -750,6 +1006,7 @@ export class OrgRoom extends DurableObject<Env> {
     const access = detail.access;
     if (access.frozen) return null;
     if (access.role !== "owner" && access.role !== "driver") return null;
+    if (access.role !== "owner" && !orgFeatures(this.env, { userId, orgId: access.orgId }).driving) return null;
     if (access.hostDeviceId !== deviceId) return null;
 
     const policies = this.readPolicies();
@@ -858,10 +1115,47 @@ export class OrgRoom extends DurableObject<Env> {
     return created.length;
   }
 
+  isUserRevoked(userId: string): boolean {
+    if (this.checkPurged()) return false;
+    return this.isRevoked(userId);
+  }
+
+  getOrgCloudAndVaultState(userId: string): {
+    readonly purged: boolean;
+    readonly revoked: boolean;
+    readonly policies: OrgPolicies;
+  } {
+    if (this.checkPurged()) {
+      return { purged: true, revoked: false, policies: { ...DEFAULT_ORG_POLICIES } };
+    }
+    return {
+      purged: false,
+      revoked: this.isRevoked(userId),
+      policies: this.readPolicies()
+    };
+  }
+
+  setOrgCloudEnabled(enabled: boolean, updatedBy: string): OrgPolicies {
+    if (this.checkPurged()) return { ...DEFAULT_ORG_POLICIES };
+    const next = this.updatePolicies({ orgCloudEnabled: enabled }, updatedBy);
+    this.broadcast({ type: "policy_updated", policies: next });
+    return next;
+  }
+
   async onMemberRevoked(userId: string): Promise<number> {
     if (this.checkPurged()) return this.getRevocationEpoch();
     const now = Date.now();
     const orgId = this.getMeta(ORG_ID_META_KEY) ?? "";
+
+    let newOwner: string | undefined;
+    if (orgId && this.env.USER_DIRECTORY) {
+      try {
+        const admins = await callUserDirectory(this.env, (d) => d.activeOrgAdmins(orgId), { safeToRetry: true });
+        newOwner = admins.find((id) => id !== userId && !this.isRevoked(id));
+      } catch (e) {
+        console.warn("org-room: activeOrgAdmins failed during revocation", orgId, String(e));
+      }
+    }
 
     const { nextEpoch, modifiedChatIds, allAffectedChatIds } = this.ctx.storage.transactionSync(() => {
       const epoch = this.getRevocationEpoch() + 1;
@@ -898,11 +1192,25 @@ export class OrgRoom extends DurableObject<Env> {
             owned.chat_id
           );
         } else {
-          this.ctx.storage.sql.exec(
-            "UPDATE shares SET acl_version = acl_version + 1, updated_at = ? WHERE chat_id = ? AND deleted_at IS NULL",
-            now,
-            owned.chat_id
-          );
+          if (newOwner) {
+            this.ctx.storage.sql.exec(
+              "UPDATE shares SET owner_user_id = ?, frozen = 0, acl_version = acl_version + 1, updated_at = ? WHERE chat_id = ? AND deleted_at IS NULL",
+              newOwner,
+              now,
+              owned.chat_id
+            );
+            this.ctx.storage.sql.exec(
+              "DELETE FROM share_members WHERE chat_id = ? AND user_id = ?",
+              owned.chat_id,
+              newOwner
+            );
+          } else {
+            this.ctx.storage.sql.exec(
+              "UPDATE shares SET frozen = 0, acl_version = acl_version + 1, updated_at = ? WHERE chat_id = ? AND deleted_at IS NULL",
+              now,
+              owned.chat_id
+            );
+          }
         }
       }
       for (const chatId of memberChats) {
@@ -915,6 +1223,10 @@ export class OrgRoom extends DurableObject<Env> {
       }
 
       const allAffected = new Set<string>([...modified, ...wholeOrgChats]);
+      for (const affectedChatId of modified) {
+        const updatedRow = this.readShareRow(affectedChatId);
+        if (updatedRow) this.recordMaxAclVersion(affectedChatId, updatedRow.acl_version);
+      }
       return {
         nextEpoch: epoch,
         modifiedChatIds: [...modified],
@@ -952,12 +1264,89 @@ export class OrgRoom extends DurableObject<Env> {
     }
 
     const syncTasks: Promise<void>[] = [];
+    if (orgId && this.env.VAULT) {
+      syncTasks.push(
+        this.env.VAULT.revokeUserDevices(orgId, userId)
+          .then((res) => {
+            if (!res.ok) {
+              console.warn("org-room: vault revokeUserDevices failed", orgId, userId, res.error, res.message);
+            }
+          })
+          .catch((e: unknown) => console.warn("org-room: vault revokeUserDevices threw", orgId, userId, String(e)))
+      );
+    }
+    if (orgId && this.env.ORG_CLOUD_ACCOUNTS) {
+      syncTasks.push(
+        this.env.ORG_CLOUD_ACCOUNTS.get(this.env.ORG_CLOUD_ACCOUNTS.idFromName(orgCloudAccountName(orgId)))
+          .reassignUserSessions(userId, newOwner ?? null)
+          .then(() => undefined)
+          .catch((e: unknown) => console.warn("org-room: org cloud reassign failed", orgId, userId, String(e)))
+      );
+    }
+    if (orgId && this.env.PREVIEW_ROOMS) {
+      const userPreview = this.env.PREVIEW_ROOMS.get(
+        this.env.PREVIEW_ROOMS.idFromName(`preview1/${orgId}/${userId}`)
+      );
+      syncTasks.push(
+        userPreview
+          .fetch("https://preview/revoke-peer", {
+            method: "POST",
+            headers: { [AUTH_USER_HEADER]: userId, "content-type": "application/json" },
+            body: JSON.stringify({ userId, reason: "membership_revoked" })
+          })
+          .then((res) => res.arrayBuffer())
+          .then(() => undefined)
+          .catch(() => {})
+      );
+    }
+    if (orgId && this.env.REGISTRY_ROOMS && this.env.DEVICE_ROOMS) {
+      syncTasks.push(
+        (async () => {
+          try {
+            const reg = this.env.REGISTRY_ROOMS.get(
+              this.env.REGISTRY_ROOMS.idFromName(`reg1/${orgId}/${userId}`)
+            );
+            const res = await reg.fetch("https://registry/rows?cursor=0", {
+              headers: { [AUTH_USER_HEADER]: userId }
+            });
+            if (!res.ok) return;
+            const { rows } = (await res.json()) as {
+              rows: Array<{ kind: string; id: string; deleted: boolean }>;
+            };
+            const deviceIds = rows
+              .filter((r) => r.kind === "devices" && !r.deleted && !isOrgCloudDevice(r.id))
+              .map((r) => r.id);
+            await Promise.allSettled(
+              deviceIds.flatMap((deviceId) =>
+                [`d3/${orgId}/${deviceId}`, `d2/${deviceId}`].map((roomName) =>
+                  this.env.DEVICE_ROOMS.get(this.env.DEVICE_ROOMS.idFromName(roomName))
+                    .fetch("https://device/revoke-peer", {
+                      method: "POST",
+                      headers: { [AUTH_USER_HEADER]: userId, "content-type": "application/json" },
+                      body: JSON.stringify({ userId, reason: "membership_revoked", allForUser: true })
+                    })
+                    .then((r) => r.arrayBuffer())
+                    .catch(() => {})
+                )
+              )
+            );
+          } catch {
+          }
+        })()
+      );
+    }
+
     const peerRevocations: Array<{
       readonly deviceId?: string;
       readonly chatId?: string;
       readonly childChatIds?: readonly string[];
       readonly ownerUserId: string;
-      readonly body: { readonly userId?: string; readonly chatId?: string };
+      readonly body: {
+        readonly userId?: string;
+        readonly chatId?: string;
+        readonly reason?: string;
+        readonly allForUser?: boolean;
+      };
     }> = [];
     for (const chatId of allAffectedChatIds) {
       const share = this.readShareRow(chatId);
@@ -975,8 +1364,8 @@ export class OrgRoom extends DurableObject<Env> {
         childChatIds: childIds,
         ownerUserId: share.owner_user_id,
         body: frozenByDeparture
-          ? { chatId: share.root_chat_id }
-          : { userId, chatId: share.root_chat_id }
+          ? { chatId: share.root_chat_id, reason: "membership_revoked" }
+          : { userId, chatId: share.root_chat_id, reason: "membership_revoked", allForUser: true }
       });
     }
     syncTasks.push(this.revokePeerSockets(peerRevocations, orgId));
@@ -1018,31 +1407,42 @@ export class OrgRoom extends DurableObject<Env> {
     const orgId = this.ensureOrgId(headerOrgId);
     const adminHeader = request.headers.get(AUTH_ORG_ADMIN_HEADER);
     const hintedAdmin = adminHeader === "1" ? true : adminHeader === "0" ? false : undefined;
+    const isRunner = request.headers.has(RUNNER_DEVICE_HEADER);
 
     if (url.pathname === "/ws") {
       if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") {
         return json({ error: "expected websocket" }, 426);
       }
+      if (isRunner) return json({ error: "forbidden" }, 403);
       const { isAdmin } = await this.resolveIsAdmin(orgId, userId, hintedAdmin);
       const device = url.searchParams.get("device") ?? undefined;
       const pair = new WebSocketPair();
       const state: OrgSocketState = { userId, ...(device ? { device } : {}), orgId, isAdmin };
       this.ctx.acceptWebSocket(pair[1], [`user:${userId}`]);
       pair[1].serializeAttachment(state);
+      const signingKeys = this.listSigningKeys();
+      const catalogItems = await this.listCatalogItems();
       pair[1].send(
         JSON.stringify({
           type: "hello",
           orgId,
           policies: this.readPolicies(),
+          features: this.effectiveFeatures(request, orgId, userId),
           revocationEpoch: this.getRevocationEpoch(),
-          shares: this.listVisibleShares(userId, isAdmin, orgId)
+          shares: this.listVisibleShares(userId, isAdmin, orgId),
+          unreadNotifications: this.listUnreadNotifications(userId),
+          ...(signingKeys.length > 0 ? { signingKeys } : {}),
+          ...(catalogItems.length > 0 ? { catalogItems } : {})
         })
       );
       return new Response(null, { status: 101, webSocket: pair[0] });
     }
 
     if (url.pathname === "/policies" && request.method === "GET") {
-      return json({ policies: this.readPolicies() });
+      return json({
+        policies: this.readPolicies(),
+        features: this.effectiveFeatures(request, orgId, userId)
+      });
     }
 
     if (url.pathname === "/policies" && request.method === "PATCH") {
@@ -1174,7 +1574,391 @@ export class OrgRoom extends DurableObject<Env> {
       return json({ ok: true });
     }
 
+    if (url.pathname === "/signing-keys") {
+      if (request.method === "GET") {
+        return json({ keys: this.listSigningKeys() });
+      }
+      if (request.method === "POST") {
+        const denied = await this.requireAdminCaller(orgId, userId, isRunner, hintedAdmin);
+        if (denied) return denied;
+        if (!this.effectiveFeatures(request, orgId, userId).orgCatalog) {
+          return featureDisabledResponse("orgCatalog");
+        }
+        return this.handleAddSigningKey(request, userId);
+      }
+    }
+
+    const signingKeyMatch = url.pathname.match(/^\/signing-keys\/([^/]+)$/);
+    if (signingKeyMatch && request.method === "DELETE") {
+      const denied = await this.requireAdminCaller(orgId, userId, isRunner, hintedAdmin);
+      if (denied) return denied;
+      return this.handleRevokeSigningKey(signingKeyMatch[1]!, userId);
+    }
+
+    if (url.pathname === "/catalog/check-signer" && request.method === "POST") {
+      const denied = await this.requireAdminCaller(orgId, userId, isRunner, hintedAdmin);
+      if (denied) return denied;
+      return this.handleCheckCatalogSigner(request);
+    }
+
+    if (url.pathname === "/catalog") {
+      if (request.method === "GET") {
+        const kindParam = url.searchParams.get("kind");
+        let kind: OrgCatalogKind | undefined;
+        if (kindParam !== null && kindParam !== "") {
+          if (!isOrgCatalogKind(kindParam)) {
+            return json({ error: "invalid", message: "Invalid catalog kind." }, 400);
+          }
+          kind = kindParam;
+        }
+        const autoLoadParam = url.searchParams.get("autoLoadCloud");
+        const autoLoadCloud = autoLoadParam === "1" || autoLoadParam === "true";
+        const items = await this.listCatalogItems({ kind, autoLoadCloud });
+        return json({ items });
+      }
+      if (request.method === "POST") {
+        const denied = await this.requireAdminCaller(orgId, userId, isRunner, hintedAdmin);
+        if (denied) return denied;
+        if (!this.effectiveFeatures(request, orgId, userId).orgCatalog) {
+          return featureDisabledResponse("orgCatalog");
+        }
+        return this.handlePublishCatalogItem(request, userId);
+      }
+    }
+
+    const catalogItemMatch = url.pathname.match(/^\/catalog\/([^/]+)\/([^/]+)\/([^/]+)$/);
+    if (catalogItemMatch) {
+      const kind = safeDecode(catalogItemMatch[1]!);
+      const id = safeDecode(catalogItemMatch[2]!);
+      const version = safeDecode(catalogItemMatch[3]!);
+      if (!isOrgCatalogKind(kind) || !id || !CATALOG_ID_RE.test(id) || !version || !CATALOG_VERSION_RE.test(version)) {
+        return json({ error: "not_found" }, 404);
+      }
+      if (request.method === "GET") {
+        const item = await this.readCatalogItem(kind, id, version);
+        if (!item) return json({ error: "not_found" }, 404);
+        return json({ item });
+      }
+      if (request.method === "PATCH") {
+        const denied = await this.requireAdminCaller(orgId, userId, isRunner, hintedAdmin);
+        if (denied) return denied;
+        return this.handleUpdateCatalogItem(request, kind, id, version);
+      }
+      if (request.method === "DELETE") {
+        const denied = await this.requireAdminCaller(orgId, userId, isRunner, hintedAdmin);
+        if (denied) return denied;
+        return this.handleDeleteCatalogItem(kind, id, version);
+      }
+    }
+
     return json({ error: "not_found" }, 404);
+  }
+
+  private async handleAddSigningKey(request: Request, userId: string): Promise<Response> {
+    const raw = await readJsonBody(request, 8 * 1024);
+    if (!isPlainObject(raw)) return json({ error: "invalid", message: "Expected JSON object." }, 400);
+    const key = parseOrgSigningKey(raw.key);
+    if (!key) {
+      return json({ error: "invalid_key", message: "The key must be a 32-byte Ed25519 public key, base64url without padding." }, 400);
+    }
+    if (raw.label !== undefined && typeof raw.label !== "string") {
+      return json({ error: "invalid", message: "Label must be a string." }, 400);
+    }
+    const label = typeof raw.label === "string" ? raw.label.trim() : "";
+    if (label.length > 128) {
+      return json({ error: "invalid", message: "Label must be at most 128 characters." }, 400);
+    }
+    const fingerprint = await pluginKeyFingerprint(key);
+    const now = Date.now();
+    const outcome = this.ctx.storage.transactionSync((): { error: string; message: string } | { created: OrgSigningKey } => {
+      const existing = this.ctx.storage.sql
+        .exec("SELECT * FROM org_signing_keys WHERE key = ?", key)
+        .toArray()[0] as unknown as OrgSigningKeyRow | undefined;
+      if (existing) {
+        if (existing.revoked_at !== null) {
+          return { error: "key_revoked", message: "This signing key was revoked and cannot be re-added." };
+        }
+        return { error: "key_exists", message: "This signing key is already registered." };
+      }
+      this.ctx.storage.sql.exec(
+        `INSERT INTO org_signing_keys (key, fingerprint, label, added_by, created_at, revoked_at, revoked_by)
+         VALUES (?, ?, ?, ?, ?, NULL, NULL)`,
+        key,
+        fingerprint,
+        label,
+        userId,
+        now
+      );
+      return {
+        created: {
+          key,
+          fingerprint,
+          label,
+          addedBy: userId,
+          createdAt: now,
+          revokedAt: null,
+          revokedBy: null
+        }
+      };
+    });
+    if ("error" in outcome) {
+      return json({ error: outcome.error, message: outcome.message }, 409);
+    }
+    this.broadcast({ type: "org_signing_key_updated", key: outcome.created });
+    return json({ key: outcome.created }, 201);
+  }
+
+  private handleRevokeSigningKey(rawKeySegment: string, userId: string): Response {
+    const decoded = safeDecode(rawKeySegment);
+    const key = parseOrgSigningKey(decoded);
+    if (!key) {
+      return json({ error: "unknown_key", message: "No such signing key in this organization." }, 404);
+    }
+    const now = Date.now();
+    const updated = this.ctx.storage.transactionSync((): OrgSigningKey | undefined => {
+      const existing = this.ctx.storage.sql
+        .exec("SELECT * FROM org_signing_keys WHERE key = ?", key)
+        .toArray()[0] as unknown as OrgSigningKeyRow | undefined;
+      if (!existing) return undefined;
+      if (existing.revoked_at === null) {
+        this.ctx.storage.sql.exec(
+          "UPDATE org_signing_keys SET revoked_at = ?, revoked_by = ? WHERE key = ?",
+          now,
+          userId,
+          key
+        );
+      }
+      const next = this.ctx.storage.sql
+        .exec("SELECT * FROM org_signing_keys WHERE key = ?", key)
+        .toArray()[0] as unknown as OrgSigningKeyRow;
+      return toOrgSigningKey(next);
+    });
+    if (!updated) {
+      return json({ error: "unknown_key", message: "No such signing key in this organization." }, 404);
+    }
+    this.broadcast({ type: "org_signing_key_updated", key: updated });
+    return json({ revoked: true, key: updated });
+  }
+
+  private checkSigningKeyTrust(signingKey: string): Response | undefined {
+    const row = this.ctx.storage.sql
+      .exec("SELECT revoked_at FROM org_signing_keys WHERE key = ?", signingKey)
+      .toArray()[0] as { revoked_at: number | null } | undefined;
+    if (!row) {
+      return json({ error: "untrusted_signing_key", message: "Signing key is not registered in this organization." }, 403);
+    }
+    if (row.revoked_at !== null) {
+      return json({ error: "revoked_signing_key", message: "This signing key was revoked." }, 403);
+    }
+    return undefined;
+  }
+
+  private async handleCheckCatalogSigner(request: Request): Promise<Response> {
+    const raw = await readJsonBody(request, 8 * 1024);
+    if (!isPlainObject(raw)) return json({ error: "invalid", message: "Expected JSON object." }, 400);
+    const signingKey = parseOrgSigningKey(raw.signingKey);
+    if (!signingKey) {
+      return json({ error: "invalid_key", message: "Invalid signing key." }, 400);
+    }
+    const refused = this.checkSigningKeyTrust(signingKey);
+    if (refused) return refused;
+    return json({ ok: true, key: signingKey });
+  }
+
+  private async handlePublishCatalogItem(request: Request, userId: string): Promise<Response> {
+    const raw = await readJsonBody(request, 16 * 1024);
+    if (!isPlainObject(raw)) return json({ error: "invalid", message: "Expected JSON object." }, 400);
+    const kind = raw.kind;
+    const id = raw.id;
+    const version = raw.version;
+    const name = raw.name;
+    const description = raw.description;
+    const sha256 = raw.sha256;
+    const r2Key = raw.r2Key;
+    const signingKey = parseOrgSigningKey(raw.signingKey);
+    const signature = raw.signature;
+    const payloadPrefix = raw.payloadPrefix;
+    const recommended = raw.recommended;
+    const autoLoadCloud = raw.autoLoadCloud;
+
+    if (
+      !isOrgCatalogKind(kind) ||
+      typeof id !== "string" ||
+      !CATALOG_ID_RE.test(id) ||
+      typeof version !== "string" ||
+      !CATALOG_VERSION_RE.test(version) ||
+      typeof name !== "string" ||
+      name.trim().length === 0 ||
+      name.trim().length > 256 ||
+      typeof description !== "string" ||
+      description.length > 2048 ||
+      typeof sha256 !== "string" ||
+      !SHA256_HEX_RE.test(sha256) ||
+      typeof r2Key !== "string" ||
+      r2Key.length === 0 ||
+      r2Key.length > 512 ||
+      !signingKey ||
+      typeof signature !== "string" ||
+      signature.length === 0 ||
+      signature.length > 512 ||
+      typeof payloadPrefix !== "string" ||
+      payloadPrefix.length === 0 ||
+      payloadPrefix.length > 64 ||
+      typeof recommended !== "boolean" ||
+      typeof autoLoadCloud !== "boolean"
+    ) {
+      return json({ error: "invalid", message: "Invalid catalog metadata." }, 400);
+    }
+
+    const now = Date.now();
+    const trustErr = this.ctx.storage.transactionSync((): { error: string; message: string } | null => {
+      const keyRow = this.ctx.storage.sql
+        .exec("SELECT revoked_at FROM org_signing_keys WHERE key = ?", signingKey)
+        .toArray()[0] as { revoked_at: number | null } | undefined;
+      if (!keyRow) {
+        return { error: "untrusted_signing_key", message: "Signing key is not registered in this organization." };
+      }
+      if (keyRow.revoked_at !== null) {
+        return { error: "revoked_signing_key", message: "This signing key was revoked." };
+      }
+      this.ctx.storage.sql.exec(
+        `INSERT INTO catalog_items (
+           kind, id, version, name, description, sha256, r2_key,
+           signing_key, signature, payload_prefix, recommended, auto_load_cloud,
+           published_by, published_at, deleted_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
+         ON CONFLICT (kind, id, version) DO UPDATE SET
+           name = excluded.name,
+           description = excluded.description,
+           sha256 = excluded.sha256,
+           r2_key = excluded.r2_key,
+           signing_key = excluded.signing_key,
+           signature = excluded.signature,
+           payload_prefix = excluded.payload_prefix,
+           recommended = excluded.recommended,
+           auto_load_cloud = excluded.auto_load_cloud,
+           published_by = excluded.published_by,
+           published_at = excluded.published_at,
+           deleted_at = NULL`,
+        kind,
+        id,
+        version,
+        name.trim(),
+        description,
+        sha256,
+        r2Key,
+        signingKey,
+        signature,
+        payloadPrefix,
+        recommended ? 1 : 0,
+        autoLoadCloud ? 1 : 0,
+        userId,
+        now
+      );
+      return null;
+    });
+    if (trustErr) {
+      return json({ error: trustErr.error, message: trustErr.message }, 403);
+    }
+    const item = (await this.readCatalogItem(kind, id, version))!;
+    this.broadcast({ type: "org_catalog_updated", action: "upsert", item });
+    return json({ item }, 201);
+  }
+
+  private async handleUpdateCatalogItem(
+    request: Request,
+    kind: OrgCatalogKind,
+    id: string,
+    version: string
+  ): Promise<Response> {
+    const raw = await readJsonBody(request, 16 * 1024);
+    if (!isPlainObject(raw)) return json({ error: "invalid", message: "Expected JSON object." }, 400);
+    const allowedKeys = new Set(["recommended", "autoLoadCloud", "name", "description"]);
+    const entries = Object.entries(raw);
+    if (entries.length === 0) return json({ error: "invalid", message: "Empty patch." }, 400);
+    let recommended: boolean | undefined;
+    let autoLoadCloud: boolean | undefined;
+    let name: string | undefined;
+    let description: string | undefined;
+    for (const [k, v] of entries) {
+      if (!allowedKeys.has(k)) {
+        return json({ error: "invalid", message: `Unknown field: ${k}` }, 400);
+      }
+      if (k === "recommended") {
+        if (typeof v !== "boolean") return json({ error: "invalid", message: "recommended must be boolean." }, 400);
+        recommended = v;
+      } else if (k === "autoLoadCloud") {
+        if (typeof v !== "boolean") return json({ error: "invalid", message: "autoLoadCloud must be boolean." }, 400);
+        autoLoadCloud = v;
+      } else if (k === "name") {
+        if (typeof v !== "string" || v.trim().length === 0 || v.trim().length > 256) {
+          return json({ error: "invalid", message: "name must be a non-empty string up to 256 chars." }, 400);
+        }
+        name = v.trim();
+      } else if (k === "description") {
+        if (typeof v !== "string" || v.length > 2048) {
+          return json({ error: "invalid", message: "description must be a string up to 2048 chars." }, 400);
+        }
+        description = v;
+      }
+    }
+
+    const updated = this.ctx.storage.transactionSync((): boolean => {
+      const existing = this.ctx.storage.sql
+        .exec(
+          "SELECT recommended, auto_load_cloud, name, description FROM catalog_items WHERE kind = ? AND id = ? AND version = ? AND deleted_at IS NULL",
+          kind,
+          id,
+          version
+        )
+        .toArray()[0] as
+        | { recommended: number; auto_load_cloud: number; name: string; description: string }
+        | undefined;
+      if (!existing) return false;
+      this.ctx.storage.sql.exec(
+        `UPDATE catalog_items
+         SET recommended = ?, auto_load_cloud = ?, name = ?, description = ?
+         WHERE kind = ? AND id = ? AND version = ? AND deleted_at IS NULL`,
+        recommended !== undefined ? (recommended ? 1 : 0) : existing.recommended,
+        autoLoadCloud !== undefined ? (autoLoadCloud ? 1 : 0) : existing.auto_load_cloud,
+        name !== undefined ? name : existing.name,
+        description !== undefined ? description : existing.description,
+        kind,
+        id,
+        version
+      );
+      return true;
+    });
+    if (!updated) return json({ error: "not_found" }, 404);
+    const item = (await this.readCatalogItem(kind, id, version))!;
+    this.broadcast({ type: "org_catalog_updated", action: "upsert", item });
+    return json({ item });
+  }
+
+  private handleDeleteCatalogItem(kind: OrgCatalogKind, id: string, version: string): Response {
+    const now = Date.now();
+    const r2Key = this.ctx.storage.transactionSync((): string | undefined => {
+      const existing = this.ctx.storage.sql
+        .exec(
+          "SELECT r2_key FROM catalog_items WHERE kind = ? AND id = ? AND version = ? AND deleted_at IS NULL",
+          kind,
+          id,
+          version
+        )
+        .toArray()[0] as { r2_key: string } | undefined;
+      if (!existing) return undefined;
+      this.ctx.storage.sql.exec(
+        "UPDATE catalog_items SET deleted_at = ? WHERE kind = ? AND id = ? AND version = ? AND deleted_at IS NULL",
+        now,
+        kind,
+        id,
+        version
+      );
+      return existing.r2_key;
+    });
+    if (!r2Key) return json({ error: "not_found" }, 404);
+    this.broadcast({ type: "org_catalog_updated", action: "delete", kind, id, version });
+    return json({ deleted: true, r2Key });
   }
 
   private async handleGetShare(
@@ -1213,7 +1997,36 @@ export class OrgRoom extends DurableObject<Env> {
     if (raw.hostKind !== undefined && !isHostKind(raw.hostKind)) {
       return json({ error: "invalid", message: "Invalid hostKind." }, 400);
     }
-    const hostKind: HostKind = (raw.hostKind as HostKind | undefined) ?? activeExisting?.host_kind ?? "local";
+    if (raw.hostDeviceId !== undefined && (typeof raw.hostDeviceId !== "string" || raw.hostDeviceId.length > 128)) {
+      return json({ error: "invalid", message: "Invalid hostDeviceId." }, 400);
+    }
+    const hostDeviceId = (raw.hostDeviceId as string | undefined) ?? activeExisting?.host_device_id ?? "";
+    const requestedHostKind = raw.hostKind as HostKind | undefined;
+    let hostKind: HostKind = requestedHostKind ?? activeExisting?.host_kind ?? "local";
+    if (
+      hostDeviceId.startsWith("org-cloud-") ||
+      Boolean(activeExisting?.host_device_id.startsWith("org-cloud-"))
+    ) {
+      hostKind = "org_cloud";
+    } else if (
+      activeExisting?.host_kind === "org_cloud" &&
+      (hostDeviceId.startsWith("cloud-") || activeExisting.host_device_id.startsWith("cloud-"))
+    ) {
+      hostKind = "org_cloud";
+    } else if (requestedHostKind === "org_cloud" && hostDeviceId.startsWith("cloud-")) {
+      hostKind = "org_cloud";
+    } else if (
+      hostDeviceId.startsWith("cloud-") ||
+      Boolean(activeExisting?.host_device_id.startsWith("cloud-"))
+    ) {
+      hostKind = "personal_cloud";
+    } else if (
+      activeExisting &&
+      (activeExisting.host_kind === "org_cloud" || activeExisting.host_kind === "personal_cloud") &&
+      requestedHostKind === "local"
+    ) {
+      hostKind = activeExisting.host_kind;
+    }
 
     if (!existing && hostKind !== "org_cloud" && this.env.CHAT_ROOMS) {
       try {
@@ -1236,11 +2049,6 @@ export class OrgRoom extends DurableObject<Env> {
       return json({ error: "invalid", message: "Invalid rootChatId." }, 400);
     }
     const rootChatId = (raw.rootChatId as string | undefined) ?? activeExisting?.root_chat_id ?? chatId;
-
-    if (raw.hostDeviceId !== undefined && (typeof raw.hostDeviceId !== "string" || raw.hostDeviceId.length > 128)) {
-      return json({ error: "invalid", message: "Invalid hostDeviceId." }, 400);
-    }
-    const hostDeviceId = (raw.hostDeviceId as string | undefined) ?? activeExisting?.host_device_id ?? "";
 
     const spaceIdParsed = parseOptionalNullableString(raw.spaceId);
     const repoIdParsed = parseOptionalNullableString(raw.repoId);
@@ -1321,6 +2129,33 @@ export class OrgRoom extends DurableObject<Env> {
       }
     }
 
+    const existingMembers = this.readShareMembers(chatId);
+    const features = this.effectiveFeatures(request, orgId, userId);
+    if (!features.multiplayer) {
+      if (!activeExisting) {
+        return featureDisabledResponse("multiplayer");
+      }
+      if (activeExisting.org_role === "none" && orgRole !== "none") {
+        return featureDisabledResponse("multiplayer");
+      }
+      if (validatedMembers !== undefined) {
+        const existingMemberIds = new Set(existingMembers.map((m) => m.userId));
+        if (validatedMembers.some((m) => !existingMemberIds.has(m.userId))) {
+          return featureDisabledResponse("multiplayer");
+        }
+      }
+    }
+    if (!features.driving) {
+      if (
+        raw.orgRole === "driver" ||
+        validatedMembers?.some((m) => m.role === "driver") ||
+        raw.localWriteOptIn === true ||
+        raw.localTerminalOptIn === true
+      ) {
+        return featureDisabledResponse("driving");
+      }
+    }
+
     if (orgRole !== "none" && !policies.allowWholeOrgShare) {
       return json(
         { error: "policy_denied", message: "Whole-organization sharing is disabled by organization policy." },
@@ -1328,7 +2163,6 @@ export class OrgRoom extends DurableObject<Env> {
       );
     }
 
-    const existingMembers = this.readShareMembers(chatId);
     const effectiveMemberRoles = validatedMembers ?? existingMembers;
     if (
       hostKind === "local" &&
@@ -1343,10 +2177,11 @@ export class OrgRoom extends DurableObject<Env> {
 
     const beforeRoles = this.snapshotSocketRoles(activeExisting, existingMembers);
     const now = Date.now();
-    const nextAclVersion = (existing?.acl_version ?? 0) + 1;
+    const nextAclVersion = this.nextAclVersionFor(chatId, existing);
 
     const createdNotifications: OrgNotification[] = [];
     this.ctx.storage.transactionSync(() => {
+      this.recordMaxAclVersion(chatId, nextAclVersion);
       this.ctx.storage.sql.exec(
         `INSERT INTO shares (
            chat_id, root_chat_id, owner_user_id, host_device_id, host_kind,
@@ -1560,9 +2395,10 @@ export class OrgRoom extends DurableObject<Env> {
     const existingMembers = this.readShareMembers(chatId);
     const beforeRoles = this.snapshotSocketRoles(share, existingMembers);
     const now = Date.now();
-    const nextAclVersion = share.acl_version + 1;
+    const nextAclVersion = this.nextAclVersionFor(chatId, share);
 
     this.ctx.storage.transactionSync(() => {
+      this.recordMaxAclVersion(chatId, nextAclVersion);
       this.ctx.storage.sql.exec(
         "UPDATE shares SET deleted_at = ?, acl_version = ?, updated_at = ? WHERE chat_id = ?",
         now,
@@ -1620,6 +2456,16 @@ export class OrgRoom extends DurableObject<Env> {
       return json({ error: "membership_revoked", message: "Cannot add revoked user." }, 403);
     }
 
+    const existingMembers = this.readShareMembers(chatId);
+    const features = this.effectiveFeatures(request, orgId, userId);
+    const alreadyMember = existingMembers.some((m) => m.userId === targetUserId);
+    if (!features.multiplayer && !alreadyMember) {
+      return featureDisabledResponse("multiplayer");
+    }
+    if (!features.driving && role === "driver") {
+      return featureDisabledResponse("driving");
+    }
+
     const policies = this.readPolicies();
     if (share.host_kind === "local" && role === "driver" && !policies.allowLocalHostDrivers) {
       return json(
@@ -1628,13 +2474,13 @@ export class OrgRoom extends DurableObject<Env> {
       );
     }
 
-    const existingMembers = this.readShareMembers(chatId);
     const beforeRoles = this.snapshotSocketRoles(share, existingMembers);
     const now = Date.now();
-    const nextAclVersion = share.acl_version + 1;
+    const nextAclVersion = this.nextAclVersionFor(chatId, share);
     let notification: OrgNotification | undefined;
 
     this.ctx.storage.transactionSync(() => {
+      this.recordMaxAclVersion(chatId, nextAclVersion);
       this.ctx.storage.sql.exec(
         `INSERT INTO share_members (chat_id, user_id, role, invited_by, created_at) VALUES (?, ?, ?, ?, ?)
          ON CONFLICT (chat_id, user_id) DO UPDATE SET role = excluded.role`,
@@ -1707,9 +2553,10 @@ export class OrgRoom extends DurableObject<Env> {
     const existingMembers = this.readShareMembers(chatId);
     const beforeRoles = this.snapshotSocketRoles(share, existingMembers);
     const now = Date.now();
-    const nextAclVersion = share.acl_version + 1;
+    const nextAclVersion = this.nextAclVersionFor(chatId, share);
 
     this.ctx.storage.transactionSync(() => {
+      this.recordMaxAclVersion(chatId, nextAclVersion);
       this.ctx.storage.sql.exec(
         "DELETE FROM share_members WHERE chat_id = ? AND user_id = ?",
         chatId,
@@ -1830,6 +2677,9 @@ export class OrgRoom extends DurableObject<Env> {
     }
     if (rootShare.frozen !== 0) {
       return json({ error: "frozen", message: "Share is frozen." }, 403);
+    }
+    if (!this.effectiveFeatures(request, orgId, userId).multiplayer) {
+      return featureDisabledResponse("multiplayer");
     }
 
     const childOwnShare = this.readShareRow(childChatId);

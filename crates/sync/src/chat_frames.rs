@@ -437,6 +437,7 @@ mod tests {
     fn comment_frames_parse_header_and_payload() {
         let comment = zeron_proto::SessionComment {
             seq: 4,
+            rev_seq: None,
             id: "c-4".into(),
             chat_id: "chat-1".into(),
             author_user_id: "u1".into(),

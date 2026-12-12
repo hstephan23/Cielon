@@ -12,11 +12,17 @@ import {
   previousMonth,
   roundDollars
 } from "./metering";
-import { cloudAccountName, machineName } from "./policy";
+import {
+  ORG_CLOUD_USER_ID,
+  cloudAccountName,
+  machineName,
+  orgCloudAccountName,
+  type CloudScope
+} from "./policy";
 import { configuredProviders, type ProviderEnv } from "./providers";
 import type { ListedSandbox } from "./sandbox-provider";
 
-type BillingEnv = Pick<Env, "CLOUD_ACCOUNTS" | "CLOUD_INDEX" | "BLOBS" | "ADMIN_TOKEN"> & ProviderEnv;
+type BillingEnv = Pick<Env, "CLOUD_ACCOUNTS" | "ORG_CLOUD_ACCOUNTS" | "CLOUD_INDEX" | "BLOBS" | "ADMIN_TOKEN"> & ProviderEnv;
 
 export interface UsageExport {
   readonly month: string;
@@ -48,18 +54,29 @@ const mapLimit = async <T, R>(items: readonly T[], limit: number, run: (item: T)
   return out;
 };
 
-const deviceStub = (env: BillingEnv, orgId: string, userId: string) => {
-  const ns = env.CLOUD_ACCOUNTS!;
-  return ns.get(ns.idFromName(cloudAccountName(orgId, userId)));
+const deviceStub = (env: BillingEnv, orgId: string, userId: string, scope?: CloudScope) => {
+  const isOrg = scope === "org" || (scope === undefined && userId === ORG_CLOUD_USER_ID);
+  if (isOrg) {
+    return env.ORG_CLOUD_ACCOUNTS
+      ? env.ORG_CLOUD_ACCOUNTS.get(env.ORG_CLOUD_ACCOUNTS.idFromName(orgCloudAccountName(orgId)))
+      : undefined;
+  }
+  return env.CLOUD_ACCOUNTS
+    ? env.CLOUD_ACCOUNTS.get(env.CLOUD_ACCOUNTS.idFromName(cloudAccountName(orgId, userId)))
+    : undefined;
 };
 
 export const buildUsageExport = async (env: BillingEnv, month: string, now: number): Promise<UsageExport> => {
   const index = cloudIndexStub(env);
-  const entries = index && env.CLOUD_ACCOUNTS ? await index.entries() : [];
-  const rows = await mapLimit(entries, FANOUT, async (entry): Promise<CloudBillingRow> => {
-    const row = await deviceStub(env, entry.orgId, entry.userId).billingUsage(month, now);
-    return { ...row, orgId: entry.orgId, userId: entry.userId, deviceId: row.deviceId ?? entry.deviceId };
-  });
+  const entries = index && (env.CLOUD_ACCOUNTS || env.ORG_CLOUD_ACCOUNTS) ? await index.entries() : [];
+  const rows = (
+    await mapLimit(entries, FANOUT, async (entry): Promise<CloudBillingRow | undefined> => {
+      const stub = deviceStub(env, entry.orgId, entry.userId);
+      if (!stub) return undefined;
+      const row = await stub.billingUsage(month, now);
+      return { ...row, orgId: entry.orgId, userId: entry.userId, deviceId: row.deviceId ?? entry.deviceId };
+    })
+  ).filter((row): row is CloudBillingRow => row !== undefined);
   const users = rows.filter((row) => row.sandboxes.length > 0);
   const start = monthStart(month);
   const end = monthEnd(month);
@@ -159,15 +176,23 @@ const ADMIN_PATHS = new Set([
   "/admin/cloud/wakes"
 ]);
 
+const parseScope = (raw: unknown): CloudScope | undefined | false => {
+  if (raw === undefined) return undefined;
+  return raw === "personal" || raw === "org" ? raw : false;
+};
+
 const listWakes = async (request: Request, env: BillingEnv, url: URL): Promise<Response> => {
   if (request.method !== "GET") return jsonError(405, "method_not_allowed", "GET only.");
-  if (!env.CLOUD_ACCOUNTS) return jsonError(503, "unavailable", "Cloud is not configured.");
+  const scope = parseScope(url.searchParams.get("scope") ?? undefined);
+  if (scope === false) return jsonError(400, "bad_request", "scope must be personal or org.");
   const orgId = url.searchParams.get("orgId") ?? "";
-  const userId = url.searchParams.get("userId") ?? "";
+  const userId = url.searchParams.get("userId") ?? (scope === "org" ? ORG_CLOUD_USER_ID : "");
   if (!ADMIN_ID_RE.test(orgId) || !ADMIN_ID_RE.test(userId)) {
     return jsonError(400, "bad_request", "Expected ?orgId=&userId=.");
   }
-  const entries = await deviceStub(env, orgId, userId).wakeTimings();
+  const stub = deviceStub(env, orgId, userId, scope);
+  if (!stub) return jsonError(503, "unavailable", "Cloud is not configured.");
+  const entries = await stub.wakeTimings();
   const wakes = new Map<string, unknown>();
   for (const { at, chatId, sandboxId, detail } of entries) {
     const timing = JSON.parse(detail ?? "{}") as { requestedAt?: number };
@@ -186,17 +211,19 @@ const parseCap = (raw: unknown): number | null | undefined | false => {
 
 const setLimits = async (request: Request, env: BillingEnv): Promise<Response> => {
   if (request.method !== "POST") return jsonError(405, "method_not_allowed", "POST only.");
-  if (!env.CLOUD_ACCOUNTS) return jsonError(503, "unavailable", "Cloud is not configured.");
   let body: Record<string, unknown>;
   try {
     body = (await request.json()) as Record<string, unknown>;
   } catch {
     return jsonError(400, "bad_request", "Expected a JSON body.");
   }
-  const { orgId, userId } = body;
+  const { orgId } = body;
+  const scope = parseScope(body.scope);
+  const userId = typeof body.userId === "string" ? body.userId : scope === "org" ? ORG_CLOUD_USER_ID : undefined;
   const maxAwake = parseCap(body.maxAwake);
   const maxSessions = parseCap(body.maxSessions);
   if (
+    scope === false ||
     typeof orgId !== "string" ||
     !ADMIN_ID_RE.test(orgId) ||
     typeof userId !== "string" ||
@@ -206,21 +233,25 @@ const setLimits = async (request: Request, env: BillingEnv): Promise<Response> =
   ) {
     return jsonError(400, "bad_request", 'Expected {orgId, userId, maxAwake?, maxSessions?}: each a positive integer, "unlimited" or null.');
   }
-  return json(await deviceStub(env, orgId, userId).setLimits({ maxAwake, maxSessions }));
+  const stub = deviceStub(env, orgId, userId, scope);
+  if (!stub) return jsonError(503, "unavailable", "Cloud is not configured.");
+  return json(await stub.setLimits({ maxAwake, maxSessions }));
 };
 
 const setMachine = async (request: Request, env: BillingEnv): Promise<Response> => {
   if (request.method !== "POST") return jsonError(405, "method_not_allowed", "POST only.");
-  if (!env.CLOUD_ACCOUNTS) return jsonError(503, "unavailable", "Cloud is not configured.");
   let body: Record<string, unknown>;
   try {
     body = (await request.json()) as Record<string, unknown>;
   } catch {
     return jsonError(400, "bad_request", "Expected a JSON body.");
   }
-  const { orgId, userId } = body;
+  const { orgId } = body;
+  const scope = parseScope(body.scope);
+  const userId = typeof body.userId === "string" ? body.userId : scope === "org" ? ORG_CLOUD_USER_ID : undefined;
   const machine = body.machine === null ? undefined : machineName(body.machine);
   if (
+    scope === false ||
     typeof orgId !== "string" ||
     !ADMIN_ID_RE.test(orgId) ||
     typeof userId !== "string" ||
@@ -229,20 +260,24 @@ const setMachine = async (request: Request, env: BillingEnv): Promise<Response> 
   ) {
     return jsonError(400, "bad_request", "Expected {orgId, userId, machine: small | default | large | xlarge | null}.");
   }
-  return json(await deviceStub(env, orgId, userId).setMachine(machine));
+  const stub = deviceStub(env, orgId, userId, scope);
+  if (!stub) return jsonError(503, "unavailable", "Cloud is not configured.");
+  return json(await stub.setMachine(machine));
 };
 
 const grantCredits = async (request: Request, env: BillingEnv): Promise<Response> => {
   if (request.method !== "POST") return jsonError(405, "method_not_allowed", "POST only.");
-  if (!env.CLOUD_ACCOUNTS) return jsonError(503, "unavailable", "Cloud is not configured.");
   let body: Record<string, unknown>;
   try {
     body = (await request.json()) as Record<string, unknown>;
   } catch {
     return jsonError(400, "bad_request", "Expected a JSON body.");
   }
-  const { orgId, userId, credits, reason } = body;
+  const { orgId, credits, reason } = body;
+  const scope = parseScope(body.scope);
+  const userId = typeof body.userId === "string" ? body.userId : scope === "org" ? ORG_CLOUD_USER_ID : undefined;
   if (
+    scope === false ||
     typeof orgId !== "string" ||
     !ADMIN_ID_RE.test(orgId) ||
     typeof userId !== "string" ||
@@ -255,7 +290,9 @@ const grantCredits = async (request: Request, env: BillingEnv): Promise<Response
   ) {
     return jsonError(400, "bad_request", "Expected {orgId, userId, credits (number), reason}.");
   }
-  return json(await deviceStub(env, orgId, userId).grantCredits(credits, reason));
+  const stub = deviceStub(env, orgId, userId, scope);
+  if (!stub) return jsonError(503, "unavailable", "Cloud is not configured.");
+  return json(await stub.grantCredits(credits, reason));
 };
 
 export const findOrphans = (
@@ -308,11 +345,12 @@ export const writeClosedExports = async (env: BillingEnv, now: number): Promise<
 
 export const runCloudCron = async (env: BillingEnv, scheduledTime: number): Promise<void> => {
   const index = cloudIndexStub(env);
-  if (!index || !env.CLOUD_ACCOUNTS) return;
+  if (!index || (!env.CLOUD_ACCOUNTS && !env.ORG_CLOUD_ACCOUNTS)) return;
   const entries = await index.entries();
   await mapLimit(entries, FANOUT, async (entry) => {
     try {
-      await deviceStub(env, entry.orgId, entry.userId).reconcile();
+      const stub = deviceStub(env, entry.orgId, entry.userId);
+      if (stub) await stub.reconcile();
     } catch (e) {
       console.warn("cloud cron: reconcile failed", entry.orgId, entry.userId, String(e));
     }

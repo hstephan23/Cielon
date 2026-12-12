@@ -61,6 +61,7 @@ pub mod mcp_servers;
 mod hosted_models;
 mod model_catalogs;
 pub mod model_publish;
+pub mod org_catalog;
 pub mod org_sync;
 mod plugin_agents;
 pub mod plugins;
@@ -453,6 +454,7 @@ impl EngineCore {
         ));
         let org_sync = OrgSync::new(profile.scope(), edge.clone(), device_id.clone());
         doc_host.set_org_sync(org_sync.clone());
+        plugins.set_org_sync(org_sync.clone());
         let diff_sync = CheckoutDiffSync::start(repos.clone(), workspace.clone(), &device_id, edge);
         let turn_diff = diff_sync.clone();
         sessions.set_turn_listener(Arc::new(move |chat_id, cwd| {
@@ -1133,6 +1135,27 @@ impl Engine {
                 });
             }
             core.set_cloud(runner::CloudRunner::new(broker, activity, heartbeat));
+            if zeron_proto::is_org_cloud_device(identity.device_id()) {
+                let org_sync = core.org_sync.clone();
+                let plugins = core.plugins.clone();
+                let mcp_servers = core.mcp_servers.clone();
+                let device_id = identity.device_id().to_owned();
+                tokio::spawn(async move {
+                    if let Err(err) = org_catalog::provision_org_cloud_catalog(
+                        &org_sync,
+                        &plugins,
+                        Some(&mcp_servers),
+                        &device_id,
+                    )
+                    .await
+                    {
+                        tracing::warn!(
+                            error = %err,
+                            "org-catalog: non-fatal org cloud auto-provisioning failure"
+                        );
+                    }
+                });
+            }
         }
         let preview_chats = core.workspace.watch_chats();
         let preview_device = core.device_id.clone();
@@ -1186,6 +1209,41 @@ impl Engine {
         });
         tokio::task::yield_now().await;
         core.previews.start(projects, preview_signaling).await?;
+        if edge_enabled {
+            if let Some(session) = runner::session() {
+                core.previews
+                    .sync_shared_chats(vec![(session.chat_id.clone(), true)]);
+            } else {
+                let previews = core.previews.clone();
+                let mut shares_rx = core.org_sync.watch_shares();
+                let device_id = core.device_id.clone();
+                let shared_rooms = move |shares: &[zeron_proto::ShareSummary]| -> Vec<(String, bool)> {
+                    shares
+                        .iter()
+                        .filter(|share| !share.frozen)
+                        .filter_map(|share| {
+                            if share.role == zeron_proto::ShareRole::Owner
+                                && share.host_device_id == device_id
+                            {
+                                Some((share.chat_id.clone(), true))
+                            } else if share.role != zeron_proto::ShareRole::Owner {
+                                Some((share.chat_id.clone(), false))
+                            } else {
+                                None
+                            }
+                        })
+                        .collect()
+                };
+                let initial = shared_rooms(&shares_rx.borrow_and_update());
+                previews.sync_shared_chats(initial);
+                tokio::spawn(async move {
+                    while shares_rx.changed().await.is_ok() {
+                        let rooms = shared_rooms(&shares_rx.borrow_and_update());
+                        previews.sync_shared_chats(rooms);
+                    }
+                });
+            }
+        }
         let quiescent = core.update_quiescence(runner::is_cloud_platform());
         core.harness_updates.set_compatibility_feed(format!(
             "{}/releases/harness-compatibility.json",

@@ -128,6 +128,53 @@ pub enum QueueEditFinish {
     Unavailable,
 }
 
+#[derive(Debug, Default, Clone)]
+pub(crate) struct CommentCache {
+    head_seq: u64,
+    comments: HashMap<String, zeron_proto::SessionComment>,
+}
+
+impl CommentCache {
+    pub(crate) fn head_seq(&self) -> u64 {
+        self.head_seq
+    }
+
+    pub(crate) fn merge(
+        &mut self,
+        head_seq: u64,
+        incoming: Vec<zeron_proto::SessionComment>,
+    ) -> bool {
+        let mut changed = false;
+        if head_seq > self.head_seq {
+            self.head_seq = head_seq;
+            changed = true;
+        }
+        for comment in incoming {
+            let watermark = comment.watermark();
+            if watermark > self.head_seq {
+                self.head_seq = watermark;
+                changed = true;
+            }
+            if let Some(merged) =
+                zeron_proto::merge_session_comment(self.comments.get(&comment.id), comment)
+            {
+                let id = merged.id.clone();
+                if self.comments.get(&id) != Some(&merged) {
+                    self.comments.insert(id, merged);
+                    changed = true;
+                }
+            }
+        }
+        changed
+    }
+
+    pub(crate) fn list(&self) -> Vec<zeron_proto::SessionComment> {
+        let mut comments: Vec<_> = self.comments.values().cloned().collect();
+        comments.sort_by(|a, b| a.seq.cmp(&b.seq).then_with(|| a.id.cmp(&b.id)));
+        comments
+    }
+}
+
 struct CoreState {
     tracker: Tracker,
     queue: Vec<QueuedMessage>,
@@ -144,6 +191,7 @@ struct CoreState {
     last_submitted: Option<String>,
     transfer_progress: Option<f64>,
     hydrated: bool,
+    comment_cache: CommentCache,
     transcript_revision: u64,
     composer_revision: u64,
 }
@@ -229,6 +277,7 @@ impl SessionCore {
                 last_submitted: None,
                 transfer_progress: None,
                 hydrated: false,
+                comment_cache: CommentCache::default(),
                 transcript_revision: 0,
                 composer_revision: 0,
             }),
@@ -267,15 +316,21 @@ impl SessionCore {
         drop(room);
     }
 
+    pub(crate) fn ensure_room_if_client(self: &Arc<Self>, client: &Arc<ClientInner>) {
+        if lock(&self.room).is_none() && client.resolve_chat_meta(&self.chat_id).is_some() {
+            self.ensure_room(client);
+        }
+    }
+
     pub(crate) fn ensure_room(self: &Arc<Self>, client: &Arc<ClientInner>) {
         let Some(live) = client.live() else { return };
         if lock(&self.room).is_some() {
             return;
         }
-        let Some(chat) = client.workspace.chat(&self.chat_id) else {
+        let Some(meta) = client.resolve_chat_meta(&self.chat_id) else {
             return;
         };
-        if chat.room_gen.unwrap_or(1) < 2 {
+        if meta.room_gen < 2 {
             let newly = !std::mem::replace(&mut lock(&self.state).hydrated, true);
             if newly {
                 self.schedule_refresh();
@@ -310,6 +365,12 @@ impl SessionCore {
                 }
             }
         });
+        let mp_core = Arc::downgrade(self);
+        let on_multiplayer: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+            if let Some(core) = mp_core.upgrade() {
+                core.schedule_refresh();
+            }
+        });
         let room = crate::live::room::Room::start(
             &self.doc,
             &self.chat_id,
@@ -321,9 +382,10 @@ impl SessionCore {
                 store: live.store.clone(),
                 on_applied,
                 on_status,
+                on_multiplayer,
                 cancel: client.cancel.clone(),
                 relay_layer: client.config.relay_layer,
-                route: self.relay_route(client, &chat),
+                route: self.relay_route(client, &meta.device_id, meta.room_gen),
                 journaled: self.journaled.load(Ordering::Acquire),
                 path: client.path_gate(),
             },
@@ -341,17 +403,17 @@ impl SessionCore {
     fn relay_route(
         &self,
         client: &Arc<ClientInner>,
-        chat: &zeron_proto::Chat,
+        device_id: &str,
+        generation: u32,
     ) -> crate::live::room::RelayRoute {
         use zeron_proto::relay_gen::CHAT_RELAY_CAPABILITY;
         let workspace = client.workspace.snapshot();
-        let device = workspace.device(&chat.device_id);
+        let device = workspace.device(device_id);
         let host_online = device.is_some_and(|d| d.online);
         let on_screen = self.view_attached();
-        let generation = chat.room_gen.unwrap_or(1);
         crate::live::room::RelayRoute {
             generation,
-            host: chat.device_id.clone(),
+            host: device_id.to_owned(),
             host_reads_queue: device
                 .is_some_and(|d| d.capabilities.iter().any(|c| c == CHAT_RELAY_CAPABILITY)),
             on_screen,
@@ -361,10 +423,10 @@ impl SessionCore {
 
     pub(crate) fn refresh_relay(&self, client: &Arc<ClientInner>) {
         let Some(room) = self.room() else { return };
-        let Some(chat) = client.workspace.chat(&self.chat_id) else {
+        let Some(meta) = client.resolve_chat_meta(&self.chat_id) else {
             return;
         };
-        room.set_route(&self.relay_route(client, &chat));
+        room.set_route(&self.relay_route(client, &meta.device_id, meta.room_gen));
     }
 
     pub(crate) fn flush(&self) {
@@ -467,12 +529,58 @@ impl SessionCore {
             .filter(|row| zeron_proto::is_cloud_device(&row.device_id, ""))
             .and_then(|row| client.cloud_store_restored(&row.device_id, now));
         drop(workspace);
+        let meta = client.resolve_chat_meta(&self.chat_id);
+        let share_role = meta
+            .as_ref()
+            .map_or(zeron_proto::ShareRole::Owner, |m| m.share_role);
+        let frozen = meta.as_ref().is_some_and(|m| m.frozen);
+        let read_only = frozen || share_role.is_read_only();
+        let host_kind = meta
+            .as_ref()
+            .map_or(zeron_proto::SessionHostKind::Unknown, |m| m.host_kind);
+        enum CommentSource {
+            Room {
+                head_seq: u64,
+                comments: Vec<zeron_proto::SessionComment>,
+            },
+            Demo(Vec<zeron_proto::SessionComment>),
+            CachedOnly,
+        }
+        let (presence, comment_source, comments_state) = if let Some(room) = self.room() {
+            let (head_seq, comments) = room.comments_snapshot();
+            (
+                room.presence_snapshot(),
+                CommentSource::Room { head_seq, comments },
+                room.comments_state(),
+            )
+        } else if let Some(demo) = client.demo() {
+            let (presence, comments, comments_state) = demo.multiplayer_state_for(&self.chat_id);
+            (presence, CommentSource::Demo(comments), comments_state)
+        } else {
+            (
+                Vec::new(),
+                CommentSource::CachedOnly,
+                if client.live().is_some() {
+                    zeron_proto::SubscriptionState::Loading
+                } else {
+                    zeron_proto::SubscriptionState::Ready
+                },
+            )
+        };
         let mut transcript_event = None;
         let send_before;
         let send_after;
         let mut ran_uploads: Vec<String> = Vec::new();
         {
             let mut st = lock(&self.state);
+            let comments = match comment_source {
+                CommentSource::Room { head_seq, comments } => {
+                    st.comment_cache.merge(head_seq, comments);
+                    st.comment_cache.list()
+                }
+                CommentSource::Demo(comments) => comments,
+                CommentSource::CachedOnly => st.comment_cache.list(),
+            };
             send_before = oldest_state(&st.pending);
             let change = st.tracker.refresh(self.doc.doc(), &dirty);
             if dirty.queue {
@@ -510,12 +618,26 @@ impl SessionCore {
                 working_since_ms,
                 cloud_booting,
                 restored_at_ms,
+                share_role,
+                read_only,
+                frozen,
+                host_kind,
+                presence,
+                comments,
+                comments_state,
             };
             let placeholder_changed = refresh_setup_placeholder(&mut st, machine);
             let live_changed = previous.working != live.working
                 || previous.working_since_ms != live.working_since_ms
                 || previous.hydrated != st.hydrated
                 || previous.restored_at_ms != live.restored_at_ms
+                || previous.share_role != live.share_role
+                || previous.read_only != live.read_only
+                || previous.frozen != live.frozen
+                || previous.host_kind != live.host_kind
+                || previous.presence != live.presence
+                || previous.comments != live.comments
+                || previous.comments_state != live.comments_state
                 || placeholder_changed;
             if change.is_some()
                 || echoes_changed
@@ -547,6 +669,10 @@ impl SessionCore {
         let _gate = lock(&self.recompute_gate);
         let workspace = client.workspace.snapshot();
         let row = workspace.session(&self.chat_id).cloned();
+        let meta = client.resolve_chat_meta(&self.chat_id);
+        let read_only = meta
+            .as_ref()
+            .is_some_and(|m| m.frozen || m.share_role.is_read_only());
         let snapshot = self.snapshot();
         let degraded = client.chat_delivery_degraded(&self.chat_id);
         let room = client.room_state(&self.chat_id);
@@ -554,6 +680,7 @@ impl SessionCore {
         let host_id = row
             .as_ref()
             .map(|r| r.device_id.clone())
+            .or_else(|| meta.as_ref().map(|m| m.device_id.clone()))
             .unwrap_or_default();
         let device = workspace.device(&host_id);
         let capabilities =
@@ -567,13 +694,16 @@ impl SessionCore {
             ChatIndicator::Working | ChatIndicator::AwaitingInput
         );
         let turn_running = host_indicator == ChatIndicator::Working || snapshot.streaming;
-        let transcript_load = self.transcript_load(client, &snapshot, row.as_deref(), device);
+        let transcript_load =
+            self.transcript_load(client, &snapshot, row.as_deref(), meta.as_ref(), device);
         let mut next = ComposerState {
             chat_id: self.chat_id.clone(),
             revision: 0,
             title: row
                 .as_ref()
-                .map_or_else(|| "New session".into(), |r| r.title.clone()),
+                .map(|r| r.title.clone())
+                .or_else(|| meta.as_ref().and_then(|m| m.title.clone()))
+                .unwrap_or_else(|| "New session".into()),
             host: HostInfo {
                 device_id: host_id.clone(),
                 name: device.map(|d| d.name.clone()),
@@ -585,7 +715,9 @@ impl SessionCore {
                 turn_running,
                 working_since_ms: row.as_ref().and_then(|r| r.working_since_ms),
                 streaming: snapshot.streaming,
-                can_interrupt: (busy || host_indicator == ChatIndicator::Waiting || snapshot.streaming) && !degraded,
+                can_interrupt: (busy || host_indicator == ChatIndicator::Waiting || snapshot.streaming)
+                    && !degraded
+                    && !read_only,
             },
             queue: st
                 .queue
@@ -621,6 +753,7 @@ impl SessionCore {
         client: &Arc<ClientInner>,
         snapshot: &SessionSnapshot,
         row: Option<&crate::workspace::SessionRow>,
+        meta: Option<&crate::client::ResolvedChatMeta>,
         device: Option<&crate::workspace::DeviceView>,
     ) -> TranscriptLoad {
         if client.is_demo() || !snapshot.entries.is_empty() {
@@ -630,13 +763,10 @@ impl SessionCore {
         let room = self.room();
         snapshot::transcript_load(snapshot::LoadInputs {
             has_content: false,
-            has_messages: client
-                .workspace
-                .chat(&self.chat_id)
-                .is_some_and(|chat| chat.last_message_at.is_some()),
+            has_messages: meta.is_some_and(|m| m.has_messages),
             network: client.network_online()
                 && client.connectivity().state != ConnectivityState::Offline,
-            generation: row.map_or(1, |r| r.room_gen),
+            generation: row.map_or_else(|| meta.map_or(1, |m| m.room_gen), |r| r.room_gen),
             room_answered: room.is_some_and(|room| room.answered()),
             host_online: device.is_some_and(|d| d.online),
             waited_too_long: self.view_attached()
@@ -676,11 +806,11 @@ impl SessionCore {
         payload: SessionCommandPayload,
     ) -> Result<String> {
         let now = now_ms();
-        let cloud = self
-            .client()
-            .ok()
-            .and_then(|client| client.workspace.chat(&self.chat_id))
-            .is_some_and(|chat| zeron_proto::is_cloud_device(&chat.device_id, ""));
+        let client_ref = self.client().ok();
+        let cloud = client_ref
+            .as_ref()
+            .and_then(|client| client.resolve_chat_meta(&self.chat_id))
+            .is_some_and(|meta| zeron_proto::is_cloud_device(&meta.device_id, ""));
         let entry = SessionCommandEntry {
             id,
             payload,
@@ -698,6 +828,12 @@ impl SessionCore {
         };
         let id = entry.id.clone();
         self.write(|doc| doc.queue_command(&entry))?;
+        if let Some(client) = client_ref
+            && client.is_shared_chat(&self.chat_id)
+            && let Some(room) = self.room()
+        {
+            room.send_driver_cmd(&id);
+        }
         Ok(id)
     }
 
@@ -1030,13 +1166,20 @@ enum MachineWait {
     Slow,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct LiveFlags {
     working: bool,
     working_since_ms: Option<i64>,
     #[allow(dead_code)]
     cloud_booting: bool,
     restored_at_ms: Option<i64>,
+    share_role: zeron_proto::ShareRole,
+    read_only: bool,
+    frozen: bool,
+    host_kind: zeron_proto::SessionHostKind,
+    presence: Vec<zeron_proto::PresenceMember>,
+    comments: Vec<zeron_proto::SessionComment>,
+    comments_state: zeron_proto::SubscriptionState,
 }
 
 fn refresh_setup_placeholder(st: &mut CoreState, machine: MachineWait) -> bool {
@@ -1159,6 +1302,13 @@ fn build_snapshot(
         hydrated: st.hydrated,
         restored_at_ms: live.restored_at_ms,
         delta: SnapshotDelta::default(),
+        share_role: live.share_role,
+        read_only: live.read_only,
+        frozen: live.frozen,
+        host_kind: live.host_kind,
+        presence: live.presence,
+        comments: live.comments,
+        comments_state: live.comments_state,
         index: Arc::new(index),
     };
     snapshot.delta = match change {
@@ -1281,11 +1431,244 @@ impl SessionHandle {
         }
     }
 
-    pub fn send(&self, request: SendRequest) -> Result<SendOutcome> {
+    pub fn share_role(&self) -> zeron_proto::ShareRole {
+        self.core
+            .client()
+            .ok()
+            .and_then(|c| c.resolve_chat_meta(&self.core.chat_id))
+            .map_or_else(|| self.snapshot().share_role, |m| m.share_role)
+    }
+
+    pub fn is_frozen(&self) -> bool {
+        self.core
+            .client()
+            .ok()
+            .and_then(|c| c.resolve_chat_meta(&self.core.chat_id))
+            .map_or_else(|| self.snapshot().frozen, |m| m.frozen)
+    }
+
+    pub fn is_read_only(&self) -> bool {
+        self.is_frozen() || self.share_role().is_read_only()
+    }
+
+    pub fn presence(&self) -> Vec<zeron_proto::PresenceMember> {
+        if let Some(room) = self.core.room() {
+            room.presence_snapshot()
+        } else if let Ok(client) = self.core.client()
+            && let Some(demo) = client.demo()
+        {
+            demo.multiplayer_state_for(&self.core.chat_id).0
+        } else {
+            self.snapshot().presence.clone()
+        }
+    }
+
+    pub fn comments(&self) -> Vec<zeron_proto::SessionComment> {
+        if let Some(room) = self.core.room() {
+            let (head_seq, comments) = room.comments_snapshot();
+            let mut st = lock(&self.core.state);
+            st.comment_cache.merge(head_seq, comments);
+            st.comment_cache.list()
+        } else if let Ok(client) = self.core.client()
+            && let Some(demo) = client.demo()
+        {
+            demo.multiplayer_state_for(&self.core.chat_id).1
+        } else {
+            lock(&self.core.state).comment_cache.list()
+        }
+    }
+
+    pub fn comments_head_seq(&self) -> u64 {
+        if let Some(room) = self.core.room() {
+            let (head_seq, comments) = room.comments_snapshot();
+            let mut st = lock(&self.core.state);
+            st.comment_cache.merge(head_seq, comments);
+            return st.comment_cache.head_seq();
+        }
+        lock(&self.core.state).comment_cache.head_seq()
+    }
+
+    #[doc(hidden)]
+    pub fn merge_comments_snapshot(
+        &self,
+        head_seq: u64,
+        comments: Vec<zeron_proto::SessionComment>,
+    ) -> Vec<zeron_proto::SessionComment> {
+        let list = {
+            let mut st = lock(&self.core.state);
+            st.comment_cache.merge(head_seq, comments);
+            st.comment_cache.list()
+        };
+        self.core.refresh();
+        list
+    }
+
+    fn ensure_writable(&self) -> Result<()> {
+        if self.is_read_only() {
+            return Err(ClientError::HostError(
+                "read_only: viewing read-only session".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub async fn post_comment(
+        &self,
+        body: String,
+        reply_to_message_id: Option<String>,
+    ) -> Result<zeron_proto::SessionComment> {
+        if body.trim().is_empty() {
+            return Err(ClientError::InvalidArgument("empty comment".into()));
+        }
         let client = self.core.client()?;
-        let chat = client
-            .workspace
-            .chat(&self.core.chat_id)
+        if let Some(demo) = client.demo() {
+            let comment = demo.post_comment(&self.core.chat_id, body, reply_to_message_id)?;
+            self.core.refresh();
+            return Ok(comment);
+        }
+        let Some(live) = client.live() else {
+            return Err(ClientError::Storage("signed out".into()));
+        };
+        let token = client.tokens.bearer().await?;
+        let url = crate::live::urls::chat_comments(&live.edge, &self.core.chat_id);
+        let payload = serde_json::json!({
+            "body": body,
+            "mentions": Vec::<String>::new(),
+            "replyToMessageId": reply_to_message_id,
+        });
+        let response = crate::auth::http()
+            .post(url)
+            .bearer_auth(token)
+            .json(&payload)
+            .send()
+            .await
+            .map_err(|e| ClientError::Network(e.to_string()))?;
+        let status = response.status();
+        let text = response
+            .text()
+            .await
+            .map_err(|e| ClientError::Network(e.to_string()))?;
+        let comment = parse_comment_response(status, &text, "post comment")?
+            .ok_or_else(|| ClientError::HostError("post comment: empty response".into()))?;
+        lock(&self.core.state)
+            .comment_cache
+            .merge(0, vec![comment.clone()]);
+        if let Some(room) = self.core.room() {
+            room.merge_comments(0, vec![comment.clone()]);
+        }
+        self.core.refresh();
+        Ok(comment)
+    }
+
+    pub async fn edit_comment(
+        &self,
+        comment_id: String,
+        body: String,
+    ) -> Result<zeron_proto::SessionComment> {
+        if body.trim().is_empty() {
+            return Err(ClientError::InvalidArgument("empty comment".into()));
+        }
+        let client = self.core.client()?;
+        if let Some(demo) = client.demo() {
+            let comment = demo.edit_comment(&self.core.chat_id, &comment_id, body)?;
+            self.core.refresh();
+            return Ok(comment);
+        }
+        let Some(live) = client.live() else {
+            return Err(ClientError::Storage("signed out".into()));
+        };
+        let token = client.tokens.bearer().await?;
+        let url = crate::live::urls::chat_comment(&live.edge, &self.core.chat_id, &comment_id);
+        let response = crate::auth::http()
+            .patch(url)
+            .bearer_auth(token)
+            .json(&serde_json::json!({ "body": body }))
+            .send()
+            .await
+            .map_err(|e| ClientError::Network(e.to_string()))?;
+        let status = response.status();
+        let text = response
+            .text()
+            .await
+            .map_err(|e| ClientError::Network(e.to_string()))?;
+        let comment = parse_comment_response(status, &text, "edit comment")?
+            .ok_or_else(|| ClientError::HostError("edit comment: empty response".into()))?;
+        lock(&self.core.state)
+            .comment_cache
+            .merge(0, vec![comment.clone()]);
+        if let Some(room) = self.core.room() {
+            room.merge_comments(0, vec![comment.clone()]);
+        }
+        self.core.refresh();
+        Ok(comment)
+    }
+
+    pub async fn delete_comment(&self, comment_id: String) -> Result<()> {
+        let client = self.core.client()?;
+        if let Some(demo) = client.demo() {
+            demo.delete_comment(&self.core.chat_id, &comment_id)?;
+            self.core.refresh();
+            return Ok(());
+        }
+        let Some(live) = client.live() else {
+            return Err(ClientError::Storage("signed out".into()));
+        };
+        let token = client.tokens.bearer().await?;
+        let url = crate::live::urls::chat_comment(&live.edge, &self.core.chat_id, &comment_id);
+        let response = crate::auth::http()
+            .delete(url)
+            .bearer_auth(token)
+            .send()
+            .await
+            .map_err(|e| ClientError::Network(e.to_string()))?;
+        let status = response.status();
+        let text = response
+            .text()
+            .await
+            .map_err(|e| ClientError::Network(e.to_string()))?;
+        let parsed = parse_comment_response(status, &text, "delete comment")?;
+        if let Some(tombstone) = parsed {
+            lock(&self.core.state)
+                .comment_cache
+                .merge(0, vec![tombstone.clone()]);
+            if let Some(room) = self.core.room() {
+                room.merge_comments(0, vec![tombstone]);
+            }
+        } else if let Some(mut existing) = self
+            .comments()
+            .into_iter()
+            .find(|c| c.id == comment_id)
+        {
+            existing.deleted_at = Some(now_ms());
+            lock(&self.core.state)
+                .comment_cache
+                .merge(0, vec![existing.clone()]);
+            if let Some(room) = self.core.room() {
+                room.merge_comments(0, vec![existing]);
+            }
+        }
+        self.core.refresh();
+        Ok(())
+    }
+
+    pub async fn set_presence(&self, state: zeron_proto::PresenceState) -> Result<()> {
+        let client = self.core.client()?;
+        if let Some(demo) = client.demo() {
+            demo.set_presence(&self.core.chat_id, state)?;
+            self.core.refresh();
+            return Ok(());
+        }
+        if let Some(room) = self.core.room() {
+            room.send_presence_state(state);
+        }
+        Ok(())
+    }
+
+    pub fn send(&self, request: SendRequest) -> Result<SendOutcome> {
+        self.ensure_writable()?;
+        let client = self.core.client()?;
+        let meta = client
+            .resolve_chat_meta(&self.core.chat_id)
             .ok_or_else(|| ClientError::NotFound(self.core.chat_id.clone()))?;
         if request.text.trim().is_empty() && request.attachments.is_empty() {
             return Err(ClientError::InvalidArgument("empty message".into()));
@@ -1307,11 +1690,11 @@ impl SessionHandle {
         }
         let via_store = !request.attachments.is_empty()
             && client.live().is_some()
-            && zeron_proto::is_cloud_device(&chat.device_id, "")
+            && zeron_proto::is_cloud_device(&meta.device_id, "")
             && composer.host.capabilities.attachment_store;
         let refs = client.stage_attachments(
             &self.core.chat_id,
-            &chat.device_id,
+            &meta.device_id,
             &request.attachments,
             via_store,
         )?;
@@ -1359,14 +1742,14 @@ impl SessionHandle {
                 )?;
                 SendOutcome::Steered { message_id }
             } else {
-                let config = chat.config.as_ref();
+                let config = meta.config.as_ref();
                 let request = RunRequest {
                     prompt: content,
                     harness: config.map(|c| c.harness),
                     model: config.and_then(|c| c.model.clone()),
                     reasoning: config.and_then(|c| c.reasoning),
                     model_options: config.map(|c| c.model_options.clone()).unwrap_or_default(),
-                    cwd: chat.cwd.clone().unwrap_or_else(|| "~".into()),
+                    cwd: meta.cwd.clone().unwrap_or_else(|| "~".into()),
                     sandbox: config.map_or(SandboxLevel::WorkspaceWrite, |c| c.sandbox),
                     auto_approve: false,
                     access: config.map(|c| c.access).unwrap_or_default(),
@@ -1480,6 +1863,7 @@ impl SessionHandle {
     }
 
     pub fn remove_send(&self, message_id: &str) -> Result<bool> {
+        self.ensure_writable()?;
         let client = self.core.client()?;
         let Some(live) = client.live() else {
             return Ok(false);
@@ -1500,6 +1884,7 @@ impl SessionHandle {
     }
 
     pub fn interrupt(&self) -> Result<()> {
+        self.ensure_writable()?;
         let client = self.core.client()?;
         self.core.queue_command(
             &client.config.device_id,
@@ -1510,6 +1895,7 @@ impl SessionHandle {
     }
 
     pub fn respond_input(&self, request_id: &str, answers: Vec<UserInputAnswer>) -> Result<()> {
+        self.ensure_writable()?;
         let client = self.core.client()?;
         self.core.queue_command(
             &client.config.device_id,
@@ -1560,6 +1946,7 @@ impl SessionHandle {
         attachments: Vec<String>,
         hold_for_turn_end: bool,
     ) -> Result<String> {
+        self.ensure_writable()?;
         let client = self.core.client()?;
         if text.trim().is_empty() {
             return Err(ClientError::InvalidArgument("empty message".into()));
@@ -1575,6 +1962,7 @@ impl SessionHandle {
     }
 
     pub fn move_queued(&self, id: &str, to: usize) -> Result<bool> {
+        self.ensure_writable()?;
         {
             let st = lock(&self.core.state);
             let row = st.queue.iter().find(|q| q.id == id);
@@ -1618,6 +2006,9 @@ impl SessionHandle {
     }
 
     pub async fn begin_queued_edit(&self, id: &str, instance_id: &str) -> QueueEditStart {
+        if self.is_read_only() {
+            return QueueEditStart::Unavailable;
+        }
         let composer = self.composer();
         if !composer.host.capabilities.queue_edit_lease
             || !composer
@@ -1715,6 +2106,7 @@ impl SessionHandle {
     }
 
     async fn queue_action(&self, id: &str, action: QueueAction) -> Result<bool> {
+        self.ensure_writable()?;
         let send_now = action != QueueAction::Remove;
         {
             let mut st = lock(&self.core.state);
@@ -1805,6 +2197,7 @@ impl SessionHandle {
     }
 
     pub fn retry_delivery(&self) -> Result<()> {
+        self.ensure_writable()?;
         let client = self.core.client()?;
         let now = now_ms();
         let device_id = client.config.device_id.clone();
@@ -1905,6 +2298,39 @@ impl SessionHandle {
     }
 }
 
+fn parse_comment_response(
+    status: reqwest::StatusCode,
+    text: &str,
+    op: &str,
+) -> Result<Option<zeron_proto::SessionComment>> {
+    if !status.is_success() {
+        let detail = text.trim();
+        let msg = if detail.is_empty() {
+            format!("{op} failed HTTP {status}")
+        } else {
+            format!("{op} failed HTTP {status}: {detail}")
+        };
+        return Err(ClientError::HostError(msg));
+    }
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let value: serde_json::Value =
+        serde_json::from_str(trimmed).map_err(|e| ClientError::HostError(e.to_string()))?;
+    if let Some(comment) = value.get("comment") {
+        let parsed: zeron_proto::SessionComment = serde_json::from_value(comment.clone())
+            .map_err(|e| ClientError::HostError(e.to_string()))?;
+        return Ok(Some(parsed));
+    }
+    if value.get("id").is_some() && value.get("chatId").is_some() {
+        let parsed: zeron_proto::SessionComment =
+            serde_json::from_value(value).map_err(|e| ClientError::HostError(e.to_string()))?;
+        return Ok(Some(parsed));
+    }
+    Ok(None)
+}
+
 #[cfg(test)]
 mod setup_placeholder_tests {
     use super::*;
@@ -1926,6 +2352,7 @@ mod setup_placeholder_tests {
             last_submitted: None,
             transfer_progress: None,
             hydrated: true,
+            comment_cache: CommentCache::default(),
             transcript_revision: 0,
             composer_revision: 0,
         };
@@ -2050,5 +2477,52 @@ mod setup_placeholder_tests {
         st.commands[0].status = SessionCommandStatus::Rejected;
         derive_pending(&mut st, "phone", false, true, late);
         assert_eq!(st.pending[0].state, SendState::Failed);
+    }
+
+    fn make_comment(id: &str, seq: u64, rev_seq: Option<u64>, body: &str, deleted_at: Option<i64>) -> zeron_proto::SessionComment {
+        zeron_proto::SessionComment {
+            seq,
+            rev_seq,
+            id: id.into(),
+            chat_id: "c1".into(),
+            author_user_id: "u1".into(),
+            body: body.into(),
+            reply_to_message_id: None,
+            mentions: Vec::new(),
+            created_at: 100,
+            edited_at: rev_seq.map(|_| 200),
+            deleted_at,
+        }
+    }
+
+    #[test]
+    fn comment_cache_rejects_stale_snapshots_and_preserves_tombstones() {
+        let mut cache = CommentCache::default();
+        let initial = make_comment("cmt-1", 3, None, "v1", None);
+        assert!(cache.merge(3, vec![initial.clone()]));
+        assert_eq!(cache.head_seq(), 3);
+
+        // Newer edit arrives with rev_seq = 5 and higher head_seq.
+        let edited = make_comment("cmt-1", 3, Some(5), "v2-edited", None);
+        assert!(cache.merge(6, vec![edited.clone()]));
+        assert_eq!(cache.head_seq(), 6);
+        assert_eq!(cache.list()[0].body, "v2-edited");
+
+        // Delayed lower-watermark snapshot must not rewind body or head_seq.
+        assert!(!cache.merge(2, vec![initial.clone()]));
+        assert_eq!(cache.head_seq(), 6);
+        assert_eq!(cache.list()[0].body, "v2-edited");
+
+        // Deletion tombstone wins over equal-watermark live comment and survives stale snapshots.
+        let deleted = make_comment("cmt-1", 3, Some(8), "v2-edited", Some(900));
+        assert!(cache.merge(8, vec![deleted]));
+        assert_eq!(cache.head_seq(), 8);
+        assert!(cache.list()[0].deleted_at.is_some());
+
+        let stale_live_same_wm = make_comment("cmt-1", 3, Some(8), "resurrected", None);
+        assert!(!cache.merge(4, vec![stale_live_same_wm, initial]));
+        assert_eq!(cache.head_seq(), 8);
+        assert!(cache.list()[0].deleted_at.is_some());
+        assert_eq!(cache.list()[0].body, "v2-edited");
     }
 }

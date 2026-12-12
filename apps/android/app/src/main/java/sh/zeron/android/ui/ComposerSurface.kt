@@ -69,7 +69,7 @@ enum class ComposerAction { Send, Queue, Stop }
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-internal fun ActionButton(action: ComposerAction, hasText: Boolean, onClick: () -> Unit) {
+internal fun ActionButton(action: ComposerAction, hasText: Boolean, enabled: Boolean = true, onClick: () -> Unit) {
     val haptics = LocalHapticFeedback.current
     AnimatedContent(
         action == ComposerAction.Stop && !hasText,
@@ -82,6 +82,7 @@ internal fun ActionButton(action: ComposerAction, hasText: Boolean, onClick: () 
                     haptics.performHapticFeedback(HapticFeedbackType.Confirm)
                     onClick()
                 },
+                enabled = enabled,
                 shapes = IconButtonDefaults.shapes(),
                 colors = IconButtonDefaults.filledTonalIconButtonColors(
                     containerColor = MaterialTheme.colorScheme.errorContainer,
@@ -95,7 +96,7 @@ internal fun ActionButton(action: ComposerAction, hasText: Boolean, onClick: () 
                     haptics.performHapticFeedback(HapticFeedbackType.Confirm)
                     onClick()
                 },
-                enabled = hasText,
+                enabled = enabled && hasText,
                 shapes = IconButtonDefaults.shapes(),
                 colors = IconButtonDefaults.filledIconButtonColors(
                     contentColor = Color.White,

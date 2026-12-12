@@ -10,6 +10,7 @@ local lanes = require("@app/screens/chat/lanes")
 local TurnGlue = require("@app/screens/chat/turn_glue")
 local shared = require("@app/screens/chat/shared")
 local prefs = require("@app/screens/settings/prefs")
+local settings_store = require("@app/screens/settings/store")
 local ReplyImages = require("@app/screens/chat/reply_images")
 local FileLinks = require("@app/screens/chat/file_links")
 local LinkChips = require("@app/screens/chat/link_chips")
@@ -228,9 +229,37 @@ local function Session(id: Id?): Node
 						return nil
 					end
 					local is_frozen = (share ~= nil and share.frozen == true) or (s ~= nil and s.id == id and s.frozen == true)
-					return if is_frozen then `frozen:{id}` else `viewer:{id}`
+					local can_fork = settings_store.features:get().driving == true
+					return `{if is_frozen then "frozen" else "viewer"}:{id}:{tostring(can_fork)}`
 				end, function(mode: string): Node
 					local is_frozen = string.sub(mode, 1, 6) == "frozen"
+					local can_fork = settings_store.features:peek().driving == true
+					local actions: { any } = {
+						{
+							label = locale.t("multiplayer.notes.button"),
+							on_click = function()
+								local panel: any = boundary.load("@app/screens/panel")
+								if panel and panel.show_notes then
+									panel.show_notes()
+								end
+							end,
+						},
+					}
+					if can_fork then
+						table.insert(actions, {
+							label = locale.t("multiplayer.fork.button"),
+							primary = true,
+							on_click = function()
+								local open_id = which()
+								if open_id and open_id ~= "" then
+									local modal: any = boundary.load("@app/screens/chat/fork_modal")
+									if modal and modal.open_for then
+										modal.open_for(open_id)
+									end
+								end
+							end,
+						})
+					end
 					return ui.div {
 						id = "session-readonly-banner",
 						w_full = true,
@@ -242,30 +271,7 @@ local function Session(id: Id?): Node
 							title = if is_frozen
 								then locale.t("multiplayer.readonly.frozen_banner")
 								else locale.t("multiplayer.readonly.viewer_banner"),
-							actions = {
-								{
-									label = locale.t("multiplayer.notes.button"),
-									on_click = function()
-										local panel: any = boundary.load("@app/screens/panel")
-										if panel and panel.show_notes then
-											panel.show_notes()
-										end
-									end,
-								},
-								{
-									label = locale.t("multiplayer.fork.button"),
-									primary = true,
-									on_click = function()
-										local open_id = which()
-										if open_id and open_id ~= "" then
-											local modal: any = boundary.load("@app/screens/chat/fork_modal")
-											if modal and modal.open_for then
-												modal.open_for(open_id)
-											end
-										end
-									end,
-								},
-							},
+							actions = actions,
 						},
 					}
 				end),

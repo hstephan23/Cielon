@@ -1,6 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { CARD_SCENES, HOLOS, cardFirstName, deriveCard, type CardFace, type Holo } from "./card";
 import { forgetCard } from "./card-cache";
+import { pluginKeyFingerprint } from "./cloud/crypto";
 import { EARNED_BADGES, V3_BETA, earnsV3Beta, isEarnedBadge } from "./earned-badges";
 import type { Env } from "./env";
 import { CloudflareInternalDurableObjectError, TransientDurableObjectError } from "./errors";
@@ -189,12 +190,7 @@ export interface PluginKeyRow {
   readonly revokedAt: number | null;
 }
 
-export const pluginKeyFingerprint = async (key: string): Promise<string> => {
-  const raw = Uint8Array.from(atob(key.replaceAll("-", "+").replaceAll("_", "/")), (c) => c.charCodeAt(0));
-  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", raw)).subarray(0, 16);
-  const hex = [...digest].map((b) => b.toString(16).padStart(2, "0")).join("");
-  return hex.match(/.{4}/g)!.join(" ");
-};
+export { pluginKeyFingerprint };
 
 export type ImageReservation = "ok" | "too_many" | "too_large" | "rate_limited" | "deleted_user";
 
@@ -563,6 +559,11 @@ export class UserDirectory extends DurableObject<Env> {
     this.ctx.storage.sql.exec("DELETE FROM onboarding_done WHERE user_id = ?", user.id);
     this.ctx.storage.sql.exec("UPDATE plugin_keys SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL", Date.now(), user.id);
     this.ctx.storage.sql.exec("DELETE FROM step_ups WHERE user_id = ?", user.id);
+    this.ctx.storage.sql.exec(
+      "UPDATE organization_memberships SET status = 'inactive', deleted_at = COALESCE(deleted_at, ?) WHERE user_id = ? AND deleted_at IS NULL",
+      deletedAt,
+      user.id
+    );
     this.ctx.storage.sql.exec(
       `INSERT INTO users (user_id, created_at, updated_at, deleted_at, recorded_at, user_number)
        VALUES (?, ?, ?, ?, ?, ${NEXT_USER_NUMBER})
@@ -1278,6 +1279,40 @@ export class UserDirectory extends DurableObject<Env> {
       ...this.ctx.storage.sql.exec("SELECT DISTINCT user_id FROM organization_memberships WHERE org_id = ?", orgId)
     ].map((row) => row.user_id as string);
   }
+
+  activeOrgAdmins(orgId: string): string[] {
+    return [
+      ...this.ctx.storage.sql.exec(
+        `SELECT DISTINCT m.user_id FROM organization_memberships m
+         LEFT JOIN users u ON u.user_id = m.user_id
+         WHERE m.org_id = ? AND m.role = 'admin' AND m.status = 'active' AND m.deleted_at IS NULL
+           AND (u.user_id IS NULL OR u.deleted_at IS NULL)
+         ORDER BY m.created_at ASC, m.membership_id ASC`,
+        orgId
+      )
+    ].map((row) => row.user_id as string);
+  }
+
+  activeOrgMembers(orgId: string): string[] {
+    return [
+      ...this.ctx.storage.sql.exec(
+        `SELECT DISTINCT m.user_id FROM organization_memberships m
+         LEFT JOIN users u ON u.user_id = m.user_id
+         WHERE m.org_id = ? AND m.status = 'active' AND m.deleted_at IS NULL
+           AND (u.user_id IS NULL OR u.deleted_at IS NULL)
+         ORDER BY m.created_at ASC, m.membership_id ASC`,
+        orgId
+      )
+    ].map((row) => row.user_id as string);
+  }
+
+  markUserMembershipsDeleted(userId: string, deletedAt: string): void {
+    this.ctx.storage.sql.exec(
+      "UPDATE organization_memberships SET status = 'inactive', deleted_at = COALESCE(deleted_at, ?) WHERE user_id = ? AND deleted_at IS NULL",
+      deletedAt,
+      userId
+    );
+  }
 }
 
 export const userDirectoryStub = (env: Pick<Env, "USER_DIRECTORY">) =>
@@ -1667,11 +1702,15 @@ export const handleUserDirectoryRoute = async (
       if (!user) return jsonError(400, "bad_request", "Event data must be a WorkOS user.");
       if (event.event !== "user.deleted") return apply(() => directory.upsert(user));
       return apply(async () => {
+        const orgIds = await directory.knownOrgIds(user.id);
         const photoKey = await directory.photoKey(user.id);
         const images = await directory.takeImages(user.id);
         const username = await directory.remove(user, deletedAt);
         if (username) await forgetCard(username);
         await deleteUserBlobs(env, user.id, photoKey, images);
+        for (const orgId of orgIds) {
+          await orgRoomStub(env, orgId)?.onMemberRevoked(user.id).catch(() => undefined);
+        }
         // A user deleted straight from the WorkOS dashboard still gets their
         // chats, devices and credentials purged; for deletions we started this
         // finds the run already recorded and does nothing.

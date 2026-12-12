@@ -64,6 +64,62 @@ struct OrgTarget {
     token_file: PathBuf,
 }
 
+#[must_use = "commit_org_switch must be called to apply a prepared org switch"]
+pub struct PreparedOrgSwitch {
+    switch_id: u64,
+    org_id: String,
+    user_id: String,
+    profile_root: PathBuf,
+    port: u16,
+    token_file: PathBuf,
+    rpc: Option<Rpc>,
+    reused_active: bool,
+}
+
+impl Drop for PreparedOrgSwitch {
+    fn drop(&mut self) {
+        if !self.reused_active
+            && let Some(rpc) = self.rpc.take()
+        {
+            rpc.close();
+        }
+    }
+}
+
+struct CandidateRpc(Option<Rpc>);
+
+impl CandidateRpc {
+    fn take(&mut self) -> Option<Rpc> {
+        self.0.take()
+    }
+}
+
+impl Drop for CandidateRpc {
+    fn drop(&mut self) {
+        if let Some(rpc) = self.0.take() {
+            rpc.close();
+        }
+    }
+}
+
+async fn call_while_pumping(rpc: &Rpc, method: &str, params: Json, timeout: Duration) -> Result<Json, String> {
+    let mut call = Box::pin(rpc.call_with_timeout(method, params, timeout));
+    let mut pump = Box::pin(rpc.pump());
+    std::future::poll_fn(|cx| {
+        if let Poll::Ready(res) = call.as_mut().poll(cx) {
+            return Poll::Ready(res);
+        }
+        if let Poll::Ready(reason) = pump.as_mut().poll(cx) {
+            if let Poll::Ready(res) = call.as_mut().poll(cx) {
+                return Poll::Ready(res);
+            }
+            return Poll::Ready(Err(reason));
+        }
+        call.as_mut().poll(cx)
+    })
+    .await
+}
+
 pub struct Engine {
     config: Result<Config, manager::Refusal>,
     rpc: RefCell<Option<Rpc>>,
@@ -355,13 +411,21 @@ impl Engine {
     }
 
     fn attach_rpc(self: &Rc<Self>, rpc: Rpc) {
-        let my_gen = self.conn_gen.get().wrapping_add(1);
-        self.conn_gen.set(my_gen);
+        let same_rpc = self.rpc.borrow().as_ref().is_some_and(|old| old.same(&rpc));
+        let my_gen = if same_rpc {
+            self.conn_gen.get()
+        } else {
+            let next = self.conn_gen.get().wrapping_add(1);
+            self.conn_gen.set(next);
+            next
+        };
         self.answered.set(true);
         eprintln!("zeron-zgx: engine: connected");
-        let old = self.rpc.borrow_mut().replace(rpc.clone());
-        if let Some(old) = old {
-            old.close();
+        if !same_rpc {
+            let old = self.rpc.borrow_mut().replace(rpc.clone());
+            if let Some(old) = old {
+                old.close();
+            }
         }
         self.scope.borrow_mut().take();
         self.restarting.set(false);
@@ -374,16 +438,18 @@ impl Engine {
                 me.follow_session();
             }
         });
-        let (me, pump_rpc) = (self.clone(), rpc.clone());
-        self.spawn(async move {
-            let reason = pump_rpc.pump().await;
-            if me.conn_gen.get() == my_gen {
-                me.rpc.borrow_mut().take();
-                me.down_since.set(Instant::now());
-                eprintln!("zeron-zgx: engine: connection ended ({reason})");
-                me.wake_supervisor();
-            }
-        });
+        if !same_rpc {
+            let (me, pump_rpc) = (self.clone(), rpc.clone());
+            self.spawn(async move {
+                let reason = pump_rpc.pump().await;
+                if me.conn_gen.get() == my_gen {
+                    me.rpc.borrow_mut().take();
+                    me.down_since.set(Instant::now());
+                    eprintln!("zeron-zgx: engine: connection ended ({reason})");
+                    me.wake_supervisor();
+                }
+            });
+        }
         let listeners = self.listeners.borrow().clone();
         for listener in listeners {
             listener(&rpc);
@@ -391,43 +457,113 @@ impl Engine {
         self.wake_supervisor();
     }
 
-    /// Connect to or spawn the detached engine daemon for `(org_id, user_id)` and
-    /// retarget all ZGX subscriptions to it without stopping sibling org daemons.
-    pub async fn switch_org(self: &Rc<Self>, org_id: &str, user_id: &str) -> Result<(), String> {
+    async fn validate_select_org(&self, rpc: &Rpc, org_id: &str, already_attached: bool) -> Result<(), String> {
+        let params = json!({ "organizationId": org_id });
+        if already_attached && self.tasks.borrow().is_some() {
+            rpc.call_with_timeout("SelectOrg", params, SWITCH_WAIT).await?;
+        } else {
+            call_while_pumping(rpc, "SelectOrg", params, SWITCH_WAIT).await?;
+        }
+        Ok(())
+    }
+
+    /// Connect to or spawn the detached engine daemon for `(org_id, user_id)` and validate
+    /// `SelectOrg` on the candidate connection before mutating engine state or notifying listeners.
+    pub async fn prepare_org_switch(
+        self: &Rc<Self>,
+        org_id: &str,
+        user_id: &str,
+    ) -> Result<PreparedOrgSwitch, String> {
         if !descriptor::valid_profile_id(org_id) || !descriptor::valid_profile_id(user_id) {
             return Err("invalid".into());
         }
         let config = self.config.as_ref().map_err(|_| "offline".to_string())?.clone();
+        let profile_root = descriptor::synced_profile_root(&config.data_dir, org_id, user_id);
+
         if self.active_org().as_deref() == Some(org_id)
             && self.target.borrow().as_ref().is_some_and(|t| t.org_id == org_id && t.user_id == user_id)
-            && self.rpc.borrow().as_ref().is_some_and(|r| !r.is_closed())
+            && let Some(current) = self.rpc.borrow().clone().filter(|r| !r.is_closed())
         {
-            return Ok(());
+            let target = self.target.borrow().clone().expect("checked target");
+            let switch_id = self.target_gen.get();
+            self.validate_select_org(&current, org_id, true).await?;
+            if self.target_gen.get() != switch_id {
+                return Err("cancelled".into());
+            }
+            return Ok(PreparedOrgSwitch {
+                switch_id,
+                org_id: org_id.to_string(),
+                user_id: user_id.to_string(),
+                profile_root: target.profile_root,
+                port: target.port,
+                token_file: target.token_file,
+                rpc: None,
+                reused_active: true,
+            });
         }
 
         let switch_id = self.target_gen.get().wrapping_add(1);
         self.target_gen.set(switch_id);
-        let profile_root = descriptor::synced_profile_root(&config.data_dir, org_id, user_id);
 
-        let (rpc, port, token_file) = self
+        let (rpc, port, token_file, reused_active) = self
             .connect_or_spawn_org(&config, &profile_root, org_id, switch_id)
             .await?;
 
+        let mut candidate = if reused_active {
+            CandidateRpc(None)
+        } else {
+            CandidateRpc(Some(rpc.clone()))
+        };
+
         if self.target_gen.get() != switch_id {
-            rpc.close();
             return Err("cancelled".into());
         }
 
-        *self.target.borrow_mut() = Some(OrgTarget {
+        if !reused_active {
+            self.validate_select_org(&rpc, org_id, false).await?;
+        }
+
+        if self.target_gen.get() != switch_id {
+            return Err("cancelled".into());
+        }
+
+        Ok(PreparedOrgSwitch {
+            switch_id,
             org_id: org_id.to_string(),
             user_id: user_id.to_string(),
             profile_root,
             port,
             token_file,
+            rpc: if reused_active { Some(rpc) } else { candidate.take() },
+            reused_active,
+        })
+    }
+
+    /// Atomically commit a previously prepared org switch and attach its RPC connection.
+    pub fn commit_org_switch(self: &Rc<Self>, mut prepared: PreparedOrgSwitch) -> Result<(), String> {
+        if prepared.switch_id != self.target_gen.get() {
+            return Err("cancelled".into());
+        }
+        let rpc = prepared.rpc.take();
+        *self.target.borrow_mut() = Some(OrgTarget {
+            org_id: prepared.org_id.clone(),
+            user_id: prepared.user_id.clone(),
+            profile_root: prepared.profile_root.clone(),
+            port: prepared.port,
+            token_file: prepared.token_file.clone(),
         });
-        *self.observed_org.borrow_mut() = Some(org_id.to_string());
-        self.attach_rpc(rpc);
+        *self.observed_org.borrow_mut() = Some(prepared.org_id.clone());
+        if let Some(rpc) = rpc {
+            self.attach_rpc(rpc);
+        }
         Ok(())
+    }
+
+    /// Connect to or spawn the detached engine daemon for `(org_id, user_id)` and
+    /// retarget all ZGX subscriptions to it without stopping sibling org daemons.
+    pub async fn switch_org(self: &Rc<Self>, org_id: &str, user_id: &str) -> Result<(), String> {
+        let prepared = self.prepare_org_switch(org_id, user_id).await?;
+        self.commit_org_switch(prepared)
     }
 
     async fn connect_or_spawn_org(
@@ -436,9 +572,9 @@ impl Engine {
         profile_root: &Path,
         org_id: &str,
         switch_id: u64,
-    ) -> Result<(Rpc, u16, PathBuf), String> {
+    ) -> Result<(Rpc, u16, PathBuf, bool), String> {
         if let Some((rpc, port, token_file)) = try_connect_profile(config, profile_root).await {
-            return Ok((rpc, port, token_file));
+            return Ok((rpc, port, token_file, false));
         }
 
         if !descriptor::profile_held(profile_root) {
@@ -447,10 +583,8 @@ impl Engine {
                 // without per-profile engine.json, so switch active org on it instead of
                 // spawning a conflicting legacy lock holder.
                 if let Some(current) = self.rpc.borrow().clone().filter(|r| !r.is_closed()) {
-                    current
-                        .call("SelectOrg", json!({ "organizationId": org_id }))
-                        .await?;
-                    return Ok((current, config.port, config.data_dir.join("ipc-token")));
+                    self.validate_select_org(&current, org_id, true).await?;
+                    return Ok((current, config.port, config.data_dir.join("ipc-token"), true));
                 }
             } else {
                 manager::spawn_org(config, org_id, SECONDARY_IDLE_EXIT_SECS)?;
@@ -463,7 +597,7 @@ impl Engine {
                 return Err("cancelled".into());
             }
             if let Some((rpc, port, token_file)) = try_connect_profile(config, profile_root).await {
-                return Ok((rpc, port, token_file));
+                return Ok((rpc, port, token_file, false));
             }
             if Instant::now() >= deadline {
                 return Err("timed out".into());
@@ -753,6 +887,14 @@ mod tests {
     }
 
     fn mock_ws_daemon(expected_token: String, stop_seen: std::sync::Arc<std::sync::atomic::AtomicBool>) -> u16 {
+        mock_ws_daemon_with_select_org_err(expected_token, stop_seen, None)
+    }
+
+    fn mock_ws_daemon_with_select_org_err(
+        expected_token: String,
+        stop_seen: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        select_org_err: Option<&'static str>,
+    ) -> u16 {
         use std::sync::atomic::Ordering;
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -782,7 +924,13 @@ mod tests {
                             if method == "StopEngine" {
                                 stop_seen.store(true, Ordering::Release);
                             }
-                            let reply = json!({ "id": req["id"], "ok": { "workspaceScope": "synced" } }).to_string();
+                            let reply = if method == "SelectOrg"
+                                && let Some(err) = select_org_err
+                            {
+                                json!({ "id": req["id"], "err": err }).to_string()
+                            } else {
+                                json!({ "id": req["id"], "ok": { "workspaceScope": "synced" } }).to_string()
+                            };
                             let _ = socket.send(tungstenite::Message::text(reply));
                         } else if matches!(msg, tungstenite::Message::Close(_)) {
                             break;
@@ -792,6 +940,80 @@ mod tests {
             }
         });
         port
+    }
+
+    #[test]
+    fn failed_select_org_preserves_previous_org_target_and_never_fires_on_connect() {
+        use std::fs::File;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+
+        let stop_a = Arc::new(AtomicBool::new(false));
+        let stop_b = Arc::new(AtomicBool::new(false));
+        let port_a = mock_ws_daemon("tok-a".into(), stop_a.clone());
+        let port_b = mock_ws_daemon_with_select_org_err(
+            "tok-b".into(),
+            stop_b.clone(),
+            Some("could not switch organization"),
+        );
+
+        let write_profile = |org_id: &str, user_id: &str, port: u16, token: &str| {
+            let root = descriptor::synced_profile_root(&data_dir, org_id, user_id);
+            std::fs::create_dir_all(&root).unwrap();
+            let lock = File::options().create(true).read(true).write(true).open(root.join("engine.lock")).unwrap();
+            lock.try_lock().unwrap();
+            let token_file = root.join("ipc-token");
+            std::fs::write(&token_file, token).unwrap();
+            let desc = descriptor::EngineDescriptor {
+                pid: 2000 + u32::from(port % 100),
+                port,
+                build_id: None,
+                org_id: Some(org_id.into()),
+                user_id: Some(user_id.into()),
+                scope: "synced".into(),
+                ipc_token_file: token_file,
+                started_at_ms: 1_700_000_000_000,
+            };
+            std::fs::write(descriptor::descriptor_path(&root), serde_json::to_string(&desc).unwrap()).unwrap();
+            lock
+        };
+
+        let _lock_a = write_profile("org_a", "user_1", port_a, "tok-a");
+        let _lock_b = write_profile("org_b", "user_1", port_b, "tok-b");
+
+        let config = Config::test_config(port_a, &data_dir);
+        let engine = Rc::new(Engine::test_engine(config));
+        let connected = Rc::new(Cell::new(0usize));
+        let seen = connected.clone();
+        engine.on_connect(move |_| seen.set(seen.get() + 1));
+
+        run(engine.switch_org("org_a", "user_1")).expect("switch to org_a");
+        assert_eq!(engine.active_org().as_deref(), Some("org_a"));
+        assert_eq!(connected.get(), 1);
+        let prev_rpc = engine.current().expect("active rpc for org_a");
+
+        // Attempt to prepare org_b whose SelectOrg rejects: must fail, preserve org_a,
+        // keep org_a's RPC open, and never fire on_connect.
+        let err = match run(engine.prepare_org_switch("org_b", "user_1")) {
+            Ok(_) => panic!("SelectOrg error must fail prepare_org_switch"),
+            Err(err) => err,
+        };
+        assert!(err.contains("could not switch"), "unexpected err: {err}");
+        assert_eq!(engine.active_org().as_deref(), Some("org_a"));
+        assert_eq!(engine.ipc_endpoint().map(|(p, _)| p), Some(port_a));
+        assert_eq!(
+            engine.ipc_token_file(),
+            Some(descriptor::synced_profile_root(&data_dir, "org_a", "user_1").join("ipc-token"))
+        );
+        assert_eq!(connected.get(), 1);
+        assert!(!prev_rpc.is_closed(), "previous org RPC must stay open");
+        assert!(engine.current().is_some_and(|r| r.same(&prev_rpc)));
+        assert!(!stop_a.load(Ordering::Acquire));
+        assert!(!stop_b.load(Ordering::Acquire));
     }
 
     #[test]

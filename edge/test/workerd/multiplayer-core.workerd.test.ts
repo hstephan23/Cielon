@@ -1396,3 +1396,220 @@ describe("Multiplayer Session Core (Milestone 2)", () => {
     peerLocalChatWs.socket.close();
   });
 });
+
+it("stopping a share preserves the owner's own attachments and tool output", async () => {
+  const org = newId("org");
+  const owner = newUserId("owner");
+  const peer = newUserId("peer");
+  await seedOrg(org, [{ userId: owner, role: "admin" }, { userId: peer, role: "member" }]);
+  const token = bearerOf(owner, org);
+  const chat = newId("continuity");
+  const share = `/org/${org}/shares/${chat}`;
+  const files = [`/blob/${chat}/attachments/up1`, `/blob/${chat}/output1`];
+  const read = async () => Promise.all(files.map(async path => {
+    const res = await api("GET", path, token);
+    return [res.status, new TextDecoder().decode(await res.arrayBuffer())];
+  }));
+  expect((await api("PUT", share, token, {
+    hostKind: "local", hostDeviceId: "laptop", members: [{ userId: peer, role: "viewer" }]
+  })).status).toBe(200);
+  for (const path of files) {
+    expect((await putBytes(path, token, enc.encode("original"))).status).toBe(200);
+  }
+  const before = await read();
+  expect(before).toEqual([[200, "original"], [200, "original"]]);
+  expect((await api("DELETE", share, token)).status).toBe(200);
+  expect(await read()).toEqual(before);
+});
+
+describe("Wave 1 hardening: blob continuity lifecycle, hostKind, and monotonic aclVersion", () => {
+  it("preserves pre-share and during-share owner blobs across unshare and re-share while isolating non-owners", async () => {
+    const org = newId("org_life");
+    const owner = newUserId("owner");
+    const peer = newUserId("peer");
+    const stranger = newUserId("stranger");
+    await seedOrg(org, [
+      { userId: owner, role: "admin" },
+      { userId: peer, role: "member" },
+      { userId: stranger, role: "member" }
+    ]);
+    const ownerTok = bearerOf(owner, org);
+    const peerTok = bearerOf(peer, org);
+    const strangerTok = bearerOf(stranger, org);
+    const chat = newId("chat_life");
+
+    const preAtt = `/blob/${chat}/attachments/pre1`;
+    const preSidecar = `/blob/${chat}/prepart1`;
+    const midAtt = `/blob/${chat}/attachments/mid1`;
+    const midSidecar = `/blob/${chat}/midpart1`;
+
+    // 1. Upload before sharing -> stored in private owner keys.
+    expect((await putBytes(preAtt, ownerTok, enc.encode("pre-att"))).status).toBe(200);
+    expect((await putBytes(preSidecar, ownerTok, enc.encode("pre-side"))).status).toBe(200);
+
+    // 2. Share with peer as driver, upload while shared -> stored in shared keys with ownerUserId metadata.
+    const sharePath = `/org/${org}/shares/${chat}`;
+    expect(
+      (
+        await api("PUT", sharePath, ownerTok, {
+          hostKind: "local",
+          hostDeviceId: "laptop-1",
+          members: [{ userId: peer, role: "driver" }]
+        })
+      ).status
+    ).toBe(200);
+    expect((await putBytes(midAtt, ownerTok, enc.encode("mid-att"))).status).toBe(200);
+    expect((await putBytes(midSidecar, ownerTok, enc.encode("mid-side"))).status).toBe(200);
+
+    // 3. Unshare -> owner still reads all 4 blobs (200), former peer and stranger cannot read or delete.
+    expect((await api("DELETE", sharePath, ownerTok)).status).toBe(200);
+    for (const [path, expected] of [
+      [preAtt, "pre-att"],
+      [preSidecar, "pre-side"],
+      [midAtt, "mid-att"],
+      [midSidecar, "mid-side"]
+    ] as const) {
+      const ownerGet = await api("GET", path, ownerTok);
+      expect(ownerGet.status).toBe(200);
+      expect(new TextDecoder().decode(await ownerGet.arrayBuffer())).toBe(expected);
+      const ownerHead = await api("HEAD", path, ownerTok);
+      expect(ownerHead.status).toBe(200);
+      await ownerHead.body?.cancel();
+
+      const peerGet = await api("GET", path, peerTok);
+      expect([403, 404]).toContain(peerGet.status);
+      await peerGet.body?.cancel();
+
+      const strangerGet = await api("GET", path, strangerTok);
+      expect([403, 404]).toContain(strangerGet.status);
+      await strangerGet.body?.cancel();
+    }
+
+    // Foreign user cannot delete shared-key attachment after unshare.
+    const peerDel = await api("DELETE", midAtt, peerTok);
+    expect(peerDel.status).toBe(404);
+    await peerDel.body?.cancel();
+    const midStillThere = await api("GET", midAtt, ownerTok);
+    expect(midStillThere.status).toBe(200);
+    await midStillThere.body?.cancel();
+
+    // 4. Re-share -> owner and new peer can both read pre-share and previous-share blobs.
+    expect(
+      (
+        await api("PUT", sharePath, ownerTok, {
+          hostKind: "local",
+          hostDeviceId: "laptop-1",
+          members: [{ userId: peer, role: "viewer" }]
+        })
+      ).status
+    ).toBe(200);
+    for (const path of [preAtt, preSidecar, midAtt, midSidecar]) {
+      const rOwner = await api("GET", path, ownerTok);
+      expect(rOwner.status).toBe(200);
+      await rOwner.body?.cancel();
+      const rPeer = await api("GET", path, peerTok);
+      expect(rPeer.status).toBe(200);
+      await rPeer.body?.cancel();
+    }
+
+    // 5. ChatRoom purge & purgeChats clean up owned shared prefixes while keeping foreign objects intact.
+    const { purgeChats } = await import("../../src/account-purge");
+    const foreignKey = `attachments/chat/${chat}/foreign1`;
+    await env.BLOBS.put(foreignKey, enc.encode("keep"), { customMetadata: { ownerUserId: peer } });
+    expect((await api("GET", `/chat2/${chat}/stats`, ownerTok)).status).toBe(200);
+    const purged = await purgeChats(env as never, owner, [chat]);
+    expect(purged).toEqual({ purged: 1, skipped: 0 });
+    expect(await env.BLOBS.head(`attachments/chat/${chat}/mid1`)).toBeNull();
+    expect(await env.BLOBS.head(`blob/chat/${chat}/midpart1`)).toBeNull();
+    expect(await env.BLOBS.head(foreignKey)).not.toBeNull();
+    await env.BLOBS.delete(foreignKey);
+  });
+
+  it("forces authoritative hostKind for cloud device ids and tracks monotonic aclVersion across unshare/reshare", async () => {
+    const org = newId("org_b45");
+    const owner = newUserId("owner");
+    const peer = newUserId("peer");
+    await seedOrg(org, [
+      { userId: owner, role: "admin" },
+      { userId: peer, role: "member" }
+    ]);
+    const ownerTok = bearerOf(owner, org);
+    const peerTok = bearerOf(peer, org);
+
+    // Connect peer OrgRoom WS to observe share_remove aclVersion.
+    const wsRes = await api("GET", `/org/${org}/ws`, peerTok, undefined, { upgrade: "websocket" });
+    expect(wsRes.status).toBe(101);
+    const peerWs = wsRes.webSocket!;
+    peerWs.accept();
+    const orgMessages: Record<string, unknown>[] = [];
+    peerWs.addEventListener("message", (evt) => {
+      try {
+        orgMessages.push(JSON.parse(String(evt.data)) as Record<string, unknown>);
+      } catch {
+      }
+    });
+    await expect.poll(() => orgMessages.some((m) => m.type === "hello")).toBe(true);
+
+    // Bug #4: stale client sending hostKind: "local" with org-cloud-* or cloud-* is upgraded authoritatively.
+    const ocChat = newId("chat_oc_kind");
+    const ocPut = await api("PUT", `/org/${org}/shares/${ocChat}`, ownerTok, {
+      hostKind: "local",
+      hostDeviceId: "org-cloud-dev1"
+    });
+    expect(ocPut.status).toBe(200);
+    const ocBody = (await ocPut.json()) as { share: { hostKind: string } };
+    expect(ocBody.share.hostKind).toBe("org_cloud");
+
+    const pcChat = newId("chat_pc_kind");
+    const pcPut1 = await api("PUT", `/org/${org}/shares/${pcChat}`, ownerTok, {
+      hostKind: "local",
+      hostDeviceId: "cloud-dev1"
+    });
+    expect(pcPut1.status).toBe(200);
+    expect(((await pcPut1.json()) as { share: { hostKind: string } }).share.hostKind).toBe("personal_cloud");
+
+    // Stale client updating an existing cloud share with hostKind: "local" cannot downgrade it.
+    const pcPut2 = await api("PUT", `/org/${org}/shares/${pcChat}`, ownerTok, {
+      hostKind: "local",
+      title: "stale title"
+    });
+    expect(pcPut2.status).toBe(200);
+    expect(((await pcPut2.json()) as { share: { hostKind: string } }).share.hostKind).toBe("personal_cloud");
+
+    // Bug #5: v1 create -> v2 add member -> v3 delete (with share_remove.aclVersion=3) -> v4 re-share.
+    const chatV = newId("chat_aclver");
+    const s1 = await api("PUT", `/org/${org}/shares/${chatV}`, ownerTok, {
+      hostKind: "local",
+      hostDeviceId: "laptop-1",
+      members: [{ userId: peer, role: "viewer" }]
+    });
+    expect(s1.status).toBe(200);
+    expect(((await s1.json()) as { share: { aclVersion: number } }).share.aclVersion).toBe(1);
+
+    const s2 = await api("PUT", `/org/${org}/shares/${chatV}`, ownerTok, {
+      hostKind: "local",
+      hostDeviceId: "laptop-1",
+      title: "v2",
+      members: [{ userId: peer, role: "driver" }]
+    });
+    expect(s2.status).toBe(200);
+    expect(((await s2.json()) as { share: { aclVersion: number } }).share.aclVersion).toBe(2);
+
+    const delRes = await api("DELETE", `/org/${org}/shares/${chatV}`, ownerTok);
+    expect(delRes.status).toBe(200);
+    await expect
+      .poll(() => orgMessages.find((m) => m.type === "share_remove" && m.chatId === chatV))
+      .toBeDefined();
+    const removedEvt = orgMessages.find((m) => m.type === "share_remove" && m.chatId === chatV)!;
+    expect(removedEvt.aclVersion).toBe(3);
+
+    const s4 = await api("PUT", `/org/${org}/shares/${chatV}`, ownerTok, {
+      hostKind: "local",
+      hostDeviceId: "laptop-1",
+      members: [{ userId: peer, role: "viewer" }]
+    });
+    expect(s4.status).toBe(200);
+    expect(((await s4.json()) as { share: { aclVersion: number } }).share.aclVersion).toBe(4);
+    peerWs.close();
+  });
+});

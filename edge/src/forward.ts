@@ -1,9 +1,11 @@
 import type { Verified } from "./auth";
+import type { OrgFeatures } from "./org-features";
 import {
   AUTH_ORG_ADMIN_HEADER,
   AUTH_ORG_HEADER,
   AUTH_USER_HEADER,
   CALLER_DEVICE_HEADER,
+  ORG_FEATURES_HEADER,
   PEER_GRANT_HEADER,
   PREVIEW_CHAT_ID_HEADER,
   ROOM_KIND_HEADER,
@@ -167,6 +169,7 @@ export const forward = async (
     readonly orgId?: string;
     readonly isOrgAdmin?: boolean;
     readonly peerGrant?: SharedPeerGrant;
+    readonly orgFeatures?: OrgFeatures;
   }
 ): Promise<Response> => {
   const url = new URL(request.url);
@@ -180,6 +183,7 @@ export const forward = async (
   headers.delete(RUNNER_ACCOUNT_HEADER);
   headers.delete(RUNNER_EPOCH_HEADER);
   headers.delete(CALLER_DEVICE_HEADER);
+  headers.delete(ORG_FEATURES_HEADER);
   headers.delete(PEER_GRANT_HEADER);
   headers.delete(PREVIEW_CHAT_ID_HEADER);
   headers.delete(USER_ID_HEADER);
@@ -189,6 +193,7 @@ export const forward = async (
   if (options?.orgId) headers.set(AUTH_ORG_HEADER, options.orgId);
   if (options?.isOrgAdmin !== undefined) headers.set(AUTH_ORG_ADMIN_HEADER, options.isOrgAdmin ? "1" : "0");
   if (callerDevice) headers.set(CALLER_DEVICE_HEADER, callerDevice);
+  if (options?.orgFeatures) headers.set(ORG_FEATURES_HEADER, JSON.stringify(options.orgFeatures));
   if (options?.peerGrant) headers.set(PEER_GRANT_HEADER, JSON.stringify(options.peerGrant));
   if (roomKind) headers.set(ROOM_KIND_HEADER, roomKind);
   if (auth.kind === "runner") {

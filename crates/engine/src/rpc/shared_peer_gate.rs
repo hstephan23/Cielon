@@ -766,3 +766,175 @@ impl EngineRpc {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+    use zeron_proto::{ShareRole, SharedPeerGrant};
+
+    #[tokio::test]
+    async fn shared_peer_gate_denies_org_cloud_vault_billing_and_enforces_host_gitignore() {
+        let dir = tempfile::tempdir().unwrap();
+        let checkout = dir.path().join("repo");
+        std::fs::create_dir_all(checkout.join(".git")).unwrap();
+        std::fs::write(checkout.join(".git/config"), "[core]\n").unwrap();
+        std::fs::write(checkout.join(".gitignore"), ".env\n").unwrap();
+        std::fs::write(checkout.join(".env"), "SECRET=1\n").unwrap();
+        std::fs::write(checkout.join("main.rs"), "fn main() {}\n").unwrap();
+
+        let registry = Arc::new(crate::default_registry());
+        let core = crate::EngineCore::assemble(
+            &dir.path().join("engine"),
+            registry,
+            zeron_proto::HarnessId::Mock,
+            None,
+        )
+        .unwrap();
+        let dev_id = core.device_id.clone();
+        core.workspace
+            .create_space(
+                "sp-1",
+                &dev_id,
+                checkout.to_str().unwrap(),
+                Some("Repo".into()),
+                true,
+            )
+            .unwrap();
+        core.workspace
+            .create_chat(
+                "chat-shared",
+                Some("sp-1"),
+                Some(&dev_id),
+                None,
+                Some(checkout.to_string_lossy().into_owned()),
+            )
+            .unwrap();
+        let rpc = core.rpc_service();
+
+        let grant_for = |role: ShareRole, host_kind: SessionHostKind| SharedPeerGrant {
+            user_id: "u-peer".into(),
+            org_id: "org-1".into(),
+            chat_id: "chat-shared".into(),
+            root_chat_id: "chat-shared".into(),
+            space_id: Some("sp-1".into()),
+            role,
+            host_kind,
+            allow_file_write: false,
+            allow_terminal: false,
+            owner_only_approvals: true,
+        };
+
+        let local_driver = grant_for(ShareRole::Driver, SessionHostKind::Local);
+        for (method, params) in [
+            (methods::ORG_CLOUD_MEMBER_USAGE, json!({})),
+            (
+                methods::ORG_CLOUD_SET_MEMBER_CAP,
+                json!({ "userId": "u-1", "monthlyCreditCap": 1000 }),
+            ),
+            (methods::ORG_VAULT_ENROLL_DEVICE, json!({})),
+            (methods::CLOUD_STATUS, json!({ "scope": "org" })),
+            (methods::CLOUD_ENABLE, json!({ "scope": "org" })),
+            (methods::CLOUD_DELETE, json!({ "scope": "org" })),
+            (methods::BILLING_STATUS, json!({ "scope": "org" })),
+            (
+                methods::BILLING_CHECKOUT,
+                json!({ "scope": "org", "kind": "credits", "packs": 1 }),
+            ),
+            (methods::BILLING_PORTAL, json!({ "scope": "org" })),
+            (methods::VAULT_STATUS, json!({ "scope": "org" })),
+            (
+                methods::VAULT_PUT_API_KEY,
+                json!({ "scope": "org", "provider": "anthropic-key", "key": "sk-1" }),
+            ),
+            (methods::LIST_GITHUB_REPOS, json!({ "scope": "org" })),
+            (
+                methods::LIST_CLOUD_BRANCHES,
+                json!({ "scope": "org", "repo": "acme/app" }),
+            ),
+            (methods::ORG_SIGNING_KEYS_LIST, json!({})),
+            (methods::ORG_SIGNING_KEY_ADD, json!({ "label": "k" })),
+            (methods::ORG_SIGNING_KEY_REVOKE, json!({ "key": "k" })),
+            (methods::ORG_CATALOG_LIST, json!({})),
+            (
+                methods::ORG_CATALOG_PUBLISH,
+                json!({ "kind": "plugin", "id": "p" }),
+            ),
+            (
+                methods::ORG_CATALOG_UPDATE,
+                json!({ "kind": "plugin", "id": "p", "version": "1.0.0" }),
+            ),
+            (
+                methods::ORG_CATALOG_DELETE,
+                json!({ "kind": "plugin", "id": "p", "version": "1.0.0" }),
+            ),
+            (
+                methods::ORG_CATALOG_INSTALL,
+                json!({ "kind": "plugin", "id": "p", "version": "1.0.0" }),
+            ),
+            (methods::GET_ORG_POLICIES, json!({})),
+        ] {
+            let err = rpc
+                .shared_peer_gate(method, params, &local_driver)
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(err, RpcError::PermissionDenied(_)),
+                "{method} must be PermissionDenied for shared peer driver"
+            );
+        }
+
+        // Local host blocks .env and forces includeIgnored = false; OrgCloud allows .env.
+        assert!(matches!(
+            rpc.shared_peer_gate(
+                methods::READ_WORKSPACE_FILE,
+                json!({ "chatId": "chat-shared", "path": ".env" }),
+                &local_driver,
+            )
+            .await,
+            Err(RpcError::PermissionDenied(_))
+        ));
+        let listed = rpc
+            .shared_peer_gate(
+                methods::LIST_WORKSPACE_DIRECTORY,
+                json!({ "chatId": "chat-shared", "includeIgnored": true }),
+                &local_driver,
+            )
+            .await
+            .unwrap();
+        assert_eq!(listed["includeIgnored"], false);
+
+        let org_cloud_driver = grant_for(ShareRole::Driver, SessionHostKind::OrgCloud);
+        assert!(
+            rpc.shared_peer_gate(
+                methods::READ_WORKSPACE_FILE,
+                json!({ "chatId": "chat-shared", "path": ".env" }),
+                &org_cloud_driver,
+            )
+            .await
+            .is_ok()
+        );
+        assert!(matches!(
+            rpc.shared_peer_gate(
+                methods::READ_WORKSPACE_FILE,
+                json!({ "chatId": "chat-shared", "path": ".git/config" }),
+                &org_cloud_driver,
+            )
+            .await,
+            Err(RpcError::PermissionDenied(_))
+        ));
+
+        let org_viewer = grant_for(ShareRole::Viewer, SessionHostKind::OrgCloud);
+        assert!(matches!(
+            rpc.shared_peer_gate(
+                methods::READ_WORKSPACE_FILE,
+                json!({ "chatId": "chat-shared", "path": "main.rs" }),
+                &org_viewer,
+            )
+            .await,
+            Err(RpcError::PermissionDenied(_))
+        ));
+
+        core.shutdown().await;
+    }
+}

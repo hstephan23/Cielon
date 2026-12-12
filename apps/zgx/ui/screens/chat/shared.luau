@@ -1066,7 +1066,7 @@ local function account_key(device: string?): string
 	if device == nil or device == here_device:get() then
 		return ""
 	end
-	if cloud.on_device(device) or device == cloud.device() then
+	if cloud.on_device(device) or device == cloud.device() or device == "org-cloud" then
 		return "cloud"
 	end
 	return device

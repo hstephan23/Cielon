@@ -986,7 +986,7 @@ impl WorkspaceHost {
         name: Option<String>,
         github_repo: &str,
     ) -> Result<(), EngineError> {
-        if !device_id.starts_with(zeron_proto::CLOUD_DEVICE_PREFIX) {
+        if !zeron_proto::is_cloud_device(device_id, "") {
             return Err(EngineError::Other(
                 "Only Cloud projects name their repository.".into(),
             ));
@@ -1095,7 +1095,7 @@ impl WorkspaceHost {
         let stale: Vec<Space> = self
             .read(|doc| doc.read_spaces())?
             .into_iter()
-            .filter(|s| s.device_id.starts_with(zeron_proto::CLOUD_DEVICE_PREFIX))
+            .filter(|s| zeron_proto::is_cloud_device(&s.device_id, ""))
             .filter(|s| {
                 s.github_repo
                     .as_deref()

@@ -1704,6 +1704,36 @@
         "description": "Hide {name}'s own MCP servers and connectors, so it uses the ones in Settings → MCP without duplicates or extra tokens.",
         "unavailable": "{name} can't hide its own MCP servers, so it keeps them beside Zeron's.",
         "terms": "mcp servers connectors built-in duplicates tokens chatgpt apps claude.ai own hide"
+      },
+      "org_vault": {
+        "title": "Org Vault",
+        "description": "Shared API keys, Org GitHub access, and short-lived local device leases for your organization.",
+        "refresh": "Refresh Org Vault",
+        "member_readonly": "View only — only organization admins can configure shared Org Vault keys or GitHub connections.",
+        "failed_title": "Couldn't load Org Vault",
+        "key_configured": "Configured in Org Vault",
+        "key_missing": "Not configured",
+        "connected": "Connected",
+        "set_key": "Set key",
+        "update_key": "Update key",
+        "remove_key": "Remove",
+        "key_dialog_title": "Set {provider} org API key",
+        "key_dialog_body": "This key is stored in the organization vault and shared with authorized Org Cloud sessions and enrolled devices.",
+        "key_field_label": "API key",
+        "key_field_placeholder": "Paste API key",
+        "github_connected": "Connected as {account}",
+        "github_missing": "Not connected",
+        "leases_label": "Allow local org credential leases",
+        "leases_description": "Let members enroll their personal devices to pull short-lived leases from Org Vault.",
+        "leases_on": "Allowed",
+        "leases_off": "Disabled",
+        "enroll_label": "This device",
+        "enroll_description": "Enroll this computer to request short-lived Org Vault credential leases.",
+        "enrolled_hint": "This computer is enrolled for short-lived Org Vault credential leases.",
+        "leases_disabled_hint": "Enable local org credential leases above before enrolling this computer.",
+        "enrolled": "Enrolled",
+        "enroll": "Enroll device",
+        "reenroll": "Re-enroll"
       }
     },
     "devices": {
@@ -1854,7 +1884,131 @@
       "name_member": "Only an admin can rename it.",
       "everyone_in": "Everyone in {org}, and what they can do here.",
       "everyone": "Everyone in your organization.",
-      "find": "Find someone"
+      "find": "Find someone",
+      "org_cloud": {
+        "title": "Org Cloud usage & spend caps",
+        "description": "Track monthly Org Cloud usage by member and enforce per-member monthly credit limits.",
+        "refresh": "Refresh Org Cloud usage",
+        "total_credits": "{credits} credits used this month",
+        "loading": "Loading Org Cloud usage…",
+        "default_cap": "Default monthly cap: {cap} credits",
+        "no_default_cap": "No organization-wide per-member monthly cap",
+        "member_zero": "0 credits this month",
+        "member_with_cap": "{used} / {cap} credits · {sessions} sessions",
+        "member_no_cap": "{used} credits · {sessions} sessions · no individual cap",
+        "cap_exceeded": "Cap exceeded",
+        "set_cap": "Set cap",
+        "cap_dialog_title": "Monthly credit cap for {name}",
+        "cap_dialog_body": "Limit how many Org Cloud credits this member can use each month. Leave blank to remove the override.",
+        "cap_field_label": "Monthly credit cap",
+        "cap_field_placeholder": "e.g. 500 (blank to clear)"
+      }
+    },
+    "org_catalog": {
+      "title": "Org Catalog",
+      "description": "Trusted signing keys and shared plugins, templates, themes, and MCP servers for your organization.",
+      "description_named": "Trusted signing keys and shared plugins, templates, themes, and MCP servers for {org}.",
+      "terms": "org catalog signing keys plugins templates themes mcp verified recommended",
+      "no_org": "No organization selected",
+      "no_org_body": "Sign in and join an organization to manage or install from the Org Catalog.",
+      "kinds": {
+        "plugin": "Plugin",
+        "template": "Template",
+        "theme": "Theme",
+        "mcp": "MCP"
+      },
+      "tabs": {
+        "all": "All",
+        "plugin": "Plugins",
+        "template": "Templates",
+        "theme": "Themes",
+        "mcp": "MCP"
+      },
+      "badges": {
+        "org_verified": "Org Verified",
+        "recommended": "Recommended",
+        "auto_load_cloud": "Auto-load Cloud",
+        "key_revoked": "Key Revoked"
+      },
+      "keys": {
+        "title": "Trusted Signing Keys",
+        "description": "Organization-trusted Ed25519 signing keys used to verify catalog packages.",
+        "terms": "signing keys fingerprint revoke trust",
+        "add_label": "Add this device's key",
+        "add_description": "Register this device's signing key in your organization's trust list. Requires step-up verification.",
+        "label_input": "Key label",
+        "label_placeholder": "e.g. Build Server or Alice's Laptop",
+        "add_button": "Add this device's key",
+        "step_up_waiting": "Complete verification in your browser to add this key…",
+        "active_badge": "Active",
+        "revoked_badge": "Revoked",
+        "added_detail": "{fp} · added by {who} on {date}",
+        "revoked_detail": "{fp} · added by {who} · revoked {date}",
+        "revoke": "Revoke",
+        "revoke_title": "Revoke this signing key?",
+        "revoke_body": "Items signed with this key will lose Org Verified status and can no longer be installed from the catalog.",
+        "added_toast": "Signing key added",
+        "add_failed": "Couldn't add signing key",
+        "revoked_toast": "Signing key revoked",
+        "revoke_failed": "Couldn't revoke signing key",
+        "load_failed": "Couldn't load signing keys",
+        "empty_title": "No trusted signing keys yet",
+        "empty_body": "An organization admin can add a device signing key to start verifying catalog packages."
+      },
+      "catalog": {
+        "title": "Organization Catalog",
+        "description": "Verified plugins, templates, themes, and MCP servers shared by your organization.",
+        "terms": "catalog install plugin template theme mcp",
+        "refresh": "Refresh Org Catalog",
+        "filter_label": "Filter catalog by kind",
+        "byline": "{kind} · {id} · signed by {signer}",
+        "no_description": "No description.",
+        "install": "Install",
+        "delete_named": "Delete {name}",
+        "delete_title": "Delete {name}?",
+        "delete_body": "This removes the item from your organization's catalog.",
+        "load_failed": "Couldn't load Org Catalog",
+        "empty_title": "No items in this catalog view",
+        "empty_body": "Items published by an organization admin appear here."
+      },
+      "mcp_callout": {
+        "title": "Approve {name} in Settings → MCP",
+        "body": "MCP servers require your explicit approval before running. Open Settings → MCP Requests to review request {request_id}.",
+        "open_mcp": "Open Settings → MCP"
+      },
+      "publish": {
+        "title": "Publish to Catalog",
+        "description": "Publish a signed package file or an installed local item to your organization's catalog.",
+        "terms": "publish upload plugin template theme mcp",
+        "kind_label": "Item kind",
+        "choose_file": "Choose package file…",
+        "choose_file_title": "Choose Catalog Package",
+        "package_filter": "Zeron package",
+        "id_label": "Item ID",
+        "id_placeholder": "e.g. focus-timer",
+        "version_label": "Version",
+        "name_label": "Name",
+        "name_placeholder": "Display name",
+        "description_label": "Description",
+        "description_placeholder": "What this item provides",
+        "recommended_label": "Recommended",
+        "auto_load_label": "Auto-load in Org Cloud",
+        "submit": "Publish",
+        "published_toast": "Published {name}",
+        "failed_toast": "Couldn't publish item"
+      },
+      "toast": {
+        "installed": "Installed {name}",
+        "installed_theme": "Installed theme {name}",
+        "consent_plugin": "Review permissions for {name} in the consent window",
+        "consent_template": "Review {name} in the template consent window",
+        "mcp_pending": "Review {name} in Settings → MCP",
+        "mcp_pending_body": "Approve or decline the pending MCP request before it runs.",
+        "install_failed": "Couldn't install {name}",
+        "update_failed": "Couldn't update {name}",
+        "deleted": "Deleted {name}",
+        "delete_failed": "Couldn't delete {name}"
+      }
     },
     "about": {
       "title": "About & updates",
@@ -2080,6 +2234,16 @@
           "title": "Finish signing in to confirm",
           "body": "Confirm it's you in the browser window that just opened — {org} will be deleted once you do."
         }
+      },
+      "org_cloud_enabled": {
+        "label": "Enable Org Cloud",
+        "description": "Allow members to launch Org Cloud sessions billed to the organization."
+      },
+      "org_cloud_member_cap": {
+        "label": "Default member monthly credit cap",
+        "description": "Default monthly Org Cloud credit limit per member unless overridden in Members.",
+        "placeholder": "Unlimited",
+        "clear": "Clear"
       }
     },
     "cloud": {
@@ -2161,6 +2325,31 @@
         "terms": "reach access devices isolated isolate remote commands security",
         "description": "Whether new Cloud chats work with your other devices — their chats, and commands on them — or stay on their own machine. You can change it for each chat from its composer.",
         "failed": "Couldn't change what new Cloud chats reach. Try again in a moment."
+      },
+      "tabs": {
+        "personal": "Personal Cloud",
+        "org": "Org Cloud"
+      },
+      "org": {
+        "overview_title": "Org Cloud",
+        "overview_description": "Run agent sandboxes billed to your organization using shared org credentials and repositories.",
+        "named": "{org} Cloud",
+        "enabled": "Enabled",
+        "disabled": "Disabled",
+        "enable": "Enable Org Cloud",
+        "disable": "Disable Org Cloud",
+        "disable_confirm_title": "Disable Org Cloud?",
+        "disable_confirm_body": "Members will no longer be able to launch new Org Cloud sessions. Existing stopped sessions may be cleaned up.",
+        "disabled_hint": "Turn on Org Cloud so members can launch shared organization sandboxes.",
+        "disabled_member_hint": "Org Cloud is disabled. Ask an organization admin to enable it.",
+        "enabled_hint": "Org Cloud is active for this organization.",
+        "member_spend_summary": "Your monthly usage: {used} / {cap} credits",
+        "credits_summary": "Organization balance: {credits}",
+        "member_readonly": "View only — only organization admins can change Org Cloud settings.",
+        "github_description": "Connect an Org GitHub App so Org Cloud sandboxes can clone and push organization repositories.",
+        "github_member_readonly": "Ask an organization admin to connect or manage the Org GitHub App.",
+        "member_usage_title": "Member usage",
+        "member_usage_description": "Monthly Org Cloud credit consumption across organization members."
       }
     },
     "billing": {
@@ -2226,6 +2415,9 @@
       "pending": {
         "title": "Finish in your browser",
         "body": "This page updates when it's done."
+      },
+      "org": {
+        "member_readonly": "Only organization admins can change plans or purchase Org Cloud credits."
       }
     },
     "profile": {
@@ -3310,7 +3502,10 @@
       "blocked": {
         "project_gone": "That project is no longer there. Pick another, or none.",
         "cloud_needs_project": "Cloud chats work in a project. Pick one Cloud can open."
-      }
+      },
+      "personal_cloud": "Personal Cloud",
+      "org_cloud": "Org Cloud",
+      "org_cloud_named": "{org} Cloud"
     },
     "composer": {
       "account_not_switched": "Couldn't switch accounts",
@@ -3762,6 +3957,36 @@
     },
     "cloud": {
       "reach_not_changed": "Couldn't change what this Cloud chat reaches."
+    },
+    "org_cloud": {
+      "cap_update_failed": "Couldn't update spend cap",
+      "errors": {
+        "cap_exceeded": "You've reached your monthly Org Cloud spend limit.",
+        "disabled": "Org Cloud is not enabled for this organization.",
+        "leases_disabled": "Local org credential leases are disabled by your organization.",
+        "membership_revoked": "Your organization membership was revoked.",
+        "forbidden": "Only organization admins can perform this action.",
+        "offline": "Not available while offline.",
+        "stale": "Organization changed. Please try again.",
+        "outdated": "Update Zeron Engine to use this Org Cloud feature."
+      }
+    },
+    "org_catalog": {
+      "errors": {
+        "step_up_required": "Step-up verification is required.",
+        "tampered_signature": "Signature verification failed. This package may have been tampered with.",
+        "revoked_signing_key": "This item's signing key was revoked by an organization admin.",
+        "untrusted_signing_key": "This package was not signed by a trusted organization key.",
+        "sha256_mismatch": "Downloaded package checksum did not match.",
+        "key_revoked": "This key has already been revoked and cannot be re-added.",
+        "key_exists": "This signing key is already registered in the organization.",
+        "unknown_key": "Signing key not found.",
+        "not_found": "Catalog item not found.",
+        "invalid": "Check the item details and try again.",
+        "too_large": "Package exceeds the maximum size limit.",
+        "timed_out": "Verification timed out. Please try again.",
+        "cancelled": "Verification cancelled."
+      }
     }
   },
   "plugins": {
@@ -3932,6 +4157,8 @@
         "zeron": "by Zeron",
         "you": "by you",
         "verified": "by @{username}",
+        "org_verified": "Org Verified",
+        "org_labeled": "by {label}",
         "unknown": "Unknown author"
       },
       "about": {
@@ -4033,6 +4260,7 @@
       "setup_body": "Your plugins load as soon as you've chosen where you work."
     },
     "consent": {
+      "org_verified": "Org Verified",
       "made_by_you": "Made by you",
       "made_by": "Made by @{username}",
       "unknown_author": "Unknown author",
@@ -4209,10 +4437,12 @@
       "couldnt_update": "Couldn't update {name}"
     },
     "consent": {
+      "org_verified": "Org Verified",
       "made_by_you": "Made by you",
       "made_by": "Made by @{username}",
       "unknown_author": "Unknown author",
       "whom_verified": "@{username}",
+      "whom_org": "your organization",
       "whom_you": "yourself",
       "whom_unknown": "whoever sent it",
       "checking": "Checking the template…",
@@ -4298,7 +4528,10 @@
       "title": "Shared",
       "untitled": "Untitled session",
       "frozen_pill": "Frozen",
-      "empty_filter": "No shared sessions match this filter"
+      "empty_filter": "No shared sessions match this filter",
+      "loading": "Loading shared sessions…",
+      "disconnected_notice": "Shared feed disconnected",
+      "failed_notice": "Couldn't load shared sessions"
     },
     "filter": {
       "all": "All",
@@ -4334,7 +4567,11 @@
       "edit": "Edit",
       "delete": "Delete",
       "save": "Save",
-      "cancel": "Cancel"
+      "cancel": "Cancel",
+      "loading": "Loading team notes…",
+      "disconnected_banner": "Disconnected — showing cached team notes",
+      "failed_title": "Couldn't load team notes",
+      "failed_body": "Check your connection and try again."
     },
     "share": {
       "button": "Share",
@@ -4368,6 +4605,7 @@
       "forbidden": "You do not have permission to change this share",
       "frozen": "This shared session is frozen",
       "offline": "Unavailable while offline",
+      "stale": "Session or organization changed — please try again",
       "generic": "Could not update multiplayer state"
     },
     "author": {
@@ -4401,7 +4639,9 @@
       "error_not_found": "The source session could not be found.",
       "error_invalid": "Check the target project or branch settings and try again.",
       "error_outdated": "Update the engine before forking shared sessions.",
-      "error_generic": "Something went wrong while forking this session."
+      "error_generic": "Something went wrong while forking this session.",
+      "cloud_scope_label": "Cloud environment",
+      "scope_personal": "Personal Cloud"
     }
   }
 }

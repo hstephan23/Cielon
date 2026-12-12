@@ -1,4 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
+import type { VaultCaller } from "../../vault/src/api";
 import { AUTH_USER_HEADER, type Env } from "../env";
 import { encodeHlc } from "../registry-core";
 import type { RunnerReach } from "../registry-runner";
@@ -61,6 +62,7 @@ import {
   MACHINES,
   diskLevel,
   idleDecision,
+  isOrgCloudDevice,
   machineName,
   machineSpec,
   newCloudDeviceId,
@@ -73,6 +75,7 @@ import {
   shouldExtendTtl,
   tokenTimestampCheck,
   workflowInstanceId,
+  type CloudScope,
   type CloudState,
   type DiskLevel,
   type MachineSpec,
@@ -98,6 +101,7 @@ import {
   createCheckout,
   createPortal,
   planById,
+  type AccountRef,
   type BillingEvent,
   type CheckoutRequest,
   type CreditPack,
@@ -183,6 +187,9 @@ export interface CloudSessionView {
   readonly storeRecoveredAt?: number;
   readonly expiresAt?: number;
   readonly stage?: WakeStage;
+  readonly createdByUserId?: string;
+  readonly scope?: CloudScope;
+  readonly needsAdminTransfer?: boolean;
 }
 
 export type CloudResult<T> =
@@ -204,6 +211,7 @@ export interface SessionProject {
 export interface ProvisionParams {
   readonly orgId: string;
   readonly userId: string;
+  readonly scope?: CloudScope;
   readonly chatId: string;
   readonly deviceId: string;
   readonly accountDeviceId: string;
@@ -219,6 +227,7 @@ export interface ProvisionParams {
 export interface LifecycleParams {
   readonly orgId: string;
   readonly userId: string;
+  readonly scope?: CloudScope;
   readonly chatId: string;
   readonly deviceId: string;
   readonly generation: number;
@@ -289,12 +298,27 @@ interface AccountRecord {
   lastFullReconcileAt?: number;
 }
 
-interface SessionRecord {
+export interface PendingSessionTransfer {
+  readonly fromUserId: string;
+  readonly toUserId: string | null;
+  readonly deviceTransferred: boolean;
+  readonly d2Transferred?: boolean;
+  readonly d3Transferred?: boolean;
+  readonly chatTransferred: boolean;
+  readonly reachPushed: boolean;
+  readonly needsAdmin?: boolean;
+}
+
+export interface SessionRecord {
   chatId: string;
   spaceId: string;
   repo: SessionRepo;
   baseBranch?: string;
   deviceId: string;
+  createdByUserId?: string;
+  ownerUserId?: string;
+  pendingTransfer?: PendingSessionTransfer;
+  enrolledUserId?: string;
   createdAt: number;
   state: CloudState;
   generation: number;
@@ -392,10 +416,10 @@ const roundGiB = (value: number): number => Math.round(value * 10) / 10;
 const explain = (e: unknown): string =>
   e instanceof SandboxError ? `${e.provider} ${e.providerCode}: ${e.message}` : String(e);
 
-export class CloudAccount extends DurableObject<Env> {
-  private acct: AccountRecord = freshAccount(0);
-  private readonly sessions = new Map<string, SessionRecord>();
-  private readonly byDevice = new Map<string, string>();
+export abstract class CloudAccountBase extends DurableObject<Env> {
+  protected acct: AccountRecord = freshAccount(0);
+  protected readonly sessions = new Map<string, SessionRecord>();
+  protected readonly byDevice = new Map<string, string>();
   private reachChanges: Promise<void> = Promise.resolve();
   private tablesReady = false;
 
@@ -410,21 +434,22 @@ export class CloudAccount extends DurableObject<Env> {
     });
   }
 
-  private sql(): SqlStorage {
+  protected sql(): SqlStorage {
     if (!this.tablesReady) {
       ensureMeteringTables(this.ctx.storage.sql);
       ensureBillingTables(this.ctx.storage.sql);
+      this.ensureExtraTables(this.ctx.storage.sql);
       this.tablesReady = true;
     }
     return this.ctx.storage.sql;
   }
 
-  private async saveAccount(): Promise<void> {
+  protected async saveAccount(): Promise<void> {
     await this.ctx.storage.put(ACCOUNT_KEY, this.acct);
     await this.armAlarm();
   }
 
-  private async saveSession(s: SessionRecord): Promise<void> {
+  protected async saveSession(s: SessionRecord): Promise<void> {
     await this.ctx.storage.put(`${SESSION_PREFIX}${s.chatId}`, s);
     await this.armAlarm();
   }
@@ -454,14 +479,70 @@ export class CloudAccount extends DurableObject<Env> {
     else await this.ctx.storage.setAlarm(Math.min(...due));
   }
 
-  private matches(caller: CloudCaller): boolean {
+  protected cloudScope(): CloudScope {
+    return "personal";
+  }
+
+  protected newDeviceId(): string {
+    return newCloudDeviceId();
+  }
+
+  protected indexUserId(callerUserId: string): string {
+    return callerUserId;
+  }
+
+  protected sessionUserId(_s?: SessionRecord): string {
+    return this.acct.userId ?? "";
+  }
+
+  protected vaultCaller(caller: { readonly orgId: string; readonly userId: string }): VaultCaller {
+    return { userId: caller.userId, orgId: caller.orgId, kind: "user" };
+  }
+
+  protected checkoutAccountRef(caller: CloudCaller): AccountRef {
+    return { orgId: caller.orgId, userId: caller.userId };
+  }
+
+  protected decorateSessionView(_s: SessionRecord, view: CloudSessionView): CloudSessionView {
+    return view;
+  }
+
+  protected ensureExtraTables(_sql: SqlStorage): void {}
+
+  protected initSessionOwnership(_caller: CloudCaller, _s: SessionRecord, _parentChatId?: string): void {}
+
+  protected onSessionDropped(_chatId: string): void {}
+
+  protected onSandboxRecorded(_s: SessionRecord, _provider: string, _sandboxId: string, _createdAt: number): void {}
+
+  protected enrollMatches(req: EnrollRequest, _s: SessionRecord): boolean {
+    return this.matches(req);
+  }
+
+  protected tokenMatches(req: TokenRequest, _s: SessionRecord): boolean {
+    return this.matches(req);
+  }
+
+  protected tokenUserId(req: TokenRequest, _s: SessionRecord): string {
+    return req.userId;
+  }
+
+  protected ownsSweptDevice(deviceId: string): boolean {
+    return !isOrgCloudDevice(deviceId);
+  }
+
+  protected sweepUserIds(): string[] {
+    return this.acct.userId ? [this.acct.userId] : [];
+  }
+
+  protected matches(caller: CloudCaller): boolean {
     return this.acct.orgId === caller.orgId && this.acct.userId === caller.userId;
   }
 
-  private bind(caller: CloudCaller): boolean {
+  protected bind(caller: CloudCaller): boolean {
     if (this.acct.orgId === undefined) {
       this.acct.orgId = caller.orgId;
-      this.acct.userId = caller.userId;
+      this.acct.userId = this.indexUserId(caller.userId);
       return true;
     }
     return this.matches(caller);
@@ -484,7 +565,7 @@ export class CloudAccount extends DurableObject<Env> {
     return this.acct.maxAwake ?? parseMaxAwake(this.env.CLOUD_MAX_AWAKE);
   }
 
-  private ledger(event: LedgerEvent, s?: SessionRecord, extra: Omit<LedgerEntry, "at" | "event"> = {}): void {
+  protected ledger(event: LedgerEvent, s?: SessionRecord, extra: Omit<LedgerEntry, "at" | "event"> = {}): void {
     appendLedger(this.sql(), {
       at: Date.now(),
       event,
@@ -566,7 +647,7 @@ export class CloudAccount extends DurableObject<Env> {
     return { usedGiB: roundGiB(s.disk.usedGiB), capacityGiB, level: diskLevel(s.disk.usedGiB, capacityGiB) };
   }
 
-  private balance(now = Date.now()): number {
+  protected balance(now = Date.now()): number {
     if (!this.acct.orgId) return 0;
     const credits = this.breakdown(now);
     let unmetered = 0;
@@ -587,18 +668,18 @@ export class CloudAccount extends DurableObject<Env> {
     return creditBreakdown(creditsGranted(sql), listPeriods(sql), listUsage(sql), now, this.rate());
   }
 
-  private rate(): CreditRate {
+  protected rate(): CreditRate {
     return creditRate(this.env.CLOUD_CREDIT_SECONDS, this.env.CLOUD_CREDIT_RATE_FROM);
   }
 
-  private outOfCredits(): CloudResult<never> {
+  protected outOfCredits(): CloudResult<never> {
     return fail(402, "no_credits", "You're out of Cloud credits. Add more in Settings → Billing.");
   }
 
   private sessionView(s: SessionRecord): CloudSessionView {
     const disk = this.diskView(s);
     const expiresAt = this.expiresAt(s);
-    return {
+    return this.decorateSessionView(s, {
       chatId: s.chatId,
       deviceId: s.deviceId,
       spaceId: s.spaceId,
@@ -617,14 +698,14 @@ export class CloudAccount extends DurableObject<Env> {
       ...(s.wakeBlocked ? { wakeBlocked: { reason: s.wakeBlocked.reason, neededGiB: s.wakeBlocked.neededGiB } } : {}),
       ...(s.storeRecoveredAt === undefined ? {} : { storeRecoveredAt: s.storeRecoveredAt }),
       ...(expiresAt === undefined ? {} : { expiresAt })
-    };
+    });
   }
 
-  private okAccount(): CloudResult<CloudStatusView> {
+  protected okAccount(): CloudResult<CloudStatusView> {
     return { ok: true, value: this.accountView() };
   }
 
-  private okSession(s: SessionRecord): CloudResult<CloudSessionView> {
+  protected okSession(s: SessionRecord): CloudResult<CloudSessionView> {
     return { ok: true, value: this.sessionView(s) };
   }
 
@@ -658,7 +739,7 @@ export class CloudAccount extends DurableObject<Env> {
     return meteringOpen(listSandboxes(sql), listUsage(sql), now) ? now + RECONCILE_EVERY_MS : undefined;
   }
 
-  private scheduleReconcile(at = Date.now() + 1_000): void {
+  protected scheduleReconcile(at = Date.now() + 1_000): void {
     this.acct.nextReconcileAt = Math.min(this.acct.nextReconcileAt ?? Infinity, at);
   }
 
@@ -759,7 +840,7 @@ export class CloudAccount extends DurableObject<Env> {
     );
   }
 
-  private accountOf(caller: CloudCaller): CloudResult<never> | undefined {
+  protected accountOf(caller: CloudCaller): CloudResult<never> | undefined {
     if (this.acct.orgId !== undefined && !this.matches(caller)) return fail(403, "forbidden", "Not your Cloud.");
     if (this.acct.state !== "ready" || !this.acct.deviceId) {
       return fail(409, "cloud_off", "Cloud isn't enabled. Turn it on in Settings → Cloud.");
@@ -793,7 +874,7 @@ export class CloudAccount extends DurableObject<Env> {
     if ("ok" in s) return s;
     if (s.pendingDelete || s.state === "deleting") return fail(409, "deleting", "That Cloud chat is being deleted.");
     const run = this.reachChanges.then(async (): Promise<CloudResult<CloudSessionView>> => {
-      const applied = await this.pushReach(s.deviceId, reach);
+      const applied = await this.pushReach(s.deviceId, reach, this.sessionUserId(s));
       if (applied === "failed") return fail(503, "unavailable", "Couldn't change what this Cloud chat reaches; try again.");
       if (this.sessions.get(chatId) === s) {
         s.reach = reach;
@@ -811,17 +892,21 @@ export class CloudAccount extends DurableObject<Env> {
     return run;
   }
 
-  private async pushReach(deviceId: string, reach: RunnerReach): Promise<"applied" | "pending" | "failed"> {
-    const { orgId, userId } = this.acct;
-    if (!orgId || !userId) return "failed";
-    const room = this.env.REGISTRY_ROOMS.get(this.env.REGISTRY_ROOMS.idFromName(`reg1/${orgId}/${userId}`));
+  protected async pushReach(
+    deviceId: string,
+    reach: RunnerReach,
+    targetUserId = this.acct.userId
+  ): Promise<"applied" | "pending" | "failed"> {
+    const { orgId } = this.acct;
+    if (!orgId || !targetUserId) return "failed";
+    const room = this.env.REGISTRY_ROOMS.get(this.env.REGISTRY_ROOMS.idFromName(`reg1/${orgId}/${targetUserId}`));
     let taken = false;
     for (let attempt = 0; attempt < REACH_PUSH_TRIES; attempt++) {
       try {
         const res = await room.fetch(
           new Request("https://registry/runner-reach", {
             method: "POST",
-            headers: { [AUTH_USER_HEADER]: userId, "content-type": "application/json" },
+            headers: { [AUTH_USER_HEADER]: targetUserId, "content-type": "application/json" },
             body: JSON.stringify({ device: deviceId, reach })
           })
         );
@@ -836,15 +921,15 @@ export class CloudAccount extends DurableObject<Env> {
     return taken ? "pending" : "failed";
   }
 
-  private async forgetReach(deviceId: string): Promise<void> {
-    const { orgId, userId } = this.acct;
-    if (!orgId || !userId) return;
-    const room = this.env.REGISTRY_ROOMS.get(this.env.REGISTRY_ROOMS.idFromName(`reg1/${orgId}/${userId}`));
+  protected async forgetReach(deviceId: string, targetUserId = this.acct.userId): Promise<void> {
+    const { orgId } = this.acct;
+    if (!orgId || !targetUserId) return;
+    const room = this.env.REGISTRY_ROOMS.get(this.env.REGISTRY_ROOMS.idFromName(`reg1/${orgId}/${targetUserId}`));
     try {
       const res = await room.fetch(
         new Request("https://registry/runner-forget", {
           method: "POST",
-          headers: { [AUTH_USER_HEADER]: userId, "content-type": "application/json" },
+          headers: { [AUTH_USER_HEADER]: targetUserId, "content-type": "application/json" },
           body: JSON.stringify({ device: deviceId })
         })
       );
@@ -862,7 +947,7 @@ export class CloudAccount extends DurableObject<Env> {
       return fail(503, "unavailable", "Cloud is not available on this server.");
     }
     if (!a.deviceId) {
-      a.deviceId = newCloudDeviceId();
+      a.deviceId = this.newDeviceId();
       a.deviceCreatedAt = Date.now();
     }
     a.state = "ready";
@@ -883,7 +968,7 @@ export class CloudAccount extends DurableObject<Env> {
     const retired = this.acct.retiredDeviceIds ?? [];
     const vault = this.env.VAULT;
     if (retired.length === 0 || !vault) return;
-    const user = { userId: caller.userId, orgId: caller.orgId, kind: "user" as const };
+    const user = this.vaultCaller(caller);
     try {
       const status = await vault.status(user);
       if (!status.ok) throw new Error(`${status.error}: ${status.message}`);
@@ -913,7 +998,7 @@ export class CloudAccount extends DurableObject<Env> {
     await this.saveAccount();
     if (a.deviceId && this.env.VAULT) {
       try {
-        const res = await this.env.VAULT.revokeDevice({ userId: caller.userId, orgId: caller.orgId, kind: "user" }, a.deviceId);
+        const res = await this.env.VAULT.revokeDevice(this.vaultCaller(caller), a.deviceId);
         if (!res.ok && res.error !== "not_found" && res.error !== "device_unknown") {
           console.warn("cloud delete: vault revoke failed", a.deviceId, res.error, res.message);
         }
@@ -1001,7 +1086,7 @@ export class CloudAccount extends DurableObject<Env> {
       spaceId,
       repo: { fullName: repo.fullName, cloneUrl: repo.cloneUrl, defaultBranch: repo.defaultBranch, path },
       ...(baseBranch !== undefined ? { baseBranch } : {}),
-      deviceId: newCloudDeviceId(),
+      deviceId: this.newDeviceId(),
       createdAt: now,
       state: "provisioning",
       generation: now,
@@ -1012,17 +1097,21 @@ export class CloudAccount extends DurableObject<Env> {
       ...(parentChatId !== undefined ? { parentChatId } : {}),
       reach
     };
+    this.initSessionOwnership(caller, s, parentChatId);
     this.sessions.set(chatId, s);
     this.byDevice.set(s.deviceId, chatId);
-    if (reach === "isolated" && (await this.pushReach(s.deviceId, reach)) !== "applied") {
+    const ownerUserId = this.sessionUserId(s) || caller.userId;
+    if (reach === "isolated" && (await this.pushReach(s.deviceId, reach, ownerUserId)) !== "applied") {
       if (this.sessions.get(chatId) === s) this.sessions.delete(chatId);
       this.byDevice.delete(s.deviceId);
+      this.onSessionDropped(chatId);
       return fail(503, "unavailable", "Couldn't start an isolated Cloud chat; try again.");
     }
-    await this.claimDeviceRoom(s.deviceId, caller.userId);
+    await this.claimDeviceRoom(s.deviceId, ownerUserId);
     if (this.balance() <= 0) {
       if (this.sessions.get(chatId) === s) this.sessions.delete(chatId);
       this.byDevice.delete(s.deviceId);
+      this.onSessionDropped(chatId);
       return this.outOfCredits();
     }
     return this.beginProvision(caller, s, edgeUrl);
@@ -1035,7 +1124,7 @@ export class CloudAccount extends DurableObject<Env> {
     s.deleteRetryAt = Date.now() + DELETE_RETRY_MS[Math.min(attempts, DELETE_RETRY_MS.length) - 1]!;
   }
 
-  private systemCaller(): CloudCaller | undefined {
+  protected systemCaller(): CloudCaller | undefined {
     const { orgId, userId } = this.acct;
     return orgId && userId ? { orgId, userId } : undefined;
   }
@@ -1055,16 +1144,18 @@ export class CloudAccount extends DurableObject<Env> {
 
   private async sweepOrphans(now: number): Promise<void> {
     const caller = this.systemCaller();
-    const { orgId, userId } = this.acct;
-    if (!caller || !orgId || !userId) return;
-    const room = this.env.REGISTRY_ROOMS.get(this.env.REGISTRY_ROOMS.idFromName(`reg1/${orgId}/${userId}`));
+    const { orgId } = this.acct;
+    if (!caller || !orgId) return;
     for (const s of [...this.sessions.values()]) {
       if (s.state === "deleting" || s.pendingDelete || now - s.createdAt < ORPHAN_GRACE_MS) continue;
+      const targetUserId = this.sessionUserId(s);
+      if (!targetUserId) continue;
+      const room = this.env.REGISTRY_ROOMS.get(this.env.REGISTRY_ROOMS.idFromName(`reg1/${orgId}/${targetUserId}`));
       let host: unknown;
       try {
         const reply = await room.fetch(
           new Request(`https://registry/chat-host?chat=${encodeURIComponent(s.chatId)}`, {
-            headers: { [AUTH_USER_HEADER]: userId }
+            headers: { [AUTH_USER_HEADER]: targetUserId }
           })
         );
         if (!reply.ok) throw new Error(`HTTP ${reply.status}`);
@@ -1105,7 +1196,7 @@ export class CloudAccount extends DurableObject<Env> {
       return fail(409, "conflict", "That chat already has a Cloud session.");
     }
     if (!existing) {
-      const taken = await this.chatIdTaken(chatId);
+      const taken = await this.chatIdTaken(chatId, this.sessionUserId(parent));
       if (taken === undefined) return fail(503, "unavailable", "Couldn't check the chat id; try again.");
       if (taken) return fail(409, "conflict", "That chat id is already in use.");
     }
@@ -1127,13 +1218,15 @@ export class CloudAccount extends DurableObject<Env> {
     return started;
   }
 
-  private async chatIdTaken(chatId: string): Promise<boolean | undefined> {
-    const { orgId, userId } = this.acct;
-    if (!orgId || !userId) return undefined;
-    const room = this.env.REGISTRY_ROOMS.get(this.env.REGISTRY_ROOMS.idFromName(`reg1/${orgId}/${userId}`));
+  private async chatIdTaken(chatId: string, targetUserId = this.acct.userId): Promise<boolean | undefined> {
+    const { orgId } = this.acct;
+    if (!orgId || !targetUserId) return undefined;
+    const room = this.env.REGISTRY_ROOMS.get(this.env.REGISTRY_ROOMS.idFromName(`reg1/${orgId}/${targetUserId}`));
     try {
       const res = await room.fetch(
-        new Request(`https://registry/chat-host?chat=${encodeURIComponent(chatId)}`, { headers: { [AUTH_USER_HEADER]: userId } })
+        new Request(`https://registry/chat-host?chat=${encodeURIComponent(chatId)}`, {
+          headers: { [AUTH_USER_HEADER]: targetUserId }
+        })
       );
       if (!res.ok) return undefined;
       return ((await res.json()) as { known?: unknown }).known === true;
@@ -1148,7 +1241,8 @@ export class CloudAccount extends DurableObject<Env> {
     branch: string | undefined,
     childKind: "side" | "subagent"
   ): Promise<void> {
-    const { orgId, userId } = this.acct;
+    const { orgId } = this.acct;
+    const userId = this.sessionUserId(s.parentChatId ? this.sessions.get(s.parentChatId) : undefined) || this.acct.userId;
     if (!orgId || !userId || !s.parentChatId) return;
     const room = this.env.REGISTRY_ROOMS.get(this.env.REGISTRY_ROOMS.idFromName(`reg1/${orgId}/${userId}`));
     const headers = { [AUTH_USER_HEADER]: userId };
@@ -1190,32 +1284,38 @@ export class CloudAccount extends DurableObject<Env> {
   }
 
   private async sweepStaleDevices(): Promise<void> {
-    const { orgId, userId } = this.acct;
-    if (!orgId || !userId) return;
-    const room = this.env.REGISTRY_ROOMS.get(this.env.REGISTRY_ROOMS.idFromName(`reg1/${orgId}/${userId}`));
-    const headers = { [AUTH_USER_HEADER]: userId };
+    const { orgId } = this.acct;
+    const userIds = this.sweepUserIds();
+    if (!orgId || userIds.length === 0) {
+      this.acct.sweepDevicesAt = undefined;
+      return;
+    }
     try {
-      const res = await room.fetch(new Request("https://registry/rows?cursor=0", { headers }));
-      if (!res.ok) throw new Error(`reading the registry: HTTP ${res.status}`);
-      const { rows } = (await res.json()) as { rows: { kind: string; id: string; deleted: boolean; fields: Record<string, unknown> }[] };
-      const stale = rows
-        .filter((r) => r.kind === "devices" && !r.deleted && !this.byDevice.has(r.id))
-        .filter((r) => Array.isArray(r.fields.capabilities) && r.fields.capabilities.includes(CLOUD_SESSION_CAPABILITY))
-        .map((r) => r.id)
-        .slice(0, 500);
-      if (stale.length > 0) {
-        const hlc = encodeHlc(Date.now(), 0, REGISTRY_WRITER);
-        const push = await room.fetch(
-          new Request(`https://registry/push?device=${REGISTRY_WRITER}`, {
-            method: "POST",
-            headers: { ...headers, "content-type": "application/json" },
-            body: JSON.stringify({
-              batch: `cloud-sweep-${crypto.randomUUID()}`,
-              ops: stale.map((id) => ({ kind: "devices", id, op: "delete", hlc }))
+      for (const userId of userIds) {
+        const room = this.env.REGISTRY_ROOMS.get(this.env.REGISTRY_ROOMS.idFromName(`reg1/${orgId}/${userId}`));
+        const headers = { [AUTH_USER_HEADER]: userId };
+        const res = await room.fetch(new Request("https://registry/rows?cursor=0", { headers }));
+        if (!res.ok) throw new Error(`reading the registry: HTTP ${res.status}`);
+        const { rows } = (await res.json()) as { rows: { kind: string; id: string; deleted: boolean; fields: Record<string, unknown> }[] };
+        const stale = rows
+          .filter((r) => r.kind === "devices" && !r.deleted && !this.byDevice.has(r.id) && this.ownsSweptDevice(r.id))
+          .filter((r) => Array.isArray(r.fields.capabilities) && r.fields.capabilities.includes(CLOUD_SESSION_CAPABILITY))
+          .map((r) => r.id)
+          .slice(0, 500);
+        if (stale.length > 0) {
+          const hlc = encodeHlc(Date.now(), 0, REGISTRY_WRITER);
+          const push = await room.fetch(
+            new Request(`https://registry/push?device=${REGISTRY_WRITER}`, {
+              method: "POST",
+              headers: { ...headers, "content-type": "application/json" },
+              body: JSON.stringify({
+                batch: `cloud-sweep-${crypto.randomUUID()}`,
+                ops: stale.map((id) => ({ kind: "devices", id, op: "delete", hlc }))
+              })
             })
-          })
-        );
-        if (!push.ok) throw new Error(`removing ${stale.length} device rows: HTTP ${push.status}`);
+          );
+          if (!push.ok) throw new Error(`removing ${stale.length} device rows: HTTP ${push.status}`);
+        }
       }
       this.acct.sweepDevicesAt = undefined;
     } catch (e) {
@@ -1224,7 +1324,7 @@ export class CloudAccount extends DurableObject<Env> {
     }
   }
 
-  private async claimDeviceRoom(deviceId: string, userId: string): Promise<void> {
+  protected async claimDeviceRoom(deviceId: string, userId: string): Promise<void> {
     const ns = this.env.DEVICE_ROOMS;
     try {
       const res = await ns.get(ns.idFromName(`d2/${deviceId}`)).fetch(
@@ -1236,7 +1336,7 @@ export class CloudAccount extends DurableObject<Env> {
     }
   }
 
-  private async beginProvision(caller: CloudCaller, s: SessionRecord, edgeUrl: string): Promise<CloudResult<CloudSessionView>> {
+  protected async beginProvision(caller: CloudCaller, s: SessionRecord, edgeUrl: string): Promise<CloudResult<CloudSessionView>> {
     if (this.balance() <= 0) return this.outOfCredits();
     const project = s.repo;
     const accountDeviceId = this.acct.deviceId;
@@ -1259,9 +1359,12 @@ export class CloudAccount extends DurableObject<Env> {
     const { deviceId, sandboxId } = s;
     const provider = s.provider ?? activeProviderName(this.env);
     const machine = s.pendingMachine ?? s.machine ?? this.acct.machine;
+    const scope = this.cloudScope();
+    const targetUserId = this.sessionUserId(s) || caller.userId;
     return this.startWorkflow<ProvisionParams>(s, "provision", (generation) => ({
       orgId: caller.orgId,
-      userId: caller.userId,
+      userId: targetUserId,
+      scope,
       chatId: s.chatId,
       deviceId,
       accountDeviceId,
@@ -1276,12 +1379,15 @@ export class CloudAccount extends DurableObject<Env> {
   }
 
   private lifecycleParams(s: SessionRecord): Omit<LifecycleParams, "generation"> | undefined {
-    const { orgId, userId } = this.acct;
+    const { orgId } = this.acct;
+    const userId = this.sessionUserId(s) || this.acct.userId;
     const { chatId, deviceId, provider, sandboxId } = s;
-    return orgId && userId && provider && sandboxId ? { orgId, userId, chatId, deviceId, provider, sandboxId } : undefined;
+    return orgId && userId && provider && sandboxId
+      ? { orgId, userId, scope: this.cloudScope(), chatId, deviceId, provider, sandboxId }
+      : undefined;
   }
 
-  private async beginWake(s: SessionRecord): Promise<CloudResult<CloudSessionView>> {
+  protected async beginWake(s: SessionRecord): Promise<CloudResult<CloudSessionView>> {
     const params = this.lifecycleParams(s);
     if (!params) {
       return this.failNow(s, "wake", 409, "no_sandbox", "This session has no machine to wake. Delete its machine and send again.");
@@ -1310,7 +1416,7 @@ export class CloudAccount extends DurableObject<Env> {
     }));
   }
 
-  private async beginSleep(s: SessionRecord, reason: string, force = false): Promise<CloudResult<CloudSessionView>> {
+  protected async beginSleep(s: SessionRecord, reason: string, force = false): Promise<CloudResult<CloudSessionView>> {
     const params = this.lifecycleParams(s);
     if (!params) return this.okSession(s);
     s.state = "stopping";
@@ -1320,7 +1426,7 @@ export class CloudAccount extends DurableObject<Env> {
     return this.startWorkflow<LifecycleParams>(s, "sleep", (generation) => ({ ...params, generation, ...(force ? { force } : {}) }));
   }
 
-  private session(caller: CloudCaller, chatId: string): SessionRecord | CloudResult<never> {
+  protected session(caller: CloudCaller, chatId: string): SessionRecord | CloudResult<never> {
     if (this.acct.orgId !== undefined && !this.matches(caller)) return fail(403, "forbidden", "Not your Cloud.");
     const s = this.sessions.get(chatId);
     if (!s) return fail(404, "unknown_session", "No Cloud session for that chat.");
@@ -1395,7 +1501,7 @@ export class CloudAccount extends DurableObject<Env> {
     return this.wakeSession(caller, chatId, machine ? { machine } : {});
   }
 
-  private async beginFresh(
+  protected async beginFresh(
     caller: CloudCaller,
     s: SessionRecord,
     edgeUrl: string,
@@ -1446,7 +1552,7 @@ export class CloudAccount extends DurableObject<Env> {
     return this.beginDelete(caller, s);
   }
 
-  private async beginDelete(caller: CloudCaller, s: SessionRecord): Promise<CloudResult<CloudSessionView>> {
+  protected async beginDelete(caller: CloudCaller, s: SessionRecord): Promise<CloudResult<CloudSessionView>> {
     if (s.state === "deleting" && Date.now() - (s.deletingSince ?? 0) < DELETE_STUCK_MS) return this.okSession(s);
     const { workflow } = s;
     const params = this.lifecycleParams(s);
@@ -1476,7 +1582,7 @@ export class CloudAccount extends DurableObject<Env> {
     }
     if (this.env.VAULT) {
       try {
-        const res = await this.env.VAULT.revokeDevice({ userId: caller.userId, orgId: caller.orgId, kind: "user" }, s.deviceId);
+        const res = await this.env.VAULT.revokeDevice(this.vaultCaller(caller), s.deviceId);
         if (!res.ok && res.error !== "not_found" && res.error !== "device_unknown") {
           console.warn("cloud delete: vault revoke failed", s.deviceId, res.error, res.message);
         }
@@ -1493,7 +1599,7 @@ export class CloudAccount extends DurableObject<Env> {
 
   private async finishSessionDelete(s: SessionRecord): Promise<void> {
     await this.dropSession(s);
-    await this.forgetReach(s.deviceId);
+    await this.forgetReach(s.deviceId, this.sessionUserId(s));
     await this.sweepStaleDevices();
     const sql = this.sql();
     const now = Date.now();
@@ -1569,7 +1675,7 @@ export class CloudAccount extends DurableObject<Env> {
   async enroll(req: EnrollRequest): Promise<CloudResult<{ ok: true }>> {
     const s = this.sessionByDevice(req.deviceId);
     const live = s && s.state !== "off" && s.state !== "deleting" && !s.pendingDelete;
-    if (!s || !live || !this.matches(req) || !this.acct.deviceId) {
+    if (!s || !live || !this.enrollMatches(req, s) || !this.acct.deviceId) {
       return fail(404, "unknown_device", "Unknown Cloud device.");
     }
     if (!parseEd25519PublicKey(req.publicKey)) {
@@ -1586,7 +1692,7 @@ export class CloudAccount extends DurableObject<Env> {
     if (this.env.VAULT) {
       try {
         const res = await this.env.VAULT.enrollDevice(
-          { userId: req.userId, orgId: req.orgId, kind: "user" },
+          this.vaultCaller(req),
           { deviceId: req.deviceId, kind: "cloud", publicKey: req.publicKey, parentId: this.acct.deviceId }
         );
         if (!res.ok) {
@@ -1605,6 +1711,7 @@ export class CloudAccount extends DurableObject<Env> {
     s.runnerKey = req.publicKey;
     s.enrollHash = undefined;
     s.enrolledAt = now;
+    s.enrolledUserId = req.userId;
     s.lastTokenTs = undefined;
     if (s.state === "error") this.markReady(s, now);
     else this.sendEvent(s, "provision", "enrolled");
@@ -1616,7 +1723,7 @@ export class CloudAccount extends DurableObject<Env> {
   async token(req: TokenRequest): Promise<CloudResult<RunnerToken>> {
     const s = this.sessionByDevice(req.deviceId);
     const key = s?.runnerKey;
-    if (!s || !key || !this.matches(req) || s.state === "deleting" || !this.acct.deviceId) {
+    if (!s || !key || !this.tokenMatches(req, s) || s.state === "deleting" || !this.acct.deviceId) {
       return fail(403, "revoked", "This Cloud device is not enrolled.");
     }
     const now = Date.now();
@@ -1635,7 +1742,7 @@ export class CloudAccount extends DurableObject<Env> {
     await this.saveAccount();
     const token = await mintRunnerToken(
       this.env,
-      { userId: req.userId, orgId: req.orgId, deviceId: req.deviceId, accountDeviceId: this.acct.deviceId },
+      { userId: this.tokenUserId(req, s), orgId: req.orgId, deviceId: req.deviceId, accountDeviceId: this.acct.deviceId },
       now
     );
     return token ? { ok: true, value: token } : fail(503, "unavailable", "Runner tokens are not configured.");
@@ -2071,10 +2178,13 @@ export class CloudAccount extends DurableObject<Env> {
       }
     }
     this.acct.nextReconcileAt = this.nextReconcile(sql, now);
+    await this.onReconcile(now);
     this.register();
     await this.saveAccount();
     return allOk;
   }
+
+  protected async onReconcile(_now: number): Promise<void> {}
 
   usage(caller: CloudCaller, from: string, to: string, now = Date.now()): CloudResult<CloudUsage> {
     if (this.acct.orgId !== undefined && !this.matches(caller)) return fail(403, "forbidden", "Not your Cloud.");
@@ -2187,7 +2297,10 @@ export class CloudAccount extends DurableObject<Env> {
       return fail(409, "already_subscribed", "You already have a plan. Change it from Manage subscription.");
     }
     try {
-      return { ok: true, value: { url: await createCheckout(this.env as StripeEnv, caller, request, returnUrl, this.customer()) } };
+      return {
+        ok: true,
+        value: { url: await createCheckout(this.env as StripeEnv, this.checkoutAccountRef(caller), request, returnUrl, this.customer()) }
+      };
     } catch (e) {
       return stripeFailure(e);
     }
@@ -2283,6 +2396,7 @@ export class CloudAccount extends DurableObject<Env> {
     s.machine = machineName(type);
     s.pendingMachine = undefined;
     recordSandbox(this.sql(), { provider, sandboxId, type, createdAt, chatId });
+    this.onSandboxRecorded(s, provider, sandboxId, createdAt);
     this.ledger("create", s, { type });
     this.scheduleReconcile();
     this.register();
@@ -2507,3 +2621,5 @@ export class CloudAccount extends DurableObject<Env> {
     return true;
   }
 }
+
+export class CloudAccount extends CloudAccountBase {}

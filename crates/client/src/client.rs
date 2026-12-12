@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Duration;
@@ -50,6 +50,227 @@ pub(crate) enum Backend {
     Live(Box<LiveBackend>),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ShareVersionState {
+    pub(crate) max_acl_version: u64,
+    pub(crate) removed: bool,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct MultiplayerState {
+    pub(crate) shares: HashMap<String, zeron_proto::ShareSummary>,
+    pub(crate) share_versions: HashMap<String, ShareVersionState>,
+    pub(crate) org_id: Option<String>,
+    pub(crate) revocation_epoch: Option<u64>,
+    pub(crate) shared_chats: Vec<zeron_proto::SharedChatItem>,
+    pub(crate) org_policies: zeron_proto::OrgPolicies,
+    pub(crate) org_features: zeron_proto::OrgFeatures,
+    pub(crate) shared_feed_state: zeron_proto::SubscriptionState,
+    pub(crate) shared_feed_error: Option<String>,
+}
+
+impl MultiplayerState {
+    pub(crate) fn new(credentials: &Credentials) -> Self {
+        let shared_feed_state = if credentials.is_demo() || credentials.org_id().trim().is_empty()
+        {
+            zeron_proto::SubscriptionState::Ready
+        } else {
+            zeron_proto::SubscriptionState::Loading
+        };
+        let org_id = Some(credentials.org_id().trim().to_owned()).filter(|s| !s.is_empty());
+        Self {
+            shares: HashMap::new(),
+            share_versions: HashMap::new(),
+            org_id,
+            revocation_epoch: None,
+            shared_chats: Vec::new(),
+            org_policies: zeron_proto::OrgPolicies::default(),
+            org_features: zeron_proto::OrgFeatures::default(),
+            shared_feed_state,
+            shared_feed_error: None,
+        }
+    }
+
+    pub(crate) fn reset_for_org_or_epoch(&mut self, org_id: &str, revocation_epoch: u64) -> bool {
+        let next_org = (!org_id.trim().is_empty()).then(|| org_id.trim().to_owned());
+        let org_changed = match (&self.org_id, &next_org) {
+            (Some(prev), Some(next)) => prev != next,
+            _ => false,
+        };
+        let epoch_changed = self
+            .revocation_epoch
+            .is_some_and(|prev| prev != revocation_epoch);
+        if let Some(org) = next_org {
+            self.org_id = Some(org);
+        }
+        self.revocation_epoch = Some(revocation_epoch);
+        if org_changed || epoch_changed {
+            self.shares.clear();
+            self.share_versions.clear();
+            return true;
+        }
+        false
+    }
+
+    pub(crate) fn clear_shares(&mut self) -> bool {
+        let had = !self.shares.is_empty() || !self.share_versions.is_empty();
+        self.shares.clear();
+        self.share_versions.clear();
+        self.revocation_epoch = None;
+        had
+    }
+
+    pub(crate) fn upsert_share(&mut self, share: zeron_proto::ShareSummary) -> bool {
+        if let Some(&seen) = self.share_versions.get(&share.chat_id)
+            && (share.acl_version < seen.max_acl_version
+                || (seen.removed && share.acl_version <= seen.max_acl_version))
+        {
+            return false;
+        }
+        self.share_versions.insert(
+            share.chat_id.clone(),
+            ShareVersionState {
+                max_acl_version: share.acl_version,
+                removed: false,
+            },
+        );
+        let prev = self.shares.insert(share.chat_id.clone(), share.clone());
+        prev.as_ref() != Some(&share)
+    }
+
+    pub(crate) fn remove_share(&mut self, chat_id: &str, acl_version: Option<u64>) -> bool {
+        let existing_max = self
+            .share_versions
+            .get(chat_id)
+            .map(|v| v.max_acl_version)
+            .or_else(|| self.shares.get(chat_id).map(|s| s.acl_version));
+        if let Some(version) = acl_version {
+            if existing_max.is_some_and(|max| version < max) {
+                return false;
+            }
+            self.share_versions.insert(
+                chat_id.to_owned(),
+                ShareVersionState {
+                    max_acl_version: version,
+                    removed: true,
+                },
+            );
+        } else {
+            self.share_versions.insert(
+                chat_id.to_owned(),
+                ShareVersionState {
+                    max_acl_version: existing_max.unwrap_or(0),
+                    removed: true,
+                },
+            );
+        }
+        self.shares.remove(chat_id).is_some()
+    }
+
+    pub(crate) fn replace_shares(&mut self, shares: Vec<zeron_proto::ShareSummary>) -> bool {
+        let prev_shares = std::mem::take(&mut self.shares);
+        let mut seen_in_snapshot = HashSet::with_capacity(shares.len());
+        let mut next_shares = HashMap::with_capacity(shares.len());
+        for share in shares {
+            let chat_id = share.chat_id.clone();
+            seen_in_snapshot.insert(chat_id.clone());
+            match self.share_versions.get(&chat_id).copied() {
+                Some(seen) if seen.removed && share.acl_version <= seen.max_acl_version => {
+                    continue;
+                }
+                Some(seen) if !seen.removed && share.acl_version < seen.max_acl_version => {
+                    if let Some(existing) = prev_shares
+                        .get(&chat_id)
+                        .filter(|e| e.acl_version >= share.acl_version)
+                    {
+                        next_shares.insert(chat_id, existing.clone());
+                        continue;
+                    }
+                    self.share_versions.insert(
+                        chat_id.clone(),
+                        ShareVersionState {
+                            max_acl_version: share.acl_version,
+                            removed: false,
+                        },
+                    );
+                    next_shares.insert(chat_id, share);
+                }
+                _ => {
+                    self.share_versions.insert(
+                        chat_id.clone(),
+                        ShareVersionState {
+                            max_acl_version: share.acl_version,
+                            removed: false,
+                        },
+                    );
+                    next_shares.insert(chat_id, share);
+                }
+            }
+        }
+        for (chat_id, existing) in &prev_shares {
+            if !seen_in_snapshot.contains(chat_id) {
+                let max_acl_version = self
+                    .share_versions
+                    .get(chat_id)
+                    .map_or(existing.acl_version, |v| {
+                        v.max_acl_version.max(existing.acl_version)
+                    });
+                self.share_versions.insert(
+                    chat_id.clone(),
+                    ShareVersionState {
+                        max_acl_version,
+                        removed: true,
+                    },
+                );
+            }
+        }
+        let changed = prev_shares != next_shares;
+        self.shares = next_shares;
+        changed
+    }
+
+    pub(crate) fn rebuild_items(&mut self, user_id: &str, workspace: &WorkspaceSnapshot) {
+        let current_user = (!user_id.trim().is_empty()).then_some(user_id);
+        let mut items: Vec<zeron_proto::SharedChatItem> = self
+            .shares
+            .values()
+            .map(|share| {
+                let device_name = workspace
+                    .device(&share.host_device_id)
+                    .map(|d| d.name.clone());
+                let mut item =
+                    zeron_proto::SharedChatItem::from_share(share, current_user, device_name);
+                if let Some(row) = workspace.session(&share.chat_id) {
+                    item.status = serde_json::to_value(row.indicator)
+                        .ok()
+                        .and_then(|v| v.as_str().map(str::to_owned));
+                    item.last_activity_at = item.last_activity_at.max(row.last_activity_ms);
+                }
+                item
+            })
+            .collect();
+        items.sort_by(|a, b| {
+            b.last_activity_at
+                .cmp(&a.last_activity_at)
+                .then_with(|| a.chat_id.cmp(&b.chat_id))
+        });
+        self.shared_chats = items;
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct ResolvedChatMeta {
+    pub(crate) device_id: String,
+    pub(crate) cwd: Option<String>,
+    pub(crate) config: Option<ChatConfig>,
+    pub(crate) room_gen: u32,
+    pub(crate) has_messages: bool,
+    pub(crate) title: Option<String>,
+    pub(crate) share_role: zeron_proto::ShareRole,
+    pub(crate) host_kind: zeron_proto::SessionHostKind,
+    pub(crate) frozen: bool,
+}
+
 pub(crate) struct ClientInner {
     pub(crate) config: ClientConfig,
     pub(crate) credentials: Credentials,
@@ -73,6 +294,7 @@ pub(crate) struct ClientInner {
     pub(crate) remote_terminals: zeron_term_link::remote::RemoteTerminals,
     pub(crate) terminals_wake: Arc<tokio::sync::Notify>,
     backgrounded_at: Mutex<Option<std::time::Instant>>,
+    pub(crate) multiplayer: RwLock<MultiplayerState>,
 }
 
 impl Drop for ClientInner {
@@ -131,10 +353,267 @@ impl ClientInner {
             self.workspace
                 .recompute(&self.config.device_id, &send_states, synced)
         {
+            let ws = self.workspace.snapshot();
+            write(&self.multiplayer).rebuild_items(self.credentials.user_id(), &ws);
             self.events.workspace(revision);
             for core in self.cores() {
                 core.refresh();
             }
+        }
+    }
+
+    pub(crate) fn notify_multiplayer_changed(self: &Arc<Self>) {
+        let ws = self.workspace.snapshot();
+        write(&self.multiplayer).rebuild_items(self.credentials.user_id(), &ws);
+        let revision = self.workspace.bump_revision();
+        self.events.workspace(revision);
+        for core in self.cores() {
+            core.ensure_room_if_client(self);
+            core.refresh();
+        }
+    }
+
+    pub(crate) fn is_shared_chat(&self, chat_id: &str) -> bool {
+        read(&self.multiplayer).shares.contains_key(chat_id)
+    }
+
+    fn resolve_fork_host(
+        &self,
+        meta: &ResolvedChatMeta,
+        target: &zeron_proto::ForkTarget,
+    ) -> Result<String> {
+        match target {
+            zeron_proto::ForkTarget::LocalSpace { space_id, .. } => {
+                let (state, _) = self.workspace.state();
+                state
+                    .spaces
+                    .iter()
+                    .find(|s| s.id == *space_id)
+                    .map(|s| s.device_id.clone())
+                    .ok_or_else(|| ClientError::NotFound(space_id.clone()))
+            }
+            zeron_proto::ForkTarget::Cloud { .. } => {
+                let ws = self.workspace.snapshot();
+                if ws
+                    .device(&meta.device_id)
+                    .is_some_and(|d| d.online && d.is_execution_host)
+                {
+                    return Ok(meta.device_id.clone());
+                }
+                if let Some(dev) = ws.devices.iter().find(|d| {
+                    d.online
+                        && d.is_execution_host
+                        && !zeron_proto::is_cloud_device(&d.id, "")
+                }) {
+                    return Ok(dev.id.clone());
+                }
+                if let Some(dev) = ws
+                    .devices
+                    .iter()
+                    .find(|d| d.online && d.is_execution_host)
+                {
+                    return Ok(dev.id.clone());
+                }
+                if !meta.device_id.is_empty() {
+                    return Ok(meta.device_id.clone());
+                }
+                Err(ClientError::HostUnavailable(
+                    "no execution host available to fork chat".into(),
+                ))
+            }
+        }
+    }
+
+    pub(crate) fn handle_org_event(self: &Arc<Self>, event: zeron_sync::OrgRoomEvent) {
+        use zeron_proto::SubscriptionState;
+        use zeron_sync::OrgRoomEvent;
+        // Read live.org before acquiring self.multiplayer to match sync_org_from_client lock order.
+        let removed_acl_version = match &event {
+            OrgRoomEvent::ShareRemove { chat_id } => self
+                .live()
+                .and_then(|live| live.org_removed_share_version(chat_id)),
+            _ => None,
+        };
+        let mut changed = false;
+        {
+            let mut mp = write(&self.multiplayer);
+            match event {
+                OrgRoomEvent::Hello {
+                    org_id,
+                    policies,
+                    features,
+                    shares,
+                    revocation_epoch,
+                    ..
+                } => {
+                    mp.reset_for_org_or_epoch(&org_id, revocation_epoch);
+                    mp.replace_shares(shares);
+                    mp.org_policies = policies;
+                    mp.org_features = features;
+                    mp.shared_feed_state = SubscriptionState::Ready;
+                    mp.shared_feed_error = None;
+                    changed = true;
+                }
+                OrgRoomEvent::PolicyUpdate(policies) => {
+                    if mp.org_policies != policies {
+                        mp.org_policies = policies;
+                        changed = true;
+                    }
+                }
+                OrgRoomEvent::ShareUpsert(share) => {
+                    changed = mp.upsert_share(share);
+                }
+                OrgRoomEvent::ShareRemove { chat_id } => {
+                    changed = mp.remove_share(&chat_id, removed_acl_version);
+                }
+                OrgRoomEvent::MemberRevoked { user_id, .. } => {
+                    let self_uid = self.credentials.user_id();
+                    if user_id == self_uid || user_id.is_empty() {
+                        mp.clear_shares();
+                        mp.org_features = zeron_proto::OrgFeatures::default();
+                        mp.shared_feed_state = SubscriptionState::Failed;
+                        mp.shared_feed_error = Some("membership_revoked".into());
+                        changed = true;
+                    } else {
+                        for share in mp.shares.values_mut() {
+                            let before = share.members.len();
+                            share.members.retain(|m| m.user_id != user_id);
+                            if share.members.len() != before {
+                                changed = true;
+                            }
+                        }
+                    }
+                }
+                OrgRoomEvent::AuthRejected => {
+                    mp.clear_shares();
+                    mp.org_features = zeron_proto::OrgFeatures::default();
+                    mp.shared_feed_state = SubscriptionState::Failed;
+                    mp.shared_feed_error = Some("auth_rejected".into());
+                    changed = true;
+                }
+                OrgRoomEvent::StateChanged { state, error } => {
+                    let cleared = if state == SubscriptionState::Failed {
+                        let had = mp.clear_shares();
+                        let reset_features = mp.org_features != zeron_proto::OrgFeatures::default();
+                        mp.org_features = zeron_proto::OrgFeatures::default();
+                        had || reset_features
+                    } else {
+                        false
+                    };
+                    if mp.shared_feed_state != state || mp.shared_feed_error != error || cleared {
+                        mp.shared_feed_state = state;
+                        mp.shared_feed_error = error;
+                        changed = true;
+                    }
+                }
+                OrgRoomEvent::Disconnected => {
+                    if mp.shared_feed_state != SubscriptionState::Failed
+                        && mp.shared_feed_state != SubscriptionState::Disconnected
+                    {
+                        mp.shared_feed_state = SubscriptionState::Disconnected;
+                        changed = true;
+                    }
+                }
+                OrgRoomEvent::Connected
+                | OrgRoomEvent::Notification(_)
+                | OrgRoomEvent::SigningKeyUpdated(_)
+                | OrgRoomEvent::CatalogUpdated { .. } => {}
+            }
+        }
+        if changed {
+            self.notify_multiplayer_changed();
+        }
+    }
+
+    pub(crate) fn sync_org_from_client(self: &Arc<Self>, org: &zeron_sync::OrgClient) {
+        let (state, error) = org.state();
+        let org_id = org.org_id();
+        let epoch = org.revocation_epoch();
+        let shares = if state == zeron_proto::SubscriptionState::Failed {
+            Vec::new()
+        } else {
+            org.shares()
+        };
+        let policies = org.policies();
+        let features = org.features();
+        {
+            let mut mp = write(&self.multiplayer);
+            mp.reset_for_org_or_epoch(&org_id, epoch);
+            if state == zeron_proto::SubscriptionState::Failed {
+                mp.clear_shares();
+                mp.org_features = zeron_proto::OrgFeatures::default();
+            } else {
+                mp.replace_shares(shares);
+                mp.org_features = features;
+            }
+            mp.org_policies = policies;
+            mp.shared_feed_state = state;
+            mp.shared_feed_error = error;
+        }
+        self.notify_multiplayer_changed();
+    }
+
+    pub(crate) fn resolve_chat_meta(&self, chat_id: &str) -> Option<ResolvedChatMeta> {
+        let chat = self.workspace.chat(chat_id);
+        let mp = read(&self.multiplayer);
+        let share = mp.shares.get(chat_id).cloned();
+        let current_user = (!self.credentials.user_id().trim().is_empty())
+            .then_some(self.credentials.user_id());
+        match (chat, share) {
+            (Some(chat), Some(share)) => {
+                let device_id = if chat.device_id.is_empty() {
+                    share.host_device_id.clone()
+                } else {
+                    chat.device_id
+                };
+                let title = chat
+                    .title
+                    .filter(|t| !t.trim().is_empty())
+                    .or_else(|| (!share.title.trim().is_empty()).then_some(share.title.clone()));
+                Some(ResolvedChatMeta {
+                    device_id,
+                    cwd: chat.cwd,
+                    config: chat.config,
+                    room_gen: chat.room_gen.unwrap_or(1),
+                    has_messages: chat.last_message_at.is_some(),
+                    title,
+                    share_role: share.effective_role(current_user),
+                    host_kind: share.host_kind,
+                    frozen: share.frozen,
+                })
+            }
+            (Some(chat), None) => {
+                let host_kind = if zeron_proto::is_org_cloud_device(&chat.device_id) {
+                    zeron_proto::SessionHostKind::OrgCloud
+                } else if zeron_proto::is_cloud_device(&chat.device_id, "") {
+                    zeron_proto::SessionHostKind::PersonalCloud
+                } else {
+                    zeron_proto::SessionHostKind::Local
+                };
+                Some(ResolvedChatMeta {
+                    device_id: chat.device_id,
+                    cwd: chat.cwd,
+                    config: chat.config,
+                    room_gen: chat.room_gen.unwrap_or(1),
+                    has_messages: chat.last_message_at.is_some(),
+                    title: chat.title.filter(|t| !t.trim().is_empty()),
+                    share_role: zeron_proto::ShareRole::Owner,
+                    host_kind,
+                    frozen: false,
+                })
+            }
+            (None, Some(share)) => Some(ResolvedChatMeta {
+                device_id: share.host_device_id.clone(),
+                cwd: None,
+                config: None,
+                room_gen: 2,
+                has_messages: true,
+                title: (!share.title.trim().is_empty()).then_some(share.title.clone()),
+                share_role: share.effective_role(current_user),
+                host_kind: share.host_kind,
+                frozen: share.frozen,
+            }),
+            (None, None) => None,
         }
     }
 
@@ -711,6 +1190,7 @@ impl Client {
             remote_terminals: Default::default(),
             terminals_wake: Arc::new(tokio::sync::Notify::new()),
             backgrounded_at: Mutex::new(None),
+            multiplayer: RwLock::new(MultiplayerState::new(&credentials)),
             credentials: credentials.clone(),
             config,
         });
@@ -820,12 +1300,70 @@ impl Client {
         self.inner.workspace.snapshot()
     }
 
+    pub fn shared_chats(&self) -> Vec<zeron_proto::SharedChatItem> {
+        read(&self.inner.multiplayer).shared_chats.clone()
+    }
+
+    pub fn shared_feed_state(&self) -> zeron_proto::SubscriptionState {
+        read(&self.inner.multiplayer).shared_feed_state
+    }
+
+    pub fn org_policies(&self) -> zeron_proto::OrgPolicies {
+        read(&self.inner.multiplayer).org_policies.clone()
+    }
+
+    pub fn org_features(&self) -> zeron_proto::OrgFeatures {
+        read(&self.inner.multiplayer).org_features.clone()
+    }
+
+    pub async fn fork_chat(
+        &self,
+        source_chat_id: &str,
+        target: zeron_proto::ForkTarget,
+        at_message_id: Option<String>,
+    ) -> Result<zeron_proto::ForkChatResult> {
+        let source_chat_id = source_chat_id.trim();
+        if source_chat_id.is_empty() {
+            return Err(ClientError::InvalidArgument(
+                "source_chat_id is required".into(),
+            ));
+        }
+        if let Some(demo) = self.inner.demo() {
+            return demo.fork_chat(source_chat_id, &target, at_message_id.as_deref());
+        }
+        let meta = self
+            .inner
+            .resolve_chat_meta(source_chat_id)
+            .ok_or_else(|| ClientError::NotFound(source_chat_id.to_owned()))?;
+        let host_device_id = self.inner.resolve_fork_host(&meta, &target)?;
+        let params = zeron_proto::ForkChatParams {
+            source_chat_id: source_chat_id.to_owned(),
+            at_message_id,
+            target,
+            title: None,
+        };
+        let params_json =
+            serde_json::to_value(params).map_err(|e| ClientError::Internal(e.to_string()))?;
+        let reply = self
+            .inner
+            .host_rpc(&host_device_id, zeron_rpc::methods::FORK_CHAT, params_json)
+            .await?;
+        let result: zeron_proto::ForkChatResult =
+            serde_json::from_value(reply).map_err(|e| ClientError::HostError(e.to_string()))?;
+        if self.inner.workspace.chat(&result.chat_id).is_none() {
+            let _ = self
+                .inner
+                .registry_write(|doc| doc.upsert_chat(&result.chat));
+        }
+        Ok(result)
+    }
+
     pub fn connectivity(&self) -> Connectivity {
         self.inner.connectivity()
     }
 
     pub fn session_config(&self, chat_id: &str) -> Option<ChatConfig> {
-        self.inner.workspace.chat(chat_id).and_then(|c| c.config)
+        self.inner.resolve_chat_meta(chat_id).and_then(|m| m.config)
     }
 
     pub fn search(&self, query: &str, limit: usize) -> Vec<SearchHit> {
@@ -1319,9 +1857,10 @@ impl Client {
         if let Some(core) = self.inner.session_core(chat_id) {
             return Ok(SessionHandle { core });
         }
-        if self.inner.workspace.chat(chat_id).is_none() {
-            return Err(ClientError::NotFound(chat_id.to_owned()));
-        }
+        let meta = self
+            .inner
+            .resolve_chat_meta(chat_id)
+            .ok_or_else(|| ClientError::NotFound(chat_id.to_owned()))?;
         let mut journaled = 0;
         let (doc, cursor, hydrated) = match self.inner.backend() {
             Backend::Demo(demo) => (demo.session_doc(chat_id)?, 0, true),
@@ -1346,12 +1885,7 @@ impl Client {
         core.ensure_room(&self.inner);
         core.touch();
         core.refresh();
-        let on_cloud = self
-            .inner
-            .workspace
-            .snapshot()
-            .session(chat_id)
-            .is_some_and(|row| zeron_proto::is_cloud_device(&row.device_id, ""));
+        let on_cloud = zeron_proto::is_cloud_device(&meta.device_id, "");
         if on_cloud {
             self.inner.glance_cloud_sessions();
         }
@@ -1911,5 +2445,388 @@ mod tests {
         });
         assert_eq!(pending, 0);
         assert_eq!(title.as_deref(), Some("title 19"));
+    }
+
+    #[test]
+    fn legacy_docs_and_entities_load_without_multiplayer_fields() {
+        use zeron_doc::{SessionCommandEntry, SessionDoc, SessionMessageEntry};
+
+        let legacy_chat: Chat = serde_json::from_value(serde_json::json!({
+            "id": "chat-legacy-1",
+            "deviceId": "dev-mac",
+            "title": "Legacy chat",
+            "archived": false,
+            "createdAt": "2026-01-01T00:00:00Z"
+        }))
+        .unwrap();
+        assert_eq!(legacy_chat.room_gen, None);
+        assert_eq!(legacy_chat.sleep, None);
+
+        let mut registry = RegistryDoc::new("dev-mac");
+        registry.upsert_chat(&legacy_chat).unwrap();
+        assert_eq!(
+            registry.chat("chat-legacy-1").unwrap().unwrap().title.as_deref(),
+            Some("Legacy chat")
+        );
+
+        let legacy_msg: SessionMessageEntry = serde_json::from_value(serde_json::json!({
+            "id": "m1",
+            "role": "user",
+            "parts": [{ "kind": "text", "id": "t1", "text": "hello" }],
+            "createdAt": 1000,
+            "deviceId": "dev-mac"
+        }))
+        .unwrap();
+        assert_eq!(legacy_msg.author_user_id, None);
+        assert_eq!(legacy_msg.author_name, None);
+
+        let legacy_cmd: SessionCommandEntry = serde_json::from_value(serde_json::json!({
+            "id": "cmd1",
+            "payload": { "kind": "interrupt" },
+            "issuedBy": "ios-1",
+            "issuedAt": 1000,
+            "status": "pending"
+        }))
+        .unwrap();
+        assert_eq!(legacy_cmd.author_user_id, None);
+        assert_eq!(legacy_cmd.verified_by_edge, None);
+
+        let doc = SessionDoc::init("chat-legacy-1").unwrap();
+        doc.push_message(&legacy_msg).unwrap();
+        doc.queue_command(&legacy_cmd).unwrap();
+        assert_eq!(doc.read_entries().unwrap().len(), 1);
+        assert_eq!(doc.read_commands().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn current_multiplayer_payloads_deserialize_into_simulated_older_clients() {
+        #[derive(Debug, serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct OldClientChat {
+            id: String,
+            device_id: String,
+            title: Option<String>,
+            archived: bool,
+        }
+
+        #[derive(Debug, serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct OldClientMessage {
+            id: String,
+            role: String,
+            created_at: i64,
+        }
+
+        #[derive(Debug, serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct OldClientShare {
+            chat_id: String,
+            org_id: String,
+            owner_user_id: String,
+            title: String,
+        }
+
+        let current_chat = serde_json::json!({
+            "id": "c-new",
+            "deviceId": "org-cloud-1",
+            "title": "Shared rollout",
+            "archived": false,
+            "createdAt": "2026-12-10T00:00:00Z",
+            "roomGen": 2,
+            "sleep": null,
+            "sourceContext": {
+                "checkoutId": "co-1",
+                "repoRoot": "/repo",
+                "cwd": "/repo",
+                "branch": "main",
+                "observedAt": "2026-12-10T00:00:00Z"
+            }
+        });
+        let old_chat: OldClientChat = serde_json::from_value(current_chat).unwrap();
+        assert_eq!(old_chat.id, "c-new");
+        assert_eq!(old_chat.device_id, "org-cloud-1");
+        assert_eq!(old_chat.title.as_deref(), Some("Shared rollout"));
+        assert!(!old_chat.archived);
+
+        let current_msg = serde_json::json!({
+            "id": "m-new",
+            "role": "user",
+            "parts": [{ "kind": "text", "id": "t1", "text": "ship it" }],
+            "createdAt": 2000,
+            "deviceId": "ios-2",
+            "authorUserId": "user-maya",
+            "authorName": "Maya Lin"
+        });
+        let old_msg: OldClientMessage = serde_json::from_value(current_msg).unwrap();
+        assert_eq!(old_msg.id, "m-new");
+        assert_eq!(old_msg.role, "user");
+        assert_eq!(old_msg.created_at, 2000);
+
+        let current_share = zeron_proto::ShareSummary {
+            chat_id: "s1".into(),
+            root_chat_id: "s1".into(),
+            org_id: "org-1".into(),
+            owner_user_id: "user-1".into(),
+            host_device_id: "org-cloud-1".into(),
+            host_kind: zeron_proto::SessionHostKind::OrgCloud,
+            space_id: None,
+            repo_id: None,
+            github_repo: Some("acme/repo".into()),
+            branch: Some("main".into()),
+            title: "Team rollout".into(),
+            org_role: zeron_proto::OrgShareRole::Driver,
+            local_terminal_opt_in: false,
+            local_write_opt_in: true,
+            owner_only_approvals: false,
+            frozen: false,
+            acl_version: 3,
+            updated_at: 99,
+            role: zeron_proto::ShareRole::Driver,
+            members: Vec::new(),
+        };
+        let encoded = serde_json::to_value(&current_share).unwrap();
+        let old_share: OldClientShare = serde_json::from_value(encoded).unwrap();
+        assert_eq!(old_share.chat_id, "s1");
+        assert_eq!(old_share.org_id, "org-1");
+        assert_eq!(old_share.owner_user_id, "user-1");
+        assert_eq!(old_share.title, "Team rollout");
+    }
+
+    #[tokio::test]
+    async fn demo_multiplayer_shared_sessions_viewer_guard_comments_presence_and_fork() {
+        use crate::session::{BusyPolicy, SendOutcome, SendRequest};
+        use zeron_proto::{
+            CloudScope, ForkTarget, PresenceState, SessionHostKind, ShareRole, SubscriptionState,
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = ClientConfig::new("https://edge.invalid", dir.path());
+        config.device_id = "ios-demo-test".into();
+        let client = Client::new(
+            config,
+            Credentials::Demo(Default::default()),
+            Arc::new(crate::events::NullListener),
+        )
+        .unwrap();
+
+        assert_eq!(client.shared_feed_state(), SubscriptionState::Ready);
+        let policies = client.org_policies();
+        assert!(policies.org_cloud_enabled);
+        assert!(policies.allow_whole_org_share);
+        assert_eq!(client.org_features(), zeron_proto::OrgFeatures::default());
+
+        let shared = client.shared_chats();
+        assert_eq!(shared.len(), 2);
+        let cloud_driver = shared
+            .iter()
+            .find(|c| c.chat_id == "demo-shared-cloud-driver")
+            .expect("demo cloud driver shared chat");
+        assert_eq!(cloud_driver.role, ShareRole::Driver);
+        assert_eq!(cloud_driver.host_kind, SessionHostKind::OrgCloud);
+        assert!(!cloud_driver.is_read_only());
+
+        let local_viewer = shared
+            .iter()
+            .find(|c| c.chat_id == "demo-shared-local-viewer")
+            .expect("demo local viewer shared chat");
+        assert_eq!(local_viewer.role, ShareRole::Viewer);
+        assert_eq!(local_viewer.host_kind, SessionHostKind::Local);
+        assert!(local_viewer.is_read_only());
+
+        let viewer_session = client.open_session("demo-shared-local-viewer").unwrap();
+        assert_eq!(viewer_session.share_role(), ShareRole::Viewer);
+        assert!(viewer_session.is_read_only());
+        assert!(!viewer_session.is_frozen());
+        let snap = viewer_session.snapshot();
+        assert!(snap.read_only);
+        assert_eq!(snap.share_role, ShareRole::Viewer);
+        assert_eq!(snap.host_kind, SessionHostKind::Local);
+        assert_eq!(snap.presence.len(), 3);
+        assert_eq!(snap.comments.len(), 2);
+        assert_eq!(snap.comments_state, SubscriptionState::Ready);
+
+        // Read-only enforcement on Viewer session.
+        for busy in [BusyPolicy::Queue, BusyPolicy::Steer] {
+            let err = viewer_session
+                .send(SendRequest {
+                    text: "try write".into(),
+                    busy,
+                    attachments: Vec::new(),
+                    worktree: None,
+                })
+                .unwrap_err();
+            assert!(
+                matches!(err, ClientError::HostError(ref msg) if msg.starts_with("read_only")),
+                "expected read_only error, got {err:?}"
+            );
+        }
+        assert!(matches!(
+            viewer_session.interrupt().unwrap_err(),
+            ClientError::HostError(ref msg) if msg.starts_with("read_only")
+        ));
+        assert!(matches!(
+            viewer_session.respond_input("req-1", Vec::new()).unwrap_err(),
+            ClientError::HostError(ref msg) if msg.starts_with("read_only")
+        ));
+        assert!(matches!(
+            viewer_session.enqueue("q1", Vec::new(), false).unwrap_err(),
+            ClientError::HostError(ref msg) if msg.starts_with("read_only")
+        ));
+
+        // Viewer CAN update presence, post/edit/delete comments, and fork.
+        viewer_session
+            .set_presence(PresenceState::Commenting)
+            .await
+            .unwrap();
+        assert!(
+            viewer_session
+                .presence()
+                .iter()
+                .any(|m| m.device_id == "ios-demo-test" && m.state == PresenceState::Commenting)
+        );
+
+        let created = viewer_session
+            .post_comment(
+                "Viewer team note".into(),
+                Some("dslv-m2".into()),
+            )
+            .await
+            .unwrap();
+        assert_eq!(created.body, "Viewer team note");
+        assert_eq!(created.reply_to_message_id.as_deref(), Some("dslv-m2"));
+        assert_eq!(viewer_session.comments().len(), 3);
+
+        let edited = viewer_session
+            .edit_comment(created.id.clone(), "Edited team note".into())
+            .await
+            .unwrap();
+        assert_eq!(edited.body, "Edited team note");
+        assert!(edited.edited_at.is_some());
+
+        viewer_session
+            .delete_comment(created.id.clone())
+            .await
+            .unwrap();
+        assert!(
+            viewer_session
+                .comments()
+                .into_iter()
+                .find(|c| c.id == created.id)
+                .is_some_and(|c| c.deleted_at.is_some())
+        );
+
+        let space_id = client.workspace().projects[0].id.clone();
+        let forked_local = client
+            .fork_chat(
+                "demo-shared-local-viewer",
+                ForkTarget::LocalSpace {
+                    space_id,
+                    branch: Some("fix/race-detector-fork".into()),
+                    create_worktree: true,
+                },
+                Some("dslv-m1".into()),
+            )
+            .await
+            .unwrap();
+        assert_eq!(forked_local.copied_messages, 1);
+        assert_eq!(forked_local.forked_from.source_chat_id, "demo-shared-local-viewer");
+        assert_eq!(forked_local.forked_from.at_message_id.as_deref(), Some("dslv-m1"));
+        let forked_session = client.open_session(&forked_local.chat_id).unwrap();
+        assert!(!forked_session.is_read_only());
+        assert_eq!(forked_session.snapshot().transcript_len, 1);
+
+        let forked_cloud = client
+            .fork_chat(
+                "demo-shared-cloud-driver",
+                ForkTarget::Cloud {
+                    repo_url: Some("https://github.com/acme/zeron-api".into()),
+                    branch: None,
+                    scope: CloudScope::Personal,
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(forked_cloud.copied_messages, 2);
+        assert!(zeron_proto::is_cloud_device(&forked_cloud.chat.device_id, ""));
+
+        // Driver CAN drive Cloud shared chat.
+        let driver_session = client.open_session("demo-shared-cloud-driver").unwrap();
+        assert!(!driver_session.is_read_only());
+        assert_eq!(driver_session.share_role(), ShareRole::Driver);
+        let send_outcome = driver_session
+            .send(SendRequest::text("Also check token leeway."))
+            .unwrap();
+        assert!(matches!(send_outcome, SendOutcome::Started { .. }));
+    }
+
+    fn make_test_share(chat_id: &str, acl_version: u64, frozen: bool) -> zeron_proto::ShareSummary {
+        zeron_proto::ShareSummary {
+            chat_id: chat_id.into(),
+            root_chat_id: chat_id.into(),
+            org_id: "org-1".into(),
+            owner_user_id: "owner-1".into(),
+            host_device_id: "dev-1".into(),
+            host_kind: zeron_proto::SessionHostKind::Local,
+            space_id: None,
+            repo_id: None,
+            github_repo: None,
+            branch: None,
+            title: format!("Share {chat_id} v{acl_version}"),
+            org_role: zeron_proto::OrgShareRole::Viewer,
+            local_terminal_opt_in: false,
+            local_write_opt_in: false,
+            owner_only_approvals: false,
+            frozen,
+            acl_version,
+            updated_at: 200,
+            role: zeron_proto::ShareRole::Viewer,
+            members: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn multiplayer_state_blocks_stale_share_rollback_and_resurrection_until_org_or_epoch_reset() {
+        let creds = Credentials::Dev {
+            user_id: "user-1".into(),
+            org_id: "org-1".into(),
+        };
+        let mut mp = MultiplayerState::new(&creds);
+
+        // Frozen share at acl_version = 4 must not roll back to v3 unfrozen.
+        assert!(mp.upsert_share(make_test_share("c1", 4, true)));
+        assert!(!mp.upsert_share(make_test_share("c1", 3, false)));
+        assert!(mp.shares["c1"].frozen);
+        assert_eq!(mp.shares["c1"].acl_version, 4);
+
+        // Snapshot replacement at lower acl_version keeps newer cached share.
+        assert!(!mp.replace_shares(vec![make_test_share("c1", 2, false)]));
+        assert!(mp.shares["c1"].frozen);
+        assert_eq!(mp.shares["c1"].acl_version, 4);
+
+        // Versioned removal tombstones c1 at v5 so delayed v4/v5 shares cannot resurrect it.
+        assert!(mp.remove_share("c1", Some(5)));
+        assert!(!mp.shares.contains_key("c1"));
+        assert!(!mp.upsert_share(make_test_share("c1", 5, false)));
+        assert!(!mp.replace_shares(vec![make_test_share("c1", 4, false)]));
+        assert!(!mp.shares.contains_key("c1"));
+
+        // Strictly newer version (v6) restores the share; stale v5 removal is ignored.
+        assert!(mp.upsert_share(make_test_share("c1", 6, false)));
+        assert_eq!(mp.shares["c1"].acl_version, 6);
+        assert!(!mp.remove_share("c1", Some(5)));
+        assert!(mp.shares.contains_key("c1"));
+
+        // Epoch reset clears tombstones so v1 in the new epoch is accepted.
+        assert!(mp.remove_share("c1", Some(7)));
+        assert!(!mp.reset_for_org_or_epoch("org-1", 0));
+        assert!(!mp.upsert_share(make_test_share("c1", 7, false)));
+        assert!(mp.reset_for_org_or_epoch("org-1", 1));
+        assert!(mp.upsert_share(make_test_share("c1", 1, false)));
+
+        // Org switch also clears tombstones.
+        assert!(mp.remove_share("c1", Some(9)));
+        assert!(mp.reset_for_org_or_epoch("org-2", 1));
+        assert!(mp.upsert_share(make_test_share("c1", 1, false)));
     }
 }

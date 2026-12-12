@@ -7,6 +7,7 @@ local Icon = require("@ds/icon")
 local ContextMenu = require("@ds/context_menu")
 local locale = require("@ds/locale")
 local sessions = require("@account/sessions")
+local cloud = require("@account/cloud")
 local route = require("@app/screens/shell/route")
 
 local M = {}
@@ -42,7 +43,7 @@ local function project_of(id: string?): sessions.Project?
 end
 function M.on_cloud(c: sessions.Chat): boolean
 	local d = device_of(c.device)
-	return string.sub(c.device or "", 1, 6) == "cloud-" or (d ~= nil and (d.cloud == true or d.platform == "cloud"))
+	return cloud.on_device(c.device) or (d ~= nil and (d.cloud == true or d.platform == "cloud"))
 end
 function M.where(c: sessions.Chat): string
 	local parts: { string } = {}

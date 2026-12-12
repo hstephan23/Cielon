@@ -4,6 +4,8 @@ pub const CLOUD_PLATFORM: &str = "cloud";
 
 pub const CLOUD_DEVICE_PREFIX: &str = "cloud-";
 
+pub const ORG_CLOUD_DEVICE_PREFIX: &str = "org-cloud-";
+
 pub const CLOUD_ACCOUNT_CAPABILITY: &str = "cloud-account";
 
 pub const CLOUD_SESSION_CAPABILITY: &str = "cloud-session";
@@ -50,8 +52,31 @@ pub fn cloud_setup_part_id(message_id: &str, slot: &str) -> String {
     format!("{message_id}.cloud-{slot}")
 }
 
+pub fn is_org_cloud_device(device_id: &str) -> bool {
+    device_id.starts_with(ORG_CLOUD_DEVICE_PREFIX)
+}
+
 pub fn is_cloud_device(device_id: &str, platform: &str) -> bool {
-    platform == CLOUD_PLATFORM || device_id.starts_with(CLOUD_DEVICE_PREFIX)
+    platform == CLOUD_PLATFORM
+        || device_id.starts_with(CLOUD_DEVICE_PREFIX)
+        || device_id.starts_with(ORG_CLOUD_DEVICE_PREFIX)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CloudScope {
+    #[default]
+    Personal,
+    Org,
+}
+
+impl CloudScope {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CloudScope::Personal => "personal",
+            CloudScope::Org => "org",
+        }
+    }
 }
 
 pub const CLOUD_STATES_HEADER: &str = "x-zeron-cloud-states";
@@ -138,6 +163,16 @@ pub struct CloudStatus {
     pub machine: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reach: Option<CloudReach>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<CloudScope>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub org_cloud_enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_admin: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub member_monthly_credits: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub member_monthly_cap: Option<f64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -189,6 +224,10 @@ pub struct CloudSession {
     pub stage: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub store_recovered_at: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_by_user_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<CloudScope>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -222,6 +261,39 @@ pub struct CloudUsage {
     pub balance: f64,
     #[serde(default)]
     pub available: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OrgCloudMemberUsage {
+    pub user_id: String,
+    #[serde(default)]
+    pub credits: f64,
+    #[serde(default)]
+    pub seconds: f64,
+    #[serde(default)]
+    pub dollars: f64,
+    #[serde(default)]
+    pub sessions: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cap: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remaining_cap: Option<f64>,
+    #[serde(default)]
+    pub cap_exceeded: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OrgCloudUsageSummary {
+    #[serde(default)]
+    pub month: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub org_cap: Option<f64>,
+    #[serde(default)]
+    pub total_credits: f64,
+    #[serde(default)]
+    pub members: Vec<OrgCloudMemberUsage>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -280,6 +352,10 @@ pub struct BillingStatus {
     pub pack: BillingPack,
     #[serde(default)]
     pub has_customer: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<CloudScope>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_admin: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -504,6 +580,12 @@ pub struct VaultStatus {
     pub available: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub github_install_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<CloudScope>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_local_vault_leases: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_admin: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -616,5 +698,92 @@ mod tests {
         let status: CloudStatus = serde_json::from_str(r#"{"state":"sleeping"}"#).unwrap();
         assert_eq!(status.state, CloudState::Sleeping);
         assert!(!status.available);
+        assert_eq!(status.scope, None);
+        assert_eq!(status.org_cloud_enabled, None);
+        assert_eq!(status.is_admin, None);
+        assert_eq!(status.member_monthly_credits, None);
+        assert_eq!(status.member_monthly_cap, None);
+    }
+
+    #[test]
+    fn org_cloud_prefixes_scopes_and_usage_summary_round_trip() {
+        assert!(!is_org_cloud_device("cloud-1"));
+        assert!(is_org_cloud_device("org-cloud-1"));
+        assert!(is_cloud_device("cloud-1", ""));
+        assert!(is_cloud_device("org-cloud-1", ""));
+        assert!(is_cloud_device("other", "cloud"));
+        assert!(!is_cloud_device("laptop-1", "macos"));
+
+        assert_eq!(CloudScope::default(), CloudScope::Personal);
+        assert_eq!(serde_json::to_string(&CloudScope::Personal).unwrap(), r#""personal""#);
+        assert_eq!(serde_json::to_string(&CloudScope::Org).unwrap(), r#""org""#);
+        assert_eq!(
+            serde_json::from_str::<CloudScope>(r#""org""#).unwrap(),
+            CloudScope::Org
+        );
+
+        let status: CloudStatus = serde_json::from_value(serde_json::json!({
+            "state": "ready",
+            "available": true,
+            "scope": "org",
+            "orgCloudEnabled": true,
+            "isAdmin": true,
+            "memberMonthlyCredits": 1200.5,
+            "memberMonthlyCap": 5000.0
+        }))
+        .unwrap();
+        assert_eq!(status.scope, Some(CloudScope::Org));
+        assert_eq!(status.org_cloud_enabled, Some(true));
+        assert_eq!(status.is_admin, Some(true));
+        assert_eq!(status.member_monthly_credits, Some(1200.5));
+        assert_eq!(status.member_monthly_cap, Some(5000.0));
+
+        let session: CloudSession = serde_json::from_value(serde_json::json!({
+            "chatId": "c1",
+            "deviceId": "org-cloud-1",
+            "spaceId": "s1",
+            "state": "ready",
+            "createdAt": 100,
+            "createdByUserId": "u1",
+            "scope": "org"
+        }))
+        .unwrap();
+        assert_eq!(session.created_by_user_id.as_deref(), Some("u1"));
+        assert_eq!(session.scope, Some(CloudScope::Org));
+
+        let vault: VaultStatus = serde_json::from_value(serde_json::json!({
+            "available": true,
+            "scope": "org",
+            "allowLocalVaultLeases": true,
+            "isAdmin": false
+        }))
+        .unwrap();
+        assert_eq!(vault.scope, Some(CloudScope::Org));
+        assert_eq!(vault.allow_local_vault_leases, Some(true));
+        assert_eq!(vault.is_admin, Some(false));
+
+        let summary: OrgCloudUsageSummary = serde_json::from_value(serde_json::json!({
+            "month": "2026-12",
+            "orgCap": 10000,
+            "totalCredits": 2500.5,
+            "members": [{
+                "userId": "u1",
+                "credits": 2500.5,
+                "seconds": 3600,
+                "dollars": 1.25,
+                "sessions": 3,
+                "cap": 5000,
+                "remainingCap": 2499.5,
+                "capExceeded": false
+            }]
+        }))
+        .unwrap();
+        assert_eq!(summary.month, "2026-12");
+        assert_eq!(summary.org_cap, Some(10000.0));
+        assert_eq!(summary.total_credits, 2500.5);
+        assert_eq!(summary.members.len(), 1);
+        assert_eq!(summary.members[0].user_id, "u1");
+        assert_eq!(summary.members[0].sessions, 3);
+        assert!(!summary.members[0].cap_exceeded);
     }
 }

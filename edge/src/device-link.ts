@@ -1,10 +1,11 @@
 import type { Verified } from "./auth";
 import { parseEd25519PublicKey, verifyEd25519 } from "./cloud/crypto";
 import { autoWakeCloudDevice } from "./cloud/routes";
-import type { Env } from "./env";
+import { AUTH_USER_HEADER, type Env } from "./env";
 import { forward } from "./forward";
 import { json } from "./http";
 import { callOrgRoom } from "./org-room";
+import { featureDisabledResponse, orgFeatures } from "./org-features";
 import { runnerDeviceGate } from "./runner-access";
 import type { SharedPeerGrant } from "./share-types";
 import { userDirectoryStub } from "./user-directory";
@@ -75,6 +76,51 @@ export const dialDeviceRoom = async (
 
 const SIDECAR_RE = /^[a-z0-9-]{1,64}$/;
 
+const drainBody = async (res: Response): Promise<void> => {
+  try {
+    await res.arrayBuffer();
+  } catch {
+  }
+};
+
+type RoomOwnershipProbe = "unowned" | "same_owner" | "foreign" | "purged" | "error";
+
+const probeRoomOwner = async (
+  env: Env,
+  roomName: string,
+  expectedOwner: string
+): Promise<RoomOwnershipProbe> => {
+  try {
+    const res = await env.DEVICE_ROOMS.get(env.DEVICE_ROOMS.idFromName(roomName)).fetch(
+      "https://device/owner",
+      { headers: { [AUTH_USER_HEADER]: expectedOwner } }
+    );
+    if (res.status === 410) {
+      await drainBody(res);
+      return "purged";
+    }
+    if (!res.ok) {
+      await drainBody(res);
+      return "error";
+    }
+    const body = (await res.json()) as { owner?: string | null };
+    if (!body.owner) return "unowned";
+    return body.owner === expectedOwner ? "same_owner" : "foreign";
+  } catch {
+    return "error";
+  }
+};
+
+const shouldFallbackToAltRoom = async (
+  env: Env,
+  primaryRes: Response,
+  primaryRoom: string,
+  userId: string
+): Promise<boolean> => {
+  if (primaryRes.status !== 403 && primaryRes.status !== 404) return false;
+  return (await probeRoomOwner(env, primaryRoom, userId)) === "unowned";
+};
+
 export const handleDeviceRoute = async (
   request: Request,
   env: Env,
@@ -85,6 +131,7 @@ export const handleDeviceRoute = async (
   const parts = url.pathname.split("/").filter(Boolean);
   let deviceId: string | undefined;
   let roomName: string | undefined;
+  let fallbackRoomName: string | undefined;
   let action: string | undefined;
   let sub: string | undefined;
   let extra: string | undefined;
@@ -96,6 +143,7 @@ export const handleDeviceRoute = async (
     orgIdForCheck = orgId;
     deviceId = parts[3];
     roomName = `d3/${orgId}/${deviceId}`;
+    fallbackRoomName = `d2/${deviceId}`;
     action = parts[4];
     sub = parts[5];
     extra = parts[6];
@@ -107,8 +155,10 @@ export const handleDeviceRoute = async (
     if (wantsOrgScope) {
       if (!auth.orgId) return json({ error: "forbidden", message: "Organization scope required." }, 403);
       roomName = `d3/${auth.orgId}/${deviceId}`;
+      fallbackRoomName = `d2/${deviceId}`;
     } else {
       roomName = `d2/${deviceId}`;
+      fallbackRoomName = auth.orgId ? `d3/${auth.orgId}/${deviceId}` : undefined;
     }
     action = parts[2];
     sub = parts[3];
@@ -117,10 +167,13 @@ export const handleDeviceRoute = async (
 
   if (!deviceId || !roomName || !action) return undefined;
 
+  const requestedRole = action === "ws" && url.searchParams.get("role") === "host" ? "host" : "client";
+
   let peerGrant: SharedPeerGrant | undefined;
+  let peerHostOwnerUserId: string | undefined;
   if (env.ORG_ROOMS && orgIdForCheck) {
     const chatIdParam = url.searchParams.get("chatId");
-    const requestedRole = action === "ws" && url.searchParams.get("role") === "host" ? "host" : "client";
+    const features = orgFeatures(env, { userId: auth.userId, orgId: orgIdForCheck });
     const blocked = await callOrgRoom(
       env,
       orgIdForCheck,
@@ -157,6 +210,9 @@ export const handleDeviceRoute = async (
         if (!detail.access || detail.access.role === "viewer" || detail.access.frozen) {
           return json({ error: "forbidden" }, 403);
         }
+        if (detail.access.role === "driver" && !features.driving) {
+          return featureDisabledResponse("driving");
+        }
         if (detail.access.ownerUserId !== auth.userId) {
           const grant = await callOrgRoom(
             env,
@@ -166,6 +222,7 @@ export const handleDeviceRoute = async (
           );
           if (!grant) return json({ error: "forbidden" }, 403);
           peerGrant = grant;
+          peerHostOwnerUserId = detail.access.ownerUserId;
         } else if (blocked) {
           return json({ error: "forbidden" }, 403);
         }
@@ -183,6 +240,9 @@ export const handleDeviceRoute = async (
         if (detail.revoked) return json({ error: "membership_revoked" }, 403);
         if (detail.shareExists && !detail.access) return json({ error: "forbidden" }, 403);
         if (detail.access?.role === "viewer") return json({ error: "forbidden" }, 403);
+        if (detail.access?.role === "driver" && !features.driving) {
+          return featureDisabledResponse("driving");
+        }
       }
       if (blocked) return json({ error: "forbidden" }, 403);
     }
@@ -199,17 +259,56 @@ export const handleDeviceRoute = async (
     if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") {
       return json({ error: "expected websocket" }, 426);
     }
-    return dialDeviceRoom(env, auth, request, url, deviceId, runnerEpoch, roomName, peerGrant);
+    if (peerGrant && peerHostOwnerUserId && fallbackRoomName) {
+      let targetRoom = roomName;
+      if (
+        (await probeRoomOwner(env, roomName, peerHostOwnerUserId)) === "unowned" &&
+        (await probeRoomOwner(env, fallbackRoomName, peerHostOwnerUserId)) === "same_owner"
+      ) {
+        targetRoom = fallbackRoomName;
+      }
+      return dialDeviceRoom(env, auth, request, url, deviceId, runnerEpoch, targetRoom, peerGrant);
+    }
+    const primaryRes = await dialDeviceRoom(env, auth, request, url, deviceId, runnerEpoch, roomName, peerGrant);
+    if (
+      requestedRole === "client" &&
+      !peerGrant &&
+      fallbackRoomName &&
+      (await shouldFallbackToAltRoom(env, primaryRes, roomName, auth.userId))
+    ) {
+      await drainBody(primaryRes);
+      return dialDeviceRoom(env, auth, request, url, deviceId, runnerEpoch, fallbackRoomName, peerGrant);
+    }
+    return primaryRes;
   }
+
+  const forwardWithUnownedFallback = async (path: string): Promise<Response> => {
+    if (!fallbackRoomName) {
+      return forward(env.DEVICE_ROOMS, roomName!, request, auth, path, "");
+    }
+    const hasBody = request.method !== "GET" && request.method !== "HEAD";
+    const bodyBytes = hasBody ? await request.arrayBuffer() : undefined;
+    const cloneReq = () =>
+      hasBody
+        ? new Request(request.url, { method: request.method, headers: request.headers, body: bodyBytes })
+        : request;
+    const primaryRes = await forward(env.DEVICE_ROOMS, roomName!, cloneReq(), auth, path, "");
+    if (await shouldFallbackToAltRoom(env, primaryRes, roomName!, auth.userId)) {
+      await drainBody(primaryRes);
+      return forward(env.DEVICE_ROOMS, fallbackRoomName, cloneReq(), auth, path, "");
+    }
+    return primaryRes;
+  };
+
   if (action === "sidecar" && sub && !extra && SIDECAR_RE.test(sub)) {
-    return forward(env.DEVICE_ROOMS, roomName, request, auth, `/sidecar/${sub}`, "");
+    return forwardWithUnownedFallback(`/sidecar/${sub}`);
   }
   if (action === "status" && !sub) {
-    return forward(env.DEVICE_ROOMS, roomName, request, auth, "/status", "");
+    return forwardWithUnownedFallback("/status");
   }
   if (action === "nudge" && !sub && request.method === "POST") {
     autoWakeCloudDevice(env, ctx, auth, deviceId, env.CLOUD_EDGE_URL ?? url.origin);
-    return forward(env.DEVICE_ROOMS, roomName, request, auth, "/nudge", "");
+    return forwardWithUnownedFallback("/nudge");
   }
 
   return undefined;

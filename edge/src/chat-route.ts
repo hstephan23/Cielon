@@ -2,6 +2,8 @@ import {
   AUTH_ORG_ADMIN_HEADER,
   AUTH_ORG_HEADER,
   AUTH_USER_HEADER,
+  CALLER_DEVICE_HEADER,
+  ORG_FEATURES_HEADER,
   PEER_GRANT_HEADER,
   PREVIEW_CHAT_ID_HEADER,
   ROOM_KIND_HEADER,
@@ -12,6 +14,8 @@ import {
   type Env
 } from "./env";
 import { fetchDurableObject } from "./forward";
+import { hasExplicitOrgFeatureConfig, orgFeatures, type OrgFeaturesEnv } from "./org-features";
+import { PREVIEW_PUBLISHER_HEADER, PREVIEW_SIGN_IN_HEADER } from "./preview-room";
 import type { RunnerDrop } from "./runner-revocation";
 
 const COMMAND_ID_RE = /^[A-Za-z0-9_.:-]{1,128}$/;
@@ -26,7 +30,7 @@ const safeDecode = (segment: string): string | undefined => {
 
 export function chatRoute(
   request: Request,
-  env: Pick<Env, "CHAT_ROOMS">,
+  env: Pick<Env, "CHAT_ROOMS"> & OrgFeaturesEnv,
   userId: string,
   orgId?: string,
   runner?: RunnerDrop
@@ -82,8 +86,12 @@ export function chatRoute(
   headers.delete(RUNNER_ACCOUNT_HEADER);
   headers.delete(RUNNER_EPOCH_HEADER);
   headers.delete(AUTH_ORG_ADMIN_HEADER);
+  headers.delete(CALLER_DEVICE_HEADER);
+  headers.delete(ORG_FEATURES_HEADER);
   headers.delete(PEER_GRANT_HEADER);
   headers.delete(PREVIEW_CHAT_ID_HEADER);
+  headers.delete(PREVIEW_PUBLISHER_HEADER);
+  headers.delete(PREVIEW_SIGN_IN_HEADER);
   headers.delete(USER_ID_HEADER);
   if (runner) {
     headers.set(RUNNER_DEVICE_HEADER, runner.device);
@@ -92,6 +100,9 @@ export function chatRoute(
   headers.set(AUTH_USER_HEADER, userId);
   headers.delete(AUTH_ORG_HEADER);
   if (orgId) headers.set(AUTH_ORG_HEADER, orgId);
+  if (hasExplicitOrgFeatureConfig(env)) {
+    headers.set(ORG_FEATURES_HEADER, JSON.stringify(orgFeatures(env, { userId, orgId })));
+  }
   const target = url.toString();
   const isRead =
     (request.method === "GET" || request.method === "HEAD") &&

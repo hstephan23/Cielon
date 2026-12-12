@@ -1,9 +1,13 @@
 --!strict
 
+local auth = require("@account/auth")
+local cloud = require("@account/cloud")
 local multiplayer = require("@account/multiplayer")
+local org_cloud = require("@account/org_cloud")
 local sessions = require("@account/sessions")
 local chat_store = require("@app/screens/chat/store")
 local route = require("@app/screens/shell/route")
+local settings_store = require("@app/screens/settings/store")
 local ds = require("@ds")
 local ds_select = require("@ds/select")
 local locale = require("@ds/locale")
@@ -11,12 +15,14 @@ local locale = require("@ds/locale")
 local M = {}
 
 export type TargetKind = "local_space" | "cloud"
+export type CloudScope = "personal" | "org"
 
 local modal_used = ui.shared("chat.fork_modal_used", false)
 local open = ui.state("chat_fork_modal_open", false)
 local source_chat_id = ui.state("chat_fork_source_chat_id", "")
 local at_message_id = ui.state("chat_fork_at_message_id", nil :: string?)
 local target_kind = ui.state("chat_fork_target_kind", "local_space" :: TargetKind)
+local cloud_scope = ui.state("chat_fork_cloud_scope", "personal" :: CloudScope)
 local space_id = ui.state("chat_fork_space_id", nil :: string?)
 local local_branch = ui.state("chat_fork_local_branch", "")
 local create_worktree = ui.state("chat_fork_create_worktree", false)
@@ -25,6 +31,14 @@ local cloud_branch = ui.state("chat_fork_cloud_branch", "")
 local title_draft = ui.state("chat_fork_title", "")
 local busy = ui.state("chat_fork_busy", false)
 local error_msg = ui.state("chat_fork_error", nil :: string?)
+local request_seq = 0
+local open_org: string? = nil
+local open_signed_in = false
+
+local function current_org(): string?
+	local a = auth.account:peek() :: any
+	return if type(a) == "table" then a.organization_id else nil
+end
 
 local function trim(s: string?): string
 	if type(s) ~= "string" then
@@ -50,8 +64,18 @@ local function error_message(err: any): string
 		return locale.s("multiplayer.fork.error_invalid")
 	elseif s == "offline" then
 		return locale.s("multiplayer.error.offline")
+	elseif s == "stale" then
+		return locale.s("multiplayer.error.stale")
 	elseif s == "outdated" then
 		return locale.s("multiplayer.fork.error_outdated")
+	elseif s == "member_spend_cap_exceeded" then
+		return locale.s("account.org_cloud.errors.cap_exceeded")
+	elseif s == "org_cloud_disabled" then
+		return locale.s("account.org_cloud.errors.disabled")
+	elseif s == "local_vault_leases_disabled" then
+		return locale.s("account.org_cloud.errors.leases_disabled")
+	elseif s == "membership_revoked" then
+		return locale.s("account.org_cloud.errors.membership_revoked")
 	elseif string.find(s, " ", 1, true) then
 		return s
 	end
@@ -71,8 +95,11 @@ local function find_project(projects: { sessions.Project }, id: string?): string
 end
 
 function M.open_for(chat_id: string, msg_id: string?)
-	if chat_id == "" then
+	if chat_id == "" or not settings_store.features:peek().driving then
 		return
+	end
+	if auth.signed_in:peek() and not settings_store.policies:peek() then
+		settings_store.load_policies()
 	end
 	local share = multiplayer.peek_share_for(chat_id)
 	local sess = chat_store.session:peek()
@@ -86,10 +113,26 @@ function M.open_for(chat_id: string, msg_id: string?)
 		else ""
 	local default_repo = if share and share.github_repo and share.github_repo ~= "" then share.github_repo else ""
 
+	local acc: any = auth.account:peek()
+	request_seq += 1
+	open_org = if type(acc) == "table" then acc.organization_id else nil
+	open_signed_in = type(acc) == "table" and acc.state == "signed_in"
+	local org_cloud_allowed = settings_store.features:peek().orgCloud
+	local default_scope: CloudScope = if (
+			(share and share.host_kind == "org_cloud")
+			or (sess and sess.id == chat_id and cloud.is_org_device((sess :: any).device))
+			or (org_cloud.on() and not cloud.on())
+		)
+		and org_cloud.on()
+		and org_cloud_allowed
+		then "org"
+		else "personal"
+
 	ui.batch(function()
 		source_chat_id:set(chat_id)
 		at_message_id:set(if msg_id and msg_id ~= "" then msg_id else nil)
 		target_kind:set(if #projects > 0 then "local_space" else "cloud")
+		cloud_scope:set(default_scope)
 		space_id:set(default_space)
 		local_branch:set("")
 		create_worktree:set(false)
@@ -104,6 +147,52 @@ function M.open_for(chat_id: string, msg_id: string?)
 end
 
 function M.Modal(): Node
+	ui.effect(function()
+		local acc = auth.account:get() :: auth.Account
+		if not open:peek() then
+			return
+		end
+		local cur_org = acc.organization_id
+		if cur_org ~= open_org or (open_signed_in and acc.state ~= "signed_in") then
+			request_seq += 1
+			open_org = nil
+			open_signed_in = false
+			ui.batch(function()
+				busy:set(false)
+				error_msg:set(nil)
+				open:set(false)
+			end)
+		end
+	end)
+
+	ui.effect(function()
+		local f = settings_store.features:get()
+		if open:peek() and not f.driving then
+			request_seq += 1
+			open_org = nil
+			open_signed_in = false
+			ui.batch(function()
+				busy:set(false)
+				error_msg:set(nil)
+				open:set(false)
+			end)
+			return
+		end
+		if not f.orgCloud and cloud_scope:peek() == "org" then
+			cloud_scope:set("personal")
+		end
+	end)
+
+	ui.effect(function()
+		if not open:get() then
+			request_seq += 1
+			open_org = nil
+			open_signed_in = false
+			if busy:peek() then
+				busy:set(false)
+			end
+		end
+	end)
 	local space_options = ui.computed(function(): { ds_select.Option }
 		local devs: { [string]: string } = {}
 		for _, d in sessions.devices:get() do
@@ -129,15 +218,21 @@ function M.Modal(): Node
 		if busy:get() then
 			return false
 		end
+		if not settings_store.features:get().driving then
+			return false
+		end
 		if target_kind:get() == "local_space" then
 			local sp = space_id:get()
 			return sp ~= nil and sp ~= ""
+		end
+		if settings_store.features:get().orgCloud and (org_cloud.on() or org_cloud.offered()) and cloud_scope:get() == "org" then
+			return org_cloud.on() and not org_cloud.cap_exceeded()
 		end
 		return true
 	end
 
 	local function submit()
-		if not open:peek() or busy:peek() then
+		if not open:peek() or busy:peek() or not settings_store.features:peek().driving then
 			return
 		end
 		local src = source_chat_id:peek()
@@ -162,10 +257,16 @@ function M.Modal(): Node
 		else
 			local repo = trim(cloud_repo:peek())
 			local br = trim(cloud_branch:peek())
+			local org_cloud_enabled = settings_store.features:peek().orgCloud and (org_cloud.on() or org_cloud.offered())
+			local chosen_scope: CloudScope? = if org_cloud_enabled
+				then cloud_scope:peek()
+				elseif cloud.on() then "personal"
+				else nil
 			target = {
 				kind = "cloud",
 				repo_url = if repo ~= "" then repo else nil,
 				branch = if br ~= "" then br else nil,
+				scope = chosen_scope,
 			}
 		end
 		local title = trim(title_draft:peek())
@@ -175,17 +276,33 @@ function M.Modal(): Node
 			target = target,
 			title = if title ~= "" then title else nil,
 		}
+		request_seq += 1
+		local seq = request_seq
+		local req_org = open_org
+		local req_src = src
+		local function is_current(): boolean
+			return seq == request_seq
+				and open:peek()
+				and current_org() == req_org
+				and source_chat_id:peek() == req_src
+		end
 		busy:set(true)
 		error_msg:set(nil)
 		multiplayer
 			.fork_chat(params)
 			:after(function(res: any)
+				if not is_current() then
+					return
+				end
 				busy:set(false)
 				open:set(false)
 				if type(res) == "table" and type(res.chat_id) == "string" and res.chat_id ~= "" then
 					route.open_session(res.chat_id)
 				end
 			end, function(err: any)
+				if not is_current() then
+					return
+				end
 				busy:set(false)
 				error_msg:set(error_message(err))
 			end)
@@ -300,6 +417,47 @@ function M.Modal(): Node
 					id = "fork-cloud-fields",
 					w_full = true,
 					gap = "$space.3",
+					ui.show(function(): boolean
+						return settings_store.features:get().orgCloud and (org_cloud.on() or org_cloud.offered())
+					end, ui.column {
+						id = "fork-cloud-scope-field",
+						w_full = true,
+						gap = "$space.2",
+						ds.Segmented {
+							id = "fork-cloud-scope-segmented",
+							value = cloud_scope,
+							fill = true,
+							label = locale.t("multiplayer.fork.cloud_scope_label"),
+							options = {
+								{ value = "personal", label = locale.t("multiplayer.fork.scope_personal") },
+								{
+									value = "org",
+									label = function(): string
+										local name = org_cloud.org_name()
+										if name then
+											return locale.s("chat.where.org_cloud_named", { org = name })
+										end
+										return locale.s("chat.where.org_cloud")
+									end,
+								},
+							},
+						},
+						ui.show(function(): boolean
+							return cloud_scope:get() == "org" and (org_cloud.cap_exceeded() or not org_cloud.on())
+						end, ui.div {
+							id = "fork-org-cloud-notice",
+							w_full = true,
+							ds.Callout {
+								tone = "warning",
+								title = function(): string
+									if org_cloud.cap_exceeded() then
+										return locale.s("account.org_cloud.errors.cap_exceeded")
+									end
+									return locale.s("account.org_cloud.errors.disabled")
+								end,
+							},
+						}),
+					}),
 					ui.column {
 						id = "fork-cloud-repo-field",
 						w_full = true,

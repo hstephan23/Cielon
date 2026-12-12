@@ -12,17 +12,25 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
     private let queue = QueuePanel()
     private let pill = StatusPill()
     private let strip = CompanionStrip()
+    private var notesItem: UIBarButtonItem!
     private var companionsItem: UIBarButtonItem!
     private var menuItem: UIBarButtonItem!
     private var companionTokens: [AnyObject] = []
     var isCompanion = false
     private let creditsNotice = CloudCreditsNotice()
+    private let topChrome = UIStackView()
+    private let presenceBar = PresenceHeaderBar()
+    private let readOnlyBanner = ReadOnlyBannerView()
     private let bottom = UIStackView()
     private var bottomRest: NSLayoutConstraint?
     private let jump = Glass.circleButton(symbol: "arrow.down", size: 40, pointSize: 15)
     private var shown = SessionChrome()
     private let openedAt = CACurrentMediaTime()
     private var reportedOpen = false
+    private var presenceEntered = false
+    private var presenceExited = false
+
+    var sessionSource: SessionSource { source }
 
     init?(app: AppModel, chatId: String) {
         guard let source = app.sessionSource(chatId) else { return nil }
@@ -45,6 +53,14 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         navigationItem.titleView = UIView()
         menuItem = UIBarButtonItem(image: UIImage(systemName: "ellipsis"), menu: sessionMenu(title: "", subtitle: ""))
         menuItem.accessibilityIdentifier = "session-menu"
+        notesItem = UIBarButtonItem(image: UIImage(systemName: "note.text"), primaryAction: UIAction { [weak self] _ in
+            self?.openTeamNotes()
+        })
+        notesItem.accessibilityLabel = "Team Notes"
+        notesItem.accessibilityIdentifier = "session-team-notes"
+        notesItem.menuRepresentation = UIAction(title: "Team Notes", image: UIImage(systemName: "note.text")) { [weak self] _ in
+            self?.openTeamNotes()
+        }
         companionsItem = UIBarButtonItem(image: UIImage(systemName: "square.stack.3d.up"), primaryAction: UIAction { [weak self] _ in
             self?.showCompanions(section: nil)
         })
@@ -118,6 +134,9 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         }
         composer.onSend = { [weak self] text, images, mode in
             guard let self else { return .kept }
+            if self.shown.isReadOnly || self.shown.isFrozen {
+                return .kept
+            }
             if self.editingQueueId != nil {
                 self.endEdit(commit: text)
                 return .replaced
@@ -132,12 +151,20 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
             if queued { self.list.expectQueuedTurn() } else { self.list.beginOwnTurn() }
             return .sent
         }
-        composer.onStop = { [weak self] in self?.source.stop() }
+        composer.onStop = { [weak self] in
+            guard let self, !(self.shown.isReadOnly || self.shown.isFrozen) else { return }
+            self.source.stop()
+        }
+        composer.onFocusChange = { [weak self] focused in
+            guard let self, self.shown.isSharedSession, !(self.shown.isReadOnly || self.shown.isFrozen) else { return }
+            let source = self.source
+            Task { try? await source.setPresence(state: focused ? .typing : .viewing) }
+        }
         composer.text = Drafts.load(chatId)
         composer.mentionSearch = { [weak self] q in await self?.source.searchFiles(q) ?? [] }
         composer.onHeightChange = { [weak self] in self?.view.setNeedsLayout() }
         questions.onSubmit = { [weak self] answers in
-            guard let self, let id = self.shown.questions?.requestId else { return }
+            guard let self, !(self.shown.isReadOnly || self.shown.isFrozen), let id = self.shown.questions?.requestId else { return }
             self.source.answer(requestId: id, answers: answers)
         }
         questions.onHeightChange = { [weak self] in self?.view.setNeedsLayout() }
@@ -161,7 +188,27 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         bottom.spacing = 8
         bottom.alignment = .fill
         bottom.translatesAutoresizingMaskIntoConstraints = false
-        strip.onTap = { [weak self] section in self?.showCompanions(section: section) }
+        strip.onTap = { [weak self] section in
+            if section == .notes {
+                self?.openTeamNotes()
+            } else {
+                self?.showCompanions(section: section)
+            }
+        }
+
+        presenceBar.onTapNotes = { [weak self] in self?.openTeamNotes() }
+        readOnlyBanner.onOpenNotes = { [weak self] in self?.openTeamNotes() }
+        readOnlyBanner.onFork = { [weak self] in self?.presentForkSheet() }
+        presenceBar.isHidden = true
+        readOnlyBanner.isHidden = true
+        topChrome.axis = .vertical
+        topChrome.spacing = 6
+        topChrome.alignment = .fill
+        topChrome.translatesAutoresizingMaskIntoConstraints = false
+        topChrome.addArrangedSubview(presenceBar)
+        topChrome.addArrangedSubview(readOnlyBanner)
+        topChrome.isHidden = true
+        view.addSubview(topChrome)
         let pillRow = UIStackView(arrangedSubviews: [pill, UIView(), strip])
         pillRow.axis = .horizontal
         pillRow.spacing = 6
@@ -195,6 +242,16 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         view.addSubview(jump)
 
         NSLayoutConstraint.activate([
+            topChrome.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 6),
+            topChrome.centerXAnchor.constraint(equalTo: view.safeAreaLayoutGuide.centerXAnchor),
+            topChrome.leadingAnchor.constraint(greaterThanOrEqualTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 12),
+            topChrome.widthAnchor.constraint(lessThanOrEqualToConstant: 768),
+            {
+                let fill = topChrome.widthAnchor.constraint(equalTo: view.safeAreaLayoutGuide.widthAnchor, constant: -24)
+                fill.priority = .defaultHigh
+                return fill
+            }(),
+
             bottom.centerXAnchor.constraint(equalTo: view.safeAreaLayoutGuide.centerXAnchor),
             bottom.leadingAnchor.constraint(greaterThanOrEqualTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 12),
             bottom.widthAnchor.constraint(lessThanOrEqualToConstant: 768),
@@ -261,6 +318,8 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         let tabs = app.terminals.tabs(for: chatId)
         let sides = parentId == nil ? app.sideChats(of: chatId).count : 0
         var state = CompanionStrip.State()
+        state.teamNotes = source.comments.filter { $0.deletedAt == nil }.count
+        state.isShared = source.isSharedSession || app.sharedChat(chatId) != nil
         state.agents = agents.count
         state.runningAgents = agents.filter { $0.state == .running }.count
         state.askingAgents = agents.filter { $0.asks && $0.state == .running }.count
@@ -312,7 +371,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
             split.toggleCompanions(for: chatId, section: section)
             return
         }
-        let hub = CompanionsViewController(app: app, chatId: chatId, inSheet: true)
+        let hub = CompanionsViewController(app: app, chatId: chatId, inSheet: true, source: source)
         hub.initialSection = section
         let nav = UINavigationController(rootViewController: hub)
         nav.navigationBar.titleTextAttributes = [.font: Fonts.ui(.sansSemibold, 17), .foregroundColor: Palette.text]
@@ -333,7 +392,36 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
             nav?.dismiss(animated: true)
             self?.openSideChat(id)
         }
+        hub.openForkedSession = { [weak self, weak nav] id in
+            nav?.dismiss(animated: true) {
+                self?.openForkedSession(id)
+            }
+        }
         present(nav, animated: true)
+    }
+
+    func openTeamNotes() {
+        presentCompanion(TeamNotesViewController(app: app, chatId: chatId, source: source))
+    }
+
+    func presentForkSheet(atMessageId: String? = nil) {
+        let sheet = ForkSheetViewController(app: app, sourceChatId: chatId, atMessageId: atMessageId) { [weak self] newChatId in
+            self?.openForkedSession(newChatId)
+        }
+        let nav = UINavigationController(rootViewController: sheet)
+        if let presentation = nav.sheetPresentationController {
+            presentation.detents = [.medium(), .large()]
+            presentation.prefersGrabberVisible = true
+        }
+        present(nav, animated: true)
+    }
+
+    func openForkedSession(_ id: String) {
+        if let router = view.window?.rootViewController as? AppRouter {
+            router.openSession(id)
+        } else if let session = SessionViewController(app: app, chatId: id) {
+            navigationController?.pushViewController(session, animated: true)
+        }
     }
 
     func openTerminal() {
@@ -476,6 +564,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         hasAppeared = true
         landed = true
         app.openChatIds.insert(chatId)
+        enterSharedPresenceIfNeeded()
         if !isCompanion { (splitViewController as? SplitRootController)?.sessionDidAppear(chatId) }
         list.settleEdgeEffect()
         #if DEBUG
@@ -525,9 +614,21 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
 
     private var tornDown = false
 
+    private func enterSharedPresenceIfNeeded() {
+        guard hasAppeared, !tornDown, !presenceEntered, shown.isSharedSession || source.isSharedSession else { return }
+        presenceEntered = true
+        let source = self.source
+        Task { try? await source.setPresence(state: .viewing) }
+    }
+
     private func teardown() {
         guard !tornDown else { return }
         tornDown = true
+        if !presenceExited, presenceEntered || shown.isSharedSession || source.isSharedSession {
+            presenceExited = true
+            let source = self.source
+            Task { try? await source.setPresence(state: .left) }
+        }
         if Self.liveSessions[chatId]?.session === self { Self.liveSessions[chatId] = nil }
         if app.freshSideChats.contains(chatId), source.isUnused, Drafts.load(chatId).isEmpty, app.row(chatId)?.preview == nil {
             app.forgetFreshSideChat(chatId)
@@ -590,6 +691,13 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        let topCovered = topChrome.isHidden ? 0 : max(0, topChrome.frame.maxY - view.safeAreaInsets.top + 6)
+        if abs(list.contentInset.top - topCovered) > 0.5 {
+            let following = list.following
+            list.contentInset.top = topCovered
+            list.verticalScrollIndicatorInsets.top = topCovered
+            if following { list.contentOffset.y = list.maxOffsetY }
+        }
         let covered = view.bounds.maxY - bottom.frame.minY + 8
         let inset = max(0, covered - view.safeAreaInsets.bottom)
         if abs(list.contentInset.bottom - inset) > 0.5 {
@@ -712,12 +820,29 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         let c = source.chrome
         let old = shown
         shown = c
-        if c.title != old.title || c.subtitle != old.subtitle || navigationItem.title == nil {
+        if c.title != old.title || c.subtitle != old.subtitle || c.isReadOnly != old.isReadOnly || c.isFrozen != old.isFrozen || c.isSharedSession != old.isSharedSession || navigationItem.title == nil {
             navigationItem.title = c.title
             menuItem.menu = sessionMenu(title: c.title, subtitle: c.subtitle)
         }
+        let locked = c.isReadOnly || c.isFrozen
+        let shared = app.sharedChat(chatId)
+        let activeMembers = c.presence.filter { $0.state != .left }
+        presenceBar.configure(
+            members: c.presence,
+            currentUserId: app.currentUserId,
+            ownerUserId: shared?.ownerUserId,
+            ownerName: shared?.ownerName
+        )
+        presenceBar.isHidden = !c.isSharedSession || activeMembers.isEmpty
+        readOnlyBanner.configure(frozen: c.isFrozen, readOnly: c.isReadOnly, canFork: app.orgFeatures.driving)
+        topChrome.isHidden = presenceBar.isHidden && readOnlyBanner.isHidden
+        if c.isSharedSession { enterSharedPresenceIfNeeded() }
+        if c.isSharedSession != old.isSharedSession || c.commentsCount != old.commentsCount {
+            syncBarItems()
+        }
         list.uploadProgress = c.uploadProgress
         renderEmptyNotice(c.emptyNotice)
+        composer.isReadOnly = locked
         composer.running = c.running
         composer.canSteer = c.canSteer
         composer.placeholder = c.placeholder
@@ -727,24 +852,31 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         })
         let banner: SessionChrome.Banner = editingQueueId != nil ? .editing : cloudBanner(c.banner)
         let changes = {
-            let asking = c.questions != nil
+            let asking = !locked && c.questions != nil
             self.questions.isHidden = !asking
             self.composer.isHidden = asking
-            if let q = c.questions { self.questions.configure(q.items) }
+            if asking, let q = c.questions { self.questions.configure(q.items) }
             self.queue.isHidden = c.queue.isEmpty || asking
             self.queue.configure(c.queue)
             self.pill.isHidden = banner == .none
             self.pill.superview?.isHidden = banner == .none && self.strip.state.isEmpty
             self.pill.banner = banner
             self.creditsNotice.isHidden = !self.cloudOutOfCredits
+            self.topChrome.layoutIfNeeded()
             self.bottom.layoutIfNeeded()
             self.view.layoutIfNeeded()
         }
         let stripShown = !(pill.superview?.isHidden ?? true)
         let stripWanted = banner != .none || !strip.state.isEmpty
-        let structural = (old.questions == nil) != (c.questions == nil) || old.queue.count != c.queue.count || (old.banner == .none) != (c.banner == .none) || stripShown != stripWanted
+        let structural = (old.questions == nil) != (c.questions == nil)
+            || old.queue.count != c.queue.count
+            || (old.banner == .none) != (c.banner == .none)
+            || stripShown != stripWanted
+            || old.isReadOnly != c.isReadOnly
+            || old.isFrozen != c.isFrozen
+            || old.presence.filter { $0.state != .left }.count != activeMembers.count
         if (old.questions == nil) != (c.questions == nil) || !animated {
-            questions.setGlassVisible(c.questions != nil, animated: animated)
+            questions.setGlassVisible(!locked && c.questions != nil, animated: animated)
         }
         if old.queue.isEmpty != c.queue.isEmpty || !animated {
             queue.setGlassVisible(!c.queue.isEmpty, animated: animated)
@@ -767,6 +899,15 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         guard let voiceBar else { return }
         let vertical = onVerticalBar
         var items: [UIBarButtonItem] = vertical ? [companionsItem] : [menuItem, companionsItem]
+        if shown.isSharedSession || shown.commentsCount > 0 {
+            notesItem.badge = shown.commentsCount > 0 ? {
+                var badge = UIBarButtonItem.Badge.count(shown.commentsCount)
+                badge.backgroundColor = Palette.accent
+                badge.foregroundColor = .white
+                return badge
+            }() : nil
+            items.append(notesItem)
+        }
         if voiceBar.visible { items.append(voiceBar.item) }
         if vertical != (navigationItem.additionalOverflowItems != nil) {
             navigationItem.additionalOverflowItems = vertical ? UIDeferredMenuElement.uncached { [weak self] done in
@@ -792,33 +933,45 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
     private func sessionMenuItems(header: String?) -> [UIMenuElement] {
         let pinned = app.session(chatId)?.pinned ?? false
         let isSide = parentId != nil
-        let companions: [UIMenuElement] = [
-            UIAction(title: "New Side Chat", image: UIImage(systemName: "bubble.left.and.text.bubble.right")) { [weak self] _ in
+        let locked = shown.isReadOnly || shown.isFrozen
+        let sharedOnly = shown.isSharedSession && app.row(chatId) == nil
+        var companions: [UIMenuElement] = [
+            UIAction(title: "Team Notes", image: UIImage(systemName: "note.text")) { [weak self] _ in self?.openTeamNotes() },
+        ]
+        if app.orgFeatures.driving {
+            companions.append(UIAction(title: "Fork Session…", image: UIImage(systemName: "square.on.square")) { [weak self] _ in self?.presentForkSheet() })
+        }
+        if !locked && !sharedOnly {
+            companions.append(UIAction(title: "New Side Chat", image: UIImage(systemName: "bubble.left.and.text.bubble.right")) { [weak self] _ in
                 guard let self, let root = isSide ? self.parentId : self.chatId, let id = self.app.createSideChat(parentId: root) else { return }
                 self.openSideChat(id)
-            },
-            UIAction(title: "Fork Into Side Chat", image: UIImage(systemName: "arrow.triangle.branch")) { [weak self] _ in self?.fork() },
-            UIAction(title: "Terminal", image: UIImage(systemName: "apple.terminal")) { [weak self] _ in self?.openTerminal() },
-        ]
-        let session: [UIMenuElement] = [
-            UIAction(title: pinned ? "Unpin" : "Pin", image: UIImage(systemName: pinned ? "pin.slash" : "pin")) { [weak self] _ in
-                guard let self else { return }
-                self.app.setPinned(self.chatId, !pinned)
-            },
+            })
+            companions.append(UIAction(title: "Fork Into Side Chat", image: UIImage(systemName: "arrow.triangle.branch")) { [weak self] _ in self?.fork() })
+        }
+        if (!locked && !sharedOnly) || app.sharedChat(chatId)?.localTerminalOptIn == true {
+            companions.append(UIAction(title: "Terminal", image: UIImage(systemName: "apple.terminal")) { [weak self] _ in self?.openTerminal() })
+        }
+        var session: [UIMenuElement] = [
             UIAction(title: "Copy Transcript", image: UIImage(systemName: "doc.on.doc")) { [weak self] _ in
                 guard let self else { return }
                 UIPasteboard.general.string = self.engine.frame().plainText()
             },
-            UIAction(title: "Archive", image: UIImage(systemName: "archivebox")) { [weak self] _ in
+        ]
+        if !sharedOnly {
+            session.insert(UIAction(title: pinned ? "Unpin" : "Pin", image: UIImage(systemName: pinned ? "pin.slash" : "pin")) { [weak self] _ in
+                guard let self else { return }
+                self.app.setPinned(self.chatId, !pinned)
+            }, at: 0)
+            session.append(UIAction(title: "Archive", image: UIImage(systemName: "archivebox")) { [weak self] _ in
                 guard let self else { return }
                 self.app.archive(self.chatId)
                 self.leave()
-            },
-            UIAction(title: "Delete", image: UIImage(systemName: "trash"), attributes: .destructive) { [weak self] _ in
+            })
+            session.append(UIAction(title: "Delete", image: UIImage(systemName: "trash"), attributes: .destructive) { [weak self] _ in
                 guard let self else { return }
                 self.confirmDelete(app: self.app, self.chatId) { self.leave() }
-            },
-        ]
+            })
+        }
         guard let header else { return [UIMenu(options: .displayInline, children: companions)] + session }
         return [
             UIMenu(title: header, options: .displayInline, children: companions),

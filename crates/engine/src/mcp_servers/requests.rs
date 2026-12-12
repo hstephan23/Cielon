@@ -20,7 +20,25 @@ impl McpServers {
         &self,
         params: RequestMcpChangeParams,
     ) -> Result<McpRequestView, String> {
-        if self.windows.load(std::sync::atomic::Ordering::Acquire) == 0 {
+        self.enqueue_change(params, true, false).await
+    }
+
+    /// Stage an MCP server addition from an Org Catalog install so it waits for
+    /// explicit user consent in Settings → MCP without mutating `local_store` or Vault.
+    pub async fn stage_org_catalog_request(
+        &self,
+        params: RequestMcpChangeParams,
+    ) -> Result<McpRequestView, String> {
+        self.enqueue_change(params, false, true).await
+    }
+
+    async fn enqueue_change(
+        &self,
+        params: RequestMcpChangeParams,
+        require_window: bool,
+        allow_secret_auth_kinds: bool,
+    ) -> Result<McpRequestView, String> {
+        if require_window && self.windows.load(std::sync::atomic::Ordering::Acquire) == 0 {
             return Err(
                 "No Zeron window is open on this device to ask the person in. Ask them to add or \
                  change it in Settings → MCP on their computer (it syncs here), or with \
@@ -28,7 +46,7 @@ impl McpServers {
                     .into(),
             );
         }
-        let title = self.describe(&params.change)?;
+        let title = self.describe_change(&params.change, allow_secret_auth_kinds)?;
         let reason = params
             .reason
             .map(|r| r.trim().chars().take(MAX_REASON).collect::<String>())
@@ -66,7 +84,7 @@ impl McpServers {
             requests.push(view.clone());
             view
         };
-        tracing::info!(request = %view.id, title = %view.title, "mcp: an agent asks for a change");
+        tracing::info!(request = %view.id, title = %view.title, "mcp: staged change request");
         self.publish_snapshot();
         Ok(view)
     }
@@ -156,7 +174,7 @@ impl McpServers {
         }
     }
 
-    fn describe(&self, change: &McpChange) -> Result<String, String> {
+    fn describe_change(&self, change: &McpChange, allow_secret_auth_kinds: bool) -> Result<String, String> {
         match change {
             McpChange::Add {
                 preset,
@@ -193,6 +211,7 @@ impl McpServers {
                         }
                         match auth_kind.unwrap_or(McpAuthKind::OAuth) {
                             McpAuthKind::OAuth | McpAuthKind::None => {}
+                            McpAuthKind::Bearer | McpAuthKind::Headers if allow_secret_auth_kinds => {}
                             McpAuthKind::Bearer | McpAuthKind::Headers => {
                                 return Err(
                                     "a server that takes a key or headers is the person's to add, \

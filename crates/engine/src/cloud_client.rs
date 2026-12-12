@@ -4,9 +4,9 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde::de::DeserializeOwned;
 use zeron_proto::{
-    BillingLink, BillingStatus, CloudReach, CloudSession, CloudSessions, CloudStatus, CloudUsage,
-    GithubConnectProgress, GithubDeviceFlow, GithubRepo, HarnessId, VaultAccount,
-    VaultAccountProfile, VaultProvider, VaultStatus,
+    BillingLink, BillingStatus, CloudReach, CloudScope, CloudSession, CloudSessions, CloudStatus,
+    CloudUsage, GithubConnectProgress, GithubDeviceFlow, GithubRepo, HarnessId,
+    OrgCloudUsageSummary, VaultAccount, VaultAccountProfile, VaultProvider, VaultStatus,
 };
 use zeron_proto::{CLOUD_STATES_HEADER, CLOUD_STATES_UNDERSTOOD};
 
@@ -74,6 +74,7 @@ struct Target {
     org_id: String,
     token: Arc<dyn TokenSource>,
     http: reqwest::Client,
+    scope: CloudScope,
 }
 
 enum Failure {
@@ -129,6 +130,31 @@ impl CloudClient {
                 org_id,
                 token,
                 http,
+                scope: CloudScope::Personal,
+            })),
+        }
+    }
+
+    pub fn scope(&self) -> CloudScope {
+        self.target
+            .as_deref()
+            .map_or(CloudScope::Personal, |target| target.scope)
+    }
+
+    pub fn with_scope(&self, scope: CloudScope) -> Self {
+        let Some(target) = self.target.as_deref() else {
+            return Self::unavailable();
+        };
+        if target.scope == scope {
+            return self.clone();
+        }
+        Self {
+            target: Some(Arc::new(Target {
+                edge_url: target.edge_url.clone(),
+                org_id: target.org_id.clone(),
+                token: target.token.clone(),
+                http: target.http.clone(),
+                scope,
             })),
         }
     }
@@ -584,6 +610,82 @@ impl CloudClient {
             .map_err(Failure::into_error)
     }
 
+    pub async fn org_member_usage(
+        &self,
+        month: Option<&str>,
+    ) -> Result<OrgCloudUsageSummary, EngineError> {
+        let month = month.map(str::trim).filter(|m| !m.is_empty());
+        if let Some(month) = month
+            && !is_month(month)
+        {
+            return Err(EngineError::Other(format!(
+                "months must look like 2026-12, not {month:?}"
+            )));
+        }
+        let query: Vec<(&str, &str)> = month.into_iter().map(|m| ("month", m)).collect();
+        self.with_scope(CloudScope::Org)
+            .target()?
+            .call::<OrgCloudUsageSummary>(
+                reqwest::Method::GET,
+                &["cloud", "members", "usage"],
+                &query,
+                None,
+                "Org Cloud member usage",
+            )
+            .await
+            .map_err(Failure::into_error)
+    }
+
+    pub async fn org_set_member_cap(
+        &self,
+        user_id: &str,
+        monthly_credit_cap: Option<u64>,
+    ) -> Result<OrgCloudUsageSummary, EngineError> {
+        require_id(user_id, "userId")?;
+        self.with_scope(CloudScope::Org)
+            .target()?
+            .call::<OrgCloudUsageSummary>(
+                reqwest::Method::PUT,
+                &["cloud", "members", user_id, "cap"],
+                &[],
+                Some(serde_json::json!({ "monthlyCreditCap": monthly_credit_cap })),
+                "Set Org Cloud member spend cap",
+            )
+            .await
+            .map_err(Failure::into_error)
+    }
+
+    pub async fn enroll_local_device(
+        &self,
+        device_id: &str,
+        public_key: &str,
+    ) -> Result<VaultStatus, EngineError> {
+        let device_id = device_id.trim();
+        let public_key = public_key.trim();
+        if device_id.is_empty() {
+            return Err(EngineError::Other("deviceId is required".into()));
+        }
+        if public_key.is_empty() {
+            return Err(EngineError::Other("publicKey is required".into()));
+        }
+        self.with_scope(CloudScope::Org)
+            .target()?
+            .call::<VaultStatus>(
+                reqwest::Method::POST,
+                &["vault", "devices", "enroll"],
+                &[],
+                Some(serde_json::json!({
+                    "deviceId": device_id,
+                    "kind": "laptop",
+                    "publicKey": public_key,
+                })),
+                "Enroll device with Org Vault",
+            )
+            .await
+            .map(available_vault)
+            .map_err(Failure::into_error)
+    }
+
     pub async fn vault_status(&self) -> Result<VaultStatus, EngineError> {
         let Some(target) = self.target.as_deref() else {
             return Ok(VaultStatus::default());
@@ -932,6 +1034,8 @@ pub(crate) fn handles(method: &str) -> bool {
             | methods::GITHUB_ACCOUNTS
             | methods::GITHUB_ACCOUNT_FORGET
             | methods::GITHUB_ACCOUNT_ACTIVATE
+            | methods::ORG_CLOUD_MEMBER_USAGE
+            | methods::ORG_CLOUD_SET_MEMBER_CAP
     )
 }
 
@@ -1031,6 +1135,45 @@ struct SlotParams {
 #[serde(rename_all = "camelCase")]
 struct ChatParams {
     chat_id: String,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct MemberUsageParams {
+    #[serde(default)]
+    month: Option<String>,
+}
+
+fn deserialize_optional_cap<'de, D>(deserializer: D) -> Result<Option<u64>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = Option::<serde_json::Value>::deserialize(deserializer)?;
+    let Some(value) = raw else {
+        return Ok(None);
+    };
+    if let Some(n) = value.as_u64() {
+        return Ok(Some(n));
+    }
+    if let Some(n) = value.as_f64()
+        && n.is_finite()
+        && n >= 0.0
+        && n.fract() == 0.0
+        && n <= (u64::MAX as f64)
+    {
+        return Ok(Some(n as u64));
+    }
+    Err(serde::de::Error::custom(
+        "monthlyCreditCap must be null or a non-negative integer",
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SetMemberCapParams {
+    user_id: String,
+    #[serde(default, deserialize_with = "deserialize_optional_cap")]
+    monthly_credit_cap: Option<u64>,
 }
 
 fn require_id(value: &str, what: &str) -> Result<(), EngineError> {
@@ -1167,10 +1310,14 @@ pub(crate) async fn dispatch(
         methods::VAULT_PUT_API_KEY => {
             let p: PutKeyParams = params(raw)?;
             let devices = if p.authorized_devices.is_empty() {
-                let device = cloud.status().await.map_err(failed)?.device_id.ok_or_else(|| {
-                    RpcError::Failed("Turn Cloud on in Settings → Cloud first.".into())
-                })?;
-                vec![device]
+                if cloud.scope() == CloudScope::Org {
+                    Vec::new()
+                } else {
+                    let device = cloud.status().await.map_err(failed)?.device_id.ok_or_else(|| {
+                        RpcError::Failed("Turn Cloud on in Settings → Cloud first.".into())
+                    })?;
+                    vec![device]
+                }
             } else {
                 p.authorized_devices
             };
@@ -1248,6 +1395,25 @@ pub(crate) async fn dispatch(
                 .await
                 .map_err(failed)?;
             RpcReply::value(&start)
+        }
+        methods::ORG_CLOUD_MEMBER_USAGE => {
+            let p: MemberUsageParams = params(raw)?;
+            let month = p.month.filter(|m| !m.trim().is_empty());
+            RpcReply::value(
+                &cloud
+                    .org_member_usage(month.as_deref())
+                    .await
+                    .map_err(failed)?,
+            )
+        }
+        methods::ORG_CLOUD_SET_MEMBER_CAP => {
+            let p: SetMemberCapParams = params(raw)?;
+            RpcReply::value(
+                &cloud
+                    .org_set_member_cap(&p.user_id, p.monthly_credit_cap)
+                    .await
+                    .map_err(failed)?,
+            )
         }
         other => Err(RpcError::UnknownMethod(other.to_string())),
     }
@@ -1345,6 +1511,9 @@ impl Target {
             path.pop_if_empty();
             let (root, rest) = segments.split_first().expect("a route root");
             path.push(root);
+            if self.scope == CloudScope::Org && matches!(*root, "cloud" | "vault") {
+                path.push("org");
+            }
             path.push(&self.org_id);
             path.extend(rest);
         }
@@ -1409,7 +1578,12 @@ impl Target {
         })?;
         if !(200..300).contains(&status) {
             let error = edge_error(status, &bytes, what);
-            if (is_read && matches!(status, 404 | 501 | 503)) || (is_delete && status == 404) {
+            let has_structured = STRUCTURED_ERROR_CODES
+                .iter()
+                .any(|code| error.to_string().contains(code));
+            if !has_structured
+                && ((is_read && matches!(status, 404 | 501 | 503)) || (is_delete && status == 404))
+            {
                 return Err(Failure::Missing(status, error));
             }
             return Err(Failure::Error(error));
@@ -1485,6 +1659,15 @@ fn is_day(day: &str) -> bool {
     day.len() == 10 && chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d").is_ok()
 }
 
+fn is_month(month: &str) -> bool {
+    let bytes = month.as_bytes();
+    bytes.len() == 7
+        && bytes[4] == b'-'
+        && bytes[..4].iter().all(u8::is_ascii_digit)
+        && bytes[5..].iter().all(u8::is_ascii_digit)
+        && matches!(month[5..].parse::<u8>(), Ok(1..=12))
+}
+
 fn token_error(error: TokenError) -> Failure {
     Failure::Error(EngineError::Other(match error {
         TokenError::SignedOut => UNAVAILABLE.to_string(),
@@ -1499,6 +1682,13 @@ struct EdgeErrorBody {
     #[serde(default)]
     message: Option<String>,
 }
+
+const STRUCTURED_ERROR_CODES: &[&str] = &[
+    "member_spend_cap_exceeded",
+    "org_cloud_disabled",
+    "local_vault_leases_disabled",
+    "membership_revoked",
+];
 
 fn edge_error(status: u16, body: &[u8], what: &str) -> EngineError {
     let parsed = serde_json::from_slice::<EdgeErrorBody>(body).ok();
@@ -1517,6 +1707,14 @@ fn edge_error(status: u16, body: &[u8], what: &str) -> EngineError {
         (Some("device_revoked"), _) => "That device's access was revoked.".into(),
         (Some("not_authorized"), _) => "That device isn't allowed to use this credential.".into(),
         (Some("upstream"), _) => "The provider didn't answer — try again in a moment.".into(),
+        (Some("member_spend_cap_exceeded"), _) => {
+            "Your monthly Org Cloud spend cap has been reached.".into()
+        }
+        (Some("org_cloud_disabled"), _) => "Org Cloud is turned off for this organization.".into(),
+        (Some("local_vault_leases_disabled"), _) => {
+            "Local vault leases are turned off for this organization.".into()
+        }
+        (Some("membership_revoked"), _) => "Your organization membership was revoked.".into(),
         (_, 400) => format!("{what}: the request was rejected."),
         (_, 401) => "Your Zeron session expired — sign in again.".into(),
         (_, 403) => "This account can't manage Cloud for this workspace.".into(),
@@ -1532,6 +1730,12 @@ fn edge_error(status: u16, body: &[u8], what: &str) -> EngineError {
     tracing::warn!(status, code = code.as_deref().unwrap_or(""), %what, "cloud: edge refused");
     if code.as_deref().is_some_and(|c| c.contains("too_small")) {
         return EngineError::Other(format!("{DISK_TOO_SMALL}: {text}"));
+    }
+    if let Some(code) = code.as_deref().filter(|c| STRUCTURED_ERROR_CODES.contains(c)) {
+        if text.contains(code) {
+            return EngineError::Other(text);
+        }
+        return EngineError::Other(format!("{code}: {text}"));
     }
     EngineError::Other(text)
 }
@@ -2362,5 +2566,315 @@ mod tests {
         assert!(!is_day("2026-1-05"));
         assert!(!is_day("2026/01/05"));
         assert!(!is_day("２０２６-01-05"));
+    }
+
+    #[tokio::test]
+    async fn org_scope_routes_cloud_and_vault_and_preserves_structured_errors() {
+        fn org_edge(
+            method: &str,
+            target: &str,
+            body: &serde_json::Value,
+        ) -> (u16, serde_json::Value) {
+            match (method, target) {
+                ("GET", "/cloud/org/org_1") => (
+                    200,
+                    serde_json::json!({
+                        "state": "ready",
+                        "deviceId": "org-cloud-1",
+                        "available": true,
+                        "scope": "org",
+                        "orgCloudEnabled": true,
+                        "isAdmin": true,
+                        "memberMonthlyCredits": 120.5,
+                        "memberMonthlyCap": 5000.0
+                    }),
+                ),
+                ("POST", "/cloud/org/org_1/enable") => (
+                    200,
+                    serde_json::json!({
+                        "state": "ready",
+                        "available": true,
+                        "scope": "org",
+                        "orgCloudEnabled": true,
+                        "isAdmin": true
+                    }),
+                ),
+                ("DELETE", "/cloud/org/org_1") => (
+                    200,
+                    serde_json::json!({"state": "off", "available": true, "scope": "org", "orgCloudEnabled": false}),
+                ),
+                ("GET", "/cloud/org/org_1/billing") => (
+                    200,
+                    serde_json::json!({"available": true, "hasCustomer": false}),
+                ),
+                ("POST", "/cloud/org/org_1/billing/checkout") => (
+                    200,
+                    serde_json::json!({"url": "https://checkout.stripe.test/org/1"}),
+                ),
+                ("POST", "/cloud/org/org_1/billing/portal") => (
+                    200,
+                    serde_json::json!({"url": "https://portal.stripe.test/org/1"}),
+                ),
+                ("GET", "/cloud/org/org_1/usage") => (
+                    200,
+                    serde_json::json!({"from": "2026-12-01", "to": "2026-12-11", "days": [], "credits": 42.0, "balance": 999.0}),
+                ),
+                ("GET", "/cloud/org/org_1/members/usage") => (
+                    200,
+                    serde_json::json!({
+                        "month": "2026-12",
+                        "orgCap": 5000,
+                        "totalCredits": 1200.5,
+                        "members": [{
+                            "userId": "u_alice",
+                            "credits": 1200.5,
+                            "seconds": 3600,
+                            "dollars": 0.6,
+                            "sessions": 2,
+                            "cap": 2000,
+                            "remainingCap": 799.5,
+                            "capExceeded": false
+                        }]
+                    }),
+                ),
+                ("GET", "/cloud/org/org_1/members/usage?month=2026-11") => (
+                    200,
+                    serde_json::json!({
+                        "month": "2026-11",
+                        "orgCap": null,
+                        "totalCredits": 0,
+                        "members": []
+                    }),
+                ),
+                ("PUT", "/cloud/org/org_1/members/u_alice/cap") => {
+                    assert!(
+                        body["monthlyCreditCap"] == serde_json::json!(2500)
+                            || body["monthlyCreditCap"].is_null()
+                    );
+                    (
+                        200,
+                        serde_json::json!({
+                            "month": "2026-12",
+                            "orgCap": 5000,
+                            "totalCredits": 1200.5,
+                            "members": [{
+                                "userId": "u_alice",
+                                "credits": 1200.5,
+                                "seconds": 3600,
+                                "dollars": 0.6,
+                                "sessions": 2,
+                                "cap": body["monthlyCreditCap"],
+                                "remainingCap": null,
+                                "capExceeded": false
+                            }]
+                        }),
+                    )
+                }
+                ("GET", "/vault/org/org_1") => (
+                    200,
+                    serde_json::json!({
+                        "connections": [],
+                        "devices": [],
+                        "available": true,
+                        "scope": "org",
+                        "allowLocalVaultLeases": true,
+                        "isAdmin": true
+                    }),
+                ),
+                ("PUT", "/vault/org/org_1/credentials/anthropic-key") => (
+                    200,
+                    serde_json::json!({
+                        "connections": [],
+                        "devices": [],
+                        "available": true,
+                        "scope": "org",
+                        "allowLocalVaultLeases": false,
+                        "isAdmin": true
+                    }),
+                ),
+                ("POST", "/vault/org/org_1/devices/enroll") => {
+                    assert_eq!(body["deviceId"], "laptop-1");
+                    assert_eq!(body["kind"], "laptop");
+                    assert_eq!(body["publicKey"], "pub-key-b64");
+                    (
+                        200,
+                        serde_json::json!({
+                            "connections": [],
+                            "devices": [{"deviceId": "laptop-1", "kind": "laptop", "enrolledAt": 10}],
+                            "available": true,
+                            "scope": "org",
+                            "allowLocalVaultLeases": true,
+                            "isAdmin": false
+                        }),
+                    )
+                }
+                ("POST", "/cloud/org/org_1/sessions") => (
+                    403,
+                    serde_json::json!({"error": "member_spend_cap_exceeded", "message": "Monthly cap reached"}),
+                ),
+                ("POST", "/cloud/org/org_disabled/enable") => (
+                    403,
+                    serde_json::json!({"error": "org_cloud_disabled"}),
+                ),
+                ("GET", "/vault/org/org_disabled") => (
+                    404,
+                    serde_json::json!({"error": "local_vault_leases_disabled", "message": "Leases disabled"}),
+                ),
+                ("GET", "/cloud/org/org_revoked") => (
+                    403,
+                    serde_json::json!({"error": "membership_revoked"}),
+                ),
+                _ => (
+                    404,
+                    serde_json::json!({"error": "not_found", "message": "no route"}),
+                ),
+            }
+        }
+
+        let edge = MockEdge::start(org_edge).await;
+        let personal = edge.client("org_1");
+        assert_eq!(personal.scope(), CloudScope::Personal);
+        let org = personal.with_scope(CloudScope::Org);
+        assert_eq!(org.scope(), CloudScope::Org);
+
+        let status = org.status().await.unwrap();
+        assert_eq!(status.scope, Some(CloudScope::Org));
+        assert_eq!(status.org_cloud_enabled, Some(true));
+        assert_eq!(status.is_admin, Some(true));
+        assert_eq!(status.member_monthly_credits, Some(120.5));
+        assert_eq!(status.member_monthly_cap, Some(5000.0));
+
+        assert_eq!(org.enable().await.unwrap().org_cloud_enabled, Some(true));
+        assert_eq!(org.delete().await.unwrap().org_cloud_enabled, Some(false));
+        assert!(org.billing_status().await.unwrap().available);
+        assert_eq!(
+            org.billing_link(
+                &["cloud", "billing", "checkout"],
+                serde_json::json!({"kind": "credits", "packs": 1}),
+            )
+            .await
+            .unwrap()
+            .url,
+            "https://checkout.stripe.test/org/1"
+        );
+        assert_eq!(org.usage(None, None).await.unwrap().credits, 42.0);
+
+        let summary = org.org_member_usage(None).await.unwrap();
+        assert_eq!(summary.month, "2026-12");
+        assert_eq!(summary.org_cap, Some(5000.0));
+        assert_eq!(summary.members[0].user_id, "u_alice");
+        assert_eq!(
+            org.org_member_usage(Some("2026-11")).await.unwrap().month,
+            "2026-11"
+        );
+        assert!(org.org_member_usage(Some("2026-13")).await.is_err());
+
+        let capped = org.org_set_member_cap("u_alice", Some(2500)).await.unwrap();
+        assert_eq!(capped.members[0].cap, Some(2500.0));
+
+        let tmp = tempfile::tempdir().unwrap();
+        let accounts =
+            AgentAccounts::new(crate::agent_accounts::AgentAccountsConfig::detect(tmp.path()));
+        let RpcReply::Value(cleared) = dispatch(
+            org.clone(),
+            &accounts,
+            methods::ORG_CLOUD_SET_MEMBER_CAP,
+            serde_json::json!({ "userId": "u_alice", "monthlyCreditCap": null }),
+        )
+        .await
+        .unwrap()
+        else {
+            panic!("expected OrgCloudSetMemberCap reply");
+        };
+        assert!(cleared["members"][0]["cap"].is_null());
+
+        let RpcReply::Value(float_capped) = dispatch(
+            org.clone(),
+            &accounts,
+            methods::ORG_CLOUD_SET_MEMBER_CAP,
+            serde_json::json!({ "userId": "u_alice", "monthlyCreditCap": 2500.0 }),
+        )
+        .await
+        .unwrap()
+        else {
+            panic!("expected float integer cap reply");
+        };
+        assert_eq!(float_capped["members"][0]["cap"], 2500.0);
+        assert!(
+            dispatch(
+                org.clone(),
+                &accounts,
+                methods::ORG_CLOUD_SET_MEMBER_CAP,
+                serde_json::json!({ "userId": "u_alice", "monthlyCreditCap": 12.5 }),
+            )
+            .await
+            .is_err()
+        );
+
+        let vault = org.vault_status().await.unwrap();
+        assert_eq!(vault.scope, Some(CloudScope::Org));
+        assert_eq!(vault.allow_local_vault_leases, Some(true));
+        assert_eq!(vault.is_admin, Some(true));
+
+        // Org VaultPutApiKey allows empty authorizedDevices without falling back to personal status.
+        dispatch(
+            org.clone(),
+            &accounts,
+            methods::VAULT_PUT_API_KEY,
+            serde_json::json!({ "provider": "anthropic-key", "key": "sk-org-1" }),
+        )
+        .await
+        .unwrap();
+
+        let enrolled = org.enroll_local_device("laptop-1", "pub-key-b64").await.unwrap();
+        assert_eq!(enrolled.scope, Some(CloudScope::Org));
+        assert_eq!(enrolled.allow_local_vault_leases, Some(true));
+        assert_eq!(enrolled.is_admin, Some(false));
+        assert_eq!(enrolled.devices[0].device_id, "laptop-1");
+
+        // Structured M4 error codes are preserved cleanly even on 403/404.
+        let cap_err = org
+            .create_session(
+                "c1",
+                "sp1",
+                &GithubRepo {
+                    full_name: "acme/app".into(),
+                    clone_url: "https://github.com/acme/app.git".into(),
+                    default_branch: "main".into(),
+                    ..Default::default()
+                },
+                None,
+                None,
+            )
+            .await
+            .unwrap_err();
+        assert!(cap_err.to_string().contains("member_spend_cap_exceeded"), "{cap_err}");
+
+        let disabled_err = edge
+            .client("org_disabled")
+            .with_scope(CloudScope::Org)
+            .enable()
+            .await
+            .unwrap_err();
+        assert!(disabled_err.to_string().contains("org_cloud_disabled"), "{disabled_err}");
+
+        let leases_err = edge
+            .client("org_disabled")
+            .with_scope(CloudScope::Org)
+            .vault_status()
+            .await
+            .unwrap_err();
+        assert!(
+            leases_err.to_string().contains("local_vault_leases_disabled"),
+            "{leases_err}"
+        );
+
+        let revoked_err = edge
+            .client("org_revoked")
+            .with_scope(CloudScope::Org)
+            .status()
+            .await
+            .unwrap_err();
+        assert!(revoked_err.to_string().contains("membership_revoked"), "{revoked_err}");
     }
 }

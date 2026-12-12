@@ -17,6 +17,7 @@ import { ChatRoom } from "./chat-room";
 import { OrgRoom } from "./org-room";
 import { handleOrgRoute } from "./org-route";
 import { CloudAccount } from "./cloud/cloud-account";
+import { OrgCloudAccount } from "./cloud/org-cloud-account";
 import { CloudIndex } from "./cloud/cloud-index";
 import { DeleteWorkflow, ProvisionWorkflow, SleepWorkflow, WakeWorkflow } from "./cloud/workflows";
 import { AccountPurgeWorkflow, OrgPurgeWorkflow } from "./account-purge";
@@ -43,7 +44,19 @@ import { PrReviewer } from "./pr-reviewer-do";
 import { captureWorkerError, handleErrorIngest, runErrorRetentionCron, withEdgeFetchErrorHandling } from "./errors";
 import installSh from "./install.sh";
 
-export { SessionRoom, DeviceRoom, RegistryRoom, ChatRoom, PreviewRoom, OrgRoom, CloudAccount, CloudIndex, UserDirectory, PrReviewer };
+export {
+  SessionRoom,
+  DeviceRoom,
+  RegistryRoom,
+  ChatRoom,
+  PreviewRoom,
+  OrgRoom,
+  CloudAccount,
+  OrgCloudAccount,
+  CloudIndex,
+  UserDirectory,
+  PrReviewer
+};
 export { ProvisionWorkflow, WakeWorkflow, SleepWorkflow, DeleteWorkflow, AccountPurgeWorkflow, OrgPurgeWorkflow };
 
 const ID_RE = /^[A-Za-z0-9_-]{1,128}$/;

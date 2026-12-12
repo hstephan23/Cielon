@@ -103,16 +103,17 @@ fun Composer(
     draft: ComposerModel,
     beforeSend: () -> Boolean = { true },
     openModelPicker: Boolean = false,
+    readOnly: Boolean = false,
 ) {
     val scope = rememberCoroutineScope()
     var picker by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
-        if (openModelPicker) {
+        if (openModelPicker && !readOnly) {
             kotlinx.coroutines.delay(600)
             picker = true
         }
     }
-    SessionModelPicker(client, c, row, picker, onDismiss = { picker = false })
+    SessionModelPicker(client, c, row, picker && !readOnly, onDismiss = { picker = false })
     val focus = remember { FocusRequester() }
     var error by remember { mutableStateOf<String?>(null) }
     var delivery by remember { mutableStateOf(Delivery.Queue) }
@@ -151,7 +152,7 @@ fun Composer(
     }
 
     fun beginEdit(id: String) {
-        if (editPending) return
+        if (readOnly || editPending) return
         editPending = true
         scope.launch {
             try {
@@ -187,7 +188,7 @@ fun Composer(
     }
 
     fun send() {
-        if (!draft.hasContent) return
+        if (readOnly || !draft.hasContent) return
         if (editingId != null) {
             finishEdit(draft.encoded())
             restoreStash()
@@ -235,10 +236,12 @@ fun Composer(
     }
 
     Column(Modifier.padding(horizontal = 12.dp).padding(bottom = 8.dp)) {
-        if (c.queue.isNotEmpty()) QueuePanel(c.queue, handle, editingId, onEdit = ::beginEdit)
-        MentionSuggestions(draft, search = { q ->
-            client.searchFiles(c.host.deviceId, c.chatId, null, q)
-        })
+        if (c.queue.isNotEmpty()) QueuePanel(c.queue, handle, editingId, readOnly = readOnly, onEdit = ::beginEdit)
+        if (!readOnly) {
+            MentionSuggestions(draft, search = { q ->
+                client.searchFiles(c.host.deviceId, c.chatId, null, q)
+            })
+        }
         error?.let {
             Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(start = 16.dp, bottom = 6.dp))
         }
@@ -250,19 +253,27 @@ fun Composer(
         }
         ComposerSurface(
             model = draft,
-            placeholder = if (editingId != null) "Edit queued message" else "Message ${row?.harnessLabel ?: "the agent"}",
+            placeholder = when {
+                editingId != null -> "Edit queued message"
+                readOnly -> "Read-only session"
+                else -> "Message ${row?.harnessLabel ?: "the agent"}"
+            },
             action = when {
                 editingId != null -> ComposerAction.Send
                 running && !draft.hasContent -> ComposerAction.Stop
                 running -> ComposerAction.Queue
                 else -> ComposerAction.Send
             },
-            onAction = { if (editingId == null && running && !draft.hasContent) runCatching { handle.interrupt() } else send() },
-            attach = editingId == null,
+            onAction = {
+                if (readOnly) return@ComposerSurface
+                if (editingId == null && running && !draft.hasContent) runCatching { handle.interrupt() } else send()
+            },
+            attach = editingId == null && !readOnly,
+            enabled = !readOnly,
             focusRequester = focus,
         ) {
-            if (running && editingId == null) DeliveryChip(delivery, canSteer) { delivery = it }
-            SessionChips(client, c, row, onOpenPicker = { picker = true })
+            if (running && editingId == null && !readOnly) DeliveryChip(delivery, canSteer) { delivery = it }
+            SessionChips(client, c, row, readOnly = readOnly, onOpenPicker = { if (!readOnly) picker = true })
         }
     }
 }
@@ -301,7 +312,7 @@ private fun DeliveryChip(current: Delivery, canSteer: Boolean, onChange: (Delive
 }
 
 @Composable
-private fun SessionChips(client: CoreClient, c: ComposerState, row: SessionRow?, onOpenPicker: () -> Unit) {
+private fun SessionChips(client: CoreClient, c: ComposerState, row: SessionRow?, readOnly: Boolean = false, onOpenPicker: () -> Unit) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val harness = row?.harness ?: "claude-code"
@@ -309,6 +320,7 @@ private fun SessionChips(client: CoreClient, c: ComposerState, row: SessionRow?,
     var menu by remember { mutableStateOf<String?>(null) }
 
     fun open(which: String) {
+        if (readOnly) return
         menu = which
         if (models == null) scope.launch {
             models = runCatching { client.listModels(c.host.deviceId, harness) }.getOrNull() ?: fallbackModels(harness)
@@ -316,6 +328,7 @@ private fun SessionChips(client: CoreClient, c: ComposerState, row: SessionRow?,
     }
 
     fun setConfig(change: (ChatConfig) -> ChatConfig) {
+        if (readOnly) return
         val current = client.sessionConfig(c.chatId) ?: ChatConfig(harness, row?.model, row?.reasoning, emptyMap(), SandboxLevel.WORKSPACE_WRITE)
         runCatching { client.setSessionConfig(c.chatId, change(current)) }
     }
@@ -382,7 +395,7 @@ fun StatusBanner(text: String, action: Pair<String, () -> Unit>?) {
 }
 
 @Composable
-fun QueuePanel(queue: List<QueueItem>, handle: SessionHandle, editingId: String?, onEdit: (String) -> Unit) {
+fun QueuePanel(queue: List<QueueItem>, handle: SessionHandle, editingId: String?, readOnly: Boolean = false, onEdit: (String) -> Unit) {
     val scope = rememberCoroutineScope()
     Column(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
         queue.forEachIndexed { i, item ->
@@ -393,7 +406,7 @@ fun QueuePanel(queue: List<QueueItem>, handle: SessionHandle, editingId: String?
                 border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Row(Modifier.padding(start = 14.dp, end = 4.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.padding(start = 14.dp, end = if (readOnly) 14.dp else 4.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                     ZIcon(ZIcons.Queue, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
@@ -407,20 +420,22 @@ fun QueuePanel(queue: List<QueueItem>, handle: SessionHandle, editingId: String?
                             Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
-                    var menu by remember { mutableStateOf(false) }
-                    Box {
-                        IconButton(onClick = { menu = true }) { ZIcon(ZIcons.More, "Queued message actions", Modifier.size(20.dp)) }
-                        ActionMenu(
-                            menu,
-                            { menu = false },
-                            listOfNotNull(
-                                MenuAction("Send now", ZIcons.Send) { scope.launch { runCatching { handle.deliverQueuedNow(item.id) } } },
-                                if (!editing && item.gate == null) MenuAction("Edit", ZIcons.Rename) { onEdit(item.id) } else null,
-                                if (i > 0) MenuAction("Move up", ZIcons.ChevronUp) { runCatching { handle.moveQueuedBy(item.id, -1) } } else null,
-                                if (i < queue.size - 1) MenuAction("Move down", ZIcons.ChevronDown) { runCatching { handle.moveQueuedBy(item.id, 1) } } else null,
-                                MenuAction("Remove", ZIcons.Delete, destructive = true) { scope.launch { runCatching { handle.removeQueued(item.id) } } },
-                            ),
-                        )
+                    if (!readOnly) {
+                        var menu by remember { mutableStateOf(false) }
+                        Box {
+                            IconButton(onClick = { menu = true }) { ZIcon(ZIcons.More, "Queued message actions", Modifier.size(20.dp)) }
+                            ActionMenu(
+                                menu,
+                                { menu = false },
+                                listOfNotNull(
+                                    MenuAction("Send now", ZIcons.Send) { scope.launch { runCatching { handle.deliverQueuedNow(item.id) } } },
+                                    if (!editing && item.gate == null) MenuAction("Edit", ZIcons.Rename) { onEdit(item.id) } else null,
+                                    if (i > 0) MenuAction("Move up", ZIcons.ChevronUp) { runCatching { handle.moveQueuedBy(item.id, -1) } } else null,
+                                    if (i < queue.size - 1) MenuAction("Move down", ZIcons.ChevronDown) { runCatching { handle.moveQueuedBy(item.id, 1) } } else null,
+                                    MenuAction("Remove", ZIcons.Delete, destructive = true) { scope.launch { runCatching { handle.removeQueued(item.id) } } },
+                                ),
+                            )
+                        }
                     }
                 }
             }

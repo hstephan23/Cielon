@@ -59,21 +59,29 @@ export type ChatComment = {
 	deleted_at: any?,
 }
 
+export type SubscriptionState = "idle" | "loading" | "ready" | "disconnected" | "failed" | "unavailable"
+
 export type SharesFeed = {
+	org_id: string?,
 	shares: { ShareSummary },
 	state: string,
+	error: string?,
 }
 
 export type PresenceFeed = {
+	org_id: string?,
 	chat_id: string?,
 	members: { PresenceMember },
 	state: string,
+	error: string?,
 }
 
 export type CommentsFeed = {
+	org_id: string?,
 	chat_id: string?,
 	comments: { ChatComment },
 	state: string,
+	error: string?,
 }
 
 export type ResolvedMember = {
@@ -95,6 +103,7 @@ export type ForkTarget = {
 	createWorktree: boolean?,
 	repo_url: string?,
 	repoUrl: string?,
+	scope: ("personal" | "org")?,
 }
 
 export type ForkChatParams = {
@@ -122,45 +131,109 @@ export type ForkChatResult = {
 
 local M = {}
 
+local function normalize_state(state: string?): string
+	if state == "offline" then
+		return "disconnected"
+	end
+	return state or "idle"
+end
+
+local function auth_org_get(): string?
+	local a = auth.account:get() :: any
+	return if type(a) == "table" then a.organization_id else nil
+end
+
+local function auth_org_peek(): string?
+	local a = auth.account:peek() :: any
+	return if type(a) == "table" then a.organization_id else nil
+end
+
 M.shares_now = ui.shared("multiplayer.shares", {
+	org_id = nil,
 	shares = {} :: { ShareSummary },
 	state = "idle",
+	error = nil,
 } :: SharesFeed)
 
 M.presence_now = ui.shared("multiplayer.presence", {
+	org_id = nil,
 	chat_id = nil,
 	members = {} :: { PresenceMember },
 	state = "idle",
+	error = nil,
 } :: PresenceFeed)
 
 M.comments_now = ui.shared("multiplayer.comments", {
+	org_id = nil,
 	chat_id = nil,
 	comments = {} :: { ChatComment },
 	state = "idle",
+	error = nil,
 } :: CommentsFeed)
 
+M.org_id = ui.computed(function(): string?
+	return M.shares_now:get().org_id
+end)
+
 M.shares = ui.computed(function(): { ShareSummary }
-	return M.shares_now:get().shares or {}
+	local feed = M.shares_now:get()
+	local active_org = auth_org_get()
+	if active_org and feed.org_id and feed.org_id ~= active_org then
+		return {}
+	end
+	local list = feed.shares or {}
+	if not active_org then
+		return list
+	end
+	local filtered: { ShareSummary } = {}
+	for _, share in list do
+		if not share.org_id or share.org_id == "" or share.org_id == active_org then
+			table.insert(filtered, share)
+		end
+	end
+	return filtered
 end)
 
 M.state = ui.computed(function(): string
-	return M.shares_now:get().state or "idle"
+	return normalize_state(M.shares_now:get().state)
+end)
+
+M.shares_error = ui.computed(function(): string?
+	return M.shares_now:get().error
 end)
 
 M.presence = ui.computed(function(): { PresenceMember }
-	return M.presence_now:get().members or {}
+	local feed = M.presence_now:get()
+	local active_org = auth_org_get()
+	if active_org and feed.org_id and feed.org_id ~= active_org then
+		return {}
+	end
+	return feed.members or {}
 end)
 
 M.presence_state = ui.computed(function(): string
-	return M.presence_now:get().state or "idle"
+	return normalize_state(M.presence_now:get().state)
+end)
+
+M.presence_error = ui.computed(function(): string?
+	return M.presence_now:get().error
 end)
 
 M.comments = ui.computed(function(): { ChatComment }
-	return M.comments_now:get().comments or {}
+	local feed = M.comments_now:get()
+	local active_org = auth_org_get()
+	if active_org and feed.org_id and feed.org_id ~= active_org then
+		return {}
+	end
+	return feed.comments or {}
 end)
 
 M.comments_state = ui.computed(function(): string
-	return M.comments_now:get().state or "idle"
+	return normalize_state(M.comments_now:get().state)
+end)
+
+M.comments_error = ui.computed(function(): string?
+	return M.comments_now:get().error
 end)
 
 local function find_share(list: { ShareSummary }?, chat_id: string?): ShareSummary?
@@ -181,7 +254,15 @@ end
 
 function M.peek_share_for(chat_id: string?): ShareSummary?
 	local feed = M.shares_now:peek()
-	return find_share(if feed then feed.shares else nil, chat_id)
+	local active_org = auth_org_peek()
+	if active_org and feed and feed.org_id and feed.org_id ~= active_org then
+		return nil
+	end
+	local share = find_share(if feed then feed.shares else nil, chat_id)
+	if share and active_org and share.org_id and share.org_id ~= "" and share.org_id ~= active_org then
+		return nil
+	end
+	return share
 end
 
 function M.role_for(chat_id: string?): ShareRole?
@@ -205,6 +286,10 @@ function M.presence_for(chat_id: string?): { PresenceMember }
 		return {}
 	end
 	local feed = M.presence_now:get()
+	local active_org = auth_org_get()
+	if active_org and feed.org_id and feed.org_id ~= active_org then
+		return {}
+	end
 	if feed.chat_id ~= chat_id then
 		return {}
 	end
@@ -226,6 +311,10 @@ function M.comments_for(chat_id: string?): { ChatComment }
 		return {}
 	end
 	local feed = M.comments_now:get()
+	local active_org = auth_org_get()
+	if active_org and feed.org_id and feed.org_id ~= active_org then
+		return {}
+	end
 	if feed.chat_id ~= chat_id then
 		return {}
 	end
@@ -370,6 +459,14 @@ end
 
 function M.fork_chat(params: ForkChatParams): any
 	return ui.call("multiplayer.fork_chat", params)
+end
+
+function M.retry_shares(): any
+	return ui.call("multiplayer.retry_shares", {})
+end
+
+function M.retry_active(): any
+	return ui.call("multiplayer.retry_active", {})
 end
 
 return M

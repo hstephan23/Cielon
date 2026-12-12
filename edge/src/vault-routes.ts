@@ -20,7 +20,9 @@ import type { Verified } from "./auth";
 import type { Env } from "./env";
 import { callDurableObjectRpc } from "./forward";
 import { json, readJsonBody } from "./http";
-import { cloudAccountName } from "./cloud/policy";
+import { cloudAccountName, isOrgCloudDevice, orgCloudAccountName } from "./cloud/policy";
+import { verifyOrgMemberAccess } from "./org-access";
+import { featureDisabledResponse, orgFeatures } from "./org-features";
 
 const ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 const KEY_RE = /^[A-Za-z0-9_-]{1,128}$/;
@@ -84,6 +86,31 @@ export const understoodProviders = (request: Request): ReadonlySet<string> => {
   );
 };
 
+const decorateOrgStatus = <T>(
+  result: VaultResult<T>,
+  ctx: { readonly allowLocalVaultLeases: boolean; readonly isAdmin: boolean } | undefined
+): VaultResult<T> => {
+  if (
+    !ctx ||
+    !result.ok ||
+    !isObject(result.value) ||
+    result.value.available !== true ||
+    !Array.isArray(result.value.devices) ||
+    !Array.isArray(result.value.connections)
+  ) {
+    return result;
+  }
+  return {
+    ok: true,
+    value: {
+      ...result.value,
+      scope: "org",
+      allowLocalVaultLeases: ctx.allowLocalVaultLeases,
+      isAdmin: ctx.isAdmin
+    } as unknown as T
+  };
+};
+
 const forClient = <T>(result: VaultResult<T>, understood: ReadonlySet<string>): VaultResult<T> => {
   if (
     !result.ok ||
@@ -109,27 +136,66 @@ export const vaultResponse = <T>(result: VaultResult<T>): Response => {
 
 export const handleVaultRoute = async (
   request: Request,
-  env: Pick<Env, "VAULT" | "CLOUD_ACCOUNTS">,
+  env: Env,
   auth: Verified,
   url: URL
 ): Promise<Response | undefined> => {
   const parts = url.pathname.split("/").filter(Boolean);
   if (parts[0] !== "vault") return undefined;
-  const orgId = parts[1];
+
+  const isOrgRoute = parts[1] === "org" && parts.length >= 3;
+  const orgId = isOrgRoute ? parts[2] : parts[1];
   if (!orgId || !ID_RE.test(orgId)) return json({ error: "not_found" }, 404);
-  if (auth.orgId !== orgId) return json({ error: "forbidden", message: "Wrong organization." }, 403);
+  const rest = isOrgRoute ? parts.slice(3) : parts.slice(2);
+  const method = request.method;
+
+  let caller: VaultCaller;
+  let orgContext: { readonly allowLocalVaultLeases: boolean; readonly isAdmin: boolean } | undefined;
+
+  if (isOrgRoute) {
+    if (auth.kind === "runner" && !isOrgCloudDevice(auth.deviceId)) {
+      return json({ error: "forbidden", message: "Personal Cloud runners cannot access organization vault." }, 403);
+    }
+    const perm = orgVaultRoutePolicy(method, rest, auth.kind);
+    const access = await verifyOrgMemberAccess(env, auth, orgId, perm.requireAdmin, perm.allowRunner);
+    if (access.denied) return access.denied;
+    if (isOrgVaultFeatureGatedWrite(method, rest) && !orgFeatures(env, { userId: auth.userId, orgId }).orgCloud) {
+      return featureDisabledResponse("orgCloud");
+    }
+    if (perm.localLease && !access.policies.allowLocalVaultLeases) {
+      return json(
+        {
+          error: "local_vault_leases_disabled",
+          message: "Local laptop credential leases are disabled by organization policy."
+        },
+        403
+      );
+    }
+    orgContext = {
+      allowLocalVaultLeases: access.policies.allowLocalVaultLeases,
+      isAdmin: access.isAdmin
+    };
+    caller = {
+      userId: auth.userId,
+      orgId,
+      kind: auth.kind,
+      scope: "org",
+      ...(auth.deviceId ? { deviceId: auth.deviceId } : {})
+    };
+  } else {
+    if (auth.orgId !== orgId) return json({ error: "forbidden", message: "Wrong organization." }, 403);
+    caller = {
+      userId: auth.userId,
+      orgId,
+      kind: auth.kind,
+      ...(auth.deviceId ? { deviceId: auth.deviceId } : {})
+    };
+  }
+
   const vault = env.VAULT;
   if (!vault) {
     return json({ error: "unavailable", message: "The credential vault is not configured." }, 503);
   }
-  const caller: VaultCaller = {
-    userId: auth.userId,
-    orgId,
-    kind: auth.kind,
-    ...(auth.deviceId ? { deviceId: auth.deviceId } : {})
-  };
-  const method = request.method;
-  const rest = parts.slice(2);
 
   const body = async (): Promise<Record<string, unknown> | Response> => {
     const parsed = await readJsonBody(request, MAX_BODY_BYTES);
@@ -140,7 +206,7 @@ export const handleVaultRoute = async (
   const understood = understoodProviders(request);
   const call = async <T>(run: () => Promise<VaultResult<T>>): Promise<Response> => {
     try {
-      return vaultResponse(forClient(await run(), understood));
+      return vaultResponse(forClient(decorateOrgStatus(await run(), orgContext), understood));
     } catch (e) {
       console.error("vault rpc failed", String(e));
       return json({ error: "unavailable", message: "The credential vault is unavailable." }, 503);
@@ -215,12 +281,22 @@ export const handleVaultRoute = async (
     const b = await body();
     if (b instanceof Response) return b;
     const { deviceId, kind, publicKey } = b;
-    if (typeof deviceId !== "string" || !ID_RE.test(deviceId) || deviceId.startsWith("cloud-")) {
+    if (
+      typeof deviceId !== "string" ||
+      !ID_RE.test(deviceId) ||
+      deviceId.startsWith("cloud-") ||
+      deviceId.startsWith("org-cloud-")
+    ) {
       return bad("Bad deviceId.");
     }
     if (kind !== "laptop") return bad("Only laptop devices enroll here.");
     if (typeof publicKey !== "string" || !KEY_RE.test(publicKey)) return bad("Bad publicKey.");
-    const req: EnrollDeviceRequest = { deviceId, kind, publicKey };
+    const req: EnrollDeviceRequest = {
+      deviceId,
+      kind,
+      publicKey,
+      ...(isOrgRoute ? { ownerUserId: auth.userId } : {})
+    };
     return call(() => vault.enrollDevice(caller, req));
   }
 
@@ -235,6 +311,9 @@ export const handleVaultRoute = async (
     if (b instanceof Response) return b;
     if (typeof b.disabled !== "boolean") return bad("Expected {disabled: boolean}.");
     const disabled = b.disabled;
+    if (isOrgRoute && !disabled && !orgFeatures(env, { userId: auth.userId, orgId }).orgCloud) {
+      return featureDisabledResponse("orgCloud");
+    }
     return call(() => vault.setDisabled(caller, disabled));
   }
 
@@ -254,22 +333,22 @@ export const handleVaultRoute = async (
     }
     let inheritFrom: string | undefined;
     if (auth.kind === "runner" && provider === "github") {
-      const cloudAccounts = env.CLOUD_ACCOUNTS;
       const cloudOrgId = auth.orgId;
       const owner = { orgId: cloudOrgId ?? "", userId: auth.userId };
       const getCloudStub = () =>
-        cloudAccounts!.get(cloudAccounts!.idFromName(cloudAccountName(cloudOrgId!, auth.userId)));
-      const own =
-        cloudAccounts && cloudOrgId
-          ? await callDurableObjectRpc(getCloudStub, (s) => s.repoOfDevice(owner, deviceId), { safeToRetry: true })
-          : undefined;
+        isOrgRoute
+          ? env.ORG_CLOUD_ACCOUNTS!.get(env.ORG_CLOUD_ACCOUNTS!.idFromName(orgCloudAccountName(cloudOrgId!)))
+          : env.CLOUD_ACCOUNTS!.get(env.CLOUD_ACCOUNTS!.idFromName(cloudAccountName(cloudOrgId!, auth.userId)));
+      const hasCloudBinding = Boolean(cloudOrgId && (isOrgRoute ? env.ORG_CLOUD_ACCOUNTS : env.CLOUD_ACCOUNTS));
+      const own = hasCloudBinding
+        ? await callDurableObjectRpc(getCloudStub, (s) => s.repoOfDevice(owner, deviceId), { safeToRetry: true })
+        : undefined;
       if (!own || typeof repo !== "string" || repo.toLowerCase() !== own.toLowerCase()) {
         return json({ error: "forbidden", message: "A Cloud machine may only get GitHub access to its own chat's repository." }, 403);
       }
-      inheritFrom =
-        cloudAccounts && cloudOrgId
-          ? await callDurableObjectRpc(getCloudStub, (s) => s.parentDeviceOf(owner, deviceId), { safeToRetry: true })
-          : undefined;
+      inheritFrom = hasCloudBinding
+        ? await callDurableObjectRpc(getCloudStub, (s) => s.parentDeviceOf(owner, deviceId), { safeToRetry: true })
+        : undefined;
     }
     const req: GrantRequest = {
       ...(b.supportsClaudeBaseUrl === true ? { supportsClaudeBaseUrl: true } : {}),
@@ -482,4 +561,85 @@ export const handleVaultRoute = async (
   }
 
   return json({ error: "not_found" }, 404);
+};
+
+const isOrgVaultFeatureGatedWrite = (method: string, rest: readonly string[]): boolean => {
+  if (rest[0] === "credentials" && rest.length === 2 && (method === "PUT" || method === "PATCH")) {
+    return true;
+  }
+  if (
+    rest[0] === "accounts" &&
+    ((rest.length === 3 && rest[2] === "active" && method === "POST") ||
+      (rest.length === 3 && method === "PATCH"))
+  ) {
+    return true;
+  }
+  if (rest[0] === "devices" && rest[1] === "enroll" && rest.length === 2 && method === "POST") {
+    return true;
+  }
+  if ((rest[0] === "grant" || rest[0] === "grants") && rest.length === 1 && method === "POST") {
+    return true;
+  }
+  if (rest[0] === "github" && rest[1] === "device" && method === "POST") {
+    return true;
+  }
+  if (
+    rest[0] === "connections" &&
+    ((rest.length === 2 && (rest[1] === "grant" || rest[1] === "grants") && method === "POST") ||
+      (rest.length === 2 && (method === "PUT" || method === "PATCH")))
+  ) {
+    return true;
+  }
+  return false;
+};
+
+const orgVaultRoutePolicy = (
+  method: string,
+  rest: readonly string[],
+  callerKind: "user" | "runner"
+): { readonly requireAdmin: boolean; readonly allowRunner: boolean; readonly localLease: boolean } => {
+  if (rest[0] === "credentials" && rest.length === 2 && (method === "PUT" || method === "PATCH" || method === "DELETE")) {
+    return { requireAdmin: true, allowRunner: false, localLease: false };
+  }
+  if (rest[0] === "accounts") {
+    if (
+      (rest.length === 3 && rest[2] === "active" && method === "POST") ||
+      (rest.length === 3 && (method === "PATCH" || method === "DELETE"))
+    ) {
+      return { requireAdmin: true, allowRunner: false, localLease: false };
+    }
+    return { requireAdmin: false, allowRunner: false, localLease: false };
+  }
+  if (rest[0] === "devices") {
+    if (rest[1] === "enroll" && rest.length === 2 && method === "POST") {
+      return { requireAdmin: false, allowRunner: false, localLease: true };
+    }
+    if (rest[2] === "revoke" && rest.length === 3 && method === "POST") {
+      return { requireAdmin: true, allowRunner: false, localLease: false };
+    }
+  }
+  if (rest[0] === "disable" && rest.length === 1 && method === "POST") {
+    return { requireAdmin: true, allowRunner: false, localLease: false };
+  }
+  if ((rest[0] === "grant" || rest[0] === "grants") && rest.length === 1 && method === "POST") {
+    return { requireAdmin: false, allowRunner: true, localLease: callerKind === "user" };
+  }
+  if (rest[0] === "github" && rest[1] === "device" && method === "POST") {
+    return { requireAdmin: true, allowRunner: false, localLease: false };
+  }
+  if (rest[0] === "connections") {
+    if (rest.length === 1 && method === "GET") {
+      return { requireAdmin: false, allowRunner: true, localLease: false };
+    }
+    if (rest.length === 2 && (rest[1] === "grant" || rest[1] === "grants") && method === "POST") {
+      return { requireAdmin: false, allowRunner: true, localLease: callerKind === "user" };
+    }
+    if (
+      (rest.length === 2 && (method === "PUT" || method === "PATCH" || method === "DELETE")) ||
+      (rest.length === 3 && rest[2] === "disconnect" && method === "POST")
+    ) {
+      return { requireAdmin: true, allowRunner: false, localLease: false };
+    }
+  }
+  return { requireAdmin: false, allowRunner: false, localLease: false };
 };

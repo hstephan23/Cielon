@@ -481,6 +481,10 @@ impl VaultDeviceSigner {
         matches!(self, Self::Laptop(_))
     }
 
+    pub fn is_org_cloud(&self) -> bool {
+        matches!(self, Self::Runner(id) if id.is_org_cloud())
+    }
+
     pub fn next_ts(&self) -> i64 {
         match self {
             Self::Runner(id) => id.next_ts(),
@@ -676,8 +680,20 @@ impl VaultClient {
         !self.signer.is_laptop()
     }
 
+    fn grant_principal(&self) -> &str {
+        if self.signer.is_org_cloud() {
+            &self.org_id
+        } else {
+            &self.user_id
+        }
+    }
+
     fn base_url(&self) -> String {
-        format!("{}/vault/{}", self.edge_url, self.org_id)
+        if self.signer.is_org_cloud() {
+            format!("{}/vault/org/{}", self.edge_url, self.org_id)
+        } else {
+            format!("{}/vault/{}", self.edge_url, self.org_id)
+        }
     }
 
     async fn bearer(&self) -> Result<String, VaultClientError> {
@@ -971,7 +987,7 @@ impl VaultClient {
         let resp = {
             let _in_order = self.lock_signing_order().await;
             let subject = format!("conn:{full_id}");
-            let (ts, sig) = self.signer.sign_grant(&self.user_id, &subject)?;
+            let (ts, sig) = self.signer.sign_grant(self.grant_principal(), &subject)?;
             let body = ConnectionGrantBody {
                 id: full_id.to_owned(),
                 device_id: self.signer.device_id().to_owned(),
@@ -1107,7 +1123,7 @@ impl VaultClient {
         let resp = {
             let _in_order = self.lock_signing_order().await;
             let subject = format!("conns:{}", sorted_full_ids.join(","));
-            let (ts, sig) = self.signer.sign_grant(&self.user_id, &subject)?;
+            let (ts, sig) = self.signer.sign_grant(self.grant_principal(), &subject)?;
             let body = ConnectionGrantManyBody {
                 ids: sorted_full_ids.to_vec(),
                 device_id: self.signer.device_id().to_owned(),
@@ -1387,6 +1403,145 @@ mod tests {
         assert_eq!(linear.generation, 5);
         assert_eq!(state.single_grants.load(Ordering::SeqCst), 1);
 
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn org_cloud_runner_routes_mcp_vault_and_signs_with_org_id() {
+        use ring::signature::{ED25519, UnparsedPublicKey};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let seen: Arc<Mutex<Vec<(String, serde_json::Value)>>> = Arc::default();
+        let seen_srv = seen.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let seen_srv = seen_srv.clone();
+                tokio::spawn(async move {
+                    let mut raw = Vec::new();
+                    let mut buf = [0u8; 4096];
+                    let header_end = loop {
+                        let n = sock.read(&mut buf).await.unwrap_or(0);
+                        if n == 0 {
+                            return;
+                        }
+                        raw.extend_from_slice(&buf[..n]);
+                        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                            break pos + 4;
+                        }
+                    };
+                    let head = String::from_utf8_lossy(&raw[..header_end]).into_owned();
+                    let path = head
+                        .lines()
+                        .next()
+                        .unwrap_or("")
+                        .split_whitespace()
+                        .nth(1)
+                        .unwrap_or("/")
+                        .to_owned();
+                    let len = head
+                        .lines()
+                        .find_map(|l| {
+                            let (k, v) = l.split_once(':')?;
+                            k.trim().eq_ignore_ascii_case("content-length").then(|| v.trim().parse().ok()).flatten()
+                        })
+                        .unwrap_or(0);
+                    while raw.len() < header_end + len {
+                        let n = sock.read(&mut buf).await.unwrap_or(0);
+                        if n == 0 {
+                            break;
+                        }
+                        raw.extend_from_slice(&buf[..n]);
+                    }
+                    let body: serde_json::Value =
+                        serde_json::from_slice(&raw[header_end..header_end + len])
+                            .unwrap_or(serde_json::Value::Null);
+                    lock(&seen_srv).push((path.clone(), body.clone()));
+                    let reply = if path == "/vault/org/org-1/connections/grant" {
+                        serde_json::json!({
+                            "id": body["id"],
+                            "kind": "mcp",
+                            "url": "https://linear.example/mcp",
+                            "transport": "http",
+                            "authKind": "oauth",
+                            "headers": { "Authorization": "Bearer org-tok" },
+                            "expiresAt": now_ms() + 3_600_000,
+                            "generation": 1
+                        })
+                    } else if path == "/vault/org/org-1/connections/grants" {
+                        serde_json::json!({
+                            "grants": [{
+                                "id": "mcp:slack",
+                                "kind": "mcp",
+                                "url": "https://slack.example/mcp",
+                                "transport": "http",
+                                "authKind": "oauth",
+                                "headers": { "Authorization": "Bearer org-slack" },
+                                "expiresAt": now_ms() + 3_600_000,
+                                "generation": 1
+                            }],
+                            "missing": []
+                        })
+                    } else {
+                        serde_json::json!({ "error": "not_found" })
+                    };
+                    let payload = reply.to_string();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        payload.len(),
+                        payload
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                    let _ = sock.shutdown().await;
+                });
+            }
+        });
+
+        let identity = Arc::new(RunnerIdentity::generate_for_test(
+            "org-1",
+            "user-1",
+            "org-cloud-mcp-1",
+            &format!("http://{addr}"),
+        ));
+        let client = VaultClient::new(
+            format!("http://{addr}"),
+            "org-1",
+            "user-1",
+            Arc::new(zeron_rpc::StaticToken("runner-tok".into())),
+            VaultDeviceSigner::Runner(identity.clone()),
+            reqwest::Client::new(),
+        );
+
+        let single = client.grant_connection("linear", false).await.unwrap();
+        assert_eq!(single.headers["Authorization"], "Bearer org-tok");
+        let many = client.grant_connections(&["slack".into()]).await.unwrap();
+        assert_eq!(many.grants.len(), 1);
+
+        let reqs = lock(&seen).clone();
+        assert_eq!(reqs.len(), 2);
+        assert_eq!(reqs[0].0, "/vault/org/org-1/connections/grant");
+        assert_eq!(reqs[1].0, "/vault/org/org-1/connections/grants");
+
+        let key = ring::signature::UnparsedPublicKey::new(
+            &ED25519,
+            B64URL.decode(identity.public_key()).unwrap(),
+        );
+        for (subject, body) in [
+            ("conn:mcp:linear", &reqs[0].1),
+            ("conns:mcp:slack", &reqs[1].1),
+        ] {
+            let ts = body["ts"].as_i64().unwrap();
+            let sig = B64URL.decode(body["sig"].as_str().unwrap()).unwrap();
+            let msg = vault_grant_message("org-1", "org-cloud-mcp-1", subject, ts);
+            key.verify(msg.as_bytes(), &sig)
+                .expect("org-cloud runner signs MCP connection grant with org_id");
+            let wrong_msg = vault_grant_message("user-1", "org-cloud-mcp-1", subject, ts);
+            assert!(UnparsedPublicKey::verify(&key, wrong_msg.as_bytes(), &sig).is_err());
+        }
         server.abort();
     }
 }

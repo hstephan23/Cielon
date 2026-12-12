@@ -6,6 +6,7 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
         case session(String)
         case header(String)
         case more(String)
+        case notice(String)
     }
 
     let app: AppModel
@@ -14,6 +15,7 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
     private(set) var sessions: [String: SessionRowVM] = [:]
     private(set) var folders: [String: FolderRowVM] = [:]
     private var headers: [String: String] = [:]
+    private var notices: [String: String] = [:]
     private var token: AnyObject?
     var reorderable = false
     var archivedRows = false
@@ -61,7 +63,7 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
 
         let sessionReg = UICollectionView.CellRegistration<SessionCell, String> { [weak self] cell, path, id in
             guard let self, let vm = self.sessions[id] else { return }
-            cell.configure(vm)
+            cell.configure(vm, currentUserId: self.app.currentUserId)
             cell.isCurrent = id == self.currentChatId
             cell.accessories = self.reorderable ? [.reorder(displayed: .whenEditing)] : []
         }
@@ -97,6 +99,18 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
             guard let state = self?.headerStates[id] else { return }
             cell.configure(state)
         }
+        let noticeReg = UICollectionView.CellRegistration<UICollectionViewListCell, String> { [weak self] cell, _, id in
+            var c = UIListContentConfiguration.cell()
+            c.text = self?.notices[id]
+            c.textProperties.font = Fonts.ui(.sans, TypeScale.size(13.5))
+            c.textProperties.color = Palette.tertiary
+            c.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 6, leading: 20, bottom: 10, trailing: 20)
+            cell.contentConfiguration = c
+            var bg = UIBackgroundConfiguration.clear()
+            bg.backgroundColor = .clear
+            cell.backgroundConfiguration = bg
+            cell.accessibilityIdentifier = "section-notice-\(id)"
+        }
         dataSource = UICollectionViewDiffableDataSource(collectionView: collectionView) { [weak self] cv, path, item in
             switch item {
             case let .session(id): cv.dequeueConfiguredReusableCell(using: sessionReg, for: path, item: id)
@@ -104,6 +118,7 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
             case let .header(id) where self?.collapsible == true: cv.dequeueConfiguredReusableCell(using: sectionReg, for: path, item: id)
             case let .header(id): cv.dequeueConfiguredReusableCell(using: headerReg, for: path, item: id)
             case let .more(id): cv.dequeueConfiguredReusableCell(using: moreReg, for: path, item: id)
+            case let .notice(id): cv.dequeueConfiguredReusableCell(using: noticeReg, for: path, item: id)
             }
         }
         token = app.observe { [weak self] in self?.reload(animated: true) }
@@ -125,11 +140,16 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
 
     func buildSections() -> [(id: String, header: String?, folders: [FolderRowVM], sessions: [SessionRowVM])] { [] }
 
+    func sectionStatus(_ id: String) -> (text: String, kind: StatusGlyph.Kind, color: UIColor)? { nil }
+
+    func emptySectionNotice(_ id: String) -> String? { nil }
+
     func reload(animated: Bool) {
         let sections = buildSections()
         var snapshot = NSDiffableDataSourceSnapshot<String, Item>()
         var nextSessions: [String: SessionRowVM] = [:]
         var nextFolders: [String: FolderRowVM] = [:]
+        var nextNotices: [String: String] = [:]
         var changed: [Item] = []
         for s in sections {
             snapshot.appendSections([s.id])
@@ -138,12 +158,18 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
                 headers[s.id] = header
                 items.append(.header(s.id))
                 if collapsible {
+                    let feedStatus = sectionStatus(s.id)
+                    let live: StatusGlyph.Kind? = feedStatus?.kind
+                        ?? (s.sessions.contains { $0.status == .working } ? .spinner
+                            : s.sessions.contains { $0.status == .awaiting } ? .dot(StatusTone.input) : nil)
                     let state = SectionHeaderCell.State(
                         id: s.id,
                         title: header,
                         count: s.sessions.count,
                         collapsed: isCollapsed(s.id),
-                        live: s.sessions.contains { $0.status == .working } ? .spinner : s.sessions.contains { $0.status == .awaiting } ? .dot(StatusTone.input) : nil
+                        live: live,
+                        statusText: feedStatus?.text,
+                        statusColor: feedStatus?.color
                     )
                     if let old = headerStates[s.id], old != state { changed.append(.header(s.id)) }
                     headerStates[s.id] = state
@@ -163,6 +189,11 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
                 nextSessions[r.id] = r
                 items.append(.session(r.id))
             }
+            if s.folders.isEmpty, s.sessions.isEmpty, let notice = emptySectionNotice(s.id) {
+                if notices[s.id] != nil, notices[s.id] != notice { changed.append(.notice(s.id)) }
+                nextNotices[s.id] = notice
+                items.append(.notice(s.id))
+            }
             if moreCount(s.id) > 0 {
                 items.append(.more(s.id))
                 changed.append(.more(s.id))
@@ -171,6 +202,7 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
         }
         sessions = nextSessions
         folders = nextFolders
+        notices = nextNotices
         let present = Set(snapshot.itemIdentifiers)
         snapshot.reconfigureItems(changed.filter { present.contains($0) })
         dataSource.apply(snapshot, animatingDifferences: animated && view.window != nil)
@@ -199,8 +231,11 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
     }
 
     func collectionView(_ collectionView: UICollectionView, shouldSelectItemAt indexPath: IndexPath) -> Bool {
-        if case .header = dataSource.itemIdentifier(for: indexPath) { return collapsible }
-        return true
+        switch dataSource.itemIdentifier(for: indexPath) {
+        case .header: return collapsible
+        case .notice: return false
+        default: return true
+        }
     }
 
     func toggleSection(_ id: String) {
@@ -259,8 +294,12 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
         return path.section < sections.count && sections[path.section] == ActivityList.Section.archived
     }
 
+    private func isSharedOnlyRow(_ id: String) -> Bool {
+        sessions[id]?.shared != nil && app.row(id) == nil
+    }
+
     private func leadingSwipe(_ path: IndexPath) -> UISwipeActionsConfiguration? {
-        guard !isArchivedRow(path), let id = sessionId(path), let vm = sessions[id] else { return nil }
+        guard !isArchivedRow(path), let id = sessionId(path), let vm = sessions[id], !isSharedOnlyRow(id) else { return nil }
         let pin = UIContextualAction(style: .normal, title: vm.pinned ? "Unpin" : "Pin") { [weak self] _, _, done in
             self?.app.setPinned(id, !vm.pinned)
             done(true)
@@ -271,7 +310,7 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
     }
 
     private func trailingSwipe(_ path: IndexPath) -> UISwipeActionsConfiguration? {
-        guard let id = sessionId(path) else { return nil }
+        guard let id = sessionId(path), !isSharedOnlyRow(id) else { return nil }
         if isArchivedRow(path) {
             let restore = UIContextualAction(style: .normal, title: "Unarchive") { [weak self] _, _, done in
                 self?.app.unarchive(id)
@@ -320,6 +359,18 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
             return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in menu }
         }
         guard let path = indexPaths.first, let id = sessionId(path), let vm = sessions[id] else { return nil }
+        if isSharedOnlyRow(id) {
+            return UIContextMenuConfiguration(identifier: id as NSString, previewProvider: nil) { [weak self] _ in
+                guard let self else { return nil }
+                var actions: [UIAction] = [
+                    UIAction(title: "Open", image: UIImage(systemName: "arrow.up.right")) { _ in self.openSession(id) },
+                ]
+                if self.app.orgFeatures.driving {
+                    actions.append(UIAction(title: "Fork Session…", image: UIImage(systemName: "arrow.triangle.branch")) { _ in self.presentForkSheet(id) })
+                }
+                return UIMenu(children: actions)
+            }
+        }
         let archivedRow = isArchivedRow(path)
         return UIContextMenuConfiguration(identifier: id as NSString, previewProvider: nil) { [weak self] _ in
             guard let self else { return nil }
@@ -424,6 +475,18 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
             if !name.isEmpty { done(name) }
         })
         present(alert, animated: true)
+    }
+
+    private func presentForkSheet(_ id: String) {
+        let sheet = ForkSheetViewController(app: app, sourceChatId: id) { [weak self] newChatId in
+            self?.openSession(newChatId)
+        }
+        let nav = UINavigationController(rootViewController: sheet)
+        if let presentation = nav.sheetPresentationController {
+            presentation.detents = [.medium(), .large()]
+            presentation.prefersGrabberVisible = true
+        }
+        present(nav, animated: true)
     }
 
     private func rename(_ id: String) {
@@ -579,8 +642,17 @@ class SessionsViewController: SessionListController {
         }
         if app.activityOn { return activitySections() }
         var out: [(id: String, header: String?, folders: [FolderRowVM], sessions: [SessionRowVM])] = []
+        let sharedSection = sharedSectionEntry()
+        var insertedShared = false
         for f in app.frontPage.folders {
             out.append((f.id, f.name, [], app.sessions(inFolder: f.id)))
+            if f.id == "pinned", let sharedSection {
+                out.append(sharedSection)
+                insertedShared = true
+            }
+        }
+        if !insertedShared, let sharedSection {
+            out.insert(sharedSection, at: 0)
         }
         if app.groupByProject {
             for g in app.frontPage.projectGroups {
@@ -592,12 +664,36 @@ class SessionsViewController: SessionListController {
         return out
     }
 
+    private func sharedSectionEntry() -> (id: String, header: String?, folders: [FolderRowVM], sessions: [SessionRowVM])? {
+        let items = app.sharedChats.map(AppModel.sharedVM)
+        guard !items.isEmpty || (app.orgFeatures.multiplayer && MultiplayerFormat.feedStateDescription(app.sharedFeedState) != nil) else { return nil }
+        return ("shared", "Shared", [], items)
+    }
+
+    override func sectionStatus(_ id: String) -> (text: String, kind: StatusGlyph.Kind, color: UIColor)? {
+        guard id == "shared" else { return nil }
+        return MultiplayerFormat.feedStateDescription(app.sharedFeedState)
+    }
+
+    override func emptySectionNotice(_ id: String) -> String? {
+        guard id == "shared" else { return nil }
+        switch app.sharedFeedState {
+        case .loading: return "Loading shared sessions…"
+        case .disconnected: return "Shared sessions offline — reconnecting"
+        case .failed: return "Couldn't load shared sessions"
+        case .ready, .unknown: return nil
+        }
+    }
+
     private func activitySections() -> [(id: String, header: String?, folders: [FolderRowVM], sessions: [SessionRowVM])] {
         var out: [(id: String, header: String?, folders: [FolderRowVM], sessions: [SessionRowVM])] = []
         let now = Date()
         let pinned = app.sessions(inFolder: "pinned")
         if !pinned.isEmpty {
             out.append(("pinned", "Pinned", [], pinned.map { ActivityList.decorate($0, now: now) }))
+        }
+        if let sharedSection = sharedSectionEntry() {
+            out.append(sharedSection)
         }
         var rows = app.frontPage.sessions
         for f in app.frontPage.folders where f.id != "pinned" {
@@ -648,7 +744,7 @@ class SessionsViewController: SessionListController {
     }
 
     override func headerMenu(_ id: String) -> UIMenu? {
-        if id == "recent" || id.hasPrefix(ActivityList.Section.list) { return nil }
+        if id == "recent" || id == "shared" || id.hasPrefix(ActivityList.Section.list) { return nil }
         guard let folder = app.frontPage.folders.first(where: { $0.id == id }) else { return nil }
         let open = UIAction(title: "Open", image: UIImage(systemName: "arrow.up.right")) { [weak self] _ in self?.openFolder(id) }
         if id == "pinned" {
@@ -712,13 +808,15 @@ class SessionsViewController: SessionListController {
                     UIAction(title: "Collapse All", image: UIImage(systemName: "rectangle.compress.vertical")) { [weak self] _ in
                         guard let self else { return }
                         if self.app.activityOn {
-                            let ids = ["pinned", ActivityList.Section.list] + Array(ActivityList.Section.shelves)
+                            var ids = ["pinned", ActivityList.Section.list] + Array(ActivityList.Section.shelves)
+                            if self.sharedSectionEntry() != nil { ids.append("shared") }
                             for id in ids where !self.isCollapsed(id) { self.setCollapsed(id, true) }
                             UISelectionFeedbackGenerator().selectionChanged()
                             self.reload(animated: true)
                             return
                         }
                         var ids = self.app.frontPage.folders.map(\.id)
+                        if self.sharedSectionEntry() != nil { ids.append("shared") }
                         if self.app.groupByProject { ids += self.app.frontPage.projectGroups.map(\.id) }
                         for id in ids where !self.isCollapsed(id) { self.toggleSection(id) }
                     },

@@ -73,9 +73,14 @@ final class AppModel {
     private(set) var client: CoreClient?
     private(set) var frontPage = FrontPage()
     private(set) var archived: [SessionRowVM] = []
+    private(set) var sharedChats: [SharedChatItem] = []
+    private(set) var sharedFeedState: SubscriptionState = .unknown
+    private(set) var orgPolicies: OrgPolicies = .defaultPolicies
+    private(set) var orgFeatures: OrgFeatures = .defaultFeatures
     private(set) var connectivity: Connectivity?
     private(set) var live = LiveCounts()
     private var rows: [String: SessionRow] = [:]
+    private var sharedById: [String: SharedChatItem] = [:]
     private var rawProjects: [ProjectView] = []
     private var lastHosts: [HostOption] = []
     private var workspaceRevision: UInt64 = 0
@@ -118,6 +123,11 @@ final class AppModel {
 
     var isSignedIn: Bool { client != nil }
     var isDemo: Bool { client?.isDemo() ?? false }
+    var currentUserId: String? { client?.userId() }
+
+    func sharedChat(_ id: String) -> SharedChatItem? {
+        sharedById[id]
+    }
 
     init() {
         path.pathUpdateHandler = { [weak self] p in
@@ -288,6 +298,11 @@ final class AppModel {
         forgetOnSignOut = false
         frontPage = FrontPage()
         archived = []
+        sharedChats = []
+        sharedById = [:]
+        sharedFeedState = .unknown
+        orgPolicies = .defaultPolicies
+        orgFeatures = .defaultFeatures
         rows = [:]
         rawProjects = []
         lastHosts = []
@@ -435,6 +450,11 @@ final class AppModel {
             for r in p.sessions where all[r.id] == nil { all[r.id] = r }
         }
         let archivedVMs = ws.archived.map(vm)
+        let nextShared = client.sharedChats().sorted { $0.lastActivityAt > $1.lastActivityAt }
+        let nextFeedState = client.sharedFeedState()
+        let nextPolicies = client.orgPolicies()
+        let nextFeatures = client.orgFeatures()
+        let nextSharedById = Dictionary(nextShared.map { ($0.chatId, $0) }, uniquingKeysWith: { a, _ in a })
         var counts = LiveCounts()
         var seen = Set<String>()
         for row in page.sessions + page.sectionSessions.values.flatMap({ $0 }) where seen.insert(row.id).inserted {
@@ -444,12 +464,21 @@ final class AppModel {
         let rowsChanged = all.count != rows.count || all.contains { rows[$0.key]?.revision != $0.value.revision }
         rows = all
         let hosts = hostOptions
-        let changed = rowsChanged || page != frontPage || archivedVMs != archived || counts != live || hosts != lastHosts
+        let sharedChanged = nextShared != sharedChats
+            || nextFeedState != sharedFeedState
+            || nextPolicies != orgPolicies
+            || nextFeatures != orgFeatures
+        let changed = rowsChanged || page != frontPage || archivedVMs != archived || counts != live || hosts != lastHosts || sharedChanged
         lastHosts = hosts
         live = counts
         if !freshSideChats.isEmpty { sweepFreshSideChats() }
         frontPage = page
         archived = archivedVMs
+        sharedChats = nextShared
+        sharedById = nextSharedById
+        sharedFeedState = nextFeedState
+        orgPolicies = nextPolicies
+        orgFeatures = nextFeatures
         if changed { observers.values.forEach { $0() } }
         workspaceObservers.values.forEach { $0() }
         sweepIdle(pinsReady: ws.pinsReady)
@@ -556,7 +585,41 @@ final class AppModel {
     }
 
     func session(_ id: String) -> SessionRowVM? {
-        rows[id].map(Self.vm) ?? client?.sessionRow(chatId: id).map(Self.vm)
+        rows[id].map(Self.vm) ?? client?.sessionRow(chatId: id).map(Self.vm) ?? sharedById[id].map(Self.sharedVM)
+    }
+
+    static func sharedVM(_ item: SharedChatItem) -> SessionRowVM {
+        let projectName = item.githubRepo ?? item.repoId ?? item.hostDeviceName ?? MultiplayerFormat.hostKindLabel(item.hostKind)
+        let hasProject = item.githubRepo != nil || item.repoId != nil
+        let colorKey = item.spaceId ?? item.githubRepo ?? item.chatId
+        return SessionRowVM(
+            id: item.chatId,
+            title: item.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Shared session" : item.title,
+            projectName: projectName,
+            hasProject: hasProject,
+            colorIndex: Int(projectColorIndex(spacePath: colorKey)),
+            harness: nil,
+            branch: item.branch,
+            pr: nil,
+            prNumber: nil,
+            status: .idle,
+            timeLabel: MultiplayerFormat.compactRelativeTime(ms: item.lastActivityAt),
+            unseen: false,
+            pinned: false,
+            sendFailed: false,
+            lastActivity: Date(timeIntervalSince1970: TimeInterval(item.lastActivityAt) / 1000),
+            shared: SessionRowVM.SharedMeta(
+                ownerUserId: item.ownerUserId,
+                ownerName: item.ownerName,
+                hostDeviceName: item.hostDeviceName,
+                hostKind: item.hostKind,
+                role: item.role,
+                orgRole: item.orgRole,
+                frozen: item.frozen,
+                readOnly: item.readOnly,
+                memberCount: item.memberCount
+            )
+        )
     }
 
     func row(_ id: String) -> SessionRow? {
@@ -570,7 +633,20 @@ final class AppModel {
     func search(_ query: String) -> [SessionRowVM] {
         let q = query.trimmingCharacters(in: .whitespaces)
         guard let client, !q.isEmpty else { return frontPage.sessions }
-        return client.search(query: q, limit: 60).map { Self.vm($0.session) }
+        var results = client.search(query: q, limit: 60).map { Self.vm($0.session) }
+        var seen = Set(results.map(\.id))
+        let lower = q.lowercased()
+        for item in sharedChats where !seen.contains(item.chatId) {
+            let haystack = [item.title, item.ownerName, item.ownerUserId, item.githubRepo, item.repoId, item.branch, item.hostDeviceName]
+                .compactMap { $0 }
+                .joined(separator: " ")
+                .lowercased()
+            if haystack.contains(lower) {
+                seen.insert(item.chatId)
+                results.append(Self.sharedVM(item))
+            }
+        }
+        return results
     }
 
 
@@ -698,6 +774,57 @@ final class AppModel {
         let id = try await client.forkSideChat(sourceId: sourceId)
         await MainActor.run { refreshWorkspace() }
         return id
+    }
+
+    @MainActor var localForkSpaces: [ProjectOption] {
+        projectOptions.filter { !$0.isCloud }
+    }
+
+    @MainActor func defaultForkTarget(for sourceChatId: String) throws -> ForkTarget {
+        let shared = sharedById[sourceChatId]
+        let row = self.row(sourceChatId)
+        let sourceBranch = shared?.branch ?? row?.branch
+        let sourceRepo = shared?.githubRepo ?? row?.project.flatMap { ref in
+            projectOptions.first(where: { $0.id == ref.id })?.githubRepo
+        }
+        let localSpaces = localForkSpaces
+        let matchedLocal = localSpaces.first(where: { space in
+            if let sid = shared?.spaceId, space.id == sid { return true }
+            if let repo = sourceRepo, let g = space.githubRepo, g.caseInsensitiveCompare(repo) == .orderedSame { return true }
+            if let rid = shared?.repoId, let g = space.githubRepo, g.caseInsensitiveCompare(rid) == .orderedSame { return true }
+            return false
+        }) ?? localSpaces.first(where: \.online) ?? localSpaces.first
+
+        let allowOrgCloud = orgPolicies.orgCloudEnabled && orgFeatures.orgCloud
+        if shared?.hostKind == .orgCloud, allowOrgCloud {
+            return .cloud(repoUrl: sourceRepo, branch: sourceBranch, scope: .org)
+        }
+        if shared?.hostKind == .personalCloud || row?.isCloud == true {
+            if cloud.available || isDemo {
+                return .cloud(repoUrl: sourceRepo, branch: sourceBranch, scope: .personal)
+            }
+            if allowOrgCloud {
+                return .cloud(repoUrl: sourceRepo, branch: sourceBranch, scope: .org)
+            }
+        }
+        if allowOrgCloud {
+            return .cloud(repoUrl: sourceRepo, branch: sourceBranch, scope: .org)
+        }
+        if let space = matchedLocal {
+            return .localSpace(spaceId: space.id, branch: sourceBranch, createWorktree: space.git)
+        }
+        if cloud.available || isDemo {
+            return .cloud(repoUrl: sourceRepo, branch: sourceBranch, scope: .personal)
+        }
+        throw CoreError.InvalidArgument(message: "No local project or cloud workspace is available to fork into.")
+    }
+
+    @MainActor func forkChat(sourceChatId: String, target: ForkTarget? = nil, atMessageId: String? = nil) async throws -> ForkChatResult {
+        guard let client else { throw CoreError.Closed }
+        let resolvedTarget = try target ?? defaultForkTarget(for: sourceChatId)
+        let result = try await client.forkChat(sourceChatId: sourceChatId, target: resolvedTarget, atMessageId: atMessageId)
+        refreshWorkspace()
+        return result
     }
 
     var accountName: String {

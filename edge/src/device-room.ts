@@ -366,6 +366,37 @@ export class DeviceRoom implements DurableObject {
 
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
+    if (url.pathname === "/transfer-owner" && request.method === "POST") {
+      if (this.purgeFlight || this.checkPurged()) return purgedResponse();
+      const body = (await request.json().catch(() => null)) as {
+        newOwnerUserId?: unknown;
+        oldOwnerUserId?: unknown;
+      } | null;
+      const newOwnerUserId =
+        typeof body?.newOwnerUserId === "string" && body.newOwnerUserId.length > 0 ? body.newOwnerUserId : "";
+      const oldOwnerUserId =
+        typeof body?.oldOwnerUserId === "string" && body.oldOwnerUserId.length > 0 ? body.oldOwnerUserId : undefined;
+      if (!newOwnerUserId) return json({ error: "bad_request" }, 400);
+      this.setOwner(newOwnerUserId);
+      let closed = 0;
+      for (const ws of this.ctx.getWebSockets()) {
+        const sock = ws.deserializeAttachment() as SocketState | null;
+        if (!sock) continue;
+        if (sock.role === "host" && oldOwnerUserId && sock.userId === oldOwnerUserId) {
+          sock.userId = newOwnerUserId;
+          ws.serializeAttachment(sock);
+          continue;
+        }
+        if (oldOwnerUserId && (sock.userId === oldOwnerUserId || sock.peerUserId === oldOwnerUserId)) {
+          try {
+            ws.close(4403, "membership_revoked");
+            closed += 1;
+          } catch {
+          }
+        }
+      }
+      return json({ ok: true, owner: newOwnerUserId, closed });
+    }
     const userId = request.headers.get(AUTH_USER_HEADER);
     if (!userId) return new Response("unauthenticated", { status: 401 });
     if (this.checkPurged()) {
@@ -407,6 +438,10 @@ export class DeviceRoom implements DurableObject {
 
     if (this.purgeFlight) return purgedResponse();
     const owner = this.getOwner();
+
+    if (url.pathname === "/owner" && request.method === "GET") {
+      return json({ owner: owner ?? null });
+    }
 
     if (url.pathname === "/ws") {
       const role = url.searchParams.get("role") === "host" ? "host" : "client";
@@ -486,38 +521,64 @@ export class DeviceRoom implements DurableObject {
         userId?: unknown;
         chatId?: unknown;
         excludeUserIds?: unknown;
+        reason?: unknown;
+        allForUser?: unknown;
       } | null;
       if (this.purgeFlight || this.checkPurged()) return purgedResponse();
       const targetUserId = typeof body?.userId === "string" && body.userId.length > 0 ? body.userId : undefined;
       const targetChatId = typeof body?.chatId === "string" && body.chatId.length > 0 ? body.chatId : undefined;
+      const reason =
+        typeof body?.reason === "string" && body.reason.length > 0 ? body.reason : "peer_access_revoked";
+      const allForUser = body?.allForUser === true || reason === "membership_revoked";
       const exclude = new Set(
         Array.isArray(body?.excludeUserIds)
           ? body.excludeUserIds.filter((id): id is string => typeof id === "string")
           : []
       );
-      const candidates = targetUserId
-        ? this.ctx.getWebSockets(peerUserTag(targetUserId))
-        : targetChatId
-          ? this.ctx.getWebSockets(peerChatTag(targetChatId))
-          : this.ctx.getWebSockets();
+      const candidates =
+        targetUserId && !allForUser
+          ? this.ctx.getWebSockets(peerUserTag(targetUserId))
+          : targetChatId
+            ? this.ctx.getWebSockets(peerChatTag(targetChatId))
+            : this.ctx.getWebSockets();
+      const seen = new Set<WebSocket>();
       let closed = 0;
-      for (const ws of candidates) {
+      const maybeClose = (ws: WebSocket) => {
+        if (seen.has(ws)) return;
+        seen.add(ws);
         const sock = ws.deserializeAttachment() as SocketState | null;
-        if (!sock || sock.role !== "client" || !sock.peerGrant) continue;
-        if (targetUserId && sock.peerUserId !== targetUserId) continue;
-        if (
-          targetChatId &&
-          sock.peerGrant.rootChatId !== targetChatId &&
-          sock.peerGrant.chatId !== targetChatId
-        ) {
-          continue;
+        if (!sock) return;
+        if (allForUser && targetUserId) {
+          if (sock.userId !== targetUserId && sock.peerUserId !== targetUserId) return;
+          if (
+            targetChatId &&
+            sock.peerGrant &&
+            sock.peerGrant.rootChatId !== targetChatId &&
+            sock.peerGrant.chatId !== targetChatId
+          ) {
+            return;
+          }
+        } else {
+          if (sock.role !== "client" || !sock.peerGrant) return;
+          if (targetUserId && sock.peerUserId !== targetUserId) return;
+          if (
+            targetChatId &&
+            sock.peerGrant.rootChatId !== targetChatId &&
+            sock.peerGrant.chatId !== targetChatId
+          ) {
+            return;
+          }
+          if (sock.peerUserId && exclude.has(sock.peerUserId)) return;
         }
-        if (sock.peerUserId && exclude.has(sock.peerUserId)) continue;
         try {
-          ws.close(4403, "peer_access_revoked");
+          ws.close(4403, reason);
           closed += 1;
         } catch {
         }
+      };
+      for (const ws of candidates) maybeClose(ws);
+      if (targetUserId && allForUser && candidates !== this.ctx.getWebSockets()) {
+        for (const ws of this.ctx.getWebSockets()) maybeClose(ws);
       }
       return json({ closed });
     }

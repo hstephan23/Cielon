@@ -33,6 +33,7 @@ export { PreviewRoom } from "../../src/preview-room";
 export { RegistryRoom } from "../../src/registry-room";
 export { OrgRoom } from "../../src/org-room";
 export { CloudAccount } from "../../src/cloud/cloud-account";
+export { OrgCloudAccount } from "../../src/cloud/org-cloud-account";
 export { CloudIndex } from "../../src/cloud/cloud-index";
 export { UserDirectory } from "../../src/user-directory";
 export { PrReviewer } from "../../src/pr-reviewer-do";
@@ -41,11 +42,13 @@ export { AccountPurgeWorkflow, OrgPurgeWorkflow } from "../../src/account-purge"
 
 export class TestLogRoom extends DurableObject {}
 
-type Caller = { userId: string; orgId: string; kind: string; deviceId?: string };
+type Caller = { userId: string; orgId: string; kind: string; deviceId?: string; scope?: "personal" | "org" };
 const vaultCalls: { method: string; args: unknown[] }[] = [];
 const STATUS = { connections: [], devices: [], available: true };
 const rebindConnections = new Map<string, Map<string, string[]>>();
 const ACCOUNTS = [{ slot: "a1", status: "connected", active: true, kind: "oauth", account: "me@example.com", authorizedDevices: ["cloud-1"], createdAt: 1, updatedAt: 1 }];
+const purgedOrgs = new Set<string>();
+const orgDevices = new Map<string, Map<string, { kind: string; ownerUserId?: string; revoked?: boolean }>>();
 
 export class VaultStub extends WorkerEntrypoint {
   private answer(method: string, args: unknown[], value: unknown) {
@@ -57,7 +60,28 @@ export class VaultStub extends WorkerEntrypoint {
     }
     if (caller.userId.startsWith("vault-weird")) return { ok: false, error: "upstream", message: "odd", status: 200 };
     if (caller.userId.startsWith("vault-down")) return { ok: false, error: "unavailable", message: "KMS down", status: 503 };
+    if (caller.scope === "org" && purgedOrgs.has(caller.orgId)) {
+      return { ok: false, error: "forbidden", message: "this account was deleted", status: 403 };
+    }
     return { ok: true, value };
+  }
+  private orgGrantCheck(caller: Caller, deviceId: string) {
+    if (caller.scope !== "org") return undefined;
+    if (purgedOrgs.has(caller.orgId)) {
+      return { ok: false, error: "forbidden", message: "this account was deleted", status: 403 };
+    }
+    const devs = orgDevices.get(caller.orgId);
+    const dev = devs?.get(deviceId);
+    if (dev?.revoked) {
+      return { ok: false, error: "device_revoked", message: "device was revoked", status: 403 };
+    }
+    if (caller.kind === "user") {
+      if (!dev) return { ok: false, error: "device_unknown", message: "device is not enrolled", status: 403 };
+      if (dev.ownerUserId !== caller.userId) {
+        return { ok: false, error: "forbidden", message: "device does not belong to caller", status: 403 };
+      }
+    }
+    return undefined;
   }
   private connections(caller: Caller) {
     if (!caller.userId.startsWith("rebind")) return STATUS;
@@ -82,17 +106,71 @@ export class VaultStub extends WorkerEntrypoint {
     vaultCalls.push({ method: "purgeUser", args: [userId] });
     return { ok: true, value: { pendingRevocations: 0 } };
   }
-  enrollDevice(caller: Caller, req: unknown) { return this.answer("enrollDevice", [caller, req], STATUS); }
-  revokeDevice(caller: Caller, deviceId: string) { return this.answer("revokeDevice", [caller, deviceId], STATUS); }
-  setDisabled(caller: Caller, disabled: boolean) { return this.answer("setDisabled", [caller, disabled], STATUS); }
-  grant(caller: Caller, req: { provider: string }) {
-    return this.answer("grant", [caller, req], { provider: req.provider, accessToken: "tok", expiresAt: 1, generation: 1 });
+  purgeOrg(orgId: string) {
+    vaultCalls.push({ method: "purgeOrg", args: [orgId] });
+    purgedOrgs.add(orgId);
+    orgDevices.delete(orgId);
+    return { ok: true, value: { pendingRevocations: 0 } };
   }
-  grantMany(caller: Caller, req: { providers: string[] }) {
-    return this.answer("grantMany", [caller, req], {
-      grants: req.providers.map((provider) => ({ provider, accessToken: "tok", expiresAt: 1, generation: 1 })),
-      missing: []
-    });
+  revokeUserDevices(orgId: string, userId: string) {
+    vaultCalls.push({ method: "revokeUserDevices", args: [orgId, userId] });
+    const devs = orgDevices.get(orgId);
+    let revoked = 0;
+    if (devs) {
+      for (const dev of devs.values()) {
+        if (dev.ownerUserId === userId && !dev.revoked) {
+          dev.revoked = true;
+          revoked++;
+        }
+      }
+    }
+    return { ok: true, value: { revoked } };
+  }
+  enrollDevice(caller: Caller, req: { deviceId: string; kind: string; ownerUserId?: string }) {
+    const res = this.answer("enrollDevice", [caller, req], STATUS);
+    if (!res.ok) return res;
+    if (caller.scope === "org") {
+      let devs = orgDevices.get(caller.orgId);
+      if (!devs) {
+        devs = new Map();
+        orgDevices.set(caller.orgId, devs);
+      }
+      const existing = devs.get(req.deviceId);
+      const nextOwner = req.ownerUserId ?? (req.kind === "laptop" ? caller.userId : undefined);
+      if (existing && existing.ownerUserId && nextOwner && existing.ownerUserId !== nextOwner) {
+        return { ok: false, error: "forbidden", message: "device is enrolled by another user", status: 403 };
+      }
+      devs.set(req.deviceId, { kind: req.kind, ownerUserId: nextOwner, revoked: false });
+    }
+    return res;
+  }
+  revokeDevice(caller: Caller, deviceId: string) {
+    if (caller.scope === "org") {
+      const dev = orgDevices.get(caller.orgId)?.get(deviceId);
+      if (dev) dev.revoked = true;
+    }
+    return this.answer("revokeDevice", [caller, deviceId], STATUS);
+  }
+  setDisabled(caller: Caller, disabled: boolean) { return this.answer("setDisabled", [caller, disabled], STATUS); }
+  grant(caller: Caller, req: { provider: string; deviceId: string }) {
+    vaultCalls.push({ method: "grant", args: [caller, req] });
+    const denied = this.orgGrantCheck(caller, req.deviceId);
+    if (denied) return denied;
+    if (caller.userId.startsWith("vault-throw")) throw new Error("vault exploded");
+    if (caller.userId.startsWith("vault-fail")) return { ok: false, error: "needs_reconnect", message: "Reconnect Codex.", status: 409 };
+    return { ok: true, value: { provider: req.provider, accessToken: "tok", expiresAt: 1, generation: 1 } };
+  }
+  grantMany(caller: Caller, req: { providers: string[]; deviceId: string }) {
+    vaultCalls.push({ method: "grantMany", args: [caller, req] });
+    const denied = this.orgGrantCheck(caller, req.deviceId);
+    if (denied) return denied;
+    return {
+      ok: true,
+      value: {
+        grants: req.providers.map((provider) => ({ provider, accessToken: "tok", expiresAt: 1, generation: 1 })),
+        missing: []
+      }
+    };
   }
   githubDeviceStart(caller: Caller, devices: string[]) {
     return this.answer("githubDeviceStart", [caller, devices], { flowId: "f1", userCode: "ABCD-1234", verificationUri: "https://github.com/login/device", intervalSecs: 5, expiresAt: 1 });
@@ -182,26 +260,38 @@ export class VaultStub extends WorkerEntrypoint {
       updatedAt: 3
     });
   }
-  grantConnection(caller: Caller, req: { id: string }) {
-    return this.answer("grantConnection", [caller, req], {
-      id: req.id,
-      url: "https://example.com/mcp",
-      transport: "http",
-      headers: { Authorization: "Bearer conn-tok" },
-      generation: 1
-    });
-  }
-  grantConnections(caller: Caller, req: { ids: string[] }) {
-    return this.answer("grantConnections", [caller, req], {
-      grants: req.ids.map((id) => ({
-        id,
+  grantConnection(caller: Caller, req: { id: string; deviceId: string }) {
+    vaultCalls.push({ method: "grantConnection", args: [caller, req] });
+    const denied = this.orgGrantCheck(caller, req.deviceId);
+    if (denied) return denied;
+    return {
+      ok: true,
+      value: {
+        id: req.id,
         url: "https://example.com/mcp",
         transport: "http",
         headers: { Authorization: "Bearer conn-tok" },
         generation: 1
-      })),
-      missing: []
-    });
+      }
+    };
+  }
+  grantConnections(caller: Caller, req: { ids: string[]; deviceId: string }) {
+    vaultCalls.push({ method: "grantConnections", args: [caller, req] });
+    const denied = this.orgGrantCheck(caller, req.deviceId);
+    if (denied) return denied;
+    return {
+      ok: true,
+      value: {
+        grants: req.ids.map((id) => ({
+          id,
+          url: "https://example.com/mcp",
+          transport: "http",
+          headers: { Authorization: "Bearer conn-tok" },
+          generation: 1
+        })),
+        missing: []
+      }
+    };
   }
   adminGithubAppInfo() {
     vaultCalls.push({ method: "adminGithubAppInfo", args: [] });

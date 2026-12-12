@@ -1936,4 +1936,165 @@ mod tests {
             assert!(!err.contains("/p"), "error leaked path: {err}");
         }
     }
+
+    #[tokio::test]
+    async fn zeron_tool_list_schema_and_call_include_multiplayer_tools() {
+        use futures::StreamExt;
+
+        struct MultiplayerCliEngine;
+
+        #[async_trait]
+        impl RpcService for MultiplayerCliEngine {
+            async fn handle(&self, method: &str, _params: Value) -> Result<RpcReply, RpcError> {
+                match method {
+                    methods::LIST_PLUGIN_TOOLS => {
+                        Ok(RpcReply::Value(json!({ "device": { "id": "d" }, "tools": [] })))
+                    }
+                    methods::WATCH_SHARED_CHATS => {
+                        let snap = json!({
+                            "state": "ready",
+                            "orgId": "org-cli",
+                            "shares": [{
+                                "chatId": "shared-1",
+                                "rootChatId": "shared-1",
+                                "orgId": "org-cli",
+                                "ownerUserId": "u-owner",
+                                "hostDeviceId": "org-cloud-1",
+                                "hostKind": "org_cloud",
+                                "title": "CLI Shared",
+                                "orgRole": "none",
+                                "role": "driver",
+                                "frozen": false,
+                                "aclVersion": 1,
+                                "updatedAt": 100,
+                                "members": []
+                            }]
+                        });
+                        Ok(RpcReply::Stream(
+                            futures::stream::iter([snap]).chain(futures::stream::pending()).boxed(),
+                        ))
+                    }
+                    methods::GET_ORG_POLICIES => RpcReply::value(&json!({
+                        "orgId": "org-cli",
+                        "state": "ready",
+                        "policies": {
+                            "allowWholeOrgShare": false,
+                            "allowLocalHostDrivers": true,
+                            "allowLocalVaultLeases": false,
+                            "defaultLocalApprovalOwnerOnly": true,
+                            "orgCloudEnabled": true,
+                            "orgCloudMemberMonthlyCreditCap": 1500
+                        },
+                        "features": {
+                            "multiplayer": true,
+                            "driving": true,
+                            "orgCloud": true,
+                            "orgCatalog": false
+                        }
+                    })),
+                    other => Err(RpcError::UnknownMethod(other.into())),
+                }
+            }
+        }
+
+        let engine = Arc::new(MultiplayerCliEngine);
+        let factory: ToolsFactory = Arc::new(move |origin: &Origin| {
+            let service = zeron_rpc::agent_service(
+                engine.clone(),
+                origin.chat_id.clone().unwrap_or_default(),
+            );
+            Arc::new(Tools::new(Arc::new(Zeron::with_client(
+                memory_client(service),
+                origin.clone(),
+            ))))
+        });
+        let server = McpHttpServer::bind_with_backends(factory, None, None)
+            .await
+            .unwrap();
+        let grant = server
+            .grant(Origin {
+                chat_id: Some("chat-cli".into()),
+                device_id: Some("dev-1".into()),
+                compact_bridge: true,
+                ..Default::default()
+            })
+            .unwrap();
+        let endpoint = ClientEndpoint::parse(&server.url(), grant.token().to_owned()).unwrap();
+
+        tokio::task::spawn_blocking(move || {
+            let mut out = Vec::new();
+            let mut err = Vec::new();
+            exec_tool(&endpoint, &["list".into()], Some(""), &mut out, &mut err).unwrap();
+            let listed = String::from_utf8(out).unwrap();
+            assert!(!listed.contains("read_team_notes"), "read_team_notes must not be listed: {listed}");
+            for tool in ["list_shared_chats", "get_org_policies"] {
+                assert!(listed.contains(tool), "{tool} missing from `zeron tool list`: {listed}");
+                let mut schema_out = Vec::new();
+                exec_tool(
+                    &endpoint,
+                    &["schema".into(), tool.into(), "--json".into()],
+                    Some(""),
+                    &mut schema_out,
+                    &mut err,
+                )
+                .unwrap();
+                let schema: Value = serde_json::from_slice(&schema_out).unwrap();
+                assert_eq!(schema["name"], tool);
+            }
+
+            let mut out = Vec::new();
+            exec_tool(
+                &endpoint,
+                &["call".into(), "list_shared_chats".into(), "--json".into()],
+                Some(""),
+                &mut out,
+                &mut err,
+            )
+            .unwrap();
+            let chats_res: Value = serde_json::from_slice(&out).unwrap();
+            assert_eq!(chats_res["structuredContent"]["count"], 1);
+            assert_eq!(chats_res["structuredContent"]["chats"][0]["chatId"], "shared-1");
+
+            let mut out = Vec::new();
+            let removed_err = exec_tool(
+                &endpoint,
+                &[
+                    "call".into(),
+                    "read_team_notes".into(),
+                    r#"{"chat":"shared-1"}"#.into(),
+                    "--json".into(),
+                ],
+                Some(""),
+                &mut out,
+                &mut err,
+            )
+            .unwrap_err();
+            assert!(
+                removed_err.to_string().contains("unknown tool"),
+                "read_team_notes call must fail: {removed_err}"
+            );
+
+            let mut out = Vec::new();
+            exec_tool(
+                &endpoint,
+                &["call".into(), "get_org_policies".into(), "--json".into()],
+                Some(""),
+                &mut out,
+                &mut err,
+            )
+            .unwrap();
+            let policies_res: Value = serde_json::from_slice(&out).unwrap();
+            assert_eq!(policies_res["structuredContent"]["orgId"], "org-cli");
+            assert_eq!(
+                policies_res["structuredContent"]["policies"]["orgCloudMemberMonthlyCreditCap"],
+                1500
+            );
+            assert_eq!(
+                policies_res["structuredContent"]["features"]["orgCatalog"],
+                false
+            );
+        })
+        .await
+        .unwrap();
+    }
 }

@@ -3,9 +3,10 @@ local M = {}
 export type State = "restoring" | "signed_out" | "waiting" | "signed_in"
 export type Failure = "cancelled" | "denied" | "timed_out" | "offline" | "expired" | "failed"
 export type User = { id: string, email: string, first_name: string? }
-export type Account = { state: State, user: User?, failure: Failure?, env: string, organization_id: string? }
+export type Account = { state: State, user: User?, failure: Failure?, env: string, organization_id: string?, organization_name: string? }
 
 M.account = ui.shared("account", { state = "signed_out", env = "none" } :: Account)
+M.shared_org_name = ui.shared("account.org_name", nil :: string?)
 
 M.state = ui.computed(function(): State
 	return (M.account:get() :: Account).state
@@ -22,6 +23,33 @@ end)
 M.env = ui.computed(function(): string
 	return (M.account:get() :: Account).env
 end)
+
+function M.org_id(): string?
+	local a = M.account:get() :: any
+	if type(a) ~= "table" or a.state ~= "signed_in" then
+		return nil
+	end
+	if type(a.organization_id) == "string" and a.organization_id ~= "" then
+		return a.organization_id
+	end
+	return nil
+end
+
+function M.org_name(): string?
+	local org = M.org_id()
+	if not org then
+		return nil
+	end
+	local a = M.account:get() :: any
+	if type(a) == "table" and type(a.organization_name) == "string" and a.organization_name ~= "" then
+		return a.organization_name
+	end
+	local cached = M.shared_org_name:get()
+	if type(cached) == "string" and cached ~= "" then
+		return cached
+	end
+	return nil
+end
 
 local attempt = 0
 

@@ -4,6 +4,7 @@ import {
   AUTH_ORG_HEADER,
   AUTH_USER_HEADER,
   CALLER_DEVICE_HEADER,
+  ORG_FEATURES_HEADER,
   PEER_GRANT_HEADER,
   PREVIEW_CHAT_ID_HEADER,
   ROOM_KIND_HEADER,
@@ -35,6 +36,7 @@ const stripPreviewInternalHeaders = (headers: Headers): void => {
   headers.delete(RUNNER_ACCOUNT_HEADER);
   headers.delete(RUNNER_EPOCH_HEADER);
   headers.delete(CALLER_DEVICE_HEADER);
+  headers.delete(ORG_FEATURES_HEADER);
 };
 
 export async function previewRoute(

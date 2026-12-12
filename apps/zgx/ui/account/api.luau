@@ -42,6 +42,12 @@ export type PendingInvitation = {
 	expires_at: string?,
 	created_at: string?,
 }
+export type OrgFeatures = {
+	multiplayer: boolean,
+	driving: boolean,
+	orgCloud: boolean,
+	orgCatalog: boolean,
+}
 export type OrgPolicies = {
 	allowWholeOrgShare: boolean,
 	allowLocalHostDrivers: boolean,
@@ -49,6 +55,7 @@ export type OrgPolicies = {
 	defaultLocalApprovalOwnerOnly: boolean,
 	orgCloudEnabled: boolean,
 	orgCloudMemberMonthlyCreditCap: number?,
+	features: OrgFeatures?,
 }
 
 function M.orgs(): any
@@ -95,8 +102,8 @@ function M.org_policies(organization_id: string): any
 	return ui.call("account.org_policies", { organization_id = organization_id })
 end
 
-function M.update_org_policies(organization_id: string, policies: { [string]: any }): any
-	return ui.call("account.update_org_policies", { organization_id = organization_id, policies = policies })
+function M.update_org_policies(organization_id: string, policies: { [string]: any }, clear: { string }?): any
+	return ui.call("account.update_org_policies", { organization_id = organization_id, policies = policies, clear = clear })
 end
 
 function M.onboarding(): any

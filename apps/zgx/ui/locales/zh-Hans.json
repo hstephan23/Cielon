@@ -1704,6 +1704,36 @@
         "description": "隐藏 {name} 自带的 MCP 服务器和连接器，让它只使用「设置 → MCP」中的服务器，避免重复和多余的 token。",
         "unavailable": "{name} 无法隐藏自带的 MCP 服务器，会与 Zeron 的一起使用。",
         "terms": "mcp 服务器 连接器 内置 重复 token chatgpt 应用 claude.ai 自带 隐藏"
+      },
+      "org_vault": {
+        "title": "组织凭据库",
+        "description": "组织的共享 API 密钥、组织 GitHub 访问权限及本地设备短期租约。",
+        "refresh": "刷新组织凭据库",
+        "member_readonly": "只读视图 — 仅组织管理员可以配置组织凭据库密钥或 GitHub 连接。",
+        "failed_title": "无法加载组织凭据库",
+        "key_configured": "已在组织凭据库中配置",
+        "key_missing": "未配置",
+        "connected": "已连接",
+        "set_key": "设置密钥",
+        "update_key": "更新密钥",
+        "remove_key": "移除",
+        "key_dialog_title": "设置组织 {provider} API 密钥",
+        "key_dialog_body": "此密钥存储在组织凭据库中，并供已授权的组织云会话与已登记设备使用。",
+        "key_field_label": "API 密钥",
+        "key_field_placeholder": "粘贴 API 密钥",
+        "github_connected": "已连接为 {account}",
+        "github_missing": "未连接",
+        "leases_label": "允许本地设备租用组织凭据",
+        "leases_description": "允许成员登记个人设备以从组织凭据库拉取短期租约。",
+        "leases_on": "已允许",
+        "leases_off": "已禁用",
+        "enroll_label": "当前设备",
+        "enroll_description": "登记此电脑以请求短期组织凭据租约。",
+        "enrolled_hint": "此电脑已登记用于获取短期组织凭据租约。",
+        "leases_disabled_hint": "请先在上方启用本地组织凭据租约，然后再登记此电脑。",
+        "enrolled": "已登记",
+        "enroll": "登记设备",
+        "reenroll": "重新登记"
       }
     },
     "devices": {
@@ -1854,7 +1884,131 @@
       "name_member": "只有管理员可以重命名。",
       "everyone_in": "{org}中的所有成员及其在此可执行的操作。",
       "everyone": "组织中的所有成员。",
-      "find": "查找成员"
+      "find": "查找成员",
+      "org_cloud": {
+        "title": "组织云用量与额度上限",
+        "description": "按成员查看每月组织云用量，并设置每位成员的月度额度上限。",
+        "refresh": "刷新组织云用量",
+        "total_credits": "本月已使用 {credits} 额度",
+        "loading": "正在加载组织云用量…",
+        "default_cap": "默认月度上限：{cap} 额度",
+        "no_default_cap": "未设置全组织默认单人月度上限",
+        "member_zero": "本月 0 额度",
+        "member_with_cap": "{used} / {cap} 额度 · {sessions} 个会话",
+        "member_no_cap": "{used} 额度 · {sessions} 个会话 · 无独立上限",
+        "cap_exceeded": "已超上限",
+        "set_cap": "设置上限",
+        "cap_dialog_title": "为 {name} 设置月度额度上限",
+        "cap_dialog_body": "限制该成员每月可使用的组织云额度，留空可清除独立上限。",
+        "cap_field_label": "月度额度上限",
+        "cap_field_placeholder": "例如 500（留空则清除）"
+      }
+    },
+    "org_catalog": {
+      "title": "组织目录",
+      "description": "组织的受信任签名密钥，以及共享的插件、模板、主题和 MCP 服务器。",
+      "description_named": "{org} 的受信任签名密钥，以及共享的插件、模板、主题和 MCP 服务器。",
+      "terms": "组织目录 签名密钥 插件 模板 主题 mcp 已验证 推荐 org catalog signing keys",
+      "no_org": "未选择组织",
+      "no_org_body": "登录并加入组织以管理或从组织目录安装内容。",
+      "kinds": {
+        "plugin": "插件",
+        "template": "模板",
+        "theme": "主题",
+        "mcp": "MCP"
+      },
+      "tabs": {
+        "all": "全部",
+        "plugin": "插件",
+        "template": "模板",
+        "theme": "主题",
+        "mcp": "MCP"
+      },
+      "badges": {
+        "org_verified": "组织已验证",
+        "recommended": "推荐",
+        "auto_load_cloud": "云端自动加载",
+        "key_revoked": "密钥已撤销"
+      },
+      "keys": {
+        "title": "受信任的签名密钥",
+        "description": "用于验证目录软件包的组织受信任 Ed25519 签名密钥。",
+        "terms": "签名密钥 指纹 撤销 信任 signing keys",
+        "add_label": "添加此设备的密钥",
+        "add_description": "将此设备的签名密钥注册到组织的信任列表中。需要二次验证。",
+        "label_input": "密钥标签",
+        "label_placeholder": "例如 构建服务器或爱丽丝的笔记本电脑",
+        "add_button": "添加此设备的密钥",
+        "step_up_waiting": "请在浏览器中完成验证以添加此密钥…",
+        "active_badge": "有效",
+        "revoked_badge": "已撤销",
+        "added_detail": "{fp} · 由 {who} 于 {date} 添加",
+        "revoked_detail": "{fp} · 由 {who} 添加 · 已于 {date} 撤销",
+        "revoke": "撤销",
+        "revoke_title": "撤销此签名密钥？",
+        "revoke_body": "使用此密钥签名的项目将失去组织已验证状态，且无法再从目录安装。",
+        "added_toast": "已添加签名密钥",
+        "add_failed": "无法添加签名密钥",
+        "revoked_toast": "已撤销签名密钥",
+        "revoke_failed": "无法撤销签名密钥",
+        "load_failed": "无法加载签名密钥",
+        "empty_title": "暂无受信任的签名密钥",
+        "empty_body": "组织管理员可以添加设备签名密钥以开始验证目录软件包。"
+      },
+      "catalog": {
+        "title": "组织目录",
+        "description": "你的组织共享的已验证插件、模板、主题和 MCP 服务器。",
+        "terms": "目录 安装 插件 模板 主题 mcp catalog",
+        "refresh": "刷新组织目录",
+        "filter_label": "按类型筛选目录",
+        "byline": "{kind} · {id} · 由 {signer} 签名",
+        "no_description": "无描述。",
+        "install": "安装",
+        "delete_named": "删除 {name}",
+        "delete_title": "删除 {name}？",
+        "delete_body": "此操作会从组织目录中移除该项目。",
+        "load_failed": "无法加载组织目录",
+        "empty_title": "此目录视图中没有项目",
+        "empty_body": "组织管理员发布的项目会显示在这里。"
+      },
+      "mcp_callout": {
+        "title": "请在“设置 → MCP”中批准 {name}",
+        "body": "MCP 服务器在运行前需要你的明确批准。请打开“设置 → MCP”的请求列表以审核请求 {request_id}。",
+        "open_mcp": "打开设置 → MCP"
+      },
+      "publish": {
+        "title": "发布到目录",
+        "description": "将已签名的软件包文件或本地已安装项目发布到组织目录。",
+        "terms": "发布 上传 插件 模板 主题 mcp publish",
+        "kind_label": "项目类型",
+        "choose_file": "选择软件包文件…",
+        "choose_file_title": "选择目录软件包",
+        "package_filter": "Zeron 软件包",
+        "id_label": "项目 ID",
+        "id_placeholder": "例如 focus-timer",
+        "version_label": "版本",
+        "name_label": "名称",
+        "name_placeholder": "显示名称",
+        "description_label": "描述",
+        "description_placeholder": "此项目的功能说明",
+        "recommended_label": "推荐",
+        "auto_load_label": "在组织云中自动加载",
+        "submit": "发布",
+        "published_toast": "已发布 {name}",
+        "failed_toast": "无法发布项目"
+      },
+      "toast": {
+        "installed": "已安装 {name}",
+        "installed_theme": "已安装主题 {name}",
+        "consent_plugin": "请在授权窗口中查看 {name} 的权限",
+        "consent_template": "请在模板授权窗口中查看 {name}",
+        "mcp_pending": "请在“设置 → MCP”中审核 {name}",
+        "mcp_pending_body": "在运行前请先批准或拒绝该待处理 MCP 请求。",
+        "install_failed": "无法安装 {name}",
+        "update_failed": "无法更新 {name}",
+        "deleted": "已删除 {name}",
+        "delete_failed": "无法删除 {name}"
+      }
     },
     "about": {
       "title": "关于与更新",
@@ -2080,6 +2234,16 @@
           "title": "请先完成登录以确认",
           "body": "请在刚打开的浏览器窗口中确认是你的本人操作，完成后将删除 {org}。"
         }
+      },
+      "org_cloud_enabled": {
+        "label": "启用组织云",
+        "description": "允许成员启动由组织计费的组织云会话。"
+      },
+      "org_cloud_member_cap": {
+        "label": "默认成员月度额度上限",
+        "description": "每位成员默认的月度组织云额度上限（可在“成员”中单独覆盖）。",
+        "placeholder": "无限制",
+        "clear": "清除"
       }
     },
     "cloud": {
@@ -2161,6 +2325,31 @@
         "terms": "reach access devices isolated isolate remote commands security 访问 范围 设备 隔离 命令 安全",
         "description": "新的 Cloud 对话是否可与你的其他设备协作（访问它们的对话并在其上运行命令），还是仅限于其自身的机器。你可以在每个对话的输入框中单独更改。",
         "failed": "无法更改新 Cloud 对话的访问范围。请稍后再试。"
+      },
+      "tabs": {
+        "personal": "个人云",
+        "org": "组织云"
+      },
+      "org": {
+        "overview_title": "组织云",
+        "overview_description": "使用组织共享凭据和仓库运行由组织计费的智能体沙盒。",
+        "named": "{org} 云端",
+        "enabled": "已启用",
+        "disabled": "已禁用",
+        "enable": "启用组织云",
+        "disable": "停用组织云",
+        "disable_confirm_title": "确定停用组织云吗？",
+        "disable_confirm_body": "成员将无法继续启动新的组织云会话，已停止的现有会话可能会被清理。",
+        "disabled_hint": "启用组织云，让成员可以启动共享的组织沙盒。",
+        "disabled_member_hint": "组织云尚未启用，请联系组织管理员开启。",
+        "enabled_hint": "此组织的组织云已启用。",
+        "member_spend_summary": "你本月的用量：{used} / {cap} 额度",
+        "credits_summary": "组织余额：{credits}",
+        "member_readonly": "只读视图 — 仅组织管理员可以修改组织云设置。",
+        "github_description": "连接组织 GitHub 应用，让组织云沙盒可以克隆并推送组织仓库。",
+        "github_member_readonly": "请联系组织管理员连接或管理组织 GitHub 应用。",
+        "member_usage_title": "成员用量",
+        "member_usage_description": "组织成员本月的组织云额度消耗。"
       }
     },
     "billing": {
@@ -2226,6 +2415,9 @@
       "pending": {
         "title": "在浏览器中完成",
         "body": "完成后此页面会更新。"
+      },
+      "org": {
+        "member_readonly": "仅组织管理员可以更改组织云套餐或购买额度。"
       }
     },
     "profile": {
@@ -3310,7 +3502,10 @@
       "blocked": {
         "project_gone": "该项目已不存在。请选择其他项目或不选择项目。",
         "cloud_needs_project": "Cloud 对话需要在项目中运行。请选择 Cloud 可以打开的项目。"
-      }
+      },
+      "personal_cloud": "个人云",
+      "org_cloud": "组织云",
+      "org_cloud_named": "{org} 云端"
     },
     "composer": {
       "account_not_switched": "无法切换账号",
@@ -3762,6 +3957,36 @@
     },
     "cloud": {
       "reach_not_changed": "无法更改此 Cloud 对话的访问范围。"
+    },
+    "org_cloud": {
+      "cap_update_failed": "无法更新额度上限",
+      "errors": {
+        "cap_exceeded": "你已达到本月组织云消费上限。",
+        "disabled": "此组织尚未启用组织云。",
+        "leases_disabled": "你的组织已禁用本地组织凭据租约。",
+        "membership_revoked": "你的组织成员资格已被撤销。",
+        "forbidden": "仅组织管理员可以执行此操作。",
+        "offline": "离线时不可用。",
+        "stale": "组织已切换，请重试。",
+        "outdated": "请更新 Zeron Engine 后再使用此组织云功能。"
+      }
+    },
+    "org_catalog": {
+      "errors": {
+        "step_up_required": "需要二次身份验证。",
+        "tampered_signature": "签名验证失败，此软件包可能已被篡改。",
+        "revoked_signing_key": "此项目的签名密钥已被组织管理员撤销。",
+        "untrusted_signing_key": "此软件包未使用受信任的组织密钥签名。",
+        "sha256_mismatch": "下载的软件包校验和不匹配。",
+        "key_revoked": "此密钥已被撤销，无法重新添加。",
+        "key_exists": "此签名密钥已注册到该组织。",
+        "unknown_key": "找不到该签名密钥。",
+        "not_found": "找不到该目录项目。",
+        "invalid": "请检查项目信息后重试。",
+        "too_large": "软件包超过最大大小限制。",
+        "timed_out": "验证超时，请重试。",
+        "cancelled": "已取消验证。"
+      }
     }
   },
   "plugins": {
@@ -3932,6 +4157,8 @@
         "zeron": "由 Zeron 制作",
         "you": "由你制作",
         "verified": "由 @{username} 制作",
+        "org_verified": "组织已验证",
+        "org_labeled": "由 {label} 提供",
         "unknown": "作者未知"
       },
       "about": {
@@ -4033,6 +4260,7 @@
       "setup_body": "选择工作空间后，你的插件会立即加载。"
     },
     "consent": {
+      "org_verified": "组织已验证",
       "made_by_you": "由你制作",
       "made_by": "由 @{username} 制作",
       "unknown_author": "作者未知",
@@ -4209,10 +4437,12 @@
       "couldnt_update": "无法更新 {name}"
     },
     "consent": {
+      "org_verified": "组织已验证",
       "made_by_you": "由你制作",
       "made_by": "由 @{username} 制作",
       "unknown_author": "作者未知",
       "whom_verified": "@{username}",
+      "whom_org": "你的组织",
       "whom_you": "你自己",
       "whom_unknown": "发送者",
       "checking": "正在检查模板…",
@@ -4298,7 +4528,10 @@
       "title": "已共享",
       "untitled": "未命名会话",
       "frozen_pill": "已冻结",
-      "empty_filter": "没有符合此筛选条件的共享会话"
+      "empty_filter": "没有符合此筛选条件的共享会话",
+      "loading": "正在加载共享会话…",
+      "disconnected_notice": "共享列表已断开",
+      "failed_notice": "无法加载共享会话"
     },
     "filter": {
       "all": "全部",
@@ -4334,7 +4567,11 @@
       "edit": "编辑",
       "delete": "删除",
       "save": "保存",
-      "cancel": "取消"
+      "cancel": "取消",
+      "loading": "正在加载团队备注…",
+      "disconnected_banner": "连接已断开 — 正在显示已缓存的团队备注",
+      "failed_title": "无法加载团队备注",
+      "failed_body": "请检查连接，然后重试。"
     },
     "share": {
       "button": "共享",
@@ -4368,6 +4605,7 @@
       "forbidden": "您无权更改此共享设置",
       "frozen": "此共享会话已冻结",
       "offline": "离线时不可用",
+      "stale": "会话或组织已更改，请重试",
       "generic": "无法更新多人协作状态"
     },
     "author": {
@@ -4401,7 +4639,9 @@
       "error_not_found": "找不到源会话。",
       "error_invalid": "请检查目标项目或分支设置后重试。",
       "error_outdated": "请先更新引擎后再分叉共享会话。",
-      "error_generic": "分叉此会话时出现问题。"
+      "error_generic": "分叉此会话时出现问题。",
+      "cloud_scope_label": "云端环境",
+      "scope_personal": "个人云"
     }
   }
 }

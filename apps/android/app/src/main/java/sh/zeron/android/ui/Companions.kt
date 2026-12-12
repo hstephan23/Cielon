@@ -74,19 +74,32 @@ import uniffi.zeron_core.CoreException
 import uniffi.zeron_core.InputRequest
 import uniffi.zeron_core.SessionHandle
 import uniffi.zeron_core.SessionRow
+import uniffi.zeron_core.ShareRole
 import uniffi.zeron_core.SubagentRow
 import uniffi.zeron_core.SubagentState
 import uniffi.zeron_core.TerminalPhase
 import uniffi.zeron_core.UserInputAnswer
 
-enum class CompanionSection(val title: String) { Agents("Agents"), SideChats("Side chats"), Terminals("Terminals") }
+enum class CompanionSection(val title: String) {
+    Agents("Agents"),
+    SideChats("Side chats"),
+    Terminals("Terminals"),
+    TeamNotes("Team Notes"),
+}
 
 @Stable
-class Companions(val agents: List<SubagentRow>, val sideChats: List<SessionRow>, val terminals: List<TerminalTab>) {
+class Companions(
+    val agents: List<SubagentRow>,
+    val sideChats: List<SessionRow>,
+    val terminals: List<TerminalTab>,
+    val teamNotesCount: Int = 0,
+    val showTeamNotes: Boolean = false,
+    val isReadOnly: Boolean = false,
+) {
     val runningAgents: Int get() = agents.count { it.state == SubagentState.RUNNING }
     val askingAgents: Int get() = agents.count { it.asks }
     val liveTerminals: Int get() = terminals.count { it.isLive }
-    val isEmpty: Boolean get() = agents.isEmpty() && sideChats.isEmpty() && terminals.isEmpty()
+    val isEmpty: Boolean get() = agents.isEmpty() && sideChats.isEmpty() && terminals.isEmpty() && !showTeamNotes && teamNotesCount == 0
 }
 
 val SubagentRow.isDelegated: Boolean get() = chatId != null
@@ -112,16 +125,31 @@ internal fun answersInPlace(input: InputRequest): Boolean =
 
 @Composable
 fun rememberCompanions(model: AppModel, chatId: String, includeSideChats: Boolean = true): Companions {
-    fun load() = Companions(
-        model.sessionSubagents(chatId),
-        if (includeSideChats) model.sideChats(chatId) else emptyList(),
-        model.terminals.tabs(chatId),
-    )
+    fun load(): Companions {
+        val handle = model.client.value?.let { c -> c.session(chatId) ?: runCatching { c.openSession(chatId) }.getOrNull() }
+        val (comments, isShared, readOnly) = handle?.use { h ->
+            val list = runCatching { h.comments() }.getOrDefault(emptyList())
+            val shared = model.isSharedChat(chatId) || list.isNotEmpty() || runCatching {
+                h.shareRole() != ShareRole.OWNER || h.isReadOnly() || h.isFrozen()
+            }.getOrDefault(false)
+            val ro = runCatching { h.isReadOnly() || h.isFrozen() }.getOrDefault(false)
+            Triple(list, shared, ro)
+        } ?: Triple(emptyList(), model.isSharedChat(chatId), false)
+        return Companions(
+            agents = model.sessionSubagents(chatId),
+            sideChats = if (includeSideChats) model.sideChats(chatId) else emptyList(),
+            terminals = model.terminals.tabs(chatId),
+            teamNotesCount = comments.count { it.deletedAt == null },
+            showTeamNotes = isShared,
+            isReadOnly = readOnly,
+        )
+    }
     var value by remember(chatId) { mutableStateOf(load()) }
     LaunchedEffect(chatId, includeSideChats) {
         val dirty = Channel<Unit>(Channel.CONFLATED)
         launch { model.sessionEvents.collect { if (it == chatId) dirty.trySend(Unit) } }
         launch { model.workspace.collect { dirty.trySend(Unit) } }
+        launch { model.sharedChats.collect { dirty.trySend(Unit) } }
         launch { model.terminals.changes.collect { if (it == chatId) dirty.trySend(Unit) } }
         for (unit in dirty) {
             value = load()
@@ -163,6 +191,13 @@ fun CompanionStrip(c: Companions, onTap: (CompanionSection) -> Unit, modifier: M
         }
         AnimatedVisibility(c.terminals.isNotEmpty(), enter = fadeIn() + expandHorizontally(), exit = fadeOut() + shrinkHorizontally()) {
             CompanionChip(ZIcons.Terminal, "${c.terminals.size}", "${c.terminals.size} terminals", dot = if (c.liveTerminals > 0) successColor() else null) { tap(CompanionSection.Terminals) }
+        }
+        AnimatedVisibility(c.showTeamNotes || c.teamNotesCount > 0, enter = fadeIn() + expandHorizontally(), exit = fadeOut() + shrinkHorizontally()) {
+            CompanionChip(
+                icon = ZIcons.Chat,
+                text = if (c.teamNotesCount > 0) "${c.teamNotesCount}" else "Notes",
+                label = if (c.teamNotesCount > 0) "${c.teamNotesCount} team notes" else "Team Notes",
+            ) { tap(CompanionSection.TeamNotes) }
         }
     }
 }
@@ -210,6 +245,7 @@ fun CompanionsSheet(
     onOpenSubagent: (SubagentRow) -> Unit,
     onOpenSideChat: (String) -> Unit,
     onOpenTerminal: (TerminalTab?) -> Unit,
+    onOpenTeamNotes: () -> Unit = {},
 ) {
     val sheet = rememberModalBottomSheetState()
     val scope = rememberCoroutineScope()
@@ -225,6 +261,7 @@ fun CompanionsSheet(
             onOpenSubagent = onOpenSubagent,
             onOpenSideChat = onOpenSideChat,
             onOpenTerminal = onOpenTerminal,
+            onOpenTeamNotes = onOpenTeamNotes,
         )
     }
 }
@@ -242,6 +279,7 @@ fun CompanionsContent(
     onOpenTerminal: (TerminalTab?) -> Unit,
     modifier: Modifier = Modifier,
     showTitle: Boolean = true,
+    onOpenTeamNotes: () -> Unit = {},
 ) {
     val c = rememberCompanions(model, chatId)
     val scope = rememberCoroutineScope()
@@ -282,14 +320,19 @@ fun CompanionsContent(
         if (chat != null) dismissThen { onOpenSideChat(chat) } else if (a.docId != null) dismissThen { onOpenSubagent(a) }
     }
     val list = rememberLazyListState()
+    val hasNotes = c.showTeamNotes || c.teamNotesCount > 0
     LaunchedEffect(initialSection) {
         val section = initialSection ?: return@LaunchedEffect
         val first = if (showTitle) 1 else 0
-        val sides = first + if (segments.isNotEmpty()) segments.size + 1 else 0
+        val notesCount = if (hasNotes) 2 else 0
+        val agentsStart = first + notesCount
+        val sides = agentsStart + if (segments.isNotEmpty()) segments.size + 1 else 0
+        val sideItems = if (c.sideChats.isEmpty()) (if (c.isReadOnly) 1 else 3) else c.sideChats.size
         val index = when (section) {
-            CompanionSection.Agents -> first
+            CompanionSection.TeamNotes -> first
+            CompanionSection.Agents -> agentsStart
             CompanionSection.SideChats -> sides
-            CompanionSection.Terminals -> sides + 1 + if (c.sideChats.isEmpty()) 3 else c.sideChats.size
+            CompanionSection.Terminals -> sides + 1 + sideItems
         }
         delay(150)
         list.animateScrollToItem(index.coerceAtLeast(0))
@@ -301,6 +344,20 @@ fun CompanionsContent(
                 Column(Modifier.padding(start = 8.dp, bottom = 4.dp)) {
                     Text(title, style = MaterialTheme.typography.headlineSmallEmphasized, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     CompanionsSubtitle(c)
+                }
+            }
+            if (hasNotes) {
+                header(CompanionSection.TeamNotes) {
+                    if (c.teamNotesCount > 0) {
+                        MultiplayerBadge(
+                            "${c.teamNotesCount}",
+                            MaterialTheme.colorScheme.primaryContainer,
+                            MaterialTheme.colorScheme.onPrimaryContainer,
+                        )
+                    }
+                }
+                item("team-notes-entry") {
+                    TeamNotesRow(c.teamNotesCount, Modifier.animateItem()) { dismissThen { onOpenTeamNotes() } }
                 }
             }
             if (segments.isNotEmpty()) {
@@ -315,23 +372,31 @@ fun CompanionsContent(
                 }
             }
             header(CompanionSection.SideChats) {
-                var menu by remember { mutableStateOf(false) }
-                Box {
-                    TonalCircleButton(ZIcons.Plus, "Add side chat", onClick = { menu = true }, size = 36.dp)
-                    ActionMenu(
-                        menu,
-                        { menu = false },
-                        listOf(
-                            MenuAction("New side chat", ZIcons.SideChats) { newSideChat() },
-                            MenuAction("Fork this chat", ZIcons.Fork) { fork() },
-                        ),
-                    )
+                if (!c.isReadOnly) {
+                    var menu by remember { mutableStateOf(false) }
+                    Box {
+                        TonalCircleButton(ZIcons.Plus, "Add side chat", onClick = { menu = true }, size = 36.dp)
+                        ActionMenu(
+                            menu,
+                            { menu = false },
+                            listOf(
+                                MenuAction("New side chat", ZIcons.SideChats) { newSideChat() },
+                                MenuAction("Fork this chat", ZIcons.Fork) { fork() },
+                            ),
+                        )
+                    }
                 }
             }
             if (c.sideChats.isEmpty()) {
-                empty("side-empty", "Ask something on the side without derailing the main thread.")
-                item("side-new") { ActionRow(ZIcons.SideChats, "New side chat", 0, 2, Modifier.animateItem()) { newSideChat() } }
-                item("side-fork") { ActionRow(ZIcons.Fork, if (forking) "Forking…" else "Fork this chat", 1, 2, Modifier.animateItem(), busy = forking) { fork() } }
+                empty(
+                    "side-empty",
+                    if (c.isReadOnly) "Side chats can't be created in a read-only session."
+                    else "Ask something on the side without derailing the main thread.",
+                )
+                if (!c.isReadOnly) {
+                    item("side-new") { ActionRow(ZIcons.SideChats, "New side chat", 0, 2, Modifier.animateItem()) { newSideChat() } }
+                    item("side-fork") { ActionRow(ZIcons.Fork, if (forking) "Forking…" else "Fork this chat", 1, 2, Modifier.animateItem(), busy = forking) { fork() } }
+                }
             } else {
                 itemsIndexed(c.sideChats, key = { _, r -> "side/${r.id}" }) { i, row ->
                     Swipeable(ZIcons.Archive, "Archive", Modifier.animateItem(), onSwipe = { model.archive(row.id) }, index = i, count = c.sideChats.size) {
@@ -340,11 +405,15 @@ fun CompanionsContent(
                 }
             }
             header(CompanionSection.Terminals) {
-                TonalCircleButton(ZIcons.Plus, "New terminal", onClick = { dismissThen { onOpenTerminal(null) } }, size = 36.dp)
+                if (!c.isReadOnly) {
+                    TonalCircleButton(ZIcons.Plus, "New terminal", onClick = { dismissThen { onOpenTerminal(null) } }, size = 36.dp)
+                }
             }
             if (c.terminals.isEmpty()) {
                 empty("term-empty", "A shell on this session's computer, in its folder.")
-                item("term-new") { ActionRow(ZIcons.Terminal, "New terminal", 0, 1, Modifier.animateItem()) { dismissThen { onOpenTerminal(null) } } }
+                if (!c.isReadOnly) {
+                    item("term-new") { ActionRow(ZIcons.Terminal, "New terminal", 0, 1, Modifier.animateItem()) { dismissThen { onOpenTerminal(null) } } }
+                }
             } else {
                 itemsIndexed(c.terminals, key = { _, t -> "term/${t.ref.id}" }) { i, tab ->
                     Swipeable(ZIcons.Close, "Close", Modifier.animateItem(), onSwipe = { model.terminals.close(tab) }, index = i, count = c.terminals.size, destructive = true) {
@@ -704,6 +773,40 @@ private fun TerminalRow(tab: TerminalTab, host: String, index: Int, count: Int, 
         },
         modifier = Modifier.semantics { contentDescription = "${tab.name}, $status" },
     ) { Text(tab.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun TeamNotesRow(count: Int, modifier: Modifier, onClick: () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    SegmentedListItem(
+        onClick = onClick,
+        shapes = segmentedShapes(0, 1),
+        colors = ListItemDefaults.segmentedColors(containerColor = cardColor()),
+        leadingContent = {
+            Tile(scheme.secondaryContainer) {
+                ZIcon(ZIcons.Chat, null, Modifier.size(22.dp), tint = scheme.onSecondaryContainer)
+            }
+        },
+        supportingContent = {
+            Text(
+                "Human-only discussion · Not visible to the coding agent",
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        },
+        trailingContent = {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (count > 0) {
+                    MultiplayerBadge("$count", scheme.primaryContainer, scheme.onPrimaryContainer)
+                }
+                ZIcon(ZIcons.ChevronRight, null, Modifier.size(18.dp), tint = scheme.outline)
+            }
+        },
+        modifier = modifier.padding(bottom = ListItemDefaults.SegmentedGap),
+    ) {
+        Text("Team Notes", style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
 }
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)

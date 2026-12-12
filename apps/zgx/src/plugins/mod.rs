@@ -1708,6 +1708,35 @@ pub(crate) fn spawn_on_bridge(work: impl std::future::Future<Output = ()> + 'sta
     }
 }
 
+pub(crate) async fn review_plugin_consent(id: &str) {
+    if id.is_empty() {
+        return;
+    }
+    let Some(b) = BRIDGE.with(|b| b.borrow().upgrade()) else {
+        return;
+    };
+    if b.item(id).is_none()
+        && let Ok(reply) = crate::auth::after_setup(|| async { engine::get().call("ListPlugins", json!({})).await }).await
+        && should_reconcile_rescan_reply(&reply)
+    {
+        b.heard(&reply);
+    }
+    if let Some(b) = BRIDGE.with(|b| b.borrow().upgrade()) {
+        consent::review(&b, id, None);
+    }
+}
+
+pub(crate) fn review_template_pending(pending: &str) {
+    if pending.is_empty() {
+        return;
+    }
+    if let Some(b) = BRIDGE.with(|b| b.borrow().upgrade()) {
+        b.told.borrow_mut().insert(format!("template:{pending}"));
+        template_consent::review(&b, pending);
+        b.look();
+    }
+}
+
 static ZERON_TEMPLATE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub fn ask_zeron_template() {

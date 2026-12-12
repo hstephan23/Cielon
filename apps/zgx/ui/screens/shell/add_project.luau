@@ -703,7 +703,7 @@ local function cloud_page(): Page
 			for _, r in repos do
 				local on: string? = nil
 				for _, p in snap.projects do
-					if p.github and string.lower(p.github :: string) == string.lower(r.name) and string.sub(p.device, 1, 6) ~= "cloud-" then
+					if p.github and string.lower(p.github :: string) == string.lower(r.name) and not cloud.on_device(p.device) then
 						on = names[p.device]
 					end
 				end

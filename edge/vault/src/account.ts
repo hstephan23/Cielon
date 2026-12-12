@@ -14,6 +14,7 @@ import type {
   VaultMaterial,
   VaultProviderId,
   VaultResult,
+  VaultScope,
   VaultUsageView
 } from "./api";
 import { keyId, loadKeyring, openJson, recordAad, seal, sealJson, VaultUnavailable, type Keyring } from "./crypto";
@@ -251,6 +252,7 @@ export class VaultAccount extends DurableObject<Env> {
   private readonly fetchFn: FetchFn = (input, init) => fetch(input, init);
   private userId = "";
   private provider: VaultProviderId = "codex";
+  private vaultScope: VaultScope = "personal";
   private readonly refreshing = new Map<string, Promise<RefreshDone>>();
   private readonly polls = new Map<string, Promise<VaultResult<GithubDevicePoll>>>();
 
@@ -404,8 +406,8 @@ export class VaultAccount extends DurableObject<Env> {
     this.sql.exec("DROP TABLE record");
   }
 
-  view(userId: string, provider: VaultProviderId): VaultResult<VaultProviderConnectionView | null> {
-    const owner = this.claim(userId, provider);
+  view(userId: string, provider: VaultProviderId, scope?: VaultScope): VaultResult<VaultProviderConnectionView | null> {
+    const owner = this.claim(userId, provider, scope);
     if (owner) return owner;
     const rows = this.rows();
     if (rows.length === 0) return ok(null);
@@ -422,8 +424,8 @@ export class VaultAccount extends DurableObject<Env> {
     });
   }
 
-  accounts(userId: string, provider: VaultProviderId): VaultResult<VaultAccountView[]> {
-    const owner = this.claim(userId, provider);
+  accounts(userId: string, provider: VaultProviderId, scope?: VaultScope): VaultResult<VaultAccountView[]> {
+    const owner = this.claim(userId, provider, scope);
     if (owner) return owner;
     return ok(this.accountViews());
   }
@@ -433,9 +435,10 @@ export class VaultAccount extends DurableObject<Env> {
     provider: VaultProviderId,
     material: VaultMaterial,
     authorizedDevices: string[],
-    profile?: VaultAccountProfile
+    profile?: VaultAccountProfile,
+    scope?: VaultScope
   ): Promise<VaultResult<null>> {
-    const owner = this.claim(userId, provider);
+    const owner = this.claim(userId, provider, scope);
     if (owner) return Promise.resolve(owner);
     return this.guard(async () => {
       const adapter = this.adapter();
@@ -450,16 +453,16 @@ export class VaultAccount extends DurableObject<Env> {
     });
   }
 
-  authorize(userId: string, provider: VaultProviderId, authorizedDevices: string[]): VaultResult<null> {
-    const owner = this.claim(userId, provider);
+  authorize(userId: string, provider: VaultProviderId, authorizedDevices: string[], scope?: VaultScope): VaultResult<null> {
+    const owner = this.claim(userId, provider, scope);
     if (owner) return owner;
     if (this.rows().length === 0) return fail("not_found", `no ${provider} credential`);
     this.sql.exec("UPDATE accounts SET authorized_devices = ?, updated_at = ?", JSON.stringify(authorizedDevices), Date.now());
     return ok(null);
   }
 
-  activate(userId: string, provider: VaultProviderId, slot: string | null): VaultResult<VaultAccountView[]> {
-    const owner = this.claim(userId, provider);
+  activate(userId: string, provider: VaultProviderId, slot: string | null, scope?: VaultScope): VaultResult<VaultAccountView[]> {
+    const owner = this.claim(userId, provider, scope);
     if (owner) return owner;
     if (slot === null) {
       this.deleteMeta("active");
@@ -474,9 +477,10 @@ export class VaultAccount extends DurableObject<Env> {
     userId: string,
     provider: VaultProviderId,
     slot: string,
-    displayName: string | null
+    displayName: string | null,
+    scope?: VaultScope
   ): Promise<VaultResult<VaultAccountView[]>> {
-    const owner = this.claim(userId, provider);
+    const owner = this.claim(userId, provider, scope);
     if (owner) return Promise.resolve(owner);
     return this.guard(async () => {
       const row = this.row(slot);
@@ -506,9 +510,10 @@ export class VaultAccount extends DurableObject<Env> {
   async forget(
     userId: string,
     provider: VaultProviderId,
-    slot: string
+    slot: string,
+    scope?: VaultScope
   ): Promise<VaultResult<{ readonly removed: boolean; readonly accounts: VaultAccountView[] }>> {
-    const owner = this.claim(userId, provider);
+    const owner = this.claim(userId, provider, scope);
     if (owner) return owner;
     const row = this.row(slot);
     const removed = row !== undefined;
@@ -527,8 +532,8 @@ export class VaultAccount extends DurableObject<Env> {
     return ok({ removed, accounts: this.accountViews() });
   }
 
-  async disconnect(userId: string, provider: VaultProviderId): Promise<VaultResult<{ readonly removed: boolean }>> {
-    const owner = this.claim(userId, provider);
+  async disconnect(userId: string, provider: VaultProviderId, scope?: VaultScope): Promise<VaultResult<{ readonly removed: boolean }>> {
+    const owner = this.claim(userId, provider, scope);
     if (owner) return owner;
     const removed = this.rows().length > 0;
     if (provider === "github") for (const row of this.rows()) this.queueLoginRevocations(row);
@@ -545,6 +550,7 @@ export class VaultAccount extends DurableObject<Env> {
     if (isPurged(this.sql)) return;
     this.userId = this.getMeta("owner") ?? "";
     this.provider = (this.getMeta("provider") as VaultProviderId | undefined) ?? this.provider;
+    this.vaultScope = this.getMeta("scope") === "org" ? "org" : "personal";
     await this.revokeDue();
     if (this.getMeta("purging") === "1") await this.finishPurgeIfDrained();
   }
@@ -552,7 +558,11 @@ export class VaultAccount extends DurableObject<Env> {
   // Account deletion. Every credential is dropped at once; GitHub tokens are
   // first queued for upstream revocation, and the object wipes itself once
   // those revocations drain (or give up), so nothing outlives the retry window.
-  async purge(userId: string, provider: VaultProviderId): Promise<VaultResult<{ readonly pendingRevocations: number }>> {
+  async purge(
+    userId: string,
+    provider: VaultProviderId,
+    scope?: VaultScope
+  ): Promise<VaultResult<{ readonly pendingRevocations: number }>> {
     if (isPurged(this.sql)) return ok({ pendingRevocations: 0 });
     const owner = this.getMeta("owner");
     const slot = this.getMeta("provider");
@@ -565,12 +575,14 @@ export class VaultAccount extends DurableObject<Env> {
     }
     this.userId = userId;
     this.provider = provider;
+    if (scope === "org") this.setMeta("scope", "org");
+    this.vaultScope = this.getMeta("scope") === "org" ? "org" : "personal";
     if (this.getMeta("purging") !== "1") {
       if (provider === "github") for (const row of this.rows()) this.queueLoginRevocations(row);
       for (const table of ["accounts", "github_flows", "github_tokens", "github_login_installations", "github_installations", "canary"]) {
         this.sql.exec(`DELETE FROM ${table}`);
       }
-      this.sql.exec("DELETE FROM meta WHERE key NOT IN ('owner', 'provider')");
+      this.sql.exec("DELETE FROM meta WHERE key NOT IN ('owner', 'provider', 'scope')");
       this.setMeta("purging", "1");
     }
     await this.revokeDue();
@@ -596,13 +608,17 @@ export class VaultAccount extends DurableObject<Env> {
     inheritFrom?: string,
     supportsClaudeBaseUrl = false,
     forceRefresh?: boolean,
-    expectedSlot?: string
+    expectedSlot?: string,
+    scope?: VaultScope
   ): Promise<VaultResult<Grant>> {
-    const owner = this.claim(userId, provider);
+    const owner = this.claim(userId, provider, scope);
     if (owner) return Promise.resolve(owner);
     return this.guard(async () => {
       const allowed = (row: AccountRow): VaultFailure | undefined => {
         const devices = parseDevices(row.authorized_devices);
+        if ((scope === "org" || this.vaultScope === "org") && devices.length === 0) {
+          return undefined;
+        }
         return devices.includes(deviceId) || (parentId !== undefined && devices.includes(parentId))
           ? undefined
           : fail("not_authorized", `device is not authorized for ${provider}`);
@@ -627,8 +643,8 @@ export class VaultAccount extends DurableObject<Env> {
     });
   }
 
-  usage(userId: string, provider: VaultProviderId, slot: string): Promise<VaultResult<VaultUsageView>> {
-    const owner = this.claim(userId, provider);
+  usage(userId: string, provider: VaultProviderId, slot: string, scope?: VaultScope): Promise<VaultResult<VaultUsageView>> {
+    const owner = this.claim(userId, provider, scope);
     if (owner) return Promise.resolve(owner);
     if (!hasUsage(provider)) return Promise.resolve(fail("not_found", `${provider} has no usage view`));
     return this.guard(async () => {
@@ -646,13 +662,13 @@ export class VaultAccount extends DurableObject<Env> {
     });
   }
 
-  async githubRepos(userId: string, query?: string): Promise<VaultResult<GithubRepoView[]>> {
-    const listing = await this.githubListing(userId, query);
+  async githubRepos(userId: string, query?: string, scope?: VaultScope): Promise<VaultResult<GithubRepoView[]>> {
+    const listing = await this.githubListing(userId, query, scope);
     return listing.ok ? ok([...listing.value.repos]) : listing;
   }
 
-  githubListing(userId: string, query?: string): Promise<VaultResult<GithubListingView>> {
-    const owner = this.claim(userId, "github");
+  githubListing(userId: string, query?: string, scope?: VaultScope): Promise<VaultResult<GithubListingView>> {
+    const owner = this.claim(userId, "github", scope);
     if (owner) return Promise.resolve(owner);
     return this.guard(async () => {
       const rows = this.rankedLogins().slice(0, MAX_GITHUB_LOGINS);
@@ -682,8 +698,8 @@ export class VaultAccount extends DurableObject<Env> {
     });
   }
 
-  githubBranches(userId: string, repo: string): Promise<VaultResult<string[]>> {
-    const owner = this.claim(userId, "github");
+  githubBranches(userId: string, repo: string, scope?: VaultScope): Promise<VaultResult<string[]>> {
+    const owner = this.claim(userId, "github", scope);
     if (owner) return Promise.resolve(owner);
     return this.guard(async () => {
       const rows = this.rankedLogins();
@@ -744,8 +760,8 @@ export class VaultAccount extends DurableObject<Env> {
     return ok(rows.map((row) => ({ provider, ok: row.ok === 1, status: row.status, at: row.at })));
   }
 
-  githubStart(userId: string, authorizedDevices: string[]): Promise<VaultResult<GithubDeviceStart>> {
-    const owner = this.claim(userId, "github");
+  githubStart(userId: string, authorizedDevices: string[], scope?: VaultScope): Promise<VaultResult<GithubDeviceStart>> {
+    const owner = this.claim(userId, "github", scope);
     if (owner) return Promise.resolve(owner);
     return this.guard(async () => {
       const clientId = this.env.GITHUB_APP_CLIENT_ID;
@@ -783,8 +799,8 @@ export class VaultAccount extends DurableObject<Env> {
     });
   }
 
-  githubPoll(userId: string, flowId: string): Promise<VaultResult<GithubDevicePoll>> {
-    const owner = this.claim(userId, "github");
+  githubPoll(userId: string, flowId: string, scope?: VaultScope): Promise<VaultResult<GithubDevicePoll>> {
+    const owner = this.claim(userId, "github", scope);
     if (owner) return Promise.resolve(owner);
     const inflight = this.polls.get(flowId);
     if (inflight) return inflight;
@@ -1648,24 +1664,28 @@ export class VaultAccount extends DurableObject<Env> {
 
   private async audit(entry: AuditEntry): Promise<void> {
     try {
-      await devicesStub(this.env, this.userId).audit(this.userId, entry);
+      await devicesStub(this.env, this.userId, this.vaultScope).audit(this.userId, entry);
     } catch (error) {
       console.error(JSON.stringify({ event: "vault.audit.error", message: errorMessage(error) }));
     }
   }
 
-  private claim(userId: string, provider: VaultProviderId): VaultFailure | undefined {
+  private claim(userId: string, provider: VaultProviderId, scope?: VaultScope): VaultFailure | undefined {
     if (isPurged(this.sql) || this.getMeta("purging") === "1") return purgedFailure();
     const owner = this.getMeta("owner");
     const slot = this.getMeta("provider");
     if (owner === undefined || slot === undefined) {
       this.setMeta("owner", userId);
       this.setMeta("provider", provider);
+      if (scope === "org") this.setMeta("scope", "org");
     } else if (owner !== userId || slot !== provider) {
       return fail("forbidden", "vault object belongs to another slot");
+    } else if (scope === "org" && this.getMeta("scope") !== "org") {
+      this.setMeta("scope", "org");
     }
     this.userId = userId;
     this.provider = provider;
+    this.vaultScope = this.getMeta("scope") === "org" ? "org" : "personal";
     return undefined;
   }
 

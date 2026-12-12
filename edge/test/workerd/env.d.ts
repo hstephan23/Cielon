@@ -8,6 +8,7 @@ declare module "cloudflare:test" {
     PREVIEW_ROOMS: DurableObjectNamespace;
     REGISTRY_ROOMS: DurableObjectNamespace;
     CLOUD_ACCOUNTS: DurableObjectNamespace<import("../../src/cloud/cloud-account").CloudAccount>;
+    ORG_CLOUD_ACCOUNTS: DurableObjectNamespace<import("../../src/cloud/org-cloud-account").OrgCloudAccount>;
     CLOUD_INDEX: DurableObjectNamespace<import("../../src/cloud/cloud-index").CloudIndex>;
     USER_DIRECTORY?: DurableObjectNamespace<import("../../src/user-directory").UserDirectory>;
     ORG_ROOMS: DurableObjectNamespace<import("../../src/org-room").OrgRoom>;
@@ -22,6 +23,11 @@ declare module "cloudflare:test" {
     RELEASES: R2Bucket;
     ERRORS_DB: D1Database;
     AUTH_MODE: string;
+    CLOUD_ACCESS?: string;
+    ORG_MULTIPLAYER_ACCESS?: string;
+    ORG_DRIVING_ACCESS?: string;
+    ORG_CLOUD_ACCESS?: string;
+    ORG_CATALOG_ACCESS?: string;
     ADMIN_TOKEN: string;
     ADMIN_ACCESS?: string;
     ZERON_SUPERADMIN?: string;

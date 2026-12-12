@@ -1,6 +1,7 @@
 import type { VaultRpc } from "../vault/src/api";
 import type { AccountPurgeParams, OrgPurgeParams } from "./account-purge";
 import type { CloudAccount, LifecycleParams, ProvisionParams } from "./cloud/cloud-account";
+import type { OrgCloudAccount } from "./cloud/org-cloud-account";
 import type { CloudIndex } from "./cloud/cloud-index";
 import type { OrgRoom } from "./org-room";
 
@@ -70,6 +71,8 @@ export interface Env {
   //    `available: false` / 503 on the Cloud routes and nothing else changes.
   /** Per-user Cloud account: projects, sessions, metering (`cloud1/{orgId}/{userId}`). */
   CLOUD_ACCOUNTS?: DurableObjectNamespace<CloudAccount>;
+  /** Organization-shared Cloud account (`org-cloud1/{orgId}`). */
+  ORG_CLOUD_ACCOUNTS?: DurableObjectNamespace<OrgCloudAccount>;
   /** The billing walk list (`index1`). */
   CLOUD_INDEX?: DurableObjectNamespace<CloudIndex>;
   CLOUD_PROVISION?: Workflow<ProvisionParams>;
@@ -132,6 +135,12 @@ export interface Env {
    * client hides it. Unset ⇒ nobody (everyone under AUTH_MODE=dev). A
    * secret, so it changes without a deploy. */
   CLOUD_ACCESS?: string;
+  /** Independent staged-rollout gates mirroring `CLOUD_ACCESS` plus explicit
+   * `none` / `off` / `false` / `0` killswitches. */
+  ORG_MULTIPLAYER_ACCESS?: string;
+  ORG_DRIVING_ACCESS?: string;
+  ORG_CLOUD_ACCESS?: string;
+  ORG_CATALOG_ACCESS?: string;
   /** Named provider snapshot new session sandboxes start from (engine
    * pre-installed, no identity). Unset ⇒ a blank machine + install. */
   CLOUD_TEMPLATE?: string;
@@ -246,3 +255,7 @@ export const PEER_GRANT_HEADER = "x-zeron-peer-grant";
 /** Internal Worker->DO header scoping a PreviewRoom connection to a single
  * shared session `chatId`. Always stripped on external ingress. */
 export const PREVIEW_CHAT_ID_HEADER = "x-zeron-preview-chat-id";
+
+/** Internal Worker->DO header carrying verified resolved `OrgFeatures` JSON.
+ * Always stripped on external ingress. */
+export const ORG_FEATURES_HEADER = "x-zeron-org-features";

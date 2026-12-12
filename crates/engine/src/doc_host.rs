@@ -789,6 +789,14 @@ impl ChatDocHandle {
             .unwrap_or_default()
     }
 
+    pub fn chat2_connection_state(&self) -> (zeron_proto::SubscriptionState, Option<String>) {
+        if let Some(client) = lock(&self.chat2).as_ref() {
+            client.connection_state()
+        } else {
+            (zeron_proto::SubscriptionState::Loading, None)
+        }
+    }
+
     pub fn chat2_send_presence_state(&self, state: zeron_proto::PresenceState) {
         *lock(&self.desired_presence) = Some(state);
         if let Some(client) = lock(&self.chat2).as_ref() {
@@ -803,10 +811,31 @@ impl ChatDocHandle {
             .unwrap_or((0, Vec::new()))
     }
 
+    pub fn chat2_comments_reconciled_seq(&self) -> u64 {
+        lock(&self.chat2)
+            .as_ref()
+            .map(zeron_sync::ChatClient::comments_reconciled_seq)
+            .unwrap_or(0)
+    }
+
     pub fn chat2_merge_comments(&self, head_seq: u64, comments: Vec<zeron_proto::SessionComment>) {
         if let Some(client) = lock(&self.chat2).as_ref() {
             client.merge_comments(head_seq, comments);
         }
+    }
+
+    pub fn chat2_merge_reconciled_comments(
+        &self,
+        head_seq: u64,
+        comments: Vec<zeron_proto::SessionComment>,
+    ) {
+        if let Some(client) = lock(&self.chat2).as_ref() {
+            client.merge_reconciled_comments(head_seq, comments);
+        }
+    }
+
+    pub fn is_chat2_caught_up(&self) -> bool {
+        lock(&self.chat2).as_ref().is_some_and(|c| c.caught_up())
     }
 
     pub fn chat2_request_comments(&self, after_seq: u64) {
@@ -2125,11 +2154,35 @@ impl DocHost {
                     };
                     let handles: Vec<_> = lock(&host.inner.handles).values().cloned().collect();
                     for handle in handles {
-                        if let Some(ro) = host.org_read_only_override(&handle.chat_id) {
-                            if let Some(client) = lock(&handle.chat2).as_ref() {
-                                client.set_read_only(ro);
+                        match host.org_read_only_override(&handle.chat_id) {
+                            Some(ro) => {
+                                let was_cached = host.is_chat2_read_only_cached(&handle.chat_id);
+                                let client_was_ro = lock(&handle.chat2)
+                                    .as_ref()
+                                    .map(zeron_sync::ChatClient::is_read_only);
+                                host.set_chat2_read_only_cached(&handle.chat_id, ro);
+                                if let Some(client) = lock(&handle.chat2).as_ref() {
+                                    client.set_read_only(ro);
+                                    if was_cached != ro
+                                        || client_was_ro.is_some_and(|prev| prev != ro)
+                                    {
+                                        client.redial();
+                                    }
+                                }
                             }
-                            host.set_chat2_read_only_cached(&handle.chat_id, ro);
+                            None => {
+                                let was_cached = host.is_chat2_read_only_cached(&handle.chat_id);
+                                let client_was_ro = lock(&handle.chat2)
+                                    .as_ref()
+                                    .is_some_and(zeron_sync::ChatClient::is_read_only);
+                                if was_cached || client_was_ro {
+                                    host.set_chat2_read_only_cached(&handle.chat_id, false);
+                                    if let Some(client) = lock(&handle.chat2).as_ref() {
+                                        client.set_read_only(false);
+                                        client.redial();
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -2160,6 +2213,10 @@ impl DocHost {
         None
     }
 
+    fn is_chat2_read_only_cached(&self, chat_id: &str) -> bool {
+        lock(&self.inner.chat2_read_only).contains(chat_id)
+    }
+
     fn set_chat2_read_only_cached(&self, chat_id: &str, read_only: bool) {
         let mut guard = lock(&self.inner.chat2_read_only);
         if read_only {
@@ -2187,7 +2244,7 @@ impl DocHost {
 
     pub fn merge_comment_if_open(&self, chat_id: &str, comment: zeron_proto::SessionComment) {
         if let Some(handle) = lock(&self.inner.handles).get(chat_id).cloned() {
-            handle.chat2_merge_comments(comment.seq, vec![comment]);
+            handle.chat2_merge_comments(comment.watermark(), vec![comment]);
         }
     }
 
@@ -3567,10 +3624,12 @@ impl DocHost {
                                             }
                                         }
                                         Ok(_) => {
-                                            if let Some(handle) = weak.upgrade() {
-                                                let ro = lock(&handle.chat2)
-                                                    .as_ref()
-                                                    .is_some_and(zeron_sync::ChatClient::is_read_only);
+                                            if let Some(handle) = weak.upgrade()
+                                                && let Some(client) = lock(&handle.chat2).as_ref()
+                                                && client.connection_state().0
+                                                    == zeron_proto::SubscriptionState::Ready
+                                            {
+                                                let ro = client.is_read_only();
                                                 host.set_chat2_read_only_cached(&chat, ro);
                                             }
                                         }
@@ -10165,6 +10224,239 @@ mod m3_co_driving_tests {
                 text: "Fix login test".into(),
             }]
         );
+
+        core.shutdown().await;
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn share_change_and_removal_reconciles_read_only_cache_and_redials_chat2() {
+        use futures::{SinkExt, StreamExt};
+        use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
+        use tokio::net::TcpListener;
+        use tokio_tungstenite::accept_hdr_async;
+        use tokio_tungstenite::tungstenite::Message as WsMessage;
+        use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
+        use tokio_tungstenite::tungstenite::http::StatusCode;
+        use zeron_sync::chat_frames::{self as wire, frame_type};
+
+        // 0 = viewer, 1 = driver, 2 = forbidden (403)
+        let acl_mode = Arc::new(AtomicU8::new(0));
+        let acl_mode_srv = acl_mode.clone();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let ws_conn_count = Arc::new(AtomicUsize::new(0));
+        let ws_conn_srv = ws_conn_count.clone();
+
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let ws_conn_srv = ws_conn_srv.clone();
+                let acl_mode_srv = acl_mode_srv.clone();
+                tokio::spawn(async move {
+                    let mut peek = [0u8; 1024];
+                    let n = stream.peek(&mut peek).await.unwrap_or(0);
+                    let head = String::from_utf8_lossy(&peek[..n]);
+                    if !head.contains("Upgrade: websocket") && !head.contains("upgrade: websocket") {
+                        // HTTP fallback /rows or /comments -> 500
+                        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                        let mut s = stream;
+                        let mut buf = [0u8; 512];
+                        let _ = s.read(&mut buf).await;
+                        let _ = s
+                            .write_all(b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                            .await;
+                        return;
+                    }
+                    ws_conn_srv.fetch_add(1, Ordering::SeqCst);
+                    let mode = acl_mode_srv.load(Ordering::SeqCst);
+                    if mode == 2 {
+                        let _ = accept_hdr_async(stream, |_req: &Request, _resp: Response| {
+                            Err(Response::builder()
+                                .status(StatusCode::FORBIDDEN)
+                                .body(Some("revoked".into()))
+                                .unwrap())
+                        })
+                        .await;
+                        return;
+                    }
+                    let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+                    let _hello = ws.next().await;
+                    let role = if mode == 1 { "driver" } else { "viewer" };
+                    ws.send(WsMessage::Binary(wire::encode(
+                        frame_type::STATE,
+                        &serde_json::json!({
+                            "headSeq": 0,
+                            "seqFloor": 0,
+                            "checkpointSeq": 0,
+                            "checkpointSize": 0,
+                            "role": role,
+                            "frozen": false
+                        }),
+                        &[],
+                    )))
+                    .await
+                    .unwrap();
+                    while let Some(Ok(msg)) = ws.next().await {
+                        let WsMessage::Binary(bytes) = msg else {
+                            continue;
+                        };
+                        let Some(frame) = wire::decode(&bytes) else {
+                            continue;
+                        };
+                        match frame.kind {
+                            frame_type::ROWS_REQ => {
+                                let _ = ws
+                                    .send(WsMessage::Binary(wire::encode(
+                                        frame_type::ROWS_DONE,
+                                        &serde_json::json!({ "headSeq": 0 }),
+                                        &[],
+                                    )))
+                                    .await;
+                            }
+                            frame_type::PROBE => {
+                                let _ = ws
+                                    .send(WsMessage::Binary(wire::encode(
+                                        frame_type::PROBE_OK,
+                                        &serde_json::json!({ "headSeq": 0 }),
+                                        &[],
+                                    )))
+                                    .await;
+                            }
+                            _ => {}
+                        }
+                    }
+                });
+            }
+        });
+
+        let root = tempfile::tempdir().unwrap();
+        let registry = Arc::new(HarnessRegistry::new());
+        let edge = crate::EdgeConfig::with_static_token(format!("http://{addr}"), "tok-1")
+            .with_device("local-dev")
+            .with_org(Some("org-1".into()));
+        let core = crate::EngineCore::assemble_with_identity(
+            root.path(),
+            registry,
+            HarnessId::Mock,
+            Some(edge),
+            "org-1",
+            "u-peer",
+        )
+        .unwrap();
+
+        let make_share = |role: ShareRole| ShareSummary {
+            chat_id: "c-reconcile".into(),
+            root_chat_id: "c-reconcile".into(),
+            org_id: "org-1".into(),
+            owner_user_id: "u-owner".into(),
+            host_device_id: "remote-host".into(),
+            host_kind: SessionHostKind::Local,
+            space_id: None,
+            repo_id: None,
+            github_repo: None,
+            branch: None,
+            title: "Reconcile".into(),
+            org_role: OrgShareRole::None,
+            local_terminal_opt_in: false,
+            local_write_opt_in: false,
+            owner_only_approvals: true,
+            frozen: false,
+            acl_version: 1,
+            updated_at: 100,
+            role,
+            members: Vec::new(),
+        };
+
+        // 1. Seed Viewer -> open -> connects as Ready + read-only
+        core.org_sync
+            .seed_shares_for_test(vec![make_share(ShareRole::Viewer)]);
+        let handle = core.doc_host.open("c-reconcile").unwrap();
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                if handle.chat2_connection_state().0 == zeron_proto::SubscriptionState::Ready
+                    && ws_conn_count.load(Ordering::SeqCst) >= 1
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(15)).await;
+            }
+        })
+        .await
+        .expect("initial Viewer chat2 Ready");
+        assert!(core.doc_host.is_read_only("c-reconcile"));
+
+        // 2. Promote Viewer -> Driver -> clears read-only & redials to get driver STATE
+        let conns_before_promote = ws_conn_count.load(Ordering::SeqCst);
+        acl_mode.store(1, Ordering::SeqCst);
+        core.org_sync
+            .seed_shares_for_test(vec![make_share(ShareRole::Driver)]);
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                if ws_conn_count.load(Ordering::SeqCst) > conns_before_promote
+                    && handle.chat2_connection_state().0 == zeron_proto::SubscriptionState::Ready
+                    && !core.doc_host.is_read_only("c-reconcile")
+                    && !lock(&handle.chat2)
+                        .as_ref()
+                        .is_some_and(zeron_sync::ChatClient::is_read_only)
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(15)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| {
+            panic!(
+                "Driver promotion redials and clears server_read_only: ws_conn={} state={:?} doc_ro={} client_ro={:?}",
+                ws_conn_count.load(Ordering::SeqCst),
+                handle.chat2_connection_state(),
+                core.doc_host.is_read_only("c-reconcile"),
+                lock(&handle.chat2).as_ref().map(zeron_sync::ChatClient::is_read_only),
+            )
+        });
+
+        // 3. Demote Driver -> Viewer -> sets read-only & redials to get viewer STATE
+        let conns_before_demote = ws_conn_count.load(Ordering::SeqCst);
+        acl_mode.store(0, Ordering::SeqCst);
+        core.org_sync
+            .seed_shares_for_test(vec![make_share(ShareRole::Viewer)]);
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                if ws_conn_count.load(Ordering::SeqCst) > conns_before_demote
+                    && handle.chat2_connection_state().0 == zeron_proto::SubscriptionState::Ready
+                    && core.doc_host.is_read_only("c-reconcile")
+                    && lock(&handle.chat2)
+                        .as_ref()
+                        .is_some_and(zeron_sync::ChatClient::is_read_only)
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(15)).await;
+            }
+        })
+        .await
+        .expect("Viewer demotion redials and engages read-only");
+
+        // 4. Remove share completely -> clears cached read-only + redials -> 403 -> Failed!
+        let conns_before_remove = ws_conn_count.load(Ordering::SeqCst);
+        acl_mode.store(2, Ordering::SeqCst);
+        core.org_sync.seed_shares_for_test(Vec::new());
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                if ws_conn_count.load(Ordering::SeqCst) > conns_before_remove
+                    && handle.chat2_connection_state().0 == zeron_proto::SubscriptionState::Failed
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(15)).await;
+            }
+        })
+        .await
+        .expect("Share removal clears cache and redials against Edge ACL -> Failed");
+        assert!(!core.doc_host.is_read_only("c-reconcile"));
 
         core.shutdown().await;
         server.abort();

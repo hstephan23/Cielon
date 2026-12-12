@@ -243,8 +243,7 @@ impl Client {
 
     pub(crate) fn chat_host(&self, chat_id: &str) -> Result<String> {
         self.inner
-            .workspace
-            .chat(chat_id)
+            .resolve_chat_meta(chat_id)
             .map(|c| c.device_id)
             .ok_or_else(|| ClientError::NotFound(chat_id.to_owned()))
     }

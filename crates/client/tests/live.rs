@@ -451,6 +451,13 @@ async fn sends_survive_a_room_outage_and_deliver_on_rejoin() {
         edge.last_nudge_row_count(CHAT).unwrap() > 0,
         "the final host wake follows command publication"
     );
+    assert!(
+        edge.nudge_paths()
+            .iter()
+            .any(|p| p == &format!("/org/org-1/device/{HOST}/nudge")),
+        "expected org-scoped nudge path, got {:?}",
+        edge.nudge_paths()
+    );
     let host_doc = LoroDoc::new();
     let start = Instant::now();
     while host_answers(&edge, &host_doc).is_none() {

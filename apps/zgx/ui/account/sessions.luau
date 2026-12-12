@@ -5,6 +5,8 @@ export type Chat = {
 	title: string,
 	project: string?,
 	device: string,
+	cloud: boolean?,
+	host_kind: string?,
 	branch: string?,
 	cwd: string?,
 	status: string?,

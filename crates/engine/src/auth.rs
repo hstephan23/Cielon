@@ -834,8 +834,12 @@ impl Auth {
         self.announce_sign_in(user, org_id, generation)
     }
 
-    fn keep_step_up(&self, step_up: Option<(String, Duration)>) {
+    pub(crate) fn keep_step_up(&self, step_up: Option<(String, Duration)>) {
         *lock(&self.inner.step_up) = step_up.map(|(ticket, ttl)| (ticket, Instant::now() + ttl.min(STEP_UP_TTL)));
+    }
+
+    pub(crate) fn clear_step_up(&self) {
+        *lock(&self.inner.step_up) = None;
     }
 
     pub fn sign_out(&self) {

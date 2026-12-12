@@ -281,6 +281,7 @@ pub(crate) struct TokenProvider {
     mode: Mode,
     events: Arc<EventPump>,
     expired: Arc<AtomicBool>,
+    token_changes: tokio::sync::watch::Sender<u64>,
 }
 
 impl TokenProvider {
@@ -306,17 +307,57 @@ impl TokenProvider {
                 refresh_gate: Arc::new(tokio::sync::Mutex::new(())),
             },
         };
+        let (token_changes, _) = tokio::sync::watch::channel(0);
         Self {
             mode,
             events,
             expired: Arc::new(AtomicBool::new(false)),
+            token_changes,
         }
+    }
+
+    pub(crate) fn subscribe_token_changes(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.token_changes.subscribe()
     }
 
     pub(crate) fn update_tokens(&self, next: AuthTokens) {
         if let Mode::WorkOs { tokens, .. } = &self.mode {
             *lock(tokens) = next;
             self.expired.store(false, Ordering::Release);
+            self.token_changes.send_modify(|n| *n = n.wrapping_add(1));
+        }
+    }
+
+    pub(crate) async fn force_refresh(&self) -> Result<()> {
+        match &self.mode {
+            Mode::Demo => Err(ClientError::Auth(
+                "demo mode has no edge credentials".into(),
+            )),
+            Mode::Dev { .. } => Ok(()),
+            Mode::WorkOs {
+                edge_url,
+                org_id,
+                tokens,
+                refresh_gate,
+            } => {
+                if self.expired.load(Ordering::Acquire) {
+                    return Err(ClientError::Auth("session expired".into()));
+                }
+                let task = refresh_task_forced(
+                    edge_url.clone(),
+                    org_id.clone(),
+                    tokens.clone(),
+                    refresh_gate.clone(),
+                    self.events.clone(),
+                    self.expired.clone(),
+                    self.token_changes.clone(),
+                    true,
+                );
+                match crate::runtime::shared().spawn(task).await {
+                    Ok(result) => result.map(|_| ()),
+                    Err(err) => Err(ClientError::Auth(format!("token refresh aborted: {err}"))),
+                }
+            }
         }
     }
 
@@ -340,13 +381,15 @@ impl TokenProvider {
                 if self.expired.load(Ordering::Acquire) {
                     return Err(ClientError::Auth("session expired".into()));
                 }
-                let task = refresh_task(
+                let task = refresh_task_forced(
                     edge_url.clone(),
                     org_id.clone(),
                     tokens.clone(),
                     refresh_gate.clone(),
                     self.events.clone(),
                     self.expired.clone(),
+                    self.token_changes.clone(),
+                    false,
                 );
                 match crate::runtime::shared().spawn(task).await {
                     Ok(result) => result,
@@ -357,17 +400,20 @@ impl TokenProvider {
     }
 }
 
-async fn refresh_task(
+#[allow(clippy::too_many_arguments)]
+async fn refresh_task_forced(
     edge_url: String,
     org_id: String,
     tokens: Arc<Mutex<AuthTokens>>,
     gate: Arc<tokio::sync::Mutex<()>>,
     events: Arc<EventPump>,
     expired: Arc<AtomicBool>,
+    token_changes: tokio::sync::watch::Sender<u64>,
+    force: bool,
 ) -> Result<String> {
     let _gate = gate.lock_owned().await;
     let current = lock(&tokens).clone();
-    if !jwt_expired(&current.access_token, chrono::Utc::now().timestamp()) {
+    if !force && !jwt_expired(&current.access_token, chrono::Utc::now().timestamp()) {
         return Ok(current.access_token);
     }
     if expired.load(Ordering::Acquire) {
@@ -377,6 +423,7 @@ async fn refresh_task(
         Ok(next) => {
             *lock(&tokens) = next.clone();
             events.ordered(ClientEvent::AuthRefreshed(next.clone()));
+            token_changes.send_modify(|n| *n = n.wrapping_add(1));
             Ok(next.access_token)
         }
         Err(ClientError::Auth(reason)) => {

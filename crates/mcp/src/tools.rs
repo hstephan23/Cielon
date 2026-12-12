@@ -17,6 +17,7 @@ use crate::zeron::{Delegation, HarnessInfo, TranscriptFollow, TurnOutcome, Zeron
 mod commands;
 mod delegation;
 mod mcp_servers;
+mod multiplayer;
 mod plugins;
 mod themes;
 pub use plugins::ListedTool;
@@ -370,6 +371,7 @@ fn catalog() -> Vec<ToolDef> {
     tools.extend(themes::catalog());
     tools.extend(commands::catalog());
     tools.extend(mcp_servers::catalog());
+    tools.extend(multiplayer::catalog());
     tools
 }
 
@@ -1260,6 +1262,9 @@ impl Tools {
             }
             tool if mcp_servers::NAMES.contains(&tool) => {
                 return self.mcp_servers(tool, args).await;
+            }
+            tool if multiplayer::NAMES.contains(&tool) => {
+                return self.multiplayer(tool, args).await;
             }
             plugin if is_plugin_tool_name(plugin) => {
                 return self.call_plugin_tool(plugin, args).await;

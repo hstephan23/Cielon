@@ -5,6 +5,7 @@ local Menu = require("@ds/menu")
 local locale = require("@ds/locale")
 local toast = require("@ds/toast")
 local sessions = require("@account/sessions")
+local cloud = require("@account/cloud")
 local projects = require("@account/projects")
 local search = require("@app/screens/settings/search")
 local rename = require("@app/screens/settings/rename_row")
@@ -96,7 +97,7 @@ local counts = ui.computed(function(): { [string]: number }
 end)
 
 local function is_cloud(device: string): boolean
-	return string.sub(device, 1, 6) == "cloud-" or device == "cloud"
+	return cloud.on_device(device) or device == "cloud" or device == "org-cloud"
 end
 
 type Row = sessions.Project & { key: string?, members: { sessions.Project }? }

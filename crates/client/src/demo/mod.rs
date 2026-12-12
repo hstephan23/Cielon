@@ -13,9 +13,13 @@ use chrono::Utc;
 use tokio_util::sync::CancellationToken;
 use zeron_doc::{
     MessagePart, MessageRole, MessageStatus, QueueDeliveryGate, SegmentWriter,
-    SessionCommandPayload, SessionCommandStatus, SessionDoc,
+    SessionCommandPayload, SessionCommandStatus, SessionDoc, SessionMessageEntry,
 };
-use zeron_proto::{FolderEntry, FolderListing, RepoRef, Session, SessionStatus};
+use zeron_proto::{
+    Chat, CloudScope, FolderEntry, FolderListing, ForkChatResult, ForkOrigin, ForkTarget,
+    OrgPolicies, OrgShareRole, PresenceMember, PresenceState, RepoRef, Session, SessionComment,
+    SessionHostKind, SessionStatus, ShareMember, ShareRole, ShareSummary, SubscriptionState,
+};
 
 use crate::catalog::{self, HarnessInfo, ModelInfo};
 use crate::client::ClientInner;
@@ -30,6 +34,18 @@ use transcripts::Step;
 const ADOPT_DELAY: Duration = Duration::from_millis(180);
 const HEARTBEAT: Duration = Duration::from_secs(10);
 const LEASE_MS: i64 = 60_000;
+
+pub(crate) const DEMO_SHARED_CLOUD_DRIVER_ID: &str = "demo-shared-cloud-driver";
+pub(crate) const DEMO_SHARED_LOCAL_VIEWER_ID: &str = "demo-shared-local-viewer";
+const DEMO_ORG_CLOUD_DEVICE: &str = "org-cloud-acme-runner-01";
+const DEMO_TEAMMATE_MAC_DEVICE: &str = "teammate-mac-studio";
+
+#[derive(Default)]
+struct DemoMultiplayerState {
+    presence: HashMap<String, Vec<PresenceMember>>,
+    comments: HashMap<String, Vec<SessionComment>>,
+    next_seq: u64,
+}
 
 struct Rng(u64);
 
@@ -67,6 +83,8 @@ pub(crate) struct DemoHost {
     cancel: Mutex<Option<CancellationToken>>,
     terminals: terminal::DemoTerminals,
     forks: Mutex<HashMap<String, String>>,
+    forked_entries: Mutex<HashMap<String, Vec<SessionMessageEntry>>>,
+    multiplayer: Mutex<DemoMultiplayerState>,
 }
 
 fn doc_err(err: zeron_doc::DocError) -> ClientError {
@@ -89,6 +107,8 @@ impl DemoHost {
             cancel: Mutex::new(None),
             terminals: terminal::DemoTerminals::default(),
             forks: Mutex::new(HashMap::new()),
+            forked_entries: Mutex::new(HashMap::new()),
+            multiplayer: Mutex::new(DemoMultiplayerState::default()),
         })
     }
 
@@ -112,6 +132,7 @@ impl DemoHost {
             client.workspace.put_change_request(status);
         }
         self.beat_presence(client);
+        self.seed_multiplayer(client);
         Ok(())
     }
 
@@ -175,19 +196,20 @@ impl DemoHost {
 
     fn host_of(&self, client: &ClientInner, chat_id: &str) -> String {
         client
-            .workspace
-            .chat(chat_id)
+            .resolve_chat_meta(chat_id)
             .map(|c| c.device_id)
             .unwrap_or_else(|| fixtures::MAC.to_owned())
     }
 
     fn host_online(&self, client: &ClientInner, device_id: &str) -> bool {
-        crate::workspace::device_online(
-            device_id,
-            &client.workspace.presence(),
-            &client.config.device_id,
-            now_ms(),
-        )
+        device_id == DEMO_ORG_CLOUD_DEVICE
+            || device_id == DEMO_TEAMMATE_MAC_DEVICE
+            || crate::workspace::device_online(
+                device_id,
+                &client.workspace.presence(),
+                &client.config.device_id,
+                now_ms(),
+            )
     }
 
     pub(crate) fn session_doc(&self, chat_id: &str) -> Result<SessionDoc> {
@@ -199,22 +221,39 @@ impl DemoHost {
             .as_ref()
             .and_then(|c| c.last_message_at)
             .map_or_else(now_ms, |t| t.timestamp_millis());
+        let forked = lock(&self.forked_entries).get(chat_id).cloned();
         let fork_of = lock(&self.forks).get(chat_id).cloned();
-        let entries = match (chat_id, self.options.transcript_scale.turns()) {
-            _ if fork_of.is_some() => {
-                let source = fork_of.unwrap_or_default();
-                let mut entries = transcripts::fixture(&source, &host, last);
-                while entries.last().is_some_and(|e| {
-                    e.role != MessageRole::Assistant || e.status != Some(MessageStatus::Complete)
-                }) {
-                    entries.pop();
+        let entries = if let Some(entries) = forked {
+            entries
+        } else if matches!(
+            chat_id,
+            DEMO_SHARED_CLOUD_DRIVER_ID | DEMO_SHARED_LOCAL_VIEWER_ID
+        ) {
+            demo_shared_entries(chat_id, &host, last)
+        } else {
+            match (chat_id, self.options.transcript_scale.turns()) {
+                _ if fork_of.is_some() => {
+                    let source = fork_of.unwrap_or_default();
+                    let mut entries = if matches!(
+                        source.as_str(),
+                        DEMO_SHARED_CLOUD_DRIVER_ID | DEMO_SHARED_LOCAL_VIEWER_ID
+                    ) {
+                        demo_shared_entries(&source, &host, last)
+                    } else {
+                        transcripts::fixture(&source, &host, last)
+                    };
+                    while entries.last().is_some_and(|e| {
+                        e.role != MessageRole::Assistant || e.status != Some(MessageStatus::Complete)
+                    }) {
+                        entries.pop();
+                    }
+                    entries
                 }
-                entries
+                ("chat-veil", Some(turns)) => {
+                    transcripts::synthetic(turns, &host, now_ms() - turns as i64 * 60_000)
+                }
+                _ => transcripts::fixture(chat_id, &host, last),
             }
-            ("chat-veil", Some(turns)) => {
-                transcripts::synthetic(turns, &host, now_ms() - turns as i64 * 60_000)
-            }
-            _ => transcripts::fixture(chat_id, &host, last),
         };
         for entry in &entries {
             doc.push_message(entry).map_err(doc_err)?;
@@ -1226,6 +1265,495 @@ impl DemoHost {
             .find(|(p, ..)| *p == path)
             .map(|(_, w, h, seed)| Arc::new(png::gradient(*w, *h, *seed)))
             .ok_or_else(|| ClientError::NotFound(path.to_owned()))
+    }
+
+    fn seed_multiplayer(&self, client: &ClientInner) {
+        let now = now_ms();
+        let user_id = client.credentials.user_id().to_owned();
+        let org_id = client.credentials.org_id().to_owned();
+        let device_id = client.config.device_id.clone();
+
+        let cloud_driver_share = ShareSummary {
+            chat_id: DEMO_SHARED_CLOUD_DRIVER_ID.to_owned(),
+            root_chat_id: DEMO_SHARED_CLOUD_DRIVER_ID.to_owned(),
+            org_id: org_id.clone(),
+            owner_user_id: "user-maya".to_owned(),
+            host_device_id: DEMO_ORG_CLOUD_DEVICE.to_owned(),
+            host_kind: SessionHostKind::OrgCloud,
+            space_id: None,
+            repo_id: Some("acme/zeron-api".to_owned()),
+            github_repo: Some("acme/zeron-api".to_owned()),
+            branch: Some("feat/org-cloud-auth".to_owned()),
+            title: "Org Cloud: Auth middleware rollout".to_owned(),
+            org_role: OrgShareRole::Driver,
+            local_terminal_opt_in: false,
+            local_write_opt_in: false,
+            owner_only_approvals: false,
+            frozen: false,
+            acl_version: 2,
+            updated_at: now - 45_000,
+            role: ShareRole::Driver,
+            members: vec![
+                ShareMember {
+                    user_id: "user-maya".to_owned(),
+                    role: ShareRole::Owner,
+                    invited_by: "user-maya".to_owned(),
+                    created_at: now - 3_600_000,
+                },
+                ShareMember {
+                    user_id: user_id.clone(),
+                    role: ShareRole::Driver,
+                    invited_by: "user-maya".to_owned(),
+                    created_at: now - 1_800_000,
+                },
+            ],
+        };
+
+        let local_viewer_share = ShareSummary {
+            chat_id: DEMO_SHARED_LOCAL_VIEWER_ID.to_owned(),
+            root_chat_id: DEMO_SHARED_LOCAL_VIEWER_ID.to_owned(),
+            org_id,
+            owner_user_id: "user-maya".to_owned(),
+            host_device_id: DEMO_TEAMMATE_MAC_DEVICE.to_owned(),
+            host_kind: SessionHostKind::Local,
+            space_id: Some("space-teammate-core".to_owned()),
+            repo_id: Some("acme/zeron-core".to_owned()),
+            github_repo: Some("acme/zeron-core".to_owned()),
+            branch: Some("fix/race-detector".to_owned()),
+            title: "Maya's Mac: Telemetry race detector".to_owned(),
+            org_role: OrgShareRole::Viewer,
+            local_terminal_opt_in: false,
+            local_write_opt_in: false,
+            owner_only_approvals: true,
+            frozen: false,
+            acl_version: 1,
+            updated_at: now - 120_000,
+            role: ShareRole::Viewer,
+            members: vec![
+                ShareMember {
+                    user_id: "user-maya".to_owned(),
+                    role: ShareRole::Owner,
+                    invited_by: "user-maya".to_owned(),
+                    created_at: now - 7_200_000,
+                },
+                ShareMember {
+                    user_id: "user-leo".to_owned(),
+                    role: ShareRole::Driver,
+                    invited_by: "user-maya".to_owned(),
+                    created_at: now - 5_400_000,
+                },
+                ShareMember {
+                    user_id: user_id.clone(),
+                    role: ShareRole::Viewer,
+                    invited_by: "user-maya".to_owned(),
+                    created_at: now - 900_000,
+                },
+            ],
+        };
+
+        let mut mp = crate::write(&client.multiplayer);
+        mp.shares.clear();
+        mp.shares
+            .insert(cloud_driver_share.chat_id.clone(), cloud_driver_share);
+        mp.shares
+            .insert(local_viewer_share.chat_id.clone(), local_viewer_share);
+        mp.org_policies = OrgPolicies {
+            allow_whole_org_share: true,
+            allow_local_host_drivers: true,
+            allow_local_vault_leases: false,
+            default_local_approval_owner_only: true,
+            org_cloud_enabled: true,
+            org_cloud_member_monthly_credit_cap: Some(500),
+        };
+        mp.org_features = zeron_proto::OrgFeatures::default();
+        mp.shared_feed_state = SubscriptionState::Ready;
+        mp.shared_feed_error = None;
+        let ws = client.workspace.snapshot();
+        mp.rebuild_items(&user_id, &ws);
+        drop(mp);
+
+        let mut dm = lock(&self.multiplayer);
+        dm.presence.insert(
+            DEMO_SHARED_CLOUD_DRIVER_ID.to_owned(),
+            vec![
+                PresenceMember {
+                    user_id: "user-maya".to_owned(),
+                    device_id: DEMO_ORG_CLOUD_DEVICE.to_owned(),
+                    state: PresenceState::Typing,
+                    role: Some(ShareRole::Owner),
+                    updated_at: now - 15_000,
+                },
+                PresenceMember {
+                    user_id: user_id.clone(),
+                    device_id: device_id.clone(),
+                    state: PresenceState::Viewing,
+                    role: Some(ShareRole::Driver),
+                    updated_at: now - 5_000,
+                },
+            ],
+        );
+        dm.presence.insert(
+            DEMO_SHARED_LOCAL_VIEWER_ID.to_owned(),
+            vec![
+                PresenceMember {
+                    user_id: "user-maya".to_owned(),
+                    device_id: DEMO_TEAMMATE_MAC_DEVICE.to_owned(),
+                    state: PresenceState::Viewing,
+                    role: Some(ShareRole::Owner),
+                    updated_at: now - 60_000,
+                },
+                PresenceMember {
+                    user_id: "user-leo".to_owned(),
+                    device_id: "leo-mbp".to_owned(),
+                    state: PresenceState::Commenting,
+                    role: Some(ShareRole::Driver),
+                    updated_at: now - 30_000,
+                },
+                PresenceMember {
+                    user_id,
+                    device_id,
+                    state: PresenceState::Viewing,
+                    role: Some(ShareRole::Viewer),
+                    updated_at: now - 3_000,
+                },
+            ],
+        );
+        dm.comments.insert(
+            DEMO_SHARED_CLOUD_DRIVER_ID.to_owned(),
+            vec![SessionComment {
+                seq: 1,
+                rev_seq: None,
+                id: "demo-comment-cloud-1".to_owned(),
+                chat_id: DEMO_SHARED_CLOUD_DRIVER_ID.to_owned(),
+                author_user_id: "user-maya".to_owned(),
+                body: "Double-check JWKS cache TTL before rolling out to prod.".to_owned(),
+                reply_to_message_id: Some("dscd-m2".to_owned()),
+                mentions: Vec::new(),
+                created_at: now - 90_000,
+                edited_at: None,
+                deleted_at: None,
+            }],
+        );
+        dm.comments.insert(
+            DEMO_SHARED_LOCAL_VIEWER_ID.to_owned(),
+            vec![
+                SessionComment {
+                    seq: 2,
+                    rev_seq: None,
+                    id: "demo-comment-viewer-1".to_owned(),
+                    chat_id: DEMO_SHARED_LOCAL_VIEWER_ID.to_owned(),
+                    author_user_id: "user-leo".to_owned(),
+                    body: "Reproduced the shutdown panic on macOS 15 — watch the mutex drop order."
+                        .to_owned(),
+                    reply_to_message_id: Some("dslv-m2".to_owned()),
+                    mentions: Vec::new(),
+                    created_at: now - 150_000,
+                    edited_at: None,
+                    deleted_at: None,
+                },
+                SessionComment {
+                    seq: 3,
+                    rev_seq: None,
+                    id: "demo-comment-viewer-2".to_owned(),
+                    chat_id: DEMO_SHARED_LOCAL_VIEWER_ID.to_owned(),
+                    author_user_id: "user-maya".to_owned(),
+                    body: "Adding a regression test next.".to_owned(),
+                    reply_to_message_id: None,
+                    mentions: Vec::new(),
+                    created_at: now - 80_000,
+                    edited_at: None,
+                    deleted_at: None,
+                },
+            ],
+        );
+        dm.next_seq = 4;
+    }
+
+    pub(crate) fn multiplayer_state_for(
+        &self,
+        chat_id: &str,
+    ) -> (Vec<PresenceMember>, Vec<SessionComment>, SubscriptionState) {
+        let dm = lock(&self.multiplayer);
+        let presence = dm.presence.get(chat_id).cloned().unwrap_or_default();
+        let mut comments = dm.comments.get(chat_id).cloned().unwrap_or_default();
+        comments.sort_by(|a, b| a.seq.cmp(&b.seq).then_with(|| a.id.cmp(&b.id)));
+        (presence, comments, SubscriptionState::Ready)
+    }
+
+    pub(crate) fn post_comment(
+        &self,
+        chat_id: &str,
+        body: String,
+        reply_to_message_id: Option<String>,
+    ) -> Result<SessionComment> {
+        let client = self.client()?;
+        let mut dm = lock(&self.multiplayer);
+        let seq = dm.next_seq;
+        dm.next_seq += 1;
+        let comment = SessionComment {
+            seq,
+            rev_seq: None,
+            id: format!("demo-comment-{}", crate::new_id()),
+            chat_id: chat_id.to_owned(),
+            author_user_id: client.credentials.user_id().to_owned(),
+            body,
+            reply_to_message_id,
+            mentions: Vec::new(),
+            created_at: now_ms(),
+            edited_at: None,
+            deleted_at: None,
+        };
+        dm.comments
+            .entry(chat_id.to_owned())
+            .or_default()
+            .push(comment.clone());
+        Ok(comment)
+    }
+
+    pub(crate) fn edit_comment(
+        &self,
+        chat_id: &str,
+        comment_id: &str,
+        body: String,
+    ) -> Result<SessionComment> {
+        let mut dm = lock(&self.multiplayer);
+        let seq = dm.next_seq;
+        dm.next_seq += 1;
+        let list = dm
+            .comments
+            .get_mut(chat_id)
+            .ok_or_else(|| ClientError::NotFound(comment_id.to_owned()))?;
+        let comment = list
+            .iter_mut()
+            .find(|c| c.id == comment_id)
+            .ok_or_else(|| ClientError::NotFound(comment_id.to_owned()))?;
+        comment.body = body;
+        comment.edited_at = Some(now_ms());
+        comment.rev_seq = Some(seq);
+        Ok(comment.clone())
+    }
+
+    pub(crate) fn delete_comment(&self, chat_id: &str, comment_id: &str) -> Result<()> {
+        let mut dm = lock(&self.multiplayer);
+        let seq = dm.next_seq;
+        dm.next_seq += 1;
+        let list = dm
+            .comments
+            .get_mut(chat_id)
+            .ok_or_else(|| ClientError::NotFound(comment_id.to_owned()))?;
+        let comment = list
+            .iter_mut()
+            .find(|c| c.id == comment_id)
+            .ok_or_else(|| ClientError::NotFound(comment_id.to_owned()))?;
+        comment.deleted_at = Some(now_ms());
+        comment.rev_seq = Some(seq);
+        Ok(())
+    }
+
+    pub(crate) fn set_presence(&self, chat_id: &str, state: PresenceState) -> Result<()> {
+        let client = self.client()?;
+        let user_id = client.credentials.user_id().to_owned();
+        let device_id = client.config.device_id.clone();
+        let role = client
+            .resolve_chat_meta(chat_id)
+            .map(|m| m.share_role);
+        let now = now_ms();
+        let mut dm = lock(&self.multiplayer);
+        let members = dm.presence.entry(chat_id.to_owned()).or_default();
+        if let Some(existing) = members
+            .iter_mut()
+            .find(|m| m.user_id == user_id && m.device_id == device_id)
+        {
+            existing.state = state;
+            existing.role = role;
+            existing.updated_at = now;
+        } else {
+            members.push(PresenceMember {
+                user_id,
+                device_id,
+                state,
+                role,
+                updated_at: now,
+            });
+        }
+        Ok(())
+    }
+
+    pub(crate) fn fork_chat(
+        &self,
+        source_chat_id: &str,
+        target: &ForkTarget,
+        at_message_id: Option<&str>,
+    ) -> Result<ForkChatResult> {
+        let client = self.client()?;
+        let meta = client
+            .resolve_chat_meta(source_chat_id)
+            .ok_or_else(|| ClientError::NotFound(source_chat_id.to_owned()))?;
+        let all_entries = if let Some(core) = client.session_core(source_chat_id) {
+            core.doc().read_entries().map_err(doc_err)?
+        } else {
+            self.session_doc(source_chat_id)?
+                .read_entries()
+                .map_err(doc_err)?
+        };
+        let clean_at = at_message_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let copied: Vec<SessionMessageEntry> = if let Some(ref at_id) = clean_at {
+            let idx = all_entries
+                .iter()
+                .position(|e| e.id == *at_id)
+                .ok_or_else(|| {
+                    ClientError::InvalidArgument(format!(
+                        "message {at_id} not found in source chat {source_chat_id}"
+                    ))
+                })?;
+            all_entries[..=idx].to_vec()
+        } else {
+            all_entries
+        };
+
+        let new_chat_id = format!("fork-{}", crate::new_id());
+        let now = Utc::now();
+        let (device_id, space_id, cwd, branch) = match target {
+            ForkTarget::LocalSpace {
+                space_id,
+                branch,
+                create_worktree,
+            } => {
+                let (state, _) = client.workspace.state();
+                let space = state
+                    .spaces
+                    .iter()
+                    .find(|s| s.id == *space_id)
+                    .ok_or_else(|| ClientError::NotFound(space_id.clone()))?;
+                let cwd = if *create_worktree {
+                    format!(
+                        "{}/.worktrees/{}",
+                        space.path,
+                        &new_chat_id[..12.min(new_chat_id.len())]
+                    )
+                } else {
+                    space.path.clone()
+                };
+                (
+                    space.device_id.clone(),
+                    Some(space.id.clone()),
+                    Some(cwd),
+                    branch.clone(),
+                )
+            }
+            ForkTarget::Cloud { branch, scope, .. } => {
+                let prefix = if *scope == CloudScope::Org {
+                    zeron_proto::ORG_CLOUD_DEVICE_PREFIX
+                } else {
+                    zeron_proto::CLOUD_DEVICE_PREFIX
+                };
+                (
+                    format!("{prefix}fork"),
+                    None,
+                    Some("/workspace".to_owned()),
+                    branch.clone(),
+                )
+            }
+        };
+
+        let source_title = meta
+            .title
+            .unwrap_or_else(|| source_chat_id.to_owned());
+        let chat = Chat {
+            id: new_chat_id.clone(),
+            device_id,
+            title: Some(format!("Fork of {source_title}")),
+            archived: false,
+            cwd,
+            branch,
+            checkout_id: None,
+            source_context: None,
+            config: meta.config,
+            last_message_preview: copied.last().and_then(|e| {
+                e.parts.iter().find_map(|p| match p {
+                    MessagePart::Text { text, .. } => Some(zeron_proto::view::single_line(text)),
+                    _ => None,
+                })
+            }),
+            last_message_at: copied.last().map(|_| now),
+            created_at: now,
+            harness_session_id: None,
+            harness_session_cwd: None,
+            harness_session_harness: None,
+            space_id,
+            last_seen_at: Some(now),
+            room_gen: Some(2),
+            parent_chat_id: None,
+            child_kind: None,
+            sleep: None,
+        };
+        let copied_messages = copied.len();
+        lock(&self.forked_entries).insert(new_chat_id.clone(), copied);
+        client.registry_write(|doc| doc.upsert_chat(&chat))?;
+        Ok(ForkChatResult {
+            chat_id: new_chat_id,
+            chat,
+            forked_from: ForkOrigin {
+                source_chat_id: source_chat_id.to_owned(),
+                at_message_id: clean_at,
+                forked_at_ms: now.timestamp_millis(),
+                forked_by_user_id: Some(client.credentials.user_id().to_owned()),
+            },
+            copied_messages,
+        })
+    }
+}
+
+fn demo_shared_entries(chat_id: &str, host: &str, now: i64) -> Vec<SessionMessageEntry> {
+    if chat_id == DEMO_SHARED_CLOUD_DRIVER_ID {
+        vec![
+            transcripts::entry(
+                "dscd-m1",
+                MessageRole::User,
+                "user-maya",
+                now - 95_000,
+                vec![transcripts::text(
+                    "t1",
+                    "Can you audit JWT verification and JWKS caching in the auth middleware?",
+                )],
+            ),
+            transcripts::entry(
+                "dscd-m2",
+                MessageRole::Assistant,
+                host,
+                now - 45_000,
+                vec![transcripts::text(
+                    "t2",
+                    "Checked `middleware/auth.ts`: tokens enforce `alg: RS256` and validate `iss`/`aud`, and JWKS refresh now bounds stale-while-revalidate to 60s.",
+                )],
+            ),
+        ]
+    } else {
+        vec![
+            transcripts::entry(
+                "dslv-m1",
+                MessageRole::User,
+                "user-maya",
+                now - 180_000,
+                vec![transcripts::text(
+                    "t1",
+                    "Let's isolate the telemetry flush race under shutdown.",
+                )],
+            ),
+            transcripts::entry(
+                "dslv-m2",
+                MessageRole::Assistant,
+                host,
+                now - 120_000,
+                vec![transcripts::text(
+                    "t2",
+                    "Found a lock-order inversion between `FlushWorker` and `MetricRegistry::drop` on macOS. Moving channel closure before joining fixes the shutdown hang.",
+                )],
+            ),
+        ]
     }
 }
 

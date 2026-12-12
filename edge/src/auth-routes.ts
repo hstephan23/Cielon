@@ -1,6 +1,7 @@
 import { bearerFromRequest, verifyToken } from "./auth";
 import { forgetCard } from "./card-cache";
 import type { Env } from "./env";
+import { orgFeatures } from "./org-features";
 import {
   captureWorkerError,
   CloudflareInternalDurableObjectError,
@@ -137,7 +138,14 @@ export const handleAuthRoute = async (
     if (caller.kind === "runner") return json({ error: "forbidden" }, 403);
     if (request.method === "GET") {
       try {
-        return json({ orgs: await listOrgs(apiKey, caller.userId) });
+        const orgs = await listOrgs(apiKey, caller.userId);
+        return json({
+          orgs: orgs.map((org) => ({
+            ...org,
+            features: orgFeatures(env, { userId: caller.userId, orgId: org.organizationId })
+          })),
+          features: orgFeatures(env, { userId: caller.userId, orgId: caller.orgId })
+        });
       } catch (e) {
         return authFailed(e);
       }
@@ -569,6 +577,7 @@ const deleteMe = async (request: Request, env: Env, apiKey: string, userId: stri
       return upstream(e, "me");
     }
     const deletedAt = new Date().toISOString();
+    const aloneSet = new Set(alone);
     for (const organizationId of alone) {
       if (env.USER_DIRECTORY) {
         await callUserDirectory(
@@ -591,6 +600,23 @@ const deleteMe = async (request: Request, env: Env, apiKey: string, userId: stri
       if (env.ORG_ROOMS) {
         await callOrgRoom(env, organizationId, (r) => r.purgeOrg(), { safeToRetry: false }).catch(() => undefined);
       }
+      if (env.ORG_PURGE) {
+        await env.ORG_PURGE.create({
+          id: `orgdel_${crypto.randomUUID().replace(/-/g, "")}`,
+          params: { orgId: organizationId, memberUserIds: [userId], requestedBy: userId }
+        }).catch((e: unknown) => console.warn("auth/me: starting ORG_PURGE failed", String(e)));
+      }
+    }
+    if (env.USER_DIRECTORY) {
+      await callUserDirectory(env, (d) => d.markUserMembershipsDeleted(userId, deletedAt), {
+        safeToRetry: false
+      }).catch(() => undefined);
+    }
+    for (const org of orgs) {
+      if (aloneSet.has(org.organizationId) || !env.ORG_ROOMS) continue;
+      await callOrgRoom(env, org.organizationId, (r) => r.onMemberRevoked(userId), { safeToRetry: false }).catch(
+        (e: unknown) => console.warn("auth/me: org room revocation failed", String(e))
+      );
     }
     await tombstone(env, user, photoKey);
     await ensureAccountPurge(env, {
@@ -665,12 +691,20 @@ const finishDeleted = async (env: Env, userId: string, confirm: string): Promise
     console.warn("auth/me: directory read failed", e instanceof Error ? e.name : "error");
     return unavailable();
   }
+  let orgIds: string[] = [];
+  try {
+    orgIds = await directory.knownOrgIds(userId);
+  } catch {
+  }
+  const deletedAt = new Date().toISOString();
+  if (orgIds.length > 0) {
+    await directory.markUserMembershipsDeleted(userId, deletedAt).catch(() => undefined);
+  }
   if (live) {
     if (live.email && !confirms(confirm, live.email)) return invalid();
-    const now = new Date().toISOString();
     await tombstone(
       env,
-      { id: userId, email: "", first_name: null, last_name: null, profile_picture_url: null, created_at: now, updated_at: now },
+      { id: userId, email: "", first_name: null, last_name: null, profile_picture_url: null, created_at: deletedAt, updated_at: deletedAt },
       photoKey
     );
   } else {
@@ -681,6 +715,11 @@ const finishDeleted = async (env: Env, userId: string, confirm: string): Promise
     }
     await deleteUserBlobs(env, userId, photoKey, images);
     await purgeUserErrors(env, userId);
+  }
+  if (env.ORG_ROOMS) {
+    for (const orgId of orgIds) {
+      await callOrgRoom(env, orgId, (r) => r.onMemberRevoked(userId), { safeToRetry: false }).catch(() => undefined);
+    }
   }
   await ensureAccountPurge(env, { userId, orgIds: [], source: "self", requestedBy: "self" }).catch((e) =>
     console.warn("auth/me: starting the account purge failed", e instanceof Error ? e.message : "error")

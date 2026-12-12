@@ -14,6 +14,18 @@ struct SessionRowVM: Hashable {
         case open, draft, merged, closed
     }
 
+    struct SharedMeta: Hashable {
+        var ownerUserId: String
+        var ownerName: String?
+        var hostDeviceName: String?
+        var hostKind: SessionHostKind
+        var role: ShareRole
+        var orgRole: OrgShareRole
+        var frozen: Bool
+        var readOnly: Bool
+        var memberCount: UInt32
+    }
+
     let id: String
     var title: String
     var projectName: String
@@ -35,6 +47,7 @@ struct SessionRowVM: Hashable {
     var sleepUntil: Date?
     var wokeAt: Date?
     var lastActivity = Date(timeIntervalSince1970: 0)
+    var shared: SharedMeta? = nil
 }
 
 struct FolderRowVM: Hashable {
@@ -46,6 +59,7 @@ struct FolderRowVM: Hashable {
 
 final class SessionCell: UICollectionViewListCell {
     static var height: CGFloat { (62 * TypeScale.factor).rounded() }
+    static var sharedHeight: CGFloat { (84 * TypeScale.factor).rounded() }
 
     private let harness = UIImageView()
     private let title = FadingLabel()
@@ -54,7 +68,13 @@ final class SessionCell: UICollectionViewListCell {
     private let status = StatusGlyph()
     private let prBadge = PRBadgeView()
     private let more = UILabel()
+    private let badgeStrip = UIStackView()
+    private let roleBadge = BadgePillView()
+    private let hostBadge = BadgePillView()
+    private let frozenBadge = BadgePillView()
+    private let readOnlyBadge = BadgePillView()
     private var vm: SessionRowVM?
+    private var currentUserId: String?
     var isCurrent = false { didSet { if isCurrent != oldValue { setNeedsUpdateConfiguration() } } }
 
     override init(frame: CGRect) {
@@ -64,12 +84,24 @@ final class SessionCell: UICollectionViewListCell {
         harness.contentMode = .scaleAspectFit
         harness.tintColor = Palette.text
         more.textAlignment = .right
-        for v in [harness, title, meta, time, status, prBadge, more] as [UIView] { contentView.addSubview(v) }
+        badgeStrip.axis = .horizontal
+        badgeStrip.spacing = 5
+        badgeStrip.alignment = .center
+        badgeStrip.isHidden = true
+        for pill in [roleBadge, hostBadge, frozenBadge, readOnlyBadge] {
+            pill.setContentHuggingPriority(.required, for: .horizontal)
+            pill.setContentCompressionResistancePriority(.required, for: .horizontal)
+            badgeStrip.addArrangedSubview(pill)
+        }
+        let spacer = UIView()
+        spacer.setContentHuggingPriority(UILayoutPriority(1), for: .horizontal)
+        badgeStrip.addArrangedSubview(spacer)
+        for v in [harness, title, meta, time, status, prBadge, more, badgeStrip] as [UIView] { contentView.addSubview(v) }
         var bg = UIBackgroundConfiguration.listCell()
         bg.backgroundColor = .clear
         backgroundConfiguration = bg
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (cell: SessionCell, _) in
-            if let vm = cell.vm { cell.configure(vm) }
+            if let vm = cell.vm { cell.configure(vm, currentUserId: cell.currentUserId) }
         }
     }
 
@@ -84,7 +116,7 @@ final class SessionCell: UICollectionViewListCell {
     }
 
     override func preferredLayoutAttributesFitting(_ attrs: UICollectionViewLayoutAttributes) -> UICollectionViewLayoutAttributes {
-        attrs.size.height = Self.height
+        attrs.size.height = vm?.shared != nil ? Self.sharedHeight : Self.height
         return attrs
     }
 
@@ -100,9 +132,19 @@ final class SessionCell: UICollectionViewListCell {
         }
     }
 
-    func configure(_ vm: SessionRowVM) {
+    func configure(_ vm: SessionRowVM, currentUserId: String? = nil) {
         self.vm = vm
-        harness.image = BrandMarks.image(for: vm.harness ?? "claude-code", side: Self.markSide)
+        self.currentUserId = currentUserId
+        if let shared = vm.shared {
+            harness.image = UIImage(
+                systemName: MultiplayerFormat.hostKindSymbol(shared.hostKind),
+                withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .medium)
+            )
+            harness.tintColor = MultiplayerFormat.hostKindTint(shared.hostKind)
+        } else {
+            harness.image = BrandMarks.image(for: vm.harness ?? "claude-code", side: Self.markSide)
+            harness.tintColor = Palette.text
+        }
         title.text = vm.title
         title.font = Fonts.ui(vm.unseen ? .sansSemibold : .sansMedium, TypeScale.size(16.5))
         title.textColor = vm.unseen || vm.status != .idle ? Palette.text : Palette.text.withAlphaComponent(0.88)
@@ -111,7 +153,15 @@ final class SessionCell: UICollectionViewListCell {
         let tile = NSTextAttachment(image: ProjectTile.image(name: vm.hasProject ? vm.projectName : "Home", colorIndex: vm.colorIndex, side: tileSide))
         tile.bounds = CGRect(x: 0, y: (metaFont.xHeight - tileSide) / 2, width: tileSide, height: tileSide)
         let metaText = NSMutableAttributedString(attachment: tile)
-        if let waitingOn = vm.waitingOn {
+        if let shared = vm.shared {
+            let owner = MultiplayerFormat.userLabel(
+                shared.ownerUserId,
+                currentUserId: currentUserId,
+                ownerUserId: shared.ownerUserId,
+                ownerName: shared.ownerName
+            )
+            metaText.append(NSAttributedString(string: "  \(owner) · \(vm.projectName)", attributes: [.font: metaFont, .foregroundColor: Palette.secondary]))
+        } else if let waitingOn = vm.waitingOn {
             metaText.append(NSAttributedString(string: "  Waiting on " + waitingOn, attributes: [.font: metaFont, .foregroundColor: Palette.secondary]))
         } else {
             metaText.append(NSAttributedString(string: "  " + vm.projectName, attributes: [.font: metaFont, .foregroundColor: Palette.secondary]))
@@ -126,6 +176,22 @@ final class SessionCell: UICollectionViewListCell {
             metaText.append(NSAttributedString(string: " " + b, attributes: [.font: font, .foregroundColor: Palette.subline]))
         }
         meta.attributedText = metaText
+        if let shared = vm.shared {
+            badgeStrip.isHidden = false
+            let pillSize = TypeScale.size(10.5)
+            roleBadge.configure(text: MultiplayerFormat.roleLabel(shared.role), tint: MultiplayerFormat.roleTint(shared.role), fontSize: pillSize)
+            hostBadge.configure(text: MultiplayerFormat.hostKindLabel(shared.hostKind), symbol: MultiplayerFormat.hostKindSymbol(shared.hostKind), tint: MultiplayerFormat.hostKindTint(shared.hostKind), fontSize: pillSize)
+            frozenBadge.isHidden = !shared.frozen
+            if shared.frozen {
+                frozenBadge.configure(text: "Frozen", symbol: "snowflake", tint: Palette.warning, fontSize: pillSize)
+            }
+            readOnlyBadge.isHidden = !shared.readOnly
+            if shared.readOnly {
+                readOnlyBadge.configure(text: "Read-only", symbol: "lock.fill", tint: Palette.secondary, fontSize: pillSize)
+            }
+        } else {
+            badgeStrip.isHidden = true
+        }
         if let pr = vm.pr, let n = vm.prNumber {
             prBadge.isHidden = false
             prBadge.configure(number: n, state: pr, size: TypeScale.size(11))
@@ -150,7 +216,12 @@ final class SessionCell: UICollectionViewListCell {
             status.kind = .none
             status.isHidden = true
         }
-        accessibilityLabel = [vm.title, vm.projectName, corner?.word, prBadge.isHidden ? nil : prBadge.accessibilityLabel].compactMap { $0 }.joined(separator: ", ")
+        var a11yParts: [String?] = [vm.title, vm.projectName, corner?.word, prBadge.isHidden ? nil : prBadge.accessibilityLabel]
+        if let shared = vm.shared {
+            let owner = MultiplayerFormat.userLabel(shared.ownerUserId, currentUserId: currentUserId, ownerUserId: shared.ownerUserId, ownerName: shared.ownerName)
+            a11yParts += [owner, MultiplayerFormat.roleLabel(shared.role), MultiplayerFormat.hostKindLabel(shared.hostKind), shared.frozen ? "Frozen" : nil, shared.readOnly ? "Read-only" : nil]
+        }
+        accessibilityLabel = a11yParts.compactMap { $0 }.joined(separator: ", ")
         accessibilityIdentifier = "session-\(vm.id)"
         setNeedsLayout()
     }
@@ -165,6 +236,8 @@ final class SessionCell: UICollectionViewListCell {
         let titleH = (22 * k).rounded()
         let metaY = (35 * k).rounded()
         let metaH = (18 * k).rounded()
+        let badgeY = (56 * k).rounded()
+        let badgeH = (20 * k).rounded()
         let mark = Self.markSide
         let titleFont = title.font ?? Fonts.ui(.sansMedium, TypeScale.size(16.5))
         let baseline = titleY + (titleH - titleFont.lineHeight) / 2 + titleFont.ascender
@@ -190,6 +263,11 @@ final class SessionCell: UICollectionViewListCell {
             metaRight = more.frame.minX - 10
         }
         meta.frame = CGRect(x: x, y: metaY, width: max(0, metaRight - x), height: metaH)
+        if !badgeStrip.isHidden {
+            badgeStrip.frame = CGRect(x: x, y: badgeY, width: max(0, b.width - right - x), height: badgeH)
+        } else {
+            badgeStrip.frame = .zero
+        }
     }
 
     static let markSide: CGFloat = 20
@@ -236,6 +314,8 @@ final class SectionHeaderCell: UICollectionViewListCell {
         var count: Int
         var collapsed: Bool
         var live: StatusGlyph.Kind?
+        var statusText: String? = nil
+        var statusColor: UIColor? = nil
     }
 
     static var height: CGFloat { (40 * TypeScale.factor).rounded() }
@@ -243,6 +323,7 @@ final class SectionHeaderCell: UICollectionViewListCell {
     private let count = UILabel()
     private let chevron = UIImageView(image: UIImage(systemName: "chevron.down", withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold)))
     private let live = StatusGlyph()
+    private let statusLabel = UILabel()
     private var shownCollapsed: Bool?
 
     override init(frame: CGRect) {
@@ -251,7 +332,8 @@ final class SectionHeaderCell: UICollectionViewListCell {
         count.textColor = Palette.tertiary
         chevron.tintColor = Palette.tertiary
         chevron.contentMode = .center
-        for v in [title, count, chevron, live] as [UIView] { contentView.addSubview(v) }
+        statusLabel.textColor = Palette.tertiary
+        for v in [title, count, chevron, live, statusLabel] as [UIView] { contentView.addSubview(v) }
         accessibilityTraits = .button
     }
 
@@ -273,10 +355,14 @@ final class SectionHeaderCell: UICollectionViewListCell {
     func configure(_ s: State) {
         title.font = Fonts.ui(.sansSemibold, TypeScale.size(13.5))
         count.font = Fonts.ui(.sansMedium, TypeScale.size(13.5))
+        statusLabel.font = Fonts.ui(.sansMedium, TypeScale.size(12))
         title.text = s.title
         count.text = "\(s.count)"
         live.isHidden = s.live == nil
         if let kind = s.live { live.kind = kind }
+        statusLabel.text = s.statusText
+        statusLabel.textColor = s.statusColor ?? Palette.tertiary
+        statusLabel.isHidden = s.statusText == nil
         let rotate = { self.chevron.transform = s.collapsed ? CGAffineTransform(rotationAngle: -.pi / 2) : .identity }
         if shownCollapsed != nil, shownCollapsed != s.collapsed, window != nil {
             UIView.animate(withDuration: 0.3, delay: 0, usingSpringWithDamping: 0.85, initialSpringVelocity: 0, animations: rotate)
@@ -285,7 +371,7 @@ final class SectionHeaderCell: UICollectionViewListCell {
         }
         shownCollapsed = s.collapsed
         accessibilityIdentifier = "section-\(s.id)"
-        accessibilityLabel = "\(s.title), \(s.count)"
+        accessibilityLabel = [s.title, "\(s.count)", s.statusText].compactMap { $0 }.joined(separator: ", ")
         accessibilityValue = s.collapsed ? "Collapsed" : "Expanded"
         setNeedsLayout()
     }
@@ -301,5 +387,12 @@ final class SectionHeaderCell: UICollectionViewListCell {
         count.frame = CGRect(x: title.frame.maxX + 7, y: y, width: cw, height: h)
         live.frame = CGRect(x: count.frame.maxX + 7, y: y + h / 2 - 6, width: 12, height: 12)
         chevron.frame = CGRect(x: b.width - 20 - 16, y: y, width: 16, height: h)
+        if !statusLabel.isHidden {
+            let startX = (live.isHidden ? count.frame.maxX : live.frame.maxX) + 6
+            let maxW = max(0, chevron.frame.minX - 8 - startX)
+            statusLabel.frame = CGRect(x: startX, y: y, width: maxW, height: h)
+        } else {
+            statusLabel.frame = .zero
+        }
     }
 }

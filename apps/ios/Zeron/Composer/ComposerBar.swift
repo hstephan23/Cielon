@@ -47,6 +47,7 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
     var canSteer = false { didSet { refreshAction(animated: false) } }
     var preferredDelivery: DeliveryMode = .queue { didSet { refreshAction(animated: false) } }
     var placeholder = "Message" { didSet { placeholderLabel.text = placeholder } }
+    var isReadOnly = false { didSet { if isReadOnly != oldValue { applyReadOnlyState() } } }
     var chips: [ComposerChip] = [] { didSet { if chips != oldValue { rebuildChips() } } }
     var chipMenus: [String: () -> UIMenu?] = [:] { didSet { applyChipMenus() } }
     var chipsAlwaysVisible = false { didSet { updateMode(animated: false) } }
@@ -251,7 +252,18 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
     }
 
     @objc private func focusFromTap() {
+        guard !isReadOnly else { return }
         if !textView.isFirstResponder { textView.becomeFirstResponder() }
+    }
+
+    private func applyReadOnlyState() {
+        textView.isEditable = !isReadOnly
+        if isReadOnly, textView.isFirstResponder {
+            textView.resignFirstResponder()
+        }
+        attachButton.isEnabled = !isReadOnly
+        glass.contentView.alpha = isReadOnly ? 0.65 : 1
+        refreshAction(animated: false)
     }
 
     override func didMoveToWindow() {
@@ -520,7 +532,7 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
 
     private func refreshAction(animated: Bool) {
         let action: Action = running ? (hasContent ? .queue : .stop) : .send
-        let enabled = action == .stop || hasContent
+        let enabled = !isReadOnly && (action == .stop || hasContent)
         let steering = action == .queue && preferredDelivery == .steer && canSteer
         var config = UIButton.Configuration.filled()
         config.cornerStyle = .capsule
@@ -577,6 +589,7 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
     }
 
     private func primaryAction() {
+        guard !isReadOnly else { return }
         switch currentAction {
         case .stop:
             UIImpactFeedbackGenerator(style: .rigid).impactOccurred()
@@ -589,7 +602,7 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
     }
 
     private func send(_ mode: DeliveryMode) {
-        guard hasContent else { return }
+        guard !isReadOnly, hasContent else { return }
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         let body = mentions.encode(textView.text.trimmingCharacters(in: .whitespacesAndNewlines))
         let staged = images
@@ -608,6 +621,6 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
     }
 
     @objc private func commandReturn() {
-        if hasContent { primaryAction() }
+        if !isReadOnly, hasContent { primaryAction() }
     }
 }

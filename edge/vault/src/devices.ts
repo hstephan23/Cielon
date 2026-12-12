@@ -76,6 +76,7 @@ type DeviceRow = {
   revoked_at: number | null;
   last_grant_ts: number;
   parent_id: string | null;
+  owner_user_id: string | null;
 };
 
 const NO_KEY = "";
@@ -110,10 +111,16 @@ export class VaultDevices extends DurableObject<Env> {
         enrolled_at INTEGER NOT NULL,
         revoked_at INTEGER,
         last_grant_ts INTEGER NOT NULL DEFAULT 0,
-        parent_id TEXT
+        parent_id TEXT,
+        owner_user_id TEXT
       )`
     );
+    const deviceCols = this.sql.exec<{ name: string }>("PRAGMA table_info(devices)").toArray();
+    if (!deviceCols.some((col) => col.name === "owner_user_id")) {
+      this.sql.exec("ALTER TABLE devices ADD COLUMN owner_user_id TEXT");
+    }
     this.sql.exec("CREATE INDEX IF NOT EXISTS devices_parent ON devices (parent_id)");
+    this.sql.exec("CREATE INDEX IF NOT EXISTS devices_owner ON devices (owner_user_id)");
     this.sql.exec(
       `CREATE TABLE IF NOT EXISTS audit (
         seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -165,26 +172,32 @@ export class VaultDevices extends DurableObject<Env> {
     }
     const now = Date.now();
     const existing = this.device(request.deviceId);
+    const ownerUserId = request.ownerUserId ?? null;
+    if (existing && existing.owner_user_id !== null && existing.owner_user_id !== ownerUserId) {
+      return fail("forbidden", "device belongs to another user");
+    }
     const sameKey = existing?.public_key === request.publicKey;
     const revokedKey = this.sql
       .exec("SELECT 1 FROM devices WHERE public_key = ? AND revoked_at IS NOT NULL LIMIT 1", request.publicKey)
       .toArray()[0];
     if (revokedKey) return fail("device_revoked", "this device key was revoked; enroll a new key");
     this.sql.exec(
-      `INSERT INTO devices (device_id, kind, public_key, enrolled_at, revoked_at, last_grant_ts, parent_id)
-       VALUES (?, ?, ?, ?, NULL, 0, ?)
+      `INSERT INTO devices (device_id, kind, public_key, enrolled_at, revoked_at, last_grant_ts, parent_id, owner_user_id)
+       VALUES (?, ?, ?, ?, NULL, 0, ?, ?)
        ON CONFLICT(device_id) DO UPDATE SET
          kind = excluded.kind,
          public_key = excluded.public_key,
          enrolled_at = CASE WHEN ? THEN devices.enrolled_at ELSE excluded.enrolled_at END,
          revoked_at = NULL,
          last_grant_ts = CASE WHEN ? THEN devices.last_grant_ts ELSE 0 END,
-         parent_id = excluded.parent_id`,
+         parent_id = excluded.parent_id,
+         owner_user_id = COALESCE(devices.owner_user_id, excluded.owner_user_id)`,
       request.deviceId,
       request.kind,
       request.publicKey,
       now,
       parentId,
+      ownerUserId,
       sameKey ? 1 : 0,
       sameKey ? 1 : 0
     );
@@ -228,6 +241,40 @@ export class VaultDevices extends DurableObject<Env> {
     return ok(null);
   }
 
+  revokeByOwner(
+    principalId: string,
+    orgId: string,
+    ownerUserId: string
+  ): VaultResult<{ readonly revoked: number }> {
+    const owner = this.claim(principalId);
+    if (owner) return owner;
+    const now = Date.now();
+    const ownedIds = this.sql
+      .exec<{ device_id: string }>(
+        "SELECT device_id FROM devices WHERE owner_user_id = ? AND revoked_at IS NULL",
+        ownerUserId
+      )
+      .toArray()
+      .map((r) => r.device_id);
+    if (ownedIds.length === 0) return ok({ revoked: 0 });
+    let revoked = this.sql.exec(
+      "UPDATE devices SET revoked_at = ? WHERE owner_user_id = ? AND revoked_at IS NULL",
+      now,
+      ownerUserId
+    ).rowsWritten;
+    for (const deviceId of ownedIds) {
+      revoked += this.sql.exec(
+        "UPDATE devices SET revoked_at = ? WHERE parent_id = ? AND revoked_at IS NULL",
+        now,
+        deviceId
+      ).rowsWritten;
+    }
+    if (revoked > 0) {
+      this.appendAudit({ event: "revoke", orgId, detail: `owner=${ownerUserId} count=${revoked}` });
+    }
+    return ok({ revoked });
+  }
+
   setDisabled(userId: string, orgId: string, disabled: boolean): VaultResult<null> {
     const owner = this.claim(userId);
     if (owner) return owner;
@@ -238,7 +285,12 @@ export class VaultDevices extends DurableObject<Env> {
     return ok(null);
   }
 
-  async verifyGrant(userId: string, orgId: string, request: SignedGrant): Promise<VaultResult<GrantPrincipal>> {
+  async verifyGrant(
+    userId: string,
+    orgId: string,
+    request: SignedGrant,
+    expectedOwnerUserId?: string
+  ): Promise<VaultResult<GrantPrincipal>> {
     const owner = this.claim(userId);
     if (owner) return owner;
     const refuse = (failure: VaultFailure): VaultFailure => {
@@ -256,6 +308,9 @@ export class VaultDevices extends DurableObject<Env> {
     if (!device || device.public_key === NO_KEY) return refuse(fail("device_unknown", "device is not enrolled"));
     const revoked = this.revocation(device);
     if (revoked) return refuse(revoked);
+    if (expectedOwnerUserId !== undefined && device.owner_user_id !== expectedOwnerUserId) {
+      return refuse(fail("forbidden", "device does not belong to caller"));
+    }
 
     let signature: Uint8Array<ArrayBuffer>;
     try {
@@ -285,6 +340,9 @@ export class VaultDevices extends DurableObject<Env> {
     }
     const revokedNow = this.revocation(current);
     if (revokedNow) return refuse(revokedNow);
+    if (expectedOwnerUserId !== undefined && current.owner_user_id !== expectedOwnerUserId) {
+      return refuse(fail("forbidden", "device does not belong to caller"));
+    }
     if (Math.abs(Date.now() - request.ts) > GRANT_WINDOW_MS) {
       return refuse(fail("stale", "ts is outside the ±120 s window"));
     }
@@ -366,7 +424,8 @@ export class VaultDevices extends DurableObject<Env> {
         kind: row.kind === "cloud" ? "cloud" : "laptop",
         enrolledAt: row.enrolled_at,
         ...(row.revoked_at === null ? {} : { revokedAt: row.revoked_at }),
-        ...(row.parent_id ? { parentId: row.parent_id } : {})
+        ...(row.parent_id ? { parentId: row.parent_id } : {}),
+        ...(row.owner_user_id ? { ownerUserId: row.owner_user_id } : {})
       }));
   }
 

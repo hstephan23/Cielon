@@ -2,6 +2,7 @@
 
 local ds = require("@ds")
 local toast = require("@ds/toast")
+local org_cloud = require("@account/org_cloud")
 local store = require("@app/screens/settings/store")
 local search = require("@app/screens/settings/search")
 local visits = require("@app/screens/settings/visits")
@@ -39,6 +40,16 @@ search.index(M.ID, ui.t("settings.organization.title"), ui.t("settings.organizat
 		section = ui.t("settings.organization.policies_section"),
 	},
 	{
+		key = "policies",
+		title = ui.t("settings.organization.org_cloud_enabled.label"),
+		section = ui.t("settings.organization.policies_section"),
+	},
+	{
+		key = "policies",
+		title = ui.t("settings.organization.org_cloud_member_cap.label"),
+		section = ui.t("settings.organization.policies_section"),
+	},
+	{
 		key = "leave_org",
 		title = ui.t("settings.organization.leave.label"),
 		section = ui.t("settings.organization.danger_section"),
@@ -57,6 +68,8 @@ local allow_whole_org_share = ui.state("settings_policy_whole_org_share", true)
 local allow_local_host_drivers = ui.state("settings_policy_local_host_drivers", true)
 local allow_local_vault_leases = ui.state("settings_policy_local_vault_leases", false)
 local default_local_approval_owner_only = ui.state("settings_policy_local_approval_owner", true)
+local org_cloud_enabled = ui.state("settings_policy_org_cloud_enabled", false)
+local org_cloud_cap_draft = ui.state("settings_policy_org_cloud_cap_draft", "")
 
 local leaving_open = ui.state("settings_org_leaving_open", false)
 local leaving_busy = ui.state("settings_org_leaving_busy", false)
@@ -90,6 +103,9 @@ ui.effect(function()
 			allow_local_host_drivers:set(p.allowLocalHostDrivers == true)
 			allow_local_vault_leases:set(p.allowLocalVaultLeases == true)
 			default_local_approval_owner_only:set(p.defaultLocalApprovalOwnerOnly == true)
+			org_cloud_enabled:set(p.orgCloudEnabled == true)
+			local cap = p.orgCloudMemberMonthlyCreditCap
+			org_cloud_cap_draft:set(if type(cap) == "number" then tostring(math.floor(cap)) else "")
 		end)
 	end
 end)
@@ -126,7 +142,11 @@ local function policy_row(label: Message, description: Message, value: State<boo
 				return not store.admin:get()
 			end,
 			on_change = function(on: boolean)
-				store.update_policy({ [field] = on })
+				store.update_policy({ [field] = on }, function(ok: boolean)
+					if ok and (field == "orgCloudEnabled" or field == "allowLocalVaultLeases") then
+						org_cloud.load()
+					end
+				end)
 			end,
 		},
 	}
@@ -197,6 +217,78 @@ local function policies_body(key: string): Node
 				default_local_approval_owner_only,
 				"defaultLocalApprovalOwnerOnly"
 			),
+			policy_row(
+				ui.t("settings.organization.org_cloud_enabled.label"),
+				ui.t("settings.organization.org_cloud_enabled.description"),
+				org_cloud_enabled,
+				"orgCloudEnabled"
+			),
+			ds.Settings.Row {
+				label = ui.t("settings.organization.org_cloud_member_cap.label"),
+				description = ui.t("settings.organization.org_cloud_member_cap.description"),
+				stacked = true,
+				control = ui.row {
+					w_full = true,
+					gap = "$space.2",
+					items = "center",
+					ds.TextField {
+						value = org_cloud_cap_draft,
+						name = ui.t("settings.organization.org_cloud_member_cap.label"),
+						placeholder = ui.t("settings.organization.org_cloud_member_cap.placeholder"),
+						grow = 1,
+						disabled = function(): boolean
+							return not store.admin:get()
+						end,
+					},
+					ui.show(function(): boolean
+						return store.admin:get()
+					end, ui.row {
+						gap = "$space.1",
+						items = "center",
+						ds.Button {
+							ui.t("common.save"),
+							tone = "secondary",
+							size = "sm",
+							disabled = function(): boolean
+								local raw = string.match(org_cloud_cap_draft:get(), "^%s*(.-)%s*$") or ""
+								if raw == "" then
+									return true
+								end
+								local n = tonumber(raw)
+								return n == nil or n < 0
+							end,
+							on_click = function()
+								local raw = string.match(org_cloud_cap_draft:peek(), "^%s*(.-)%s*$") or ""
+								local n = tonumber(raw)
+								if not n or n < 0 then
+									return
+								end
+								store.update_policy({ orgCloudMemberMonthlyCreditCap = math.floor(n) }, function(ok: boolean)
+									if ok then
+										org_cloud.load()
+									end
+								end)
+							end,
+						},
+						ui.show(function(): boolean
+							local p = store.policies:get()
+							return p ~= nil and p.orgCloudMemberMonthlyCreditCap ~= nil
+						end, ds.Button {
+							ui.t("settings.organization.org_cloud_member_cap.clear"),
+							tone = "ghost",
+							size = "sm",
+							on_click = function()
+								store.update_policy({}, function(ok: boolean)
+									if ok then
+										org_cloud_cap_draft:set("")
+										org_cloud.load()
+									end
+								end, { "orgCloudMemberMonthlyCreditCap" })
+							end,
+						}),
+					}),
+				},
+			},
 		},
 	}
 end

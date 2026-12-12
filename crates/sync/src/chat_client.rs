@@ -47,11 +47,19 @@ pub enum ChatEvent {
     Presence,
     ServerReset,
     PushRejected,
+    StateChanged {
+        state: zeron_proto::SubscriptionState,
+        error: Option<String>,
+    },
     CommentEvent {
         op: String,
         comment: zeron_proto::SessionComment,
     },
     CommentsSync {
+        head_seq: u64,
+        comments: Vec<zeron_proto::SessionComment>,
+    },
+    CommentsCached {
         head_seq: u64,
         comments: Vec<zeron_proto::SessionComment>,
     },
@@ -163,6 +171,36 @@ pub fn plan_catch_up(
 pub(crate) struct BinPipe {
     pub(crate) tx: mpsc::Sender<Vec<u8>>,
     pub(crate) rx: mpsc::Receiver<Vec<u8>>,
+    pub(crate) close_rx: Option<oneshot::Receiver<crate::socket::CloseInfo>>,
+}
+
+impl BinPipe {
+    fn take_session_end(&mut self) -> SessionEnd {
+        if let Some(mut rx) = self.close_rx.take()
+            && let Ok(info) = rx.try_recv()
+        {
+            if info.code == 4403
+                || info.reason == "membership_revoked"
+                || info.reason == "org_deleted"
+                || info.reason == "access_revoked"
+                || info.reason == "forbidden"
+            {
+                let detail = if info.reason.is_empty() {
+                    format!("ws close {}", info.code)
+                } else {
+                    format!("ws close {}: {}", info.code, info.reason)
+                };
+                return SessionEnd::Forbidden(detail);
+            }
+            let detail = if info.reason.is_empty() {
+                format!("ws close {}", info.code)
+            } else {
+                format!("ws close {}: {}", info.code, info.reason)
+            };
+            return SessionEnd::Reconnect(detail);
+        }
+        SessionEnd::Reconnect("websocket closed".into())
+    }
 }
 
 pub(crate) trait BinConnector: Send + Sync + 'static {
@@ -188,6 +226,12 @@ impl BinConnector for WsBinConnector {
                 crate::budget::shared().observe_error(&e);
                 if let tokio_tungstenite::tungstenite::Error::Http(resp) = &e {
                     let code = resp.status().as_u16();
+                    if code == 401 {
+                        return SyncError::Auth(format!("ws http {code}"));
+                    }
+                    if code == 403 {
+                        return SyncError::JoinRefused(format!("ws http {code}"));
+                    }
                     if code == 429 || code == 503 {
                         let retry_after = resp
                             .headers()
@@ -206,18 +250,27 @@ impl BinConnector for WsBinConnector {
             tracing::debug!("chat2 dial: connected");
             let (out_tx, out_rx) = mpsc::channel(64);
             let (in_tx, in_rx) = mpsc::channel(64);
+            let (close_tx, close_rx) = oneshot::channel();
             tokio::spawn(async move {
                 let _socket_permit = socket_permit;
-                crate::socket::pump(ws, out_rx, in_tx, WsMessage::Binary, |frame| match frame {
-                    WsMessage::Binary(bytes) => Some(bytes),
-                    _ => None,
-                })
+                crate::socket::pump_with_close(
+                    ws,
+                    out_rx,
+                    in_tx,
+                    WsMessage::Binary,
+                    |frame| match frame {
+                        WsMessage::Binary(bytes) => Some(bytes),
+                        _ => None,
+                    },
+                    close_tx,
+                )
                 .await;
                 tracing::debug!("chat2 socket closed; its slot is free");
             });
             Ok(BinPipe {
                 tx: out_tx,
                 rx: in_rx,
+                close_rx: Some(close_rx),
             })
         })
     }
@@ -259,8 +312,13 @@ struct Shared {
     replay_requested: bool,
     closed: bool,
     presence: HashMap<(String, String), zeron_proto::PresenceMember>,
+    desired_presence: Option<zeron_proto::PresenceState>,
+    connection_state: zeron_proto::SubscriptionState,
+    last_error: Option<String>,
     comments: HashMap<String, zeron_proto::SessionComment>,
     comments_head_seq: u64,
+    comments_reconciled_seq: u64,
+    comments_reconciled: bool,
     command_authors: HashMap<String, zeron_proto::CommandAuthor>,
 }
 
@@ -1107,6 +1165,11 @@ impl ChatClient {
         flags_read_only(&self.flags)
     }
 
+    pub fn connection_state(&self) -> (zeron_proto::SubscriptionState, Option<String>) {
+        let shared = lock(&self.shared);
+        (shared.connection_state, shared.last_error.clone())
+    }
+
     pub fn send_presence(&self, at: i64, payload: Vec<u8>) {
         let _ = self
             .presence_out
@@ -1114,6 +1177,14 @@ impl ChatClient {
     }
 
     pub fn send_presence_state(&self, state: zeron_proto::PresenceState) {
+        {
+            let mut shared = lock(&self.shared);
+            shared.desired_presence = if state == zeron_proto::PresenceState::Left {
+                None
+            } else {
+                Some(state)
+            };
+        }
         let at = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis() as i64)
@@ -1188,30 +1259,73 @@ impl ChatClient {
         (shared.comments_head_seq, comments)
     }
 
+    pub fn comments_reconciled_seq(&self) -> u64 {
+        lock(&self.shared).comments_reconciled_seq
+    }
+
+    pub fn comments_reconciled(&self) -> bool {
+        lock(&self.shared).comments_reconciled
+    }
+
     pub fn merge_comments(&self, head_seq: u64, comments: Vec<zeron_proto::SessionComment>) {
-        if comments.is_empty() && head_seq == 0 {
+        self.merge_comments_inner(head_seq, comments, false);
+    }
+
+    pub fn merge_reconciled_comments(
+        &self,
+        head_seq: u64,
+        comments: Vec<zeron_proto::SessionComment>,
+    ) {
+        self.merge_comments_inner(head_seq, comments, true);
+    }
+
+    fn merge_comments_inner(
+        &self,
+        head_seq: u64,
+        comments: Vec<zeron_proto::SessionComment>,
+        reconciled: bool,
+    ) {
+        if comments.is_empty() && head_seq == 0 && !reconciled {
             return;
         }
-        let mut changed = false;
+        let mut accepted = Vec::new();
         let mut shared = lock(&self.shared);
         if head_seq > shared.comments_head_seq {
             shared.comments_head_seq = head_seq;
         }
-        for comment in &comments {
-            shared.comments_head_seq = shared.comments_head_seq.max(comment.seq);
-            let same = shared.comments.get(&comment.id) == Some(comment);
-            if !same {
-                shared.comments.insert(comment.id.clone(), comment.clone());
-                changed = true;
+        if reconciled {
+            shared.comments_reconciled = true;
+            shared.comments_reconciled_seq = shared.comments_reconciled_seq.max(head_seq);
+        }
+        for comment in comments {
+            let watermark = comment.watermark();
+            shared.comments_head_seq = shared.comments_head_seq.max(watermark);
+            if reconciled {
+                shared.comments_reconciled_seq = shared.comments_reconciled_seq.max(watermark);
+            }
+            if let Some(merged) = zeron_proto::merge_session_comment(
+                shared.comments.get(&comment.id),
+                comment,
+            ) {
+                shared.comments.insert(merged.id.clone(), merged.clone());
+                accepted.push(merged);
             }
         }
         let merged_head = shared.comments_head_seq;
         drop(shared);
-        if changed {
-            let _ = self.events.send(ChatEvent::CommentsSync {
-                head_seq: merged_head,
-                comments,
-            });
+        if !accepted.is_empty() {
+            let ev = if reconciled {
+                ChatEvent::CommentsSync {
+                    head_seq: merged_head,
+                    comments: accepted,
+                }
+            } else {
+                ChatEvent::CommentsCached {
+                    head_seq: merged_head,
+                    comments: accepted,
+                }
+            };
+            let _ = self.events.send(ev);
         }
     }
 
@@ -1383,7 +1497,8 @@ struct Actor {
 }
 
 enum SessionEnd {
-    Reconnect,
+    Reconnect(String),
+    Forbidden(String),
     Stop,
 }
 
@@ -1394,6 +1509,26 @@ enum Waited {
 }
 
 impl Actor {
+    fn set_connection_state(
+        &self,
+        state: zeron_proto::SubscriptionState,
+        error: Option<String>,
+    ) {
+        let changed = {
+            let mut shared = lock(&self.shared);
+            if shared.connection_state == state && shared.last_error == error {
+                false
+            } else {
+                shared.connection_state = state;
+                shared.last_error = error.clone();
+                true
+            }
+        };
+        if changed {
+            let _ = self.events.send(ChatEvent::StateChanged { state, error });
+        }
+    }
+
     async fn run(mut self, ready: oneshot::Sender<Result<(), SyncError>>) {
         let mut ready = Some(ready);
         let mut backoff = BACKOFF_BASE;
@@ -1433,6 +1568,27 @@ impl Actor {
             let pipe = match dial {
                 Ok(Ok(pipe)) => pipe,
                 Ok(Err(err)) => {
+                    if matches!(&err, SyncError::Auth(_) | SyncError::JoinRefused(_)) {
+                        self.set_connection_state(
+                            zeron_proto::SubscriptionState::Failed,
+                            Some(err.to_string()),
+                        );
+                        if let Some(ready) = ready.take() {
+                            let _ = ready.send(Err(err));
+                            return;
+                        }
+                        tracing::warn!(error = %err, attempt, "chat2 dial forbidden/unauthorized");
+                        match self.wait_backoff(&mut wake, &mut online, BACKOFF_CAP).await {
+                            Waited::Shutdown => return,
+                            Waited::Woke => backoff = BACKOFF_BASE,
+                            Waited::Elapsed => {}
+                        }
+                        continue;
+                    }
+                    self.set_connection_state(
+                        zeron_proto::SubscriptionState::Disconnected,
+                        Some(err.to_string()),
+                    );
                     if let Some(ready) = ready.take() {
                         let _ = ready.send(Err(err));
                         return;
@@ -1458,6 +1614,10 @@ impl Actor {
                     continue;
                 }
                 Err(_) => {
+                    self.set_connection_state(
+                        zeron_proto::SubscriptionState::Disconnected,
+                        Some("connect timeout".into()),
+                    );
                     if let Some(ready) = ready.take() {
                         let _ = ready.send(Err(SyncError::WebSocket("connect timeout".into())));
                         return;
@@ -1480,7 +1640,7 @@ impl Actor {
             let end = tokio::select! {
                 biased;
                 _ = shutdown.wait_for(|stop| *stop) => SessionEnd::Stop,
-                _ = crate::wake::until_resting() => SessionEnd::Reconnect,
+                _ = crate::wake::until_resting() => SessionEnd::Reconnect("resting".into()),
                 end = self.run_session(pipe, &mut ready) => end,
             };
             match end {
@@ -1488,7 +1648,26 @@ impl Actor {
                     tracing::info!("chat2 stopped");
                     return;
                 }
-                SessionEnd::Reconnect => {
+                SessionEnd::Forbidden(reason) => {
+                    use std::sync::atomic::Ordering::Relaxed;
+                    self.flags.connected.swap(false, Relaxed);
+                    self.flags.room_answer.store(ROOM_NO_ANSWER, std::sync::atomic::Ordering::Release);
+                    self.set_connection_state(
+                        zeron_proto::SubscriptionState::Failed,
+                        Some(reason.clone()),
+                    );
+                    if let Some(ready) = ready.take() {
+                        let _ = ready.send(Err(SyncError::JoinRefused(reason)));
+                        return;
+                    }
+                    tracing::warn!("chat2 session rejected (forbidden/4403); parking");
+                    match self.wait_backoff(&mut wake, &mut online, BACKOFF_CAP).await {
+                        Waited::Shutdown => return,
+                        Waited::Woke => backoff = BACKOFF_BASE,
+                        Waited::Elapsed => {}
+                    }
+                }
+                SessionEnd::Reconnect(reason) => {
                     use std::sync::atomic::Ordering::Relaxed;
                     let joined = self.flags.connected.swap(false, Relaxed);
                     self.flags.room_answer.store(ROOM_NO_ANSWER, std::sync::atomic::Ordering::Release);
@@ -1500,6 +1679,10 @@ impl Actor {
                         shared.http_replay_epoch = shared.http_replay_epoch.wrapping_add(1);
                     }
                     self.flags.disconnects.fetch_add(1, Relaxed);
+                    self.set_connection_state(
+                        zeron_proto::SubscriptionState::Disconnected,
+                        Some(reason),
+                    );
                     let _ = self.events.send(ChatEvent::Disconnected);
                     if ready.is_some() {
                         if let Some(ready) = ready.take() {
@@ -1553,6 +1736,7 @@ impl Actor {
             _ = tokio::time::sleep(wait + retry_jitter(wait / 4)) => Waited::Elapsed,
             _ = wake.recv() => Waited::Woke,
             _ = online.recv() => Waited::Woke,
+            _ = self.redial_rx.recv() => Waited::Woke,
             _ = self.shutdown.wait_for(|stop| *stop) => Waited::Shutdown,
         };
         let waited = match waited {
@@ -1589,7 +1773,7 @@ impl Actor {
             &[],
         );
         if pipe.tx.send(hello).await.is_err() {
-            return SessionEnd::Reconnect;
+            return pipe.take_session_end();
         }
         let state = tokio::time::timeout(HELLO_DEADLINE, async {
             loop {
@@ -1604,14 +1788,18 @@ impl Actor {
             }
         })
         .await;
-        let Ok(Some(state_frame)) = state else {
-            tracing::warn!("chat2: no state frame within deadline");
-            return SessionEnd::Reconnect;
+        let state_frame = match state {
+            Ok(Some(frame)) => frame,
+            Ok(None) => return pipe.take_session_end(),
+            Err(_) => {
+                tracing::warn!("chat2: no state frame within deadline");
+                return SessionEnd::Reconnect("state handshake timeout".into());
+            }
         };
         let Ok(state) = serde_json::from_value::<wire::StateHeader>(state_frame.header.clone())
         else {
             tracing::warn!("chat2: malformed state header");
-            return SessionEnd::Reconnect;
+            return SessionEnd::Reconnect("malformed state header".into());
         };
         self.flags.server_read_only.store(
             state_is_read_only(&state),
@@ -1693,6 +1881,7 @@ impl Actor {
         if ready.is_none() {
             self.flags.rejoins.fetch_add(1, Relaxed);
         }
+        self.set_connection_state(zeron_proto::SubscriptionState::Ready, None);
         let _ = self.events.send(ChatEvent::Connected);
 
         let (repair_causal_history, repair_generation) = {
@@ -1725,11 +1914,41 @@ impl Actor {
             &[],
         );
         if pipe.tx.send(rows_req).await.is_err() {
-            return SessionEnd::Reconnect;
+            return pipe.take_session_end();
+        }
+        let mut raw_presence = Vec::new();
+        while let Ok((header, payload)) = self.presence_rx.try_recv() {
+            if header.state.is_none() {
+                raw_presence.push((header, payload));
+            }
+        }
+        for (header, payload) in raw_presence {
+            let frame = wire::encode(frame_type::PRESENCE, &header, &payload);
+            if pipe.tx.send(frame).await.is_err() {
+                return pipe.take_session_end();
+            }
+        }
+        let desired_presence = lock(&self.shared).desired_presence;
+        if let Some(desired) = desired_presence {
+            let at = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as i64)
+                .unwrap_or(0);
+            let frame = wire::encode(
+                frame_type::PRESENCE,
+                &wire::PresenceOutHeader {
+                    at,
+                    state: Some(desired.as_str().to_string()),
+                },
+                &[],
+            );
+            if pipe.tx.send(frame).await.is_err() {
+                return pipe.take_session_end();
+            }
         }
         let mut in_flight = HashSet::new();
         if !self.push_pending(&mut pipe, &mut in_flight).await {
-            return SessionEnd::Reconnect;
+            return pipe.take_session_end();
         }
         let mut buffered: Vec<wire::WireFrame> = Vec::new();
         if let CatchUpPlan::CheckpointThenRows { .. } = plan {
@@ -1754,19 +1973,19 @@ impl Actor {
                         Ok(fetched) => break fetched,
                         Err(err) => {
                             tracing::warn!(error = %err, "chat2: checkpoint fetch failed");
-                            return SessionEnd::Reconnect;
+                            return SessionEnd::Reconnect(err.to_string());
                         }
                     },
                     _ = &mut deadline => {
                         tracing::warn!("chat2: checkpoint fetch timed out; redialing");
-                        return SessionEnd::Reconnect;
+                        return SessionEnd::Reconnect("checkpoint fetch timeout".into());
                     }
                     _ = self.shutdown.changed() => return SessionEnd::Stop,
                     out = recv_relay(&mut relay_out) => match out {
                         Some(frame) => {
                             log_relay_out(&frame, "checkpoint");
                             if pipe.tx.send(frame).await.is_err() {
-                                return SessionEnd::Reconnect;
+                                return pipe.take_session_end();
                             }
                         }
                         None => relay_out = None,
@@ -1776,10 +1995,10 @@ impl Actor {
                             Some(frame) => buffered.push(frame),
                             None => {
                                 tracing::warn!("chat2: unparseable frame during checkpoint fetch");
-                                return SessionEnd::Reconnect;
+                                return SessionEnd::Reconnect("unparseable frame".into());
                             }
                         },
-                        None => return SessionEnd::Reconnect,
+                        None => return pipe.take_session_end(),
                     }
                 }
             };
@@ -1787,7 +2006,7 @@ impl Actor {
                 && let Err(err) = self.sink.apply_checkpoint(&bytes, state.checkpoint_seq)
             {
                 tracing::warn!(error = %err, "chat2: checkpoint import failed");
-                return SessionEnd::Reconnect;
+                return SessionEnd::Reconnect(err);
             }
             drop(gate);
             let mut shared = lock(&self.shared);
@@ -1808,13 +2027,13 @@ impl Actor {
         for frame in buffered.drain(..) {
             if head_seq.is_none() && frame.kind == frame_type::ROWS_DONE {
                 let Ok(done) = serde_json::from_value::<wire::RowsDoneHeader>(frame.header) else {
-                    return SessionEnd::Reconnect;
+                    return SessionEnd::Reconnect("malformed rows_done".into());
                 };
                 head_seq = Some(done.head_seq);
                 continue;
             }
             if !self.handle_frame_with_replay(frame, head_seq.is_none()) {
-                return SessionEnd::Reconnect;
+                return SessionEnd::Reconnect("bad frame".into());
             }
         }
         let head_seq = match head_seq {
@@ -1853,11 +2072,17 @@ impl Actor {
                     }
                 })
                 .await;
-                let Ok(Some(seq)) = backfill else {
-                    tracing::warn!("chat2: backfill did not complete");
-                    return SessionEnd::Reconnect;
-                };
-                seq
+                match backfill {
+                    Ok(Some(seq)) => seq,
+                    Ok(None) => {
+                        tracing::warn!("chat2: backfill interrupted");
+                        return pipe.take_session_end();
+                    }
+                    Err(_) => {
+                        tracing::warn!("chat2: backfill did not complete");
+                        return SessionEnd::Reconnect("backfill timeout".into());
+                    }
+                }
             }
         };
         self.resumed = true;
@@ -1879,10 +2104,16 @@ impl Actor {
         let mut gap_repairs = 0u32;
         let mut refresh_in_flight: Option<(u64, tokio::time::Instant)> = None;
         let mut refresh_gap_deadline = None;
+        const PRESENCE_REFRESH_INTERVAL: Duration = Duration::from_secs(15);
         let mut park_wait = lock(&self.shared).park_wait.unwrap_or(RELAY_PARK_RECHECK);
         let mut park_recheck = tokio::time::Instant::now();
+        let mut presence_refresh = tokio::time::interval_at(
+            tokio::time::Instant::now() + PRESENCE_REFRESH_INTERVAL,
+            PRESENCE_REFRESH_INTERVAL,
+        );
+        presence_refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         if !self.maybe_repair_gap(&mut pipe, &mut gap_repairs).await {
-            return SessionEnd::Reconnect;
+            return pipe.take_session_end();
         }
         loop {
             let (refresh, waiting_on_gap) = {
@@ -1912,7 +2143,7 @@ impl Actor {
                     &[],
                 );
                 if pipe.tx.send(request).await.is_err() {
-                    return SessionEnd::Reconnect;
+                    return pipe.take_session_end();
                 }
                 refresh_in_flight = Some((ticket, tokio::time::Instant::now() + BACKFILL_DEADLINE));
             }
@@ -1929,13 +2160,13 @@ impl Actor {
             tokio::select! {
                 frame = pipe.rx.recv() => {
                     let Some(bytes) = frame else {
-                        return SessionEnd::Reconnect;
+                        return pipe.take_session_end();
                     };
                     last_frame = tokio::time::Instant::now();
                     probe_deadline = None;
                     let Some(frame) = wire::decode(&bytes) else {
                         tracing::warn!("chat2: unparseable frame");
-                        return SessionEnd::Reconnect;
+                        return SessionEnd::Reconnect("unparseable frame".into());
                     };
                     let refreshed_head = if frame.kind == frame_type::ROWS_DONE {
                         serde_json::from_value::<wire::RowsDoneHeader>(frame.header.clone()).ok()
@@ -1943,7 +2174,7 @@ impl Actor {
                         None
                     };
                     if !self.handle_frame(frame) {
-                        return SessionEnd::Reconnect;
+                        return SessionEnd::Reconnect("frame rejected".into());
                     }
                     if let Some(done) = refreshed_head
                         && let Some((ticket, _)) = refresh_in_flight.take()
@@ -1960,12 +2191,12 @@ impl Actor {
                         }
                     }
                     if !self.maybe_repair_gap(&mut pipe, &mut gap_repairs).await {
-                        return SessionEnd::Reconnect;
+                        return pipe.take_session_end();
                     }
                 }
                 _ = self.nudge_rx.recv() => {
                     if !self.push_pending(&mut pipe, &mut in_flight).await {
-                        return SessionEnd::Reconnect;
+                        return pipe.take_session_end();
                     }
                 }
                 frame = recv_relay(&mut relay_out) => {
@@ -1973,7 +2204,7 @@ impl Actor {
                         && log_relay_out(&frame, "live")
                         && pipe.tx.send(frame).await.is_err()
                     {
-                        return SessionEnd::Reconnect;
+                        return pipe.take_session_end();
                     }
                 }
                 event = recv_relay_event(&mut relay_events) => {
@@ -1986,7 +2217,7 @@ impl Actor {
                 _ = tokio::time::sleep_until(park_recheck), if lock(&self.shared).relay_parked => {
                     if park_wait >= PARKED_REHELLO {
                         lock(&self.shared).park_wait = Some((park_wait * 2).min(RELAY_PARK_RECHECK_MAX));
-                        return SessionEnd::Reconnect;
+                        return SessionEnd::Reconnect("relay parked rehello".into());
                     }
                     if let Some(relay) = &self.relay {
                         relay.ask_peers();
@@ -2004,7 +2235,7 @@ impl Actor {
                         &[],
                     );
                     if pipe.tx.send(request).await.is_err() {
-                        return SessionEnd::Reconnect;
+                        return pipe.take_session_end();
                     }
                     park_recheck = tokio::time::Instant::now() + park_wait;
                     park_wait = (park_wait * 2).min(RELAY_PARK_RECHECK_MAX);
@@ -2012,13 +2243,38 @@ impl Actor {
                 }
                 beat = self.presence_rx.recv() => {
                     if let Some((header, payload)) = beat {
+                        if header.state.as_deref().is_some_and(|s| s != "left") {
+                            presence_refresh.reset();
+                        }
                         let frame = wire::encode(
                             frame_type::PRESENCE,
                             &header,
                             &payload,
                         );
                         if pipe.tx.send(frame).await.is_err() {
-                            return SessionEnd::Reconnect;
+                            return pipe.take_session_end();
+                        }
+                    }
+                }
+                _ = presence_refresh.tick(), if lock(&self.shared).desired_presence.is_some_and(|s| s != zeron_proto::PresenceState::Left) => {
+                    let desired = lock(&self.shared)
+                        .desired_presence
+                        .filter(|s| *s != zeron_proto::PresenceState::Left);
+                    if let Some(desired) = desired {
+                        let at = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.as_millis() as i64)
+                            .unwrap_or(0);
+                        let frame = wire::encode(
+                            frame_type::PRESENCE,
+                            &wire::PresenceOutHeader {
+                                at,
+                                state: Some(desired.as_str().to_string()),
+                            },
+                            &[],
+                        );
+                        if pipe.tx.send(frame).await.is_err() {
+                            return pipe.take_session_end();
                         }
                     }
                 }
@@ -2026,37 +2282,37 @@ impl Actor {
                     if let Some(frame) = ctrl
                         && pipe.tx.send(frame).await.is_err()
                     {
-                        return SessionEnd::Reconnect;
+                        return pipe.take_session_end();
                     }
                 }
                 _ = self.probe_rx.recv() => {
                     if !self.send_probe(&mut pipe, &mut probe_deadline).await {
-                        return SessionEnd::Reconnect;
+                        return pipe.take_session_end();
                     }
                 }
                 _ = tokio::time::sleep_until(refresh_deadline), if refresh_in_flight.is_some() || refresh_gap_deadline.is_some() => {
                     tracing::warn!("chat2: wake catch-up timed out; redialing");
-                    return SessionEnd::Reconnect;
+                    return SessionEnd::Reconnect("wake catch-up timeout".into());
                 }
                 _ = self.redial_rx.recv() => {
                     tracing::info!("chat2: redial requested");
-                    return SessionEnd::Reconnect;
+                    return SessionEnd::Reconnect("redial requested".into());
                 }
                 _ = tokio::time::sleep_until(retry_at) => {
                     lock(&self.shared).retry_at = None;
                     if !self.push_head(&mut pipe).await {
-                        return SessionEnd::Reconnect;
+                        return pipe.take_session_end();
                     }
                 }
                 _ = tokio::time::sleep_until(quiet_probe_at) => {
                     if !self.send_probe(&mut pipe, &mut probe_deadline).await {
-                        return SessionEnd::Reconnect;
+                        return pipe.take_session_end();
                     }
                     last_frame = tokio::time::Instant::now();
                 }
                 _ = tokio::time::sleep_until(deadline_at) => {
                     tracing::warn!("chat2: probe unanswered past deadline; redialing");
-                    return SessionEnd::Reconnect;
+                    return SessionEnd::Reconnect("probe timeout".into());
                 }
                 _ = self.shutdown.changed() => {
                     if *self.shutdown.borrow() {
@@ -2653,30 +2909,55 @@ impl Actor {
             }
             frame_type::COMMENT_EVENT => {
                 if let Some(ev) = wire::parse_comment_event(&frame) {
-                    let mut shared = lock(&self.shared);
-                    shared.comments_head_seq = shared.comments_head_seq.max(ev.comment.seq);
-                    shared
-                        .comments
-                        .insert(ev.comment.id.clone(), ev.comment.clone());
-                    drop(shared);
-                    let _ = self.events.send(ChatEvent::CommentEvent {
-                        op: ev.op,
-                        comment: ev.comment,
-                    });
+                    let merged = {
+                        let mut shared = lock(&self.shared);
+                        shared.comments_head_seq =
+                            shared.comments_head_seq.max(ev.comment.watermark());
+                        let merged = zeron_proto::merge_session_comment(
+                            shared.comments.get(&ev.comment.id),
+                            ev.comment,
+                        );
+                        if let Some(ref comment) = merged {
+                            shared.comments.insert(comment.id.clone(), comment.clone());
+                        }
+                        merged
+                    };
+                    if let Some(comment) = merged {
+                        let _ = self.events.send(ChatEvent::CommentEvent {
+                            op: ev.op,
+                            comment,
+                        });
+                    }
                 }
             }
             frame_type::COMMENTS_SYNC => {
                 if let Some(sync) = wire::parse_comments_sync(&frame) {
-                    let mut shared = lock(&self.shared);
-                    shared.comments_head_seq = shared.comments_head_seq.max(sync.head_seq);
-                    for comment in &sync.comments {
-                        shared.comments_head_seq = shared.comments_head_seq.max(comment.seq);
-                        shared.comments.insert(comment.id.clone(), comment.clone());
+                    let mut batch_head = sync.head_seq;
+                    let mut accepted = Vec::new();
+                    {
+                        let mut shared = lock(&self.shared);
+                        shared.comments_reconciled = true;
+                        shared.comments_head_seq = shared.comments_head_seq.max(sync.head_seq);
+                        shared.comments_reconciled_seq =
+                            shared.comments_reconciled_seq.max(sync.head_seq);
+                        for comment in sync.comments {
+                            let watermark = comment.watermark();
+                            batch_head = batch_head.max(watermark);
+                            shared.comments_head_seq = shared.comments_head_seq.max(watermark);
+                            shared.comments_reconciled_seq =
+                                shared.comments_reconciled_seq.max(watermark);
+                            if let Some(merged) = zeron_proto::merge_session_comment(
+                                shared.comments.get(&comment.id),
+                                comment,
+                            ) {
+                                shared.comments.insert(merged.id.clone(), merged.clone());
+                                accepted.push(merged);
+                            }
+                        }
                     }
-                    drop(shared);
                     let _ = self.events.send(ChatEvent::CommentsSync {
-                        head_seq: sync.head_seq,
-                        comments: sync.comments,
+                        head_seq: batch_head,
+                        comments: accepted,
                     });
                 }
             }

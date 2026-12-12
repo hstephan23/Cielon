@@ -8,7 +8,10 @@ use serde::Deserialize;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio_tungstenite::tungstenite::Error as WsError;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
-use zeron_proto::{OrgNotification, OrgPolicies, ShareSummary};
+use zeron_proto::{
+    OrgCatalogItem, OrgCatalogKind, OrgFeatures, OrgNotification, OrgPolicies, OrgSigningKey,
+    ShareSummary, SubscriptionState,
+};
 
 use crate::types::{StaticUrl, SyncError, UrlProvider};
 
@@ -28,11 +31,19 @@ pub enum OrgRoomEvent {
     Connected,
     Disconnected,
     AuthRejected,
+    StateChanged {
+        state: SubscriptionState,
+        error: Option<String>,
+    },
     Hello {
         org_id: String,
         policies: OrgPolicies,
+        features: OrgFeatures,
         shares: Vec<ShareSummary>,
         revocation_epoch: u64,
+        unread_notifications: Vec<OrgNotification>,
+        signing_keys: Vec<OrgSigningKey>,
+        catalog_items: Vec<OrgCatalogItem>,
     },
     PolicyUpdate(OrgPolicies),
     ShareUpsert(ShareSummary),
@@ -43,6 +54,14 @@ pub enum OrgRoomEvent {
     MemberRevoked {
         user_id: String,
         epoch: u64,
+    },
+    SigningKeyUpdated(OrgSigningKey),
+    CatalogUpdated {
+        action: String,
+        item: Option<OrgCatalogItem>,
+        kind: Option<String>,
+        id: Option<String>,
+        version: Option<String>,
     },
 }
 
@@ -55,9 +74,17 @@ enum OrgServerMsg {
         #[serde(default)]
         policies: OrgPolicies,
         #[serde(default)]
+        features: Option<OrgFeatures>,
+        #[serde(default)]
         shares: Vec<ShareSummary>,
         #[serde(default, rename = "revocationEpoch")]
         revocation_epoch: u64,
+        #[serde(default, rename = "unreadNotifications")]
+        unread_notifications: Vec<OrgNotification>,
+        #[serde(default, rename = "signingKeys")]
+        signing_keys: Vec<OrgSigningKey>,
+        #[serde(default, rename = "catalogItems")]
+        catalog_items: Vec<OrgCatalogItem>,
     },
     PolicyUpdate {
         policies: OrgPolicies,
@@ -68,6 +95,14 @@ enum OrgServerMsg {
     ShareRemove {
         #[serde(rename = "chatId")]
         chat_id: String,
+        #[serde(default, rename = "aclVersion")]
+        acl_version: Option<u64>,
+    },
+    ShareRemoved {
+        #[serde(rename = "chatId")]
+        chat_id: String,
+        #[serde(default, rename = "aclVersion")]
+        acl_version: Option<u64>,
     },
     Notification {
         notification: OrgNotification,
@@ -78,6 +113,21 @@ enum OrgServerMsg {
         #[serde(default)]
         epoch: u64,
     },
+    OrgSigningKeyUpdated {
+        key: OrgSigningKey,
+    },
+    OrgCatalogUpdated {
+        #[serde(default)]
+        action: String,
+        #[serde(default)]
+        item: Option<OrgCatalogItem>,
+        #[serde(default)]
+        kind: Option<String>,
+        #[serde(default)]
+        id: Option<String>,
+        #[serde(default)]
+        version: Option<String>,
+    },
     #[serde(other)]
     Unknown,
 }
@@ -86,10 +136,17 @@ enum OrgServerMsg {
 struct Shared {
     org_id: String,
     shares: HashMap<String, ShareSummary>,
+    share_versions: HashMap<String, (u64, bool)>,
+    removed_share_versions: HashMap<String, u64>,
     policies: OrgPolicies,
+    features: OrgFeatures,
     revocation_epoch: u64,
+    signing_keys: HashMap<String, OrgSigningKey>,
+    catalog_items: HashMap<(OrgCatalogKind, String, String), OrgCatalogItem>,
     connected: bool,
     revoked: bool,
+    state: SubscriptionState,
+    last_error: Option<String>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -104,9 +161,9 @@ enum DialOutcome {
 }
 
 enum SessionEnd {
-    Reconnect,
+    Reconnect(String),
     RefreshAuth,
-    Forbidden,
+    Forbidden(String),
     Stop,
 }
 
@@ -221,12 +278,39 @@ impl OrgClient {
         lock(&self.shared).policies.clone()
     }
 
+    pub fn features(&self) -> OrgFeatures {
+        lock(&self.shared).features.clone()
+    }
+
+    pub fn removed_share_version(&self, chat_id: &str) -> Option<u64> {
+        lock(&self.shared).removed_share_versions.get(chat_id).copied()
+    }
+
     pub fn revocation_epoch(&self) -> u64 {
         lock(&self.shared).revocation_epoch
     }
 
     pub fn revoked(&self) -> bool {
         lock(&self.shared).revoked
+    }
+
+    pub fn state(&self) -> (SubscriptionState, Option<String>) {
+        let shared = lock(&self.shared);
+        (shared.state, shared.last_error.clone())
+    }
+
+    pub fn signing_keys(&self) -> Vec<OrgSigningKey> {
+        let mut out: Vec<_> = lock(&self.shared).signing_keys.values().cloned().collect();
+        out.sort_by(|a, b| a.created_at.cmp(&b.created_at).then_with(|| a.key.cmp(&b.key)));
+        out
+    }
+
+    pub fn catalog_items(&self) -> Vec<OrgCatalogItem> {
+        let mut out: Vec<_> = lock(&self.shared).catalog_items.values().cloned().collect();
+        out.sort_by(|a, b| {
+            (a.kind, &a.id, &a.version).cmp(&(b.kind, &b.id, &b.version))
+        });
+        out
     }
 
     pub fn redial(&self) {
@@ -261,6 +345,24 @@ struct Actor {
 }
 
 impl Actor {
+    fn set_state(&self, state: SubscriptionState, error: Option<String>) {
+        let changed = {
+            let mut shared = lock(&self.shared);
+            if shared.state == state && shared.last_error == error {
+                false
+            } else {
+                shared.state = state;
+                shared.last_error = error.clone();
+                true
+            }
+        };
+        if changed {
+            let _ = self
+                .events
+                .send(OrgRoomEvent::StateChanged { state, error });
+        }
+    }
+
     async fn run(mut self, mut ready: Option<oneshot::Sender<Result<(), SyncError>>>) {
         let mut wake = crate::wake::subscribe();
         let mut online = crate::wake::subscribe_online();
@@ -300,7 +402,6 @@ impl Actor {
                     ws
                 }
                 DialOutcome::Unauthorized(err) => {
-                    let _ = self.events.send(OrgRoomEvent::AuthRejected);
                     if !refreshed_for_401 && let Some(refresher) = &self.refresher {
                         refreshed_for_401 = true;
                         match refresher().await {
@@ -313,6 +414,8 @@ impl Actor {
                             }
                         }
                     }
+                    self.set_state(SubscriptionState::Failed, Some(err.to_string()));
+                    let _ = self.events.send(OrgRoomEvent::AuthRejected);
                     if let Some(ready) = ready.take() {
                         let _ = ready.send(Err(err));
                         return;
@@ -329,6 +432,7 @@ impl Actor {
                 }
                 DialOutcome::Forbidden(err) => {
                     lock(&self.shared).revoked = true;
+                    self.set_state(SubscriptionState::Failed, Some(err.to_string()));
                     let _ = self.events.send(OrgRoomEvent::AuthRejected);
                     if let Some(ready) = ready.take() {
                         let _ = ready.send(Err(err));
@@ -344,6 +448,7 @@ impl Actor {
                 }
                 DialOutcome::Retryable(err) => {
                     tracing::debug!(error = %err, backoff_ms = backoff.as_millis() as u64, "org room dial failed; retrying");
+                    self.set_state(SubscriptionState::Disconnected, Some(err.to_string()));
                     if let Some(ready) = ready.take() {
                         let _ = ready.send(Err(err));
                         return;
@@ -363,15 +468,22 @@ impl Actor {
                 let mut shared = lock(&self.shared);
                 std::mem::replace(&mut shared.connected, false)
             };
-            if was_connected {
-                let _ = self.events.send(OrgRoomEvent::Disconnected);
-            }
 
             match end {
                 SessionEnd::Stop => return,
-                SessionEnd::Forbidden => {
+                SessionEnd::Forbidden(reason) => {
                     lock(&self.shared).revoked = true;
+                    let msg = if reason.is_empty() {
+                        "org room forbidden".to_string()
+                    } else {
+                        reason
+                    };
+                    self.set_state(SubscriptionState::Failed, Some(msg.clone()));
                     let _ = self.events.send(OrgRoomEvent::AuthRejected);
+                    if let Some(ready) = ready.take() {
+                        let _ = ready.send(Err(SyncError::Auth(msg)));
+                        return;
+                    }
                     match self.wait_backoff(&mut wake, &mut online, BACKOFF_CAP).await {
                         Waited::Shutdown => return,
                         Waited::Woke => backoff = BACKOFF_BASE,
@@ -379,14 +491,34 @@ impl Actor {
                     }
                 }
                 SessionEnd::RefreshAuth => {
-                    let _ = self.events.send(OrgRoomEvent::AuthRejected);
                     if let Some(refresher) = &self.refresher {
-                        if let Err(err) = refresher().await {
-                            tracing::warn!(error = %err, "org room token refresh failed after close");
-                        } else {
-                            backoff = BACKOFF_BASE;
-                            continue;
+                        match refresher().await {
+                            Ok(()) => {
+                                if was_connected {
+                                    let _ = self.events.send(OrgRoomEvent::Disconnected);
+                                }
+                                self.set_state(
+                                    SubscriptionState::Disconnected,
+                                    Some("reconnecting after auth refresh".into()),
+                                );
+                                backoff = BACKOFF_BASE;
+                                continue;
+                            }
+                            Err(err) => {
+                                tracing::warn!(error = %err, "org room token refresh failed after close");
+                                self.set_state(SubscriptionState::Failed, Some(err.to_string()));
+                            }
                         }
+                    } else {
+                        self.set_state(
+                            SubscriptionState::Failed,
+                            Some("org room unauthorized".into()),
+                        );
+                    }
+                    let _ = self.events.send(OrgRoomEvent::AuthRejected);
+                    if let Some(ready) = ready.take() {
+                        let _ = ready.send(Err(SyncError::Auth("org room unauthorized".into())));
+                        return;
                     }
                     match self.wait_backoff(&mut wake, &mut online, backoff).await {
                         Waited::Shutdown => return,
@@ -394,7 +526,15 @@ impl Actor {
                         Waited::Elapsed => backoff = (backoff * 2).min(BACKOFF_CAP),
                     }
                 }
-                SessionEnd::Reconnect => {
+                SessionEnd::Reconnect(reason) => {
+                    if was_connected {
+                        let _ = self.events.send(OrgRoomEvent::Disconnected);
+                    }
+                    self.set_state(SubscriptionState::Disconnected, Some(reason.clone()));
+                    if let Some(ready) = ready.take() {
+                        let _ = ready.send(Err(SyncError::WebSocket(reason)));
+                        return;
+                    }
                     if was_connected && session_started.elapsed() >= STABLE_RESET {
                         backoff = BACKOFF_BASE;
                     }
@@ -429,15 +569,15 @@ impl Actor {
                 }
                 _ = crate::wake::until_resting() => {
                     let _ = sink.close().await;
-                    return SessionEnd::Reconnect;
+                    return SessionEnd::Reconnect("resting".into());
                 }
                 _ = self.redial_rx.recv() => {
                     let _ = sink.close().await;
-                    return SessionEnd::Reconnect;
+                    return SessionEnd::Reconnect("redial requested".into());
                 }
                 _ = wait_token_change(&mut self.token_changes) => {
                     let _ = sink.close().await;
-                    return SessionEnd::Reconnect;
+                    return SessionEnd::Reconnect("token changed".into());
                 }
                 _ = ping.tick() => {
                     let _writing = progress.writing();
@@ -447,7 +587,7 @@ impl Actor {
                             .await,
                         Ok(Ok(()))
                     ) {
-                        return SessionEnd::Reconnect;
+                        return SessionEnd::Reconnect("ping failed".into());
                     }
                     continue;
                 }
@@ -476,14 +616,25 @@ impl Actor {
                             || reason == "membership_revoked"
                             || reason == "org_deleted"
                         {
-                            return SessionEnd::Forbidden;
+                            let detail = if reason.is_empty() {
+                                format!("ws close {code}")
+                            } else {
+                                format!("ws close {code}: {reason}")
+                            };
+                            return SessionEnd::Forbidden(detail);
                         }
+                        let detail = if reason.is_empty() {
+                            format!("ws close {code}")
+                        } else {
+                            format!("ws close {code}: {reason}")
+                        };
+                        return SessionEnd::Reconnect(detail);
                     }
-                    return SessionEnd::Reconnect;
+                    return SessionEnd::Reconnect("ws closed".into());
                 }
                 Ok(Some(Ok(_))) => {}
                 Ok(None) | Ok(Some(Err(_))) | Err(_) => {
-                    return SessionEnd::Reconnect;
+                    return SessionEnd::Reconnect("disconnected".into());
                 }
             }
         }
@@ -501,28 +652,65 @@ impl Actor {
             OrgServerMsg::Hello {
                 org_id,
                 policies,
+                features,
                 shares,
                 revocation_epoch,
+                unread_notifications,
+                signing_keys,
+                catalog_items,
             } => {
-                {
+                let features = features.unwrap_or_default();
+                let state_changed = {
                     let mut shared = lock(&self.shared);
                     shared.org_id = org_id.clone();
                     shared.policies = policies.clone();
+                    shared.features = features.clone();
                     shared.revocation_epoch = revocation_epoch;
                     shared.revoked = false;
                     shared.shares.clear();
+                    shared.share_versions.clear();
+                    shared.removed_share_versions.clear();
                     for share in &shares {
+                        shared
+                            .share_versions
+                            .insert(share.chat_id.clone(), (share.acl_version, false));
                         shared.shares.insert(share.chat_id.clone(), share.clone());
                     }
+                    shared.signing_keys.clear();
+                    for key in &signing_keys {
+                        shared.signing_keys.insert(key.key.clone(), key.clone());
+                    }
+                    shared.catalog_items.clear();
+                    for item in &catalog_items {
+                        shared.catalog_items.insert(
+                            (item.kind, item.id.clone(), item.version.clone()),
+                            item.clone(),
+                        );
+                    }
                     shared.connected = true;
-                }
+                    let changed = shared.state != SubscriptionState::Ready
+                        || shared.last_error.is_some();
+                    shared.state = SubscriptionState::Ready;
+                    shared.last_error = None;
+                    changed
+                };
                 let _ = self.events.send(OrgRoomEvent::Hello {
                     org_id,
                     policies,
+                    features,
                     shares,
                     revocation_epoch,
+                    unread_notifications,
+                    signing_keys,
+                    catalog_items,
                 });
                 let _ = self.events.send(OrgRoomEvent::Connected);
+                if state_changed {
+                    let _ = self.events.send(OrgRoomEvent::StateChanged {
+                        state: SubscriptionState::Ready,
+                        error: None,
+                    });
+                }
                 if let Some(ready) = ready.take() {
                     let _ = ready.send(Ok(()));
                 }
@@ -532,14 +720,66 @@ impl Actor {
                 let _ = self.events.send(OrgRoomEvent::PolicyUpdate(policies));
             }
             OrgServerMsg::ShareUpsert { share } => {
-                lock(&self.shared)
-                    .shares
-                    .insert(share.chat_id.clone(), share.clone());
-                let _ = self.events.send(OrgRoomEvent::ShareUpsert(share));
+                let accepted = {
+                    let mut shared = lock(&self.shared);
+                    let stale = shared
+                        .share_versions
+                        .get(&share.chat_id)
+                        .is_some_and(|&(max_v, removed)| {
+                            share.acl_version < max_v || (removed && share.acl_version <= max_v)
+                        });
+                    if stale {
+                        false
+                    } else {
+                        shared
+                            .share_versions
+                            .insert(share.chat_id.clone(), (share.acl_version, false));
+                        shared.shares.insert(share.chat_id.clone(), share.clone());
+                        true
+                    }
+                };
+                if accepted {
+                    let _ = self.events.send(OrgRoomEvent::ShareUpsert(share));
+                }
             }
-            OrgServerMsg::ShareRemove { chat_id } => {
-                lock(&self.shared).shares.remove(&chat_id);
-                let _ = self.events.send(OrgRoomEvent::ShareRemove { chat_id });
+            OrgServerMsg::ShareRemove {
+                chat_id,
+                acl_version,
+            }
+            | OrgServerMsg::ShareRemoved {
+                chat_id,
+                acl_version,
+            } => {
+                let accepted = {
+                    let mut shared = lock(&self.shared);
+                    let existing_v = shared
+                        .share_versions
+                        .get(&chat_id)
+                        .map(|(v, _)| *v)
+                        .or_else(|| shared.shares.get(&chat_id).map(|s| s.acl_version));
+                    match acl_version {
+                        Some(v) if existing_v.is_some_and(|cur| v < cur) => false,
+                        Some(v) => {
+                            shared.share_versions.insert(chat_id.clone(), (v, true));
+                            shared
+                                .removed_share_versions
+                                .entry(chat_id.clone())
+                                .and_modify(|cur| *cur = (*cur).max(v))
+                                .or_insert(v);
+                            shared.shares.remove(&chat_id);
+                            true
+                        }
+                        None => {
+                            let v = existing_v.unwrap_or(0);
+                            shared.share_versions.insert(chat_id.clone(), (v, true));
+                            shared.shares.remove(&chat_id);
+                            true
+                        }
+                    }
+                };
+                if accepted {
+                    let _ = self.events.send(OrgRoomEvent::ShareRemove { chat_id });
+                }
             }
             OrgServerMsg::Notification { notification } => {
                 let _ = self.events.send(OrgRoomEvent::Notification(notification));
@@ -552,6 +792,54 @@ impl Actor {
                 let _ = self
                     .events
                     .send(OrgRoomEvent::MemberRevoked { user_id, epoch });
+            }
+            OrgServerMsg::OrgSigningKeyUpdated { key } => {
+                {
+                    let mut shared = lock(&self.shared);
+                    shared.signing_keys.insert(key.key.clone(), key.clone());
+                    let revoked = key.revoked_at.is_some();
+                    for item in shared.catalog_items.values_mut() {
+                        if item.signing_key == key.key {
+                            item.signer_revoked = revoked;
+                            item.org_verified = !revoked;
+                            item.signer_label = key.label.clone();
+                            item.signer_fingerprint = key.fingerprint.clone();
+                        }
+                    }
+                }
+                let _ = self.events.send(OrgRoomEvent::SigningKeyUpdated(key));
+            }
+            OrgServerMsg::OrgCatalogUpdated {
+                action,
+                item,
+                kind,
+                id,
+                version,
+            } => {
+                {
+                    let mut shared = lock(&self.shared);
+                    if action == "delete" || item.is_none() {
+                        if let (Some(kind_s), Some(id_s)) = (kind.as_deref(), id.as_deref()) {
+                            shared.catalog_items.retain(|(k, i, v), _| {
+                                !(k.as_str() == kind_s
+                                    && i == id_s
+                                    && version.as_deref().is_none_or(|ver| ver == v))
+                            });
+                        }
+                    } else if let Some(ref updated) = item {
+                        shared.catalog_items.insert(
+                            (updated.kind, updated.id.clone(), updated.version.clone()),
+                            updated.clone(),
+                        );
+                    }
+                }
+                let _ = self.events.send(OrgRoomEvent::CatalogUpdated {
+                    action,
+                    item,
+                    kind,
+                    id,
+                    version,
+                });
             }
             OrgServerMsg::Unknown => {}
         }
@@ -795,6 +1083,102 @@ mod tests {
         assert_eq!(shares[0].role, ShareRole::Driver);
         assert_eq!(shares[0].acl_version, 2);
         assert!(client.share("chat-2").is_none());
+        assert_eq!(client.features(), OrgFeatures::default());
+
+        client.shutdown().await;
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn org_client_parses_hello_features_and_versioned_share_removed_tombstone() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            let mut share = sample_share("chat-1", 100, ShareRole::Driver);
+            share.acl_version = 2;
+            ws.send(WsMessage::Text(
+                serde_json::to_string(&serde_json::json!({
+                    "type": "hello",
+                    "orgId": "org-1",
+                    "features": {
+                        "multiplayer": true,
+                        "driving": false,
+                        "orgCloud": true,
+                        "orgCatalog": false
+                    },
+                    "shares": [share]
+                }))
+                .unwrap(),
+            ))
+            .await
+            .unwrap();
+
+            ws.send(WsMessage::Text(
+                serde_json::to_string(&serde_json::json!({
+                    "type": "share_removed",
+                    "chatId": "chat-1",
+                    "aclVersion": 3
+                }))
+                .unwrap(),
+            ))
+            .await
+            .unwrap();
+
+            // Stale upsert at version 2 must not resurrect the share removed at version 3.
+            let mut stale = sample_share("chat-1", 150, ShareRole::Driver);
+            stale.acl_version = 2;
+            ws.send(WsMessage::Text(
+                serde_json::to_string(&serde_json::json!({
+                    "type": "share_upsert",
+                    "share": stale
+                }))
+                .unwrap(),
+            ))
+            .await
+            .unwrap();
+
+            // Re-share at version 4 is accepted.
+            let mut reshared = sample_share("chat-1", 250, ShareRole::Viewer);
+            reshared.acl_version = 4;
+            ws.send(WsMessage::Text(
+                serde_json::to_string(&serde_json::json!({
+                    "type": "share_upsert",
+                    "share": reshared
+                }))
+                .unwrap(),
+            ))
+            .await
+            .unwrap();
+
+            let _ = ws.next().await;
+        });
+
+        let client = OrgClient::connect(&format!("ws://{addr}/org/org-1/ws?device=d1"))
+            .await
+            .unwrap();
+        let mut events = client.events();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while client.share("chat-1").is_none_or(|s| s.acl_version < 4) {
+                let _ = events.recv().await;
+            }
+        })
+        .await
+        .expect("org client converged to v4 share");
+
+        assert_eq!(
+            client.features(),
+            OrgFeatures {
+                multiplayer: true,
+                driving: false,
+                org_cloud: true,
+                org_catalog: false,
+            }
+        );
+        assert_eq!(client.removed_share_version("chat-1"), Some(3));
+        assert_eq!(client.share("chat-1").unwrap().acl_version, 4);
 
         client.shutdown().await;
         server.await.unwrap();
@@ -937,6 +1321,303 @@ mod tests {
 
         assert_eq!(refresh_calls.load(Ordering::SeqCst), 2);
         assert_eq!(client.revocation_epoch(), 2);
+
+        client.shutdown().await;
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn org_client_tracks_subscription_state_and_hello_unread_notifications() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let attempts_srv = attempts.clone();
+
+        let server = tokio::spawn(async move {
+            // Attempt 1: transient 503 -> Disconnected
+            let (stream1, _) = listener.accept().await.unwrap();
+            attempts_srv.fetch_add(1, Ordering::SeqCst);
+            let _ = accept_hdr_async(stream1, |_req: &Request, _resp: Response| {
+                Err(Response::builder()
+                    .status(StatusCode::SERVICE_UNAVAILABLE)
+                    .body(Some("unavailable".into()))
+                    .unwrap())
+            })
+            .await;
+
+            // Attempt 2: accepts, sends hello with unreadNotifications, then drops TCP
+            let (stream2, _) = listener.accept().await.unwrap();
+            attempts_srv.fetch_add(1, Ordering::SeqCst);
+            let mut ws2 = tokio_tungstenite::accept_async(stream2).await.unwrap();
+            ws2.send(WsMessage::Text(
+                serde_json::json!({
+                    "type": "hello",
+                    "orgId": "org-1",
+                    "shares": [],
+                    "revocationEpoch": 1,
+                    "unreadNotifications": [{
+                        "id": "notif-unread-1",
+                        "recipientUserId": "u1",
+                        "kind": "mention",
+                        "chatId": "chat-1",
+                        "actorUserId": "u2",
+                        "payload": { "bodyPreview": "missed while offline" },
+                        "createdAt": 1234
+                    }]
+                })
+                .to_string(),
+            ))
+            .await
+            .unwrap();
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            drop(ws2);
+
+            // Attempt 3: reconnects, sends hello, then closes with 4403 membership_revoked -> Failed
+            let (stream3, _) = listener.accept().await.unwrap();
+            attempts_srv.fetch_add(1, Ordering::SeqCst);
+            let mut ws3 = tokio_tungstenite::accept_async(stream3).await.unwrap();
+            ws3.send(WsMessage::Text(
+                serde_json::json!({
+                    "type": "hello",
+                    "orgId": "org-1",
+                    "shares": [],
+                    "revocationEpoch": 2
+                })
+                .to_string(),
+            ))
+            .await
+            .unwrap();
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            ws3.close(Some(CloseFrame {
+                code: CloseCode::Library(4403),
+                reason: "membership_revoked".into(),
+            }))
+            .await
+            .unwrap();
+            let _ = ws3.next().await;
+        });
+
+        let client = OrgClient::spawn(
+            Arc::new(StaticUrl(format!("ws://{addr}/org/org-1/ws?device=d1"))),
+            None,
+            None,
+        );
+        assert_eq!(client.state().0, SubscriptionState::Loading);
+        let mut events = client.events();
+
+        let mut seen_states = Vec::new();
+        let mut seen_unread = Vec::new();
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                match events.recv().await.unwrap() {
+                    OrgRoomEvent::Hello {
+                        unread_notifications,
+                        ..
+                    } => {
+                        seen_unread.extend(unread_notifications);
+                    }
+                    OrgRoomEvent::StateChanged { state, .. } => {
+                        seen_states.push(state);
+                        if state == SubscriptionState::Failed {
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .expect("observed Disconnected -> Ready -> Disconnected -> Ready -> Failed");
+
+        assert_eq!(
+            seen_states,
+            vec![
+                SubscriptionState::Disconnected,
+                SubscriptionState::Ready,
+                SubscriptionState::Disconnected,
+                SubscriptionState::Ready,
+                SubscriptionState::Failed,
+            ]
+        );
+        assert_eq!(seen_unread.len(), 1);
+        assert_eq!(seen_unread[0].id, "notif-unread-1");
+        assert!(client.revoked());
+        let (final_state, final_err) = client.state();
+        assert_eq!(final_state, SubscriptionState::Failed);
+        assert!(final_err.as_deref().is_some_and(|e| e.contains("4403")));
+
+        client.shutdown().await;
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn org_client_handles_hello_and_live_signing_keys_and_catalog_events() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            ws.send(WsMessage::Text(
+                serde_json::json!({
+                    "type": "hello",
+                    "orgId": "org-1",
+                    "shares": [],
+                    "revocationEpoch": 1,
+                    "signingKeys": [
+                        {
+                            "key": "k1",
+                            "fingerprint": "fp-1",
+                            "label": "Alice",
+                            "addedBy": "u1",
+                            "createdAt": 100
+                        }
+                    ],
+                    "catalogItems": [
+                        {
+                            "kind": "plugin",
+                            "id": "p1",
+                            "version": "1.0.0",
+                            "name": "Plugin One",
+                            "description": "",
+                            "sha256": "abc",
+                            "r2Key": "org-catalog/org-1/plugin/p1/1.0.0",
+                            "signingKey": "k1",
+                            "signerFingerprint": "fp-1",
+                            "signerLabel": "Alice",
+                            "signerRevoked": false,
+                            "orgVerified": true,
+                            "signature": "sig",
+                            "recommended": true,
+                            "autoLoadCloud": false,
+                            "publishedBy": "u1",
+                            "publishedAt": 100
+                        }
+                    ]
+                })
+                .to_string(),
+            ))
+            .await
+            .unwrap();
+
+            ws.send(WsMessage::Text(
+                serde_json::json!({
+                    "type": "org_signing_key_updated",
+                    "key": {
+                        "key": "k1",
+                        "fingerprint": "fp-1",
+                        "label": "Alice",
+                        "addedBy": "u1",
+                        "createdAt": 100,
+                        "revokedAt": 200,
+                        "revokedBy": "u1"
+                    }
+                })
+                .to_string(),
+            ))
+            .await
+            .unwrap();
+
+            ws.send(WsMessage::Text(
+                serde_json::json!({
+                    "type": "org_catalog_updated",
+                    "action": "upsert",
+                    "item": {
+                        "kind": "theme",
+                        "id": "t1",
+                        "version": "1.0.0",
+                        "name": "Acme Dark",
+                        "description": "",
+                        "sha256": "def",
+                        "r2Key": "org-catalog/org-1/theme/t1/1.0.0",
+                        "signingKey": "k2",
+                        "signerFingerprint": "fp-2",
+                        "signerLabel": "Bob",
+                        "signerRevoked": false,
+                        "orgVerified": true,
+                        "signature": "sig2",
+                        "recommended": false,
+                        "autoLoadCloud": true,
+                        "publishedBy": "u2",
+                        "publishedAt": 250
+                    }
+                })
+                .to_string(),
+            ))
+            .await
+            .unwrap();
+
+            ws.send(WsMessage::Text(
+                serde_json::json!({
+                    "type": "org_catalog_updated",
+                    "action": "delete",
+                    "kind": "plugin",
+                    "id": "p1",
+                    "version": "1.0.0"
+                })
+                .to_string(),
+            ))
+            .await
+            .unwrap();
+
+            let _ = ws.next().await;
+        });
+
+        let client = OrgClient::spawn(
+            Arc::new(StaticUrl(format!("ws://{addr}/org/org-1/ws?device=d1"))),
+            None,
+            None,
+        );
+        let mut events = client.events();
+
+        let mut saw_hello = false;
+        let mut saw_key_update = false;
+        let mut saw_upsert = false;
+        let mut saw_delete = false;
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !(saw_hello && saw_key_update && saw_upsert && saw_delete) {
+                match events.recv().await.unwrap() {
+                    OrgRoomEvent::Hello {
+                        signing_keys,
+                        catalog_items,
+                        ..
+                    } if signing_keys.len() == 1 && catalog_items.len() == 1 => {
+                        saw_hello = true;
+                    }
+                    OrgRoomEvent::SigningKeyUpdated(k) if k.key == "k1" && k.revoked_at == Some(200) => {
+                        saw_key_update = true;
+                    }
+                    OrgRoomEvent::CatalogUpdated {
+                        action,
+                        item: Some(it),
+                        ..
+                    } if action == "upsert" && it.id == "t1" => {
+                        saw_upsert = true;
+                    }
+                    OrgRoomEvent::CatalogUpdated {
+                        action,
+                        item: None,
+                        kind: Some(kind),
+                        id: Some(id),
+                        ..
+                    } if action == "delete" && kind == "plugin" && id == "p1" => {
+                        saw_delete = true;
+                    }
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .expect("received signing key and catalog events");
+
+        let keys = client.signing_keys();
+        assert_eq!(keys.len(), 1);
+        assert_eq!(keys[0].revoked_at, Some(200));
+
+        let items = client.catalog_items();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].kind, OrgCatalogKind::Theme);
+        assert_eq!(items[0].id, "t1");
 
         client.shutdown().await;
         server.await.unwrap();

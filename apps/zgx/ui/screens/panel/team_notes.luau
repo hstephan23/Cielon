@@ -101,6 +101,28 @@ local function collect_mentions(body: string, picked: { string }, members: { any
 	return out
 end
 
+local function current_org_id(): string?
+	local a = auth.account:peek() :: any
+	return if type(a) == "table" then a.organization_id else nil
+end
+
+local function note_error_message(err: any): any
+	local s = if type(err) == "table" and type(err.message) == "string"
+		then err.message
+		elseif type(err) == "string" then err
+		else ""
+	if s == "stale" then
+		return locale.t("multiplayer.error.stale")
+	elseif s == "offline" then
+		return locale.t("multiplayer.error.offline")
+	elseif s == "forbidden" then
+		return locale.t("multiplayer.error.forbidden")
+	elseif s == "frozen" then
+		return locale.t("multiplayer.error.frozen")
+	end
+	return locale.t("multiplayer.error.generic")
+end
+
 function M.Tab(props: { session: any, key: string?, tab: any? }): Node
 	local draft = ui.use_state("")
 	local edit_draft = ui.use_state("")
@@ -120,9 +142,16 @@ function M.Tab(props: { session: any, key: string?, tab: any? }): Node
 		return resolve_chat_id(props)
 	end)
 
+	local reactive_org_id = ui.computed(function(): string?
+		local a = auth.account:get() :: any
+		return if type(a) == "table" then a.organization_id else nil
+	end)
+
 	local comments = ui.computed(function(): { multiplayer.ChatComment }
 		return multiplayer.comments_for(chat_id:get())
 	end)
+
+	local comments_state = multiplayer.comments_state
 
 	local mention_query = ui.computed(function(): string?
 		local q = string.match(draft:get(), "@([%w_%-%.]*)$")
@@ -157,6 +186,27 @@ function M.Tab(props: { session: any, key: string?, tab: any? }): Node
 	end)
 
 	local last_commenting = ui.use_state(false)
+	local prev_scope: string? = nil
+	ui.effect(function()
+		local id = chat_id:get()
+		local org = reactive_org_id:get()
+		local scope = `{id or ""}:{org or ""}`
+		if prev_scope ~= nil and prev_scope ~= scope then
+			busy:set(false)
+			error_msg:set(nil)
+			editing_id:set(nil)
+			edit_draft:set("")
+			selected_mentions:set({})
+			picker_forced:set(false)
+			last_commenting:set(false)
+		end
+		prev_scope = scope
+	end)
+
+	local function same_scope(req_chat: string, req_org: string?): boolean
+		return chat_id:peek() == req_chat and current_org_id() == req_org
+	end
+
 	ui.effect(function()
 		local id = chat_id:get()
 		local typing = trim(draft:get()) ~= ""
@@ -196,6 +246,8 @@ function M.Tab(props: { session: any, key: string?, tab: any? }): Node
 		if not id or id == "" or body == "" or busy:peek() then
 			return
 		end
+		local req_chat = id
+		local req_org = current_org_id()
 		local me: any = auth.user:peek()
 		local my_id = if me and type(me.id) == "string" then me.id else nil
 		local mentions = collect_mentions(body, selected_mentions:peek(), settings_store.members:peek(), my_id)
@@ -204,13 +256,19 @@ function M.Tab(props: { session: any, key: string?, tab: any? }): Node
 		multiplayer
 			.post_comment(id, body, { mentions = mentions })
 			:after(function()
+				if not same_scope(req_chat, req_org) then
+					return
+				end
 				busy:set(false)
 				draft:set("")
 				selected_mentions:set({})
 				picker_forced:set(false)
-			end, function()
+			end, function(err: any)
+				if not same_scope(req_chat, req_org) then
+					return
+				end
 				busy:set(false)
-				error_msg:set(locale.t("multiplayer.error.generic"))
+				error_msg:set(note_error_message(err))
 			end)
 	end
 
@@ -254,17 +312,25 @@ function M.Tab(props: { session: any, key: string?, tab: any? }): Node
 								if not id or body == "" or busy:peek() then
 									return
 								end
+								local req_chat = id
+								local req_org = current_org_id()
 								busy:set(true)
 								error_msg:set(nil)
 								multiplayer
 									.edit_comment(id, comment.id, body)
 									:after(function()
+										if not same_scope(req_chat, req_org) then
+											return
+										end
 										busy:set(false)
 										editing_id:set(nil)
 										edit_draft:set("")
-									end, function()
+									end, function(err: any)
+										if not same_scope(req_chat, req_org) then
+											return
+										end
 										busy:set(false)
-										error_msg:set(locale.t("multiplayer.error.generic"))
+										error_msg:set(note_error_message(err))
 									end)
 							end,
 							locale.t("multiplayer.notes.save"),
@@ -304,18 +370,26 @@ function M.Tab(props: { session: any, key: string?, tab: any? }): Node
 							if not id or busy:peek() then
 								return
 							end
+							local req_chat = id
+							local req_org = current_org_id()
 							busy:set(true)
 							error_msg:set(nil)
 							multiplayer
 								.delete_comment(id, comment.id)
 								:after(function()
+									if not same_scope(req_chat, req_org) then
+										return
+									end
 									busy:set(false)
 									if editing_id:peek() == comment.id then
 										editing_id:set(nil)
 									end
-								end, function()
+								end, function(err: any)
+									if not same_scope(req_chat, req_org) then
+										return
+									end
 									busy:set(false)
-									error_msg:set(locale.t("multiplayer.error.generic"))
+									error_msg:set(note_error_message(err))
 								end)
 						end,
 					},
@@ -359,6 +433,43 @@ function M.Tab(props: { session: any, key: string?, tab: any? }): Node
 				title = locale.t("multiplayer.notes.private_notice"),
 			},
 		},
+		ui.show(function(): boolean
+			return comments_state:get() == "disconnected"
+		end, ui.div {
+			id = "team-notes-disconnected-banner",
+			w_full = true,
+			shrink = 0,
+			ds.Banner {
+				tone = "warning",
+				icon = "wifi-off",
+				title = locale.t("multiplayer.notes.disconnected_banner"),
+				action = {
+					label = locale.t("common.retry"),
+					on_click = function()
+						multiplayer.retry_active()
+					end,
+				},
+			},
+		}),
+		ui.show(function(): boolean
+			return comments_state:get() == "failed"
+		end, ui.div {
+			id = "team-notes-failed-callout",
+			w_full = true,
+			shrink = 0,
+			ds.Callout {
+				tone = "danger",
+				title = locale.t("multiplayer.notes.failed_title"),
+				body = locale.t("multiplayer.notes.failed_body"),
+				action = {
+					label = locale.t("common.retry"),
+					primary = true,
+					on_click = function()
+						multiplayer.retry_active()
+					end,
+				},
+			},
+		}),
 		ui.scroll {
 			id = "team-notes-stream",
 			grow = 1,
@@ -368,13 +479,30 @@ function M.Tab(props: { session: any, key: string?, tab: any? }): Node
 			ui.column {
 				w_full = true,
 				gap = "$space.2",
+				ui.show(function(): boolean
+					return comments_state:get() == "loading"
+				end, ui.row {
+					id = "team-notes-loading",
+					w_full = true,
+					items = "center",
+					justify = "center",
+					gap = "$space.2",
+					py = "$space.4",
+					ds.ProgressRing { size = 14, tone = "neutral", label = locale.t("multiplayer.notes.loading") },
+					ui.text {
+						locale.t("multiplayer.notes.loading"),
+						text_size = "$font.size.sm",
+						color = "$text.secondary",
+					},
+				}),
 				ui.each(comments, comment_row, {
 					key = function(c: multiplayer.ChatComment): string
 						return `{c.id}:{c.seq}:{tostring(c.edited_at)}:{c.body}`
 					end,
 				}),
 				ui.show(function(): boolean
-					return #comments:get() == 0
+					local st = comments_state:get()
+					return #comments:get() == 0 and st ~= "loading" and st ~= "disconnected" and st ~= "failed"
 				end, ui.div {
 					id = "team-notes-empty",
 					w_full = true,

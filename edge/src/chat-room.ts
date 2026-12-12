@@ -1,7 +1,7 @@
 import { createBlobStore, type BlobStore } from "./blobs";
 import { textDecoder, textEncoder } from "./blobs";
 import { readCapped } from "./read-capped";
-import { isPurged, PURGE_PATH, purgedResponse, wipeRoom } from "./room-purge";
+import { deleteOwnedSharedPrefix, isPurged, PURGE_PATH, purgedResponse, wipeRoom } from "./room-purge";
 import {
   appendRow,
   CHECKPOINT_BLOB,
@@ -24,8 +24,15 @@ import {
   decodeVersion, drainQueueIntoRows, enqueueRow, ensureRelayQueue, hasRelayQueue, markDelivered,
   markDeliveredByOthers, queueHolds, queueLength, queueRows, versionIncludes
 } from "./chat-relay";
-import { AUTH_ORG_HEADER, AUTH_USER_HEADER, type Env } from "./env";
+import { AUTH_ORG_HEADER, AUTH_USER_HEADER, ORG_FEATURES_HEADER, type Env } from "./env";
 import { callOrgRoom } from "./org-room";
+import {
+  featureDisabledResponse,
+  intersectOrgFeatures,
+  orgFeatures,
+  parseOrgFeaturesHeader,
+  type OrgFeatures
+} from "./org-features";
 import {
   isHostKind,
   isOrgShareRole,
@@ -76,6 +83,7 @@ const STAGED_UPLOADS_META = "stagedUploads";
 const STAGED_UPLOAD_TTL_MS = 15 * 60_000;
 const MAX_STAGED_UPLOADS = 8;
 const ACL_STATE_META = "aclState";
+const COMMENT_REV_SEQ_META = "commentRevSeq";
 
 interface CachedAclState {
   orgId: string;
@@ -100,6 +108,7 @@ interface CallerAccess {
 
 interface CommentRow {
   seq: number;
+  rev_seq: number;
   id: string;
   chat_id: string;
   author_user_id: string;
@@ -131,6 +140,9 @@ interface SocketState {
   frozen?: boolean;
   isShared?: boolean;
   isOrgAdmin?: boolean;
+  wsFeatureDriving?: boolean;
+  presenceState?: PresenceState;
+  presenceAt?: number;
 }
 
 interface PushOutcome {
@@ -191,9 +203,15 @@ export class ChatRoom implements DurableObject {
 
     if (url.pathname === PURGE_PATH && request.method === "POST") {
       if (owner && owner !== userId) return json({ error: "forbidden" }, 403);
+      const chatId = url.searchParams.get("chatId") ?? getMeta(sql, "chatId");
       this.roomGeneration += 1;
       const prefix = `backup/chat2/${this.ctx.id.toString()}`;
       await this.env.BLOBS.delete([`${prefix}/latest.json`, `${prefix}/checkpoint.bin`]);
+      if (chatId && this.env.BLOBS) {
+        const verifiedOwner = owner === userId;
+        await deleteOwnedSharedPrefix(this.env.BLOBS, `attachments/chat/${chatId}/`, userId, verifiedOwner);
+        await deleteOwnedSharedPrefix(this.env.BLOBS, `blob/chat/${chatId}/`, userId, verifiedOwner);
+      }
       await wipeRoom(this.ctx);
       this.relayQueueReady = false;
       this.relayDirtyMarked = false;
@@ -219,6 +237,10 @@ export class ChatRoom implements DurableObject {
       return this.handleAclSync(request);
     }
 
+    if (url.pathname === "/transfer-owner" && request.method === "POST") {
+      return this.handleTransferOwner(request);
+    }
+
     if (url.pathname === RUNNER_DROP_PATH && request.method === "POST") {
       if (owner && owner !== userId) return json({ error: "forbidden" }, 403);
       const drop = parseDrop(await request.json().catch(() => null));
@@ -242,8 +264,11 @@ export class ChatRoom implements DurableObject {
     if (resolved.denied) return resolved.denied;
     const access = resolved.access;
     if (requestChatId && !getMeta(sql, "chatId")) setMeta(sql, "chatId", requestChatId);
+    const features = this.effectiveFeatures(request, access.orgId, userId);
+    const driverFeatureBlocked = access.role === "driver" && !features.driving;
 
     if (url.pathname === "/ws") {
+      if (driverFeatureBlocked) return featureDisabledResponse("driving");
       const runner = admittedRunner(request);
       if (runner && revoked(runner, getMeta(sql, runnerDroppedKey(runner.device)))) return json({ error: "forbidden" }, 403);
       const device = url.searchParams.get("device") ?? "";
@@ -261,6 +286,7 @@ export class ChatRoom implements DurableObject {
         frozen: access.frozen,
         isShared: access.isShared,
         isOrgAdmin: access.isOrgAdmin,
+        wsFeatureDriving: features.driving,
         ...(runner ? { runner } : {}),
         ...(access.orgId ? { orgId: access.orgId } : {})
       };
@@ -281,6 +307,7 @@ export class ChatRoom implements DurableObject {
     }
 
     if (url.pathname === "/command-authors" && request.method === "POST") {
+      if (driverFeatureBlocked) return featureDisabledResponse("driving");
       return this.handlePostCommandAuthorHttp(request, access);
     }
 
@@ -301,6 +328,7 @@ export class ChatRoom implements DurableObject {
       (url.pathname === "/checkpoint" || url.pathname === "/checkpoint-upload-commit")
       && request.method === "POST"
     ) {
+      if (driverFeatureBlocked) return featureDisabledResponse("driving");
       if (readOnly) return json({ error: "forbidden", message: "Read-only session access." }, 403);
       const seqCovered = Number(url.searchParams.get("seqCovered") ?? "");
       if (!Number.isInteger(seqCovered) || seqCovered < 0) {
@@ -364,6 +392,7 @@ export class ChatRoom implements DurableObject {
       (url.pathname === "/checkpoint-part" || url.pathname === "/checkpoint-upload-part")
       && request.method === "POST"
     ) {
+      if (driverFeatureBlocked) return featureDisabledResponse("driving");
       if (readOnly) return json({ error: "forbidden", message: "Read-only session access." }, 403);
       const offset = Number(url.searchParams.get("offset") ?? "");
       if (!Number.isSafeInteger(offset) || offset < 0) return json({ error: "bad_offset" }, 400);
@@ -511,6 +540,7 @@ export class ChatRoom implements DurableObject {
     }
 
     if (url.pathname === "/rows" && request.method === "POST") {
+      if (driverFeatureBlocked) return featureDisabledResponse("driving");
       if (readOnly) return json({ error: "forbidden", message: "Read-only session access." }, 403);
       const device = url.searchParams.get("device") ?? "";
       const batchId = url.searchParams.get("batchId") ?? "";
@@ -531,7 +561,15 @@ export class ChatRoom implements DurableObject {
         this.recordPush(device, false);
         return json({ error: "quota" }, 429);
       }
-      const outcome = await this.acceptRow(device, batchId, payload, userId, chatId, hostDevice);
+      const outcome = await this.acceptRow(
+        device,
+        batchId,
+        payload,
+        userId,
+        chatId,
+        hostDevice,
+        access.orgId ?? request.headers.get(AUTH_ORG_HEADER) ?? null
+      );
       if (!outcome.ok) {
         this.recordPush(device, false);
         return json({ error: outcome.error }, outcome.error === "too_large" ? 413 : 400);
@@ -548,6 +586,7 @@ export class ChatRoom implements DurableObject {
     }
 
     if ((url.pathname === "/tail" || url.pathname === "/diff") && request.method === "PUT") {
+      if (driverFeatureBlocked) return featureDisabledResponse("driving");
       if (readOnly) return json({ error: "forbidden", message: "Read-only session access." }, 403);
       const name = url.pathname === "/tail" ? "sidecar-tail" : "sidecar-diff";
       const body = new Uint8Array(await request.arrayBuffer());
@@ -570,7 +609,7 @@ export class ChatRoom implements DurableObject {
     }
 
     if (url.pathname === "/stats" && request.method === "GET") {
-      this.sweepPresence();
+      const livePresence = this.collectLivePresence();
       return json({
         ...logStats(sql),
         ...(this.relayEnabled()
@@ -578,7 +617,7 @@ export class ChatRoom implements DurableObject {
           : {}),
         connectedSockets: this.ctx.getWebSockets().length,
         presence: Object.fromEntries(this.presence),
-        ...(this.presenceMembers.size > 0 ? { presenceMembers: [...this.presenceMembers.values()] } : {}),
+        ...(livePresence.length > 0 ? { presenceMembers: livePresence } : {}),
         pushOutcomes: this.mergedOutcomes(),
         lastBackupSeq: Number(getMeta(sql, "backupSeq") ?? "0")
       });
@@ -659,6 +698,25 @@ export class ChatRoom implements DurableObject {
     const frame = decodeFrame(new Uint8Array(message));
     const state = ws.deserializeAttachment() as SocketState;
     const readOnly = this.isSocketReadOnly(state);
+    const driverFeatureBlocked =
+      state.role === "driver" && !this.isDrivingEnabledForSocket(state);
+    if (
+      frame &&
+      driverFeatureBlocked &&
+      (frame.type === FRAME.push ||
+        frame.type === FRAME.driverCmd ||
+        frame.type === FRAME.enqueue ||
+        RELAY_FRAME_TYPES.has(frame.type))
+    ) {
+      const batchId = typeof frame.header.batchId === "string" ? frame.header.batchId : undefined;
+      send(ws, FRAME.error, {
+        code: "feature_disabled",
+        feature: "driving",
+        message: "Driving is disabled by feature flag.",
+        ...(batchId ? { batchId } : {})
+      });
+      return;
+    }
     if (
       frame &&
       readOnly &&
@@ -734,25 +792,34 @@ export class ChatRoom implements DurableObject {
   }
 
   async webSocketClose(ws: WebSocket): Promise<void> {
-    if (this.presenceAnnounced.delete(ws)) {
-      const state = ws.deserializeAttachment() as SocketState | null;
-      if (state?.ready && state.device) {
-        const key = `${state.userId}:${state.device}`;
-        this.presenceMembers.delete(key);
-        const at = Date.now();
-        const role: ShareRole = state.role ?? "owner";
-        for (const socket of this.ctx.getWebSockets()) {
-          if (socket === ws) continue;
-          const peer = socket.deserializeAttachment() as SocketState | null;
-          if (!peer?.ready) continue;
-          send(socket, FRAME.presence, {
-            userId: state.userId,
-            device: state.device,
-            state: "left",
-            role,
-            at
-          });
-        }
+    const state = ws.deserializeAttachment() as SocketState | null;
+    const announcedInMemory = this.presenceAnnounced.delete(ws);
+    const hasPersistedPresence = Boolean(state?.presenceState && state.presenceState !== "left");
+    if (!announcedInMemory && !hasPersistedPresence) return;
+    if (state) {
+      delete state.presenceState;
+      delete state.presenceAt;
+      try {
+        ws.serializeAttachment(state);
+      } catch {
+      }
+    }
+    if (state?.ready && state.device) {
+      const key = `${state.userId}:${state.device}`;
+      this.presenceMembers.delete(key);
+      const at = Date.now();
+      const role: ShareRole = state.role ?? "owner";
+      for (const socket of this.ctx.getWebSockets()) {
+        if (socket === ws) continue;
+        const peer = socket.deserializeAttachment() as SocketState | null;
+        if (!peer?.ready) continue;
+        send(socket, FRAME.presence, {
+          userId: state.userId,
+          device: state.device,
+          state: "left",
+          role,
+          at
+        });
       }
     }
   }
@@ -810,6 +877,16 @@ export class ChatRoom implements DurableObject {
       },
       frontier
     );
+    const livePeers = this.collectLivePresence(ws);
+    for (const member of livePeers) {
+      send(ws, FRAME.presence, {
+        userId: member.userId,
+        device: member.deviceId,
+        state: member.state,
+        role: member.role,
+        at: member.updatedAt
+      });
+    }
   }
 
   private relayEnabled(): boolean {
@@ -877,7 +954,10 @@ export class ChatRoom implements DurableObject {
     this.hostWokenAt = now;
     const sql = this.ctx.storage.sql;
     const wakeUser = getMeta(sql, "owner") ?? state.userId;
-    this.wakeNextAt = this.ctx.storage.transactionSync(() => queueChatWake(sql, chat, host, wakeUser, now));
+    const wakeOrgId = state.orgId ?? this.readAclState()?.orgId ?? null;
+    this.wakeNextAt = this.ctx.storage.transactionSync(() =>
+      queueChatWake(sql, chat, host, wakeUser, now, wakeOrgId)
+    );
     const alarm = this.scheduleAlarm();
     this.ctx.waitUntil(alarm ? alarm.then(() => this.flushWake()) : this.flushWake());
   }
@@ -1166,7 +1246,8 @@ export class ChatRoom implements DurableObject {
       const result = enqueueRow(sql, state.device, batchId, payload, now);
       if (!result.ok) return { result, wakeAt: undefined as number | undefined };
       const wakeUser = getMeta(sql, "owner") ?? state.userId;
-      const wakeAt = host && host !== state.device ? queueChatWake(sql, chat, host, wakeUser, now) : undefined;
+      const wakeOrgId = state.orgId ?? this.readAclState()?.orgId ?? null;
+      const wakeAt = host && host !== state.device ? queueChatWake(sql, chat, host, wakeUser, now, wakeOrgId) : undefined;
       return { result, wakeAt };
     });
     const outcome = tx.result;
@@ -1280,7 +1361,15 @@ export class ChatRoom implements DurableObject {
       send(ws, FRAME.error, { code: "quota", message: "per-device push quota exceeded", batchId });
       return;
     }
-    const outcome = await this.acceptRow(state.device, batchId, payload, state.userId, state.chatId ?? "", state.hostDevice ?? "");
+    const outcome = await this.acceptRow(
+      state.device,
+      batchId,
+      payload,
+      state.userId,
+      state.chatId ?? "",
+      state.hostDevice ?? "",
+      state.orgId ?? null
+    );
     if (!outcome.ok) {
       this.recordPush(state.device, false);
       send(ws, FRAME.error, {
@@ -1332,6 +1421,8 @@ export class ChatRoom implements DurableObject {
     if (presenceState === "left") {
       this.presenceMembers.delete(memberKey);
       this.presenceAnnounced.delete(ws);
+      delete state.presenceState;
+      delete state.presenceAt;
     } else {
       this.presenceMembers.set(memberKey, {
         userId: state.userId,
@@ -1341,7 +1432,10 @@ export class ChatRoom implements DurableObject {
         updatedAt: now
       });
       this.presenceAnnounced.add(ws);
+      state.presenceState = presenceState;
+      state.presenceAt = now;
     }
+    ws.serializeAttachment(state);
     this.sweepPresence();
 
     const broadcastHeader = {
@@ -1359,6 +1453,52 @@ export class ChatRoom implements DurableObject {
     }
   }
 
+  private collectLivePresence(exclude?: WebSocket): PresenceMember[] {
+    this.sweepPresence();
+    const horizon = Date.now() - PRESENCE_TTL_MS;
+    const excludeState = exclude?.deserializeAttachment() as SocketState | null | undefined;
+    const excludeKey = excludeState?.device ? `${excludeState.userId}:${excludeState.device}` : undefined;
+    const byKey = new Map<string, PresenceMember>();
+
+    for (const [key, member] of this.presenceMembers) {
+      if (member.updatedAt < horizon) continue;
+      if (excludeKey && key === excludeKey) continue;
+      byKey.set(key, member);
+    }
+
+    for (const socket of this.ctx.getWebSockets()) {
+      if (socket === exclude) continue;
+      const peer = socket.deserializeAttachment() as SocketState | null;
+      if (!peer?.ready || !peer.device || !peer.presenceState || peer.presenceState === "left") {
+        continue;
+      }
+      const at = peer.presenceAt;
+      if (typeof at !== "number" || !Number.isFinite(at) || at < horizon) continue;
+      const key = `${peer.userId}:${peer.device}`;
+      const member: PresenceMember = {
+        userId: peer.userId,
+        deviceId: peer.device,
+        state: peer.presenceState,
+        role: peer.role ?? "owner",
+        updatedAt: at
+      };
+      const existing = byKey.get(key);
+      if (!existing || member.updatedAt >= existing.updatedAt) {
+        byKey.set(key, member);
+      }
+      const memExisting = this.presenceMembers.get(key);
+      if (!memExisting || member.updatedAt >= memExisting.updatedAt) {
+        this.presenceMembers.set(key, member);
+        this.presenceAnnounced.add(socket);
+        if (!this.presence.has(peer.device)) {
+          this.presence.set(peer.device, at);
+        }
+      }
+    }
+
+    return [...byKey.values()];
+  }
+
   private sweepPresence(): void {
     const horizon = Date.now() - PRESENCE_TTL_MS;
     for (const [device, at] of this.presence) {
@@ -1367,6 +1507,19 @@ export class ChatRoom implements DurableObject {
     for (const [key, member] of this.presenceMembers) {
       if (member.updatedAt < horizon) this.presenceMembers.delete(key);
     }
+  }
+
+  private effectiveFeatures(request: Request, orgId: string | undefined, userId: string): OrgFeatures {
+    const targetOrgId = orgId ?? this.readAclState()?.orgId;
+    const doFeatures = orgFeatures(this.env, { userId, orgId: targetOrgId });
+    const headerFeatures = parseOrgFeaturesHeader(request.headers.get(ORG_FEATURES_HEADER));
+    return headerFeatures ? intersectOrgFeatures(doFeatures, headerFeatures) : doFeatures;
+  }
+
+  private isDrivingEnabledForSocket(state: SocketState): boolean {
+    if (state.wsFeatureDriving === false) return false;
+    const targetOrgId = state.orgId ?? this.readAclState()?.orgId;
+    return orgFeatures(this.env, { userId: state.userId, orgId: targetOrgId }).driving;
   }
 
   private isAccessReadOnly(access: CallerAccess): boolean {
@@ -1643,7 +1796,7 @@ export class ChatRoom implements DurableObject {
     }
 
     this.ctx.storage.transactionSync(() => {
-      if (!owner) setMeta(sql, "owner", ownerUserId);
+      if (!owner || hostKind === "org_cloud") setMeta(sql, "owner", ownerUserId);
       if (chatId && !getMeta(sql, "chatId")) setMeta(sql, "chatId", chatId);
       setMeta(
         sql,
@@ -1744,16 +1897,53 @@ export class ChatRoom implements DurableObject {
     return json({ ok: true });
   }
 
+  private async handleTransferOwner(request: Request): Promise<Response> {
+    let raw: unknown;
+    try {
+      raw = await request.json();
+    } catch {
+      return json({ error: "invalid" }, 400);
+    }
+    if (!isPlainObject(raw)) return json({ error: "invalid" }, 400);
+    const newOwnerUserId = typeof raw.newOwnerUserId === "string" ? raw.newOwnerUserId : "";
+    const oldOwnerUserId = typeof raw.oldOwnerUserId === "string" ? raw.oldOwnerUserId : undefined;
+    if (!newOwnerUserId) return json({ error: "invalid" }, 400);
+    const sql = this.ctx.storage.sql;
+    this.ctx.storage.transactionSync(() => {
+      const currentOwner = getMeta(sql, "owner");
+      if (!currentOwner || !oldOwnerUserId || currentOwner === oldOwnerUserId) {
+        setMeta(sql, "owner", newOwnerUserId);
+      }
+      const existingAcl = this.readAclState();
+      if (existingAcl && (!oldOwnerUserId || existingAcl.ownerUserId === oldOwnerUserId)) {
+        setMeta(sql, ACL_STATE_META, JSON.stringify({ ...existingAcl, ownerUserId: newOwnerUserId }));
+      }
+    });
+    let closed = 0;
+    if (oldOwnerUserId) {
+      for (const ws of this.ctx.getWebSockets()) {
+        const sock = ws.deserializeAttachment() as SocketState | null;
+        if (!sock || sock.userId !== oldOwnerUserId) continue;
+        try {
+          ws.close(4403, "membership_revoked");
+          closed += 1;
+        } catch {
+        }
+      }
+    }
+    return json({ ok: true, owner: newOwnerUserId, closed });
+  }
+
   private commentsAfter(afterSeq: number): { comments: SessionComment[]; headSeq: number } {
     const sql = this.ctx.storage.sql;
     const rows = sql
       .exec(
-        "SELECT * FROM comments WHERE seq > ? ORDER BY seq ASC",
+        "SELECT * FROM comments WHERE COALESCE(NULLIF(rev_seq, 0), seq) > ? ORDER BY seq ASC",
         afterSeq
       )
       .toArray() as unknown as CommentRow[];
     const headRow = sql
-      .exec("SELECT COALESCE(MAX(seq), 0) AS head FROM comments")
+      .exec("SELECT COALESCE(MAX(COALESCE(NULLIF(rev_seq, 0), seq)), 0) AS head FROM comments")
       .toArray()[0] as { head: number } | undefined;
     return {
       comments: rows.map(toSessionComment),
@@ -1792,19 +1982,23 @@ export class ChatRoom implements DurableObject {
     const id = `cmt_${crypto.randomUUID().replaceAll("-", "")}`;
     const now = Date.now();
     const mentionsJson = JSON.stringify(input.mentions);
-    const inserted = sql
-      .exec(
-        `INSERT INTO comments (id, chat_id, author_user_id, body, reply_to_message_id, mentions_json, created_at, edited_at, deleted_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL) RETURNING *`,
-        id,
-        chatId,
-        authorUserId,
-        input.body,
-        input.replyToMessageId,
-        mentionsJson,
-        now
-      )
-      .toArray()[0] as unknown as CommentRow;
+    const inserted = this.ctx.storage.transactionSync(() => {
+      const revSeq = nextCommentRevSeq(sql);
+      return sql
+        .exec(
+          `INSERT INTO comments (id, chat_id, author_user_id, body, reply_to_message_id, mentions_json, created_at, edited_at, deleted_at, rev_seq)
+           VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?) RETURNING *`,
+          id,
+          chatId,
+          authorUserId,
+          input.body,
+          input.replyToMessageId,
+          mentionsJson,
+          now,
+          revSeq
+        )
+        .toArray()[0] as unknown as CommentRow;
+    });
     const comment = toSessionComment(inserted);
 
     this.broadcastCommentEvent("add", comment, input.clientId);
@@ -1833,10 +2027,12 @@ export class ChatRoom implements DurableObject {
   }
 
   private broadcastCommentEvent(op: "add" | "edit" | "delete", comment: SessionComment, clientId?: string): void {
+    const revSeq = comment.revSeq ?? comment.seq;
     const payload = textEncoder.encode(JSON.stringify({ op, comment }));
     const header: Record<string, unknown> = {
       op,
       seq: comment.seq,
+      revSeq,
       id: comment.id,
       ...(clientId ? { clientId } : {})
     };
@@ -1919,15 +2115,19 @@ export class ChatRoom implements DurableObject {
       mentionsJson = JSON.stringify(parsed.mentions);
     }
     const now = Date.now();
-    const updated = sql
-      .exec(
-        "UPDATE comments SET body = ?, mentions_json = ?, edited_at = ? WHERE id = ? RETURNING *",
-        body,
-        mentionsJson,
-        now,
-        commentId
-      )
-      .toArray()[0] as unknown as CommentRow;
+    const updated = this.ctx.storage.transactionSync(() => {
+      const revSeq = nextCommentRevSeq(sql);
+      return sql
+        .exec(
+          "UPDATE comments SET body = ?, mentions_json = ?, edited_at = ?, rev_seq = ? WHERE id = ? RETURNING *",
+          body,
+          mentionsJson,
+          now,
+          revSeq,
+          commentId
+        )
+        .toArray()[0] as unknown as CommentRow;
+    });
     const comment = toSessionComment(updated);
     this.broadcastCommentEvent("edit", comment);
     return json({ comment });
@@ -1952,13 +2152,17 @@ export class ChatRoom implements DurableObject {
       return json({ comment: toSessionComment(existing) });
     }
     const now = Date.now();
-    const updated = sql
-      .exec(
-        "UPDATE comments SET body = '', deleted_at = ? WHERE id = ? RETURNING *",
-        now,
-        commentId
-      )
-      .toArray()[0] as unknown as CommentRow;
+    const updated = this.ctx.storage.transactionSync(() => {
+      const revSeq = nextCommentRevSeq(sql);
+      return sql
+        .exec(
+          "UPDATE comments SET body = '', deleted_at = ?, rev_seq = ? WHERE id = ? RETURNING *",
+          now,
+          revSeq,
+          commentId
+        )
+        .toArray()[0] as unknown as CommentRow;
+    });
     const comment = toSessionComment(updated);
     this.broadcastCommentEvent("delete", comment);
     return json({ comment });
@@ -2229,7 +2433,15 @@ export class ChatRoom implements DurableObject {
     this.flushAt = undefined;
   }
 
-  private async acceptRow(device: string, batch: string, payload: Uint8Array, user: string, chat: string, host: string) {
+  private async acceptRow(
+    device: string,
+    batch: string,
+    payload: Uint8Array,
+    user: string,
+    chat: string,
+    host: string,
+    orgId: string | null = null
+  ) {
     const sql = this.ctx.storage.sql;
     const now = Date.now();
     const tx = this.ctx.storage.transactionSync(() => {
@@ -2242,7 +2454,9 @@ export class ChatRoom implements DurableObject {
         backupDue = this.ensureBackupDirty(now);
         if (this.env.CHAT_ROOM_WRITE_THROUGH === "1") flushHeadSeq(sql);
       }
-      const wakeAt = host && host !== device ? queueChatWake(sql, chat, host, user, now) : undefined;
+      const wakeUser = getMeta(sql, "owner") ?? user;
+      const wakeOrgId = orgId ?? this.readAclState()?.orgId ?? null;
+      const wakeAt = host && host !== device ? queueChatWake(sql, chat, host, wakeUser, now, wakeOrgId) : undefined;
       return { result, backupDue, wakeAt };
     });
     const outcome = tx.result;
@@ -2409,15 +2623,25 @@ export class ChatRoom implements DurableObject {
     if (!wake) return;
     let accepted = false;
     let rejected = false;
-    try {
-      const room = this.env.DEVICE_ROOMS.get(this.env.DEVICE_ROOMS.idFromName(`d2/${wake.host_device}`));
+    const sendNudge = async (roomName: string) => {
+      const room = this.env.DEVICE_ROOMS.get(this.env.DEVICE_ROOMS.idFromName(roomName));
       const response = await room.fetch("https://device/nudge", {
-        method: "POST", headers: { [AUTH_USER_HEADER]: wake.user_id },
-        body: JSON.stringify({ chatId: wake.chat_id }), signal: AbortSignal.timeout(5000)
+        method: "POST",
+        headers: { [AUTH_USER_HEADER]: wake.user_id },
+        body: JSON.stringify({ chatId: wake.chat_id }),
+        signal: AbortSignal.timeout(5000)
       });
-      accepted = response.ok;
-      rejected = PERMANENT_WAKE_REJECTIONS.has(response.status);
       await response.arrayBuffer();
+      return response.status;
+    };
+    try {
+      const wakeOrgId = wake.org_id || this.readAclState()?.orgId || null;
+      let status = await sendNudge(wakeOrgId ? `d3/${wakeOrgId}/${wake.host_device}` : `d2/${wake.host_device}`);
+      if (wakeOrgId && status === 404) {
+        status = await sendNudge(`d2/${wake.host_device}`);
+      }
+      accepted = status >= 200 && status < 300;
+      rejected = PERMANENT_WAKE_REJECTIONS.has(status);
     } catch {
     }
     const exhausted = !accepted && wake.attempts + 1 >= MAX_WAKE_ATTEMPTS;
@@ -2610,9 +2834,25 @@ const ensureChatMultiplayer = (sql: SqlStorage): void => {
       mentions_json TEXT NOT NULL,
       created_at INTEGER NOT NULL,
       edited_at INTEGER,
-      deleted_at INTEGER
+      deleted_at INTEGER,
+      rev_seq INTEGER NOT NULL DEFAULT 0
     )`
   );
+  const commentColumns = [...sql.exec("PRAGMA table_info(comments)")];
+  if (!commentColumns.some((col) => col.name === "rev_seq")) {
+    sql.exec("ALTER TABLE comments ADD COLUMN rev_seq INTEGER NOT NULL DEFAULT 0");
+  }
+  if (getMeta(sql, COMMENT_REV_SEQ_META) === undefined) {
+    const row = sql
+      .exec(
+        "SELECT COALESCE(MAX(seq), 0) AS max_seq, COALESCE(MAX(rev_seq), 0) AS max_rev_seq FROM comments"
+      )
+      .toArray()[0] as { max_seq: number; max_rev_seq: number } | undefined;
+    const baseline = Math.max(row?.max_seq ?? 0, row?.max_rev_seq ?? 0);
+    if (baseline > 0) {
+      setMeta(sql, COMMENT_REV_SEQ_META, String(baseline));
+    }
+  }
   sql.exec(
     `CREATE TABLE IF NOT EXISTS command_authors (
       command_id TEXT PRIMARY KEY,
@@ -2621,6 +2861,21 @@ const ensureChatMultiplayer = (sql: SqlStorage): void => {
       created_at INTEGER NOT NULL
     )`
   );
+};
+
+const nextCommentRevSeq = (sql: SqlStorage): number => {
+  const row = sql
+    .exec(
+      "SELECT COALESCE(MAX(seq), 0) AS max_seq, COALESCE(MAX(rev_seq), 0) AS max_rev_seq FROM comments"
+    )
+    .toArray()[0] as { max_seq: number; max_rev_seq: number } | undefined;
+  const storedRaw = Number(getMeta(sql, COMMENT_REV_SEQ_META) ?? "0");
+  const stored = Number.isFinite(storedRaw) && storedRaw > 0 ? storedRaw : 0;
+  const maxSeq = row?.max_seq ?? 0;
+  const maxRevSeq = row?.max_rev_seq ?? 0;
+  const next = Math.max(stored, maxSeq, maxRevSeq) + 1;
+  setMeta(sql, COMMENT_REV_SEQ_META, String(next));
+  return next;
 };
 
 const isPlainObject = (value: unknown): value is Record<string, unknown> =>
@@ -2658,6 +2913,7 @@ const toSessionComment = (row: CommentRow): SessionComment => {
   }
   return {
     seq: row.seq,
+    revSeq: typeof row.rev_seq === "number" && row.rev_seq > 0 ? row.rev_seq : row.seq,
     id: row.id,
     chatId: row.chat_id,
     authorUserId: row.author_user_id,
