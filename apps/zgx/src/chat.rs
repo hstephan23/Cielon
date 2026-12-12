@@ -673,7 +673,7 @@ impl Pending {
             ("role", Value::from("user")),
             ("text", Value::from(words.as_str())),
             ("attachments", carried_value(&self.paths, &quotes, &picks, &comments, &chats)),
-            ("waiting", Value::from(self.waiting)),
+            ("waiting", if self.human_only && self.waiting != "failed" { Value::Nil } else { Value::from(self.waiting) }),
             ("held", Value::Bool(self.held)),
             ("human_only", Value::Bool(self.human_only)),
             ("here", Value::Bool(true)),
@@ -3684,6 +3684,7 @@ impl View {
                 }
                 if let Some(json) = &e.json
                     && json["role"].as_str() == Some("user")
+                    && json["humanOnly"].as_bool() != Some(true)
                 {
                     prompt = Some((e.id.to_string(), json["createdAt"].as_f64().unwrap_or(0.) / 1000.));
                 }
@@ -3708,6 +3709,7 @@ impl View {
             let open = &*open;
             if let Some(last) = open.entries.last()
                 && last["role"].as_str() == Some("user")
+                && last["humanOnly"].as_bool() != Some(true)
                 && let Some(Value::Map(_)) = list.last()
             {
                 let sent = last["createdAt"].as_f64().unwrap_or(0.) / 1000.;
@@ -10200,6 +10202,69 @@ mod tests {
         view.heard_frame(json!({ "reset": [reply("a0"), prompt("u1")], "historyPending": true, "count": 2 }));
         assert_eq!(ids(), ["u0", "a0", "u1"], "once, the engine's copy");
         assert!(view.pending.borrow().get("c").is_none(), "the copy pending here is let go");
+    }
+
+    #[test]
+    fn human_only_messages_never_stick_in_sending() {
+        use super::{Entry, Open, Pending, View, draft_value, now_seconds};
+        use serde_json::json;
+        use std::cell::{Cell, RefCell};
+        use std::rc::Rc;
+        use zgx_script::{ScriptHost, Value, testing::TestApp};
+        let app = TestApp::new(|runtime| ScriptHost::inline(runtime, "app", "return ui.text { \"x\" }"));
+        let pending_sending = Pending {
+            id: "h-pending".into(),
+            words: "@harrison how are you?".into(),
+            paths: Vec::new(),
+            waiting: "sending",
+            retry: None,
+            at: None,
+            held: false,
+            row: false,
+            human_only: true,
+            transfers: Vec::new(),
+        };
+        assert_eq!(pending_sending.value().field("waiting"), Some(&Value::Nil));
+        let pending_failed = Pending {
+            waiting: "failed",
+            ..pending_sending
+        };
+        assert_eq!(pending_failed.value().field("waiting"), Some(&Value::from("failed")));
+
+        let settled_human = json!({
+            "id": "h1",
+            "role": "user",
+            "humanOnly": true,
+            "authorUserId": "u-alice",
+            "authorName": "Alice",
+            "parts": [{ "id": "t0", "kind": "text", "text": "@harrison how are you?" }],
+            "createdAt": now_seconds() * 1000,
+        });
+        let view = Rc::new(View {
+            session: app.host.shared("t.session", Value::Nil),
+            messages: app.host.shared("t.messages", Value::List(Rc::from([]))),
+            subagents: app.host.shared("t.subagents", Value::List(Rc::from([]))),
+            draft: app.host.shared("t.draft", draft_value("", "")),
+            rpc: RefCell::default(),
+            open: RefCell::new(Some(Open {
+                id: "c".into(),
+                entries: vec![Entry::new(settled_human)],
+                heard: true,
+                has_whole: true,
+                ..Open::default()
+            })),
+            pending: RefCell::default(),
+            generation: Cell::new(0),
+            snapshot: Cell::new(false),
+        });
+        view.publish_messages();
+        let rows = match view.messages.signal().with_untracked(Clone::clone) {
+            Value::List(rows) => rows,
+            other => panic!("rows: {other:?}"),
+        };
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].field("human_only"), Some(&Value::Bool(true)));
+        assert_eq!(rows[0].field("waiting"), None);
     }
 
     #[test]
