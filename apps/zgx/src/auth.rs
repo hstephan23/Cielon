@@ -890,6 +890,7 @@ fn done_ids(body: &Json) -> Value {
 pub fn text(value: &Value) -> String {
     match value {
         Value::Str(s) => s.to_string(),
+        Value::Text(t) => t.to_string(),
         _ => String::new(),
     }
 }
@@ -1057,5 +1058,15 @@ mod tests {
             Session::SignedIn { org: None, .. }
         ));
         assert!(matches!(session_from(&json!({ "state": "signedIn" })), Session::SignedOut));
+    }
+
+    #[test]
+    fn text_reads_both_short_and_long_values() {
+        assert_eq!(text(&Value::from("short")), "short");
+        let long = "x".repeat(zgx::text::LONG + 128);
+        let value = Value::Text(zgx::text::Text::new(&long));
+        assert_eq!(text(&value), long);
+        assert_eq!(text(&Value::Nil), "");
+        assert_eq!(text(&Value::Num(42.0)), "");
     }
 }

@@ -251,7 +251,11 @@ fn guess_block(block: &Value) -> f64 {
                     *chars = 0;
                 }
             };
-            let text = s("text").unwrap_or_else(|| Rc::from(""));
+            let text = match block.field("text") {
+                Some(Value::Str(s)) => std::borrow::Cow::Borrowed(&**s),
+                Some(Value::Text(t)) => t.to_cow(),
+                _ => std::borrow::Cow::Borrowed(""),
+            };
             for line in text.split('\n') {
                 if line.trim_start().starts_with("```") {
                     if fenced {
@@ -294,6 +298,7 @@ fn block_sum(block: &Value) -> u64 {
     }
     match block.field("text") {
         Some(Value::Str(s)) => s.len().hash(&mut h),
+        Some(Value::Text(t)) => t.len().hash(&mut h),
         _ => 0usize.hash(&mut h),
     }
     for list in ["tools", "tasks"] {
@@ -456,6 +461,7 @@ impl SubagentOff {
     fn of(sub: &Value) -> Option<Self> {
         let words = |key: &str| match sub.field(key) {
             Some(Value::Str(words)) => Some(words.to_string()),
+            Some(Value::Text(words)) => Some(words.to_string()),
             _ => None,
         };
         Some(Self {
