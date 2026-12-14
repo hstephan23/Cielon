@@ -380,12 +380,15 @@ describe("Milestone 4: Org Cloud, Billing & Caps", () => {
       )
     ).toMatchObject({ status: 402, body: { error: "member_spend_cap_exceeded" } });
 
-    // Bob creates a session cleanly, sleeps/wakes, and Alice cannot wake Bob's session either due to Alice's cap!
+    // Bob's private session is invisible to Alice, even with a known chat ID.
     const chatBob = newId("chat");
     const bobSess = await jsonOf<{ deviceId: string }>(
       await api("POST", `/cloud/org/${orgId}/sessions`, bobTok, { chatId: chatBob, spaceId: "sp1", repo: REPO })
     );
     expect(bobSess.status).toBe(200);
+    // Before enrollment a teammate cannot become the first ChatRoom owner.
+    expect((await api("GET", `/chat2/${chatBob}/stats`, aliceTok)).status).toBe(403);
+    expect((await api("GET", `/chat2/${chatBob}/stats`, bobTok)).status).toBe(200);
     const bobCode = await enrollCodeFor(bobSess.body.deviceId);
     const bobKey = await runnerKey();
     expect((await enroll({ orgId, userId: bob }, bobSess.body.deviceId, bobCode, bobKey.publicKey)).status).toBe(200);
@@ -408,10 +411,22 @@ describe("Milestone 4: Org Cloud, Billing & Caps", () => {
         { timeout: 15_000, interval: 50 }
       )
       .toBe("sleeping");
-    expect(await jsonOf(await api("POST", `/cloud/org/${orgId}/sessions/${chatBob}/wake`, aliceTok, {}))).toMatchObject({
-      status: 402,
-      body: { error: "member_spend_cap_exceeded" }
-    });
+    const sessions = `/cloud/org/${orgId}/sessions`;
+    const share = `/org/${orgId}/shares/${chatBob}`;
+    const wake = () => api("POST", `${sessions}/${chatBob}/wake`, aliceTok, {});
+    for (const token of [aliceTok, adminTok]) {
+      expect((await jsonOf(await api("GET", sessions, token))).body).toMatchObject({ sessions: [] });
+      expect((await api("POST", sessions, token, { chatId: chatBob, spaceId: "sp1", repo: REPO })).status).toBe(403);
+      expect((await api("PUT", share, token, { hostKind: "org_cloud" })).status).toBe(403);
+    }
+    expect((await wake()).status).toBe(403);
+    expect((await api("PUT", share, bobTok, {
+      hostKind: "org_cloud", hostDeviceId: bobSess.body.deviceId, members: [{ userId: alice }]
+    })).status).toBe(200);
+    expect((await wake()).status).toBe(403);
+    expect((await api("POST", `${share}/members`, bobTok, { userId: alice, role: "driver" })).status).toBe(200);
+    // Alice is capped but Bob has credits. Only his cap applies to his thread.
+    expect((await wake()).status).toBe(200);
 
     // Clearing Bob's cap reverts to orgCap (50).
     const cleared = await jsonOf<{ members: Array<{ userId: string; cap: number | null }> }>(
@@ -421,7 +436,7 @@ describe("Milestone 4: Org Cloud, Billing & Caps", () => {
     expect(cleared.body.members.find((m) => m.userId === bob)?.cap).toBe(50);
 
     // Clean up Bob's session so test finishes without lingering sandboxes.
-    expect((await api("DELETE", `/cloud/org/${orgId}/sessions/${chatBob}`, adminTok)).status).toBe(200);
+    expect((await api("DELETE", `/cloud/org/${orgId}/sessions/${chatBob}`, bobTok)).status).toBe(200);
   });
 });
 
@@ -590,7 +605,7 @@ describe("Milestone 4: Org Vault & Policy Enforcement", () => {
       (await api("POST", `/vault/org/${orgId}/connections/grant`, bobTok, { id: "mcp:org", deviceId: "mac-alice", ts: 1_800_000_000_000, sig: "c2ln" })).status
     ).toBe(403);
 
-    expect((await api("DELETE", `/cloud/org/${orgId}/sessions/${chatId}`, adminTok)).status).toBe(200);
+    expect((await api("DELETE", `/cloud/org/${orgId}/sessions/${chatId}`, aliceTok)).status).toBe(200);
   });
 });
 
@@ -637,6 +652,7 @@ describe("Milestone 4: End-to-End Offboarding & OrgPurgeWorkflow", () => {
     expect(ocCreated.status).toBe(200);
     const orgCloudDeviceId = ocCreated.body.deviceId;
 
+    expect((await api("PUT", `/org/${orgId}/shares/${localChatId}`, aliceTok, { orgRole: "viewer" })).status).toBe(200);
     expect(
       (
         await api("PUT", `/org/${orgId}/shares/${localChatId}`, aliceTok, {
@@ -648,6 +664,7 @@ describe("Milestone 4: End-to-End Offboarding & OrgPurgeWorkflow", () => {
         })
       ).status
     ).toBe(200);
+    expect((await api("PUT", `/org/${orgId}/shares/${orgCloudChatId}`, aliceTok, { orgRole: "viewer" })).status).toBe(200);
     expect(
       (
         await api("PUT", `/org/${orgId}/shares/${orgCloudChatId}`, aliceTok, {
@@ -796,12 +813,13 @@ describe("Milestone 4: End-to-End Offboarding & OrgPurgeWorkflow", () => {
     await expect
       .poll(
         async () =>
-          ((await (await api("GET", `/cloud/org/${orgId}/sessions`, adminTok)).json()) as {
+          ((await (await api("GET", `/cloud/org/${orgId}/sessions`, selfTok)).json()) as {
             sessions: { chatId: string; state: string }[];
           }).sessions.find((s) => s.chatId === selfOcChat)?.state,
         { timeout: 15_000, interval: 50 }
       )
       .toBe("ready");
+    expect((await api("PUT", `/org/${orgId}/shares/${selfOcChat}`, selfTok, { orgRole: "viewer" })).status).toBe(200);
     expect(
       (
         await api("PUT", `/org/${orgId}/shares/${selfOcChat}`, selfTok, {

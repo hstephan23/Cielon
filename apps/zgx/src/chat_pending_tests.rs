@@ -489,4 +489,3 @@ fn a_prompt_longer_than_64k_survives_luau_to_rust_send() {
     view.heard_frame(json!({ "reset": [] }));
     assert_eq!(messages(&view)[0]["text"], expected);
 }
-

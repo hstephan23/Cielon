@@ -95,7 +95,6 @@ interface OrgSocketState {
   readonly userId: string;
   readonly device?: string;
   readonly orgId: string;
-  readonly isAdmin?: boolean;
 }
 
 interface ShareRow {
@@ -613,23 +612,31 @@ export class OrgRoom extends DurableObject<Env> {
   private resolveRoleForShareRow(
     share: ShareRow,
     members: readonly ShareMemberRecord[],
-    userId: string,
-    isAdmin: boolean
+    userId: string
   ): ShareRole | null {
-    if (share.deleted_at !== null) return null;
-    if (this.isRevoked(userId)) return null;
+    if (share.deleted_at !== null || this.isRevoked(userId)) return null;
     if (share.owner_user_id === userId) return "owner";
-    if (share.host_kind === "org_cloud" && isAdmin) return "owner";
     const member = members.find((m) => m.userId === userId);
-    const memberRole = member?.role;
-    const orgRole = share.org_role;
-    if (!memberRole && orgRole === "none") return null;
-    return memberRole === "driver" || orgRole === "driver" ? "driver" : "viewer";
+    return member?.role ?? (share.org_role === "none" ? null : share.org_role);
   }
 
-  private canManageShare(share: ShareRow, userId: string, isAdmin: boolean): boolean {
-    if (share.owner_user_id === userId) return true;
-    return share.host_kind === "org_cloud" && isAdmin;
+  private async checkThreadOwner(chatId: string, userId: string, orgId: string): Promise<Response | undefined> {
+    // A caller-supplied host kind cannot establish ownership, even before the runner connects.
+    try {
+      const room = this.env.CHAT_ROOMS.get(this.env.CHAT_ROOMS.idFromName(`chat2/${chatId}`));
+      const res = await room.fetch("https://chat/acl-owner", { headers: { [AUTH_USER_HEADER]: userId } });
+      if (res.status === 410) return json({ error: "gone" }, 410);
+      if (!res.ok) return json({ error: "unavailable" }, 503);
+      const { owner } = await res.json<{ owner: string | null }>();
+      if (owner !== null && owner !== userId) return json({ error: "forbidden" }, 403);
+      const ns = this.env.ORG_CLOUD_ACCOUNTS;
+      if (ns) {
+        const cloudOwner = await ns.get(ns.idFromName(orgCloudAccountName(orgId))).sessionOwner(chatId);
+        if (cloudOwner && cloudOwner !== userId) return json({ error: "forbidden" }, 403);
+      }
+    } catch {
+      return json({ error: "unavailable" }, 503);
+    }
   }
 
   private async directoryMembership(orgId: string, userId: string): Promise<OrgMembershipStatus | undefined> {
@@ -657,7 +664,7 @@ export class OrgRoom extends DurableObject<Env> {
     return { active: true, isAdmin: false, deletedOrg: false };
   }
 
-  private listVisibleShares(userId: string, isAdmin: boolean, orgId: string): ShareRecord[] {
+  private listVisibleShares(userId: string, orgId: string): ShareRecord[] {
     const shareRows = this.ctx.storage.sql
       .exec("SELECT * FROM shares WHERE deleted_at IS NULL ORDER BY updated_at DESC, chat_id ASC")
       .toArray() as unknown as ShareRow[];
@@ -674,7 +681,7 @@ export class OrgRoom extends DurableObject<Env> {
     const out: ShareRecord[] = [];
     for (const row of shareRows) {
       const members = membersByChat.get(row.chat_id) ?? [];
-      const role = this.resolveRoleForShareRow(row, members, userId, isAdmin);
+      const role = this.resolveRoleForShareRow(row, members, userId);
       if (role !== null) {
         out.push(toShareRecord(row, orgId, members, role));
       }
@@ -714,7 +721,7 @@ export class OrgRoom extends DurableObject<Env> {
     for (const ws of this.ctx.getWebSockets()) {
       const state = ws.deserializeAttachment() as OrgSocketState | null;
       if (!state || roles.has(state.userId)) continue;
-      roles.set(state.userId, this.resolveRoleForShareRow(share, members, state.userId, Boolean(state.isAdmin)));
+      roles.set(state.userId, this.resolveRoleForShareRow(share, members, state.userId));
     }
     return roles;
   }
@@ -802,7 +809,7 @@ export class OrgRoom extends DurableObject<Env> {
       const beforeRole = beforeRoles.get(state.userId) ?? null;
       const afterRole =
         afterShare && afterShare.deleted_at === null
-          ? this.resolveRoleForShareRow(afterShare, afterMembers, state.userId, Boolean(state.isAdmin))
+          ? this.resolveRoleForShareRow(afterShare, afterMembers, state.userId)
           : null;
       try {
         if (afterRole !== null) {
@@ -966,7 +973,7 @@ export class OrgRoom extends DurableObject<Env> {
       return { shareExists: true, revoked: revokedInRoom, access: null };
     }
     const members = this.readShareMembers(share.chat_id);
-    const role = this.resolveRoleForShareRow(share, members, userId, membership.isAdmin);
+    const role = this.resolveRoleForShareRow(share, members, userId);
     if (role === null) {
       return { shareExists: true, revoked: false, access: null };
     }
@@ -1064,23 +1071,11 @@ export class OrgRoom extends DurableObject<Env> {
       .filter((id) => typeof id === "string" && USER_ID_RE.test(id) && id !== input.actorUserId);
     if (recipients.length === 0) return 0;
 
-    const gated = input.chatId.split("--sub--", 1)[0] || input.chatId;
-    const hasShare =
-      this.readShareRow(input.chatId)?.deleted_at === null ||
-      this.readShareRow(gated)?.deleted_at === null ||
-      this.resolveChildRoot(input.chatId) !== null;
-
     const now = Date.now();
     const created: OrgNotification[] = [];
     for (const recipient of recipients) {
-      if (this.isRevoked(recipient)) continue;
-      if (hasShare) {
-        const access = await this.resolveChatAccess(input.chatId, recipient);
-        if (!access) continue;
-      } else if (orgId) {
-        const membership = await this.resolveIsAdmin(orgId, recipient);
-        if (!membership.active) continue;
-      }
+      // A mention never grants access or sends a preview of a private thread.
+      if (!(await this.resolveChatAccess(input.chatId, recipient))) continue;
       const id = `notif_${crypto.randomUUID().replaceAll("-", "")}`;
       const payload: Record<string, unknown> = {
         commentId: input.commentId,
@@ -1253,7 +1248,7 @@ export class OrgRoom extends DurableObject<Env> {
         if (ws.readyState !== WebSocket.OPEN) continue;
         const state = ws.deserializeAttachment() as OrgSocketState | null;
         if (!state || this.isRevoked(state.userId)) continue;
-        const role = this.resolveRoleForShareRow(share, members, state.userId, Boolean(state.isAdmin));
+        const role = this.resolveRoleForShareRow(share, members, state.userId);
         if (role !== null) {
           try {
             ws.send(JSON.stringify({ type: "share_upsert", share: toShareRecord(share, orgId, members, role) }));
@@ -1414,10 +1409,9 @@ export class OrgRoom extends DurableObject<Env> {
         return json({ error: "expected websocket" }, 426);
       }
       if (isRunner) return json({ error: "forbidden" }, 403);
-      const { isAdmin } = await this.resolveIsAdmin(orgId, userId, hintedAdmin);
       const device = url.searchParams.get("device") ?? undefined;
       const pair = new WebSocketPair();
-      const state: OrgSocketState = { userId, ...(device ? { device } : {}), orgId, isAdmin };
+      const state: OrgSocketState = { userId, ...(device ? { device } : {}), orgId };
       this.ctx.acceptWebSocket(pair[1], [`user:${userId}`]);
       pair[1].serializeAttachment(state);
       const signingKeys = this.listSigningKeys();
@@ -1429,7 +1423,7 @@ export class OrgRoom extends DurableObject<Env> {
           policies: this.readPolicies(),
           features: this.effectiveFeatures(request, orgId, userId),
           revocationEpoch: this.getRevocationEpoch(),
-          shares: this.listVisibleShares(userId, isAdmin, orgId),
+          shares: this.listVisibleShares(userId, orgId),
           unreadNotifications: this.listUnreadNotifications(userId),
           ...(signingKeys.length > 0 ? { signingKeys } : {}),
           ...(catalogItems.length > 0 ? { catalogItems } : {})
@@ -1511,12 +1505,11 @@ export class OrgRoom extends DurableObject<Env> {
     }
 
     if (url.pathname === "/shares" && request.method === "GET") {
-      const { isAdmin } = await this.resolveIsAdmin(orgId, userId, hintedAdmin);
-      return json({ shares: this.listVisibleShares(userId, isAdmin, orgId) });
+      return json({ shares: this.listVisibleShares(userId, orgId) });
     }
 
     if (url.pathname === "/shares/children" && request.method === "POST") {
-      return this.handleRegisterChild(request, userId, orgId, hintedAdmin);
+      return this.handleRegisterChild(request, userId, orgId);
     }
 
     const shareMemberMatch = url.pathname.match(/^\/shares\/([A-Za-z0-9_-]{1,128})\/members\/([A-Za-z0-9_.:-]{1,128})$/);
@@ -1525,27 +1518,26 @@ export class OrgRoom extends DurableObject<Env> {
         shareMemberMatch[1]!,
         shareMemberMatch[2]!,
         userId,
-        orgId,
-        hintedAdmin
+        orgId
       );
     }
 
     const shareMembersMatch = url.pathname.match(/^\/shares\/([A-Za-z0-9_-]{1,128})\/members$/);
     if (shareMembersMatch && request.method === "POST") {
-      return this.handleAddShareMember(request, shareMembersMatch[1]!, userId, orgId, hintedAdmin);
+      return this.handleAddShareMember(request, shareMembersMatch[1]!, userId, orgId);
     }
 
     const shareMatch = url.pathname.match(/^\/shares\/([A-Za-z0-9_-]{1,128})$/);
     if (shareMatch) {
       const chatId = shareMatch[1]!;
       if (request.method === "GET") {
-        return this.handleGetShare(chatId, userId, orgId, hintedAdmin);
+        return this.handleGetShare(chatId, userId, orgId);
       }
       if (request.method === "PUT") {
-        return this.handlePutShare(request, chatId, userId, orgId, hintedAdmin);
+        return this.handlePutShare(request, chatId, userId, orgId);
       }
       if (request.method === "DELETE") {
-        return this.handleDeleteShare(chatId, userId, orgId, hintedAdmin);
+        return this.handleDeleteShare(chatId, userId, orgId);
       }
     }
 
@@ -1964,14 +1956,12 @@ export class OrgRoom extends DurableObject<Env> {
   private async handleGetShare(
     chatId: string,
     userId: string,
-    orgId: string,
-    hintedAdmin?: boolean
+    orgId: string
   ): Promise<Response> {
     const share = this.readShareRow(chatId);
     if (!share || share.deleted_at !== null) return json({ error: "not_found" }, 404);
-    const { isAdmin } = await this.resolveIsAdmin(orgId, userId, hintedAdmin);
     const members = this.readShareMembers(chatId);
-    const role = this.resolveRoleForShareRow(share, members, userId, isAdmin);
+    const role = this.resolveRoleForShareRow(share, members, userId);
     if (role === null) return json({ error: "forbidden" }, 403);
     return json({ share: toShareRecord(share, orgId, members, role) });
   }
@@ -1980,15 +1970,13 @@ export class OrgRoom extends DurableObject<Env> {
     request: Request,
     chatId: string,
     userId: string,
-    orgId: string,
-    hintedAdmin?: boolean
+    orgId: string
   ): Promise<Response> {
     const raw = await readJsonBody(request, MAX_SHARE_BODY_BYTES);
     if (!isPlainObject(raw)) return json({ error: "invalid", message: "Expected JSON object." }, 400);
 
-    const { isAdmin } = await this.resolveIsAdmin(orgId, userId, hintedAdmin);
     const existing = this.readShareRow(chatId);
-    if (existing && !this.canManageShare(existing, userId, isAdmin)) {
+    if (existing && existing.owner_user_id !== userId) {
       return json({ error: "forbidden" }, 403);
     }
 
@@ -2028,21 +2016,10 @@ export class OrgRoom extends DurableObject<Env> {
       hostKind = activeExisting.host_kind;
     }
 
-    if (!existing && hostKind !== "org_cloud" && this.env.CHAT_ROOMS) {
-      try {
-        const chatStub = this.env.CHAT_ROOMS.get(this.env.CHAT_ROOMS.idFromName(`chat2/${chatId}`));
-        const ownerRes = await chatStub.fetch("https://chat/acl-owner", {
-          headers: { [AUTH_USER_HEADER]: userId }
-        });
-        if (ownerRes.status === 410) return json({ error: "gone" }, 410);
-        if (ownerRes.ok) {
-          const { owner } = (await ownerRes.json()) as { owner?: string | null };
-          if (owner && owner !== userId) {
-            return json({ error: "forbidden" }, 403);
-          }
-        }
-      } catch {
-      }
+    if (!activeExisting) {
+      const denied = await this.checkThreadOwner(chatId, userId, orgId);
+      if (denied) return denied;
+      if (this.readShareRow(chatId)?.acl_version !== existing?.acl_version) return json({ error: "conflict" }, 409);
     }
 
     if (raw.rootChatId !== undefined && (typeof raw.rootChatId !== "string" || !ID_RE.test(raw.rootChatId))) {
@@ -2109,7 +2086,7 @@ export class OrgRoom extends DurableObject<Env> {
           return json({ error: "invalid", message: "Invalid member entry." }, 400);
         }
         const memberUserId = entry.userId;
-        const memberRole = entry.role;
+        const memberRole = entry.role === undefined ? "viewer" : entry.role;
         if (
           typeof memberUserId !== "string" ||
           !USER_ID_RE.test(memberUserId) ||
@@ -2173,6 +2150,14 @@ export class OrgRoom extends DurableObject<Env> {
         { error: "policy_denied", message: "Local host drivers are disabled by organization policy." },
         403
       );
+    }
+
+    const invited = new Set(activeExisting ? existingMembers.map((m) => m.userId) : []);
+    if (
+      (orgRole === "driver" && (!activeExisting || activeExisting.org_role === "none")) ||
+      validatedMembers?.some((m) => m.role === "driver" && !invited.has(m.userId))
+    ) {
+      return json({ error: "viewer_first", message: "Share as Viewer before promoting to Driver." }, 403);
     }
 
     const beforeRoles = this.snapshotSocketRoles(activeExisting, existingMembers);
@@ -2270,7 +2255,6 @@ export class OrgRoom extends DurableObject<Env> {
 
     const saved = this.readShareRow(chatId)!;
     const savedMembers = this.readShareMembers(chatId);
-    const callerRole = this.resolveRoleForShareRow(saved, savedMembers, userId, isAdmin) ?? "owner";
 
     this.broadcastShareDelta(chatId, orgId, beforeRoles, saved, savedMembers);
     for (const note of createdNotifications) {
@@ -2356,21 +2340,24 @@ export class OrgRoom extends DurableObject<Env> {
             }
           });
         }
-        for (const prev of existingMembers) {
-          const afterRole = this.resolveRoleForShareRow(saved, savedMembers, prev.userId, false);
+        // A new direct viewer may previously have been an org-wide driver.
+        const affected = new Set([...existingMembers, ...savedMembers].map((m) => m.userId));
+        for (const uid of affected) {
+          const priorRole = this.resolveRoleForShareRow(activeExisting, existingMembers, uid);
+          const afterRole = this.resolveRoleForShareRow(saved, savedMembers, uid);
           if (afterRole === null) {
             revocations.push({
               ...(saved.host_device_id ? { deviceId: saved.host_device_id } : {}),
               chatId,
               childChatIds: childIds,
               ownerUserId: saved.owner_user_id,
-              body: { userId: prev.userId, chatId: saved.root_chat_id }
+              body: { userId: uid, chatId: saved.root_chat_id }
             });
-          } else if (prev.role === "driver" && afterRole === "viewer" && saved.host_device_id) {
+          } else if (priorRole === "driver" && afterRole === "viewer" && saved.host_device_id) {
             revocations.push({
               deviceId: saved.host_device_id,
               ownerUserId: saved.owner_user_id,
-              body: { userId: prev.userId, chatId: saved.root_chat_id }
+              body: { userId: uid, chatId: saved.root_chat_id }
             });
           }
         }
@@ -2378,19 +2365,17 @@ export class OrgRoom extends DurableObject<Env> {
       await this.revokePeerSockets(revocations, orgId);
     }
 
-    return json({ share: toShareRecord(saved, orgId, savedMembers, callerRole) });
+    return json({ share: toShareRecord(saved, orgId, savedMembers, "owner") });
   }
 
   private async handleDeleteShare(
     chatId: string,
     userId: string,
-    orgId: string,
-    hintedAdmin?: boolean
+    orgId: string
   ): Promise<Response> {
     const share = this.readShareRow(chatId);
     if (!share || share.deleted_at !== null) return json({ error: "not_found" }, 404);
-    const { isAdmin } = await this.resolveIsAdmin(orgId, userId, hintedAdmin);
-    if (!this.canManageShare(share, userId, isAdmin)) return json({ error: "forbidden" }, 403);
+    if (share.owner_user_id !== userId) return json({ error: "forbidden" }, 403);
 
     const existingMembers = this.readShareMembers(chatId);
     const beforeRoles = this.snapshotSocketRoles(share, existingMembers);
@@ -2434,18 +2419,16 @@ export class OrgRoom extends DurableObject<Env> {
     request: Request,
     chatId: string,
     userId: string,
-    orgId: string,
-    hintedAdmin?: boolean
+    orgId: string
   ): Promise<Response> {
-    const share = this.readShareRow(chatId);
-    if (!share || share.deleted_at !== null) return json({ error: "not_found" }, 404);
-    const { isAdmin } = await this.resolveIsAdmin(orgId, userId, hintedAdmin);
-    if (!this.canManageShare(share, userId, isAdmin)) return json({ error: "forbidden" }, 403);
-
     const raw = await readJsonBody(request, 16 * 1024);
     if (!isPlainObject(raw)) return json({ error: "invalid", message: "Expected JSON object." }, 400);
+    const share = this.readShareRow(chatId);
+    if (!share || share.deleted_at !== null) return json({ error: "not_found" }, 404);
+    if (share.owner_user_id !== userId) return json({ error: "forbidden" }, 403);
+
     const targetUserId = raw.userId;
-    const role = raw.role;
+    const role = raw.role === undefined ? "viewer" : raw.role;
     if (typeof targetUserId !== "string" || !USER_ID_RE.test(targetUserId) || !isShareMemberRole(role)) {
       return json({ error: "invalid", message: "Expected { userId, role: 'viewer'|'driver' }." }, 400);
     }
@@ -2472,6 +2455,10 @@ export class OrgRoom extends DurableObject<Env> {
         { error: "policy_denied", message: "Local host drivers are disabled by organization policy." },
         403
       );
+    }
+
+    if (role === "driver" && !alreadyMember) {
+      return json({ error: "viewer_first", message: "Share as Viewer before promoting to Driver." }, 403);
     }
 
     const beforeRoles = this.snapshotSocketRoles(share, existingMembers);
@@ -2524,7 +2511,6 @@ export class OrgRoom extends DurableObject<Env> {
 
     const saved = this.readShareRow(chatId)!;
     const savedMembers = this.readShareMembers(chatId);
-    const callerRole = this.resolveRoleForShareRow(saved, savedMembers, userId, isAdmin) ?? "owner";
 
     this.broadcastShareDelta(chatId, orgId, beforeRoles, saved, savedMembers);
     if (notification) {
@@ -2535,20 +2521,27 @@ export class OrgRoom extends DurableObject<Env> {
     const targets = [chatId, ...this.listChildIdsForRoot(chatId)];
     await this.pushChatAclSync(targets, orgId, this.syncPayloadForShare(saved, savedMembers));
 
-    return json({ share: toShareRecord(saved, orgId, savedMembers, callerRole) });
+    const priorRole = this.resolveRoleForShareRow(share, existingMembers, targetUserId);
+    if (role === "viewer" && saved.host_device_id && priorRole === "driver") {
+      await this.revokePeerSockets([{
+        deviceId: saved.host_device_id,
+        ownerUserId: saved.owner_user_id,
+        body: { userId: targetUserId, chatId: saved.root_chat_id }
+      }], orgId);
+    }
+
+    return json({ share: toShareRecord(saved, orgId, savedMembers, "owner") });
   }
 
   private async handleRemoveShareMember(
     chatId: string,
     memberUserId: string,
     userId: string,
-    orgId: string,
-    hintedAdmin?: boolean
+    orgId: string
   ): Promise<Response> {
     const share = this.readShareRow(chatId);
     if (!share || share.deleted_at !== null) return json({ error: "not_found" }, 404);
-    const { isAdmin } = await this.resolveIsAdmin(orgId, userId, hintedAdmin);
-    if (!this.canManageShare(share, userId, isAdmin)) return json({ error: "forbidden" }, 403);
+    if (share.owner_user_id !== userId) return json({ error: "forbidden" }, 403);
 
     const existingMembers = this.readShareMembers(chatId);
     const beforeRoles = this.snapshotSocketRoles(share, existingMembers);
@@ -2572,14 +2565,13 @@ export class OrgRoom extends DurableObject<Env> {
 
     const saved = this.readShareRow(chatId)!;
     const savedMembers = this.readShareMembers(chatId);
-    const callerRole = this.resolveRoleForShareRow(saved, savedMembers, userId, isAdmin) ?? "owner";
 
     this.broadcastShareDelta(chatId, orgId, beforeRoles, saved, savedMembers);
 
     const childIds = this.listChildIdsForRoot(chatId);
     const targets = [chatId, ...childIds];
     await this.pushChatAclSync(targets, orgId, this.syncPayloadForShare(saved, savedMembers));
-    const afterRole = this.resolveRoleForShareRow(saved, savedMembers, memberUserId, false);
+    const afterRole = this.resolveRoleForShareRow(saved, savedMembers, memberUserId);
     if (afterRole === null || afterRole === "viewer") {
       await this.revokePeerSockets(
         [
@@ -2594,14 +2586,13 @@ export class OrgRoom extends DurableObject<Env> {
       );
     }
 
-    return json({ share: toShareRecord(saved, orgId, savedMembers, callerRole) });
+    return json({ share: toShareRecord(saved, orgId, savedMembers, "owner") });
   }
 
   private async handleRegisterChild(
     request: Request,
     userId: string,
-    orgId: string,
-    hintedAdmin?: boolean
+    orgId: string
   ): Promise<Response> {
     const raw = await readJsonBody(request, 16 * 1024);
     if (!isPlainObject(raw)) return json({ error: "invalid", message: "Expected JSON object." }, 400);
@@ -2669,10 +2660,9 @@ export class OrgRoom extends DurableObject<Env> {
       return json({ error: "not_found", message: "Root share not found." }, 404);
     }
 
-    const { isAdmin } = await this.resolveIsAdmin(orgId, userId, hintedAdmin);
     const members = this.readShareMembers(resolvedRoot);
-    const role = this.resolveRoleForShareRow(rootShare, members, userId, isAdmin);
-    if (role !== "owner" && role !== "driver") {
+    const role = this.resolveRoleForShareRow(rootShare, members, userId);
+    if (role !== "owner") {
       return json({ error: "forbidden" }, 403);
     }
     if (rootShare.frozen !== 0) {
@@ -2682,6 +2672,9 @@ export class OrgRoom extends DurableObject<Env> {
       return featureDisabledResponse("multiplayer");
     }
 
+    const denied = await this.checkThreadOwner(childChatId, userId, orgId);
+    if (denied) return denied;
+    if (this.readShareRow(resolvedRoot)?.acl_version !== rootShare.acl_version) return json({ error: "conflict" }, 409);
     const childOwnShare = this.readShareRow(childChatId);
     if (childOwnShare && childOwnShare.deleted_at === null && childOwnShare.owner_user_id !== rootShare.owner_user_id) {
       return json({ error: "forbidden" }, 403);

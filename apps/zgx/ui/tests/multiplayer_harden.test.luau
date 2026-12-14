@@ -278,7 +278,11 @@ test("multiplayer-harden: rollout feature gates hide disabled creation/upgrade c
 	app:click("#titlebar >> #share-popover-trigger")
 	app:frames(15)
 	app:click("#share-org-viewer")
-	app:click("#share-add-driver-user_grace")
+	expect(app:has("#share-add-driver-user_grace")).to_be(false)
+	app:click("#share-add-viewer-user_grace")
+	app:frames(15)
+	expect(has_call(app, "multiplayer.add_member:a1:user_grace:viewer")).to_be(true)
+	app:click("#share-member-role-user_grace")
 	app:frames(15)
 	expect(app:has("#share-member-user_grace")).to_be(true)
 

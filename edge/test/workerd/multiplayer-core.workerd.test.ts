@@ -259,6 +259,36 @@ const dec = new TextDecoder();
 const rowPayload = (obj: Record<string, unknown>) => enc.encode(JSON.stringify(obj));
 
 describe("Multiplayer Session Core (Milestone 2)", () => {
+  it("requires a separate owner promotion and keeps explicit viewers limited across org role changes", async () => {
+    const orgId = newId("org");
+    const owner = newUserId("owner");
+    const admin = newUserId("admin");
+    await seedOrg(orgId, [{ userId: owner, role: "member" }, { userId: admin, role: "admin" }]);
+    const tok = bearerOf(owner, orgId);
+    const peer = bearerOf(admin, orgId);
+    const chat = newId("chat");
+    const path = `/org/${orgId}/shares/${chat}`;
+    const member = { userId: admin, role: "driver" };
+    for (const body of [{ orgRole: "driver" }, { members: [member] }]) {
+      const denied = await api("PUT", path, tok, body);
+      expect(denied.status).toBe(403);
+      expect(await denied.json()).toMatchObject({ error: "viewer_first" });
+    }
+    expect((await api("PUT", path, tok, { hostKind: "org_cloud" })).status).toBe(200);
+    expect((await api("GET", path, peer)).status).toBe(403);
+    expect((await api("PUT", path, peer, { orgRole: "viewer" })).status).toBe(403);
+    expect((await api("POST", path + "/members", tok, member)).status).toBe(403);
+    expect((await api("POST", path + "/members", tok, { userId: admin })).status).toBe(200);
+    expect((await api("POST", path + "/members", peer, member)).status).toBe(403);
+    for (const orgRole of ["viewer", "driver"]) {
+      expect((await api("PUT", path, tok, { orgRole })).status).toBe(200);
+      expect(await (await api("GET", path, peer)).json()).toMatchObject({ share: { role: "viewer" } });
+      expect((await api("POST", `/chat2/${chat}/command-authors`, peer, { commandId: "blocked" })).status).toBe(403);
+    }
+    expect((await api("DELETE", path, tok)).status).toBe(200);
+    expect((await api("PUT", path, tok, { members: [member] })).status).toBe(403);
+  });
+
   it("manages org shares CRUD, selective WS broadcasts, policy gates, and notifications", async () => {
     const orgId = newId("org");
     const adminId = newUserId("admin");
@@ -300,7 +330,7 @@ describe("Multiplayer Session Core (Milestone 2)", () => {
       orgRole: "none",
       localTerminalOptIn: false,
       localWriteOptIn: true,
-      members: [{ userId: driverId, role: "driver" }]
+      members: [{ userId: driverId }]
     });
     expect(putRes.status).toBe(200);
     const { share: createdShare } = (await putRes.json()) as { share: ShareRecord };
@@ -327,11 +357,11 @@ describe("Multiplayer Session Core (Milestone 2)", () => {
     expect(createdShare.members).toHaveLength(1);
     expect(createdShare.members[0]).toMatchObject({
       userId: driverId,
-      role: "driver",
+      role: "viewer",
       invitedBy: ownerId
     });
 
-    // Selective WS push: owner gets role="owner", driver gets role="driver", uninvited gets nothing.
+    // Selective WS push: owner gets role="owner", driver starts as viewer, uninvited gets nothing.
     await expect
       .poll(() =>
         driverWs.messages.find(
@@ -342,7 +372,10 @@ describe("Multiplayer Session Core (Milestone 2)", () => {
     const driverUpsert = driverWs.messages.find(
       (m) => m.type === "share_upsert" && (m.share as ShareRecord).chatId === chatId
     ) as { type: "share_upsert"; share: ShareRecord };
-    expect(driverUpsert.share.role).toBe("driver");
+    expect(driverUpsert.share.role).toBe("viewer");
+    expect((await api("POST", `/org/${orgId}/shares/${chatId}/members`, ownerTok, {
+      userId: driverId, role: "driver"
+    })).status).toBe(200);
     expect(uninvitedWs.messages.some((m) => m.type === "share_upsert")).toBe(false);
 
     // Non-owner cannot PUT local share.
@@ -397,7 +430,7 @@ describe("Multiplayer Session Core (Milestone 2)", () => {
     expect(addViewerRes.status).toBe(200);
     const { share: afterViewer } = (await addViewerRes.json()) as { share: ShareRecord };
     expect(afterViewer.members).toHaveLength(2);
-    expect(afterViewer.aclVersion).toBe(2);
+    expect(afterViewer.aclVersion).toBe(3);
 
     const viewerNotesRes = await api("GET", `/org/${orgId}/notifications`, viewerTok);
     expect(viewerNotesRes.status).toBe(200);
@@ -469,7 +502,9 @@ describe("Multiplayer Session Core (Milestone 2)", () => {
     expect(okLocalViewer.status).toBe(200);
     await okLocalViewer.body?.cancel();
 
-    const okPersonalCloudDriver = await api("PUT", `/org/${orgId}/shares/${newId("pcloud")}`, ownerTok, {
+    const personalChat = newId("pcloud");
+    expect((await api("PUT", `/org/${orgId}/shares/${personalChat}`, ownerTok, { members: [{ userId: driverId }] })).status).toBe(200);
+    const okPersonalCloudDriver = await api("PUT", `/org/${orgId}/shares/${personalChat}`, ownerTok, {
       hostKind: "personal_cloud",
       hostDeviceId: "cloud-personal-1",
       members: [{ userId: driverId, role: "driver" }]
@@ -566,6 +601,7 @@ describe("Multiplayer Session Core (Milestone 2)", () => {
 
     // Shared chat setup.
     const chatId = newId("sharedchat");
+    expect((await api("PUT", `/org/${orgId}/shares/${chatId}`, ownerTok, { members: [{ userId: driverId }] })).status).toBe(200);
     expect(
       (
         await api("PUT", `/org/${orgId}/shares/${chatId}`, ownerTok, {
@@ -763,6 +799,7 @@ describe("Multiplayer Session Core (Milestone 2)", () => {
     const viewerTok = bearerOf(viewerId, orgId);
 
     const chatId = newId("commentchat");
+    expect((await api("PUT", `/org/${orgId}/shares/${chatId}`, ownerTok, { members: [{ userId: driverId }] })).status).toBe(200);
     expect(
       (
         await api("PUT", `/org/${orgId}/shares/${chatId}`, ownerTok, {
@@ -982,6 +1019,7 @@ describe("Multiplayer Session Core (Milestone 2)", () => {
     expect(await env.BLOBS.head(sidecarKey(ownerId, chatId, "leg-part"))).not.toBeNull();
 
     // 2. Share the chat with driver and viewer.
+    expect((await api("PUT", `/org/${orgId}/shares/${chatId}`, ownerTok, { members: [{ userId: driverId }] })).status).toBe(200);
     expect(
       (
         await api("PUT", `/org/${orgId}/shares/${chatId}`, ownerTok, {
@@ -1086,6 +1124,7 @@ describe("Multiplayer Session Core (Milestone 2)", () => {
     expect(pushRes.status).toBe(200);
 
     // Share root chat with driver & viewer.
+    expect((await api("PUT", `/org/${orgId}/shares/${main.chatId}`, ownerTok, { members: [{ userId: driverId }] })).status).toBe(200);
     expect(
       (
         await api("PUT", `/org/${orgId}/shares/${main.chatId}`, ownerTok, {
@@ -1124,6 +1163,13 @@ describe("Multiplayer Session Core (Milestone 2)", () => {
       rootChatId: main.chatId
     });
 
+    // Drivers cannot bring unrelated private threads into the share.
+    const privateChat = newId("private");
+    expect((await api("GET", `/chat2/${privateChat}/stats`, ownerTok)).status).toBe(200);
+    expect((await api("POST", `/org/${orgId}/shares/children`, driverTok, {
+      childChatId: privateChat, parentChatId: main.chatId
+    })).status).toBe(403);
+    expect((await api("GET", `/chat2/${privateChat}/stats`, driverTok)).status).toBe(403);
     // Viewer cannot register children (403); cycle creation fails (400).
     expect(
       (
@@ -1200,6 +1246,7 @@ describe("Multiplayer Session Core (Milestone 2)", () => {
     // DeviceRoom isolation: viewer/driver blocked on owner's shared DeviceRoom (local share), owner allowed.
     const localDeviceId = newId("devhost");
     const localChatId = newId("localchat");
+    expect((await api("PUT", `/org/${orgId}/shares/${localChatId}`, ownerTok, { members: [{ userId: driverId }] })).status).toBe(200);
     expect(
       (
         await api("PUT", `/org/${orgId}/shares/${localChatId}`, ownerTok, {
@@ -1264,6 +1311,7 @@ describe("Multiplayer Session Core (Milestone 2)", () => {
 
     // 1. Victim owns a local share (peer is driver).
     const victimLocalChat = newId("vlocal");
+    expect((await api("PUT", `/org/${orgId}/shares/${victimLocalChat}`, victimTok, { members: [{ userId: peerId }] })).status).toBe(200);
     expect(
       (
         await api("PUT", `/org/${orgId}/shares/${victimLocalChat}`, victimTok, {
@@ -1276,6 +1324,7 @@ describe("Multiplayer Session Core (Milestone 2)", () => {
 
     // 2. Victim owns an org_cloud share (peer is driver) -> must remain unfrozen on revocation.
     const victimOrgCloudChat = newId("vorgcloud");
+    expect((await api("PUT", `/org/${orgId}/shares/${victimOrgCloudChat}`, victimTok, { members: [{ userId: peerId }] })).status).toBe(200);
     expect(
       (
         await api("PUT", `/org/${orgId}/shares/${victimOrgCloudChat}`, victimTok, {
@@ -1290,6 +1339,7 @@ describe("Multiplayer Session Core (Milestone 2)", () => {
     const peerDirectChat = newId("pdirect");
     const peerChildChat = newId("pchild");
     const wholeOrgChat = newId("wholeorg");
+    expect((await api("PUT", `/org/${orgId}/shares/${peerDirectChat}`, peerTok, { members: [{ userId: victimId }] })).status).toBe(200);
     expect(
       (
         await api("PUT", `/org/${orgId}/shares/${peerDirectChat}`, peerTok, {
@@ -1449,6 +1499,7 @@ describe("Wave 1 hardening: blob continuity lifecycle, hostKind, and monotonic a
 
     // 2. Share with peer as driver, upload while shared -> stored in shared keys with ownerUserId metadata.
     const sharePath = `/org/${org}/shares/${chat}`;
+    expect((await api("PUT", sharePath, ownerTok, { members: [{ userId: peer }] })).status).toBe(200);
     expect(
       (
         await api("PUT", sharePath, ownerTok, {
@@ -1630,7 +1681,13 @@ describe("Wave 1 hardening: blob continuity lifecycle, hostKind, and monotonic a
     const driverTok = `${driverId}@${orgId}`;
     const viewerTok = `${viewerId}@${orgId}`;
     const chatId = newId("chat_mentions");
+    const privateMention = await api("POST", `/chat2/${chatId}/mentions`, ownerTok, {
+      messageId: "private", mentions: [viewerId], bodyPreview: "private text"
+    });
+    expect(await privateMention.json()).toEqual({ ok: true, notified: 0 });
+    expect(await (await api("GET", `/org/${orgId}/notifications`, viewerTok)).json()).toMatchObject({ notifications: [] });
 
+    expect((await api("PUT", `/org/${orgId}/shares/${chatId}`, ownerTok, { members: [{ userId: driverId }] })).status).toBe(200);
     const createShare = await api("PUT", `/org/${orgId}/shares/${chatId}`, ownerTok, {
       hostKind: "local",
       hostDeviceId: "dev-owner",
@@ -1658,7 +1715,7 @@ describe("Wave 1 hardening: blob continuity lifecycle, hostKind, and monotonic a
       bodyPreview: "@owner @viewer please review"
     });
     expect(driverRes.status).toBe(200);
-    expect(await driverRes.json()).toMatchObject({ ok: true });
+    expect(await driverRes.json()).toMatchObject({ ok: true, notified: 2 });
 
     const ownerNotesRes = await api("GET", `/org/${orgId}/notifications`, ownerTok);
     expect(ownerNotesRes.status).toBe(200);

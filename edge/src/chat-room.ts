@@ -103,7 +103,6 @@ interface CallerAccess {
   isShared: boolean;
   orgId?: string;
   ownerUserId: string;
-  isOrgAdmin: boolean;
 }
 
 interface CommentRow {
@@ -139,7 +138,6 @@ interface SocketState {
   role?: ShareRole;
   frozen?: boolean;
   isShared?: boolean;
-  isOrgAdmin?: boolean;
   wsFeatureDriving?: boolean;
   presenceState?: PresenceState;
   presenceAt?: number;
@@ -229,6 +227,12 @@ export class ChatRoom implements DurableObject {
       return json({ ok: true });
     }
 
+    if (url.pathname === "/claim-owner" && request.method === "POST") {
+      if (owner && owner !== userId) return json({ error: "forbidden" }, 403);
+      if (!owner) setMeta(sql, "owner", userId);
+      return new Response(null, { status: 204 });
+    }
+
     if (url.pathname === "/acl-owner" && request.method === "GET") {
       return json({ owner: owner ?? null });
     }
@@ -285,7 +289,6 @@ export class ChatRoom implements DurableObject {
         role: access.role,
         frozen: access.frozen,
         isShared: access.isShared,
-        isOrgAdmin: access.isOrgAdmin,
         wsFeatureDriving: features.driving,
         ...(runner ? { runner } : {}),
         ...(access.orgId ? { orgId: access.orgId } : {})
@@ -484,7 +487,7 @@ export class ChatRoom implements DurableObject {
       if (url.searchParams.get("relay") !== "1" || url.searchParams.get("fallback") === "1") {
         this.noteLegacyRead(device);
         const orgId = request.headers.get(AUTH_ORG_HEADER);
-        if (orgId && this.relayEnabled() && this.relayDirty()) {
+        if (!readOnly && orgId && this.relayEnabled() && this.relayDirty()) {
           this.wakeAbsentHost({ userId, device, chatId: url.searchParams.get("chatId") ?? "", orgId });
         }
       } else {
@@ -1599,11 +1602,7 @@ export class ChatRoom implements DurableObject {
               frozen: detail.access.frozen,
               isShared: true,
               orgId: effectiveOrgId,
-              ownerUserId: detail.access.ownerUserId,
-              isOrgAdmin:
-                detail.access.hostKind === "org_cloud" &&
-                detail.access.role === "owner" &&
-                detail.access.ownerUserId !== userId
+              ownerUserId: detail.access.ownerUserId
             }
           };
         }
@@ -1611,6 +1610,9 @@ export class ChatRoom implements DurableObject {
           return { denied: json({ error: "forbidden" }, 403) };
         }
       }
+      // A cloud reservation or another first connection can win during ACL lookup.
+      const claimed = getMeta(sql, "owner");
+      if (claimed && claimed !== userId) return { denied: json({ error: "forbidden" }, 403) };
       setMeta(sql, "owner", userId);
       return {
         access: {
@@ -1618,8 +1620,7 @@ export class ChatRoom implements DurableObject {
           frozen: false,
           isShared: false,
           orgId: effectiveOrgId,
-          ownerUserId: userId,
-          isOrgAdmin: false
+          ownerUserId: userId
         }
       };
     }
@@ -1641,8 +1642,7 @@ export class ChatRoom implements DurableObject {
               frozen: detail.access.frozen,
               isShared: true,
               orgId: effectiveOrgId,
-              ownerUserId: detail.access.ownerUserId,
-              isOrgAdmin: false
+              ownerUserId: detail.access.ownerUserId
             }
           };
         }
@@ -1663,8 +1663,7 @@ export class ChatRoom implements DurableObject {
             frozen: aclState.frozen,
             isShared: true,
             orgId: effectiveOrgId,
-            ownerUserId: owner,
-            isOrgAdmin: false
+            ownerUserId: owner
           }
         };
       }
@@ -1674,8 +1673,7 @@ export class ChatRoom implements DurableObject {
           frozen: false,
           isShared: false,
           orgId: effectiveOrgId,
-          ownerUserId: owner,
-          isOrgAdmin: false
+          ownerUserId: owner
         }
       };
     }
@@ -1692,6 +1690,7 @@ export class ChatRoom implements DurableObject {
         return { denied: json({ error: "membership_revoked" }, 403) };
       }
       if (detail.access) {
+        if (detail.access.ownerUserId !== owner) return { denied: json({ error: "forbidden" }, 403) };
         this.cacheResolvedAcl(detail.access);
         return {
           access: {
@@ -1699,11 +1698,7 @@ export class ChatRoom implements DurableObject {
             frozen: detail.access.frozen,
             isShared: true,
             orgId: effectiveOrgId,
-            ownerUserId: detail.access.ownerUserId,
-            isOrgAdmin:
-              detail.access.hostKind === "org_cloud" &&
-              detail.access.role === "owner" &&
-              detail.access.ownerUserId !== userId
+            ownerUserId: detail.access.ownerUserId
           }
         };
       }
@@ -1724,15 +1719,14 @@ export class ChatRoom implements DurableObject {
       return { denied: json({ error: "forbidden" }, 403) };
     }
     const role: ShareRole =
-      memberRow?.role === "driver" || aclState.orgRole === "driver" ? "driver" : "viewer";
+      memberRow?.role ?? (aclState.orgRole === "driver" ? "driver" : "viewer");
     return {
       access: {
         role,
         frozen: aclState.frozen,
         isShared: true,
         orgId: effectiveOrgId,
-        ownerUserId: owner,
-        isOrgAdmin: false
+        ownerUserId: owner
       }
     };
   }
@@ -1777,7 +1771,7 @@ export class ChatRoom implements DurableObject {
 
     const sql = this.ctx.storage.sql;
     const owner = getMeta(sql, "owner");
-    if (owner && owner !== ownerUserId && hostKind !== "org_cloud") {
+    if (owner && owner !== ownerUserId) {
       return json({ error: "forbidden" }, 403);
     }
 
@@ -1800,7 +1794,7 @@ export class ChatRoom implements DurableObject {
     }
 
     this.ctx.storage.transactionSync(() => {
-      if (!owner || hostKind === "org_cloud") setMeta(sql, "owner", ownerUserId);
+      if (!owner) setMeta(sql, "owner", ownerUserId);
       if (chatId && !getMeta(sql, "chatId")) setMeta(sql, "chatId", chatId);
       setMeta(
         sql,
@@ -1853,12 +1847,10 @@ export class ChatRoom implements DurableObject {
       } else {
         if (sock.userId === ownerUserId) {
           nextRole = "owner";
-        } else if (hostKind === "org_cloud" && sock.isOrgAdmin) {
-          nextRole = "owner";
         } else {
           const mr = memberRoleMap.get(sock.userId);
           if (mr || orgRole !== "none") {
-            nextRole = mr === "driver" || orgRole === "driver" ? "driver" : "viewer";
+            nextRole = mr ?? (orgRole === "driver" ? "driver" : "viewer");
           }
         }
         nextFrozen = frozen;
@@ -2394,8 +2386,9 @@ export class ChatRoom implements DurableObject {
     const bodyPreview = typeof raw.bodyPreview === "string" ? raw.bodyPreview.slice(0, 200) : "";
     const actorUserId = request.headers.get(AUTH_USER_HEADER)!;
     const orgId = access.orgId ?? getMeta(this.ctx.storage.sql, "orgId") ?? undefined;
-    if (mentionsParsed.mentions.length > 0 && orgId && this.env.ORG_ROOMS) {
-      await callOrgRoom(
+    let notified = 0;
+    if (access.isShared && mentionsParsed.mentions.length > 0 && orgId && this.env.ORG_ROOMS) {
+      notified = await callOrgRoom(
         this.env,
         orgId,
         (room) =>
@@ -2409,7 +2402,7 @@ export class ChatRoom implements DurableObject {
         { safeToRetry: false }
       );
     }
-    return json({ ok: true, notified: mentionsParsed.mentions.length });
+    return json({ ok: true, notified });
   }
 
   private handleGetCommandAuthorHttp(commandId: string): Response {

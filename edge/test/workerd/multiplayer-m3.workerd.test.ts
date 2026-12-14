@@ -321,6 +321,7 @@ describe("Milestone 3 — Live Co-Driving, Tiered Host Boundaries & Session Prev
 
     // Shared chat setup.
     const chatId = newId("cmdchat");
+    expect((await api("PUT", `/org/${orgId}/shares/${chatId}`, ownerTok, { members: [{ userId: driverId }] })).status).toBe(200);
     expect(
       (
         await api("PUT", `/org/${orgId}/shares/${chatId}`, ownerTok, {
@@ -465,6 +466,7 @@ describe("Milestone 3 — Live Co-Driving, Tiered Host Boundaries & Session Prev
     const localChat = newId("localchat");
     const childChat = newId("childchat");
 
+    expect((await api("PUT", `/org/${orgId}/shares/${localChat}`, ownerTok, { members: [{ userId: driverId }] })).status).toBe(200);
     expect(
       (
         await api("PUT", `/org/${orgId}/shares/${localChat}`, ownerTok, {
@@ -694,6 +696,7 @@ describe("Milestone 3 — Live Co-Driving, Tiered Host Boundaries & Session Prev
     // Org Cloud share grants allowFileWrite: true & allowTerminal: true by default.
     const orgCloudDevice = newId("orgclouddev");
     const orgCloudChat = newId("orgcloudchat");
+    expect((await api("PUT", `/org/${orgId}/shares/${orgCloudChat}`, ownerTok, { hostKind: "org_cloud", members: [{ userId: driverId }] })).status).toBe(200);
     expect(
       (
         await api("PUT", `/org/${orgId}/shares/${orgCloudChat}`, ownerTok, {
@@ -764,6 +767,7 @@ describe("Milestone 3 — Live Co-Driving, Tiered Host Boundaries & Session Prev
 
     const chatId = newId("prevchat");
     const otherChatId = newId("otherchat");
+    expect((await api("PUT", `/org/${orgId}/shares/${chatId}`, ownerTok, { members: [{ userId: driverId }] })).status).toBe(200);
     expect(
       (
         await api("PUT", `/org/${orgId}/shares/${chatId}`, ownerTok, {
@@ -916,7 +920,7 @@ describe("Milestone 3 — Live Co-Driving, Tiered Host Boundaries & Session Prev
       (
         await api("PUT", `/org/${orgId}/shares/${chatId}`, ownerTok, {
           title: "Push Session",
-          members: [{ userId: peerId, role: "driver" }]
+          members: [{ userId: peerId, role: "viewer" }]
         })
       ).status
     ).toBe(200);
@@ -949,7 +953,7 @@ describe("Milestone 3 — Live Co-Driving, Tiered Host Boundaries & Session Prev
     const chatId2 = newId("pushchat2");
     const shareRes = await api("PUT", `/org/${orgId}/shares/${chatId2}`, ownerTok, {
       title: "Push Session 2",
-      members: [{ userId: peerId, role: "driver" }]
+      members: [{ userId: peerId, role: "viewer" }]
     });
     expect(shareRes.status).toBe(200);
 

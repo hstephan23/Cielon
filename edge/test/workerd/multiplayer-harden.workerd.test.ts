@@ -197,6 +197,7 @@ describe("Pre-M4 Hardening Pass", () => {
     const peerTok = bearerOf(peerId, orgId);
     const chatId = newId("cmt_harden");
 
+    expect((await api("PUT", `/org/${orgId}/shares/${chatId}`, ownerTok, { members: [{ userId: peerId }] })).status).toBe(200);
     expect(
       (
         await api("PUT", `/org/${orgId}/shares/${chatId}`, ownerTok, {
@@ -397,6 +398,7 @@ describe("Pre-M4 Hardening Pass", () => {
 
     // Shared chat presence replay test.
     const chatId = newId("pres_harden");
+    expect((await api("PUT", `/org/${orgId}/shares/${chatId}`, ownerTok, { members: [{ userId: driverId }] })).status).toBe(200);
     expect(
       (
         await api("PUT", `/org/${orgId}/shares/${chatId}`, ownerTok, {
@@ -548,6 +550,7 @@ describe("Pre-M4 Hardening Pass", () => {
     const chatId = newId("org_notif_chat");
 
     // 1. Offline share_invited created while userB is disconnected.
+    expect((await api("PUT", `/org/${orgId}/shares/${chatId}`, ownerTok, { members: [{ userId: userB }] })).status).toBe(200);
     expect(
       (
         await api("PUT", `/org/${orgId}/shares/${chatId}`, ownerTok, {
