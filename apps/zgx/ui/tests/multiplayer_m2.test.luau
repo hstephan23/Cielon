@@ -92,12 +92,17 @@ test("multiplayer-m2: Share popover configures org access, members, local safety
 	expect(has_call(app, "multiplayer.update_share:a1:none:lw=true")).to_be(true)
 
 	-- Grant org viewers access
+	expect(app:has("#share-org-driver")).to_be(false)
 	app:click("#share-org-viewer")
 	app:frames(15)
 	expect(has_call(app, "multiplayer.update_share:a1:viewer")).to_be(true)
 
-	-- Add Grace as Driver, then remove Grace
-	app:click("#share-add-driver-user_grace")
+	-- Invite Grace as a viewer, promote separately, then remove her
+	expect(app:has("#share-add-driver-user_grace")).to_be(false)
+	app:click("#share-add-viewer-user_grace")
+	app:frames(15)
+	expect(has_call(app, "multiplayer.add_member:a1:user_grace:viewer")).to_be(true)
+	app:click("#share-member-role-user_grace")
 	app:frames(15)
 	expect(has_call(app, "multiplayer.add_member:a1:user_grace:driver")).to_be(true)
 	expect(app:has("#share-member-user_grace")).to_be(true)
@@ -111,7 +116,7 @@ test("multiplayer-m2: Share popover configures org access, members, local safety
 	app:command("multiplayer_stub.policy_allow_org_no_local_drivers")
 	app:frames(15)
 	expect(app:tree("#share-org-driver")).to_contain("disabled")
-	expect(app:tree("#share-add-driver-user_grace")).to_contain("disabled")
+	expect(app:has("#share-add-driver-user_grace")).to_be(false)
 	expect(app:tree("#share-org-viewer")).never.to_contain("disabled")
 
 	-- Policy: disallow whole-org sharing -> disables Org Viewers and Org Drivers

@@ -241,7 +241,7 @@ describe("Org Cloud transfer resumability, needsAdmin freeze, and usage attribut
     await expect
       .poll(
         async () =>
-          ((await (await call("GET", `/cloud/org/${orgId}/sessions`, `Bearer ${member}@${orgId}`)).json()) as {
+          ((await (await call("GET", `/cloud/org/${orgId}/sessions`, `Bearer ${alice}@${orgId}`)).json()) as {
             sessions: { chatId: string; state: string; needsAdminTransfer?: boolean }[];
           }).sessions.find((s) => s.chatId === chatId),
         { timeout: 15_000, interval: 50 }
@@ -249,9 +249,9 @@ describe("Org Cloud transfer resumability, needsAdmin freeze, and usage attribut
       .toMatchObject({ state: "sleeping", needsAdminTransfer: true });
 
     // Wake, retry, and autoWake MUST fail gracefully while needsAdmin is set.
-    const wakeBlocked = await orgStub(orgId).orgWakeSession({ orgId, userId: newAdmin }, chatId, {});
+    const wakeBlocked = await orgStub(orgId).orgWakeSession({ orgId, userId: alice }, chatId, {});
     expect(wakeBlocked).toMatchObject({ ok: false, status: 409, error: "needs_admin" });
-    const retryBlocked = await orgStub(orgId).retrySession({ orgId, userId: newAdmin }, chatId, "https://edge.test");
+    const retryBlocked = await orgStub(orgId).retrySession({ orgId, userId: alice }, chatId, "https://edge.test");
     expect(retryBlocked).toMatchObject({ ok: false, status: 409, error: "needs_admin" });
     expect(await orgStub(orgId).autoWake({ orgId, userId: newAdmin }, deviceId, "https://edge.test")).toBe(false);
 
@@ -264,7 +264,7 @@ describe("Org Cloud transfer resumability, needsAdmin freeze, and usage attribut
     expect(wakeOk.ok).toBe(true);
   });
 
-  it("preserves createdByUserId history while attributing ongoing usage to active ownerUserId and enforcing spend limits consistently", async () => {
+  it("preserves createdByUserId history while attributing ongoing usage to the creator and enforcing spend limits consistently", async () => {
     const orgId = newId("org_usage");
     const alice = newId("user_alice");
     const bob = newId("user_bob");
@@ -383,7 +383,7 @@ describe("Org Cloud transfer resumability, needsAdmin freeze, and usage attribut
       await acct.saveSession(s);
     });
 
-    // Check createdByUserId preserved as alice while usage splits cleanly:
+    // Check createdByUserId preserved as alice after the ownership transfer:
     const sessionsRes = await orgStub(orgId).listSessions({ orgId, userId: bob });
     expect(sessionsRes.ok).toBe(true);
     if (sessionsRes.ok) {
@@ -395,14 +395,12 @@ describe("Org Cloud transfer resumability, needsAdmin freeze, and usage attribut
     if (usageRes.ok) {
       const aliceEntry = usageRes.value.members.find((m) => m.userId === alice)!;
       const bobEntry = usageRes.value.members.find((m) => m.userId === bob)!;
-      // Alice kept pre-reassignment usage: yesterday (2? or same-month 2) + today baseline (2).
-      // Bob receives ONLY post-reassignment delta today (+3 credits) + live awake session (2 credits) = 5 credits!
-      const expectedAliceBefore = today.slice(0, 7) === yesterday.slice(0, 7) ? 4 : 2;
-      expect(aliceEntry.credits).toBe(expectedAliceBefore);
-      expect(bobEntry.credits).toBeGreaterThanOrEqual(5);
+      const priorCredits = today.slice(0, 7) === yesterday.slice(0, 7) ? 4 : 2;
+      expect(aliceEntry.credits).toBeGreaterThanOrEqual(priorCredits + 5);
+      expect(bobEntry.credits).toBe(0);
     }
 
-    // Set Bob's cap to 3 (below Bob's 5 ongoing credits) -> sleeping session cannot wake via orgWakeSession, wakeSession, orgRetrySession, retrySession, or autoWake!
+    // Every wake path must enforce the original creator's cap even after transfer.
     await runInDurableObject(orgStub(orgId), async (instance) => {
       const acct = instance as unknown as OrgCloudAccount & {
         sessions: Map<string, SessionRecord>;
@@ -413,9 +411,8 @@ describe("Org Cloud transfer resumability, needsAdmin freeze, and usage attribut
       s.awakeSince = undefined;
       await acct.saveSession(s);
     });
-    await orgStub(orgId).setMemberCap({ orgId, userId: bob }, bob, 3, null, month, [alice, bob], now);
+    await orgStub(orgId).setMemberCap({ orgId, userId: bob }, alice, 3, null, month, [alice, bob], now);
 
-    // Note: even after sleeping, bob has 3 credits from today's post-reassignment metered usage, hitting cap 3!
     expect(await orgStub(orgId).orgWakeSession({ orgId, userId: bob }, chatId, {})).toMatchObject({
       ok: false,
       status: 402,

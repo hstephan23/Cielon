@@ -163,7 +163,7 @@ function M.View(): Node
 		end
 		local s = share:get()
 		if s then
-			return s.role == "owner" or settings_store.admin:get() == true
+			return s.role == "owner"
 		end
 		if not features:get().multiplayer then
 			return false
@@ -514,26 +514,19 @@ function M.View(): Node
 			local uid = multiplayer.member_user_id(candidate, my_id) or ""
 			local who = multiplayer.resolve_member(uid, settings_store.members:get(), me)
 
-			local function grant_member(role: multiplayer.MemberRole)
+			local function invite_viewer()
 				local id = chat_id:peek()
-				local f_now = settings_store.features:peek()
-				local _, local_drivers_now = policy_flags()
-				if
-					not id
-					or uid == ""
-					or not f_now.multiplayer
-					or (role == "driver" and (not f_now.driving or (resolved_host_kind() == "local" and not local_drivers_now)))
-				then
+				if not id or uid == "" or not settings_store.features:peek().multiplayer then
 					return
 				end
 				if multiplayer.peek_share_for(id) == nil then
-					run_update({ org_role = "none", members = { { user_id = uid, role = role } } })
+					run_update({ org_role = "none", members = { { user_id = uid, role = "viewer" } } })
 					return
 				end
 				local req_org = auth_org_peek()
 				local req_chat = id
 				notice:set(nil)
-				multiplayer.add_member(id, uid, role):after(function()
+				multiplayer.add_member(id, uid, "viewer"):after(function()
 					if not same_scope(req_org, req_chat) then
 						return
 					end
@@ -569,26 +562,9 @@ function M.View(): Node
 					id = `share-add-viewer-{uid}`,
 					size = "xs",
 					tone = "secondary",
-					on_click = function()
-						grant_member("viewer")
-					end,
-					locale.t("multiplayer.role.viewer"),
+					on_click = invite_viewer,
+					locale.t("multiplayer.share.invite_viewer"),
 				},
-				ui.show(function(): boolean
-					return features:get().driving
-				end, ds.Button {
-					id = `share-add-driver-{uid}`,
-					size = "xs",
-					tone = "secondary",
-					disabled = function(): boolean
-						local _, local_drivers_now = policy_flags()
-						return resolved_host_kind() == "local" and not local_drivers_now
-					end,
-					on_click = function()
-						grant_member("driver")
-					end,
-					locale.t("multiplayer.role.driver"),
-				}),
 			}
 		end
 
@@ -694,7 +670,7 @@ function M.View(): Node
 							viewer_desc,
 							viewer_disabled
 						))
-						if f.driving then
+						if f.driving and cur_org_role ~= "none" then
 							table.insert(rows, org_row(
 								"share-org-driver",
 								"driver",
@@ -732,6 +708,12 @@ function M.View(): Node
 				return #current_members:get() > 0 or #addable_members:get() > 0
 			end, Menu.Group {
 				heading = locale.t("multiplayer.share.people_heading"),
+				ui.text {
+					locale.t("multiplayer.share.access_hint"),
+					w_full = true,
+					text_size = "$font.size.xs",
+					color = "$text.secondary",
+				},
 				ui.each(current_members, member_row, {
 					key = function(m: multiplayer.ShareMember): string
 						local _, local_drivers = policy_flags()

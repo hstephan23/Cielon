@@ -141,14 +141,6 @@ export class OrgCloudAccount extends CloudAccountBase {
       updated_by TEXT NOT NULL,
       updated_at INTEGER NOT NULL
     )`);
-    sql.exec(`CREATE TABLE IF NOT EXISTS session_reassignments (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      chat_id TEXT NOT NULL,
-      from_user_id TEXT NOT NULL,
-      to_user_id TEXT NOT NULL,
-      reassigned_at INTEGER NOT NULL,
-      baseline_json TEXT NOT NULL
-    )`);
     sql.exec(`CREATE TABLE IF NOT EXISTS org_cloud_meta (
       key TEXT PRIMARY KEY,
       value TEXT NOT NULL
@@ -174,14 +166,14 @@ export class OrgCloudAccount extends CloudAccountBase {
   }
 
   protected override onSandboxRecorded(s: SessionRecord, provider: string, sandboxId: string, createdAt: number): void {
-    const activeOwner = s.ownerUserId ?? s.createdByUserId ?? ORG_CLOUD_USER_ID;
+    const creator = s.createdByUserId ?? s.ownerUserId ?? ORG_CLOUD_USER_ID;
     this.sql().exec(
       `INSERT OR IGNORE INTO member_sandboxes (provider, sandbox_id, chat_id, created_by_user_id, created_at)
        VALUES (?, ?, ?, ?, ?)`,
       provider,
       sandboxId,
       s.chatId,
-      activeOwner,
+      creator,
       createdAt
     );
   }
@@ -271,26 +263,48 @@ export class OrgCloudAccount extends CloudAccountBase {
       return orgFail(
         402,
         "member_spend_cap_exceeded",
-        `Your monthly organization Cloud spend cap (${cap.cap} credits) has been reached.`
+        `The thread creator’s monthly organization Cloud spend cap (${cap.cap} credits) has been reached.`
       );
     }
     return undefined;
   }
 
-  private checkSessionSpendLimits(caller: CloudCaller, s: SessionRecord, orgCap: number | null, now = Date.now()): CloudResult<never> | undefined {
-    if (caller.userId && caller.userId !== ORG_CLOUD_USER_ID) {
-      const callerBlocked = this.enforceSpendLimits(caller.userId, orgCap, now);
-      if (callerBlocked) return callerBlocked;
-    }
-    const owner = this.sessionUserId(s);
-    if (owner && owner !== caller.userId && owner !== ORG_CLOUD_USER_ID) {
-      const ownerBlocked = this.enforceSpendLimits(owner, orgCap, now);
-      if (ownerBlocked) return ownerBlocked;
-    }
-    if ((!caller.userId || caller.userId === ORG_CLOUD_USER_ID) && (!owner || owner === ORG_CLOUD_USER_ID)) {
-      if (this.balance(now) <= 0) return this.outOfCredits();
-    }
-    return undefined;
+  // Custody can transfer, but spending stays with the original thread creator.
+  private checkSessionSpendLimits(s: SessionRecord, orgCap: number | null): CloudResult<never> | undefined {
+    const creator = s.createdByUserId ?? s.ownerUserId;
+    if (!creator || creator === ORG_CLOUD_USER_ID) return orgFail(403, "forbidden", "Missing session creator.");
+    return this.enforceSpendLimits(creator, orgCap);
+  }
+
+  sessionOwner(chatId: string): string | undefined {
+    const s = this.sessions.get(chatId);
+    return s ? this.sessionUserId(s) : undefined;
+  }
+
+  // Shared chats are discovered through OrgRoom. The machine inventory is private.
+  override listSessions(caller: CloudCaller): CloudResult<{ sessions: CloudSessionView[] }> {
+    const result = super.listSessions(caller);
+    if (!result.ok) return result;
+    const sessions = result.value.sessions.filter((s) => !("ok" in this.session(caller, s.chatId)));
+    return { ok: true, value: { sessions } };
+  }
+
+  protected override session(caller: CloudCaller, chatId: string): SessionRecord | CloudResult<never> {
+    const s = super.session(caller, chatId);
+    if ("ok" in s || caller.deviceId !== undefined || this.sessionUserId(s) === caller.userId) return s;
+    return orgFail(403, "forbidden", "Only the owner can manage this session.");
+  }
+
+  private async canWake(caller: CloudCaller, s: SessionRecord): Promise<boolean> {
+    if (this.sessionUserId(s) === caller.userId) return true;
+    if (caller.deviceId !== undefined || !this.env.ORG_ROOMS) return false;
+    const grant = await callOrgRoom(
+      this.env,
+      caller.orgId,
+      (room) => room.resolveDeviceAccess(s.deviceId, caller.userId, s.chatId),
+      { safeToRetry: true }
+    );
+    return grant?.role === "driver" && grant.hostKind === "org_cloud";
   }
 
   private needsAdminError(): CloudResult<never> {
@@ -316,8 +330,7 @@ export class OrgCloudAccount extends CloudAccountBase {
   ): Promise<CloudResult<CloudSessionView>> {
     const off = this.accountOf(caller);
     if (off) return off;
-    const existing = this.sessions.get(chatId);
-    if (existing) return this.okSession(existing);
+    if (this.sessions.has(chatId)) return this.existingSession(caller, chatId);
     const orgCap = await this.resolveCurrentOrgCap(options.orgCap);
     const blocked = this.enforceSpendLimits(caller.userId, orgCap);
     if (blocked) return blocked;
@@ -346,7 +359,7 @@ export class OrgCloudAccount extends CloudAccountBase {
     if (off) return off;
     if (!this.sessions.has(chatId)) {
       const parent = this.sessions.get(parentChatId);
-      const owner = parent ? this.sessionUserId(parent) : caller.userId;
+      const owner = parent?.createdByUserId ?? parent?.ownerUserId ?? caller.userId;
       const orgCap = await this.resolveCurrentOrgCap();
       if (owner && owner !== ORG_CLOUD_USER_ID) {
         const blocked = this.enforceSpendLimits(owner, orgCap);
@@ -363,12 +376,19 @@ export class OrgCloudAccount extends CloudAccountBase {
     chatId: string,
     options: { readonly machine?: SandboxMachine; readonly wake?: boolean; readonly orgCap?: number | null } = {}
   ): Promise<CloudResult<CloudSessionView>> {
-    const s = this.session(caller, chatId);
+    const s = super.session(caller, chatId);
     if ("ok" in s) return s;
     const orgCap = await this.resolveCurrentOrgCap(options.orgCap);
+    if (caller.deviceId === undefined && this.sessionUserId(s) !== caller.userId) {
+      if (options.machine !== undefined || options.wake === false || !(await this.canWake(caller, s))) {
+        return orgFail(403, "forbidden", "Driver access required to wake this session.");
+      }
+      // A driver can resume the owner's existing machine, never resize or take ownership.
+      caller = { ...caller, userId: this.sessionUserId(s) };
+    }
     if (options.wake !== false && !s.pendingDelete && s.state !== "deleting") {
       if (s.pendingTransfer?.needsAdmin) return this.needsAdminError();
-      const blocked = this.checkSessionSpendLimits(caller, s, orgCap);
+      const blocked = this.checkSessionSpendLimits(s, orgCap);
       if (blocked) return blocked;
     }
     return super.wakeSession(caller, chatId, {
@@ -387,7 +407,7 @@ export class OrgCloudAccount extends CloudAccountBase {
     if (options.wake !== false && !s.pendingDelete && s.state !== "deleting") {
       if (s.pendingTransfer?.needsAdmin) return this.needsAdminError();
       const orgCap = await this.resolveCurrentOrgCap();
-      const blocked = this.checkSessionSpendLimits(caller, s, orgCap);
+      const blocked = this.checkSessionSpendLimits(s, orgCap);
       if (blocked) return blocked;
     }
     return super.wakeSession(caller, chatId, options);
@@ -404,7 +424,7 @@ export class OrgCloudAccount extends CloudAccountBase {
     const orgCap = await this.resolveCurrentOrgCap(options.orgCap);
     if (!s.pendingDelete && s.state !== "deleting") {
       if (s.pendingTransfer?.needsAdmin) return this.needsAdminError();
-      const blocked = this.checkSessionSpendLimits(caller, s, orgCap);
+      const blocked = this.checkSessionSpendLimits(s, orgCap);
       if (blocked) return blocked;
     }
     return super.retrySession(caller, chatId, edgeUrl, options.machine);
@@ -421,7 +441,7 @@ export class OrgCloudAccount extends CloudAccountBase {
     if (!s.pendingDelete && s.state !== "deleting") {
       if (s.pendingTransfer?.needsAdmin) return this.needsAdminError();
       const orgCap = await this.resolveCurrentOrgCap();
-      const blocked = this.checkSessionSpendLimits(caller, s, orgCap);
+      const blocked = this.checkSessionSpendLimits(s, orgCap);
       if (blocked) return blocked;
     }
     return super.retrySession(caller, chatId, edgeUrl, machine);
@@ -431,25 +451,18 @@ export class OrgCloudAccount extends CloudAccountBase {
     const chatId = this.byDevice.get(deviceId);
     const s = chatId ? this.sessions.get(chatId) : undefined;
     if (!s || !this.matches(caller) || s.pendingDelete || s.state === "deleting") return false;
-    if (s.pendingTransfer?.needsAdmin) return false;
+    if (s.pendingTransfer?.needsAdmin || !(await this.canWake(caller, s))) return false;
     const orgCap = await this.resolveCurrentOrgCap();
-    if (this.checkSessionSpendLimits(caller, s, orgCap)) return false;
+    if (this.checkSessionSpendLimits(s, orgCap)) return false;
     return super.autoWake(caller, deviceId, edgeUrl);
   }
 
   async orgDeleteSession(
     caller: CloudCaller,
-    chatId: string,
-    options: { readonly isAdmin?: boolean } = {}
+    chatId: string
   ): Promise<CloudResult<CloudSessionView>> {
     const s = this.session(caller, chatId);
     if ("ok" in s) return s;
-    if (caller.deviceId === undefined) {
-      const owner = s.createdByUserId ?? s.ownerUserId;
-      if (options.isAdmin !== true && owner !== caller.userId) {
-        return orgFail(403, "forbidden", "Only the session creator or an organization admin can delete this session.");
-      }
-    }
     return this.beginDelete(caller, s);
   }
 
@@ -515,30 +528,6 @@ export class OrgCloudAccount extends CloudAccountBase {
     }
     const ids = memberIds.includes(targetUserId) ? memberIds : [...memberIds, targetUserId];
     return { ok: true, value: this.computeMemberUsage(month, orgCap, ids, now) };
-  }
-
-  private recordOwnerTransition(s: SessionRecord, fromUserId: string, toUserId: string, now: number): void {
-    const sql = this.sql();
-    const sandboxes = new Set(
-      listSandboxes(sql)
-        .filter((sb) => sb.chatId === s.chatId)
-        .map((sb) => `${sb.provider}/${sb.sandboxId}`)
-    );
-    const baseline: Record<string, { seconds: number; dollars: number }> = {};
-    for (const row of listUsage(sql)) {
-      const sbKey = `${row.provider}/${row.sandboxId}`;
-      if (!sandboxes.has(sbKey)) continue;
-      baseline[`${row.day}\u0000${sbKey}`] = { seconds: row.seconds, dollars: row.dollars };
-    }
-    sql.exec(
-      `INSERT INTO session_reassignments (chat_id, from_user_id, to_user_id, reassigned_at, baseline_json)
-       VALUES (?, ?, ?, ?, ?)`,
-      s.chatId,
-      fromUserId,
-      toUserId,
-      now,
-      JSON.stringify(baseline)
-    );
   }
 
   private async postTransferOwner(
@@ -674,7 +663,6 @@ export class OrgCloudAccount extends CloudAccountBase {
       typeof newOwnerUserId === "string" && newOwnerUserId.length > 0 && newOwnerUserId !== oldUserId
         ? newOwnerUserId
         : null;
-    const now = Date.now();
     const chatIds: string[] = [];
     const deviceIds: string[] = [];
     let reassigned = 0;
@@ -726,7 +714,6 @@ export class OrgCloudAccount extends CloudAccountBase {
             needsAdmin: false
           };
       if (priorOwner !== targetAdmin) {
-        this.recordOwnerTransition(s, priorOwner, targetAdmin, now);
         s.ownerUserId = targetAdmin;
       }
       s.pendingTransfer = nextTransfer;
@@ -786,41 +773,7 @@ export class OrgCloudAccount extends CloudAccountBase {
       }
     }
 
-    interface ReassignmentSplit {
-      readonly fromUserId: string;
-      readonly toUserId: string;
-      readonly reassignedDay: string;
-      readonly baseline: Record<string, { readonly seconds: number; readonly dollars: number }>;
-    }
-    const reassignmentsByChat = new Map<string, ReassignmentSplit[]>();
-    for (const row of sql.exec<{
-      chat_id: string;
-      from_user_id: string;
-      to_user_id: string;
-      reassigned_at: number;
-      baseline_json: string;
-    }>(
-      "SELECT chat_id, from_user_id, to_user_id, reassigned_at, baseline_json FROM session_reassignments ORDER BY id ASC"
-    )) {
-      let parsedBaseline: Record<string, { seconds: number; dollars: number }> = {};
-      try {
-        const parsed = JSON.parse(row.baseline_json) as unknown;
-        if (typeof parsed === "object" && parsed !== null) {
-          parsedBaseline = parsed as Record<string, { seconds: number; dollars: number }>;
-        }
-      } catch {
-      }
-      const list = reassignmentsByChat.get(row.chat_id) ?? [];
-      list.push({
-        fromUserId: row.from_user_id,
-        toUserId: row.to_user_id,
-        reassignedDay: dayOf(row.reassigned_at),
-        baseline: parsedBaseline
-      });
-      reassignmentsByChat.set(row.chat_id, list);
-    }
-
-    const sandboxOwner = new Map<string, string>();
+    const sandboxCreator = new Map<string, string>();
     const sandboxChat = new Map<string, string>();
     const sandboxes = listSandboxes(sql);
     const sandboxSizes = new Map<string, string>();
@@ -830,16 +783,16 @@ export class OrgCloudAccount extends CloudAccountBase {
       if (sb.chatId) {
         sandboxChat.set(key, sb.chatId);
         const session = this.sessions.get(sb.chatId);
-        const owner = session?.ownerUserId ?? session?.createdByUserId ?? sessionCreator.get(sb.chatId);
-        if (owner) sandboxOwner.set(key, owner);
+        const owner = sessionCreator.get(sb.chatId) ?? session?.createdByUserId ?? session?.ownerUserId;
+        if (owner) sandboxCreator.set(key, owner);
       }
     }
     for (const row of sql.exec<{ provider: string; sandbox_id: string; chat_id: string | null; created_by_user_id: string }>(
       "SELECT provider, sandbox_id, chat_id, created_by_user_id FROM member_sandboxes"
     )) {
       const key = `${row.provider}/${row.sandbox_id}`;
-      if (!sandboxOwner.has(key)) {
-        sandboxOwner.set(key, row.created_by_user_id);
+      if (!sandboxCreator.has(key)) {
+        sandboxCreator.set(key, (row.chat_id && sessionCreator.get(row.chat_id)) || row.created_by_user_id);
       }
       if (row.chat_id) sandboxChat.set(key, row.chat_id);
     }
@@ -875,60 +828,8 @@ export class OrgCloudAccount extends CloudAccountBase {
       totalCredits += rowCredits;
       const key = `${row.provider}/${row.sandboxId}`;
       const chatId = sandboxChat.get(key);
-      const fallbackOwner = sandboxOwner.get(key);
-      const splits = chatId ? reassignmentsByChat.get(chatId) : undefined;
-      if (!splits || splits.length === 0) {
-        if (fallbackOwner) {
-          attributeRow(fallbackOwner, chatId, row.seconds, row.dollars, perCredit);
-        }
-        continue;
-      }
-
-      const usageKey = `${row.day}\u0000${key}`;
-      let prevSec = 0;
-      let prevUsd = 0;
-      let resolvedOwner = splits[splits.length - 1]!.toUserId;
-      let assignedAllBefore = false;
-      for (const split of splits) {
-        if (row.day < split.reassignedDay) {
-          attributeRow(
-            split.fromUserId,
-            chatId,
-            Math.max(0, row.seconds - prevSec),
-            Math.max(0, row.dollars - prevUsd),
-            perCredit
-          );
-          assignedAllBefore = true;
-          break;
-        }
-        if (row.day === split.reassignedDay) {
-          const base = split.baseline[usageKey];
-          const baseSec = Math.min(row.seconds, base?.seconds ?? 0);
-          const baseUsd = Math.min(row.dollars, base?.dollars ?? 0);
-          attributeRow(
-            split.fromUserId,
-            chatId,
-            Math.max(0, baseSec - prevSec),
-            Math.max(0, baseUsd - prevUsd),
-            perCredit
-          );
-          prevSec = Math.max(prevSec, baseSec);
-          prevUsd = Math.max(prevUsd, baseUsd);
-        }
-        resolvedOwner = split.toUserId;
-      }
-      if (!assignedAllBefore) {
-        const activeOwner = (chatId ? this.sessions.get(chatId)?.ownerUserId : undefined) ?? resolvedOwner ?? fallbackOwner;
-        if (activeOwner) {
-          attributeRow(
-            activeOwner,
-            chatId,
-            Math.max(0, row.seconds - prevSec),
-            Math.max(0, row.dollars - prevUsd),
-            perCredit
-          );
-        }
-      }
+      const creator = sandboxCreator.get(key);
+      if (creator) attributeRow(creator, chatId, row.seconds, row.dollars, perCredit);
     }
 
     for (const s of this.sessions.values()) {
@@ -939,7 +840,7 @@ export class OrgCloudAccount extends CloudAccountBase {
       const type = s.machine ?? (s.sandboxId ? sandboxSizes.get(s.sandboxId) : this.acct.machine);
       const liveCredits = unmeteredCredits(since, until, sizeMultiplier(type), rate);
       totalCredits += liveCredits;
-      const owner = s.ownerUserId ?? s.createdByUserId;
+      const owner = s.createdByUserId ?? s.ownerUserId;
       if (owner) {
         const acc = ensure(owner);
         acc.credits += liveCredits;

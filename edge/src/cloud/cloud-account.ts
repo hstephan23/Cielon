@@ -1034,6 +1034,11 @@ export abstract class CloudAccountBase extends DurableObject<Env> {
     return { ok: true, value: { sessions } };
   }
 
+  protected existingSession(caller: CloudCaller, chatId: string): CloudResult<CloudSessionView> {
+    const session = this.session(caller, chatId);
+    return "ok" in session ? session : this.okSession(session);
+  }
+
   async createSession(
     caller: CloudCaller,
     chatId: string,
@@ -1053,7 +1058,7 @@ export abstract class CloudAccountBase extends DurableObject<Env> {
     if (!ID_RE.test(spaceId)) return fail(400, "bad_request", "Malformed spaceId.");
     if (baseBranch !== undefined && !isBranch(baseBranch)) return fail(400, "bad_request", "Malformed branch.");
     const existing = this.sessions.get(chatId);
-    if (existing) return this.okSession(existing);
+    if (existing) return this.existingSession(caller, chatId);
     if (this.balance() <= 0) return this.outOfCredits();
     const live = [...this.sessions.values()].filter((x) => x.state !== "deleting").length;
     if (live >= this.maxSessions()) {
@@ -1079,7 +1084,17 @@ export abstract class CloudAccountBase extends DurableObject<Env> {
       return fail(503, "unavailable", "Cloud is not available on this server.");
     }
     if (!(await this.makeRoomFor(chatId))) return this.tooManyAwake();
-    if (this.sessions.has(chatId)) return this.okSession(this.sessions.get(chatId)!);
+    if (this.cloudScope() === "org") {
+      // Reserve the thread before returning the machine or starting the runner.
+      const owner = parentChatId ? this.sessionUserId(this.sessions.get(parentChatId)) : caller.userId;
+      const room = this.env.CHAT_ROOMS.get(this.env.CHAT_ROOMS.idFromName(`chat2/${chatId}`));
+      const claim = await room.fetch("https://chat/claim-owner", {
+        method: "POST",
+        headers: { [AUTH_USER_HEADER]: owner }
+      });
+      if (!claim.ok) return fail(claim.status, "forbidden", "Could not claim this thread.");
+    }
+    if (this.sessions.has(chatId)) return this.existingSession(caller, chatId);
     const now = Date.now();
     const s: SessionRecord = {
       chatId,

@@ -302,6 +302,7 @@ describe("staged rollout feature flags and non-destructive enforcement", () => {
     const hostDev = `laptop_${crypto.randomUUID().slice(0, 8)}`;
 
     // Seed driver share while enabled, and keep an open driver WS across toggle off.
+    expect((await callWithEnv({}, "PUT", `/org/${orgId}/shares/${chatId}`, ownerTok, { members: [{ userId: driver }] })).status).toBe(200);
     expect(
       (
         await callWithEnv({}, "PUT", `/org/${orgId}/shares/${chatId}`, ownerTok, {

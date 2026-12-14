@@ -214,6 +214,11 @@ describe("paired-device routing matrix and org-scoped wakes", () => {
 
     // Case C: peerGrant WS routes peer to d3/orgId/device when d2 is unowned and d3 is owned by share owner.
     const shareChat = `chat_peer_${crypto.randomUUID().slice(0, 8)}`;
+    expect((await SELF.fetch(`https://edge.test/org/${orgId}/shares/${shareChat}`, {
+      method: "PUT",
+      headers: { authorization: `Bearer ${alice}@${orgId}`, "content-type": "application/json" },
+      body: JSON.stringify({ members: [{ userId: bob }] })
+    })).status).toBe(200);
     const sharePut = await SELF.fetch(`https://edge.test/org/${orgId}/shares/${shareChat}`, {
       method: "PUT",
       headers: { authorization: `Bearer ${alice}@${orgId}`, "content-type": "application/json" },

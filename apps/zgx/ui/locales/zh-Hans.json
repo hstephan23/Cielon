@@ -4588,6 +4588,8 @@
       "org_driver": "全组织可操作",
       "org_driver_desc": "组织内所有成员均可发送消息",
       "people_heading": "特定成员",
+      "invite_viewer": "邀请为查看者",
+      "access_hint": "查看者可阅读和评论。驾驶者发起的对话计入会话创建者的用量。",
       "make_viewer": "查看者",
       "make_driver": "驾驶者",
       "remove_member": "移除成员",

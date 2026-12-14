@@ -4588,6 +4588,8 @@
       "org_driver": "Org Drivers",
       "org_driver_desc": "Anyone in the organization can send turns",
       "people_heading": "Specific people",
+      "invite_viewer": "Invite as Viewer",
+      "access_hint": "Viewers can read and comment. Driver turns count toward the thread creator’s usage.",
       "make_viewer": "Viewer",
       "make_driver": "Driver",
       "remove_member": "Remove member",

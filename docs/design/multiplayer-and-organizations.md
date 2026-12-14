@@ -26,8 +26,8 @@ This document specifies how to add **multi-org switching**, **opt-in multiplayer
 1. **Opt-in multiplayer + private-by-default personal workspaces:** Each member's local devices, folders, and personal sessions stay completely private by default. Nothing leaves a user's workspace until they explicitly share a session (or launch one in Org Cloud and share it).
 2. **Scoped organization and session roles:**
    - **Organization roles** stay aligned with WorkOS: `admin` (org settings, policies, invites, Org Cloud billing, Org Vault, Org Catalog, member removal) and `member` (participate in org, create/share sessions, use Org Cloud and catalog).
-   - **Session roles** are per-share: `owner` (creator / org-admin custodian for Org Cloud), `driver` (active participant), and `viewer` (read-only observer + human-only comments).
-3. **Explicit intra-org sharing scopes:** Sessions can be shared with **specific org members** and/or **the whole org** (at `viewer` or `driver` level). Org admins can disable whole-org sharing or local-host `driver` sharing via org policy. Public / unauthenticated external links are **out of scope for v1**.
+   - **Session roles** are per-share: `owner` (creator or designated successor after offboarding), `driver` (active participant), and `viewer` (read-only observer + human-only comments).
+3. **Explicit intra-org sharing scopes:** Sessions start private, including from org admins. The owner can invite **specific org members** or **the whole org** as viewers. Driver access requires a separate promotion. A direct viewer grant takes precedence over a broader org grant. Org admins can disable whole-org sharing or local-host `driver` sharing via org policy. Public / unauthenticated external links are **out of scope for v1**.
 4. **Separate Personal Cloud vs. Org Cloud accounts:** Existing personal `CloudAccount` subscriptions, credit balances, and sandboxes (`cloud1/{orgId}/{userId}`) remain untouched. Organizations gain a parallel `OrgCloudAccount` (`org-cloud1/{orgId}`) so teams pool billing, credits, and org-owned sandboxes while individuals can still run personal Cloud sessions.
 5. **Tiered host security boundary:** Both **local machines** and **Cloud sandboxes** support multiplayer, with explicit separation of privileges:
    - `viewer` never dials `DeviceRoom` (gets transcript, diff sidecars, attachments, comments, presence, and read-only session previews).
@@ -303,7 +303,7 @@ Any `viewer` or `driver` can fork a shared session onto their own local space or
 Personal Cloud (`cloud1/{orgId}/{userId}`) remains unchanged for individual subscriptions and credits. Organizations add `OrgCloudAccount` (`org-cloud1/{orgId}`):
 
 - **Billing & Credits:** Org-level Stripe customer/subscription (`PLANS` + `CREDIT_PACK` in `edge/src/cloud/stripe.ts`), org credit ledger, and hourly reconciliation (`edge/src/cloud/billing.ts` / `CloudIndex`).
-- **Member Attribution & Caps:** `OrgCloudAccount` tracks `created_by_user_id` on every sandbox and aggregates usage per member per billing period. Admins can set `orgCloudMemberMonthlyCreditCap` in `OrgRoom` policy; creation/wake checks remaining org balance and the caller's monthly cap.
+- **Member Attribution & Caps:** `OrgCloudAccount` tracks `created_by_user_id` on every sandbox and aggregates usage per member per billing period. Admins can set `orgCloudMemberMonthlyCreditCap` in `OrgRoom` policy; creation, wake and retry check the org balance and the original creator’s monthly cap. Driver turns run on the same host. Command authorship identifies the sender and never changes usage attribution. Child sessions inherit the creator. A private fork starts a new thread under the person who forked it.
 - **Sandbox Ownership:** Sandboxes minted under `OrgCloudAccount` use `org-cloud-{uuid}` device IDs, enroll against `OrgCloudAccount` / Org Vault, and belong to the organization (`host_kind = "org_cloud"`), surviving member departures.
 - **Composer Device Picker:** When signed into an org, the composer lists:
   1. Personal local devices
@@ -349,7 +349,7 @@ Personal Cloud (`cloud1/{orgId}/{userId}`) remains unchanged for individual subs
 Triggered by `DELETE /auth/orgs/:orgId/members/:id`, `POST /auth/orgs/:orgId/leave`, WorkOS `organization_membership.deleted` webhook (`edge/src/user-directory.ts`), or account self-deletion (`deleteMe`):
 
 1. **Revoke & Evict:** `OrgRoom` records `revocations[userId]` (incrementing epoch), clears `share_members` entries for `userId`, revokes any `vault-org-devices` leases for `userId`, and pushes immediate `4403 "membership_revoked"` socket closures across `OrgRoom`, all active org `ChatRoom`s, org `DeviceRoom`s (`d3/{orgId}/...`), and session `PreviewRoom`s.
-2. **Org Cloud Sessions:** Any shared session owned by the departed user with `host_kind == "org_cloud"` transfers ownership (`owner_user_id`) to org `admin`s (`owner` role resolved to current org admins), keeping the sandbox and history intact for the team.
+2. **Org Cloud Sessions:** Any shared session owned by the departed user with `host_kind == "org_cloud"` transfers ownership (`owner_user_id`) to a designated admin. This transfers custody only. Metered and live usage continue to count toward the original creator’s cap.
 3. **Personal-Host Sessions:** Any shared session owned by the departed user with `host_kind == "local"` or `"personal_cloud"` has `frozen` set to `1` (`true`) in `OrgRoom` and `ChatRoom`. Remaining teammates keep read-only access to the historical transcript/diffs (and can **Fork** it to their own device or Org Cloud), or org admins can archive/unshare it.
 
 ---
