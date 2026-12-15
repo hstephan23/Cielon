@@ -71,6 +71,8 @@ export type Props = {
 	value: State<string>,
 	placeholder: (string | Message)?,
 	send_with: (() -> string)?,
+	send_while_running: (() -> string)?,
+	allow_running_send: (() -> boolean)?,
 	keep: string?,
 	expanded: (boolean | () -> boolean)?,
 	snap: State<number>?,
@@ -912,6 +914,12 @@ return ui.component(function(props: Props): Node
 			and props.access:get() == "auto"
 			and not props.access_auto()
 	end
+	local function running_mode(): string
+		return if props.send_while_running then props.send_while_running() else "queue"
+	end
+	local function running_allowed(): boolean
+		return props.allow_running_send ~= nil and props.allow_running_send()
+	end
 	local function dictating(): boolean
 		return props.dictating ~= nil and props.dictating:get()
 	end
@@ -923,6 +931,13 @@ return ui.component(function(props: Props): Node
 	end
 	local function asking(): boolean
 		return question() ~= nil or approval() ~= nil
+	end
+	local function wait_blocked(): boolean
+		return running ~= nil
+			and running:get()
+			and running_mode() == "wait"
+			and not asking()
+			and not running_allowed()
 	end
 	local function has_cargo(): boolean
 		return props.cargo ~= nil and #props.cargo:get() > 0
@@ -971,7 +986,7 @@ return ui.component(function(props: Props): Node
 		if not string.find(text, "%S") and not has_cargo() then
 			return
 		end
-		if access_blocked() then
+		if access_blocked() or wait_blocked() then
 			return
 		end
 		if props.on_send then
@@ -1354,16 +1369,33 @@ return ui.component(function(props: Props): Node
 		on_click = props.on_dictate,
 		Icon { name = "microphone", size = 18 },
 	})
+	local function send_blocked(): boolean
+		return access_blocked() or wait_blocked()
+	end
+	local function send_blocked_tip(): string
+		if access_blocked() then
+			return locale.s("ds.composer.send_auto_unavailable")
+		end
+		return locale.s("ds.composer.send_while_running_wait")
+	end
 	local function send_control(): Node
 		return Button {
 			shape = "pill",
 			size = "sm",
 			icon = true,
 			label = function()
-				return locale.s(if running and running:get() then "ds.composer.queue_message" else "ds.composer.send_message")
+				if running and running:get() and not running_allowed() then
+					local mode = running_mode()
+					if mode == "steer" then
+						return locale.s("ds.composer.steer_message")
+					elseif mode == "queue" then
+						return locale.s("ds.composer.queue_message")
+					end
+				end
+				return locale.s("ds.composer.send_message")
 			end,
 			disabled = function()
-				return disabled() or access_blocked() or not (has_text() or has_cargo() or dictating())
+				return disabled() or send_blocked() or not (has_text() or has_cargo() or dictating())
 			end,
 			on_press = if spoken then spoken.on_send_press else nil,
 			on_click = send,
@@ -1371,7 +1403,7 @@ return ui.component(function(props: Props): Node
 		}
 	end
 	local send_button = ui.show(
-		access_blocked,
+		send_blocked,
 		ui.div {
 			relative = true,
 			send_control(),
@@ -1381,7 +1413,7 @@ return ui.component(function(props: Props): Node
 				right = 0,
 				top = 0,
 				bottom = 0,
-				tooltip = Tooltip { locale.t("ds.composer.send_auto_unavailable") },
+				tooltip = Tooltip { send_blocked_tip },
 			},
 		},
 		send_control()
@@ -1961,7 +1993,7 @@ return ui.component(function(props: Props): Node
 								return true
 							end
 						end
-						if stopping() then
+						if stopping() or wait_blocked() then
 							return true
 						end
 						send()
@@ -2010,7 +2042,9 @@ return ui.component(function(props: Props): Node
 				items = "center",
 				gap = "$space.2",
 				if spoken then spoken.mic() else mic,
-				ui.show(stopping, stop_button),
+				ui.show(function()
+					return stopping() or wait_blocked()
+				end, stop_button),
 				ui.show(function()
 					return not stopping()
 				end, send_button),

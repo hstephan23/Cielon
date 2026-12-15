@@ -49,6 +49,7 @@ test("the pages list under Personal, Devices and Organization", function()
 	expect(app:has(`{NAV} >> "Profile"`)).to_be(false)
 	expect(app:state("shell_route_path")).to_be("/settings/general")
 	expect(shows(app, PAGE, "Send messages with")).to_be(true)
+	expect(shows(app, PAGE, "While agent is working")).to_be(true)
 	expect(shows(app, PAGE, "Credit Cielon in commits")).to_be(true)
 end)
 

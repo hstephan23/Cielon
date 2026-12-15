@@ -3396,10 +3396,26 @@ impl View {
             if let Some(view) = weak.upgrade()
                 && view.generation.get() == generation
             {
+                let mut cleared_pending = false;
                 if let Some(open) = view.open.borrow_mut().as_mut() {
                     open.queue = item["items"].as_array().cloned().unwrap_or_default();
+                    let queued_ids: Vec<String> = open
+                        .queue
+                        .iter()
+                        .filter_map(|q| q["id"].as_str().map(str::to_owned))
+                        .collect();
+                    if !queued_ids.is_empty()
+                        && let Some(pending) = view.pending.borrow_mut().get_mut(&open.id)
+                    {
+                        let before = pending.len();
+                        pending.retain(|p| !queued_ids.iter().any(|qid| qid == &p.id));
+                        cleared_pending = pending.len() != before;
+                    }
                 }
                 view.publish_session();
+                if cleared_pending {
+                    view.publish_messages();
+                }
             }
         });
         let weak = Rc::downgrade(self);
@@ -3977,32 +3993,83 @@ impl View {
         let words = crate::appshots::with_appshots(&words, &shots);
         let prompt = with_attachments(&words, &paths, images);
         let config = merged_config(&chat["config"], &req);
+        let running_mode = field("running_mode").unwrap_or_else(|| "queue".into());
         if !human_only && !fresh && chats.running(&id) {
-            self.forget_pending(&id, &message_id);
-            self.publish_messages();
-            let mut params = json!({ "chatId": id, "text": words, "holdForTurnEnd": true });
-            if !paths.is_empty() {
-                params["attachments"] = json!(paths);
+            let harness = chat["config"]["harness"].as_str().unwrap_or_default();
+            let reconfigures =
+                !config["harness"].is_null() && runs_otherwise(&chat["config"], &config);
+            let plan = plan_running_send(
+                &running_mode,
+                chats.steers(harness),
+                reconfigures,
+                !paths.is_empty() || !transfers.is_empty(),
+            );
+            match plan {
+                RunningSendPlan::Wait => {
+                    self.forget_pending(&id, &message_id);
+                    self.publish_messages();
+                    return Err("busy");
+                }
+                RunningSendPlan::DirectSteer => {
+                    let steer =
+                        json!({ "kind": "steer", "prompt": prompt, "messageId": message_id });
+                    let sent = command_with(&id, steer.clone(), &transfers).await;
+                    if sent.is_err() {
+                        self.mark_failed(&id, &message_id, Some(steer));
+                    }
+                    self.publish_messages();
+                    return sent;
+                }
+                RunningSendPlan::Queue
+                | RunningSendPlan::QueueAndSteerNow
+                | RunningSendPlan::QueueAndInterruptNow => {
+                    self.forget_pending(&id, &message_id);
+                    self.publish_messages();
+                    let mut params = json!({
+                        "chatId": id,
+                        "text": words,
+                        "holdForTurnEnd": plan == RunningSendPlan::Queue
+                    });
+                    if !paths.is_empty() {
+                        params["attachments"] = json!(paths);
+                    }
+                    if !transfers.is_empty() {
+                        params["transfers"] = json!(transfers);
+                    }
+                    let queue_has_config = self
+                        .open
+                        .borrow()
+                        .as_ref()
+                        .filter(|o| o.id == id)
+                        .is_some_and(|o| o.queue.iter().any(|q| !q["config"].is_null()));
+                    if !config["harness"].is_null() && (reconfigures || queue_has_config) {
+                        params["config"] = config;
+                    }
+                    let queued = engine::get()
+                        .call("QueueMessage", params)
+                        .await
+                        .map_err(|e| engine::outcome(&e))?;
+                    let now_method = match plan {
+                        RunningSendPlan::QueueAndSteerNow => Some("SteerQueuedMessageNow"),
+                        RunningSendPlan::QueueAndInterruptNow => Some("SendQueuedMessageNow"),
+                        _ => None,
+                    };
+                    if let Some(method) = now_method
+                        && let Some(item_id) = queued["id"].as_str().filter(|s| !s.is_empty())
+                    {
+                        let mut now_params = json!({ "chatId": id, "id": item_id });
+                        if let Some(t) = &target {
+                            now_params["targetDeviceId"] = json!(t);
+                        }
+                        if let Err(e) = engine::get().call(method, now_params).await {
+                            eprintln!(
+                                "zeron-zgx: chat: {id}: {method} after QueueMessage left row {item_id} queued: {e}"
+                            );
+                        }
+                    }
+                    return Ok(());
+                }
             }
-            if !transfers.is_empty() {
-                params["transfers"] = json!(transfers);
-            }
-            let queue_has_config = self
-                .open
-                .borrow()
-                .as_ref()
-                .filter(|o| o.id == id)
-                .is_some_and(|o| o.queue.iter().any(|q| !q["config"].is_null()));
-            if !config["harness"].is_null()
-                && (runs_otherwise(&chat["config"], &config) || queue_has_config)
-            {
-                params["config"] = config;
-            }
-            return engine::get()
-                .call("QueueMessage", params)
-                .await
-                .map(|_| ())
-                .map_err(|e| engine::outcome(&e));
         }
         if fresh && config["harness"].is_null() {
             eprintln!("zeron-zgx: chat: {id}: no agent to send with (the chat isn't known here yet)");
@@ -4524,6 +4591,30 @@ impl View {
             .await
             .map(|_| ())
             .map_err(|e| engine::outcome(&e))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RunningSendPlan {
+    Wait,
+    Queue,
+    DirectSteer,
+    QueueAndSteerNow,
+    QueueAndInterruptNow,
+}
+
+fn plan_running_send(
+    running_mode: &str,
+    steers: bool,
+    reconfigures: bool,
+    has_attachments: bool,
+) -> RunningSendPlan {
+    match running_mode {
+        "wait" => RunningSendPlan::Wait,
+        "steer" if steers && !reconfigures && !has_attachments => RunningSendPlan::DirectSteer,
+        "steer" if steers && !reconfigures => RunningSendPlan::QueueAndSteerNow,
+        "steer" => RunningSendPlan::QueueAndInterruptNow,
+        _ => RunningSendPlan::Queue,
     }
 }
 
@@ -10900,5 +10991,135 @@ mod author_attribution_tests {
         let human_val = message(&human_only, None).expect("human_only user message");
         assert_eq!(human_val.field("human_only"), Some(&Value::Bool(true)));
         assert_eq!(human_val.field("author_name").map(text).as_deref(), Some("Grace Hopper"));
+    }
+}
+
+#[cfg(test)]
+mod send_while_running_tests {
+    use super::{RunningSendPlan, plan_running_send};
+    use std::path::PathBuf;
+    use zgx_script::{ScriptHost, Value, testing::TestApp};
+
+    #[test]
+    fn running_send_plan_covers_queue_steer_and_wait_modes() {
+        assert_eq!(plan_running_send("queue", true, false, false), RunningSendPlan::Queue);
+        assert_eq!(plan_running_send("", true, false, false), RunningSendPlan::Queue);
+        assert_eq!(plan_running_send("wait", true, false, false), RunningSendPlan::Wait);
+        assert_eq!(plan_running_send("wait", false, true, true), RunningSendPlan::Wait);
+        assert_eq!(plan_running_send("steer", true, false, false), RunningSendPlan::DirectSteer);
+        assert_eq!(plan_running_send("steer", true, false, true), RunningSendPlan::QueueAndSteerNow);
+        assert_eq!(plan_running_send("steer", false, false, false), RunningSendPlan::QueueAndInterruptNow);
+        assert_eq!(plan_running_send("steer", true, true, false), RunningSendPlan::QueueAndInterruptNow);
+    }
+
+    fn ui_path(name: &str) -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui").join(name)
+    }
+
+    fn state_str(app: &TestApp, name: &str) -> String {
+        app.host
+            .states()
+            .into_iter()
+            .find(|(k, _)| k == name || k.ends_with(&format!("::{name}")))
+            .map_or(String::new(), |(_, v)| match v {
+                Value::Str(s) => s.to_string(),
+                Value::Text(s) => s.to_string(),
+                _ => String::new(),
+            })
+    }
+
+    #[test]
+    fn settings_general_exposes_while_agent_is_working_selector() {
+        let path = ui_path("shell_fixture.luau");
+        let mut app = TestApp::new(|runtime| ScriptHost::new(runtime, path));
+        app.ui.scene.borrow_mut().resize(1200., 900.);
+        app.frames(30);
+        app.host.run_command("settings_stub.sign_in");
+        app.host.run_command("shell.settings");
+        app.frames(25);
+        assert!(app.error().is_none(), "shell_fixture errored: {:?}", app.error());
+        assert!(app.find("#setting-send_while_running").is_some(), "missing setting row:\n{}", app.tree());
+        assert!(
+            app.tree().contains("Queue your message to send when the current turn ends."),
+            "missing default queue description:\n{}",
+            app.tree()
+        );
+        app.click("role:button \"While agent is working\"");
+        app.frames(15);
+        app.click("role:menuitem \"Steer\"");
+        app.frames(15);
+        assert!(
+            app.tree().contains("Steer the active run right away, or interrupt and send."),
+            "missing steer description:\n{}",
+            app.tree()
+        );
+        app.click("role:button \"While agent is working\"");
+        app.frames(15);
+        app.click("role:menuitem \"Wait\"");
+        app.frames(15);
+        assert!(
+            app.tree().contains("Disable sending until the current turn finishes"),
+            "missing wait description:\n{}",
+            app.tree()
+        );
+        assert!(app.find("#script-error").is_none(), "unexpected script error:\n{}", app.tree());
+        assert!(app.error().is_none(), "unexpected host error: {:?}", app.error());
+    }
+
+    #[test]
+    fn composer_respects_queue_steer_and_wait_while_agent_is_running() {
+        let path = ui_path("chat_fixture.luau");
+        let mut app = TestApp::new(|runtime| ScriptHost::new(runtime, path));
+        app.ui.scene.borrow_mut().resize(1100., 760.);
+        app.frames(25);
+        assert!(app.error().is_none(), "chat_fixture errored: {:?}", app.error());
+        app.host.run_command("go_s1");
+        app.host.run_command("start_reply");
+        app.frames(20);
+
+        // Queue (default)
+        app.host.set_state("settings_send_while_running", Value::from("queue")).unwrap();
+        app.frames(10);
+        app.type_text("role:textbox \"Message\"", "Queued next");
+        app.frames(10);
+        assert!(app.find("role:button \"Queue message\"").is_some(), "expected Queue message button:\n{}", app.tree());
+        app.keys("Enter");
+        app.frames(15);
+        let calls = state_str(&app, "calls");
+        assert!(calls.contains("send:s1:Queued next"), "queue send missing in calls: {calls}");
+        assert!(calls.contains("running_mode:queue"), "queue mode missing in calls: {calls}");
+
+        // Steer
+        app.host.set_state("settings_send_while_running", Value::from("steer")).unwrap();
+        app.frames(10);
+        app.type_text("role:textbox \"Message\"", "Steer now");
+        app.frames(10);
+        assert!(app.find("role:button \"Steer message\"").is_some(), "expected Steer message button:\n{}", app.tree());
+        app.keys("Enter");
+        app.frames(15);
+        let calls = state_str(&app, "calls");
+        assert!(calls.contains("send:s1:Steer now"), "steer send missing in calls: {calls}");
+        assert!(calls.contains("running_mode:steer"), "steer mode missing in calls: {calls}");
+
+        // Wait: keeps Stop button, disables Send, preserves draft on Enter
+        app.host.set_state("settings_send_while_running", Value::from("wait")).unwrap();
+        app.frames(10);
+        app.type_text("role:textbox \"Message\"", "Hold until done");
+        app.frames(10);
+        assert!(app.find("role:button \"Stop\"").is_some(), "expected Stop button in Wait mode:\n{}", app.tree());
+        assert!(app.find("role:button \"Send message\"").is_some(), "expected disabled Send button in Wait mode:\n{}", app.tree());
+        app.keys("Enter");
+        app.frames(15);
+        let calls = state_str(&app, "calls");
+        assert!(!calls.contains("send:s1:Hold until done"), "wait mode must NOT send while running: {calls}");
+        assert!(app.tree().contains("Hold until done"), "wait mode must preserve draft:\n{}", app.tree());
+
+        // Clicking Stop while holding a draft interrupts the active run
+        app.click("role:button \"Stop\"");
+        app.frames(15);
+        let calls = state_str(&app, "calls");
+        assert!(calls.contains("interrupt:s1"), "Stop button must still interrupt in Wait mode: {calls}");
+        assert!(app.find("#script-error").is_none(), "unexpected script error:\n{}", app.tree());
+        assert!(app.error().is_none(), "unexpected host error: {:?}", app.error());
     }
 }

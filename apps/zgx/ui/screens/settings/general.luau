@@ -17,6 +17,7 @@ M.TITLE = "General"
 search.index(M.ID, ui.t("settings.general.title"), ui.t("settings.general.terms"), {
 	{ key = "language", title = ui.t("settings.general.language.label"), terms = ui.t("settings.general.language.terms") },
 	{ key = "send_with", title = ui.t("settings.general.send_with.label"), terms = ui.t("settings.general.send_with.terms") },
+	{ key = "send_while_running", title = ui.t("settings.general.send_while_running.label"), terms = ui.t("settings.general.send_while_running.terms") },
 	{ key = "compact_mode", title = ui.t("settings.general.compact_mode.label"), terms = ui.t("settings.general.compact_mode.terms") },
 	{ key = "escape_stops", title = ui.t("settings.general.escape_stops.label"), terms = ui.t("settings.general.escape_stops.terms") },
 	{ key = "close_panel", title = ui.t("settings.general.close_panel.label"), terms = ui.t("settings.general.close_panel.terms") },
@@ -258,6 +259,19 @@ function M.view(): Node
 							else ui.t("settings.general.send_with.mod_enter"):get()
 					end,
 					control = ds.Select { value = prefs.send_with, name = ui.t("settings.general.send_with.label"), w = 128, options = prefs.SEND_WITH },
+				}),
+				row("send_while_running", {
+					label = ui.t("settings.general.send_while_running.label"),
+					description = function()
+						local mode = prefs.send_while_running:get()
+						if mode == "steer" then
+							return ui.t("settings.general.send_while_running.steer"):get()
+						elseif mode == "wait" then
+							return ui.t("settings.general.send_while_running.wait"):get()
+						end
+						return ui.t("settings.general.send_while_running.queue"):get()
+					end,
+					control = ds.Select { value = prefs.send_while_running, name = ui.t("settings.general.send_while_running.label"), w = 128, options = prefs.SEND_WHILE_RUNNING },
 				}),
 				row("compact_mode", {
 					label = ui.t("settings.general.compact_mode.label"),

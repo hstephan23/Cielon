@@ -636,8 +636,10 @@
       "stop_dictating": "Stop dictating",
       "dictate": "Dictate",
       "queue_message": "Queue message",
+      "steer_message": "Steer message",
       "send_message": "Send message",
       "send_auto_unavailable": "Auto isn't available for this agent. Choose another access mode to send.",
+      "send_while_running_wait": "Wait for the agent to finish, or stop it first.",
       "stop": "Stop",
       "back": "Back",
       "next": "Next",
@@ -1171,6 +1173,13 @@
         "enter": "Shift Enter starts a new line.",
         "mod_enter": "Enter starts a new line."
       },
+      "send_while_running": {
+        "label": "While agent is working",
+        "terms": "queue steer wait interrupt send message working running turn",
+        "queue": "Queue your message to send when the current turn ends.",
+        "steer": "Steer the active run right away, or interrupt and send.",
+        "wait": "Disable sending until the current turn finishes or you stop it."
+      },
       "compact_mode": {
         "label": "Compact mode",
         "description": "Collapse thinking and tools.",
@@ -1255,6 +1264,11 @@
       "send_with": {
         "enter": "Enter",
         "mod_enter": "{key}"
+      },
+      "send_while_running": {
+        "queue": "Queue",
+        "steer": "Steer",
+        "wait": "Wait"
       }
     },
     "search": {

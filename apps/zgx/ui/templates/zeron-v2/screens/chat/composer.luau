@@ -778,6 +778,10 @@ local function Composer(): Node
 			ZeronCommands.run(zeron, session_id:peek())
 			return
 		end
+		local running_mode = prefs.send_while_running:peek()
+		if session_id:peek() and running:peek() and running_mode == "wait" then
+			return
+		end
 		local typed, carried, raw_draft, raw_atoms = shared.take()
 		local pack = Carried.pack(carried, typed, text)
 		local attachments = pack.attachments
@@ -828,8 +832,28 @@ local function Composer(): Node
 				return
 			end
 			if running:peek() then
-				deliver(nil)
-				return
+				if running_mode == "wait" then
+					return
+				end
+				req.running_mode = running_mode
+				if running_mode ~= "steer" then
+					deliver(nil)
+					return
+				end
+				local s = open()
+				local can_direct_steer = s ~= nil
+					and s.steers == true
+					and #attachments == 0
+					and #(req.appshots or {}) == 0
+					and req.harness == nil
+					and req.model == nil
+					and req.effort == nil
+					and req.fast == nil
+					and req.options == nil
+				if not can_direct_steer then
+					deliver(nil)
+					return
+				end
 			end
 			local mid = store.new_id()
 			local catalog = store.catalog:peek()
@@ -1207,6 +1231,12 @@ local function Composer(): Node
 			end,
 			send_with = function(): string
 				return prefs.send_with:get()
+			end,
+			send_while_running = function(): string
+				return prefs.send_while_running:get()
+			end,
+			allow_running_send = function(): boolean
+				return editing:get() ~= nil or completions.command_of(shared.text:get()) ~= nil
 			end,
 			on_escape = store.escape,
 			queue = shown_queue,
