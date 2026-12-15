@@ -20,6 +20,7 @@ local control = require("@ds/control")
 local locale = require("@ds/locale")
 local ds_session_row = require("@ds/session_row")
 local activity = require("@app/screens/shell/activity")
+local sidebar_status = require("@app/screens/shell/sidebar_status")
 
 export type Props = {
 	collapsed: State<boolean>,
@@ -204,26 +205,6 @@ local function device_named(name: string, project: string?): string?
 end
 
 local NO_PROJECT = "none"
-local asks = ui.shared("chat.asks", {} :: { [string]: string })
-local ASKED: { [string]: string } = { approval = "approval", question = "input" }
-local function asked_under(c: sessions.Chat, asked: { [string]: string }): string?
-	if next(asked) == nil then
-		return nil
-	end
-	local found: string? = nil
-	for _, child in sessions.children(c.id) do
-		local ask = asked[child.id]
-		if child.child_kind == "subagent" and ask then
-			if ask == "approval" then
-				return "approval"
-			elseif c.status == nil or c.status == "done" or c.status == "waiting" then
-				found = "input"
-			end
-		end
-	end
-	return found
-end
-
 local KNOWN = { working = true, waiting = true, input = true, approval = true, failed = true, done = true, woke = true, idle = true }
 local filter = ui.shared("sidebar.filter", nil :: any)
 local filter_by = ui.shared("sidebar.filter_by", nil :: any)
@@ -387,7 +368,6 @@ end)
 
 local projects = ui.computed(function(): { ds.SidebarProject }
 	local now = sessions.now:get()
-	local asked = asks:get()
 	local only = narrow:get()
 	local just = only_project()
 	local names = devices()
@@ -449,7 +429,7 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 			continue
 		end
 		local group = (c.project and by[c.project]) or loose
-		local status = ASKED[asked[c.id] or ""] or asked_under(c, asked) or c.status
+		local status = sidebar_status(c)
 		local act = activity.on:get()
 		if act and c.woke and (status == nil or status == "done") then
 			status = "woke"

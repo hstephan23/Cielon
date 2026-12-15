@@ -4,6 +4,8 @@ local auth = require("@account/auth")
 local multiplayer = require("@account/multiplayer")
 local sessions = require("@account/sessions")
 local route = require("@app/screens/shell/route")
+local sidebar_status = require("@app/screens/shell/sidebar_status")
+local chat_store = require("@app/screens/chat/store")
 local settings_store = require("@app/screens/settings/store")
 local ds = require("@ds")
 local badge = require("@ds/badge")
@@ -71,17 +73,51 @@ local function role_tone(role: string): badge.Tone
 	return "neutral"
 end
 
-local function share_updated_at(share: multiplayer.ShareSummary): number?
-	local parsed = multiplayer.parse_timestamp(share.updated_at)
-	if parsed then
-		return parsed
-	end
+local chats_by_id = ui.computed(function(): { [string]: sessions.Chat }
+	local by_id: { [string]: sessions.Chat } = {}
 	for _, chat in sessions.now:get().chats or {} do
-		if chat.id == share.chat_id and type(chat.updated) == "number" and chat.updated > 0 then
-			return chat.updated
+		by_id[chat.id] = chat
+	end
+	return by_id
+end)
+
+-- A guest may have an open transcript without a local project session.
+-- Reading the visible reply avoids opening or subscribing to other threads.
+local function open_status(id: string): ds.StatusKind?
+	local current = chat_store.session:get()
+	if not current or current.id ~= id then return nil end
+	if current.ask then
+		return if current.ask.kind == "approval" then "approval" else "input"
+	end
+	if current.running then return "working" end
+	for i = chat_store.messages:len(), 1, -1 do
+		local message = chat_store.messages:at(i)
+		if message and not message.human_only then
+			return if message.streaming then "working" else nil
 		end
 	end
 	return nil
+end
+
+local function share_standing(share: multiplayer.ShareSummary): Node
+	local current = ui.computed(function(): SessionRow.Session
+		local chat = chats_by_id:get()[share.chat_id]
+		local updated = if chat and type(chat.updated) == "number" and chat.updated > 0 then chat.updated else multiplayer.parse_timestamp(share.updated_at)
+		return {
+			id = share.chat_id,
+			title = share.title or "",
+			status = if chat then sidebar_status(chat) else open_status(share.chat_id),
+			time = updated,
+		}
+	end)
+	return ui.show(function(): boolean
+		local row = current:get()
+		return row.status ~= nil or (row.time ~= nil and #multiplayer.presence_for(share.chat_id) == 0)
+	end, function(): Node
+		return SessionRow.standing(function(): SessionRow.Session
+			return current:get()
+		end)
+	end)
 end
 
 function M.View(): Node
@@ -185,21 +221,7 @@ function M.View(): Node
 								},
 							}
 						end),
-						ui.show(function(): boolean
-							return #multiplayer.presence_for(share.chat_id) == 0 and share_updated_at(share) ~= nil
-						end, function(): Node
-							return ui.text {
-								function(): string
-									local ts = share_updated_at(share)
-									return if ts then locale.ago_short(os.time() - ts) else ""
-								end,
-								literal = true,
-								tabular = true,
-								shrink = 0,
-								text_size = "$font.size.xs",
-								color = "$text.tertiary",
-							}
-						end),
+						share_standing(share),
 					},
 					ui.row {
 						w_full = true,
