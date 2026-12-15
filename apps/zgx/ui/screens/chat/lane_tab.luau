@@ -927,6 +927,9 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 		end, { text = lane_draft, atoms = lane_atoms })
 	end
 	local split = data.split == true
+	local function viewer(): boolean
+		return Comments.viewer(chat, view.session:get())
+	end
 	ui.effect(function()
 		if kind:get() == "chat" and not split then
 			lanes.watch(slot, chat, data.frozen == true, data.parent)
@@ -1058,9 +1061,9 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 		return T.Transcript {
 		name = `lane.{slot}`,
 		measure = function(): number
-			return prefs.conversation_width:get() + (if split then 24 else 0)
+			return Dock.measure(split)
 		end,
-		side = if split then 20 else nil,
+		side = if split then Dock.THREAD_SIDE else nil,
 		fade_lead = if split then 12 else nil,
 		messages = messages,
 		after_message = Comments.rows(function() return chat end, messages),
@@ -1182,10 +1185,12 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 					end,
 					Dock.Dock {
 						height = dock_h,
+						viewer = viewer,
+						split = split,
 						id = `lane-composer-{slot}`,
 						composer = TeamNotes.with_viewer_input(
 							function() return chat end,
-							view.session,
+							viewer,
 							messages,
 							composer(chat, view, `lane.{slot}`, focus, open_model, split, if split then focused_now else nil, lane_draft, lane_atoms, dock_target),
 							nil

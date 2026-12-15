@@ -306,9 +306,9 @@ local function Session(id: Id?): Node
 					relative = true,
 					T.Transcript {
 						measure = function(): number
-							return prefs.conversation_width:get() + 24
+							return Dock.measure(true)
 						end,
-						side = 20,
+						side = Dock.THREAD_SIDE,
 						fade_lead = 12,
 						messages = store.messages,
 						after_message = Comments.rows(which, store.messages),
