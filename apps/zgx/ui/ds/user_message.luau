@@ -7,10 +7,11 @@ local FadeText = require("@self/fade_text")
 local locale = require("@self/locale")
 
 export type Attachment = { kind: "image" | "file" | "chat", name: string, src: string?, meta: string?, icon: string?, chat: string?, mark: string?, appshot: { app: string, title: string?, bundle: string? }? }
-export type Now = { attachments: { Attachment }?, here: boolean? }
+export type Now = { attachments: { Attachment }?, here: boolean?, human_only: boolean? }
 export type Props = {
 	text: string,
 	attachments: { Attachment }?,
+	human_only: boolean?,
 	now: (() -> Now?)?,
 	id: string?,
 	open: ((target: string) -> ())?,
@@ -251,6 +252,13 @@ return ui.component(function(props: Props): Node
 			table.insert(attachments, chip(a, props.open))
 		end
 	end
+	local function is_human_only(): boolean
+		local m = if props.now then props.now() else nil
+		if m and m.human_only ~= nil then
+			return m.human_only == true
+		end
+		return props.human_only == true
+	end
 	return ui.column {
 		w_full = true,
 		items = "end",
@@ -266,7 +274,13 @@ return ui.component(function(props: Props): Node
 			px = "$space.4",
 			py = "$zeron.space.snug",
 			rounded = "$zeron.prose.bubble.radius",
-			bg = "$zeron.prose.bubble.bg",
+			bg = function(): string
+				return if is_human_only() then "$surface.raised" else "$zeron.prose.bubble.bg"
+			end,
+			border = 1,
+			border_color = function(): string
+				return if is_human_only() then "$border.subtle" else "$zeron.prose.bubble.bg"
+			end,
 			ui.column {
 				w_full = true,
 				overflow = "hidden",

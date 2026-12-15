@@ -251,7 +251,11 @@ fn guess_block(block: &Value) -> f64 {
                     *chars = 0;
                 }
             };
-            let text = s("text").unwrap_or_else(|| Rc::from(""));
+            let text = match block.field("text") {
+                Some(Value::Str(s)) => std::borrow::Cow::Borrowed(&**s),
+                Some(Value::Text(t)) => t.to_cow(),
+                _ => std::borrow::Cow::Borrowed(""),
+            };
             for line in text.split('\n') {
                 if line.trim_start().starts_with("```") {
                     if fenced {
@@ -294,6 +298,7 @@ fn block_sum(block: &Value) -> u64 {
     }
     match block.field("text") {
         Some(Value::Str(s)) => s.len().hash(&mut h),
+        Some(Value::Text(t)) => t.len().hash(&mut h),
         _ => 0usize.hash(&mut h),
     }
     for list in ["tools", "tasks"] {
@@ -456,6 +461,7 @@ impl SubagentOff {
     fn of(sub: &Value) -> Option<Self> {
         let words = |key: &str| match sub.field(key) {
             Some(Value::Str(words)) => Some(words.to_string()),
+            Some(Value::Text(words)) => Some(words.to_string()),
             _ => None,
         };
         Some(Self {
@@ -620,7 +626,11 @@ fn keep_known(known: &mut HashMap<String, Remote>, remote: Remote) {
 }
 
 fn known_key(device: &str) -> &str {
-    if device == CLOUD || zeron_proto::is_cloud_device(device, "") { CLOUD } else { device }
+    if device == CLOUD || device == "org-cloud" || crate::cloud::is_cloud_device(device, "") {
+        CLOUD
+    } else {
+        device
+    }
 }
 
 const CLOUD: &str = "cloud";
@@ -654,6 +664,7 @@ struct Pending {
     at: Option<String>,
     held: bool,
     row: bool,
+    human_only: bool,
     transfers: Vec<Json>,
 }
 
@@ -668,8 +679,9 @@ impl Pending {
             ("role", Value::from("user")),
             ("text", Value::from(words.as_str())),
             ("attachments", carried_value(&self.paths, &quotes, &picks, &comments, &chats)),
-            ("waiting", Value::from(self.waiting)),
+            ("waiting", if self.human_only && self.waiting != "failed" { Value::Nil } else { Value::from(self.waiting) }),
             ("held", Value::Bool(self.held)),
+            ("human_only", Value::Bool(self.human_only)),
             ("here", Value::Bool(true)),
             ("at", self.at.as_deref().map_or(Value::Nil, Value::from)),
             ("copy", copy_value(&words)),
@@ -956,7 +968,9 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
     let v = view.clone();
     host.action("chat.open", move |id| {
         let id = text(&id);
-        v.open_chat((!id.is_empty()).then_some(id));
+        let id = (!id.is_empty()).then_some(id);
+        crate::multiplayer::on_chat_open(id.as_deref());
+        v.open_chat(id);
     });
     let lanes: Rc<RefCell<HashMap<String, Rc<View>>>> = Rc::default();
     {
@@ -1014,6 +1028,7 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
             at: stamp(now_seconds()),
             held: false,
             row: false,
+            human_only: req.field("human_only").is_some_and(Value::truthy),
             transfers: Vec::new(),
         });
     });
@@ -1079,7 +1094,11 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
         } }
     });
     host.async_action("chat.interrupt", move |id| async move {
-        command(&text(&id), json!({ "kind": "interrupt" })).await?;
+        let id = text(&id);
+        if is_read_only_share(&id) {
+            return Err("forbidden".to_string());
+        }
+        command(&id, json!({ "kind": "interrupt" })).await?;
         Ok(Value::Nil)
     });
     host.async_action("chat.stop_task", move |args| async move { stop_task(args).await.map_err(String::from) });
@@ -1515,6 +1534,13 @@ impl Chats {
             view.publish_session();
         }
     }
+}
+
+pub(crate) fn refresh_sessions() {
+    CHATS.with(|c| c.publish_views());
+}
+
+impl Chats {
 
     fn advance_connect_turn(&self) -> u64 {
         let conn = self.connect_turn.get().wrapping_add(1);
@@ -3272,7 +3298,11 @@ impl View {
         self.follow_held(&held);
         self.publish_messages();
         self.publish_session();
-        if let Some(id) = self.open_id().filter(|id| chats.marks_seen(id)) {
+        let open_id = self.open_id();
+        crate::multiplayer::on_chat_open(open_id.as_deref());
+        if let Some(id) = open_id
+            .filter(|id| chats.marks_seen(id) && !crate::multiplayer::share_for(id).is_some_and(|s| s.role == "viewer" || s.frozen))
+        {
             engine::get().spawn(async move {
                 let _ = engine::get().call("Mutate", json!({ "op": "markChatSeen", "chatId": id })).await;
             });
@@ -3666,6 +3696,7 @@ impl View {
                 }
                 if let Some(json) = &e.json
                     && json["role"].as_str() == Some("user")
+                    && json["humanOnly"].as_bool() != Some(true)
                 {
                     prompt = Some((e.id.to_string(), json["createdAt"].as_f64().unwrap_or(0.) / 1000.));
                 }
@@ -3690,6 +3721,7 @@ impl View {
             let open = &*open;
             if let Some(last) = open.entries.last()
                 && last["role"].as_str() == Some("user")
+                && last["humanOnly"].as_bool() != Some(true)
                 && let Some(Value::Map(_)) = list.last()
             {
                 let sent = last["createdAt"].as_f64().unwrap_or(0.) / 1000.;
@@ -3762,7 +3794,10 @@ impl View {
         let chats = CHATS.with(Rc::clone);
         let id = req.field("session").map(text).filter(|s| !s.is_empty()).ok_or("missing")?;
         let fresh = req.field("fresh").is_some_and(Value::truthy);
-        let chat = chats.chat(&id).unwrap_or(Json::Null);
+        if is_read_only_share(&id) {
+            return Err("forbidden");
+        }
+        let chat = chat_or_share(&chats, &id).unwrap_or(Json::Null);
         if chat.is_null() && !fresh {
             return Err("missing");
         }
@@ -3772,6 +3807,15 @@ impl View {
         }
         let target = chats.send_target(&id, &chat);
         let words = req.field("text").map(text).unwrap_or_default();
+        let human_only = req.field("human_only").is_some_and(Value::truthy);
+        let mentions: Vec<String> = req
+            .field("mentions")
+            .map(Value::list)
+            .unwrap_or_default()
+            .into_iter()
+            .map(text)
+            .filter(|s| !s.is_empty())
+            .collect();
         let message_id = req
             .field("message_id")
             .map(text)
@@ -3790,10 +3834,11 @@ impl View {
             at: stamp(now_seconds()),
             held: false,
             row: false,
+            human_only,
             transfers: Vec::new(),
         });
         drop(pending);
-        if !fresh && !chats.running(&id) {
+        if !human_only && !fresh && !chats.running(&id) {
             let to_h = req
                 .field("harness")
                 .map(text)
@@ -3912,7 +3957,7 @@ impl View {
         let words = crate::appshots::with_appshots(&words, &shots);
         let prompt = with_attachments(&words, &paths, images);
         let config = merged_config(&chat["config"], &req);
-        if !fresh && chats.running(&id) {
+        if !human_only && !fresh && chats.running(&id) {
             self.forget_pending(&id, &message_id);
             self.publish_messages();
             let mut params = json!({ "chatId": id, "text": words, "holdForTurnEnd": true });
@@ -3943,6 +3988,44 @@ impl View {
             eprintln!("zeron-zgx: chat: {id}: no agent to send with (the chat isn't known here yet)");
             self.mark_failed(&id, &message_id, None);
             return Err("missing");
+        }
+        if human_only {
+            let mut post = json!({ "kind": "postMessage", "text": prompt, "messageId": message_id });
+            if !mentions.is_empty() {
+                post["mentions"] = json!(mentions);
+            }
+            let sent = if fresh && !config["harness"].is_null() {
+                let switching = changes_agent(&chat["config"], &config);
+                let engine = engine::get();
+                match first_send(
+                    switching,
+                    engine.call("Mutate", json!({ "op": "setChatConfig", "chatId": id, "config": config })),
+                    command_with(&id, post.clone(), &transfers),
+                )
+                .await
+                {
+                    Ok(sent) => sent,
+                    Err(e) => {
+                        eprintln!("zeron-zgx: chat: {id}: a new chat's agent wasn't set: {e}");
+                        chats.starting.borrow_mut().remove(&id);
+                        chats.publish_views();
+                        self.mark_failed(&id, &message_id, None);
+                        return Err(engine::outcome(&e));
+                    }
+                }
+            } else {
+                command_with(&id, post.clone(), &transfers).await
+            };
+            if sent.is_err() {
+                if let Some(pending) = self.pending.borrow_mut().get_mut(&id)
+                    && let Some(p) = pending.iter_mut().find(|p| p.id == message_id)
+                {
+                    p.transfers = transfers;
+                }
+                self.mark_failed(&id, &message_id, Some(post));
+            }
+            self.publish_messages();
+            return sent;
         }
         let set_config = fresh.then(|| json!({ "op": "setChatConfig", "chatId": id, "config": config }));
         let switching = fresh && changes_agent(&chat["config"], &config);
@@ -4045,6 +4128,7 @@ impl View {
                             at: stamp(send["createdAt"].as_i64().unwrap_or(0) / 1000),
                             held: true,
                             row,
+                            human_only: false,
                             transfers: Vec::new(),
                         });
                         changed = true;
@@ -4130,6 +4214,9 @@ impl View {
 
     async fn respond(self: &Rc<Self>, args: Value) -> Result<(), Outcome> {
         let id = args.field("id").map(text).unwrap_or_default();
+        if is_read_only_share(&id) {
+            return Err("forbidden");
+        }
         let request = args.field("request").map(text).unwrap_or_default();
         let decision = args.field("decision").map(text).unwrap_or_default();
         let questions = {
@@ -4227,8 +4314,11 @@ impl View {
     async fn begin_edit(self: &Rc<Self>, args: Value) -> Result<Value, Outcome> {
         let chats = CHATS.with(Rc::clone);
         let id = args.field("id").map(text).unwrap_or_default();
+        if is_read_only_share(&id) {
+            return Err("forbidden");
+        }
         let item = args.field("item").map(text).unwrap_or_default();
-        let chat = chats.chat(&id).ok_or("missing")?;
+        let chat = chat_or_share(&chats, &id).ok_or("missing")?;
         let mut params = json!({
             "chatId": id,
             "id": item,
@@ -4309,6 +4399,9 @@ impl View {
     async fn finish_edit(self: &Rc<Self>, args: Value) -> Result<(), Outcome> {
         let chats = CHATS.with(Rc::clone);
         let id = args.field("id").map(text).unwrap_or_default();
+        if is_read_only_share(&id) {
+            return Err("forbidden");
+        }
         let action = args.field("action").map(text).unwrap_or_else(|| "cancel".into());
         let lease = self
             .open
@@ -4318,7 +4411,7 @@ impl View {
             .and_then(|o| o.editing.take())
             .ok_or("missing")?;
         self.publish_session();
-        let chat = chats.chat(&id).ok_or("missing")?;
+        let chat = chat_or_share(&chats, &id).ok_or("missing")?;
         let mut params = json!({
             "chatId": id,
             "id": lease.item,
@@ -4368,8 +4461,11 @@ impl View {
     async fn queue_op(self: &Rc<Self>, args: Value) -> Result<(), Outcome> {
         let chats = CHATS.with(Rc::clone);
         let id = args.field("id").map(text).unwrap_or_default();
+        if is_read_only_share(&id) {
+            return Err("forbidden");
+        }
         let item = args.field("item").map(text).unwrap_or_default();
-        let chat = chats.chat(&id).ok_or("missing")?;
+        let chat = chat_or_share(&chats, &id).ok_or("missing")?;
         let mut params = json!({ "chatId": id, "id": item });
         let target = chats.target(&chat);
         let routed = |mut p: Json| {
@@ -4709,14 +4805,14 @@ async fn off_thread<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static
 const ATTACHMENT_STORE_V1: &str = "attachment-store-v1";
 
 fn store_takes_files(target: Option<&str>, capabilities: &Json) -> bool {
-    target.is_some_and(|device| zeron_proto::is_cloud_device(device, ""))
+    target.is_some_and(|device| crate::cloud::is_cloud_device(device, ""))
         && capabilities
             .as_array()
             .is_some_and(|list| list.iter().any(|c| c.as_str() == Some(ATTACHMENT_STORE_V1)))
 }
 
 async fn goes_through_store(target: Option<&str>) -> bool {
-    if !target.is_some_and(|device| zeron_proto::is_cloud_device(device, "")) {
+    if !target.is_some_and(|device| crate::cloud::is_cloud_device(device, "")) {
         return false;
     }
     match engine::get().call("EngineInfo", json!({})).await {
@@ -6045,6 +6141,12 @@ pub(crate) fn message(entry: &Json, model: Option<&str>) -> Option<Value> {
                 }
             }
             let created = entry["createdAt"].as_f64().unwrap_or(0.) / 1000.;
+            let opt_str = |key: &str| {
+                entry[key]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .map_or(Value::Nil, Value::from)
+            };
             Some(Value::record([
                 ("id", Value::from(id)),
                 ("role", Value::from("user")),
@@ -6053,6 +6155,9 @@ pub(crate) fn message(entry: &Json, model: Option<&str>) -> Option<Value> {
                 ("at", stamp(created as i64).map_or(Value::Nil, |at| Value::from(at.as_str()))),
                 ("copy", copy_value(&words)),
                 ("sender", sender),
+                ("author_user_id", opt_str("authorUserId")),
+                ("author_name", opt_str("authorName")),
+                ("human_only", Value::Bool(entry["humanOnly"].as_bool() == Some(true))),
             ]))
         }
         "assistant" => {
@@ -7131,18 +7236,49 @@ fn chat_offline(no_connection: bool, unreachable: bool) -> bool {
     no_connection && unreachable
 }
 
+fn is_read_only_share(id: &str) -> bool {
+    crate::multiplayer::share_for(id).is_some_and(|s| s.role == "viewer" || s.frozen)
+}
+
+fn chat_or_share(chats: &Chats, id: &str) -> Option<Json> {
+    chats.chat(id).or_else(|| {
+        crate::multiplayer::share_for(id).map(|share| {
+            json!({
+                "id": share.chat_id,
+                "deviceId": share.host_device_id,
+                "spaceId": share.space_id,
+                "branch": share.branch,
+                "title": share.title,
+                "cloud": share.host_kind != "local",
+                "cloudKind": share.host_kind,
+            })
+        })
+    })
+}
+
 fn session_value(chats: &Chats, open: &Open, offline: bool) -> Value {
     let chat = chats.chat(&open.id);
-    let state = if open.heard && (chat.is_some() || !open.entries.is_empty() || !chats.chats_heard.get()) {
+    let share = crate::multiplayer::share_for(&open.id);
+    let state = if open.heard && (chat.is_some() || share.is_some() || !open.entries.is_empty() || !chats.chats_heard.get()) {
         "ready"
-    } else if chats.chats_heard.get() && chat.is_none() {
+    } else if chats.chats_heard.get() && chat.is_none() && share.is_none() {
         "missing"
     } else if offline {
         "offline"
     } else {
         "loading"
     };
-    let chat = chat.unwrap_or(Json::Null);
+    let chat = chat.unwrap_or_else(|| match &share {
+        Some(share) => json!({
+            "id": share.chat_id,
+            "title": share.title,
+            "spaceId": share.space_id,
+            "deviceId": share.host_device_id,
+            "branch": share.branch,
+            "cloud": share.host_kind != "local",
+        }),
+        None => Json::Null,
+    });
     let config = &chats.shown_config(&open.id, &chat);
     let s = |j: &Json| j.as_str().map(Value::from).unwrap_or(Value::Nil);
     let harness = config["harness"].as_str().unwrap_or("claude-code");
@@ -7217,9 +7353,18 @@ fn session_value(chats: &Chats, open: &Open, offline: bool) -> Value {
         ("queue", Value::List(queue.into())),
         ("waiting", waiting_value(&open.waiting)),
         ("cloud", Value::Bool(chat["cloud"].as_bool() == Some(true))),
+        ("shared", Value::Bool(share.is_some())),
+        ("role", Value::from(share.as_ref().map_or("owner", |s| s.role.as_str()))),
+        ("frozen", Value::Bool(share.as_ref().is_some_and(|s| s.frozen))),
         ("todos", todos(open)),
         ("tasks", Value::List(tasks.into())),
     ];
+    if let Some(owner_user_id) = share.as_ref().map(|s| s.owner_user_id.as_str()).filter(|s| !s.is_empty()) {
+        fields.push(("owner_user_id", Value::from(owner_user_id)));
+    }
+    if let Some(host_kind) = share.as_ref().map(|s| s.host_kind.as_str()).filter(|s| !s.is_empty()) {
+        fields.push(("host_kind", Value::from(host_kind)));
+    }
     if let Some(branch) = chat["branch"].as_str() {
         fields.push(("branch", Value::from(branch)));
     }
@@ -7285,7 +7430,8 @@ fn todos(open: &Open) -> Value {
 const SEND_GRACE_SECONDS: f64 = 60.;
 
 fn on_cloud(chat: &Json) -> bool {
-    chat["cloud"].as_bool() == Some(true) || chat["deviceId"].as_str().is_some_and(|d| zeron_proto::is_cloud_device(d, ""))
+    chat["cloud"].as_bool() == Some(true)
+        || chat["deviceId"].as_str().is_some_and(|d| crate::cloud::is_cloud_device(d, ""))
 }
 
 fn from_its_send(row: Value, id: &str, prompt: Option<&(String, f64)>) -> Value {
@@ -7447,7 +7593,7 @@ fn waiting_value(items: &[Json]) -> Value {
 }
 
 fn offered(h: &Json, device: &str) -> bool {
-    let session_machine = device.starts_with("cloud-");
+    let session_machine = crate::cloud::is_cloud_device_id(device);
     h["id"].as_str() != Some("mock")
         && h["installed"].as_bool() != Some(false)
         && (session_machine || h["enabled"].as_bool() != Some(false))
@@ -8201,7 +8347,9 @@ mod tests {
     #[test]
     fn every_cloud_chat_shares_cloud_s_one_catalog() {
         assert_eq!(known_key("cloud"), "cloud");
+        assert_eq!(known_key("org-cloud"), "cloud");
         assert_eq!(known_key("cloud-0929bb0c-b8d5-471c-bb9f-4c9d0017d910"), "cloud");
+        assert_eq!(known_key("org-cloud-0929bb0c-b8d5-471c-bb9f-4c9d0017d910"), "cloud");
         assert_eq!(known_key("a1720f07-d07e-4637-b2f4-dfe950814e42"), "a1720f07-d07e-4637-b2f4-dfe950814e42");
         let mut known = HashMap::new();
         let remote = |device: &str| Remote {
@@ -8212,6 +8360,7 @@ mod tests {
         };
         keep_known(&mut known, remote("cloud"));
         keep_known(&mut known, remote("cloud-1"));
+        keep_known(&mut known, remote("org-cloud-1"));
         assert_eq!(known.len(), 1);
         assert!(known["cloud"].ready);
     }
@@ -9958,7 +10107,9 @@ mod tests {
     fn a_cloud_chats_own_agent_stays_offered_without_an_account() {
         let codex = json!({ "id": "codex", "installed": true, "enabled": false });
         assert!(super::offered(&codex, "cloud-s-chat-1"));
+        assert!(super::offered(&codex, "org-cloud-s-chat-1"));
         assert!(!super::offered(&codex, "cloud"));
+        assert!(!super::offered(&codex, "org-cloud"));
         assert!(!super::offered(&codex, "mac"));
         assert!(!super::offered(&json!({ "id": "mock" }), "cloud-s-chat-1"));
         assert!(!super::offered(&json!({ "id": "claude-code", "installed": false }), "cloud-s-chat-1"));
@@ -10280,6 +10431,7 @@ mod tests {
                 at: None,
                 held: false,
                 row: false,
+                human_only: false,
                 transfers: Vec::new(),
             }],
         );
@@ -10294,6 +10446,69 @@ mod tests {
         view.heard_frame(json!({ "reset": [reply("a0"), prompt("u1")], "historyPending": true, "count": 2 }));
         assert_eq!(ids(), ["u0", "a0", "u1"], "once, the engine's copy");
         assert!(view.pending.borrow().get("c").is_none(), "the copy pending here is let go");
+    }
+
+    #[test]
+    fn human_only_messages_never_stick_in_sending() {
+        use super::{Entry, Open, Pending, View, draft_value, now_seconds};
+        use serde_json::json;
+        use std::cell::{Cell, RefCell};
+        use std::rc::Rc;
+        use zgx_script::{ScriptHost, Value, testing::TestApp};
+        let app = TestApp::new(|runtime| ScriptHost::inline(runtime, "app", "return ui.text { \"x\" }"));
+        let pending_sending = Pending {
+            id: "h-pending".into(),
+            words: "@harrison how are you?".into(),
+            paths: Vec::new(),
+            waiting: "sending",
+            retry: None,
+            at: None,
+            held: false,
+            row: false,
+            human_only: true,
+            transfers: Vec::new(),
+        };
+        assert_eq!(pending_sending.value().field("waiting"), Some(&Value::Nil));
+        let pending_failed = Pending {
+            waiting: "failed",
+            ..pending_sending
+        };
+        assert_eq!(pending_failed.value().field("waiting"), Some(&Value::from("failed")));
+
+        let settled_human = json!({
+            "id": "h1",
+            "role": "user",
+            "humanOnly": true,
+            "authorUserId": "u-alice",
+            "authorName": "Alice",
+            "parts": [{ "id": "t0", "kind": "text", "text": "@harrison how are you?" }],
+            "createdAt": now_seconds() * 1000,
+        });
+        let view = Rc::new(View {
+            session: app.host.shared("t.session", Value::Nil),
+            messages: app.host.shared("t.messages", Value::List(Rc::from([]))),
+            subagents: app.host.shared("t.subagents", Value::List(Rc::from([]))),
+            draft: app.host.shared("t.draft", draft_value("", "")),
+            rpc: RefCell::default(),
+            open: RefCell::new(Some(Open {
+                id: "c".into(),
+                entries: vec![Entry::new(settled_human)],
+                heard: true,
+                has_whole: true,
+                ..Open::default()
+            })),
+            pending: RefCell::default(),
+            generation: Cell::new(0),
+            snapshot: Cell::new(false),
+        });
+        view.publish_messages();
+        let rows = match view.messages.signal().with_untracked(Clone::clone) {
+            Value::List(rows) => rows,
+            other => panic!("rows: {other:?}"),
+        };
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].field("human_only"), Some(&Value::Bool(true)));
+        assert_eq!(rows[0].field("waiting"), None);
     }
 
     #[test]
@@ -10536,5 +10751,63 @@ mod approval_parts_tests {
         );
         let words = "Grok wants to modify a.rs. Allow it?";
         assert_eq!(approval_parts(words, None), (None, Some(words.to_owned())));
+    }
+}
+
+#[cfg(test)]
+mod author_attribution_tests {
+    use super::{Value, message, text};
+    use serde_json::json;
+
+    #[test]
+    fn user_message_serializes_author_attribution_for_coauthored_and_legacy_entries() {
+        let legacy = json!({
+            "id": "u_legacy",
+            "role": "user",
+            "createdAt": 1760000000000_i64,
+            "parts": [{ "id": "p1", "kind": "text", "text": "Hello" }]
+        });
+        let legacy_val = message(&legacy, None).expect("legacy user message");
+        assert_eq!(legacy_val.field("author_user_id"), Some(&Value::Nil));
+        assert_eq!(legacy_val.field("author_name"), Some(&Value::Nil));
+
+        let empty_author = json!({
+            "id": "u_empty",
+            "role": "user",
+            "createdAt": 1760000000000_i64,
+            "authorUserId": "",
+            "authorName": "   ",
+            "parts": [{ "id": "p1", "kind": "text", "text": "Empty" }]
+        });
+        let empty_val = message(&empty_author, None).expect("empty author user message");
+        assert_eq!(empty_val.field("author_user_id"), Some(&Value::Nil));
+        assert_eq!(empty_val.field("author_name"), Some(&Value::Nil));
+
+        let coauthored = json!({
+            "id": "u_co",
+            "role": "user",
+            "createdAt": 1760000001000_i64,
+            "authorUserId": "user_grace",
+            "authorName": "Grace Hopper",
+            "parts": [{ "id": "p1", "kind": "text", "text": "Check the auth guard" }]
+        });
+        let co_val = message(&coauthored, None).expect("coauthored user message");
+        assert_eq!(co_val.field("author_user_id").map(text).as_deref(), Some("user_grace"));
+        assert_eq!(co_val.field("author_name").map(text).as_deref(), Some("Grace Hopper"));
+        assert_eq!(co_val.field("human_only"), Some(&Value::Bool(false)));
+        assert_eq!(legacy_val.field("human_only"), Some(&Value::Bool(false)));
+
+        let human_only = json!({
+            "id": "u_human",
+            "role": "user",
+            "createdAt": 1760000002000_i64,
+            "authorUserId": "user_grace",
+            "authorName": "Grace Hopper",
+            "humanOnly": true,
+            "parts": [{ "id": "p1", "kind": "text", "text": "@ada check this" }]
+        });
+        let human_val = message(&human_only, None).expect("human_only user message");
+        assert_eq!(human_val.field("human_only"), Some(&Value::Bool(true)));
+        assert_eq!(human_val.field("author_name").map(text).as_deref(), Some("Grace Hopper"));
     }
 }

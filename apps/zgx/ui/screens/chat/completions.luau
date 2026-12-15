@@ -1,7 +1,10 @@
 -- What a chat's composer offers as `@`, `/` and `$` are typed, for whichever composer shows that chat (the chat page's, a side chat's): the files of where it work
 
+local auth = require("@account/auth")
 local files = require("@app/screens/files/api")
+local multiplayer = require("@account/multiplayer")
 local sessions = require("@account/sessions")
+local settings_store = require("@app/screens/settings/store")
 local Carried = require("@app/screens/chat/carried")
 local ChatLinks = require("@app/screens/chat/chat_links")
 local locale = require("@ds/locale")
@@ -120,6 +123,61 @@ function M.bind(b: Bind): { [string]: any }
 		end
 		return out
 	end
+	local function people(): { any }
+		if not auth.signed_in:get() then
+			return {}
+		end
+		local members = settings_store.members:get()
+		if type(members) ~= "table" or #members == 0 then
+			return {}
+		end
+		local me: any = auth.user:get()
+		local my_id = if me and type(me.id) == "string" then me.id else nil
+		local seen: { [string]: boolean } = {}
+		local out: { any } = {
+			{
+				section = "people",
+				value = "zeron",
+				label = "Zeron",
+				detail = locale.s("chat.composer.mention_zeron_detail"),
+				is_agent = true,
+				icon = "magic-stick",
+				link = "@zeron",
+			},
+		}
+		for _, m in members do
+			local uid = multiplayer.member_user_id(m, my_id)
+			if uid and not seen[uid] then
+				seen[uid] = true
+				local who = multiplayer.resolve_member(uid, members, me)
+				local handle = multiplayer.mention_handle(m, my_id)
+				local parts: { string } = {}
+				if handle ~= "" and string.lower(handle) ~= string.lower(who.name) then
+					table.insert(parts, `@{handle}`)
+				elseif type(who.email) == "string" and who.email ~= "" and who.email ~= who.name then
+					table.insert(parts, who.email)
+				end
+				if type(who.role) == "string" and who.role ~= "" then
+					table.insert(parts, who.role)
+				end
+				local detail = if #parts > 0 then table.concat(parts, " · ") else nil
+				table.insert(out, {
+					section = "people",
+					value = handle,
+					label = who.name,
+					detail = detail,
+					user_id = uid,
+					icon = "user-rounded",
+					link = `@{handle}`,
+					avatar = {
+						seed = uid,
+						src = settings_store.photo_file(who.avatar),
+					},
+				})
+			end
+		end
+		return out
+	end
 	local at_typed = ui.computed(function(): boolean
 		return Draft.holds(b.text, "@")
 	end)
@@ -133,6 +191,9 @@ function M.bind(b: Bind): { [string]: any }
 			table.insert(at, item)
 		end
 		if at_typed:get() then
+			for _, p in people() do
+				table.insert(at, p)
+			end
 			for _, c in chats() do
 				table.insert(at, c)
 			end
@@ -248,13 +309,42 @@ function M.bind(b: Bind): { [string]: any }
 			end)
 		end)
 	end)
-	local sections = {}
+	ui.effect(function()
+		if not auth.signed_in:get() or not at_typed:get() then
+			return
+		end
+		if #settings_store.members:peek() > 0 then
+			return
+		end
+		local st = settings_store.status:peek()
+		if settings_store.org:peek() == nil then
+			if st.orgs ~= "loading" then
+				settings_store.load_orgs(function(ok: boolean)
+					if ok and #settings_store.members:peek() == 0 and settings_store.status:peek().members ~= "loading" then
+						settings_store.load_members()
+					end
+				end)
+			end
+		elseif st.members ~= "loading" then
+			settings_store.load_members()
+		end
+	end)
+	local base_sections = {}
 	for _, s in SECTIONS do
-		table.insert(sections, { id = s.id, label = ui.t(s.key) })
+		table.insert(base_sections, { id = s.id, label = ui.t(s.key) })
+	end
+	local people_section = { id = "people", label = ui.t("chat.composer.mention_sections.people") }
+	local function at_sections(): { { id: string, label: any } }
+		if not auth.signed_in:get() or #settings_store.members:get() == 0 then
+			return base_sections
+		end
+		local out = table.clone(base_sections)
+		table.insert(out, people_section)
+		return out
 	end
 	return {
 		lists = lists,
-		sections = { ["@"] = sections },
+		sections = { ["@"] = at_sections },
 		on_mention = function(item: any, trigger: string, token: string)
 			if item.zeron then
 				b.run(item.zeron)
@@ -281,6 +371,93 @@ function M.bind(b: Bind): { [string]: any }
 		command_of = function(draft: string): string?
 			return ZeronCommands.of_text(draft, (lists:peek() or {})["/"] or {})
 		end,
+	}
+end
+
+function M.current_author(): (string?, string?)
+	if not auth.signed_in:peek() then
+		return nil, nil
+	end
+	local me: any = auth.user:peek()
+	local my_id = if me and type(me.id) == "string" and me.id ~= "" then me.id else nil
+	if not my_id then
+		return nil, nil
+	end
+	local members = settings_store.members:peek()
+	local who = multiplayer.resolve_member(my_id, if type(members) == "table" then members else nil, me)
+	return my_id, if who.name ~= "" then who.name else nil
+end
+
+function M.analyze_mentions(
+	text: string,
+	atoms: { any }?
+): { human_only: boolean, mentions: { string }, mentions_zeron: boolean }
+	local mentions_zeron = false
+	local mentions: { string } = {}
+	local seen: { [string]: boolean } = {}
+	local function add_user(uid: string?)
+		if type(uid) == "string" and uid ~= "" and not seen[uid] then
+			seen[uid] = true
+			table.insert(mentions, uid)
+		end
+	end
+	for _, atom in atoms or {} do
+		local d = if type(atom) == "table" then atom.data else nil
+		if type(d) == "table" then
+			if d.kind == "agent" or (d.kind == "person" and type(d.value) == "string" and string.lower(d.value) == "zeron") then
+				mentions_zeron = true
+			elseif d.kind == "person" then
+				add_user(d.user_id)
+			end
+		end
+	end
+	local by_handle: { [string]: string } = {}
+	if auth.signed_in:peek() then
+		local members = settings_store.members:peek()
+		if type(members) == "table" and #members > 0 then
+			local me: any = auth.user:peek()
+			local my_id = if me and type(me.id) == "string" then me.id else nil
+			for _, m in members do
+				local uid = multiplayer.member_user_id(m, my_id)
+				if uid then
+					local handle = multiplayer.mention_handle(m, my_id)
+					if handle ~= "" then
+						by_handle[string.lower(handle)] = uid
+					end
+				end
+			end
+		end
+	end
+	local pos = 1
+	while pos <= #text do
+		local at_s = string.find(text, "@", pos, true)
+		if not at_s then
+			break
+		end
+		local prev = if at_s > 1 then string.sub(text, at_s - 1, at_s - 1) else ""
+		local email_mid = prev ~= "" and string.match(prev, "[%w._%%+%-]") ~= nil
+		if email_mid then
+			pos = at_s + 1
+		else
+			local raw_handle = string.match(text, "^([%w._%-]+)", at_s + 1)
+			if raw_handle then
+				pos = at_s + 1 + #raw_handle
+				local handle = string.lower(string.gsub(raw_handle, "[.,;:!?]+$", ""))
+				if handle == "zeron" then
+					mentions_zeron = true
+				elseif handle ~= "" and by_handle[handle] then
+					add_user(by_handle[handle])
+				end
+			else
+				pos = at_s + 1
+			end
+		end
+	end
+	local is_slash = string.match(text, "^%s*/") ~= nil
+	return {
+		human_only = not is_slash and #mentions > 0 and not mentions_zeron,
+		mentions = mentions,
+		mentions_zeron = mentions_zeron,
 	}
 end
 

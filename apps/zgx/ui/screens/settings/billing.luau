@@ -3,6 +3,7 @@
 local ds = require("@ds")
 local billing = require("@account/billing")
 local cloud = require("@account/cloud")
+local org_cloud = require("@account/org_cloud")
 local cloud_page = require("@app/screens/settings/cloud")
 local search = require("@app/screens/settings/search")
 local toast = require("@ds/toast")
@@ -100,15 +101,25 @@ local function quiet(text: string | Message | () -> string, props: { [string]: a
 	return ui.text(t)
 end
 
-function M.view(): Node
-	local status = ui.state("settings_billing_status", nil :: billing.Status?)
-	local failed = ui.state("settings_billing_failed", nil :: string?)
-	local busy = ui.state("settings_billing_busy", nil :: string?)
-	local pending = ui.state("settings_billing_pending", nil :: any)
-	local packs = ui.state("settings_billing_packs", 1)
+type BillingScope = {
+	key: string,
+	fetch: () -> any,
+	subscribe: (string) -> any,
+	buy: (number) -> any,
+	manage: () -> any,
+	on_refresh_cloud: () -> (),
+	is_admin: (any) -> boolean,
+}
+
+local function billing_scope_body(cfg: BillingScope): Node
+	local status = ui.state(`settings_{cfg.key}_billing_status`, nil :: billing.Status?)
+	local failed = ui.state(`settings_{cfg.key}_billing_failed`, nil :: string?)
+	local busy = ui.state(`settings_{cfg.key}_billing_busy`, nil :: string?)
+	local pending = ui.state(`settings_{cfg.key}_billing_pending`, nil :: any)
+	local packs = ui.state(`settings_{cfg.key}_billing_packs`, 1)
 
 	local function load()
-		billing.status():after(function(s: any)
+		cfg.fetch():after(function(s: any)
 			failed:set(nil)
 			local p = pending:peek()
 			if p then
@@ -120,7 +131,7 @@ function M.view(): Node
 						toast.show { title = said, tone = "success" }
 					end
 					pending:set(nil)
-					cloud.load()
+					cfg.on_refresh_cloud()
 				end
 			end
 			status:set(s)
@@ -166,9 +177,12 @@ function M.view(): Node
 	local function ready(): boolean
 		return status:get() ~= nil
 	end
+	local function admin_allowed(): boolean
+		return cfg.is_admin(status:get())
+	end
 	local function can_buy(): boolean
 		local s = status:get()
-		return s ~= nil and s.available and busy:get() == nil
+		return s ~= nil and s.available and busy:get() == nil and admin_allowed()
 	end
 
 	local function credits(): Node
@@ -365,10 +379,10 @@ function M.view(): Node
 						if current() then
 							return
 						elseif on_any() then
-							open(`plan:{p.id}`, billing.manage)
+							open(`plan:{p.id}`, cfg.manage)
 						else
 							open(`plan:{p.id}`, function()
-								return billing.subscribe(p.id)
+								return cfg.subscribe(p.id)
 							end)
 						end
 					end,
@@ -429,10 +443,10 @@ function M.view(): Node
 									return busy:get() == "portal"
 								end,
 								disabled = function(): boolean
-									return busy:get() ~= nil
+									return busy:get() ~= nil or not admin_allowed()
 								end,
 								on_click = function()
-									open("portal", billing.manage)
+									open("portal", cfg.manage)
 								end,
 								ds.Icon { name = "arrow-up-right", size = 14 },
 							},
@@ -487,7 +501,7 @@ function M.view(): Node
 								on_click = function()
 									local n = packs:peek()
 									open("credits", function()
-										return billing.buy(n)
+										return cfg.buy(n)
 									end)
 								end,
 							},
@@ -498,9 +512,10 @@ function M.view(): Node
 		}
 	end
 
-	return ds.Settings.Page {
-		title = ui.t("settings.billing.title"),
-		description = ui.t("settings.billing.description"),
+	return ui.column {
+		id = `settings-billing-{cfg.key}-body`,
+		w_full = true,
+		gap = "$space.6",
 		ui.show(function(): boolean
 			return failed:get() ~= nil and not ready()
 		end, ds.Callout {
@@ -518,6 +533,12 @@ function M.view(): Node
 			tone = "info",
 			title = ui.t("settings.billing.unavailable.title"),
 			body = ui.t("settings.billing.unavailable.body"),
+		}),
+		ui.show(function(): boolean
+			return ready() and not admin_allowed()
+		end, ds.Callout {
+			tone = "info",
+			body = ui.t("settings.billing.org.member_readonly") :: any,
 		}),
 		ui.show(function(): boolean
 			return pending:get() ~= nil
@@ -546,6 +567,62 @@ function M.view(): Node
 			plans(),
 			extra(),
 		}),
+	}
+end
+
+function M.view(): Node
+	local tab = ui.state("settings_billing_scope_tab", "personal" :: "personal" | "org")
+	ui.effect(function()
+		if org_cloud.active_org() == nil and tab:peek() ~= "personal" then
+			tab:set("personal")
+		end
+	end)
+	local personal_cfg: BillingScope = {
+		key = "personal",
+		fetch = billing.status,
+		subscribe = billing.subscribe,
+		buy = billing.buy,
+		manage = billing.manage,
+		on_refresh_cloud = cloud.load,
+		is_admin = function(): boolean
+			return true
+		end,
+	}
+	local org_cfg: BillingScope = {
+		key = "org",
+		fetch = org_cloud.ask_billing_status,
+		subscribe = org_cloud.billing_subscribe,
+		buy = org_cloud.billing_buy,
+		manage = org_cloud.billing_manage,
+		on_refresh_cloud = org_cloud.load,
+		is_admin = function(s: any): boolean
+			return (s ~= nil and s.is_admin == true) or org_cloud.is_admin()
+		end,
+	}
+	return ds.Settings.Page {
+		title = ui.t("settings.billing.title"),
+		description = ui.t("settings.billing.description"),
+		ui.show(function(): boolean
+			return org_cloud.active_org() ~= nil
+		end, ui.div {
+			id = "settings-billing-tabs",
+			w_full = true,
+			ds.Tabs {
+				value = tab,
+				options = {
+					{ value = "personal", label = ui.t("settings.cloud.tabs.personal") },
+					{ value = "org", label = ui.t("settings.cloud.tabs.org") },
+				},
+			},
+		}),
+		ui.presence(function(): string
+			return if org_cloud.active_org() ~= nil then tab:get() else "personal"
+		end, function(scope: string): Node
+			if scope == "org" then
+				return billing_scope_body(org_cfg)
+			end
+			return billing_scope_body(personal_cfg)
+		end, { w_full = true }),
 	}
 end
 

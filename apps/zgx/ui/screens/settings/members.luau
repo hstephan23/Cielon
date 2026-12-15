@@ -3,6 +3,7 @@
 local ds = require("@ds")
 local Menu = require("@ds/menu")
 local api = require("@account/api")
+local org_cloud = require("@account/org_cloud")
 local store = require("@app/screens/settings/store")
 local search = require("@app/screens/settings/search")
 local locale = require("@ds/locale")
@@ -34,6 +35,11 @@ local invite_error = ui.state("settings_members_invite_error", nil :: string?)
 local sending = ui.state("settings_members_sending", false)
 local org_name = ui.state("settings_org_name", "")
 local org_touched = ui.state("settings_org_touched", false)
+local cap_open = ui.state("settings_members_cap_open", false)
+local cap_user_id = ui.state("settings_members_cap_user_id", "")
+local cap_user_name = ui.state("settings_members_cap_user_name", "")
+local cap_draft = ui.state("settings_members_cap_draft", "")
+local cap_busy = ui.state("settings_members_cap_busy", false)
 
 local function ROLES(): { any }
 	return {
@@ -63,6 +69,24 @@ end
 
 local function member_name(m: store.Member): string
 	return m.name or m.email or ui.t("settings.members.someone"):get()
+end
+
+local function member_user_id(m: store.Member): string
+	local uid = (m :: any).user_id or (m :: any).userId
+	return if type(uid) == "string" and uid ~= "" then uid else m.id
+end
+
+local function member_usage_for(user_id: string): org_cloud.MemberUsageRow?
+	local summary = org_cloud.now:get().member_usage
+	if not summary then
+		return nil
+	end
+	for _, row in summary.members do
+		if row.user_id == user_id then
+			return row
+		end
+	end
+	return nil
 end
 
 local function member_row(_m: store.Member, _i: number, m: State<store.Member>): Node
@@ -107,9 +131,17 @@ local function member_row(_m: store.Member, _i: number, m: State<store.Member>):
 				return store.photo_file(m:get().avatar)
 			end,
 		},
-		badge = ui.show(function()
-			return m:get().you == true
-		end, ds.Badge { ui.t("settings.members.you") }),
+		badge = ui.row {
+			gap = "$space.1",
+			items = "center",
+			ui.show(function()
+				return m:get().you == true
+			end, ds.Badge { ui.t("settings.members.you") }),
+			ui.show(function(): boolean
+				local u = member_usage_for(member_user_id(m:get()))
+				return u ~= nil and u.cap_exceeded
+			end, ds.Badge { ui.t("settings.members.org_cloud.cap_exceeded"), tone = "warning" }),
+		},
 		control = ui.row {
 			gap = "$space.1",
 			items = "center",
@@ -299,6 +331,53 @@ end
 local function dialogs(): Node
 	return ui.column {
 		ds.Dialog {
+			open = cap_open,
+			title = function(): string
+				return ui.t("settings.members.org_cloud.cap_dialog_title", { name = cap_user_name:get() }):get()
+			end :: any,
+			body = ui.t("settings.members.org_cloud.cap_dialog_body"),
+			hold = function(): boolean
+				return cap_busy:get()
+			end,
+			confirm = {
+				label = ui.t("common.save"),
+				keep_open = true,
+				busy = function(): boolean
+					return cap_busy:get()
+				end,
+				on_click = function()
+					if cap_busy:peek() then
+						return
+					end
+					local raw = string.match(cap_draft:peek(), "^%s*(.-)%s*$") or ""
+					local parsed: number? = if raw == "" then nil else tonumber(raw)
+					if raw ~= "" and (parsed == nil or parsed < 0) then
+						return
+					end
+					cap_busy:set(true)
+					org_cloud.set_member_cap(cap_user_id:peek(), if parsed then math.floor(parsed) else nil, function(ok: boolean)
+						cap_busy:set(false)
+						if ok then
+							cap_open:set(false)
+						end
+					end)
+				end,
+			},
+			ui.column {
+				w_full = true,
+				gap = "$space.2",
+				ds.TextField {
+					value = cap_draft,
+					label = ui.t("settings.members.org_cloud.cap_field_label"),
+					placeholder = ui.t("settings.members.org_cloud.cap_field_placeholder"),
+					disabled = function(): boolean
+						return cap_busy:get()
+					end,
+					w_full = true,
+				},
+			},
+		},
+		ds.Dialog {
 			open = removing_open,
 			title = (function(): string
 				for _, m in store.members:get() do
@@ -431,6 +510,89 @@ local function page_body(key: string): Node
 				}
 			)
 		),
+		ui.show(function(): boolean
+			return org_cloud.on()
+		end, search.anchor(
+			"org_cloud_usage",
+			ui.column {
+				id = "members-org-cloud-usage-section",
+				w_full = true,
+				ds.Settings.Section {
+					title = ui.t("settings.members.org_cloud.title") :: any,
+					description = ui.t("settings.members.org_cloud.description") :: any,
+					trail = ds.IconButton {
+						icon = "refresh",
+						label = ui.t("settings.members.org_cloud.refresh"),
+						size = "sm",
+						on_click = function()
+							org_cloud.load_member_usage()
+						end,
+					},
+					ds.Settings.Group {
+						ds.Settings.Row {
+							label = function(): string
+								local s = org_cloud.now:get().member_usage
+								return if s
+									then ui.t("settings.members.org_cloud.total_credits", { credits = tostring(math.floor(s.total_credits)) }):get()
+									else ui.t("settings.members.org_cloud.loading"):get()
+							end,
+							description = function(): string
+								local p = store.policies:get()
+								local default_cap = if p then (p :: any).orgCloudMemberMonthlyCreditCap else nil
+								if type(default_cap) == "number" then
+									return ui.t("settings.members.org_cloud.default_cap", { cap = tostring(math.floor(default_cap)) }):get()
+								end
+								return ui.t("settings.members.org_cloud.no_default_cap"):get()
+							end,
+						},
+						ds.Settings.Each(found, function(_m: store.Member, _i: number, row_m: State<store.Member>): Node
+							return ds.Settings.Row {
+								label = function(): string
+									return member_name(row_m:get())
+								end,
+								description = function(): string
+									local u = member_usage_for(member_user_id(row_m:get()))
+									if not u then
+										return ui.t("settings.members.org_cloud.member_zero"):get()
+									end
+									if u.cap ~= nil then
+										return ui.t("settings.members.org_cloud.member_with_cap", {
+											used = tostring(math.floor(u.credits)),
+											cap = tostring(math.floor(u.cap)),
+											sessions = tostring(math.floor(u.sessions)),
+										}):get()
+									end
+									return ui.t("settings.members.org_cloud.member_no_cap", {
+										used = tostring(math.floor(u.credits)),
+										sessions = tostring(math.floor(u.sessions)),
+									}):get()
+								end,
+								badge = ui.show(function(): boolean
+									local u = member_usage_for(member_user_id(row_m:get()))
+									return u ~= nil and u.cap_exceeded
+								end, ds.Badge { ui.t("settings.members.org_cloud.cap_exceeded"), tone = "warning" }),
+								control = ui.show(function(): boolean
+									return store.admin:get()
+								end, ds.Button {
+									ui.t("settings.members.org_cloud.set_cap"),
+									tone = "secondary",
+									size = "sm",
+									on_click = function()
+										local cur = row_m:peek()
+										local uid = member_user_id(cur)
+										local u = member_usage_for(uid)
+										cap_user_id:set(uid)
+										cap_user_name:set(member_name(cur))
+										cap_draft:set(if u and u.cap ~= nil then tostring(math.floor(u.cap)) else "")
+										cap_open:set(true)
+									end,
+								}),
+							}
+						end, { key = by_id }),
+					},
+				},
+			}
+		)),
 		search.anchor(
 			"org_name",
 			ds.Settings.Section {
@@ -478,7 +640,13 @@ local function page_body(key: string): Node
 end
 
 function M.view(): Node
-	visits.once("members", store.load_org)
+	visits.once("members", function()
+		store.load_org()
+		store.load_policies()
+		if org_cloud.active_org() then
+			org_cloud.load_member_usage()
+		end
+	end)
 	return ui.column {
 		w_full = true,
 		items = "center",

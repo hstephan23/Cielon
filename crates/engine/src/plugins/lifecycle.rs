@@ -241,7 +241,44 @@ impl Plugins {
         self.install_package_keeping(package, source, false).await
     }
 
-    async fn install_package_keeping(&self, package: Package, mut source: Source, keep_storage: bool) -> Result<RpcReply, RpcError> {
+    async fn install_package_keeping(
+        &self,
+        package: Package,
+        source: Source,
+        keep_storage: bool,
+    ) -> Result<RpcReply, RpcError> {
+        let (_item, reply) = self
+            .install_package_inner(package, source, keep_storage, true, false)
+            .await?;
+        RpcReply::value(&reply)
+    }
+
+    pub(crate) async fn install_org_catalog_plugin(
+        &self,
+        package: Package,
+        source: Source,
+        enable_in_org_cloud_sandbox: bool,
+    ) -> Result<super::scan::PluginItem, RpcError> {
+        let (item, _reply) = self
+            .install_package_inner(
+                package,
+                source,
+                false,
+                false,
+                enable_in_org_cloud_sandbox,
+            )
+            .await?;
+        Ok(item)
+    }
+
+    async fn install_package_inner(
+        &self,
+        package: Package,
+        mut source: Source,
+        keep_storage: bool,
+        auto_grant_self: bool,
+        auto_grant_org_cloud_sandbox: bool,
+    ) -> Result<(super::scan::PluginItem, Value), RpcError> {
         self.rescan().await;
         self.ensure_state_readable()?;
         let id = package.id().to_owned();
@@ -331,7 +368,10 @@ impl Plugins {
                 match &replaced {
                     None => {
                         state.decisions.remove(&id_for_task);
-                        if author == Author::You && local {
+                        let should_grant = (auto_grant_org_cloud_sandbox
+                            && !matches!(author, Author::Unknown { .. }))
+                            || (auto_grant_self && author == Author::You && local);
+                        if should_grant {
                             let granted = capability::inside_sandbox(&record);
                             let permissions = granted["permissions"]
                                 .as_array()
@@ -352,6 +392,27 @@ impl Plugins {
                                 },
                             );
                         }
+                    }
+                    Some(_old) if auto_grant_org_cloud_sandbox && !matches!(author, Author::Unknown { .. }) => {
+                        let granted = capability::inside_sandbox(&record);
+                        let permissions = granted["permissions"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|p| p.as_str().map(str::to_owned))
+                            .collect();
+                        state.decisions.insert(
+                            id_for_task.clone(),
+                            Decision {
+                                allowed: true,
+                                author_key: Some(package_for_task.key.clone()),
+                                permissions,
+                                content_hash: None,
+                                off: false,
+                                grants: Some(granted),
+                                reask: false,
+                            },
+                        );
                     }
                     Some(old) if old.key != package_for_task.key => {
                         if let Some(d) = state.decisions.get_mut(&id_for_task)
@@ -399,7 +460,7 @@ impl Plugins {
         if let Some(old) = &replaced {
             reply["from"] = json!(old.version);
         }
-        RpcReply::value(&reply)
+        Ok((entry.item, reply))
     }
 
     pub(super) async fn check_updates(&self, only: Option<&str>) -> Value {

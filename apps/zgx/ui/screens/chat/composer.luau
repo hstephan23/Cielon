@@ -1,6 +1,7 @@
 -- The window's one composer, wired: it travels between a new chat (lifted to a little over the page's middle, opened out, its menus below) and a session (docked a
 
 local ds = require("@ds")
+local multiplayer = require("@account/multiplayer")
 local Draft = require("@ds/draft_text")
 local Dictation = require("@app/screens/chat/dictation")
 local motion = require("@ds/motion")
@@ -14,6 +15,8 @@ local art = require("@app/screens/shell/art")
 local shared = require("@app/screens/chat/shared")
 local sessions = require("@account/sessions")
 local cloud = require("@account/cloud")
+local org_cloud = require("@account/org_cloud")
+local locale = require("@ds/locale")
 local LinkNotice = require("@app/screens/chat/link_notice")
 local CloudTray = require("@app/screens/chat/cloud_tray")
 local Held = require("@app/screens/chat/held")
@@ -354,12 +357,16 @@ local function Composer(): Node
 		end
 		return d
 	end
+	local function catalog_device_of(d: string?): string?
+		return if d == Where.ORG_CLOUD then Where.CLOUD else d
+	end
 	local function shows_catalog_of(d: string?): boolean
+		local cat_d = catalog_device_of(d)
 		local shown = (store.catalog:get() :: any).device
-		return shown == d or (shown == nil and (d == nil or d == sessions.now:get().here))
+		return shown == cat_d or (shown == nil and (cat_d == nil or cat_d == sessions.now:get().here))
 	end
 	ui.effect(function()
-		local d = run_device()
+		local d = catalog_device_of(run_device())
 		if d ~= catalog_device:peek() then
 			catalog_device:set(d)
 			store.catalog_on(d)
@@ -370,7 +377,7 @@ local function Composer(): Node
 		if session_id:get() ~= nil then
 			return
 		end
-		local d = run_device()
+		local d = catalog_device_of(run_device())
 		if d == Where.CLOUD then
 			if (cat :: any).device ~= Where.CLOUD then
 				return
@@ -775,6 +782,17 @@ local function Composer(): Node
 	end)
 
 	local function send(text: string)
+		local sid = session_id:peek()
+		if sid then
+			local sh = multiplayer.peek_share_for(sid)
+			if sh and (sh.role == "viewer" or sh.frozen == true) then
+				return
+			end
+			local s = store.session:peek()
+			if s and s.id == sid and (s.role == "viewer" or s.frozen == true) then
+				return
+			end
+		end
 		if editing:peek() then
 			end_edit("commit")
 			return
@@ -793,11 +811,17 @@ local function Composer(): Node
 		local attachments = pack.attachments
 		local words = Carried.settle(Invocations.encode(if pack.typed ~= "" then pack.typed else text), carried)
 		local text_out = Carried.text(words, pack)
+		local mention_info = Completions.analyze_mentions(words, raw_atoms)
+		local author_uid, author_name = Completions.current_author()
 		local id = session_id:peek()
 		own_notice:set(nil)
 		if id then
 			local pick = shared.picks:peek()[id]
 			local req: { [string]: any } = { session = id, text = text_out, attachments = attachments, appshots = Appshots.of_cargo(carried) }
+			if mention_info.human_only then
+				req.human_only = true
+				req.mentions = mention_info.mentions
+			end
 			if pick then
 				for k, v in pick do
 					req[k] = v
@@ -818,7 +842,7 @@ local function Composer(): Node
 				local queued = message_id == nil
 				req.message_id = message_id
 				store.send(req :: any):after(function()
-					if not queued and (req.model or req.effort or req.fast ~= nil or req.options) then
+					if not queued and not mention_info.human_only and (req.model or req.effort or req.fast ~= nil or req.options) then
 						local all = table.clone(shared.picks:peek())
 						if same_pick(all[id], pick) then
 							all[id] = nil
@@ -837,14 +861,14 @@ local function Composer(): Node
 				Held.add(id, { id = store.new_id(), at = os.time(), text = words, req = req })
 				return
 			end
-			if running:peek() then
+			if not mention_info.human_only and running:peek() then
 				deliver(nil)
 				return
 			end
 			local mid = store.new_id()
 			local catalog = store.catalog:peek()
 			local from_h = T.session_harness(catalog, store.session:peek())
-			local sw = T.switch_row(catalog, from_h, req.harness, mid)
+			local sw = if mention_info.human_only then nil else T.switch_row(catalog, from_h, req.harness, mid)
 			local lane = foot_lane(id)
 			local lists = { store.messages }
 			if lane then
@@ -864,7 +888,10 @@ local function Composer(): Node
 							role = "user",
 							text = words,
 							attachments = Carried.shown(pack),
-							waiting = "sending",
+							waiting = if mention_info.human_only then nil else "sending",
+							human_only = if mention_info.human_only then true else nil,
+							author_user_id = if mention_info.human_only then author_uid else nil,
+							author_name = if mention_info.human_only then author_name else nil,
 						}
 					end
 				end
@@ -886,6 +913,8 @@ local function Composer(): Node
 			options = options:peek(),
 			access = access:peek(),
 			plan = plan:peek(),
+			human_only = if mention_info.human_only then true else nil,
+			mentions = if mention_info.human_only then mention_info.mentions else nil,
 		}
 		for _, m in store.catalog:peek().models do
 			if m.value == req.model then
@@ -930,7 +959,14 @@ local function Composer(): Node
 			slide_to = chat_id
 			route.open_session(chat_id)
 			sessions
-				.create({ id = chat_id, project = plan.project, branch = plan.branch, cloud = true, reach = reach:peek() })
+				.create({
+					id = chat_id,
+					project = plan.project,
+					branch = plan.branch,
+					cloud = true,
+					cloud_scope = plan.cloud_scope,
+					reach = reach:peek(),
+				})
 				:after(function(made: any)
 					local cwd = if type(made) == "table" then made.cwd else nil
 					req.cwd = if type(cwd) == "string" and cwd ~= "" then cwd else nil
@@ -940,8 +976,11 @@ local function Composer(): Node
 						first_send_failed(chat_id, e)
 					end)
 				end, function(e: any)
-					local why = if type(e) == "table" and type(e.message) == "string" and string.find(e.message, " ", 1, true)
-						then e.message
+					local msg = if type(e) == "table" and type(e.message) == "string" then e.message else nil
+					local mapped = if msg then org_cloud.error_text(msg) else nil
+					local why = if mapped and mapped ~= msg
+						then mapped
+						elseif msg and string.find(msg, " ", 1, true) then msg
 						else nil
 					store.create_failed(chat_id)
 					if route.current:peek().name == "session" and route.current:peek().session == chat_id then
@@ -1058,6 +1097,12 @@ local function Composer(): Node
 					on = d.name
 					break
 				end
+			end
+			if on == nil and cloud.is_org_device(dev) then
+				local org_name = org_cloud.org_name()
+				on = if org_name
+					then locale.s("chat.where.org_cloud_named", { org = org_name })
+					else locale.s("chat.where.org_cloud")
 			end
 		end
 		local is_cloud = cloud.on_device(dev)
@@ -1187,7 +1232,12 @@ local function Composer(): Node
 				end
 			end,
 			reach = reach,
-			reach_default = cloud.reach,
+			reach_default = function(): string?
+				if device:get() == Where.ORG_CLOUD then
+					return org_cloud.reach()
+				end
+				return cloud.reach()
+			end,
 			cargo = shared.cargo,
 			on_remove_cargo = shared.remove_cargo,
 			cargo_chip = Carried.chip_spec,
@@ -1341,7 +1391,10 @@ local function Composer(): Node
 			disabled = function(): boolean
 				local s = store.session:get()
 				local id = session_id:get()
-				return id ~= nil and s ~= nil and s.id == id and (s.state == "missing" or s.state == "offline")
+				if id and multiplayer.is_read_only(id) then
+					return true
+				end
+				return id ~= nil and s ~= nil and s.id == id and (s.state == "missing" or s.state == "offline" or s.role == "viewer" or s.frozen == true)
 			end,
 			focus = shared.focus,
 			mentions = completions.lists,

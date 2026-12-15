@@ -224,6 +224,9 @@ impl Rig {
                 status: Some(MessageStatus::Complete),
                 continuation_of: None,
                 duration_ms: None,
+                author_user_id: None,
+                author_name: None,
+                human_only: false,
             })
             .unwrap();
         self.turn(harness, prompt, message_id).await
@@ -595,6 +598,9 @@ async fn replayed_history_is_capped_to_the_newest_messages() {
                 device_id: "device".into(),
                 status: Some(MessageStatus::Complete),
                 continuation_of: None,
+                author_user_id: None,
+                author_name: None,
+                human_only: false,
             })
             .unwrap();
     }
@@ -760,6 +766,9 @@ async fn a_switched_side_chat_counts_only_its_own_seams() {
                 device_id: "device".into(),
                 status: Some(MessageStatus::Complete),
                 continuation_of: None,
+                author_user_id: None,
+                author_name: None,
+                human_only: false,
             })
             .unwrap();
     }

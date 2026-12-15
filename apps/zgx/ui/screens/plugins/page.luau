@@ -2,6 +2,7 @@
 
 local ds = require("@ds")
 local sessions = require("@account/sessions")
+local org_catalog = require("@account/org_catalog")
 local state = require("@app/screens/plugins/state")
 local words = require("@app/screens/plugins/words")
 local plugin_settings = require("@app/screens/plugins/settings")
@@ -380,6 +381,18 @@ local function row(p: state.Item, _i: number, now: State<any>): Node
 		control = ui.row {
 			gap = "$space.3",
 			items = "center",
+			ui.show(function(): boolean
+				local it = now:get()
+				local b = org_catalog.badge_for("plugin", it.id)
+				local author_org = org_catalog.active_org() ~= nil
+					and it.author ~= nil
+					and (it.author :: any).org_verified == true
+					and not b.signer_revoked
+				return b.org_verified or author_org
+			end, ds.Badge { ui.t("settings.org_catalog.badges.org_verified"), tone = "success", icon = "shield-check" }),
+			ui.show(function(): boolean
+				return org_catalog.badge_for("plugin", now:get().id).recommended
+			end, ds.Badge { ui.t("settings.org_catalog.badges.recommended"), tone = "info" }),
 			ui.show(function(): boolean
 				return words.unverified(now:get())
 			end, ds.Badge { ui.t("plugins.words.unverified"), tone = "warning", class = "plugin-unverified" }),

@@ -12,14 +12,21 @@ mod server;
 mod ws;
 
 pub use caller::{Caller, caller, with_caller};
-pub use client::{RpcClient, RpcSubscription, connect_ipc, connect_ipc_as_agent, connect_ws};
+pub use client::{
+    RpcClient, RpcSubscription, connect_ipc, connect_ipc_as_agent, connect_ipc_with_token_file,
+    connect_ws,
+};
 pub use device_room::{
     CallerProof, CallerProofFn, DeviceFrameHeader, DeviceLink, HostRelay, HostRelayConfig,
-    LinkCache, LinkCacheConfig, caller_proof_message,
-    NudgeHandler, PeerLiveness, PeerLivenessProbe, StaticToken, TokenError, TokenSource,
-    decode_device_frame, device_room_ws_url, encode_device_frame, is_liveness_probe,
+    LinkCache, LinkCacheConfig, NudgeHandler, PeerLiveness, PeerLivenessProbe, StaticToken,
+    TokenError, TokenSource, caller_proof_message, decode_device_frame, device_room_ws_url,
+    device_room_ws_url_for_org, device_room_ws_url_for_org_chat, encode_device_frame,
+    is_liveness_probe,
 };
-pub use server::{agent_service, serve_connection, serve_ws_listener, serve_ws_listener_scoped};
+pub use server::{
+    IpcActivity, agent_service, serve_connection, serve_ws_listener, serve_ws_listener_scoped,
+    serve_ws_listener_scoped_tracked,
+};
 
 pub mod methods {
     pub const VOICE_CAPABILITIES_V2: &str = "VoiceCapabilitiesV2";
@@ -108,6 +115,7 @@ pub mod methods {
     pub const ACCESS_TOKEN: &str = "AccessToken";
     pub const STEP_UP: &str = "StepUp";
     pub const DELETE_ACCOUNT: &str = "DeleteAccount";
+    pub const DELETE_ORG: &str = "DeleteOrg";
     pub const LIST_ORGS: &str = "ListOrgs";
     pub const CREATE_ORG: &str = "CreateOrg";
     pub const SELECT_ORG: &str = "SelectOrg";
@@ -240,6 +248,17 @@ pub mod methods {
     pub const GITHUB_ACCOUNT_ACTIVATE: &str = "GithubAccountActivate";
     pub const LIST_GITHUB_REPOS: &str = "ListGithubRepos";
     pub const LIST_CLOUD_BRANCHES: &str = "ListCloudBranches";
+    pub const ORG_CLOUD_MEMBER_USAGE: &str = "OrgCloudMemberUsage";
+    pub const ORG_CLOUD_SET_MEMBER_CAP: &str = "OrgCloudSetMemberCap";
+    pub const ORG_VAULT_ENROLL_DEVICE: &str = "OrgVaultEnrollDevice";
+    pub const ORG_SIGNING_KEYS_LIST: &str = "OrgSigningKeysList";
+    pub const ORG_SIGNING_KEY_ADD: &str = "OrgSigningKeyAdd";
+    pub const ORG_SIGNING_KEY_REVOKE: &str = "OrgSigningKeyRevoke";
+    pub const ORG_CATALOG_LIST: &str = "OrgCatalogList";
+    pub const ORG_CATALOG_PUBLISH: &str = "OrgCatalogPublish";
+    pub const ORG_CATALOG_UPDATE: &str = "OrgCatalogUpdate";
+    pub const ORG_CATALOG_DELETE: &str = "OrgCatalogDelete";
+    pub const ORG_CATALOG_INSTALL: &str = "OrgCatalogInstall";
 
     pub const LIST_PLUGINS: &str = "ListPlugins";
     pub const WATCH_PLUGINS: &str = "WatchPlugins";
@@ -306,6 +325,20 @@ pub mod methods {
     pub const CANCEL_MCP_AUTH: &str = "CancelMcpAuth";
     pub const DISCONNECT_MCP_AUTH: &str = "DisconnectMcpAuth";
     pub const REFRESH_MCP_SERVERS: &str = "RefreshMcpServers";
+    pub const WATCH_SHARED_CHATS: &str = "WatchSharedChats";
+    pub const GET_CHAT_SHARE: &str = "GetChatShare";
+    pub const UPDATE_CHAT_SHARE: &str = "UpdateChatShare";
+    pub const DELETE_CHAT_SHARE: &str = "DeleteChatShare";
+    pub const ADD_CHAT_SHARE_MEMBER: &str = "AddChatShareMember";
+    pub const REMOVE_CHAT_SHARE_MEMBER: &str = "RemoveChatShareMember";
+    pub const WATCH_CHAT_PRESENCE: &str = "WatchChatPresence";
+    pub const SET_CHAT_PRESENCE: &str = "SetChatPresence";
+    pub const WATCH_CHAT_COMMENTS: &str = "WatchChatComments";
+    pub const POST_CHAT_COMMENT: &str = "PostChatComment";
+    pub const EDIT_CHAT_COMMENT: &str = "EditChatComment";
+    pub const DELETE_CHAT_COMMENT: &str = "DeleteChatComment";
+    pub const FORK_CHAT: &str = "ForkChat";
+    pub const GET_ORG_POLICIES: &str = "GetOrgPolicies";
 }
 
 pub fn local_only(method: &str) -> bool {
@@ -318,6 +351,7 @@ pub fn local_only(method: &str) -> bool {
             | methods::QUIT_CHECK
             | methods::APP_QUITTING
             | methods::DELETE_ACCOUNT
+            | methods::DELETE_ORG
             | methods::REVIEW_TEMPLATE
             | methods::NEW_PLUGIN
             | methods::SIGN_PLUGIN
@@ -356,6 +390,18 @@ pub fn local_only(method: &str) -> bool {
             | methods::EXPORT_PLUGIN
             | methods::CLOUD_SET_REACH
             | methods::CLOUD_SESSION_SET_REACH
+            | methods::ORG_CLOUD_MEMBER_USAGE
+            | methods::ORG_CLOUD_SET_MEMBER_CAP
+            | methods::ORG_VAULT_ENROLL_DEVICE
+            | methods::ORG_SIGNING_KEYS_LIST
+            | methods::ORG_SIGNING_KEY_ADD
+            | methods::ORG_SIGNING_KEY_REVOKE
+            | methods::ORG_CATALOG_LIST
+            | methods::ORG_CATALOG_PUBLISH
+            | methods::ORG_CATALOG_UPDATE
+            | methods::ORG_CATALOG_DELETE
+            | methods::ORG_CATALOG_INSTALL
+            | methods::GET_ORG_POLICIES
             | methods::UPSERT_MCP_SERVER
             | methods::SET_MCP_SERVER_ENABLED
             | methods::DELETE_MCP_SERVER
@@ -371,6 +417,45 @@ pub fn local_only(method: &str) -> bool {
 
 pub fn peer_refused(method: &str, params: &serde_json::Value) -> bool {
     if local_only(method) {
+        return true;
+    }
+    if params.get("scope").and_then(|v| v.as_str()) == Some("org")
+        && matches!(
+            method,
+            methods::CLOUD_STATUS
+                | methods::CLOUD_ENABLE
+                | methods::CLOUD_DELETE
+                | methods::CLOUD_SESSIONS
+                | methods::CLOUD_SET_MACHINE
+                | methods::CLOUD_SESSION_WAKE
+                | methods::CLOUD_SESSION_SLEEP
+                | methods::CLOUD_SESSION_RETRY
+                | methods::CLOUD_SESSION_DELETE
+                | methods::CLOUD_USAGE
+                | methods::BILLING_STATUS
+                | methods::BILLING_CHECKOUT
+                | methods::BILLING_PORTAL
+                | methods::VAULT_STATUS
+                | methods::VAULT_CONNECT_CODEX
+                | methods::VAULT_CONNECT_CLAUDE
+                | methods::VAULT_PUT_API_KEY
+                | methods::VAULT_AUTHORIZE
+                | methods::VAULT_DISCONNECT
+                | methods::VAULT_REVOKE_DEVICE
+                | methods::GITHUB_CONNECT_START
+                | methods::GITHUB_CONNECT_POLL
+                | methods::GITHUB_ACCOUNTS
+                | methods::GITHUB_ACCOUNT_FORGET
+                | methods::GITHUB_ACCOUNT_ACTIVATE
+                | methods::LIST_GITHUB_REPOS
+                | methods::LIST_CLOUD_BRANCHES
+                | methods::LIST_AGENT_ACCOUNTS
+                | methods::ACTIVATE_AGENT_ACCOUNT
+                | methods::FORGET_AGENT_ACCOUNT
+                | methods::RENAME_AGENT_ACCOUNT
+                | methods::START_AGENT_LOGIN
+        )
+    {
         return true;
     }
     match method {
@@ -443,6 +528,10 @@ pub fn agent_allowed(method: &str) -> bool {
             | methods::UPDATE_THEME
             | methods::DELETE_THEME
             | methods::USE_THEME
+            | methods::WATCH_SHARED_CHATS
+            | methods::GET_CHAT_SHARE
+            | methods::WATCH_CHAT_PRESENCE
+            | methods::GET_ORG_POLICIES
     )
 }
 
@@ -465,6 +554,8 @@ pub enum RpcError {
     BadParams(String),
     #[error("capability error: {0}")]
     Capability(String),
+    #[error("permission denied: {0}")]
+    PermissionDenied(String),
     #[error("{0}")]
     Failed(String),
     #[error("transport: {0}")]
@@ -1032,6 +1123,7 @@ mod tests {
             methods::ACCESS_TOKEN,
             methods::STEP_UP,
             methods::DELETE_ACCOUNT,
+            methods::DELETE_ORG,
             methods::SIGN_IN,
             methods::COMPLETE_SIGN_IN,
             methods::SIGN_OUT,
@@ -1085,6 +1177,102 @@ mod tests {
         assert!(peer_refused(methods::REVIEW_TEMPLATE, &serde_json::json!({})));
         assert!(peer_refused(methods::SIGN_PLUGIN, &serde_json::json!({})));
         assert!(peer_refused(methods::DELETE_ACCOUNT, &serde_json::json!({})));
+        assert!(peer_refused(methods::DELETE_ORG, &serde_json::json!({})));
+        for method in [
+            methods::ORG_CLOUD_MEMBER_USAGE,
+            methods::ORG_CLOUD_SET_MEMBER_CAP,
+            methods::ORG_VAULT_ENROLL_DEVICE,
+            methods::ORG_SIGNING_KEYS_LIST,
+            methods::ORG_SIGNING_KEY_ADD,
+            methods::ORG_SIGNING_KEY_REVOKE,
+            methods::ORG_CATALOG_LIST,
+            methods::ORG_CATALOG_PUBLISH,
+            methods::ORG_CATALOG_UPDATE,
+            methods::ORG_CATALOG_DELETE,
+            methods::ORG_CATALOG_INSTALL,
+            methods::GET_ORG_POLICIES,
+        ] {
+            assert!(local_only(method), "{method}");
+            assert!(peer_refused(method, &serde_json::json!({})), "{method}");
+            if method != methods::GET_ORG_POLICIES {
+                assert!(!agent_allowed(method), "{method}");
+            }
+        }
+        assert!(peer_refused(
+            methods::BILLING_STATUS,
+            &serde_json::json!({"scope": "org"})
+        ));
+        assert!(!peer_refused(
+            methods::BILLING_STATUS,
+            &serde_json::json!({"scope": "personal"})
+        ));
+    }
+
+    #[tokio::test]
+    async fn multiplayer_agent_allowlist_permits_read_only_inspection_and_refuses_mutations() {
+        let allowed_read_only = [
+            methods::WATCH_SHARED_CHATS,
+            methods::GET_CHAT_SHARE,
+            methods::WATCH_CHAT_PRESENCE,
+            methods::GET_ORG_POLICIES,
+        ];
+        for method in allowed_read_only {
+            assert!(agent_allowed(method), "{method} must be allowed for agents");
+        }
+        assert!(!agent_allowed(methods::WATCH_CHAT_COMMENTS));
+        assert!(local_only(methods::GET_ORG_POLICIES));
+        assert!(peer_refused(methods::GET_ORG_POLICIES, &serde_json::Value::Null));
+
+        let forbidden_mutations_and_org = [
+            methods::WATCH_CHAT_COMMENTS,
+            methods::POST_CHAT_COMMENT,
+            methods::EDIT_CHAT_COMMENT,
+            methods::DELETE_CHAT_COMMENT,
+            methods::UPDATE_CHAT_SHARE,
+            methods::DELETE_CHAT_SHARE,
+            methods::ADD_CHAT_SHARE_MEMBER,
+            methods::REMOVE_CHAT_SHARE_MEMBER,
+            methods::SET_CHAT_PRESENCE,
+            methods::FORK_CHAT,
+            methods::ORG_CLOUD_MEMBER_USAGE,
+            methods::ORG_CLOUD_SET_MEMBER_CAP,
+            methods::ORG_VAULT_ENROLL_DEVICE,
+            methods::ORG_SIGNING_KEYS_LIST,
+            methods::ORG_SIGNING_KEY_ADD,
+            methods::ORG_SIGNING_KEY_REVOKE,
+            methods::ORG_CATALOG_LIST,
+            methods::ORG_CATALOG_PUBLISH,
+            methods::ORG_CATALOG_UPDATE,
+            methods::ORG_CATALOG_DELETE,
+            methods::ORG_CATALOG_INSTALL,
+            methods::CREATE_ORG,
+            methods::SELECT_ORG,
+            methods::DELETE_ORG,
+            methods::LIST_ORGS,
+        ];
+        for method in forbidden_mutations_and_org {
+            assert!(!agent_allowed(method), "{method} must NEVER be allowed for agents");
+        }
+
+        let tokens = ipc_auth::IpcTokens::generate().unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(serve_ws_listener_scoped(listener, Arc::new(WhoAsked), tokens.clone()));
+        let url = format!("ws://127.0.0.1:{port}");
+        let agent = connect_ws(&url, Some(&tokens.agent)).await.unwrap();
+
+        for method in allowed_read_only {
+            let asked = agent.call(method, serde_json::json!({})).await.unwrap();
+            assert!(asked.as_str().unwrap().starts_with("Agent"), "{method}: {asked}");
+        }
+        for method in forbidden_mutations_and_org {
+            match agent.call(method, serde_json::json!({})).await {
+                Err(RpcError::Failed(message)) => {
+                    assert!(message.contains("isn't open to agents"), "{method}: {message}");
+                }
+                other => panic!("agent reached forbidden method {method}: {other:?}"),
+            }
+        }
     }
 
     #[test]
@@ -1178,5 +1366,54 @@ mod tests {
         drop(items);
         let echoed = client.call("Echo", serde_json::json!(2)).await.unwrap();
         assert_eq!(echoed, serde_json::json!(2));
+    }
+
+    #[tokio::test]
+    async fn ipc_activity_tracks_full_clients_without_counting_agents() {
+        let dir = tempfile::tempdir().unwrap();
+        let tokens = ipc_auth::issue_tokens(dir.path()).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let activity = Arc::new(IpcActivity::default());
+        let server = tokio::spawn(serve_ws_listener_scoped_tracked(
+            listener,
+            Arc::new(TestService),
+            tokens.clone(),
+            Some(activity.clone()),
+        ));
+
+        assert_eq!(activity.active_clients(), 0);
+        let initial_epoch = activity.epoch();
+
+        let agent = connect_ipc_as_agent(port, Some(dir.path())).await.unwrap();
+        assert!(matches!(
+            agent.call(methods::LIST_PLUGINS, serde_json::json!({})).await,
+            Err(RpcError::UnknownMethod(ref method)) if method == methods::LIST_PLUGINS
+        ));
+        assert_eq!(activity.active_clients(), 0);
+
+        let full = connect_ipc_with_token_file(
+            port,
+            Some(&ipc_auth::token_path(dir.path())),
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            full.call("Echo", serde_json::json!(2)).await.unwrap(),
+            serde_json::json!(2)
+        );
+        assert_eq!(activity.active_clients(), 1);
+        assert!(activity.epoch() > initial_epoch);
+
+        drop(full);
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+        while activity.active_clients() != 0 {
+            assert!(tokio::time::Instant::now() < deadline);
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+
+        drop(agent);
+        server.abort();
     }
 }

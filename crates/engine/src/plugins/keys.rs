@@ -18,6 +18,7 @@ pub const KEY_NOT_KNOWN: &str = "Its author's key isn't known";
 pub const COULD_NOT_CHECK: &str = "Couldn't check who made it";
 pub const CHECKING: &str = "Checking who made it";
 pub const NO_USERNAME: &str = "Its author hasn't claimed a username";
+pub const ORG_KEY_REVOKED: &str = "This organization signing key was revoked.";
 
 const HTTP_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -241,6 +242,9 @@ impl CachedKey {
             Author::Verified {
                 username: username.map(str::to_owned),
                 mine: self.mine,
+                org_verified: false,
+                org_id: None,
+                org_label: None,
             }
         }
     }
@@ -300,6 +304,39 @@ pub fn resolve_cached(
         None if lookup_failed => Err(Author::unknown(COULD_NOT_CHECK)),
         None => Err(Author::unknown(CHECKING)),
     }
+}
+
+pub fn resolve_cached_with_org(
+    cache: &KeyCache,
+    key: &str,
+    own_key: Option<&str>,
+    account: Option<&str>,
+    org_id: Option<&str>,
+    org_keys: &[zeron_proto::OrgSigningKey],
+    now: i64,
+    lookup_failed: bool,
+) -> Result<Author, Author> {
+    if let Some(org_key) = org_keys.iter().find(|k| k.key == key) {
+        if org_key.revoked_at.is_some() {
+            return Ok(Author::unknown(ORG_KEY_REVOKED));
+        }
+        let personal = account
+            .and_then(|acc| cache.get(key, acc))
+            .filter(|entry| !entry.revoked && entry.verified != Some(false));
+        let username = personal
+            .and_then(|entry| entry.username.as_deref())
+            .map(str::trim)
+            .filter(|u| !u.is_empty())
+            .map(str::to_owned);
+        let mine = own_key == Some(key) || personal.is_some_and(|entry| entry.mine);
+        return Ok(Author::org_verified(
+            username,
+            mine,
+            org_id.map(str::to_owned),
+            Some(org_key.label.clone()),
+        ));
+    }
+    resolve_cached(cache, key, own_key, account, now, lookup_failed)
 }
 
 pub fn for_granting(resolved: Result<Author, Author>, gave_up: bool) -> Author {
@@ -801,7 +838,60 @@ pub(crate) mod tests {
         let mine = FakeDirectory::found(Some("me"), true);
         assert_eq!(
             CachedKey::from_lookup(&mine, "u1", 0).author(),
-            Author::Verified { username: Some("me".into()), mine: true }
+            Author::Verified {
+                username: Some("me".into()),
+                mine: true,
+                org_verified: false,
+                org_id: None,
+                org_label: None,
+            }
+        );
+    }
+
+    #[test]
+    fn plugins_org_signing_key_resolution_handles_active_and_revoked_keys() {
+        let cache = KeyCache::default();
+        let active = zeron_proto::OrgSigningKey {
+            key: "ORGK".into(),
+            fingerprint: "fp1".into(),
+            label: "Acme Release Key".into(),
+            added_by: "u1".into(),
+            created_at: 100,
+            revoked_at: None,
+            revoked_by: None,
+        };
+        assert_eq!(
+            resolve_cached_with_org(
+                &cache,
+                "ORGK",
+                Some("ORGK"),
+                None,
+                Some("org-1"),
+                &[active.clone()],
+                100,
+                true,
+            ),
+            Ok(Author::org_verified(
+                None,
+                true,
+                Some("org-1".into()),
+                Some("Acme Release Key".into()),
+            ))
+        );
+        let mut revoked = active;
+        revoked.revoked_at = Some(200);
+        assert_eq!(
+            resolve_cached_with_org(
+                &cache,
+                "ORGK",
+                Some("ORGK"),
+                None,
+                Some("org-1"),
+                &[revoked],
+                200,
+                false,
+            ),
+            Ok(Author::unknown(ORG_KEY_REVOKED))
         );
     }
 

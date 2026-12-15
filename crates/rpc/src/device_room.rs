@@ -77,6 +77,10 @@ pub struct DeviceFrameHeader {
     pub from: Option<String>,
     #[serde(default, rename = "fromDevice", skip_serializing_if = "Option::is_none")]
     pub from_device: Option<String>,
+    #[serde(default, rename = "peerUserId", skip_serializing_if = "Option::is_none")]
+    pub peer_user_id: Option<String>,
+    #[serde(default, rename = "peerGrant", skip_serializing_if = "Option::is_none")]
+    pub peer_grant: Option<zeron_proto::SharedPeerGrant>,
 }
 
 impl DeviceFrameHeader {
@@ -87,6 +91,8 @@ impl DeviceFrameHeader {
             to: None,
             from: None,
             from_device: None,
+            peer_user_id: None,
+            peer_grant: None,
         }
     }
 
@@ -171,6 +177,70 @@ pub fn device_room_ws_url(
     format!("{ws_base}/device/{device_id}/ws?role={role}{conn}&token={token}")
 }
 
+pub fn device_room_ws_url_for_org(
+    edge_url: &str,
+    device_id: &str,
+    role: &str,
+    conn_id: Option<&str>,
+    token: &str,
+    org_id: Option<&str>,
+) -> String {
+    let mut url = device_room_ws_url(edge_url, device_id, role, conn_id, token);
+    if org_id.map(str::trim).is_some_and(|org| !org.is_empty()) {
+        url.push_str("&scope=org");
+    }
+    url
+}
+
+fn encode_url_segment(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+pub fn device_room_ws_url_for_org_chat(
+    edge_url: &str,
+    device_id: &str,
+    role: &str,
+    conn_id: Option<&str>,
+    token: &str,
+    org_id: Option<&str>,
+    chat_id: Option<&str>,
+) -> String {
+    let chat = chat_id.map(str::trim).filter(|c| !c.is_empty());
+    let org = org_id.map(str::trim).filter(|o| !o.is_empty());
+    match (org, chat) {
+        (Some(org), Some(chat)) => {
+            let ws_base = edge_url.replacen("http", "ws", 1);
+            let ws_base = ws_base.trim_end_matches('/');
+            let conn = conn_id
+                .map(|c| format!("&connId={}", encode_url_segment(c)))
+                .unwrap_or_default();
+            format!(
+                "{ws_base}/org/{}/device/{}/ws?role={}{conn}&token={}&chatId={}",
+                encode_url_segment(org),
+                encode_url_segment(device_id),
+                encode_url_segment(role),
+                encode_url_segment(token),
+                encode_url_segment(chat)
+            )
+        }
+        (None, Some(chat)) => {
+            let mut url = device_room_ws_url(edge_url, device_id, role, conn_id, token);
+            url.push_str("&chatId=");
+            url.push_str(&encode_url_segment(chat));
+            url
+        }
+        (_, None) => device_room_ws_url_for_org(edge_url, device_id, role, conn_id, token, org_id),
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum TokenError {
     #[error("signed out")]
@@ -220,6 +290,7 @@ pub type NudgeHandler = Arc<dyn Fn(String) -> bool + Send + Sync>;
 pub struct HostRelayConfig {
     pub edge_url: String,
     pub device_id: String,
+    pub org_id: Option<String>,
     pub token: Arc<dyn TokenSource>,
     pub retry: Duration,
     pub max_jitter: Duration,
@@ -235,6 +306,7 @@ impl HostRelayConfig {
         Self {
             edge_url: edge_url.into(),
             device_id: device_id.into(),
+            org_id: None,
             token,
             retry: Duration::from_secs(5),
             max_jitter: Duration::from_secs(2),
@@ -246,6 +318,7 @@ impl HostRelayConfig {
 struct RelayGuard {
     inner: Arc<dyn RpcService>,
     device: Option<String>,
+    grant: Option<zeron_proto::SharedPeerGrant>,
 }
 
 #[async_trait::async_trait]
@@ -262,7 +335,10 @@ impl RpcService for RelayGuard {
                 format!("{method}: only this device's own window can do that")
             }));
         }
-        let caller = crate::Caller::Peer { device: self.device.clone() };
+        let caller = crate::Caller::Peer {
+            device: self.device.clone(),
+            grant: self.grant.clone(),
+        };
         crate::with_caller(caller, self.inner.handle(method, params)).await
     }
 }
@@ -285,12 +361,13 @@ impl HostRelay {
             loop {
                 match config.token.token().await {
                     Ok(token) => {
-                        let url = device_room_ws_url(
+                        let url = device_room_ws_url_for_org(
                             &config.edge_url,
                             &config.device_id,
                             "host",
                             None,
                             &token,
+                            config.org_id.as_deref(),
                         );
                         let url = format!("{url}&nudgeAck=1");
                         let started = tokio::time::Instant::now();
@@ -371,6 +448,7 @@ fn jitter(max: Duration) -> Duration {
 struct VirtualConn {
     in_tx: mpsc::Sender<String>,
     device: Option<String>,
+    grant: Option<zeron_proto::SharedPeerGrant>,
 }
 
 fn reply_frames(conn_id: &str, chunks: bool, text: String) -> Result<Vec<Vec<u8>>, RpcError> {
@@ -419,10 +497,15 @@ fn make_virtual_conn(
     service: Arc<dyn RpcService>,
     conn_id: String,
     device: Option<String>,
+    grant: Option<zeron_proto::SharedPeerGrant>,
     chunks: bool,
     host_out: mpsc::Sender<Vec<u8>>,
 ) -> VirtualConn {
-    let service: Arc<dyn RpcService> = Arc::new(RelayGuard { inner: service, device: device.clone() });
+    let service: Arc<dyn RpcService> = Arc::new(RelayGuard {
+        inner: service,
+        device: device.clone(),
+        grant: grant.clone(),
+    });
     let (in_tx, in_rx) = mpsc::channel::<String>(256);
     let (srv_out_tx, mut srv_out_rx) = mpsc::channel::<String>(256);
     tokio::spawn(serve_connection(service, srv_out_tx, in_rx));
@@ -440,7 +523,7 @@ fn make_virtual_conn(
             }
         }
     });
-    VirtualConn { in_tx, device }
+    VirtualConn { in_tx, device, grant }
 }
 
 async fn host_session(
@@ -551,18 +634,20 @@ async fn handle_host_frame(
         return;
     };
     let device = header.from_device;
+    let grant = header.peer_grant;
     let chunks = header.s == RPC_CHUNKS_STREAM;
     let conn = conns.entry(from.clone()).or_insert_with(|| {
         make_virtual_conn(
             service.clone(),
             from,
             device.clone(),
+            grant.clone(),
             chunks,
             out_tx.clone(),
         )
     });
-    if conn.device != device {
-        tracing::warn!("device-room: a conn's verified device changed; dropping the frame");
+    if conn.device != device || conn.grant != grant {
+        tracing::warn!("device-room: a conn's verified device or grant changed; dropping the frame");
         return;
     }
     let text = String::from_utf8_lossy(&payload).into_owned();
@@ -756,6 +841,7 @@ pub type PeerLivenessProbe = Arc<dyn Fn(&str) -> PeerLiveness + Send + Sync>;
 
 pub struct LinkCacheConfig {
     pub edge_url: String,
+    pub org_id: Option<String>,
     pub token: Arc<dyn TokenSource>,
     pub cooldown_base: Duration,
     pub cooldown_max: Duration,
@@ -792,6 +878,7 @@ impl LinkCacheConfig {
     pub fn new(edge_url: impl Into<String>, token: Arc<dyn TokenSource>) -> Self {
         Self {
             edge_url: edge_url.into(),
+            org_id: None,
             token,
             cooldown_base: Duration::from_secs(5),
             cooldown_max: Duration::from_secs(60),
@@ -814,13 +901,15 @@ struct DialState {
     cooldown_until: Option<Instant>,
 }
 
+type LinkKey = (String, Option<String>);
+
 pub struct LinkCache {
     config: LinkCacheConfig,
     revoked: AtomicBool,
-    links: Mutex<HashMap<String, Arc<DeviceLink>>>,
+    links: Mutex<HashMap<LinkKey, Arc<DeviceLink>>>,
     linked: Arc<tokio::sync::Notify>,
-    dial_state: Mutex<HashMap<String, DialState>>,
-    dial_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    dial_state: Mutex<HashMap<LinkKey, DialState>>,
+    dial_locks: Mutex<HashMap<LinkKey, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 impl Drop for LinkCache {
@@ -895,13 +984,24 @@ impl LinkCache {
     }
 
     pub async fn client(self: &Arc<Self>, device_id: &str) -> Result<Arc<RpcClient>, RpcError> {
+        self.client_for_chat(device_id, None).await
+    }
+
+    pub async fn client_for_chat(
+        self: &Arc<Self>,
+        device_id: &str,
+        chat_id: Option<&str>,
+    ) -> Result<Arc<RpcClient>, RpcError> {
+        let chat_id = chat_id.map(str::trim).filter(|c| !c.is_empty());
+        let key: LinkKey = (device_id.to_string(), chat_id.map(str::to_string));
         if self.revoked.load(Ordering::Acquire) {
             return Err(RpcError::Transport("not signed in".into()));
         }
-        if let Some(link) = self.cached(device_id) {
+        if let Some(link) = self.cached(&key) {
             return Ok(link.client());
         }
-        if let Some(probe) = &self.config.liveness
+        if chat_id.is_none()
+            && let Some(probe) = &self.config.liveness
             && probe(device_id) == PeerLiveness::Dark
         {
             return Err(RpcError::Transport(format!(
@@ -913,13 +1013,13 @@ impl LinkCache {
             if locks.len() > 64 {
                 locks.retain(|_, l| Arc::strong_count(l) > 1);
             }
-            locks.entry(device_id.to_string()).or_default().clone()
+            locks.entry(key.clone()).or_default().clone()
         };
         let _guard = dial_lock.lock().await;
-        if let Some(link) = self.cached(device_id) {
+        if let Some(link) = self.cached(&key) {
             return Ok(link.client());
         }
-        if let Some(message) = self.cooling(device_id) {
+        if let Some(message) = self.cooling(&key) {
             return Err(RpcError::Transport(message));
         }
         let mut last_err = None;
@@ -927,27 +1027,27 @@ impl LinkCache {
             if attempt > 0 {
                 tokio::time::sleep(DIAL_RETRY_SPACING * attempt).await;
             }
-            match self.dial(device_id).await {
+            match self.dial(device_id, chat_id).await {
                 Ok(link) => {
-                    lock(&self.dial_state).remove(device_id);
+                    lock(&self.dial_state).remove(&key);
                     let mut links = lock(&self.links);
                     if self.revoked.load(Ordering::Acquire) {
                         return Err(RpcError::Transport("not signed in".into()));
                     }
-                    links.insert(device_id.to_string(), link.clone());
+                    links.insert(key.clone(), link.clone());
                     drop(links);
                     self.linked.notify_one();
-                    self.spawn_evictor(device_id.to_string(), &link);
-                    tracing::info!(device = %device_id, "peer: connected via device room");
+                    self.spawn_evictor(key, &link);
+                    tracing::info!(device = %device_id, chat = ?chat_id, "peer: connected via device room");
                     return Ok(link.client());
                 }
                 Err(err) => {
-                    tracing::debug!(device = %device_id, attempt, error = %err, "peer: dial attempt failed");
+                    tracing::debug!(device = %device_id, chat = ?chat_id, attempt, error = %err, "peer: dial attempt failed");
                     last_err = Some(err);
                 }
             }
         }
-        self.note_failure(device_id);
+        self.note_failure(&key);
         Err(last_err.unwrap_or(RpcError::Closed))
     }
 
@@ -963,7 +1063,7 @@ impl LinkCache {
             tokio::time::sleep(LINK_IDLE_SWEEP).await;
             let Some(cache) = weak.upgrade() else { return };
             let mut links = lock(&cache.links);
-            links.retain(|device, link| {
+            links.retain(|(device, _), link| {
                 let idle = link.idle_for(LINK_IDLE_CLOSE);
                 if idle {
                     tracing::info!(device = %device, "peer: idle link closed");
@@ -974,7 +1074,12 @@ impl LinkCache {
     }
 
     pub fn invalidate(&self, device_id: &str) {
-        lock(&self.links).remove(device_id);
+        lock(&self.links).retain(|(dev, _), _| dev != device_id);
+    }
+
+    pub fn invalidate_chat(&self, device_id: &str, chat_id: Option<&str>) {
+        let chat_id = chat_id.map(str::trim).filter(|c| !c.is_empty());
+        lock(&self.links).remove(&(device_id.to_string(), chat_id.map(str::to_string)));
     }
 
     pub fn disconnect_all(&self) {
@@ -989,41 +1094,51 @@ impl LinkCache {
     }
 
     pub fn reset_cooldown(&self, device_id: &str) {
-        if lock(&self.dial_state).remove(device_id).is_some() {
+        let mut removed = false;
+        lock(&self.dial_state).retain(|(dev, _), _| {
+            if dev == device_id {
+                removed = true;
+                false
+            } else {
+                true
+            }
+        });
+        if removed {
             tracing::info!(device = %device_id, "peer: cooldown cleared (peer is alive)");
         }
     }
 
-    fn cached(&self, device_id: &str) -> Option<Arc<DeviceLink>> {
+    fn cached(&self, key: &LinkKey) -> Option<Arc<DeviceLink>> {
         let mut links = lock(&self.links);
-        match links.get(device_id) {
+        match links.get(key) {
             Some(link) if !link.is_closed() => Some(link.clone()),
             Some(_) => {
-                links.remove(device_id);
+                links.remove(key);
                 None
             }
             None => None,
         }
     }
 
-    fn cooling(&self, device_id: &str) -> Option<String> {
+    fn cooling(&self, key: &LinkKey) -> Option<String> {
         let state = lock(&self.dial_state);
-        let entry = state.get(device_id)?;
+        let entry = state.get(key)?;
         let until = entry.cooldown_until?;
         let now = Instant::now();
         if now >= until {
             return None;
         }
         Some(format!(
-            "peer {device_id}: unreachable (backing off after {} failed dials; retrying in ~{}s)",
+            "peer {}: unreachable (backing off after {} failed dials; retrying in ~{}s)",
+            key.0,
             entry.failures,
             (until - now).as_secs().max(1)
         ))
     }
 
-    fn note_failure(&self, device_id: &str) {
+    fn note_failure(&self, key: &LinkKey) {
         let mut state = lock(&self.dial_state);
-        let entry = state.entry(device_id.to_string()).or_default();
+        let entry = state.entry(key.clone()).or_default();
         if entry
             .last_failure
             .is_some_and(|at| at.elapsed() > FAILURE_DECAY)
@@ -1040,7 +1155,7 @@ impl LinkCache {
         entry.cooldown_until = Some(Instant::now() + backoff);
     }
 
-    async fn dial(&self, device_id: &str) -> Result<Arc<DeviceLink>, RpcError> {
+    async fn dial(&self, device_id: &str, chat_id: Option<&str>) -> Result<Arc<DeviceLink>, RpcError> {
         let token = self
             .config
             .token
@@ -1048,12 +1163,14 @@ impl LinkCache {
             .await
             .map_err(|e| RpcError::Transport(e.to_string()))?;
         let conn_id = uuid::Uuid::new_v4().to_string();
-        let mut url = device_room_ws_url(
+        let mut url = device_room_ws_url_for_org_chat(
             &self.config.edge_url,
             device_id,
             "client",
             Some(&conn_id),
             &token,
+            self.config.org_id.as_deref(),
+            chat_id,
         );
         let mut proved = false;
         if let Some(prove) = &self.config.caller_proof {
@@ -1067,7 +1184,7 @@ impl LinkCache {
                 url.push_str(&query);
             }
         }
-        tracing::info!(device = %device_id, "peer: dialing via device room");
+        tracing::info!(device = %device_id, chat = ?chat_id, "peer: dialing via device room");
         const DIAL_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
         let link = tokio::time::timeout(DIAL_CONNECT_TIMEOUT, DeviceLink::connect_seen(&url))
             .await
@@ -1094,7 +1211,7 @@ impl LinkCache {
         Ok(link)
     }
 
-    fn spawn_evictor(self: &Arc<Self>, device_id: String, link: &Arc<DeviceLink>) {
+    fn spawn_evictor(self: &Arc<Self>, key: LinkKey, link: &Arc<DeviceLink>) {
         let mut closed = link.closed();
         let cache = Arc::downgrade(self);
         let link_ptr = Arc::as_ptr(link) as usize;
@@ -1110,11 +1227,11 @@ impl LinkCache {
             let Some(cache) = cache.upgrade() else { return };
             let mut links = lock(&cache.links);
             if links
-                .get(&device_id)
+                .get(&key)
                 .is_some_and(|l| Arc::as_ptr(l) as usize == link_ptr)
             {
-                tracing::info!(device = %device_id, "peer: link dropped — evicting");
-                links.remove(&device_id);
+                tracing::info!(device = %key.0, chat = ?key.1, "peer: link dropped — evicting");
+                links.remove(&key);
             }
         });
     }
@@ -1150,7 +1267,11 @@ mod tests {
         }
 
         let reached = Arc::new(AtomicUsize::new(0));
-        let guard = super::RelayGuard { inner: Arc::new(Echo(reached.clone())), device: None };
+        let guard = super::RelayGuard {
+            inner: Arc::new(Echo(reached.clone())),
+            device: None,
+            grant: None,
+        };
         assert!(crate::local_only(methods::ACCESS_TOKEN));
         match guard
             .handle(methods::ACCESS_TOKEN, serde_json::json!({}))
@@ -1198,7 +1319,11 @@ mod tests {
         }
 
         let seen = Arc::new(Mutex::new(Vec::new()));
-        let guard = super::RelayGuard { inner: Arc::new(Seen(seen.clone())), device: None };
+        let guard = super::RelayGuard {
+            inner: Arc::new(Seen(seen.clone())),
+            device: None,
+            grant: None,
+        };
         let hash = "ab".repeat(32);
         for (method, params) in [
             (methods::REVIEW_TEMPLATE, serde_json::json!({"pending": "x", "hash": hash})),
@@ -1390,8 +1515,107 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(50)).await;
         let seen = seen.lock().unwrap().clone();
         assert_eq!(seen.len(), 2, "{seen:?}");
-        assert!(seen.contains(&crate::Caller::Peer { device: Some("device-a".into()) }), "{seen:?}");
-        assert!(seen.contains(&crate::Caller::Peer { device: None }), "{seen:?}");
+        assert!(
+            seen.contains(&crate::Caller::Peer {
+                device: Some("device-a".into()),
+                grant: None,
+            }),
+            "{seen:?}"
+        );
+        assert!(
+            seen.contains(&crate::Caller::Peer {
+                device: None,
+                grant: None,
+            }),
+            "{seen:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn host_frame_carries_shared_peer_grant_and_rejects_grant_mutation() {
+        use crate::{Caller, RpcReply, RpcService};
+        use std::sync::{Arc, Mutex};
+        use zeron_proto::{SessionHostKind, ShareRole, SharedPeerGrant};
+
+        struct Seen(Arc<Mutex<Vec<Caller>>>);
+        #[async_trait::async_trait]
+        impl RpcService for Seen {
+            async fn handle(
+                &self,
+                _method: &str,
+                _params: serde_json::Value,
+            ) -> Result<RpcReply, crate::RpcError> {
+                self.0.lock().unwrap().push(crate::caller());
+                Ok(RpcReply::Value(serde_json::json!({})))
+            }
+        }
+
+        let grant = SharedPeerGrant {
+            user_id: "u-driver".into(),
+            org_id: "org-1".into(),
+            chat_id: "chat-1".into(),
+            root_chat_id: "chat-1".into(),
+            space_id: Some("space-1".into()),
+            role: ShareRole::Driver,
+            host_kind: SessionHostKind::Local,
+            allow_file_write: true,
+            allow_terminal: false,
+            owner_only_approvals: true,
+        };
+
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let service: Arc<dyn RpcService> = Arc::new(Seen(seen.clone()));
+        let (out_tx, _out_rx) = mpsc::channel::<Vec<u8>>(16);
+        let on_nudge: NudgeHandler = Arc::new(|_| true);
+        let mut conns = HashMap::new();
+
+        let make_frame = |from: &str, grant: Option<SharedPeerGrant>, id: u64| {
+            let mut header = DeviceFrameHeader::new(RPC_KIND, RPC_KIND);
+            header.from = Some(from.into());
+            header.from_device = Some("dev-driver".into());
+            header.peer_user_id = grant.as_ref().map(|g| g.user_id.clone());
+            header.peer_grant = grant;
+            let call =
+                serde_json::json!({"id": id, "method": "ReadWorkspaceFile", "params": {}})
+                    .to_string();
+            encode_device_frame(&header, call.as_bytes()).unwrap()
+        };
+
+        handle_host_frame(
+            &make_frame("conn-shared", Some(grant.clone()), 1),
+            &mut conns,
+            &service,
+            &out_tx,
+            &on_nudge,
+        )
+        .await;
+
+        let mut escalated = grant.clone();
+        escalated.allow_terminal = true;
+        handle_host_frame(
+            &make_frame("conn-shared", Some(escalated), 2),
+            &mut conns,
+            &service,
+            &out_tx,
+            &on_nudge,
+        )
+        .await;
+
+        for _ in 0..50 {
+            if !seen.lock().unwrap().is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let seen = seen.lock().unwrap().clone();
+        assert_eq!(
+            seen,
+            vec![Caller::Peer {
+                device: Some("dev-driver".into()),
+                grant: Some(grant),
+            }]
+        );
     }
 
     #[test]
@@ -1421,5 +1645,48 @@ mod tests {
         );
         let host = device_room_ws_url("http://localhost:26640", "d", "host", None, "t");
         assert_eq!(host, "ws://localhost:26640/device/d/ws?role=host&token=t");
+        assert_eq!(
+            device_room_ws_url_for_org("https://edge.example", "dev-1", "host", None, "tok", Some("org_1")),
+            "wss://edge.example/device/dev-1/ws?role=host&token=tok&scope=org"
+        );
+        assert_eq!(
+            device_room_ws_url_for_org("https://edge.example", "dev-1", "host", None, "tok", None),
+            "wss://edge.example/device/dev-1/ws?role=host&token=tok"
+        );
+        assert_eq!(
+            device_room_ws_url_for_org(
+                "https://edge.example",
+                "dev-1",
+                "host",
+                None,
+                "tok",
+                Some("  ")
+            ),
+            "wss://edge.example/device/dev-1/ws?role=host&token=tok"
+        );
+        assert_eq!(
+            device_room_ws_url_for_org_chat(
+                "https://edge.example",
+                "dev-1",
+                "client",
+                Some("conn-1"),
+                "tok",
+                Some("org_1"),
+                Some("chat-99")
+            ),
+            "wss://edge.example/org/org_1/device/dev-1/ws?role=client&connId=conn-1&token=tok&chatId=chat-99"
+        );
+        assert_eq!(
+            device_room_ws_url_for_org_chat(
+                "https://edge.example",
+                "dev-1",
+                "client",
+                Some("conn-1"),
+                "tok",
+                Some("org_1"),
+                None
+            ),
+            "wss://edge.example/device/dev-1/ws?role=client&connId=conn-1&token=tok&scope=org"
+        );
     }
 }

@@ -743,10 +743,16 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			local pack = Carried.pack(chips, words, words)
 			local typed = Carried.settle(Invocations.encode(pack.typed), chips)
 			local prompt = Carried.text(typed, pack)
-			local queued = not is_unsent and running:peek()
+			local mention_info = Completions.analyze_mentions(words, said_atoms)
+			local author_uid, author_name = Completions.current_author()
+			local queued = not is_unsent and not mention_info.human_only and running:peek()
 			local req: { [string]: any } = picks()
 			req.attachments = pack.attachments
 			req.appshots = Appshots.of_cargo(chips)
+			if mention_info.human_only then
+				req.human_only = true
+				req.mentions = mention_info.mentions
+			end
 			local function failed(err: any)
 				ui.batch(function()
 					ComposerAtoms.apply(draft, atoms, text, said_atoms)
@@ -773,7 +779,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			local catalog = store.catalog:peek()
 			local from_h = T.session_harness(catalog, session:peek())
 			local to_h = req.harness or (if type(req.model) == "string" then string.match(req.model, "^([^/]+)/") else nil)
-			local sw = if not is_unsent then T.switch_row(catalog, from_h, to_h, mid) else nil
+			local sw = if not is_unsent and not mention_info.human_only then T.switch_row(catalog, from_h, to_h, mid) else nil
 			local sent: any = nil
 			T.send(function()
 				local here = view.messages:index_of("id", mid) ~= nil
@@ -784,7 +790,16 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 							view.messages:push(sw)
 						end
 					end
-					view.messages:push { id = mid, role = "user", text = typed, attachments = Carried.shown(pack), waiting = "sending" }
+					view.messages:push {
+						id = mid,
+						role = "user",
+						text = typed,
+						attachments = Carried.shown(pack),
+						waiting = if mention_info.human_only then nil else "sending",
+						human_only = if mention_info.human_only then true else nil,
+						author_user_id = if mention_info.human_only then author_uid else nil,
+						author_name = if mention_info.human_only then author_name else nil,
+					}
 				end
 			end, mid, name)
 			if is_unsent then

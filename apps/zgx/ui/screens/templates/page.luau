@@ -3,6 +3,7 @@
 local ds = require("@ds")
 local Menu = require("@ds/menu")
 local control = require("@ds/control")
+local org_catalog = require("@account/org_catalog")
 local state = require("@app/screens/templates/state")
 local words = require("@app/screens/plugins/words")
 local ThemeSwatch = require("@ds/theme_swatch")
@@ -33,9 +34,15 @@ local function author(t: state.Template): string
 	end
 	local signed = t.imported and t.imported.author
 	if signed then
-		return if signed.kind == "verified" and signed.username
-			then ui.t("templates.page.author.verified", { username = signed.username }):get()
-			else words.from(t.imported and t.imported.source) or ui.t("templates.page.author.unknown"):get()
+		if signed.kind == "verified" and signed.username then
+			return ui.t("templates.page.author.verified", { username = signed.username }):get()
+		elseif signed.org_verified == true then
+			if type(signed.org_label) == "string" and signed.org_label ~= "" then
+				return ui.t("plugins.words.author.org_labeled", { label = signed.org_label }):get()
+			end
+			return ui.t("plugins.words.author.org_verified"):get()
+		end
+		return words.from(t.imported and t.imported.source) or ui.t("templates.page.author.unknown"):get()
 	end
 	return ui.t("templates.page.author.named", { name = tostring(t.author) }):get()
 end
@@ -400,9 +407,26 @@ local function row(t: state.Template, _i: number, now: State<any>): Node
 				return author(now:get())
 			end,
 			lead = preview(t),
-			badge = ui.show(function(): boolean
-				return now:get().active == true
-			end, ds.Badge { ui.t("templates.page.in_use"), tone = "accent", class = "template-in-use" }),
+			badge = ui.row {
+				gap = "$space.1",
+				items = "center",
+				ui.show(function(): boolean
+					local it = now:get()
+					local b = org_catalog.badge_for("template", it.id)
+					local author_org = org_catalog.active_org() ~= nil
+						and it.imported ~= nil
+						and it.imported.author ~= nil
+						and it.imported.author.org_verified == true
+						and not b.signer_revoked
+					return b.org_verified or author_org
+				end, ds.Badge { ui.t("settings.org_catalog.badges.org_verified"), tone = "success", icon = "shield-check" }),
+				ui.show(function(): boolean
+					return org_catalog.badge_for("template", now:get().id).recommended
+				end, ds.Badge { ui.t("settings.org_catalog.badges.recommended"), tone = "info" }),
+				ui.show(function(): boolean
+					return now:get().active == true
+				end, ds.Badge { ui.t("templates.page.in_use"), tone = "accent", class = "template-in-use" }),
+			},
 			detail = function(): string?
 				local it: any = now:get()
 				return if it.builtin then nil else words.update(it)

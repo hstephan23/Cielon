@@ -1,7 +1,9 @@
 import type { VaultRpc } from "../vault/src/api";
-import type { AccountPurgeParams } from "./account-purge";
+import type { AccountPurgeParams, OrgPurgeParams } from "./account-purge";
 import type { CloudAccount, LifecycleParams, ProvisionParams } from "./cloud/cloud-account";
+import type { OrgCloudAccount } from "./cloud/org-cloud-account";
 import type { CloudIndex } from "./cloud/cloud-index";
+import type { OrgRoom } from "./org-room";
 
 export interface Env {
   SESSION_ROOMS: DurableObjectNamespace;
@@ -13,6 +15,8 @@ export interface Env {
   /** chat2 session rooms (`chat2/{chatId}`) — dumb authenticated log relays
    * replacing SessionRoom's loro-aware s2 rooms (docs/chat2-sync.md). */
   CHAT_ROOMS: DurableObjectNamespace;
+  /** Per-organization control plane (`org1/{orgId}`; org-room.ts). */
+  ORG_ROOMS: DurableObjectNamespace<OrgRoom>;
   BLOBS: R2Bucket;
   /** Per-user limits on attachment bytes stored and not yet collected by a
    * Cloud machine (attachment-blobs.ts). Unset ⇒ 1 GiB and 500 files. */
@@ -67,6 +71,8 @@ export interface Env {
   //    `available: false` / 503 on the Cloud routes and nothing else changes.
   /** Per-user Cloud account: projects, sessions, metering (`cloud1/{orgId}/{userId}`). */
   CLOUD_ACCOUNTS?: DurableObjectNamespace<CloudAccount>;
+  /** Organization-shared Cloud account (`org-cloud1/{orgId}`). */
+  ORG_CLOUD_ACCOUNTS?: DurableObjectNamespace<OrgCloudAccount>;
   /** The billing walk list (`index1`). */
   CLOUD_INDEX?: DurableObjectNamespace<CloudIndex>;
   CLOUD_PROVISION?: Workflow<ProvisionParams>;
@@ -74,6 +80,7 @@ export interface Env {
   CLOUD_SLEEP?: Workflow<LifecycleParams>;
   CLOUD_DELETE?: Workflow<LifecycleParams>;
   ACCOUNT_PURGE?: Workflow<AccountPurgeParams>;
+  ORG_PURGE?: Workflow<OrgPurgeParams>;
   /** zeron-vault's `VaultApi` entrypoint (service binding; no HTTP). */
   VAULT?: VaultRpc;
   /** Provider for NEW Cloud sandboxes (cloud/providers): "boat" (default)
@@ -128,6 +135,12 @@ export interface Env {
    * client hides it. Unset ⇒ nobody (everyone under AUTH_MODE=dev). A
    * secret, so it changes without a deploy. */
   CLOUD_ACCESS?: string;
+  /** Independent staged-rollout gates mirroring `CLOUD_ACCESS` plus explicit
+   * `none` / `off` / `false` / `0` killswitches. */
+  ORG_MULTIPLAYER_ACCESS?: string;
+  ORG_DRIVING_ACCESS?: string;
+  ORG_CLOUD_ACCESS?: string;
+  ORG_CATALOG_ACCESS?: string;
   /** Named provider snapshot new session sandboxes start from (engine
    * pre-installed, no identity). Unset ⇒ a blank machine + install. */
   CLOUD_TEMPLATE?: string;
@@ -195,9 +208,15 @@ export const apnsConfig = (env: Env) =>
  * the caller's JWT. DOs trust it blindly — they are only reachable through
  * the Worker (design §2: "DO never sees an unauthenticated frame"). */
 export const AUTH_USER_HEADER = "x-zeron-auth-user";
+/** Internal Worker->DO user id header used alongside AUTH_USER_HEADER in
+ * session-scoped preview rooms; always stripped on external ingress. */
+export const USER_ID_HEADER = "x-zeron-user-id";
 /** Worker-controlled, like the user header: the caller's org, for a chat room
  * that has to ask the registry who hosts its chat. */
 export const AUTH_ORG_HEADER = "x-zeron-auth-org";
+/** Worker-controlled: whether the authenticated org member holds admin role.
+ * Stripped on inbound forwards so only Worker routes may assert it. */
+export const AUTH_ORG_ADMIN_HEADER = "x-zeron-auth-org-admin";
 
 /** Header the Worker stamps on requests forwarded into workspace-doc rooms
  * (`ws/{orgId}`). Membership (JWT org claim == orgId) is enforced at the
@@ -228,3 +247,15 @@ export const RUNNER_EPOCH_HEADER = "x-zeron-runner-epoch";
  * proved possession of its registered plugin key. DeviceRoom puts it on every
  * frame that client relays (`fromDevice`). Same strip-then-stamp discipline. */
 export const CALLER_DEVICE_HEADER = "x-zeron-caller-device";
+
+/** Internal Worker->DO header carrying a verified JSON `SharedPeerGrant` for
+ * non-owner DeviceRoom peer connections. Always stripped on external ingress. */
+export const PEER_GRANT_HEADER = "x-zeron-peer-grant";
+
+/** Internal Worker->DO header scoping a PreviewRoom connection to a single
+ * shared session `chatId`. Always stripped on external ingress. */
+export const PREVIEW_CHAT_ID_HEADER = "x-zeron-preview-chat-id";
+
+/** Internal Worker->DO header carrying verified resolved `OrgFeatures` JSON.
+ * Always stripped on external ingress. */
+export const ORG_FEATURES_HEADER = "x-zeron-org-features";

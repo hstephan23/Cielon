@@ -42,6 +42,8 @@ async fn quiet_acp_prompt_stays_working_until_response() {
             expires_at: None,
             status: SessionCommandStatus::Pending,
             resolution: None,
+            author_user_id: None,
+            verified_by_edge: None,
         })
         .unwrap();
     };

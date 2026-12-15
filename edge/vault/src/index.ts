@@ -126,6 +126,14 @@ export class VaultApi extends WorkerEntrypoint<Env> implements VaultRpc {
     return this.vault().purgeUser(userId);
   }
 
+  purgeOrg(orgId: string): Promise<VaultResult<{ readonly pendingRevocations: number }>> {
+    return this.vault().purgeOrg(orgId);
+  }
+
+  revokeUserDevices(orgId: string, userId: string): Promise<VaultResult<{ readonly revoked: number }>> {
+    return this.vault().revokeUserDevices(orgId, userId);
+  }
+
   renameAccount(
     caller: VaultCaller,
     provider: VaultProviderId,

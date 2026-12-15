@@ -22,8 +22,8 @@ impl Origin {
     pub fn of(caller: &zeron_rpc::Caller) -> Option<Origin> {
         match caller {
             zeron_rpc::Caller::Local => Some(Origin::Local),
-            zeron_rpc::Caller::Peer { device: Some(device) } if !device.is_empty() => Some(Origin::Peer(device.clone())),
-            zeron_rpc::Caller::Peer { device: _ } | zeron_rpc::Caller::Agent { .. } => None,
+            zeron_rpc::Caller::Peer { device: Some(device), .. } if !device.is_empty() => Some(Origin::Peer(device.clone())),
+            zeron_rpc::Caller::Peer { .. } | zeron_rpc::Caller::Agent { .. } => None,
         }
     }
 }
@@ -153,9 +153,9 @@ mod tests {
     fn only_the_app_and_verified_devices_may_hold_one() {
         use zeron_rpc::Caller;
         assert_eq!(Origin::of(&Caller::Local), Some(Origin::Local));
-        assert_eq!(Origin::of(&Caller::Peer { device: Some("laptop".into()) }), Some(Origin::Peer("laptop".into())));
-        assert_eq!(Origin::of(&Caller::Peer { device: None }), None);
-        assert_eq!(Origin::of(&Caller::Peer { device: Some(String::new()) }), None);
+        assert_eq!(Origin::of(&Caller::Peer { device: Some("laptop".into()), grant: None }), Some(Origin::Peer("laptop".into())));
+        assert_eq!(Origin::of(&Caller::Peer { device: None, grant: None }), None);
+        assert_eq!(Origin::of(&Caller::Peer { device: Some(String::new()), grant: None }), None);
         assert_eq!(Origin::of(&Caller::Agent { chat: Some("c".into()) }), None);
     }
 

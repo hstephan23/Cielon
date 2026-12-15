@@ -10,9 +10,10 @@ import {
 } from "./device-nudges";
 import { BytesReader, BytesWriter } from "loro-protocol";
 import { createBlobStore, getJsonBlob, putJsonBlob, type BlobStore } from "./blobs";
-import { AUTH_USER_HEADER, CALLER_DEVICE_HEADER, type Env } from "./env";
+import { AUTH_USER_HEADER, CALLER_DEVICE_HEADER, PEER_GRANT_HEADER, type Env } from "./env";
 import { isPurged, PURGE_PATH, PURGED_CLOSE_CODE, purgedResponse, wipeRoom } from "./room-purge";
 import { RUNNER_DROP_PATH, admittedRunner, applyDrop, parseDrop, revoked, runnerDroppedKey, type RunnerDrop } from "./runner-revocation";
+import { isSharedPeerGrant, type SharedPeerGrant } from "./share-types";
 
 export interface DeviceFrameHeader {
   s: string;
@@ -20,6 +21,8 @@ export interface DeviceFrameHeader {
   to?: string;
   from?: string;
   fromDevice?: string;
+  peerUserId?: string;
+  peerGrant?: SharedPeerGrant;
 }
 
 export const encodeDeviceFrame = (header: DeviceFrameHeader, payload: Uint8Array): Uint8Array => {
@@ -44,6 +47,9 @@ interface SocketState {
   connId: string;
   socketId?: string;
   callerDevice?: string;
+  peerUserId?: string;
+  peerGrant?: SharedPeerGrant;
+  driverAccessChecked?: boolean;
   runner?: RunnerDrop;
   joinedAt?: number;
   nudgeAck?: boolean;
@@ -53,6 +59,8 @@ const socketKey = (state: SocketState): string => state.socketId ?? state.connId
 
 const HOST_TAG = "host";
 const clientTag = (connId: string) => `client:${connId}`;
+const peerUserTag = (userId: string) => `peer-user:${userId}`;
+const peerChatTag = (chatId: string) => `peer-chat:${chatId}`;
 
 const HOST_LIVENESS_MS = 75_000;
 
@@ -116,6 +124,13 @@ export class DeviceRoom implements DurableObject {
     );
     ensureNudges(ctx.storage.sql);
     this.blobs = createBlobStore(ctx.storage.sql);
+    // Recheck grants issued before cloud isolation, including passive streams.
+    for (const ws of ctx.getWebSockets()) {
+      const peer = ws.deserializeAttachment() as SocketState | null;
+      if (peer?.peerGrant && (!peer.driverAccessChecked || peer.peerGrant.hostKind === "local")) {
+        ws.close(4403, "Recheck Driver access");
+      }
+    }
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
   }
 
@@ -359,6 +374,37 @@ export class DeviceRoom implements DurableObject {
 
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
+    if (url.pathname === "/transfer-owner" && request.method === "POST") {
+      if (this.purgeFlight || this.checkPurged()) return purgedResponse();
+      const body = (await request.json().catch(() => null)) as {
+        newOwnerUserId?: unknown;
+        oldOwnerUserId?: unknown;
+      } | null;
+      const newOwnerUserId =
+        typeof body?.newOwnerUserId === "string" && body.newOwnerUserId.length > 0 ? body.newOwnerUserId : "";
+      const oldOwnerUserId =
+        typeof body?.oldOwnerUserId === "string" && body.oldOwnerUserId.length > 0 ? body.oldOwnerUserId : undefined;
+      if (!newOwnerUserId) return json({ error: "bad_request" }, 400);
+      this.setOwner(newOwnerUserId);
+      let closed = 0;
+      for (const ws of this.ctx.getWebSockets()) {
+        const sock = ws.deserializeAttachment() as SocketState | null;
+        if (!sock) continue;
+        if (sock.role === "host" && oldOwnerUserId && sock.userId === oldOwnerUserId) {
+          sock.userId = newOwnerUserId;
+          ws.serializeAttachment(sock);
+          continue;
+        }
+        if (oldOwnerUserId && (sock.userId === oldOwnerUserId || sock.peerUserId === oldOwnerUserId)) {
+          try {
+            ws.close(4403, "membership_revoked");
+            closed += 1;
+          } catch {
+          }
+        }
+      }
+      return json({ ok: true, owner: newOwnerUserId, closed });
+    }
     const userId = request.headers.get(AUTH_USER_HEADER);
     if (!userId) return new Response("unauthenticated", { status: 401 });
     if (this.checkPurged()) {
@@ -401,12 +447,30 @@ export class DeviceRoom implements DurableObject {
     if (this.purgeFlight) return purgedResponse();
     const owner = this.getOwner();
 
+    if (url.pathname === "/owner" && request.method === "GET") {
+      return json({ owner: owner ?? null });
+    }
+
     if (url.pathname === "/ws") {
       const role = url.searchParams.get("role") === "host" ? "host" : "client";
+      const rawPeerGrant = request.headers.get(PEER_GRANT_HEADER);
+      let peerGrant: SharedPeerGrant | undefined;
+      if (rawPeerGrant !== null) {
+        if (role === "host") return new Response("forbidden", { status: 403 });
+        try {
+          const parsed = JSON.parse(rawPeerGrant) as unknown;
+          if (!isSharedPeerGrant(parsed) || parsed.hostKind === "local" || parsed.userId !== userId) {
+            return new Response("forbidden", { status: 403 });
+          }
+          peerGrant = parsed;
+        } catch {
+          return new Response("forbidden", { status: 403 });
+        }
+      }
       if (role === "host") {
         if (!owner) this.setOwner(userId);
         else if (owner !== userId) return new Response("forbidden", { status: 403 });
-      } else {
+      } else if (!peerGrant) {
         if (!owner || owner !== userId) return new Response("forbidden", { status: 403 });
       }
       const runner = role === "client" ? admittedRunner(request) : undefined;
@@ -428,7 +492,14 @@ export class DeviceRoom implements DurableObject {
         }
         this.ctx.acceptWebSocket(pair[1], [HOST_TAG]);
       } else {
-        this.ctx.acceptWebSocket(pair[1], [clientTag(connId)]);
+        const tags = [clientTag(connId)];
+        if (peerGrant) {
+          tags.push(peerUserTag(peerGrant.userId), peerChatTag(peerGrant.rootChatId));
+          if (peerGrant.chatId !== peerGrant.rootChatId) {
+            tags.push(peerChatTag(peerGrant.chatId));
+          }
+        }
+        this.ctx.acceptWebSocket(pair[1], tags);
       }
       const callerDevice = role === "client" ? request.headers.get(CALLER_DEVICE_HEADER) ?? undefined : undefined;
       const socketId = crypto.randomUUID();
@@ -438,6 +509,7 @@ export class DeviceRoom implements DurableObject {
         connId,
         socketId,
         ...(callerDevice ? { callerDevice } : {}),
+        ...(peerGrant ? { peerUserId: peerGrant.userId, peerGrant, driverAccessChecked: true } : {}),
         ...(runner ? { runner } : {}),
         joinedAt: Date.now(),
         nudgeAck: role === "host" && url.searchParams.get("nudgeAck") === "1"
@@ -450,6 +522,73 @@ export class DeviceRoom implements DurableObject {
       }
       const headers = callerDevice ? { [CALLER_DEVICE_HEADER]: callerDevice } : undefined;
       return new Response(null, { status: 101, webSocket: pair[0], headers });
+    }
+
+    if (url.pathname === "/revoke-peer" && request.method === "POST") {
+      const body = (await request.json().catch(() => null)) as {
+        userId?: unknown;
+        chatId?: unknown;
+        excludeUserIds?: unknown;
+        reason?: unknown;
+        allForUser?: unknown;
+      } | null;
+      if (this.purgeFlight || this.checkPurged()) return purgedResponse();
+      const targetUserId = typeof body?.userId === "string" && body.userId.length > 0 ? body.userId : undefined;
+      const targetChatId = typeof body?.chatId === "string" && body.chatId.length > 0 ? body.chatId : undefined;
+      const reason =
+        typeof body?.reason === "string" && body.reason.length > 0 ? body.reason : "peer_access_revoked";
+      const allForUser = body?.allForUser === true || reason === "membership_revoked";
+      const exclude = new Set(
+        Array.isArray(body?.excludeUserIds)
+          ? body.excludeUserIds.filter((id): id is string => typeof id === "string")
+          : []
+      );
+      const candidates =
+        targetUserId && !allForUser
+          ? this.ctx.getWebSockets(peerUserTag(targetUserId))
+          : targetChatId
+            ? this.ctx.getWebSockets(peerChatTag(targetChatId))
+            : this.ctx.getWebSockets();
+      const seen = new Set<WebSocket>();
+      let closed = 0;
+      const maybeClose = (ws: WebSocket) => {
+        if (seen.has(ws)) return;
+        seen.add(ws);
+        const sock = ws.deserializeAttachment() as SocketState | null;
+        if (!sock) return;
+        if (allForUser && targetUserId) {
+          if (sock.userId !== targetUserId && sock.peerUserId !== targetUserId) return;
+          if (
+            targetChatId &&
+            sock.peerGrant &&
+            sock.peerGrant.rootChatId !== targetChatId &&
+            sock.peerGrant.chatId !== targetChatId
+          ) {
+            return;
+          }
+        } else {
+          if (sock.role !== "client" || !sock.peerGrant) return;
+          if (targetUserId && sock.peerUserId !== targetUserId) return;
+          if (
+            targetChatId &&
+            sock.peerGrant.rootChatId !== targetChatId &&
+            sock.peerGrant.chatId !== targetChatId
+          ) {
+            return;
+          }
+          if (sock.peerUserId && exclude.has(sock.peerUserId)) return;
+        }
+        try {
+          ws.close(4403, reason);
+          closed += 1;
+        } catch {
+        }
+      };
+      for (const ws of candidates) maybeClose(ws);
+      if (targetUserId && allForUser && candidates !== this.ctx.getWebSockets()) {
+        for (const ws of this.ctx.getWebSockets()) maybeClose(ws);
+      }
+      return json({ closed });
     }
 
     if (url.pathname === RUNNER_DROP_PATH && request.method === "POST") {
@@ -743,6 +882,17 @@ export class DeviceRoom implements DurableObject {
       return;
     }
     if (state.role === "client") {
+      if (state.peerGrant && (!state.driverAccessChecked || state.peerGrant.hostKind === "local")) {
+        ws.close(4403, "Recheck Driver access");
+        return;
+      }
+      if (state.peerGrant) {
+        const k = frame.header.k;
+        if (k !== "rpc" && k !== "rpc-chunk" && k !== "echo" && !state.peerGrant.allowTerminal) {
+          this.deliver(ws, { s: frame.header.s, k: RELAY_KIND }, encodeRelayError("forbidden"));
+          return;
+        }
+      }
       const host = this.liveHost();
       if (!host) {
         this.deliver(ws, { s: frame.header.s, k: RELAY_KIND }, encodeRelayError("host_offline"));
@@ -750,7 +900,13 @@ export class DeviceRoom implements DurableObject {
       }
       this.deliver(
         host,
-        { s: frame.header.s, k: frame.header.k, from: state.connId, ...(state.callerDevice ? { fromDevice: state.callerDevice } : {}) },
+        {
+          s: frame.header.s,
+          k: frame.header.k,
+          from: state.connId,
+          ...(state.callerDevice ? { fromDevice: state.callerDevice } : {}),
+          ...(state.peerGrant ? { peerUserId: state.peerUserId, peerGrant: state.peerGrant } : {})
+        },
         frame.payload
       );
       return;

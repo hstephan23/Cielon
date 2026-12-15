@@ -23,6 +23,9 @@ fn main() {
         status: Some(MessageStatus::Complete),
         continuation_of: None,
         duration_ms: None,
+        author_user_id: None,
+        author_name: None,
+        human_only: false,
     })
     .expect("push user message");
 
@@ -77,6 +80,8 @@ fn main() {
         expires_at: None,
         status: SessionCommandStatus::Pending,
         resolution: None,
+        author_user_id: None,
+        verified_by_edge: None,
     })
     .expect("queue command");
     doc.set_command_status("cmd-1", SessionCommandStatus::Applied, None)

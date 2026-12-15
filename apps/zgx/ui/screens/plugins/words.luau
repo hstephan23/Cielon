@@ -433,6 +433,11 @@ function M.author(item: any): string
 		return s("plugins.words.author.you")
 	elseif a.kind == "verified" and a.username then
 		return s("plugins.words.author.verified", { username = a.username })
+	elseif a.org_verified == true then
+		if type(a.org_label) == "string" and a.org_label ~= "" then
+			return s("plugins.words.author.org_labeled", { label = a.org_label })
+		end
+		return s("plugins.words.author.org_verified")
 	end
 	return M.from(item.source) or s("plugins.words.author.unknown")
 end
@@ -442,7 +447,7 @@ function M.unverified(item: any): boolean
 		return false
 	end
 	local a = item.author
-	return type(a) == "table" and a.kind == "unknown"
+	return type(a) == "table" and a.kind == "unknown" and a.org_verified ~= true
 end
 
 function M.where(source: any): string?

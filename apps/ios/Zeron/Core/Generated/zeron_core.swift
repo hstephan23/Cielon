@@ -1196,6 +1196,16 @@ public protocol CoreClientProtocol: AnyObject, Sendable {
     
     func forkSideChat(sourceId: String) async throws  -> String
     
+    func forkChat(sourceChatId: String, target: ForkTarget, atMessageId: String?) async throws  -> ForkChatResult
+    
+    func orgFeatures()  -> OrgFeatures
+    
+    func orgPolicies()  -> OrgPolicies
+    
+    func sharedChats()  -> [SharedChatItem]
+    
+    func sharedFeedState()  -> SubscriptionState
+    
     func deviceActivateAccount(deviceId: String, harness: String, accountId: String) async throws  -> [DeviceAccountInfo]
     
     func deviceAgentAccounts(deviceId: String) async throws  -> [DeviceAccountInfo]
@@ -2374,6 +2384,58 @@ open func forkSideChat(sourceId: String)async throws  -> String  {
         )
 }
     
+open func forkChat(sourceChatId: String, target: ForkTarget, atMessageId: String?)async throws  -> ForkChatResult  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_zeron_mobile_fn_method_coreclient_fork_chat(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(sourceChatId),FfiConverterTypeForkTarget_lower(target),FfiConverterOptionString.lower(atMessageId)
+                )
+            },
+            pollFunc: ffi_zeron_mobile_rust_future_poll_rust_buffer,
+            completeFunc: ffi_zeron_mobile_rust_future_complete_rust_buffer,
+            freeFunc: ffi_zeron_mobile_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeForkChatResult_lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+open func orgFeatures() -> OrgFeatures  {
+    return try!  FfiConverterTypeOrgFeatures_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_zeron_mobile_fn_method_coreclient_org_features(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+open func orgPolicies() -> OrgPolicies  {
+    return try!  FfiConverterTypeOrgPolicies_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_zeron_mobile_fn_method_coreclient_org_policies(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+open func sharedChats() -> [SharedChatItem]  {
+    return try!  FfiConverterSequenceTypeSharedChatItem.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_zeron_mobile_fn_method_coreclient_shared_chats(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+open func sharedFeedState() -> SubscriptionState  {
+    return try!  FfiConverterTypeSubscriptionState_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_zeron_mobile_fn_method_coreclient_shared_feed_state(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
 open func deviceActivateAccount(deviceId: String, harness: String, accountId: String)async throws  -> [DeviceAccountInfo]  {
     return
         try  await uniffiRustCallAsync(
@@ -3473,6 +3535,28 @@ public protocol SessionHandleProtocol: AnyObject, Sendable {
     
     func subagents()  -> [SubagentRow]
     
+    func comments()  -> [SessionComment]
+    
+    func commentsState()  -> SubscriptionState
+    
+    func deleteComment(commentId: String) async throws 
+    
+    func editComment(commentId: String, body: String) async throws  -> SessionComment
+    
+    func hostKind()  -> SessionHostKind
+    
+    func isFrozen()  -> Bool
+    
+    func isReadOnly()  -> Bool
+    
+    func postComment(body: String, replyToMessageId: String?) async throws  -> SessionComment
+    
+    func presence()  -> [PresenceMember]
+    
+    func setPresence(state: PresenceState) async throws 
+    
+    func shareRole()  -> ShareRole
+    
     func beginQueuedEdit(id: String, instanceId: String) async  -> QueueEditStart
     
     func chatId()  -> String
@@ -3575,6 +3659,133 @@ open func subagents() -> [SubagentRow]  {
     return try!  FfiConverterSequenceTypeSubagentRow.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_zeron_mobile_fn_method_sessionhandle_subagents(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+open func comments() -> [SessionComment]  {
+    return try!  FfiConverterSequenceTypeSessionComment.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_zeron_mobile_fn_method_sessionhandle_comments(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+open func commentsState() -> SubscriptionState  {
+    return try!  FfiConverterTypeSubscriptionState_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_zeron_mobile_fn_method_sessionhandle_comments_state(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+open func deleteComment(commentId: String)async throws   {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_zeron_mobile_fn_method_sessionhandle_delete_comment(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(commentId)
+                )
+            },
+            pollFunc: ffi_zeron_mobile_rust_future_poll_void,
+            completeFunc: ffi_zeron_mobile_rust_future_complete_void,
+            freeFunc: ffi_zeron_mobile_rust_future_free_void,
+            liftFunc: { $0 },
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+open func editComment(commentId: String, body: String)async throws  -> SessionComment  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_zeron_mobile_fn_method_sessionhandle_edit_comment(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(commentId),FfiConverterString.lower(body)
+                )
+            },
+            pollFunc: ffi_zeron_mobile_rust_future_poll_rust_buffer,
+            completeFunc: ffi_zeron_mobile_rust_future_complete_rust_buffer,
+            freeFunc: ffi_zeron_mobile_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeSessionComment_lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+open func hostKind() -> SessionHostKind  {
+    return try!  FfiConverterTypeSessionHostKind_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_zeron_mobile_fn_method_sessionhandle_host_kind(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+open func isFrozen() -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_zeron_mobile_fn_method_sessionhandle_is_frozen(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+open func isReadOnly() -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_zeron_mobile_fn_method_sessionhandle_is_read_only(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+open func postComment(body: String, replyToMessageId: String?)async throws  -> SessionComment  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_zeron_mobile_fn_method_sessionhandle_post_comment(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(body),FfiConverterOptionString.lower(replyToMessageId)
+                )
+            },
+            pollFunc: ffi_zeron_mobile_rust_future_poll_rust_buffer,
+            completeFunc: ffi_zeron_mobile_rust_future_complete_rust_buffer,
+            freeFunc: ffi_zeron_mobile_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeSessionComment_lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+open func presence() -> [PresenceMember]  {
+    return try!  FfiConverterSequenceTypePresenceMember.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_zeron_mobile_fn_method_sessionhandle_presence(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+open func setPresence(state: PresenceState)async throws   {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_zeron_mobile_fn_method_sessionhandle_set_presence(
+                        self.uniffiCloneHandle(),FfiConverterTypePresenceState_lower(state)
+                )
+            },
+            pollFunc: ffi_zeron_mobile_rust_future_poll_void,
+            completeFunc: ffi_zeron_mobile_rust_future_complete_void,
+            freeFunc: ffi_zeron_mobile_rust_future_free_void,
+            liftFunc: { $0 },
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+open func shareRole() -> ShareRole  {
+    return try!  FfiConverterTypeShareRole_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_zeron_mobile_fn_method_sessionhandle_share_role(
             self.uniffiCloneHandle(),uniffiCallStatus
     )
 })
@@ -8108,6 +8319,92 @@ public func FfiConverterTypeFolderListing_lower(_ value: FolderListing) -> RustB
 }
 
 
+public struct ForkChatResult: Equatable, Hashable {
+    public var chatId: String
+    public var sourceChatId: String
+    public var atMessageId: String?
+    public var deviceId: String
+    public var spaceId: String?
+    public var title: String?
+    public var branch: String?
+    public var forkedAtMs: Int64
+    public var forkedByUserId: String?
+    public var copiedMessages: UInt64
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(chatId: String, sourceChatId: String, atMessageId: String?, deviceId: String, spaceId: String?, title: String?, branch: String?, forkedAtMs: Int64, forkedByUserId: String?, copiedMessages: UInt64) {
+        self.chatId = chatId
+        self.sourceChatId = sourceChatId
+        self.atMessageId = atMessageId
+        self.deviceId = deviceId
+        self.spaceId = spaceId
+        self.title = title
+        self.branch = branch
+        self.forkedAtMs = forkedAtMs
+        self.forkedByUserId = forkedByUserId
+        self.copiedMessages = copiedMessages
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension ForkChatResult: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeForkChatResult: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ForkChatResult {
+        return
+            try ForkChatResult(
+                chatId: FfiConverterString.read(from: &buf), 
+                sourceChatId: FfiConverterString.read(from: &buf), 
+                atMessageId: FfiConverterOptionString.read(from: &buf), 
+                deviceId: FfiConverterString.read(from: &buf), 
+                spaceId: FfiConverterOptionString.read(from: &buf), 
+                title: FfiConverterOptionString.read(from: &buf), 
+                branch: FfiConverterOptionString.read(from: &buf), 
+                forkedAtMs: FfiConverterInt64.read(from: &buf), 
+                forkedByUserId: FfiConverterOptionString.read(from: &buf), 
+                copiedMessages: FfiConverterUInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ForkChatResult, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.chatId, into: &buf)
+        FfiConverterString.write(value.sourceChatId, into: &buf)
+        FfiConverterOptionString.write(value.atMessageId, into: &buf)
+        FfiConverterString.write(value.deviceId, into: &buf)
+        FfiConverterOptionString.write(value.spaceId, into: &buf)
+        FfiConverterOptionString.write(value.title, into: &buf)
+        FfiConverterOptionString.write(value.branch, into: &buf)
+        FfiConverterInt64.write(value.forkedAtMs, into: &buf)
+        FfiConverterOptionString.write(value.forkedByUserId, into: &buf)
+        FfiConverterUInt64.write(value.copiedMessages, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeForkChatResult_lift(_ buf: RustBuffer) throws -> ForkChatResult {
+    return try FfiConverterTypeForkChatResult.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeForkChatResult_lower(_ value: ForkChatResult) -> RustBuffer {
+    return FfiConverterTypeForkChatResult.lower(value)
+}
+
+
 public struct FrameImage: Equatable, Hashable {
     public var width: UInt32
     public var height: UInt32
@@ -9342,6 +9639,138 @@ public func FfiConverterTypeOrbFrame_lower(_ value: OrbFrame) -> RustBuffer {
 }
 
 
+public struct OrgFeatures: Equatable, Hashable {
+    public var multiplayer: Bool
+    public var driving: Bool
+    public var orgCloud: Bool
+    public var orgCatalog: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(multiplayer: Bool, driving: Bool, orgCloud: Bool, orgCatalog: Bool) {
+        self.multiplayer = multiplayer
+        self.driving = driving
+        self.orgCloud = orgCloud
+        self.orgCatalog = orgCatalog
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension OrgFeatures: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeOrgFeatures: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> OrgFeatures {
+        return
+            try OrgFeatures(
+                multiplayer: FfiConverterBool.read(from: &buf), 
+                driving: FfiConverterBool.read(from: &buf), 
+                orgCloud: FfiConverterBool.read(from: &buf), 
+                orgCatalog: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: OrgFeatures, into buf: inout [UInt8]) {
+        FfiConverterBool.write(value.multiplayer, into: &buf)
+        FfiConverterBool.write(value.driving, into: &buf)
+        FfiConverterBool.write(value.orgCloud, into: &buf)
+        FfiConverterBool.write(value.orgCatalog, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeOrgFeatures_lift(_ buf: RustBuffer) throws -> OrgFeatures {
+    return try FfiConverterTypeOrgFeatures.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeOrgFeatures_lower(_ value: OrgFeatures) -> RustBuffer {
+    return FfiConverterTypeOrgFeatures.lower(value)
+}
+
+
+public struct OrgPolicies: Equatable, Hashable {
+    public var allowWholeOrgShare: Bool
+    public var allowLocalHostDrivers: Bool
+    public var allowLocalVaultLeases: Bool
+    public var defaultLocalApprovalOwnerOnly: Bool
+    public var orgCloudEnabled: Bool
+    public var orgCloudMemberMonthlyCreditCap: UInt64?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(allowWholeOrgShare: Bool, allowLocalHostDrivers: Bool, allowLocalVaultLeases: Bool, defaultLocalApprovalOwnerOnly: Bool, orgCloudEnabled: Bool, orgCloudMemberMonthlyCreditCap: UInt64?) {
+        self.allowWholeOrgShare = allowWholeOrgShare
+        self.allowLocalHostDrivers = allowLocalHostDrivers
+        self.allowLocalVaultLeases = allowLocalVaultLeases
+        self.defaultLocalApprovalOwnerOnly = defaultLocalApprovalOwnerOnly
+        self.orgCloudEnabled = orgCloudEnabled
+        self.orgCloudMemberMonthlyCreditCap = orgCloudMemberMonthlyCreditCap
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension OrgPolicies: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeOrgPolicies: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> OrgPolicies {
+        return
+            try OrgPolicies(
+                allowWholeOrgShare: FfiConverterBool.read(from: &buf), 
+                allowLocalHostDrivers: FfiConverterBool.read(from: &buf), 
+                allowLocalVaultLeases: FfiConverterBool.read(from: &buf), 
+                defaultLocalApprovalOwnerOnly: FfiConverterBool.read(from: &buf), 
+                orgCloudEnabled: FfiConverterBool.read(from: &buf), 
+                orgCloudMemberMonthlyCreditCap: FfiConverterOptionUInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: OrgPolicies, into buf: inout [UInt8]) {
+        FfiConverterBool.write(value.allowWholeOrgShare, into: &buf)
+        FfiConverterBool.write(value.allowLocalHostDrivers, into: &buf)
+        FfiConverterBool.write(value.allowLocalVaultLeases, into: &buf)
+        FfiConverterBool.write(value.defaultLocalApprovalOwnerOnly, into: &buf)
+        FfiConverterBool.write(value.orgCloudEnabled, into: &buf)
+        FfiConverterOptionUInt64.write(value.orgCloudMemberMonthlyCreditCap, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeOrgPolicies_lift(_ buf: RustBuffer) throws -> OrgPolicies {
+    return try FfiConverterTypeOrgPolicies.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeOrgPolicies_lower(_ value: OrgPolicies) -> RustBuffer {
+    return FfiConverterTypeOrgPolicies.lower(value)
+}
+
+
 public struct OutgoingAttachment: Equatable, Hashable {
     public var name: String
     public var mimeType: String
@@ -9529,6 +9958,72 @@ public func FfiConverterTypePendingSend_lift(_ buf: RustBuffer) throws -> Pendin
 #endif
 public func FfiConverterTypePendingSend_lower(_ value: PendingSend) -> RustBuffer {
     return FfiConverterTypePendingSend.lower(value)
+}
+
+
+public struct PresenceMember: Equatable, Hashable {
+    public var userId: String
+    public var deviceId: String
+    public var state: PresenceState
+    public var role: ShareRole?
+    public var updatedAt: Int64
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(userId: String, deviceId: String, state: PresenceState, role: ShareRole?, updatedAt: Int64) {
+        self.userId = userId
+        self.deviceId = deviceId
+        self.state = state
+        self.role = role
+        self.updatedAt = updatedAt
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension PresenceMember: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePresenceMember: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PresenceMember {
+        return
+            try PresenceMember(
+                userId: FfiConverterString.read(from: &buf), 
+                deviceId: FfiConverterString.read(from: &buf), 
+                state: FfiConverterTypePresenceState.read(from: &buf), 
+                role: FfiConverterOptionTypeShareRole.read(from: &buf), 
+                updatedAt: FfiConverterInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: PresenceMember, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.userId, into: &buf)
+        FfiConverterString.write(value.deviceId, into: &buf)
+        FfiConverterTypePresenceState.write(value.state, into: &buf)
+        FfiConverterOptionTypeShareRole.write(value.role, into: &buf)
+        FfiConverterInt64.write(value.updatedAt, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePresenceMember_lift(_ buf: RustBuffer) throws -> PresenceMember {
+    return try FfiConverterTypePresenceMember.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePresenceMember_lower(_ value: PresenceMember) -> RustBuffer {
+    return FfiConverterTypePresenceMember.lower(value)
 }
 
 
@@ -10694,6 +11189,96 @@ public func FfiConverterTypeSendRequest_lower(_ value: SendRequest) -> RustBuffe
 }
 
 
+public struct SessionComment: Equatable, Hashable {
+    public var seq: UInt64
+    public var revSeq: UInt64?
+    public var id: String
+    public var chatId: String
+    public var authorUserId: String
+    public var body: String
+    public var replyToMessageId: String?
+    public var mentions: [String]
+    public var createdAt: Int64
+    public var editedAt: Int64?
+    public var deletedAt: Int64?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(seq: UInt64, revSeq: UInt64?, id: String, chatId: String, authorUserId: String, body: String, replyToMessageId: String?, mentions: [String], createdAt: Int64, editedAt: Int64?, deletedAt: Int64?) {
+        self.seq = seq
+        self.revSeq = revSeq
+        self.id = id
+        self.chatId = chatId
+        self.authorUserId = authorUserId
+        self.body = body
+        self.replyToMessageId = replyToMessageId
+        self.mentions = mentions
+        self.createdAt = createdAt
+        self.editedAt = editedAt
+        self.deletedAt = deletedAt
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension SessionComment: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSessionComment: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SessionComment {
+        return
+            try SessionComment(
+                seq: FfiConverterUInt64.read(from: &buf), 
+                revSeq: FfiConverterOptionUInt64.read(from: &buf), 
+                id: FfiConverterString.read(from: &buf), 
+                chatId: FfiConverterString.read(from: &buf), 
+                authorUserId: FfiConverterString.read(from: &buf), 
+                body: FfiConverterString.read(from: &buf), 
+                replyToMessageId: FfiConverterOptionString.read(from: &buf), 
+                mentions: FfiConverterSequenceString.read(from: &buf), 
+                createdAt: FfiConverterInt64.read(from: &buf), 
+                editedAt: FfiConverterOptionInt64.read(from: &buf), 
+                deletedAt: FfiConverterOptionInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: SessionComment, into buf: inout [UInt8]) {
+        FfiConverterUInt64.write(value.seq, into: &buf)
+        FfiConverterOptionUInt64.write(value.revSeq, into: &buf)
+        FfiConverterString.write(value.id, into: &buf)
+        FfiConverterString.write(value.chatId, into: &buf)
+        FfiConverterString.write(value.authorUserId, into: &buf)
+        FfiConverterString.write(value.body, into: &buf)
+        FfiConverterOptionString.write(value.replyToMessageId, into: &buf)
+        FfiConverterSequenceString.write(value.mentions, into: &buf)
+        FfiConverterInt64.write(value.createdAt, into: &buf)
+        FfiConverterOptionInt64.write(value.editedAt, into: &buf)
+        FfiConverterOptionInt64.write(value.deletedAt, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSessionComment_lift(_ buf: RustBuffer) throws -> SessionComment {
+    return try FfiConverterTypeSessionComment.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSessionComment_lower(_ value: SessionComment) -> RustBuffer {
+    return FfiConverterTypeSessionComment.lower(value)
+}
+
+
 public struct SessionRow: Equatable, Hashable {
     public var id: String
     public var revision: UInt64
@@ -10889,6 +11474,152 @@ public func FfiConverterTypeSessionRow_lift(_ buf: RustBuffer) throws -> Session
 #endif
 public func FfiConverterTypeSessionRow_lower(_ value: SessionRow) -> RustBuffer {
     return FfiConverterTypeSessionRow.lower(value)
+}
+
+
+public struct SharedChatItem: Equatable, Hashable {
+    public var chatId: String
+    public var rootChatId: String
+    public var orgId: String
+    public var title: String
+    public var ownerUserId: String
+    public var ownerName: String?
+    public var ownerAvatar: String?
+    public var hostDeviceId: String
+    public var hostDeviceName: String?
+    public var hostKind: SessionHostKind
+    public var role: ShareRole
+    public var orgRole: OrgShareRole
+    public var spaceId: String?
+    public var repoId: String?
+    public var githubRepo: String?
+    public var branch: String?
+    public var status: String?
+    public var frozen: Bool
+    public var readOnly: Bool
+    public var localTerminalOptIn: Bool
+    public var localWriteOptIn: Bool
+    public var ownerOnlyApprovals: Bool
+    public var aclVersion: UInt64
+    public var lastActivityAt: Int64
+    public var memberCount: UInt32
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(chatId: String, rootChatId: String, orgId: String, title: String, ownerUserId: String, ownerName: String?, ownerAvatar: String?, hostDeviceId: String, hostDeviceName: String?, hostKind: SessionHostKind, role: ShareRole, orgRole: OrgShareRole, spaceId: String?, repoId: String?, githubRepo: String?, branch: String?, status: String?, frozen: Bool, readOnly: Bool, localTerminalOptIn: Bool, localWriteOptIn: Bool, ownerOnlyApprovals: Bool, aclVersion: UInt64, lastActivityAt: Int64, memberCount: UInt32) {
+        self.chatId = chatId
+        self.rootChatId = rootChatId
+        self.orgId = orgId
+        self.title = title
+        self.ownerUserId = ownerUserId
+        self.ownerName = ownerName
+        self.ownerAvatar = ownerAvatar
+        self.hostDeviceId = hostDeviceId
+        self.hostDeviceName = hostDeviceName
+        self.hostKind = hostKind
+        self.role = role
+        self.orgRole = orgRole
+        self.spaceId = spaceId
+        self.repoId = repoId
+        self.githubRepo = githubRepo
+        self.branch = branch
+        self.status = status
+        self.frozen = frozen
+        self.readOnly = readOnly
+        self.localTerminalOptIn = localTerminalOptIn
+        self.localWriteOptIn = localWriteOptIn
+        self.ownerOnlyApprovals = ownerOnlyApprovals
+        self.aclVersion = aclVersion
+        self.lastActivityAt = lastActivityAt
+        self.memberCount = memberCount
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension SharedChatItem: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSharedChatItem: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SharedChatItem {
+        return
+            try SharedChatItem(
+                chatId: FfiConverterString.read(from: &buf), 
+                rootChatId: FfiConverterString.read(from: &buf), 
+                orgId: FfiConverterString.read(from: &buf), 
+                title: FfiConverterString.read(from: &buf), 
+                ownerUserId: FfiConverterString.read(from: &buf), 
+                ownerName: FfiConverterOptionString.read(from: &buf), 
+                ownerAvatar: FfiConverterOptionString.read(from: &buf), 
+                hostDeviceId: FfiConverterString.read(from: &buf), 
+                hostDeviceName: FfiConverterOptionString.read(from: &buf), 
+                hostKind: FfiConverterTypeSessionHostKind.read(from: &buf), 
+                role: FfiConverterTypeShareRole.read(from: &buf), 
+                orgRole: FfiConverterTypeOrgShareRole.read(from: &buf), 
+                spaceId: FfiConverterOptionString.read(from: &buf), 
+                repoId: FfiConverterOptionString.read(from: &buf), 
+                githubRepo: FfiConverterOptionString.read(from: &buf), 
+                branch: FfiConverterOptionString.read(from: &buf), 
+                status: FfiConverterOptionString.read(from: &buf), 
+                frozen: FfiConverterBool.read(from: &buf), 
+                readOnly: FfiConverterBool.read(from: &buf), 
+                localTerminalOptIn: FfiConverterBool.read(from: &buf), 
+                localWriteOptIn: FfiConverterBool.read(from: &buf), 
+                ownerOnlyApprovals: FfiConverterBool.read(from: &buf), 
+                aclVersion: FfiConverterUInt64.read(from: &buf), 
+                lastActivityAt: FfiConverterInt64.read(from: &buf), 
+                memberCount: FfiConverterUInt32.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: SharedChatItem, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.chatId, into: &buf)
+        FfiConverterString.write(value.rootChatId, into: &buf)
+        FfiConverterString.write(value.orgId, into: &buf)
+        FfiConverterString.write(value.title, into: &buf)
+        FfiConverterString.write(value.ownerUserId, into: &buf)
+        FfiConverterOptionString.write(value.ownerName, into: &buf)
+        FfiConverterOptionString.write(value.ownerAvatar, into: &buf)
+        FfiConverterString.write(value.hostDeviceId, into: &buf)
+        FfiConverterOptionString.write(value.hostDeviceName, into: &buf)
+        FfiConverterTypeSessionHostKind.write(value.hostKind, into: &buf)
+        FfiConverterTypeShareRole.write(value.role, into: &buf)
+        FfiConverterTypeOrgShareRole.write(value.orgRole, into: &buf)
+        FfiConverterOptionString.write(value.spaceId, into: &buf)
+        FfiConverterOptionString.write(value.repoId, into: &buf)
+        FfiConverterOptionString.write(value.githubRepo, into: &buf)
+        FfiConverterOptionString.write(value.branch, into: &buf)
+        FfiConverterOptionString.write(value.status, into: &buf)
+        FfiConverterBool.write(value.frozen, into: &buf)
+        FfiConverterBool.write(value.readOnly, into: &buf)
+        FfiConverterBool.write(value.localTerminalOptIn, into: &buf)
+        FfiConverterBool.write(value.localWriteOptIn, into: &buf)
+        FfiConverterBool.write(value.ownerOnlyApprovals, into: &buf)
+        FfiConverterUInt64.write(value.aclVersion, into: &buf)
+        FfiConverterInt64.write(value.lastActivityAt, into: &buf)
+        FfiConverterUInt32.write(value.memberCount, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSharedChatItem_lift(_ buf: RustBuffer) throws -> SharedChatItem {
+    return try FfiConverterTypeSharedChatItem.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSharedChatItem_lower(_ value: SharedChatItem) -> RustBuffer {
+    return FfiConverterTypeSharedChatItem.lower(value)
 }
 
 
@@ -13229,6 +13960,72 @@ public func FfiConverterTypeClientEvent_lower(_ value: ClientEvent) -> RustBuffe
 
 
 
+public enum CloudScope: Equatable, Hashable {
+    
+    case personal
+    case org
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension CloudScope: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeCloudScope: FfiConverterRustBuffer {
+    typealias SwiftType = CloudScope
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CloudScope {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .personal
+        
+        case 2: return .org
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: CloudScope, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .personal:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .org:
+            writeInt(&buf, Int32(2))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCloudScope_lift(_ buf: RustBuffer) throws -> CloudScope {
+    return try FfiConverterTypeCloudScope.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCloudScope_lower(_ value: CloudScope) -> RustBuffer {
+    return FfiConverterTypeCloudScope.lower(value)
+}
+
+
+
+
 public enum ColorRole: Equatable, Hashable {
     
     case text
@@ -14417,6 +15214,82 @@ public func FfiConverterTypeFadeEdge_lower(_ value: FadeEdge) -> RustBuffer {
 
 
 
+public enum ForkTarget: Equatable, Hashable {
+    
+    case localSpace(spaceId: String, branch: String?, createWorktree: Bool
+    )
+    case cloud(repoUrl: String?, branch: String?, scope: CloudScope
+    )
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension ForkTarget: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeForkTarget: FfiConverterRustBuffer {
+    typealias SwiftType = ForkTarget
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ForkTarget {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .localSpace(spaceId: try FfiConverterString.read(from: &buf), branch: try FfiConverterOptionString.read(from: &buf), createWorktree: try FfiConverterBool.read(from: &buf)
+        )
+        
+        case 2: return .cloud(repoUrl: try FfiConverterOptionString.read(from: &buf), branch: try FfiConverterOptionString.read(from: &buf), scope: try FfiConverterTypeCloudScope.read(from: &buf)
+        )
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: ForkTarget, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case let .localSpace(spaceId,branch,createWorktree):
+            writeInt(&buf, Int32(1))
+            FfiConverterString.write(spaceId, into: &buf)
+            FfiConverterOptionString.write(branch, into: &buf)
+            FfiConverterBool.write(createWorktree, into: &buf)
+            
+        
+        case let .cloud(repoUrl,branch,scope):
+            writeInt(&buf, Int32(2))
+            FfiConverterOptionString.write(repoUrl, into: &buf)
+            FfiConverterOptionString.write(branch, into: &buf)
+            FfiConverterTypeCloudScope.write(scope, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeForkTarget_lift(_ buf: RustBuffer) throws -> ForkTarget {
+    return try FfiConverterTypeForkTarget.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeForkTarget_lower(_ value: ForkTarget) -> RustBuffer {
+    return FfiConverterTypeForkTarget.lower(value)
+}
+
+
+
+
 public enum MathFace: Equatable, Hashable {
     
     case fira
@@ -14591,6 +15464,86 @@ public func FfiConverterTypeOrbPreset_lower(_ value: OrbPreset) -> RustBuffer {
 
 
 
+public enum OrgShareRole: Equatable, Hashable {
+    
+    case none
+    case viewer
+    case driver
+    case unknown
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension OrgShareRole: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeOrgShareRole: FfiConverterRustBuffer {
+    typealias SwiftType = OrgShareRole
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> OrgShareRole {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .none
+        
+        case 2: return .viewer
+        
+        case 3: return .driver
+        
+        case 4: return .unknown
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: OrgShareRole, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .none:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .viewer:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .driver:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .unknown:
+            writeInt(&buf, Int32(4))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeOrgShareRole_lift(_ buf: RustBuffer) throws -> OrgShareRole {
+    return try FfiConverterTypeOrgShareRole.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeOrgShareRole_lower(_ value: OrgShareRole) -> RustBuffer {
+    return FfiConverterTypeOrgShareRole.lower(value)
+}
+
+
+
+
 public enum PendingKind: Equatable, Hashable {
     
     case run
@@ -14732,6 +15685,93 @@ public func FfiConverterTypePointerPhase_lift(_ buf: RustBuffer) throws -> Point
 #endif
 public func FfiConverterTypePointerPhase_lower(_ value: PointerPhase) -> RustBuffer {
     return FfiConverterTypePointerPhase.lower(value)
+}
+
+
+
+
+public enum PresenceState: Equatable, Hashable {
+    
+    case viewing
+    case typing
+    case commenting
+    case left
+    case unknown
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension PresenceState: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePresenceState: FfiConverterRustBuffer {
+    typealias SwiftType = PresenceState
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PresenceState {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .viewing
+        
+        case 2: return .typing
+        
+        case 3: return .commenting
+        
+        case 4: return .left
+        
+        case 5: return .unknown
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: PresenceState, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .viewing:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .typing:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .commenting:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .left:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .unknown:
+            writeInt(&buf, Int32(5))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePresenceState_lift(_ buf: RustBuffer) throws -> PresenceState {
+    return try FfiConverterTypePresenceState.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePresenceState_lower(_ value: PresenceState) -> RustBuffer {
+    return FfiConverterTypePresenceState.lower(value)
 }
 
 
@@ -15550,6 +16590,86 @@ public func FfiConverterTypeSendState_lower(_ value: SendState) -> RustBuffer {
 
 
 
+public enum SessionHostKind: Equatable, Hashable {
+    
+    case local
+    case personalCloud
+    case orgCloud
+    case unknown
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension SessionHostKind: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSessionHostKind: FfiConverterRustBuffer {
+    typealias SwiftType = SessionHostKind
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SessionHostKind {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .local
+        
+        case 2: return .personalCloud
+        
+        case 3: return .orgCloud
+        
+        case 4: return .unknown
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: SessionHostKind, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .local:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .personalCloud:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .orgCloud:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .unknown:
+            writeInt(&buf, Int32(4))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSessionHostKind_lift(_ buf: RustBuffer) throws -> SessionHostKind {
+    return try FfiConverterTypeSessionHostKind.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSessionHostKind_lower(_ value: SessionHostKind) -> RustBuffer {
+    return FfiConverterTypeSessionHostKind.lower(value)
+}
+
+
+
+
 public enum SessionTarget: Equatable, Hashable {
     
     case project(spaceId: String
@@ -15617,6 +16737,86 @@ public func FfiConverterTypeSessionTarget_lift(_ buf: RustBuffer) throws -> Sess
 #endif
 public func FfiConverterTypeSessionTarget_lower(_ value: SessionTarget) -> RustBuffer {
     return FfiConverterTypeSessionTarget.lower(value)
+}
+
+
+
+
+public enum ShareRole: Equatable, Hashable {
+    
+    case owner
+    case driver
+    case viewer
+    case unknown
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension ShareRole: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeShareRole: FfiConverterRustBuffer {
+    typealias SwiftType = ShareRole
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ShareRole {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .owner
+        
+        case 2: return .driver
+        
+        case 3: return .viewer
+        
+        case 4: return .unknown
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: ShareRole, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .owner:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .driver:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .viewer:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .unknown:
+            writeInt(&buf, Int32(4))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeShareRole_lift(_ buf: RustBuffer) throws -> ShareRole {
+    return try FfiConverterTypeShareRole.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeShareRole_lower(_ value: ShareRole) -> RustBuffer {
+    return FfiConverterTypeShareRole.lower(value)
 }
 
 
@@ -15756,6 +16956,93 @@ public func FfiConverterTypeSubagentState_lift(_ buf: RustBuffer) throws -> Suba
 #endif
 public func FfiConverterTypeSubagentState_lower(_ value: SubagentState) -> RustBuffer {
     return FfiConverterTypeSubagentState.lower(value)
+}
+
+
+
+
+public enum SubscriptionState: Equatable, Hashable {
+    
+    case loading
+    case ready
+    case disconnected
+    case failed
+    case unknown
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension SubscriptionState: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSubscriptionState: FfiConverterRustBuffer {
+    typealias SwiftType = SubscriptionState
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SubscriptionState {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .loading
+        
+        case 2: return .ready
+        
+        case 3: return .disconnected
+        
+        case 4: return .failed
+        
+        case 5: return .unknown
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: SubscriptionState, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .loading:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .ready:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .disconnected:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .failed:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .unknown:
+            writeInt(&buf, Int32(5))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSubscriptionState_lift(_ buf: RustBuffer) throws -> SubscriptionState {
+    return try FfiConverterTypeSubscriptionState.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSubscriptionState_lower(_ value: SubscriptionState) -> RustBuffer {
+    return FfiConverterTypeSubscriptionState.lower(value)
 }
 
 
@@ -18046,6 +19333,30 @@ fileprivate struct FfiConverterOptionTypeSendState: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeShareRole: FfiConverterRustBuffer {
+    typealias SwiftType = ShareRole?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeShareRole.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeShareRole.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeVoiceEndReason: FfiConverterRustBuffer {
     typealias SwiftType = VoiceEndReason?
 
@@ -18768,6 +20079,31 @@ fileprivate struct FfiConverterSequenceTypePendingSend: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypePresenceMember: FfiConverterRustBuffer {
+    typealias SwiftType = [PresenceMember]
+
+    public static func write(_ value: [PresenceMember], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypePresenceMember.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [PresenceMember] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [PresenceMember]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypePresenceMember.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeProjectView: FfiConverterRustBuffer {
     typealias SwiftType = [ProjectView]
 
@@ -18943,6 +20279,31 @@ fileprivate struct FfiConverterSequenceTypeSectionView: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeSessionComment: FfiConverterRustBuffer {
+    typealias SwiftType = [SessionComment]
+
+    public static func write(_ value: [SessionComment], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeSessionComment.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [SessionComment] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [SessionComment]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeSessionComment.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeSessionRow: FfiConverterRustBuffer {
     typealias SwiftType = [SessionRow]
 
@@ -18960,6 +20321,31 @@ fileprivate struct FfiConverterSequenceTypeSessionRow: FfiConverterRustBuffer {
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeSessionRow.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeSharedChatItem: FfiConverterRustBuffer {
+    typealias SwiftType = [SharedChatItem]
+
+    public static func write(_ value: [SharedChatItem], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeSharedChatItem.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [SharedChatItem] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [SharedChatItem]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeSharedChatItem.read(from: &buf))
         }
         return seq
     }
@@ -20040,6 +21426,21 @@ private let initializationResult: InitializationResult = {
     if (uniffi_zeron_mobile_checksum_method_coreclient_fork_side_chat() != 15979) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_zeron_mobile_checksum_method_coreclient_fork_chat() != 3648) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeron_mobile_checksum_method_coreclient_org_features() != 21578) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeron_mobile_checksum_method_coreclient_org_policies() != 60175) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeron_mobile_checksum_method_coreclient_shared_chats() != 59217) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeron_mobile_checksum_method_coreclient_shared_feed_state() != 23737) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_zeron_mobile_checksum_method_coreclient_device_activate_account() != 12658) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -20077,6 +21478,39 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_sessionhandle_subagents() != 38218) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeron_mobile_checksum_method_sessionhandle_comments() != 13256) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeron_mobile_checksum_method_sessionhandle_comments_state() != 52789) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeron_mobile_checksum_method_sessionhandle_delete_comment() != 19698) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeron_mobile_checksum_method_sessionhandle_edit_comment() != 51631) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeron_mobile_checksum_method_sessionhandle_host_kind() != 17586) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeron_mobile_checksum_method_sessionhandle_is_frozen() != 24526) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeron_mobile_checksum_method_sessionhandle_is_read_only() != 42540) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeron_mobile_checksum_method_sessionhandle_post_comment() != 36614) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeron_mobile_checksum_method_sessionhandle_presence() != 2311) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeron_mobile_checksum_method_sessionhandle_set_presence() != 40278) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeron_mobile_checksum_method_sessionhandle_share_role() != 58785) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_sessionhandle_begin_queued_edit() != 9014) {

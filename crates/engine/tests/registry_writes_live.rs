@@ -287,6 +287,8 @@ async fn registry_writes_per_turn_and_parked_minute() {
             expires_at: None,
             status: SessionCommandStatus::Pending,
             resolution: None,
+            author_user_id: None,
+            verified_by_edge: None,
         })
         .expect("queue run");
     wait_for(

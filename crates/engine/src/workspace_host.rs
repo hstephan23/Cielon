@@ -986,7 +986,7 @@ impl WorkspaceHost {
         name: Option<String>,
         github_repo: &str,
     ) -> Result<(), EngineError> {
-        if !device_id.starts_with(zeron_proto::CLOUD_DEVICE_PREFIX) {
+        if !zeron_proto::is_cloud_device(device_id, "") {
             return Err(EngineError::Other(
                 "Only Cloud projects name their repository.".into(),
             ));
@@ -1095,7 +1095,7 @@ impl WorkspaceHost {
         let stale: Vec<Space> = self
             .read(|doc| doc.read_spaces())?
             .into_iter()
-            .filter(|s| s.device_id.starts_with(zeron_proto::CLOUD_DEVICE_PREFIX))
+            .filter(|s| zeron_proto::is_cloud_device(&s.device_id, ""))
             .filter(|s| {
                 s.github_repo
                     .as_deref()
@@ -1629,12 +1629,14 @@ async fn relay_probe_task(weak: Weak<WorkspaceHostInner>) {
                 edge.url.trim_end_matches('/'),
                 device_id
             );
-            let response = client
+            let mut req = client
                 .get(&url)
                 .bearer_auth(&bearer)
-                .timeout(RELAY_PROBE_TIMEOUT)
-                .send()
-                .await;
+                .timeout(RELAY_PROBE_TIMEOUT);
+            if edge.org_id.as_deref().is_some_and(|o| !o.is_empty()) {
+                req = req.header("x-zeron-device-v3", "1");
+            }
+            let response = req.send().await;
             let Ok(response) = response else { continue };
             if !response.status().is_success() {
                 continue;

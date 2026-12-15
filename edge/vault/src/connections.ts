@@ -11,7 +11,8 @@ import {
   type VaultConnectionStatus,
   type VaultConnectionTransport,
   type VaultConnectionView,
-  type VaultResult
+  type VaultResult,
+  type VaultScope
 } from "./api";
 import { loadKeyring, openJson, seal, sealJson, VaultUnavailable, type Keyring } from "./crypto";
 import type { AuditEntry } from "./devices";
@@ -338,6 +339,7 @@ export class VaultConnections extends DurableObject<Env> {
   private readonly sql: SqlStorage;
   private readonly refreshing = new Map<string, Promise<RefreshOutcome>>();
   private ownerId: string | undefined;
+  private vaultScope: VaultScope = "personal";
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -378,8 +380,8 @@ export class VaultConnections extends DurableObject<Env> {
     }
   }
 
-  list(userId: string, filter?: ListConnectionsFilter): VaultResult<VaultConnectionView[]> {
-    const owner = this.claim(userId);
+  list(userId: string, filter?: ListConnectionsFilter, scope: VaultScope = "personal"): VaultResult<VaultConnectionView[]> {
+    const owner = this.claim(userId, scope);
     if (owner) return owner;
     const rows = filter?.kind
       ? this.sql
@@ -398,8 +400,8 @@ export class VaultConnections extends DurableObject<Env> {
     return ok(out);
   }
 
-  put(userId: string, id: string, request: PutConnectionRequest): Promise<VaultResult<VaultConnectionView>> {
-    const owner = this.claim(userId);
+  put(userId: string, id: string, request: PutConnectionRequest, scope: VaultScope = "personal"): Promise<VaultResult<VaultConnectionView>> {
+    const owner = this.claim(userId, scope);
     if (owner) return Promise.resolve(owner);
     return this.guard(async () => {
       if (!CONNECTION_ID_RE.test(id)) {
@@ -543,8 +545,8 @@ export class VaultConnections extends DurableObject<Env> {
     });
   }
 
-  update(userId: string, id: string, patch: UpdateConnectionRequest): VaultResult<VaultConnectionView> {
-    const owner = this.claim(userId);
+  update(userId: string, id: string, patch: UpdateConnectionRequest, scope: VaultScope = "personal"): VaultResult<VaultConnectionView> {
+    const owner = this.claim(userId, scope);
     if (owner) return owner;
     if (!CONNECTION_ID_RE.test(id)) return fail("bad_request", "malformed connection id");
     if (!isPlainObject(patch)) return fail("bad_request", "patch must be an object");
@@ -650,8 +652,8 @@ export class VaultConnections extends DurableObject<Env> {
     return ok(toView(this.row(id)!));
   }
 
-  delete(userId: string, id: string): VaultResult<{ readonly deleted: boolean }> {
-    const owner = this.claim(userId);
+  delete(userId: string, id: string, scope: VaultScope = "personal"): VaultResult<{ readonly deleted: boolean }> {
+    const owner = this.claim(userId, scope);
     if (owner) return owner;
     if (!CONNECTION_ID_RE.test(id)) return fail("bad_request", "malformed connection id");
     const floor = this.lastConfigRevision();
@@ -662,8 +664,8 @@ export class VaultConnections extends DurableObject<Env> {
     return ok({ deleted: removed });
   }
 
-  disconnectAuth(userId: string, id: string): Promise<VaultResult<VaultConnectionView>> {
-    const owner = this.claim(userId);
+  disconnectAuth(userId: string, id: string, scope: VaultScope = "personal"): Promise<VaultResult<VaultConnectionView>> {
+    const owner = this.claim(userId, scope);
     if (owner) return Promise.resolve(owner);
     if (!CONNECTION_ID_RE.test(id)) return Promise.resolve(fail("bad_request", "malformed connection id"));
     return this.ctx.blockConcurrencyWhile(async (): Promise<VaultResult<VaultConnectionView>> => {
@@ -694,9 +696,10 @@ export class VaultConnections extends DurableObject<Env> {
     deviceId: string,
     parentId?: string,
     forceRefresh?: boolean,
-    failedGeneration?: number
+    failedGeneration?: number,
+    scope: VaultScope = "personal"
   ): Promise<VaultResult<ConnectionGrant>> {
-    const owner = this.claim(userId);
+    const owner = this.claim(userId, scope);
     if (owner) return Promise.resolve(owner);
     return this.guard(() => this.grantOne(id, deviceId, parentId, Boolean(forceRefresh), failedGeneration));
   }
@@ -705,9 +708,10 @@ export class VaultConnections extends DurableObject<Env> {
     userId: string,
     ids: readonly string[],
     deviceId: string,
-    parentId?: string
+    parentId?: string,
+    scope: VaultScope = "personal"
   ): Promise<VaultResult<ConnectionGrantManyReply>> {
-    const owner = this.claim(userId);
+    const owner = this.claim(userId, scope);
     if (owner) return Promise.resolve(owner);
     return this.guard(async () => {
       const results = await Promise.all(
@@ -1211,7 +1215,7 @@ export class VaultConnections extends DurableObject<Env> {
 
   private async audit(entry: AuditEntry): Promise<void> {
     try {
-      await devicesStub(this.env, this.userId).audit(this.userId, entry);
+      await devicesStub(this.env, this.userId, this.scope).audit(this.userId, entry);
     } catch (error) {
       console.error(JSON.stringify({ event: "vault.audit.error", message: errorMessage(error) }));
     }
@@ -1224,10 +1228,11 @@ export class VaultConnections extends DurableObject<Env> {
     await wipe(this.ctx);
     this.refreshing.clear();
     this.ownerId = undefined;
+    this.vaultScope = "personal";
     return ok(null);
   }
 
-  private claim(userId: string): VaultFailure | undefined {
+  private claim(userId: string, scope: VaultScope = "personal"): VaultFailure | undefined {
     if (isPurged(this.sql)) return purgedFailure();
     const owner = this.getMeta("owner");
     if (owner === undefined) {
@@ -1235,12 +1240,23 @@ export class VaultConnections extends DurableObject<Env> {
     } else if (owner !== userId) {
       return fail("forbidden", "vault object belongs to another user");
     }
+    const storedScope = this.getMeta("scope");
+    if (storedScope === undefined) {
+      this.setMeta("scope", scope);
+    } else if (storedScope !== scope) {
+      return fail("forbidden", "vault object belongs to another scope");
+    }
     this.ownerId = userId;
+    this.vaultScope = scope;
     return undefined;
   }
 
   private get userId(): string {
     return this.ownerId ?? this.getMeta("owner") ?? "";
+  }
+
+  private get scope(): VaultScope {
+    return this.getMeta("scope") === "org" ? "org" : this.vaultScope;
   }
 
   private row(id: string): ConnectionRow | undefined {

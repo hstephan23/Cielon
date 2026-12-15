@@ -1,4 +1,6 @@
-import { SELF } from "cloudflare:test";
+import { cloudAccountName, orgCloudAccountName } from "../../src/cloud/policy";
+import type { SessionRecord } from "../../src/cloud/cloud-account";
+import { SELF, env, runInDurableObject } from "cloudflare:test";
 import { expect } from "vitest";
 import { b64urlEncode, runnerTokenMessage } from "../../src/cloud/crypto";
 
@@ -187,3 +189,24 @@ export const runnerToken = async (u: TestUser, deviceId: string, key: RunnerKey)
   expect(reply.status, await reply.clone().text()).toBe(200);
   return ((await reply.json()) as { accessToken: string }).accessToken;
 };
+
+// Device-routing tests use a synthetic host without starting a sandbox workflow.
+// Register its owner and session so promotion uses the real reach-change path.
+export async function seedDriverHost(orgId: string, userId: string, chatId: string, deviceId: string) {
+  const org = deviceId.startsWith("org-cloud-");
+  const ns = org ? env.ORG_CLOUD_ACCOUNTS! : env.CLOUD_ACCOUNTS!;
+  const name = org ? orgCloudAccountName(orgId) : cloudAccountName(orgId, userId);
+  await runInDurableObject(ns.get(ns.idFromName(name)), instance => {
+    const account = instance as unknown as {
+      acct: { orgId?: string; userId?: string };
+      sessions: Map<string, SessionRecord>;
+    };
+    account.acct.orgId = orgId;
+    if (!org) account.acct.userId = userId;
+    account.sessions.set(chatId, {
+      chatId, deviceId, ownerUserId: userId, createdByUserId: userId,
+      spaceId: "test", repo: { ...REPO, path: "/workspace" },
+      createdAt: Date.now(), state: "sleeping", generation: 1, activeRuns: 0, clients: 0
+    });
+  });
+}

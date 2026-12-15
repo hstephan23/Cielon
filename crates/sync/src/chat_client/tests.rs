@@ -7,19 +7,35 @@ use crate::chat_frames::{decode, encode, frame_type};
 struct ServerEnd {
     tx: mpsc::Sender<Vec<u8>>,
     rx: mpsc::Receiver<Vec<u8>>,
+    close_tx: Option<oneshot::Sender<crate::socket::CloseInfo>>,
+}
+
+impl ServerEnd {
+    fn close_with(mut self, code: u16, reason: &str) {
+        if let Some(tx) = self.close_tx.take() {
+            let _ = tx.send(crate::socket::CloseInfo {
+                code,
+                reason: reason.to_string(),
+            });
+        }
+        drop(self.tx);
+    }
 }
 
 fn pipe_pair() -> (BinPipe, ServerEnd) {
     let (c2s_tx, c2s_rx) = mpsc::channel(64);
     let (s2c_tx, s2c_rx) = mpsc::channel(64);
+    let (close_tx, close_rx) = oneshot::channel();
     (
         BinPipe {
             tx: c2s_tx,
             rx: s2c_rx,
+            close_rx: Some(close_rx),
         },
         ServerEnd {
             tx: s2c_tx,
             rx: c2s_rx,
+            close_tx: Some(close_tx),
         },
     )
 }
@@ -168,6 +184,8 @@ fn catch_up_plan_covers_the_decision_table() {
         checkpoint_size: if ckpt > 0 { 1000 } else { 0 },
         row_count: 0,
         row_bytes: 0,
+        role: None,
+        frozen: None,
     };
     let seeded = wire::StateHeader {
         head_seq: 0,
@@ -176,6 +194,8 @@ fn catch_up_plan_covers_the_decision_table() {
         checkpoint_size: 276_000,
         row_count: 0,
         row_bytes: 0,
+        role: None,
+        frozen: None,
     };
     assert_eq!(
         plan_catch_up(0, &seeded, false),
@@ -873,6 +893,8 @@ fn empty_frontier_with_real_checkpoint_is_not_contained() {
         checkpoint_size: 2728,
         row_count: 70,
         row_bytes: 17150,
+        role: None,
+        frozen: None,
     };
     assert_eq!(
         plan_catch_up(0, &state, false),
@@ -3943,10 +3965,11 @@ fn test_actor(
 ) -> (Actor, watch::Sender<bool>) {
     let (events, _) = broadcast::channel(16);
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
-    let (_nudge_tx, nudge_rx) = mpsc::channel(1);
+    let (nudge_tx, nudge_rx) = mpsc::channel(1);
     let (_probe_tx, probe_rx) = mpsc::channel(1);
     let (_redial_tx, redial_rx) = mpsc::channel(1);
     let (_presence_tx, presence_rx) = mpsc::channel(4);
+    let (_ctrl_tx, ctrl_rx) = mpsc::channel(128);
     let (fetch, _) = fetcher(b"");
     let pending = sink
         .pending_updates()
@@ -3972,10 +3995,12 @@ fn test_actor(
         tuning: ChatTuning::default(),
         events,
         shutdown: shutdown_rx,
+        nudge: nudge_tx,
         nudge_rx,
         probe_rx,
         redial_rx,
         presence_rx,
+        ctrl_rx,
         flags: Arc::new(Flags::default()),
         cursor_amnesty_done: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         transport,
@@ -4182,4 +4207,1044 @@ async fn spawn_offline_sync_checks_cooldown_after_claiming_sync_slot() {
     if let Some(task) = second_task {
         task.await.unwrap();
     }
+}
+
+#[tokio::test]
+async fn read_only_viewer_or_frozen_suppresses_ws_and_http_pushes() {
+    let (p1, mut end1) = pipe_pair();
+    let (fetch, _) = fetcher(b"");
+    let sink = Arc::new(SeededPushSink(vec![("b1".into(), vec![1, 2, 3])]));
+    let pushes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let pulls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+
+    struct RecordingPushTransport {
+        pushes: Arc<std::sync::atomic::AtomicUsize>,
+        pulls: Arc<std::sync::atomic::AtomicUsize>,
+    }
+    impl ChatTransport for RecordingPushTransport {
+        fn push(&self, _batch_id: String, _bytes: Vec<u8>) -> BoxFuture<'static, Result<String, SyncError>> {
+            self.pushes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Box::pin(async { Ok(r#"{"batchId":"b1","seq":1}"#.to_string()) })
+        }
+        fn fetch_rows(&self, _after: u64) -> BoxFuture<'static, Result<Vec<u8>, SyncError>> {
+            self.pulls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let mut out = Vec::new();
+            let frame = encode(
+                frame_type::STATE,
+                &serde_json::json!({
+                    "headSeq": 0,
+                    "seqFloor": 0,
+                    "checkpointSeq": 0,
+                    "checkpointSize": 0,
+                    "role": "viewer",
+                    "frozen": false
+                }),
+                &[],
+            );
+            out.extend_from_slice(&(frame.len() as u32).to_le_bytes());
+            out.extend_from_slice(&frame);
+            let done = encode(frame_type::ROWS_DONE, &serde_json::json!({ "headSeq": 0 }), &[]);
+            out.extend_from_slice(&(done.len() as u32).to_le_bytes());
+            out.extend_from_slice(&done);
+            Box::pin(async move { Ok(out) })
+        }
+    }
+
+    let transport = Arc::new(RecordingPushTransport {
+        pushes: pushes.clone(),
+        pulls: pulls.clone(),
+    });
+    let client = ChatClient::connect_full_with_read_only(
+        connector(vec![p1]),
+        sink,
+        fetch,
+        "dev-viewer",
+        0,
+        ChatTuning::default(),
+        Some(transport),
+        None,
+        true,
+    )
+    .await
+    .unwrap();
+
+    // Even before WS join completes (offline HTTP sync runs first), read-only must NOT push rows.
+    serve_join(
+        &mut end1,
+        serde_json::json!({
+            "headSeq": 0,
+            "seqFloor": 0,
+            "checkpointSeq": 0,
+            "checkpointSize": 0,
+            "role": "viewer",
+            "frozen": false
+        }),
+        &[],
+        Vec::new(),
+        false,
+    )
+    .await;
+
+    // Enqueue another update while read-only and ensure nothing pushes over WS.
+    client.enqueue_update(vec![9, 9]);
+    let no_push = tokio::time::timeout(Duration::from_millis(80), end1.rx.recv()).await;
+    assert!(no_push.is_err(), "read-only viewer must not push WS rows");
+    assert_eq!(
+        pushes.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "read-only viewer must not push HTTP /rows"
+    );
+    assert!(client.is_read_only());
+
+    // Promote server state to driver & unfrozen, and clear explicit read-only -> queued batches push.
+    send(
+        &end1,
+        frame_type::STATE,
+        serde_json::json!({
+            "headSeq": 0,
+            "seqFloor": 0,
+            "checkpointSeq": 0,
+            "checkpointSize": 0,
+            "role": "driver",
+            "frozen": false
+        }),
+        &[],
+    )
+    .await;
+    client.set_read_only(false);
+    let pushed1 =
+        tokio::time::timeout(Duration::from_secs(2), expect_kind(&mut end1, frame_type::PUSH))
+            .await
+            .expect("promoted driver should flush pending pushes");
+    assert!(pushed1.header["batchId"].is_string());
+    let pushed2 =
+        tokio::time::timeout(Duration::from_secs(2), expect_kind(&mut end1, frame_type::PUSH))
+            .await
+            .expect("promoted driver should flush second queued push");
+    assert!(pushed2.header["batchId"].is_string());
+
+    // Frozen room detected from STATE re-engages read-only mode automatically.
+    send(
+        &end1,
+        frame_type::STATE,
+        serde_json::json!({
+            "headSeq": 0,
+            "seqFloor": 0,
+            "checkpointSeq": 0,
+            "checkpointSize": 0,
+            "role": "driver",
+            "frozen": true
+        }),
+        &[],
+    )
+    .await;
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert!(client.is_read_only());
+    client.enqueue_update(vec![7, 7]);
+    let frozen_no_push = tokio::time::timeout(Duration::from_millis(80), end1.rx.recv()).await;
+    assert!(frozen_no_push.is_err(), "frozen room must suppress pushes");
+
+    client.shutdown().await;
+}
+
+#[tokio::test]
+async fn presence_and_comment_frames_update_snapshots_and_emit_events() {
+    let (p1, mut end1) = pipe_pair();
+    let (fetch, _) = fetcher(b"");
+    let sink = Arc::new(RecordingSink::default());
+
+    let join = tokio::spawn(ChatClient::connect_with_tuned(
+        connector(vec![p1]),
+        sink,
+        fetch,
+        "dev-1",
+        0,
+        ChatTuning::default(),
+    ));
+    serve_join(
+        &mut end1,
+        serde_json::json!({
+            "headSeq": 0,
+            "seqFloor": 0,
+            "checkpointSeq": 0,
+            "checkpointSize": 0
+        }),
+        &[],
+        Vec::new(),
+        false,
+    )
+    .await;
+    let client = join.await.unwrap().unwrap();
+    let mut events = client.events();
+
+    // Outbound presence state & comment post/sync requests
+    client.send_presence_state(zeron_proto::PresenceState::Typing);
+    let pres_out = expect_kind(&mut end1, frame_type::PRESENCE).await;
+    assert_eq!(pres_out.header["state"], "typing");
+
+    client
+        .post_comment("check @u2", Some("m-1".into()), vec!["u2".into()])
+        .unwrap();
+    let post_out = expect_kind(&mut end1, frame_type::COMMENT_POST).await;
+    assert_eq!(post_out.header["op"], "add");
+    let post_payload: wire::CommentPostPayload = serde_json::from_slice(&post_out.payload).unwrap();
+    assert_eq!(post_payload.body, "check @u2");
+    assert_eq!(post_payload.reply_to_message_id.as_deref(), Some("m-1"));
+    assert_eq!(post_payload.mentions, vec!["u2".to_string()]);
+
+    client.request_comments(5).unwrap();
+    let sync_out = expect_kind(&mut end1, frame_type::COMMENTS_SYNC).await;
+    assert_eq!(sync_out.header["afterSeq"], 5);
+
+    // Inbound presence: add then left
+    send(
+        &end1,
+        frame_type::PRESENCE,
+        serde_json::json!({
+            "device": "dev-2",
+            "at": 1000,
+            "userId": "u2",
+            "state": "commenting",
+            "role": "viewer"
+        }),
+        &[],
+    )
+    .await;
+    loop {
+        if matches!(events.recv().await.unwrap(), ChatEvent::Presence) {
+            break;
+        }
+    }
+    let snap = client.presence_snapshot();
+    assert_eq!(snap.len(), 1);
+    assert_eq!(snap[0].user_id, "u2");
+    assert_eq!(snap[0].device_id, "dev-2");
+    assert_eq!(snap[0].state, zeron_proto::PresenceState::Commenting);
+    assert_eq!(snap[0].role, Some(zeron_proto::ShareRole::Viewer));
+
+    send(
+        &end1,
+        frame_type::PRESENCE,
+        serde_json::json!({
+            "device": "dev-2",
+            "at": 2000,
+            "userId": "u2",
+            "state": "left"
+        }),
+        &[],
+    )
+    .await;
+    loop {
+        if matches!(events.recv().await.unwrap(), ChatEvent::Presence) {
+            break;
+        }
+    }
+    assert!(client.presence_snapshot().is_empty());
+
+    // Inbound comments sync + live comment event
+    let c1 = zeron_proto::SessionComment {
+        seq: 1,
+        rev_seq: None,
+        id: "c1".into(),
+        chat_id: "chat-1".into(),
+        author_user_id: "u1".into(),
+        body: "first".into(),
+        reply_to_message_id: None,
+        mentions: vec![],
+        created_at: 100,
+        edited_at: None,
+        deleted_at: None,
+    };
+    let c2 = zeron_proto::SessionComment {
+        seq: 2,
+        rev_seq: None,
+        id: "c2".into(),
+        chat_id: "chat-1".into(),
+        author_user_id: "u2".into(),
+        body: "second".into(),
+        reply_to_message_id: Some("m-1".into()),
+        mentions: vec!["u1".into()],
+        created_at: 200,
+        edited_at: None,
+        deleted_at: None,
+    };
+    send(
+        &end1,
+        frame_type::COMMENTS_SYNC,
+        serde_json::json!({ "headSeq": 1, "afterSeq": 0, "count": 1 }),
+        &serde_json::to_vec(&serde_json::json!({ "comments": [c1], "headSeq": 1 })).unwrap(),
+    )
+    .await;
+    send(
+        &end1,
+        frame_type::COMMENT_EVENT,
+        serde_json::json!({ "op": "add", "seq": 2, "id": "c2" }),
+        &serde_json::to_vec(&serde_json::json!({ "op": "add", "comment": c2 })).unwrap(),
+    )
+    .await;
+
+    let mut saw_sync = false;
+    let mut saw_event = false;
+    while !saw_sync || !saw_event {
+        match events.recv().await.unwrap() {
+            ChatEvent::CommentsSync { head_seq, comments } => {
+                assert_eq!(head_seq, 1);
+                assert_eq!(comments.len(), 1);
+                saw_sync = true;
+            }
+            ChatEvent::CommentEvent { op, comment } => {
+                assert_eq!(op, "add");
+                assert_eq!(comment.id, "c2");
+                saw_event = true;
+            }
+            _ => {}
+        }
+    }
+    let (head_seq, all_comments) = client.comments_snapshot();
+    assert_eq!(head_seq, 2);
+    assert_eq!(all_comments.len(), 2);
+    assert_eq!(all_comments[0].id, "c1");
+    assert_eq!(all_comments[1].id, "c2");
+
+    client.shutdown().await;
+}
+
+#[tokio::test]
+async fn driver_cmd_sends_0x19_and_decodes_0x1a_broadcast() {
+    let (p1, mut end1) = pipe_pair();
+    let (fetch, _) = fetcher(b"");
+    let sink = Arc::new(RecordingSink::default());
+
+    let join = tokio::spawn(ChatClient::connect_with_tuned(
+        connector(vec![p1]),
+        sink,
+        fetch,
+        "dev-1",
+        0,
+        ChatTuning::default(),
+    ));
+    serve_join(
+        &mut end1,
+        serde_json::json!({
+            "headSeq": 0,
+            "seqFloor": 0,
+            "checkpointSeq": 0,
+            "checkpointSize": 0
+        }),
+        &[],
+        Vec::new(),
+        false,
+    )
+    .await;
+    let client = join.await.unwrap().unwrap();
+    let mut events = client.events();
+
+    client.send_driver_cmd("cmd-99").unwrap();
+    let out = expect_kind(&mut end1, frame_type::DRIVER_CMD).await;
+    assert_eq!(out.header["commandId"], "cmd-99");
+
+    let author = zeron_proto::CommandAuthor {
+        command_id: "cmd-99".into(),
+        author_user_id: "user-alice".into(),
+        role: zeron_proto::ShareRole::Driver,
+        created_at: 1_700_000_010_000,
+    };
+    send(
+        &end1,
+        frame_type::DRIVER_CMD_BROADCAST,
+        serde_json::to_value(&author).unwrap(),
+        &[],
+    )
+    .await;
+
+    loop {
+        if let ChatEvent::DriverCommand(got) = events.recv().await.unwrap() {
+            assert_eq!(got, author);
+            break;
+        }
+    }
+    assert_eq!(client.command_author("cmd-99"), Some(author));
+
+    client.set_read_only(true);
+    assert!(client.send_driver_cmd("cmd-ro").is_err());
+
+    client.shutdown().await;
+}
+
+#[tokio::test]
+async fn comment_watermark_tracks_rev_seq_for_edits_and_deletes_and_sorts_by_seq_id() {
+    let (p1, mut end1) = pipe_pair();
+    let (fetch, _) = fetcher(b"");
+    let sink = Arc::new(RecordingSink::default());
+
+    let join = tokio::spawn(ChatClient::connect_with_tuned(
+        connector(vec![p1]),
+        sink,
+        fetch,
+        "dev-1",
+        0,
+        ChatTuning::default(),
+    ));
+    serve_join(
+        &mut end1,
+        serde_json::json!({
+            "headSeq": 0,
+            "seqFloor": 0,
+            "checkpointSeq": 0,
+            "checkpointSize": 0
+        }),
+        &[],
+        Vec::new(),
+        false,
+    )
+    .await;
+    let client = join.await.unwrap().unwrap();
+    let mut events = client.events();
+
+    let c2 = zeron_proto::SessionComment {
+        seq: 2,
+        rev_seq: None,
+        id: "c2".into(),
+        chat_id: "chat-1".into(),
+        author_user_id: "u2".into(),
+        body: "second".into(),
+        reply_to_message_id: None,
+        mentions: vec![],
+        created_at: 200,
+        edited_at: None,
+        deleted_at: None,
+    };
+    let c1 = zeron_proto::SessionComment {
+        seq: 1,
+        rev_seq: None,
+        id: "c1".into(),
+        chat_id: "chat-1".into(),
+        author_user_id: "u1".into(),
+        body: "first".into(),
+        reply_to_message_id: None,
+        mentions: vec![],
+        created_at: 100,
+        edited_at: None,
+        deleted_at: None,
+    };
+    // Initial sync with out-of-order comments -> snapshot sorted by (seq, id), head = 2.
+    send(
+        &end1,
+        frame_type::COMMENTS_SYNC,
+        serde_json::json!({ "headSeq": 2, "afterSeq": 0, "count": 2 }),
+        &serde_json::to_vec(&serde_json::json!({ "comments": [c2, c1], "headSeq": 2 })).unwrap(),
+    )
+    .await;
+    loop {
+        if matches!(events.recv().await.unwrap(), ChatEvent::CommentsSync { .. }) {
+            break;
+        }
+    }
+    let (head, snap) = client.comments_snapshot();
+    assert_eq!(head, 2);
+    assert_eq!(
+        snap.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(),
+        vec!["c1", "c2"]
+    );
+
+    // Edit of c1 arrives via COMMENT_EVENT with seq=1, revSeq=5 -> watermark advances to 5.
+    let c1_edited = zeron_proto::SessionComment {
+        seq: 1,
+        rev_seq: Some(5),
+        id: "c1".into(),
+        chat_id: "chat-1".into(),
+        author_user_id: "u1".into(),
+        body: "first edited".into(),
+        reply_to_message_id: None,
+        mentions: vec![],
+        created_at: 100,
+        edited_at: Some(500),
+        deleted_at: None,
+    };
+    send(
+        &end1,
+        frame_type::COMMENT_EVENT,
+        serde_json::json!({ "op": "edit", "seq": 1, "id": "c1" }),
+        &serde_json::to_vec(&serde_json::json!({ "op": "edit", "comment": c1_edited })).unwrap(),
+    )
+    .await;
+    loop {
+        if matches!(events.recv().await.unwrap(), ChatEvent::CommentEvent { .. }) {
+            break;
+        }
+    }
+    let (head, snap) = client.comments_snapshot();
+    assert_eq!(head, 5);
+    assert_eq!(snap[0].body, "first edited");
+    assert_eq!(snap[0].rev_seq, Some(5));
+
+    // Delete of c2 arrives via COMMENTS_SYNC catch-up with seq=2, revSeq=8 -> watermark=8.
+    let c2_deleted = zeron_proto::SessionComment {
+        seq: 2,
+        rev_seq: Some(8),
+        id: "c2".into(),
+        chat_id: "chat-1".into(),
+        author_user_id: "u2".into(),
+        body: String::new(),
+        reply_to_message_id: None,
+        mentions: vec![],
+        created_at: 200,
+        edited_at: None,
+        deleted_at: Some(800),
+    };
+    send(
+        &end1,
+        frame_type::COMMENTS_SYNC,
+        serde_json::json!({ "headSeq": 2, "afterSeq": 5, "count": 1 }),
+        &serde_json::to_vec(&serde_json::json!({ "comments": [c2_deleted], "headSeq": 2 })).unwrap(),
+    )
+    .await;
+    loop {
+        if let ChatEvent::CommentsSync { head_seq, .. } = events.recv().await.unwrap() {
+            assert_eq!(head_seq, 8);
+            break;
+        }
+    }
+    let (head, snap) = client.comments_snapshot();
+    assert_eq!(head, 8);
+    assert_eq!(snap[1].deleted_at, Some(800));
+    assert_eq!(snap.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), vec!["c1", "c2"]);
+
+    client.shutdown().await;
+}
+
+#[tokio::test]
+async fn desired_presence_is_reannounced_on_reconnect_unless_left() {
+    let (p1, mut end1) = pipe_pair();
+    let (p2, mut end2) = pipe_pair();
+    let (p3, mut end3) = pipe_pair();
+    let (fetch, _) = fetcher(b"");
+    let sink = Arc::new(RecordingSink::default());
+
+    let join = tokio::spawn(ChatClient::connect_with_tuned(
+        connector(vec![p1, p2, p3]),
+        sink,
+        fetch,
+        "dev-1",
+        0,
+        ChatTuning::default(),
+    ));
+    serve_join(
+        &mut end1,
+        serde_json::json!({
+            "headSeq": 0,
+            "seqFloor": 0,
+            "checkpointSeq": 0,
+            "checkpointSize": 0
+        }),
+        &[],
+        Vec::new(),
+        false,
+    )
+    .await;
+    let client = join.await.unwrap().unwrap();
+    let mut events = client.events();
+
+    // Set desired_presence = Typing while connected.
+    client.send_presence_state(zeron_proto::PresenceState::Typing);
+    let pres1 = expect_kind(&mut end1, frame_type::PRESENCE).await;
+    assert_eq!(pres1.header["state"], "typing");
+
+    // Drop session 1 and verify session 2 automatically re-announces Typing after STATE.
+    drop(end1);
+    serve_join(
+        &mut end2,
+        serde_json::json!({
+            "headSeq": 0,
+            "seqFloor": 0,
+            "checkpointSeq": 0,
+            "checkpointSize": 0
+        }),
+        &[],
+        Vec::new(),
+        true,
+    )
+    .await;
+    let reannounced = tokio::time::timeout(Duration::from_secs(2), expect_kind(&mut end2, frame_type::PRESENCE))
+        .await
+        .expect("reconnecting client should re-announce desired_presence");
+    assert_eq!(reannounced.header["state"], "typing");
+    loop {
+        if matches!(events.recv().await.unwrap(), ChatEvent::Connected) {
+            break;
+        }
+    }
+
+    // Send Left -> clears desired_presence -> reconnect must NOT re-announce presence.
+    client.send_presence_state(zeron_proto::PresenceState::Left);
+    let left_frame = expect_kind(&mut end2, frame_type::PRESENCE).await;
+    assert_eq!(left_frame.header["state"], "left");
+
+    drop(end2);
+    serve_join(
+        &mut end3,
+        serde_json::json!({
+            "headSeq": 0,
+            "seqFloor": 0,
+            "checkpointSeq": 0,
+            "checkpointSize": 0
+        }),
+        &[],
+        Vec::new(),
+        true,
+    )
+    .await;
+    let no_reannounce = tokio::time::timeout(Duration::from_millis(80), end3.rx.recv()).await;
+    assert!(no_reannounce.is_err(), "Left must clear desired_presence on reconnect");
+
+    client.shutdown().await;
+}
+
+#[tokio::test]
+async fn connection_state_transitions_through_loading_ready_disconnected_ready_and_failed() {
+    use futures::{SinkExt, StreamExt};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::net::TcpListener;
+    use tokio_tungstenite::accept_hdr_async;
+    use tokio_tungstenite::tungstenite::Message as WsMessage;
+    use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
+    use tokio_tungstenite::tungstenite::http::StatusCode;
+    use tokio_tungstenite::tungstenite::protocol::CloseFrame;
+    use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+
+    struct NullTransport;
+    impl ChatTransport for NullTransport {
+        fn fetch_rows(&self, _after: u64) -> BoxFuture<'static, Result<Vec<u8>, SyncError>> {
+            Box::pin(async { Err(SyncError::WebSocket("offline".into())) })
+        }
+        fn push(&self, _batch_id: String, _bytes: Vec<u8>) -> BoxFuture<'static, Result<String, SyncError>> {
+            Box::pin(async { Err(SyncError::WebSocket("offline".into())) })
+        }
+    }
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let attempt = Arc::new(AtomicUsize::new(0));
+    let attempt_srv = attempt.clone();
+    let allow_attempt1 = Arc::new(tokio::sync::Notify::new());
+    let allow_attempt1_srv = allow_attempt1.clone();
+    let allow_attempt2 = Arc::new(tokio::sync::Notify::new());
+    let allow_attempt2_srv = allow_attempt2.clone();
+
+    let server = tokio::spawn(async move {
+        // Attempt 1: retryable 500 -> Disconnected (after test subscribes & checks Loading)
+        let (s1, _) = listener.accept().await.unwrap();
+        attempt_srv.fetch_add(1, Ordering::SeqCst);
+        allow_attempt1_srv.notified().await;
+        let _ = accept_hdr_async(s1, |_req: &Request, _resp: Response| {
+            Err(Response::builder()
+                .status(StatusCode::INTERNAL_SERVER_ERROR)
+                .body(Some("unavailable".into()))
+                .unwrap())
+        })
+        .await;
+
+        // Attempt 2: connects, completes STATE handshake -> Ready, then drops TCP -> Disconnected
+        allow_attempt2_srv.notified().await;
+        let (s2, _) = listener.accept().await.unwrap();
+        attempt_srv.fetch_add(1, Ordering::SeqCst);
+        let mut ws2 = tokio_tungstenite::accept_async(s2).await.unwrap();
+        let _hello = ws2.next().await;
+        ws2.send(WsMessage::Binary(encode(
+            frame_type::STATE,
+            &serde_json::json!({
+                "headSeq": 0, "seqFloor": 0, "checkpointSeq": 0, "checkpointSize": 0
+            }),
+            &[],
+        )))
+        .await
+        .unwrap();
+        let _rows_req = ws2.next().await;
+        ws2.send(WsMessage::Binary(encode(
+            frame_type::ROWS_DONE,
+            &serde_json::json!({ "headSeq": 0 }),
+            &[],
+        )))
+        .await
+        .unwrap();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        drop(ws2);
+
+        // Attempt 3: reconnects -> Ready, then closes with 4403 access_revoked -> Failed
+        let (s3, _) = listener.accept().await.unwrap();
+        attempt_srv.fetch_add(1, Ordering::SeqCst);
+        let mut ws3 = tokio_tungstenite::accept_async(s3).await.unwrap();
+        let _hello = ws3.next().await;
+        ws3.send(WsMessage::Binary(encode(
+            frame_type::STATE,
+            &serde_json::json!({
+                "headSeq": 0, "seqFloor": 0, "checkpointSeq": 0, "checkpointSize": 0
+            }),
+            &[],
+        )))
+        .await
+        .unwrap();
+        let _rows_req = ws3.next().await;
+        ws3.send(WsMessage::Binary(encode(
+            frame_type::ROWS_DONE,
+            &serde_json::json!({ "headSeq": 0 }),
+            &[],
+        )))
+        .await
+        .unwrap();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        ws3.close(Some(CloseFrame {
+            code: CloseCode::Library(4403),
+            reason: "access_revoked".into(),
+        }))
+        .await
+        .unwrap();
+        let _ = ws3.next().await;
+    });
+
+    let (fetch, _) = fetcher(b"");
+    let sink = Arc::new(RecordingSink::default());
+    let client = ChatClient::connect_via_transport(
+        Arc::new(StaticUrl(format!("ws://{addr}/chat2/c1/ws"))),
+        sink,
+        fetch,
+        "dev-1",
+        0,
+        Arc::new(NullTransport),
+    )
+    .await
+    .unwrap();
+
+    // Initially Loading until first dial outcome / STATE.
+    let mut events = client.events();
+    assert_eq!(client.connection_state().0, zeron_proto::SubscriptionState::Loading);
+    allow_attempt1.notify_one();
+
+    // Wait for first Disconnected (from 500), then unblock Attempt 2.
+    let mut states = Vec::new();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            if let ChatEvent::StateChanged { state, .. } = events.recv().await.unwrap() {
+                states.push(state);
+                if state == zeron_proto::SubscriptionState::Disconnected && states.len() == 1 {
+                    allow_attempt2.notify_one();
+                }
+                if state == zeron_proto::SubscriptionState::Failed {
+                    break;
+                }
+            }
+        }
+    })
+    .await
+    .expect("observed full Loading -> Disconnected -> Ready -> Disconnected -> Ready -> Failed");
+
+    assert_eq!(
+        states,
+        vec![
+            zeron_proto::SubscriptionState::Disconnected,
+            zeron_proto::SubscriptionState::Ready,
+            zeron_proto::SubscriptionState::Disconnected,
+            zeron_proto::SubscriptionState::Ready,
+            zeron_proto::SubscriptionState::Failed,
+        ]
+    );
+    let (final_state, final_err) = client.connection_state();
+    assert_eq!(final_state, zeron_proto::SubscriptionState::Failed);
+    assert!(final_err.as_deref().is_some_and(|e| e.contains("4403")));
+
+    client.shutdown().await;
+    server.await.unwrap();
+
+    // Also verify HTTP 403 handshake transitions directly to Failed.
+    let listener403 = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr403 = listener403.local_addr().unwrap();
+    let srv403 = tokio::spawn(async move {
+        let (s, _) = listener403.accept().await.unwrap();
+        let _ = accept_hdr_async(s, |_req: &Request, _resp: Response| {
+            Err(Response::builder()
+                .status(StatusCode::FORBIDDEN)
+                .body(Some("forbidden".into()))
+                .unwrap())
+        })
+        .await;
+    });
+    let (fetch403, _) = fetcher(b"");
+    let client403 = ChatClient::connect_via_transport(
+        Arc::new(StaticUrl(format!("ws://{addr403}/chat2/c1/ws"))),
+        Arc::new(RecordingSink::default()),
+        fetch403,
+        "dev-1",
+        0,
+        Arc::new(NullTransport),
+    )
+    .await
+    .unwrap();
+    let mut events403 = client403.events();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if let ChatEvent::StateChanged { state, .. } = events403.recv().await.unwrap()
+                && state == zeron_proto::SubscriptionState::Failed
+            {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("HTTP 403 transitions to Failed");
+    assert_eq!(
+        client403.connection_state().0,
+        zeron_proto::SubscriptionState::Failed
+    );
+    client403.shutdown().await;
+    srv403.await.unwrap();
+}
+
+#[tokio::test]
+async fn delayed_snapshot_must_not_restore_an_older_team_note() {
+    let (p1, mut end1) = pipe_pair();
+    let (fetch, _) = fetcher(b"");
+    let sink = Arc::new(RecordingSink::default());
+
+    let join = tokio::spawn(ChatClient::connect_with_tuned(
+        connector(vec![p1]),
+        sink,
+        fetch,
+        "dev-1",
+        0,
+        ChatTuning::default(),
+    ));
+    serve_join(
+        &mut end1,
+        serde_json::json!({
+            "headSeq": 0,
+            "seqFloor": 0,
+            "checkpointSeq": 0,
+            "checkpointSize": 0
+        }),
+        &[],
+        Vec::new(),
+        false,
+    )
+    .await;
+    let client = join.await.unwrap().unwrap();
+    let c2 = zeron_proto::SessionComment {
+        seq: 2,
+        rev_seq: None,
+        id: "c2".into(),
+        chat_id: "chat-1".into(),
+        author_user_id: "u2".into(),
+        body: "second".into(),
+        reply_to_message_id: None,
+        mentions: vec![],
+        created_at: 200,
+        edited_at: None,
+        deleted_at: None,
+    };
+
+    // A newer deletion has arrived on the socket when an older HTTP response completes.
+    let deleted = zeron_proto::SessionComment {
+        rev_seq: Some(3),
+        body: String::new(),
+        deleted_at: Some(300),
+        ..c2.clone()
+    };
+    let mut events = client.events();
+    send(
+        &end1,
+        frame_type::COMMENT_EVENT,
+        serde_json::json!({ "op": "delete", "seq": 2, "id": "c2" }),
+        &serde_json::to_vec(&serde_json::json!({ "op": "delete", "comment": deleted })).unwrap(),
+    )
+    .await;
+    while !matches!(events.recv().await.unwrap(), ChatEvent::CommentEvent { .. }) {}
+    assert_eq!(client.comments_snapshot(), (3, vec![deleted.clone()]));
+
+    // WatchChatComments feeds the original HTTP snapshot into the same cache.
+    client.merge_comments(2, vec![c2]);
+    let snapshot = client.comments_snapshot();
+    client.shutdown().await;
+    assert_eq!(snapshot, (3, vec![deleted]));
+}
+
+#[tokio::test]
+async fn delayed_comment_event_and_reconciled_cursor_preserve_monotonic_team_notes() {
+    let (p1, mut end1) = pipe_pair();
+    let (fetch, _) = fetcher(b"");
+    let sink = Arc::new(RecordingSink::default());
+
+    let join = tokio::spawn(ChatClient::connect_with_tuned(
+        connector(vec![p1]),
+        sink,
+        fetch,
+        "dev-1",
+        0,
+        ChatTuning::default(),
+    ));
+    serve_join(
+        &mut end1,
+        serde_json::json!({
+            "headSeq": 0,
+            "seqFloor": 0,
+            "checkpointSeq": 0,
+            "checkpointSize": 0
+        }),
+        &[],
+        Vec::new(),
+        false,
+    )
+    .await;
+    let client = join.await.unwrap().unwrap();
+    let mut events = client.events();
+
+    let optimistic = zeron_proto::SessionComment {
+        seq: 5,
+        rev_seq: None,
+        id: "c5".into(),
+        chat_id: "chat-1".into(),
+        author_user_id: "u1".into(),
+        body: "optimistic".into(),
+        reply_to_message_id: None,
+        mentions: vec![],
+        created_at: 500,
+        edited_at: None,
+        deleted_at: None,
+    };
+    client.merge_comments(5, vec![optimistic.clone()]);
+    assert!(!client.comments_reconciled());
+    assert_eq!(client.comments_reconciled_seq(), 0);
+    assert_eq!(client.comments_snapshot(), (5, vec![optimistic.clone()]));
+    while !matches!(events.recv().await.unwrap(), ChatEvent::CommentsCached { .. }) {}
+
+    // Authoritative sync at seq 2 advances reconciled_seq to 2 while head_seq remains 5.
+    let c2 = zeron_proto::SessionComment {
+        seq: 2,
+        rev_seq: None,
+        id: "c2".into(),
+        chat_id: "chat-1".into(),
+        author_user_id: "u2".into(),
+        body: "server".into(),
+        reply_to_message_id: None,
+        mentions: vec![],
+        created_at: 200,
+        edited_at: None,
+        deleted_at: None,
+    };
+    send(
+        &end1,
+        frame_type::COMMENTS_SYNC,
+        serde_json::json!({ "headSeq": 2, "afterSeq": 0, "count": 1 }),
+        &serde_json::to_vec(&serde_json::json!({ "comments": [c2.clone()], "headSeq": 2 })).unwrap(),
+    )
+    .await;
+    loop {
+        if let ChatEvent::CommentsSync { comments, .. } = events.recv().await.unwrap()
+            && comments.iter().any(|c| c.id == "c2")
+        {
+            break;
+        }
+    }
+    assert!(client.comments_reconciled());
+    assert_eq!(client.comments_reconciled_seq(), 2);
+    assert_eq!(client.comments_snapshot().0, 5);
+
+    // Newer edit of c5 (revSeq=7) followed by out-of-order stale COMMENT_EVENT (revSeq=6).
+    let newer_c5 = zeron_proto::SessionComment {
+        rev_seq: Some(7),
+        body: "newer".into(),
+        edited_at: Some(700),
+        ..optimistic.clone()
+    };
+    let stale_c5 = zeron_proto::SessionComment {
+        rev_seq: Some(6),
+        body: "stale".into(),
+        edited_at: Some(600),
+        ..optimistic
+    };
+    send(
+        &end1,
+        frame_type::COMMENT_EVENT,
+        serde_json::json!({ "op": "edit", "seq": 5, "id": "c5" }),
+        &serde_json::to_vec(&serde_json::json!({ "op": "edit", "comment": newer_c5 })).unwrap(),
+    )
+    .await;
+    while !matches!(events.recv().await.unwrap(), ChatEvent::CommentEvent { .. }) {}
+    send(
+        &end1,
+        frame_type::COMMENT_EVENT,
+        serde_json::json!({ "op": "edit", "seq": 5, "id": "c5" }),
+        &serde_json::to_vec(&serde_json::json!({ "op": "edit", "comment": stale_c5 })).unwrap(),
+    )
+    .await;
+    // Trigger an unrelated comment so we know the stale frame has already been processed.
+    let c8 = zeron_proto::SessionComment {
+        seq: 8,
+        ..c2
+    };
+    send(
+        &end1,
+        frame_type::COMMENT_EVENT,
+        serde_json::json!({ "op": "add", "seq": 8, "id": "c2" }),
+        &serde_json::to_vec(&serde_json::json!({ "op": "add", "comment": c8 })).unwrap(),
+    )
+    .await;
+    while !matches!(events.recv().await.unwrap(), ChatEvent::CommentEvent { .. }) {}
+    let (_, snap) = client.comments_snapshot();
+    assert_eq!(snap.iter().find(|c| c.id == "c5").unwrap().body, "newer");
+    assert_eq!(snap.iter().find(|c| c.id == "c5").unwrap().rev_seq, Some(7));
+
+    client.shutdown().await;
+}
+
+#[tokio::test]
+async fn desired_presence_is_periodically_refreshed_every_15s_and_stops_on_left() {
+    let (p1, mut end1) = pipe_pair();
+    let (fetch, _) = fetcher(b"");
+    let sink = Arc::new(RecordingSink::default());
+
+    let join = tokio::spawn(ChatClient::connect_with_tuned(
+        connector(vec![p1]),
+        sink,
+        fetch,
+        "dev-1",
+        0,
+        ChatTuning::default(),
+    ));
+    serve_join(
+        &mut end1,
+        serde_json::json!({
+            "headSeq": 0,
+            "seqFloor": 0,
+            "checkpointSeq": 0,
+            "checkpointSize": 0
+        }),
+        &[],
+        Vec::new(),
+        false,
+    )
+    .await;
+    let client = join.await.unwrap().unwrap();
+
+    client.send_presence_state(zeron_proto::PresenceState::Viewing);
+    let initial = expect_kind(&mut end1, frame_type::PRESENCE).await;
+    assert_eq!(initial.header["state"], "viewing");
+
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(16)).await;
+    let refreshed = expect_kind(&mut end1, frame_type::PRESENCE).await;
+    assert_eq!(refreshed.header["state"], "viewing");
+
+    // Sending Left clears desired_presence and stops periodic refreshes.
+    client.send_presence_state(zeron_proto::PresenceState::Left);
+    let left = expect_kind(&mut end1, frame_type::PRESENCE).await;
+    assert_eq!(left.header["state"], "left");
+
+    tokio::time::advance(Duration::from_secs(16)).await;
+    tokio::task::yield_now().await;
+    assert!(
+        end1.rx.try_recv().is_err(),
+        "no presence refresh should be sent after Left"
+    );
+
+    tokio::time::resume();
+    client.shutdown().await;
 }

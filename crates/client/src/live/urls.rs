@@ -73,6 +73,33 @@ pub(crate) fn registry_push_target(edge: &str, org_id: &str, device_id: &str) ->
     )
 }
 
+pub(crate) fn org_ws(edge: &str, org_id: &str, token: &str, device_id: &str) -> String {
+    format!(
+        "{}/org/{}/ws?token={}&device={}",
+        ws_base(edge),
+        encode(org_id),
+        encode(token),
+        encode(device_id)
+    )
+}
+
+pub(crate) fn chat_comments(edge: &str, chat_id: &str) -> String {
+    format!(
+        "{}/chat2/{}/comments",
+        edge.trim_end_matches('/'),
+        encode(chat_id)
+    )
+}
+
+pub(crate) fn chat_comment(edge: &str, chat_id: &str, comment_id: &str) -> String {
+    format!(
+        "{}/chat2/{}/comments/{}",
+        edge.trim_end_matches('/'),
+        encode(chat_id),
+        encode(comment_id)
+    )
+}
+
 pub(crate) fn chat_ws(edge: &str, chat_id: &str, token: &str, device_id: &str) -> String {
     format!(
         "{}/chat2/{}/ws?token={}&device={}",
@@ -144,12 +171,19 @@ pub(crate) fn chat_push(edge: &str, chat_id: &str, batch_id: &str, device_id: &s
     )
 }
 
-pub(crate) fn nudge(edge: &str, host_device_id: &str) -> String {
-    format!(
-        "{}/device/{}/nudge",
-        edge.trim_end_matches('/'),
-        encode(host_device_id)
-    )
+pub(crate) fn nudge(edge: &str, org_id: &str, host_device_id: &str) -> String {
+    let base = edge.trim_end_matches('/');
+    let org_id = org_id.trim();
+    if org_id.is_empty() {
+        format!("{}/device/{}/nudge", base, encode(host_device_id))
+    } else {
+        format!(
+            "{}/org/{}/device/{}/nudge",
+            base,
+            encode(org_id),
+            encode(host_device_id)
+        )
+    }
 }
 
 pub(crate) fn health(edge: &str) -> String {
@@ -198,8 +232,24 @@ mod tests {
             "https://e.sh/registry/org_1/push-target?device=ios-1"
         );
         assert_eq!(
-            nudge("https://e.sh", "dev-mac"),
+            nudge("https://e.sh", "", "dev-mac"),
             "https://e.sh/device/dev-mac/nudge"
+        );
+        assert_eq!(
+            nudge("https://e.sh/", "org-1", "dev-mac"),
+            "https://e.sh/org/org-1/device/dev-mac/nudge"
+        );
+        assert_eq!(
+            org_ws("https://e.sh/", "org_1", "a.b", "ios-1"),
+            "wss://e.sh/org/org_1/ws?token=a.b&device=ios-1"
+        );
+        assert_eq!(
+            chat_comments("https://e.sh/", "c@1"),
+            "https://e.sh/chat2/c%401/comments"
+        );
+        assert_eq!(
+            chat_comment("https://e.sh/", "c@1", "cmt_1"),
+            "https://e.sh/chat2/c%401/comments/cmt_1"
         );
     }
 }

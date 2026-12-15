@@ -12,7 +12,11 @@ local prefs = require("@app/screens/settings/prefs")
 local registry = require("@account/registry")
 local add_agent = require("@app/screens/settings/add_agent")
 local sign_in_terminal = require("@app/screens/settings/sign_in_terminal")
+local auth = require("@account/auth")
 local cloud = require("@account/cloud")
+local org_vault = require("@account/org_vault")
+local store = require("@app/screens/settings/store")
+local locale = require("@ds/locale")
 
 local M = {}
 
@@ -917,12 +921,318 @@ local function settings_dialog(): Node
 end
 
 local function agents_page(): Node
+	local vault_key_open = ui.state("settings_org_vault_key_open", false)
+	local vault_key_provider = ui.state("settings_org_vault_key_provider", "")
+	local vault_key_label = ui.state("settings_org_vault_key_label", "")
+	local vault_key_draft = ui.state("settings_org_vault_key_draft", "")
+	local vault_copied = ui.state("settings_org_vault_github_copied", false)
+	local ORG_KEY_PROVIDERS = {
+		{ id = "anthropic-key", label = "Anthropic" },
+		{ id = "openai-key", label = "OpenAI" },
+		{ id = "gemini-key", label = "Google Gemini" },
+		{ id = "openrouter-key", label = "OpenRouter" },
+		{ id = "xai-key", label = "xAI" },
+		{ id = "deepseek-key", label = "DeepSeek" },
+	}
+	local function org_is_admin(): boolean
+		return org_vault.is_admin() or store.admin:get()
+	end
+	local function org_enrolled_here(): boolean
+		local dev = sessions.here:get()
+		local st = org_vault.now:get().status
+		if not dev or not st or not st.devices then
+			return false
+		end
+		for _, d in st.devices do
+			if d.device_id == dev and d.revoked_at == nil then
+				return true
+			end
+		end
+		return false
+	end
+	local function org_vault_section(): Node
+		local lease_switch = ui.state("settings_org_vault_leases_switch", false)
+		ui.effect(function()
+			local st = org_vault.now:get().status
+			local pol = store.policies:get()
+			local want = if st and st.allow_local_vault_leases ~= nil
+				then st.allow_local_vault_leases == true
+				elseif pol then (pol :: any).allowLocalVaultLeases == true
+				else false
+			if lease_switch:peek() ~= want then
+				lease_switch:set(want)
+			end
+		end)
+		return ui.column {
+			id = "providers-org-vault-section",
+			w_full = true,
+			gap = "$space.4",
+			ds.Settings.Section {
+				title = ui.t("settings.providers.org_vault.title") :: any,
+				description = ui.t("settings.providers.org_vault.description") :: any,
+				trail = ds.IconButton {
+					icon = "refresh",
+					label = ui.t("settings.providers.org_vault.refresh"),
+					size = "sm",
+					on_click = function()
+						org_vault.load()
+					end,
+				},
+				ui.show(function(): boolean
+					return not org_is_admin()
+				end, ds.Callout {
+					tone = "info",
+					body = ui.t("settings.providers.org_vault.member_readonly") :: any,
+				}),
+				ui.show(function(): boolean
+					local cur = org_vault.now:get()
+					return cur.phase == "failed" and cur.status == nil
+				end, ds.Callout {
+					tone = "warning",
+					title = ui.t("settings.providers.org_vault.failed_title") :: any,
+					body = function(): string
+						return org_vault.error_text(org_vault.now:get().failure) or ui.t("settings.providers.try_later"):get()
+					end,
+					action = { label = ui.t("common.retry") :: any, on_click = org_vault.load },
+				}),
+				ui.column {
+					id = "org-vault-keys",
+					w_full = true,
+					ds.Settings.Group {
+						table.unpack((function(): { Node }
+							local rows: { Node } = {}
+							for _, kp in ORG_KEY_PROVIDERS do
+								local pid, pname = kp.id, kp.label
+								table.insert(rows, ds.Settings.Row {
+									label = pname,
+									description = function(): string
+										local conn = org_vault.connection(pid)
+										if conn then
+											return ui.t("settings.providers.org_vault.key_configured"):get()
+										end
+										return ui.t("settings.providers.org_vault.key_missing"):get()
+									end,
+									badge = ui.show(function(): boolean
+										return org_vault.connection(pid) ~= nil
+									end, ds.Badge { ui.t("settings.providers.org_vault.connected"), tone = "success", size = "sm" }),
+									control = ui.show(org_is_admin, ui.row {
+										gap = "$space.2",
+										items = "center",
+										ds.Button {
+											function(): string
+												return if org_vault.connection(pid)
+													then ui.t("settings.providers.org_vault.update_key"):get()
+													else ui.t("settings.providers.org_vault.set_key"):get()
+											end,
+											tone = "secondary",
+											size = "sm",
+											on_click = function()
+												vault_key_provider:set(pid)
+												vault_key_label:set(pname)
+												vault_key_draft:set("")
+												vault_key_open:set(true)
+											end,
+										},
+										ui.show(function(): boolean
+											return org_vault.connection(pid) ~= nil
+										end, ds.Button {
+											ui.t("settings.providers.org_vault.remove_key"),
+											tone = "ghost",
+											size = "sm",
+											disabled = function(): boolean
+												return org_vault.now:get().put_busy
+											end,
+											on_click = function()
+												org_vault.disconnect(pid)
+											end,
+										}),
+									}),
+								})
+							end
+							return rows
+						end)()),
+					},
+				},
+				ui.column {
+					id = "org-vault-github",
+					w_full = true,
+					ui.show(org_is_admin, ds.GitHubBlock {
+						hug = true,
+						state = function(): any
+							return org_vault.github_phase()
+						end,
+						copied = vault_copied,
+						code = function(): string?
+							local f = org_vault.now:get().github_flow
+							return if f then f.user_code else nil
+						end,
+						account = function(): string?
+							return org_vault.github_account()
+						end,
+						failed = function(): string?
+							return org_vault.error_text(org_vault.now:get().github_error)
+						end,
+						on_connect = org_vault.github_connect,
+						on_cancel = org_vault.github_cancel,
+						on_disconnect = org_vault.github_disconnect,
+						on_copy = function()
+							local f = org_vault.now:peek().github_flow
+							if f and f.user_code then
+								ui.clipboard.write(f.user_code)
+							end
+						end,
+						on_open = function()
+							local f = org_vault.now:peek().github_flow
+							if f and f.user_code then
+								ui.clipboard.write(f.user_code)
+							end
+							org_vault.github_open()
+						end,
+					}, ds.Settings.Group {
+						ds.Settings.Row {
+							label = "GitHub",
+							description = function(): string
+								local acc = org_vault.github_account()
+								if acc then
+									return ui.t("settings.providers.org_vault.github_connected", { account = acc }):get()
+								end
+								return ui.t("settings.providers.org_vault.github_missing"):get()
+							end,
+							badge = ui.show(function(): boolean
+								return org_vault.github_phase() == "connected"
+							end, ds.Badge { ui.t("settings.providers.org_vault.connected"), tone = "success", size = "sm" }),
+						},
+					}),
+				},
+				ui.column {
+					id = "org-vault-leases",
+					w_full = true,
+					ds.Settings.Group {
+						ds.Settings.Row {
+							label = ui.t("settings.providers.org_vault.leases_label") :: any,
+							description = ui.t("settings.providers.org_vault.leases_description") :: any,
+							control = ui.show(org_is_admin, ds.Switch {
+								value = lease_switch,
+								label = ui.t("settings.providers.org_vault.leases_label"),
+								on_change = function(on: boolean)
+									store.update_policy({ allowLocalVaultLeases = on }, function()
+										org_vault.load()
+									end)
+								end,
+							}, ds.Badge {
+								function(): string
+									return if org_vault.allow_local_leases()
+										then ui.t("settings.providers.org_vault.leases_on"):get()
+										else ui.t("settings.providers.org_vault.leases_off"):get()
+								end,
+								size = "sm",
+							}),
+						},
+						ds.Settings.Row {
+							label = ui.t("settings.providers.org_vault.enroll_label") :: any,
+							description = function(): string
+								local err = org_vault.now:get().enroll_error
+								if err then
+									return org_vault.error_text(err) or err
+								end
+								if not org_vault.allow_local_leases() then
+									return ui.t("settings.providers.org_vault.leases_disabled_hint"):get()
+								end
+								if org_enrolled_here() then
+									return ui.t("settings.providers.org_vault.enrolled_hint"):get()
+								end
+								return ui.t("settings.providers.org_vault.enroll_description"):get()
+							end,
+							badge = ui.show(org_enrolled_here, ds.Badge { ui.t("settings.providers.org_vault.enrolled"), tone = "success", size = "sm" }),
+							control = ds.Button {
+								function(): string
+									return if org_enrolled_here()
+										then ui.t("settings.providers.org_vault.reenroll"):get()
+										else ui.t("settings.providers.org_vault.enroll"):get()
+								end,
+								tone = "secondary",
+								size = "sm",
+								busy = function(): boolean
+									return org_vault.now:get().enroll_busy
+								end,
+								disabled = function(): boolean
+									return not org_vault.allow_local_leases() or org_vault.now:get().enroll_busy
+								end,
+								on_click = function()
+									org_vault.enroll_device()
+								end,
+							},
+						},
+					},
+				},
+			},
+			ds.Dialog {
+				open = vault_key_open,
+				title = function(): string
+					return ui.t("settings.providers.org_vault.key_dialog_title", { provider = vault_key_label:get() }):get()
+				end :: any,
+				body = ui.t("settings.providers.org_vault.key_dialog_body"),
+				hold = function(): boolean
+					return org_vault.now:get().put_busy
+				end,
+				confirm = {
+					label = ui.t("common.save"),
+					keep_open = true,
+					busy = function(): boolean
+						return org_vault.now:get().put_busy
+					end,
+					disabled = function(): boolean
+						return (string.match(vault_key_draft:get(), "^%s*(.-)%s*$") or "") == ""
+					end,
+					on_click = function()
+						local key = string.match(vault_key_draft:peek(), "^%s*(.-)%s*$") or ""
+						if key == "" or org_vault.now:peek().put_busy then
+							return
+						end
+						org_vault.put_api_key(vault_key_provider:peek(), key, nil, nil, function(ok: boolean)
+							if ok then
+								vault_key_draft:set("")
+								vault_key_open:set(false)
+							end
+						end)
+					end,
+				},
+				ui.column {
+					w_full = true,
+					gap = "$space.2",
+					ds.TextField {
+						value = vault_key_draft,
+						label = ui.t("settings.providers.org_vault.key_field_label"),
+						placeholder = ui.t("settings.providers.org_vault.key_field_placeholder"),
+						password = true,
+						disabled = function(): boolean
+							return org_vault.now:get().put_busy
+						end,
+						w_full = true,
+					},
+					ui.show(function(): boolean
+						return org_vault.now:get().put_error ~= nil
+					end, ui.text {
+						function(): string
+							return org_vault.error_text(org_vault.now:get().put_error) or ""
+						end,
+						text_size = "$font.size.sm",
+						color = "$zeron.tone.danger.ink",
+						wrap = true,
+					}),
+				},
+			},
+		}
+	end
 	return ds.Settings.Page {
 		title = ui.t("settings.providers.title"),
 		description = ui.t("settings.providers.description"),
 		trail = devices_page.picker(shown_device, choose_device, cloud_choice),
 		trail_top = true,
 		ui.presence(kind, body, { w_full = true, enter = { opacity = { 0, 1 }, duration = 120 }, exit = { opacity = 0, duration = 60 }, mode = "wait" }),
+		ui.show(function(): boolean
+			return auth.org_id() ~= nil
+		end, org_vault_section()),
 	}
 end
 
@@ -944,10 +1254,21 @@ function M.view(): Node
 		if cloud.now:peek().phase == "unknown" then
 			cloud.load()
 		end
+		if auth.org_id() ~= nil then
+			org_vault.load()
+			store.load_policies()
+		end
 		agents.load()
 		registry.load()
 		if view:peek() ~= "agents" then
 			view:set("agents")
+		end
+	end)
+	ui.effect(function()
+		local org = auth.org_id()
+		if org ~= nil and org_vault.now:peek().phase == "unknown" then
+			org_vault.load()
+			store.load_policies()
 		end
 	end)
 	return ui.column {

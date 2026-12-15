@@ -1,5 +1,7 @@
 local auth = require("@account/auth")
 local cloud = require("@account/cloud")
+local org_cloud = require("@account/org_cloud")
+local org_vault = require("@account/org_vault")
 local billing = require("@account/billing")
 local github = require("@account/github")
 
@@ -547,6 +549,531 @@ ui.command {
 	title = "The next Cloud or Billing call fails",
 	run = function()
 		fail:set(true)
+	end,
+}
+
+-- Org Cloud & Org Vault stubs (Milestone 4)
+local org_available = ui.state("cloud_stub_org_available", false)
+local org_enabled = ui.shared("cloud_stub_org_enabled", false)
+local org_gen_stub = 0
+local ov_gen_stub = 0
+local org_is_admin = ui.state("cloud_stub_org_is_admin", true)
+local org_machine = ui.state("cloud_stub_org_machine", "default")
+local org_reach = ui.state("cloud_stub_org_reach", "devices")
+local org_member_credits = ui.state("cloud_stub_org_member_credits", 120)
+local org_member_cap = ui.state("cloud_stub_org_member_cap", nil :: number?)
+local org_github_connected = ui.state("cloud_stub_org_github", true)
+local org_leases_allowed = ui.shared("cloud_stub_org_leases", false)
+local org_vault_conns = ui.state("cloud_stub_org_vault_conns", {} :: { [string]: boolean })
+local org_vault_devices = ui.state("cloud_stub_org_vault_devices", {} :: { org_vault.Device })
+local org_member_caps = ui.state("cloud_stub_org_member_caps", {
+	user_ada = 500,
+	user_grace = 300,
+} :: { [string]: number? })
+local org_billing_avail = ui.state("cloud_stub_org_billing_avail", true)
+local org_hold_next = ui.state("cloud_stub_org_hold_next", false)
+local org_held_callbacks: { { ok: ((any) -> ())?, bad: ((any) -> ())?, value: any, err: string? } } = {}
+
+local function org_answer(value: any, word: string?): any
+	if org_hold_next:peek() then
+		org_hold_next:set(false)
+		local p = { done = false }
+		function p.after(_self: any, ok: ((any) -> ())?, bad: ((any) -> ())?)
+			table.insert(org_held_callbacks, { ok = ok, bad = bad, value = value, err = word })
+		end
+		return p
+	end
+	if fail:peek() then
+		fail:set(false)
+		return settled(nil, "failed")
+	end
+	return settled(value, word)
+end
+
+local function make_org_status(): org_cloud.Status
+	local enabled = org_enabled:peek()
+	local cap = org_member_cap:peek()
+	return {
+		state = if enabled then "ready" else "off",
+		available = org_available:peek(),
+		device = if enabled then "org-cloud-1" else nil,
+		credits = 9500,
+		awake = if enabled then 1 else 0,
+		max_awake = 5,
+		machines = MACHINES,
+		machine = org_machine:peek(),
+		reach = org_reach:peek(),
+		scope = "org",
+		org_cloud_enabled = enabled,
+		is_admin = org_is_admin:peek(),
+		member_monthly_credits = org_member_credits:peek(),
+		member_monthly_cap = cap,
+	}
+end
+
+local function make_org_member_usage(): org_cloud.MemberUsageSummary
+	local caps = org_member_caps:peek()
+	local ada_credits = org_member_credits:peek()
+	local ada_cap = org_member_cap:peek() or caps.user_ada
+	local grace_cap = caps.user_grace
+	return {
+		month = "2026-12",
+		org_cap = 2000,
+		total_credits = ada_credits + 180,
+		members = {
+			{
+				user_id = "user_ada",
+				credits = ada_credits,
+				seconds = 3600,
+				dollars = 3.6,
+				sessions = 3,
+				cap = ada_cap,
+				remaining_cap = if ada_cap then math.max(0, ada_cap - ada_credits) else nil,
+				cap_exceeded = ada_cap ~= nil and ada_credits >= ada_cap,
+			},
+			{
+				user_id = "user_grace",
+				credits = 180,
+				seconds = 1800,
+				dollars = 1.8,
+				sessions = 2,
+				cap = grace_cap,
+				remaining_cap = if grace_cap then math.max(0, grace_cap - 180) else nil,
+				cap_exceeded = grace_cap ~= nil and 180 >= grace_cap,
+			},
+		},
+	}
+end
+
+local function make_org_vault_status(): org_vault.VaultStatus
+	local conns: { org_vault.Connection } = {}
+	if org_github_connected:peek() then
+		table.insert(conns, {
+			provider = "github",
+			status = "connected",
+			account = "acme-org-app",
+			updated_at = 1760000000,
+		})
+	end
+	for pid, on in org_vault_conns:peek() do
+		if on then
+			table.insert(conns, {
+				provider = pid,
+				status = "connected",
+				updated_at = 1760000000,
+			})
+		end
+	end
+	return {
+		available = org_available:peek(),
+		scope = "org",
+		allow_local_vault_leases = org_leases_allowed:peek(),
+		is_admin = org_is_admin:peek(),
+		connections = conns,
+		devices = org_vault_devices:peek(),
+	}
+end
+
+local oc = org_cloud :: any
+local oc_patch = function(fields: { [string]: any })
+	local next_now = table.clone(org_cloud.now:peek()) :: any
+	for k, v in fields do
+		next_now[k] = v
+	end
+	org_cloud.now:set(next_now)
+end
+
+local real_oc_clear = org_cloud.clear
+oc.clear = function()
+	org_gen_stub += 1
+	real_oc_clear()
+end
+
+oc.load = function()
+	local org = org_cloud.active_org()
+	if not org then
+		oc.clear()
+		return
+	end
+	org_gen_stub += 1
+	local gen = org_gen_stub
+	log(`cloud.org_status:{org}`)
+	oc_patch { phase = "loading", org_id = org, failure = nil }
+	org_answer(make_org_status()):after(function(s: any)
+		if org_cloud.active_org() ~= org or org_gen_stub ~= gen then
+			return
+		end
+		org_cloud.take(s, org)
+	end, function(e: any)
+		if org_cloud.active_org() ~= org or org_gen_stub ~= gen then
+			return
+		end
+		oc_patch { phase = "failed", org_id = org, failure = e.message }
+	end)
+end
+
+oc.enable = function(done: ((boolean, string?) -> ())?)
+	local org = org_cloud.active_org()
+	log("cloud.org_enable")
+	if not org or not org_is_admin:peek() then
+		if done then
+			done(false, "forbidden")
+		end
+		return
+	end
+	org_enabled:set(true)
+	local s = make_org_status()
+	org_cloud.take(s, org)
+	if done then
+		done(true, nil)
+	end
+end
+
+oc.disable = function(done: ((boolean, string?) -> ())?)
+	local org = org_cloud.active_org()
+	log("cloud.org_delete")
+	if not org or not org_is_admin:peek() then
+		if done then
+			done(false, "forbidden")
+		end
+		return
+	end
+	org_enabled:set(false)
+	local s = make_org_status()
+	org_cloud.take(s, org)
+	if done then
+		done(true, nil)
+	end
+end
+
+oc.load_repos = function(done: (() -> ())?)
+	log("cloud.org_repos")
+	oc_patch { repos_loading = false, repos_failure = nil, repos = if org_github_connected:peek() then with_logins(REPOS) else {} }
+	if done then
+		done()
+	end
+end
+
+oc.load_sessions = function()
+	log("cloud.org_sessions")
+	org_cloud.sessions:set(if org_enabled:peek() then {
+		{
+			chat = "oc_1",
+			device = "org-cloud-1",
+			state = "ready",
+			space = "atlas",
+			repo = "acme/atlas",
+			machine = org_machine:peek(),
+			reach = org_reach:peek(),
+			scope = "org",
+			created_by_user_id = "user_ada",
+		},
+	} else {})
+end
+
+oc.set_machine = function(id: string)
+	log(`cloud.org_set_machine:{id}`)
+	if not org_is_admin:peek() then
+		oc_patch { machine_failure = "forbidden" }
+		return
+	end
+	org_machine:set(id)
+	org_cloud.take(make_org_status(), org_cloud.active_org())
+end
+
+oc.set_reach = function(reach: string)
+	log(`cloud.org_set_reach:{reach}`)
+	if not org_is_admin:peek() then
+		oc_patch { reach_failure = "forbidden" }
+		return
+	end
+	org_reach:set(reach)
+	org_cloud.take(make_org_status(), org_cloud.active_org())
+end
+
+oc.usage = function(from: string, to: string): any
+	log(`cloud.org_usage:{from}:{to}`)
+	return org_answer {
+		days = { { day = "2026-12-01", credits = 120 }, { day = "2026-12-02", credits = 240 } },
+		credits = 360,
+		balance = 9500,
+		available = true,
+	}
+end
+
+oc.branches = function(repo: string, default: string?): any
+	log(`cloud.org_branches:{repo}`)
+	return org_answer {
+		{ name = default or "main", current = true },
+		{ name = "org/feature", current = false },
+	}
+end
+
+oc.load_member_usage = function(_month: string?)
+	local org = org_cloud.active_org()
+	if not org then
+		return
+	end
+	log("cloud.org_member_usage")
+	oc_patch { member_usage_phase = "loading" }
+	org_answer(make_org_member_usage()):after(function(summary: any)
+		if org_cloud.active_org() ~= org then
+			return
+		end
+		oc_patch { member_usage_phase = "ready", member_usage = summary, member_usage_failure = nil }
+	end, function(e: any)
+		oc_patch { member_usage_phase = "failed", member_usage_failure = e.message }
+	end)
+end
+
+oc.set_member_cap = function(user_id: string, cap: number?, done: ((boolean, string?) -> ())?)
+	log(`cloud.org_set_member_cap:{user_id}:{if cap then tostring(cap) else "clear"}`)
+	if not org_is_admin:peek() then
+		if done then
+			done(false, "forbidden")
+		end
+		return
+	end
+	local caps = table.clone(org_member_caps:peek())
+	caps[user_id] = cap
+	org_member_caps:set(caps)
+	if user_id == "user_ada" then
+		org_member_cap:set(cap)
+	end
+	local summary = make_org_member_usage()
+	oc_patch { member_usage_phase = "ready", member_usage = summary }
+	if org_enabled:peek() then
+		org_cloud.take(make_org_status(), org_cloud.active_org())
+	end
+	if done then
+		done(true, nil)
+	end
+end
+
+oc.ask_billing_status = function(): any
+	log("cloud.org_billing_status")
+	local bs = billing_status() :: any
+	bs.available = org_billing_avail:peek()
+	bs.scope = "org"
+	bs.is_admin = org_is_admin:peek()
+	return org_answer(bs)
+end
+
+oc.billing_subscribe = function(plan: string): any
+	log(`cloud.org_billing_checkout:sub:{plan}`)
+	return org_answer(true)
+end
+
+oc.billing_buy = function(packs: number): any
+	log(`cloud.org_billing_checkout:credits:{packs}`)
+	return org_answer(true)
+end
+
+oc.billing_manage = function(): any
+	log("cloud.org_billing_portal")
+	return org_answer(true)
+end
+
+local ov = org_vault :: any
+local ov_patch = function(fields: { [string]: any })
+	local next_now = table.clone(org_vault.now:peek()) :: any
+	for k, v in fields do
+		next_now[k] = v
+	end
+	org_vault.now:set(next_now)
+end
+
+local real_ov_clear = org_vault.clear
+ov.clear = function()
+	ov_gen_stub += 1
+	real_ov_clear()
+end
+
+ov.load = function()
+	local org = org_vault.active_org()
+	if not org then
+		ov.clear()
+		return
+	end
+	ov_gen_stub += 1
+	local gen = ov_gen_stub
+	log(`vault.org_status:{org}`)
+	ov_patch { phase = "loading", org_id = org, failure = nil }
+	org_answer(make_org_vault_status()):after(function(s: any)
+		if org_vault.active_org() ~= org or ov_gen_stub ~= gen then
+			return
+		end
+		ov_patch {
+			phase = "ready",
+			org_id = org,
+			status = s,
+			failure = nil,
+			github_phase = if org_github_connected:peek() then "connected" else "idle",
+		}
+	end, function(e: any)
+		if org_vault.active_org() ~= org or ov_gen_stub ~= gen then
+			return
+		end
+		ov_patch { phase = "failed", org_id = org, failure = e.message }
+	end)
+end
+
+ov.put_api_key = function(provider: string, _key: string, _base: string?, _name: string?, done: ((boolean, string?) -> ())?)
+	log(`vault.org_put_api_key:{provider}`)
+	if not org_is_admin:peek() then
+		ov_patch { put_busy = false, put_error = "forbidden" }
+		if done then
+			done(false, "forbidden")
+		end
+		return
+	end
+	local conns = table.clone(org_vault_conns:peek())
+	conns[provider] = true
+	org_vault_conns:set(conns)
+	ov_patch { phase = "ready", org_id = org_vault.active_org(), status = make_org_vault_status(), put_busy = false, put_error = nil }
+	if done then
+		done(true, nil)
+	end
+end
+
+ov.disconnect = function(provider: string, done: ((boolean, string?) -> ())?)
+	log(`vault.org_disconnect:{provider}`)
+	if not org_is_admin:peek() then
+		if done then
+			done(false, "forbidden")
+		end
+		return
+	end
+	if provider == "github" then
+		org_github_connected:set(false)
+	else
+		local conns = table.clone(org_vault_conns:peek())
+		conns[provider] = nil
+		org_vault_conns:set(conns)
+	end
+	ov_patch {
+		phase = "ready",
+		org_id = org_vault.active_org(),
+		status = make_org_vault_status(),
+		github_phase = if org_github_connected:peek() then "connected" else "idle",
+	}
+	if done then
+		done(true, nil)
+	end
+end
+
+ov.github_connect = function()
+	log("vault.org_github_start")
+	ov_patch {
+		github_phase = "waiting",
+		github_flow = { flow_id = "org_flow_1", user_code = "ORG-GH-99", verification_uri = "https://github.com/login/device", interval_secs = 5 },
+	}
+end
+
+ov.github_cancel = function()
+	log("vault.org_github_cancel")
+	ov_patch { github_phase = "idle", github_flow = nil }
+end
+
+ov.github_open = function()
+	log("vault.org_github_open")
+end
+
+ov.github_disconnect = function()
+	ov.disconnect("github")
+end
+
+ov.enroll_device = function(done: ((boolean, string?) -> ())?)
+	log("vault.org_enroll_device")
+	if not org_leases_allowed:peek() then
+		ov_patch { enroll_busy = false, enroll_error = "local_vault_leases_disabled" }
+		if done then
+			done(false, "local_vault_leases_disabled")
+		end
+		return
+	end
+	local devs = table.clone(org_vault_devices:peek())
+	table.insert(devs, { device_id = "mac", kind = "local", enrolled_at = os.time() })
+	org_vault_devices:set(devs)
+	ov_patch { phase = "ready", org_id = org_vault.active_org(), status = make_org_vault_status(), enroll_busy = false, enroll_error = nil }
+	if done then
+		done(true, nil)
+	end
+end
+
+ui.command {
+	id = "cloud_stub.probe_m4",
+	title = "Record device and signed-out helper checks for M4 tests",
+	run = function()
+		ui.state("cloud_stub_m4_probe", nil :: any):set({
+			on_cloud = cloud.on_device("cloud-123"),
+			on_org = cloud.on_device("org-cloud-123"),
+			on_mac = cloud.on_device("mac"),
+			on_nil = cloud.on_device(nil),
+			is_org_true = cloud.is_org_device("org-cloud-123"),
+			is_org_personal = cloud.is_org_device("cloud-123"),
+			is_org_mac = cloud.is_org_device("mac"),
+			is_org_nil = cloud.is_org_device(nil),
+			signed_out_active_org = org_cloud.active_org(),
+			signed_out_offered = org_cloud.offered(),
+			signed_out_on = org_cloud.on(),
+			signed_out_device = org_cloud.device(),
+			signed_out_machine = org_cloud.machine(),
+			signed_out_reach = org_cloud.reach(),
+			signed_out_org_name = org_cloud.org_name(),
+			signed_out_cap_hint = org_cloud.cap_hint(),
+			signed_out_err = org_cloud.error_text("forbidden"),
+			signed_out_vault_org = org_vault.active_org(),
+			signed_out_vault_admin = org_vault.is_admin(),
+			signed_out_vault_leases = org_vault.allow_local_leases(),
+			signed_out_vault_gh = org_vault.github_account(),
+			signed_out_vault_err = org_vault.error_text("local_vault_leases_disabled"),
+		})
+	end,
+}
+
+ui.command {
+	id = "cloud_stub.org_offer",
+	title = "Org Cloud is offered for the active organization",
+	run = function()
+		org_available:set(true)
+		org_cloud.load()
+	end,
+}
+
+ui.command {
+	id = "cloud_stub.org_enable",
+	title = "Org Cloud is offered and enabled",
+	run = function()
+		org_available:set(true)
+		org_enabled:set(true)
+		org_cloud.load()
+	end,
+}
+
+ui.command {
+	id = "cloud_stub.org_hold_next",
+	title = "Hold the next Org Cloud / Org Vault response",
+	run = function()
+		org_hold_next:set(true)
+	end,
+}
+
+ui.command {
+	id = "cloud_stub.org_release_held",
+	title = "Release held Org Cloud / Org Vault responses",
+	run = function()
+		local items = org_held_callbacks
+		org_held_callbacks = {}
+		for _, item in items do
+			if item.err then
+				if item.bad then
+					item.bad({ message = item.err })
+				end
+			elseif item.ok then
+				item.ok(item.value)
+			end
+		end
 	end,
 }
 

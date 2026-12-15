@@ -11,7 +11,14 @@ import {
   installCommand,
   type SessionEnv
 } from "./install-script";
-import { cloudAccountName, parseMachine, parseTemplate, parseTtlSeconds } from "./policy";
+import {
+  cloudAccountName,
+  orgCloudAccountName,
+  parseMachine,
+  parseTemplate,
+  parseTtlSeconds,
+  type CloudScope
+} from "./policy";
 import { sandboxProvider } from "./providers";
 import { MAX_WAKE_KICKS, fastWake, slowWakeMs, type WakeStages } from "./wake";
 import {
@@ -173,7 +180,12 @@ const awaitSignal = async (
   }
 };
 
-const accountStub = (env: Env, p: { orgId: string; userId: string }) => {
+const accountStub = (env: Env, p: { orgId: string; userId: string; scope?: CloudScope }) => {
+  if (p.scope === "org") {
+    const ns = env.ORG_CLOUD_ACCOUNTS;
+    if (!ns) throw new NonRetryableError("Organization Cloud is not configured on this server.");
+    return ns.get(ns.idFromName(orgCloudAccountName(p.orgId)));
+  }
   const ns = env.CLOUD_ACCOUNTS;
   if (!ns) throw new NonRetryableError("Cloud is not configured on this server.");
   return ns.get(ns.idFromName(cloudAccountName(p.orgId, p.userId)));

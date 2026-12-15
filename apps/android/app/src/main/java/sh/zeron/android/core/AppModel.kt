@@ -35,16 +35,26 @@ import uniffi.zeron_core.ClientListener
 import uniffi.zeron_core.Connectivity
 import uniffi.zeron_core.CoreClient
 import uniffi.zeron_core.CoreConfig
+import uniffi.zeron_core.CoreException
 import uniffi.zeron_core.Credentials
 import uniffi.zeron_core.DemoFixture
 import uniffi.zeron_core.DemoOptions
+import uniffi.zeron_core.ForkChatResult
+import uniffi.zeron_core.ForkTarget
 import uniffi.zeron_core.NewSession
+import uniffi.zeron_core.OrgFeatures
+import uniffi.zeron_core.OrgPolicies
+import uniffi.zeron_core.PresenceState
 import uniffi.zeron_core.SandboxLevel
 import uniffi.zeron_core.SendRequest
 import uniffi.zeron_core.BusyPolicy
+import uniffi.zeron_core.SessionHandle
+import uniffi.zeron_core.SessionHostKind
 import uniffi.zeron_core.SessionRow
 import uniffi.zeron_core.SessionTarget
+import uniffi.zeron_core.SharedChatItem
 import uniffi.zeron_core.StreamSpeed
+import uniffi.zeron_core.SubscriptionState
 import uniffi.zeron_core.TranscriptScale
 import uniffi.zeron_core.WorkspaceSnapshot
 import uniffi.zeron_core.WorktreeSpec
@@ -96,6 +106,18 @@ class AppModel(private val app: Application) {
 
     private val _workspace = MutableStateFlow<WorkspaceSnapshot?>(null)
     val workspace: StateFlow<WorkspaceSnapshot?> = _workspace.asStateFlow()
+
+    private val _sharedChats = MutableStateFlow<List<SharedChatItem>>(emptyList())
+    val sharedChats: StateFlow<List<SharedChatItem>> = _sharedChats.asStateFlow()
+
+    private val _sharedFeedState = MutableStateFlow(SubscriptionState.LOADING)
+    val sharedFeedState: StateFlow<SubscriptionState> = _sharedFeedState.asStateFlow()
+
+    private val _orgPolicies = MutableStateFlow(DEFAULT_ORG_POLICIES)
+    val orgPolicies: StateFlow<OrgPolicies> = _orgPolicies.asStateFlow()
+
+    private val _orgFeatures = MutableStateFlow(DEFAULT_ORG_FEATURES)
+    val orgFeatures: StateFlow<OrgFeatures> = _orgFeatures.asStateFlow()
 
     private val _connectivity = MutableStateFlow<Connectivity?>(null)
     val connectivity: StateFlow<Connectivity?> = _connectivity.asStateFlow()
@@ -365,6 +387,10 @@ class AppModel(private val app: Application) {
         _client.value?.shutdown()
         _client.value = null
         _workspace.value = null
+        _sharedChats.value = emptyList()
+        _sharedFeedState.value = SubscriptionState.LOADING
+        _orgPolicies.value = DEFAULT_ORG_POLICIES
+        _orgFeatures.value = DEFAULT_ORG_FEATURES
         _connectivity.value = null
         if (!wasDemo) {
             credentials.clear()
@@ -410,6 +436,10 @@ class AppModel(private val app: Application) {
     fun refreshWorkspace() {
         val client = _client.value ?: return
         _workspace.value = client.workspace()
+        _sharedChats.value = client.sharedChats()
+        _sharedFeedState.value = client.sharedFeedState()
+        _orgPolicies.value = client.orgPolicies()
+        _orgFeatures.value = client.orgFeatures()
         sweepFreshSideChats()
     }
 
@@ -530,6 +560,28 @@ class AppModel(private val app: Application) {
 
     fun row(id: String): SessionRow? = _client.value?.sessionRow(id)
 
+    fun sharedChat(id: String): SharedChatItem? = _sharedChats.value.firstOrNull { it.chatId == id }
+
+    fun isSharedChat(id: String): Boolean = sharedChat(id) != null
+
+    fun chatDeviceId(id: String): String? = row(id)?.deviceId ?: sharedChat(id)?.hostDeviceId
+
+    fun chatIsCloud(id: String): Boolean =
+        row(id)?.isCloud ?: sharedChat(id)?.let {
+            it.hostKind == SessionHostKind.PERSONAL_CLOUD || it.hostKind == SessionHostKind.ORG_CLOUD
+        } ?: false
+
+    fun currentUserId(): String? = _client.value?.userId()?.takeIf { it.isNotBlank() }
+
+    fun currentDeviceId(): String? = _client.value?.deviceId()?.takeIf { it.isNotBlank() }
+
+    fun setPresenceBestEffort(handle: SessionHandle, state: PresenceState) {
+        scope.launch {
+            runCatching { handle.setPresence(state) }
+                .onFailure { Log.d("Zeron", "presence update failed ($state): ${it.message}") }
+        }
+    }
+
     fun delete(id: String) = attempt("delete") {
         _client.value?.deleteSession(id)
         drafts.save(id, "")
@@ -537,7 +589,9 @@ class AppModel(private val app: Application) {
     }
 
     fun deviceName(deviceId: String): String =
-        _workspace.value?.devices?.firstOrNull { it.id == deviceId }?.name ?: "its computer"
+        _workspace.value?.devices?.firstOrNull { it.id == deviceId }?.name
+            ?: _sharedChats.value.firstOrNull { it.hostDeviceId == deviceId }?.hostDeviceName
+            ?: "its computer"
 
     val cloud = CloudStore(scope, { _client.value }, { refreshWorkspace() })
 
@@ -608,8 +662,36 @@ class AppModel(private val app: Application) {
     }
 
     suspend fun forkSideChat(sourceId: String): String {
-        val client = _client.value ?: throw uniffi.zeron_core.CoreException.Closed()
+        val client = _client.value ?: throw CoreException.Closed()
         return client.forkSideChat(sourceId).also { refreshWorkspace() }
+    }
+
+    suspend fun forkChatResult(
+        sourceChatId: String,
+        target: ForkTarget,
+        atMessageId: String? = null,
+    ): Result<ForkChatResult> {
+        val client = _client.value ?: return Result.failure(CoreException.Closed())
+        return try {
+            val result = client.forkChat(sourceChatId, target, atMessageId)
+            refreshWorkspace()
+            Result.success(result)
+        } catch (e: kotlin.coroutines.cancellation.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("Zeron", "fork chat failed", e)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun forkChat(
+        sourceChatId: String,
+        target: ForkTarget,
+        atMessageId: String? = null,
+    ): String? {
+        val res = forkChatResult(sourceChatId, target, atMessageId)
+        res.exceptionOrNull()?.let { toast(forkChatError(it)) }
+        return res.getOrNull()?.chatId
     }
 
     val composerSinks = HashMap<String, (String) -> Unit>()
@@ -662,6 +744,32 @@ class AppModel(private val app: Application) {
 
 private const val REST_AFTER_MS = 30_000L
 private const val REST_RECHECK_MS = 60_000L
+
+private val DEFAULT_ORG_POLICIES = OrgPolicies(
+    allowWholeOrgShare = true,
+    allowLocalHostDrivers = true,
+    allowLocalVaultLeases = false,
+    defaultLocalApprovalOwnerOnly = true,
+    orgCloudEnabled = false,
+    orgCloudMemberMonthlyCreditCap = null,
+)
+
+private val DEFAULT_ORG_FEATURES = OrgFeatures(
+    multiplayer = true,
+    driving = true,
+    orgCloud = true,
+    orgCatalog = true,
+)
+
+fun forkChatError(e: Throwable): String = when (e) {
+    is CoreException.Closed -> "You're signed out."
+    is CoreException.NotFound -> "That session or project couldn't be found."
+    is CoreException.InvalidArgument -> e.reason.ifBlank { "Check your fork settings and try again." }
+    is CoreException.HostUnavailable -> "Its computer isn't reachable right now."
+    is CoreException.Unsupported -> "Its computer needs a newer Zeron to fork."
+    is CoreException.Auth -> "You don't have access to fork this session."
+    else -> CloudStore.message(e)
+}
 
 class Toast(val message: String, val action: String? = null, val run: (() -> Unit)? = null)
 

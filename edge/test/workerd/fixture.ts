@@ -6,15 +6,14 @@ import { handlePublicCardRoute, handleUsernameRoute } from "../../src/card-route
 import { publicCardGate } from "../../src/card-gate";
 import { handleAdminRoute } from "../../src/cloud/billing";
 import {
-  autoWakeCloudDevice,
   handleBillingPublicRoute,
   handleCloudRoute,
   handleRunnerPublicRoute
 } from "../../src/cloud/routes";
 import type { Env } from "../../src/env";
-import { dialDeviceRoom } from "../../src/device-link";
+import { handleDeviceRoute } from "../../src/device-link";
 import { deviceParam, forward, isRegistryRowsSafeToRetry } from "../../src/forward";
-import { runnerChatGate, runnerDeviceGate } from "../../src/runner-access";
+import { runnerChatGate } from "../../src/runner-access";
 import type { RunnerDrop } from "../../src/runner-revocation";
 import { previewRoute } from "../../src/preview-route";
 import { releaseRoute } from "../../src/releases";
@@ -26,25 +25,30 @@ import { handleOnboardingRoute } from "../../src/onboarding-routes";
 import { handlePluginKeyRoute } from "../../src/plugin-keys";
 import { handleAdminDashboard, isAdminHost } from "../../src/admin-ui";
 import { handleAuthRoute } from "../../src/auth-routes";
+import { handleOrgRoute } from "../../src/org-route";
 import { handleErrorIngest, withEdgeFetchErrorHandling } from "../../src/errors";
 export { DeviceRoom } from "../../src/device-room";
 export { ChatRoom } from "../../src/chat-room";
 export { PreviewRoom } from "../../src/preview-room";
 export { RegistryRoom } from "../../src/registry-room";
+export { OrgRoom } from "../../src/org-room";
 export { CloudAccount } from "../../src/cloud/cloud-account";
+export { OrgCloudAccount } from "../../src/cloud/org-cloud-account";
 export { CloudIndex } from "../../src/cloud/cloud-index";
 export { UserDirectory } from "../../src/user-directory";
 export { PrReviewer } from "../../src/pr-reviewer-do";
 export { DeleteWorkflow, ProvisionWorkflow, SleepWorkflow, WakeWorkflow } from "../../src/cloud/workflows";
-export { AccountPurgeWorkflow } from "../../src/account-purge";
+export { AccountPurgeWorkflow, OrgPurgeWorkflow } from "../../src/account-purge";
 
 export class TestLogRoom extends DurableObject {}
 
-type Caller = { userId: string; orgId: string; kind: string; deviceId?: string };
+type Caller = { userId: string; orgId: string; kind: string; deviceId?: string; scope?: "personal" | "org" };
 const vaultCalls: { method: string; args: unknown[] }[] = [];
 const STATUS = { connections: [], devices: [], available: true };
 const rebindConnections = new Map<string, Map<string, string[]>>();
 const ACCOUNTS = [{ slot: "a1", status: "connected", active: true, kind: "oauth", account: "me@example.com", authorizedDevices: ["cloud-1"], createdAt: 1, updatedAt: 1 }];
+const purgedOrgs = new Set<string>();
+const orgDevices = new Map<string, Map<string, { kind: string; ownerUserId?: string; revoked?: boolean }>>();
 
 export class VaultStub extends WorkerEntrypoint {
   private answer(method: string, args: unknown[], value: unknown) {
@@ -56,7 +60,28 @@ export class VaultStub extends WorkerEntrypoint {
     }
     if (caller.userId.startsWith("vault-weird")) return { ok: false, error: "upstream", message: "odd", status: 200 };
     if (caller.userId.startsWith("vault-down")) return { ok: false, error: "unavailable", message: "KMS down", status: 503 };
+    if (caller.scope === "org" && purgedOrgs.has(caller.orgId)) {
+      return { ok: false, error: "forbidden", message: "this account was deleted", status: 403 };
+    }
     return { ok: true, value };
+  }
+  private orgGrantCheck(caller: Caller, deviceId: string) {
+    if (caller.scope !== "org") return undefined;
+    if (purgedOrgs.has(caller.orgId)) {
+      return { ok: false, error: "forbidden", message: "this account was deleted", status: 403 };
+    }
+    const devs = orgDevices.get(caller.orgId);
+    const dev = devs?.get(deviceId);
+    if (dev?.revoked) {
+      return { ok: false, error: "device_revoked", message: "device was revoked", status: 403 };
+    }
+    if (caller.kind === "user") {
+      if (!dev) return { ok: false, error: "device_unknown", message: "device is not enrolled", status: 403 };
+      if (dev.ownerUserId !== caller.userId) {
+        return { ok: false, error: "forbidden", message: "device does not belong to caller", status: 403 };
+      }
+    }
+    return undefined;
   }
   private connections(caller: Caller) {
     if (!caller.userId.startsWith("rebind")) return STATUS;
@@ -81,17 +106,71 @@ export class VaultStub extends WorkerEntrypoint {
     vaultCalls.push({ method: "purgeUser", args: [userId] });
     return { ok: true, value: { pendingRevocations: 0 } };
   }
-  enrollDevice(caller: Caller, req: unknown) { return this.answer("enrollDevice", [caller, req], STATUS); }
-  revokeDevice(caller: Caller, deviceId: string) { return this.answer("revokeDevice", [caller, deviceId], STATUS); }
-  setDisabled(caller: Caller, disabled: boolean) { return this.answer("setDisabled", [caller, disabled], STATUS); }
-  grant(caller: Caller, req: { provider: string }) {
-    return this.answer("grant", [caller, req], { provider: req.provider, accessToken: "tok", expiresAt: 1, generation: 1 });
+  purgeOrg(orgId: string) {
+    vaultCalls.push({ method: "purgeOrg", args: [orgId] });
+    purgedOrgs.add(orgId);
+    orgDevices.delete(orgId);
+    return { ok: true, value: { pendingRevocations: 0 } };
   }
-  grantMany(caller: Caller, req: { providers: string[] }) {
-    return this.answer("grantMany", [caller, req], {
-      grants: req.providers.map((provider) => ({ provider, accessToken: "tok", expiresAt: 1, generation: 1 })),
-      missing: []
-    });
+  revokeUserDevices(orgId: string, userId: string) {
+    vaultCalls.push({ method: "revokeUserDevices", args: [orgId, userId] });
+    const devs = orgDevices.get(orgId);
+    let revoked = 0;
+    if (devs) {
+      for (const dev of devs.values()) {
+        if (dev.ownerUserId === userId && !dev.revoked) {
+          dev.revoked = true;
+          revoked++;
+        }
+      }
+    }
+    return { ok: true, value: { revoked } };
+  }
+  enrollDevice(caller: Caller, req: { deviceId: string; kind: string; ownerUserId?: string }) {
+    const res = this.answer("enrollDevice", [caller, req], STATUS);
+    if (!res.ok) return res;
+    if (caller.scope === "org") {
+      let devs = orgDevices.get(caller.orgId);
+      if (!devs) {
+        devs = new Map();
+        orgDevices.set(caller.orgId, devs);
+      }
+      const existing = devs.get(req.deviceId);
+      const nextOwner = req.ownerUserId ?? (req.kind === "laptop" ? caller.userId : undefined);
+      if (existing && existing.ownerUserId && nextOwner && existing.ownerUserId !== nextOwner) {
+        return { ok: false, error: "forbidden", message: "device is enrolled by another user", status: 403 };
+      }
+      devs.set(req.deviceId, { kind: req.kind, ownerUserId: nextOwner, revoked: false });
+    }
+    return res;
+  }
+  revokeDevice(caller: Caller, deviceId: string) {
+    if (caller.scope === "org") {
+      const dev = orgDevices.get(caller.orgId)?.get(deviceId);
+      if (dev) dev.revoked = true;
+    }
+    return this.answer("revokeDevice", [caller, deviceId], STATUS);
+  }
+  setDisabled(caller: Caller, disabled: boolean) { return this.answer("setDisabled", [caller, disabled], STATUS); }
+  grant(caller: Caller, req: { provider: string; deviceId: string }) {
+    vaultCalls.push({ method: "grant", args: [caller, req] });
+    const denied = this.orgGrantCheck(caller, req.deviceId);
+    if (denied) return denied;
+    if (caller.userId.startsWith("vault-throw")) throw new Error("vault exploded");
+    if (caller.userId.startsWith("vault-fail")) return { ok: false, error: "needs_reconnect", message: "Reconnect Codex.", status: 409 };
+    return { ok: true, value: { provider: req.provider, accessToken: "tok", expiresAt: 1, generation: 1 } };
+  }
+  grantMany(caller: Caller, req: { providers: string[]; deviceId: string }) {
+    vaultCalls.push({ method: "grantMany", args: [caller, req] });
+    const denied = this.orgGrantCheck(caller, req.deviceId);
+    if (denied) return denied;
+    return {
+      ok: true,
+      value: {
+        grants: req.providers.map((provider) => ({ provider, accessToken: "tok", expiresAt: 1, generation: 1 })),
+        missing: []
+      }
+    };
   }
   githubDeviceStart(caller: Caller, devices: string[]) {
     return this.answer("githubDeviceStart", [caller, devices], { flowId: "f1", userCode: "ABCD-1234", verificationUri: "https://github.com/login/device", intervalSecs: 5, expiresAt: 1 });
@@ -181,26 +260,38 @@ export class VaultStub extends WorkerEntrypoint {
       updatedAt: 3
     });
   }
-  grantConnection(caller: Caller, req: { id: string }) {
-    return this.answer("grantConnection", [caller, req], {
-      id: req.id,
-      url: "https://example.com/mcp",
-      transport: "http",
-      headers: { Authorization: "Bearer conn-tok" },
-      generation: 1
-    });
-  }
-  grantConnections(caller: Caller, req: { ids: string[] }) {
-    return this.answer("grantConnections", [caller, req], {
-      grants: req.ids.map((id) => ({
-        id,
+  grantConnection(caller: Caller, req: { id: string; deviceId: string }) {
+    vaultCalls.push({ method: "grantConnection", args: [caller, req] });
+    const denied = this.orgGrantCheck(caller, req.deviceId);
+    if (denied) return denied;
+    return {
+      ok: true,
+      value: {
+        id: req.id,
         url: "https://example.com/mcp",
         transport: "http",
         headers: { Authorization: "Bearer conn-tok" },
         generation: 1
-      })),
-      missing: []
-    });
+      }
+    };
+  }
+  grantConnections(caller: Caller, req: { ids: string[]; deviceId: string }) {
+    vaultCalls.push({ method: "grantConnections", args: [caller, req] });
+    const denied = this.orgGrantCheck(caller, req.deviceId);
+    if (denied) return denied;
+    return {
+      ok: true,
+      value: {
+        grants: req.ids.map((id) => ({
+          id,
+          url: "https://example.com/mcp",
+          transport: "http",
+          headers: { Authorization: "Bearer conn-tok" },
+          generation: 1
+        })),
+        missing: []
+      }
+    };
   }
   adminGithubAppInfo() {
     vaultCalls.push({ method: "adminGithubAppInfo", args: [] });
@@ -395,29 +486,14 @@ const routeFixture = async (request: Request, env: Env, ctx: ExecutionContext, u
     if (cloud) return cloud;
     const vault = await handleVaultRoute(request, env, auth, url);
     if (vault) return vault;
-    const preview = previewRoute(request, env, auth);
+    const orgRouted = await handleOrgRoute(request, env, auth, url);
+    if (orgRouted) return orgRouted;
+    const preview = await previewRoute(request, env, auth);
     if (preview) return preview;
     const parts = url.pathname.split("/").filter(Boolean);
     const id = /^[A-Za-z0-9_-]{1,128}$/;
-    if (parts[0] === "device" && parts[1] && id.test(parts[1])) {
-      const deviceId = parts[1];
-      const room = `d2/${deviceId}`;
-      let runnerEpoch: number | undefined;
-      if (parts[2] === "ws" || parts[2] === "nudge") {
-        const admission = await runnerDeviceGate(env, auth, deviceId);
-        if (admission.refused) return admission.refused;
-        runnerEpoch = admission.epoch;
-      }
-      if (parts[2] === "ws") {
-        return dialDeviceRoom(env, auth, request, url, deviceId, runnerEpoch);
-      }
-      if (parts[2] === "nudge" && request.method === "POST") {
-        autoWakeCloudDevice(env, ctx, auth, deviceId, env.CLOUD_EDGE_URL ?? url.origin);
-        return forward(env.DEVICE_ROOMS, room, request, auth, "/nudge", "");
-      }
-      if (parts[2] === "status") return forward(env.DEVICE_ROOMS, room, request, auth, "/status", "");
-      if (parts[2] === "sidecar" && parts[3]) return forward(env.DEVICE_ROOMS, room, request, auth, `/sidecar/${parts[3]}`, "");
-    }
+    const deviceRouted = await handleDeviceRoute(request, env, ctx, auth, url);
+    if (deviceRouted) return deviceRouted;
     if (parts[0] === "registry" && parts[1] === auth.orgId) {
       const room = `reg1/${parts[1]}/${auth.userId}`;
       if (parts[2] === "ws") return forward(env.REGISTRY_ROOMS, room, request, auth, "/ws", `?${deviceParam(url).replace(/^&/, "")}`);
@@ -444,7 +520,7 @@ const routeFixture = async (request: Request, env: Env, ctx: ExecutionContext, u
       if (admission.refused) return admission.refused;
       if (admission.epoch !== undefined && auth.deviceId) chatRunner = { device: auth.deviceId, epoch: admission.epoch };
     }
-    const chat = chatRoute(request, env, auth.userId, undefined, chatRunner);
+    const chat = chatRoute(request, env, auth.userId, auth.orgId, chatRunner);
     if (chat) return chat;
     if (parts[0] === "blob" && parts.length === 4 && parts[2] === "attachments" && id.test(parts[1]) && id.test(parts[3])) {
       return handleAttachmentBlob(request, env, auth, parts[1], parts[3]);

@@ -74,6 +74,12 @@ pub const BLOCKED: &[&str] = &[
     "mcp.cancel_auth",
     "mcp.disconnect_auth",
     "mcp.resolve_request",
+    "org_catalog.add_key",
+    "org_catalog.revoke_key",
+    "org_catalog.publish",
+    "org_catalog.update",
+    "org_catalog.delete",
+    "org_catalog.install",
     "errors.set",
 ];
 

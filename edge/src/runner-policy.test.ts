@@ -42,6 +42,21 @@ const REFUSED: [string, string][] = [
   ["GET", "/device/laptop-1/sidecar/repos"],
   ["POST", "/device/laptop-1/sidecar/repos"],
   ["POST", "/device/laptop-1/status"],
+  ["GET", "/org/o/ws"],
+  ["GET", "/org/o/policies"],
+  ["PATCH", "/org/o/policies"],
+  ["GET", "/org/o/shares"],
+  ["GET", "/org/o/shares/c1"],
+  ["PUT", "/org/o/shares/c1"],
+  ["DELETE", "/org/o/shares/c1"],
+  ["POST", "/org/o/shares/c1/members"],
+  ["DELETE", "/org/o/shares/c1/members/u2"],
+  ["GET", "/org/o/shares/children"],
+  ["GET", "/org/o/notifications"],
+  ["POST", "/org/o/notifications/n1/read"],
+  ["GET", "/org/o/device/laptop-1/ws?role=host"],
+  ["GET", "/org/o/device/laptop-1/sidecar/repos"],
+  ["POST", "/org/o/device/laptop-1/status"],
   ["GET", "/preview/o/other"],
   ["GET", "/something-new/o"],
   ["GET", "/session/c1/ws"],
@@ -86,6 +101,10 @@ describe("runner policy", () => {
       ["GET", "/device/cloud-2/ws?role=client"],
       ["GET", "/device/cloud-2/ws"],
       ["POST", "/device/cloud-2/nudge"],
+      ["GET", "/org/o/device/cloud-1/ws?role=host"],
+      ["GET", "/org/o/device/laptop-1/status"],
+      ["GET", "/org/o/device/laptop-1/ws?role=client"],
+      ["POST", "/org/o/device/laptop-1/nudge"],
       ["POST", "/cloud/o/sessions"],
       ["DELETE", "/cloud/o/sessions/c2"],
       ["POST", "/cloud/o/sessions/c2/wake"],
@@ -93,13 +112,69 @@ describe("runner policy", () => {
       ["GET", "/registry/o/ws"],
       ["GET", "/registry/o/rows"],
       ["POST", "/registry/o/push"],
+      ["POST", "/org/o/shares/children"],
       ["GET", "/chat2/c1/ws"],
       ["PUT", "/blob/c1/p1"],
       ["POST", "/runner/heartbeat"],
       ["PUT", "/attachments/a1"],
-      ["GET", "/preview/o/ws"]
+      ["GET", "/preview/o/ws"],
+      ["GET", "/preview/chat/c1/ws"]
     ]) {
       expect(refused(runner, method!, path!), `${method} ${path}`).toBe(false);
+    }
+  });
+
+  it("enforces org cloud and org vault runner routes only for org-cloud-* devices", () => {
+    const orgRunner: Verified = { userId: "u", orgId: "o", kind: "runner", deviceId: "org-cloud-1" };
+    for (const [method, path] of [
+      ["POST", "/cloud/org/o/sessions"],
+      ["DELETE", "/cloud/org/o/sessions/c1"],
+      ["POST", "/cloud/org/o/sessions/c1/wake"],
+      ["POST", "/cloud/org/o/sessions/c1/sleep"],
+      ["POST", "/vault/org/o/grant"],
+      ["POST", "/vault/org/o/grants"],
+      ["GET", "/vault/org/o/connections"],
+      ["POST", "/vault/org/o/connections/grant"],
+      ["POST", "/vault/org/o/connections/grants"]
+    ]) {
+      expect(refused(orgRunner, method!, path!), `orgRunner ${method} ${path}`).toBe(false);
+      expect(refused(runner, method!, path!), `personal runner ${method} ${path}`).toBe(true);
+    }
+    for (const [method, path] of [
+      ["GET", "/cloud/org/o"],
+      ["POST", "/cloud/org/o/enable"],
+      ["POST", "/cloud/org/o/billing/checkout"],
+      ["PUT", "/cloud/org/o/members/u/cap"],
+      ["PUT", "/vault/org/o/credentials/codex"],
+      ["POST", "/vault/org/o/devices/enroll"]
+    ]) {
+      expect(refused(orgRunner, method!, path!), `orgRunner admin ${method} ${path}`).toBe(true);
+    }
+  });
+
+  it("allows org-cloud-* runners read-only org catalog and signing-key routes while forbidding personal runners and writes", () => {
+    const orgRunner: Verified = { userId: "u", orgId: "o", kind: "runner", deviceId: "org-cloud-1" };
+    for (const [method, path] of [
+      ["GET", "/org/o/signing-keys"],
+      ["GET", "/org/o/catalog"],
+      ["GET", "/org/o/catalog?kind=mcp&autoLoadCloud=1"],
+      ["GET", "/org/o/catalog/plugin/demo/1.0.0/artifact"]
+    ]) {
+      expect(refused(orgRunner, method!, path!), `orgRunner ${method} ${path}`).toBe(false);
+      expect(refused(runner, method!, path!), `personal runner ${method} ${path}`).toBe(true);
+      expect(refused(user, method!, path!), `user ${method} ${path}`).toBe(false);
+    }
+    for (const [method, path] of [
+      ["POST", "/org/o/signing-keys"],
+      ["DELETE", "/org/o/signing-keys/abc"],
+      ["POST", "/org/o/catalog"],
+      ["PATCH", "/org/o/catalog/plugin/demo/1.0.0"],
+      ["DELETE", "/org/o/catalog/plugin/demo/1.0.0"],
+      ["POST", "/org/o/catalog/plugin/demo/1.0.0/artifact"],
+      ["GET", "/org/o/catalog/plugin/demo/1.0.0"]
+    ]) {
+      expect(refused(orgRunner, method!, path!), `orgRunner write ${method} ${path}`).toBe(true);
+      expect(refused(runner, method!, path!), `personal runner write ${method} ${path}`).toBe(true);
     }
   });
 });

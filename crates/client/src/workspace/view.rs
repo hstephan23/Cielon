@@ -289,7 +289,7 @@ pub(crate) fn device_display_name(device: &Device) -> Option<String> {
 const CLOUD_NAME: &str = "Cloud";
 
 pub(crate) fn is_cloud_device(device_id: &str) -> bool {
-    device_id.starts_with(zeron_proto::CLOUD_DEVICE_PREFIX)
+    zeron_proto::is_cloud_device(device_id, "")
 }
 
 fn is_execution_host(device: &Device) -> bool {

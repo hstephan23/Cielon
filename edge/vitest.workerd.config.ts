@@ -68,8 +68,10 @@ export default defineConfig({
           PREVIEW_ROOMS: { className: "PreviewRoom", useSQLite: true },
           REGISTRY_ROOMS: { className: "RegistryRoom", useSQLite: true },
           CLOUD_ACCOUNTS: { className: "CloudAccount", useSQLite: true },
+          ORG_CLOUD_ACCOUNTS: { className: "OrgCloudAccount", useSQLite: true },
           CLOUD_INDEX: { className: "CloudIndex", useSQLite: true },
           USER_DIRECTORY: { className: "UserDirectory", useSQLite: true },
+          ORG_ROOMS: { className: "OrgRoom", useSQLite: true },
           PR_REVIEWERS: { className: "PrReviewer", useSQLite: true }
         },
         workflows: {
@@ -77,7 +79,8 @@ export default defineConfig({
           CLOUD_WAKE: { name: "test-cloud-wake", className: "WakeWorkflow" },
           CLOUD_SLEEP: { name: "test-cloud-sleep", className: "SleepWorkflow" },
           CLOUD_DELETE: { name: "test-cloud-delete", className: "DeleteWorkflow" },
-          ACCOUNT_PURGE: { name: "test-account-purge", className: "AccountPurgeWorkflow" }
+          ACCOUNT_PURGE: { name: "test-account-purge", className: "AccountPurgeWorkflow" },
+          ORG_PURGE: { name: "test-org-purge", className: "OrgPurgeWorkflow" }
         },
         serviceBindings: {
           VAULT: { name: kCurrentWorker, entrypoint: "VaultStub" }

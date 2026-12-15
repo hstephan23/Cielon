@@ -1,3 +1,4 @@
+local Avatar = require("@self/avatar")
 local Icon = require("@self/icon")
 local FileIcon = require("@self/file_icons")
 local Menu = require("@self/menu")
@@ -100,7 +101,7 @@ export type Props = {
 	active: State<number>,
 	offset: State<number>?,
 	scope: State<string>,
-	sections: { Section },
+	sections: { Section } | () -> { Section },
 	counts: () -> { [string]: number },
 	loading: () -> boolean,
 	empty: (scope: string, query: string) -> string,
@@ -192,6 +193,14 @@ local function place(text: string): string
 end
 
 local function tile(item: any): Node
+	if item.avatar then
+		return Avatar {
+			seed = item.avatar.seed or item.value or item.label or "",
+			src = item.avatar.src,
+			label = item.label,
+			size = 18,
+		}
+	end
 	local t = item.tile
 	if t then
 		return Tile { label = t.label, hue = t.hue, src = t.src, emoji = t.emoji, project = t.project, size = 18 }
@@ -283,72 +292,99 @@ function M.Panel(props: Props): Node
 			},
 		},
 	})
-	local scope_list: { Section } = { { id = "all", label = locale.t("ds.mention_launcher.all") } }
-	for _, s in props.sections do
-		table.insert(scope_list, s)
+	local function sections_now(): { Section }
+		local raw = props.sections :: any
+		return (if type(raw) == "function" then raw() else raw) or EMPTY_LIST
+	end
+	local section_ids = ui.computed(function(): { string }
+		local out: { string } = {}
+		for _, s in sections_now() do
+			table.insert(out, s.id)
+		end
+		return out
+	end)
+	local function section_label(id: string): any
+		if id == "all" then
+			return locale.t("ds.mention_launcher.all")
+		end
+		for _, s in sections_now() do
+			if s.id == id then
+				return s.label
+			end
+		end
+		return ""
+	end
+	local function resolve_label(lbl: any): string
+		if type(lbl) == "table" and lbl.get then
+			return lbl:get()
+		end
+		return tostring(lbl or "")
+	end
+	local function scope_tab(id: string): Node
+		local lbl = section_label(id)
+		local function chosen(): boolean
+			return props.scope:get() == id
+		end
+		return ui.button {
+			role = "tab",
+			selected = chosen,
+			label = lbl,
+			h = "$zeron.menu.launcher.tab",
+			px = "$space.2",
+			gap = "$zeron.space.tight",
+			items = "center",
+			rounded = Menu.row_radius(),
+			bg = function(): string
+				return if chosen() then "$zeron.menu.selected" else "#00000000"
+			end,
+			hover = { bg = "$hover" },
+			focus = { outline = 0, border = 0 },
+			focusable = false,
+			on_click = function()
+				props.scope:set(id)
+				props.active:set(1)
+			end,
+			ui.row {
+				gap = "$zeron.space.tight",
+				items = "center",
+				ui.text {
+					lbl,
+					literal = true,
+					text_size = "$font.size.sm",
+					line_height = "$font.line.sm",
+					weight = "$font.weight.medium",
+					color = function(): string
+						return if chosen() then "$text.primary" else "$text.secondary"
+					end,
+				},
+				ui.text {
+					function(): string
+						local counts = props.counts() or EMPTY_MAP
+						return tostring(counts[id] or 0)
+					end,
+					tabular = true,
+					text_size = "$font.size.xs",
+					line_height = "$font.line.xs",
+					color = "$text.tertiary",
+				},
+			},
+		}
 	end
 	local scopes: { [any]: any } = {
 		w_full = true,
 		gap = "$zeron.space.hair",
 		items = "center",
 		role = "tablist",
+		scope_tab("all"),
+		ui.each(section_ids, scope_tab, {
+			key = function(id: string): string
+				return id
+			end,
+			direction = "row",
+			gap = "$zeron.space.hair",
+			items = "center",
+		}),
 	}
-	for _, s in scope_list do
-		local function chosen(): boolean
-			return props.scope:get() == s.id
-		end
-		table.insert(
-			scopes,
-			ui.button {
-				role = "tab",
-				selected = chosen,
-				label = s.label,
-				h = "$zeron.menu.launcher.tab",
-				px = "$space.2",
-				gap = "$zeron.space.tight",
-				items = "center",
-				rounded = Menu.row_radius(),
-				bg = function(): string
-					return if chosen() then "$zeron.menu.selected" else "#00000000"
-				end,
-				hover = { bg = "$hover" },
-				focus = { outline = 0, border = 0 },
-				focusable = false,
-				on_click = function()
-					props.scope:set(s.id)
-					props.active:set(1)
-				end,
-				ui.row {
-					gap = "$zeron.space.tight",
-					items = "center",
-					ui.text {
-						s.label,
-						literal = true,
-						text_size = "$font.size.sm",
-						line_height = "$font.line.sm",
-						weight = "$font.weight.medium",
-						color = function(): string
-							return if chosen() then "$text.primary" else "$text.secondary"
-						end,
-					},
-					ui.text {
-						function(): string
-							local counts = props.counts() or EMPTY_MAP
-							return tostring(counts[s.id] or 0)
-						end,
-						tabular = true,
-						text_size = "$font.size.xs",
-						line_height = "$font.line.xs",
-						color = "$text.tertiary",
-					},
-				},
-			}
-		)
-	end
-	local labels: { [string]: any } = {}
-	for _, s in props.sections do
-		labels[s.id] = s.label
-	end
 	local placed = ui.computed(function(): { any }
 		return arrange(props.shown:get() or EMPTY_LIST, props.scope:get() == "all")
 	end)
@@ -438,7 +474,7 @@ function M.Panel(props: Props): Node
 							min_w = 0,
 							gap = "$space.2",
 							items = "baseline",
-							ui.row { grow = 1, min_w = 0, title(item.label or "", query(), item.section ~= "chats") },
+							ui.row { grow = 1, min_w = 0, title(item.label or "", query(), item.section ~= "chats" and item.section ~= "people") },
 							if (type(item.detail) == "string" and item.detail ~= "") or item.side then ui.row(meta) else nil,
 						},
 					},
@@ -457,7 +493,12 @@ function M.Panel(props: Props): Node
 	end
 	local rows = ui.each(placed, function(entry: any): Node
 		if entry.heading then
-			return Menu.Heading { labels[entry.heading] or "", first = entry.first }
+			return Menu.Heading {
+				function(): string
+					return resolve_label(section_label(entry.heading))
+				end,
+				first = entry.first,
+			}
 		end
 		return row(entry.item, entry.i)
 	end, {

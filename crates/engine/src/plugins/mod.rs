@@ -1050,6 +1050,8 @@ struct Inner {
     reviews: Mutex<reviews::Reviews>,
     uploads: Mutex<uploads::Uploads>,
     step_up: Mutex<Option<StepUpFn>>,
+    org_sync: Mutex<Option<crate::org_sync::OrgSync>>,
+    org_watch_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     new_keys: Mutex<Vec<keys::KeyRow>>,
     /// When this device's own key was last looked up on a peer's word
     /// (`CheckPluginKey`): at most every few seconds.
@@ -1746,6 +1748,8 @@ impl Plugins {
                 notifier: Mutex::new(None),
                 folders: Mutex::new(None),
                 step_up: Mutex::new(None),
+                org_sync: Mutex::new(None),
+                org_watch_task: Mutex::new(None),
                 new_keys: Mutex::new(Vec::new()),
                 own_key_checked: Mutex::new(None),
             }),
@@ -1805,6 +1809,57 @@ impl Plugins {
 
     pub fn set_links(&self, links: Arc<zeron_rpc::LinkCache>) {
         *lock(&self.inner.links) = Some(links);
+    }
+
+    pub fn set_org_sync(&self, org_sync: crate::org_sync::OrgSync) {
+        *lock(&self.inner.org_sync) = Some(org_sync);
+        self.spawn_org_key_watch();
+    }
+
+    pub fn data_dir(&self) -> &Path {
+        &self.inner.data_dir
+    }
+
+    pub(crate) fn notify_themes_changed(&self) {
+        self.inner
+            .themes
+            .push(serde_json::json!({ "changed": true }));
+    }
+
+    fn spawn_org_key_watch(&self) {
+        let Some(org_sync) = lock(&self.inner.org_sync).clone() else {
+            return;
+        };
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        if let Some(prev) = lock(&self.inner.org_watch_task).take() {
+            prev.abort();
+        }
+        let mut rx = org_sync.watch_signing_keys();
+        let weak = Arc::downgrade(&self.inner);
+        let handle = runtime.spawn(async move {
+            loop {
+                if rx.changed().await.is_err() {
+                    return;
+                }
+                let Some(inner) = weak.upgrade() else {
+                    return;
+                };
+                if inner.shut_down.load(Ordering::SeqCst) {
+                    return;
+                }
+                Plugins { inner }.kick(Kick::Rescan);
+            }
+        });
+        *lock(&self.inner.org_watch_task) = Some(handle);
+    }
+
+    fn org_signing_keys(&self) -> (Option<String>, Vec<zeron_proto::OrgSigningKey>) {
+        lock(&self.inner.org_sync)
+            .clone()
+            .map(|sync| sync.signing_keys_snapshot())
+            .unwrap_or((None, Vec::new()))
     }
 
     pub fn attach_auth(&self, auth: crate::Auth) {
@@ -1959,6 +2014,7 @@ impl Plugins {
         });
         lock(&self.inner.tasks).extend([worker, setup, renew, new_keys]);
         self.spawn_update_checks();
+        self.spawn_org_key_watch();
     }
 
     fn install_watch(&self, tx: mpsc::UnboundedSender<Kick>, start_gen: u64) {
@@ -2041,6 +2097,9 @@ impl Plugins {
         };
         drop((prev_user, prev_builtin));
         lock(&self.inner.kick).take();
+        if let Some(task) = lock(&self.inner.org_watch_task).take() {
+            task.abort();
+        }
         for task in lock(&self.inner.tasks).drain(..) {
             task.abort();
         }
@@ -3013,6 +3072,7 @@ impl Plugins {
         let prior_entries = lock(&self.inner.snapshot).entries.clone();
         let own_key = signing::load_key(&self.inner.data_dir).map(|k| k.public());
         let account = self.account();
+        let (org_id, org_keys) = self.org_signing_keys();
         let can_look_up = self.directory().is_some() && account.is_some();
         let now = now_secs();
         let mut owed = Vec::new();
@@ -3029,11 +3089,13 @@ impl Plugins {
                 Ok(author) => author,
                 Err(key) => {
                     let gave_up = !can_look_up || failed.contains_key(&key);
-                    match keys::resolve_cached(
+                    match keys::resolve_cached_with_org(
                         &cache,
                         &key,
                         own_key.as_deref(),
                         account.as_deref(),
+                        org_id.as_deref(),
+                        &org_keys,
                         now,
                         gave_up,
                     ) {
@@ -4720,10 +4782,20 @@ impl Plugins {
         let cache = lock(&self.inner.cache).clone();
         let own_key = signing::load_key(&self.inner.data_dir).map(|k| k.public());
         let account = self.account();
+        let (org_id, org_keys) = self.org_signing_keys();
         let gave_up = self.directory().is_none()
             || account.is_none()
             || lock(&self.inner.lookup_failed).contains_key(key);
-        let resolved = keys::resolve_cached(&cache, key, own_key.as_deref(), account.as_deref(), now_secs(), gave_up);
+        let resolved = keys::resolve_cached_with_org(
+            &cache,
+            key,
+            own_key.as_deref(),
+            account.as_deref(),
+            org_id.as_deref(),
+            &org_keys,
+            now_secs(),
+            gave_up,
+        );
         if resolved.is_err() {
             self.spawn_lookups(vec![key.to_owned()]);
         }
@@ -4766,15 +4838,30 @@ impl Plugins {
     }
 
     async fn resolve_now(&self, key: &str) -> Author {
+        let org_sync = lock(&self.inner.org_sync).clone();
+        if let Some(org_sync) = org_sync
+            && org_sync.has_edge()
+            && org_sync.active_org_id().is_some()
+            && !org_sync.signing_keys_loaded()
+        {
+            let _ = tokio::time::timeout(
+                LOOKUP_NOW_TIMEOUT,
+                crate::org_catalog::list_signing_keys(&org_sync, None),
+            )
+            .await;
+        }
         let own_key = signing::load_key(&self.inner.data_dir).map(|k| k.public());
         let account = self.account();
+        let (org_id, org_keys) = self.org_signing_keys();
         let cached = {
             let cache = lock(&self.inner.cache);
-            keys::resolve_cached(
+            keys::resolve_cached_with_org(
                 &cache,
                 key,
                 own_key.as_deref(),
                 account.as_deref(),
+                org_id.as_deref(),
+                &org_keys,
                 now_secs(),
                 false,
             )
@@ -7175,8 +7262,8 @@ impl Plugins {
     fn trusted_from(&self, claimed: String, unverified: &mut bool) -> String {
         match zeron_rpc::caller() {
             zeron_rpc::Caller::Local => claimed,
-            zeron_rpc::Caller::Peer { device: Some(device) } => device,
-            zeron_rpc::Caller::Peer { device: None } | zeron_rpc::Caller::Agent { .. } => {
+            zeron_rpc::Caller::Peer { device: Some(device), .. } => device,
+            zeron_rpc::Caller::Peer { device: None, .. } | zeron_rpc::Caller::Agent { .. } => {
                 *unverified = true;
                 String::new()
             }

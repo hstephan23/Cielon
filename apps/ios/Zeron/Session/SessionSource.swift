@@ -42,6 +42,13 @@ struct SessionChrome: Equatable {
     var queue: [QueuedItem] = []
     var error: String?
     var emptyNotice: EmptyNotice?
+    var isSharedSession = false
+    var shareRole: ShareRole = .owner
+    var isReadOnly = false
+    var isFrozen = false
+    var hostKind: SessionHostKind = .local
+    var presence: [PresenceMember] = []
+    var commentsCount = 0
 
     enum EmptyNotice: Equatable {
         case syncing
@@ -66,12 +73,23 @@ struct SessionChrome: Equatable {
             && a.placeholder == b.placeholder && a.chips == b.chips && a.banner == b.banner
             && a.questions?.requestId == b.questions?.requestId && a.questions?.items == b.questions?.items
             && a.queue == b.queue && a.error == b.error && a.emptyNotice == b.emptyNotice
+            && a.isSharedSession == b.isSharedSession && a.shareRole == b.shareRole
+            && a.isReadOnly == b.isReadOnly && a.isFrozen == b.isFrozen && a.hostKind == b.hostKind
+            && a.presence == b.presence && a.commentsCount == b.commentsCount
     }
 }
 
 protocol SessionSource: AnyObject {
     var chrome: SessionChrome { get }
     var onChange: (() -> Void)? { get set }
+    var isSharedSession: Bool { get }
+    var shareRole: ShareRole { get }
+    var isReadOnly: Bool { get }
+    var isFrozen: Bool { get }
+    var hostKind: SessionHostKind { get }
+    var presence: [PresenceMember] { get }
+    var comments: [SessionComment] { get }
+    var commentsState: SubscriptionState { get }
     func attach(_ engine: TranscriptView)
     func detach()
     func reattach()
@@ -89,6 +107,11 @@ protocol SessionSource: AnyObject {
     func loadImage(_ reference: String, into view: UIImageView)
     func image(_ reference: String) async -> UIImage?
     func searchFiles(_ query: String) async -> [FileMatch]
+    func postComment(body: String, replyToMessageId: String?) async throws -> SessionComment
+    func editComment(commentId: String, body: String) async throws -> SessionComment
+    func deleteComment(commentId: String) async throws
+    func setPresence(state: PresenceState) async throws
+    func messageText(entryId: String) -> String?
 }
 
 enum QueueAction {
@@ -242,6 +265,25 @@ final class FixtureSessionSource: SessionSource {
 
 extension SessionSource {
     var isUnused: Bool { false }
+    var isSharedSession: Bool { false }
+    var shareRole: ShareRole { .owner }
+    var isReadOnly: Bool { false }
+    var isFrozen: Bool { false }
+    var hostKind: SessionHostKind { .local }
+    var presence: [PresenceMember] { [] }
+    var comments: [SessionComment] { [] }
+    var commentsState: SubscriptionState { .ready }
     func modelPicker() -> UIViewController? { nil }
     func signInTarget() -> AgentAccountsViewController.Target? { nil }
+    func postComment(body: String, replyToMessageId: String?) async throws -> SessionComment {
+        throw CoreError.Unsupported(message: "Team Notes are unavailable in this preview.")
+    }
+    func editComment(commentId: String, body: String) async throws -> SessionComment {
+        throw CoreError.Unsupported(message: "Team Notes are unavailable in this preview.")
+    }
+    func deleteComment(commentId: String) async throws {
+        throw CoreError.Unsupported(message: "Team Notes are unavailable in this preview.")
+    }
+    func setPresence(state: PresenceState) async throws {}
+    func messageText(entryId: String) -> String? { nil }
 }

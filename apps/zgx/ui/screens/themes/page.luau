@@ -7,6 +7,7 @@ local DropOverlay = require("@ds/drop_overlay")
 local ThemeSwatch = require("@ds/theme_swatch")
 local state = require("@app/screens/themes/state")
 local templates = require("@app/screens/templates/state")
+local org_catalog = require("@account/org_catalog")
 local route = require("@app/screens/shell/route")
 
 local M = {}
@@ -284,15 +285,27 @@ local function row(e: state.Entry, _i: number, now: State<any>): Node
 				end,
 				class = "theme-swatch",
 			},
-			badge = ui.show(function(): boolean
-				return badge(now:get()) ~= nil
-			end, ds.Badge {
-				function(): string
-					return badge(now:get()) or ""
-				end,
-				tone = "accent",
-				class = "theme-in-use",
-			}),
+			badge = ui.row {
+				gap = "$space.1",
+				items = "center",
+				ui.show(function(): boolean
+					local e_now = now:get()
+					return org_catalog.badge_for_theme(e_now.id, e_now.name).org_verified
+				end, ds.Badge { ui.t("settings.org_catalog.badges.org_verified"), tone = "success", icon = "shield-check" }),
+				ui.show(function(): boolean
+					local e_now = now:get()
+					return org_catalog.badge_for_theme(e_now.id, e_now.name).recommended
+				end, ds.Badge { ui.t("settings.org_catalog.badges.recommended"), tone = "info" }),
+				ui.show(function(): boolean
+					return badge(now:get()) ~= nil
+				end, ds.Badge {
+					function(): string
+						return badge(now:get()) or ""
+					end,
+					tone = "accent",
+					class = "theme-in-use",
+				}),
+			},
 			truncate = true,
 			control = controls(e, now),
 		},

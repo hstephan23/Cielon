@@ -1,15 +1,24 @@
-import type { VaultProviderId } from "./api";
+import type { VaultProviderId, VaultScope } from "./api";
 import type { Env } from "./env";
 
-export const devicesName = (userId: string): string => `dev1/${userId}`;
-export const accountName = (userId: string, provider: VaultProviderId): string => `acct1/${userId}/${provider}`;
-export const connectionsName = (userId: string): string => `conn1/${userId}`;
+export const devicesName = (principalId: string, scope: VaultScope = "personal"): string =>
+  scope === "org" ? `vault-org-devices/${principalId}` : `dev1/${principalId}`;
 
-export const devicesStub = (env: Env, userId: string) =>
-  env.VAULT_DEVICES.get(env.VAULT_DEVICES.idFromName(devicesName(userId)));
+export const accountName = (
+  principalId: string,
+  provider: VaultProviderId,
+  scope: VaultScope = "personal"
+): string =>
+  scope === "org" ? `vault-org/${principalId}/${provider}` : `acct1/${principalId}/${provider}`;
 
-export const accountStub = (env: Env, userId: string, provider: VaultProviderId) =>
-  env.VAULT_ACCOUNTS.get(env.VAULT_ACCOUNTS.idFromName(accountName(userId, provider)));
+export const connectionsName = (principalId: string, scope: VaultScope = "personal"): string =>
+  scope === "org" ? `vault-org-conn/${principalId}` : `conn1/${principalId}`;
 
-export const connectionsStub = (env: Env, userId: string) =>
-  env.VAULT_CONNECTIONS.get(env.VAULT_CONNECTIONS.idFromName(connectionsName(userId)));
+export const devicesStub = (env: Env, principalId: string, scope: VaultScope = "personal") =>
+  env.VAULT_DEVICES.get(env.VAULT_DEVICES.idFromName(devicesName(principalId, scope)));
+
+export const accountStub = (env: Env, principalId: string, provider: VaultProviderId, scope: VaultScope = "personal") =>
+  env.VAULT_ACCOUNTS.get(env.VAULT_ACCOUNTS.idFromName(accountName(principalId, provider, scope)));
+
+export const connectionsStub = (env: Env, principalId: string, scope: VaultScope = "personal") =>
+  env.VAULT_CONNECTIONS.get(env.VAULT_CONNECTIONS.idFromName(connectionsName(principalId, scope)));

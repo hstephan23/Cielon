@@ -107,7 +107,7 @@ function M.pick(text: string, caret: number, item: Item, sources: Sources): (num
 	return t.from, t.to, replacement, token
 end
 
-local lower_cache: { [Item]: { label: string, value: string } } = setmetatable({}, { __mode = "k" }) :: any
+local lower_cache: { [Item]: { label: string, value: string, detail: string } } = setmetatable({}, { __mode = "k" }) :: any
 
 function M.filter(items: { Item }, query: string): { Item }
 	if type(items) ~= "table" then
@@ -125,15 +125,17 @@ function M.filter(items: { Item }, query: string): { Item }
 		if not cached then
 			local raw_label = if type(it.label) == "string" then it.label else ""
 			local raw_value = if type(it.value) == "string" then it.value else ""
+			local raw_detail = if type(it.detail) == "string" then it.detail else ""
 			local label = string.lower(raw_label)
 			local value = if raw_value == raw_label then label else string.lower(raw_value)
-			cached = { label = label, value = value }
+			local detail = if raw_detail == "" then "" else string.lower(raw_detail)
+			cached = { label = label, value = value, detail = detail }
 			lower_cache[it] = cached
 		end
-		local label, value = cached.label, cached.value
+		local label, value, detail = cached.label, cached.value, cached.detail
 		if string.sub(label, 1, qlen) == q or string.sub(value, 1, qlen) == q then
 			table.insert(starts, it)
-		elseif string.find(label, q, 1, true) or string.find(value, q, 1, true) then
+		elseif string.find(label, q, 1, true) or string.find(value, q, 1, true) or (detail ~= "" and string.find(detail, q, 1, true)) then
 			table.insert(holds, it)
 		end
 	end
