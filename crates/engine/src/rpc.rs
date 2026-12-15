@@ -7555,6 +7555,8 @@ impl RpcService for EngineRpc {
                     title: Option<String>,
                     org_role: zeron_proto::OrgShareRole,
                     #[serde(default)]
+                    confirm_local_driver: bool,
+                    #[serde(default)]
                     local_terminal_opt_in: Option<bool>,
                     #[serde(default)]
                     local_write_opt_in: Option<bool>,
@@ -7628,6 +7630,9 @@ impl RpcService for EngineRpc {
                 if let Some(v) = branch {
                     payload["branch"] = serde_json::json!(v);
                 }
+                if p.confirm_local_driver {
+                    payload["confirmLocalDriver"] = serde_json::json!(true);
+                }
                 if let Some(v) = p.local_terminal_opt_in {
                     payload["localTerminalOptIn"] = serde_json::json!(v);
                 }
@@ -7664,12 +7669,14 @@ impl RpcService for EngineRpc {
                 struct Params {
                     chat_id: String,
                     user_id: String,
+                    #[serde(default)]
+                    confirm_local_driver: bool,
                     role: zeron_proto::ShareRole,
                 }
                 let p: Params = parse_params(params)?;
                 let share = self
                     .org_sync
-                    .add_member(&p.chat_id, &p.user_id, p.role)
+                    .add_member(&p.chat_id, &p.user_id, p.role, p.confirm_local_driver)
                     .await
                     .map_err(engine_rpc_error)?;
                 RpcReply::value(&serde_json::json!({ "share": share }))

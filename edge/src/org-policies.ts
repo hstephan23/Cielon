@@ -9,7 +9,7 @@ export interface OrgPolicies {
 
 export const DEFAULT_ORG_POLICIES: OrgPolicies = {
   allowWholeOrgShare: true,
-  allowLocalHostDrivers: false,
+  allowLocalHostDrivers: true,
   allowLocalVaultLeases: false,
   defaultLocalApprovalOwnerOnly: true,
   orgCloudEnabled: false,

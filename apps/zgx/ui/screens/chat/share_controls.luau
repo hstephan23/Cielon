@@ -113,6 +113,7 @@ function M.View(): Node
 	local popover_open = ui.use_state(false)
 	local busy = ui.use_state(false)
 	local notice = ui.use_state(nil :: any)
+	local pending_driver = ui.use_state(nil :: { name: string, user_id: string?, chat: string, org: string?, version: number }?)
 
 	ui.effect(function()
 		if auth.signed_in:get() then
@@ -310,6 +311,59 @@ function M.View(): Node
 		return whole_org
 	end
 
+	local function drivers_allowed(): boolean
+		local policies = settings_store.policies:get()
+		return resolved_host_kind() ~= "local" or not policies or policies.allowLocalHostDrivers ~= false
+	end
+
+	ui.effect(function()
+		local current = share:get()
+		if not popover_open:get() or not current or not drivers_allowed() or not features:get().driving then
+			pending_driver:set(nil)
+		end
+	end)
+
+	local function set_role(id: string, user_id: string?, role: multiplayer.MemberRole, confirmed: boolean)
+		if not user_id then
+			run_update({ org_role = role, confirm_local_driver = confirmed })
+			return
+		end
+		local org = auth_org_peek()
+		notice:set(nil)
+		multiplayer.add_member(id, user_id, role, confirmed):after(function() end, function(err: any)
+			if same_scope(org, id) then notice:set(error_message(err)) end
+		end)
+	end
+
+	local function promote(name: string, user_id: string?)
+		local current = share:peek()
+		if not current or current.role ~= "owner" or not drivers_allowed() or busy:peek() then return end
+		if current.host_kind ~= "local" then
+			set_role(current.chat_id, user_id, "driver", false)
+			return
+		end
+		pending_driver:set({
+			name = name,
+			user_id = user_id,
+			chat = current.chat_id,
+			org = auth_org_peek(),
+			version = current.acl_version,
+		})
+	end
+
+	local function confirm_driver()
+		local pending = pending_driver:peek()
+		pending_driver:set(nil)
+		if not pending or not same_scope(pending.org, pending.chat) then return end
+		local latest = multiplayer.peek_share_for(pending.chat)
+		local flags = settings_store.features:peek()
+		if latest and latest.role == "owner" and latest.host_kind == "local"
+			and latest.acl_version == pending.version and flags.multiplayer and flags.driving
+			and drivers_allowed() and (pending.user_id ~= nil or whole_org_allowed()) then
+			set_role(pending.chat, pending.user_id, "driver", true)
+		end
+	end
+
 	local presence_people = ui.computed(function(): { people.Who }
 		local list = presence_list:get()
 		local members = settings_store.members:get()
@@ -365,10 +419,15 @@ function M.View(): Node
 					return current == role_value
 				end,
 				on_click = function()
-					if is_disabled or (role_value == "driver" and resolved_host_kind() == "local") then
-						return
+					if is_disabled then return end
+					pending_driver:set(nil)
+					if role_value == "driver" then
+						local current = share:peek()
+						if not current or current.org_role ~= "viewer" then return end
+						promote(locale.s("multiplayer.share.whole_org"), nil)
+					else
+						run_update({ org_role = role_value })
 					end
-					run_update({ org_role = role_value })
 				end,
 			}
 		end
@@ -407,7 +466,7 @@ function M.View(): Node
 				},
 				ui.show(function(): boolean
 					local f = features:get()
-					return resolved_host_kind() ~= "local" and (next_role == "viewer" or (f.multiplayer and f.driving))
+					return next_role == "viewer" or (drivers_allowed() and f.multiplayer and f.driving)
 				end, ds.Button {
 					id = `share-member-role-{member.user_id}`,
 					size = "xs",
@@ -421,22 +480,12 @@ function M.View(): Node
 						if next_role == "driver" and (not f_now.multiplayer or not f_now.driving) then
 							return
 						end
-						if resolved_host_kind() == "local" then
-							return
+						pending_driver:set(nil)
+						if next_role == "driver" then
+							promote(who.name, member.user_id)
+						else
+							set_role(id, member.user_id, "viewer", false)
 						end
-						local req_org = auth_org_peek()
-						local req_chat = id
-						notice:set(nil)
-						multiplayer.add_member(id, member.user_id, next_role):after(function()
-							if not same_scope(req_org, req_chat) then
-								return
-							end
-						end, function(err: any)
-							if not same_scope(req_org, req_chat) then
-								return
-							end
-							notice:set(error_message(err))
-						end)
 					end,
 					if member.role == "driver"
 						then locale.t("multiplayer.share.make_viewer")
@@ -573,6 +622,10 @@ function M.View(): Node
 				p = "$space.2",
 				ui.text {
 					function(): string
+						local pending = pending_driver:get()
+						if pending then
+							return locale.s("multiplayer.share.local_warning", { name = pending.name })
+						end
 						local host = resolved_host_kind()
 						if host == "org_cloud" then
 							return locale.s("multiplayer.share.org_hint")
@@ -581,12 +634,33 @@ function M.View(): Node
 						end
 						return locale.s("multiplayer.share.local_hint")
 					end,
+					wrap = true,
 					literal = true,
 					w_full = true,
 					text_size = "$font.size.sm",
 					color = "$text.secondary",
 				},
 			},
+			ui.show(function(): boolean
+				return pending_driver:get() ~= nil
+			end, ui.row {
+				id = "share-driver-warning",
+				gap = "$space.2",
+				p = "$space.2",
+				ds.Button {
+					id = "share-driver-cancel",
+					size = "sm",
+					tone = "secondary",
+					on_click = function() pending_driver:set(nil) end,
+					locale.t("common.cancel"),
+				},
+				ds.Button {
+					id = "share-driver-confirm",
+					size = "sm",
+					on_click = confirm_driver,
+					locale.t("multiplayer.share.confirm_driver"),
+				},
+			}),
 			Menu.Rule {},
 			ui.show(function(): boolean
 				local s = share:get()
@@ -598,7 +672,7 @@ function M.View(): Node
 					local f = features:get()
 					local s = share:get()
 					local cur_org_role = if s then s.org_role else "none"
-					return `{resolved_host_kind()}:{tostring(whole_org)}:{tostring(f.multiplayer)}:{tostring(f.driving)}:{cur_org_role}`
+					return `{resolved_host_kind()}:{tostring(drivers_allowed())}:{tostring(whole_org)}:{tostring(f.multiplayer)}:{tostring(f.driving)}:{cur_org_role}`
 				end, function(): Node
 					local whole_org = whole_org_allowed()
 					local f = features:get()
@@ -628,7 +702,7 @@ function M.View(): Node
 							viewer_desc,
 							viewer_disabled
 						))
-						if f.driving and cur_org_role ~= "none" and resolved_host_kind() ~= "local" then
+						if f.driving and cur_org_role ~= "none" and drivers_allowed() then
 							table.insert(rows, org_row(
 								"share-org-driver",
 								"driver",

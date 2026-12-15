@@ -139,6 +139,7 @@ interface SocketState {
   frozen?: boolean;
   isShared?: boolean;
   wsFeatureDriving?: boolean;
+  driverAccessChecked?: boolean;
   presenceState?: PresenceState;
   presenceAt?: number;
 }
@@ -290,6 +291,7 @@ export class ChatRoom implements DurableObject {
         frozen: access.frozen,
         isShared: access.isShared,
         wsFeatureDriving: features.driving,
+        driverAccessChecked: true,
         ...(runner ? { runner } : {}),
         ...(access.orgId ? { orgId: access.orgId } : {})
       };
@@ -1534,9 +1536,8 @@ export class ChatRoom implements DurableObject {
   }
 
   private isSocketReadOnly(state: SocketState | null | undefined): boolean {
-    // A hibernating socket may still carry an old local Driver grant.
     return state?.role === "viewer" || state?.frozen === true ||
-      (state?.role === "driver" && (this.readAclState()?.hostKind ?? "local") === "local");
+      (state?.role === "driver" && !state.driverAccessChecked);
   }
 
   private readAclState(): CachedAclState | undefined {
@@ -1720,11 +1721,10 @@ export class ChatRoom implements DurableObject {
     if (!memberRow && aclState.orgRole === "none") {
       return { denied: json({ error: "forbidden" }, 403) };
     }
-    const role: ShareRole = aclState.hostKind === "local" ? "viewer" :
-      memberRow?.role ?? (aclState.orgRole === "driver" ? "driver" : "viewer");
+    // Cached grants alone cannot establish local consent or cloud isolation.
     return {
       access: {
-        role,
+        role: "viewer",
         frozen: aclState.frozen,
         isShared: true,
         orgId: effectiveOrgId,
@@ -1852,7 +1852,7 @@ export class ChatRoom implements DurableObject {
         } else {
           const mr = memberRoleMap.get(sock.userId);
           if (mr || orgRole !== "none") {
-            nextRole = hostKind === "local" ? "viewer" : mr ?? (orgRole === "driver" ? "driver" : "viewer");
+            nextRole = mr ?? (orgRole === "driver" ? "driver" : "viewer");
           }
         }
         nextFrozen = frozen;

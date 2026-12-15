@@ -160,7 +160,7 @@ describe("OrgRoom DO and /org/:orgId routes", () => {
     expect(updated.status).toBe(200);
     const expectedPolicies: OrgPolicies = {
       allowWholeOrgShare: false,
-      allowLocalHostDrivers: false,
+      allowLocalHostDrivers: true,
       allowLocalVaultLeases: true,
       defaultLocalApprovalOwnerOnly: true,
       orgCloudEnabled: true,

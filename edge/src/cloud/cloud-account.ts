@@ -2,6 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 import type { VaultCaller } from "../../vault/src/api";
 import { AUTH_USER_HEADER, type Env } from "../env";
 import { encodeHlc } from "../registry-core";
+import { callOrgRoom } from "../org-room";
 import type { RunnerReach } from "../registry-runner";
 import { mintRunnerToken, type RunnerToken } from "../runner-token";
 import { cloudIndexStub } from "./cloud-index";
@@ -868,12 +869,20 @@ export abstract class CloudAccountBase extends DurableObject<Env> {
     return this.okAccount();
   }
 
+  sessionDevice(chatId: string): string | undefined {
+    return this.sessions.get(chatId)?.deviceId;
+  }
+
   async setSessionReach(caller: CloudCaller, chatId: string, reach: RunnerReach): Promise<CloudResult<CloudSessionView>> {
     if (caller.deviceId !== undefined) return fail(403, "forbidden", REACH_IS_THE_PERSONS);
     const s = this.session(caller, chatId);
     if ("ok" in s) return s;
     if (s.pendingDelete || s.state === "deleting") return fail(409, "deleting", "That Cloud chat is being deleted.");
     const run = this.reachChanges.then(async (): Promise<CloudResult<CloudSessionView>> => {
+      if (reach === "devices" && this.env.ORG_ROOMS) {
+        const driving = await callOrgRoom(this.env, caller.orgId, room => room.hasDrivers(chatId), { safeToRetry: true });
+        if (driving) return fail(409, "drivers_active", "Remove Driver access before enabling All devices.");
+      }
       const applied = await this.pushReach(s.deviceId, reach, this.sessionUserId(s));
       if (applied === "failed") return fail(503, "unavailable", "Couldn't change what this Cloud chat reaches; try again.");
       if (this.sessions.get(chatId) === s) {
@@ -907,7 +916,7 @@ export abstract class CloudAccountBase extends DurableObject<Env> {
           new Request("https://registry/runner-reach", {
             method: "POST",
             headers: { [AUTH_USER_HEADER]: targetUserId, "content-type": "application/json" },
-            body: JSON.stringify({ device: deviceId, reach })
+            body: JSON.stringify({ device: deviceId, reach, orgId })
           })
         );
         if (!res.ok) throw new Error(`registry ${res.status}`);

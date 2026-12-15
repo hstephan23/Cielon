@@ -18,7 +18,7 @@ import {
 import { callDurableObjectRpc } from "./forward";
 import { json, readJsonBody } from "./http";
 import { apnsSharePayload } from "./push-notify";
-import { isOrgCloudDevice, orgCloudAccountName } from "./cloud/policy";
+import { cloudAccountName, isOrgCloudDevice, orgCloudAccountName } from "./cloud/policy";
 import {
   ID_RE as CATALOG_ID_RE,
   VERSION_RE as CATALOG_VERSION_RE,
@@ -291,6 +291,8 @@ export const callOrgRoom = <R>(
 
 export class OrgRoom extends DurableObject<Env> {
   private purged?: boolean;
+  private readonly promoting = new Set<string>();
+  private readonly isolated = new Map<string, string>();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -561,7 +563,7 @@ export class OrgRoom extends DurableObject<Env> {
       }
     }
     // Preserve the wire fields for older clients without permitting weaker local rules.
-    return { ...out, allowLocalHostDrivers: false, defaultLocalApprovalOwnerOnly: true };
+    return { ...out, defaultLocalApprovalOwnerOnly: true };
   }
 
   private updatePolicies(patch: Partial<OrgPolicies>, updatedBy: string): OrgPolicies {
@@ -631,8 +633,64 @@ export class OrgRoom extends DurableObject<Env> {
     if (share.deleted_at !== null || this.isRevoked(userId)) return null;
     if (share.owner_user_id === userId) return "owner";
     const member = members.find((m) => m.userId === userId);
-    const role = member?.role ?? (share.org_role === "none" ? null : share.org_role);
-    return share.host_kind === "local" && role === "driver" ? "viewer" : role;
+    return member?.role ?? (share.org_role === "none" ? null : share.org_role);
+  }
+
+  // The Cloud account checks this inside its serialized reach-change queue.
+  // Cover the interval between starting isolation and committing the grant.
+  hasDrivers(chatId: string): boolean {
+    const root = this.resolveChildRoot(chatId);
+    if (root && this.hasDirectDrivers(root)) return true;
+    return this.hasDirectDrivers(chatId);
+  }
+
+  private hasDirectDrivers(chatId: string): boolean {
+    if (this.promoting.has(chatId)) return true;
+    const share = this.readShareRow(chatId);
+    return !!share && share.deleted_at === null &&
+      (share.org_role === "driver" || this.readShareMembers(chatId).some(m => m.role === "driver"));
+  }
+
+  private async prepareDriver(
+    share: ShareRow, orgId: string, hostKind: HostKind, deviceId: string, confirmed: boolean
+  ): Promise<Response | undefined> {
+    const { chat_id: chatId, owner_user_id: userId } = share;
+    if (hostKind === "local" && (!confirmed || !this.readPolicies().allowLocalHostDrivers)) {
+      return json({ error: "policy_denied", message: "Local Driver access requires owner confirmation and organization permission." }, 403);
+    }
+    if (this.promoting.has(chatId)) return json({ error: "conflict" }, 409);
+    this.promoting.add(chatId);
+    try {
+      const personal = this.env.CLOUD_ACCOUNTS;
+      const org = this.env.ORG_CLOUD_ACCOUNTS;
+      const personalAccount = personal?.get(personal.idFromName(cloudAccountName(orgId, userId)));
+      const orgAccount = org?.get(org.idFromName(orgCloudAccountName(orgId)));
+      // Never let a client relabel a managed cloud session to bypass isolation.
+      const [personalDevice, orgDevice] = await Promise.all([
+        personalAccount?.sessionDevice(chatId), orgAccount?.sessionDevice(chatId)
+      ]);
+      const actual = orgDevice ?? personalDevice;
+      const actualKind = orgDevice ? "org_cloud" : personalDevice ? "personal_cloud" : "local";
+      if ((orgDevice && personalDevice) || hostKind !== actualKind || (actual && actual !== deviceId)) {
+        return json({ error: "host_mismatch", message: "Refresh the thread before granting Driver access." }, 409);
+      }
+      if (actual) {
+        const account = orgDevice ? orgAccount : personalAccount;
+        const result = await account!.setSessionReach({ orgId, userId }, chatId, "isolated");
+        if (!result.ok || result.value.deviceId !== actual || result.value.reach !== "isolated") {
+          return json({ error: "isolation_failed", message: "Could not isolate this Cloud thread. Try again." }, 503);
+        }
+      }
+      if (this.readShareRow(chatId)?.acl_version !== share.acl_version || this.isRevoked(userId)) {
+        return json({ error: "conflict" }, 409);
+      }
+      if (hostKind === "local" && !this.readPolicies().allowLocalHostDrivers) return json({ error: "policy_denied" }, 403);
+      if (actual) this.isolated.set(chatId, actual);
+    } catch {
+      return json({ error: "unavailable" }, 503);
+    } finally {
+      this.promoting.delete(chatId);
+    }
   }
 
   private async checkThreadOwner(chatId: string, userId: string, orgId: string): Promise<Response | undefined> {
@@ -991,6 +1049,12 @@ export class OrgRoom extends DurableObject<Env> {
     const role = this.resolveRoleForShareRow(share, members, userId);
     if (role === null) {
       return { shareExists: true, revoked: false, access: null };
+    }
+    // Existing cloud grants must pass the same isolation check on first use.
+    if (role === "driver" && !share.frozen && share.host_kind !== "local" &&
+        this.isolated.get(share.chat_id) !== share.host_device_id) {
+      const denied = await this.prepareDriver(share, orgId, share.host_kind, share.host_device_id, false);
+      if (denied) return { shareExists: true, revoked: false, access: null };
     }
     return {
       shareExists: true,
@@ -1458,8 +1522,8 @@ export class OrgRoom extends DurableObject<Env> {
       const raw = await readJsonBody(request, 16 * 1024);
       const patch = parseOrgPolicyPatch(raw);
       if (!patch) return json({ error: "invalid" }, 400);
-      if (patch.allowLocalHostDrivers === true || patch.defaultLocalApprovalOwnerOnly === false) {
-        return json({ error: "policy_denied", message: "Local threads are viewer-only." }, 403);
+      if (patch.defaultLocalApprovalOwnerOnly === false) {
+        return json({ error: "policy_denied", message: "Local approvals are owner-only." }, 403);
       }
       const policies = this.updatePolicies(patch, userId);
       this.broadcast({ type: "policy_update", policies });
@@ -1471,16 +1535,34 @@ export class OrgRoom extends DurableObject<Env> {
       if (patch.allowLocalHostDrivers === false) {
         const localShares = this.ctx.storage.sql
           .exec(
-            "SELECT * FROM shares WHERE deleted_at IS NULL AND host_kind = 'local' AND host_device_id != ''"
+            "SELECT * FROM shares WHERE deleted_at IS NULL AND host_kind = 'local'"
           )
           .toArray() as unknown as ShareRow[];
+        const syncs: Promise<void>[] = [];
         for (const s of localShares) {
+          const members = this.readShareMembers(s.chat_id);
+          if (s.org_role === "driver" || members.some(m => m.role === "driver")) {
+            const before = this.snapshotSocketRoles(s, members);
+            const version = this.nextAclVersionFor(s.chat_id, s);
+            this.ctx.storage.sql.exec("UPDATE share_members SET role = 'viewer' WHERE chat_id = ? AND role = 'driver'", s.chat_id);
+            this.ctx.storage.sql.exec(
+              "UPDATE shares SET org_role = CASE WHEN org_role = 'driver' THEN 'viewer' ELSE org_role END, acl_version = ? WHERE chat_id = ?",
+              version, s.chat_id
+            );
+            this.recordMaxAclVersion(s.chat_id, version);
+            const saved = this.readShareRow(s.chat_id)!;
+            const updated = this.readShareMembers(s.chat_id);
+            this.broadcastShareDelta(s.chat_id, orgId, before, saved, updated);
+            syncs.push(this.pushChatAclSync([s.chat_id, ...this.listChildIdsForRoot(s.chat_id)], orgId, this.syncPayloadForShare(saved, updated)));
+          }
+          if (!s.host_device_id) continue;
           revocations.push({
             deviceId: s.host_device_id,
             ownerUserId: s.owner_user_id,
             body: { chatId: s.root_chat_id, excludeUserIds: [s.owner_user_id] }
           });
         }
+        await Promise.all(syncs);
       }
       if (patch.allowWholeOrgShare === false) {
         const orgShares = this.ctx.storage.sql
@@ -2038,8 +2120,8 @@ export class OrgRoom extends DurableObject<Env> {
     if (!hostDeviceId.startsWith("cloud-") && !isOrgCloudDevice(hostDeviceId)) {
       hostKind = "local";
     }
-    if (activeExisting?.host_kind === "local" && activeExisting.host_device_id && hostKind !== "local") {
-      return json({ error: "policy_denied", message: "Fork the local thread to a cloud host before granting Driver access." }, 403);
+    if (activeExisting?.host_device_id && (activeExisting.host_kind === "local") !== (hostKind === "local")) {
+      return json({ error: "policy_denied", message: "A shared thread cannot switch between local and cloud hosts." }, 403);
     }
     if (!activeExisting) {
       const denied = await this.checkThreadOwner(chatId, userId, orgId);
@@ -2163,11 +2245,10 @@ export class OrgRoom extends DurableObject<Env> {
     const effectiveMemberRoles = validatedMembers ?? existingMembers;
     if (
       hostKind === "local" &&
-      (orgRole === "driver" || effectiveMemberRoles.some((m) => m.role === "driver") ||
-        raw.localTerminalOptIn === true || raw.localWriteOptIn === true || raw.ownerOnlyApprovals === false)
+      (raw.localTerminalOptIn === true || raw.localWriteOptIn === true || raw.ownerOnlyApprovals === false)
     ) {
       return json(
-        { error: "policy_denied", message: "Local threads are viewer-only. Use Team Notes to suggest work." },
+        { error: "policy_denied", message: "Local sharing cannot grant terminal, file or approval access." },
         403
       );
     }
@@ -2178,6 +2259,16 @@ export class OrgRoom extends DurableObject<Env> {
       validatedMembers?.some((m) => m.role === "driver" && !invited.has(m.userId))
     ) {
       return json({ error: "viewer_first", message: "Share as Viewer before promoting to Driver." }, 403);
+    }
+
+    const existingDrivers = new Set(existingMembers.filter(m => m.role === "driver").map(m => m.userId));
+    const grantingDriver = (orgRole === "driver" && activeExisting?.org_role !== "driver") ||
+      effectiveMemberRoles.some(m => m.role === "driver" && !existingDrivers.has(m.userId));
+    const hasDriver = orgRole === "driver" || effectiveMemberRoles.some(m => m.role === "driver");
+    if (activeExisting && hasDriver && (grantingDriver || hostDeviceId !== activeExisting.host_device_id)) {
+      const denied = await this.prepareDriver(activeExisting, orgId, hostKind, hostDeviceId, raw.confirmLocalDriver === true);
+      if (denied) return denied;
+      if (orgRole !== "none" && !this.readPolicies().allowWholeOrgShare) return json({ error: "policy_denied" }, 403);
     }
 
     const beforeRoles = this.snapshotSocketRoles(activeExisting, existingMembers);
@@ -2275,6 +2366,7 @@ export class OrgRoom extends DurableObject<Env> {
 
     const saved = this.readShareRow(chatId)!;
     const savedMembers = this.readShareMembers(chatId);
+    if (!this.hasDirectDrivers(chatId)) this.isolated.delete(chatId);
 
     this.broadcastShareDelta(chatId, orgId, beforeRoles, saved, savedMembers);
     for (const note of createdNotifications) {
@@ -2415,6 +2507,7 @@ export class OrgRoom extends DurableObject<Env> {
     });
 
     const updated = this.readShareRow(chatId)!;
+    this.isolated.delete(chatId);
     this.broadcastShareDelta(chatId, orgId, beforeRoles, updated, []);
     const childIds = this.listChildIdsForRoot(chatId);
     const targets = [chatId, ...childIds];
@@ -2469,15 +2562,13 @@ export class OrgRoom extends DurableObject<Env> {
       return featureDisabledResponse("driving");
     }
 
-    if (share.host_kind === "local" && role === "driver") {
-      return json(
-        { error: "policy_denied", message: "Local threads are viewer-only. Use Team Notes to suggest work." },
-        403
-      );
-    }
-
     if (role === "driver" && !alreadyMember) {
       return json({ error: "viewer_first", message: "Share as Viewer before promoting to Driver." }, 403);
+    }
+
+    if (role === "driver") {
+      const denied = await this.prepareDriver(share, orgId, share.host_kind, share.host_device_id, raw.confirmLocalDriver === true);
+      if (denied) return denied;
     }
 
     const beforeRoles = this.snapshotSocketRoles(share, existingMembers);
@@ -2530,6 +2621,7 @@ export class OrgRoom extends DurableObject<Env> {
 
     const saved = this.readShareRow(chatId)!;
     const savedMembers = this.readShareMembers(chatId);
+    if (!this.hasDirectDrivers(chatId)) this.isolated.delete(chatId);
 
     this.broadcastShareDelta(chatId, orgId, beforeRoles, saved, savedMembers);
     if (notification) {
@@ -2584,6 +2676,7 @@ export class OrgRoom extends DurableObject<Env> {
 
     const saved = this.readShareRow(chatId)!;
     const savedMembers = this.readShareMembers(chatId);
+    if (!this.hasDirectDrivers(chatId)) this.isolated.delete(chatId);
 
     this.broadcastShareDelta(chatId, orgId, beforeRoles, saved, savedMembers);
 

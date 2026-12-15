@@ -285,7 +285,7 @@ export class RegistryRoom implements DurableObject {
     return { ok: true, epoch: this.runnerEpoch(device) };
   }
 
-  private async setRunnerReach(userId: string, device: string, reach: RunnerReach): Promise<number> {
+  private async setRunnerReach(userId: string, device: string, reach: RunnerReach, orgId?: string): Promise<number> {
     if (this.runnerReach(device) !== reach) {
       if (reach === "isolated") {
         this.setMeta(runnerReachKey(device), reach);
@@ -311,7 +311,7 @@ export class RegistryRoom implements DurableObject {
         MAX_DROPS_PER_CALL
       )
     ].map((raw) => raw.room);
-    const results = await Promise.allSettled(rooms.map((room) => this.dropRunner(userId, room, drop)));
+    const results = await Promise.allSettled(rooms.map((room) => this.dropRunner(userId, room, drop, orgId)));
     rooms.forEach((room, i) => {
       if (results[i]?.status === "fulfilled") this.sql.exec("DELETE FROM runner_rooms WHERE device = ? AND room = ?", device, room);
       else console.warn("registry: closing a runner out of a room failed", room, String((results[i] as PromiseRejectedResult).reason));
@@ -319,18 +319,22 @@ export class RegistryRoom implements DurableObject {
     return [...this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM runner_rooms WHERE device = ?", device)][0]?.n ?? 0;
   }
 
-  private async dropRunner(userId: string, room: string, drop: RunnerDrop): Promise<void> {
+  private async dropRunner(userId: string, room: string, drop: RunnerDrop, orgId?: string): Promise<void> {
     const [kind, id] = [room.slice(0, room.indexOf(":")), room.slice(room.indexOf(":") + 1)];
     const ns = kind === "chat" ? this.env.CHAT_ROOMS : this.env.DEVICE_ROOMS;
-    const stub = ns.get(ns.idFromName(kind === "chat" ? `chat2/${id}` : `d2/${id}`));
-    const reply = await stub.fetch(
-      new Request(`https://room${RUNNER_DROP_PATH}`, {
-        method: "POST",
-        headers: { [AUTH_USER_HEADER]: userId, "content-type": "application/json" },
-        body: JSON.stringify(drop)
-      })
-    );
-    if (!reply.ok) throw new Error(`room ${reply.status}`);
+    // A paired client may have reached the host through either room generation.
+    const names = kind === "chat" ? [`chat2/${id}`] : [`d2/${id}`, ...(orgId ? [`d3/${orgId}/${id}`] : [])];
+    await Promise.all(names.map(async name => {
+      const stub = ns.get(ns.idFromName(name));
+      const reply = await stub.fetch(
+        new Request(`https://room${RUNNER_DROP_PATH}`, {
+          method: "POST",
+          headers: { [AUTH_USER_HEADER]: userId, "content-type": "application/json" },
+          body: JSON.stringify(drop)
+        })
+      );
+      if (!reply.ok) throw new Error(`room ${reply.status}`);
+    }));
   }
 
   private forgetRunner(device: string): void {
@@ -535,10 +539,11 @@ export class RegistryRoom implements DurableObject {
     }
 
     if (url.pathname === "/runner-reach" && request.method === "POST") {
-      const body = (await request.json().catch(() => null)) as { device?: unknown; reach?: unknown } | null;
+      const body = (await request.json().catch(() => null)) as { device?: unknown; reach?: unknown; orgId?: unknown } | null;
       const device = typeof body?.device === "string" ? body.device : "";
       if (!ID_RE.test(device) || !isRunnerReach(body?.reach)) return json({ error: "bad_request" }, 400);
-      return json({ pending: await this.setRunnerReach(userId, device, body.reach) });
+      const orgId = typeof body.orgId === "string" && ID_RE.test(body.orgId) ? body.orgId : undefined;
+      return json({ pending: await this.setRunnerReach(userId, device, body.reach, orgId) });
     }
     if (url.pathname === "/runner-forget" && request.method === "POST") {
       const body = (await request.json().catch(() => null)) as { device?: unknown } | null;

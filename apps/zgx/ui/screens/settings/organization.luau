@@ -26,6 +26,11 @@ search.index(M.ID, ui.t("settings.organization.title"), ui.t("settings.organizat
 	},
 	{
 		key = "policies",
+		title = ui.t("settings.organization.allow_local_host_drivers.label"),
+		section = ui.t("settings.organization.policies_section"),
+	},
+	{
+		key = "policies",
 		title = ui.t("settings.organization.allow_local_vault_leases.label"),
 		section = ui.t("settings.organization.policies_section"),
 	},
@@ -55,6 +60,7 @@ local org_name = ui.state("settings_organization_name", "")
 local org_touched = ui.state("settings_organization_touched", false)
 
 local allow_whole_org_share = ui.state("settings_policy_whole_org_share", true)
+local allow_local_host_drivers = ui.state("settings_policy_local_host_drivers", true)
 local allow_local_vault_leases = ui.state("settings_policy_local_vault_leases", false)
 local org_cloud_enabled = ui.state("settings_policy_org_cloud_enabled", false)
 local org_cloud_cap_draft = ui.state("settings_policy_org_cloud_cap_draft", "")
@@ -88,6 +94,7 @@ ui.effect(function()
 	if p then
 		ui.batch(function()
 			allow_whole_org_share:set(p.allowWholeOrgShare == true)
+			allow_local_host_drivers:set(p.allowLocalHostDrivers == true)
 			allow_local_vault_leases:set(p.allowLocalVaultLeases == true)
 			org_cloud_enabled:set(p.orgCloudEnabled == true)
 			local cap = p.orgCloudMemberMonthlyCreditCap
@@ -184,6 +191,12 @@ local function policies_body(key: string): Node
 				ui.t("settings.organization.allow_whole_org_share.description"),
 				allow_whole_org_share,
 				"allowWholeOrgShare"
+			),
+			policy_row(
+				ui.t("settings.organization.allow_local_host_drivers.label"),
+				ui.t("settings.organization.allow_local_host_drivers.description"),
+				allow_local_host_drivers,
+				"allowLocalHostDrivers"
 			),
 			policy_row(
 				ui.t("settings.organization.allow_local_vault_leases.label"),

@@ -278,7 +278,7 @@ function M.is_read_only(chat_id: string?): boolean
 	if not share then
 		return false
 	end
-	return share.frozen == true or share.role == "viewer" or (share.host_kind == "local" and share.role ~= "owner")
+	return share.frozen == true or share.role == "viewer"
 end
 
 function M.presence_for(chat_id: string?): { PresenceMember }
@@ -455,10 +455,11 @@ function M.unshare(chat_id: string): any
 	return ui.call("multiplayer.unshare", { chat_id = chat_id })
 end
 
-function M.add_member(chat_id: string, user_id: string, role: MemberRole): any
+function M.add_member(chat_id: string, user_id: string, role: MemberRole, confirm_local_driver: boolean?): any
 	return ui.call("multiplayer.add_member", {
 		chat_id = chat_id,
 		user_id = user_id,
+		confirm_local_driver = confirm_local_driver == true,
 		role = role,
 	})
 end

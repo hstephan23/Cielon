@@ -4591,11 +4591,15 @@
       "org_driver_desc": "Anyone in the organization can send turns",
       "people_heading": "Specific people",
       "invite_viewer": "Invite as Viewer",
-      "local_hint": "Local · Only you can run the agent. Teammates can read and suggest work in Team Notes. Your connected AI account covers usage.",
+      "local_hint": "Local · Invite Viewers first. Drivers can send prompts to the agent on your computer using your AI account.",
+      "local_warning": "Give {name} Driver access? Their prompts can make the agent read or change files and run commands on your computer using your AI account. Some actions may run automatically. Only you can answer approval requests.",
+      "confirm_driver": "Enable Driver access",
+      "whole_org": "your whole organization",
+      "local_usage": "Local · Your prompts run on the owner’s computer using their AI account.",
       "org_usage": "Org Cloud · Your turns use organization credits and count toward the creator’s limit.",
       "personal_usage": "Personal Cloud · Your turns use the creator’s Cloud credits and connected AI account.",
-      "personal_hint": "Personal Cloud · Viewers can comment. Driver turns use the creator’s Cloud credits and connected AI account.",
-      "org_hint": "Org Cloud · Viewers can comment. Driver turns use organization credits and count toward the thread creator’s limit.",
+      "personal_hint": "Personal Cloud · Adding a Driver isolates this thread from your other devices. Their turns use your Cloud credits and connected AI account.",
+      "org_hint": "Org Cloud · Adding a Driver isolates this thread from your other devices. Turns use organization credits and count toward the creator’s limit.",
       "make_viewer": "Viewer",
       "make_driver": "Driver",
       "remove_member": "Remove member",
@@ -4610,7 +4614,7 @@
       "local_drivers_disabled": "Local-host drivers are disabled by organization policy"
     },
     "readonly": {
-      "local_banner": "View only on this local thread. Suggest work in Team Notes for the owner to review.",
+      "local_banner": "Viewing a local thread. Post a Team Note or ask the owner for Driver access.",
       "viewer_banner": "Viewing read-only — post a Team Note or wait for Driver access",
       "frozen_banner": "This session is frozen — reading history and Team Notes only"
     },

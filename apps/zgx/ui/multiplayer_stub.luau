@@ -184,7 +184,7 @@ local function check_policy(host_kind: string, org_role: string?, adding_driver:
 	if org_role and org_role ~= "none" and not whole_org then
 		return "policy_denied"
 	end
-	if host_kind == "local" and (org_role == "driver" or adding_driver == true) then
+	if host_kind == "local" and policies and policies.allowLocalHostDrivers == false and (org_role == "driver" or adding_driver == true) then
 		return "policy_denied"
 	end
 	return nil
@@ -214,6 +214,9 @@ mp.update_share = function(params: { [string]: any }): any
 				adding_driver = true
 			end
 		end
+	end
+	if host_kind == "local" and org_role == "driver" and not params.confirm_local_driver then
+		return maybe_hold(function() return nil end, "policy_denied")
 	end
 	local denied = check_policy(host_kind, org_role, adding_driver)
 	if denied then
@@ -290,11 +293,14 @@ mp.unshare = function(chat_id: string): any
 	end)
 end
 
-mp.add_member = function(chat_id: string, user_id: string, role: multiplayer.MemberRole): any
+mp.add_member = function(chat_id: string, user_id: string, role: multiplayer.MemberRole, confirmed: boolean?): any
 	log(`multiplayer.add_member:{chat_id}:{user_id}:{role}`)
 	local prev = shares_map:peek()[chat_id]
 	if not prev then
 		return maybe_hold(function() return nil end, "not_found")
+	end
+	if prev.host_kind == "local" and role == "driver" and not confirmed then
+		return maybe_hold(function() return nil end, "policy_denied")
 	end
 	local denied = check_policy(prev.host_kind, nil, role == "driver")
 	if denied then
@@ -754,6 +760,19 @@ local function owned_share(cloud: boolean): multiplayer.ShareSummary
 		members = {},
 	}
 end
+
+ui.command {
+	id = "multiplayer_stub.seed_local_driver",
+	title = "Seed a local thread where Ada is a Driver",
+	run = function()
+		local s = owned_share(false)
+		s.owner_user_id = "user_grace"
+		s.host_device_id = "grace-mbp"
+		s.role = "driver"
+		s.members = { { user_id = "user_ada", role = "driver", invited_by = "user_grace" } }
+		upsert_share(s)
+	end,
+}
 
 ui.command {
 	id = "multiplayer_stub.seed_owned_local_share",

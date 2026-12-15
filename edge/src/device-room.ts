@@ -49,6 +49,7 @@ interface SocketState {
   callerDevice?: string;
   peerUserId?: string;
   peerGrant?: SharedPeerGrant;
+  driverAccessChecked?: boolean;
   runner?: RunnerDrop;
   joinedAt?: number;
   nudgeAck?: boolean;
@@ -123,11 +124,12 @@ export class DeviceRoom implements DurableObject {
     );
     ensureNudges(ctx.storage.sql);
     this.blobs = createBlobStore(ctx.storage.sql);
-    // Retire both directions of legacy local connections on resume, even if
-    // the peer never sends another frame (for example, a terminal stream).
+    // Recheck grants issued before cloud isolation, including passive streams.
     for (const ws of ctx.getWebSockets()) {
       const peer = ws.deserializeAttachment() as SocketState | null;
-      if (peer?.peerGrant?.hostKind === "local") ws.close(4403, "local_viewer_only");
+      if (peer?.peerGrant && (!peer.driverAccessChecked || peer.peerGrant.hostKind === "local")) {
+        ws.close(4403, "Recheck Driver access");
+      }
     }
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
   }
@@ -507,7 +509,7 @@ export class DeviceRoom implements DurableObject {
         connId,
         socketId,
         ...(callerDevice ? { callerDevice } : {}),
-        ...(peerGrant ? { peerUserId: peerGrant.userId, peerGrant } : {}),
+        ...(peerGrant ? { peerUserId: peerGrant.userId, peerGrant, driverAccessChecked: true } : {}),
         ...(runner ? { runner } : {}),
         joinedAt: Date.now(),
         nudgeAck: role === "host" && url.searchParams.get("nudgeAck") === "1"
@@ -880,8 +882,8 @@ export class DeviceRoom implements DurableObject {
       return;
     }
     if (state.role === "client") {
-      if (state.peerGrant?.hostKind === "local") {
-        ws.close(4403, "local_viewer_only");
+      if (state.peerGrant && (!state.driverAccessChecked || state.peerGrant.hostKind === "local")) {
+        ws.close(4403, "Recheck Driver access");
         return;
       }
       if (state.peerGrant) {

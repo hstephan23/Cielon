@@ -425,6 +425,7 @@ describe("Milestone 4: Org Cloud, Billing & Caps", () => {
     })).status).toBe(200);
     expect((await wake()).status).toBe(403);
     expect((await api("POST", `${share}/members`, bobTok, { userId: alice, role: "driver" })).status).toBe(200);
+    expect((await api("POST", `${sessions}/${chatBob}/reach`, bobTok, { reach: "devices" })).status).toBe(409);
     // Alice is capped but Bob has credits. Only his cap applies to his thread.
     expect((await wake()).status).toBe(200);
 

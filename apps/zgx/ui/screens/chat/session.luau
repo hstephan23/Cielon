@@ -230,7 +230,8 @@ local function Session(id: Id?): Node
 						px = "$space.4",
 						pt = "$space.2",
 						ui.text {
-							if host == "org_cloud" then locale.t("multiplayer.share.org_usage")
+							if host == "local" then locale.t("multiplayer.share.local_usage")
+								elseif host == "org_cloud" then locale.t("multiplayer.share.org_usage")
 								else locale.t("multiplayer.share.personal_usage"),
 							w_full = true,
 							text_size = "$font.size.sm",

@@ -1,3 +1,4 @@
+import { seedDriverHost } from "./cloud-helpers";
 import { env, runDurableObjectAlarm, SELF } from "cloudflare:test";
 import { expect, it, describe } from "vitest";
 import { decodeDeviceFrame } from "../../src/device-room";
@@ -219,6 +220,7 @@ describe("paired-device routing matrix and org-scoped wakes", () => {
       headers: { authorization: `Bearer ${alice}@${orgId}`, "content-type": "application/json" },
       body: JSON.stringify({ members: [{ userId: bob }] })
     })).status).toBe(200);
+    await seedDriverHost(orgId, alice, shareChat, devA);
     const sharePut = await SELF.fetch(`https://edge.test/org/${orgId}/shares/${shareChat}`, {
       method: "PUT",
       headers: { authorization: `Bearer ${alice}@${orgId}`, "content-type": "application/json" },

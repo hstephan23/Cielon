@@ -1,3 +1,4 @@
+import { seedDriverHost } from "./cloud-helpers";
 import { SELF, env, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import {
@@ -259,7 +260,7 @@ const dec = new TextDecoder();
 const rowPayload = (obj: Record<string, unknown>) => enc.encode(JSON.stringify(obj));
 
 describe("Multiplayer Session Core (Milestone 2)", () => {
-  it("keeps local shares conversation-only even for old clients requesting opt-ins", async () => {
+  it("requires confirmation to send local prompts and never grants device access", async () => {
     const org = newId("org");
     const owner = newUserId("owner");
     const guest = newUserId("guest");
@@ -281,16 +282,26 @@ describe("Multiplayer Session Core (Milestone 2)", () => {
       expect((await api("PUT", path, tok, body)).status).toBe(403);
     }
     expect((await api("POST", path + "/members", tok, driver)).status).toBe(403);
-    expect((await api("PATCH", `/org/${org}/policies`, tok, { allowLocalHostDrivers: true })).status).toBe(403);
+    expect((await api("PATCH", `/org/${org}/policies`, tok, { defaultLocalApprovalOwnerOnly: false })).status).toBe(403);
     expect(await (await api("GET", path, peer)).json()).toMatchObject({
       share: { role: "viewer", localWriteOptIn: false, localTerminalOptIn: false, ownerOnlyApprovals: true }
     });
     expect((await api("POST", `/chat2/${chat}/comments`, peer, { body: "Please run tests" })).status).toBe(200);
     expect((await api("POST", `/chat2/${chat}/command-authors`, peer, { commandId: "x" })).status).toBe(403);
     expect((await api("POST", `/chat2/${chat}/rows`, peer, {})).status).toBe(403);
+    const confirmed = { ...driver, confirmLocalDriver: true };
+    expect((await api("POST", path + "/members", peer, confirmed)).status).toBe(403);
+    expect((await api("POST", path + "/members", tok, confirmed)).status).toBe(200);
+    expect(await (await api("GET", path, peer)).json()).toMatchObject({
+      share: { role: "driver", localWriteOptIn: false, localTerminalOptIn: false, ownerOnlyApprovals: true }
+    });
+    expect((await api("POST", `/chat2/${chat}/command-authors`, peer, { commandId: "prompt1" })).status).toBe(200);
     for (const route of [`/org/${org}/device/mac-1/ws?role=client&chatId=${chat}`, `/preview/chat/${chat}/ws`]) {
       expect((await api("GET", route, peer, undefined, { upgrade: "websocket" })).status).toBe(403);
     }
+    expect((await api("PATCH", `/org/${org}/policies`, tok, { allowLocalHostDrivers: false })).status).toBe(200);
+    expect((await api("POST", `/chat2/${chat}/command-authors`, peer, { commandId: "prompt2" })).status).toBe(403);
+    expect((await api("POST", path + "/members", tok, confirmed)).status).toBe(403);
   });
 
   it("requires a separate owner promotion and keeps explicit viewers limited across org role changes", async () => {
@@ -302,6 +313,7 @@ describe("Multiplayer Session Core (Milestone 2)", () => {
     const peer = bearerOf(admin, orgId);
     const chat = newId("chat");
     const path = `/org/${orgId}/shares/${chat}`;
+    await seedDriverHost(orgId, owner, chat, "org-cloud-test");
     const member = { userId: admin, role: "driver" };
     for (const body of [{ orgRole: "driver" }, { members: [member] }]) {
       const denied = await api("PUT", path, tok, { hostKind: "org_cloud", hostDeviceId: "org-cloud-test", ...body });
@@ -538,6 +550,7 @@ describe("Multiplayer Session Core (Milestone 2)", () => {
 
     const personalChat = newId("pcloud");
     expect((await api("PUT", `/org/${orgId}/shares/${personalChat}`, ownerTok, { members: [{ userId: driverId }] })).status).toBe(200);
+    await seedDriverHost(orgId, ownerId, personalChat, "cloud-personal-1");
     const okPersonalCloudDriver = await api("PUT", `/org/${orgId}/shares/${personalChat}`, ownerTok, {
       hostKind: "personal_cloud",
       hostDeviceId: "cloud-personal-1",
@@ -639,8 +652,8 @@ describe("Multiplayer Session Core (Milestone 2)", () => {
     expect(
       (
         await api("PUT", `/org/${orgId}/shares/${chatId}`, ownerTok, {
-          hostKind: "personal_cloud",
-          hostDeviceId: "cloud-1",
+          hostKind: "local", confirmLocalDriver: true,
+          hostDeviceId: "1",
           orgRole: "none",
           members: [
             { userId: driverId, role: "driver" },
@@ -837,8 +850,8 @@ describe("Multiplayer Session Core (Milestone 2)", () => {
     expect(
       (
         await api("PUT", `/org/${orgId}/shares/${chatId}`, ownerTok, {
-          hostKind: "personal_cloud",
-          hostDeviceId: "cloud-mac-host",
+          hostKind: "local", confirmLocalDriver: true,
+          hostDeviceId: "mac-host",
           members: [
             { userId: driverId, role: "driver" },
             { userId: viewerId, role: "viewer" }
@@ -1057,8 +1070,8 @@ describe("Multiplayer Session Core (Milestone 2)", () => {
     expect(
       (
         await api("PUT", `/org/${orgId}/shares/${chatId}`, ownerTok, {
-          hostKind: "personal_cloud",
-          hostDeviceId: "cloud-mac-1",
+          hostKind: "local", confirmLocalDriver: true,
+          hostDeviceId: "mac-1",
           members: [
             { userId: driverId, role: "driver" },
             { userId: viewerId, role: "viewer" }
@@ -1358,6 +1371,7 @@ describe("Multiplayer Session Core (Milestone 2)", () => {
 
     // 2. Victim owns an org_cloud share (peer is driver) -> must remain unfrozen on revocation.
     const victimOrgCloudChat = newId("vorgcloud");
+    await seedDriverHost(orgId, victimId, victimOrgCloudChat, "org-cloud-1");
     expect((await api("PUT", `/org/${orgId}/shares/${victimOrgCloudChat}`, victimTok, { members: [{ userId: peerId }] })).status).toBe(200);
     expect(
       (
@@ -1373,6 +1387,7 @@ describe("Multiplayer Session Core (Milestone 2)", () => {
     const peerDirectChat = newId("pdirect");
     const peerChildChat = newId("pchild");
     const wholeOrgChat = newId("wholeorg");
+    await seedDriverHost(orgId, peerId, peerDirectChat, "cloud-peer");
     expect((await api("PUT", `/org/${orgId}/shares/${peerDirectChat}`, peerTok, { members: [{ userId: victimId }] })).status).toBe(200);
     expect(
       (
@@ -1723,8 +1738,8 @@ describe("Wave 1 hardening: blob continuity lifecycle, hostKind, and monotonic a
 
     expect((await api("PUT", `/org/${orgId}/shares/${chatId}`, ownerTok, { members: [{ userId: driverId }] })).status).toBe(200);
     const createShare = await api("PUT", `/org/${orgId}/shares/${chatId}`, ownerTok, {
-      hostKind: "personal_cloud",
-      hostDeviceId: "cloud-dev-owner",
+      hostKind: "local", confirmLocalDriver: true,
+      hostDeviceId: "dev-owner",
       members: [
         { userId: driverId, role: "driver" },
         { userId: viewerId, role: "viewer" }

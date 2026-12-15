@@ -1419,6 +1419,7 @@ fn build_update_share_params(args: &Value, cached: Option<&ShareSummary>) -> Res
     }
 
     let opt_bools = [
+        ("confirm_local_driver", "confirmLocalDriver", None),
         ("local_terminal_opt_in", "localTerminalOptIn", cached.map(|s| s.local_terminal_opt_in)),
         ("local_write_opt_in", "localWriteOptIn", cached.map(|s| s.local_write_opt_in)),
         ("owner_only_approvals", "ownerOnlyApprovals", cached.map(|s| s.owner_only_approvals)),
@@ -1630,6 +1631,7 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         let chat_id = str_field(&args, "chat_id", "chatId");
         let user_id = str_field(&args, "user_id", "userId");
         let role = str_field(&args, "role", "role").unwrap_or_else(default_role);
+        let confirmed = bool_field(&args, "confirm_local_driver", "confirmLocalDriver").unwrap_or(false);
         let req_epoch = m.epoch.get();
         let req_org = engine::get().active_org();
         async move {
@@ -1638,7 +1640,7 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
                 return Err("invalid".to_string());
             };
             let answer = engine::get()
-                .call("AddChatShareMember", json!({ "chatId": chat_id, "userId": user_id, "role": role }))
+                .call("AddChatShareMember", json!({ "chatId": chat_id, "userId": user_id, "role": role, "confirmLocalDriver": confirmed }))
                 .await;
             let current_org = engine::get().active_org();
             m.check_scope(req_epoch, &req_org, current_org.as_deref(), None)?;

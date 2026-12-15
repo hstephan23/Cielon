@@ -307,7 +307,7 @@ impl EngineRpc {
             return Err(denied("read-only shared viewer cannot call host RPCs"));
         }
 
-        // Local peers collaborate through Team Notes, never the device RPC channel.
+        // Local Drivers submit messages through ChatRoom, never the device RPC channel.
         // Check the actual host as well as the grant, including on resumed connections.
         if !zeron_proto::is_cloud_device(self.doc_host.device_id(), "")
             || !matches!(
@@ -315,7 +315,7 @@ impl EngineRpc {
                 SessionHostKind::PersonalCloud | SessionHostKind::OrgCloud
             )
         {
-            return Err(denied("local threads are viewer-only"));
+            return Err(denied("local sharing does not grant device access"));
         }
 
         match method {

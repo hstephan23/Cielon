@@ -1,3 +1,4 @@
+import { seedDriverHost } from "./cloud-helpers";
 import { SELF, env, runInDurableObject } from "cloudflare:test";
 import { exportPKCS8, generateKeyPair } from "jose";
 import { describe, expect, it } from "vitest";
@@ -325,8 +326,8 @@ describe("Milestone 3 — Live Co-Driving, Tiered Host Boundaries & Session Prev
     expect(
       (
         await api("PUT", `/org/${orgId}/shares/${chatId}`, ownerTok, {
-          hostKind: "personal_cloud",
-          hostDeviceId: "cloud-host-mac-1",
+          hostKind: "local", confirmLocalDriver: true,
+          hostDeviceId: "host-mac-1",
           members: [
             { userId: driverId, role: "driver" },
             { userId: viewerId, role: "viewer" }
@@ -466,6 +467,7 @@ describe("Milestone 3 — Live Co-Driving, Tiered Host Boundaries & Session Prev
     const personalChat = newId("personalchat");
     const childChat = newId("childchat");
 
+    await seedDriverHost(orgId, ownerId, personalChat, personalDevice);
     expect((await api("PUT", `/org/${orgId}/shares/${personalChat}`, ownerTok, { members: [{ userId: driverId }] })).status).toBe(200);
     expect(
       (
@@ -676,6 +678,7 @@ describe("Milestone 3 — Live Co-Driving, Tiered Host Boundaries & Session Prev
     // Org Cloud share grants allowFileWrite: true & allowTerminal: true by default.
     const orgCloudDevice = "org-cloud-" + newId("machine");
     const orgCloudChat = newId("orgcloudchat");
+    await seedDriverHost(orgId, ownerId, orgCloudChat, orgCloudDevice);
     expect((await api("PUT", `/org/${orgId}/shares/${orgCloudChat}`, ownerTok, { hostKind: "org_cloud", hostDeviceId: orgCloudDevice, members: [{ userId: driverId }] })).status).toBe(200);
     expect(
       (
@@ -746,6 +749,7 @@ describe("Milestone 3 — Live Co-Driving, Tiered Host Boundaries & Session Prev
     const outsiderTok = bearerOf(outsiderId, orgId);
 
     const chatId = newId("prevchat");
+    await seedDriverHost(orgId, ownerId, chatId, "cloud-prev-host-1");
     const otherChatId = newId("otherchat");
     expect((await api("PUT", `/org/${orgId}/shares/${chatId}`, ownerTok, { members: [{ userId: driverId }] })).status).toBe(200);
     expect(

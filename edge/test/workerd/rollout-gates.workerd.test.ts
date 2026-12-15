@@ -299,14 +299,14 @@ describe("staged rollout feature flags and non-destructive enforcement", () => {
     const driverTok = `${driver}@${orgId}`;
     const viewerTok = `${viewer}@${orgId}`;
     const chatId = newId("chat_drv");
-    const hostDev = `cloud-${crypto.randomUUID().slice(0, 8)}`;
+    const hostDev = `mac-${crypto.randomUUID().slice(0, 8)}`;
 
     // Seed driver share while enabled, and keep an open driver WS across toggle off.
     expect((await callWithEnv({}, "PUT", `/org/${orgId}/shares/${chatId}`, ownerTok, { members: [{ userId: driver }] })).status).toBe(200);
     expect(
       (
         await callWithEnv({}, "PUT", `/org/${orgId}/shares/${chatId}`, ownerTok, {
-          hostKind: "personal_cloud",
+          hostKind: "local", confirmLocalDriver: true,
           hostDeviceId: hostDev,
           members: [
             { userId: driver, role: "driver" },

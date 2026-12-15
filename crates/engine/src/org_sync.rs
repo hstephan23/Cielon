@@ -1119,6 +1119,7 @@ impl OrgSync {
         chat_id: &str,
         user_id: &str,
         role: ShareRole,
+        confirm_local_driver: bool,
     ) -> Result<ShareSummary, EngineError> {
         #[derive(serde::Deserialize)]
         struct Resp {
@@ -1130,7 +1131,7 @@ impl OrgSync {
             .http_send(
                 reqwest::Method::POST,
                 &path,
-                Some(serde_json::json!({ "userId": user_id, "role": role })),
+                Some(serde_json::json!({ "userId": user_id, "role": role, "confirmLocalDriver": confirm_local_driver })),
             )
             .await?;
         if !res.status().is_success() {
@@ -2356,7 +2357,7 @@ mod tests {
             "Shared One"
         );
         let with_member = org_sync
-            .add_member("chat-new", "u-driver", ShareRole::Driver)
+            .add_member("chat-new", "u-driver", ShareRole::Driver, true)
             .await
             .unwrap();
         assert_eq!(with_member.members.len(), 1);
