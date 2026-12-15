@@ -885,6 +885,26 @@ struct Lease {
 }
 
 impl Open {
+    // Team messages are transcript entries, but they don't start a new agent turn.
+    fn last_turn_index(&self) -> Option<usize> {
+        self.entries.iter().rposition(|e| e["humanOnly"].as_bool() != Some(true))
+    }
+
+    fn last_turn_entry(&self) -> Option<&Entry> {
+        self.entries.get(self.last_turn_index()?)
+    }
+
+    fn whole_from(&self) -> usize {
+        let start = self.entries.len().saturating_sub(WHOLE_TAIL);
+        // Keep a live reply patchable even after a long team discussion.
+        if start > 0 && let Some(i) = self.last_turn_index()
+            && i < start && self.entries[i]["status"].as_str() == Some("streaming")
+        {
+            return i;
+        }
+        start
+    }
+
     fn back_a_page(&mut self, id: &str, request: &str) -> Option<Vec<String>> {
         if self.id != id || self.answering.as_deref() != Some(request) {
             return None;
@@ -3552,7 +3572,7 @@ impl View {
     fn publish_draft(&self) {
         let value = {
             let open = self.open.borrow();
-            match open.as_ref().and_then(|o| o.entries.last()).and_then(|e| e.json.as_ref()) {
+            match open.as_ref().and_then(Open::last_turn_entry).and_then(|e| e.json.as_ref()) {
                 Some(json) => draft_of(json),
                 None => draft_value("", ""),
             }
@@ -3621,7 +3641,7 @@ impl View {
             self.share_built(open);
         }
         let context = build_context(open, &chats);
-        let whole_from = open.entries.len().saturating_sub(WHOLE_TAIL);
+        let whole_from = open.whole_from();
         let started = std::time::Instant::now();
         if !open.builds_started {
             open.builds_started = true;
@@ -3684,7 +3704,7 @@ impl View {
                 return;
             }
             let context = build_context(open, &chats);
-            let whole_from = open.entries.len().saturating_sub(WHOLE_TAIL);
+            let whole_from = open.whole_from();
             let Open { entries, older_todo, built, .. } = open;
             let mut list: Vec<Value> = Vec::with_capacity(entries.len());
             let mut seen = Subagents::default();
@@ -3719,10 +3739,11 @@ impl View {
             }
             subagents = seen.0;
             let open = &*open;
-            if let Some(last) = open.entries.last()
+            if let Some(last) = open.last_turn_entry()
                 && last["role"].as_str() == Some("user")
-                && last["humanOnly"].as_bool() != Some(true)
-                && let Some(Value::Map(_)) = list.last()
+                && let Some(shown) = list.iter_mut().rev().find(|row| {
+                    matches!(row.field("id"), Some(Value::Str(id)) if **id == *last.id)
+                })
             {
                 let sent = last["createdAt"].as_f64().unwrap_or(0.) / 1000.;
                 let session = chats.sessions.borrow().get(&open.id).cloned().unwrap_or(Json::Null);
@@ -3738,14 +3759,13 @@ impl View {
                     _ if running || fresh || awaited => Some(("sending", sent)),
                     _ => None,
                 };
-                let wake = list.last().and_then(|row| row.field("role")) == Some(&Value::from("wake"));
+                let wake = shown.field("role") == Some(&Value::from("wake"));
                 if let Some((waiting, since)) = waiting.filter(|(waiting, _)| !wake || *waiting == "working")
-                    && let Some(shown) = list.pop()
                 {
-                    list.push(with_fields(
-                        shown,
+                    *shown = with_fields(
+                        shown.clone(),
                         [("waiting", Value::from(waiting)), ("since", Value::Num(since))],
-                    ));
+                    );
                 }
             }
             if let Some(pending) = self.pending.borrow().get(&open.id) {
@@ -10196,25 +10216,96 @@ mod tests {
         assert_eq!(super::order_sum(["a", "b"]), 0xab40_d782_0d40_8076);
     }
 
-    #[test]
-    fn sums_after_live_frames_match_the_engines() {
+    fn transcript_view(host: &zgx_script::ScriptHost) -> std::rc::Rc<super::View> {
         use super::{Open, View, draft_value};
         use std::cell::{Cell, RefCell};
         use std::rc::Rc;
-        use zgx_script::{ScriptHost, Value, testing::TestApp};
-        let fixture: serde_json::Value = serde_json::from_str(include_str!("live_frames_fixture.json")).unwrap();
-        let app = TestApp::new(|runtime| ScriptHost::inline(runtime, "app", "return ui.text { \"x\" }"));
-        let view = Rc::new(View {
-            session: app.host.shared("t.session", Value::Nil),
-            messages: app.host.shared("t.messages", Value::List(Rc::from([]))),
-            subagents: app.host.shared("t.subagents", Value::List(Rc::from([]))),
-            draft: app.host.shared("t.draft", draft_value("", "")),
+        use zgx_script::Value;
+        Rc::new(View {
+            session: host.shared("t.session", Value::Nil),
+            messages: host.shared("t.messages", Value::List(Rc::from([]))),
+            subagents: host.shared("t.subagents", Value::List(Rc::from([]))),
+            draft: host.shared("t.draft", draft_value("", "")),
             rpc: RefCell::default(),
             open: RefCell::new(Some(Open { id: "c".into(), ..Open::default() })),
             pending: RefCell::default(),
             generation: Cell::new(0),
             snapshot: Cell::new(false),
-        });
+        })
+    }
+
+    #[test]
+    fn teammate_messages_during_a_reply_keep_streaming_the_original_draft() {
+        use serde_json::json;
+        use zgx_script::{ScriptHost, Value, testing::TestApp};
+        let app = TestApp::new(|runtime| ScriptHost::inline(runtime, "app", "return ui.text { \"x\" }"));
+        let view = transcript_view(&app.host);
+        let draft = || view.draft.signal().with_untracked(Clone::clone);
+        let reply = json!({ "id": "a", "role": "assistant", "status": "streaming",
+            "parts": [{ "kind": "text", "id": "t", "text": "Hel" }] });
+        view.heard_frame(json!({ "reset": [reply] }));
+        assert_eq!(text_of(&draft(), "text"), "Hel");
+        for (id, after) in [("h1", "a"), ("h2", "h1")] {
+            view.heard_frame(json!({ "upsert": [{ "after": after, "entry": {
+                "id": id, "role": "user", "humanOnly": true, "status": "complete",
+                "parts": [{ "kind": "text", "id": "t", "text": "@teammate hi" }]
+            }}] }));
+        }
+        view.heard_frame(json!({ "append": [{ "entry": "a", "part": "t", "text": "lo", "len": 5 }], "count": 3 }));
+        assert_eq!(text_of(&draft(), "id"), "a");
+        assert_eq!(text_of(&draft(), "text"), "Hello");
+        let mut done = reply;
+        done["status"] = json!("complete");
+        done["parts"][0]["text"] = json!("Hello");
+        view.heard_frame(json!({ "upsert": [{ "after": null, "entry": done }], "count": 3 }));
+        assert_eq!(text_of(&draft(), "id"), "");
+        let Value::List(rows) = view.messages.signal().with_untracked(Clone::clone) else { panic!() };
+        assert_eq!(rows.iter().map(|r| text_of(r, "id")).collect::<Vec<_>>(), ["a", "h1", "h2"]);
+        assert_eq!(view.generation.get(), 0);
+    }
+
+    #[test]
+    fn teammate_messages_during_startup_leave_the_waiting_indicator_on_the_prompt() {
+        use serde_json::json;
+        use zgx_script::{ScriptHost, Value, testing::TestApp};
+        let app = TestApp::new(|runtime| ScriptHost::inline(runtime, "app", "return ui.text { \"x\" }"));
+        let view = transcript_view(&app.host);
+        view.heard_frame(json!({ "reset": [
+            { "id": "prompt", "role": "user", "createdAt": super::now_seconds() * 1000,
+              "parts": [{ "kind": "text", "id": "t", "text": "Please check" }] },
+            { "id": "team", "role": "user", "humanOnly": true,
+              "parts": [{ "kind": "text", "id": "t", "text": "@teammate hi" }] }
+        ] }));
+        let Value::List(rows) = view.messages.signal().with_untracked(Clone::clone) else { panic!() };
+        assert_eq!(text_of(&rows[0], "waiting"), "sending");
+        assert_eq!(rows[1].field("waiting"), None);
+    }
+
+    #[test]
+    fn teammate_messages_during_a_long_discussion_do_not_fold_the_live_reply() {
+        use serde_json::json;
+        use zgx_script::{ScriptHost, testing::TestApp};
+        let app = TestApp::new(|runtime| ScriptHost::inline(runtime, "app", "return ui.text { \"x\" }"));
+        let view = transcript_view(&app.host);
+        let mut entries = vec![json!({ "id": "reply", "role": "assistant", "status": "streaming",
+            "parts": [{ "kind": "text", "id": "t", "text": "First" }] })];
+        entries.extend((0..super::WHOLE_TAIL).map(|i| json!({
+            "id": format!("note-{i}"), "role": "user", "humanOnly": true,
+            "parts": [{ "kind": "text", "id": "t", "text": "Team discussion" }]
+        })));
+        view.heard_frame(json!({ "reset": entries }));
+        view.heard_frame(json!({ "append": [{ "entry": "reply", "part": "t", "text": " part", "len": 10 }] }));
+        let draft = view.draft.signal().with_untracked(Clone::clone);
+        assert_eq!(text_of(&draft, "text"), "First part");
+        assert_eq!(view.generation.get(), 0);
+    }
+
+    #[test]
+    fn sums_after_live_frames_match_the_engines() {
+        use zgx_script::{ScriptHost, testing::TestApp};
+        let fixture: serde_json::Value = serde_json::from_str(include_str!("live_frames_fixture.json")).unwrap();
+        let app = TestApp::new(|runtime| ScriptHost::inline(runtime, "app", "return ui.text { \"x\" }"));
+        let view = transcript_view(&app.host);
         for (n, step) in fixture["steps"].as_array().unwrap().iter().enumerate() {
             view.heard_frame(step["frame"].clone());
             let open = view.open.borrow();

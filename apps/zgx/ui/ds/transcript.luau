@@ -1321,9 +1321,13 @@ local function Transcript(props: Props): Node
 	local here: { id: string, dy: number, index: number }? = nil
 	local waiting: Anchor? = nil
 	local writing = ui.computed(function(): boolean
-		local n = messages:len()
-		local last = if n > 0 then messages:at(n) else nil
-		return last ~= nil and last.streaming == true
+		for i = messages:len(), 1, -1 do
+			local message = messages:at(i)
+			if message and not message.human_only then
+				return message.streaming == true
+			end
+		end
+		return false
 	end)
 	local count = ui.computed(function(): number
 		return messages:len()

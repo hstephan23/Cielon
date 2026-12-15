@@ -2336,6 +2336,7 @@ local chat_store = {{
     }},
 }}
 local multiplayer = {{}}
+local M = {{}}
 {fn_src}
 local local_meta = current_chat_meta("c_local")
 local personal_meta = current_chat_meta("c_personal")
