@@ -341,6 +341,7 @@ function M.Tab(props: { session: any, key: string?, tab: any?, inline: boolean?,
 						id = `team-note-edit-input-{comment.id}`,
 						w_full = true,
 						ds.TextArea {
+							w_full = true,
 							value = edit_draft,
 							label = locale.t("multiplayer.notes.edit_placeholder"),
 							rows = 2,
@@ -590,6 +591,7 @@ function M.Tab(props: { session: any, key: string?, tab: any?, inline: boolean?,
 				id = if inline then "inline-comment-input-wrap" else "team-notes-input-wrap",
 				w_full = true,
 				ds.TextArea {
+					w_full = true,
 					value = draft,
 					label = locale.t(if inline then "multiplayer.notes.comment" else "multiplayer.notes.input_label"),
 					placeholder = locale.t(if inline then "multiplayer.notes.inline_placeholder" else "multiplayer.notes.placeholder"),
@@ -788,10 +790,7 @@ function M.Tab(props: { session: any, key: string?, tab: any?, inline: boolean?,
 end
 
 -- A separate draft and send path prevent a comment becoming a prompt on promotion.
-function M.with_viewer_input(id: () -> string?, session: any, messages: any, agent: Node, resize: ((size: { w: number, h: number }) -> ())?): Node
-	local function viewer(): boolean
-		return Comments.viewer(id(), session:get())
-	end
+function M.with_viewer_input(id: () -> string?, viewer: () -> boolean, messages: any, agent: Node, resize: ((size: { w: number, h: number }) -> ())?): Node
 	return ui.column {
 		w_full = true,
 		ui.show(function(): boolean return not viewer() end, agent),

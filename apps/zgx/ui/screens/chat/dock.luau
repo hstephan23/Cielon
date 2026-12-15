@@ -13,6 +13,17 @@ function M.hero_offset(): number
 	return M.TITLE_H / 2 - M.LIFT
 end
 M.SIDES = ui.raw(32, "the composer's room from the page's edges")
+M.THREAD_SIDE = 20
+local COMMENT_SIDES = ui.raw(M.THREAD_SIDE, "align the comment composer with the thread")
+
+function M.sides(viewer: boolean, wide: boolean): any
+	if not viewer then return M.SIDES end
+	return if wide then COMMENT_SIDES else "$space.5"
+end
+
+function M.measure(wide: boolean): number
+	return prefs.conversation_width:get() + (if wide then 24 else 0)
+end
 
 function M.head(): number
 	return (ui.theme.get("zeron.files.head") :: number?) or 40
@@ -35,9 +46,17 @@ function M.room(height: () -> number, target: (() -> number)?): { foot: () -> nu
 	}
 end
 
-export type DockProps = { height: State<number>, composer: Node, id: string? }
+export type DockProps = {
+	height: State<number>,
+	composer: Node,
+	id: string?,
+	viewer: (() -> boolean)?,
+	split: boolean?,
+}
 
 function M.Dock(props: DockProps): Node
+	local viewer = props.viewer
+	local split = props.split == true
 	return ui.overlay {
 		absolute = true,
 		left = 0,
@@ -51,14 +70,16 @@ function M.Dock(props: DockProps): Node
 			left = 0,
 			right = 0,
 			bottom = M.GAP,
-			px = M.SIDES,
+			px = function(): any
+				return M.sides(viewer ~= nil and viewer(), split)
+			end,
 			justify = "center",
 			ui.div {
 				id = props.id,
 				w_full = true,
 				pointer_events = "auto",
 				max_w = function(): number
-					return prefs.conversation_width:get()
+					return M.measure(split and viewer ~= nil and viewer())
 				end,
 				on_resize = function(size: { w: number, h: number })
 					if math.abs(props.height:peek() - size.h) >= 0.5 then

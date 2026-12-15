@@ -3,6 +3,7 @@
 local ds = require("@ds")
 local multiplayer = require("@account/multiplayer")
 local MentionAccess = require("@app/screens/chat/mention_access")
+local Comments = require("@app/screens/chat/thread_comments")
 local TeamNotes = require("@app/screens/panel/team_notes")
 local Draft = require("@ds/draft_text")
 local Dictation = require("@app/screens/chat/dictation")
@@ -107,6 +108,9 @@ local function Composer(): Node
 		local now = route.current:get()
 		return if now.name == "session" then now.session else nil
 	end)
+	local function viewer(): boolean
+		return Comments.viewer(session_id:get(), store.session:get())
+	end
 	local function new_chat(): boolean
 		return session_id:get() == nil
 	end
@@ -1571,7 +1575,9 @@ local function Composer(): Node
 			bottom = function(): any
 				return if new_chat() then nil else FOOT
 			end,
-			px = require("@app/screens/chat/dock").SIDES,
+			px = function(): any
+				return Dock.sides(viewer(), true)
+			end,
 			justify = "center",
 			id = "chat-composer-dock",
 			y = function(): number
@@ -1594,7 +1600,7 @@ local function Composer(): Node
 				pointer_events = "auto",
 				max_w = ui.spring(
 					ui.computed(function(): number
-						return prefs.conversation_width:get()
+						return Dock.measure(viewer())
 					end),
 					DOCK
 				),
@@ -1610,7 +1616,7 @@ local function Composer(): Node
 					return not route.needs_project:get() and route.current:get().name ~= "plugin"
 				end, TeamNotes.with_viewer_input(function(): string?
 					return session_id:get()
-				end, store.session, store.messages, composer(), function(size)
+				end, viewer, store.messages, composer(), function(size)
 					if size.h > 0 then
 						shared.dock_h:set(size.h)
 						shared.dock_target:set(size.h)
