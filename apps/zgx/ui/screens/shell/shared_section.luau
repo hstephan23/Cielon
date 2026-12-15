@@ -268,7 +268,7 @@ function M.View(): Node
 
 	return ui.show(function(): boolean
 		local st = multiplayer.state:get()
-		return #multiplayer.shares:get() > 0 or st == "loading" or st == "disconnected" or st == "failed"
+		return #multiplayer.sidebar_shares:get() > 0 or st == "loading" or st == "disconnected" or st == "failed"
 	end, ui.column {
 		id = "shared-section",
 		w_full = true,
@@ -301,11 +301,11 @@ function M.View(): Node
 				},
 				ui.div { grow = 1 },
 				ui.show(function(): boolean
-					return #multiplayer.shares:get() > 0
+					return #multiplayer.sidebar_shares:get() > 0
 				end, function(): Node
 					return ui.text {
 						function(): string
-							return tostring(#multiplayer.shares:get())
+							return tostring(#multiplayer.sidebar_shares:get())
 						end,
 						literal = true,
 						tabular = true,
@@ -384,7 +384,7 @@ function M.View(): Node
 					},
 				}
 			end),
-			ui.each(multiplayer.shares, share_row, {
+			ui.each(multiplayer.sidebar_shares, share_row, {
 				gap = "$zeron.space.hair",
 				key = function(share: multiplayer.ShareSummary): string
 					return `{share.chat_id}:{share.acl_version}:{tostring(share.frozen)}:{share.role}:{share.org_role}:{share.title or ""}`

@@ -4572,6 +4572,7 @@
       "invite_hint": "Sending will give {names} Viewer access to this thread’s full history.",
       "request_hint": "Sending will ask the owner to invite {names} as a Viewer.",
       "request": "Could the owner invite {names} to this thread as a Viewer?",
+      "invited": "Viewer access granted to {names}.",
       "invite_failed": "Message sent. Couldn’t complete sharing. Check access in Share.",
       "inline_placeholder": "Leave a comment…",
       "post_comment": "Post comment",
@@ -4592,8 +4593,8 @@
     "share": {
       "button": "Share",
       "org_access": "Organization access",
-      "org_none": "Private",
-      "org_none_desc": "Only invited people can access",
+      "org_none": "Invited people only",
+      "org_none_desc": "Keep individual invitations only.",
       "org_viewer": "Org Viewers",
       "org_viewer_desc": "Anyone in the organization can view",
       "org_driver": "Org Drivers",
@@ -4616,7 +4617,9 @@
       "local_write_opt_in": "Allow drivers to edit local files",
       "local_terminal_opt_in": "Allow drivers to run terminal commands",
       "owner_only_approvals": "Owner-only approvals",
-      "stop_sharing": "Stop sharing"
+      "private_desc": "Remove everyone’s access and return to Projects or Activity.",
+      "private_done": "This thread is private.",
+      "stop_sharing": "Make private"
     },
     "policy": {
       "whole_org_disabled": "Disabled by organization policy",

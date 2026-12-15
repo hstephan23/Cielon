@@ -750,14 +750,14 @@ local function owned_share(cloud: boolean): multiplayer.ShareSummary
 		space_id = "atlas",
 		branch = "fix/build",
 		title = "Fix the build",
-		org_role = "none",
+		org_role = if cloud then "viewer" else "none",
 		local_terminal_opt_in = false,
 		local_write_opt_in = false,
 		owner_only_approvals = true,
 		frozen = false,
 		acl_version = 1,
 		role = "owner",
-		members = {},
+		members = if cloud then {} else { { user_id = "user_alan", role = "viewer", invited_by = "user_ada" } },
 	}
 end
 
@@ -825,7 +825,7 @@ ui.command {
 			frozen = false,
 			acl_version = 1,
 			role = "owner",
-			members = {},
+			members = { { user_id = "user_grace", role = "viewer" } },
 		})
 		upsert_share({
 			chat_id = "sh_unknown_uuid",
@@ -841,7 +841,7 @@ ui.command {
 			frozen = false,
 			acl_version = 1,
 			role = "owner",
-			members = {},
+			members = { { user_id = "user_grace", role = "viewer" } },
 		})
 	end,
 }

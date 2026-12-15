@@ -97,8 +97,17 @@ function M.sent(id: string, plan: Plan?)
 	end
 	local function failed()
 		if current() then
-			toast.show { title = locale.s("multiplayer.notes.invite_failed"), tone = "warning" }
+			toast.show { title = locale.s("multiplayer.notes.invite_failed"), tone = "warning", min_bottom = 120 }
 		end
+	end
+	local function confirmed(share: multiplayer.ShareSummary?)
+		if not current() then return end
+		if not share or share.chat_id ~= id or share.org_id ~= intent.org or share.frozen
+			or share.owner_user_id ~= intent.actor then failed() return end
+		for _, uid in intent.targets do
+			if not has_access(share, uid) then failed() return end
+		end
+		toast.show { title = locale.s("multiplayer.notes.invited", { names = intent.names }), tone = "success", min_bottom = 120 }
 	end
 	if not current() then return end
 	multiplayer.get_share(id):after(function(result: any)
@@ -124,12 +133,13 @@ function M.sent(id: string, plan: Plan?)
 			for _, uid in intent.targets do
 				table.insert(params.members, { user_id = uid, role = "viewer" })
 			end
-			multiplayer.update_share(params):after(function() end, failed)
+			multiplayer.update_share(params):after(function(answer: any) confirmed(answer.share) end, failed)
 			return
 		end
 		local function add(at: number, latest: multiplayer.ShareSummary)
 			local uid = intent.targets[at]
-			if not uid or not current() then return end
+			if not current() then return end
+			if not uid then confirmed(latest) return end
 			if latest.role ~= "owner" or latest.owner_user_id ~= intent.actor or latest.frozen then failed() return end
 			if has_access(latest, uid) then add(at + 1, latest) return end
 			multiplayer.add_member(id, uid, "viewer"):after(function(answer: any)

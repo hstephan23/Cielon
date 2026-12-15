@@ -194,6 +194,20 @@ M.shares = ui.computed(function(): { ShareSummary }
 	return filtered
 end)
 
+-- Keep the full feed for authorization, version checks and subsequent invites.
+-- An owner-only record may remain after the last person is removed.
+function M.has_audience(share: ShareSummary): boolean
+	return share.role ~= "owner" or share.org_role ~= "none" or #(share.members or {}) > 0
+end
+
+M.sidebar_shares = ui.computed(function(): { ShareSummary }
+	local visible: { ShareSummary } = {}
+	for _, share in M.shares:get() do
+		if M.has_audience(share) then table.insert(visible, share) end
+	end
+	return visible
+end)
+
 M.state = ui.computed(function(): string
 	return normalize_state(M.shares_now:get().state)
 end)
@@ -340,7 +354,8 @@ function M.member_user_id(member: any, you_user_id: string?): string?
 	if member.you == true and type(you_user_id) == "string" and you_user_id ~= "" then
 		return you_user_id
 	end
-	if type(member.id) == "string" and member.id ~= "" then
+	-- A WorkOS membership key cannot receive chat access or notifications.
+	if type(member.id) == "string" and string.sub(member.id, 1, 5) == "user_" then
 		return member.id
 	end
 	return nil

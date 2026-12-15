@@ -21,6 +21,7 @@ export type Me = {
 }
 export type Member = {
 	id: string,
+	user_id: string?,
 	name: string?,
 	email: string?,
 	role: string?,

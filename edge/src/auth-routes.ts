@@ -831,6 +831,7 @@ const listMembers: OrgHandler = async (ctx) => {
   } catch (e) {
     return upstream(e, "members");
   }
+  const multiplayer = orgFeatures(ctx.env, { userId: ctx.userId, orgId: ctx.orgId }).multiplayer;
   const directory = userDirectoryStub(ctx.env);
   let known: Record<string, MemberProfile> = {};
   if (directory) {
@@ -862,7 +863,9 @@ const listMembers: OrgHandler = async (ctx) => {
     members: members.map((m) => {
       const profile = known[m.userId] ?? fromWorkOs.get(m.userId);
       return {
+        // Keep the membership key for admin actions. Chat ACLs use the account key.
         id: m.membershipId,
+        ...(multiplayer ? { userId: m.userId } : {}),
         name: (profile && fullName(profile.firstName, profile.lastName)) || null,
         email: profile?.email ?? null,
         role: m.role,

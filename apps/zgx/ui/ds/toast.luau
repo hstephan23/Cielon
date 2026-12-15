@@ -15,6 +15,7 @@ export type Toast = {
 	tone: Tone?,
 	action: { label: string | Message, run: string | (any) -> (), value: any?, keep: boolean? }?,
 	duration: number?,
+	min_bottom: number?,
 	key: string?,
 }
 
@@ -109,6 +110,7 @@ function M.show(given: Toast): number
 		tone = tone,
 		action = kept_action(given.action, id),
 		duration = t.duration or DURATION[tone],
+		min_bottom = t.min_bottom,
 		shown = ui.now(),
 	})
 	return id
@@ -275,7 +277,13 @@ local function Stack(up: () -> boolean): Node
 		exit = motion.transition({ opacity = { 1, 0 }, scale = { 1, 0.96 }, duration = 160, ease = "in(2)" }),
 		absolute = true,
 		right = 16,
-		bottom = foot,
+		bottom = function(): number
+			local y = foot()
+			for _, t in visible:get() do
+				y = math.max(y, t.min_bottom or 0)
+			end
+			return y
+		end,
 		gap = "$space.2",
 		items = "end",
 		on_hover = function(inside: boolean)

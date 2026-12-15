@@ -1,3 +1,5 @@
+import { handleAuthRoute } from "../../src/auth-routes";
+import { orgRoomName } from "../../src/org-policies";
 import { seedDriverHost } from "./cloud-helpers";
 import { SELF, env, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
@@ -260,6 +262,73 @@ const dec = new TextDecoder();
 const rowPayload = (obj: Record<string, unknown>) => enc.encode(JSON.stringify(obj));
 
 describe("Multiplayer Session Core (Milestone 2)", () => {
+  it("delivers a picked account's invitation immediately, repairs legacy viewers, and revokes access on Stop sharing", async () => {
+    const orgId = newId("org");
+    const owner = newUserId("owner");
+    const guest = newUserId("guest");
+    const ownerTok = bearerOf(owner, orgId);
+    const guestTok = bearerOf(guest, orgId);
+    const accounts = [{ userId: owner, role: "admin" }, { userId: guest, role: "member" }] as const;
+    await seedOrg(orgId, accounts);
+    for (const { userId, role } of accounts) {
+      await fetch("https://api.workos.com/__memberships", {
+        method: "POST", body: JSON.stringify({ user_id: userId, organization_id: orgId, role })
+      });
+    }
+    const url = new URL(`https://edge.test/auth/orgs/${orgId}/members`);
+    const directory = await handleAuthRoute(new Request(url, { headers: { authorization: `Bearer ${owner}` } }),
+      { ...env, WORKOS_API_KEY: "sk_test" }, url);
+    const { members } = await directory!.json<{ members: { id: string; userId: string; you: boolean }[] }>();
+    const picked = members.find(m => !m.you)!;
+    expect(picked.userId).toBe(guest);
+    expect(picked.id).toMatch(/^om_/);
+    const list = `/org/${orgId}/shares`;
+    const live = await connectOrgWs(guestTok, orgId);
+    for (const legacy of [false, true]) {
+      const chat = newId("chat");
+      const path = list + "/" + chat;
+      const payload = { hostDeviceId: "host", orgRole: "none" };
+      expect((await api("PUT", path, ownerTok, { ...payload, members: [{ userId: picked.id }] })).status).toBe(400);
+      expect((await api("PUT", path, ownerTok, {
+        ...payload, members: legacy ? [] : [{ userId: picked.userId, role: "viewer" }]
+      })).status).toBe(200);
+      expect((await api("POST", path + "/members", ownerTok, { userId: picked.id })).status).toBe(400);
+      if (legacy) {
+        const rooms = env.ORG_ROOMS!;
+        await runInDurableObject(rooms.get(rooms.idFromName(orgRoomName(orgId))), (instance, state) => {
+          const target = instance as unknown as { env: Record<string, unknown> };
+          target.env = { ...target.env, WORKOS_API_KEY: "sk_test" };
+          state.storage.sql.exec("INSERT INTO share_members VALUES (?, ?, 'viewer', ?, ?)", chat, picked.id, owner, Date.now());
+        });
+        expect(await (await api("GET", list, guestTok)).json()).toEqual({ shares: [] });
+        for (let i = 0; i < 2; i++) {
+          const snapshot = await (await api("GET", list, ownerTok)).json<{ shares: ShareRecord[] }>();
+          expect(snapshot.shares[0]!.members).toMatchObject([{ userId: guest, role: "viewer" }]);
+        }
+      }
+      await expect.poll(() => live.messages.some(m => m.type === "share_upsert" &&
+        (m.share as ShareRecord).chatId === chat && (m.share as ShareRecord).role === "viewer")).toBe(true);
+      await expect.poll(() => live.messages.filter(m => m.type === "notification" &&
+        (m.notification as OrgNotification).chatId === chat && (m.notification as OrgNotification).kind === "share_invited").length).toBe(1);
+      expect((await api("GET", path, guestTok)).status).toBe(200);
+      const viewer = await connectChatWs(chat, guestTok, "viewer");
+      const comments = `/chat2/${chat}/comments`;
+      expect((await api("POST", comments, guestTok, { body: "Reviewed" })).status).toBe(200);
+      expect(await (await api("GET", comments, ownerTok)).json()).toMatchObject({
+        comments: [{ authorUserId: guest, body: "Reviewed" }]
+      });
+      expect((await api("DELETE", path, ownerTok)).status).toBe(200);
+      await expect.poll(() => live.messages.some(m => m.type === "share_remove" && m.chatId === chat)).toBe(true);
+      expect(await (await api("GET", list, guestTok)).json()).toEqual({ shares: [] });
+      expect((await api("POST", comments, guestTok, { body: "Revoked" })).status).toBe(403);
+      const notes = await (await api("GET", `/org/${orgId}/notifications`, guestTok)).json<{ notifications: OrgNotification[] }>();
+      expect(notes.notifications.some(n => n.chatId === chat)).toBe(false);
+      expect(await (await api("GET", list, ownerTok)).json()).toEqual({ shares: [] });
+      viewer.socket.close();
+    }
+    live.ws.close();
+  });
+
   it("requires confirmation to send local prompts and never grants device access", async () => {
     const org = newId("org");
     const owner = newUserId("owner");
@@ -576,7 +645,7 @@ describe("Multiplayer Session Core (Milestone 2)", () => {
     // Deleting share returns 404 on GET afterward.
     const delShareRes = await api("DELETE", `/org/${orgId}/shares/${chatId}`, ownerTok);
     expect(delShareRes.status).toBe(200);
-    expect(await delShareRes.json()).toEqual({ ok: true });
+    expect(await delShareRes.json()).toEqual({ ok: true, aclVersion: 5 });
     expect((await api("GET", `/org/${orgId}/shares/${chatId}`, ownerTok)).status).toBe(404);
 
     ownerWs.ws.close();

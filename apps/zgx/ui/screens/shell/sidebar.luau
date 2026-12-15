@@ -410,7 +410,7 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 	local just_group = if just then by[just] else nil
 	local shared_ids: { [string]: boolean } = {}
 	if auth.signed_in:get() then
-		for _, sh in multiplayer.shares:get() do
+		for _, sh in multiplayer.sidebar_shares:get() do
 			if type(sh.chat_id) == "string" and sh.chat_id ~= "" then
 				shared_ids[sh.chat_id] = true
 			end

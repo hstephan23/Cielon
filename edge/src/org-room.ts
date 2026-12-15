@@ -1,3 +1,4 @@
+import { listOrgMembers } from "./workos";
 import { DurableObject } from "cloudflare:workers";
 import {
   AUTH_ORG_ADMIN_HEADER,
@@ -1488,6 +1489,7 @@ export class OrgRoom extends DurableObject<Env> {
         return json({ error: "expected websocket" }, 426);
       }
       if (isRunner) return json({ error: "forbidden" }, 403);
+      this.ctx.waitUntil(this.repairViewerInvites(request, orgId, userId));
       const device = url.searchParams.get("device") ?? undefined;
       const pair = new WebSocketPair();
       const state: OrgSocketState = { userId, ...(device ? { device } : {}), orgId };
@@ -1605,6 +1607,7 @@ export class OrgRoom extends DurableObject<Env> {
     }
 
     if (url.pathname === "/shares" && request.method === "GET") {
+      if (!isRunner) await this.repairViewerInvites(request, orgId, userId);
       return json({ shares: this.listVisibleShares(userId, orgId) });
     }
 
@@ -2191,7 +2194,7 @@ export class OrgRoom extends DurableObject<Env> {
         const memberRole = entry.role === undefined ? "viewer" : entry.role;
         if (
           typeof memberUserId !== "string" ||
-          !USER_ID_RE.test(memberUserId) ||
+          !USER_ID_RE.test(memberUserId) || memberUserId.startsWith("om_") ||
           !isShareMemberRole(memberRole)
         ) {
           return json({ error: "invalid", message: "Invalid member userId or role." }, 400);
@@ -2504,6 +2507,7 @@ export class OrgRoom extends DurableObject<Env> {
         chatId
       );
       this.ctx.storage.sql.exec("DELETE FROM share_members WHERE chat_id = ?", chatId);
+      this.ctx.storage.sql.exec("DELETE FROM org_notifications WHERE chat_id = ? AND read_at IS NULL", chatId);
     });
 
     const updated = this.readShareRow(chatId)!;
@@ -2525,7 +2529,46 @@ export class OrgRoom extends DurableObject<Env> {
       orgId
     );
 
-    return json({ ok: true });
+    return json({ ok: true, aclVersion: nextAclVersion });
+  }
+
+  // Older pickers saved a WorkOS membership key as the recipient. Only the
+  // inviting owner's sync can repair these, using active, same-org identities.
+  private async repairViewerInvites(request: Request, orgId: string, owner: string): Promise<void> {
+    const key = this.env.WORKOS_API_KEY;
+    if (!key || !this.effectiveFeatures(request, orgId, owner).multiplayer) return;
+    const pending = this.ctx.storage.sql.exec(
+      `SELECT m.chat_id, m.user_id FROM share_members m JOIN shares s ON s.chat_id = m.chat_id
+       WHERE s.deleted_at IS NULL AND s.frozen = 0 AND s.owner_user_id = ? AND m.invited_by = ?
+       AND m.role = 'viewer' AND m.user_id GLOB 'om_*'`, owner, owner
+    ).toArray();
+    if (!pending.length) return;
+    let active: Map<string, string>;
+    try {
+      active = new Map((await listOrgMembers(key, orgId))
+        .filter(m => m.status === "active").map(m => [m.membershipId, m.userId]));
+    } catch {
+      // Keep the inaccessible entries for retry without blocking the rest of sync.
+      return;
+    }
+    if (![...active.values()].includes(owner)) return;
+    for (const row of pending) {
+      const chatId = String(row.chat_id);
+      const legacy = String(row.user_id);
+      const target = active.get(legacy);
+      if (!target?.startsWith("user_") || target === owner) continue;
+      if (this.checkPurged() || this.isRevoked(owner)) return;
+      if (this.isRevoked(target)) continue;
+      // Re-read after every await so a concurrent removal or Stop sharing wins.
+      const share = this.readShareRow(chatId);
+      if (!share || share.deleted_at !== null || share.frozen || share.owner_user_id !== owner) continue;
+      const members = this.readShareMembers(chatId);
+      if (!members.some(m => m.userId === legacy && m.invitedBy === owner && m.role === "viewer")) continue;
+      // Remove aliases even if the owner already re-invited the correct account.
+      // Otherwise a later removal could inadvertently restore this old invite.
+      const previous = members.find(m => m.userId === target);
+      await this.saveMember(share, members, orgId, target, previous?.role ?? "viewer", legacy);
+    }
   }
 
   private async handleAddShareMember(
@@ -2542,7 +2585,7 @@ export class OrgRoom extends DurableObject<Env> {
 
     const targetUserId = raw.userId;
     const role = raw.role === undefined ? "viewer" : raw.role;
-    if (typeof targetUserId !== "string" || !USER_ID_RE.test(targetUserId) || !isShareMemberRole(role)) {
+    if (typeof targetUserId !== "string" || !USER_ID_RE.test(targetUserId) || targetUserId.startsWith("om_") || !isShareMemberRole(role)) {
       return json({ error: "invalid", message: "Expected { userId, role: 'viewer'|'driver' }." }, 400);
     }
     if (targetUserId === share.owner_user_id) {
@@ -2571,6 +2614,14 @@ export class OrgRoom extends DurableObject<Env> {
       if (denied) return denied;
     }
 
+    return this.saveMember(share, existingMembers, orgId, targetUserId, role);
+  }
+
+  private async saveMember(
+    share: ShareRow, existingMembers: ShareMemberRecord[], orgId: string,
+    targetUserId: string, role: ShareMemberRole, legacy?: string
+  ): Promise<Response> {
+    const { chat_id: chatId, owner_user_id: userId } = share;
     const beforeRoles = this.snapshotSocketRoles(share, existingMembers);
     const now = Date.now();
     const nextAclVersion = this.nextAclVersionFor(chatId, share);
@@ -2578,6 +2629,10 @@ export class OrgRoom extends DurableObject<Env> {
 
     this.ctx.storage.transactionSync(() => {
       this.recordMaxAclVersion(chatId, nextAclVersion);
+      if (legacy) {
+        this.ctx.storage.sql.exec("DELETE FROM share_members WHERE chat_id = ? AND user_id = ?", chatId, legacy);
+        this.ctx.storage.sql.exec("DELETE FROM org_notifications WHERE chat_id = ? AND recipient_user_id = ?", chatId, legacy);
+      }
       this.ctx.storage.sql.exec(
         `INSERT INTO share_members (chat_id, user_id, role, invited_by, created_at) VALUES (?, ?, ?, ?, ?)
          ON CONFLICT (chat_id, user_id) DO UPDATE SET role = excluded.role`,
@@ -2593,7 +2648,7 @@ export class OrgRoom extends DurableObject<Env> {
         now,
         chatId
       );
-      if (targetUserId !== userId) {
+      if (!existingMembers.some(m => m.userId === targetUserId)) {
         const notifId = `notif_${crypto.randomUUID().replaceAll("-", "")}`;
         const payload = { role, title: share.title };
         this.ctx.storage.sql.exec(
@@ -2666,6 +2721,12 @@ export class OrgRoom extends DurableObject<Env> {
         chatId,
         memberUserId
       );
+      if (share.org_role === "none") {
+        this.ctx.storage.sql.exec(
+          "DELETE FROM org_notifications WHERE chat_id = ? AND recipient_user_id = ? AND read_at IS NULL",
+          chatId, memberUserId
+        );
+      }
       this.ctx.storage.sql.exec(
         "UPDATE shares SET acl_version = ?, updated_at = ? WHERE chat_id = ?",
         nextAclVersion,

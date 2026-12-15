@@ -429,7 +429,7 @@ function M.View(): Node
 						local current = share:peek()
 						if not current or current.org_role ~= "viewer" then return end
 						promote(locale.s("multiplayer.share.whole_org"), nil)
-					else
+					elseif share:peek() or role_value ~= "none" then
 						run_update({ org_role = role_value })
 					end
 				end,
@@ -778,8 +778,9 @@ function M.View(): Node
 				return share:get() ~= nil
 			end, Menu.Row {
 				id = "share-stop-btn",
-				icon = "trash-bin-minimalistic",
+				icon = "eye-closed",
 				label = locale.t("multiplayer.share.stop_sharing"),
+				description = locale.t("multiplayer.share.private_desc"),
 				danger = true,
 				on_click = function()
 					local id = chat_id:peek()
@@ -796,6 +797,7 @@ function M.View(): Node
 								return
 							end
 							popover_open:set(false)
+							ds.toast.show { title = locale.s("multiplayer.share.private_done"), tone = "success", min_bottom = 120 }
 						end, function(err: any)
 							if not same_scope(req_org, req_chat) then
 								return
@@ -885,9 +887,8 @@ function M.View(): Node
 			if not id or id == "" then
 				return false
 			end
-			if share:get() ~= nil then
-				return true
-			end
+			local active_share = share:get()
+			if active_share then return multiplayer.has_audience(active_share) end
 			local sess = chat_store.session:get()
 			return sess ~= nil and sess.id == id and sess.shared == true
 		end, ds.Button {
@@ -932,7 +933,7 @@ function M.View(): Node
 					ui.show(function(): boolean
 						local active_share = share:get()
 						if active_share ~= nil then
-							return true
+							return multiplayer.has_audience(active_share)
 						end
 						local id = chat_id:get()
 						local sess = chat_store.session:get()

@@ -4572,6 +4572,7 @@
       "invite_hint": "发送后，{names} 将能以查看者身份查看此会话的完整历史记录。",
       "request_hint": "发送后，将请求所有者邀请 {names} 成为查看者。",
       "request": "请所有者邀请 {names} 成为此会话的查看者。",
+      "invited": "已向 {names} 授予查看权限。",
       "invite_failed": "消息已发送，但无法完成共享。请在共享设置中检查权限。",
       "inline_placeholder": "发表评论…",
       "post_comment": "发布评论",
@@ -4592,8 +4593,8 @@
     "share": {
       "button": "共享",
       "org_access": "组织访问权限",
-      "org_none": "私密",
-      "org_none_desc": "仅受邀成员可访问",
+      "org_none": "仅限受邀人员",
+      "org_none_desc": "关闭组织访问权限，保留单独邀请。",
       "org_viewer": "全组织可查看",
       "org_viewer_desc": "组织内所有成员均可查看",
       "org_driver": "全组织可操作",
@@ -4616,7 +4617,9 @@
       "local_write_opt_in": "允许驾驶者编辑本地文件",
       "local_terminal_opt_in": "允许驾驶者运行终端命令",
       "owner_only_approvals": "仅拥有者审批",
-      "stop_sharing": "停止共享"
+      "private_desc": "停止与所有人共享。会话将保留在项目或活动中。",
+      "private_done": "此会话已设为私密。",
+      "stop_sharing": "设为私密"
     },
     "policy": {
       "whole_org_disabled": "已被组织策略禁用",
