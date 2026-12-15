@@ -1,3 +1,4 @@
+local finish = require("@self/decoration").glass
 local M = {}
 
 export type Metrics = { radius: number, inset: number, pad: number, control: number, gap: number, group: number, blur: number }
@@ -28,6 +29,11 @@ function M.glass(props: { [any]: any }): { [any]: any }
 	props.bg = "$zeron.island.tint"
 	props.backdrop_blur = "$zeron.island.blur"
 	props.shadow = "$zeron.island.shadow"
+	if finish then
+		props.inset_shadow = "$zeron.selected.highlight"
+		props.border = 1
+		props.border_color = "$border"
+	end
 	return props
 end
 

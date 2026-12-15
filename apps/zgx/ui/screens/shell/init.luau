@@ -1,5 +1,6 @@
 -- The main window, after setup: Zeron's shell.
 
+local finish = require("@ds/decoration").glass
 local ds = require("@ds")
 local material = require("@ds/material")
 local auth = require("@account/auth")
@@ -348,7 +349,8 @@ return function(): Node
 		id = "shell",
 		on_aux_click = route.aux_click,
 		theme = function()
-			return ds.look.window_theme()
+			local base = ds.look.window_theme()
+			return if finish then finish.theme(base) else base
 		end,
 		provide = {
 			appearance = ui.computed(function(): string
@@ -394,7 +396,8 @@ return function(): Node
 				(panel.focus_moved :: any)()
 			end
 		end,
-		bg = ui.tween(frosted, { from = "$zeron.window", to = "$background", duration = 320, ease = "outQuad" }),
+		bg = if finish then finish.window_background else ui.tween(frosted, { from = "$zeron.window", to = "$background", duration = 320, ease = "outQuad" }),
+		if finish then finish.sky() else nil,
 		ui.column {
 			id = "shell-chats",
 			w_full = true,
@@ -433,7 +436,7 @@ return function(): Node
 					collapsed = collapsed :: any,
 					files = files,
 					art = function(): boolean
-						return false
+						return finish ~= nil and finish.enabled()
 					end,
 					panel_on_home = true,
 				}

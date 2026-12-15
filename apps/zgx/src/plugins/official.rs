@@ -223,6 +223,29 @@ pub fn verified(dir: &Path) -> Option<Official> {
     found
 }
 
+// Local copies predate the bundled template. An upgrade can change the composer
+// contract without changing the workspace version. Never replace the local files
+// or infer the official destination from a name (it may have a numbered suffix).
+pub fn liquid_recovery<'a>(root: &Path, installed: &'a [live::Installed], active: &str, failed: bool) -> Option<&'a str> {
+    let current = installed.iter().find(|t| t.id == active && t.official.is_none() && t.id != live::BUILTIN)?;
+    let dir = root.join(&current.id);
+    if !dir.join("ds/liquid.luau").is_file() && !dir.join("screens/chat/sky.luau").is_file() {
+        return None;
+    }
+    if !failed && !current.out_of_date {
+        let base = read_json(&dir.join(BASE));
+        let now = read_json(&root.join(live::ZERON).join(".hashes.json"));
+        let stale = ["screens/chat/composer.luau", "ds/decoration.luau"].iter().any(|&rel| {
+            dir.join(rel).is_file() && now[rel].is_string() && base[rel].is_string() && now[rel] != base[rel]
+        });
+        if !stale {
+            return None;
+        }
+    }
+    let liquid = find("cielon-liquid")?;
+    installed.iter().find(|t| t.official == Some(liquid)).map(|t| t.id.as_str())
+}
+
 pub fn order(id: &str, official: Option<Official>) -> usize {
     match official {
         _ if id == live::BUILTIN => 0,
@@ -284,6 +307,43 @@ mod tests {
              Port any relevant changes to ui/templates/{}/, then run {bless}=1 cargo test --bin zeron-zgx is_in_step",
             template.name, template.id,
         );
+    }
+
+    #[test]
+    fn liquid_recovery_only_offers_a_verified_copy_and_preserves_local_files() {
+        let t = dir("liquid-recovery");
+        let id = "cielon-liquid";
+        write(&t, "cielon-liquid/zeron-template.json", r#"{"name":"Personal glass"}"#);
+        write(&t, "cielon-liquid/ds/liquid.luau", "-- custom");
+        write(&t, "cielon-liquid/screens/chat/composer.luau", "-- keep me");
+        write(&t, "cielon-liquid/.base.json", r#"{"screens/chat/composer.luau":"old"}"#);
+        write(&t, ".zeron/.hashes.json", r#"{"screens/chat/composer.luau":"new"}"#);
+        let mut list = vec![live::Installed { id: id.into(), ..Default::default() }];
+        assert_eq!(liquid_recovery(&t, &list, id, true), None);
+        let target = install_one(&ui(), &t, &find(id).unwrap()).unwrap();
+        let path = t.join(&target);
+        assert_eq!(target, "cielon-liquid-2");
+        list.push(live::Installed { id: target.clone(), official: verified_at(&ui(), &path), ..Default::default() });
+        assert_eq!(liquid_recovery(&t, &list, id, false), Some(target.as_str()));
+        assert_eq!(liquid_recovery(&t, &list, &target, true), None);
+        write(&t, "cielon-liquid/.base.json", r#"{"screens/chat/composer.luau":"new"}"#);
+        assert_eq!(liquid_recovery(&t, &list, id, false), None);
+        assert_eq!(liquid_recovery(&t, &list, id, true), Some(target.as_str()));
+        list[0].out_of_date = true;
+        assert_eq!(liquid_recovery(&t, &list, id, false), Some(target.as_str()));
+        std::fs::remove_file(t.join("cielon-liquid/ds/liquid.luau")).unwrap();
+        assert_eq!(liquid_recovery(&t, &list, id, true), None);
+        write(&t, "cielon-liquid/screens/chat/sky.luau", "-- local Glass");
+        assert_eq!(liquid_recovery(&t, &list, id, false), Some(target.as_str()));
+        assert_eq!(std::fs::read_to_string(t.join("cielon-liquid/screens/chat/composer.luau")).unwrap(), "-- keep me");
+    }
+
+    #[test]
+    fn liquid_inherits_the_composer_sidebar_and_shell() {
+        let dir = source(&ui(), &find("cielon-liquid").unwrap());
+        for rel in ["screens/chat/composer.luau", "ds/sidebar.luau", "screens/shell/page.luau", "screens/settings/appearance.luau"] {
+            assert!(!dir.join(rel).exists(), "Liquid must inherit {rel}");
+        }
     }
 
     #[test]

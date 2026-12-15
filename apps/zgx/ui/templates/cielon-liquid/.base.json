@@ -1,17 +1,6 @@
 {
   "assets/art/glass-sky.webp": "bd60acb658c79e45",
-  "ds/glass.luau": "730d24886eb07931",
-  "ds/island.luau": "15e340604f322794",
+  "ds/decoration.luau": "a97c9daf7e3eb885",
   "ds/liquid.luau": "bd60acb658c79e45",
-  "ds/sidebar.luau": "9b8c530a6ee9a819",
-  "ds/surface.luau": "d3103c6d5bdd2067",
-  "ds/tab_strip.luau": "4225369040ff392f",
-  "ds/title_bar.luau": "d859c66ec7a0868a",
-  "screens/chat/composer.luau": "0ae638dba7a0a372",
-  "screens/panel/init.luau": "e5ddb422f80586e1",
-  "screens/settings/appearance.luau": "1bf831570c101764",
-  "screens/shell/init.luau": "b9d10e287b2e5de6",
-  "screens/shell/page.luau": "f823bf23969d58b1",
-  "screens/shell/settings.luau": "d3b2555756b2c984",
-  "screens/shell/title_bar.luau": "49d575ca14e62576"
+  "screens/settings/template_appearance.luau": "c70f288ebe1a0cef"
 }

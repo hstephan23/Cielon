@@ -8,9 +8,19 @@ Settings → Templates lists three built-in templates first.
 
 - **Cielon v3** (id `zeron`), the default. The chat and its panel are rounded cards set into the window under the title bar, and chats can sit side by side: drag one from the sidebar (or a pane's head) to a chat's edge, up to 6 (`screens/shell/split.luau`).
 - **Cielon v2** (id `zeron-v2`), the single-page layout from before Cielon v3: one chat at a time, no cards. It's a template like yours, laying 8 files over the default (`ui/templates/zeron-v2/` in Cielon's source). Cielon installs it and updates it with each version, and it can't be deleted.
-- **Cielon Liquid** (id `cielon-liquid`) keeps the v3 layout with glass panels and a refractive composer. With Frosted glass enabled, **Glass only** in Settings → Appearance shows the desktop through the window. Turn it off to restore the twilight sky, Desktop blend, Background dimming and your new-chat wallpaper. Reduced transparency and high contrast take priority.
+- **Cielon Liquid** (id `cielon-liquid`) keeps the v3 layout with glass panels and a refractive composer. Its styling follows the app's light and dark schemes.
 
 To make a copy, use `create_template` with `from` set to the template's id.
+
+## Adjusting Cielon Liquid
+
+With Frosted glass enabled, open **Settings → Appearance → Cielon Liquid**. Choose Crystal, Frosted, Smoked, or Solid. The preview and the window update as you move the Sidebar, Conversation, and Message box sliders. **Reset to defaults** restores Frosted, adaptive contrast, Glass only, 80% desktop blend, and 30% dimming. It keeps your wallpaper and other app preferences.
+
+**Adaptive contrast** increases opacity when text could become hard to read. It calculates a safe tint from the light or dark scheme, background dimming and available blur information without reading your desktop. The sliders keep your chosen values. Reduced transparency and high contrast take priority.
+
+**Glass only** shows the desktop through the window. Turn it off to restore the twilight sky, Desktop blend, Background dimming and your new-chat wallpaper. Solid turns off the glass effects.
+
+If a local copy needs an update, **Use built-in Liquid** switches to the bundled version. The original remains in Settings → Templates with its customizations intact.
 
 ## How it runs
 

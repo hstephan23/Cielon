@@ -107,5 +107,5 @@ diff --git a/.base.json b/.base.json
 @@ -1181,3 +1181,3 @@
    "screens/chat/completions.luau": "ad6a0db4419c53d0",
 -  "screens/chat/composer.luau": "1ab9993f07b1ea18",
-+  "screens/chat/composer.luau": "0ae638dba7a0a372",
++  "screens/chat/composer.luau": "7ee75c7cc828b862",
    "screens/chat/composer_place.luau": "a0884f7de664ff88",

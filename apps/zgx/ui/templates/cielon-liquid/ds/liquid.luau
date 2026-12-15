@@ -1,8 +1,10 @@
 -- macOS provides the desktop blur. In glass-only mode the window itself
 -- is transparent, with tint confined to the individual glass surfaces.
-local material = require("@self/material")
-local prefers = require("@self/prefers")
-local glass_tint = require("@self/glass_tint")
+local material = require("@ds/material")
+local prefers = require("@ds/prefers")
+local motion = require("@ds/motion")
+local colors = require("@ds/palettes")
+local glass_tint = require("@ds/glass_tint")
 
 ui.theme.tokens({ zeron = { liquid = { veil = "{zeron.window}" } } })
 
@@ -13,6 +15,43 @@ M.glass_only = ui.persist("liquid_glass_only", true)
 M.desktop = ui.persist("liquid_desktop_blend", 80)
 M.dim = ui.persist("liquid_background_dimming", 30)
 
+-- Presets set the requested opacities. Contrast adjustments never write them back.
+local presets: { [string]: { number } } = {
+	crystal = { 40, 45, 50 },
+	frosted = { 65, 70, 70 },
+	smoked = { 85, 85, 90 },
+	solid = { 100, 100, 100 },
+}
+M.sidebar = ui.persist("liquid_sidebar_opacity", presets.frosted[1])
+M.chat = ui.persist("liquid_chat_opacity", presets.frosted[2])
+M.input = ui.persist("liquid_input_opacity", presets.frosted[3])
+M.adaptive = ui.persist("liquid_adaptive", true)
+
+function M.preset(): string
+	for name, values in presets do
+		if M.sidebar:get() == values[1] and M.chat:get() == values[2] and M.input:get() == values[3] then
+			return name
+		end
+	end
+	return "custom"
+end
+
+function M.apply(name: string)
+	local values = presets[name]
+	if not values then return end
+	M.sidebar:set(values[1])
+	M.chat:set(values[2])
+	M.input:set(values[3])
+end
+
+function M.reset()
+	M.apply("frosted")
+	M.adaptive:set(true)
+	M.glass_only:set(true)
+	M.desktop:set(80)
+	M.dim:set(30)
+end
+
 local function sky_opacity(): number
 	return 1 - math.clamp(M.desktop:get(), 0, 100) / 100
 end
@@ -21,10 +60,14 @@ local function dim_opacity(): number
 	return math.clamp(M.dim:get(), 0, 100) / 100
 end
 
-function M.enabled(): boolean
+function M.available(): boolean
 	local kind = ui.theme.kind()
 	return material.see_through() and not prefers.more_contrast:get()
 		and (kind == "dark" or kind == "light")
+end
+
+function M.enabled(): boolean
+	return M.available() and M.preset() ~= "solid"
 end
 
 function M.clear(): boolean
@@ -36,7 +79,7 @@ function M.with_sky(): boolean
 end
 
 function M.track(): boolean
-	return M.enabled() and not prefers.reduced_motion:get()
+	return M.enabled() and not motion.reduced()
 end
 
 -- The desktop is already blurred by the window server. A second blur of
@@ -50,13 +93,34 @@ function M.window_background(): string
 	return if M.glass_only:get() then "#00000000" else "$glass.tint"
 end
 
+-- The desktop sits outside the backing texture. Bound contrast against its
+-- brightest (dark mode) or darkest (light mode) possible color. The sky veil
+-- narrows that range. No screen capture or extra backdrop filter is required.
+local function readable(tint: string, ink: string, backdrop: string, requested: number): string
+	local opacity = math.clamp(requested, 0, 100)
+	if M.adaptive:get() then
+		local lo, hi = opacity, 100
+		while lo < hi do
+			local mid = math.floor((lo + hi) / 2)
+			if colors.contrast(ink, colors.mix(backdrop, tint, mid / 100)) >= 4.5 then
+				hi = mid
+			else
+				lo = mid + 1
+			end
+		end
+		local clarity = glass_tint.clarity(material.blur:get())
+		opacity = 100 - (100 - lo) * clarity
+	end
+	return colors.alpha(tint, opacity / 100)
+end
+
 function M.theme(base: { [string]: any }?): { [string]: any }?
-	if not M.enabled() then return base end
+	if not M.available() then return base end
 	local light = ui.theme.kind() == "light"
 	local t = base or {}
 	local tint = if light then "#eaf0ff4d" else "#04081733"
 	local clarity = glass_tint.clarity(material.blur:get())
-	local palette = {
+	local palette: { [string]: any } = {
 		-- Let the native desktop blur through without changing $background on controls.
 		["glass.tint"] = glass_tint.thicker(tint, clarity) or tint,
 		["zeron.liquid.veil"] = if light then "#abbbce" else "#030614",
@@ -97,7 +161,7 @@ function M.theme(base: { [string]: any }?): { [string]: any }?
 		["pressed"] = if light then "#ffffffa3" else "#eff6ff32",
 		["selection.item"] = if light then "#ffffffa1" else "#c9e2ff37",
 	}
-	if M.glass_only:get() then
+	if not M.with_sky() then
 		-- Use neutral glass on arbitrary desktops. Keep ink contrast local to
 		-- each pane and leave the empty canvas and gaps entirely clear.
 		palette["zeron.island.blur"] = 0
@@ -108,6 +172,25 @@ function M.theme(base: { [string]: any }?): { [string]: any }?
 		palette["zeron.island.tint"] = if light then "#fafbfcb0" else "#12151ba0"
 		palette["zeron.composer.tint"] = if light then "#fbfcfdb0" else "#1013189e"
 		palette["zeron.prose.bubble.bg"] = if light then "#ffffff88" else "#e3e9f323"
+	end
+	local behind = if light then "#000000" else "#ffffff"
+	if M.with_sky() then
+		behind = colors.mix(behind, palette["zeron.liquid.veil"], dim_opacity())
+	end
+	local function pane(key: string, requested: number, backdrop: string)
+		local tint = colors.alpha(palette[key], 1)
+		palette[key] = readable(tint, palette["text.secondary"], backdrop, requested)
+	end
+	pane("zeron.sidebar.tint", M.sidebar:get(), behind)
+	pane("zeron.inset.bg", M.chat:get(), behind)
+	pane("zeron.inset.active", M.chat:get(), behind)
+	pane("zeron.inset.inactive", M.chat:get(), behind)
+	-- A custom new-chat image can cover the sky.
+	pane("zeron.composer.tint", M.input:get(), if light then "#000000" else "#ffffff")
+	if M.preset() == "solid" then
+		palette["zeron.island.tint"] = palette["zeron.sidebar.tint"]
+		palette["zeron.menu.tint"] = palette["zeron.inset.bg"]
+		palette["zeron.menu.blur"] = 0
 	end
 	for k, v in palette do t[k] = v end
 	return t
@@ -206,7 +289,7 @@ fn layer(input: LayerInput) -> vec4<f32> {
 ]])
 
 
-function M.frame(new_chat: () -> boolean, light: State<number>): Node
+local function frame(new_chat: () -> boolean, light: State<number>): Node
 	local inset = ui.raw(-5,"glass bevel around the input, outside its hit area")
 	local function foot(): any
 		return if new_chat() then ui.raw(21,"footer radius plus bevel") else ui.raw(31,"input radius plus bevel")
@@ -222,6 +305,24 @@ function M.frame(new_chat: () -> boolean, light: State<number>): Node
 		layer_shader = M.lens,
 		layer_params = function()
 			return { { 14, 19, light:get(), if new_chat() then 21 else 31 }, { if M.clear() then 1 else 0, 0, 0, 0 } }
+		end,
+	}
+end
+
+function M.composer(new_chat: () -> boolean, hidden: () -> boolean)
+	local light = ui.state("liquid_light", -1)
+	return {
+		frame = ui.show(function(): boolean
+			return M.enabled() and not hidden()
+		end, frame(new_chat, light)),
+		move = function(e: any)
+			if M.track() then
+				local x = math.floor((e.local_x or 0) / 3) * 3
+				if x ~= light:peek() then light:set(x) end
+			end
+		end,
+		hover = function(inside: boolean)
+			if not inside then light:set(-1) end
 		end,
 	}
 end

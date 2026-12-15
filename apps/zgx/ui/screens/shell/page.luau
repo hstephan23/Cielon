@@ -1,5 +1,6 @@
 -- The main window's page, beside the sidebar: where the route is (a new chat over its wallpaper, a session, settings), the window's one composer over it, travelli
 
+local finish = require("@ds/decoration").glass
 local ds = require("@ds")
 local motion = require("@ds/motion")
 local seam = require("@ds/seam")
@@ -111,12 +112,15 @@ return function(props: Props): Node
 	local panel_beside: () -> number = function(): number
 		return 0
 	end
+	local function show_wallpaper(): boolean
+		return home() and not on_plugin() and (not finish or not finish.clear())
+	end
 	local function close_right(id: string?): number
 		return 8
 	end
 
 	local pane: ContainerProps = ds.wallpaper.follow(box, px, py, function(): boolean
-		return home() and string.find(appearance.showing:peek(), "^plugin:") ~= nil
+		return home() and (not finish or not finish.clear()) and string.find(appearance.showing:peek(), "^plugin:") ~= nil
 	end)
 	pane.ref = box
 	pane.id = "shell-page"
@@ -140,7 +144,16 @@ return function(props: Props): Node
 		top = 0,
 		bottom = 0,
 		pointer_events = "none",
-		bg = "$zeron.inset.bg",
+		bg = function(): string
+			if finish and finish.enabled() and home() and not route.needs_project:get() then
+				return "#00000000"
+			end
+			return "$zeron.inset.bg"
+		end,
+		backdrop_blur = function(): number
+			return if not finish or home() then 0 else finish.blur()
+		end,
+		if finish then finish.rim() else nil,
 		border = 1,
 		border_color = "$zeron.inset.edge",
 		rounded = "$zeron.inset.radius",
@@ -150,7 +163,7 @@ return function(props: Props): Node
 		return if grouped() then "none" else "auto"
 	end
 	ui.effect(function()
-		local on = home() and not on_plugin() and appearance.showing:get() ~= "none"
+		local on = show_wallpaper() and appearance.showing:get() ~= "none"
 		if art.showing:peek() ~= on then
 			art.showing:set(on)
 		end
@@ -159,14 +172,13 @@ return function(props: Props): Node
 		pane,
 		ds.Wallpaper {
 			effect = appearance.effect_now,
-			shown = function(): boolean
-				return home() and not on_plugin()
-			end,
+			shown = show_wallpaper,
 			width = fit.viewport,
 			beside = function(): number
 				return panel_beside()
 			end,
 			picture = function(): any
+				if finish and finish.clear() then return nil end
 				return if appearance.showing:peek() == "image" then appearance.image:peek() else nil
 			end,
 			key = function(): string
@@ -1121,6 +1133,7 @@ return function(props: Props): Node
 			bg = function(): string
 				return if focused() then "$zeron.inset.active" else "$zeron.inset.inactive"
 			end,
+			backdrop_blur = if finish then finish.blur else nil,
 			rounded = "$zeron.inset.radius",
 			border = 1,
 			border_color = function(): string

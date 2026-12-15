@@ -1,3 +1,4 @@
+local finish = require("@self/decoration").glass
 local tree_line = require("@self/tree_line")
 local Icon = require("@self/icon")
 local Mark = require("@self/mark")
@@ -1009,7 +1010,7 @@ return ui.component(function(props: Props): Node
 				h = height,
 				shrink = 0,
 				border = 0,
-				rounded = if railed() then "$radius.md" else nil,
+				rounded = if railed() then "$radius.md" elseif finish then "$radius.xl" else nil,
 				overflow = if railed() then "visible" else "hidden",
 				ui.row {
 					w = function(): number
@@ -4598,7 +4599,11 @@ fn layer(input:LayerInput)->vec4<f32> {
 					bottom = 5,
 					overflow = "hidden",
 					rounded = "$zeron.inset.radius",
-					bg = "$zeron.inset.bg",
+					bg = function()
+						return if finish and finish.enabled() then "$zeron.sidebar.tint" else "$zeron.inset.bg"
+					end,
+					backdrop_blur = if finish then finish.blur else nil,
+					if finish then finish.rim() else nil,
 					border = 1,
 					border_color = "$zeron.inset.edge",
 					ui.column(body),

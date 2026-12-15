@@ -132,6 +132,19 @@ jobs:
           command -v desktop-file-validate || bash scripts/ci/apt-install.sh desktop-file-utils
           scripts/test-linux-desktop-entry.sh
 
+  liquid:
+    name: Cielon Liquid UI
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Fetch pinned zgx CLI
+        run: bash scripts/ci/fetch-zgx-cli.sh
+      - name: Test chat and settings with Liquid applied
+        run: bash apps/zgx/scripts/test-liquid.sh ~/zgx-cli/bin/zgx
+
   desktop:
     name: Desktop app
     needs: scope
@@ -285,7 +298,7 @@ jobs:
 
   result:
     name: CI result
-    needs: [scope, engine, desktop, native, ios, android]
+    needs: [scope, engine, liquid, desktop, native, ios, android]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -295,6 +308,7 @@ jobs:
           SCOPE: ${{ needs.scope.result }}
           ENGINE: ${{ needs.engine.result }}
           ENGINE_NEEDED: ${{ needs.scope.outputs.engine == 'true' || needs.scope.outputs.edge == 'true' || needs.scope.outputs.installer == 'true' }}
+          LIQUID: ${{ needs.liquid.result }}
           DESKTOP: ${{ needs.desktop.result }}
           DESKTOP_NEEDED: ${{ needs.scope.outputs.desktop }}
           NATIVE: ${{ needs.native.result }}
@@ -314,6 +328,7 @@ jobs:
             esac
           }
           required scope true "$SCOPE"
+          required liquid true "$LIQUID"
           required engine "$ENGINE_NEEDED" "$ENGINE"
           required desktop "$DESKTOP_NEEDED" "$DESKTOP"
           required native "$NATIVE_NEEDED" "$NATIVE"

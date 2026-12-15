@@ -5,6 +5,7 @@ local material = require("@ds/material")
 local math_ = require("@ds/math")
 local appearance = require("@app/screens/shell/appearance")
 local search = require("@app/screens/settings/search")
+local extra = require("@app/screens/settings/template_appearance")
 local prefs = require("@app/screens/settings/prefs")
 local host = require("@app/screens/settings/host")
 local wallpaper = require("@app/screens/settings/wallpaper")
@@ -19,7 +20,7 @@ local M = {}
 M.ID = "appearance"
 M.TITLE = "Appearance"
 
-search.index(M.ID, ui.t("settings.appearance.title"), ui.t("settings.appearance.terms"), {
+local entries: { search.Row } = {
 	{ key = "scheme", title = ui.t("settings.appearance.scheme.label"), terms = ui.t("settings.appearance.scheme.terms") },
 	{ key = "theme_light", title = ui.t("settings.appearance.theme.light"), terms = ui.t("settings.appearance.theme.terms") },
 	{ key = "theme_dark", title = ui.t("settings.appearance.theme.dark"), terms = ui.t("settings.appearance.theme.terms") },
@@ -38,7 +39,11 @@ search.index(M.ID, ui.t("settings.appearance.title"), ui.t("settings.appearance.
 	{ key = "wallpaper", title = ui.t("settings.appearance.wallpaper.label"), section = ui.t("settings.appearance.new_chat"), terms = ui.t("settings.appearance.wallpaper.terms") },
 	{ key = "wallpaper_image", title = ui.t("settings.appearance.wallpaper.image.label"), section = ui.t("settings.appearance.new_chat"), terms = ui.t("settings.appearance.wallpaper.image.terms") },
 	{ key = "effect", title = ui.t("settings.appearance.effect.label"), section = ui.t("settings.appearance.new_chat"), terms = ui.t("settings.appearance.effect.terms") },
-})
+}
+for _, entry in extra.entries do
+	table.insert(entries, entry)
+end
+search.index(M.ID, ui.t("settings.appearance.title"), ui.t("settings.appearance.terms"), entries)
 
 local function row(key: string, props: any): Node
 	return search.anchor(key, ds.Settings.Row(props))
@@ -358,6 +363,7 @@ function M.view(): Node
 					control = ds.Switch { value = ds.look.accented, label = ui.t("settings.appearance.accented.label") },
 				}),
 			},
+			if extra.section then extra.section() else nil,
 		},
 		ds.Settings.Section {
 			title = ui.t("settings.appearance.motion"),
@@ -489,6 +495,8 @@ function M.view(): Node
 						row("wallpaper", {
 							label = ui.t("settings.appearance.wallpaper.label"),
 							description = function(): string
+								local hint = if extra.wallpaper_hint then extra.wallpaper_hint() else nil
+								if hint then return hint end
 								local p = appearance.provider:get()
 								if p then
 									return ui.t("settings.appearance.wallpaper.from_plugin", { name = p.name }):get()

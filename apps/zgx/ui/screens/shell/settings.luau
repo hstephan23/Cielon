@@ -1,5 +1,6 @@
 -- Settings, in the main window's page: its pages listed at the left, the one open beside them (the route's `settings/:page`).
 
+local finish = require("@ds/decoration").glass
 local motion = require("@ds/motion")
 local ds = require("@ds")
 local route = require("@app/screens/shell/route")
@@ -209,6 +210,8 @@ function M.View(props: { inset: boolean?, collapsed: State<boolean>? }?): Node
 			relative = true,
 			rounded = if inset then "$zeron.inset.radius" else nil,
 			bg = if inset then "$zeron.inset.bg" else nil,
+			backdrop_blur = if inset and finish then finish.blur else nil,
+			if inset and finish then finish.rim() else nil,
 			border = if inset then 1 else nil,
 			border_color = if inset then "$zeron.inset.edge" else nil,
 			overflow = if inset then "hidden" else nil,
@@ -323,6 +326,8 @@ function M.View(props: { inset: boolean?, collapsed: State<boolean>? }?): Node
 				else nil,
 			rounded = if inset then "$zeron.inset.radius" else nil,
 			bg = if inset then "$zeron.inset.bg" else nil,
+			backdrop_blur = if inset and finish then finish.blur else nil,
+			if inset and finish then finish.rim() else nil,
 			border = if inset then 1 else nil,
 			border_color = if inset then "$zeron.inset.edge" else nil,
 			overflow = if inset then "hidden" else nil,
