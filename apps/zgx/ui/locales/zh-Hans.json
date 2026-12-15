@@ -636,8 +636,10 @@
       "stop_dictating": "停止听写",
       "dictate": "听写",
       "queue_message": "将消息加入队列",
+      "steer_message": "引导当前运行",
       "send_message": "发送消息",
       "send_auto_unavailable": "此智能体不支持自动模式。请选择其他访问模式后再发送。",
+      "send_while_running_wait": "请等待智能体完成，或先停止它。",
       "stop": "停止",
       "back": "返回",
       "next": "下一步",
@@ -1171,6 +1173,13 @@
         "enter": "按 Shift Enter 换行。",
         "mod_enter": "按 Enter 换行。"
       },
+      "send_while_running": {
+        "label": "智能体运行时",
+        "terms": "排队 队列 引导 中断 等待 发送 消息 运行 工作 回合 queue steer wait interrupt send message working running turn",
+        "queue": "将消息加入队列，在当前回合结束后发送。",
+        "steer": "立即引导当前运行；若不支持实时引导，则中断并发送。",
+        "wait": "在当前回合完成或停止之前禁用发送。"
+      },
       "compact_mode": {
         "label": "紧凑模式",
         "description": "折叠思考过程和工具。",
@@ -1255,6 +1264,11 @@
       "send_with": {
         "enter": "Enter",
         "mod_enter": "{key}"
+      },
+      "send_while_running": {
+        "queue": "排队",
+        "steer": "引导",
+        "wait": "等待"
       }
     },
     "search": {
