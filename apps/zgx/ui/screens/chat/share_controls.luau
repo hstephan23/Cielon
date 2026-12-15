@@ -114,10 +114,6 @@ function M.View(): Node
 	local busy = ui.use_state(false)
 	local notice = ui.use_state(nil :: any)
 
-	local local_write = ui.use_state(false)
-	local local_terminal = ui.use_state(false)
-	local owner_approvals = ui.use_state(true)
-
 	ui.effect(function()
 		if auth.signed_in:get() then
 			if #settings_store.members:peek() == 0 then
@@ -191,24 +187,6 @@ function M.View(): Node
 		end
 		return "local"
 	end
-
-	-- Keep safety switches synchronized with the active share (or org policy defaults when unshared)
-	ui.effect(function()
-		local s = share:get()
-		local policies: any = settings_store.policies:get()
-		if s then
-			local_write:set(s.local_write_opt_in == true)
-			local_terminal:set(s.local_terminal_opt_in == true)
-			owner_approvals:set(s.owner_only_approvals == true)
-		else
-			local_write:set(false)
-			local_terminal:set(false)
-			local def = if policies and policies.defaultLocalApprovalOwnerOnly ~= nil
-				then policies.defaultLocalApprovalOwnerOnly == true
-				else true
-			owner_approvals:set(def)
-		end
-	end)
 
 	-- Per-view presence tracker so simultaneous split panes never clobber each other's active presence
 	local presence_tracker: { active: ActivePresence?, prev_state: string } = {
@@ -294,14 +272,11 @@ function M.View(): Node
 		local payload: { [string]: any } = {
 			chat_id = id,
 			org_role = if s then s.org_role else "none",
-			host_kind = if s then s.host_kind else nil,
+			host_kind = if s then s.host_kind else meta.host_kind,
 			host_device_id = if s then s.host_device_id else meta.host_device_id,
 			space_id = if s then s.space_id else meta.space_id,
 			branch = if s then s.branch else meta.branch,
 			title = if s then s.title else meta.title,
-			local_write_opt_in = local_write:peek(),
-			local_terminal_opt_in = local_terminal:peek(),
-			owner_only_approvals = owner_approvals:peek(),
 		}
 		for k, v in patch do
 			payload[k] = v
@@ -326,17 +301,13 @@ function M.View(): Node
 			end)
 	end
 
-	local function policy_flags(): (boolean, boolean)
+	local function whole_org_allowed(): boolean
 		local policies: any = settings_store.policies:get()
 		local whole_org = if policies and policies.allowWholeOrgShare ~= nil
 			then policies.allowWholeOrgShare == true
 			elseif policies and policies.allow_whole_org_share ~= nil then policies.allow_whole_org_share == true
 			else true
-		local local_drivers = if policies and policies.allowLocalHostDrivers ~= nil
-			then policies.allowLocalHostDrivers == true
-			elseif policies and policies.allow_local_host_drivers ~= nil then policies.allow_local_host_drivers == true
-			else true
-		return whole_org, local_drivers
+		return whole_org
 	end
 
 	local presence_people = ui.computed(function(): { people.Who }
@@ -394,7 +365,7 @@ function M.View(): Node
 					return current == role_value
 				end,
 				on_click = function()
-					if is_disabled then
+					if is_disabled or (role_value == "driver" and resolved_host_kind() == "local") then
 						return
 					end
 					run_update({ org_role = role_value })
@@ -405,9 +376,6 @@ function M.View(): Node
 		local function member_row(member: multiplayer.ShareMember): Node
 			local members = settings_store.members:get()
 			local who = multiplayer.resolve_member(member.user_id, members)
-			local is_local = resolved_host_kind() == "local"
-			local _, local_drivers = policy_flags()
-			local driver_disabled = is_local and not local_drivers
 			local next_role: multiplayer.MemberRole = if member.role == "driver" then "viewer" else "driver"
 
 			return ui.row {
@@ -439,15 +407,11 @@ function M.View(): Node
 				},
 				ui.show(function(): boolean
 					local f = features:get()
-					return next_role == "viewer" or (f.multiplayer and f.driving)
+					return resolved_host_kind() ~= "local" and (next_role == "viewer" or (f.multiplayer and f.driving))
 				end, ds.Button {
 					id = `share-member-role-{member.user_id}`,
 					size = "xs",
 					tone = "secondary",
-					disabled = function(): boolean
-						local _, local_drivers_now = policy_flags()
-						return next_role == "driver" and resolved_host_kind() == "local" and not local_drivers_now
-					end,
 					on_click = function()
 						local id = chat_id:peek()
 						if not id then
@@ -457,8 +421,7 @@ function M.View(): Node
 						if next_role == "driver" and (not f_now.multiplayer or not f_now.driving) then
 							return
 						end
-						local _, local_drivers_now = policy_flags()
-						if next_role == "driver" and resolved_host_kind() == "local" and not local_drivers_now then
+						if resolved_host_kind() == "local" then
 							return
 						end
 						local req_org = auth_org_peek()
@@ -598,60 +561,55 @@ function M.View(): Node
 			return out
 		end)
 
-		local function local_switch_row(row_id: string, state_val: any, title_msg: any, field_name: string): Node
-			return ui.row {
-				id = row_id,
-				w_full = true,
-				items = "center",
-				gap = "$space.2",
-				px = "$space.2",
-				py = "$space.1",
-				ui.text {
-					title_msg,
-					grow = 1,
-					text_size = "$font.size.sm",
-					color = "$text.primary",
-				},
-				ds.Switch {
-					value = state_val,
-					label = title_msg,
-					on_change = function(on: boolean)
-						run_update({ [field_name] = on })
-					end,
-				},
-			}
-		end
-
 		return ui.popover(Menu.panel {
 			id = "share-popover",
 			open = popover_open,
 			anchor = anchor_node,
 			placement = { side = "bottom", align = "end", offset = 6 },
 			w = POPOVER_W,
+			ui.div {
+				id = "share-execution",
+				w_full = true,
+				p = "$space.2",
+				ui.text {
+					function(): string
+						local host = resolved_host_kind()
+						if host == "org_cloud" then
+							return locale.s("multiplayer.share.org_hint")
+						elseif host == "personal_cloud" then
+							return locale.s("multiplayer.share.personal_hint")
+						end
+						return locale.s("multiplayer.share.local_hint")
+					end,
+					literal = true,
+					w_full = true,
+					text_size = "$font.size.sm",
+					color = "$text.secondary",
+				},
+			},
+			Menu.Rule {},
 			ui.show(function(): boolean
 				local s = share:get()
 				return features:get().multiplayer or (s ~= nil and s.org_role ~= "none")
 			end, Menu.Group {
 				heading = locale.t("multiplayer.share.org_access"),
 				ui.presence(function(): string
-					local whole_org, local_drivers = policy_flags()
+					local whole_org = whole_org_allowed()
 					local f = features:get()
 					local s = share:get()
 					local cur_org_role = if s then s.org_role else "none"
-					return `{resolved_host_kind()}:{tostring(whole_org)}:{tostring(local_drivers)}:{tostring(f.multiplayer)}:{tostring(f.driving)}:{cur_org_role}`
+					return `{resolved_host_kind()}:{tostring(whole_org)}:{tostring(f.multiplayer)}:{tostring(f.driving)}:{cur_org_role}`
 				end, function(): Node
-					local whole_org, local_drivers = policy_flags()
+					local whole_org = whole_org_allowed()
 					local f = features:get()
 					local s = share:get()
 					local cur_org_role = if s then s.org_role else "none"
 					local viewer_disabled = not whole_org
-					local driver_disabled = not whole_org or (resolved_host_kind() == "local" and not local_drivers)
 					local viewer_desc = if viewer_disabled
 						then locale.t("multiplayer.policy.whole_org_disabled")
 						else locale.t("multiplayer.share.org_viewer_desc")
 					local driver_desc = if not whole_org
 						then locale.t("multiplayer.policy.whole_org_disabled")
-						elseif resolved_host_kind() == "local" and not local_drivers then locale.t("multiplayer.policy.local_drivers_disabled")
 						else locale.t("multiplayer.share.org_driver_desc")
 					local rows: { Node } = {
 						org_row(
@@ -670,13 +628,13 @@ function M.View(): Node
 							viewer_desc,
 							viewer_disabled
 						))
-						if f.driving and cur_org_role ~= "none" then
+						if f.driving and cur_org_role ~= "none" and resolved_host_kind() ~= "local" then
 							table.insert(rows, org_row(
 								"share-org-driver",
 								"driver",
 								locale.t("multiplayer.share.org_driver"),
 								driver_desc,
-								driver_disabled
+								viewer_disabled
 							))
 						end
 					elseif cur_org_role ~= "none" then
@@ -708,43 +666,18 @@ function M.View(): Node
 				return #current_members:get() > 0 or #addable_members:get() > 0
 			end, Menu.Group {
 				heading = locale.t("multiplayer.share.people_heading"),
-				ui.text {
-					locale.t("multiplayer.share.access_hint"),
-					w_full = true,
-					text_size = "$font.size.xs",
-					color = "$text.secondary",
-				},
 				ui.each(current_members, member_row, {
 					key = function(m: multiplayer.ShareMember): string
-						local _, local_drivers = policy_flags()
 						local f = features:get()
-						return `{m.user_id}:{m.role}:{resolved_host_kind()}:{tostring(local_drivers)}:{tostring(f.multiplayer)}:{tostring(f.driving)}`
+						return `{m.user_id}:{m.role}:{resolved_host_kind()}:{tostring(f.multiplayer)}:{tostring(f.driving)}`
 					end,
 				}),
 				ui.each(addable_members, invite_candidate_row, {
 					key = function(m: any): string
-						local _, local_drivers = policy_flags()
 						local f = features:get()
-						return `{multiplayer.member_user_id(m) or ""}:{resolved_host_kind()}:{tostring(local_drivers)}:{tostring(f.multiplayer)}:{tostring(f.driving)}`
+						return `{multiplayer.member_user_id(m) or ""}:{resolved_host_kind()}:{tostring(f.multiplayer)}:{tostring(f.driving)}`
 					end,
 				}),
-			}),
-			ui.show(function(): boolean
-				local f = features:get()
-				return resolved_host_kind() == "local" and f.multiplayer
-			end, Menu.Rule {}),
-			ui.show(function(): boolean
-				local f = features:get()
-				return resolved_host_kind() == "local" and f.multiplayer
-			end, Menu.Group {
-				heading = locale.t("multiplayer.share.local_safety"),
-				ui.show(function(): boolean
-					return features:get().driving
-				end, local_switch_row("share-switch-local-write", local_write, locale.t("multiplayer.share.local_write_opt_in"), "local_write_opt_in")),
-				ui.show(function(): boolean
-					return features:get().driving
-				end, local_switch_row("share-switch-local-terminal", local_terminal, locale.t("multiplayer.share.local_terminal_opt_in"), "local_terminal_opt_in")),
-				local_switch_row("share-switch-owner-approvals", owner_approvals, locale.t("multiplayer.share.owner_only_approvals"), "owner_only_approvals"),
 			}),
 			ui.show(function(): boolean
 				return notice:get() ~= nil

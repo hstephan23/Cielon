@@ -61,6 +61,7 @@ test("multiplayer-m2: shared sidebar shows host metadata, org tags, deduplicates
 	app:frames(20)
 	expect(app:state("shell_route_path")).to_be("/session/sh_org_cloud_driver")
 	expect(app:has("#session-readonly-banner")).to_be(false)
+	expect(app:has('#session-driver-usage >> "Org Cloud · Your turns use organization credits and count toward the creator’s limit."')).to_be(true)
 	expect(app:has("#titlebar >> #presence-stack")).to_be(true)
 	expect(app:has('#titlebar >> #presence-stack >> "Grace Hopper typing..."')).to_be(true)
 	expect(app:has('#titlebar >> #share-team-notes-btn >> "1"')).to_be(true)
@@ -82,14 +83,11 @@ test("multiplayer-m2: Share popover configures org access, members, local safety
 	app:click("#titlebar >> #share-popover-trigger")
 	app:frames(15)
 	expect(app:has("#share-popover")).to_be(true)
-	expect(app:has("#share-switch-local-write")).to_be(true)
-	expect(app:has("#share-switch-local-terminal")).to_be(true)
-	expect(app:has("#share-switch-owner-approvals")).to_be(true)
+	expect(app:has("#share-switch-local-write")).to_be(false)
+	expect(app:has("#share-switch-local-terminal")).to_be(false)
+	expect(app:has("#share-switch-owner-approvals")).to_be(false)
 
-	-- Toggle local write opt-in
-	app:click('#share-switch-local-write >> role:switch')
-	app:frames(15)
-	expect(has_call(app, "multiplayer.update_share:a1:none:lw=true")).to_be(true)
+	expect(app:tree("#share-execution")).to_contain("Only you can run the agent")
 
 	-- Grant org viewers access
 	expect(app:has("#share-org-driver")).to_be(false)
@@ -97,14 +95,12 @@ test("multiplayer-m2: Share popover configures org access, members, local safety
 	app:frames(15)
 	expect(has_call(app, "multiplayer.update_share:a1:viewer")).to_be(true)
 
-	-- Invite Grace as a viewer, promote separately, then remove her
+	-- Local invites stay viewer-only
 	expect(app:has("#share-add-driver-user_grace")).to_be(false)
 	app:click("#share-add-viewer-user_grace")
 	app:frames(15)
 	expect(has_call(app, "multiplayer.add_member:a1:user_grace:viewer")).to_be(true)
-	app:click("#share-member-role-user_grace")
-	app:frames(15)
-	expect(has_call(app, "multiplayer.add_member:a1:user_grace:driver")).to_be(true)
+	expect(app:has("#share-member-role-user_grace")).to_be(false)
 	expect(app:has("#share-member-user_grace")).to_be(true)
 
 	app:click("#share-remove-user_grace")
@@ -115,7 +111,7 @@ test("multiplayer-m2: Share popover configures org access, members, local safety
 	-- Policy: disallow local-host drivers -> disables Org Drivers & member Driver button while leaving Org Viewers enabled
 	app:command("multiplayer_stub.policy_allow_org_no_local_drivers")
 	app:frames(15)
-	expect(app:tree("#share-org-driver")).to_contain("disabled")
+	expect(app:has("#share-org-driver")).to_be(false)
 	expect(app:has("#share-add-driver-user_grace")).to_be(false)
 	expect(app:tree("#share-org-viewer")).never.to_contain("disabled")
 
@@ -123,7 +119,7 @@ test("multiplayer-m2: Share popover configures org access, members, local safety
 	app:command("multiplayer_stub.policy_restrict_all")
 	app:frames(15)
 	expect(app:tree("#share-org-viewer")).to_contain("disabled")
-	expect(app:tree("#share-org-driver")).to_contain("disabled")
+	expect(app:has("#share-org-driver")).to_be(false)
 	expect(app:has('#share-popover >> "Disabled by organization policy"')).to_be(true)
 
 	-- Stop sharing removes share and closes popover
@@ -138,6 +134,25 @@ test("multiplayer-m2: Share popover configures org access, members, local safety
 	app:frames(15)
 	expect(has_call(app, "multiplayer.update_share:a1:none")).to_be(true)
 	expect(app:has("#share-member-user_grace")).to_be(true)
+end)
+
+test("multiplayer-m2: an owner can review a local suggestion without running it", function()
+	local app = mount_signed_in(false)
+	app:command("multiplayer_stub.seed_owned_local_share")
+	app:frames(20)
+	app:click("#shared-row-a1")
+	app:frames(20)
+	app:fill('#chat-composer >> role:textbox', "Existing draft")
+	app:click("#titlebar >> #share-team-notes-btn")
+	app:frames(20)
+	app:hover("#team-note-suggestion")
+	app:frames(5)
+	local before = #(app:state("fixture_sent") or {})
+	app:click("#team-note-review-suggestion")
+	app:frames(10)
+	expect(app:tree("#chat-composer")).to_contain("Existing draft")
+	expect(app:tree("#chat-composer")).to_contain("Please run the tests")
+	expect(#(app:state("fixture_sent") or {})).to_be(before)
 end)
 
 test("multiplayer-m2: Team Notes displays non-agent notice, posts with @mention, edits, and deletes", function()

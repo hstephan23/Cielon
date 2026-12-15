@@ -141,7 +141,7 @@ describe("paired-device routing matrix and org-scoped wakes", () => {
     const orgId = `org_wake_${crypto.randomUUID().slice(0, 6)}`;
 
     // Case A: host registered exclusively in d3/orgId/devA. ChatRoom wake reaches d3!
-    const devA = randDevice("waked3");
+    const devA = "cloud-" + randDevice("waked3");
     const hostA = await SELF.fetch(`https://edge.test/org/${orgId}/device/${devA}/ws?role=host&nudgeAck=1`, {
       headers: { authorization: `Bearer ${alice}@${orgId}`, upgrade: "websocket" }
     });
@@ -223,7 +223,7 @@ describe("paired-device routing matrix and org-scoped wakes", () => {
       method: "PUT",
       headers: { authorization: `Bearer ${alice}@${orgId}`, "content-type": "application/json" },
       body: JSON.stringify({
-        hostKind: "local",
+        hostKind: "personal_cloud",
         hostDeviceId: devA,
         members: [{ userId: bob, role: "driver" }]
       })

@@ -20,7 +20,7 @@ describe("org-room helpers", () => {
   it("exposes expected policy defaults", () => {
     expect(DEFAULT_ORG_POLICIES).toEqual({
       allowWholeOrgShare: true,
-      allowLocalHostDrivers: true,
+      allowLocalHostDrivers: false,
       allowLocalVaultLeases: false,
       defaultLocalApprovalOwnerOnly: true,
       orgCloudEnabled: false,

@@ -14,6 +14,7 @@ type Attachment = {
   publisher?: boolean;
   peers?: string[];
   chatId?: string;
+  checkedHostAccess?: boolean;
   userId?: string;
 };
 
@@ -61,6 +62,15 @@ export function previewSignal(value: unknown): object | undefined {
 export class PreviewRoom {
   constructor(private state: DurableObjectState, _env: Env) {
     state.storage.sql.exec("CREATE TABLE IF NOT EXISTS preview_catalog (device TEXT PRIMARY KEY, services TEXT NOT NULL)");
+    // Older chat preview sockets predate host restrictions. Require fresh admission
+    // through previewRoute before either relaying signals or sending catalogs.
+    for (const ws of state.getWebSockets()) {
+      const peer = this.info(ws);
+      if (peer?.chatId && !peer.checkedHostAccess) {
+        ws.serializeAttachment({ ...peer, device: "" });
+        ws.close(1012, "Recheck preview access");
+      }
+    }
     state.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
   }
   async fetch(request: Request): Promise<Response> {
@@ -151,7 +161,7 @@ export class PreviewRoom {
       messages: 0,
       userId: headerUserId,
       ...(publisher ? { publisher, peers: [] } : {}),
-      ...(scopedChatId ? { chatId: scopedChatId } : {})
+      ...(scopedChatId ? { chatId: scopedChatId, checkedHostAccess: true } : {})
     } satisfies Attachment);
     if (!scopedChatId || publisher) {
       this.broadcast({ type: "catalog", device, services: [] }, server);

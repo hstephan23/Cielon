@@ -123,6 +123,12 @@ export class DeviceRoom implements DurableObject {
     );
     ensureNudges(ctx.storage.sql);
     this.blobs = createBlobStore(ctx.storage.sql);
+    // Retire both directions of legacy local connections on resume, even if
+    // the peer never sends another frame (for example, a terminal stream).
+    for (const ws of ctx.getWebSockets()) {
+      const peer = ws.deserializeAttachment() as SocketState | null;
+      if (peer?.peerGrant?.hostKind === "local") ws.close(4403, "local_viewer_only");
+    }
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
   }
 
@@ -451,7 +457,7 @@ export class DeviceRoom implements DurableObject {
         if (role === "host") return new Response("forbidden", { status: 403 });
         try {
           const parsed = JSON.parse(rawPeerGrant) as unknown;
-          if (!isSharedPeerGrant(parsed) || parsed.userId !== userId) {
+          if (!isSharedPeerGrant(parsed) || parsed.hostKind === "local" || parsed.userId !== userId) {
             return new Response("forbidden", { status: 403 });
           }
           peerGrant = parsed;
@@ -874,6 +880,10 @@ export class DeviceRoom implements DurableObject {
       return;
     }
     if (state.role === "client") {
+      if (state.peerGrant?.hostKind === "local") {
+        ws.close(4403, "local_viewer_only");
+        return;
+      }
       if (state.peerGrant) {
         const k = frame.header.k;
         if (k !== "rpc" && k !== "rpc-chunk" && k !== "echo" && !state.peerGrant.allowTerminal) {

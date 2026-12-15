@@ -203,7 +203,7 @@ describe("Pre-M4 Hardening Pass", () => {
         await api("PUT", `/org/${orgId}/shares/${chatId}`, ownerTok, {
           hostKind: "local",
           hostDeviceId: "host-1",
-          members: [{ userId: peerId, role: "driver" }]
+          members: [{ userId: peerId, role: "viewer" }]
         })
       ).status
     ).toBe(200);
@@ -405,7 +405,7 @@ describe("Pre-M4 Hardening Pass", () => {
           hostKind: "local",
           hostDeviceId: "host-pres",
           members: [
-            { userId: driverId, role: "driver" },
+            { userId: driverId, role: "viewer" },
             { userId: viewerId, role: "viewer" }
           ]
         })
@@ -557,7 +557,7 @@ describe("Pre-M4 Hardening Pass", () => {
           title: "Catch-Up Session",
           hostKind: "local",
           hostDeviceId: "host-1",
-          members: [{ userId: userB, role: "driver" }]
+          members: [{ userId: userB, role: "viewer" }]
         })
       ).status
     ).toBe(200);

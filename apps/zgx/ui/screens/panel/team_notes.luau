@@ -4,6 +4,7 @@ local auth = require("@account/auth")
 local multiplayer = require("@account/multiplayer")
 local route = require("@app/screens/shell/route")
 local settings_store = require("@app/screens/settings/store")
+local ChatShared = require("@app/screens/chat/shared")
 local ds = require("@ds")
 local comment_ds = require("@ds/comment")
 local locale = require("@ds/locale")
@@ -279,7 +280,8 @@ function M.Tab(props: { session: any, key: string?, tab: any? }): Node
 
 	local function comment_row(comment: multiplayer.ChatComment): Node
 		return ui.presence(function(): string
-			return `{comment.id}:{tostring(editing_id:get() == comment.id)}:{tostring(comment.edited_at)}:{comment.body}`
+			local share = multiplayer.share_for(chat_id:get())
+			return `{if share then share.role else ""}:{tostring(share and share.frozen)}:{comment.id}:{tostring(editing_id:get() == comment.id)}:{tostring(comment.edited_at)}:{comment.body}`
 		end, function(): Node
 			local members = settings_store.members:get()
 			local me: any = auth.user:get()
@@ -400,6 +402,30 @@ function M.Tab(props: { session: any, key: string?, tab: any? }): Node
 					},
 				}
 				else nil
+
+			local share = multiplayer.share_for(chat_id:get())
+			if not mine and share and share.role == "owner" and share.host_kind == "local" and not share.frozen then
+				local org = current_org_id()
+				actions = {
+					{
+						id = `team-note-review-{comment.id}`,
+						icon = "pen",
+						label = locale.t("multiplayer.notes.review"),
+						on_click = function()
+							local id = comment.chat_id
+							if not same_scope(id, org) then return end
+							local current = multiplayer.peek_share_for(id)
+							if not current or current.role ~= "owner" or current.frozen or current.host_kind ~= "local" then return end
+							-- Stage a copy only. Preserve the owner's existing draft and require Send.
+							local draft_text = ChatShared.peek_text_of(id)
+							local separator = if draft_text == "" then "" else "\n\n"
+							local suggestion = locale.s("multiplayer.notes.suggestion", { name = author.name })
+							ChatShared.set_draft_of(id, "text", draft_text .. separator .. suggestion .. "\n" .. comment.body)
+							if ChatShared.showing() == id then ChatShared.focus:add(1) end
+						end,
+					},
+				}
+			end
 
 			return ui.div {
 				id = `team-note-{comment.id}`,

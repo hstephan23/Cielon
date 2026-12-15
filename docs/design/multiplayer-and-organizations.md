@@ -27,12 +27,13 @@ This document specifies how to add **multi-org switching**, **opt-in multiplayer
 2. **Scoped organization and session roles:**
    - **Organization roles** stay aligned with WorkOS: `admin` (org settings, policies, invites, Org Cloud billing, Org Vault, Org Catalog, member removal) and `member` (participate in org, create/share sessions, use Org Cloud and catalog).
    - **Session roles** are per-share: `owner` (creator or designated successor after offboarding), `driver` (active participant), and `viewer` (read-only observer + human-only comments).
-3. **Explicit intra-org sharing scopes:** Sessions start private, including from org admins. The owner can invite **specific org members** or **the whole org** as viewers. Driver access requires a separate promotion. A direct viewer grant takes precedence over a broader org grant. Org admins can disable whole-org sharing or local-host `driver` sharing via org policy. Public / unauthenticated external links are **out of scope for v1**.
+3. **Explicit intra-org sharing scopes:** Sessions start private, including from org admins. The owner can invite **specific org members** or **the whole org** as viewers. Only a cloud thread supports a separate promotion to Driver. A direct viewer grant takes precedence over a broader org grant. Org admins can disable whole-org sharing via org policy. Public / unauthenticated external links are **out of scope for v1**.
 4. **Separate Personal Cloud vs. Org Cloud accounts:** Existing personal `CloudAccount` subscriptions, credit balances, and sandboxes (`cloud1/{orgId}/{userId}`) remain untouched. Organizations gain a parallel `OrgCloudAccount` (`org-cloud1/{orgId}`) so teams pool billing, credits, and org-owned sandboxes while individuals can still run personal Cloud sessions.
 5. **Tiered host security boundary:** Both **local machines** and **Cloud sandboxes** support multiplayer, with explicit separation of privileges:
-   - `viewer` never dials `DeviceRoom` (gets transcript, diff sidecars, attachments, comments, presence, and read-only session previews).
+   - `viewer` never dials `DeviceRoom` (gets transcript, diff sidecars, attachments, comments, presence, and read-only cloud session previews).
    - `driver` on an **Org Cloud sandbox** gets full companion parity (files, diffs, terminals, previews, agent control).
-   - `driver` on a **local machine** gets agent prompting/steering + read-only checkout files/diffs by default (no `.env`/ignored-file exposure, no other projects, no host settings/credentials). Interactive terminals and file/git writes on a local host require explicit per-session owner opt-in.
+   - On a **local machine**, all teammates are Viewers. Only the owner can run the agent or answer approvals. Teammates can suggest work in Team Notes. The owner can use **Review in composer** to append an editable copy to the current draft and must explicitly send it. Sharing still exposes content already recorded in the thread, including attachments and tool output.
+   - On **Personal Cloud**, Driver prompts run under the creator’s account. A cloud agent configured for **All devices** can still reach the owner’s other devices. Sharing does not change this setting.
 6. **Multi-org without killing running local agents:** Zeron preserves `WorkspaceScope` / `EngineProfile` immutability per `zeron-engine` process, while ZGX runs and switches between **one detached `zeron-engine` daemon per active org**.
 
 ### Explicit Non-Goals (v1)
@@ -130,9 +131,9 @@ One SQLite-backed Durable Object per organization acts as the authoritative real
 **SQLite Schema:**
 - `policies (key TEXT PRIMARY KEY, value_json TEXT NOT NULL, updated_by TEXT, updated_at INTEGER)`:
   - `allowWholeOrgShare`: `boolean` (default `true`)
-  - `allowLocalHostDrivers`: `boolean` (default `true`)
+  - `allowLocalHostDrivers` remains fixed at `false` for compatibility with older clients.
   - `allowLocalVaultLeases`: `boolean` (default `false`)
-  - `defaultLocalApprovalOwnerOnly`: `boolean` (default `true`)
+  - `defaultLocalApprovalOwnerOnly` remains fixed at `true`. Local shares ignore legacy write and terminal grants and convert existing Drivers to Viewers.
   - `orgCloudEnabled`: `boolean` (default `false`)
   - `orgCloudMemberMonthlyCreditCap`: `number | null` (default `null`)
 - `shares (chat_id TEXT PRIMARY KEY, root_chat_id TEXT NOT NULL, owner_user_id TEXT NOT NULL, host_device_id TEXT NOT NULL, host_kind TEXT NOT NULL, space_id TEXT, repo_id TEXT, github_repo TEXT, branch TEXT, title TEXT, org_role TEXT NOT NULL, local_terminal_opt_in INTEGER NOT NULL, local_write_opt_in INTEGER NOT NULL, owner_only_approvals INTEGER NOT NULL, frozen INTEGER NOT NULL, acl_version INTEGER NOT NULL, updated_at INTEGER NOT NULL, deleted_at INTEGER)`:
@@ -192,13 +193,13 @@ Currently `edge/src/chat-room.ts` sets `owner` in SQLite `meta` on first connect
 
 ### 3.4 Tiered `DeviceRoom` (`d3/{orgId}/{deviceId}`) & Host Engine Jailing
 
-When a teammate (`driver`) needs companion features (workspace file tree/reads, git diffs, terminals, previews) on a shared session hosted by another user's `DeviceRoom`:
+A teammate with Driver access can use companion features on a shared cloud session. Local hosts reject peer requests for files, Git, terminals, previews, and agent control even if a previous session granted access.
 
 1. **Edge Admission (`edge/src/index.ts`, `edge/src/device-link.ts`, `edge/src/device-room.ts`):**
    - Requests to `/device/{deviceId}/ws?chatId={chatId}` from a user where `auth.userId !== deviceOwner`:
      - Edge calls `OrgRoom.resolveDeviceAccess(auth.orgId, deviceId, auth.userId, chatId)`.
      - **Refused (`403`):** `viewer`, unshared user, non-member, or `chatId` omitted.
-     - **Admitted (`driver` or Org Cloud):** Edge passes a trusted internal header `x-zeron-peer-grant` (stripped from external client requests in `edge/src/forward.ts` just like `AUTH_USER_HEADER` and `CALLER_DEVICE_HEADER`) containing `{ userId, orgId, chatId, rootChatId, spaceId, role: "driver", hostKind, allowFileWrite, allowTerminal, ownerOnlyApprovals }`.
+     - **Admitted (cloud Driver):** Edge passes a trusted internal header `x-zeron-peer-grant` (stripped from external client requests in `edge/src/forward.ts` just like `AUTH_USER_HEADER` and `CALLER_DEVICE_HEADER`) containing `{ userId, orgId, chatId, rootChatId, spaceId, role: "driver", hostKind, allowFileWrite, allowTerminal, ownerOnlyApprovals }`.
    - `DeviceRoom` records `peerGrant` in `SocketState` and injects it onto every `DeviceFrameHeader` forwarded from that client connection to the host socket (`{ s, k, from, fromDevice, peerUserId, peerGrant }`).
    - Direct P2P terminal links (`crates/term-link`) only issue WebRTC ICE/SDP handshakes after `DeviceRoom` confirms `allowTerminal === true`.
 
@@ -214,10 +215,10 @@ When a teammate (`driver`) needs companion features (workspace file tree/reads, 
      populated in `crates/rpc/src/device_room.rs` (`make_virtual_conn`) from the edge-stamped `DeviceFrameHeader` grant.
    - When `grant.is_some()` (non-owner Driver):
      - **Allowed RPCs (strictly scoped to `grant.chat_id` / `grant.space_id` / `grant.checkout_root`):**
-       - `WorkspaceFiles` read/list/search (`crates/engine/src/workspace_files.rs`, `crates/engine/src/workspace_search.rs`): strictly jailed inside `checkout_root` via canonical path resolution; `.git` always denied; **`includeIgnored` forced `false`** for non-owners on `host_kind == Local` (prevents reading `.env` or untracked secrets unless running in an Org Cloud sandbox).
+       - `WorkspaceFiles` read/list/search is restricted to the cloud checkout. Canonical path checks prevent access to paths outside that checkout and to `.git` metadata.
        - `SourceControl` read-only diff/status (`crates/engine/src/source_control.rs`).
        - `WatchPreviews` filtered strictly to services matching `grant.chat_id`.
-     - **Opt-in gated RPCs (on `host_kind == Local`; enabled by default on `OrgCloud`):**
+     - **Cloud permissions** enable the following by default on Org Cloud and require separate grants on Personal Cloud.
        - File writes / git checkout mutations: require `grant.allow_file_write == true`.
        - PTY terminal attach/create (`crates/engine/src/terminals.rs`, `crates/engine/src/remote_terminals.rs`): require `grant.allow_terminal == true`, and new PTYs are locked to `checkout_root`.
      - **Always denied for non-owner Peers:**
@@ -239,7 +240,7 @@ Currently R2 stores blobs at `attachments/{userId}/{chatId}/{uploadId}` and `blo
 - Keep personal `preview1/{orgId}/{userId}` strictly single-user.
 - Add session-scoped preview routing `/preview/chat/{chatId}/ws` → `PreviewRoom` DO `preview-chat1/{chatId}`.
 - Only the host engine of `chatId` (verified via `ChatRoom` / `OrgRoom` ownership or runner admission) may connect with `PREVIEW_PUBLISHER_HEADER`, and it publishes **only** the `Service` entries whose `chatId` matches the room's `chatId`.
-- `owner`, `driver`, and `viewer` connect as read-only preview viewers (receiving catalogs and proxied preview traffic for that session's explicit preview ports without exposing any other local ports on the host).
+- On cloud threads, owners, Drivers, and Viewers can view previews for the shared session. On local threads only the owner can connect.
 
 ---
 
@@ -283,7 +284,7 @@ When a session has shared participants (`share_summary` active or >1 distinct `a
 Zeron supports background child subagent chats (`parentChatId` and `--sub--` IDs). When a shared session delegates to a subagent:
 1. The host engine registers `(childChatId, parentChatId, rootChatId)` with `OrgRoom` (`POST /org/{orgId}/shares/children`) and `ChatRoom` meta.
 2. Any user with `viewer` or `driver` access on `rootChatId` automatically inherits the same role on `childChatId` (bounded lookup depth, cycle-safe), and `runnerChatGate` (`edge/src/runner-access.ts`) checks `OrgRoom` for Org Cloud runners as well as `RegistryRoom`.
-3. Subagent chats running on a local host respect the root share's `localTerminalOptIn` / `localWriteOptIn` / `ownerOnlyApprovals` policy.
+3. Local subagent chats inherit the root thread’s Viewer-only restrictions for teammates.
 
 ### 4.5 Session Forking (`ForkChat` RPC)
 
@@ -339,7 +340,7 @@ Personal Cloud (`cloud1/{orgId}/{userId}`) remains unchanged for individual subs
 | --- | --- |
 | **Viewer injects `QueueCommand` via raw Loro sync** | `ChatRoom` rejects `FRAME.push`, `FRAME.enqueue`, `POST /rows`, and `POST /checkpoint` from `viewer` sockets; human comments use a separate SQLite-backed lane (`0x16`–`0x18`). |
 | **Driver spoofs another teammate's `authorUserId`** | `ChatRoom` and `OrgRoom` overwrite sender identity from `AUTH_USER_HEADER`; `command_authors` records edge-verified `(commandId, authorUserId)` which the host `doc_host` checks before dispatch. |
-| **Teammate reads `.env`, other repos, or credentials on local laptop** | `DeviceRoom` strips client headers and injects trusted `x-zeron-peer-grant`; host `Caller::Peer { grant }` jails file reads/search strictly to `checkout_root`, forces `includeIgnored = false`, blocks `.git`, denies settings/credentials/other spaces, and gates writes/terminals behind explicit host opt-in. |
+| **Teammate tries to browse a local laptop** | The edge refuses device and preview access through a local share. The engine checks its own device identity and refuses shared peer operations and non-owner commands. This leaves the owner’s own paired devices available. |
 | **Compromised org admin pushes malicious code to laptops** | Personal laptops never auto-install/execute org plugins, templates, or MCPs silently; local consent + capability grants remain required on device. |
 | **Removed member retains stale JWT access** | `UserDirectory` `/workos/webhook` (`organization_membership.deleted`) and `DELETE /members` / `leave` immediately notify `OrgRoom` → increments revocation epoch, revokes org vault leases, and pushes close `4403` to `OrgRoom`, `ChatRoom`, `DeviceRoom`, and `PreviewRoom`. |
 | **Cross-org data or token leakage in local engine** | Each active org runs its own detached `zeron-engine` process bound to `{data_dir}/orgs/{org_id}/{user_id}/` and isolated `d3/{orgId}/{deviceId}` `DeviceRoom`. |
@@ -364,19 +365,19 @@ Triggered by `DELETE /auth/orgs/:orgId/members/:id`, `POST /auth/orgs/:orgId/lea
    - Shared chats can be pinned into the user's personal sidebar pins/sections and opened side-by-side in multi-pane splits (`apps/zgx/ui/screens/shell/split.luau`).
 3. **Session Header & Share Popover (`apps/zgx/ui/screens/chat/session.luau`):**
    - **Presence stack:** Live avatars showing who is currently viewing, typing, or commenting.
-   - **Share popover** (Owner or Org Admin for Org Cloud):
-     - Org-wide access selector (`Private` | `Org Viewers` | `Org Drivers`, gated by org policy).
-     - Specific member list with `Viewer` / `Driver` / `Remove` controls.
-     - Local-host safety toggles (visible only when `host_kind == "local"`): `Allow Driver file writes`, `Allow Driver terminals`, `Only Owner can approve tool permissions`.
+   - **Share popover** (owner only)
+     - Organization access starts private. Where policy permits, the owner can invite the whole organization as Viewers.
+     - Owners can invite specific people as Viewers and remove them. Only cloud threads offer a separate Driver promotion.
+     - The popover explains where turns run and whose usage they consume. Cloud Drivers also see the billing information in the thread.
    - **Fork button:** Opens modal to fork transcript + branch onto a local space or Personal/Org Cloud sandbox.
 4. **Transcript & Team Notes (`apps/zgx/ui/screens/chat/comments.luau`, `apps/zgx/ui/screens/panel/init.luau`):**
    - Transcript messages and queued/steered prompts display the author's avatar and display name.
-   - Companion panel gains a **Team Notes** tab (extending `apps/zgx/ui/screens/chat/comments.luau`) with `@member` autocomplete, message-anchor replies, and clear visual separation ("Not visible to coding agent") so human side-discussion never pollutes agent prompts.
-   - Viewers see a read-only composer banner ("Viewing read-only — post a Team Note or Fork to run on your machine").
+   - **Team Notes** are kept out of the agent context. On a local thread the owner can copy a suggestion into the composer for review.
+   - Viewers see a read-only banner with Team Notes and, when available, Fork.
 5. **Composer Device Picker (`apps/zgx/ui/screens/chat/composer.luau`):**
    - Groups target hosts clearly: `This Computer & Your Devices` → `Personal Cloud` → `<Org Name> Cloud`.
 6. **Settings Screens (`apps/zgx/ui/screens/settings/`):**
-   - `Settings → Organization`: Org name, security policy toggles (`allowWholeOrgShare`, `allowLocalHostDrivers`, `allowLocalVaultLeases`, `defaultLocalApprovalOwnerOnly`), Leave Org, Delete Org (with confirmation + step-up).
+   - `Settings → Organization`: Org name, security policy toggles (`allowWholeOrgShare`, `allowLocalVaultLeases`), Leave Org, Delete Org (with confirmation + step-up).
    - `Settings → Members` (`members.luau`): Existing member/invite UI + per-member Org Cloud monthly credit usage and spend cap editor.
    - `Settings → Cloud` (`cloud.luau`): Split into **Personal Cloud** and **Org Cloud** tabs (org plan/Stripe portal, credit balance, member usage breakdown, Org GitHub App repos).
    - `Settings → Providers` (`providers.luau`): Personal providers + **Org Vault** section (admin-editable org keys/OAuth + local-lease policy toggle).
@@ -445,3 +446,13 @@ Rollout is guarded by an edge environment toggle (`ORG_MULTIPLAYER`) and `zeron_
   - Expose multiplayer projections (`SharedChatItem`, `SessionComment`, `PresenceMember`, `ForkChat`) cleanly through `crates/client` and `crates/mobile` UniFFI bindings, followed by native iOS (`apps/ios`) and Android (`apps/android`) UI screens.
 - **Verification:**
   - Cross-version compatibility tests in `crates/proto` and `crates/client` confirming older clients ignore new additive fields gracefully.
+
+### Two-account sharing check
+
+Use two accounts in the same organization and a test project without sensitive content.
+
+1. Create a local thread as Alice. Confirm Bob cannot find or open it before Alice invites him, even if Bob is an admin.
+2. Invite Bob. Verify he joins as a Viewer and sees the thread and presence. Check that he cannot send a turn, open Alice’s file tree, Git controls, terminal, or local preview, or promote himself.
+3. Leave an unsent draft as Alice. Have Bob post a Team Note. Select **Review in composer** as Alice. Check that the draft still contains Alice’s text and a copy of Bob’s note. Edit the original note as Bob and verify the copy stays unchanged. Confirm nothing runs until Alice sends the draft.
+4. Fork as Bob and verify the new thread is private to him. Remove him from the original thread while it is open and verify no new content arrives, including after reconnecting.
+5. Repeat in an isolated cloud test thread. Confirm Viewer access first, then promote Bob. Check the usage reminder, a shared development preview, and a short test turn. Confirm the turn names Bob as sender and the creator’s usage is charged. For Org Cloud, check organization credits and the creator’s member usage.

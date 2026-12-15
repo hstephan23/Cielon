@@ -26,17 +26,7 @@ search.index(M.ID, ui.t("settings.organization.title"), ui.t("settings.organizat
 	},
 	{
 		key = "policies",
-		title = ui.t("settings.organization.allow_local_host_drivers.label"),
-		section = ui.t("settings.organization.policies_section"),
-	},
-	{
-		key = "policies",
 		title = ui.t("settings.organization.allow_local_vault_leases.label"),
-		section = ui.t("settings.organization.policies_section"),
-	},
-	{
-		key = "policies",
-		title = ui.t("settings.organization.default_local_approval_owner_only.label"),
 		section = ui.t("settings.organization.policies_section"),
 	},
 	{
@@ -65,9 +55,7 @@ local org_name = ui.state("settings_organization_name", "")
 local org_touched = ui.state("settings_organization_touched", false)
 
 local allow_whole_org_share = ui.state("settings_policy_whole_org_share", true)
-local allow_local_host_drivers = ui.state("settings_policy_local_host_drivers", true)
 local allow_local_vault_leases = ui.state("settings_policy_local_vault_leases", false)
-local default_local_approval_owner_only = ui.state("settings_policy_local_approval_owner", true)
 local org_cloud_enabled = ui.state("settings_policy_org_cloud_enabled", false)
 local org_cloud_cap_draft = ui.state("settings_policy_org_cloud_cap_draft", "")
 
@@ -100,9 +88,7 @@ ui.effect(function()
 	if p then
 		ui.batch(function()
 			allow_whole_org_share:set(p.allowWholeOrgShare == true)
-			allow_local_host_drivers:set(p.allowLocalHostDrivers == true)
 			allow_local_vault_leases:set(p.allowLocalVaultLeases == true)
-			default_local_approval_owner_only:set(p.defaultLocalApprovalOwnerOnly == true)
 			org_cloud_enabled:set(p.orgCloudEnabled == true)
 			local cap = p.orgCloudMemberMonthlyCreditCap
 			org_cloud_cap_draft:set(if type(cap) == "number" then tostring(math.floor(cap)) else "")
@@ -200,22 +186,10 @@ local function policies_body(key: string): Node
 				"allowWholeOrgShare"
 			),
 			policy_row(
-				ui.t("settings.organization.allow_local_host_drivers.label"),
-				ui.t("settings.organization.allow_local_host_drivers.description"),
-				allow_local_host_drivers,
-				"allowLocalHostDrivers"
-			),
-			policy_row(
 				ui.t("settings.organization.allow_local_vault_leases.label"),
 				ui.t("settings.organization.allow_local_vault_leases.description"),
 				allow_local_vault_leases,
 				"allowLocalVaultLeases"
-			),
-			policy_row(
-				ui.t("settings.organization.default_local_approval_owner_only.label"),
-				ui.t("settings.organization.default_local_approval_owner_only.description"),
-				default_local_approval_owner_only,
-				"defaultLocalApprovalOwnerOnly"
 			),
 			policy_row(
 				ui.t("settings.organization.org_cloud_enabled.label"),

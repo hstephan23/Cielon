@@ -218,6 +218,27 @@ local function Session(id: Id?): Node
 				min_h = 0,
 				pb = Dock.page_pad(),
 				ui.presence(function(): string?
+					local share = multiplayer.share_for(which())
+					if share and share.role == "driver" and not multiplayer.is_read_only(share.chat_id) then
+						return share.host_kind
+					end
+					return nil
+				end, function(host: string): Node
+					return ui.div {
+						id = "session-driver-usage",
+						w_full = true,
+						px = "$space.4",
+						pt = "$space.2",
+						ui.text {
+							if host == "org_cloud" then locale.t("multiplayer.share.org_usage")
+								else locale.t("multiplayer.share.personal_usage"),
+							w_full = true,
+							text_size = "$font.size.sm",
+							color = "$text.secondary",
+						},
+					}
+				end),
+				ui.presence(function(): string?
 					local id = which()
 					if not id then
 						return nil
@@ -230,7 +251,7 @@ local function Session(id: Id?): Node
 					end
 					local is_frozen = (share ~= nil and share.frozen == true) or (s ~= nil and s.id == id and s.frozen == true)
 					local can_fork = settings_store.features:get().driving == true
-					return `{if is_frozen then "frozen" else "viewer"}:{id}:{tostring(can_fork)}`
+					return `{if is_frozen then "frozen" elseif share and share.host_kind == "local" then "local" else "viewer"}:{id}:{tostring(can_fork)}`
 				end, function(mode: string): Node
 					local is_frozen = string.sub(mode, 1, 6) == "frozen"
 					local can_fork = settings_store.features:peek().driving == true
@@ -270,6 +291,7 @@ local function Session(id: Id?): Node
 							icon = if is_frozen then "shield-check" else "eye",
 							title = if is_frozen
 								then locale.t("multiplayer.readonly.frozen_banner")
+								elseif string.sub(mode, 1, 5) == "local" then locale.t("multiplayer.readonly.local_banner")
 								else locale.t("multiplayer.readonly.viewer_banner"),
 							actions = actions,
 						},

@@ -68,6 +68,9 @@ export async function previewRoute(
     if (!detail.access || detail.access.frozen) {
       return json({ error: detail.access?.frozen ? "session_frozen" : "forbidden" }, 403);
     }
+    if (detail.access.hostKind === "local" && detail.access.role !== "owner") {
+      return json({ error: "forbidden" }, 403);
+    }
     const requestedRole = url.searchParams.get("role");
     if (requestedRole === "publisher" && detail.access.role !== "owner") {
       return json({ error: "forbidden", message: "Only the session owner may publish previews." }, 403);

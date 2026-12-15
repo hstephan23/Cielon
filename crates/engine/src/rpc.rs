@@ -10257,6 +10257,7 @@ mod m3_tests {
             std::os::unix::fs::symlink(outside_dir.path(), checkout.join("escape_dir")).unwrap();
         }
 
+        std::fs::write(state_dir.path().join("device-id"), "org-cloud-test").unwrap();
         let registry = Arc::new(crate::default_registry());
         let core = crate::EngineCore::assemble(
             state_dir.path(),
@@ -10479,75 +10480,59 @@ mod m3_tests {
             );
         }
 
-        // Allowed source file inside shared checkout succeeds.
+        // Old local opt-ins must never reopen files, terminal, Git or agent control.
+        let stale = make_grant(
+            "chat-shared",
+            Some("sp-1"),
+            ShareRole::Driver,
+            SessionHostKind::Local,
+            true,
+            true,
+        );
+        for method in [
+            methods::READ_WORKSPACE_FILE,
+            methods::LIST_WORKSPACE_DIRECTORY,
+            methods::SEARCH_WORKSPACE_FILES,
+            methods::WATCH_WORKSPACE_GIT_STATUS,
+            methods::RUN_COMMAND,
+            methods::OPEN_TERMINAL,
+            methods::QUEUE_COMMAND,
+            methods::CREATE_WORKSPACE_ENTRY,
+        ] {
+            let params = serde_json::json!({ "chatId": "chat-shared", "path": "src/main.rs" });
+            assert!(matches!(
+                call_as_peer(&rpc, &stale, method, params).await,
+                Err(RpcError::PermissionDenied(_))
+            ), "{method} allowed with stale local grant");
+        }
+
+        let restricted_cloud = make_grant(
+            "chat-shared",
+            Some("sp-1"),
+            ShareRole::Driver,
+            SessionHostKind::PersonalCloud,
+            false,
+            false,
+        );
         let RpcReply::Value(file_doc) = call_as_peer(
             &rpc,
-            &local_driver,
+            &restricted_cloud,
             methods::READ_WORKSPACE_FILE,
             serde_json::json!({ "chatId": "chat-shared", "path": "src/main.rs" }),
         )
         .await
-        .expect("non-ignored file inside checkout should be readable")
+        .unwrap()
         else {
             panic!("expected file value");
         };
         assert_eq!(file_doc["text"], "fn main() {}\n");
         let checkout_id = file_doc["checkoutId"].as_str().unwrap().to_string();
 
-        // includeIgnored=true on list & search is forced false on Local host.
-        let RpcReply::Value(dir_page) = call_as_peer(
-            &rpc,
-            &local_driver,
-            methods::LIST_WORKSPACE_DIRECTORY,
-            serde_json::json!({
-                "chatId": "chat-shared",
-                "directory": "",
-                "includeIgnored": true
-            }),
-        )
-        .await
-        .unwrap()
-        else {
-            panic!("expected directory page");
-        };
-        let listed_names: Vec<&str> = dir_page["entries"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter_map(|e| e["name"].as_str())
-            .collect();
-        assert!(!listed_names.contains(&".env"));
-        assert!(!listed_names.contains(&"ignored_dir"));
-        assert!(listed_names.contains(&"src"));
-
-        let RpcReply::Value(search_hits) = call_as_peer(
-            &rpc,
-            &local_driver,
-            methods::SEARCH_WORKSPACE_FILES,
-            serde_json::json!({
-                "chatId": "chat-shared",
-                "query": ".env",
-                "includeIgnored": true
-            }),
-        )
-        .await
-        .unwrap()
-        else {
-            panic!("expected search matches");
-        };
-        assert!(
-            search_hits
-                .as_array()
-                .unwrap()
-                .iter()
-                .all(|m| m["path"] != ".env")
-        );
-
         // allowFileWrite=false blocks writes, deletes, creates, moves, and discard.
         assert!(matches!(
             call_as_peer(
                 &rpc,
-                &local_driver,
+                &restricted_cloud,
                 methods::CREATE_WORKSPACE_ENTRY,
                 serde_json::json!({
                     "chatId": "chat-shared",
@@ -10563,7 +10548,7 @@ mod m3_tests {
         assert!(matches!(
             call_as_peer(
                 &rpc,
-                &local_driver,
+                &restricted_cloud,
                 methods::DISCARD_WORKING_TREE,
                 serde_json::json!({ "chatId": "chat-shared" }),
             )
@@ -10575,7 +10560,7 @@ mod m3_tests {
         assert!(matches!(
             call_as_peer(
                 &rpc,
-                &local_driver,
+                &restricted_cloud,
                 methods::OPEN_TERMINAL,
                 serde_json::json!({ "chatId": "chat-shared", "cols": 80, "rows": 24 }),
             )
@@ -10585,7 +10570,7 @@ mod m3_tests {
         assert!(matches!(
             call_as_peer(
                 &rpc,
-                &local_driver,
+                &restricted_cloud,
                 methods::RUN_COMMAND,
                 serde_json::json!({ "chatId": "chat-shared", "command": "pwd" }),
             )
@@ -10597,7 +10582,7 @@ mod m3_tests {
         assert!(
             call_as_peer(
                 &rpc,
-                &local_driver,
+                &restricted_cloud,
                 methods::WATCH_DOC_MESSAGES,
                 serde_json::json!({ "chatId": "chat-child" }),
             )
@@ -10607,7 +10592,7 @@ mod m3_tests {
         assert!(matches!(
             call_as_peer(
                 &rpc,
-                &local_driver,
+                &restricted_cloud,
                 methods::WATCH_DOC_MESSAGES,
                 serde_json::json!({ "chatId": "chat-private" }),
             )
@@ -10617,7 +10602,7 @@ mod m3_tests {
         assert!(matches!(
             call_as_peer(
                 &rpc,
-                &local_driver,
+                &restricted_cloud,
                 methods::WATCH_CHECKOUT_DIFFS,
                 serde_json::json!({ "chatId": "chat-private" }),
             )
@@ -10627,7 +10612,7 @@ mod m3_tests {
         assert!(matches!(
             call_as_peer(
                 &rpc,
-                &local_driver,
+                &restricted_cloud,
                 methods::READ_CHAT_IMAGE_CHUNK,
                 serde_json::json!({
                     "chatId": "chat-shared",
@@ -10642,7 +10627,7 @@ mod m3_tests {
         // WatchPreviews returns only services with matching chatId (no cwd fallback!).
         let RpcReply::Stream(mut prev_stream) = call_as_peer(
             &rpc,
-            &local_driver,
+            &restricted_cloud,
             methods::WATCH_PREVIEWS,
             serde_json::json!({ "chatId": "chat-shared" }),
         )

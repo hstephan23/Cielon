@@ -273,7 +273,7 @@ test("multiplayer-harden: rollout feature gates hide disabled creation/upgrade c
 		orgCloud = true,
 		orgCatalog = true,
 	})
-	app:command("multiplayer_stub.seed_owned_local_share")
+	app:command("multiplayer_stub.seed_owned_cloud_share")
 	app:frames(15)
 	app:click("#titlebar >> #share-popover-trigger")
 	app:frames(15)

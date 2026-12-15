@@ -325,8 +325,8 @@ describe("Milestone 3 — Live Co-Driving, Tiered Host Boundaries & Session Prev
     expect(
       (
         await api("PUT", `/org/${orgId}/shares/${chatId}`, ownerTok, {
-          hostKind: "local",
-          hostDeviceId: "host-mac-1",
+          hostKind: "personal_cloud",
+          hostDeviceId: "cloud-host-mac-1",
           members: [
             { userId: driverId, role: "driver" },
             { userId: viewerId, role: "viewer" }
@@ -461,17 +461,17 @@ describe("Milestone 3 — Live Co-Driving, Tiered Host Boundaries & Session Prev
     const viewerTok = bearerOf(viewerId, orgId);
     const outsiderTok = bearerOf(outsiderId, orgId);
 
-    const localDevice = newId("mac");
+    const personalDevice = "cloud-" + newId("machine");
     const otherDevice = newId("othermac");
-    const localChat = newId("localchat");
+    const personalChat = newId("personalchat");
     const childChat = newId("childchat");
 
-    expect((await api("PUT", `/org/${orgId}/shares/${localChat}`, ownerTok, { members: [{ userId: driverId }] })).status).toBe(200);
+    expect((await api("PUT", `/org/${orgId}/shares/${personalChat}`, ownerTok, { members: [{ userId: driverId }] })).status).toBe(200);
     expect(
       (
-        await api("PUT", `/org/${orgId}/shares/${localChat}`, ownerTok, {
-          hostKind: "local",
-          hostDeviceId: localDevice,
+        await api("PUT", `/org/${orgId}/shares/${personalChat}`, ownerTok, {
+          hostKind: "personal_cloud",
+          hostDeviceId: personalDevice,
           spaceId: "sp-local-1",
           localWriteOptIn: true,
           localTerminalOptIn: false,
@@ -488,7 +488,7 @@ describe("Milestone 3 — Live Co-Driving, Tiered Host Boundaries & Session Prev
       (
         await api("POST", `/org/${orgId}/shares/children`, ownerTok, {
           childChatId: childChat,
-          parentChatId: localChat
+          parentChatId: personalChat
         })
       ).status
     ).toBe(200);
@@ -498,28 +498,28 @@ describe("Milestone 3 — Live Co-Driving, Tiered Host Boundaries & Session Prev
     const expectedGrant: SharedPeerGrant = {
       userId: driverId,
       orgId,
-      chatId: localChat,
-      rootChatId: localChat,
+      chatId: personalChat,
+      rootChatId: personalChat,
       spaceId: "sp-local-1",
       role: "driver",
-      hostKind: "local",
+      hostKind: "personal_cloud",
       allowFileWrite: true,
       allowTerminal: false,
       ownerOnlyApprovals: true
     };
-    expect(await orgRoom.resolveDeviceAccess(localDevice, driverId, localChat)).toEqual(expectedGrant);
-    expect(await orgRoom.resolveDeviceAccess(localDevice, driverId, childChat)).toEqual({
+    expect(await orgRoom.resolveDeviceAccess(personalDevice, driverId, personalChat)).toEqual(expectedGrant);
+    expect(await orgRoom.resolveDeviceAccess(personalDevice, driverId, childChat)).toEqual({
       ...expectedGrant,
       chatId: childChat
     });
-    expect(await orgRoom.resolveDeviceAccess(otherDevice, driverId, localChat)).toBeNull();
-    expect(await orgRoom.resolveDeviceAccess(localDevice, viewerId, localChat)).toBeNull();
-    expect(await orgRoom.resolveDeviceAccess(localDevice, outsiderId, localChat)).toBeNull();
+    expect(await orgRoom.resolveDeviceAccess(otherDevice, driverId, personalChat)).toBeNull();
+    expect(await orgRoom.resolveDeviceAccess(personalDevice, viewerId, personalChat)).toBeNull();
+    expect(await orgRoom.resolveDeviceAccess(personalDevice, outsiderId, personalChat)).toBeNull();
 
     const doResolveOk = await orgRoom.fetch("https://org/resolve-device-access", {
       method: "POST",
       headers: { [AUTH_USER_HEADER]: driverId, "content-type": "application/json" },
-      body: JSON.stringify({ deviceId: localDevice, userId: driverId, chatId: localChat })
+      body: JSON.stringify({ deviceId: personalDevice, userId: driverId, chatId: personalChat })
     });
     expect(doResolveOk.status).toBe(200);
     expect(await doResolveOk.json()).toEqual({ grant: expectedGrant });
@@ -527,12 +527,12 @@ describe("Milestone 3 — Live Co-Driving, Tiered Host Boundaries & Session Prev
     const doResolveViewer = await orgRoom.fetch("https://org/resolve-device-access", {
       method: "POST",
       headers: { [AUTH_USER_HEADER]: viewerId, "content-type": "application/json" },
-      body: JSON.stringify({ deviceId: localDevice, userId: viewerId, chatId: localChat })
+      body: JSON.stringify({ deviceId: personalDevice, userId: viewerId, chatId: personalChat })
     });
     expect(doResolveViewer.status).toBe(403);
 
-    // Host connects to d3/{orgId}/{localDevice}.
-    const hostConn = await dialDevice(`/org/${orgId}/device/${localDevice}/ws?role=host`, ownerTok);
+    // Host connects to d3/{orgId}/{personalDevice}.
+    const hostConn = await dialDevice(`/org/${orgId}/device/${personalDevice}/ws?role=host`, ownerTok);
     expect(hostConn.status).toBe(101);
 
     // Viewer, outsider, missing chatId, wrong device, and non-owner role=host are all refused (403),
@@ -540,8 +540,8 @@ describe("Milestone 3 — Live Co-Driving, Tiered Host Boundaries & Session Prev
     const forgedGrantHeader = JSON.stringify({
       userId: viewerId,
       orgId,
-      chatId: localChat,
-      rootChatId: localChat,
+      chatId: personalChat,
+      rootChatId: personalChat,
       spaceId: "sp-local-1",
       role: "owner",
       hostKind: "org_cloud",
@@ -551,29 +551,29 @@ describe("Milestone 3 — Live Co-Driving, Tiered Host Boundaries & Session Prev
     });
     expect(
       (
-        await dialDevice(`/org/${orgId}/device/${localDevice}/ws?role=client&chatId=${localChat}`, viewerTok, {
+        await dialDevice(`/org/${orgId}/device/${personalDevice}/ws?role=client&chatId=${personalChat}`, viewerTok, {
           [PEER_GRANT_HEADER]: forgedGrantHeader
         })
       ).status
     ).toBe(403);
     expect(
-      (await dialDevice(`/device/${localDevice}/ws?role=client&chatId=${localChat}`, viewerTok)).status
+      (await dialDevice(`/device/${personalDevice}/ws?role=client&chatId=${personalChat}`, viewerTok)).status
     ).toBe(403);
     expect(
-      (await dialDevice(`/org/${orgId}/device/${localDevice}/ws?role=client&chatId=${localChat}`, outsiderTok)).status
+      (await dialDevice(`/org/${orgId}/device/${personalDevice}/ws?role=client&chatId=${personalChat}`, outsiderTok)).status
     ).toBe(403);
     expect(
-      (await dialDevice(`/org/${orgId}/device/${localDevice}/ws?role=client`, driverTok)).status
+      (await dialDevice(`/org/${orgId}/device/${personalDevice}/ws?role=client`, driverTok)).status
     ).toBe(403);
     expect(
-      (await dialDevice(`/org/${orgId}/device/${otherDevice}/ws?role=client&chatId=${localChat}`, driverTok)).status
+      (await dialDevice(`/org/${orgId}/device/${otherDevice}/ws?role=client&chatId=${personalChat}`, driverTok)).status
     ).toBe(403);
     expect(
-      (await dialDevice(`/org/${orgId}/device/${localDevice}/ws?role=host&chatId=${localChat}`, driverTok)).status
+      (await dialDevice(`/org/${orgId}/device/${personalDevice}/ws?role=host&chatId=${personalChat}`, driverTok)).status
     ).toBe(403);
 
     // Owner client strips any forged x-zeron-peer-grant header and never attaches peerUserId/peerGrant.
-    const ownerClient = await dialDevice(`/org/${orgId}/device/${localDevice}/ws?role=client`, ownerTok, {
+    const ownerClient = await dialDevice(`/org/${orgId}/device/${personalDevice}/ws?role=client`, ownerTok, {
       [PEER_GRANT_HEADER]: forgedGrantHeader
     });
     expect(ownerClient.status).toBe(101);
@@ -596,7 +596,7 @@ describe("Milestone 3 — Live Co-Driving, Tiered Host Boundaries & Session Prev
     // Driver connects with forged x-zeron-peer-grant header AND forged binary frame peerGrant.
     // Worker strips the HTTP header, stamps the genuine grant, and DeviceRoom overwrites the frame header.
     const driverConn = await dialDevice(
-      `/org/${orgId}/device/${localDevice}/ws?role=client&chatId=${localChat}`,
+      `/org/${orgId}/device/${personalDevice}/ws?role=client&chatId=${personalChat}`,
       driverTok,
       { [PEER_GRANT_HEADER]: forgedGrantHeader }
     );
@@ -628,9 +628,9 @@ describe("Milestone 3 — Live Co-Driving, Tiered Host Boundaries & Session Prev
     expect(hostConn.frames.some((f) => f.header.s === "term-1")).toBe(false);
 
     // Also test /device/:deviceId/ws?role=client&chatId=... with auth.orgId (legacy d2 room path).
-    const hostD2 = await dialDevice(`/device/${localDevice}/ws?role=host`, ownerTok);
+    const hostD2 = await dialDevice(`/device/${personalDevice}/ws?role=host`, ownerTok);
     expect(hostD2.status).toBe(101);
-    const driverD2 = await dialDevice(`/device/${localDevice}/ws?role=client&chatId=${localChat}`, driverTok);
+    const driverD2 = await dialDevice(`/device/${personalDevice}/ws?role=client&chatId=${personalChat}`, driverTok);
     expect(driverD2.status).toBe(101);
     driverD2.ws!.send(encodeDeviceFrame({ s: "d2-rpc", k: "rpc" }, enc.encode("hi")));
     const deliveredD2 = await hostD2.nextHeader((h) => h.s === "d2-rpc");
@@ -639,17 +639,17 @@ describe("Milestone 3 — Live Co-Driving, Tiered Host Boundaries & Session Prev
 
     // Capability tightening (localWriteOptIn turned off) evicts active driver sockets with 4403!
     expect(
-      (await api("PUT", `/org/${orgId}/shares/${localChat}`, ownerTok, { localWriteOptIn: false })).status
+      (await api("PUT", `/org/${orgId}/shares/${personalChat}`, ownerTok, { localWriteOptIn: false })).status
     ).toBe(200);
     expect((await driverConn.waitForClosed()).code).toBe(4403);
     expect((await driverD2.waitForClosed()).code).toBe(4403);
 
     // Turning localTerminalOptIn=true allows k:"term" frames!
     expect(
-      (await api("PUT", `/org/${orgId}/shares/${localChat}`, ownerTok, { localTerminalOptIn: true })).status
+      (await api("PUT", `/org/${orgId}/shares/${personalChat}`, ownerTok, { localTerminalOptIn: true })).status
     ).toBe(200);
     const driverTermConn = await dialDevice(
-      `/org/${orgId}/device/${localDevice}/ws?role=client&chatId=${localChat}`,
+      `/org/${orgId}/device/${personalDevice}/ws?role=client&chatId=${personalChat}`,
       driverTok
     );
     expect(driverTermConn.status).toBe(101);
@@ -661,42 +661,22 @@ describe("Milestone 3 — Live Co-Driving, Tiered Host Boundaries & Session Prev
     // Downgrading driver to viewer closes DeviceRoom socket with 4403 and refuses reconnect!
     expect(
       (
-        await api("PUT", `/org/${orgId}/shares/${localChat}`, ownerTok, {
+        await api("PUT", `/org/${orgId}/shares/${personalChat}`, ownerTok, {
           members: [{ userId: driverId, role: "viewer" }]
         })
       ).status
     ).toBe(200);
     expect((await driverTermConn.waitForClosed()).code).toBe(4403);
     expect(
-      (await dialDevice(`/org/${orgId}/device/${localDevice}/ws?role=client&chatId=${localChat}`, driverTok)).status
+      (await dialDevice(`/org/${orgId}/device/${personalDevice}/ws?role=client&chatId=${personalChat}`, driverTok)).status
     ).toBe(403);
 
-    // Re-promote to driver and test org policy allowLocalHostDrivers=false eviction & refusal.
-    expect(
-      (
-        await api("PUT", `/org/${orgId}/shares/${localChat}`, ownerTok, {
-          members: [{ userId: driverId, role: "driver" }]
-        })
-      ).status
-    ).toBe(200);
-    const driverPolicyConn = await dialDevice(
-      `/org/${orgId}/device/${localDevice}/ws?role=client&chatId=${localChat}`,
-      driverTok
-    );
-    expect(driverPolicyConn.status).toBe(101);
-    expect(
-      (await api("PATCH", `/org/${orgId}/policies`, ownerTok, { allowLocalHostDrivers: false })).status
-    ).toBe(200);
-    expect((await driverPolicyConn.waitForClosed()).code).toBe(4403);
-    expect(await orgRoom.resolveDeviceAccess(localDevice, driverId, localChat)).toBeNull();
-    expect(
-      (await dialDevice(`/org/${orgId}/device/${localDevice}/ws?role=client&chatId=${localChat}`, driverTok)).status
-    ).toBe(403);
+    expect((await api("PATCH", `/org/${orgId}/policies`, ownerTok, { allowLocalHostDrivers: false })).status).toBe(200);
 
     // Org Cloud share grants allowFileWrite: true & allowTerminal: true by default.
-    const orgCloudDevice = newId("orgclouddev");
+    const orgCloudDevice = "org-cloud-" + newId("machine");
     const orgCloudChat = newId("orgcloudchat");
-    expect((await api("PUT", `/org/${orgId}/shares/${orgCloudChat}`, ownerTok, { hostKind: "org_cloud", members: [{ userId: driverId }] })).status).toBe(200);
+    expect((await api("PUT", `/org/${orgId}/shares/${orgCloudChat}`, ownerTok, { hostKind: "org_cloud", hostDeviceId: orgCloudDevice, members: [{ userId: driverId }] })).status).toBe(200);
     expect(
       (
         await api("PUT", `/org/${orgId}/shares/${orgCloudChat}`, ownerTok, {
@@ -771,8 +751,8 @@ describe("Milestone 3 — Live Co-Driving, Tiered Host Boundaries & Session Prev
     expect(
       (
         await api("PUT", `/org/${orgId}/shares/${chatId}`, ownerTok, {
-          hostKind: "local",
-          hostDeviceId: "prev-host-1",
+          hostKind: "personal_cloud",
+          hostDeviceId: "cloud-prev-host-1",
           members: [
             { userId: driverId, role: "driver" },
             { userId: viewerId, role: "viewer" }

@@ -7164,6 +7164,21 @@ impl DocHost {
             }
             Some(author.author_user_id)
         };
+        // Only an owner-submitted turn can reach a local harness. This covers old
+        // verified commands too, before attachment resolution or worktree setup.
+        if verified_uid.as_deref() != Some(share.owner_user_id.as_str())
+            && (!zeron_proto::is_cloud_device(&self.inner.config.device_id, "")
+                || !matches!(
+                    share.host_kind,
+                    zeron_proto::SessionHostKind::PersonalCloud
+                        | zeron_proto::SessionHostKind::OrgCloud
+                ))
+        {
+            return Err((
+                SessionCommandStatus::Rejected,
+                Some("Local threads are viewer-only. Suggest work in Team Notes.".into()),
+            ));
+        }
         let verified_name = match (&verified_uid, self.org_sync()) {
             (Some(uid), Some(org)) => org.resolve_member_name(uid).await,
             _ => None,
@@ -10112,6 +10127,15 @@ mod m3_co_driving_tests {
 
     #[tokio::test]
     async fn host_verifies_command_authors_enforces_owner_only_approvals_and_formats_speaker() {
+        check_driver_commands(true).await;
+    }
+
+    #[tokio::test]
+    async fn local_host_rejects_legacy_driver_commands() {
+        check_driver_commands(false).await;
+    }
+
+    async fn check_driver_commands(cloud: bool) {
         let mut authors = HashMap::new();
         authors.insert(
             "cmd-viewer".into(),
@@ -10152,6 +10176,9 @@ mod m3_co_driving_tests {
         let (addr, server) = spawn_author_edge_stub(authors).await;
 
         let root = tempfile::tempdir().unwrap();
+        if cloud {
+            std::fs::write(root.path().join("device-id"), "org-cloud-test").unwrap();
+        }
         let prompts = Arc::new(std::sync::Mutex::new(Vec::new()));
         let notify = Arc::new(tokio::sync::Notify::new());
         let registry = Arc::new(HarnessRegistry::new());
@@ -10202,8 +10229,11 @@ mod m3_co_driving_tests {
                 created_at: 3,
             },
         ];
-        core.org_sync
-            .seed_shares_for_test(vec![shared_summary(&core.device_id, true, members.clone())]);
+        let mut share = shared_summary(&core.device_id, true, members);
+        if cloud {
+            share.host_kind = SessionHostKind::OrgCloud;
+        }
+        core.org_sync.seed_shares_for_test(vec![share]);
 
         let handle = core.doc_host.open("c-shared").unwrap();
 
@@ -10255,7 +10285,11 @@ mod m3_co_driving_tests {
         assert_eq!(status, SessionCommandStatus::Rejected);
         assert!(prompts.lock().unwrap().is_empty());
 
-        // 3. owner_only_approvals rejects driver RespondInput with exact message, allows owner.
+        let denial = if cloud {
+            "Only the session owner can answer approval prompts"
+        } else {
+            "Local threads are viewer-only. Suggest work in Team Notes."
+        };
         let driver_input = SessionCommandEntry {
             id: "cmd-driver-input".into(),
             payload: SessionCommandPayload::RespondInput {
@@ -10277,10 +10311,7 @@ mod m3_co_driving_tests {
             .await
             .unwrap();
         assert_eq!(status, SessionCommandStatus::Rejected);
-        assert_eq!(
-            reason.as_deref(),
-            Some("Only the session owner can answer approval prompts")
-        );
+        assert_eq!(reason.as_deref(), Some(denial));
 
         let owner_input = SessionCommandEntry {
             id: "cmd-owner-input".into(),
@@ -10305,11 +10336,10 @@ mod m3_co_driving_tests {
         assert!(!matches!(
             &owner_res,
             Ok((SessionCommandStatus::Rejected, Some(msg)))
-                if msg == "Only the session owner can answer approval prompts"
+                if msg == denial
         ));
 
-        // 4. Verified driver Run stamps verified author on canonical unprefixed message
-        //    and passes `[From Alice]: <prompt>` only to harness.
+        // Only cloud hosts may forward a verified Driver prompt to the harness.
         let alice_run = SessionCommandEntry {
             id: "cmd-alice-run".into(),
             payload: SessionCommandPayload::Run {
@@ -10330,6 +10360,15 @@ mod m3_co_driving_tests {
             .execute(&core.sessions, &handle, &alice_run)
             .await
             .unwrap();
+        if !cloud {
+            assert_eq!(status, SessionCommandStatus::Rejected);
+            assert!(prompts.lock().unwrap().is_empty());
+            let entries = handle.doc().read_entries().unwrap();
+            assert!(!entries.iter().any(|e| e.id == "msg-alice-1"));
+            core.shutdown().await;
+            server.abort();
+            return;
+        }
         assert_eq!(status, SessionCommandStatus::Applied);
 
         tokio::time::timeout(Duration::from_secs(5), async {
@@ -10632,6 +10671,7 @@ mod m3_co_driving_tests {
         let (addr, server) = spawn_author_edge_stub(authors).await;
 
         let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("device-id"), "org-cloud-test").unwrap();
         let prompts = Arc::new(std::sync::Mutex::new(Vec::new()));
         let notify = Arc::new(tokio::sync::Notify::new());
         let registry = Arc::new(HarnessRegistry::new());
@@ -10676,8 +10716,9 @@ mod m3_co_driving_tests {
                 created_at: 2,
             },
         ];
-        core.org_sync
-            .seed_shares_for_test(vec![shared_summary(&core.device_id, true, members)]);
+        let mut share = shared_summary(&core.device_id, true, members);
+        share.host_kind = SessionHostKind::OrgCloud;
+        core.org_sync.seed_shares_for_test(vec![share]);
 
         let handle = core.doc_host.open("c-shared").unwrap();
 

@@ -181,11 +181,10 @@ end
 local function check_policy(host_kind: string, org_role: string?, adding_driver: boolean?): string?
 	local policies: any = settings_store.policies:peek()
 	local whole_org = if policies and policies.allowWholeOrgShare ~= nil then policies.allowWholeOrgShare == true else true
-	local local_drivers = if policies and policies.allowLocalHostDrivers ~= nil then policies.allowLocalHostDrivers == true else true
 	if org_role and org_role ~= "none" and not whole_org then
 		return "policy_denied"
 	end
-	if host_kind == "local" and (org_role == "driver" or adding_driver == true) and not local_drivers then
+	if host_kind == "local" and (org_role == "driver" or adding_driver == true) then
 		return "policy_denied"
 	end
 	return nil
@@ -735,29 +734,46 @@ ui.command {
 	end,
 }
 
+local function owned_share(cloud: boolean): multiplayer.ShareSummary
+	return {
+		chat_id = "a1",
+		org_id = "org_1",
+		owner_user_id = "user_ada",
+		host_device_id = if cloud then "org-cloud-test" else "mac",
+		host_kind = if cloud then "org_cloud" else "local",
+		space_id = "atlas",
+		branch = "fix/build",
+		title = "Fix the build",
+		org_role = "none",
+		local_terminal_opt_in = false,
+		local_write_opt_in = false,
+		owner_only_approvals = true,
+		frozen = false,
+		acl_version = 1,
+		role = "owner",
+		members = {},
+	}
+end
+
 ui.command {
 	id = "multiplayer_stub.seed_owned_local_share",
 	title = "Seed a1 as a local shared session owned by Ada",
 	run = function()
-		local s: multiplayer.ShareSummary = {
-			chat_id = "a1",
-			org_id = "org_1",
-			owner_user_id = "user_ada",
-			host_device_id = "mac",
-			host_kind = "local",
-			space_id = "atlas",
-			branch = "fix/build",
-			title = "Fix the build",
-			org_role = "none",
-			local_terminal_opt_in = false,
-			local_write_opt_in = false,
-			owner_only_approvals = true,
-			frozen = false,
-			acl_version = 1,
-			role = "owner",
-			members = {},
-		}
-		upsert_share(s)
+		local all = table.clone(comments_map:peek())
+		all.a1 = { {
+			id = "suggestion", seq = 1, chat_id = "a1", author_user_id = "user_grace",
+			body = "Please run the tests", mentions = {}, created_at = os.time(),
+		} }
+		comments_map:set(all)
+		upsert_share(owned_share(false))
+	end,
+}
+
+ui.command {
+	id = "multiplayer_stub.seed_owned_cloud_share",
+	title = "Seed a1 as a Cloud session owned by Ada",
+	run = function()
+		upsert_share(owned_share(true))
 	end,
 }
 

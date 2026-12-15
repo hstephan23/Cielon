@@ -1534,7 +1534,9 @@ export class ChatRoom implements DurableObject {
   }
 
   private isSocketReadOnly(state: SocketState | null | undefined): boolean {
-    return state?.role === "viewer" || state?.frozen === true;
+    // A hibernating socket may still carry an old local Driver grant.
+    return state?.role === "viewer" || state?.frozen === true ||
+      (state?.role === "driver" && (this.readAclState()?.hostKind ?? "local") === "local");
   }
 
   private readAclState(): CachedAclState | undefined {
@@ -1718,7 +1720,7 @@ export class ChatRoom implements DurableObject {
     if (!memberRow && aclState.orgRole === "none") {
       return { denied: json({ error: "forbidden" }, 403) };
     }
-    const role: ShareRole =
+    const role: ShareRole = aclState.hostKind === "local" ? "viewer" :
       memberRow?.role ?? (aclState.orgRole === "driver" ? "driver" : "viewer");
     return {
       access: {
@@ -1850,7 +1852,7 @@ export class ChatRoom implements DurableObject {
         } else {
           const mr = memberRoleMap.get(sock.userId);
           if (mr || orgRole !== "none") {
-            nextRole = mr ?? (orgRole === "driver" ? "driver" : "viewer");
+            nextRole = hostKind === "local" ? "viewer" : mr ?? (orgRole === "driver" ? "driver" : "viewer");
           }
         }
         nextFrozen = frozen;

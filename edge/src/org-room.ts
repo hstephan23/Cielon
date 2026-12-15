@@ -403,6 +403,19 @@ export class OrgRoom extends DurableObject<Env> {
       `INSERT OR IGNORE INTO share_acl_versions (chat_id, max_acl_version)
        SELECT chat_id, acl_version FROM shares`
     );
+    // Old local grants must not regain privileges on reconnect or a later policy update.
+    if (!this.getMeta("local_viewers_v1")) {
+      ctx.storage.transactionSync(() => {
+        ctx.storage.sql.exec(`UPDATE shares SET
+          host_kind = 'local', org_role = CASE WHEN org_role = 'driver' THEN 'viewer' ELSE org_role END,
+          local_terminal_opt_in = 0, local_write_opt_in = 0, owner_only_approvals = 1,
+          acl_version = acl_version + 1
+          WHERE host_kind = 'local' OR (host_device_id NOT GLOB 'cloud-*' AND host_device_id NOT GLOB 'org-cloud-*')`);
+        ctx.storage.sql.exec(`UPDATE share_members SET role = 'viewer'
+          WHERE role = 'driver' AND chat_id IN (SELECT chat_id FROM shares WHERE host_kind = 'local')`);
+        this.setMeta("local_viewers_v1", "1");
+      });
+    }
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
   }
 
@@ -547,7 +560,8 @@ export class OrgRoom extends DurableObject<Env> {
       } catch {
       }
     }
-    return out;
+    // Preserve the wire fields for older clients without permitting weaker local rules.
+    return { ...out, allowLocalHostDrivers: false, defaultLocalApprovalOwnerOnly: true };
   }
 
   private updatePolicies(patch: Partial<OrgPolicies>, updatedBy: string): OrgPolicies {
@@ -617,7 +631,8 @@ export class OrgRoom extends DurableObject<Env> {
     if (share.deleted_at !== null || this.isRevoked(userId)) return null;
     if (share.owner_user_id === userId) return "owner";
     const member = members.find((m) => m.userId === userId);
-    return member?.role ?? (share.org_role === "none" ? null : share.org_role);
+    const role = member?.role ?? (share.org_role === "none" ? null : share.org_role);
+    return share.host_kind === "local" && role === "driver" ? "viewer" : role;
   }
 
   private async checkThreadOwner(chatId: string, userId: string, orgId: string): Promise<Response | undefined> {
@@ -1017,7 +1032,7 @@ export class OrgRoom extends DurableObject<Env> {
     if (access.hostDeviceId !== deviceId) return null;
 
     const policies = this.readPolicies();
-    if (access.hostKind === "local" && access.role === "driver" && !policies.allowLocalHostDrivers) {
+    if (access.hostKind === "local" && access.role === "driver") {
       return null;
     }
     if (!policies.allowWholeOrgShare && access.role !== "owner") {
@@ -1443,6 +1458,9 @@ export class OrgRoom extends DurableObject<Env> {
       const raw = await readJsonBody(request, 16 * 1024);
       const patch = parseOrgPolicyPatch(raw);
       if (!patch) return json({ error: "invalid" }, 400);
+      if (patch.allowLocalHostDrivers === true || patch.defaultLocalApprovalOwnerOnly === false) {
+        return json({ error: "policy_denied", message: "Local threads are viewer-only." }, 403);
+      }
       const policies = this.updatePolicies(patch, userId);
       this.broadcast({ type: "policy_update", policies });
       const revocations: Array<{
@@ -2016,6 +2034,13 @@ export class OrgRoom extends DurableObject<Env> {
       hostKind = activeExisting.host_kind;
     }
 
+    // A client-provided label must never turn a local device into a cloud runner.
+    if (!hostDeviceId.startsWith("cloud-") && !isOrgCloudDevice(hostDeviceId)) {
+      hostKind = "local";
+    }
+    if (activeExisting?.host_kind === "local" && activeExisting.host_device_id && hostKind !== "local") {
+      return json({ error: "policy_denied", message: "Fork the local thread to a cloud host before granting Driver access." }, 403);
+    }
     if (!activeExisting) {
       const denied = await this.checkThreadOwner(chatId, userId, orgId);
       if (denied) return denied;
@@ -2056,19 +2081,14 @@ export class OrgRoom extends DurableObject<Env> {
     }
 
     const policies = this.readPolicies();
-    const localTerminalOptIn =
+    const localTerminalOptIn = hostKind === "local" ? false :
       (raw.localTerminalOptIn as boolean | undefined) ??
       (activeExisting ? activeExisting.local_terminal_opt_in !== 0 : false);
-    const localWriteOptIn =
+    const localWriteOptIn = hostKind === "local" ? false :
       (raw.localWriteOptIn as boolean | undefined) ??
       (activeExisting ? activeExisting.local_write_opt_in !== 0 : false);
-    const ownerOnlyApprovals =
-      (raw.ownerOnlyApprovals as boolean | undefined) ??
-      (activeExisting
-        ? activeExisting.owner_only_approvals !== 0
-        : hostKind === "local"
-          ? policies.defaultLocalApprovalOwnerOnly
-          : false);
+    const ownerOnlyApprovals = hostKind === "local" ||
+      ((raw.ownerOnlyApprovals as boolean | undefined) ?? (activeExisting ? activeExisting.owner_only_approvals !== 0 : false));
     const frozen =
       (raw.frozen as boolean | undefined) ?? (activeExisting ? activeExisting.frozen !== 0 : false);
 
@@ -2143,11 +2163,11 @@ export class OrgRoom extends DurableObject<Env> {
     const effectiveMemberRoles = validatedMembers ?? existingMembers;
     if (
       hostKind === "local" &&
-      !policies.allowLocalHostDrivers &&
-      (orgRole === "driver" || effectiveMemberRoles.some((m) => m.role === "driver"))
+      (orgRole === "driver" || effectiveMemberRoles.some((m) => m.role === "driver") ||
+        raw.localTerminalOptIn === true || raw.localWriteOptIn === true || raw.ownerOnlyApprovals === false)
     ) {
       return json(
-        { error: "policy_denied", message: "Local host drivers are disabled by organization policy." },
+        { error: "policy_denied", message: "Local threads are viewer-only. Use Team Notes to suggest work." },
         403
       );
     }
@@ -2449,10 +2469,9 @@ export class OrgRoom extends DurableObject<Env> {
       return featureDisabledResponse("driving");
     }
 
-    const policies = this.readPolicies();
-    if (share.host_kind === "local" && role === "driver" && !policies.allowLocalHostDrivers) {
+    if (share.host_kind === "local" && role === "driver") {
       return json(
-        { error: "policy_denied", message: "Local host drivers are disabled by organization policy." },
+        { error: "policy_denied", message: "Local threads are viewer-only. Use Team Notes to suggest work." },
         403
       );
     }

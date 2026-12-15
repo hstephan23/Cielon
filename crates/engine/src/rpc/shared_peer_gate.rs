@@ -1,8 +1,6 @@
 use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
 
-use ignore::Match;
-use ignore::gitignore::GitignoreBuilder;
 use serde_json::{Value, json};
 use zeron_proto::{SessionHostKind, SharedPeerGrant, WorkspaceTarget};
 use zeron_rpc::{RpcError, is_liveness_probe, methods};
@@ -79,64 +77,9 @@ fn ensure_no_symlink_components_inside(root: &Path, full_path: &Path) -> Result<
     Ok(())
 }
 
-fn build_dir_gitignore(root: &Path, dir: &Path) -> Option<ignore::gitignore::Gitignore> {
-    let gitignore_path = dir.join(".gitignore");
-    if !gitignore_path.is_file() {
-        return None;
-    }
-    let _ = root;
-    let mut builder = GitignoreBuilder::new(dir);
-    let _ = builder.add(&gitignore_path);
-    builder.build().ok()
-}
-
-pub(crate) fn is_path_gitignored(checkout_root: &Path, full_path: &Path) -> bool {
-    let Ok(rel) = full_path.strip_prefix(checkout_root) else {
-        return true;
-    };
-    let is_dir = std::fs::metadata(full_path).is_ok_and(|m| m.is_dir());
-    let mut dirs = vec![checkout_root.to_path_buf()];
-    let mut cur = checkout_root.to_path_buf();
-    if let Some(parent) = rel.parent() {
-        for component in parent.components() {
-            if let Component::Normal(part) = component {
-                cur.push(part);
-                dirs.push(cur.clone());
-            }
-        }
-    }
-
-    let mut ignored = false;
-    for dir in &dirs {
-        if let Some(matcher) = build_dir_gitignore(checkout_root, dir) {
-            match matcher.matched_path_or_any_parents(full_path, is_dir) {
-                Match::Ignore(_) => ignored = true,
-                Match::Whitelist(_) => ignored = false,
-                Match::None => {}
-            }
-        }
-        if dir == checkout_root {
-            let exclude = checkout_root.join(".git").join("info").join("exclude");
-            if exclude.is_file() {
-                let mut builder = GitignoreBuilder::new(checkout_root);
-                let _ = builder.add(&exclude);
-                if let Ok(matcher) = builder.build() {
-                    match matcher.matched_path_or_any_parents(full_path, is_dir) {
-                        Match::Ignore(_) => ignored = true,
-                        Match::Whitelist(_) => ignored = false,
-                        Match::None => {}
-                    }
-                }
-            }
-        }
-    }
-    ignored
-}
-
 pub(crate) fn ensure_path_within_root(
     checkout_root: &Path,
     raw: &str,
-    check_gitignore: bool,
     allow_absolute: bool,
 ) -> Result<PathBuf, RpcError> {
     if raw.is_empty() || contains_git_or_parent(raw) {
@@ -165,15 +108,6 @@ pub(crate) fn ensure_path_within_root(
     ) {
         return Err(denied(".git metadata is restricted in shared sessions"));
     }
-    if check_gitignore && is_path_gitignored(checkout_root, &candidate) {
-        return Err(denied("path is gitignored in shared local session"));
-    }
-    if !raw_path.is_absolute() && check_gitignore {
-        let lexical = checkout_root.join(raw_path);
-        if is_path_gitignored(checkout_root, &lexical) {
-            return Err(denied("path is gitignored in shared local session"));
-        }
-    }
     Ok(candidate)
 }
 
@@ -195,7 +129,6 @@ impl EngineRpc {
         &self,
         raw_path: &str,
         grant: &SharedPeerGrant,
-        check_gitignore: bool,
         kind: &str,
     ) -> Result<(), RpcError> {
         if raw_path.is_empty() || contains_git_or_parent(raw_path) {
@@ -220,11 +153,6 @@ impl EngineRpc {
                 .as_ref(),
         ) {
             return Err(denied(format!(".git {kind} path is restricted")));
-        }
-        if check_gitignore && is_path_gitignored(&checkout_root, &canon_path) {
-            return Err(denied(format!(
-                "{kind} path is gitignored in local shared session"
-            )));
         }
         Ok(())
     }
@@ -379,7 +307,16 @@ impl EngineRpc {
             return Err(denied("read-only shared viewer cannot call host RPCs"));
         }
 
-        let check_gitignore = grant.host_kind == SessionHostKind::Local;
+        // Local peers collaborate through Team Notes, never the device RPC channel.
+        // Check the actual host as well as the grant, including on resumed connections.
+        if !zeron_proto::is_cloud_device(self.doc_host.device_id(), "")
+            || !matches!(
+                grant.host_kind,
+                SessionHostKind::PersonalCloud | SessionHostKind::OrgCloud
+            )
+        {
+            return Err(denied("local threads are viewer-only"));
+        }
 
         match method {
             methods::WATCH_DOC_MESSAGES
@@ -429,12 +366,7 @@ impl EngineRpc {
                     .ok_or_else(|| denied("ReadChatImageChunk requires chatId"))?;
                 self.ensure_shared_chat_scope(chat_id, grant)?;
                 if let Some(raw_path) = params.get("path").and_then(|v| v.as_str()) {
-                    self.ensure_uploads_or_checkout_path(
-                        raw_path,
-                        grant,
-                        check_gitignore,
-                        "image",
-                    )?;
+                    self.ensure_uploads_or_checkout_path(raw_path, grant, "image")?;
                 }
                 Ok(params)
             }
@@ -444,12 +376,7 @@ impl EngineRpc {
                     .get("path")
                     .and_then(|v| v.as_str())
                     .ok_or_else(|| denied("ReadAttachmentChunk requires path"))?;
-                self.ensure_uploads_or_checkout_path(
-                    raw_path,
-                    grant,
-                    check_gitignore,
-                    "attachment",
-                )?;
+                self.ensure_uploads_or_checkout_path(raw_path, grant, "attachment")?;
                 Ok(params)
             }
 
@@ -484,25 +411,15 @@ impl EngineRpc {
                     .and_then(|v| v.as_str())
                     .unwrap_or("");
                 if !dir.is_empty() {
-                    ensure_path_within_root(&checkout_root, dir, check_gitignore, false)?;
-                }
-                if check_gitignore && let Some(obj) = params.as_object_mut() {
-                    obj.insert("includeIgnored".into(), Value::Bool(false));
+                    ensure_path_within_root(&checkout_root, dir, false)?;
                 }
                 Ok(params)
             }
 
-            methods::SEARCH_WORKSPACE_FILES => {
-                let checkout_root = self.shared_checkout_root(grant)?;
-                self.validate_shared_workspace_target(&params, grant, &checkout_root)
-                    .await?;
-                if check_gitignore && let Some(obj) = params.as_object_mut() {
-                    obj.insert("includeIgnored".into(), Value::Bool(false));
-                }
-                Ok(params)
-            }
-
-            methods::SEARCH_WORKSPACE_CONTENT | methods::WARM_WORKSPACE_SEARCH | methods::WATCH_WORKSPACE_FILES => {
+            methods::SEARCH_WORKSPACE_FILES
+            | methods::SEARCH_WORKSPACE_CONTENT
+            | methods::WARM_WORKSPACE_SEARCH
+            | methods::WATCH_WORKSPACE_FILES => {
                 let checkout_root = self.shared_checkout_root(grant)?;
                 self.validate_shared_workspace_target(&params, grant, &checkout_root)
                     .await?;
@@ -517,7 +434,7 @@ impl EngineRpc {
                     .get("path")
                     .and_then(|v| v.as_str())
                     .ok_or_else(|| denied(format!("{method} requires path")))?;
-                ensure_path_within_root(&checkout_root, raw_path, check_gitignore, true)?;
+                ensure_path_within_root(&checkout_root, raw_path, true)?;
                 Ok(params)
             }
 
@@ -594,7 +511,7 @@ impl EngineRpc {
                     if contains_git_or_parent(path) {
                         return Err(denied(".git path is restricted"));
                     }
-                    ensure_path_within_root(&checkout_root, path, check_gitignore, false)?;
+                    ensure_path_within_root(&checkout_root, path, false)?;
                 }
                 Ok(params)
             }
@@ -622,7 +539,7 @@ impl EngineRpc {
                     .get("path")
                     .and_then(|v| v.as_str())
                     .ok_or_else(|| denied(format!("{method} requires path")))?;
-                ensure_path_within_root(&checkout_root, raw_path, check_gitignore, false)?;
+                ensure_path_within_root(&checkout_root, raw_path, false)?;
                 Ok(params)
             }
 
@@ -643,8 +560,8 @@ impl EngineRpc {
                     .or_else(|| params.get("to"))
                     .and_then(|v| v.as_str())
                     .ok_or_else(|| denied("MoveWorkspaceEntry requires destinationPath"))?;
-                ensure_path_within_root(&checkout_root, src, check_gitignore, false)?;
-                ensure_path_within_root(&checkout_root, dst, check_gitignore, false)?;
+                ensure_path_within_root(&checkout_root, src, false)?;
+                ensure_path_within_root(&checkout_root, dst, false)?;
                 Ok(params)
             }
 
@@ -774,7 +691,7 @@ mod tests {
     use zeron_proto::{ShareRole, SharedPeerGrant};
 
     #[tokio::test]
-    async fn shared_peer_gate_denies_org_cloud_vault_billing_and_enforces_host_gitignore() {
+    async fn shared_peer_gate_denies_org_cloud_vault_billing_and_local_file_access() {
         let dir = tempfile::tempdir().unwrap();
         let checkout = dir.path().join("repo");
         std::fs::create_dir_all(checkout.join(".git")).unwrap();
@@ -783,6 +700,8 @@ mod tests {
         std::fs::write(checkout.join(".env"), "SECRET=1\n").unwrap();
         std::fs::write(checkout.join("main.rs"), "fn main() {}\n").unwrap();
 
+        std::fs::create_dir_all(dir.path().join("engine")).unwrap();
+        std::fs::write(dir.path().join("engine/device-id"), "org-cloud-test").unwrap();
         let registry = Arc::new(crate::default_registry());
         let core = crate::EngineCore::assemble(
             &dir.path().join("engine"),
@@ -884,7 +803,7 @@ mod tests {
             );
         }
 
-        // Local host blocks .env and forces includeIgnored = false; OrgCloud allows .env.
+        // Even stale local grants cannot list files or read them.
         assert!(matches!(
             rpc.shared_peer_gate(
                 methods::READ_WORKSPACE_FILE,
@@ -901,8 +820,8 @@ mod tests {
                 &local_driver,
             )
             .await
-            .unwrap();
-        assert_eq!(listed["includeIgnored"], false);
+            .unwrap_err();
+        assert!(matches!(listed, RpcError::PermissionDenied(_)));
 
         let org_cloud_driver = grant_for(ShareRole::Driver, SessionHostKind::OrgCloud);
         assert!(

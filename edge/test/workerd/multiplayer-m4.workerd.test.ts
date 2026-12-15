@@ -660,7 +660,7 @@ describe("Milestone 4: End-to-End Offboarding & OrgPurgeWorkflow", () => {
           spaceId: "sp1",
           hostKind: "local",
           hostDeviceId: localDeviceId,
-          orgRole: "driver"
+          orgRole: "viewer"
         })
       ).status
     ).toBe(200);

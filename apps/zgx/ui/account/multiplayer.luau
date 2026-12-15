@@ -278,7 +278,7 @@ function M.is_read_only(chat_id: string?): boolean
 	if not share then
 		return false
 	end
-	return share.frozen == true or share.role == "viewer"
+	return share.frozen == true or share.role == "viewer" or (share.host_kind == "local" and share.role ~= "owner")
 end
 
 function M.presence_for(chat_id: string?): { PresenceMember }
