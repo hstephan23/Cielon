@@ -1308,6 +1308,24 @@
         "terms": "glass translucent opaque transparency blur vibrancy material",
         "description": "The desktop shows through the window. Off, it's solid."
       },
+      "liquid": {
+        "glass_only": {
+          "label": "Glass only",
+          "description": "Show the desktop without a sky, wallpaper or dimming layer.",
+          "terms": "desktop clear transparent background sky wallpaper dimming"
+        },
+        "desktop": {
+          "label": "Desktop blend",
+          "description": "Fade the sky to show more of the desktop.",
+          "terms": "sky wallpaper transparency opacity frosted glass"
+        },
+        "dim": {
+          "label": "Background dimming",
+          "description": "Dim the backdrop while keeping text clear.",
+          "terms": "tint brightness darkness glass"
+        },
+        "wallpaper_hint": "Turn off Glass only to show your wallpaper."
+      },
       "font_default": "Default ({name})",
       "font_search": "Search fonts",
       "font_none": "No fonts match.",

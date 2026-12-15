@@ -1308,6 +1308,24 @@
         "terms": "玻璃 半透明 不透明 透明 模糊 材质 glass translucent opaque transparency blur vibrancy material",
         "description": "透过窗口显示桌面。关闭时窗口不透明。"
       },
+      "liquid": {
+        "glass_only": {
+          "label": "仅玻璃效果",
+          "description": "透过玻璃显示桌面，隐藏天空、壁纸和调暗图层。",
+          "terms": "桌面 透明 背景 天空 壁纸 调暗"
+        },
+        "desktop": {
+          "label": "桌面混合度",
+          "description": "淡化天空，让桌面更清晰。",
+          "terms": "天空 壁纸 透明度 不透明度 毛玻璃"
+        },
+        "dim": {
+          "label": "背景调暗",
+          "description": "调暗背景，保持文字清晰。",
+          "terms": "色调 亮度 暗度 玻璃"
+        },
+        "wallpaper_hint": "关闭“仅玻璃效果”即可显示壁纸。"
+      },
       "font_default": "默认（{name}）",
       "font_search": "搜索字体",
       "font_none": "没有匹配的字体。",

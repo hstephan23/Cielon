@@ -118,7 +118,7 @@ ui/
   consent.luau       isolated plugin permission consent window
   template_consent.luau  isolated consent window for keeping/installing templates
   locales/           ICU MessageFormat catalogs (en.json, zh-Hans.json)
-  templates/         built-in template overlays (zeron-v2/)
+  templates/         built-in template overlays (zeron-v2/ and cielon-liquid/)
   ds/                the design system: the only place values live
     init.luau        what screens import: Text, Button, Surface, Mark, Steps, setup…
     tokens.luau      app tokens (zeron.*), declared in standard tokens; loads themes
@@ -324,8 +324,10 @@ it opened on. From a fullscreen app it is covered and waits; zgx's
 - Allowing happens in a window of its own with no plugins (`ui/consent.luau`).
 
 **Templates are whole interfaces**, like WordPress themes. Each is a folder, `<data>/templates/<id>/`, holding `zeron-template.json` and any part of Zeron's UI (`app.luau`, `screens/`, `ds/`, `assets/`…). A file it leaves out is Zeron's own.
-- One template is in use at a time. The default, "Zeron v3" (id `zeron`), is always there. "Zeron v2" (id `zeron-v2`), the single-page layout from before v3, is Zeron's too: its files are `ui/templates/zeron-v2/`, installed into `<data>/templates/zeron-v2/` and kept current with each version, built in and trusted only while exactly as this build wrote it (`src/plugins/official.rs`). A test fails when a default file v2 replaces changes, until v2's copy is brought in step (`zeron_v2_is_in_step_with_the_default`).
-- Settings → Templates lists them as Plugins lists plugins: Installed (the default and Zeron v2, built in, first) and Yours, a row each with Use and a ⋯ menu (its folder, Duplicate, Delete), and New template (a copy of Zeron's own).
+- Settings → Templates lets you switch between Zeron v3 (the default), Zeron v2 (the classic single-page layout), Cielon Liquid (glass over the desktop), and your own templates.
+- The desktop build bundles `ui/templates/`. On startup, `src/plugins/official.rs` installs each overlay under `<data>/templates/` and verifies the installed contents against the build. If a local template already owns an id, the bundled copy gets a numbered suffix.
+- Cielon Liquid starts with **Glass only** on. Turn it off under Settings → Appearance to adjust the optional sky and dimming. The host already blurs the desktop. Keep pane-wide backdrop blur off in Glass only mode so a cursor update stays local.
+- Run `cargo test --locked --bin zeron-zgx cielon_liquid` from `apps/zgx` to check the overlay, including desktop repaint behavior. When changing a file that a built-in template replaces, port the relevant edits to the overlay before updating its baseline with `CIELON_LIQUID_BLESS=1 cargo test --bin zeron-zgx cielon_liquid_is_in_step` or `ZERON_V2_BLESS=1 cargo test --bin zeron-zgx zeron_v2_is_in_step`.
 - One is out of date when it was made for another version of Zeron: its manifest's `zeron_version` against this build's (the root workspace's version, which `build.rs` hands zgx as `ZERON_VERSION`). A save to Zeron's own while developing never makes one out of date; `template_status` still names the files whose Zeron original changed.
 - Agents make and change them through Zeron's MCP server: `list_templates`, `create_template`, `use_template`, `template_status`, `delete_template` and `describe_app`.
 

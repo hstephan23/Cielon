@@ -4,12 +4,13 @@ A template is a whole interface for Zeron, like a WordPress theme. It's a folder
 
 ## Zeron's templates
 
-Two come with Zeron, listed first on the Templates page, by Zeron:
+Settings → Templates lists three built-in templates first.
 
 - **Zeron v3** (id `zeron`), the default. The chat and its panel are rounded cards set into the window under the title bar, and chats can sit side by side: drag one from the sidebar (or a pane's head) to a chat's edge, up to 6 (`screens/shell/split.luau`).
 - **Zeron v2** (id `zeron-v2`), the single-page layout from before Zeron v3: one chat at a time, no cards. It's a template like yours, laying 8 files over the default (`ui/templates/zeron-v2/` in Zeron's source). Zeron installs it and updates it with each version, and it can't be deleted.
+- **Cielon Liquid** (id `cielon-liquid`) keeps the v3 layout with glass panels and a refractive composer. With Frosted glass enabled, **Glass only** in Settings → Appearance shows the desktop through the window. Turn it off to restore the twilight sky, Desktop blend, Background dimming and your new-chat wallpaper. Reduced transparency and high contrast take priority.
 
-To make one from either, `create_template` with `from` set to its id.
+To make a copy, use `create_template` with `from` set to the template's id.
 
 ## How it runs
 
