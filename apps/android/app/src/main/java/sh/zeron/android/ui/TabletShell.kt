@@ -27,11 +27,13 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
@@ -44,6 +46,7 @@ sealed interface InspectorPage {
     data class Terminal(val terminalId: String?, val chat: String? = null) : InspectorPage
     data class Subagent(val parent: String, val doc: String, val title: String, val running: Boolean) : InspectorPage
     data class SideChat(val id: String) : InspectorPage
+    data object TeamNotes : InspectorPage
 }
 
 @Stable
@@ -73,7 +76,13 @@ class TabletShellState {
     }
 
     fun toggleCompanions(chatId: String, section: CompanionSection?) {
-        if (inspectorShown && inspectorChat == chatId && inspector.size == 1 && section == null) return hideInspector()
+        if (section == CompanionSection.TeamNotes) {
+            if (inspectorShown && inspectorChat == chatId && inspector.lastOrNull() == InspectorPage.TeamNotes) {
+                return hideInspector()
+            }
+            return show(chatId, listOf(InspectorPage.TeamNotes))
+        }
+        if (inspectorShown && inspectorChat == chatId && inspector.size == 1 && inspector[0] is InspectorPage.Companions && section == null) return hideInspector()
         show(chatId, listOf(InspectorPage.Companions(section)))
     }
 
@@ -160,7 +169,9 @@ fun InspectorPageContent(model: AppModel, shell: TabletShellState, chatId: Strin
     when (page) {
         is InspectorPage.Companions -> Column(Modifier.fillMaxSize()) {
             val c = rememberCompanions(model, chatId)
-            val title = model.row(chatId)?.let { if (it.parentChatId != null) childHeading(it) else it.title } ?: "Session"
+            val title = model.row(chatId)?.let { if (it.parentChatId != null) childHeading(it) else it.title }
+                ?: model.sharedChat(chatId)?.title
+                ?: "Session"
             Row(Modifier.fillMaxWidth().statusBarsPadding().padding(start = 20.dp, end = 12.dp, top = 8.dp, bottom = 4.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text(title, style = MaterialTheme.typography.titleLargeEmphasized, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -182,7 +193,30 @@ fun InspectorPageContent(model: AppModel, shell: TabletShellState, chatId: Strin
                 onOpenTerminal = { tab -> shell.push(chatId, InspectorPage.Terminal(tab?.ref?.id)) },
                 showTitle = false,
                 modifier = Modifier.weight(1f),
+                onOpenTeamNotes = { shell.push(chatId, InspectorPage.TeamNotes) },
             )
+        }
+        is InspectorPage.TeamNotes -> Column(Modifier.fillMaxSize()) {
+            val client by model.client.collectAsState()
+            val handle = remember(client, chatId) {
+                client?.let { c -> c.session(chatId) ?: runCatching { c.openSession(chatId) }.getOrNull() }
+            }
+            Row(
+                Modifier.fillMaxWidth().statusBarsPadding().padding(start = 20.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
+                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+            ) {
+                Text("Team Notes", style = MaterialTheme.typography.titleLargeEmphasized, modifier = Modifier.weight(1f))
+                TonalCircleButton(sh.zeron.android.design.ZIcons.Close, "Close", onClick = shell::pop, size = 44.dp, container = MaterialTheme.colorScheme.surfaceContainerHighest)
+            }
+            if (handle != null) {
+                TeamNotesPanel(
+                    model = model,
+                    chatId = chatId,
+                    handle = handle,
+                    showHeader = false,
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                )
+            }
         }
         is InspectorPage.Terminal -> TerminalScreen(model, page.chat ?: chatId, terminalId = page.terminalId, onBack = shell::pop, raiseKeyboard = false)
         is InspectorPage.Subagent -> SubagentScreen(

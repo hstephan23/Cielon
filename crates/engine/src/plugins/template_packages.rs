@@ -34,6 +34,7 @@ const TAMPERED: &str = "This template was changed after it was signed, so Zeron 
 const BAD_SIGNATURE: &str = "This template's signature doesn't check out, so Zeron won't install it. Ask its author for a fresh copy.";
 const NOT_A_PACKAGE: &str = "This isn't a Zeron template. Templates are shared as .zeron-template files, exported from Zeron.";
 
+#[derive(Debug, Clone)]
 pub struct Package {
     pub manifest: Value,
     pub key: String,
@@ -76,24 +77,19 @@ impl Package {
     }
 }
 
-pub fn export(dir: &Path, id: &str, out: &Path, key: &SigningKey) -> Result<Value, String> {
+pub fn pack_bytes(
+    dir: &Path,
+    id: &str,
+    version_override: Option<&str>,
+    name_override: Option<&str>,
+    desc_override: Option<&str>,
+    key: &SigningKey,
+) -> Result<(Vec<u8>, Value, usize), String> {
     if id == ZERON {
         return Err("Everyone already has the default interface. Export one of your own templates.".into());
     }
     let folder = templates::template_dir(dir, id)
         .ok_or_else(|| format!("There's no template {id}. list_templates names them."))?;
-    if !out.is_absolute() || out.extension().and_then(|e| e.to_str()) != Some(EXTENSION) {
-        return Err(format!("Say where to save it: a full path ending in .{EXTENSION}."));
-    }
-    let parent = out.parent().filter(|p| p.is_dir()).ok_or("That folder can't be found.")?;
-    if let (Ok(parent), Ok(root)) = (std::fs::canonicalize(parent), std::fs::canonicalize(dir))
-        && parent.starts_with(&root)
-    {
-        return Err("Save it outside Zeron's templates folder.".into());
-    }
-    if std::fs::symlink_metadata(out).is_ok_and(|m| !m.is_file()) {
-        return Err("There's something at that path that isn't a file.".into());
-    }
 
     let mut files = BTreeMap::new();
     let mut total = 0u64;
@@ -125,12 +121,28 @@ pub fn export(dir: &Path, id: &str, out: &Path, key: &SigningKey) -> Result<Valu
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default();
     let field = |k: &str| own[k].as_str().unwrap_or("").trim().to_owned();
-    let name = if field("name").is_empty() { id.to_owned() } else { field("name") };
+    let name = name_override
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| {
+            let f = field("name");
+            if f.is_empty() { id.to_owned() } else { f }
+        });
+    let description = desc_override
+        .map(str::trim)
+        .map(str::to_owned)
+        .unwrap_or_else(|| field("description"));
+    let version = version_override
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| field("version"));
     let manifest = json!({
         "id": id,
         "name": name,
-        "description": field("description"),
-        "version": field("version"),
+        "description": description,
+        "version": version,
         "zeron_version": field("zeron_version"),
     });
     let signed = key.sign_manifest_for(TEMPLATE_PAYLOAD_PREFIX, &manifest, &hashes);
@@ -140,12 +152,34 @@ pub fn export(dir: &Path, id: &str, out: &Path, key: &SigningKey) -> Result<Valu
         "files": files.iter().map(|(rel, bytes)| (rel.clone(), json!(B64.encode(bytes)))).collect::<serde_json::Map<_, _>>(),
     });
     let bytes = serde_json::to_vec(&package).map_err(|e| format!("Couldn't write it: {e}"))?;
+    Ok((bytes, signed, files.len()))
+}
+
+pub fn export(dir: &Path, id: &str, out: &Path, key: &SigningKey) -> Result<Value, String> {
+    if id == ZERON {
+        return Err("Everyone already has the default interface. Export one of your own templates.".into());
+    }
+    let _ = templates::template_dir(dir, id)
+        .ok_or_else(|| format!("There's no template {id}. list_templates names them."))?;
+    if !out.is_absolute() || out.extension().and_then(|e| e.to_str()) != Some(EXTENSION) {
+        return Err(format!("Say where to save it: a full path ending in .{EXTENSION}."));
+    }
+    let parent = out.parent().filter(|p| p.is_dir()).ok_or("That folder can't be found.")?;
+    if let (Ok(parent), Ok(root)) = (std::fs::canonicalize(parent), std::fs::canonicalize(dir))
+        && parent.starts_with(&root)
+    {
+        return Err("Save it outside Zeron's templates folder.".into());
+    }
+    if std::fs::symlink_metadata(out).is_ok_and(|m| !m.is_file()) {
+        return Err("There's something at that path that isn't a file.".into());
+    }
+    let (bytes, _, file_count) = pack_bytes(dir, id, None, None, None, key)?;
     let file = out.file_name().and_then(|n| n.to_str()).ok_or("Say where to save it.")?;
     templates::write_atomic(parent, file, &bytes)?;
     Ok(json!({
         "id": id,
         "path": out.display().to_string(),
-        "files": files.len(),
+        "files": file_count,
         "key": key.public(),
     }))
 }
@@ -361,7 +395,7 @@ fn valid_pending(name: &str) -> bool {
         && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
-fn stage(dir: &Path, package: &Package, from: &str, source: &Source) -> Result<String, String> {
+pub fn stage(dir: &Path, package: &Package, from: &str, source: &Source) -> Result<String, String> {
     stage_as(dir, package, from, source, None)
 }
 

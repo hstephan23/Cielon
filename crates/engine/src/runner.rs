@@ -713,6 +713,26 @@ impl RunnerIdentity {
         self.config.edge_url.trim_end_matches('/')
     }
 
+    pub fn is_org_cloud(&self) -> bool {
+        zeron_proto::is_org_cloud_device(self.device_id())
+    }
+
+    pub fn vault_principal(&self) -> &str {
+        if self.is_org_cloud() {
+            self.org_id()
+        } else {
+            self.user_id()
+        }
+    }
+
+    pub fn vault_base_url(&self) -> String {
+        if self.is_org_cloud() {
+            format!("{}/vault/org/{}", self.edge_url(), self.org_id())
+        } else {
+            format!("{}/vault/{}", self.edge_url(), self.org_id())
+        }
+    }
+
     pub fn public_key(&self) -> String {
         B64URL.encode(self.key.public_key().as_ref())
     }
@@ -774,7 +794,7 @@ impl RunnerIdentity {
             (false, Some(slot)) => format!("{provider}:slot:{slot}"),
             (false, None) => provider.to_owned(),
         };
-        let message = Self::grant_message(self.user_id(), self.device_id(), &subject, ts);
+        let message = Self::grant_message(self.vault_principal(), self.device_id(), &subject, ts);
         GrantRequest {
             supports_claude_base_url: true,
             provider: provider.into(),
@@ -792,8 +812,12 @@ impl RunnerIdentity {
         providers.sort();
         providers.dedup();
         let ts = self.next_ts();
-        let message =
-            Self::grant_message(self.user_id(), self.device_id(), &providers.join(","), ts);
+        let message = Self::grant_message(
+            self.vault_principal(),
+            self.device_id(),
+            &providers.join(","),
+            ts,
+        );
         GrantsRequest {
             supports_claude_base_url: true,
             providers,
@@ -1705,6 +1729,51 @@ mod tests {
             )
             .is_err()
         );
+
+        let org_runner = RunnerIdentity::generate_for_test(
+            "org_1",
+            "user_1",
+            "org-cloud-1",
+            "https://edge.example",
+        );
+        assert!(org_runner.is_org_cloud());
+        assert_eq!(org_runner.vault_principal(), "org_1");
+        assert_eq!(org_runner.vault_base_url(), "https://edge.example/vault/org/org_1");
+        let org_key = UnparsedPublicKey::new(
+            &ED25519,
+            B64URL.decode(org_runner.public_key()).unwrap(),
+        );
+        let org_grant = org_runner.grant_request("codex", None);
+        let org_msg = format!(
+            "zeron-vault-grant\norg_1\norg-cloud-1\ncodex\n{}",
+            org_grant.ts
+        );
+        org_key
+            .verify(org_msg.as_bytes(), &B64URL.decode(&org_grant.sig).unwrap())
+            .expect("org-cloud runner signs grant with org_id as principal");
+        let wrong_user_msg = format!(
+            "zeron-vault-grant\nuser_1\norg-cloud-1\ncodex\n{}",
+            org_grant.ts
+        );
+        assert!(
+            org_key
+                .verify(
+                    wrong_user_msg.as_bytes(),
+                    &B64URL.decode(&org_grant.sig).unwrap()
+                )
+                .is_err()
+        );
+        let org_batch = org_runner.grants_request(&["claude", "codex"]);
+        let org_batch_msg = format!(
+            "zeron-vault-grant\norg_1\norg-cloud-1\nclaude,codex\n{}",
+            org_batch.ts
+        );
+        org_key
+            .verify(
+                org_batch_msg.as_bytes(),
+                &B64URL.decode(&org_batch.sig).unwrap(),
+            )
+            .expect("org-cloud runner signs batch grants with org_id as principal");
     }
 
     #[test]

@@ -33,6 +33,7 @@ import {
   type VaultProviderId,
   type VaultResult,
   type VaultRpc,
+  type VaultScope,
   type VaultStatusView,
   type VaultUsageView
 } from "./api";
@@ -69,10 +70,10 @@ export class Vault implements VaultRpc {
   constructor(private readonly env: Env) {}
 
   status(caller: VaultCaller): Promise<VaultResult<VaultStatusView>> {
-    return this.run(caller, {}, async (userId) => {
-      const disabled = await this.userDisabled(userId);
+    return this.run(caller, {}, async (principalId, scope) => {
+      const disabled = await this.userDisabled(principalId, scope);
       if (disabled) return disabled;
-      return this.view(userId);
+      return this.view(principalId, scope);
     });
   }
 
@@ -81,23 +82,30 @@ export class Vault implements VaultRpc {
     provider: VaultProviderId,
     request: PutCredentialRequest
   ): Promise<VaultResult<VaultStatusView>> {
-    return this.run(caller, {}, async (userId) => {
+    return this.run(caller, {}, async (principalId, scope) => {
       if (!isProvider(provider)) return fail("bad_request", "unknown provider");
       if (provider === "github") return fail("bad_request", "github connects through the device flow");
       const material = (request as Partial<PutCredentialRequest> | null)?.material;
       if (typeof material !== "object" || material === null) return fail("bad_request", "material is required");
       const devices = parseDeviceList(request.authorizedDevices);
       if (!devices) return fail("bad_request", "authorizedDevices must be a list of device ids");
-      const disabled = await this.userDisabled(userId);
+      const disabled = await this.userDisabled(principalId, scope);
       if (disabled) return disabled;
       const profile = (request as Partial<PutCredentialRequest>).profile;
       if (profile !== undefined && (typeof profile !== "object" || profile === null)) {
         return fail("bad_request", "profile must be an object");
       }
-      const put = await accountStub(this.env, userId, provider).put(userId, provider, material, devices, profile);
+      const put = await accountStub(this.env, principalId, provider, scope).put(
+        principalId,
+        provider,
+        material,
+        devices,
+        profile,
+        scope
+      );
       if (!put.ok) return put;
-      await this.audit(userId, { event: "upload", orgId: caller.orgId, provider, detail: `devices=${devices.length}` });
-      return this.view(userId);
+      await this.audit(principalId, scope, { event: "upload", orgId: caller.orgId, provider, detail: `devices=${devices.length}` });
+      return this.view(principalId, scope);
     });
   }
 
@@ -106,67 +114,76 @@ export class Vault implements VaultRpc {
     provider: VaultProviderId,
     authorizedDevices: readonly string[]
   ): Promise<VaultResult<VaultStatusView>> {
-    return this.run(caller, {}, async (userId) => {
+    return this.run(caller, {}, async (principalId, scope) => {
       if (!isProvider(provider)) return fail("bad_request", "unknown provider");
       const devices = parseDeviceList(authorizedDevices);
       if (!devices) return fail("bad_request", "authorizedDevices must be a list of device ids");
-      const disabled = await this.userDisabled(userId);
+      const disabled = await this.userDisabled(principalId, scope);
       if (disabled) return disabled;
-      const result = await accountStub(this.env, userId, provider).authorize(userId, provider, devices);
+      const result = await accountStub(this.env, principalId, provider, scope).authorize(
+        principalId,
+        provider,
+        devices,
+        scope
+      );
       if (!result.ok) return result;
-      await this.audit(userId, { event: "authorize", orgId: caller.orgId, provider, detail: devices.join(",") });
-      return this.view(userId);
+      await this.audit(principalId, scope, { event: "authorize", orgId: caller.orgId, provider, detail: devices.join(",") });
+      return this.view(principalId, scope);
     });
   }
 
   disconnect(caller: VaultCaller, provider: VaultProviderId): Promise<VaultResult<VaultStatusView>> {
-    return this.run(caller, {}, async (userId) => {
+    return this.run(caller, {}, async (principalId, scope) => {
       if (!isProvider(provider)) return fail("bad_request", "unknown provider");
-      const result = await accountStub(this.env, userId, provider).disconnect(userId, provider);
+      const result = await accountStub(this.env, principalId, provider, scope).disconnect(principalId, provider, scope);
       if (!result.ok) return result;
-      if (result.value.removed) await this.audit(userId, { event: "disconnect", orgId: caller.orgId, provider });
-      return this.view(userId);
+      if (result.value.removed) await this.audit(principalId, scope, { event: "disconnect", orgId: caller.orgId, provider });
+      return this.view(principalId, scope);
     });
   }
 
   enrollDevice(caller: VaultCaller, request: EnrollDeviceRequest): Promise<VaultResult<VaultStatusView>> {
-    return this.run(caller, {}, async (userId) => {
+    return this.run(caller, {}, async (principalId, scope) => {
       const body = request as Partial<EnrollDeviceRequest> | null;
       if (!body || !isId(body.deviceId) || (body.kind !== "laptop" && body.kind !== "cloud") || typeof body.publicKey !== "string") {
         return fail("bad_request", "expected {deviceId, kind: laptop|cloud, publicKey, parentId?}");
       }
       if (body.parentId !== undefined && !isId(body.parentId)) return fail("bad_request", "malformed parentId");
-      const result = await devicesStub(this.env, userId).enroll(userId, caller.orgId, {
+      if (body.ownerUserId !== undefined && !isId(body.ownerUserId)) return fail("bad_request", "malformed ownerUserId");
+      const ownerUserId =
+        scope === "org" && body.kind === "laptop" ? (body.ownerUserId ?? caller.userId) : body.ownerUserId;
+      const result = await devicesStub(this.env, principalId, scope).enroll(principalId, caller.orgId, {
         deviceId: body.deviceId,
         kind: body.kind,
         publicKey: body.publicKey,
-        ...(body.parentId !== undefined ? { parentId: body.parentId } : {})
+        ...(body.parentId !== undefined ? { parentId: body.parentId } : {}),
+        ...(ownerUserId !== undefined ? { ownerUserId } : {})
       });
       if (!result.ok) return result;
-      return this.view(userId);
+      return this.view(principalId, scope);
     });
   }
 
   revokeDevice(caller: VaultCaller, deviceId: string): Promise<VaultResult<VaultStatusView>> {
-    return this.run(caller, {}, async (userId) => {
+    return this.run(caller, {}, async (principalId, scope) => {
       if (!isId(deviceId)) return fail("bad_request", "malformed deviceId");
-      const result = await devicesStub(this.env, userId).revoke(userId, caller.orgId, deviceId);
+      const result = await devicesStub(this.env, principalId, scope).revoke(principalId, caller.orgId, deviceId);
       if (!result.ok) return result;
-      return this.view(userId);
+      return this.view(principalId, scope);
     });
   }
 
   setDisabled(caller: VaultCaller, disabled: boolean): Promise<VaultResult<VaultStatusView>> {
-    return this.run(caller, {}, async (userId) => {
+    return this.run(caller, {}, async (principalId, scope) => {
       if (typeof disabled !== "boolean") return fail("bad_request", "disabled must be a boolean");
-      const result = await devicesStub(this.env, userId).setDisabled(userId, caller.orgId, disabled);
+      const result = await devicesStub(this.env, principalId, scope).setDisabled(principalId, caller.orgId, disabled);
       if (!result.ok) return result;
-      return this.view(userId);
+      return this.view(principalId, scope);
     });
   }
 
   grant(caller: VaultCaller, request: GrantRequest): Promise<VaultResult<Grant>> {
-    return this.run(caller, { runner: true }, async (userId) => {
+    return this.run(caller, { runner: true }, async (principalId, scope) => {
       if (!isGrantRequest(request)) return fail("bad_request", "expected {provider, deviceId, ts, sig, repo?}");
       if (request.provider === "github" && request.repo === undefined) {
         return fail("bad_request", "github grants need the repository (owner/name) they are for");
@@ -174,7 +191,7 @@ export class Vault implements VaultRpc {
       if (caller.kind === "runner" && caller.deviceId !== request.deviceId) {
         return fail("forbidden", "runners may only request grants for their own device");
       }
-      const devices = devicesStub(this.env, userId);
+      const devices = devicesStub(this.env, principalId, scope);
       const subject = request.forceRefresh
         ? request.slot !== undefined
           ? `${request.provider}:refresh:${request.slot}`
@@ -182,16 +199,22 @@ export class Vault implements VaultRpc {
         : request.slot !== undefined
           ? `${request.provider}:slot:${request.slot}`
           : undefined;
-      const verified = await devices.verifyGrant(userId, caller.orgId, {
-        provider: request.provider,
-        ...(subject !== undefined ? { subject } : {}),
-        deviceId: request.deviceId,
-        ts: request.ts,
-        sig: request.sig
-      });
+      const expectedOwnerUserId = scope === "org" && caller.kind === "user" ? caller.userId : undefined;
+      const verified = await devices.verifyGrant(
+        principalId,
+        caller.orgId,
+        {
+          provider: request.provider,
+          ...(subject !== undefined ? { subject } : {}),
+          deviceId: request.deviceId,
+          ts: request.ts,
+          sig: request.sig
+        },
+        expectedOwnerUserId
+      );
       if (!verified.ok) return verified;
-      const grant = await accountStub(this.env, userId, request.provider).grant(
-        userId,
+      const grant = await accountStub(this.env, principalId, request.provider, scope).grant(
+        principalId,
         request.provider,
         request.deviceId,
         verified.value.parentId,
@@ -199,9 +222,10 @@ export class Vault implements VaultRpc {
         caller.kind === "runner" ? request.inheritFrom : undefined,
         request.supportsClaudeBaseUrl === true,
         request.forceRefresh,
-        request.slot
+        request.slot,
+        scope
       );
-      await this.audit(userId, {
+      await this.audit(principalId, scope, {
         event: grant.ok ? "grant" : "grant_denied",
         orgId: caller.orgId,
         deviceId: request.deviceId,
@@ -215,32 +239,43 @@ export class Vault implements VaultRpc {
   }
 
   grantMany(caller: VaultCaller, request: GrantManyRequest): Promise<VaultResult<GrantManyReply>> {
-    return this.run(caller, { runner: true }, async (userId) => {
+    return this.run(caller, { runner: true }, async (principalId, scope) => {
       if (!isGrantManyRequest(request)) {
         return fail("bad_request", "expected {providers (sorted, distinct, no github), deviceId, ts, sig}");
       }
       if (caller.kind === "runner" && caller.deviceId !== request.deviceId) {
         return fail("forbidden", "runners may only request grants for their own device");
       }
-      const verified = await devicesStub(this.env, userId).verifyGrant(userId, caller.orgId, {
-        provider: request.providers[0]!,
-        subject: request.providers.join(","),
-        deviceId: request.deviceId,
-        ts: request.ts,
-        sig: request.sig
-      });
+      const expectedOwnerUserId = scope === "org" && caller.kind === "user" ? caller.userId : undefined;
+      const verified = await devicesStub(this.env, principalId, scope).verifyGrant(
+        principalId,
+        caller.orgId,
+        {
+          provider: request.providers[0]!,
+          subject: request.providers.join(","),
+          deviceId: request.deviceId,
+          ts: request.ts,
+          sig: request.sig
+        },
+        expectedOwnerUserId
+      );
       if (!verified.ok) return verified;
       const results = await Promise.all(
         request.providers.map(async (provider) => {
           try {
             return {
               provider,
-              result: await accountStub(this.env, userId, provider).grant(
-                userId,
+              result: await accountStub(this.env, principalId, provider, scope).grant(
+                principalId,
                 provider,
                 request.deviceId,
                 verified.value.parentId,
-                undefined, undefined, request.supportsClaudeBaseUrl === true
+                undefined,
+                undefined,
+                request.supportsClaudeBaseUrl === true,
+                undefined,
+                undefined,
+                scope
               )
             };
           } catch (error) {
@@ -257,7 +292,7 @@ export class Vault implements VaultRpc {
         if (result.ok) grants.push(result.value);
         else missing.push({ provider, error: result.error, message: result.message });
       }
-      await this.audit(userId, {
+      await this.audit(principalId, scope, {
         event: grants.length > 0 ? "grant" : "grant_denied",
         orgId: caller.orgId,
         deviceId: request.deviceId,
@@ -271,66 +306,70 @@ export class Vault implements VaultRpc {
   }
 
   githubDeviceStart(caller: VaultCaller, authorizedDevices: readonly string[]): Promise<VaultResult<GithubDeviceStart>> {
-    return this.run(caller, {}, async (userId) => {
+    return this.run(caller, {}, async (principalId, scope) => {
       const devices = parseDeviceList(authorizedDevices);
       if (!devices) return fail("bad_request", "authorizedDevices must be a list of device ids");
-      const disabled = await this.userDisabled(userId);
+      const disabled = await this.userDisabled(principalId, scope);
       if (disabled) return disabled;
-      return accountStub(this.env, userId, "github").githubStart(userId, devices);
+      return accountStub(this.env, principalId, "github", scope).githubStart(principalId, devices, scope);
     });
   }
 
   githubDevicePoll(caller: VaultCaller, flowId: string): Promise<VaultResult<GithubDevicePoll>> {
-    return this.run(caller, {}, async (userId) => {
+    return this.run(caller, {}, async (principalId, scope) => {
       if (!isFlowId(flowId)) return fail("not_found", "no such GitHub device flow");
-      const disabled = await this.userDisabled(userId);
+      const disabled = await this.userDisabled(principalId, scope);
       if (disabled) return disabled;
-      const result = await accountStub(this.env, userId, "github").githubPoll(userId, flowId);
+      const result = await accountStub(this.env, principalId, "github", scope).githubPoll(principalId, flowId, scope);
       if (result.ok && result.value.state === "connected") {
-        await this.audit(userId, { event: "github_connect", orgId: caller.orgId, provider: "github" });
+        await this.audit(principalId, scope, { event: "github_connect", orgId: caller.orgId, provider: "github" });
       }
       return result;
     });
   }
 
   githubRepos(caller: VaultCaller, query?: string): Promise<VaultResult<readonly GithubRepoView[]>> {
-    return this.run(caller, {}, async (userId) => {
-      const refused = await this.listingRefused(userId, query);
+    return this.run(caller, {}, async (principalId, scope) => {
+      const refused = await this.listingRefused(principalId, scope, query);
       if (refused) return refused;
-      return accountStub(this.env, userId, "github").githubRepos(userId, query);
+      return accountStub(this.env, principalId, "github", scope).githubRepos(principalId, query, scope);
     });
   }
 
   githubListing(caller: VaultCaller, query?: string): Promise<VaultResult<GithubListingView>> {
-    return this.run(caller, {}, async (userId) => {
-      const refused = await this.listingRefused(userId, query);
+    return this.run(caller, {}, async (principalId, scope) => {
+      const refused = await this.listingRefused(principalId, scope, query);
       if (refused) return refused;
-      return accountStub(this.env, userId, "github").githubListing(userId, query);
+      return accountStub(this.env, principalId, "github", scope).githubListing(principalId, query, scope);
     });
   }
 
-  private async listingRefused(userId: string, query: string | undefined): Promise<VaultFailure | undefined> {
+  private async listingRefused(
+    principalId: string,
+    scope: VaultScope,
+    query: string | undefined
+  ): Promise<VaultFailure | undefined> {
     if (query !== undefined && (typeof query !== "string" || query.length > 200)) {
       return fail("bad_request", "query must be a string of at most 200 characters");
     }
-    return this.userDisabled(userId);
+    return this.userDisabled(principalId, scope);
   }
 
   githubBranches(caller: VaultCaller, repo: string): Promise<VaultResult<readonly string[]>> {
-    return this.run(caller, {}, async (userId) => {
+    return this.run(caller, {}, async (principalId, scope) => {
       if (!isRepoFullName(repo)) return fail("bad_request", "repo must be owner/name");
-      const disabled = await this.userDisabled(userId);
+      const disabled = await this.userDisabled(principalId, scope);
       if (disabled) return disabled;
-      return accountStub(this.env, userId, "github").githubBranches(userId, repo);
+      return accountStub(this.env, principalId, "github", scope).githubBranches(principalId, repo, scope);
     });
   }
 
   accounts(caller: VaultCaller, provider: VaultProviderId): Promise<VaultResult<readonly VaultAccountView[]>> {
-    return this.run(caller, {}, async (userId) => {
+    return this.run(caller, {}, async (principalId, scope) => {
       if (!isProvider(provider)) return fail("bad_request", "unknown provider");
-      const disabled = await this.userDisabled(userId);
+      const disabled = await this.userDisabled(principalId, scope);
       if (disabled) return disabled;
-      return accountStub(this.env, userId, provider).accounts(userId, provider);
+      return accountStub(this.env, principalId, provider, scope).accounts(principalId, provider, scope);
     });
   }
 
@@ -339,38 +378,67 @@ export class Vault implements VaultRpc {
     provider: VaultProviderId,
     slot: string | null
   ): Promise<VaultResult<readonly VaultAccountView[]>> {
-    return this.run(caller, {}, async (userId) => {
+    return this.run(caller, {}, async (principalId, scope) => {
       if (!isProvider(provider)) return fail("bad_request", "unknown provider");
       if (slot !== null && !isId(slot)) return fail("bad_request", "malformed account id");
-      const disabled = await this.userDisabled(userId);
+      const disabled = await this.userDisabled(principalId, scope);
       if (disabled) return disabled;
-      const result = await accountStub(this.env, userId, provider).activate(userId, provider, slot);
+      const result = await accountStub(this.env, principalId, provider, scope).activate(principalId, provider, slot, scope);
       if (result.ok) {
-        await this.audit(userId, { event: "activate", orgId: caller.orgId, provider, detail: slot ?? "none" });
+        await this.audit(principalId, scope, { event: "activate", orgId: caller.orgId, provider, detail: slot ?? "none" });
       }
       return result;
     });
   }
 
-  async purgeUser(userId: string): Promise<VaultResult<{ readonly pendingRevocations: number }>> {
+  purgeUser(userId: string): Promise<VaultResult<{ readonly pendingRevocations: number }>> {
+    return this.purgePrincipal(userId, "personal");
+  }
+
+  purgeOrg(orgId: string): Promise<VaultResult<{ readonly pendingRevocations: number }>> {
+    return this.purgePrincipal(orgId, "org");
+  }
+
+  private async purgePrincipal(
+    principalId: string,
+    scope: VaultScope
+  ): Promise<VaultResult<{ readonly pendingRevocations: number }>> {
     if (this.env.VAULT_DISABLED === "1") return fail("disabled", "the vault is disabled", 503);
-    if (!isId(userId)) return fail("bad_request", "malformed user id");
+    if (!isId(principalId)) {
+      return fail("bad_request", scope === "org" ? "malformed org id" : "malformed user id");
+    }
     try {
       let pendingRevocations = 0;
       for (const provider of new Set([...VAULT_PROVIDERS, ...LEGACY_VAULT_PROVIDERS])) {
-        const result = await accountStub(this.env, userId, provider).purge(userId, provider);
+        const result = await accountStub(this.env, principalId, provider, scope).purge(principalId, provider);
         if (!result.ok) return result;
         pendingRevocations += result.value.pendingRevocations;
       }
-      const connections = await connectionsStub(this.env, userId).purge(userId);
+      const connections = await connectionsStub(this.env, principalId, scope).purge(principalId);
       if (!connections.ok) return connections;
-      const devices = await devicesStub(this.env, userId).purge(userId);
+      const devices = await devicesStub(this.env, principalId, scope).purge(principalId);
       if (!devices.ok) return devices;
-      console.log(JSON.stringify({ event: "vault.purge", pendingRevocations }));
+      console.log(JSON.stringify({ event: "vault.purge", scope, pendingRevocations }));
       return ok({ pendingRevocations });
     } catch (error) {
       console.error(
-        JSON.stringify({ event: "vault.purge.error", message: error instanceof Error ? error.message : String(error) })
+        JSON.stringify({ event: "vault.purge.error", scope, message: error instanceof Error ? error.message : String(error) })
+      );
+      return fail("unavailable", "internal vault error", 500);
+    }
+  }
+
+  async revokeUserDevices(orgId: string, userId: string): Promise<VaultResult<{ readonly revoked: number }>> {
+    if (this.env.VAULT_DISABLED === "1") return fail("disabled", "the vault is disabled", 503);
+    if (!isId(orgId) || !isId(userId)) return fail("bad_request", "malformed orgId or userId");
+    try {
+      return await devicesStub(this.env, orgId, "org").revokeByOwner(orgId, orgId, userId);
+    } catch (error) {
+      console.error(
+        JSON.stringify({
+          event: "vault.revoke_user_devices.error",
+          message: error instanceof Error ? error.message : String(error)
+        })
       );
       return fail("unavailable", "internal vault error", 500);
     }
@@ -382,50 +450,54 @@ export class Vault implements VaultRpc {
     slot: string,
     displayName: string | null
   ): Promise<VaultResult<readonly VaultAccountView[]>> {
-    return this.run(caller, {}, async (userId) => {
+    return this.run(caller, {}, async (principalId, scope) => {
       if (!isProvider(provider)) return fail("bad_request", "unknown provider");
       if (!isId(slot)) return fail("bad_request", "malformed account id");
       if (displayName !== null && (typeof displayName !== "string" || displayName.length > ACCOUNT_NAME_MAX)) {
         return fail("bad_request", `displayName must be a string of at most ${ACCOUNT_NAME_MAX} characters, or null`);
       }
-      const disabled = await this.userDisabled(userId);
+      const disabled = await this.userDisabled(principalId, scope);
       if (disabled) return disabled;
-      return accountStub(this.env, userId, provider).rename(userId, provider, slot, displayName);
+      return accountStub(this.env, principalId, provider, scope).rename(principalId, provider, slot, displayName, scope);
     });
   }
 
   forgetAccount(caller: VaultCaller, provider: VaultProviderId, slot: string): Promise<VaultResult<readonly VaultAccountView[]>> {
-    return this.run(caller, {}, async (userId) => {
+    return this.run(caller, {}, async (principalId, scope) => {
       if (!isProvider(provider)) return fail("bad_request", "unknown provider");
       if (!isId(slot)) return fail("bad_request", "malformed account id");
-      const result = await accountStub(this.env, userId, provider).forget(userId, provider, slot);
+      const result = await accountStub(this.env, principalId, provider, scope).forget(principalId, provider, slot, scope);
       if (!result.ok) return result;
-      if (result.value.removed) await this.audit(userId, { event: "forget", orgId: caller.orgId, provider, detail: slot });
+      if (result.value.removed) await this.audit(principalId, scope, { event: "forget", orgId: caller.orgId, provider, detail: slot });
       return { ok: true as const, value: result.value.accounts };
     });
   }
 
   accountUsage(caller: VaultCaller, provider: VaultProviderId, slot: string): Promise<VaultResult<VaultUsageView>> {
-    return this.run(caller, {}, async (userId) => {
+    return this.run(caller, {}, async (principalId, scope) => {
       if (!isProvider(provider)) return fail("bad_request", "unknown provider");
       if (!isId(slot)) return fail("bad_request", "malformed account id");
-      const disabled = await this.userDisabled(userId);
+      const disabled = await this.userDisabled(principalId, scope);
       if (disabled) return disabled;
-      return accountStub(this.env, userId, provider).usage(userId, provider, slot);
+      return accountStub(this.env, principalId, provider, scope).usage(principalId, provider, slot, scope);
     });
   }
 
   listConnections(caller: VaultCaller, kind?: VaultConnectionKind): Promise<VaultResult<VaultConnectionsView>> {
-    return this.run(caller, { runner: true }, async (userId) => {
+    return this.run(caller, { runner: true }, async (principalId, scope) => {
       if (kind !== undefined && !isConnectionKind(kind)) {
         return fail("bad_request", "kind must be 'mcp' or 'plugin'");
       }
-      const snapshot = await devicesStub(this.env, userId).snapshot(userId);
+      const snapshot = await devicesStub(this.env, principalId, scope).snapshot(principalId);
       if (!snapshot.ok) return snapshot;
 
       if (caller.kind === "runner") {
         if (snapshot.value.disabled) {
-          return fail("disabled", "the vault is disabled for this user", 403);
+          return fail(
+            "disabled",
+            scope === "org" ? "the vault is disabled for this organization" : "the vault is disabled for this user",
+            403
+          );
         }
         const device = snapshot.value.devices.find((d) => d.deviceId === caller.deviceId);
         if (!device) return fail("device_unknown", "device is not enrolled");
@@ -436,19 +508,27 @@ export class Vault implements VaultRpc {
             return fail("device_revoked", "parent device was revoked");
           }
         }
-        const listed = await connectionsStub(this.env, userId).list(userId, {
-          ...(kind !== undefined ? { kind } : {}),
-          deviceId: device.deviceId,
-          ...(device.parentId !== undefined ? { parentId: device.parentId } : {}),
-          enabledOnly: true
-        });
+        const listed = await connectionsStub(this.env, principalId, scope).list(
+          principalId,
+          {
+            ...(kind !== undefined ? { kind } : {}),
+            deviceId: device.deviceId,
+            ...(device.parentId !== undefined ? { parentId: device.parentId } : {}),
+            enabledOnly: true
+          },
+          scope
+        );
         if (!listed.ok) return listed;
         return ok({ disabled: false, connections: listed.value });
       }
 
-      const listed = await connectionsStub(this.env, userId).list(userId, {
-        ...(kind !== undefined ? { kind } : {})
-      });
+      const listed = await connectionsStub(this.env, principalId, scope).list(
+        principalId,
+        {
+          ...(kind !== undefined ? { kind } : {})
+        },
+        scope
+      );
       if (!listed.ok) return listed;
       return ok({ disabled: snapshot.value.disabled, connections: listed.value });
     });
@@ -459,14 +539,14 @@ export class Vault implements VaultRpc {
     id: string,
     request: PutConnectionRequest
   ): Promise<VaultResult<VaultConnectionView>> {
-    return this.run(caller, {}, async (userId) => {
+    return this.run(caller, {}, async (principalId, scope) => {
       if (!isConnectionId(id)) return fail("bad_request", "malformed connection id");
       if (typeof request !== "object" || request === null) return fail("bad_request", "request must be an object");
-      const disabled = await this.userDisabled(userId);
+      const disabled = await this.userDisabled(principalId, scope);
       if (disabled) return disabled;
-      const result = await connectionsStub(this.env, userId).put(userId, id, request);
+      const result = await connectionsStub(this.env, principalId, scope).put(principalId, id, request, scope);
       if (!result.ok) return result;
-      await this.audit(userId, {
+      await this.audit(principalId, scope, {
         event: "conn_put",
         orgId: caller.orgId,
         detail: `${id} auth=${result.value.authKind} status=${result.value.status}`
@@ -480,62 +560,69 @@ export class Vault implements VaultRpc {
     id: string,
     patch: UpdateConnectionRequest
   ): Promise<VaultResult<VaultConnectionView>> {
-    return this.run(caller, {}, async (userId) => {
+    return this.run(caller, {}, async (principalId, scope) => {
       if (!isConnectionId(id)) return fail("bad_request", "malformed connection id");
       if (typeof patch !== "object" || patch === null) return fail("bad_request", "patch must be an object");
-      const disabled = await this.userDisabled(userId);
+      const disabled = await this.userDisabled(principalId, scope);
       if (disabled) return disabled;
-      const result = await connectionsStub(this.env, userId).update(userId, id, patch);
+      const result = await connectionsStub(this.env, principalId, scope).update(principalId, id, patch, scope);
       if (!result.ok) return result;
-      await this.audit(userId, { event: "conn_update", orgId: caller.orgId, detail: id });
+      await this.audit(principalId, scope, { event: "conn_update", orgId: caller.orgId, detail: id });
       return result;
     });
   }
 
   deleteConnection(caller: VaultCaller, id: string): Promise<VaultResult<{ readonly deleted: boolean }>> {
-    return this.run(caller, {}, async (userId) => {
+    return this.run(caller, {}, async (principalId, scope) => {
       if (!isConnectionId(id)) return fail("bad_request", "malformed connection id");
-      const result = await connectionsStub(this.env, userId).delete(userId, id);
+      const result = await connectionsStub(this.env, principalId, scope).delete(principalId, id, scope);
       if (!result.ok) return result;
-      if (result.value.deleted) await this.audit(userId, { event: "conn_delete", orgId: caller.orgId, detail: id });
+      if (result.value.deleted) await this.audit(principalId, scope, { event: "conn_delete", orgId: caller.orgId, detail: id });
       return result;
     });
   }
 
   disconnectConnectionAuth(caller: VaultCaller, id: string): Promise<VaultResult<VaultConnectionView>> {
-    return this.run(caller, {}, async (userId) => {
+    return this.run(caller, {}, async (principalId, scope) => {
       if (!isConnectionId(id)) return fail("bad_request", "malformed connection id");
-      const result = await connectionsStub(this.env, userId).disconnectAuth(userId, id);
+      const result = await connectionsStub(this.env, principalId, scope).disconnectAuth(principalId, id, scope);
       if (!result.ok) return result;
-      await this.audit(userId, { event: "conn_disconnect", orgId: caller.orgId, detail: id });
+      await this.audit(principalId, scope, { event: "conn_disconnect", orgId: caller.orgId, detail: id });
       return result;
     });
   }
 
   grantConnection(caller: VaultCaller, request: ConnectionGrantRequest): Promise<VaultResult<ConnectionGrant>> {
-    return this.run(caller, { runner: true }, async (userId) => {
+    return this.run(caller, { runner: true }, async (principalId, scope) => {
       if (!isConnectionGrantRequest(request)) {
         return fail("bad_request", "expected {id, deviceId, ts, sig, forceRefresh?}");
       }
       if (caller.kind === "runner" && caller.deviceId !== request.deviceId) {
         return fail("forbidden", "runners may only request grants for their own device");
       }
-      const verified = await devicesStub(this.env, userId).verifyGrant(userId, caller.orgId, {
-        subject: `conn:${request.id}`,
-        deviceId: request.deviceId,
-        ts: request.ts,
-        sig: request.sig
-      });
+      const expectedOwnerUserId = scope === "org" && caller.kind === "user" ? caller.userId : undefined;
+      const verified = await devicesStub(this.env, principalId, scope).verifyGrant(
+        principalId,
+        caller.orgId,
+        {
+          subject: `conn:${request.id}`,
+          deviceId: request.deviceId,
+          ts: request.ts,
+          sig: request.sig
+        },
+        expectedOwnerUserId
+      );
       if (!verified.ok) return verified;
-      const grant = await connectionsStub(this.env, userId).grant(
-        userId,
+      const grant = await connectionsStub(this.env, principalId, scope).grant(
+        principalId,
         request.id,
         request.deviceId,
         verified.value.parentId,
         request.forceRefresh,
-        request.failedGeneration
+        request.failedGeneration,
+        scope
       );
-      await this.audit(userId, {
+      await this.audit(principalId, scope, {
         event: grant.ok ? "conn_grant" : "conn_grant_denied",
         orgId: caller.orgId,
         deviceId: request.deviceId,
@@ -549,28 +636,35 @@ export class Vault implements VaultRpc {
     caller: VaultCaller,
     request: ConnectionGrantManyRequest
   ): Promise<VaultResult<ConnectionGrantManyReply>> {
-    return this.run(caller, { runner: true }, async (userId) => {
+    return this.run(caller, { runner: true }, async (principalId, scope) => {
       if (!isConnectionGrantManyRequest(request)) {
         return fail("bad_request", "expected {ids (distinct connection ids), deviceId, ts, sig}");
       }
       if (caller.kind === "runner" && caller.deviceId !== request.deviceId) {
         return fail("forbidden", "runners may only request grants for their own device");
       }
-      const verified = await devicesStub(this.env, userId).verifyGrant(userId, caller.orgId, {
-        subject: `conns:${request.ids.join(",")}`,
-        deviceId: request.deviceId,
-        ts: request.ts,
-        sig: request.sig
-      });
+      const expectedOwnerUserId = scope === "org" && caller.kind === "user" ? caller.userId : undefined;
+      const verified = await devicesStub(this.env, principalId, scope).verifyGrant(
+        principalId,
+        caller.orgId,
+        {
+          subject: `conns:${request.ids.join(",")}`,
+          deviceId: request.deviceId,
+          ts: request.ts,
+          sig: request.sig
+        },
+        expectedOwnerUserId
+      );
       if (!verified.ok) return verified;
-      const reply = await connectionsStub(this.env, userId).grantMany(
-        userId,
+      const reply = await connectionsStub(this.env, principalId, scope).grantMany(
+        principalId,
         request.ids,
         request.deviceId,
-        verified.value.parentId
+        verified.value.parentId,
+        scope
       );
       if (!reply.ok) return reply;
-      await this.audit(userId, {
+      await this.audit(principalId, scope, {
         event: reply.value.grants.length > 0 ? "conn_grant" : "conn_grant_denied",
         orgId: caller.orgId,
         deviceId: request.deviceId,
@@ -837,15 +931,20 @@ export class Vault implements VaultRpc {
   private async run<T>(
     caller: VaultCaller,
     options: { readonly runner?: boolean },
-    body: (userId: string) => Promise<VaultResult<T>>
+    body: (principalId: string, scope: VaultScope) => Promise<VaultResult<T>>
   ): Promise<VaultResult<T>> {
     if (this.env.VAULT_DISABLED === "1") return fail("disabled", "the vault is disabled", 503);
     if (!isCaller(caller)) return fail("bad_request", "malformed caller identity");
     if (caller.kind === "runner" && !options.runner) {
       return fail("forbidden", "runner tokens may only request grants");
     }
+    const scope: VaultScope = caller.scope === "org" ? "org" : "personal";
+    if (scope === "org" && caller.kind === "runner" && !caller.deviceId?.startsWith("org-cloud-")) {
+      return fail("forbidden", "personal cloud runners may not access organization vault", 403);
+    }
+    const principalId = scope === "org" ? caller.orgId! : caller.userId;
     try {
-      return await body(caller.userId);
+      return await body(principalId, scope);
     } catch (error) {
       console.error(
         JSON.stringify({ event: "vault.error", message: error instanceof Error ? error.message : String(error) })
@@ -854,16 +953,22 @@ export class Vault implements VaultRpc {
     }
   }
 
-  private async userDisabled(userId: string): Promise<VaultFailure | undefined> {
-    const result = await devicesStub(this.env, userId).isDisabled(userId);
+  private async userDisabled(principalId: string, scope: VaultScope): Promise<VaultFailure | undefined> {
+    const result = await devicesStub(this.env, principalId, scope).isDisabled(principalId);
     if (!result.ok) return result;
-    return result.value ? fail("disabled", "the vault is disabled for this user", 403) : undefined;
+    return result.value
+      ? fail(
+          "disabled",
+          scope === "org" ? "the vault is disabled for this organization" : "the vault is disabled for this user",
+          403
+        )
+      : undefined;
   }
 
-  private async view(userId: string): Promise<VaultResult<VaultStatusView>> {
+  private async view(principalId: string, scope: VaultScope): Promise<VaultResult<VaultStatusView>> {
     const [snapshot, ...views] = await Promise.all([
-      devicesStub(this.env, userId).snapshot(userId),
-      ...VAULT_PROVIDERS.map((provider) => accountStub(this.env, userId, provider).view(userId, provider))
+      devicesStub(this.env, principalId, scope).snapshot(principalId),
+      ...VAULT_PROVIDERS.map((provider) => accountStub(this.env, principalId, provider, scope).view(principalId, provider, scope))
     ]);
     if (!snapshot.ok) return snapshot;
     const connections: VaultProviderConnectionView[] = [];
@@ -880,9 +985,9 @@ export class Vault implements VaultRpc {
     });
   }
 
-  private async audit(userId: string, entry: AuditEntry): Promise<void> {
+  private async audit(principalId: string, scope: VaultScope, entry: AuditEntry): Promise<void> {
     try {
-      await devicesStub(this.env, userId).audit(userId, entry);
+      await devicesStub(this.env, principalId, scope).audit(principalId, entry);
     } catch (error) {
       console.error(
         JSON.stringify({ event: "vault.audit.error", message: error instanceof Error ? error.message : String(error) })

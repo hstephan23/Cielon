@@ -32,6 +32,13 @@ export type Session = {
 	options: { [string]: string }?,
 	access: string?,
 	plan: boolean?,
+	branch: string?,
+	cloud: boolean?,
+	shared: boolean?,
+	role: string?,
+	frozen: boolean?,
+	owner_user_id: string?,
+	host_kind: string?,
 	running: boolean?,
 	context: number?,
 	context_tokens: number?,
@@ -63,6 +70,8 @@ export type Request = {
 	cwd: string?,
 	worktree: boolean?,
 	message_id: string?,
+	human_only: boolean?,
+	mentions: { string }?,
 }
 
 M.session = ui.shared("chat.session", nil :: Session?)

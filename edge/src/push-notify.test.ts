@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { apnsPayload, chatForNotification, notificationFor, parsePrefs, SESSION_STALE_MS } from "./push-notify";
+import { apnsPayload, apnsSharePayload, chatForNotification, notificationFor, parsePrefs, SESSION_STALE_MS } from "./push-notify";
 import type { Row } from "./registry-core";
 
 const NOW = 1_800_000_000_000;
@@ -85,5 +85,39 @@ describe("prefs and payload", () => {
     expect(p.aps.alert).toEqual({ title: "Fix login", body: "Waiting on your input" });
     expect(p.chatId).toBe("c1");
     expect(p.aps["thread-id"]).toBe("c1");
+  });
+
+  it("formats share_invited and mention APNs payloads safely", () => {
+    const invited = apnsSharePayload("chat-9", "share_invited", {
+      title: "Fix Auth",
+      actorUserId: "user_owner",
+      role: "driver"
+    });
+    expect(invited).toEqual({
+      aps: {
+        alert: { title: "Fix Auth", body: "Invited you as driver" },
+        sound: "default",
+        "thread-id": "chat-9"
+      },
+      chatId: "chat-9",
+      category: "share_invited",
+      actorUserId: "user_owner"
+    });
+
+    const mention = apnsSharePayload("chat-9", "mention", {
+      title: "",
+      actorUserId: "user_peer",
+      bodyPreview: "Can you check this?"
+    });
+    expect(mention).toEqual({
+      aps: {
+        alert: { title: "Mentioned in Shared session", body: "Can you check this?" },
+        sound: "default",
+        "thread-id": "chat-9"
+      },
+      chatId: "chat-9",
+      category: "mention",
+      actorUserId: "user_peer"
+    });
   });
 });

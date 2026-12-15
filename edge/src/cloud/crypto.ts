@@ -55,3 +55,11 @@ export const verifyEd25519 = async (
     return false;
   }
 };
+
+/** Compute the 16-byte SHA-256 space-grouped hex fingerprint of a base64url Ed25519 public key. */
+export const pluginKeyFingerprint = async (key: string): Promise<string> => {
+  const raw = Uint8Array.from(atob(key.replaceAll("-", "+").replaceAll("_", "/")), (c) => c.charCodeAt(0));
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", raw)).subarray(0, 16);
+  const hex = [...digest].map((b) => b.toString(16).padStart(2, "0")).join("");
+  return hex.match(/.{4}/g)!.join(" ");
+};

@@ -2054,6 +2054,8 @@ async fn a_run_from_another_device_names_the_hosts_copy_of_its_upload() {
         expires_at: None,
         status: SessionCommandStatus::Pending,
         resolution: None,
+        author_user_id: None,
+        verified_by_edge: None,
     };
     core_b
         .doc_host
@@ -2914,7 +2916,7 @@ async fn per_provider_accounts_are_managed_on_the_device_that_runs_the_agent() {
     assert!(!refused.to_string().contains(KEY), "{refused}");
     let service_b = core_b.rpc_service();
     let unstamped = zeron_rpc::with_caller(
-        zeron_rpc::Caller::Peer { device: None },
+        zeron_rpc::Caller::Peer { device: None, grant: None },
         service_b.handle(
             methods::ADD_AGENT_API_KEY,
             serde_json::json!({
@@ -2938,7 +2940,7 @@ async fn per_provider_accounts_are_managed_on_the_device_that_runs_the_agent() {
         "{unstamped}"
     );
     let from_cloud = zeron_rpc::with_caller(
-        zeron_rpc::Caller::Peer { device: Some("cloud-runner-1".into()) },
+        zeron_rpc::Caller::Peer { device: Some("cloud-runner-1".into()), grant: None },
         service_b.handle(
             methods::ADD_AGENT_API_KEY,
             serde_json::json!({

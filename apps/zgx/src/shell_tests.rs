@@ -799,3 +799,88 @@ fn a_tab_carried_near_an_end_of_its_strip_scrolls_it() {
     app.frames(60);
     assert_eq!(app.error(), None);
 }
+
+#[test]
+fn multi_org_switcher_and_settings_luau_suites_pass() {
+    let ui = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui");
+    for filter in [
+        "multi-org:",
+        "each heading shows once, its pages under it, ahead of Archived",
+        "opening a page asks once a visit, not again as it builds again",
+        "a member who isn't an admin sees roles, not the ways to change them",
+    ] {
+        let report = zgx_script::test_runner::run(&ui, Some(filter), |outcome| {
+            if let Some(failure) = &outcome.failure {
+                eprintln!("{}: {failure}", outcome.name);
+            }
+        })
+        .expect("luau tests run");
+        assert!(!report.outcomes.is_empty(), "no test matched {filter:?}");
+        assert_eq!(report.failed(), 0, "{filter}: {report:?}");
+    }
+}
+
+#[test]
+fn multiplayer_m2_luau_suite_passes() {
+    let ui = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui");
+    let report = zgx_script::test_runner::run(&ui, Some("multiplayer-m2:"), |outcome| {
+        if let Some(failure) = &outcome.failure {
+            eprintln!("{}: {failure}", outcome.name);
+        }
+    })
+    .expect("luau tests run");
+    assert!(!report.outcomes.is_empty(), "no test matched multiplayer-m2:");
+    assert_eq!(report.failed(), 0, "multiplayer-m2: {report:?}");
+}
+
+#[test]
+fn multiplayer_m3_luau_suite_passes() {
+    let ui = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui");
+    let report = zgx_script::test_runner::run(&ui, Some("multiplayer-m3:"), |outcome| {
+        if let Some(failure) = &outcome.failure {
+            eprintln!("{}: {failure}", outcome.name);
+        }
+    })
+    .expect("luau tests run");
+    assert!(!report.outcomes.is_empty(), "no test matched multiplayer-m3:");
+    assert_eq!(report.failed(), 0, "multiplayer-m3: {report:?}");
+}
+
+#[test]
+fn multiplayer_harden_luau_suite_passes() {
+    let ui = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui");
+    let report = zgx_script::test_runner::run(&ui, Some("multiplayer-harden:"), |outcome| {
+        if let Some(failure) = &outcome.failure {
+            eprintln!("{}: {failure}", outcome.name);
+        }
+    })
+    .expect("luau tests run");
+    assert!(!report.outcomes.is_empty(), "no test matched multiplayer-harden:");
+    assert_eq!(report.failed(), 0, "multiplayer-harden: {report:?}");
+}
+
+#[test]
+fn multiplayer_m4_luau_suite_passes() {
+    let ui = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui");
+    let report = zgx_script::test_runner::run(&ui, Some("multiplayer-m4:"), |outcome| {
+        if let Some(failure) = &outcome.failure {
+            eprintln!("{}: {failure}", outcome.name);
+        }
+    })
+    .expect("luau tests run");
+    assert!(!report.outcomes.is_empty(), "no test matched multiplayer-m4:");
+    assert_eq!(report.failed(), 0, "multiplayer-m4: {report:?}");
+}
+
+#[test]
+fn multiplayer_m5_luau_suite_passes() {
+    let ui = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui");
+    let report = zgx_script::test_runner::run(&ui, Some("multiplayer-m5:"), |outcome| {
+        if let Some(failure) = &outcome.failure {
+            eprintln!("{}: {failure}", outcome.name);
+        }
+    })
+    .expect("luau tests run");
+    assert!(!report.outcomes.is_empty(), "no test matched multiplayer-m5:");
+    assert_eq!(report.failed(), 0, "multiplayer-m5: {report:?}");
+}

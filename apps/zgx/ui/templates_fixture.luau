@@ -262,6 +262,8 @@ ui.command {
 local theme_names = ui.state("theme_names", "")
 ui.command { id = "theme_names", title = "List the themes", run = function() theme_names:set(table.concat(ui.theme.names(), ",")) end }
 
+require("./org_catalog_stub")
+
 ui.command { id = "theme_light", title = "Light theme", run = function() ui.theme.follow_system(false); ui.theme.current:set("zeron-light") end }
 
 return ui.div {

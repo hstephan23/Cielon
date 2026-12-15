@@ -76,6 +76,7 @@ local function patch(fields: { [string]: any })
 end
 
 M.sessions = ui.state("account_cloud_sessions", {} :: { Session })
+local org_sessions = ui.state("account_org_cloud_sessions", {} :: { Session })
 M.wakes = ui.state("account_cloud_wakes", {} :: { [string]: { busy: boolean?, failure: string? } })
 do
 	local was = M.wakes:peek()
@@ -128,13 +129,24 @@ function M.take(s: Status)
 	end
 end
 
+local load_seq = 0
+local repos_seq = 0
+
 function M.load()
+	load_seq += 1
+	local seq = load_seq
 	if M.now:peek().phase == "unknown" or M.now:peek().phase == "failed" then
 		patch { phase = "loading" }
 	end
 	ui.call("cloud.status", nil):after(function(s: any)
+		if seq ~= load_seq then
+			return
+		end
 		M.take(s)
 	end, function(e: any)
+		if seq ~= load_seq then
+			return
+		end
 		if M.now:peek().status then
 			patch { failure = e.message }
 		else
@@ -144,13 +156,21 @@ function M.load()
 end
 
 function M.load_repos(done: (() -> ())?)
+	repos_seq += 1
+	local seq = repos_seq
 	patch { repos_loading = true }
 	ui.call("cloud.repos", nil):after(function(list: any)
+		if seq ~= repos_seq then
+			return
+		end
 		patch { repos = list or {}, repos_loading = false, repos_failure = nil :: any }
 		if done then
 			done()
 		end
 	end, function(e: any)
+		if seq ~= repos_seq then
+			return
+		end
 		local word = if type(e) == "table" and type(e.message) == "string" then e.message else "failed"
 		if word == "github_not_connected" then
 			patch { repos = {}, repos_loading = false, repos_failure = word }
@@ -181,8 +201,8 @@ end
 function M.ask_set_reach(reach: string): any
 	return ui.call("cloud.set_reach", { reach = reach })
 end
-function M.ask_set_session_reach(chat: string, reach: string): any
-	return ui.call("cloud.set_session_reach", { chat = chat, reach = reach })
+function M.ask_set_session_reach(chat: string, reach: string, scope: string?): any
+	return ui.call("cloud.set_session_reach", { chat = chat, reach = reach, scope = scope })
 end
 
 function M.reach(): string?
@@ -200,12 +220,15 @@ function M.machine(): string?
 	return s and s.machine
 end
 
-function M.on_device(device: string?): boolean
-	return device ~= nil and string.sub(device, 1, 6) == "cloud-"
+function M.is_org_device(device: string?): boolean
+	return device ~= nil and string.sub(device, 1, 10) == "org-cloud-"
 end
 
-function M.session_for(chat: string?, device: string?): Session?
-	local list = M.sessions:get()
+function M.on_device(device: string?): boolean
+	return device ~= nil and (string.sub(device, 1, 6) == "cloud-" or M.is_org_device(device))
+end
+
+local function find_in_sessions(list: { Session }, chat: string?, device: string?): Session?
 	if chat then
 		for _, s in list do
 			if s.chat == chat then
@@ -219,6 +242,22 @@ function M.session_for(chat: string?, device: string?): Session?
 				return s
 			end
 		end
+	end
+	return nil
+end
+
+function M.session_for(chat: string?, device: string?): Session?
+	return find_in_sessions(M.sessions:get(), chat, device) or find_in_sessions(org_sessions:get(), chat, device)
+end
+
+local function scope_for_chat(chat: string): string?
+	local s = find_in_sessions(org_sessions:peek(), chat, nil)
+	if s then
+		return "org"
+	end
+	local p = find_in_sessions(M.sessions:peek(), chat, nil)
+	if p and (M.is_org_device(p.device) or (p :: any).scope == "org") then
+		return "org"
 	end
 	return nil
 end
@@ -283,16 +322,20 @@ end
 
 local function take_session(s: Session)
 	note_holding({ s })
-	local list = table.clone(M.sessions:peek())
+	local is_org = M.is_org_device(s.device) or (s :: any).scope == "org" or find_in_sessions(org_sessions:peek(), s.chat, nil) ~= nil
+	local target_state = if is_org then org_sessions else M.sessions
+	local list = table.clone(target_state:peek())
 	for i, was in list do
 		if was.chat == s.chat then
 			list[i] = s
-			M.sessions:set(list)
+			target_state:set(list)
 			return
 		end
 	end
-	table.insert(list, s)
-	M.sessions:set(list)
+	if not is_org then
+		table.insert(list, s)
+		target_state:set(list)
+	end
 end
 
 function M.sending(id: string)
@@ -378,7 +421,7 @@ end
 function M.wake(chat: string, machine: string?)
 	if not is_busy(chat) then
 		act(chat, function(): any
-			return M.ask_wake({ chat = chat, machine = machine })
+			return M.ask_wake({ chat = chat, machine = machine, scope = scope_for_chat(chat) })
 		end)
 	end
 end
@@ -386,7 +429,7 @@ end
 function M.fresh(chat: string, machine: string?)
 	if not is_busy(chat) then
 		act(chat, function(): any
-			return M.ask_retry({ chat = chat, machine = machine })
+			return M.ask_retry({ chat = chat, machine = machine, scope = scope_for_chat(chat) })
 		end)
 	end
 end
@@ -396,7 +439,7 @@ function M.resize(chat: string, machine: string)
 		return
 	end
 	set_wake(chat, { busy = true })
-	M.ask_sleep({ chat = chat }):after(function()
+	M.ask_sleep({ chat = chat, scope = scope_for_chat(chat) }):after(function()
 		set_wake(chat, nil)
 		M.wake(chat, machine)
 	end, function(e: any)
@@ -450,10 +493,11 @@ function M.set_session_reach(chat: string, reach: string)
 		return
 	end
 	local was = s.reach
+	local scope = scope_for_chat(chat)
 	local shown = table.clone(s) :: any
 	shown.reach = reach
 	take_session(shown)
-	M.ask_set_session_reach(chat, reach):after(function(answer: any)
+	M.ask_set_session_reach(chat, reach, scope):after(function(answer: any)
 		if answer then
 			take_session(answer)
 		end
@@ -487,9 +531,15 @@ function M.device(): string?
 end
 
 function M.forget()
+	load_seq += 1
+	repos_seq += 1
 	M.now:set { phase = "unknown", repos_loading = false }
 	M.sessions:set({})
 	M.wakes:set({})
+end
+
+function M.clear()
+	M.forget()
 end
 
 return M

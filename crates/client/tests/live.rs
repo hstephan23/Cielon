@@ -77,6 +77,8 @@ fn host_rows(now: chrono::DateTime<Utc>) -> (Device, Space, Chat) {
             harness: HarnessId::ClaudeCode,
             model: Some("claude-opus-5".into()),
             reasoning: None,
+            unrecognized_reasoning: None,
+            unrecognized_sandbox: None,
             model_options: Default::default(),
             sandbox: SandboxLevel::WorkspaceWrite,
             access: Default::default(),
@@ -267,6 +269,9 @@ fn host_answers(edge: &MockEdge, host_doc: &LoroDoc) -> Option<String> {
         status: Some(zeron_doc::MessageStatus::Complete),
         continuation_of: None,
         duration_ms: None,
+        author_user_id: None,
+        author_name: None,
+        human_only: false,
     };
     session
         .push_message(&entry(&message_id, MessageRole::User, "ios-live", &prompt))
@@ -448,6 +453,13 @@ async fn sends_survive_a_room_outage_and_deliver_on_rejoin() {
     assert!(
         edge.last_nudge_row_count(CHAT).unwrap() > 0,
         "the final host wake follows command publication"
+    );
+    assert!(
+        edge.nudge_paths()
+            .iter()
+            .any(|p| p == &format!("/org/org-1/device/{HOST}/nudge")),
+        "expected org-scoped nudge path, got {:?}",
+        edge.nudge_paths()
     );
     let host_doc = LoroDoc::new();
     let start = Instant::now();
@@ -1074,6 +1086,8 @@ async fn immediate_exit_after_first_send_recovers_new_chat_on_each_host_platform
                     harness,
                     model: None,
                     reasoning: None,
+                    unrecognized_reasoning: None,
+                    unrecognized_sandbox: None,
                     model_options: Default::default(),
                     sandbox: SandboxLevel::WorkspaceWrite,
                     access: Default::default(),

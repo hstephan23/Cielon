@@ -2,6 +2,8 @@ import UIKit
 
 final class CompanionStrip: UIView {
     struct State: Equatable {
+        var teamNotes = 0
+        var isShared = false
         var agents = 0
         var runningAgents = 0
         var askingAgents = 0
@@ -9,12 +11,13 @@ final class CompanionStrip: UIView {
         var terminals = 0
         var liveTerminals = 0
 
-        var isEmpty: Bool { agents == 0 && sideChats == 0 && terminals == 0 }
+        var isEmpty: Bool { agents == 0 && sideChats == 0 && terminals == 0 && teamNotes == 0 && !isShared }
     }
 
     var onTap: ((CompanionsViewController.Section) -> Void)?
     private(set) var state = State()
     private let stack = UIStackView()
+    private let notes = CompanionChip()
     private let agents = CompanionChip()
     private let sides = CompanionChip()
     private let terminals = CompanionChip()
@@ -31,7 +34,7 @@ final class CompanionStrip: UIView {
             stack.leadingAnchor.constraint(equalTo: leadingAnchor),
             stack.trailingAnchor.constraint(equalTo: trailingAnchor),
         ])
-        for (chip, section, id) in [(agents, CompanionsViewController.Section.agents, "chip-agents"), (sides, .sideChats, "chip-side-chats"), (terminals, .terminals, "chip-terminals")] {
+        for (chip, section, id) in [(notes, CompanionsViewController.Section.notes, "chip-team-notes"), (agents, .agents, "chip-agents"), (sides, .sideChats, "chip-side-chats"), (terminals, .terminals, "chip-terminals")] {
             chip.addAction(UIAction { [weak self] _ in
                 UISelectionFeedbackGenerator().selectionChanged()
                 self?.onTap?(section)
@@ -48,6 +51,13 @@ final class CompanionStrip: UIView {
     func apply(_ s: State) {
         guard s != state else { return }
         state = s
+        notes.isHidden = !s.isShared && s.teamNotes == 0
+        notes.configure(
+            glyph: nil,
+            symbol: "note.text",
+            text: s.teamNotes > 0 ? "\(s.teamNotes)" : "Notes",
+            label: s.teamNotes > 0 ? "\(s.teamNotes) team notes" : "Team notes"
+        )
         agents.isHidden = s.agents == 0
         if s.askingAgents > 0 {
             agents.configure(glyph: .dot(Palette.warning), symbol: "tool-bot", text: "\(s.askingAgents) need\(s.askingAgents == 1 ? "s" : "") you", label: "\(s.askingAgents) subagent\(s.askingAgents == 1 ? "" : "s") need\(s.askingAgents == 1 ? "s" : "") you", tint: Palette.warning)

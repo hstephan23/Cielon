@@ -40,7 +40,7 @@ pub(crate) fn start(inner: &Arc<ClientInner>, wake: Arc<Notify>, cancel: Cancell
                                 break;
                             }
                             after = chat.clone();
-                            if inner.workspace.chat(&chat).is_none() || !active.insert(chat.clone()) {
+                            if inner.resolve_chat_meta(&chat).is_none() || !active.insert(chat.clone()) {
                                 continue;
                             }
                             let inner = Arc::downgrade(&inner);
@@ -79,7 +79,7 @@ async fn deliver(weak: std::sync::Weak<ClientInner>, chat: &str) {
     loop {
         let Some(inner) = weak.upgrade() else { return };
         let Some(live) = inner.live() else { return };
-        let Some(row) = inner.workspace.chat(chat) else {
+        let Some(row) = inner.resolve_chat_meta(chat) else {
             return;
         };
         let version = match live.store.sync_job_version(chat, JOB) {
@@ -93,7 +93,11 @@ async fn deliver(weak: std::sync::Weak<ClientInner>, chat: &str) {
         let result = async {
             let token = inner.tokens.bearer().await?;
             let response = crate::auth::http()
-                .post(super::urls::nudge(&live.edge, &row.device_id))
+                .post(super::urls::nudge(
+                    &live.edge,
+                    inner.credentials.org_id(),
+                    &row.device_id,
+                ))
                 .bearer_auth(token)
                 .json(&serde_json::json!({ "chatId": chat }))
                 .timeout(Duration::from_secs(10))

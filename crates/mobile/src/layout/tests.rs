@@ -214,6 +214,9 @@ fn messages_the_agent_sent_show_as_one_line_naming_the_recipient() {
             status: Some(MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            author_user_id: None,
+            author_name: None,
+            human_only: false,
         })],
         ..Default::default()
     };
@@ -252,6 +255,9 @@ fn work_handed_over_shows_a_line_per_chat() {
             status: Some(MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            author_user_id: None,
+            author_name: None,
+            human_only: false,
         })],
         ..Default::default()
     };
@@ -297,6 +303,9 @@ fn work_handed_over_says_how_each_chat_stands() {
             status: Some(MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            author_user_id: None,
+            author_name: None,
+            human_only: false,
         })],
         workspace: Some(client.workspace()),
         ..Default::default()
@@ -338,6 +347,9 @@ fn question_chip_reads_what_was_answered() {
                 status: Some(MessageStatus::Complete),
                 continuation_of: None,
                 duration_ms: None,
+                author_user_id: None,
+                author_name: None,
+                human_only: false,
             })],
             ..Default::default()
         };
@@ -405,6 +417,9 @@ fn thinking_renders_styled_markdown_not_markers() {
             status: Some(MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            author_user_id: None,
+            author_name: None,
+            human_only: false,
         })],
         ..Default::default()
     };
@@ -443,6 +458,9 @@ fn thinking_renders_styled_markdown_not_markers() {
                 status: Some(MessageStatus::Complete),
                 continuation_of: None,
                 duration_ms: None,
+                author_user_id: None,
+                author_name: None,
+                human_only: false,
             })],
             ..Default::default()
         };
@@ -474,6 +492,9 @@ fn streaming_thought_markdown_settles_to_the_fresh_parse() {
             status: Some(status),
             continuation_of: None,
             duration_ms: None,
+            author_user_id: None,
+            author_name: None,
+            human_only: false,
         })
     };
     let mut live = worker(390.0);
@@ -524,6 +545,9 @@ fn thought_input(text: &str, streaming: bool) -> TranscriptInput {
             status: Some(if streaming { MessageStatus::Streaming } else { MessageStatus::Complete }),
             continuation_of: None,
             duration_ms: None,
+            author_user_id: None,
+            author_name: None,
+            human_only: false,
         })],
         ..Default::default()
     }
@@ -655,6 +679,9 @@ fn bench_layout_passes() {
             status: Some(MessageStatus::Streaming),
             continuation_of: None,
             duration_ms: None,
+            author_user_id: None,
+            author_name: None,
+            human_only: false,
         }));
         w.input = TranscriptInput { entries: e, pending: vec![], working: true, working_since_ms: None, streaming: true, workspace: None };
         let t = Instant::now();
@@ -787,6 +814,9 @@ fn running_subagent_shows_a_spinner_after_its_spawn_resolves() {
                 status: Some(MessageStatus::Complete),
                 continuation_of: None,
                 duration_ms: None,
+                author_user_id: None,
+                author_name: None,
+                human_only: false,
             })],
             ..Default::default()
         };
@@ -851,6 +881,9 @@ fn visual_rows_take_the_height_their_worker_measures() {
             status: Some(MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            author_user_id: None,
+            author_name: None,
+            human_only: false,
         })],
         ..Default::default()
     });
@@ -1411,6 +1444,9 @@ fn errors_render_as_cards_with_a_log_in_button_when_signing_in_fixes_them() {
             status: Some(MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            author_user_id: None,
+            author_name: None,
+            human_only: false,
         })
     };
     let mut w = worker(390.0);
@@ -1493,6 +1529,9 @@ fn truncated_tool_diff_shows_truncation_notice() {
             status: Some(MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            author_user_id: None,
+            author_name: None,
+            human_only: false,
         })],
         ..Default::default()
     };

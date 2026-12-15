@@ -32,6 +32,8 @@ mod math;
 mod mcp;
 mod menu_bar;
 mod mermaid;
+mod multiplayer;
+mod org_catalog;
 mod plugins;
 mod previews;
 mod projects;
@@ -687,6 +689,8 @@ fn script_host_at(cx: &mut WindowContext, path: PathBuf, entry: &str) -> ScriptH
         session_home::install(&host);
         engine_update::install(cx, &host);
         chat::install(cx, &host);
+        multiplayer::install(cx, &host);
+        org_catalog::install(cx, &host);
         dictation::install(cx, &host);
         visuals::install(cx, &host);
         settings::install(cx, &host);

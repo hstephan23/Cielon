@@ -13,11 +13,26 @@ export type CloudState =
 
 export type WorkflowKind = "provision" | "wake" | "sleep" | "delete";
 
+export type CloudScope = "personal" | "org";
+
+export const ORG_CLOUD_USER_ID = "__org__";
+
 export const cloudAccountName = (orgId: string, userId: string): string => `cloud1/${orgId}/${userId}`;
 
+export const orgCloudAccountName = (orgId: string): string => `org-cloud1/${orgId}`;
+
 export const CLOUD_DEVICE_PREFIX = "cloud-";
+export const ORG_CLOUD_DEVICE_PREFIX = "org-cloud-";
 
 export const newCloudDeviceId = (): string => `${CLOUD_DEVICE_PREFIX}${crypto.randomUUID()}`;
+export const newOrgCloudDeviceId = (): string => `${ORG_CLOUD_DEVICE_PREFIX}${crypto.randomUUID()}`;
+
+export const isOrgCloudDevice = (deviceId: string | undefined): boolean =>
+  typeof deviceId === "string" && deviceId.startsWith(ORG_CLOUD_DEVICE_PREFIX);
+
+export const isAnyCloudDevice = (deviceId: string | undefined): boolean =>
+  typeof deviceId === "string" &&
+  (deviceId.startsWith(CLOUD_DEVICE_PREFIX) || deviceId.startsWith(ORG_CLOUD_DEVICE_PREFIX));
 
 export const workflowInstanceId = (kind: WorkflowKind, deviceId: string, generation: number): string =>
   `${kind === "provision" ? "prov" : kind}-${deviceId}-${generation}`;

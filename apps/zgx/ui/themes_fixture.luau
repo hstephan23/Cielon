@@ -139,6 +139,8 @@ ui.command { id = "read", title = "Read what's worn", run = function()
 	slots_said:set(`{if slots.light then slots.light.id else "zeron"} {if slots.dark then slots.dark.id or "ledger" else "zeron"}`)
 end }
 
+require("./org_catalog_stub")
+
 publish()
 
 return ui.scroll {

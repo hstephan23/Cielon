@@ -479,6 +479,12 @@ impl Commands {
             .collect();
         futures::future::join_all(running.iter().map(|c| c.stop())).await;
     }
+
+    pub fn chat_of(&self, id: &str) -> Option<String> {
+        lock(&self.inner.background)
+            .get(id)
+            .and_then(|c| c.chat.clone())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

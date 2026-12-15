@@ -13,11 +13,46 @@ use zeron_proto::PreviewService;
 pub trait TokenSource: Send + Sync {
     async fn token(&self) -> anyhow::Result<String>;
 }
+#[derive(Clone)]
 pub struct Config {
     pub edge_url: String,
     pub org_id: String,
     pub tokens: Arc<dyn TokenSource>,
 }
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum RoomTarget {
+    #[default]
+    Org,
+    SharedChat {
+        chat_id: String,
+        publisher: bool,
+    },
+}
+impl RoomTarget {
+    pub fn chat_id(&self) -> Option<&str> {
+        match self {
+            Self::Org => None,
+            Self::SharedChat { chat_id, .. } => Some(chat_id.as_str()),
+        }
+    }
+    fn publishes_catalog(&self) -> bool {
+        matches!(self, Self::Org | Self::SharedChat { publisher: true, .. })
+    }
+    fn is_shared_chat(&self) -> bool {
+        matches!(self, Self::SharedChat { .. })
+    }
+}
+impl Config {
+    pub fn coordinator_url_for(
+        &self,
+        room: &RoomTarget,
+        device: &str,
+        signing_in: bool,
+    ) -> anyhow::Result<reqwest::Url> {
+        coordinator_url(self, room, device, signing_in)
+    }
+}
+pub type PeerSighting = Arc<dyn Fn(&str, Option<&str>) + Send + Sync>;
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 enum Incoming {
@@ -108,6 +143,33 @@ pub async fn run_signing_in(
     run_signing_in_unless_resting(config, catalog, peers, outgoing, stop, wake, signing_in, resting).await
 }
 
+pub async fn run_room(
+    config: Config,
+    room: RoomTarget,
+    catalog: Catalog,
+    peers: Peers,
+    outgoing: mpsc::Receiver<OutgoingSignal>,
+    stop: CancellationToken,
+    wake: Arc<Notify>,
+    signing_in: SigningIn,
+    peer_sighting: Option<PeerSighting>,
+) {
+    let (_awake, resting) = watch::channel(false);
+    run_room_unless_resting(
+        config,
+        room,
+        catalog,
+        peers,
+        outgoing,
+        stop,
+        wake,
+        signing_in,
+        resting,
+        peer_sighting,
+    )
+    .await
+}
+
 async fn resting_is(resting: &mut watch::Receiver<bool>, state: bool) -> bool {
     resting.wait_for(|rest| *rest == state).await.is_ok()
 }
@@ -117,11 +179,39 @@ async fn run_signing_in_unless_resting(
     config: Config,
     catalog: Catalog,
     peers: Peers,
+    outgoing: mpsc::Receiver<OutgoingSignal>,
+    stop: CancellationToken,
+    wake: Arc<Notify>,
+    signing_in: SigningIn,
+    resting: watch::Receiver<bool>,
+) {
+    run_room_unless_resting(
+        config,
+        RoomTarget::Org,
+        catalog,
+        peers,
+        outgoing,
+        stop,
+        wake,
+        signing_in,
+        resting,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_room_unless_resting(
+    config: Config,
+    room: RoomTarget,
+    catalog: Catalog,
+    peers: Peers,
     mut outgoing: mpsc::Receiver<OutgoingSignal>,
     stop: CancellationToken,
     wake: Arc<Notify>,
     signing_in: SigningIn,
     mut resting: watch::Receiver<bool>,
+    peer_sighting: Option<PeerSighting>,
 ) {
     loop {
         if *resting.borrow() {
@@ -133,11 +223,13 @@ async fn run_signing_in_unless_resting(
         }
         let connected = connect(
             &config,
+            &room,
             &catalog,
             &peers,
             &mut outgoing,
             &wake,
             signing_in(),
+            peer_sighting.as_ref(),
         );
         let mut rest = resting.clone();
         let refused = tokio::select! {
@@ -145,26 +237,50 @@ async fn run_signing_in_unless_resting(
             _ = resting_is(&mut rest, true) => false,
             result = connected => {
                 let refused = result.as_ref().is_err_and(credentials_refused);
-                if let Err(error) = result { tracing::debug!(%error, "preview coordinator disconnected"); }
+                if let Err(error) = result { tracing::debug!(%error, chat_id = ?room.chat_id(), "preview coordinator disconnected"); }
                 refused
             }
         };
-        catalog.clear_remote();
-        if refused || *resting.borrow() || config.tokens.token().await.is_err() {
-            peers.clear().await;
-        } else {
-            peers.clear_unopened().await;
+        match &room {
+            RoomTarget::Org => {
+                catalog.clear_remote();
+                if refused || *resting.borrow() || config.tokens.token().await.is_err() {
+                    peers.clear().await;
+                } else {
+                    peers.clear_unopened().await;
+                }
+            }
+            RoomTarget::SharedChat { chat_id, .. } => {
+                catalog.clear_remote_for_chat(chat_id);
+                if *resting.borrow() {
+                    peers.clear().await;
+                } else {
+                    peers.clear_unopened().await;
+                }
+            }
         }
         while outgoing.try_recv().is_ok() {}
+        let retry_delay = if refused && room.is_shared_chat() {
+            Duration::from_secs(30)
+        } else {
+            Duration::from_secs(3)
+        };
         tokio::select! {
             _ = stop.cancelled() => break,
-            _ = tokio::time::sleep(Duration::from_secs(3)) => {}
+            _ = tokio::time::sleep(retry_delay) => {}
             _ = wake.notified() => {}
             _ = resting_is(&mut resting, true) => {}
         }
     }
-    catalog.clear_remote();
-    peers.clear().await;
+    match &room {
+        RoomTarget::Org => {
+            catalog.clear_remote();
+            peers.clear().await;
+        }
+        RoomTarget::SharedChat { chat_id, .. } => {
+            catalog.clear_remote_for_chat(chat_id);
+        }
+    }
 }
 
 fn credentials_refused(error: &anyhow::Error) -> bool {
@@ -177,6 +293,7 @@ fn credentials_refused(error: &anyhow::Error) -> bool {
 
 fn coordinator_url(
     config: &Config,
+    room: &RoomTarget,
     device: &str,
     signing_in: bool,
 ) -> anyhow::Result<reqwest::Url> {
@@ -184,9 +301,17 @@ fn coordinator_url(
     let scheme = if url.scheme() == "https" { "wss" } else { "ws" };
     url.set_scheme(scheme)
         .map_err(|_| anyhow::anyhow!("invalid preview coordinator URL"))?;
-    url.set_path(&format!("/preview/{}/ws", config.org_id));
+    match room {
+        RoomTarget::Org => url.set_path(&format!("/preview/{}/ws", config.org_id)),
+        RoomTarget::SharedChat { chat_id, .. } => {
+            url.set_path(&format!("/preview/chat/{chat_id}/ws"));
+        }
+    }
     let mut query = url.query_pairs_mut();
     query.clear().append_pair("device", device);
+    if matches!(room, RoomTarget::SharedChat { publisher: true, .. }) {
+        query.append_pair("role", "publisher");
+    }
     if signing_in {
         query.append_pair("signIn", "1");
     }
@@ -194,17 +319,28 @@ fn coordinator_url(
     Ok(url)
 }
 
+fn local_services_for_room(catalog: &Catalog, room: &RoomTarget) -> Vec<PreviewService> {
+    let mut services = catalog.local_services();
+    if let RoomTarget::SharedChat { chat_id, .. } = room {
+        services.retain(|s| s.chat_id.as_deref() == Some(chat_id.as_str()));
+    }
+    services
+}
+
 const WAKE_PROBE: Duration = Duration::from_millis(2500);
+#[allow(clippy::too_many_arguments)]
 async fn connect(
     config: &Config,
+    room: &RoomTarget,
     catalog: &Catalog,
     peers: &Peers,
     outgoing: &mut mpsc::Receiver<OutgoingSignal>,
     wake: &Notify,
     signing_in: bool,
+    peer_sighting: Option<&PeerSighting>,
 ) -> anyhow::Result<()> {
     let token = config.tokens.token().await?;
-    let url = coordinator_url(config, catalog.device_id(), signing_in)?;
+    let url = coordinator_url(config, room, catalog.device_id(), signing_in)?;
     let mut request = url.as_str().into_client_request()?;
     request
         .headers_mut()
@@ -219,12 +355,17 @@ async fn connect(
     .await??;
     let (mut write, mut read) = socket.split();
     let mut changes = catalog.subscribe();
-    let mut advertised = catalog.local_services();
-    write
-        .send(Message::Text(
-            serde_json::json!({"type":"catalog", "services":advertised}).to_string(),
-        ))
-        .await?;
+    let mut advertised = if room.publishes_catalog() {
+        let services = local_services_for_room(catalog, room);
+        write
+            .send(Message::Text(
+                serde_json::json!({"type":"catalog", "services":services}).to_string(),
+            ))
+            .await?;
+        services
+    } else {
+        Vec::new()
+    };
     let mut ping = beat_interval(Duration::from_secs(10));
     let mut last_message = tokio::time::Instant::now();
     let mut probe: Option<tokio::time::Instant> = None;
@@ -242,8 +383,8 @@ async fn connect(
             _ = async { tokio::time::sleep_until(probe.unwrap_or_else(tokio::time::Instant::now)).await }, if probe.is_some() => {
                 anyhow::bail!("preview coordinator didn't answer after a wake");
             }
-            _ = changes.changed() => {
-                let next = catalog.local_services();
+            _ = changes.changed(), if room.publishes_catalog() => {
+                let next = local_services_for_room(catalog, room);
                 if next != advertised { write.send(Message::Text(serde_json::json!({"type":"catalog", "services":next}).to_string())).await?; advertised = next; }
             }
             Some(message) = outgoing.recv() => {
@@ -259,9 +400,32 @@ async fn connect(
                     Message::Text(text) => {
                         anyhow::ensure!(text.len() <= 1024*1024, "oversized preview coordinator message");
                         match serde_json::from_str::<Incoming>(&text)? {
-                            Incoming::Catalog { device, services } => catalog.set_remote(&device, services)?,
-                            Incoming::Gone { device } => { catalog.remove_remote(&device); peers.gone(&device).await; }
+                            Incoming::Catalog { device, services } => {
+                                if let Some(sighting) = peer_sighting {
+                                    sighting(&device, room.chat_id());
+                                }
+                                match room {
+                                    RoomTarget::Org => catalog.set_remote(&device, services)?,
+                                    RoomTarget::SharedChat { chat_id, .. } => {
+                                        catalog.set_remote_for_chat(chat_id, &device, services)?
+                                    }
+                                }
+                            }
+                            Incoming::Gone { device } => {
+                                match room {
+                                    RoomTarget::Org => catalog.remove_remote(&device),
+                                    RoomTarget::SharedChat { chat_id, .. } => {
+                                        catalog.remove_remote_for_chat(chat_id, &device)
+                                    }
+                                }
+                                if !catalog.has_remote_device(&device) {
+                                    peers.gone(&device).await;
+                                }
+                            }
                             Incoming::Signal { from, signal } => {
+                                if let Some(sighting) = peer_sighting {
+                                    sighting(&from, room.chat_id());
+                                }
                                 anyhow::ensure!(negotiations.len() < 16, "too many concurrent preview negotiations");
                                 let peers = peers.clone();
                                 negotiations.spawn(async move { if let Err(error) = peers.signal(&from, signal).await { tracing::debug!(%error, "preview negotiation failed"); } });
@@ -313,12 +477,48 @@ mod tests {
             tokens: Arc::new(NoToken),
         };
         assert_eq!(
-            coordinator_url(&config, "laptop", false).unwrap().as_str(),
+            coordinator_url(&config, &RoomTarget::Org, "laptop", false)
+                .unwrap()
+                .as_str(),
             "wss://edge.example/preview/org/ws?device=laptop"
         );
         assert_eq!(
-            coordinator_url(&config, "laptop", true).unwrap().as_str(),
+            coordinator_url(&config, &RoomTarget::Org, "laptop", true)
+                .unwrap()
+                .as_str(),
             "wss://edge.example/preview/org/ws?device=laptop&signIn=1"
+        );
+    }
+
+    #[test]
+    fn shared_chat_signaling_url_uses_per_chat_route_and_publisher_role() {
+        let config = Config {
+            edge_url: "https://edge.example".into(),
+            org_id: "org-1".into(),
+            tokens: Arc::new(NoToken),
+        };
+        let viewer_room = RoomTarget::SharedChat {
+            chat_id: "chat-42".into(),
+            publisher: false,
+        };
+        assert_eq!(
+            config
+                .coordinator_url_for(&viewer_room, "dev-view", false)
+                .unwrap()
+                .as_str(),
+            "wss://edge.example/preview/chat/chat-42/ws?device=dev-view"
+        );
+
+        let publisher_room = RoomTarget::SharedChat {
+            chat_id: "chat-42".into(),
+            publisher: true,
+        };
+        assert_eq!(
+            config
+                .coordinator_url_for(&publisher_room, "dev-host", false)
+                .unwrap()
+                .as_str(),
+            "wss://edge.example/preview/chat/chat-42/ws?device=dev-host&role=publisher"
         );
     }
 }

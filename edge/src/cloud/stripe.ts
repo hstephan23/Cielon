@@ -1,4 +1,5 @@
 import type { Env } from "../env";
+import type { CloudScope } from "./policy";
 
 export type StripeEnv = Pick<
   Env,
@@ -115,6 +116,7 @@ const stripePost = async <T>(env: StripeEnv, path: string, body: FormObject): Pr
 export interface AccountRef {
   readonly orgId: string;
   readonly userId: string;
+  readonly scope?: CloudScope;
 }
 
 export type CheckoutRequest =
@@ -128,11 +130,15 @@ export const createCheckout = async (
   returnUrl: string,
   customer?: string
 ): Promise<string> => {
-  const metadata = { orgId: account.orgId, userId: account.userId };
+  const metadata = {
+    orgId: account.orgId,
+    userId: account.userId,
+    ...(account.scope ? { scope: account.scope } : {})
+  };
   const common = {
     success_url: `${returnUrl}?result=success`,
     cancel_url: `${returnUrl}?result=canceled`,
-    client_reference_id: `${account.orgId}:${account.userId}`,
+    client_reference_id: account.scope === "org" ? `org:${account.orgId}` : `${account.orgId}:${account.userId}`,
     ...(customer ? { customer } : {}),
     allow_promotion_codes: false
   };
@@ -265,8 +271,12 @@ const ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 const accountOf = (metadata: unknown): AccountRef | undefined => {
   const m = obj(metadata);
   const orgId = str(m?.orgId);
-  const userId = str(m?.userId);
-  return orgId && userId && ID_RE.test(orgId) && ID_RE.test(userId) ? { orgId, userId } : undefined;
+  const rawScope = str(m?.scope);
+  if (rawScope !== undefined && rawScope !== "personal" && rawScope !== "org") return undefined;
+  const userId = str(m?.userId) ?? (rawScope === "org" ? "__org__" : undefined);
+  return orgId && userId && ID_RE.test(orgId) && ID_RE.test(userId)
+    ? { orgId, userId, ...(rawScope ? { scope: rawScope } : {}) }
+    : undefined;
 };
 
 const idOf = (value: unknown): string | undefined => str(value) ?? str(obj(value)?.id);

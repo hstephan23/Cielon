@@ -294,6 +294,27 @@ impl Zeron {
         }
     }
 
+    pub async fn snapshot_rpc(&self, method: &str, params: Value) -> Result<Value, RpcError> {
+        let mut rx = tokio::time::timeout(SNAPSHOT_TIMEOUT, self.subscribe_checked(method, params))
+            .await
+            .map_err(|_| {
+                RpcError::Failed(format!(
+                    "{method}: no snapshot within {}s",
+                    SNAPSHOT_TIMEOUT.as_secs()
+                ))
+            })??;
+        match tokio::time::timeout(SNAPSHOT_TIMEOUT, rx.recv()).await {
+            Ok(Some(item)) => Ok(item),
+            Ok(None) => Err(RpcError::Failed(format!(
+                "{method}: stream ended before its first snapshot"
+            ))),
+            Err(_) => Err(RpcError::Failed(format!(
+                "{method}: no snapshot within {}s",
+                SNAPSHOT_TIMEOUT.as_secs()
+            ))),
+        }
+    }
+
     async fn snapshot_as<T: serde::de::DeserializeOwned>(
         &self,
         method: &str,
@@ -301,6 +322,35 @@ impl Zeron {
     ) -> anyhow::Result<T> {
         let value = self.snapshot(method, params).await?;
         serde_json::from_value(value).with_context(|| format!("{method}: unexpected shape"))
+    }
+
+    pub async fn shared_chats_feed(
+        &self,
+    ) -> Result<zeron_proto::SharesFeedSnapshot, RpcError> {
+        let value = self.snapshot_rpc(methods::WATCH_SHARED_CHATS, json!({})).await?;
+        serde_json::from_value(value)
+            .map_err(|e| RpcError::Failed(format!("{}: unexpected shape: {e}", methods::WATCH_SHARED_CHATS)))
+    }
+
+    pub async fn chat_share(
+        &self,
+        chat_id: &str,
+    ) -> Result<Option<zeron_proto::ShareSummary>, RpcError> {
+        #[derive(Deserialize)]
+        struct Resp {
+            #[serde(default)]
+            share: Option<zeron_proto::ShareSummary>,
+        }
+        let value = self
+            .call_rpc(methods::GET_CHAT_SHARE, json!({ "chatId": chat_id }))
+            .await?;
+        let resp: Resp = serde_json::from_value(value)
+            .map_err(|e| RpcError::Failed(format!("{}: unexpected shape: {e}", methods::GET_CHAT_SHARE)))?;
+        Ok(resp.share)
+    }
+
+    pub async fn org_policies(&self) -> Result<Value, RpcError> {
+        self.call_rpc(methods::GET_ORG_POLICIES, json!({})).await
     }
 
     pub async fn local_device_id(&self) -> anyhow::Result<String> {

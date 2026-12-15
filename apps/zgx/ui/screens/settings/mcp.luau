@@ -7,6 +7,7 @@ local Menu = require("@ds/menu")
 local progress = require("@ds/progress")
 local toast = require("@ds/toast")
 local mcp = require("@account/mcp")
+local org_catalog = require("@account/org_catalog")
 local host = require("@app/screens/settings/host")
 local search = require("@app/screens/settings/search")
 local sessions = require("@account/sessions")
@@ -1703,6 +1704,24 @@ local ServiceCard = ui.component(function(props: { now: State<Service> }): Node
 					else where_of(s)
 			end,
 			lead = server_logo(first, 32),
+			badge = ui.row {
+				gap = "$space.1",
+				items = "center",
+				ui.show(function(): boolean
+					local s = head()
+					if not s then
+						return false
+					end
+					return org_catalog.badge_for_mcp(s.id, s.preset, s.name).org_verified
+				end, ds.Badge { ui.t("settings.org_catalog.badges.org_verified"), tone = "success", icon = "shield-check" }),
+				ui.show(function(): boolean
+					local s = head()
+					if not s then
+						return false
+					end
+					return org_catalog.badge_for_mcp(s.id, s.preset, s.name).recommended
+				end, ds.Badge { ui.t("settings.org_catalog.badges.recommended"), tone = "info" }),
+			},
 			truncate = true,
 			control = ui.row {
 				gap = "$space.2",

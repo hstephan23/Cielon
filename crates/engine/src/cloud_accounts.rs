@@ -9,7 +9,7 @@ use zeron_proto::providers::{
 };
 use zeron_proto::{
     AgentAccount, AgentAccountsSnapshot, AgentAuthKind, AgentUsageWindow, CLOUD_ACCOUNTS_DEVICE,
-    HarnessId, VaultAccount, VaultConnectionStatus, VaultProvider,
+    CloudScope, HarnessId, VaultAccount, VaultConnectionStatus, VaultProvider,
 };
 use zeron_rpc::{RpcError, RpcReply, methods, parse_params};
 
@@ -135,7 +135,7 @@ pub(crate) async fn dispatch(
             let p: AccountParams = parse_params(params)?;
             let (provider, slot) = account_ref(p.harness, &p.account_id)?;
             cloud.vault_forget(provider, slot).await.map_err(failed)?;
-            forget_usage(provider, slot);
+            forget_usage(cloud.scope(), provider, slot);
             RpcReply::value(&snapshot(&cloud, false).await?)
         }
         methods::RENAME_AGENT_ACCOUNT => {
@@ -161,16 +161,21 @@ pub(crate) async fn dispatch(
             if !cloud.is_available() {
                 return Err(RpcError::Failed(crate::cloud_client::UNAVAILABLE.into()));
             }
-            let device = cloud
-                .status()
-                .await
-                .map_err(failed)?
-                .device_id
-                .ok_or_else(|| {
-                    RpcError::Failed("Turn Cloud on in Settings → Cloud first.".into())
-                })?;
+            let devices = if cloud.scope() == CloudScope::Org {
+                Vec::new()
+            } else {
+                let device = cloud
+                    .status()
+                    .await
+                    .map_err(failed)?
+                    .device_id
+                    .ok_or_else(|| {
+                        RpcError::Failed("Turn Cloud on in Settings → Cloud first.".into())
+                    })?;
+                vec![device]
+            };
             let catalog = catalog_publisher(cloud.clone());
-            let sink = crate::cloud_client::vault_upload_sink(cloud, vault, vec![device]);
+            let sink = crate::cloud_client::vault_upload_sink(cloud, vault, devices);
             let start = accounts
                 .start_capture_login_with(p.harness, provider, sink, Some(catalog))
                 .await
@@ -461,15 +466,15 @@ fn usage_cache() -> &'static Mutex<HashMap<String, CachedUsage>> {
     CACHE.get_or_init(Default::default)
 }
 
-fn usage_key(provider: VaultProvider, slot: &str) -> String {
-    format!("{}:{slot}", provider.as_str())
+fn usage_key(scope: CloudScope, provider: VaultProvider, slot: &str) -> String {
+    format!("{}:{}:{slot}", scope.as_str(), provider.as_str())
 }
 
-fn forget_usage(provider: VaultProvider, slot: &str) {
+fn forget_usage(scope: CloudScope, provider: VaultProvider, slot: &str) {
     usage_cache()
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .remove(&usage_key(provider, slot));
+        .remove(&usage_key(scope, provider, slot));
 }
 
 async fn usage(
@@ -479,7 +484,7 @@ async fn usage(
     slot: &str,
     force: bool,
 ) -> CachedUsage {
-    let key = usage_key(provider, slot);
+    let key = usage_key(cloud.scope(), provider, slot);
     let cached = usage_cache()
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -599,8 +604,8 @@ pub(crate) fn catalog_publisher(cloud: CloudClient) -> crate::sign_in_catalog::C
 
 const ACTIVE_ACCOUNTS_TTL: Duration = Duration::from_secs(15);
 
-fn active_accounts_cache() -> &'static Mutex<HashMap<HarnessId, (Instant, Option<String>)>> {
-    static CACHE: OnceLock<Mutex<HashMap<HarnessId, (Instant, Option<String>)>>> = OnceLock::new();
+fn active_accounts_cache() -> &'static Mutex<HashMap<(CloudScope, HarnessId), (Instant, Option<String>)>> {
+    static CACHE: OnceLock<Mutex<HashMap<(CloudScope, HarnessId), (Instant, Option<String>)>>> = OnceLock::new();
     CACHE.get_or_init(Default::default)
 }
 
@@ -609,10 +614,11 @@ pub(crate) fn forget_active_accounts() {
 }
 
 pub(crate) async fn active_accounts(cloud: &CloudClient, harness: HarnessId) -> Option<String> {
+    let key = (cloud.scope(), harness);
     if let Some((at, accounts)) = active_accounts_cache()
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .get(&harness)
+        .get(&key)
         && at.elapsed() < ACTIVE_ACCOUNTS_TTL
     {
         return accounts.clone();
@@ -633,7 +639,7 @@ pub(crate) async fn active_accounts(cloud: &CloudClient, harness: HarnessId) -> 
     active_accounts_cache()
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .insert(harness, (Instant::now(), accounts.clone()));
+        .insert(key, (Instant::now(), accounts.clone()));
     accounts
 }
 

@@ -110,7 +110,7 @@ fun TerminalScreen(
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current.density
     val store = model.terminals
-    RequestLocalNetworkOnce(model, wanted = model.row(chatId)?.isCloud == false)
+    RequestLocalNetworkOnce(model, wanted = (model.row(chatId) != null || model.sharedChat(chatId) != null) && !model.chatIsCloud(chatId))
     var storeRevision by remember { mutableIntStateOf(0) }
     LaunchedEffect(chatId) { store.changes.collect { if (it == chatId) storeRevision++ } }
     val tabs = remember(storeRevision, client) { store.tabs(chatId) }

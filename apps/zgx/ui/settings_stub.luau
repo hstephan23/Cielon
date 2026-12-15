@@ -18,6 +18,8 @@ local signing_keys = {
 	{ key = "k_mac", fingerprint = "a1b2 c3d4 e5f6 0718 2930 4a5b 6c7d 8e9f", device_name = "Ada's MacBook Pro", device_id = "d_mac", this_device = true, created_at = 1790000000 },
 }
 local signing_in: { ok: any, bad: any }? = nil
+local hold_mutations = false
+local held_mutations: { { ok: ((any) -> ())?, bad: ((any) -> ())?, value: any, word: string? } } = {}
 local function waiting(): any
 	local p = {}
 	function p.after(_self: any, ok: ((any) -> ())?, bad: ((any) -> ())?)
@@ -61,12 +63,23 @@ local function settled(value: any, word: string?): any
 	return p
 end
 
+local function maybe_held(value: any, word: string?): any
+	if hold_mutations then
+		local p = { done = false, value = if word then nil else value, error = if word then { message = word } else nil }
+		function p.after(_self: any, ok: ((any) -> ())?, bad: ((any) -> ())?)
+			table.insert(held_mutations, { ok = ok, bad = bad, value = value, word = word })
+		end
+		return p
+	end
+	return settled(value, word)
+end
+
 local function change(value: any): any
 	if refuse:peek() then
 		refuse:set(false)
-		return settled(nil, "refused")
+		return maybe_held(nil, "refused")
 	end
-	return settled(value)
+	return maybe_held(value)
 end
 
 local me = { first_name = "Ada", last_name = "Lovelace", name = "Ada Lovelace", email = "ada@example.net" }
@@ -81,14 +94,32 @@ local card: api.Card = {
 	sky = 0,
 }
 local members = {
-	{ id = "om_ada", name = "Ada Lovelace", email = "ada@example.net", role = "admin", you = true, username = "ada" },
-	{ id = "om_grace", name = "Grace Hopper", email = "grace@example.net", role = "member" },
-	{ id = "om_alan", name = "Alan Turing", email = "alan@example.net", role = "member" },
+	{ id = "om_ada", user_id = "user_ada", name = "Ada Lovelace", email = "ada@example.net", role = "admin", you = true, username = "ada" },
+	{ id = "om_grace", user_id = "user_grace", name = "Grace Hopper", email = "grace@example.net", role = "member", username = "grace" },
+	{ id = "om_alan", user_id = "user_alan", name = "Alan Turing", email = "alan@example.net", role = "member", username = "alan" },
 }
 local invitations = {
 	{ id = "inv_1", email = "edsger@example.net", state = "pending", created_at = "2026-10-30T10:00:00Z" },
 	{ id = "inv_2", email = "barbara@example.net", state = "expired", created_at = "2026-10-01T10:00:00Z" },
 }
+local orgs = {
+	{ id = "om_ada", organization_id = "org_1", name = "Analytical Engines", role = "admin" },
+}
+local policies = {
+	allowWholeOrgShare = true,
+	allowLocalHostDrivers = true,
+	allowLocalVaultLeases = false,
+	defaultLocalApprovalOwnerOnly = true,
+	orgCloudEnabled = false,
+	orgCloudMemberMonthlyCreditCap = nil,
+}
+local features = {
+	multiplayer = true,
+	driving = true,
+	orgCloud = true,
+	orgCatalog = true,
+}
+local pending_invitations: { any } = {}
 local engine: { [string]: any } = {
 	GetCommitCredit = { enabled = false, cloud = false },
 	GetWorktreeSettings = {
@@ -420,13 +451,143 @@ apis.card = function(name: string): any
 end
 apis.orgs = function(): any
 	log("account.orgs")
-	return settled({ { id = "om_ada", organization_id = "org_1", name = "Analytical Engines", role = role:peek() } })
+	local out = {}
+	for _, o in orgs do
+		local entry = table.clone(o)
+		if entry.organization_id == "org_1" then
+			entry.role = role:peek()
+		end
+		table.insert(out, entry)
+	end
+	return settled(out)
+end
+apis.create_org = function(name: string): any
+	log(`account.create_org:{name}`)
+	local r = change(nil)
+	if r.error then
+		return r
+	end
+	local id = `org_{#orgs + 1}`
+	table.insert(orgs, { id = `om_{#orgs + 1}`, organization_id = id, name = name, role = "admin" })
+	return settled({ organization_id = id })
+end
+apis.switch_org = function(id: string): any
+	log(`account.switch_org:{id}`)
+	if refuse:peek() then
+		refuse:set(false)
+		return settled(nil, "refused")
+	end
+	local cur = table.clone(auth.account:peek() :: any)
+	cur.organization_id = id
+	auth.account:set(cur)
+	return settled({ organization_id = id })
+end
+apis.leave_org = function(id: string): any
+	log(`account.leave_org:{id}`)
+	local r = change(true)
+	if r.error then
+		return r
+	end
+	for i, o in orgs do
+		if o.organization_id == id then
+			table.remove(orgs, i)
+			break
+		end
+	end
+	return r
+end
+apis.delete_org = function(id: string, confirm: string): any
+	log(`account.delete_org:{id}`)
+	local word = delete_word:peek()
+	if confirm ~= "Analytical Engines" then
+		return settled(nil, "invalid")
+	elseif word ~= "ok" then
+		return settled(nil, word)
+	end
+	return settled(true)
+end
+apis.delete_org_signed_in = function(id: string, confirm: string): any
+	log(`account.delete_org_signed_in:{id}`)
+	local word = step_up_word:peek()
+	if confirm ~= "Analytical Engines" then
+		return settled(nil, "invalid")
+	elseif word == "wait" then
+		return waiting()
+	elseif word ~= "ok" then
+		return settled(nil, word)
+	end
+	return settled(true)
+end
+apis.pending_invitations = function(): any
+	log("account.pending_invitations")
+	local out = {}
+	for _, i in pending_invitations do
+		table.insert(out, table.clone(i))
+	end
+	return settled(out)
+end
+apis.accept_invitation = function(id: string): any
+	log(`account.accept_invitation:{id}`)
+	local r = change(nil)
+	if r.error then
+		return r
+	end
+	for idx, inv in pending_invitations do
+		if inv.id == id then
+			table.insert(orgs, { id = `om_{#orgs + 1}`, organization_id = inv.organization_id, name = inv.organization_name or inv.organization_id, role = inv.role or "member" })
+			table.remove(pending_invitations, idx)
+			return settled({ ok = true, organization_id = inv.organization_id, role = inv.role or "member" })
+		end
+	end
+	return settled({ ok = true, organization_id = "org_2", role = "member" })
+end
+apis.decline_invitation = function(id: string): any
+	log(`account.decline_invitation:{id}`)
+	local r = change(true)
+	if r.error then
+		return r
+	end
+	for idx, inv in pending_invitations do
+		if inv.id == id then
+			table.remove(pending_invitations, idx)
+			break
+		end
+	end
+	return r
+end
+apis.org_policies = function(id: string): any
+	log(`account.org_policies:{id}`)
+	local out = table.clone(policies) :: any
+	out.features = table.clone(features)
+	return settled(out)
+end
+apis.update_org_policies = function(id: string, patch: { [string]: any }, clear: { string }?): any
+	log(`account.update_org_policies:{id}`)
+	if refuse:peek() then
+		refuse:set(false)
+		return maybe_held(nil, "refused")
+	end
+	for k, v in patch do
+		(policies :: any)[k] = v
+	end
+	if clear then
+		for _, k in clear do
+			(policies :: any)[k] = nil
+		end
+	end
+	if patch.orgCloudEnabled ~= nil then
+		ui.shared("cloud_stub_org_enabled", false):set(patch.orgCloudEnabled == true)
+	end
+	if patch.allowLocalVaultLeases ~= nil then
+		ui.shared("cloud_stub_org_leases", false):set(patch.allowLocalVaultLeases == true)
+	end
+	return maybe_held(table.clone(policies))
 end
 apis.invite = function(_org: string, emails: { string }): any
 	log(`account.invite:{#emails}`)
 	if refuse:peek() then
 		refuse:set(false)
-		return settled(nil, "refused")
+		return maybe_held(nil, "refused")
 	end
 	local sent, failed = {}, {}
 	for _, e in emails do
@@ -437,7 +598,7 @@ apis.invite = function(_org: string, emails: { string }): any
 			table.insert(invitations, 1, { id = `inv_{e}`, email = e, state = "pending", created_at = "2026-10-31T10:00:00Z" })
 		end
 	end
-	return settled({ sent = sent, failed = failed })
+	return maybe_held({ sent = sent, failed = failed })
 end
 local agents = require("@account/agents")
 local function agents_of(target: string?): any
@@ -655,14 +816,120 @@ ui.command {
 	end,
 }
 ui.command {
+	id = "settings_stub.add_pending_invite",
+	title = "Add a pending org invitation",
+	run = function()
+		table.insert(pending_invitations, {
+			id = "pinv_2",
+			organization_id = "org_invited",
+			organization_name = "Babbage Foundry",
+			email = "ada@example.net",
+			role = "member",
+			state = "pending",
+		})
+	end,
+}
+ui.command {
 	id = "settings_stub.not_admin",
 	title = "Not an admin",
 	run = function()
 		role:set("member")
 	end,
 }
+ui.command {
+	id = "settings_stub.disable_all_features",
+	title = "Disable org rollout features in stub",
+	run = function()
+		features.multiplayer = false
+		features.driving = false
+		features.orgCloud = false
+		features.orgCatalog = false
+		require("@app/screens/settings/store").load_policies()
+	end,
+}
+ui.command {
+	id = "settings_stub.enable_all_features",
+	title = "Enable org rollout features in stub",
+	run = function()
+		features.multiplayer = true
+		features.driving = true
+		features.orgCloud = true
+		features.orgCatalog = true
+		require("@app/screens/settings/store").load_policies()
+	end,
+}
+
+ui.command {
+	id = "settings_stub.seed_second_org",
+	title = "Seed a second organization org_2",
+	run = function()
+		local exists = false
+		for _, o in orgs do
+			if o.organization_id == "org_2" then
+				exists = true
+				break
+			end
+		end
+		if not exists then
+			table.insert(orgs, { id = "om_ada_2", organization_id = "org_2", name = "Babbage Labs", role = "admin" })
+		end
+		require("@app/screens/settings/store").load_orgs()
+	end,
+}
+
+ui.command {
+	id = "settings_stub.switch_to_org_2",
+	title = "Switch active organization to org_2",
+	run = function()
+		require("@app/screens/settings/store").switch_org("org_2")
+	end,
+}
+
+ui.command {
+	id = "settings_stub.hold_mutations",
+	title = "Hold org mutation responses pending",
+	run = function()
+		hold_mutations = true
+	end,
+}
+
+ui.command {
+	id = "settings_stub.release_mutations_fail",
+	title = "Release held org mutations with refused error",
+	run = function()
+		hold_mutations = false
+		local items = held_mutations
+		held_mutations = {}
+		for _, item in items do
+			if item.bad then
+				item.bad({ message = item.word or "refused" })
+			end
+		end
+	end,
+}
+
+ui.command {
+	id = "settings_stub.release_mutations_ok",
+	title = "Release held org mutations with success",
+	run = function()
+		hold_mutations = false
+		local items = held_mutations
+		held_mutations = {}
+		for _, item in items do
+			if item.word then
+				if item.bad then
+					item.bad({ message = item.word })
+				end
+			elseif item.ok then
+				item.ok(item.value)
+			end
+		end
+	end,
+}
 
 require("./cloud_stub")
 require("./registry_stub")
+require("./multiplayer_stub")
+require("./org_catalog_stub")
 
 return M

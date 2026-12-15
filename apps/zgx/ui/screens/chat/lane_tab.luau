@@ -1,6 +1,10 @@
 --!strict
 
 local ds = require("@ds")
+local multiplayer = require("@account/multiplayer")
+local MentionAccess = require("@app/screens/chat/mention_access")
+local TeamNotes = require("@app/screens/panel/team_notes")
+local Comments = require("@app/screens/chat/thread_comments")
 local Dictation = require("@app/screens/chat/dictation")
 local T = require("@ds/transcript")
 local lanes = require("@app/screens/chat/lanes")
@@ -545,6 +549,9 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			ZeronCommands.run(command, if unsent() then nil else chat)
 		end
 	end
+	local access_plan = ui.computed(function(): MentionAccess.Plan?
+		return MentionAccess.plan(chat, MentionAccess.picked(atoms:get()), session:get())
+	end)
 	local completions = if split
 		then nil
 		else Completions.bind {
@@ -651,7 +658,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		end,
 		disabled = function(): boolean
 			local s = session:get()
-			return s ~= nil and (s.state == "missing" or s.state == "offline")
+			return multiplayer.is_read_only(chat) or (s ~= nil and (s.state == "missing" or s.state == "offline" or s.role == "viewer" or s.frozen == true))
 		end,
 		mentions = if completions then completions.lists else nil,
 		on_mention = if completions then completions.on_mention else nil,
@@ -669,7 +676,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			notice:set(nil)
 		end,
 		on_notice_action = machine.wake,
-		alerts = machine.alerts,
+		alerts = MentionAccess.alerts(access_plan, machine.alerts),
 		on_alert_action = machine.on_alert,
 		on_dismiss_alert = machine.dismiss,
 		harnesses = function(): { any }
@@ -708,6 +715,8 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			end
 		end,
 		on_send = function(text: string)
+			local current = session:peek()
+			if multiplayer.is_read_only(chat) or (current and (current.role == "viewer" or current.frozen)) then return end
 			if editing:peek() then
 				edits.finish("commit")
 				return
@@ -723,6 +732,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			end
 			local said_quotes = quotes:peek()
 			local said_atoms = ComposerAtoms.live(atoms)
+			local invitation = MentionAccess.confirm(access_plan:peek(), said_atoms)
 			local encoded = ComposerAtoms.encode(text, said_atoms)
 			local words = string.match(Quote.expand(encoded, Quote.kept(encoded, said_quotes)), "^%s*(.-)%s*$") or ""
 			if words == "" and #carried:peek() == 0 then
@@ -743,26 +753,35 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			local pack = Carried.pack(chips, words, words)
 			local typed = Carried.settle(Invocations.encode(pack.typed), chips)
 			local prompt = Carried.text(typed, pack)
-			local queued = not is_unsent and running:peek()
+			local mention_info = Completions.analyze_mentions(words, said_atoms)
+			local author_uid, author_name = Completions.current_author()
+			local queued = not is_unsent and not mention_info.human_only and running:peek()
 			local req: { [string]: any } = picks()
 			req.attachments = pack.attachments
 			req.appshots = Appshots.of_cargo(chips)
+			if mention_info.human_only then
+				req.human_only = true
+				req.mentions = mention_info.mentions
+			end
 			local function failed(err: any)
 				ui.batch(function()
 					ComposerAtoms.apply(draft, atoms, text, said_atoms)
 					quotes:set(said_quotes)
 				end)
 				Shared.restore_cargo_of(chat, chips)
-				local why = if type(err) == "table" and err.message then tostring(err.message) else nil
+				local why = if type(err) == "table" and err.message then tostring(err.message) elseif type(err) == "string" then err else nil
 				notice:set({
 					tone = "danger",
-					text = if is_unsent and why then why else locale.s("chat.lane_tab.didnt_send"),
+					text = if why == "too_large"
+						then locale.s("chat.lane_tab.file_too_large")
+						elseif is_unsent and why then why
+						else locale.s("chat.lane_tab.didnt_send"),
 					dismissable = true,
 				})
 			end
 			if queued then
 				req.session, req.text = chat, prompt
-				store.send(req :: any):after(function() end, failed)
+				store.send(req :: any):after(function() MentionAccess.sent(chat, invitation) end, failed)
 				return
 			end
 			local mid = store.new_id()
@@ -770,7 +789,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			local catalog = store.catalog:peek()
 			local from_h = T.session_harness(catalog, session:peek())
 			local to_h = req.harness or (if type(req.model) == "string" then string.match(req.model, "^([^/]+)/") else nil)
-			local sw = if not is_unsent then T.switch_row(catalog, from_h, to_h, mid) else nil
+			local sw = if not is_unsent and not mention_info.human_only then T.switch_row(catalog, from_h, to_h, mid) else nil
 			local sent: any = nil
 			T.send(function()
 				local here = view.messages:index_of("id", mid) ~= nil
@@ -781,7 +800,16 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 							view.messages:push(sw)
 						end
 					end
-					view.messages:push { id = mid, role = "user", text = typed, attachments = Carried.shown(pack), waiting = "sending" }
+					view.messages:push {
+						id = mid,
+						role = "user",
+						text = typed,
+						attachments = Carried.shown(pack),
+						waiting = if mention_info.human_only then nil else "sending",
+						human_only = if mention_info.human_only then true else nil,
+						author_user_id = if mention_info.human_only then author_uid else nil,
+						author_name = if mention_info.human_only then author_name else nil,
+					}
 				end
 			end, mid, name)
 			if is_unsent then
@@ -790,7 +818,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 				req.session, req.text = chat, prompt
 				sent = store.send(req :: any)
 			end
-			sent:after(function() end, failed)
+			sent:after(function() MentionAccess.sent(chat, invitation) end, failed)
 		end,
 		on_stop = function()
 			store.interrupt(chat)
@@ -1035,6 +1063,7 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 		side = if split then 20 else nil,
 		fade_lead = if split then 12 else nil,
 		messages = messages,
+		after_message = Comments.rows(function() return chat end, messages),
 		draft = reply,
 		offset = offset,
 		keep = anchor,
@@ -1151,7 +1180,17 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 					hidden = function(): boolean
 						return split and focused_now()
 					end,
-					Dock.Dock { height = dock_h, composer = composer(chat, view, `lane.{slot}`, focus, open_model, data.split == true, if split then focused_now else nil, lane_draft, lane_atoms, dock_target), id = `lane-composer-{slot}` },
+					Dock.Dock {
+						height = dock_h,
+						id = `lane-composer-{slot}`,
+						composer = TeamNotes.with_viewer_input(
+							function() return chat end,
+							view.session,
+							messages,
+							composer(chat, view, `lane.{slot}`, focus, open_model, split, if split then focused_now else nil, lane_draft, lane_atoms, dock_target),
+							nil
+						),
+					},
 				},
 			}
 			if zone then

@@ -240,6 +240,25 @@ ui.command {
 	end,
 }
 
+ui.command {
+	id = "org_verified",
+	title = "Show Org Verified plugin requiring consent",
+	run = function()
+		PLUGINS.acme_audit = {
+			id = "acme-audit",
+			name = "Acme Audit",
+			version = "1.0.0",
+			hash = "acme-1",
+			status = "pending",
+			author = { kind = "unknown", org_verified = true, label = "Acme Security Key" },
+			permissions = { "devices", "net" },
+			allowed = {},
+			ask = { "devices", "net" },
+		}
+		show("acme_audit")
+	end,
+}
+
 show("focus")
 
 ui.command { id = "theme_light", title = "Light theme", run = function() ui.theme.follow_system(false); ui.theme.current:set("zeron-light") end }

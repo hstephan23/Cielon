@@ -12,10 +12,14 @@ export const PURGED_CLOSE_CODE = 4410;
 export const isPurged = (sql: SqlStorage): boolean =>
   sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'purge_marker'").toArray().length > 0;
 
-export const wipeRoom = async (ctx: DurableObjectState, reason = "account deleted"): Promise<void> => {
+export const wipeRoom = async (
+  ctx: DurableObjectState,
+  reason = "account deleted",
+  closeCode = PURGED_CLOSE_CODE
+): Promise<void> => {
   for (const ws of ctx.getWebSockets()) {
     try {
-      ws.close(PURGED_CLOSE_CODE, reason);
+      ws.close(closeCode, reason);
     } catch {
     }
   }
@@ -37,6 +41,33 @@ export const deletePrefix = async (bucket: R2Bucket, prefix: string): Promise<nu
   do {
     const page = await bucket.list({ prefix, cursor, limit: 1000 });
     const keys = page.objects.map((o) => o.key);
+    if (keys.length > 0) {
+      await bucket.delete(keys);
+      deleted += keys.length;
+    }
+    cursor = page.truncated ? page.cursor : undefined;
+  } while (cursor);
+  return deleted;
+};
+
+/** Delete objects under a shared chat prefix that belong to `userId` (optionally also
+ * deleting legacy metadata-less objects when chat ownership was verified). */
+export const deleteOwnedSharedPrefix = async (
+  bucket: R2Bucket,
+  prefix: string,
+  userId: string,
+  includeLegacyWithoutOwner = false
+): Promise<number> => {
+  let deleted = 0;
+  let cursor: string | undefined;
+  do {
+    const page = await bucket.list({ prefix, cursor, limit: 1000, include: ["customMetadata"] });
+    const keys = page.objects
+      .filter((o) => {
+        const metaOwner = o.customMetadata?.ownerUserId;
+        return metaOwner === userId || (includeLegacyWithoutOwner && metaOwner === undefined);
+      })
+      .map((o) => o.key);
     if (keys.length > 0) {
       await bucket.delete(keys);
       deleted += keys.length;

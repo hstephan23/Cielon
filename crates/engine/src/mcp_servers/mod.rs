@@ -325,7 +325,7 @@ impl McpServers {
         self.pool()
     }
 
-    pub(super) fn local_server(&self, id: &str) -> Option<LocalMcpServer> {
+    pub(crate) fn local_server(&self, id: &str) -> Option<LocalMcpServer> {
         self.local_store.get(id)
     }
 
@@ -354,6 +354,14 @@ impl McpServers {
 
     pub fn snapshot(&self) -> McpServersSnapshot {
         self.build_snapshot()
+    }
+
+    pub(crate) fn presets(&self) -> &[McpPreset] {
+        &self.presets
+    }
+
+    pub(crate) fn vault_connection(&self, id: &str) -> Option<VaultConnectionView> {
+        self.get_vault_cached(id)
     }
 
     pub fn shutdown(&self) {

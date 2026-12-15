@@ -32,7 +32,10 @@ pub(crate) fn deadline(method: &str) -> Duration {
 fn map_rpc(device_id: &str, method: &str, err: RpcError) -> ClientError {
     match err {
         RpcError::UnknownMethod(m) => ClientError::Unsupported(format!("{m} on {device_id}")),
-        RpcError::BadParams(m) | RpcError::Failed(m) | RpcError::Capability(m) => {
+        RpcError::BadParams(m)
+        | RpcError::Failed(m)
+        | RpcError::Capability(m)
+        | RpcError::PermissionDenied(m) => {
             ClientError::HostError(format!("{method}: {m}"))
         }
         RpcError::Transport(m) => ClientError::HostUnavailable(format!("{device_id}: {m}")),
@@ -54,6 +57,39 @@ pub(crate) struct WatchKey {
     pub branch: String,
 }
 
+pub(crate) fn build_link_cache_config(
+    weak: Weak<ClientInner>,
+    edge: &str,
+    org_id: &str,
+    bearer: Bearer,
+) -> LinkCacheConfig {
+    let started = now_ms();
+    let mut config = LinkCacheConfig::new(edge, Arc::new(bearer));
+    config.org_id = Some(org_id.trim().to_string()).filter(|s| !s.is_empty());
+    config.liveness = Some(Arc::new(move |device_id: &str| {
+        let Some(inner) = weak.upgrade() else {
+            return PeerLiveness::Unknown;
+        };
+        let now = now_ms();
+        match inner.workspace.presence().get(device_id) {
+            Some(at) if now - at < crate::connectivity::PRESENCE_FRESH_MS => PeerLiveness::Live,
+            seen => {
+                let registry_live = inner.live().is_some_and(|l| {
+                    let posture = l.registry_posture();
+                    posture.connected && posture.synced
+                });
+                let stale = seen.is_none_or(|at| now - at >= DARK_AFTER_MS);
+                if registry_live && stale && now - started >= LIVENESS_WARMUP_MS {
+                    PeerLiveness::Dark
+                } else {
+                    PeerLiveness::Unknown
+                }
+            }
+        }
+    }));
+    config
+}
+
 impl Relay {
     pub(crate) async fn voice_transport(
         &self,
@@ -70,31 +106,13 @@ impl Relay {
         }))
     }
 
-    pub(crate) fn new(inner: &Arc<ClientInner>, edge: &str, bearer: Bearer) -> Self {
-        let weak = Arc::downgrade(inner);
-        let started = now_ms();
-        let mut config = LinkCacheConfig::new(edge, Arc::new(bearer));
-        config.liveness = Some(Arc::new(move |device_id: &str| {
-            let Some(inner) = weak.upgrade() else {
-                return PeerLiveness::Unknown;
-            };
-            let now = now_ms();
-            match inner.workspace.presence().get(device_id) {
-                Some(at) if now - at < crate::connectivity::PRESENCE_FRESH_MS => PeerLiveness::Live,
-                seen => {
-                    let registry_live = inner.live().is_some_and(|l| {
-                        let posture = l.registry_posture();
-                        posture.connected && posture.synced
-                    });
-                    let stale = seen.is_none_or(|at| now - at >= DARK_AFTER_MS);
-                    if registry_live && stale && now - started >= LIVENESS_WARMUP_MS {
-                        PeerLiveness::Dark
-                    } else {
-                        PeerLiveness::Unknown
-                    }
-                }
-            }
-        }));
+    pub(crate) fn new(
+        inner: &Arc<ClientInner>,
+        edge: &str,
+        org_id: &str,
+        bearer: Bearer,
+    ) -> Self {
+        let config = build_link_cache_config(Arc::downgrade(inner), edge, org_id, bearer);
         let links = {
             let _runtime = crate::runtime::handle().enter();
             LinkCache::new(config)
@@ -426,5 +444,20 @@ mod watch_retry_tests {
         assert_eq!(waits[0], Duration::from_secs(1));
         assert_eq!(*waits.last().unwrap(), WATCH_RETRY_MAX);
         assert!(waits.windows(2).all(|pair| pair[0] <= pair[1]));
+    }
+
+    #[test]
+    fn build_link_cache_config_sets_org_id_when_non_empty() {
+        let with_org =
+            build_link_cache_config(Weak::new(), "https://e.sh", " org-1 ", Bearer(Weak::new()));
+        assert_eq!(with_org.org_id.as_deref(), Some("org-1"));
+
+        let empty_org =
+            build_link_cache_config(Weak::new(), "https://e.sh", "", Bearer(Weak::new()));
+        assert_eq!(empty_org.org_id, None);
+
+        let blank_org =
+            build_link_cache_config(Weak::new(), "https://e.sh", "   ", Bearer(Weak::new()));
+        assert_eq!(blank_org.org_id, None);
     }
 }

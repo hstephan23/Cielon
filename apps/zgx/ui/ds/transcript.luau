@@ -1,5 +1,6 @@
 local opened_at = 0
 local Icon = require("@self/icon")
+local Avatar = require("@self/avatar")
 local Markdown = require("@self/markdown")
 local UserMessage = require("@self/user_message")
 local Lightbox = require("@self/lightbox")
@@ -43,10 +44,14 @@ export type Message = {
 	from_mark: Mark.Name?,
 	to_mark: Mark.Name?,
 	sender: { chat: string, title: string }?,
+	author_user_id: string?,
+	author_name: string?,
+	human_only: boolean?,
 }
 
 export type Props = {
 	messages: State<{ Message }>,
+	after_message: ((id: string) -> Node)?,
 	offset: State<number>?,
 	name: string?,
 	ref: Ref?,
@@ -410,6 +415,50 @@ local function sender_line(m: Message, props: Props): Node
 		end
 		return ui.row { w_full = true, justify = "end", ui.row(line) }
 	end, { w_full = true, pb = ui.raw(6, "Zeron's USER_CAPTION_GAP") })
+end
+
+local function author_line(row: State<Message>): Node
+	return ui.presence(function(): string?
+		local now = row:get()
+		if now.sender ~= nil or now.author_name == nil or now.author_name == "" then
+			return nil
+		end
+		return `{now.author_user_id or ""}:{now.author_name}`
+	end, function(): Node
+		local now = row:peek()
+		local name = now.author_name or ""
+		local seed = if now.author_user_id and now.author_user_id ~= "" then now.author_user_id else name
+		return ui.row {
+			w_full = true,
+			justify = "end",
+			pb = "$space.1",
+			selectable = false,
+			ui.row {
+				class = "message-author",
+				role = "group",
+				label = locale.t("multiplayer.author.sent_by", { name = name }),
+				items = "center",
+				gap = "$space.1",
+				px = "$space.2",
+				py = "$zeron.space.hair",
+				max_w = "80%",
+				rounded = "$radius.full",
+				bg = "$zeron.secondary.bg",
+				border = 1,
+				border_color = "$border.subtle",
+				Avatar { seed = seed, size = 14, label = name },
+				ui.text {
+					name,
+					literal = true,
+					truncate = true,
+					text_size = "$font.size.xs",
+					line_height = "$font.line.xs",
+					weight = "$font.weight.medium",
+					color = "$text.secondary",
+				},
+			},
+		}
+	end)
 end
 
 local function seed_of(id: string): number
@@ -1272,9 +1321,13 @@ local function Transcript(props: Props): Node
 	local here: { id: string, dy: number, index: number }? = nil
 	local waiting: Anchor? = nil
 	local writing = ui.computed(function(): boolean
-		local n = messages:len()
-		local last = if n > 0 then messages:at(n) else nil
-		return last ~= nil and last.streaming == true
+		for i = messages:len(), 1, -1 do
+			local message = messages:at(i)
+			if message and not message.human_only then
+				return message.streaming == true
+			end
+		end
+		return false
 	end)
 	local count = ui.computed(function(): number
 		return messages:len()
@@ -2224,11 +2277,12 @@ local function Transcript(props: Props): Node
 						class = "message message-user",
 						provide = { message = m.id },
 						w_full = true,
-						if m.sender then sender_line(m, props) else nil,
+						if m.sender then sender_line(m, props) else author_line(state),
 						UserMessage {
 							id = m.id,
 							text = m.text,
 							attachments = m.attachments,
+							human_only = m.human_only,
 							now = function(): any
 								return state:get()
 							end,
@@ -2241,6 +2295,7 @@ local function Transcript(props: Props): Node
 						waiting_line(state, props.on_retry, props.turn_state),
 					}
 					else reply(m, state, props.draft, hovered, props.compact, { turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, shown_pictures = props.sent_pictures, open = props.open_link, link_menu = props.link_menu, link_chip = props.link_chip, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, find = find_for }),
+				if props.after_message then props.after_message(m.id) else nil,
 			},
 		}
 	end
@@ -2421,6 +2476,13 @@ local function Transcript(props: Props): Node
 					else List(),
 			},
 		},
+		if props.after_message then ui.show(function(): boolean
+			return count:get() == 0
+		end, ui.scroll {
+			absolute = true, left = 0, right = 0, top = 0, bottom = foot_target,
+			px = "$space.5", items = "center",
+			ui.column { w_full = true, max_w = measure, props.after_message("") },
+		}) else nil,
 		Rail {
 			id = "transcript-rail",
 			offset = offset,
@@ -2526,6 +2588,7 @@ local KNOWN_HARNESSES: { [string]: { label: string, mark: Mark.Name } } = {
 	["devin"] = { label = "Devin", mark = "devin" },
 	["opencode"] = { label = "OpenCode", mark = "opencode" },
 	["pi"] = { label = "Pi", mark = "pi" },
+	["omp"] = { label = "Oh My Pi", mark = "omp" },
 	["hermes"] = { label = "Hermes", mark = "hermes" },
 	["antigravity"] = { label = "Antigravity", mark = "antigravity" },
 	["muse"] = { label = "Muse", mark = "muse" },

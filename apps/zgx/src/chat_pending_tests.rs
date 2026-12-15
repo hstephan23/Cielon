@@ -421,3 +421,71 @@ fn forgetting_pending_prompt_also_clears_its_optimistic_switch() {
     CHATS.with(|c| assert!(!c.pending_switches.borrow().contains_key("switch-chat-3")));
 }
 
+#[test]
+fn a_prompt_longer_than_64k_survives_luau_to_rust_send() {
+    let captured: Rc<RefCell<Option<Value>>> = Rc::default();
+    let seen = captured.clone();
+    let mut app = TestApp::new(move |runtime| {
+        let host = ScriptHost::inline(
+            runtime,
+            "long_send",
+            r#"
+                ui.call("capture.send", {
+                    session = "long-chat",
+                    message_id = "long-msg-1",
+                    text = string.rep("x", 70000),
+                    fresh = true,
+                    harness = "codex",
+                }):after(function() end, function() end)
+                return ui.div {}
+            "#,
+        );
+        let seen = seen.clone();
+        host.async_action("capture.send", move |req| {
+            *seen.borrow_mut() = Some(req);
+            async { Ok(Value::Nil) }
+        });
+        host
+    });
+    app.frame();
+    let req = captured
+        .borrow_mut()
+        .take()
+        .expect("script called capture.send");
+    assert!(
+        matches!(req.field("text"), Some(Value::Text(_))),
+        "strings past 64 KiB arrive as Value::Text from Luau"
+    );
+
+    let view = Rc::new(View {
+        session: app.host.shared("test.long.session", Value::Nil),
+        messages: app.host.shared("test.long.messages", Value::Nil),
+        draft: app.host.shared("test.long.draft", Value::Nil),
+        rpc: RefCell::default(),
+        open: RefCell::default(),
+        pending: RefCell::default(),
+        subagents: app.host.shared("test.long.subagents", Value::Nil),
+        generation: Cell::new(0),
+        snapshot: Cell::new(false),
+    });
+    CHATS.with(|chats| {
+        chats.made(
+            "long-chat",
+            json!({ "id": "long-chat", "config": { "harness": "codex" } }),
+        );
+    });
+    view.open_chat(Some("long-chat".into()));
+    let sender = view.clone();
+    let mut sending: Sending = Box::pin(async move { sender.send(req).await });
+    assert!(
+        sending
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+            .is_pending()
+    );
+
+    let expected = "x".repeat(70_000);
+    assert_eq!(view.pending.borrow()["long-chat"][0].words, expected);
+    view.heard_frame(json!({ "reset": [] }));
+    assert_eq!(messages(&view)[0]["text"], expected);
+}

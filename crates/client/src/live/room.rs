@@ -1572,6 +1572,7 @@ struct Slot {
     client: Option<ChatClient>,
     has_unsent_durable: bool,
     tearing_down: bool,
+    desired_presence: Option<zeron_proto::PresenceState>,
 }
 
 pub(crate) struct RoomDeps {
@@ -1581,6 +1582,7 @@ pub(crate) struct RoomDeps {
     pub store: Arc<DocsStore>,
     pub on_applied: Arc<dyn Fn() + Send + Sync>,
     pub on_status: Arc<dyn Fn() + Send + Sync>,
+    pub on_multiplayer: Arc<dyn Fn() + Send + Sync>,
     pub cancel: CancellationToken,
     pub relay_layer: bool,
     pub route: RelayRoute,
@@ -1722,6 +1724,7 @@ impl Room {
         let device_id = deps.device_id.clone();
         let on_status = deps.on_status.clone();
         let on_applied = deps.on_applied.clone();
+        let on_multiplayer = deps.on_multiplayer.clone();
         let path = deps.path.clone();
         crate::runtime::shared().spawn(async move {
             let mut backoff = JOIN_RETRY_BASE;
@@ -1773,12 +1776,18 @@ impl Room {
                     crate::runtime::shared().spawn(client.shutdown());
                     return;
                 }
+                let after_seq = client.comments_reconciled_seq();
+                let _ = client.request_comments(after_seq);
+                if let Some(state) = slot.desired_presence {
+                    client.send_presence_state(state);
+                }
                 slot.client = Some(client);
                 slot.has_unsent_durable = false;
                 sink.release_checkpoint_barrier_locked(&slot);
                 room.status.clone()
             };
             on_status();
+            on_multiplayer();
             run_room_event_loop(
                 sink,
                 room_status,
@@ -1787,6 +1796,7 @@ impl Room {
                 http,
                 on_applied,
                 on_status,
+                on_multiplayer,
             )
             .await;
         });
@@ -1832,6 +1842,53 @@ impl Room {
     pub(crate) fn flush(&self) {
         self.persister.flush();
     }
+
+    pub(crate) fn presence_snapshot(&self) -> Vec<zeron_proto::PresenceMember> {
+        lock(&self.slot)
+            .client
+            .as_ref()
+            .map(ChatClient::presence_snapshot)
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn comments_snapshot(&self) -> (u64, Vec<zeron_proto::SessionComment>) {
+        lock(&self.slot)
+            .client
+            .as_ref()
+            .map(ChatClient::comments_snapshot)
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn merge_comments(&self, head_seq: u64, comments: Vec<zeron_proto::SessionComment>) {
+        if let Some(client) = &lock(&self.slot).client {
+            client.merge_comments(head_seq, comments);
+        }
+    }
+
+    pub(crate) fn send_presence_state(&self, state: zeron_proto::PresenceState) {
+        let mut guard = lock(&self.slot);
+        guard.desired_presence = Some(state);
+        if let Some(client) = &guard.client {
+            client.send_presence_state(state);
+        }
+    }
+
+    pub(crate) fn send_driver_cmd(&self, command_id: &str) {
+        if let Some(client) = &lock(&self.slot).client {
+            let _ = client.send_driver_cmd(command_id);
+        }
+    }
+
+    pub(crate) fn comments_state(&self) -> zeron_proto::SubscriptionState {
+        let guard = lock(&self.slot);
+        if let Some(client) = guard.client.as_ref() {
+            client.connection_state().0
+        } else if lock(&self.status.last_failure).is_some() {
+            zeron_proto::SubscriptionState::Disconnected
+        } else {
+            zeron_proto::SubscriptionState::Loading
+        }
+    }
 }
 
 impl Drop for Room {
@@ -1851,6 +1908,7 @@ async fn run_room_event_loop(
     poster: Arc<dyn CheckpointPoster>,
     on_applied: Arc<dyn Fn() + Send + Sync>,
     on_status: Arc<dyn Fn() + Send + Sync>,
+    on_multiplayer: Arc<dyn Fn() + Send + Sync>,
 ) {
     let mut pending_backoff = VIEWER_PENDING_RETRY_BASE;
     let mut pending_retry_at: Option<tokio::time::Instant> = None;
@@ -2015,7 +2073,18 @@ async fn run_room_event_loop(
                             &mut checkpoint_retry_at,
                             &mut checkpoint_backoff,
                         );
+                        {
+                            let slot = lock(&sink.slot);
+                            if let Some(client) = slot.client.as_ref() {
+                                let after_seq = client.comments_reconciled_seq();
+                                let _ = client.request_comments(after_seq);
+                                if let Some(state) = slot.desired_presence {
+                                    client.send_presence_state(state);
+                                }
+                            }
+                        }
                         on_status();
+                        on_multiplayer();
                     }
                     Ok(ChatEvent::CaughtUp { .. }) => {
                         status.connected.store(true, Ordering::Release);
@@ -2030,10 +2099,12 @@ async fn run_room_event_loop(
                         );
                         on_applied();
                         on_status();
+                        on_multiplayer();
                     }
                     Ok(ChatEvent::Disconnected) => {
                         status.connected.store(false, Ordering::Release);
                         on_status();
+                        on_multiplayer();
                     }
                     Ok(ChatEvent::Applied) => {
                         drain_pending(&sink, &mut pending_retry_at, &mut pending_backoff, false);
@@ -2048,6 +2119,16 @@ async fn run_room_event_loop(
                             &mut checkpoint_backoff,
                         );
                     }
+                    Ok(ChatEvent::Presence)
+                    | Ok(ChatEvent::CommentEvent { .. })
+                    | Ok(ChatEvent::CommentsSync { .. })
+                    | Ok(ChatEvent::CommentsCached { .. }) => {
+                        on_multiplayer();
+                    }
+                    Ok(ChatEvent::StateChanged { .. }) => {
+                        on_status();
+                        on_multiplayer();
+                    }
                     Ok(_) => {}
                     Err(broadcast::error::RecvError::Lagged(_)) => {
                         drain_pending(&sink, &mut pending_retry_at, &mut pending_backoff, false);
@@ -2058,7 +2139,18 @@ async fn run_room_event_loop(
                             &mut checkpoint_retry_at,
                             &mut checkpoint_backoff,
                         );
+                        {
+                            let slot = lock(&sink.slot);
+                            if let Some(client) = slot.client.as_ref() {
+                                let after_seq = client.comments_reconciled_seq();
+                                let _ = client.request_comments(after_seq);
+                                if let Some(state) = slot.desired_presence {
+                                    client.send_presence_state(state);
+                                }
+                            }
+                        }
                         on_applied();
+                        on_multiplayer();
                     }
                     Err(broadcast::error::RecvError::Closed) => {
                         if let Some(task) = checkpoint_task.take() {
@@ -2974,6 +3066,7 @@ mod tests {
             poster,
             Arc::new(|| {}),
             Arc::new(|| {}),
+            Arc::new(|| {}),
         ));
 
         let mut big = String::with_capacity(zeron_sync::chat_client::MAX_PUSH_BYTES + 200_000);
@@ -3144,6 +3237,7 @@ mod tests {
             poster,
             Arc::new(|| {}),
             Arc::new(|| {}),
+            Arc::new(|| {}),
         ));
 
         let (_, lead_bytes) = update("lead");
@@ -3297,6 +3391,7 @@ mod tests {
             cancel.clone(),
             events,
             poster,
+            Arc::new(|| {}),
             Arc::new(|| {}),
             Arc::new(|| {}),
         ));
@@ -3491,6 +3586,7 @@ mod tests {
             cancel.clone(),
             events,
             poster,
+            Arc::new(|| {}),
             Arc::new(|| {}),
             Arc::new(|| {}),
         ));
@@ -3701,6 +3797,7 @@ mod tests {
             cancel.clone(),
             events,
             poster,
+            Arc::new(|| {}),
             Arc::new(|| {}),
             Arc::new(|| {}),
         ));

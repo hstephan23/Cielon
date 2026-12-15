@@ -67,11 +67,14 @@ export const LEGACY_VAULT_PROVIDERS: readonly VaultProviderId[] = [
 export const isKeyProvider = (provider: VaultProviderId): provider is VaultKeyProviderId =>
   (VAULT_KEY_PROVIDERS as readonly string[]).includes(provider);
 
+export type VaultScope = "personal" | "org";
+
 export interface VaultCaller {
   readonly userId: string;
   readonly orgId: string;
   readonly kind: "user" | "runner";
   readonly deviceId?: string;
+  readonly scope?: VaultScope;
 }
 
 export type VaultErrorCode =
@@ -142,6 +145,7 @@ export interface VaultDeviceView {
   readonly enrolledAt: number;
   readonly revokedAt?: number;
   readonly parentId?: string;
+  readonly ownerUserId?: string;
 }
 
 export interface GithubRepoView {
@@ -208,6 +212,7 @@ export interface EnrollDeviceRequest {
   readonly kind: "laptop" | "cloud";
   readonly publicKey: string;
   readonly parentId?: string;
+  readonly ownerUserId?: string;
 }
 
 export interface GrantRequest {
@@ -408,6 +413,16 @@ export interface VaultRpc {
    * counts those still retrying, after which their objects wipe themselves.
    */
   purgeUser(userId: string): Promise<VaultResult<{ readonly pendingRevocations: number }>>;
+  /**
+   * Organization deletion (edge only, over the service binding): drops every
+   * credential, connection, device and audit row in the org vault (`orgId`).
+   */
+  purgeOrg(orgId: string): Promise<VaultResult<{ readonly pendingRevocations: number }>>;
+  /**
+   * Offboarding (edge only, over the service binding): revokes all devices
+   * in the org vault (`orgId`) enrolled by `userId`.
+   */
+  revokeUserDevices(orgId: string, userId: string): Promise<VaultResult<{ readonly revoked: number }>>;
 
   renameAccount(
     caller: VaultCaller,

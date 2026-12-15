@@ -1673,7 +1673,7 @@ impl SessionsEngine {
                 .unwrap_or_default()
                 .iter()
                 .rev()
-                .find(|entry| entry.role == MessageRole::User)
+                .find(|entry| entry.role == MessageRole::User && !entry.human_only)
                 .is_some_and(|entry| entry.id != user_id);
         let mut runs = lock(&self.inner.runs);
         let stops = self.inner.user_stop_count(chat_id);
@@ -2454,7 +2454,7 @@ impl SessionsEngine {
             let prompt = entries
                 .iter()
                 .rev()
-                .find(|e| e.role == MessageRole::User)
+                .find(|e| e.role == MessageRole::User && !e.human_only)
                 .and_then(|e| {
                     e.parts.iter().find_map(|p| match p {
                         MessagePart::Text { text, .. } => Some((e.id.clone(), text.clone())),
@@ -2468,7 +2468,11 @@ impl SessionsEngine {
                     .iter()
                     .rev()
                     .find(|e| e.status == Some(MessageStatus::Streaming))
-                    .or_else(|| entries.last().filter(|e| e.role == MessageRole::User))
+                    .or_else(|| {
+                        entries
+                            .last()
+                            .filter(|e| e.role == MessageRole::User && !e.human_only)
+                    })
                     .is_some_and(|e| now - e.created_at < RESUME_FRESH_MS),
             };
             let tail = self
@@ -4545,10 +4549,28 @@ fn format_history_prompt(
                 })
                 .collect::<Vec<_>>()
                 .join("\n");
-            (entry.role, clip_chars(&text, HISTORY_MESSAGE_CHARS))
+            (
+                entry.role,
+                clip_chars(&text, HISTORY_MESSAGE_CHARS),
+                entry
+                    .author_name
+                    .clone()
+                    .or_else(|| entry.author_user_id.clone()),
+                entry.human_only,
+            )
         })
-        .filter(|(_, text)| !text.is_empty())
-        .map(|(role, text)| serde_json::json!({ "role": role, "text": text }))
+        .filter(|(_, text, _, _)| !text.is_empty())
+        .map(|(role, text, author, human_only)| {
+            let mut obj = if let Some(author) = author {
+                serde_json::json!({ "role": role, "author": author, "text": text })
+            } else {
+                serde_json::json!({ "role": role, "text": text })
+            };
+            if human_only {
+                obj["humanOnly"] = serde_json::json!(true);
+            }
+            obj
+        })
         .collect();
     let mut budget = HISTORY_REPLAY_CHARS;
     let mut kept = history
@@ -4961,6 +4983,9 @@ impl SubagentSink {
             status: Some(MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            author_user_id: None,
+            author_name: None,
+            human_only: false,
         };
         if let Err(err) = self.doc.push_message(&entry) {
             tracing::warn!(doc = %self.doc_id, error = %err, "subagent steer write failed");
@@ -6097,6 +6122,20 @@ async fn drive_run(
         resumed => ProviderSession::Continued(resumed),
     };
     if !resume_state.idle
+        && !native_command(&request.prompt, harness_id)
+        && let Some(summary) = doc.fork_handoff_summary()
+    {
+        request.prompt = format!(
+            "<fork_handoff>\n{summary}\n</fork_handoff>\n\n{}",
+            request.prompt
+        );
+        let _ = doc.clear_fork_handoff_summary();
+        carried_history = true;
+        resume_state
+            .fork_history_sent
+            .store(true, std::sync::atomic::Ordering::Release);
+    } else if !resume_state.idle
+        && doc.forked_from().is_none()
         && let Some(prompt) = inner.fork_history_prompt(
             &chat_id,
             &doc,
@@ -7183,7 +7222,12 @@ async fn drive_run(
             }
             if opens_sink {
                 let opened = inner.doc_host().and_then(|host| match host.open(&sub_id) {
-                    Ok(handle) => Some(handle.writer()),
+                    Ok(handle) => {
+                        if let Some(org_sync) = host.org_sync() {
+                            org_sync.register_share_child(&sub_id, &chat_id, None);
+                        }
+                        Some(handle.writer())
+                    }
                     Err(err) => {
                         tracing::warn!(doc = %sub_id, error = %err, "subagent doc open failed (chip-only)");
                         None
@@ -8603,6 +8647,9 @@ mod tests {
             status: None,
             continuation_of: None,
             duration_ms: None,
+            author_user_id: None,
+            author_name: None,
+            human_only: false,
         })
         .unwrap();
         let current = format!("Current {skill}\nKeep **Markdown**");
@@ -8644,6 +8691,9 @@ mod tests {
                 status: None,
                 continuation_of: None,
                 duration_ms: None,
+                author_user_id: None,
+                author_name: None,
+                human_only: false,
             })
             .unwrap();
         }
@@ -9714,6 +9764,9 @@ mod tests {
             status: None,
             continuation_of: None,
             duration_ms: None,
+            author_user_id: None,
+            author_name: None,
+            human_only: false,
         };
         let entries = vec![
             entry("u1", MessageRole::User, "first"),
@@ -10815,6 +10868,9 @@ mod tests {
                 status: Some(MessageStatus::Complete),
                 duration_ms: None,
                 continuation_of: None,
+                author_user_id: None,
+                author_name: None,
+                human_only: false,
             })
             .unwrap();
 
@@ -11129,6 +11185,9 @@ mod tests {
             status: Some(zeron_doc::MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            author_user_id: None,
+            author_name: None,
+            human_only: false,
         };
         let legacy_entry = tool_entry(
             "m1",
@@ -11203,6 +11262,9 @@ mod tests {
             status: Some(zeron_doc::MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            author_user_id: None,
+            author_name: None,
+            human_only: false,
         };
         journal
             .append_with_execution_key(
@@ -11357,6 +11419,9 @@ mod tests {
             status: Some(zeron_doc::MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            author_user_id: None,
+            author_name: None,
+            human_only: false,
         };
         let prompt = format_history_prompt(&[entry], "next", "intro").unwrap();
         assert!(!prompt.contains("PRIVATE_ARG"), "{prompt}");
@@ -11697,10 +11762,232 @@ mod tests {
             status: Some(zeron_doc::MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            author_user_id: None,
+            author_name: None,
+            human_only: false,
         };
         assert!(!history_used_legacy_zeron_mcp(
             &[normalized_entry],
             Some((&journal, "chat-norm-cli")),
         ));
+    }
+
+    struct ForkCaptureHarness {
+        seen: Arc<std::sync::Mutex<Vec<(String, Option<String>)>>>,
+        notify: Arc<tokio::sync::Notify>,
+    }
+
+    #[async_trait::async_trait]
+    impl zeron_harness::Harness for ForkCaptureHarness {
+        fn id(&self) -> HarnessId {
+            HarnessId::Mock
+        }
+        fn display_name(&self) -> &str {
+            "Mock"
+        }
+        fn supports_steering(&self) -> bool {
+            true
+        }
+        fn steering_mode(&self) -> zeron_proto::SteeringMode {
+            zeron_proto::SteeringMode::StepBoundary
+        }
+        fn reasoning_levels(&self) -> &[zeron_proto::ReasoningLevel] {
+            &[zeron_proto::ReasoningLevel::Medium]
+        }
+        async fn models(&self) -> Result<Vec<zeron_proto::Model>, zeron_harness::HarnessError> {
+            Ok(vec![zeron_proto::Model {
+                default: true,
+                id: "mock-1".into(),
+                label: "Mock 1".into(),
+                provider: None,
+                description: None,
+                reasoning_levels: vec![zeron_proto::ReasoningLevel::Medium],
+                options: vec![],
+            }])
+        }
+        async fn run(
+            &self,
+            request: RunRequest,
+            _controls: zeron_harness::RunControls,
+        ) -> Result<
+            futures::stream::BoxStream<'static, Result<AgentEvent, zeron_harness::HarnessError>>,
+            zeron_harness::HarnessError,
+        > {
+            self.seen
+                .lock()
+                .unwrap()
+                .push((request.prompt.clone(), request.resume.clone()));
+            self.notify.notify_waiters();
+            Ok(Box::pin(futures::stream::iter(vec![
+                Ok(AgentEvent::TextDelta {
+                    text: "reply".into(),
+                }),
+                Ok(AgentEvent::Done {
+                    status: DoneStatus::Completed,
+                    result: None,
+                    error: None,
+                    session_id: None,
+                }),
+            ])))
+        }
+    }
+
+    #[tokio::test]
+    async fn fork_handoff_summary_consumed_once_on_first_turn_with_fresh_session() {
+        use std::time::Duration;
+        let dir = tempfile::tempdir().unwrap();
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let notify = Arc::new(tokio::sync::Notify::new());
+        let registry = Arc::new(HarnessRegistry::new());
+        registry.register(Arc::new(ForkCaptureHarness {
+            seen: seen.clone(),
+            notify: notify.clone(),
+        }));
+        let store = Arc::new(zeron_sync::DocsStore::open(dir.path().join("docs.db")).unwrap());
+        let doc_host = crate::doc_host::DocHost::new(
+            store,
+            crate::doc_host::DocHostConfig {
+                device_id: "dev-fork".into(),
+                default_harness: HarnessId::Mock,
+                edge: None,
+            },
+        );
+        let journal = Arc::new(RunJournal::open(dir.path().join("journals")).unwrap());
+        let sessions = SessionsEngine::new("dev-fork".into(), journal, registry);
+        sessions.set_doc_host(doc_host.clone());
+
+        let chat_id = "forked-chat";
+        let handle = doc_host.open(chat_id).unwrap();
+        handle
+            .doc()
+            .set_forked_from(&zeron_proto::ForkOrigin {
+                source_chat_id: "src-chat".into(),
+                at_message_id: Some("m1".into()),
+                forked_at_ms: 100,
+                forked_by_user_id: Some("u1".into()),
+            })
+            .unwrap();
+        handle
+            .doc()
+            .set_fork_handoff_summary("Previous decisions:\n- Use OAuth2 PKCE")
+            .unwrap();
+        handle
+            .doc()
+            .push_message(&zeron_doc::SessionMessageEntry {
+                id: "m1".into(),
+                role: zeron_doc::MessageRole::User,
+                parts: vec![zeron_doc::MessagePart::Text {
+                    id: "p1".into(),
+                    text: "Earlier prompt".into(),
+                }],
+                created_at: 50,
+                device_id: "dev-fork".into(),
+                status: Some(zeron_doc::MessageStatus::Complete),
+                continuation_of: None,
+                duration_ms: None,
+                author_user_id: None,
+                author_name: None,
+                human_only: false,
+            })
+            .unwrap();
+        handle
+            .doc()
+            .push_message(&zeron_doc::SessionMessageEntry {
+                id: "fork:forked-chat".into(),
+                role: zeron_doc::MessageRole::System,
+                parts: vec![zeron_doc::MessagePart::Fork {
+                    id: "fork:forked-chat".into(),
+                    source_chat_id: "src-chat".into(),
+                    source_title: "Source".into(),
+                }],
+                created_at: 100,
+                device_id: "dev-fork".into(),
+                status: Some(zeron_doc::MessageStatus::Complete),
+                continuation_of: None,
+                duration_ms: None,
+                author_user_id: None,
+                author_name: None,
+                human_only: false,
+            })
+            .unwrap();
+
+        let mk_req = |prompt: &str| RunRequest {
+            mcp: None,
+            prompt: prompt.into(),
+            harness: Some(HarnessId::Mock),
+            model: Some("mock-1".into()),
+            reasoning: None,
+            model_options: Default::default(),
+            cwd: dir.path().to_string_lossy().into_owned(),
+            sandbox: zeron_proto::SandboxLevel::DangerFullAccess,
+            auto_approve: true,
+            access: Default::default(),
+            plan: false,
+            code_mode: false,
+            zeron_mcp_only: false,
+            attachments: Vec::new(),
+            worktree: None,
+            resume: None,
+            env: Default::default(),
+            extra_mcp: Vec::new(),
+            system_instructions: None,
+            disable_native_subagents: false,
+        };
+
+        // Turn 1 consumes fork_handoff_summary on a fresh provider session.
+        sessions
+            .dispatch(
+                chat_id,
+                HarnessId::Mock,
+                mk_req("Implement the callback"),
+                Some("u-turn-1".into()),
+            )
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if !seen.lock().unwrap().is_empty()
+                    && !sessions.turn_in_flight(chat_id)
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(15)).await;
+            }
+        })
+        .await
+        .expect("turn 1 finishes");
+        assert_eq!(handle.doc().fork_handoff_summary(), None);
+
+        // Turn 2 sends only the plain user prompt without duplicating handoff or raw fork history.
+        sessions
+            .dispatch(
+                chat_id,
+                HarnessId::Mock,
+                mk_req("Now add tests"),
+                Some("u-turn-2".into()),
+            )
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if seen.lock().unwrap().len() >= 2
+                    && !sessions.turn_in_flight(chat_id)
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(15)).await;
+            }
+        })
+        .await
+        .expect("turn 2 finishes");
+
+        let captured = seen.lock().unwrap();
+        assert_eq!(captured.len(), 2);
+        assert!(captured[0].1.is_none());
+        assert_eq!(
+            captured[0].0,
+            "<fork_handoff>\nPrevious decisions:\n- Use OAuth2 PKCE\n</fork_handoff>\n\nImplement the callback"
+        );
+        assert_eq!(captured[1].0, "Now add tests");
     }
 }

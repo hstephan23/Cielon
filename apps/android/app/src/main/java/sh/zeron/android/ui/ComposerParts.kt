@@ -84,6 +84,7 @@ fun ComposerSurface(
     modifier: Modifier = Modifier,
     alwaysCard: Boolean = false,
     attach: Boolean = true,
+    enabled: Boolean = true,
     focusRequester: FocusRequester = remember { FocusRequester() },
     chips: @Composable RowScope.() -> Unit = {},
 ) {
@@ -100,7 +101,7 @@ fun ComposerSurface(
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.heightIn(min = 56.dp)) {
                 if (!card) {
                     Spacer(Modifier.width(4.dp))
-                    AttachButton(model, attach)
+                    AttachButton(model, attach && enabled)
                 } else {
                     Spacer(Modifier.width(20.dp))
                 }
@@ -110,8 +111,12 @@ fun ComposerSurface(
                     }
                     BasicTextField(
                         model.value,
-                        { model.value = it },
-                        textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
+                        { if (enabled) model.value = it },
+                        enabled = enabled,
+                        readOnly = !enabled,
+                        textStyle = MaterialTheme.typography.bodyLarge.copy(
+                            color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                        ),
                         cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                         maxLines = if (card) 8 else 2,
                         modifier = Modifier
@@ -121,14 +126,14 @@ fun ComposerSurface(
                             .onPreviewKeyEvent { e ->
                                 val send = e.type == androidx.compose.ui.input.key.KeyEventType.KeyDown &&
                                     e.key == androidx.compose.ui.input.key.Key.Enter && (e.isCtrlPressed || e.isMetaPressed)
-                                if (send && action != ComposerAction.Stop && model.hasContent) onAction()
-                                send
+                                if (enabled && send && action != ComposerAction.Stop && model.hasContent) onAction()
+                                send && enabled
                             },
                     )
                 }
                 if (!card) {
                     Spacer(Modifier.width(8.dp))
-                    ActionButton(action, model.hasContent, onAction)
+                    ActionButton(action, model.hasContent, enabled = enabled, onClick = { if (enabled) onAction() })
                     Spacer(Modifier.width(8.dp))
                 } else {
                     Spacer(Modifier.width(16.dp))
@@ -139,7 +144,7 @@ fun ComposerSurface(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.padding(start = 4.dp, end = 8.dp, bottom = 8.dp),
                 ) {
-                    AttachButton(model, attach)
+                    AttachButton(model, attach && enabled)
                     Row(
                         Modifier
                             .weight(1f)
@@ -159,7 +164,7 @@ fun ComposerSurface(
                         content = chips,
                     )
                     Spacer(Modifier.width(8.dp))
-                    ActionButton(action, model.hasContent, onAction)
+                    ActionButton(action, model.hasContent, enabled = enabled, onClick = { if (enabled) onAction() })
                 }
             }
         }

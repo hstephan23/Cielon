@@ -24,6 +24,7 @@ struct State {
     names: Names,
     routes: HashMap<String, LocalRoute>,
     remote: HashMap<String, Vec<PreviewService>>,
+    shared_remote: HashMap<(String, String), Vec<PreviewService>>,
     proxy_port: u16,
     error: Option<String>,
 }
@@ -126,6 +127,7 @@ impl Catalog {
                 names,
                 routes: HashMap::new(),
                 remote: HashMap::new(),
+                shared_remote: HashMap::new(),
                 proxy_port: PREVIEW_PROXY_PORT,
                 error: None,
             }),
@@ -168,10 +170,13 @@ impl Catalog {
         {
             return Some(route.service.clone());
         }
+        let mut seen = HashSet::new();
         let mut matches = state
             .remote
             .values()
             .flatten()
+            .chain(state.shared_remote.values().flatten())
+            .filter(|s| seen.insert((s.device_id.as_str(), s.id.as_str())))
             .filter(|s| s.hostname == hostname);
         let result = matches.next()?.clone();
         matches.next().is_none().then_some(result)
@@ -182,11 +187,12 @@ impl Catalog {
         state.error = error;
         self.publish(&state);
     }
-    pub fn set_remote(
+    fn prepare_remote_services(
         &self,
+        state: &mut State,
         device: &str,
         mut services: Vec<PreviewService>,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<Vec<PreviewService>> {
         anyhow::ensure!(
             device != self.device_id(),
             "cannot replace the local device catalog"
@@ -207,7 +213,6 @@ impl Catalog {
                 && s.chat_id.as_ref().is_none_or(|chat| chat.len() <= 128)),
             "invalid peer service advertisement"
         );
-        let mut state = self.0.state.lock().unwrap();
         if let Some(first) = services.first() {
             if !state.names.peer_labels.contains_key(device) {
                 let base = first.hostname.split('.').next().unwrap();
@@ -228,7 +233,30 @@ impl Catalog {
                     format!("{label}.{}", service.hostname.split_once('.').unwrap().1);
             }
         }
+        Ok(services)
+    }
+    pub fn set_remote(
+        &self,
+        device: &str,
+        services: Vec<PreviewService>,
+    ) -> anyhow::Result<()> {
+        let mut state = self.0.state.lock().unwrap();
+        let services = self.prepare_remote_services(&mut state, device, services)?;
         state.remote.insert(device.to_owned(), services);
+        self.publish(&state);
+        Ok(())
+    }
+    pub fn set_remote_for_chat(
+        &self,
+        chat_id: &str,
+        device: &str,
+        services: Vec<PreviewService>,
+    ) -> anyhow::Result<()> {
+        let mut state = self.0.state.lock().unwrap();
+        let services = self.prepare_remote_services(&mut state, device, services)?;
+        state
+            .shared_remote
+            .insert((chat_id.to_owned(), device.to_owned()), services);
         self.publish(&state);
         Ok(())
     }
@@ -237,9 +265,27 @@ impl Catalog {
         state.remote.remove(device);
         self.publish(&state);
     }
+    pub fn remove_remote_for_chat(&self, chat_id: &str, device: &str) {
+        let mut state = self.0.state.lock().unwrap();
+        state
+            .shared_remote
+            .remove(&(chat_id.to_owned(), device.to_owned()));
+        self.publish(&state);
+    }
+    pub fn clear_remote_for_chat(&self, chat_id: &str) {
+        let mut state = self.0.state.lock().unwrap();
+        state.shared_remote.retain(|(chat, _), _| chat != chat_id);
+        self.publish(&state);
+    }
+    pub fn has_remote_device(&self, device: &str) -> bool {
+        let state = self.0.state.lock().unwrap();
+        state.remote.contains_key(device)
+            || state.shared_remote.keys().any(|(_, dev)| dev == device)
+    }
     pub fn clear_remote(&self) {
         let mut state = self.0.state.lock().unwrap();
         state.remote.clear();
+        state.shared_remote.clear();
         self.publish(&state);
     }
     fn persist(&self, names: &Names) -> anyhow::Result<()> {
@@ -258,11 +304,14 @@ impl Catalog {
         Ok(())
     }
     fn publish(&self, state: &State) {
+        let mut seen = HashSet::new();
         let mut services: Vec<_> = state
             .routes
             .values()
             .map(|r| r.service.clone())
             .chain(state.remote.values().flatten().cloned())
+            .chain(state.shared_remote.values().flatten().cloned())
+            .filter(|s| seen.insert((s.device_id.clone(), s.id.clone())))
             .collect();
         services.sort_by(|a, b| {
             (
@@ -600,5 +649,46 @@ mod tests {
             assert!(!valid_hostname(host));
         }
         assert!(valid_hostname("macbook.my-app-api.localhost"));
+    }
+    #[test]
+    fn set_remote_for_chat_isolates_multiple_chats_on_same_host() {
+        let temp = tempfile::tempdir().unwrap();
+        let catalog = Catalog::open(temp.path().join("names.json"), "viewer".into(), "Viewer".into()).unwrap();
+        let make = |id: &str, chat_id: &str, port: u16| PreviewService {
+            id: id.into(),
+            project_id: "proj".into(),
+            project_name: "proj".into(),
+            project_cwd: "/work/app".into(),
+            device_id: "host-1".into(),
+            device_name: "Host".into(),
+            hostname: "host.app.localhost".into(),
+            port,
+            pid: 1,
+            started_at: 1,
+            name: "Vite".into(),
+            process: "vite".into(),
+            cwd: "/work/app".into(),
+            zeron_owned: true,
+            chat_id: Some(chat_id.into()),
+        };
+
+        catalog
+            .set_remote_for_chat("chat-a", "host-1", vec![make("svc-a", "chat-a", 3001)])
+            .unwrap();
+        catalog
+            .set_remote_for_chat("chat-b", "host-1", vec![make("svc-b", "chat-b", 3002)])
+            .unwrap();
+        assert_eq!(catalog.snapshot().services.len(), 2);
+        assert!(catalog.has_remote_device("host-1"));
+
+        catalog.clear_remote_for_chat("chat-a");
+        let remaining = catalog.snapshot().services;
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].chat_id.as_deref(), Some("chat-b"));
+        assert!(catalog.has_remote_device("host-1"));
+
+        catalog.remove_remote_for_chat("chat-b", "host-1");
+        assert!(catalog.snapshot().services.is_empty());
+        assert!(!catalog.has_remote_device("host-1"));
     }
 }

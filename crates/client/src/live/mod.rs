@@ -17,8 +17,8 @@ use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 use zeron_doc::{REGISTRY_DOC_ID, RegistryDoc};
 use zeron_sync::{
-    DocsStore, RegistryClient, RegistryEvent, RegistryTransport, RegistryTuning, SyncError,
-    UrlProvider,
+    DocsStore, OrgClient, OrgTokenRefresher, RegistryClient, RegistryEvent,
+    RegistryTransport, RegistryTuning, SyncError, UrlProvider,
 };
 
 use crate::client::ClientInner;
@@ -104,6 +104,28 @@ impl UrlProvider for RegistryUrl {
     }
 }
 
+struct OrgUrl {
+    bearer: Bearer,
+    edge: String,
+    org_id: String,
+    device_id: String,
+}
+
+impl UrlProvider for OrgUrl {
+    fn url(&self) -> BoxFuture<'static, std::result::Result<String, SyncError>> {
+        let bearer = self.bearer.clone();
+        let (edge, org, device) = (
+            self.edge.clone(),
+            self.org_id.clone(),
+            self.device_id.clone(),
+        );
+        Box::pin(async move {
+            let token = bearer.get().await?;
+            Ok(urls::org_ws(&edge, &org, &token, &device))
+        })
+    }
+}
+
 struct RegistryHttp {
     bearer: Bearer,
     edge: String,
@@ -181,6 +203,7 @@ pub(crate) struct LiveBackend {
     pub(crate) edge: String,
     pub(crate) store: Arc<DocsStore>,
     registry: Mutex<Option<RegistryClient>>,
+    org: Mutex<Option<OrgClient>>,
     registry_retry_at: AtomicI64,
     registry_failure: Mutex<Option<String>>,
     registry_save: Arc<Notify>,
@@ -217,7 +240,7 @@ impl LiveBackend {
         let edge = inner.config.edge_base().to_owned();
         let store = Arc::new(store);
         Self {
-            relay: relay::Relay::new(inner, &edge, bearer),
+            relay: relay::Relay::new(inner, &edge, inner.credentials.org_id(), bearer),
             direct: std::sync::OnceLock::new(),
             escorts: escort::Escorts::new(&inner.config.data_dir),
             held: held::HeldSends::default(),
@@ -225,6 +248,7 @@ impl LiveBackend {
             edge,
             store,
             registry: Mutex::new(None),
+            org: Mutex::new(None),
             registry_retry_at: AtomicI64::new(0),
             registry_failure: Mutex::new(None),
             registry_save: Arc::new(Notify::new()),
@@ -254,6 +278,7 @@ impl LiveBackend {
             }
         });
         self.spawn_registry(inner);
+        self.spawn_org(inner);
         self.spawn_registry_saver(inner);
         self.escorts.respawn(inner);
         self.held.resume(inner);
@@ -271,6 +296,9 @@ impl LiveBackend {
         self.cancel.cancel();
         if let Some(client) = lock(&self.registry).take() {
             crate::runtime::shared().spawn(client.shutdown());
+        }
+        if let Some(org) = lock(&self.org).take() {
+            crate::runtime::shared().spawn(org.shutdown());
         }
         self.relay.shutdown();
         self.flush_registry_now_with(None);
@@ -358,7 +386,16 @@ impl LiveBackend {
                 client.redial();
             }
         }
+        if let Some(org) = lock(&self.org).as_ref() {
+            org.redial();
+        }
         zeron_sync::wake::notify_online();
+    }
+
+    pub(crate) fn org_removed_share_version(&self, chat_id: &str) -> Option<u64> {
+        lock(&self.org)
+            .as_ref()
+            .and_then(|org| org.removed_share_version(chat_id))
     }
 
     fn flush_registry_now_with(&self, inner: Option<&ClientInner>) {
@@ -513,6 +550,77 @@ impl LiveBackend {
                             Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
                         }
                     }
+                }
+            }
+        });
+    }
+
+    fn spawn_org(&self, inner: &Arc<ClientInner>) {
+        let org_id = inner.credentials.org_id().trim().to_owned();
+        if org_id.is_empty() {
+            return;
+        }
+        let provider: Arc<dyn UrlProvider> = Arc::new(OrgUrl {
+            bearer: Self::bearer(inner),
+            edge: self.edge.clone(),
+            org_id,
+            device_id: inner.config.device_id.clone(),
+        });
+        let weak_ref = Arc::downgrade(inner);
+        let refresher: OrgTokenRefresher = Arc::new(move || {
+            let weak = weak_ref.clone();
+            Box::pin(async move {
+                let Some(inner) = weak.upgrade() else {
+                    return Err(SyncError::Closed);
+                };
+                inner
+                    .tokens
+                    .force_refresh()
+                    .await
+                    .map_err(|err| SyncError::Auth(err.to_string()))
+            })
+        });
+        let token_changes = inner.tokens.subscribe_token_changes();
+        let weak = Arc::downgrade(inner);
+        let cancel = self.cancel.clone();
+        let path = inner.path_gate();
+        crate::runtime::shared().spawn(async move {
+            tokio::select! {
+                _ = cancel.cancelled() => return,
+                _ = path.ready() => {}
+            }
+            let Some(inner) = weak.upgrade() else { return };
+            let Some(live) = inner.live() else { return };
+            let org_client = OrgClient::spawn(provider, Some(token_changes), Some(refresher));
+            let mut events = org_client.events();
+            if org_client.connected() {
+                inner.sync_org_from_client(&org_client);
+            }
+            {
+                let mut slot = lock(&live.org);
+                if cancel.is_cancelled() {
+                    crate::runtime::shared().spawn(org_client.shutdown());
+                    return;
+                }
+                *slot = Some(org_client);
+            }
+            drop(inner);
+            loop {
+                let event = tokio::select! {
+                    _ = cancel.cancelled() => return,
+                    event = events.recv() => event,
+                };
+                let Some(inner) = weak.upgrade() else { return };
+                match event {
+                    Ok(ev) => inner.handle_org_event(ev),
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        if let Some(live) = inner.live()
+                            && let Some(org) = lock(&live.org).as_ref()
+                        {
+                            inner.sync_org_from_client(org);
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
                 }
             }
         });

@@ -20,6 +20,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -42,6 +44,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItemDefaults
+import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedListItem
@@ -83,7 +86,11 @@ import sh.zeron.android.design.ZIcons
 import uniffi.zeron_core.ChatIndicator
 import uniffi.zeron_core.ConnectivityState
 import uniffi.zeron_core.PullRequestState
+import uniffi.zeron_core.SessionHostKind
 import uniffi.zeron_core.SessionRow
+import uniffi.zeron_core.ShareRole
+import uniffi.zeron_core.SharedChatItem
+import uniffi.zeron_core.SubscriptionState
 import uniffi.zeron_core.WorkspaceSnapshot
 
 private val SEARCH_BAR_HEIGHT = 56.dp
@@ -142,7 +149,13 @@ private fun SessionsSearchBar(
     }
 }
 
-private enum class Filter(val label: String) { All("All"), NeedsYou("Needs you"), Working("Working"), Pinned("Pinned") }
+private enum class Filter(val label: String) {
+    All("All"),
+    NeedsYou("Needs you"),
+    Working("Working"),
+    Pinned("Pinned"),
+    Shared("Shared"),
+}
 
 fun liveSummary(ws: WorkspaceSnapshot): String? {
     val (working, awaiting) = liveCounts(ws)
@@ -175,6 +188,9 @@ fun SessionsScreen(
     searchActions: @Composable RowScope.() -> Unit = {},
 ) {
     val workspace by model.workspace.collectAsState()
+    val sharedChats by model.sharedChats.collectAsState()
+    val sharedFeedState by model.sharedFeedState.collectAsState()
+    val orgFeatures by model.orgFeatures.collectAsState()
     val connectivity by model.connectivity.collectAsState()
     val groupByProject by model.groupByProject.collectAsState()
     val collapsedGroups by model.collapsed.collectAsState()
@@ -187,6 +203,14 @@ fun SessionsScreen(
     val pull = rememberPullToRefreshState()
     val ws = workspace
     val counts = remember(ws) { ws?.let { liveCounts(it) } ?: (0 to 0) }
+    val currentUserId = remember(ws) { model.currentUserId() }
+    val hasSharedSection = sharedChats.isNotEmpty() || (
+        orgFeatures.multiplayer && (
+            sharedFeedState == SubscriptionState.LOADING ||
+                sharedFeedState == SubscriptionState.DISCONNECTED ||
+                sharedFeedState == SubscriptionState.FAILED
+            )
+        )
 
     val subtitle = when {
         connectivity?.state == ConnectivityState.OFFLINE -> "Offline"
@@ -280,6 +304,7 @@ fun SessionsScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         for (f in Filter.entries) {
+                            if (f == Filter.Shared && !hasSharedSection && filter != Filter.Shared) continue
                             Pill(
                                 f.label,
                                 filter == f,
@@ -287,17 +312,18 @@ fun SessionsScreen(
                                 count = when (f) {
                                     Filter.NeedsYou -> counts.second
                                     Filter.Working -> counts.first
+                                    Filter.Shared -> sharedChats.size
                                     else -> null
                                 },
                             )
                         }
                     }
                 }
-                if (ws == null) return@LazyColumn
-                val front = ws.front
+                if (ws == null && !hasSharedSection) return@LazyColumn
+                val front = ws?.front
                 when (filter) {
                     Filter.All -> {
-                        if (front.pinned.isNotEmpty()) {
+                        if (front != null && front.pinned.isNotEmpty()) {
                             group(
                                 "pinned", "Pinned", front.pinned, actions,
                                 collapsed = "pinned" in collapsedGroups,
@@ -305,42 +331,69 @@ fun SessionsScreen(
                                 menu = listOf(MenuAction("Reorder…", ZIcons.Sort) { reorder = true }),
                             )
                         }
-                        for (section in front.sections) {
-                            group(
-                                section.id, section.name, section.sessions, actions,
-                                collapsed = section.collapsed,
-                                onToggle = { model.setSectionCollapsed(section.id, !section.collapsed) },
-                                menu = listOf(
-                                    MenuAction("Rename section…", ZIcons.Rename) { renameSection = section },
-                                    MenuAction("Delete section", ZIcons.Delete, destructive = true) { model.deleteSection(section.id) },
-                                ),
-                            )
-                        }
-                        if (groupByProject) {
-                            for (g in projectGroups(front.recent, ws.projects)) {
+                        if (front != null) {
+                            for (section in front.sections) {
                                 group(
-                                    g.id, g.name, g.sessions, actions,
-                                    collapsed = g.id in collapsedGroups,
-                                    onToggle = { model.setGroupCollapsed(g.id, g.id !in collapsedGroups) },
+                                    section.id, section.name, section.sessions, actions,
+                                    collapsed = section.collapsed,
+                                    onToggle = { model.setSectionCollapsed(section.id, !section.collapsed) },
+                                    menu = listOf(
+                                        MenuAction("Rename section…", ZIcons.Rename) { renameSection = section },
+                                        MenuAction("Delete section", ZIcons.Delete, destructive = true) { model.deleteSection(section.id) },
+                                    ),
                                 )
                             }
-                        } else if (front.recent.isNotEmpty()) {
-                            group(
-                                "recent", "Recent", front.recent, actions,
-                                collapsed = "recent" in collapsedGroups,
-                                onToggle = { model.setGroupCollapsed("recent", "recent" !in collapsedGroups) },
+                        }
+                        if (hasSharedSection) {
+                            sharedGroup(
+                                items = sharedChats,
+                                feedState = sharedFeedState,
+                                collapsed = "shared" in collapsedGroups,
+                                onToggle = { model.setGroupCollapsed("shared", "shared" !in collapsedGroups) },
+                                onRetry = { scope.launch { model.refresh() } },
+                                selected = selected,
+                                currentUserId = currentUserId,
+                                onOpen = onOpen,
                             )
                         }
+                        if (front != null && ws != null) {
+                            if (groupByProject) {
+                                for (g in projectGroups(front.recent, ws.projects)) {
+                                    group(
+                                        g.id, g.name, g.sessions, actions,
+                                        collapsed = g.id in collapsedGroups,
+                                        onToggle = { model.setGroupCollapsed(g.id, g.id !in collapsedGroups) },
+                                    )
+                                }
+                            } else if (front.recent.isNotEmpty()) {
+                                group(
+                                    "recent", "Recent", front.recent, actions,
+                                    collapsed = "recent" in collapsedGroups,
+                                    onToggle = { model.setGroupCollapsed("recent", "recent" !in collapsedGroups) },
+                                )
+                            }
+                        }
                     }
-                    Filter.NeedsYou -> group("f", null, frontRows(ws).filter { it.indicator == ChatIndicator.AWAITING_INPUT }, actions)
-                    Filter.Working -> group("f", null, frontRows(ws).filter { it.indicator == ChatIndicator.WORKING || it.indicator == ChatIndicator.WAITING }, actions)
-                    Filter.Pinned -> group("f", null, front.pinned, actions)
+                    Filter.NeedsYou -> ws?.let { group("f", null, frontRows(it).filter { r -> r.indicator == ChatIndicator.AWAITING_INPUT }, actions) }
+                    Filter.Working -> ws?.let { group("f", null, frontRows(it).filter { r -> r.indicator == ChatIndicator.WORKING || r.indicator == ChatIndicator.WAITING }, actions) }
+                    Filter.Pinned -> front?.let { group("f", null, it.pinned, actions) }
+                    Filter.Shared -> sharedGroup(
+                        items = sharedChats,
+                        feedState = sharedFeedState,
+                        collapsed = false,
+                        onToggle = null,
+                        onRetry = { scope.launch { model.refresh() } },
+                        selected = selected,
+                        currentUserId = currentUserId,
+                        onOpen = onOpen,
+                    )
                 }
                 val empty = when (filter) {
-                    Filter.All -> front.pinned.isEmpty() && front.sections.isEmpty() && front.recent.isEmpty()
+                    Filter.All -> (front == null || (front.pinned.isEmpty() && front.sections.isEmpty() && front.recent.isEmpty())) && !hasSharedSection
                     Filter.NeedsYou -> counts.second == 0
                     Filter.Working -> counts.first == 0
-                    Filter.Pinned -> front.pinned.isEmpty()
+                    Filter.Pinned -> front?.pinned?.isEmpty() != false
+                    Filter.Shared -> sharedChats.isEmpty() && sharedFeedState == SubscriptionState.READY
                 }
                 if (empty) item("empty") { EmptyState(filter) }
             }
@@ -360,7 +413,7 @@ fun SessionsScreen(
                         MenuAction("Collapse all", ZIcons.Collapse) {
                             val front = ws?.front ?: return@MenuAction
                             for (section in front.sections) if (!section.collapsed) model.setSectionCollapsed(section.id, true)
-                            val local = listOf("pinned", "recent") +
+                            val local = listOf("pinned", "shared", "recent") +
                                 if (groupByProject) projectGroups(front.recent, ws.projects).map { it.id } else emptyList()
                             local.forEach { model.setGroupCollapsed(it, true) }
                         },
@@ -692,8 +745,183 @@ private fun EmptyState(filter: Filter) {
                 Filter.NeedsYou -> "Nothing needs you"
                 Filter.Working -> "No agents working"
                 Filter.Pinned -> "Nothing pinned"
+                Filter.Shared -> "No shared sessions"
             },
             style = MaterialTheme.typography.titleLarge,
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+private fun LazyListScope.sharedGroup(
+    items: List<SharedChatItem>,
+    feedState: SubscriptionState,
+    collapsed: Boolean,
+    onToggle: (() -> Unit)?,
+    onRetry: () -> Unit,
+    selected: String?,
+    currentUserId: String?,
+    onOpen: (String) -> Unit,
+) {
+    if (onToggle != null) {
+        item("h-shared") {
+            Row(
+                Modifier
+                    .animateItem()
+                    .fillMaxWidth()
+                    .clickable(onClick = onToggle)
+                    .padding(start = 28.dp, end = 12.dp, top = 20.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "Shared",
+                        style = MaterialTheme.typography.titleSmallEmphasized,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (items.isNotEmpty()) {
+                        Spacer(Modifier.width(8.dp))
+                        Text("${items.size}", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+                IconButton(onClick = onToggle, modifier = Modifier.size(32.dp)) {
+                    ZIcon(if (collapsed) ZIcons.ChevronDown else ZIcons.ChevronUp, if (collapsed) "Expand Shared" else "Collapse Shared", Modifier.size(18.dp))
+                }
+            }
+        }
+    } else {
+        item("h-shared") { Spacer(Modifier.height(8.dp)) }
+    }
+    if (collapsed) return
+    if (feedState == SubscriptionState.LOADING || feedState == SubscriptionState.DISCONNECTED || feedState == SubscriptionState.FAILED) {
+        item("shared-feed-state") {
+            SharedFeedStateBanner(feedState, onRetry, Modifier.animateItem().padding(horizontal = 16.dp, vertical = 4.dp))
+        }
+    }
+    itemsIndexed(items, key = { _, item -> "shared/${item.chatId}" }) { i, item ->
+        Box(Modifier.animateItem().padding(horizontal = 16.dp).padding(bottom = ListItemDefaults.SegmentedGap)) {
+            SharedSessionItem(item, i, items.size, selected, currentUserId) { onOpen(item.chatId) }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun SharedFeedStateBanner(state: SubscriptionState, onRetry: () -> Unit, modifier: Modifier = Modifier) {
+    val scheme = MaterialTheme.colorScheme
+    val (bg, fg, icon, text) = when (state) {
+        SubscriptionState.LOADING -> Quad(scheme.surfaceContainerHigh, scheme.onSurfaceVariant, null, "Loading shared sessions…")
+        SubscriptionState.DISCONNECTED -> Quad(warningColor().copy(alpha = 0.14f), warningColor(), ZIcons.Offline, "Shared feed disconnected")
+        SubscriptionState.FAILED -> Quad(scheme.errorContainer, scheme.onErrorContainer, ZIcons.Warning, "Couldn't load shared sessions")
+        SubscriptionState.READY, SubscriptionState.UNKNOWN -> return
+    }
+    Surface(shape = RoundedCornerShape(16.dp), color = bg, contentColor = fg, modifier = modifier.fillMaxWidth()) {
+        Row(
+            Modifier.padding(start = 14.dp, end = if (state == SubscriptionState.LOADING) 14.dp else 6.dp, top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            if (state == SubscriptionState.LOADING) {
+                LoadingIndicator(Modifier.size(18.dp), color = fg)
+            } else if (icon != null) {
+                ZIcon(icon, null, Modifier.size(18.dp), tint = fg)
+            }
+            Text(text, style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
+            if (state == SubscriptionState.DISCONNECTED || state == SubscriptionState.FAILED) {
+                TextButton(onClick = onRetry) { Text("Retry", color = fg) }
+            }
+        }
+    }
+}
+
+private data class Quad<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalLayoutApi::class)
+@Composable
+private fun SharedSessionItem(
+    item: SharedChatItem,
+    index: Int,
+    count: Int,
+    selected: String?,
+    currentUserId: String?,
+    onClick: () -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val owner = sharedOwnerLabel(item, currentUserId)
+    val subline = listOfNotNull(
+        owner,
+        item.hostDeviceName?.takeIf { it.isNotBlank() },
+        item.branch?.takeIf { it.isNotBlank() },
+    ).joinToString(" · ")
+    val roleColors = when (item.role) {
+        ShareRole.OWNER -> scheme.primaryContainer to scheme.onPrimaryContainer
+        ShareRole.DRIVER -> successColor().copy(alpha = 0.14f) to successColor()
+        ShareRole.VIEWER, ShareRole.UNKNOWN -> chipContainer() to scheme.onSurfaceVariant
+    }
+    val hostIcon = if (item.hostKind == SessionHostKind.LOCAL) ZIcons.Laptop else ZIcons.Cloud
+    val tileTone = ProjectColors.color(item.chatId.hashCode(), LocalDarkTheme.current)
+
+    SegmentedListItem(
+        onClick = onClick,
+        shapes = segmentedShapes(index, count),
+        colors = ListItemDefaults.segmentedColors(
+            containerColor = if (item.chatId == selected) scheme.secondaryContainer else cardColor(),
+        ),
+        leadingContent = {
+            Box(
+                Modifier
+                    .size(48.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(tileTone.copy(alpha = if (LocalDarkTheme.current) 0.18f else 0.12f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                ZIcon(hostIcon, null, Modifier.size(22.dp), tint = scheme.onSurface)
+            }
+        },
+        supportingContent = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    subline,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = scheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    MultiplayerBadge(shareRoleLabel(item.role), roleColors.first, roleColors.second)
+                    MultiplayerBadge(hostKindLabel(item.hostKind), chipContainer(), scheme.onSurfaceVariant, icon = hostIcon)
+                    if (item.frozen) {
+                        MultiplayerBadge("Frozen", warningColor().copy(alpha = 0.16f), warningColor())
+                    }
+                    if (item.readOnly) {
+                        MultiplayerBadge("Read-only", chipContainer(), scheme.onSurfaceVariant)
+                    }
+                }
+            }
+        },
+        trailingContent = {
+            val time = formatRelativeTime(item.lastActivityAt)
+            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (time.isNotEmpty()) {
+                    Text(time, style = MaterialTheme.typography.labelLarge, color = scheme.outline)
+                }
+                if (item.memberCount > 1u) {
+                    Text("${item.memberCount} members", style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant)
+                }
+            }
+        },
+    ) {
+        Text(
+            item.title.ifBlank { "Untitled session" },
+            style = MaterialTheme.typography.titleMedium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }

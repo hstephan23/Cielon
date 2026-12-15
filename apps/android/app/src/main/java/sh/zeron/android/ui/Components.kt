@@ -34,8 +34,16 @@ import androidx.compose.ui.unit.sp
 import sh.zeron.android.design.LocalDarkTheme
 import sh.zeron.android.design.ProjectColors
 import uniffi.zeron_core.ChatIndicator
+import uniffi.zeron_core.PresenceMember
+import uniffi.zeron_core.PresenceState
+import uniffi.zeron_core.SessionHostKind
 import uniffi.zeron_core.SessionRow
+import uniffi.zeron_core.ShareRole
+import uniffi.zeron_core.SharedChatItem
 import uniffi.zeron_core.projectColorIndex
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 fun segmentShape(index: Int, count: Int, outer: Dp = 24.dp, inner: Dp = 6.dp): Shape {
     val top = if (index == 0) outer else inner
@@ -166,6 +174,97 @@ fun DialogSystemBars(lightIcons: Boolean = LocalDarkTheme.current) {
         androidx.core.view.WindowCompat.getInsetsController(window, view).apply {
             isAppearanceLightStatusBars = !lightIcons
             isAppearanceLightNavigationBars = !lightIcons
+        }
+    }
+}
+
+fun shareRoleLabel(role: ShareRole): String = when (role) {
+    ShareRole.OWNER -> "Owner"
+    ShareRole.DRIVER -> "Driver"
+    ShareRole.VIEWER -> "Viewer"
+    ShareRole.UNKNOWN -> "Shared"
+}
+
+fun hostKindLabel(kind: SessionHostKind): String = when (kind) {
+    SessionHostKind.LOCAL -> "Local"
+    SessionHostKind.PERSONAL_CLOUD -> "Cloud"
+    SessionHostKind.ORG_CLOUD -> "Org Cloud"
+    SessionHostKind.UNKNOWN -> "Remote"
+}
+
+fun presenceStateLabel(state: PresenceState): String = when (state) {
+    PresenceState.VIEWING -> "Viewing"
+    PresenceState.TYPING -> "Typing"
+    PresenceState.COMMENTING -> "Commenting"
+    PresenceState.LEFT -> "Left"
+    PresenceState.UNKNOWN -> "Active"
+}
+
+fun activePresenceMembers(members: List<PresenceMember>): List<PresenceMember> =
+    members.filter { it.state != PresenceState.LEFT }
+
+fun displayMemberName(
+    userId: String,
+    currentUserId: String? = null,
+    sharedChat: SharedChatItem? = null,
+): String {
+    if (!currentUserId.isNullOrBlank() && userId == currentUserId) return "You"
+    if (sharedChat != null && userId == sharedChat.ownerUserId && !sharedChat.ownerName.isNullOrBlank()) {
+        return sharedChat.ownerName!!
+    }
+    if (userId.startsWith("user-") && userId.length > 5) {
+        return userId.removePrefix("user-").replaceFirstChar { it.uppercase() }
+    }
+    return userId.ifBlank { "Teammate" }
+}
+
+fun sharedOwnerLabel(item: SharedChatItem, currentUserId: String? = null): String =
+    item.ownerName?.takeIf { it.isNotBlank() }
+        ?: displayMemberName(item.ownerUserId, currentUserId, item)
+
+fun readOnlyBannerText(isFrozen: Boolean, isReadOnly: Boolean, canFork: Boolean = true): String? = when {
+    isFrozen -> if (canFork) "Frozen shared session — read-only. Fork to continue." else "Frozen shared session — read-only."
+    isReadOnly -> "Viewer — read-only"
+    else -> null
+}
+
+fun formatRelativeTime(epochTimestamp: Long, nowMs: Long = System.currentTimeMillis()): String {
+    if (epochTimestamp <= 0L) return ""
+    val tsMs = if (epochTimestamp < 10_000_000_000L) epochTimestamp * 1000L else epochTimestamp
+    val diffSec = ((nowMs - tsMs) / 1000L).coerceAtLeast(0L)
+    return when {
+        diffSec < 60L -> "Just now"
+        diffSec < 3600L -> "${diffSec / 60L}m ago"
+        diffSec < 86400L -> "${diffSec / 3600L}h ago"
+        diffSec < 7L * 86400L -> "${diffSec / 86400L}d ago"
+        else -> SimpleDateFormat("MMM d", Locale.getDefault()).format(Date(tsMs))
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+fun MultiplayerBadge(
+    text: String,
+    containerColor: Color,
+    contentColor: Color,
+    modifier: Modifier = Modifier,
+    @androidx.annotation.DrawableRes icon: Int? = null,
+) {
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = containerColor,
+        contentColor = contentColor,
+        modifier = modifier,
+    ) {
+        Row(
+            Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (icon != null) {
+                sh.zeron.android.design.ZIcon(icon, null, Modifier.size(12.dp))
+                Spacer(Modifier.width(4.dp))
+            }
+            Text(text, style = MaterialTheme.typography.labelMediumEmphasized, maxLines = 1)
         }
     }
 }

@@ -251,7 +251,11 @@ fn guess_block(block: &Value) -> f64 {
                     *chars = 0;
                 }
             };
-            let text = s("text").unwrap_or_else(|| Rc::from(""));
+            let text = match block.field("text") {
+                Some(Value::Str(s)) => std::borrow::Cow::Borrowed(&**s),
+                Some(Value::Text(t)) => t.to_cow(),
+                _ => std::borrow::Cow::Borrowed(""),
+            };
             for line in text.split('\n') {
                 if line.trim_start().starts_with("```") {
                     if fenced {
@@ -294,6 +298,7 @@ fn block_sum(block: &Value) -> u64 {
     }
     match block.field("text") {
         Some(Value::Str(s)) => s.len().hash(&mut h),
+        Some(Value::Text(t)) => t.len().hash(&mut h),
         _ => 0usize.hash(&mut h),
     }
     for list in ["tools", "tasks"] {
@@ -456,6 +461,7 @@ impl SubagentOff {
     fn of(sub: &Value) -> Option<Self> {
         let words = |key: &str| match sub.field(key) {
             Some(Value::Str(words)) => Some(words.to_string()),
+            Some(Value::Text(words)) => Some(words.to_string()),
             _ => None,
         };
         Some(Self {
@@ -620,7 +626,11 @@ fn keep_known(known: &mut HashMap<String, Remote>, remote: Remote) {
 }
 
 fn known_key(device: &str) -> &str {
-    if device == CLOUD || zeron_proto::is_cloud_device(device, "") { CLOUD } else { device }
+    if device == CLOUD || device == "org-cloud" || crate::cloud::is_cloud_device(device, "") {
+        CLOUD
+    } else {
+        device
+    }
 }
 
 const CLOUD: &str = "cloud";
@@ -654,6 +664,7 @@ struct Pending {
     at: Option<String>,
     held: bool,
     row: bool,
+    human_only: bool,
     transfers: Vec<Json>,
 }
 
@@ -668,8 +679,9 @@ impl Pending {
             ("role", Value::from("user")),
             ("text", Value::from(words.as_str())),
             ("attachments", carried_value(&self.paths, &quotes, &picks, &comments, &chats)),
-            ("waiting", Value::from(self.waiting)),
+            ("waiting", if self.human_only && self.waiting != "failed" { Value::Nil } else { Value::from(self.waiting) }),
             ("held", Value::Bool(self.held)),
+            ("human_only", Value::Bool(self.human_only)),
             ("here", Value::Bool(true)),
             ("at", self.at.as_deref().map_or(Value::Nil, Value::from)),
             ("copy", copy_value(&words)),
@@ -711,6 +723,7 @@ pub(crate) fn known_harness_name(id: &str) -> &str {
         "devin" => "Devin",
         "opencode" => "OpenCode",
         "pi" => "Pi",
+        "omp" => "Oh My Pi",
         "hermes" => "Hermes",
         "antigravity" => "Antigravity",
         "muse" => "Muse",
@@ -872,6 +885,26 @@ struct Lease {
 }
 
 impl Open {
+    // Team messages are transcript entries, but they don't start a new agent turn.
+    fn last_turn_index(&self) -> Option<usize> {
+        self.entries.iter().rposition(|e| e["humanOnly"].as_bool() != Some(true))
+    }
+
+    fn last_turn_entry(&self) -> Option<&Entry> {
+        self.entries.get(self.last_turn_index()?)
+    }
+
+    fn whole_from(&self) -> usize {
+        let start = self.entries.len().saturating_sub(WHOLE_TAIL);
+        // Keep a live reply patchable even after a long team discussion.
+        if start > 0 && let Some(i) = self.last_turn_index()
+            && i < start && self.entries[i]["status"].as_str() == Some("streaming")
+        {
+            return i;
+        }
+        start
+    }
+
     fn back_a_page(&mut self, id: &str, request: &str) -> Option<Vec<String>> {
         if self.id != id || self.answering.as_deref() != Some(request) {
             return None;
@@ -948,10 +981,16 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
     });
 
     reply_functions(host);
+    host.function("chat.image_previewable", |arg| {
+        let path = text(&arg);
+        Value::Bool(path.is_empty() || previewable_local_image(&path))
+    });
     let v = view.clone();
     host.action("chat.open", move |id| {
         let id = text(&id);
-        v.open_chat((!id.is_empty()).then_some(id));
+        let id = (!id.is_empty()).then_some(id);
+        crate::multiplayer::on_chat_open(id.as_deref());
+        v.open_chat(id);
     });
     let lanes: Rc<RefCell<HashMap<String, Rc<View>>>> = Rc::default();
     {
@@ -1009,6 +1048,7 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
             at: stamp(now_seconds()),
             held: false,
             row: false,
+            human_only: req.field("human_only").is_some_and(Value::truthy),
             transfers: Vec::new(),
         });
     });
@@ -1074,7 +1114,11 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
         } }
     });
     host.async_action("chat.interrupt", move |id| async move {
-        command(&text(&id), json!({ "kind": "interrupt" })).await?;
+        let id = text(&id);
+        if is_read_only_share(&id) {
+            return Err("forbidden".to_string());
+        }
+        command(&id, json!({ "kind": "interrupt" })).await?;
         Ok(Value::Nil)
     });
     host.async_action("chat.stop_task", move |args| async move { stop_task(args).await.map_err(String::from) });
@@ -1510,6 +1554,13 @@ impl Chats {
             view.publish_session();
         }
     }
+}
+
+pub(crate) fn refresh_sessions() {
+    CHATS.with(|c| c.publish_views());
+}
+
+impl Chats {
 
     fn advance_connect_turn(&self) -> u64 {
         let conn = self.connect_turn.get().wrapping_add(1);
@@ -3226,6 +3277,7 @@ fn effort_label(level: &str) -> &str {
         "xhigh" => "Extra high",
         "max" => "Max",
         "ultra" => "Ultra",
+        "persistent" => "Persistent",
         "ultracode" => "Ultracode",
         "ultrathink" => "Ultrathink",
         other => other,
@@ -3266,7 +3318,11 @@ impl View {
         self.follow_held(&held);
         self.publish_messages();
         self.publish_session();
-        if let Some(id) = self.open_id().filter(|id| chats.marks_seen(id)) {
+        let open_id = self.open_id();
+        crate::multiplayer::on_chat_open(open_id.as_deref());
+        if let Some(id) = open_id
+            .filter(|id| chats.marks_seen(id) && !crate::multiplayer::share_for(id).is_some_and(|s| s.role == "viewer" || s.frozen))
+        {
             engine::get().spawn(async move {
                 let _ = engine::get().call("Mutate", json!({ "op": "markChatSeen", "chatId": id })).await;
             });
@@ -3516,7 +3572,7 @@ impl View {
     fn publish_draft(&self) {
         let value = {
             let open = self.open.borrow();
-            match open.as_ref().and_then(|o| o.entries.last()).and_then(|e| e.json.as_ref()) {
+            match open.as_ref().and_then(Open::last_turn_entry).and_then(|e| e.json.as_ref()) {
                 Some(json) => draft_of(json),
                 None => draft_value("", ""),
             }
@@ -3585,7 +3641,7 @@ impl View {
             self.share_built(open);
         }
         let context = build_context(open, &chats);
-        let whole_from = open.entries.len().saturating_sub(WHOLE_TAIL);
+        let whole_from = open.whole_from();
         let started = std::time::Instant::now();
         if !open.builds_started {
             open.builds_started = true;
@@ -3648,7 +3704,7 @@ impl View {
                 return;
             }
             let context = build_context(open, &chats);
-            let whole_from = open.entries.len().saturating_sub(WHOLE_TAIL);
+            let whole_from = open.whole_from();
             let Open { entries, older_todo, built, .. } = open;
             let mut list: Vec<Value> = Vec::with_capacity(entries.len());
             let mut seen = Subagents::default();
@@ -3660,6 +3716,7 @@ impl View {
                 }
                 if let Some(json) = &e.json
                     && json["role"].as_str() == Some("user")
+                    && json["humanOnly"].as_bool() != Some(true)
                 {
                     prompt = Some((e.id.to_string(), json["createdAt"].as_f64().unwrap_or(0.) / 1000.));
                 }
@@ -3682,9 +3739,11 @@ impl View {
             }
             subagents = seen.0;
             let open = &*open;
-            if let Some(last) = open.entries.last()
+            if let Some(last) = open.last_turn_entry()
                 && last["role"].as_str() == Some("user")
-                && let Some(Value::Map(_)) = list.last()
+                && let Some(shown) = list.iter_mut().rev().find(|row| {
+                    matches!(row.field("id"), Some(Value::Str(id)) if **id == *last.id)
+                })
             {
                 let sent = last["createdAt"].as_f64().unwrap_or(0.) / 1000.;
                 let session = chats.sessions.borrow().get(&open.id).cloned().unwrap_or(Json::Null);
@@ -3700,14 +3759,13 @@ impl View {
                     _ if running || fresh || awaited => Some(("sending", sent)),
                     _ => None,
                 };
-                let wake = list.last().and_then(|row| row.field("role")) == Some(&Value::from("wake"));
+                let wake = shown.field("role") == Some(&Value::from("wake"));
                 if let Some((waiting, since)) = waiting.filter(|(waiting, _)| !wake || *waiting == "working")
-                    && let Some(shown) = list.pop()
                 {
-                    list.push(with_fields(
-                        shown,
+                    *shown = with_fields(
+                        shown.clone(),
                         [("waiting", Value::from(waiting)), ("since", Value::Num(since))],
-                    ));
+                    );
                 }
             }
             if let Some(pending) = self.pending.borrow().get(&open.id) {
@@ -3756,7 +3814,10 @@ impl View {
         let chats = CHATS.with(Rc::clone);
         let id = req.field("session").map(text).filter(|s| !s.is_empty()).ok_or("missing")?;
         let fresh = req.field("fresh").is_some_and(Value::truthy);
-        let chat = chats.chat(&id).unwrap_or(Json::Null);
+        if is_read_only_share(&id) {
+            return Err("forbidden");
+        }
+        let chat = chat_or_share(&chats, &id).unwrap_or(Json::Null);
         if chat.is_null() && !fresh {
             return Err("missing");
         }
@@ -3766,6 +3827,15 @@ impl View {
         }
         let target = chats.send_target(&id, &chat);
         let words = req.field("text").map(text).unwrap_or_default();
+        let human_only = req.field("human_only").is_some_and(Value::truthy);
+        let mentions: Vec<String> = req
+            .field("mentions")
+            .map(Value::list)
+            .unwrap_or_default()
+            .into_iter()
+            .map(text)
+            .filter(|s| !s.is_empty())
+            .collect();
         let message_id = req
             .field("message_id")
             .map(text)
@@ -3784,10 +3854,11 @@ impl View {
             at: stamp(now_seconds()),
             held: false,
             row: false,
+            human_only,
             transfers: Vec::new(),
         });
         drop(pending);
-        if !fresh && !chats.running(&id) {
+        if !human_only && !fresh && !chats.running(&id) {
             let to_h = req
                 .field("harness")
                 .map(text)
@@ -3828,6 +3899,10 @@ impl View {
             chats.after_create.borrow_mut().entry(id).or_default().push(req);
             return Ok(());
         }
+        let field = |key: &str| req.field(key).map(text).filter(|s| !s.is_empty());
+        let cwd = field("cwd")
+            .or_else(|| chat["cwd"].as_str().map(Into::into))
+            .unwrap_or_else(|| "~".into());
         let mut paths = Vec::new();
         let mut images = 0;
         let mut sent_as: std::collections::HashMap<String, String> = std::collections::HashMap::new();
@@ -3839,10 +3914,13 @@ impl View {
             if path.is_empty() {
                 continue;
             }
-            if a.field("kind").map(text).as_deref() == Some("image") {
+            let is_img = a.field("kind").map(text).as_deref() == Some("image") || is_image(&path);
+            if is_img {
                 images += 1;
             }
-            if a.field("on_host").is_some_and(Value::truthy) {
+            if a.field("on_host").is_some_and(Value::truthy)
+                || use_local_path_directly(&path, is_img, Some(&cwd), target.as_deref())
+            {
                 paths.push(path);
                 continue;
             }
@@ -3868,7 +3946,12 @@ impl View {
                     paths.push(at)
                 }
                 Err(why) => {
-                    self.mark_failed(&id, &message_id, None);
+                    if fresh {
+                        chats.starting.borrow_mut().remove(&id);
+                        chats.publish_views();
+                    }
+                    self.forget_pending(&id, &message_id);
+                    self.publish_messages();
                     return Err(why);
                 }
             }
@@ -3894,7 +3977,7 @@ impl View {
         let words = crate::appshots::with_appshots(&words, &shots);
         let prompt = with_attachments(&words, &paths, images);
         let config = merged_config(&chat["config"], &req);
-        if !fresh && chats.running(&id) {
+        if !human_only && !fresh && chats.running(&id) {
             self.forget_pending(&id, &message_id);
             self.publish_messages();
             let mut params = json!({ "chatId": id, "text": words, "holdForTurnEnd": true });
@@ -3926,12 +4009,46 @@ impl View {
             self.mark_failed(&id, &message_id, None);
             return Err("missing");
         }
+        if human_only {
+            let mut post = json!({ "kind": "postMessage", "text": prompt, "messageId": message_id });
+            if !mentions.is_empty() {
+                post["mentions"] = json!(mentions);
+            }
+            let sent = if fresh && !config["harness"].is_null() {
+                let switching = changes_agent(&chat["config"], &config);
+                let engine = engine::get();
+                match first_send(
+                    switching,
+                    engine.call("Mutate", json!({ "op": "setChatConfig", "chatId": id, "config": config })),
+                    command_with(&id, post.clone(), &transfers),
+                )
+                .await
+                {
+                    Ok(sent) => sent,
+                    Err(e) => {
+                        eprintln!("zeron-zgx: chat: {id}: a new chat's agent wasn't set: {e}");
+                        chats.starting.borrow_mut().remove(&id);
+                        chats.publish_views();
+                        self.mark_failed(&id, &message_id, None);
+                        return Err(engine::outcome(&e));
+                    }
+                }
+            } else {
+                command_with(&id, post.clone(), &transfers).await
+            };
+            if sent.is_err() {
+                if let Some(pending) = self.pending.borrow_mut().get_mut(&id)
+                    && let Some(p) = pending.iter_mut().find(|p| p.id == message_id)
+                {
+                    p.transfers = transfers;
+                }
+                self.mark_failed(&id, &message_id, Some(post));
+            }
+            self.publish_messages();
+            return sent;
+        }
         let set_config = fresh.then(|| json!({ "op": "setChatConfig", "chatId": id, "config": config }));
         let switching = fresh && changes_agent(&chat["config"], &config);
-        let field = |key: &str| req.field(key).map(text).filter(|s| !s.is_empty());
-        let cwd = field("cwd")
-            .or_else(|| chat["cwd"].as_str().map(Into::into))
-            .unwrap_or_else(|| "~".into());
         let mut request = run_request(&config, &cwd);
         request["prompt"] = json!(prompt);
         if !paths.is_empty() {
@@ -4031,6 +4148,7 @@ impl View {
                             at: stamp(send["createdAt"].as_i64().unwrap_or(0) / 1000),
                             held: true,
                             row,
+                            human_only: false,
                             transfers: Vec::new(),
                         });
                         changed = true;
@@ -4116,6 +4234,9 @@ impl View {
 
     async fn respond(self: &Rc<Self>, args: Value) -> Result<(), Outcome> {
         let id = args.field("id").map(text).unwrap_or_default();
+        if is_read_only_share(&id) {
+            return Err("forbidden");
+        }
         let request = args.field("request").map(text).unwrap_or_default();
         let decision = args.field("decision").map(text).unwrap_or_default();
         let questions = {
@@ -4213,8 +4334,11 @@ impl View {
     async fn begin_edit(self: &Rc<Self>, args: Value) -> Result<Value, Outcome> {
         let chats = CHATS.with(Rc::clone);
         let id = args.field("id").map(text).unwrap_or_default();
+        if is_read_only_share(&id) {
+            return Err("forbidden");
+        }
         let item = args.field("item").map(text).unwrap_or_default();
-        let chat = chats.chat(&id).ok_or("missing")?;
+        let chat = chat_or_share(&chats, &id).ok_or("missing")?;
         let mut params = json!({
             "chatId": id,
             "id": item,
@@ -4295,6 +4419,9 @@ impl View {
     async fn finish_edit(self: &Rc<Self>, args: Value) -> Result<(), Outcome> {
         let chats = CHATS.with(Rc::clone);
         let id = args.field("id").map(text).unwrap_or_default();
+        if is_read_only_share(&id) {
+            return Err("forbidden");
+        }
         let action = args.field("action").map(text).unwrap_or_else(|| "cancel".into());
         let lease = self
             .open
@@ -4304,7 +4431,7 @@ impl View {
             .and_then(|o| o.editing.take())
             .ok_or("missing")?;
         self.publish_session();
-        let chat = chats.chat(&id).ok_or("missing")?;
+        let chat = chat_or_share(&chats, &id).ok_or("missing")?;
         let mut params = json!({
             "chatId": id,
             "id": lease.item,
@@ -4312,6 +4439,7 @@ impl View {
             "action": action,
         });
         let target = chats.target(&chat);
+        let cwd = chat["cwd"].as_str();
         if action == "commit" {
             params["text"] = json!(args.field("text").map(text).unwrap_or_default());
             params["expectedTextHash"] = lease.hash.clone();
@@ -4322,7 +4450,11 @@ impl View {
                     if path.is_empty() {
                         continue;
                     }
-                    if a.field("on_host").is_some_and(Value::truthy) {
+                    let is_img =
+                        a.field("kind").map(text).as_deref() == Some("image") || is_image(&path);
+                    if a.field("on_host").is_some_and(Value::truthy)
+                        || use_local_path_directly(&path, is_img, cwd, target.as_deref())
+                    {
                         paths.push(path);
                         continue;
                     }
@@ -4349,8 +4481,11 @@ impl View {
     async fn queue_op(self: &Rc<Self>, args: Value) -> Result<(), Outcome> {
         let chats = CHATS.with(Rc::clone);
         let id = args.field("id").map(text).unwrap_or_default();
+        if is_read_only_share(&id) {
+            return Err("forbidden");
+        }
         let item = args.field("item").map(text).unwrap_or_default();
-        let chat = chats.chat(&id).ok_or("missing")?;
+        let chat = chat_or_share(&chats, &id).ok_or("missing")?;
         let mut params = json!({ "chatId": id, "id": item });
         let target = chats.target(&chat);
         let routed = |mut p: Json| {
@@ -4626,6 +4761,58 @@ async fn command_with(chat: &str, command: Json, transfers: &[Json]) -> Result<(
 }
 
 const MAX_ATTACHMENT_BYTES: u64 = 24 * 1024 * 1024;
+const MAX_IMAGE_PREVIEW_BYTES: u64 = MAX_ATTACHMENT_BYTES;
+const UPLOAD_RAW_CHUNK: usize = (CHUNK / 4) * 3;
+
+fn previewable_local_image(path: &str) -> bool {
+    match std::fs::metadata(path) {
+        Ok(meta) => meta.is_file() && meta.len() <= MAX_IMAGE_PREVIEW_BYTES,
+        Err(_) => true,
+    }
+}
+
+fn path_is_within(path: &std::path::Path, root: &std::path::Path) -> bool {
+    if path.as_os_str().is_empty() || root.as_os_str().is_empty() {
+        return false;
+    }
+    if let (Ok(canon_path), Ok(canon_root)) =
+        (std::fs::canonicalize(path), std::fs::canonicalize(root))
+    {
+        return canon_path.starts_with(&canon_root);
+    }
+    path.starts_with(root)
+}
+
+fn use_local_path_directly(
+    path: &str,
+    is_img: bool,
+    cwd: Option<&str>,
+    target: Option<&str>,
+) -> bool {
+    if target.is_some() {
+        return false;
+    }
+    let file = std::path::Path::new(path);
+    if path_is_within(file, &crate::pasted::folder())
+        || path_is_within(file, &crate::appshots::appshot_dir())
+    {
+        return false;
+    }
+    if is_img {
+        let in_cwd = cwd
+            .filter(|dir| !dir.is_empty())
+            .map(std::path::Path::new)
+            .filter(|dir| dir.is_absolute())
+            .is_some_and(|dir| path_is_within(file, dir));
+        if !in_cwd
+            && std::fs::metadata(file)
+                .is_ok_and(|meta| meta.is_file() && meta.len() <= MAX_ATTACHMENT_BYTES)
+        {
+            return false;
+        }
+    }
+    true
+}
 
 async fn off_thread<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
     let (tx, mut rx) = zgx::task::latest();
@@ -4638,14 +4825,14 @@ async fn off_thread<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static
 const ATTACHMENT_STORE_V1: &str = "attachment-store-v1";
 
 fn store_takes_files(target: Option<&str>, capabilities: &Json) -> bool {
-    target.is_some_and(|device| zeron_proto::is_cloud_device(device, ""))
+    target.is_some_and(|device| crate::cloud::is_cloud_device(device, ""))
         && capabilities
             .as_array()
             .is_some_and(|list| list.iter().any(|c| c.as_str() == Some(ATTACHMENT_STORE_V1)))
 }
 
 async fn goes_through_store(target: Option<&str>) -> bool {
-    if !target.is_some_and(|device| zeron_proto::is_cloud_device(device, "")) {
+    if !target.is_some_and(|device| crate::cloud::is_cloud_device(device, "")) {
         return false;
     }
     match engine::get().call("EngineInfo", json!({})).await {
@@ -4679,6 +4866,57 @@ async fn upload(path: &str, name: &str, target: Option<&str>) -> Result<String, 
     upload_as(&new_id(), path, name, target).await
 }
 
+struct UploadChunkRead {
+    data: Option<String>,
+    eof: bool,
+}
+
+fn open_upload_file(path: &str, max_bytes: u64) -> Result<std::fs::File, Outcome> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY);
+    }
+    let file = options.open(path).map_err(|_| "failed")?;
+    let meta = file.metadata().map_err(|_| "failed")?;
+    if !meta.is_file() {
+        return Err("failed");
+    }
+    if meta.len() > max_bytes {
+        return Err("too_large");
+    }
+    Ok(file)
+}
+
+fn read_upload_chunk(
+    file: &mut std::fs::File,
+    total_read: &mut u64,
+    max_bytes: u64,
+    chunk_bytes: usize,
+) -> Result<UploadChunkRead, Outcome> {
+    use std::io::Read as _;
+
+    let mut buf = vec![0u8; chunk_bytes];
+    let mut filled = 0usize;
+    let mut eof = false;
+    while filled < buf.len() {
+        let n = file.read(&mut buf[filled..]).map_err(|_| "failed")?;
+        if n == 0 {
+            eof = true;
+            break;
+        }
+        filled += n;
+        *total_read = total_read.saturating_add(n as u64);
+        if *total_read > max_bytes {
+            return Err("too_large");
+        }
+    }
+    let data = (filled > 0).then(|| base64(&buf[..filled]));
+    Ok(UploadChunkRead { data, eof })
+}
+
 async fn upload_as(
     upload_id: &str,
     path: &str,
@@ -4686,38 +4924,48 @@ async fn upload_as(
     target: Option<&str>,
 ) -> Result<String, Outcome> {
     let owned = path.to_owned();
-    let encoded = off_thread(move || -> Result<String, Outcome> {
-        let meta = std::fs::metadata(&owned).map_err(|_| "failed")?;
-        if !meta.is_file() {
-            return Err("failed");
-        }
-        if meta.len() > MAX_ATTACHMENT_BYTES {
-            return Err("too_large");
-        }
-        let bytes = std::fs::read(&owned).map_err(|_| "failed")?;
-        Ok(base64(&bytes))
-    })
-    .await
-    .ok_or("failed")??;
+    let mut file = off_thread(move || open_upload_file(&owned, MAX_ATTACHMENT_BYTES))
+        .await
+        .ok_or("failed")??;
     let routed = |mut p: Json| {
         if let Some(t) = target {
             p["targetDeviceId"] = json!(t);
         }
         p
     };
-    let mut seq = 0;
-    let mut at = 0;
-    while at < encoded.len() || seq == 0 {
-        let end = (at + CHUNK).min(encoded.len());
+    let mut seq = 0u64;
+    let mut total_read = 0u64;
+    loop {
+        let (returned_file, read_so_far, chunk) = off_thread(move || {
+            let chunk = read_upload_chunk(
+                &mut file,
+                &mut total_read,
+                MAX_ATTACHMENT_BYTES,
+                UPLOAD_RAW_CHUNK,
+            );
+            (file, total_read, chunk)
+        })
+        .await
+        .ok_or("failed")?;
+        file = returned_file;
+        total_read = read_so_far;
+        let UploadChunkRead { data, eof } = chunk?;
+        let data = match data {
+            Some(data) => data,
+            None if seq == 0 => String::new(),
+            None => break,
+        };
         engine::get()
             .call(
                 "UploadChunk",
-                routed(json!({ "uploadId": upload_id, "seq": seq, "data": &encoded[at..end] })),
+                routed(json!({ "uploadId": upload_id, "seq": seq, "data": data })),
             )
             .await
             .map_err(|e| engine::outcome(&e))?;
         seq += 1;
-        at = end;
+        if eof {
+            break;
+        }
     }
     let file_name = base_name(name);
     let committed = engine::get()
@@ -5138,7 +5386,7 @@ fn attachments_value(paths: &[String]) -> Value {
                     .file_name()
                     .and_then(|n| n.to_str())
                     .unwrap_or(p);
-                let image = is_image(p);
+                let image = is_image(p) && previewable_local_image(p);
                 let mut fields = vec![
                     ("kind", Value::from(if image { "image" } else { "file" })),
                     ("name", Value::from(name)),
@@ -5913,6 +6161,12 @@ pub(crate) fn message(entry: &Json, model: Option<&str>) -> Option<Value> {
                 }
             }
             let created = entry["createdAt"].as_f64().unwrap_or(0.) / 1000.;
+            let opt_str = |key: &str| {
+                entry[key]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .map_or(Value::Nil, Value::from)
+            };
             Some(Value::record([
                 ("id", Value::from(id)),
                 ("role", Value::from("user")),
@@ -5921,6 +6175,9 @@ pub(crate) fn message(entry: &Json, model: Option<&str>) -> Option<Value> {
                 ("at", stamp(created as i64).map_or(Value::Nil, |at| Value::from(at.as_str()))),
                 ("copy", copy_value(&words)),
                 ("sender", sender),
+                ("author_user_id", opt_str("authorUserId")),
+                ("author_name", opt_str("authorName")),
+                ("human_only", Value::Bool(entry["humanOnly"].as_bool() == Some(true))),
             ]))
         }
         "assistant" => {
@@ -6999,18 +7256,49 @@ fn chat_offline(no_connection: bool, unreachable: bool) -> bool {
     no_connection && unreachable
 }
 
+fn is_read_only_share(id: &str) -> bool {
+    crate::multiplayer::share_for(id).is_some_and(|s| s.role == "viewer" || s.frozen)
+}
+
+fn chat_or_share(chats: &Chats, id: &str) -> Option<Json> {
+    chats.chat(id).or_else(|| {
+        crate::multiplayer::share_for(id).map(|share| {
+            json!({
+                "id": share.chat_id,
+                "deviceId": share.host_device_id,
+                "spaceId": share.space_id,
+                "branch": share.branch,
+                "title": share.title,
+                "cloud": share.host_kind != "local",
+                "cloudKind": share.host_kind,
+            })
+        })
+    })
+}
+
 fn session_value(chats: &Chats, open: &Open, offline: bool) -> Value {
     let chat = chats.chat(&open.id);
-    let state = if open.heard && (chat.is_some() || !open.entries.is_empty() || !chats.chats_heard.get()) {
+    let share = crate::multiplayer::share_for(&open.id);
+    let state = if open.heard && (chat.is_some() || share.is_some() || !open.entries.is_empty() || !chats.chats_heard.get()) {
         "ready"
-    } else if chats.chats_heard.get() && chat.is_none() {
+    } else if chats.chats_heard.get() && chat.is_none() && share.is_none() {
         "missing"
     } else if offline {
         "offline"
     } else {
         "loading"
     };
-    let chat = chat.unwrap_or(Json::Null);
+    let chat = chat.unwrap_or_else(|| match &share {
+        Some(share) => json!({
+            "id": share.chat_id,
+            "title": share.title,
+            "spaceId": share.space_id,
+            "deviceId": share.host_device_id,
+            "branch": share.branch,
+            "cloud": share.host_kind != "local",
+        }),
+        None => Json::Null,
+    });
     let config = &chats.shown_config(&open.id, &chat);
     let s = |j: &Json| j.as_str().map(Value::from).unwrap_or(Value::Nil);
     let harness = config["harness"].as_str().unwrap_or("claude-code");
@@ -7085,9 +7373,18 @@ fn session_value(chats: &Chats, open: &Open, offline: bool) -> Value {
         ("queue", Value::List(queue.into())),
         ("waiting", waiting_value(&open.waiting)),
         ("cloud", Value::Bool(chat["cloud"].as_bool() == Some(true))),
+        ("shared", Value::Bool(share.is_some())),
+        ("role", Value::from(share.as_ref().map_or("owner", |s| s.role.as_str()))),
+        ("frozen", Value::Bool(share.as_ref().is_some_and(|s| s.frozen))),
         ("todos", todos(open)),
         ("tasks", Value::List(tasks.into())),
     ];
+    if let Some(owner_user_id) = share.as_ref().map(|s| s.owner_user_id.as_str()).filter(|s| !s.is_empty()) {
+        fields.push(("owner_user_id", Value::from(owner_user_id)));
+    }
+    if let Some(host_kind) = share.as_ref().map(|s| s.host_kind.as_str()).filter(|s| !s.is_empty()) {
+        fields.push(("host_kind", Value::from(host_kind)));
+    }
     if let Some(branch) = chat["branch"].as_str() {
         fields.push(("branch", Value::from(branch)));
     }
@@ -7153,7 +7450,8 @@ fn todos(open: &Open) -> Value {
 const SEND_GRACE_SECONDS: f64 = 60.;
 
 fn on_cloud(chat: &Json) -> bool {
-    chat["cloud"].as_bool() == Some(true) || chat["deviceId"].as_str().is_some_and(|d| zeron_proto::is_cloud_device(d, ""))
+    chat["cloud"].as_bool() == Some(true)
+        || chat["deviceId"].as_str().is_some_and(|d| crate::cloud::is_cloud_device(d, ""))
 }
 
 fn from_its_send(row: Value, id: &str, prompt: Option<&(String, f64)>) -> Value {
@@ -7315,7 +7613,7 @@ fn waiting_value(items: &[Json]) -> Value {
 }
 
 fn offered(h: &Json, device: &str) -> bool {
-    let session_machine = device.starts_with("cloud-");
+    let session_machine = crate::cloud::is_cloud_device_id(device);
     h["id"].as_str() != Some("mock")
         && h["installed"].as_bool() != Some(false)
         && (session_machine || h["enabled"].as_bool() != Some(false))
@@ -7456,21 +7754,8 @@ fn new_id() -> String {
 }
 
 fn base64(bytes: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let n = match chunk.len() {
-            3 => (u32::from(chunk[0]) << 16) | (u32::from(chunk[1]) << 8) | u32::from(chunk[2]),
-            2 => (u32::from(chunk[0]) << 16) | (u32::from(chunk[1]) << 8),
-            _ => u32::from(chunk[0]) << 16,
-        };
-        let sym = |shift: u32| TABLE[((n >> shift) & 63) as usize] as char;
-        out.push(sym(18));
-        out.push(sym(12));
-        out.push(if chunk.len() > 1 { sym(6) } else { '=' });
-        out.push(if chunk.len() > 2 { sym(0) } else { '=' });
-    }
-    out
+    use base64::Engine as _;
+    base64::engine::general_purpose::STANDARD.encode(bytes)
 }
 
 #[cfg(test)]
@@ -8082,7 +8367,9 @@ mod tests {
     #[test]
     fn every_cloud_chat_shares_cloud_s_one_catalog() {
         assert_eq!(known_key("cloud"), "cloud");
+        assert_eq!(known_key("org-cloud"), "cloud");
         assert_eq!(known_key("cloud-0929bb0c-b8d5-471c-bb9f-4c9d0017d910"), "cloud");
+        assert_eq!(known_key("org-cloud-0929bb0c-b8d5-471c-bb9f-4c9d0017d910"), "cloud");
         assert_eq!(known_key("a1720f07-d07e-4637-b2f4-dfe950814e42"), "a1720f07-d07e-4637-b2f4-dfe950814e42");
         let mut known = HashMap::new();
         let remote = |device: &str| Remote {
@@ -8093,6 +8380,7 @@ mod tests {
         };
         keep_known(&mut known, remote("cloud"));
         keep_known(&mut known, remote("cloud-1"));
+        keep_known(&mut known, remote("org-cloud-1"));
         assert_eq!(known.len(), 1);
         assert!(known["cloud"].ready);
     }
@@ -9529,6 +9817,125 @@ mod tests {
     }
 
     #[test]
+    fn local_chats_pass_large_and_non_image_paths_directly_but_upload_remote_and_ephemeral() {
+        let root = std::env::temp_dir().join(format!("zeron-zgx-local-att-{}", std::process::id()));
+        let workspace = root.join("repo");
+        let outside = root.join("downloads");
+        std::fs::create_dir_all(&workspace).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+
+        let big_log = outside.join("huge.log");
+        let f = std::fs::File::create(&big_log).unwrap();
+        f.set_len(MAX_ATTACHMENT_BYTES + 1024).unwrap();
+        drop(f);
+
+        let small_csv = outside.join("data.csv");
+        std::fs::write(&small_csv, b"a,b\n1,2\n").unwrap();
+
+        let small_img = outside.join("shot.png");
+        std::fs::write(&small_img, b"\x89PNG\r\n\x1a\n").unwrap();
+
+        let repo_img = workspace.join("logo.png");
+        std::fs::write(&repo_img, b"\x89PNG\r\n\x1a\n").unwrap();
+
+        let huge_img = outside.join("render.png");
+        let f = std::fs::File::create(&huge_img).unwrap();
+        f.set_len(MAX_IMAGE_PREVIEW_BYTES + 1).unwrap();
+        drop(f);
+
+        let pasted_img = crate::pasted::folder().join("Pasted image 1.png");
+        let appshot_img = crate::appshots::appshot_dir().join("shot.png");
+        let cwd = workspace.to_str();
+
+        // Local chats: non-images of any size, workspace images, and oversized images pass directly.
+        assert!(use_local_path_directly(big_log.to_str().unwrap(), false, cwd, None));
+        assert!(use_local_path_directly(small_csv.to_str().unwrap(), false, cwd, None));
+        assert!(use_local_path_directly(repo_img.to_str().unwrap(), true, cwd, None));
+        assert!(use_local_path_directly(huge_img.to_str().unwrap(), true, cwd, None));
+
+        // Local chats: small images outside cwd and ephemeral pasted/appshot files still upload.
+        assert!(!use_local_path_directly(small_img.to_str().unwrap(), true, cwd, None));
+        assert!(!use_local_path_directly(pasted_img.to_str().unwrap(), true, cwd, None));
+        assert!(!use_local_path_directly(appshot_img.to_str().unwrap(), true, cwd, None));
+
+        // Remote/Cloud chats: always upload local files.
+        assert!(!use_local_path_directly(big_log.to_str().unwrap(), false, cwd, Some("cloud-1")));
+        assert!(!use_local_path_directly(repo_img.to_str().unwrap(), true, cwd, Some("dev-2")));
+
+        // Oversized local images are not given preview src so ui.image won't read them on UI thread.
+        assert!(previewable_local_image(small_img.to_str().unwrap()));
+        assert!(!previewable_local_image(huge_img.to_str().unwrap()));
+        assert!(previewable_local_image("/nonexistent/remote/photo.png"));
+        let shown = attachments_value(&[
+            small_img.to_string_lossy().into_owned(),
+            huge_img.to_string_lossy().into_owned(),
+        ]);
+        let items = shown.list();
+        assert_eq!(items[0].field("kind"), Some(&Value::from("image")));
+        assert!(items[0].field("src").is_some());
+        assert_eq!(items[1].field("kind"), Some(&Value::from("file")));
+        assert!(items[1].field("src").is_none());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn streaming_upload_reader_chunks_without_intermediate_padding_and_enforces_cap() {
+        let root = std::env::temp_dir().join(format!("zeron-zgx-chunk-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+
+        let payload: Vec<u8> = (0..25).map(|i| i as u8).collect();
+        let file_path = root.join("sample.bin");
+        std::fs::write(&file_path, &payload).unwrap();
+
+        // Chunk size 9 (multiple of 3) yields 9 + 9 + 7 with padding only on the last chunk.
+        let mut file = open_upload_file(file_path.to_str().unwrap(), 100).unwrap();
+        let mut total = 0;
+        let mut joined = String::new();
+        let mut chunks = 0;
+        loop {
+            let chunk = read_upload_chunk(&mut file, &mut total, 100, 9).unwrap();
+            if let Some(data) = chunk.data {
+                if !chunk.eof {
+                    assert!(!data.contains('='), "non-final chunk had padding: {data}");
+                }
+                joined.push_str(&data);
+                chunks += 1;
+            }
+            if chunk.eof {
+                break;
+            }
+        }
+        assert_eq!(chunks, 3);
+        assert_eq!(total, payload.len() as u64);
+        assert_eq!(joined, base64(&payload));
+
+        // Oversized file is rejected upfront before reading.
+        let huge = root.join("huge.bin");
+        let f = std::fs::File::create(&huge).unwrap();
+        f.set_len(MAX_ATTACHMENT_BYTES + 1).unwrap();
+        drop(f);
+        assert_eq!(
+            open_upload_file(huge.to_str().unwrap(), MAX_ATTACHMENT_BYTES).unwrap_err(),
+            "too_large"
+        );
+
+        // Runtime growth beyond max_bytes is rejected mid-stream.
+        let mut file = open_upload_file(file_path.to_str().unwrap(), 100).unwrap();
+        let mut total = 0;
+        assert_eq!(
+            read_upload_chunk(&mut file, &mut total, 10, 9).unwrap().data.is_some(),
+            true
+        );
+        assert_eq!(
+            read_upload_chunk(&mut file, &mut total, 10, 9).err(),
+            Some("too_large")
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn a_visual_part_is_a_block_of_its_own_read_from_its_host() {
         let entry = json!({ "id": "a1", "role": "assistant", "status": "complete", "parts": [
             { "kind": "text", "id": "t1", "text": "Here it is:" },
@@ -9720,7 +10127,9 @@ mod tests {
     fn a_cloud_chats_own_agent_stays_offered_without_an_account() {
         let codex = json!({ "id": "codex", "installed": true, "enabled": false });
         assert!(super::offered(&codex, "cloud-s-chat-1"));
+        assert!(super::offered(&codex, "org-cloud-s-chat-1"));
         assert!(!super::offered(&codex, "cloud"));
+        assert!(!super::offered(&codex, "org-cloud"));
         assert!(!super::offered(&codex, "mac"));
         assert!(!super::offered(&json!({ "id": "mock" }), "cloud-s-chat-1"));
         assert!(!super::offered(&json!({ "id": "claude-code", "installed": false }), "cloud-s-chat-1"));
@@ -9807,25 +10216,96 @@ mod tests {
         assert_eq!(super::order_sum(["a", "b"]), 0xab40_d782_0d40_8076);
     }
 
-    #[test]
-    fn sums_after_live_frames_match_the_engines() {
+    fn transcript_view(host: &zgx_script::ScriptHost) -> std::rc::Rc<super::View> {
         use super::{Open, View, draft_value};
         use std::cell::{Cell, RefCell};
         use std::rc::Rc;
-        use zgx_script::{ScriptHost, Value, testing::TestApp};
-        let fixture: serde_json::Value = serde_json::from_str(include_str!("live_frames_fixture.json")).unwrap();
-        let app = TestApp::new(|runtime| ScriptHost::inline(runtime, "app", "return ui.text { \"x\" }"));
-        let view = Rc::new(View {
-            session: app.host.shared("t.session", Value::Nil),
-            messages: app.host.shared("t.messages", Value::List(Rc::from([]))),
-            subagents: app.host.shared("t.subagents", Value::List(Rc::from([]))),
-            draft: app.host.shared("t.draft", draft_value("", "")),
+        use zgx_script::Value;
+        Rc::new(View {
+            session: host.shared("t.session", Value::Nil),
+            messages: host.shared("t.messages", Value::List(Rc::from([]))),
+            subagents: host.shared("t.subagents", Value::List(Rc::from([]))),
+            draft: host.shared("t.draft", draft_value("", "")),
             rpc: RefCell::default(),
             open: RefCell::new(Some(Open { id: "c".into(), ..Open::default() })),
             pending: RefCell::default(),
             generation: Cell::new(0),
             snapshot: Cell::new(false),
-        });
+        })
+    }
+
+    #[test]
+    fn teammate_messages_during_a_reply_keep_streaming_the_original_draft() {
+        use serde_json::json;
+        use zgx_script::{ScriptHost, Value, testing::TestApp};
+        let app = TestApp::new(|runtime| ScriptHost::inline(runtime, "app", "return ui.text { \"x\" }"));
+        let view = transcript_view(&app.host);
+        let draft = || view.draft.signal().with_untracked(Clone::clone);
+        let reply = json!({ "id": "a", "role": "assistant", "status": "streaming",
+            "parts": [{ "kind": "text", "id": "t", "text": "Hel" }] });
+        view.heard_frame(json!({ "reset": [reply] }));
+        assert_eq!(text_of(&draft(), "text"), "Hel");
+        for (id, after) in [("h1", "a"), ("h2", "h1")] {
+            view.heard_frame(json!({ "upsert": [{ "after": after, "entry": {
+                "id": id, "role": "user", "humanOnly": true, "status": "complete",
+                "parts": [{ "kind": "text", "id": "t", "text": "@teammate hi" }]
+            }}] }));
+        }
+        view.heard_frame(json!({ "append": [{ "entry": "a", "part": "t", "text": "lo", "len": 5 }], "count": 3 }));
+        assert_eq!(text_of(&draft(), "id"), "a");
+        assert_eq!(text_of(&draft(), "text"), "Hello");
+        let mut done = reply;
+        done["status"] = json!("complete");
+        done["parts"][0]["text"] = json!("Hello");
+        view.heard_frame(json!({ "upsert": [{ "after": null, "entry": done }], "count": 3 }));
+        assert_eq!(text_of(&draft(), "id"), "");
+        let Value::List(rows) = view.messages.signal().with_untracked(Clone::clone) else { panic!() };
+        assert_eq!(rows.iter().map(|r| text_of(r, "id")).collect::<Vec<_>>(), ["a", "h1", "h2"]);
+        assert_eq!(view.generation.get(), 0);
+    }
+
+    #[test]
+    fn teammate_messages_during_startup_leave_the_waiting_indicator_on_the_prompt() {
+        use serde_json::json;
+        use zgx_script::{ScriptHost, Value, testing::TestApp};
+        let app = TestApp::new(|runtime| ScriptHost::inline(runtime, "app", "return ui.text { \"x\" }"));
+        let view = transcript_view(&app.host);
+        view.heard_frame(json!({ "reset": [
+            { "id": "prompt", "role": "user", "createdAt": super::now_seconds() * 1000,
+              "parts": [{ "kind": "text", "id": "t", "text": "Please check" }] },
+            { "id": "team", "role": "user", "humanOnly": true,
+              "parts": [{ "kind": "text", "id": "t", "text": "@teammate hi" }] }
+        ] }));
+        let Value::List(rows) = view.messages.signal().with_untracked(Clone::clone) else { panic!() };
+        assert_eq!(text_of(&rows[0], "waiting"), "sending");
+        assert_eq!(rows[1].field("waiting"), None);
+    }
+
+    #[test]
+    fn teammate_messages_during_a_long_discussion_do_not_fold_the_live_reply() {
+        use serde_json::json;
+        use zgx_script::{ScriptHost, testing::TestApp};
+        let app = TestApp::new(|runtime| ScriptHost::inline(runtime, "app", "return ui.text { \"x\" }"));
+        let view = transcript_view(&app.host);
+        let mut entries = vec![json!({ "id": "reply", "role": "assistant", "status": "streaming",
+            "parts": [{ "kind": "text", "id": "t", "text": "First" }] })];
+        entries.extend((0..super::WHOLE_TAIL).map(|i| json!({
+            "id": format!("note-{i}"), "role": "user", "humanOnly": true,
+            "parts": [{ "kind": "text", "id": "t", "text": "Team discussion" }]
+        })));
+        view.heard_frame(json!({ "reset": entries }));
+        view.heard_frame(json!({ "append": [{ "entry": "reply", "part": "t", "text": " part", "len": 10 }] }));
+        let draft = view.draft.signal().with_untracked(Clone::clone);
+        assert_eq!(text_of(&draft, "text"), "First part");
+        assert_eq!(view.generation.get(), 0);
+    }
+
+    #[test]
+    fn sums_after_live_frames_match_the_engines() {
+        use zgx_script::{ScriptHost, testing::TestApp};
+        let fixture: serde_json::Value = serde_json::from_str(include_str!("live_frames_fixture.json")).unwrap();
+        let app = TestApp::new(|runtime| ScriptHost::inline(runtime, "app", "return ui.text { \"x\" }"));
+        let view = transcript_view(&app.host);
         for (n, step) in fixture["steps"].as_array().unwrap().iter().enumerate() {
             view.heard_frame(step["frame"].clone());
             let open = view.open.borrow();
@@ -10042,6 +10522,7 @@ mod tests {
                 at: None,
                 held: false,
                 row: false,
+                human_only: false,
                 transfers: Vec::new(),
             }],
         );
@@ -10056,6 +10537,69 @@ mod tests {
         view.heard_frame(json!({ "reset": [reply("a0"), prompt("u1")], "historyPending": true, "count": 2 }));
         assert_eq!(ids(), ["u0", "a0", "u1"], "once, the engine's copy");
         assert!(view.pending.borrow().get("c").is_none(), "the copy pending here is let go");
+    }
+
+    #[test]
+    fn human_only_messages_never_stick_in_sending() {
+        use super::{Entry, Open, Pending, View, draft_value, now_seconds};
+        use serde_json::json;
+        use std::cell::{Cell, RefCell};
+        use std::rc::Rc;
+        use zgx_script::{ScriptHost, Value, testing::TestApp};
+        let app = TestApp::new(|runtime| ScriptHost::inline(runtime, "app", "return ui.text { \"x\" }"));
+        let pending_sending = Pending {
+            id: "h-pending".into(),
+            words: "@harrison how are you?".into(),
+            paths: Vec::new(),
+            waiting: "sending",
+            retry: None,
+            at: None,
+            held: false,
+            row: false,
+            human_only: true,
+            transfers: Vec::new(),
+        };
+        assert_eq!(pending_sending.value().field("waiting"), Some(&Value::Nil));
+        let pending_failed = Pending {
+            waiting: "failed",
+            ..pending_sending
+        };
+        assert_eq!(pending_failed.value().field("waiting"), Some(&Value::from("failed")));
+
+        let settled_human = json!({
+            "id": "h1",
+            "role": "user",
+            "humanOnly": true,
+            "authorUserId": "u-alice",
+            "authorName": "Alice",
+            "parts": [{ "id": "t0", "kind": "text", "text": "@harrison how are you?" }],
+            "createdAt": now_seconds() * 1000,
+        });
+        let view = Rc::new(View {
+            session: app.host.shared("t.session", Value::Nil),
+            messages: app.host.shared("t.messages", Value::List(Rc::from([]))),
+            subagents: app.host.shared("t.subagents", Value::List(Rc::from([]))),
+            draft: app.host.shared("t.draft", draft_value("", "")),
+            rpc: RefCell::default(),
+            open: RefCell::new(Some(Open {
+                id: "c".into(),
+                entries: vec![Entry::new(settled_human)],
+                heard: true,
+                has_whole: true,
+                ..Open::default()
+            })),
+            pending: RefCell::default(),
+            generation: Cell::new(0),
+            snapshot: Cell::new(false),
+        });
+        view.publish_messages();
+        let rows = match view.messages.signal().with_untracked(Clone::clone) {
+            Value::List(rows) => rows,
+            other => panic!("rows: {other:?}"),
+        };
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].field("human_only"), Some(&Value::Bool(true)));
+        assert_eq!(rows[0].field("waiting"), None);
     }
 
     #[test]
@@ -10298,5 +10842,63 @@ mod approval_parts_tests {
         );
         let words = "Grok wants to modify a.rs. Allow it?";
         assert_eq!(approval_parts(words, None), (None, Some(words.to_owned())));
+    }
+}
+
+#[cfg(test)]
+mod author_attribution_tests {
+    use super::{Value, message, text};
+    use serde_json::json;
+
+    #[test]
+    fn user_message_serializes_author_attribution_for_coauthored_and_legacy_entries() {
+        let legacy = json!({
+            "id": "u_legacy",
+            "role": "user",
+            "createdAt": 1760000000000_i64,
+            "parts": [{ "id": "p1", "kind": "text", "text": "Hello" }]
+        });
+        let legacy_val = message(&legacy, None).expect("legacy user message");
+        assert_eq!(legacy_val.field("author_user_id"), Some(&Value::Nil));
+        assert_eq!(legacy_val.field("author_name"), Some(&Value::Nil));
+
+        let empty_author = json!({
+            "id": "u_empty",
+            "role": "user",
+            "createdAt": 1760000000000_i64,
+            "authorUserId": "",
+            "authorName": "   ",
+            "parts": [{ "id": "p1", "kind": "text", "text": "Empty" }]
+        });
+        let empty_val = message(&empty_author, None).expect("empty author user message");
+        assert_eq!(empty_val.field("author_user_id"), Some(&Value::Nil));
+        assert_eq!(empty_val.field("author_name"), Some(&Value::Nil));
+
+        let coauthored = json!({
+            "id": "u_co",
+            "role": "user",
+            "createdAt": 1760000001000_i64,
+            "authorUserId": "user_grace",
+            "authorName": "Grace Hopper",
+            "parts": [{ "id": "p1", "kind": "text", "text": "Check the auth guard" }]
+        });
+        let co_val = message(&coauthored, None).expect("coauthored user message");
+        assert_eq!(co_val.field("author_user_id").map(text).as_deref(), Some("user_grace"));
+        assert_eq!(co_val.field("author_name").map(text).as_deref(), Some("Grace Hopper"));
+        assert_eq!(co_val.field("human_only"), Some(&Value::Bool(false)));
+        assert_eq!(legacy_val.field("human_only"), Some(&Value::Bool(false)));
+
+        let human_only = json!({
+            "id": "u_human",
+            "role": "user",
+            "createdAt": 1760000002000_i64,
+            "authorUserId": "user_grace",
+            "authorName": "Grace Hopper",
+            "humanOnly": true,
+            "parts": [{ "id": "p1", "kind": "text", "text": "@ada check this" }]
+        });
+        let human_val = message(&human_only, None).expect("human_only user message");
+        assert_eq!(human_val.field("human_only"), Some(&Value::Bool(true)));
+        assert_eq!(human_val.field("author_name").map(text).as_deref(), Some("Grace Hopper"));
     }
 }

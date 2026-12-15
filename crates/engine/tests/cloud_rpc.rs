@@ -899,7 +899,7 @@ async fn cloud_agent_settings_are_the_accounts_and_answered_here() {
     assert!(refused.to_string().contains("can't change that on Cloud"), "{refused}");
 
     for caller in [
-        zeron_rpc::Caller::Peer { device: None },
+        zeron_rpc::Caller::Peer { device: None, grant: None },
         zeron_rpc::Caller::Agent { chat: None },
     ] {
         let service = core.rpc_service();
@@ -1251,6 +1251,8 @@ async fn a_message_that_waited_days_for_its_machine_goes_once_when_woken() {
                 expires_at: Some(issued_at + DAY),
                 status: SessionCommandStatus::Pending,
                 resolution: None,
+                author_user_id: None,
+                verified_by_edge: None,
             })
             .unwrap();
     }

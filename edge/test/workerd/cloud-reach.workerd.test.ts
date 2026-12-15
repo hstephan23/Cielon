@@ -265,6 +265,35 @@ describe("isolated", () => {
 });
 
 describe("switching", () => {
+  it("isolates only on Driver promotion and prevents re-enabling devices until demotion", async () => {
+    const { u, user, main, laptop, laptopChat, runner, host } = await world();
+    const path = `/org/${u.orgId}/shares/${main.chatId}`;
+    const share = (orgRole: string) => call("PUT", path, user, {
+      orgRole, hostDeviceId: main.deviceId, hostKind: "personal_cloud"
+    });
+    expect((await share("viewer")).status).toBe(200);
+    const mismatched = await call("PUT", path, user, {
+      orgRole: "driver", hostDeviceId: "cloud-wrong-host", hostKind: "personal_cloud"
+    });
+    expect(mismatched.status).toBe(409);
+    expect((await setReach(u, user, main.chatId, "devices")).status).toBe(200);
+    const device = await open(`/device/${laptop}/ws?role=client`, runner);
+    const chat = await open(`/chat2/${laptopChat}/ws?device=${main.deviceId}`, runner);
+    const scoped = `/org/${u.orgId}/device/${laptop}/ws`;
+    const scopedHost = await open(scoped + "?role=host", user);
+    const scopedPeer = await open(scoped + "?role=client", runner);
+    expect((await share("driver")).status).toBe(200);
+    await expect.poll(() => scopedPeer.closed).toEqual([4403]);
+    scopedHost.socket.close();
+    await expect.poll(() => device.closed).toEqual([4403]);
+    await expect.poll(() => chat.closed).toEqual([4403]);
+    expect((await call("GET", `/device/${laptop}/ws?role=client`, runner, undefined, ws)).status).toBe(403);
+    expect((await setReach(u, user, main.chatId, "devices")).status).toBe(409);
+    expect((await share("viewer")).status).toBe(200);
+    expect((await setReach(u, user, main.chatId, "devices")).status).toBe(200);
+    host.close();
+  });
+
   it("isolating closes the machine out of every chat and device it reached, at once", async () => {
     const { u, user, main, laptop, laptopChat, runner, host } = await world();
     const chat = await open(`/chat2/${laptopChat}/ws?device=${main.deviceId}`, runner);

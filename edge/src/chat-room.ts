@@ -1,6 +1,7 @@
 import { createBlobStore, type BlobStore } from "./blobs";
+import { textDecoder, textEncoder } from "./blobs";
 import { readCapped } from "./read-capped";
-import { isPurged, PURGE_PATH, purgedResponse, wipeRoom } from "./room-purge";
+import { deleteOwnedSharedPrefix, isPurged, PURGE_PATH, purgedResponse, wipeRoom } from "./room-purge";
 import {
   appendRow,
   CHECKPOINT_BLOB,
@@ -23,7 +24,31 @@ import {
   decodeVersion, drainQueueIntoRows, enqueueRow, ensureRelayQueue, hasRelayQueue, markDelivered,
   markDeliveredByOthers, queueHolds, queueLength, queueRows, versionIncludes
 } from "./chat-relay";
-import { AUTH_ORG_HEADER, AUTH_USER_HEADER, type Env } from "./env";
+import { AUTH_ORG_HEADER, AUTH_USER_HEADER, ORG_FEATURES_HEADER, type Env } from "./env";
+import { callOrgRoom } from "./org-room";
+import {
+  featureDisabledResponse,
+  intersectOrgFeatures,
+  orgFeatures,
+  parseOrgFeaturesHeader,
+  type OrgFeatures
+} from "./org-features";
+import {
+  isHostKind,
+  isOrgShareRole,
+  isPresenceState,
+  isShareMemberRole,
+  type AclSyncPayload,
+  type CommandAuthorRecord,
+  type HostKind,
+  type OrgShareRole,
+  type PresenceMember,
+  type PresenceState,
+  type ResolvedChatAccess,
+  type SessionComment,
+  type ShareMemberRole,
+  type ShareRole
+} from "./share-types";
 import { RUNNER_DROP_PATH, admittedRunner, applyDrop, parseDrop, revoked, runnerDroppedKey, type RunnerDrop } from "./runner-revocation";
 import {
   ensureChatWakes, finishChatWake, MAX_WAKE_ATTEMPTS, PERMANENT_WAKE_REJECTIONS,
@@ -33,6 +58,11 @@ import {
 const DAY_MS = 24 * 60 * 60 * 1000;
 const MAX_FRAME_BYTES = MAX_ROW_BYTES + 8192;
 const MAX_SIDECAR_BYTES = 4 * 1024 * 1024;
+const MAX_COMMENT_BYTES = 16 * 1024;
+const MAX_COMMENT_MENTIONS = 100;
+const COMMENT_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+const USER_ID_RE = /^[A-Za-z0-9_.:-]{1,128}$/;
+const COMMAND_ID_RE = /^[A-Za-z0-9_.:-]{1,128}$/;
 export const MAX_CHECKPOINT_BYTES = 32 * 1024 * 1024;
 export const MAX_CHECKPOINT_PART_BYTES = 8 * 1024 * 1024;
 export const MAX_STAGED_CHECKPOINT_BYTES = 256 * 1024 * 1024;
@@ -52,6 +82,49 @@ const RELAY_DIRTY = "relayDirty";
 const STAGED_UPLOADS_META = "stagedUploads";
 const STAGED_UPLOAD_TTL_MS = 15 * 60_000;
 const MAX_STAGED_UPLOADS = 8;
+const ACL_STATE_META = "aclState";
+const COMMENT_REV_SEQ_META = "commentRevSeq";
+
+interface CachedAclState {
+  orgId: string;
+  rootChatId: string;
+  ownerUserId: string;
+  hostKind: HostKind;
+  orgRole: OrgShareRole;
+  frozen: boolean;
+  aclVersion: number;
+  deleted: boolean;
+  revokedUserIds?: string[];
+}
+
+interface CallerAccess {
+  role: ShareRole;
+  frozen: boolean;
+  isShared: boolean;
+  orgId?: string;
+  ownerUserId: string;
+}
+
+interface CommentRow {
+  seq: number;
+  rev_seq: number;
+  id: string;
+  chat_id: string;
+  author_user_id: string;
+  body: string;
+  reply_to_message_id: string | null;
+  mentions_json: string;
+  created_at: number;
+  edited_at: number | null;
+  deleted_at: number | null;
+}
+
+interface CommandAuthorRow {
+  command_id: string;
+  author_user_id: string;
+  role: string;
+  created_at: number;
+}
 
 interface SocketState {
   userId: string;
@@ -62,6 +135,13 @@ interface SocketState {
   relay?: boolean;
   orgId?: string;
   runner?: RunnerDrop;
+  role?: ShareRole;
+  frozen?: boolean;
+  isShared?: boolean;
+  wsFeatureDriving?: boolean;
+  driverAccessChecked?: boolean;
+  presenceState?: PresenceState;
+  presenceAt?: number;
 }
 
 interface PushOutcome {
@@ -81,6 +161,8 @@ export class ChatRoom implements DurableObject {
   private readonly env: Env;
   private readonly blobs: BlobStore;
   private readonly presence = new Map<string, number>();
+  private readonly presenceMembers = new Map<string, PresenceMember>();
+  private readonly presenceAnnounced = new Set<WebSocket>();
   private readonly quotas = new Map<string, QuotaWindow>();
   private readonly unflushedOutcomes = new Map<string, PushOutcome>();
   private flushAt?: number;
@@ -104,6 +186,7 @@ export class ChatRoom implements DurableObject {
     this.env = env;
     ensureChatLog(ctx.storage.sql);
     ensureChatWakes(ctx.storage.sql);
+    ensureChatMultiplayer(ctx.storage.sql);
     this.blobs = createBlobStore(ctx.storage.sql);
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
   }
@@ -119,14 +202,23 @@ export class ChatRoom implements DurableObject {
 
     if (url.pathname === PURGE_PATH && request.method === "POST") {
       if (owner && owner !== userId) return json({ error: "forbidden" }, 403);
+      const chatId = url.searchParams.get("chatId") ?? getMeta(sql, "chatId");
       this.roomGeneration += 1;
       const prefix = `backup/chat2/${this.ctx.id.toString()}`;
       await this.env.BLOBS.delete([`${prefix}/latest.json`, `${prefix}/checkpoint.bin`]);
+      if (chatId && this.env.BLOBS) {
+        const verifiedOwner = owner === userId;
+        await deleteOwnedSharedPrefix(this.env.BLOBS, `attachments/chat/${chatId}/`, userId, verifiedOwner);
+        await deleteOwnedSharedPrefix(this.env.BLOBS, `blob/chat/${chatId}/`, userId, verifiedOwner);
+      }
       await wipeRoom(this.ctx);
       this.relayQueueReady = false;
       this.relayDirtyMarked = false;
       this.staleQueueChecked = false;
       this.unflushedOutcomes.clear();
+      this.presence.clear();
+      this.presenceMembers.clear();
+      this.presenceAnnounced.clear();
       this.flushAt = undefined;
       this.alarmEpoch += 1;
       this.alarmAt = null;
@@ -136,22 +228,22 @@ export class ChatRoom implements DurableObject {
       return json({ ok: true });
     }
 
-    if (url.pathname === "/ws") {
+    if (url.pathname === "/claim-owner" && request.method === "POST") {
+      if (owner && owner !== userId) return json({ error: "forbidden" }, 403);
       if (!owner) setMeta(sql, "owner", userId);
-      else if (owner !== userId) return json({ error: "forbidden" }, 403);
-      const runner = admittedRunner(request);
-      if (runner && revoked(runner, getMeta(sql, runnerDroppedKey(runner.device)))) return json({ error: "forbidden" }, 403);
-      const device = url.searchParams.get("device") ?? "";
-      const chatId = url.searchParams.get("chatId") ?? "";
-      const hint = url.searchParams.get("hostDevice") ?? "";
-      const hostDevice = hint && validWakeRoute(chatId, hint) ? hint : "";
-      const pair = new WebSocketPair();
-      this.ctx.acceptWebSocket(pair[1]);
-      const state: SocketState = { userId, device, chatId, hostDevice, ...(runner ? { runner } : {}) };
-      const orgId = request.headers.get(AUTH_ORG_HEADER);
-      if (orgId) state.orgId = orgId;
-      pair[1].serializeAttachment(state);
-      return new Response(null, { status: 101, webSocket: pair[0] });
+      return new Response(null, { status: 204 });
+    }
+
+    if (url.pathname === "/acl-owner" && request.method === "GET") {
+      return json({ owner: owner ?? null });
+    }
+
+    if (url.pathname === "/acl-sync" && request.method === "POST") {
+      return this.handleAclSync(request);
+    }
+
+    if (url.pathname === "/transfer-owner" && request.method === "POST") {
+      return this.handleTransferOwner(request);
     }
 
     if (url.pathname === RUNNER_DROP_PATH && request.method === "POST") {
@@ -167,12 +259,86 @@ export class ChatRoom implements DurableObject {
       return json({ closed });
     }
 
+    const requestChatId = url.searchParams.get("chatId") ?? getMeta(sql, "chatId") ?? "";
+    const resolved = await this.resolveCallerAccess(
+      userId,
+      request.headers.get(AUTH_ORG_HEADER) ?? undefined,
+      requestChatId,
+      url.pathname === "/ws"
+    );
+    if (resolved.denied) return resolved.denied;
+    const access = resolved.access;
+    if (requestChatId && !getMeta(sql, "chatId")) setMeta(sql, "chatId", requestChatId);
+    const features = this.effectiveFeatures(request, access.orgId, userId);
+    const driverFeatureBlocked = access.role === "driver" && !features.driving;
+
+    if (url.pathname === "/ws") {
+      if (driverFeatureBlocked) return featureDisabledResponse("driving");
+      const runner = admittedRunner(request);
+      if (runner && revoked(runner, getMeta(sql, runnerDroppedKey(runner.device)))) return json({ error: "forbidden" }, 403);
+      const device = url.searchParams.get("device") ?? "";
+      const chatId = requestChatId;
+      const hint = url.searchParams.get("hostDevice") ?? "";
+      const hostDevice = hint && validWakeRoute(chatId, hint) ? hint : "";
+      const pair = new WebSocketPair();
+      this.ctx.acceptWebSocket(pair[1]);
+      const state: SocketState = {
+        userId,
+        device,
+        chatId,
+        hostDevice,
+        role: access.role,
+        frozen: access.frozen,
+        isShared: access.isShared,
+        wsFeatureDriving: features.driving,
+        driverAccessChecked: true,
+        ...(runner ? { runner } : {}),
+        ...(access.orgId ? { orgId: access.orgId } : {})
+      };
+      pair[1].serializeAttachment(state);
+      return new Response(null, { status: 101, webSocket: pair[0] });
+    }
+
+    if (url.pathname === "/comments") {
+      if (request.method === "GET") return this.handleGetCommentsHttp(url);
+      if (request.method === "POST") return this.handlePostCommentHttp(request, access, requestChatId);
+    }
+
+    const commentMatch = url.pathname.match(/^\/comments\/([A-Za-z0-9_-]{1,128})$/);
+    if (commentMatch) {
+      const commentId = commentMatch[1]!;
+      if (request.method === "PATCH") return this.handlePatchCommentHttp(request, commentId, access);
+      if (request.method === "DELETE") return this.handleDeleteCommentHttp(request, commentId, access);
+    }
+
+    if (url.pathname === "/command-authors" && request.method === "POST") {
+      if (driverFeatureBlocked) return featureDisabledResponse("driving");
+      return this.handlePostCommandAuthorHttp(request, access);
+    }
+
+    if (url.pathname === "/mentions" && request.method === "POST") {
+      return this.handlePostMentionsHttp(request, access, requestChatId);
+    }
+
+    const commandAuthorMatch = url.pathname.match(/^\/command-authors\/([^/]+)$/);
+    if (commandAuthorMatch && request.method === "GET") {
+      let commandId: string;
+      try {
+        commandId = decodeURIComponent(commandAuthorMatch[1]!);
+      } catch {
+        return json({ error: "not_found" }, 404);
+      }
+      return this.handleGetCommandAuthorHttp(commandId);
+    }
+
+    const readOnly = this.isAccessReadOnly(access);
+
     if (
       (url.pathname === "/checkpoint" || url.pathname === "/checkpoint-upload-commit")
       && request.method === "POST"
     ) {
-      if (!owner) setMeta(sql, "owner", userId);
-      else if (owner !== userId) return json({ error: "forbidden" }, 403);
+      if (driverFeatureBlocked) return featureDisabledResponse("driving");
+      if (readOnly) return json({ error: "forbidden", message: "Read-only session access." }, 403);
       const seqCovered = Number(url.searchParams.get("seqCovered") ?? "");
       if (!Number.isInteger(seqCovered) || seqCovered < 0) {
         return json({ error: "bad_seq_covered" }, 400);
@@ -231,13 +397,12 @@ export class ChatRoom implements DurableObject {
       return json({ ok: true, seqFloor: outcome.seqFloor, pruned: outcome.pruned });
     }
 
-    if (!owner) setMeta(sql, "owner", userId);
-    else if (owner !== userId) return json({ error: "forbidden" }, 403);
-
     if (
       (url.pathname === "/checkpoint-part" || url.pathname === "/checkpoint-upload-part")
       && request.method === "POST"
     ) {
+      if (driverFeatureBlocked) return featureDisabledResponse("driving");
+      if (readOnly) return json({ error: "forbidden", message: "Read-only session access." }, 403);
       const offset = Number(url.searchParams.get("offset") ?? "");
       if (!Number.isSafeInteger(offset) || offset < 0) return json({ error: "bad_offset" }, 400);
       const uploadParam = url.searchParams.get("upload");
@@ -321,10 +486,10 @@ export class ChatRoom implements DurableObject {
       const device = url.searchParams.get("device") ?? "";
       const exclude =
         url.searchParams.get("excludeOwn") === "1" && device !== "" ? device : undefined;
-      if (url.searchParams.get("relay") !== "1" || url.searchParams.get("fallback") === "1") {
+      if (readOnly || url.searchParams.get("relay") !== "1" || url.searchParams.get("fallback") === "1") {
         this.noteLegacyRead(device);
         const orgId = request.headers.get(AUTH_ORG_HEADER);
-        if (orgId && this.relayEnabled() && this.relayDirty()) {
+        if (!readOnly && orgId && this.relayEnabled() && this.relayDirty()) {
           this.wakeAbsentHost({ userId, device, chatId: url.searchParams.get("chatId") ?? "", orgId });
         }
       } else {
@@ -332,6 +497,9 @@ export class ChatRoom implements DurableObject {
       }
       const stats = logStats(sql);
       const frontier = this.blobs.get(FRONTIER_BLOB) ?? new Uint8Array(0);
+      const includeRole = Boolean(
+        access.isShared || access.orgId || access.role !== "owner" || access.frozen
+      );
       const frames: Uint8Array[] = [
         encodeFrame(
           FRAME.state,
@@ -341,7 +509,8 @@ export class ChatRoom implements DurableObject {
             checkpointSeq: stats.checkpointSeq,
             checkpointSize: stats.checkpointSize,
             rowCount: stats.rowCount,
-            rowBytes: stats.rowBytes
+            rowBytes: stats.rowBytes,
+            ...(includeRole ? { role: access.role, frozen: access.frozen } : {})
           },
           frontier
         )
@@ -380,6 +549,8 @@ export class ChatRoom implements DurableObject {
     }
 
     if (url.pathname === "/rows" && request.method === "POST") {
+      if (driverFeatureBlocked) return featureDisabledResponse("driving");
+      if (readOnly) return json({ error: "forbidden", message: "Read-only session access." }, 403);
       const device = url.searchParams.get("device") ?? "";
       const batchId = url.searchParams.get("batchId") ?? "";
       const chatId = url.searchParams.get("chatId") ?? "";
@@ -399,7 +570,15 @@ export class ChatRoom implements DurableObject {
         this.recordPush(device, false);
         return json({ error: "quota" }, 429);
       }
-      const outcome = await this.acceptRow(device, batchId, payload, userId, chatId, hostDevice);
+      const outcome = await this.acceptRow(
+        device,
+        batchId,
+        payload,
+        userId,
+        chatId,
+        hostDevice,
+        access.orgId ?? request.headers.get(AUTH_ORG_HEADER) ?? null
+      );
       if (!outcome.ok) {
         this.recordPush(device, false);
         return json({ error: outcome.error }, outcome.error === "too_large" ? 413 : 400);
@@ -416,6 +595,8 @@ export class ChatRoom implements DurableObject {
     }
 
     if ((url.pathname === "/tail" || url.pathname === "/diff") && request.method === "PUT") {
+      if (driverFeatureBlocked) return featureDisabledResponse("driving");
+      if (readOnly) return json({ error: "forbidden", message: "Read-only session access." }, 403);
       const name = url.pathname === "/tail" ? "sidecar-tail" : "sidecar-diff";
       const body = new Uint8Array(await request.arrayBuffer());
       if (body.byteLength > MAX_SIDECAR_BYTES) return json({ error: "too_large" }, 413);
@@ -437,7 +618,7 @@ export class ChatRoom implements DurableObject {
     }
 
     if (url.pathname === "/stats" && request.method === "GET") {
-      this.sweepPresence();
+      const livePresence = this.collectLivePresence();
       return json({
         ...logStats(sql),
         ...(this.relayEnabled()
@@ -445,12 +626,19 @@ export class ChatRoom implements DurableObject {
           : {}),
         connectedSockets: this.ctx.getWebSockets().length,
         presence: Object.fromEntries(this.presence),
+        ...(livePresence.length > 0 ? { presenceMembers: livePresence } : {}),
         pushOutcomes: this.mergedOutcomes(),
         lastBackupSeq: Number(getMeta(sql, "backupSeq") ?? "0")
       });
     }
 
     if (url.pathname === "/reset" && request.method === "POST") {
+      if (readOnly || access.role !== "owner") {
+        return json({ error: "forbidden", message: "Only the session owner can reset." }, 403);
+      }
+      const savedAcl = getMeta(sql, ACL_STATE_META);
+      const savedOwner = getMeta(sql, "owner");
+      const savedChatId = getMeta(sql, "chatId");
       this.ctx.storage.transactionSync(() => {
         const prevCheckpointSeq =
           this.blobs.size(CHECKPOINT_BLOB) !== undefined ? getMeta(sql, "checkpointSeq") : undefined;
@@ -465,11 +653,19 @@ export class ChatRoom implements DurableObject {
         sql.exec("DELETE FROM chat_wake");
         sql.exec("DROP TABLE IF EXISTS relay_queue");
         if (nextResetSeq !== undefined) setMeta(sql, "resetCheckpointSeq", nextResetSeq);
+        if (savedAcl !== undefined) {
+          setMeta(sql, ACL_STATE_META, savedAcl);
+          if (savedOwner !== undefined) setMeta(sql, "owner", savedOwner);
+          if (savedChatId !== undefined) setMeta(sql, "chatId", savedChatId);
+        }
       });
       this.relayQueueReady = false;
       this.relayDirtyMarked = false;
       this.staleQueueChecked = false;
       this.unflushedOutcomes.clear();
+      this.presence.clear();
+      this.presenceMembers.clear();
+      this.presenceAnnounced.clear();
       this.flushAt = undefined;
       this.roomGeneration += 1;
       this.backupDueAt = null;
@@ -510,6 +706,44 @@ export class ChatRoom implements DurableObject {
     }
     const frame = decodeFrame(new Uint8Array(message));
     const state = ws.deserializeAttachment() as SocketState;
+    const readOnly = this.isSocketReadOnly(state);
+    const driverFeatureBlocked =
+      state.role === "driver" && !this.isDrivingEnabledForSocket(state);
+    if (
+      frame &&
+      driverFeatureBlocked &&
+      (frame.type === FRAME.push ||
+        frame.type === FRAME.driverCmd ||
+        frame.type === FRAME.enqueue ||
+        RELAY_FRAME_TYPES.has(frame.type))
+    ) {
+      const batchId = typeof frame.header.batchId === "string" ? frame.header.batchId : undefined;
+      send(ws, FRAME.error, {
+        code: "feature_disabled",
+        feature: "driving",
+        message: "Driving is disabled by feature flag.",
+        ...(batchId ? { batchId } : {})
+      });
+      return;
+    }
+    if (
+      frame &&
+      readOnly &&
+      (frame.type === FRAME.push || frame.type === FRAME.driverCmd || RELAY_FRAME_TYPES.has(frame.type))
+    ) {
+      const batchId = typeof frame.header.batchId === "string" ? frame.header.batchId : undefined;
+      send(ws, FRAME.error, {
+        code:
+          frame.type === FRAME.driverCmd
+            ? state.frozen
+              ? "session_frozen"
+              : "forbidden"
+            : "read_only",
+        message: state.frozen ? "Session is frozen (read-only)." : "Viewers have read-only access.",
+        ...(batchId ? { batchId } : {})
+      });
+      return;
+    }
     if (frame && state.relay && !this.relayEnabled()) {
       ws.close(1012, "relay layer off");
       return;
@@ -534,6 +768,15 @@ export class ChatRoom implements DurableObject {
       case FRAME.probe:
         send(ws, FRAME.probeOk, { headSeq: headSeq(this.ctx.storage.sql) });
         return;
+      case FRAME.commentPost:
+        await this.handleCommentPostWs(ws, state, frame.header, frame.payload);
+        return;
+      case FRAME.commentsSync:
+        this.handleCommentsSyncWs(ws, state, frame.header);
+        return;
+      case FRAME.driverCmd:
+        await this.handleDriverCmdWs(ws, state, frame.header, frame.payload);
+        return;
       case FRAME.relay:
       case FRAME.announce:
       case FRAME.syncReq:
@@ -546,6 +789,9 @@ export class ChatRoom implements DurableObject {
       case FRAME.queueReq:
         this.handleQueueReq(ws, state);
         return;
+      case FRAME.queueDone:
+        send(ws, FRAME.error, { code: "bad_frame", message: `unexpected type ${frame.type}` });
+        return;
       case FRAME.delivered:
         await this.handleDelivered(state, frame.header);
         return;
@@ -554,10 +800,41 @@ export class ChatRoom implements DurableObject {
     }
   }
 
-  async webSocketClose(): Promise<void> {
+  async webSocketClose(ws: WebSocket): Promise<void> {
+    const state = ws.deserializeAttachment() as SocketState | null;
+    const announcedInMemory = this.presenceAnnounced.delete(ws);
+    const hasPersistedPresence = Boolean(state?.presenceState && state.presenceState !== "left");
+    if (!announcedInMemory && !hasPersistedPresence) return;
+    if (state) {
+      delete state.presenceState;
+      delete state.presenceAt;
+      try {
+        ws.serializeAttachment(state);
+      } catch {
+      }
+    }
+    if (state?.ready && state.device) {
+      const key = `${state.userId}:${state.device}`;
+      this.presenceMembers.delete(key);
+      const at = Date.now();
+      const role: ShareRole = state.role ?? "owner";
+      for (const socket of this.ctx.getWebSockets()) {
+        if (socket === ws) continue;
+        const peer = socket.deserializeAttachment() as SocketState | null;
+        if (!peer?.ready) continue;
+        send(socket, FRAME.presence, {
+          userId: state.userId,
+          device: state.device,
+          state: "left",
+          role,
+          at
+        });
+      }
+    }
   }
 
-  async webSocketError(): Promise<void> {
+  async webSocketError(ws: WebSocket): Promise<void> {
+    await this.webSocketClose(ws);
   }
 
   private handleHello(ws: WebSocket, state: SocketState, header: Record<string, unknown>): void {
@@ -565,22 +842,31 @@ export class ChatRoom implements DurableObject {
       state.device = header.device;
     }
     state.ready = true;
+    const readOnly = this.isSocketReadOnly(state);
     const layer = this.relayEnabled();
-    state.relay = layer && header.relay === 1;
+    state.relay = !readOnly && layer && header.relay === 1;
     if (!state.relay) delete state.relay;
     ws.serializeAttachment(state);
     if (state.relay && header.relaying === 1) this.markRelayDirty();
+    // A viewer can only consume checkpoints and stored rows. Tell the host
+    // to publish those even when the viewer's client advertised relay support.
     if (layer && !state.relay) {
       this.drainQueueForLegacy();
       this.signalLegacyPeer(state.device);
     } else if (!layer) {
       this.drainStaleQueue();
     }
-    if (!state.relay) this.drainForLegacyHost(state);
-    if (layer && (header.gen === 3 || this.relayDirty())) this.wakeAbsentHost(state);
+    if (!readOnly && !state.relay) this.drainForLegacyHost(state);
+    if (!readOnly && layer && (header.gen === 3 || this.relayDirty())) this.wakeAbsentHost(state);
     const sql = this.ctx.storage.sql;
     const stats = logStats(sql);
     const frontier = this.blobs.get(FRONTIER_BLOB) ?? new Uint8Array(0);
+    const includeRole = Boolean(
+      state.isShared ||
+        state.orgId ||
+        (state.role && state.role !== "owner") ||
+        state.frozen
+    );
     send(
       ws,
       FRAME.state,
@@ -591,6 +877,7 @@ export class ChatRoom implements DurableObject {
         checkpointSize: stats.checkpointSize,
         rowCount: stats.rowCount,
         rowBytes: stats.rowBytes,
+        ...(includeRole ? { role: state.role ?? "owner", frozen: Boolean(state.frozen) } : {}),
         ...(state.relay
           ? {
               relay: 1,
@@ -601,6 +888,16 @@ export class ChatRoom implements DurableObject {
       },
       frontier
     );
+    const livePeers = this.collectLivePresence(ws);
+    for (const member of livePeers) {
+      send(ws, FRAME.presence, {
+        userId: member.userId,
+        device: member.deviceId,
+        state: member.state,
+        role: member.role,
+        at: member.updatedAt
+      });
+    }
   }
 
   private relayEnabled(): boolean {
@@ -667,7 +964,11 @@ export class ChatRoom implements DurableObject {
     }
     this.hostWokenAt = now;
     const sql = this.ctx.storage.sql;
-    this.wakeNextAt = this.ctx.storage.transactionSync(() => queueChatWake(sql, chat, host, state.userId, now));
+    const wakeUser = getMeta(sql, "owner") ?? state.userId;
+    const wakeOrgId = state.orgId ?? this.readAclState()?.orgId ?? null;
+    this.wakeNextAt = this.ctx.storage.transactionSync(() =>
+      queueChatWake(sql, chat, host, wakeUser, now, wakeOrgId)
+    );
     const alarm = this.scheduleAlarm();
     this.ctx.waitUntil(alarm ? alarm.then(() => this.flushWake()) : this.flushWake());
   }
@@ -955,7 +1256,9 @@ export class ChatRoom implements DurableObject {
     const tx = this.ctx.storage.transactionSync(() => {
       const result = enqueueRow(sql, state.device, batchId, payload, now);
       if (!result.ok) return { result, wakeAt: undefined as number | undefined };
-      const wakeAt = host && host !== state.device ? queueChatWake(sql, chat, host, state.userId, now) : undefined;
+      const wakeUser = getMeta(sql, "owner") ?? state.userId;
+      const wakeOrgId = state.orgId ?? this.readAclState()?.orgId ?? null;
+      const wakeAt = host && host !== state.device ? queueChatWake(sql, chat, host, wakeUser, now, wakeOrgId) : undefined;
       return { result, wakeAt };
     });
     const outcome = tx.result;
@@ -1069,7 +1372,15 @@ export class ChatRoom implements DurableObject {
       send(ws, FRAME.error, { code: "quota", message: "per-device push quota exceeded", batchId });
       return;
     }
-    const outcome = await this.acceptRow(state.device, batchId, payload, state.userId, state.chatId ?? "", state.hostDevice ?? "");
+    const outcome = await this.acceptRow(
+      state.device,
+      batchId,
+      payload,
+      state.userId,
+      state.chatId ?? "",
+      state.hostDevice ?? "",
+      state.orgId ?? null
+    );
     if (!outcome.ok) {
       this.recordPush(state.device, false);
       send(ws, FRAME.error, {
@@ -1103,15 +1414,100 @@ export class ChatRoom implements DurableObject {
     payload: Uint8Array
   ): void {
     if (!state.ready || state.device === "") return;
-    const at = typeof header.at === "number" ? header.at : Date.now();
+    const now = Date.now();
+    const at = typeof header.at === "number" && Number.isFinite(header.at) ? header.at : now;
+    let rawState: unknown = header.state;
+    if (!isPresenceState(rawState) && payload.byteLength > 0 && payload.byteLength <= 4096) {
+      try {
+        const parsed = JSON.parse(textDecoder.decode(payload)) as unknown;
+        if (isPlainObject(parsed)) rawState = parsed.state;
+      } catch {
+      }
+    }
+    const presenceState: PresenceState = isPresenceState(rawState) ? rawState : "viewing";
+    const effectiveRole: ShareRole = state.role ?? "owner";
+
     this.presence.set(state.device, at);
+    const memberKey = `${state.userId}:${state.device}`;
+    if (presenceState === "left") {
+      this.presenceMembers.delete(memberKey);
+      this.presenceAnnounced.delete(ws);
+      delete state.presenceState;
+      delete state.presenceAt;
+    } else {
+      this.presenceMembers.set(memberKey, {
+        userId: state.userId,
+        deviceId: state.device,
+        state: presenceState,
+        role: effectiveRole,
+        updatedAt: now
+      });
+      this.presenceAnnounced.add(ws);
+      state.presenceState = presenceState;
+      state.presenceAt = now;
+    }
+    ws.serializeAttachment(state);
     this.sweepPresence();
+
+    const broadcastHeader = {
+      userId: state.userId,
+      device: state.device,
+      state: presenceState,
+      role: effectiveRole,
+      at
+    };
     for (const socket of this.ctx.getWebSockets()) {
       if (socket === ws) continue;
       const socketState = socket.deserializeAttachment() as SocketState | null;
       if (!socketState?.ready) continue;
-      send(socket, FRAME.presence, { device: state.device, at }, payload);
+      send(socket, FRAME.presence, broadcastHeader, payload);
     }
+  }
+
+  private collectLivePresence(exclude?: WebSocket): PresenceMember[] {
+    this.sweepPresence();
+    const horizon = Date.now() - PRESENCE_TTL_MS;
+    const excludeState = exclude?.deserializeAttachment() as SocketState | null | undefined;
+    const excludeKey = excludeState?.device ? `${excludeState.userId}:${excludeState.device}` : undefined;
+    const byKey = new Map<string, PresenceMember>();
+
+    for (const [key, member] of this.presenceMembers) {
+      if (member.updatedAt < horizon) continue;
+      if (excludeKey && key === excludeKey) continue;
+      byKey.set(key, member);
+    }
+
+    for (const socket of this.ctx.getWebSockets()) {
+      if (socket === exclude) continue;
+      const peer = socket.deserializeAttachment() as SocketState | null;
+      if (!peer?.ready || !peer.device || !peer.presenceState || peer.presenceState === "left") {
+        continue;
+      }
+      const at = peer.presenceAt;
+      if (typeof at !== "number" || !Number.isFinite(at) || at < horizon) continue;
+      const key = `${peer.userId}:${peer.device}`;
+      const member: PresenceMember = {
+        userId: peer.userId,
+        deviceId: peer.device,
+        state: peer.presenceState,
+        role: peer.role ?? "owner",
+        updatedAt: at
+      };
+      const existing = byKey.get(key);
+      if (!existing || member.updatedAt >= existing.updatedAt) {
+        byKey.set(key, member);
+      }
+      const memExisting = this.presenceMembers.get(key);
+      if (!memExisting || member.updatedAt >= memExisting.updatedAt) {
+        this.presenceMembers.set(key, member);
+        this.presenceAnnounced.add(socket);
+        if (!this.presence.has(peer.device)) {
+          this.presence.set(peer.device, at);
+        }
+      }
+    }
+
+    return [...byKey.values()];
   }
 
   private sweepPresence(): void {
@@ -1119,6 +1515,922 @@ export class ChatRoom implements DurableObject {
     for (const [device, at] of this.presence) {
       if (at < horizon) this.presence.delete(device);
     }
+    for (const [key, member] of this.presenceMembers) {
+      if (member.updatedAt < horizon) this.presenceMembers.delete(key);
+    }
+  }
+
+  private effectiveFeatures(request: Request, orgId: string | undefined, userId: string): OrgFeatures {
+    const targetOrgId = orgId ?? this.readAclState()?.orgId;
+    const doFeatures = orgFeatures(this.env, { userId, orgId: targetOrgId });
+    const headerFeatures = parseOrgFeaturesHeader(request.headers.get(ORG_FEATURES_HEADER));
+    return headerFeatures ? intersectOrgFeatures(doFeatures, headerFeatures) : doFeatures;
+  }
+
+  private isDrivingEnabledForSocket(state: SocketState): boolean {
+    if (state.wsFeatureDriving === false) return false;
+    const targetOrgId = state.orgId ?? this.readAclState()?.orgId;
+    return orgFeatures(this.env, { userId: state.userId, orgId: targetOrgId }).driving;
+  }
+
+  private isAccessReadOnly(access: CallerAccess): boolean {
+    return access.role === "viewer" || access.frozen;
+  }
+
+  private isSocketReadOnly(state: SocketState | null | undefined): boolean {
+    return state?.role === "viewer" || state?.frozen === true ||
+      (state?.role === "driver" && !state.driverAccessChecked);
+  }
+
+  private readAclState(): CachedAclState | undefined {
+    const raw = getMeta(this.ctx.storage.sql, ACL_STATE_META);
+    if (!raw) return undefined;
+    try {
+      const parsed = JSON.parse(raw) as unknown;
+      return isPlainObject(parsed) ? (parsed as unknown as CachedAclState) : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  private cacheResolvedAcl(access: ResolvedChatAccess): void {
+    const sql = this.ctx.storage.sql;
+    this.ctx.storage.transactionSync(() => {
+      if (!getMeta(sql, "owner")) setMeta(sql, "owner", access.ownerUserId);
+      setMeta(
+        sql,
+        ACL_STATE_META,
+        JSON.stringify({
+          orgId: access.orgId,
+          rootChatId: access.rootChatId,
+          ownerUserId: access.ownerUserId,
+          hostKind: access.hostKind,
+          orgRole: access.orgRole,
+          frozen: access.frozen,
+          aclVersion: access.aclVersion,
+          deleted: false,
+          revokedUserIds: []
+        } satisfies CachedAclState)
+      );
+      sql.exec("DELETE FROM acl_members");
+      for (const m of access.members) {
+        sql.exec("INSERT INTO acl_members (user_id, role) VALUES (?, ?)", m.userId, m.role);
+      }
+    });
+  }
+
+  private async resolveCallerAccess(
+    userId: string,
+    requestOrgId: string | undefined,
+    chatId: string,
+    isWsUpgrade: boolean
+  ): Promise<{ readonly denied: Response; readonly access?: undefined } | { readonly denied?: undefined; readonly access: CallerAccess }> {
+    const sql = this.ctx.storage.sql;
+    const owner = getMeta(sql, "owner");
+    const aclState = this.readAclState();
+    const effectiveOrgId = requestOrgId ?? (aclState?.orgId || undefined);
+
+    if (!owner) {
+      if (effectiveOrgId && this.env.ORG_ROOMS && chatId) {
+        const detail = await callOrgRoom(
+          this.env,
+          effectiveOrgId,
+          (room) => room.resolveChatAccessDetail(chatId, userId),
+          { safeToRetry: true }
+        );
+        if (detail.revoked) return { denied: json({ error: "membership_revoked" }, 403) };
+        if (detail.access) {
+          this.cacheResolvedAcl(detail.access);
+          return {
+            access: {
+              role: detail.access.role,
+              frozen: detail.access.frozen,
+              isShared: true,
+              orgId: effectiveOrgId,
+              ownerUserId: detail.access.ownerUserId
+            }
+          };
+        }
+        if (detail.shareExists) {
+          return { denied: json({ error: "forbidden" }, 403) };
+        }
+      }
+      // A cloud reservation or another first connection can win during ACL lookup.
+      const claimed = getMeta(sql, "owner");
+      if (claimed && claimed !== userId) return { denied: json({ error: "forbidden" }, 403) };
+      setMeta(sql, "owner", userId);
+      return {
+        access: {
+          role: "owner",
+          frozen: false,
+          isShared: false,
+          orgId: effectiveOrgId,
+          ownerUserId: userId
+        }
+      };
+    }
+
+    if (owner === userId) {
+      if (isWsUpgrade && effectiveOrgId && this.env.ORG_ROOMS && chatId) {
+        const detail = await callOrgRoom(
+          this.env,
+          effectiveOrgId,
+          (room) => room.resolveChatAccessDetail(chatId, userId),
+          { safeToRetry: true }
+        );
+        if (detail.revoked) return { denied: json({ error: "membership_revoked" }, 403) };
+        if (detail.access) {
+          this.cacheResolvedAcl(detail.access);
+          return {
+            access: {
+              role: detail.access.role,
+              frozen: detail.access.frozen,
+              isShared: true,
+              orgId: effectiveOrgId,
+              ownerUserId: detail.access.ownerUserId
+            }
+          };
+        }
+        if (detail.shareExists) {
+          return { denied: json({ error: "forbidden" }, 403) };
+        }
+        if (aclState && !aclState.deleted) {
+          setMeta(sql, ACL_STATE_META, JSON.stringify({ ...aclState, frozen: false, deleted: true }));
+          sql.exec("DELETE FROM acl_members");
+        }
+      } else if (aclState && !aclState.deleted) {
+        if (aclState.revokedUserIds?.includes(userId)) {
+          return { denied: json({ error: "membership_revoked" }, 403) };
+        }
+        return {
+          access: {
+            role: "owner",
+            frozen: aclState.frozen,
+            isShared: true,
+            orgId: effectiveOrgId,
+            ownerUserId: owner
+          }
+        };
+      }
+      return {
+        access: {
+          role: "owner",
+          frozen: false,
+          isShared: false,
+          orgId: effectiveOrgId,
+          ownerUserId: owner
+        }
+      };
+    }
+
+    if (effectiveOrgId && this.env.ORG_ROOMS && chatId) {
+      const detail = await callOrgRoom(
+        this.env,
+        effectiveOrgId,
+        (room) => room.resolveChatAccessDetail(chatId, userId),
+        { safeToRetry: true }
+      );
+      if (detail.revoked) {
+        sql.exec("DELETE FROM acl_members WHERE user_id = ?", userId);
+        return { denied: json({ error: "membership_revoked" }, 403) };
+      }
+      if (detail.access) {
+        if (detail.access.ownerUserId !== owner) return { denied: json({ error: "forbidden" }, 403) };
+        this.cacheResolvedAcl(detail.access);
+        return {
+          access: {
+            role: detail.access.role,
+            frozen: detail.access.frozen,
+            isShared: true,
+            orgId: effectiveOrgId,
+            ownerUserId: detail.access.ownerUserId
+          }
+        };
+      }
+      sql.exec("DELETE FROM acl_members WHERE user_id = ?", userId);
+      return { denied: json({ error: "forbidden" }, 403) };
+    }
+
+    if (!aclState || aclState.deleted) {
+      return { denied: json({ error: "forbidden" }, 403) };
+    }
+    if (aclState.revokedUserIds?.includes(userId)) {
+      return { denied: json({ error: "membership_revoked" }, 403) };
+    }
+    const memberRow = sql
+      .exec("SELECT role FROM acl_members WHERE user_id = ?", userId)
+      .toArray()[0] as { role: ShareMemberRole } | undefined;
+    if (!memberRow && aclState.orgRole === "none") {
+      return { denied: json({ error: "forbidden" }, 403) };
+    }
+    // Cached grants alone cannot establish local consent or cloud isolation.
+    return {
+      access: {
+        role: "viewer",
+        frozen: aclState.frozen,
+        isShared: true,
+        orgId: effectiveOrgId,
+        ownerUserId: owner
+      }
+    };
+  }
+
+  private async handleAclSync(request: Request): Promise<Response> {
+    let raw: unknown;
+    try {
+      raw = await request.json();
+    } catch {
+      return json({ error: "invalid" }, 400);
+    }
+    if (!isPlainObject(raw)) return json({ error: "invalid" }, 400);
+    const {
+      orgId,
+      chatId,
+      rootChatId,
+      ownerUserId,
+      hostKind,
+      orgRole,
+      frozen,
+      aclVersion,
+      deleted,
+      members,
+      revokedUserId,
+      revokedUserIds
+    } = raw as unknown as Partial<AclSyncPayload>;
+    if (
+      typeof orgId !== "string" ||
+      typeof chatId !== "string" ||
+      typeof rootChatId !== "string" ||
+      typeof ownerUserId !== "string" ||
+      !isHostKind(hostKind) ||
+      !isOrgShareRole(orgRole) ||
+      typeof frozen !== "boolean" ||
+      typeof aclVersion !== "number" ||
+      !Number.isFinite(aclVersion) ||
+      typeof deleted !== "boolean" ||
+      !Array.isArray(members)
+    ) {
+      return json({ error: "invalid" }, 400);
+    }
+
+    const sql = this.ctx.storage.sql;
+    const owner = getMeta(sql, "owner");
+    if (owner && owner !== ownerUserId) {
+      return json({ error: "forbidden" }, 403);
+    }
+
+    const existingAcl = this.readAclState();
+    if (existingAcl && existingAcl.orgId === orgId && aclVersion < existingAcl.aclVersion && !revokedUserId) {
+      return json({ ok: true, stale: true });
+    }
+
+    const validMembers: Array<{ userId: string; role: ShareMemberRole }> = [];
+    for (const m of members) {
+      if (isPlainObject(m) && typeof m.userId === "string" && isShareMemberRole(m.role)) {
+        validMembers.push({ userId: m.userId, role: m.role });
+      }
+    }
+    const revokedList = Array.isArray(revokedUserIds)
+      ? revokedUserIds.filter((id): id is string => typeof id === "string")
+      : [];
+    if (typeof revokedUserId === "string" && !revokedList.includes(revokedUserId)) {
+      revokedList.push(revokedUserId);
+    }
+
+    this.ctx.storage.transactionSync(() => {
+      if (!owner) setMeta(sql, "owner", ownerUserId);
+      if (chatId && !getMeta(sql, "chatId")) setMeta(sql, "chatId", chatId);
+      setMeta(
+        sql,
+        ACL_STATE_META,
+        JSON.stringify({
+          orgId,
+          rootChatId,
+          ownerUserId,
+          hostKind,
+          orgRole,
+          frozen,
+          aclVersion,
+          deleted,
+          revokedUserIds: revokedList
+        } satisfies CachedAclState)
+      );
+      sql.exec("DELETE FROM acl_members");
+      if (!deleted) {
+        for (const m of validMembers) {
+          sql.exec("INSERT INTO acl_members (user_id, role) VALUES (?, ?)", m.userId, m.role);
+        }
+      }
+    });
+
+    const revokedSet = new Set(revokedList);
+    const memberRoleMap = new Map(validMembers.map((m) => [m.userId, m.role]));
+    const stats = logStats(sql);
+    const frontier = this.blobs.get(FRONTIER_BLOB) ?? new Uint8Array(0);
+
+    for (const ws of this.ctx.getWebSockets()) {
+      const sock = ws.deserializeAttachment() as SocketState | null;
+      if (!sock) continue;
+      if (revokedSet.has(sock.userId)) {
+        try {
+          ws.close(4403, "membership_revoked");
+        } catch {
+        }
+        continue;
+      }
+      let nextRole: ShareRole | null = null;
+      let nextFrozen = false;
+      const nextShared = !deleted;
+      if (deleted) {
+        if (sock.userId === ownerUserId) {
+          nextRole = "owner";
+          nextFrozen = false;
+        } else {
+          nextRole = null;
+        }
+      } else {
+        if (sock.userId === ownerUserId) {
+          nextRole = "owner";
+        } else {
+          const mr = memberRoleMap.get(sock.userId);
+          if (mr || orgRole !== "none") {
+            nextRole = mr ?? (orgRole === "driver" ? "driver" : "viewer");
+          }
+        }
+        nextFrozen = frozen;
+      }
+      if (nextRole === null) {
+        try {
+          ws.close(4403, "access_revoked");
+        } catch {
+        }
+        continue;
+      }
+      const changed = sock.role !== nextRole || Boolean(sock.frozen) !== nextFrozen;
+      sock.role = nextRole;
+      sock.frozen = nextFrozen;
+      sock.isShared = nextShared;
+      if (orgId) sock.orgId = orgId;
+      if (nextRole === "viewer" || nextFrozen) {
+        delete sock.relay;
+      }
+      ws.serializeAttachment(sock);
+      if (sock.ready && changed) {
+        send(
+          ws,
+          FRAME.state,
+          {
+            headSeq: stats.headSeq,
+            seqFloor: stats.seqFloor,
+            checkpointSeq: stats.checkpointSeq,
+            checkpointSize: stats.checkpointSize,
+            rowCount: stats.rowCount,
+            rowBytes: stats.rowBytes,
+            role: nextRole,
+            frozen: nextFrozen
+          },
+          frontier
+        );
+      }
+    }
+
+    // Start catching up as soon as access is granted, including a live
+    // Driver-to-Viewer downgrade where there will be no new socket hello.
+    if (!deleted && !frozen && this.relayEnabled() &&
+        (orgRole === "viewer" || validMembers.some(m => m.role === "viewer"))) {
+      this.signalLegacyPeer("");
+    }
+    return json({ ok: true });
+  }
+
+  private async handleTransferOwner(request: Request): Promise<Response> {
+    let raw: unknown;
+    try {
+      raw = await request.json();
+    } catch {
+      return json({ error: "invalid" }, 400);
+    }
+    if (!isPlainObject(raw)) return json({ error: "invalid" }, 400);
+    const newOwnerUserId = typeof raw.newOwnerUserId === "string" ? raw.newOwnerUserId : "";
+    const oldOwnerUserId = typeof raw.oldOwnerUserId === "string" ? raw.oldOwnerUserId : undefined;
+    if (!newOwnerUserId) return json({ error: "invalid" }, 400);
+    const sql = this.ctx.storage.sql;
+    this.ctx.storage.transactionSync(() => {
+      const currentOwner = getMeta(sql, "owner");
+      if (!currentOwner || !oldOwnerUserId || currentOwner === oldOwnerUserId) {
+        setMeta(sql, "owner", newOwnerUserId);
+      }
+      const existingAcl = this.readAclState();
+      if (existingAcl && (!oldOwnerUserId || existingAcl.ownerUserId === oldOwnerUserId)) {
+        setMeta(sql, ACL_STATE_META, JSON.stringify({ ...existingAcl, ownerUserId: newOwnerUserId }));
+      }
+    });
+    let closed = 0;
+    if (oldOwnerUserId) {
+      for (const ws of this.ctx.getWebSockets()) {
+        const sock = ws.deserializeAttachment() as SocketState | null;
+        if (!sock || sock.userId !== oldOwnerUserId) continue;
+        try {
+          ws.close(4403, "membership_revoked");
+          closed += 1;
+        } catch {
+        }
+      }
+    }
+    return json({ ok: true, owner: newOwnerUserId, closed });
+  }
+
+  private commentsAfter(afterSeq: number): { comments: SessionComment[]; headSeq: number } {
+    const sql = this.ctx.storage.sql;
+    const rows = sql
+      .exec(
+        "SELECT * FROM comments WHERE COALESCE(NULLIF(rev_seq, 0), seq) > ? ORDER BY seq ASC",
+        afterSeq
+      )
+      .toArray() as unknown as CommentRow[];
+    const headRow = sql
+      .exec("SELECT COALESCE(MAX(COALESCE(NULLIF(rev_seq, 0), seq)), 0) AS head FROM comments")
+      .toArray()[0] as { head: number } | undefined;
+    return {
+      comments: rows.map(toSessionComment),
+      headSeq: headRow?.head ?? 0
+    };
+  }
+
+  private validateCommentCreateInput(raw: Record<string, unknown>):
+    | { ok: true; body: string; replyToMessageId: string | null; mentions: string[]; clientId?: string }
+    | { ok: false; message: string } {
+    const body = raw.body;
+    if (typeof body !== "string" || body.trim().length === 0 || body.length > MAX_COMMENT_BYTES) {
+      return { ok: false, message: "Comment body must be a non-empty string up to 16 KiB." };
+    }
+    const replyRaw = raw.replyToMessageId;
+    let replyToMessageId: string | null = null;
+    if (replyRaw !== undefined && replyRaw !== null) {
+      if (typeof replyRaw !== "string" || replyRaw.length === 0 || replyRaw.length > 128) {
+        return { ok: false, message: "Invalid replyToMessageId." };
+      }
+      replyToMessageId = replyRaw;
+    }
+    const mentionsParsed = parseMentions(raw.mentions);
+    if (!mentionsParsed.ok) return mentionsParsed;
+    const clientId = typeof raw.clientId === "string" && raw.clientId.length <= 128 ? raw.clientId : undefined;
+    return { ok: true, body, replyToMessageId, mentions: mentionsParsed.mentions, clientId };
+  }
+
+  private async createAndBroadcastComment(
+    chatId: string,
+    authorUserId: string,
+    orgId: string | undefined,
+    input: { body: string; replyToMessageId: string | null; mentions: string[]; clientId?: string }
+  ): Promise<SessionComment> {
+    const sql = this.ctx.storage.sql;
+    const id = `cmt_${crypto.randomUUID().replaceAll("-", "")}`;
+    const now = Date.now();
+    const mentionsJson = JSON.stringify(input.mentions);
+    const inserted = this.ctx.storage.transactionSync(() => {
+      const revSeq = nextCommentRevSeq(sql);
+      return sql
+        .exec(
+          `INSERT INTO comments (id, chat_id, author_user_id, body, reply_to_message_id, mentions_json, created_at, edited_at, deleted_at, rev_seq)
+           VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?) RETURNING *`,
+          id,
+          chatId,
+          authorUserId,
+          input.body,
+          input.replyToMessageId,
+          mentionsJson,
+          now,
+          revSeq
+        )
+        .toArray()[0] as unknown as CommentRow;
+    });
+    const comment = toSessionComment(inserted);
+
+    this.broadcastCommentEvent("add", comment, input.clientId);
+
+    if (input.mentions.length > 0 && orgId && this.env.ORG_ROOMS) {
+      try {
+        await callOrgRoom(
+          this.env,
+          orgId,
+          (room) =>
+            room.recordMentionNotifications({
+              chatId,
+              commentId: comment.id,
+              actorUserId: authorUserId,
+              mentions: comment.mentions,
+              bodyPreview: comment.body.slice(0, 200),
+              replyToMessageId: comment.replyToMessageId
+            }),
+          { safeToRetry: false }
+        );
+      } catch (err) {
+        console.warn("chat2 mention notification failed", String(err));
+      }
+    }
+    return comment;
+  }
+
+  private broadcastCommentEvent(op: "add" | "edit" | "delete", comment: SessionComment, clientId?: string): void {
+    const revSeq = comment.revSeq ?? comment.seq;
+    const payload = textEncoder.encode(JSON.stringify({ op, comment }));
+    const header: Record<string, unknown> = {
+      op,
+      seq: comment.seq,
+      revSeq,
+      id: comment.id,
+      ...(clientId ? { clientId } : {})
+    };
+    for (const socket of this.ctx.getWebSockets()) {
+      const peer = socket.deserializeAttachment() as SocketState | null;
+      if (!peer?.ready) continue;
+      send(socket, FRAME.commentEvent, header, payload);
+    }
+  }
+
+  private handleGetCommentsHttp(url: URL): Response {
+    const afterRaw = url.searchParams.get("afterSeq");
+    let afterSeq = 0;
+    if (afterRaw !== null) {
+      if (!/^\d{1,15}$/.test(afterRaw)) return json({ error: "bad_after_seq" }, 400);
+      afterSeq = Number(afterRaw);
+    }
+    return json(this.commentsAfter(afterSeq));
+  }
+
+  private async handlePostCommentHttp(
+    request: Request,
+    access: CallerAccess,
+    chatId: string
+  ): Promise<Response> {
+    const rawText = await request.text();
+    if (rawText.length > MAX_COMMENT_BYTES + 4096) return json({ error: "too_large" }, 413);
+    let raw: unknown;
+    try {
+      raw = JSON.parse(rawText);
+    } catch {
+      return json({ error: "invalid" }, 400);
+    }
+    if (!isPlainObject(raw)) return json({ error: "invalid" }, 400);
+    const parsed = this.validateCommentCreateInput(raw);
+    if (!parsed.ok) return json({ error: "invalid", message: parsed.message }, 400);
+    const comment = await this.createAndBroadcastComment(
+      chatId,
+      request.headers.get(AUTH_USER_HEADER)!,
+      access.orgId,
+      parsed
+    );
+    return json({ comment });
+  }
+
+  private async handlePatchCommentHttp(
+    request: Request,
+    commentId: string,
+    access: CallerAccess
+  ): Promise<Response> {
+    if (!COMMENT_ID_RE.test(commentId)) return json({ error: "not_found" }, 404);
+    const sql = this.ctx.storage.sql;
+    const existing = sql
+      .exec("SELECT * FROM comments WHERE id = ?", commentId)
+      .toArray()[0] as unknown as CommentRow | undefined;
+    if (!existing || existing.deleted_at !== null) return json({ error: "not_found" }, 404);
+
+    const callerUserId = request.headers.get(AUTH_USER_HEADER)!;
+    if (existing.author_user_id !== callerUserId && access.role !== "owner") {
+      return json({ error: "forbidden" }, 403);
+    }
+
+    const rawText = await request.text();
+    if (rawText.length > MAX_COMMENT_BYTES + 4096) return json({ error: "too_large" }, 413);
+    let raw: unknown;
+    try {
+      raw = JSON.parse(rawText);
+    } catch {
+      return json({ error: "invalid" }, 400);
+    }
+    if (!isPlainObject(raw)) return json({ error: "invalid" }, 400);
+    const body = raw.body;
+    if (typeof body !== "string" || body.trim().length === 0 || body.length > MAX_COMMENT_BYTES) {
+      return json({ error: "invalid", message: "Comment body must be a non-empty string up to 16 KiB." }, 400);
+    }
+    let mentionsJson = existing.mentions_json;
+    if (raw.mentions !== undefined) {
+      const parsed = parseMentions(raw.mentions);
+      if (!parsed.ok) return json({ error: "invalid", message: parsed.message }, 400);
+      mentionsJson = JSON.stringify(parsed.mentions);
+    }
+    const now = Date.now();
+    const updated = this.ctx.storage.transactionSync(() => {
+      const revSeq = nextCommentRevSeq(sql);
+      return sql
+        .exec(
+          "UPDATE comments SET body = ?, mentions_json = ?, edited_at = ?, rev_seq = ? WHERE id = ? RETURNING *",
+          body,
+          mentionsJson,
+          now,
+          revSeq,
+          commentId
+        )
+        .toArray()[0] as unknown as CommentRow;
+    });
+    const comment = toSessionComment(updated);
+    this.broadcastCommentEvent("edit", comment);
+    return json({ comment });
+  }
+
+  private handleDeleteCommentHttp(
+    request: Request,
+    commentId: string,
+    access: CallerAccess
+  ): Response {
+    if (!COMMENT_ID_RE.test(commentId)) return json({ error: "not_found" }, 404);
+    const sql = this.ctx.storage.sql;
+    const existing = sql
+      .exec("SELECT * FROM comments WHERE id = ?", commentId)
+      .toArray()[0] as unknown as CommentRow | undefined;
+    if (!existing) return json({ error: "not_found" }, 404);
+    const callerUserId = request.headers.get(AUTH_USER_HEADER)!;
+    if (existing.author_user_id !== callerUserId && access.role !== "owner") {
+      return json({ error: "forbidden" }, 403);
+    }
+    if (existing.deleted_at !== null) {
+      return json({ comment: toSessionComment(existing) });
+    }
+    const now = Date.now();
+    const updated = this.ctx.storage.transactionSync(() => {
+      const revSeq = nextCommentRevSeq(sql);
+      return sql
+        .exec(
+          "UPDATE comments SET body = '', deleted_at = ?, rev_seq = ? WHERE id = ? RETURNING *",
+          now,
+          revSeq,
+          commentId
+        )
+        .toArray()[0] as unknown as CommentRow;
+    });
+    const comment = toSessionComment(updated);
+    this.broadcastCommentEvent("delete", comment);
+    return json({ comment });
+  }
+
+  private async handleCommentPostWs(
+    ws: WebSocket,
+    state: SocketState,
+    header: Record<string, unknown>,
+    payload: Uint8Array
+  ): Promise<void> {
+    if (!state.ready) {
+      send(ws, FRAME.error, { code: "hello_first", message: "commentPost before hello" });
+      return;
+    }
+    if (payload.byteLength > MAX_COMMENT_BYTES + 4096) {
+      send(ws, FRAME.error, { code: "bad_comment", message: "comment too large" });
+      return;
+    }
+    let bodyObj: Record<string, unknown> = {};
+    if (payload.byteLength > 0) {
+      const decoded = textDecoder.decode(payload);
+      try {
+        const parsed = JSON.parse(decoded) as unknown;
+        if (isPlainObject(parsed)) bodyObj = parsed;
+        else if (typeof header.body !== "string") bodyObj = { body: decoded };
+      } catch {
+        if (typeof header.body !== "string") bodyObj = { body: decoded };
+      }
+    }
+    const merged = { ...bodyObj, ...header };
+    const validated = this.validateCommentCreateInput(merged);
+    if (!validated.ok) {
+      send(ws, FRAME.error, { code: "bad_comment", message: validated.message });
+      return;
+    }
+    const chatId = state.chatId || getMeta(this.ctx.storage.sql, "chatId") || "";
+    const orgId = state.orgId ?? this.readAclState()?.orgId;
+    await this.createAndBroadcastComment(chatId, state.userId, orgId, validated);
+  }
+
+  private handleCommentsSyncWs(
+    ws: WebSocket,
+    state: SocketState,
+    header: Record<string, unknown>
+  ): void {
+    if (!state.ready) {
+      send(ws, FRAME.error, { code: "hello_first", message: "commentsSync before hello" });
+      return;
+    }
+    const afterRaw = header.afterSeq ?? header.after ?? 0;
+    const afterSeq =
+      typeof afterRaw === "number" && Number.isInteger(afterRaw) && afterRaw >= 0 ? afterRaw : 0;
+    const result = this.commentsAfter(afterSeq);
+    send(
+      ws,
+      FRAME.commentsSync,
+      { headSeq: result.headSeq, afterSeq, count: result.comments.length },
+      textEncoder.encode(JSON.stringify(result))
+    );
+  }
+
+  private recordCommandAuthor(
+    commandId: string,
+    authorUserId: string,
+    role: "owner" | "driver"
+  ): { ok: true; inserted: boolean; record: CommandAuthorRecord } | { ok: false; conflict: true } {
+    const sql = this.ctx.storage.sql;
+    return this.ctx.storage.transactionSync(() => {
+      const existing = sql
+        .exec(
+          "SELECT command_id, author_user_id, role, created_at FROM command_authors WHERE command_id = ?",
+          commandId
+        )
+        .toArray()[0] as unknown as CommandAuthorRow | undefined;
+      if (existing) {
+        if (existing.author_user_id !== authorUserId) {
+          return { ok: false as const, conflict: true as const };
+        }
+        return {
+          ok: true as const,
+          inserted: false,
+          record: {
+            commandId: existing.command_id,
+            authorUserId: existing.author_user_id,
+            role: existing.role === "driver" ? "driver" : "owner",
+            createdAt: existing.created_at
+          }
+        };
+      }
+      const createdAt = Date.now();
+      sql.exec(
+        "INSERT INTO command_authors (command_id, author_user_id, role, created_at) VALUES (?, ?, ?, ?)",
+        commandId,
+        authorUserId,
+        role,
+        createdAt
+      );
+      return {
+        ok: true as const,
+        inserted: true,
+        record: { commandId, authorUserId, role, createdAt }
+      };
+    });
+  }
+
+  private broadcastDriverCmd(record: CommandAuthorRecord): void {
+    const payload = textEncoder.encode(JSON.stringify(record));
+    const header: Record<string, unknown> = {
+      commandId: record.commandId,
+      authorUserId: record.authorUserId,
+      role: record.role,
+      createdAt: record.createdAt
+    };
+    for (const socket of this.ctx.getWebSockets()) {
+      const peer = socket.deserializeAttachment() as SocketState | null;
+      if (!peer?.ready) continue;
+      send(socket, FRAME.driverCmdBroadcast, header, payload);
+    }
+  }
+
+  private async handleDriverCmdWs(
+    ws: WebSocket,
+    state: SocketState,
+    header: Record<string, unknown>,
+    payload: Uint8Array
+  ): Promise<void> {
+    if (!state.ready) {
+      send(ws, FRAME.error, { code: "hello_first", message: "driverCmd before hello" });
+      return;
+    }
+    if (payload.byteLength > 4096) {
+      send(ws, FRAME.error, { code: "bad_command", message: "driverCmd payload too large" });
+      return;
+    }
+    let bodyObj: Record<string, unknown> = {};
+    if (payload.byteLength > 0) {
+      try {
+        const parsed = JSON.parse(textDecoder.decode(payload)) as unknown;
+        if (isPlainObject(parsed)) bodyObj = parsed;
+      } catch {
+        send(ws, FRAME.error, { code: "bad_command", message: "Malformed driverCmd JSON." });
+        return;
+      }
+    }
+    const merged = { ...bodyObj, ...header };
+    const commandId = merged.commandId;
+    if (typeof commandId !== "string" || !COMMAND_ID_RE.test(commandId)) {
+      send(ws, FRAME.error, { code: "bad_command", message: "Invalid commandId." });
+      return;
+    }
+    const role: "owner" | "driver" = state.role === "driver" ? "driver" : "owner";
+    const result = this.recordCommandAuthor(commandId, state.userId, role);
+    if (!result.ok) {
+      send(ws, FRAME.error, {
+        code: "forbidden",
+        message: "commandId already claimed by another user.",
+        commandId
+      });
+      return;
+    }
+    this.broadcastDriverCmd(result.record);
+  }
+
+  private async handlePostCommandAuthorHttp(request: Request, access: CallerAccess): Promise<Response> {
+    if (this.isAccessReadOnly(access)) {
+      return json(
+        {
+          error: access.frozen ? "session_frozen" : "forbidden",
+          message: access.frozen ? "Session is frozen (read-only)." : "Viewers have read-only access."
+        },
+        403
+      );
+    }
+    const rawText = await request.text();
+    if (rawText.length > 4096) return json({ error: "too_large" }, 413);
+    let raw: unknown;
+    try {
+      raw = JSON.parse(rawText);
+    } catch {
+      return json({ error: "invalid" }, 400);
+    }
+    if (!isPlainObject(raw) || typeof raw.commandId !== "string" || !COMMAND_ID_RE.test(raw.commandId)) {
+      return json({ error: "invalid", message: "Invalid commandId." }, 400);
+    }
+    const callerUserId = request.headers.get(AUTH_USER_HEADER)!;
+    const role: "owner" | "driver" = access.role === "driver" ? "driver" : "owner";
+    const result = this.recordCommandAuthor(raw.commandId, callerUserId, role);
+    if (!result.ok) {
+      return json({ error: "conflict", message: "commandId already claimed by another user." }, 409);
+    }
+    if (result.inserted) {
+      this.broadcastDriverCmd(result.record);
+    }
+    return json(result.record);
+  }
+
+  private async handlePostMentionsHttp(
+    request: Request,
+    access: CallerAccess,
+    chatId: string
+  ): Promise<Response> {
+    if (this.isAccessReadOnly(access)) {
+      return json(
+        {
+          error: access.frozen ? "session_frozen" : "forbidden",
+          message: access.frozen ? "Session is frozen (read-only)." : "Viewers have read-only access."
+        },
+        403
+      );
+    }
+    const rawText = await request.text();
+    if (rawText.length > 8192) return json({ error: "too_large" }, 413);
+    let raw: unknown;
+    try {
+      raw = JSON.parse(rawText);
+    } catch {
+      return json({ error: "invalid" }, 400);
+    }
+    if (!isPlainObject(raw) || typeof raw.messageId !== "string" || !COMMAND_ID_RE.test(raw.messageId)) {
+      return json({ error: "invalid", message: "Invalid messageId." }, 400);
+    }
+    const mentionsParsed = parseMentions(raw.mentions);
+    if (!mentionsParsed.ok) return json({ error: "invalid", message: mentionsParsed.message }, 400);
+    const bodyPreview = typeof raw.bodyPreview === "string" ? raw.bodyPreview.slice(0, 200) : "";
+    const actorUserId = request.headers.get(AUTH_USER_HEADER)!;
+    const orgId = access.orgId ?? getMeta(this.ctx.storage.sql, "orgId") ?? undefined;
+    let notified = 0;
+    if (access.isShared && mentionsParsed.mentions.length > 0 && orgId && this.env.ORG_ROOMS) {
+      notified = await callOrgRoom(
+        this.env,
+        orgId,
+        (room) =>
+          room.recordMentionNotifications({
+            chatId,
+            commentId: raw.messageId as string,
+            actorUserId,
+            mentions: mentionsParsed.mentions,
+            bodyPreview
+          }),
+        { safeToRetry: false }
+      );
+    }
+    return json({ ok: true, notified });
+  }
+
+  private handleGetCommandAuthorHttp(commandId: string): Response {
+    if (!COMMAND_ID_RE.test(commandId)) return json({ error: "not_found" }, 404);
+    const row = this.ctx.storage.sql
+      .exec(
+        "SELECT command_id, author_user_id, role, created_at FROM command_authors WHERE command_id = ?",
+        commandId
+      )
+      .toArray()[0] as unknown as CommandAuthorRow | undefined;
+    if (!row) return json({ error: "not_found" }, 404);
+    const record: CommandAuthorRecord = {
+      commandId: row.command_id,
+      authorUserId: row.author_user_id,
+      role: row.role === "driver" ? "driver" : "owner",
+      createdAt: row.created_at
+    };
+    return json(record);
   }
 
   private admitQuota(device: string, bytes: number): boolean {
@@ -1176,7 +2488,15 @@ export class ChatRoom implements DurableObject {
     this.flushAt = undefined;
   }
 
-  private async acceptRow(device: string, batch: string, payload: Uint8Array, user: string, chat: string, host: string) {
+  private async acceptRow(
+    device: string,
+    batch: string,
+    payload: Uint8Array,
+    user: string,
+    chat: string,
+    host: string,
+    orgId: string | null = null
+  ) {
     const sql = this.ctx.storage.sql;
     const now = Date.now();
     const tx = this.ctx.storage.transactionSync(() => {
@@ -1189,7 +2509,9 @@ export class ChatRoom implements DurableObject {
         backupDue = this.ensureBackupDirty(now);
         if (this.env.CHAT_ROOM_WRITE_THROUGH === "1") flushHeadSeq(sql);
       }
-      const wakeAt = host && host !== device ? queueChatWake(sql, chat, host, user, now) : undefined;
+      const wakeUser = getMeta(sql, "owner") ?? user;
+      const wakeOrgId = orgId ?? this.readAclState()?.orgId ?? null;
+      const wakeAt = host && host !== device ? queueChatWake(sql, chat, host, wakeUser, now, wakeOrgId) : undefined;
       return { result, backupDue, wakeAt };
     });
     const outcome = tx.result;
@@ -1356,15 +2678,25 @@ export class ChatRoom implements DurableObject {
     if (!wake) return;
     let accepted = false;
     let rejected = false;
-    try {
-      const room = this.env.DEVICE_ROOMS.get(this.env.DEVICE_ROOMS.idFromName(`d2/${wake.host_device}`));
+    const sendNudge = async (roomName: string) => {
+      const room = this.env.DEVICE_ROOMS.get(this.env.DEVICE_ROOMS.idFromName(roomName));
       const response = await room.fetch("https://device/nudge", {
-        method: "POST", headers: { [AUTH_USER_HEADER]: wake.user_id },
-        body: JSON.stringify({ chatId: wake.chat_id }), signal: AbortSignal.timeout(5000)
+        method: "POST",
+        headers: { [AUTH_USER_HEADER]: wake.user_id },
+        body: JSON.stringify({ chatId: wake.chat_id }),
+        signal: AbortSignal.timeout(5000)
       });
-      accepted = response.ok;
-      rejected = PERMANENT_WAKE_REJECTIONS.has(response.status);
       await response.arrayBuffer();
+      return response.status;
+    };
+    try {
+      const wakeOrgId = wake.org_id || this.readAclState()?.orgId || null;
+      let status = await sendNudge(wakeOrgId ? `d3/${wakeOrgId}/${wake.host_device}` : `d2/${wake.host_device}`);
+      if (wakeOrgId && status === 404) {
+        status = await sendNudge(`d2/${wake.host_device}`);
+      }
+      accepted = status >= 200 && status < 300;
+      rejected = PERMANENT_WAKE_REJECTIONS.has(status);
     } catch {
     }
     const exhausted = !accepted && wake.attempts + 1 >= MAX_WAKE_ATTEMPTS;
@@ -1540,6 +2872,113 @@ const encodeBase64 = (bytes: Uint8Array): string => {
     bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
   }
   return btoa(bin);
+};
+
+const ensureChatMultiplayer = (sql: SqlStorage): void => {
+  sql.exec(
+    "CREATE TABLE IF NOT EXISTS acl_members (user_id TEXT PRIMARY KEY, role TEXT NOT NULL)"
+  );
+  sql.exec(
+    `CREATE TABLE IF NOT EXISTS comments (
+      seq INTEGER PRIMARY KEY AUTOINCREMENT,
+      id TEXT UNIQUE NOT NULL,
+      chat_id TEXT NOT NULL,
+      author_user_id TEXT NOT NULL,
+      body TEXT NOT NULL,
+      reply_to_message_id TEXT,
+      mentions_json TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      edited_at INTEGER,
+      deleted_at INTEGER,
+      rev_seq INTEGER NOT NULL DEFAULT 0
+    )`
+  );
+  const commentColumns = [...sql.exec("PRAGMA table_info(comments)")];
+  if (!commentColumns.some((col) => col.name === "rev_seq")) {
+    sql.exec("ALTER TABLE comments ADD COLUMN rev_seq INTEGER NOT NULL DEFAULT 0");
+  }
+  if (getMeta(sql, COMMENT_REV_SEQ_META) === undefined) {
+    const row = sql
+      .exec(
+        "SELECT COALESCE(MAX(seq), 0) AS max_seq, COALESCE(MAX(rev_seq), 0) AS max_rev_seq FROM comments"
+      )
+      .toArray()[0] as { max_seq: number; max_rev_seq: number } | undefined;
+    const baseline = Math.max(row?.max_seq ?? 0, row?.max_rev_seq ?? 0);
+    if (baseline > 0) {
+      setMeta(sql, COMMENT_REV_SEQ_META, String(baseline));
+    }
+  }
+  sql.exec(
+    `CREATE TABLE IF NOT EXISTS command_authors (
+      command_id TEXT PRIMARY KEY,
+      author_user_id TEXT NOT NULL,
+      role TEXT NOT NULL,
+      created_at INTEGER NOT NULL
+    )`
+  );
+};
+
+const nextCommentRevSeq = (sql: SqlStorage): number => {
+  const row = sql
+    .exec(
+      "SELECT COALESCE(MAX(seq), 0) AS max_seq, COALESCE(MAX(rev_seq), 0) AS max_rev_seq FROM comments"
+    )
+    .toArray()[0] as { max_seq: number; max_rev_seq: number } | undefined;
+  const storedRaw = Number(getMeta(sql, COMMENT_REV_SEQ_META) ?? "0");
+  const stored = Number.isFinite(storedRaw) && storedRaw > 0 ? storedRaw : 0;
+  const maxSeq = row?.max_seq ?? 0;
+  const maxRevSeq = row?.max_rev_seq ?? 0;
+  const next = Math.max(stored, maxSeq, maxRevSeq) + 1;
+  setMeta(sql, COMMENT_REV_SEQ_META, String(next));
+  return next;
+};
+
+const isPlainObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+const parseMentions = (
+  raw: unknown
+): { ok: true; mentions: string[] } | { ok: false; message: string } => {
+  if (raw === undefined || raw === null) return { ok: true, mentions: [] };
+  if (!Array.isArray(raw) || raw.length > MAX_COMMENT_MENTIONS) {
+    return { ok: false, message: "Invalid mentions list." };
+  }
+  const unique: string[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (typeof item !== "string" || !USER_ID_RE.test(item)) {
+      return { ok: false, message: "Invalid userId in mentions." };
+    }
+    if (!seen.has(item)) {
+      seen.add(item);
+      unique.push(item);
+    }
+  }
+  return { ok: true, mentions: unique };
+};
+
+const toSessionComment = (row: CommentRow): SessionComment => {
+  let mentions: string[] = [];
+  try {
+    const parsed = JSON.parse(row.mentions_json) as unknown;
+    if (Array.isArray(parsed)) {
+      mentions = parsed.filter((m): m is string => typeof m === "string");
+    }
+  } catch {
+  }
+  return {
+    seq: row.seq,
+    revSeq: typeof row.rev_seq === "number" && row.rev_seq > 0 ? row.rev_seq : row.seq,
+    id: row.id,
+    chatId: row.chat_id,
+    authorUserId: row.author_user_id,
+    body: row.body,
+    replyToMessageId: row.reply_to_message_id,
+    mentions,
+    createdAt: row.created_at,
+    editedAt: row.edited_at,
+    deletedAt: row.deleted_at
+  };
 };
 
 const decodeBase64 = (text: string): Uint8Array | undefined => {

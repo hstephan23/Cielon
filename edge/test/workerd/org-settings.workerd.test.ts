@@ -150,7 +150,7 @@ describe("/auth/me", () => {
 });
 
 describe("GET /auth/orgs/{id}/members", () => {
-  it("lists members by membership id, never by user id", async () => {
+  it("keeps membership keys for administration and returns account keys for multiplayer", async () => {
     const { orgId, admin, member: m } = await org();
     const seeded = (await workos()).users.find((u) => u.id === admin.userId)!;
     await directory().upsert({
@@ -172,6 +172,7 @@ describe("GET /auth/orgs/{id}/members", () => {
         members: [
           {
             id: admin.membershipId,
+            userId: admin.userId,
             name: "Grace Hopper",
             email: admin.email,
             role: "admin",
@@ -183,6 +184,7 @@ describe("GET /auth/orgs/{id}/members", () => {
           },
           {
             id: m.membershipId,
+            userId: m.userId,
             name: "Ada Lovelace",
             email: m.email,
             role: "member",
@@ -195,9 +197,10 @@ describe("GET /auth/orgs/{id}/members", () => {
         ]
       }
     });
-    const text = JSON.stringify(res.body);
-    expect(text).not.toContain(admin.userId);
-    expect(text).not.toContain(m.userId);
+    const url = new URL(`https://edge.test/auth/orgs/${orgId}/members`);
+    const disabled = await handleAuthRoute(new Request(url, { headers: { authorization: `Bearer ${m.userId}` } }),
+      { ...edgeEnv, ORG_MULTIPLAYER_ACCESS: "off" }, url);
+    expect(await disabled!.text()).not.toContain('"userId"');
   });
 
   it("is for the org's members only", async () => {

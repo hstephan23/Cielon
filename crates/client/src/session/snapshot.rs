@@ -68,6 +68,13 @@ pub struct SessionSnapshot {
     pub hydrated: bool,
     pub restored_at_ms: Option<i64>,
     pub delta: SnapshotDelta,
+    pub share_role: zeron_proto::ShareRole,
+    pub read_only: bool,
+    pub frozen: bool,
+    pub host_kind: zeron_proto::SessionHostKind,
+    pub presence: Vec<zeron_proto::PresenceMember>,
+    pub comments: Vec<zeron_proto::SessionComment>,
+    pub comments_state: zeron_proto::SubscriptionState,
     pub(crate) index: Arc<HashMap<String, usize>>,
 }
 

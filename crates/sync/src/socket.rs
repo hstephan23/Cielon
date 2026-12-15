@@ -1,7 +1,7 @@
 use futures::{SinkExt, StreamExt};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 #[cfg(test)]
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
@@ -41,6 +41,12 @@ where
     Ok(())
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CloseInfo {
+    pub(crate) code: u16,
+    pub(crate) reason: String,
+}
+
 pub(crate) async fn pump<S, T>(
     ws: Connection<S>,
     out_rx: mpsc::Receiver<T>,
@@ -50,7 +56,7 @@ pub(crate) async fn pump<S, T>(
 ) where
     S: AsyncRead + AsyncWrite + Unpin,
 {
-    pump_with_timing(
+    pump_inner(
         ws,
         out_rx,
         in_tx,
@@ -58,11 +64,60 @@ pub(crate) async fn pump<S, T>(
         decode,
         PING_INTERVAL,
         SILENCE_LEASE,
+        None,
+    )
+    .await;
+}
+
+pub(crate) async fn pump_with_close<S, T>(
+    ws: Connection<S>,
+    out_rx: mpsc::Receiver<T>,
+    in_tx: mpsc::Sender<T>,
+    encode: fn(T) -> WsMessage,
+    decode: fn(WsMessage) -> Option<T>,
+    close_tx: oneshot::Sender<CloseInfo>,
+) where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    pump_inner(
+        ws,
+        out_rx,
+        in_tx,
+        encode,
+        decode,
+        PING_INTERVAL,
+        SILENCE_LEASE,
+        Some(close_tx),
     )
     .await;
 }
 
 pub async fn pump_with_timing<S, T>(
+    ws: Connection<S>,
+    out_rx: mpsc::Receiver<T>,
+    in_tx: mpsc::Sender<T>,
+    encode: fn(T) -> WsMessage,
+    decode: fn(WsMessage) -> Option<T>,
+    ping_interval: Duration,
+    lease: Duration,
+) where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    pump_inner(
+        ws,
+        out_rx,
+        in_tx,
+        encode,
+        decode,
+        ping_interval,
+        lease,
+        None,
+    )
+    .await;
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn pump_inner<S, T>(
     ws: Connection<S>,
     mut out_rx: mpsc::Receiver<T>,
     in_tx: mpsc::Sender<T>,
@@ -70,6 +125,7 @@ pub async fn pump_with_timing<S, T>(
     decode: fn(WsMessage) -> Option<T>,
     ping_interval: Duration,
     lease: Duration,
+    mut close_tx: Option<oneshot::Sender<CloseInfo>>,
 ) where
     S: AsyncRead + AsyncWrite + Unpin,
 {
@@ -103,7 +159,18 @@ pub async fn pump_with_timing<S, T>(
                 .while_progressing(lease, false, stream.next())
                 .await
             {
-                Ok(Some(Ok(WsMessage::Close(_)))) | Ok(None) => return,
+                Ok(Some(Ok(WsMessage::Close(frame)))) => {
+                    if let Some(tx) = close_tx.take()
+                        && let Some(cf) = frame
+                    {
+                        let _ = tx.send(CloseInfo {
+                            code: cf.code.into(),
+                            reason: cf.reason.to_string(),
+                        });
+                    }
+                    return;
+                }
+                Ok(None) => return,
                 Ok(Some(Ok(frame))) => frame,
                 Ok(Some(Err(error))) => {
                     tracing::warn!(%error, "socket read failed; reconnecting");

@@ -186,6 +186,8 @@ fn queue_run_with(
             expires_at: None,
             status: SessionCommandStatus::Pending,
             resolution: None,
+            author_user_id: None,
+            verified_by_edge: None,
         })
         .expect("queue command");
 }
@@ -565,6 +567,8 @@ async fn chat_config_selects_the_run_harness() {
                 harness: HarnessId::Cursor,
                 model: None,
                 reasoning: None,
+                unrecognized_reasoning: None,
+                unrecognized_sandbox: None,
                 model_options: Default::default(),
                 sandbox: SandboxLevel::WorkspaceWrite,
                 access: Default::default(),

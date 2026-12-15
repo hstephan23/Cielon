@@ -733,6 +733,8 @@ async fn batched_remote_steers_preserve_every_message_in_order_exactly_once() {
                 expires_at: None,
                 status: zeron_doc::SessionCommandStatus::Pending,
                 resolution: None,
+                author_user_id: None,
+                verified_by_edge: None,
             })
             .unwrap();
     }
@@ -1743,6 +1745,8 @@ async fn queued_turn_uses_current_config_at_turn_end_and_send_now() {
             harness: HarnessId::Mock,
             model: Some("old-model".into()),
             reasoning: Some(ReasoningLevel::Medium),
+            unrecognized_reasoning: None,
+            unrecognized_sandbox: None,
             model_options: Default::default(),
             sandbox: zeron_proto::SandboxLevel::WorkspaceWrite,
             access: Default::default(),
@@ -2015,6 +2019,8 @@ async fn a_send_issued_before_the_running_turn_started_is_the_next_turn_not_a_st
             expires_at: Some(issued_at + 3_600_000),
             status: zeron_doc::SessionCommandStatus::Pending,
             resolution: None,
+            author_user_id: None,
+            verified_by_edge: None,
         }
     };
     let doc = core.doc_host.open(CHAT).unwrap();
@@ -2133,6 +2139,8 @@ async fn setup_two_providers() -> (
                 harness: HarnessId::Codex,
                 model: Some("gpt-5.4".into()),
                 reasoning: Some(ReasoningLevel::Medium),
+                unrecognized_reasoning: None,
+                unrecognized_sandbox: None,
                 model_options: serde_json::Map::new(),
                 sandbox: zeron_proto::SandboxLevel::WorkspaceWrite,
                 access: zeron_proto::AccessMode::FullAccess,
@@ -2167,6 +2175,8 @@ fn antigravity_config() -> zeron_proto::ChatConfig {
         harness: HarnessId::Antigravity,
         model: Some("gemini-4-neon".into()),
         reasoning: None,
+        unrecognized_reasoning: None,
+        unrecognized_sandbox: None,
         model_options: serde_json::Map::new(),
         sandbox: zeron_proto::SandboxLevel::WorkspaceWrite,
         access: zeron_proto::AccessMode::FullAccess,

@@ -1,12 +1,13 @@
 -- The main window's title bar: the design system's (ds.TitleBar: the window's buttons, the sidebar's toggle, back and forward, at Zeron's places), over the window
 
 local ds = require("@ds")
+local auth = require("@account/auth")
 local route = require("@app/screens/shell/route")
 local fit = require("@app/screens/shell/fit")
 local boundary = require("@app/screens/shell/boundary")
 local locale = require("@ds/locale")
-
-local actions_width = ui.state("shell_titlebar_actions_w", 0)
+local shell_view = require("@app/screens/shell/view")
+local updates = require("@app/screens/shell/updates")
 
 export type Props = {
 	collapsed: State<boolean>,
@@ -60,7 +61,14 @@ return function(props: Props): Node
 	local actions = ui.row {
 		id = "titlebar-actions",
 		items = "center",
-		gap = "$zeron.island.gap",
+		gap = "$zeron.island.group",
+		ui.show(updates.shown, updates.Button {}),
+		ui.show(function(): boolean
+			return auth.signed_in:get() and route.current:get().name == "session"
+		end, function(): Node?
+			local controls: any = boundary.load("@app/screens/chat/share_controls")
+			return if controls then controls.View() else nil
+		end),
 		ui.show(
 			function(): boolean
 				local l = lanes()
@@ -121,6 +129,22 @@ return function(props: Props): Node
 				),
 			}
 		),
+		ui.show(function(): boolean
+			return props.files:get() and fit.current:get().right
+		end, ui.presence(function(): string
+			return if shell_view.expanded:get() then "collapse" else "expand"
+		end, function(which: string): Node
+			return ds.IconButton {
+				id = "panel-expand",
+				label = if which == "collapse" then ui.t("panel.strip.collapse") else ui.t("panel.strip.expand"),
+				tooltip_side = "bottom",
+				w = size,
+				h = size,
+				tone = "bar",
+				on_click = shell_view.toggle_expanded,
+				ds.Icon { name = if which == "collapse" then "collapse-arrows" else "expand-arrows", size = 14, glyph_stroke = true },
+			}
+		end)),
 		ui.show(
 			function(): boolean
 				local name = if props.panel_on_home == true then route.chat:get().name else route.current:get().name
@@ -160,7 +184,7 @@ return function(props: Props): Node
 			actions = actions,
 			actions_island = props.art,
 			caption_over_art = props.caption_over_art,
-			actions_width = actions_width,
+			actions_width = shell_view.titlebar_actions_width,
 		},
 	}
 end

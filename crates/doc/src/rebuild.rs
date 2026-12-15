@@ -33,6 +33,15 @@ pub fn rebuild_thin_doc(source: &SessionDoc) -> Result<ThinRebuild, DocError> {
     if let Some(usage) = source.context_usage() {
         thin.update_context_usage(usage.tokens, usage.window)?;
     }
+    if let Some(origin) = source.forked_from() {
+        thin.set_forked_from(&origin)?;
+    }
+    if let Some(root_chat_id) = source.root_chat_id() {
+        thin.set_root_chat_id(&root_chat_id)?;
+    }
+    if let Some(summary) = source.fork_handoff_summary() {
+        thin.set_fork_handoff_summary(&summary)?;
+    }
     let mut sidecar = Vec::new();
     let entries = source.read_entries()?;
     let entry_count = entries.len();
@@ -278,6 +287,9 @@ mod tests {
             status: Some(MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            author_user_id: None,
+            author_name: None,
+            human_only: false,
         }
     }
 
@@ -291,6 +303,8 @@ mod tests {
             expires_at: None,
             status,
             resolution: None,
+            author_user_id: None,
+            verified_by_edge: None,
         }
     }
 
@@ -410,6 +424,9 @@ mod tests {
                 status: Some(MessageStatus::Complete),
                 continuation_of: None,
                 duration_ms: None,
+                author_user_id: None,
+                author_name: None,
+                human_only: false,
             })
             .unwrap();
         let rebuilt = rebuild_thin_doc(&source).unwrap();
@@ -469,6 +486,9 @@ mod tests {
                 status: Some(MessageStatus::Complete),
                 duration_ms: None,
                 continuation_of: None,
+                author_user_id: None,
+                author_name: None,
+                human_only: false,
             })
             .unwrap();
         let rebuilt = rebuild_thin_doc(&source).unwrap();
@@ -545,6 +565,9 @@ mod tests {
                 status: Some(MessageStatus::Complete),
                 duration_ms: None,
                 continuation_of: None,
+                author_user_id: None,
+                author_name: None,
+                human_only: false,
             })
             .unwrap();
 
@@ -678,6 +701,9 @@ mod tests {
                 status: Some(MessageStatus::Complete),
                 duration_ms: None,
                 continuation_of: None,
+                author_user_id: None,
+                author_name: None,
+                human_only: false,
             })
             .unwrap();
 

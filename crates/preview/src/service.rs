@@ -138,6 +138,19 @@ struct TaskRegistry {
     handles: Vec<tokio::task::JoinHandle<()>>,
 }
 
+#[derive(Default)]
+struct SignalingRouter {
+    org_out: Option<tokio::sync::mpsc::Sender<crate::peer::OutgoingSignal>>,
+    chat_outs: HashMap<String, tokio::sync::mpsc::Sender<crate::peer::OutgoingSignal>>,
+    peer_rooms: HashMap<String, Option<String>>,
+}
+
+struct SharedChatTask {
+    publisher: bool,
+    stop: CancellationToken,
+    handle: Option<tokio::task::JoinHandle<()>>,
+}
+
 struct Inner {
     catalog: Catalog,
     stop: CancellationToken,
@@ -146,6 +159,9 @@ struct Inner {
     callback_tunnels: CallbackTunnels,
     signaling_wake: Arc<tokio::sync::Notify>,
     peers: std::sync::OnceLock<Peers>,
+    signaling_config: Mutex<Option<signaling::Config>>,
+    router: Arc<Mutex<SignalingRouter>>,
+    shared_chats: Mutex<HashMap<String, SharedChatTask>>,
     streams: StreamServices,
     scan_wake: Arc<tokio::sync::Notify>,
 }
@@ -258,8 +274,106 @@ impl PreviewService {
             callback_tunnels: CallbackTunnels::default(),
             signaling_wake,
             peers: std::sync::OnceLock::new(),
+            signaling_config: Mutex::new(None),
+            router: Arc::new(Mutex::new(SignalingRouter::default())),
+            shared_chats: Mutex::new(HashMap::new()),
             streams: StreamServices::default(),
         })))
+    }
+    fn peer_sighting(&self) -> signaling::PeerSighting {
+        let router = self.0.router.clone();
+        Arc::new(move |device: &str, chat_id: Option<&str>| {
+            router
+                .lock()
+                .unwrap()
+                .peer_rooms
+                .insert(device.to_owned(), chat_id.map(str::to_owned));
+        })
+    }
+    pub fn sync_shared_chats(&self, chats: Vec<(String, bool)>) {
+        let desired: HashMap<String, bool> = chats.into_iter().collect();
+        let config = self.0.signaling_config.lock().unwrap().clone();
+        let peers = self.0.peers.get().cloned();
+        let started = {
+            let tasks = self.0.tasks.lock().unwrap();
+            tasks.started && !tasks.closed && !self.0.stop.is_cancelled()
+        };
+
+        let mut removed_handles = Vec::new();
+        {
+            let mut active = self.0.shared_chats.lock().unwrap();
+            let stale_ids: Vec<String> = active
+                .iter()
+                .filter_map(|(chat_id, entry)| {
+                    (desired.get(chat_id) != Some(&entry.publisher)).then(|| chat_id.clone())
+                })
+                .collect();
+            for chat_id in stale_ids {
+                if let Some(mut entry) = active.remove(&chat_id) {
+                    entry.stop.cancel();
+                    if let Some(handle) = entry.handle.take() {
+                        removed_handles.push(handle);
+                    }
+                }
+                {
+                    let mut router = self.0.router.lock().unwrap();
+                    router.chat_outs.remove(&chat_id);
+                    router
+                        .peer_rooms
+                        .retain(|_, room| room.as_deref() != Some(chat_id.as_str()));
+                }
+                self.0.catalog.clear_remote_for_chat(&chat_id);
+            }
+
+            for (chat_id, publisher) in desired {
+                if active.contains_key(&chat_id) {
+                    continue;
+                }
+                let stop = self.0.stop.child_token();
+                let handle = if started
+                    && let (Some(config), Some(peers)) = (config.clone(), peers.clone())
+                {
+                    let (tx, rx) = tokio::sync::mpsc::channel(64);
+                    self.0
+                        .router
+                        .lock()
+                        .unwrap()
+                        .chat_outs
+                        .insert(chat_id.clone(), tx);
+                    Some(tokio::spawn(signaling::run_room(
+                        config,
+                        signaling::RoomTarget::SharedChat {
+                            chat_id: chat_id.clone(),
+                            publisher,
+                        },
+                        self.0.catalog.clone(),
+                        peers,
+                        rx,
+                        stop.clone(),
+                        self.0.signaling_wake.clone(),
+                        self.signing_in(),
+                        Some(self.peer_sighting()),
+                    )))
+                } else {
+                    None
+                };
+                active.insert(
+                    chat_id,
+                    SharedChatTask {
+                        publisher,
+                        stop,
+                        handle,
+                    },
+                );
+            }
+        }
+        if !removed_handles.is_empty() && tokio::runtime::Handle::try_current().is_ok() {
+            tokio::spawn(async move {
+                for handle in removed_handles {
+                    let _ = handle.await;
+                }
+            });
+        }
     }
     pub fn serve_streams(&self, prefix: &str, handler: Arc<dyn Connector>) {
         let mut streams = self.0.streams.lock().unwrap();
@@ -490,15 +604,77 @@ impl PreviewService {
         });
         tasks.handles.push(scanner);
         if let Some(config) = signaling {
-            tasks.handles.push(tokio::spawn(signaling::run_signing_in(
-                config,
+            *self.0.signaling_config.lock().unwrap() = Some(config.clone());
+            let (org_tx, org_rx) = tokio::sync::mpsc::channel(64);
+            self.0.router.lock().unwrap().org_out = Some(org_tx);
+
+            let router = self.0.router.clone();
+            let dispatch_stop = self.0.stop.clone();
+            let mut output = output;
+            tasks.handles.push(tokio::spawn(async move {
+                loop {
+                    let msg = tokio::select! {
+                        _ = dispatch_stop.cancelled() => break,
+                        msg = output.recv() => match msg {
+                            Some(msg) => msg,
+                            None => break,
+                        },
+                    };
+                    let target_tx = {
+                        let state = router.lock().unwrap();
+                        match state.peer_rooms.get(&msg.to) {
+                            Some(Some(chat_id)) => state
+                                .chat_outs
+                                .get(chat_id)
+                                .cloned()
+                                .or_else(|| state.org_out.clone()),
+                            _ => state.org_out.clone(),
+                        }
+                    };
+                    if let Some(tx) = target_tx {
+                        let _ = tx.send(msg).await;
+                    }
+                }
+            }));
+
+            tasks.handles.push(tokio::spawn(signaling::run_room(
+                config.clone(),
+                signaling::RoomTarget::Org,
                 self.0.catalog.clone(),
-                peers,
-                output,
+                peers.clone(),
+                org_rx,
                 self.0.stop.child_token(),
                 self.0.signaling_wake.clone(),
                 self.signing_in(),
+                Some(self.peer_sighting()),
             )));
+
+            let mut shared = self.0.shared_chats.lock().unwrap();
+            for (chat_id, entry) in shared.iter_mut() {
+                if entry.handle.is_none() && !entry.stop.is_cancelled() {
+                    let (tx, rx) = tokio::sync::mpsc::channel(64);
+                    self.0
+                        .router
+                        .lock()
+                        .unwrap()
+                        .chat_outs
+                        .insert(chat_id.clone(), tx);
+                    entry.handle = Some(tokio::spawn(signaling::run_room(
+                        config.clone(),
+                        signaling::RoomTarget::SharedChat {
+                            chat_id: chat_id.clone(),
+                            publisher: entry.publisher,
+                        },
+                        self.0.catalog.clone(),
+                        peers.clone(),
+                        rx,
+                        entry.stop.clone(),
+                        self.0.signaling_wake.clone(),
+                        self.signing_in(),
+                        Some(self.peer_sighting()),
+                    )));
+                }
+            }
         }
         tasks.started = true;
         Ok(())
@@ -514,7 +690,17 @@ impl PreviewService {
             tasks.closed = true;
             std::mem::take(&mut tasks.handles)
         };
-        for task in handles {
+        let shared_handles: Vec<_> = {
+            let mut shared = self.0.shared_chats.lock().unwrap();
+            shared
+                .drain()
+                .filter_map(|(_, mut entry)| {
+                    entry.stop.cancel();
+                    entry.handle.take()
+                })
+                .collect()
+        };
+        for task in handles.into_iter().chain(shared_handles) {
             let _ = task.await;
         }
     }
@@ -885,5 +1071,170 @@ mod tests {
         assert!(r1.is_err());
         assert!(r2.is_err());
         assert!(!service.0.tasks.lock().unwrap().started);
+    }
+
+    #[tokio::test]
+    async fn sync_shared_chats_uses_per_chat_routes_without_viewer_catalog_advertisement() {
+        use futures::{SinkExt, StreamExt};
+        use tokio::net::TcpListener;
+        use tokio_tungstenite::tungstenite::Message as WsMessage;
+        use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
+
+        struct StaticToken;
+        #[async_trait::async_trait]
+        impl signaling::TokenSource for StaticToken {
+            async fn token(&self) -> anyhow::Result<String> {
+                Ok("tok-1".into())
+            }
+        }
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let seen_uris: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let viewer_sent_catalog = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let seen_srv = seen_uris.clone();
+        let viewer_cat_srv = viewer_sent_catalog.clone();
+        let viewer_done = Arc::new(tokio::sync::Notify::new());
+        let viewer_done_srv = viewer_done.clone();
+
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let seen_srv = seen_srv.clone();
+                let viewer_cat_srv = viewer_cat_srv.clone();
+                let viewer_done_srv = viewer_done_srv.clone();
+                tokio::spawn(async move {
+                    let captured = Arc::new(Mutex::new(String::new()));
+                    let captured_cb = captured.clone();
+                    let Ok(mut ws) = tokio_tungstenite::accept_hdr_async(
+                        stream,
+                        move |req: &Request, resp: Response| {
+                            *captured_cb.lock().unwrap() = req.uri().to_string();
+                            Ok(resp)
+                        },
+                    )
+                    .await
+                    else {
+                        return;
+                    };
+                    let uri = captured.lock().unwrap().clone();
+                    seen_srv.lock().unwrap().push(uri.clone());
+
+                    if uri.starts_with("/preview/chat/chat-view/ws") {
+                        let remote_svc = zeron_proto::PreviewService {
+                            id: "svc-remote".into(),
+                            project_id: "p1".into(),
+                            project_name: "p1".into(),
+                            project_cwd: "/work/app".into(),
+                            device_id: "host-peer".into(),
+                            device_name: "Peer".into(),
+                            hostname: "peer.app.localhost".into(),
+                            port: 4000,
+                            pid: 99,
+                            started_at: 10,
+                            name: "Vite".into(),
+                            process: "vite".into(),
+                            cwd: "/work/app".into(),
+                            zeron_owned: true,
+                            chat_id: Some("chat-view".into()),
+                        };
+                        let _ = ws
+                            .send(WsMessage::Text(
+                                serde_json::json!({
+                                    "type": "catalog",
+                                    "device": "host-peer",
+                                    "services": [remote_svc]
+                                })
+                                .to_string(),
+                            ))
+                            .await;
+                        // Give client a moment to make sure viewer never advertises a catalog frame.
+                        tokio::select! {
+                            msg = ws.next() => {
+                                if let Some(Ok(WsMessage::Text(text))) = msg
+                                    && text.contains("\"catalog\"")
+                                {
+                                    viewer_cat_srv.store(true, std::sync::atomic::Ordering::SeqCst);
+                                }
+                            }
+                            _ = tokio::time::sleep(Duration::from_millis(80)) => {}
+                        }
+                        viewer_done_srv.notify_one();
+                    }
+                    while ws.next().await.is_some() {}
+                });
+            }
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let service = PreviewService::new(
+            dir.path().join("names.json"),
+            "dev-local".into(),
+            "Local".into(),
+        )
+        .unwrap();
+        service
+            .start(
+                Arc::new(Scope::default),
+                Some(signaling::Config {
+                    edge_url: format!("http://{addr}"),
+                    org_id: "org-1".into(),
+                    tokens: Arc::new(StaticToken),
+                }),
+            )
+            .await
+            .unwrap();
+        service.sync_shared_chats(vec![
+            ("chat-pub".into(), true),
+            ("chat-view".into(), false),
+        ]);
+
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let uris = seen_uris.lock().unwrap().clone();
+                let has_org = uris.iter().any(|u| u == "/preview/org-1/ws?device=dev-local");
+                let has_pub = uris
+                    .iter()
+                    .any(|u| u == "/preview/chat/chat-pub/ws?device=dev-local&role=publisher");
+                let has_view = uris
+                    .iter()
+                    .any(|u| u == "/preview/chat/chat-view/ws?device=dev-local");
+                let has_remote_svc = service
+                    .catalog()
+                    .snapshot()
+                    .services
+                    .iter()
+                    .any(|s| s.id == "svc-remote" && s.chat_id.as_deref() == Some("chat-view"));
+                if has_org && has_pub && has_view && has_remote_svc {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("org + publisher + viewer per-chat routes connected and populated remote service");
+
+        let _ = tokio::time::timeout(Duration::from_secs(1), viewer_done.notified()).await;
+        assert!(
+            !viewer_sent_catalog.load(std::sync::atomic::Ordering::SeqCst),
+            "viewer per-chat socket must never send catalog frames"
+        );
+
+        service.sync_shared_chats(Vec::new());
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if service.catalog().snapshot().services.is_empty() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("removing shared chat clears its remote catalog");
+
+        service.shutdown().await;
+        server.abort();
     }
 }

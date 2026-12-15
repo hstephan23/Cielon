@@ -8,6 +8,7 @@ local function project_editor(): any
 	return require("@app/screens/shell/project_editor")
 end
 local auth = require("@account/auth")
+local multiplayer = require("@account/multiplayer")
 local PrivateText = require("@ds/private_text")
 local status = require("@ds/status")
 local route = require("@app/screens/shell/route")
@@ -19,6 +20,7 @@ local control = require("@ds/control")
 local locale = require("@ds/locale")
 local ds_session_row = require("@ds/session_row")
 local activity = require("@app/screens/shell/activity")
+local sidebar_status = require("@app/screens/shell/sidebar_status")
 
 export type Props = {
 	collapsed: State<boolean>,
@@ -203,26 +205,6 @@ local function device_named(name: string, project: string?): string?
 end
 
 local NO_PROJECT = "none"
-local asks = ui.shared("chat.asks", {} :: { [string]: string })
-local ASKED: { [string]: string } = { approval = "approval", question = "input" }
-local function asked_under(c: sessions.Chat, asked: { [string]: string }): string?
-	if next(asked) == nil then
-		return nil
-	end
-	local found: string? = nil
-	for _, child in sessions.children(c.id) do
-		local ask = asked[child.id]
-		if child.child_kind == "subagent" and ask then
-			if ask == "approval" then
-				return "approval"
-			elseif c.status == nil or c.status == "done" or c.status == "waiting" then
-				found = "input"
-			end
-		end
-	end
-	return found
-end
-
 local KNOWN = { working = true, waiting = true, input = true, approval = true, failed = true, done = true, woke = true, idle = true }
 local filter = ui.shared("sidebar.filter", nil :: any)
 local filter_by = ui.shared("sidebar.filter_by", nil :: any)
@@ -386,7 +368,6 @@ end)
 
 local projects = ui.computed(function(): { ds.SidebarProject }
 	local now = sessions.now:get()
-	local asked = asks:get()
 	local only = narrow:get()
 	local just = only_project()
 	local names = devices()
@@ -407,8 +388,19 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 	end
 	local loose = made[NO_PROJECT]
 	local just_group = if just then by[just] else nil
+	local shared_ids: { [string]: boolean } = {}
+	if auth.signed_in:get() then
+		for _, sh in multiplayer.sidebar_shares:get() do
+			if type(sh.chat_id) == "string" and sh.chat_id ~= "" then
+				shared_ids[sh.chat_id] = true
+			end
+		end
+	end
 	local listed: { [any]: boolean } = {}
 	for _, c in now.chats do
+		if shared_ids[c.id] then
+			continue
+		end
 		local group = if c.project then by[c.project] else nil
 		if group then
 			listed[group] = true
@@ -430,11 +422,14 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 		end
 	end
 	for _, c in now.chats do
+		if shared_ids[c.id] then
+			continue
+		end
 		if just and not (just_group and c.project and by[c.project] == just_group) then
 			continue
 		end
 		local group = (c.project and by[c.project]) or loose
-		local status = ASKED[asked[c.id] or ""] or asked_under(c, asked) or c.status
+		local status = sidebar_status(c)
 		local act = activity.on:get()
 		if act and c.woke and (status == nil or status == "done") then
 			status = "woke"
@@ -1533,7 +1528,20 @@ M.Sidebar = ui.component(function(props: Props): Node
 		end,
 		notice = if props.island
 			then nil
-			else ui.column { w_full = true, gap = "$zeron.list.gap", project_filter(), filter_notice() },
+			else ui.column {
+				w_full = true,
+				gap = "$zeron.list.gap",
+				ui.show(auth.signed_in, function(): Node?
+					local switcher: any = boundary.load("@app/screens/shell/org_switcher")
+					return if switcher then switcher.View() else nil
+				end),
+				project_filter(),
+				filter_notice(),
+				ui.show(auth.signed_in, function(): Node?
+					local shared_sec: any = boundary.load("@app/screens/shell/shared_section")
+					return if shared_sec then shared_sec.View() else nil
+				end),
+			},
 		tip = if props.island then nil else foot_notes(),
 		offset = if props.island then nil else shared.offset,
 		folded = if props.island then nil else shared.folded,

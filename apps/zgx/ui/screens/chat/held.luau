@@ -2,7 +2,7 @@
 
 local M = {}
 
-export type Entry = { id: string, at: number, text: string, req: { [string]: any }, refused: boolean? }
+export type Entry = { id: string, at: number, text: string, req: { [string]: any }, refused: boolean?, mention_access: any? }
 
 M.all = ui.persist("cloud_held_sends", {} :: { [string]: { Entry } })
 

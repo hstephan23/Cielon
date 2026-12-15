@@ -453,6 +453,12 @@ pub enum Author {
         username: Option<String>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         mine: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        org_verified: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        org_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        org_label: Option<String>,
     },
     Unknown {
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -471,6 +477,24 @@ impl Author {
         Author::Verified {
             username: Some(username.to_owned()),
             mine: false,
+            org_verified: false,
+            org_id: None,
+            org_label: None,
+        }
+    }
+
+    pub fn org_verified(
+        username: Option<String>,
+        mine: bool,
+        org_id: Option<String>,
+        org_label: Option<String>,
+    ) -> Self {
+        Author::Verified {
+            username: username.filter(|u| !u.trim().is_empty()),
+            mine,
+            org_verified: true,
+            org_id: org_id.filter(|o| !o.trim().is_empty()),
+            org_label: org_label.filter(|l| !l.trim().is_empty()),
         }
     }
 }
@@ -922,6 +946,36 @@ mod tests {
         assert_eq!((v.status, v.allowed.clone(), v.ask.clone()), (Status::Pending, perms(&["ui.add"]), perms(&["ui.add"])));
         d.reask = false;
         assert_eq!(decide(&facts(&asked, &a, None, "h2"), Some(&d)).status, Status::On);
+    }
+
+    #[test]
+    fn plugins_status_org_verified_requires_consent_and_revoked_org_key_fails_closed() {
+        let asked = perms(&["ui.add"]);
+        let org_author = Author::org_verified(
+            None,
+            false,
+            Some("org-1".into()),
+            Some("Corp Key".into()),
+        );
+        // Active org-verified author must still stay Pending until locally consented (even with no permissions).
+        assert_eq!(
+            decide(&facts(&[], &org_author, Some("ORGK"), "h1"), None).status,
+            Status::Pending
+        );
+        let pending = decide(&facts(&asked, &org_author, Some("ORGK"), "h1"), None);
+        assert_eq!(pending.status, Status::Pending);
+        assert_eq!(pending.ask, asked);
+
+        let consented = facts(&asked, &org_author, Some("ORGK"), "h1").record(true);
+        assert_eq!(
+            decide(&facts(&asked, &org_author, Some("ORGK"), "h1"), Some(&consented)).status,
+            Status::On
+        );
+
+        // When org signing key is revoked, author becomes Unknown and decide fails closed to Tampered.
+        let revoked = Author::unknown("This organization signing key was revoked.");
+        let after_revoke = decide(&facts(&asked, &revoked, Some("ORGK"), "h1"), Some(&consented));
+        assert_eq!(after_revoke.status, Status::Tampered);
     }
 
     #[test]

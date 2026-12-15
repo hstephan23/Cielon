@@ -129,5 +129,23 @@ describe("stripe", () => {
         data: { object: { mode: "payment", payment_status: "paid", metadata: { orgId: "../x", userId: "u" } } }
       })
     ).toBeUndefined();
+    const orgBought = parseEvent(env, {
+      id: "evt_org",
+      type: "checkout.session.completed",
+      data: {
+        object: {
+          id: "cs_org",
+          mode: "payment",
+          payment_status: "paid",
+          customer: "cus_org",
+          metadata: { orgId: "org_m4", userId: "__org__", scope: "org", credits: "12000" }
+        }
+      }
+    });
+    expect(orgBought).toMatchObject({
+      type: "credits_purchased",
+      account: { orgId: "org_m4", userId: "__org__", scope: "org" },
+      credits: 12000
+    });
   });
 });

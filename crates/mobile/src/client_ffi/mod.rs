@@ -1,5 +1,6 @@
 mod cloud;
 pub(crate) mod companions;
+mod multiplayer;
 mod providers;
 pub use providers::UsageWindowInfo;
 mod session;
@@ -12,6 +13,8 @@ use std::sync::Arc;
 use zeron_client as zc;
 
 pub use cloud::*;
+#[allow(unused_imports)]
+pub use multiplayer::*;
 pub use session::*;
 pub use types::*;
 
@@ -214,8 +217,7 @@ impl CoreClient {
     pub fn set_session_config(&self, chat_id: String, config: ChatConfig) -> CoreResult<()> {
         let mut config: zc::ChatConfig = config.try_into()?;
         if let Some(current) = self.client.session_config(&chat_id) {
-            config.access = current.access;
-            config.plan = current.plan;
+            types::keep_what_the_phone_cannot_edit(&mut config, &current);
         }
         Ok(self.client.set_session_config(&chat_id, &config)?)
     }

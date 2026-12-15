@@ -8,10 +8,10 @@ local route = require("@app/screens/shell/route")
 local shell_view = require("@app/screens/shell/view")
 local fit = require("@app/screens/shell/fit")
 local sessions = require("@account/sessions")
+local multiplayer = require("@account/multiplayer")
 local appearance = require("@app/screens/shell/appearance")
 local art = require("@app/screens/shell/art")
 local boundary = require("@app/screens/shell/boundary")
-local updates = require("@app/screens/shell/updates")
 local splits = require("@app/screens/shell/split")
 local session_tabs = require("@app/screens/shell/session_tabs")
 local lanes = require("@app/screens/chat/lanes")
@@ -35,7 +35,6 @@ local function top_bar(): number
 end
 local WINDOW_EDGE = 5
 local SIDEBAR_GAP = 5
-local EXPAND = 24
 local TITLE_RIGHT = 64
 local TITLE_ROW_PAD = 10
 local FILES_MIN, FILES_W = fit.RIGHT_PANE_MIN, 660
@@ -242,6 +241,16 @@ return function(props: Props): Node
 				return c
 			end
 		end
+		local share = multiplayer.share_for(s.id)
+		if share then
+			return ({
+				id = share.chat_id,
+				title = share.title or "",
+				device = share.host_device_id or "",
+				project = share.space_id,
+				cloud = share.host_kind ~= "local",
+			} :: any) :: sessions.Chat
+		end
 		return nil
 	end)
 	local has_chat = ui.computed(function(): boolean
@@ -277,6 +286,12 @@ return function(props: Props): Node
 		for _, c in sessions.now:peek().chats do
 			if c.id == id then
 				title = c.title
+			end
+		end
+		if title == "" then
+			local share = multiplayer.peek_share_for(id)
+			if share and share.title then
+				title = share.title
 			end
 		end
 		local card_props: { [any]: any } = {
@@ -1548,51 +1563,8 @@ return function(props: Props): Node
 				return past + button + 8
 			end,
 			right = function(): number
-				local toggle = 34 + 8 - 10 + ds.TitleBar.actions_right()
-				local right = if shown:get() then toggle + EXPAND + 8 else toggle
-				local button = updates.width()
-				return if button > 0 then right + button + 8 else right
+				return ds.TitleBar.actions_right() + shell_view.titlebar_actions_width:get() + ds.island.metrics().group
 			end,
 		},
-		ui.show(updates.shown, ui.div {
-			absolute = true,
-			right = function(): number
-				local toggle = 24 + 8 + ds.TitleBar.actions_right()
-				return ui.raw(if shown:get() then toggle + EXPAND + 8 else toggle, "off the panel toggle")
-			end,
-			top = function(): number
-				return ds.TitleBar.middle() - 14
-			end,
-			pointer_events = "auto",
-			updates.Button {},
-		}),
-		ui.show(function(): boolean
-			return shown:get()
-		end, ui.div {
-			absolute = true,
-			right = function(): number
-				return ui.raw(24 + 8 + ds.TitleBar.actions_right(), "off the panel toggle")
-			end,
-			top = function(): number
-				return ds.TitleBar.middle() - EXPAND / 2
-			end,
-			pointer_events = "auto",
-			ui.presence(function(): string
-				return if expanded() then "collapse" else "expand"
-			end, function(which: string): Node
-				return ds.IconButton {
-					id = "panel-expand",
-					label = if which == "collapse" then ui.t("panel.strip.collapse") else ui.t("panel.strip.expand"),
-					tooltip_side = "bottom",
-					w = EXPAND,
-					h = EXPAND,
-					tone = "bar",
-					on_click = function()
-						shell_view.toggle_expanded()
-					end,
-					ds.Icon { name = if which == "collapse" then "collapse-arrows" else "expand-arrows", size = 14, glyph_stroke = true },
-				}
-			end),
-		}),
 	}
 end

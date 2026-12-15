@@ -54,6 +54,9 @@ pub fn commit_voice_transcript(
         status: Some(MessageStatus::Complete),
         continuation_of: None,
         duration_ms: None,
+        author_user_id: None,
+        author_name: None,
+        human_only: false,
     })?;
     Ok(Some(id))
 }

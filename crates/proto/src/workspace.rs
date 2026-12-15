@@ -19,6 +19,11 @@ pub mod capabilities {
     pub const ATTACHMENT_STORE_V1: &str = "attachment-store-v1";
 
     pub const ASYNC_DELEGATION_V1: &str = "async-delegation-v1";
+    pub const MULTIPLAYER_V1: &str = "multiplayer-v1";
+    pub const SESSION_COMMENTS_V1: &str = "session-comments-v1";
+    pub const SESSION_FORK_V1: &str = "session-fork-v1";
+    pub const ORG_CLOUD_V1: &str = "org-cloud-v1";
+    pub const ORG_CATALOG_V1: &str = "org-catalog-v1";
 
     pub const CURRENT: &[&str] = &[
         COMPOSER_REFERENCES_V1,
@@ -36,6 +41,11 @@ pub mod capabilities {
         UPDATE_ABILITY_V1,
         ATTACHMENT_STORE_V1,
         ASYNC_DELEGATION_V1,
+        MULTIPLAYER_V1,
+        SESSION_COMMENTS_V1,
+        SESSION_FORK_V1,
+        ORG_CLOUD_V1,
+        ORG_CATALOG_V1,
         crate::voice::remote::CAPABILITY,
     ];
 
@@ -122,6 +132,100 @@ impl EngineInfo {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OrgSigningKey {
+    pub key: String,
+    #[serde(default)]
+    pub fingerprint: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub added_by: String,
+    #[serde(default)]
+    pub created_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revoked_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revoked_by: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OrgCatalogKind {
+    Plugin,
+    Template,
+    Theme,
+    Mcp,
+}
+
+impl OrgCatalogKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Plugin => "plugin",
+            Self::Template => "template",
+            Self::Theme => "theme",
+            Self::Mcp => "mcp",
+        }
+    }
+}
+
+impl std::fmt::Display for OrgCatalogKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OrgCatalogItem {
+    pub kind: OrgCatalogKind,
+    pub id: String,
+    pub version: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    pub sha256: String,
+    #[serde(default)]
+    pub r2_key: String,
+    pub signing_key: String,
+    #[serde(default)]
+    pub signer_fingerprint: String,
+    #[serde(default)]
+    pub signer_label: String,
+    #[serde(default)]
+    pub signer_revoked: bool,
+    #[serde(default)]
+    pub org_verified: bool,
+    #[serde(default)]
+    pub signature: String,
+    #[serde(default)]
+    pub recommended: bool,
+    #[serde(default)]
+    pub auto_load_cloud: bool,
+    #[serde(default)]
+    pub published_by: String,
+    #[serde(default)]
+    pub published_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OrgCatalogInstallResult {
+    pub kind: OrgCatalogKind,
+    pub id: String,
+    pub version: String,
+    pub requires_consent: bool,
+    pub status: String,
+    pub org_verified: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub theme_id: Option<String>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -172,9 +276,76 @@ mod tests {
                     "update-ability-v1",
                     "attachment-store-v1",
                     "async-delegation-v1",
+                    "multiplayer-v1",
+                    "session-comments-v1",
+                    "session-fork-v1",
+                    "org-cloud-v1",
+                    "org-catalog-v1",
                     "voice-client-media-v1"
                 ],
             })
+        );
+    }
+
+    #[test]
+    fn org_catalog_types_round_trip_with_wire_casing() {
+        let key = OrgSigningKey {
+            key: "abc".into(),
+            fingerprint: "fp-1".into(),
+            label: "Alice Mac".into(),
+            added_by: "u1".into(),
+            created_at: 100,
+            revoked_at: None,
+            revoked_by: None,
+        };
+        let key_json = serde_json::to_value(&key).unwrap();
+        assert_eq!(key_json["addedBy"], "u1");
+        assert_eq!(key_json["createdAt"], 100);
+        assert!(key_json.get("revokedAt").is_none());
+        assert_eq!(serde_json::from_value::<OrgSigningKey>(key_json).unwrap(), key);
+
+        let item = OrgCatalogItem {
+            kind: OrgCatalogKind::Mcp,
+            id: "context7".into(),
+            version: "1.0.0".into(),
+            name: "Context7".into(),
+            description: "Docs".into(),
+            sha256: "deadbeef".into(),
+            r2_key: "org-catalog/o1/mcp/context7/1.0.0".into(),
+            signing_key: "abc".into(),
+            signer_fingerprint: "fp-1".into(),
+            signer_label: "Alice Mac".into(),
+            signer_revoked: false,
+            org_verified: true,
+            signature: "sig".into(),
+            recommended: true,
+            auto_load_cloud: true,
+            published_by: "u1".into(),
+            published_at: 200,
+        };
+        let item_json = serde_json::to_value(&item).unwrap();
+        assert_eq!(item_json["kind"], "mcp");
+        assert_eq!(item_json["autoLoadCloud"], true);
+        assert_eq!(item_json["orgVerified"], true);
+        assert_eq!(serde_json::from_value::<OrgCatalogItem>(item_json).unwrap(), item);
+
+        let result = OrgCatalogInstallResult {
+            kind: OrgCatalogKind::Plugin,
+            id: "my-plugin".into(),
+            version: "1.0.0".into(),
+            requires_consent: true,
+            status: "pending".into(),
+            org_verified: true,
+            pending: None,
+            request_id: None,
+            theme_id: None,
+        };
+        let res_json = serde_json::to_value(&result).unwrap();
+        assert_eq!(res_json["requiresConsent"], true);
+        assert!(res_json.get("pending").is_none());
+        assert_eq!(
+            serde_json::from_value::<OrgCatalogInstallResult>(res_json).unwrap(),
+            result
         );
     }
 

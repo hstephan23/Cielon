@@ -36,7 +36,7 @@ export type Use = {
 	enabled: ((trigger: Trigger) -> boolean)?,
 	in_view: (() -> boolean)?,
 	key: (() -> any)?,
-	sections: { [string]: { Launcher.Section } }?,
+	sections: { [string]: { Launcher.Section } | () -> { Launcher.Section } }?,
 }
 
 local ALL_EACH = 6
@@ -85,7 +85,8 @@ function M.use(opts: Use)
 	end)
 	local scope = ui.use_state("all")
 	local function sections_of(t: Token?): { Launcher.Section }?
-		return if t and opts.sections then opts.sections[t.trigger] else nil
+		local entry = if t and opts.sections then opts.sections[t.trigger] else nil
+		return if type(entry) == "function" then entry() else entry
 	end
 	local matched = ui.computed(function(): { [string]: { Item } }?
 		local t = token:get()
@@ -144,6 +145,23 @@ function M.use(opts: Use)
 		if at ~= scope_for then
 			scope_for = at
 			if scope:peek() ~= "all" then
+				scope:set("all")
+			end
+			return
+		end
+		local cur = scope:peek()
+		if cur ~= "all" then
+			local secs = sections_of(t)
+			local found = false
+			if secs then
+				for _, sec in secs do
+					if sec.id == cur then
+						found = true
+						break
+					end
+				end
+			end
+			if not found then
 				scope:set("all")
 			end
 		end
@@ -442,7 +460,10 @@ function M.use(opts: Use)
 				active = active,
 				offset = offset,
 				scope = scope,
-				sections = ((opts.sections or {}) :: any)["@"] or {},
+				sections = function(): { Launcher.Section }
+					local raw = if opts.sections then (opts.sections :: any)["@"] else nil
+					return (if type(raw) == "function" then raw() else raw) or {}
+				end,
 				counts = counts,
 				loading = loading,
 				empty = function(which: string, q: string): string

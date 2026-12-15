@@ -2,10 +2,11 @@ import UIKit
 
 final class CompanionsViewController: UIViewController, UICollectionViewDelegate {
     enum Section: Int, CaseIterable {
-        case agents, sideChats, terminals
+        case notes, agents, sideChats, terminals
 
         var title: String {
             switch self {
+            case .notes: "Team notes"
             case .agents: "Agents"
             case .sideChats: "Side chats"
             case .terminals: "Terminals"
@@ -14,11 +15,12 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
     }
 
     enum Action: Hashable {
-        case newSideChat, fork, newTerminal
+        case newSideChat, fork, forkSession, newTerminal
     }
 
     private enum Item: Hashable {
         case header(Section)
+        case teamNotes
         case agent(String)
         case delegated(String)
         case sideChat(String)
@@ -29,8 +31,10 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
 
     private let app: AppModel
     let chatId: String
+    private weak var source: SessionSource?
     var open: ((UIViewController) -> Void)?
     var openSideChat: ((String) -> Void)?
+    var openForkedSession: ((String) -> Void)?
     var initialSection: Section?
     var close: (() -> Void)?
     private var collectionView: UICollectionView!
@@ -46,11 +50,26 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
     private var forking = false
     private let inSheet: Bool
 
-    init(app: AppModel, chatId: String, inSheet: Bool) {
+    init(app: AppModel, chatId: String, inSheet: Bool, source: SessionSource? = nil) {
         self.app = app
         self.chatId = chatId
         self.inSheet = inSheet
+        self.source = source
         super.init(nibName: nil, bundle: nil)
+    }
+
+    private var activeSource: SessionSource? {
+        source ?? SessionViewController.live(chatId)?.sessionSource
+    }
+
+    private var isReadOnlySession: Bool {
+        if let activeSource { return activeSource.isReadOnly || activeSource.isFrozen }
+        if let shared = app.sharedChat(chatId) { return shared.readOnly || shared.frozen }
+        return false
+    }
+
+    private var isSharedOnlySession: Bool {
+        app.sharedChat(chatId) != nil && app.row(chatId) == nil
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -58,8 +77,8 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = inSheet ? .clear : Palette.background
-        navigationItem.title = app.row(chatId)?.title ?? "Session"
-        navigationItem.subtitle = "Agents, side chats & terminals"
+        navigationItem.title = app.row(chatId)?.title ?? app.sharedChat(chatId)?.title ?? "Session"
+        navigationItem.subtitle = "Team notes, agents, side chats & terminals"
         navigationItem.largeTitleDisplayMode = .never
         if inSheet {
             navigationItem.rightBarButtonItem = UIBarButtonItem(systemItem: .close, primaryAction: UIAction { [weak self] _ in
@@ -81,6 +100,12 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
 
         let header = UICollectionView.CellRegistration<CompanionHeaderCell, Section> { [weak self] cell, _, section in
             cell.configure(title: section.title, button: self?.headerButton(section))
+        }
+        let notesCell = UICollectionView.CellRegistration<CompanionCell, Item> { [weak self] cell, _, _ in
+            guard let self else { return }
+            let count = self.activeSource?.comments.filter { $0.deletedAt == nil }.count ?? 0
+            let state = self.activeSource?.commentsState ?? .ready
+            cell.configure(teamNotesCount: count, state: state)
         }
         let agent = UICollectionView.CellRegistration<CompanionCell, String> { [weak self] cell, _, id in
             guard let row = self?.agents[id] else { return }
@@ -108,6 +133,7 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
         let empty = UICollectionView.CellRegistration<UICollectionViewListCell, Section> { cell, _, section in
             var c = UIListContentConfiguration.cell()
             c.text = switch section {
+            case .notes: "Human-only discussion · Not visible to the coding agent."
             case .agents: "No subagents yet"
             case .sideChats: "Ask something on the side without derailing the main thread."
             case .terminals: "A shell on this session's computer, in its folder."
@@ -123,6 +149,7 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
         dataSource = UICollectionViewDiffableDataSource(collectionView: collectionView) { cv, path, item in
             switch item {
             case let .header(s): cv.dequeueConfiguredReusableCell(using: header, for: path, item: s)
+            case .teamNotes: cv.dequeueConfiguredReusableCell(using: notesCell, for: path, item: item)
             case let .agent(id): cv.dequeueConfiguredReusableCell(using: agent, for: path, item: id)
             case let .delegated(id): cv.dequeueConfiguredReusableCell(using: delegatedCell, for: path, item: id)
             case let .sideChat(id): cv.dequeueConfiguredReusableCell(using: side, for: path, item: id)
@@ -177,7 +204,27 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
     }
 
     private func headerButton(_ section: Section) -> UIButton? {
-        guard section != .agents else { return nil }
+        guard section != .agents, section != .notes else { return nil }
+        if isReadOnlySession || isSharedOnlySession {
+            if section == .sideChats {
+                guard app.orgFeatures.driving else { return nil }
+                let button = UIButton(configuration: {
+                    var c = UIButton.Configuration.glass()
+                    c.image = UIImage(systemName: "arrow.triangle.branch", withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .bold))
+                    c.baseForegroundColor = Palette.text
+                    c.cornerStyle = .capsule
+                    c.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 6, bottom: 6, trailing: 6)
+                    return c
+                }())
+                button.addAction(UIAction { [weak self] _ in self?.perform(.forkSession) }, for: .touchUpInside)
+                button.accessibilityLabel = "Fork session"
+                button.accessibilityIdentifier = "companions-fork-session"
+                return button
+            }
+            if section == .terminals, app.sharedChat(chatId)?.localTerminalOptIn != true {
+                return nil
+            }
+        }
         let button = UIButton(configuration: {
             var c = UIButton.Configuration.glass()
             c.image = UIImage(systemName: "plus", withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .bold))
@@ -187,10 +234,14 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
             return c
         }())
         if section == .sideChats {
-            button.menu = UIMenu(children: [
+            var actions: [UIAction] = [
                 UIAction(title: "New Side Chat", image: UIImage(systemName: "bubble.left.and.text.bubble.right")) { [weak self] _ in self?.perform(.newSideChat) },
-                UIAction(title: "Fork This Chat", image: UIImage(systemName: "arrow.triangle.branch")) { [weak self] _ in self?.perform(.fork) },
-            ])
+                UIAction(title: "Fork Into Side Chat", image: UIImage(systemName: "arrow.triangle.branch")) { [weak self] _ in self?.perform(.fork) },
+            ]
+            if app.orgFeatures.driving {
+                actions.append(UIAction(title: "Fork to Workspace or Cloud…", image: UIImage(systemName: "square.on.square")) { [weak self] _ in self?.perform(.forkSession) })
+            }
+            button.menu = UIMenu(children: actions)
             button.showsMenuAsPrimaryAction = true
             button.accessibilityLabel = "Add side chat"
         } else {
@@ -237,6 +288,8 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
         changed += tabs.map { .terminal(ObjectIdentifier($0)) }
 
         var s = NSDiffableDataSourceSnapshot<Section, Item>()
+        s.appendSections([.notes])
+        s.appendItems([.header(.notes), .teamNotes], toSection: .notes)
         if !ordered.isEmpty || !delegatedRows.isEmpty {
             s.appendSections([.agents])
             s.appendItems([.header(.agents)] + ordered.map { .agent($0.id) } + delegatedRows.compactMap { $0.chatId.map(Item.delegated) }, toSection: .agents)
@@ -244,11 +297,24 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
         s.appendSections([.sideChats])
         s.appendItems([.header(.sideChats)] + (sideRows.isEmpty ? [.empty(.sideChats)] : sideRows.map { .sideChat($0.id) }), toSection: .sideChats)
         if sideRows.isEmpty {
-            s.appendItems([.action(.newSideChat), .action(.fork)], toSection: .sideChats)
+            if isReadOnlySession || isSharedOnlySession {
+                if app.orgFeatures.driving {
+                    s.appendItems([.action(.forkSession)], toSection: .sideChats)
+                }
+            } else {
+                var items: [Item] = [.action(.newSideChat), .action(.fork)]
+                if app.orgFeatures.driving {
+                    items.append(.action(.forkSession))
+                }
+                s.appendItems(items, toSection: .sideChats)
+            }
         }
         s.appendSections([.terminals])
-        s.appendItems([.header(.terminals)] + (tabs.isEmpty ? [.empty(.terminals), .action(.newTerminal)] : tabs.map { .terminal(ObjectIdentifier($0)) }), toSection: .terminals)
+        let allowNewTerminal = !(isReadOnlySession || isSharedOnlySession) || app.sharedChat(chatId)?.localTerminalOptIn == true
+        let emptyTerminalItems: [Item] = allowNewTerminal ? [.empty(.terminals), .action(.newTerminal)] : [.empty(.terminals)]
+        s.appendItems([.header(.terminals)] + (tabs.isEmpty ? emptyTerminalItems : tabs.map { .terminal(ObjectIdentifier($0)) }), toSection: .terminals)
         let existing = Set(s.itemIdentifiers)
+        changed.append(.teamNotes)
         changed = Array(Set(changed))
         s.reconfigureItems(changed.filter { existing.contains($0) && dataSource.snapshot().indexOfItem($0) != nil })
         dataSource.apply(s, animatingDifferences: animated && view.window != nil)
@@ -258,8 +324,11 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
     private func updateSheetTitle(agentRows: [SubagentRow]) {
         let asking = agentRows.filter { $0.asks && $0.state == .running }.count
         let running = agentRows.filter { $0.state == .running }.count
+        let notes = activeSource?.comments.filter { $0.deletedAt == nil }.count ?? 0
         navigationItem.subtitle = asking > 0 ? "\(asking) need\(asking == 1 ? "s" : "") you"
-            : running > 0 ? "\(running) agent\(running == 1 ? "" : "s") working" : "Agents, side chats & terminals"
+            : running > 0 ? "\(running) agent\(running == 1 ? "" : "s") working"
+            : notes > 0 ? "\(notes) team note\(notes == 1 ? "" : "s")"
+            : "Team notes, agents, side chats & terminals"
     }
 
     private final class Asker {
@@ -364,6 +433,8 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
         guard let item = dataSource.itemIdentifier(for: indexPath) else { return }
         UISelectionFeedbackGenerator().selectionChanged()
         switch item {
+        case .teamNotes:
+            open?(TeamNotesViewController(app: app, chatId: chatId, source: activeSource))
         case let .agent(id):
             guard let row = agents[id], let doc = row.docId else { return }
             open?(SubagentViewController(app: app, parentId: chatId, docId: doc, title: row.title, running: row.state == .running))
@@ -405,6 +476,16 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
                     Toast.show(Self.forkError(error), in: view.window)
                 }
             }
+        case .forkSession:
+            let sheet = ForkSheetViewController(app: app, sourceChatId: chatId) { [weak self] newChatId in
+                self?.openForkedSession?(newChatId)
+            }
+            let nav = UINavigationController(rootViewController: sheet)
+            if let presentation = nav.sheetPresentationController {
+                presentation.detents = [.medium(), .large()]
+                presentation.prefersGrabberVisible = true
+            }
+            present(nav, animated: true)
         case .newTerminal:
             open?(TerminalViewController(app: app, chatId: chatId, tab: nil))
         }
@@ -556,13 +637,37 @@ final class CompanionCell: UICollectionViewListCell {
         setNeedsLayout()
     }
 
+    func configure(teamNotesCount: Int, state: SubscriptionState) {
+        accent = false
+        styleText()
+        tile.backgroundColor = Palette.accentSoft
+        icon.image = UIImage(systemName: "note.text", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold))
+        icon.tintColor = Palette.accent
+        icon.isHidden = false
+        glyph.isHidden = true
+        title.text = "Team Notes"
+        detail.text = "Human-only · Not visible to coding agent"
+        if let feed = MultiplayerFormat.feedStateDescription(state) {
+            trailing.text = feed.text
+            trailing.textColor = feed.color
+        } else {
+            trailing.text = teamNotesCount > 0 ? "\(teamNotesCount)" : "Open"
+            trailing.textColor = Palette.secondary
+        }
+        chevron.isHidden = false
+        accessibilityIdentifier = "companion-team-notes"
+        accessibilityLabel = "Team Notes, \(teamNotesCount) notes, human-only"
+        setNeedsLayout()
+    }
+
     func configure(action: CompanionsViewController.Action, busy: Bool) {
         accent = true
         styleText(titleColor: Palette.accent)
         tile.backgroundColor = Palette.accentSoft
         let (symbol, text) = switch action {
         case .newSideChat: ("plus", "New side chat")
-        case .fork: ("arrow.triangle.branch", busy ? "Forking…" : "Fork this chat")
+        case .fork: ("arrow.triangle.branch", busy ? "Forking…" : "Fork into side chat")
+        case .forkSession: ("square.on.square", "Fork session…")
         case .newTerminal: ("plus", "New terminal")
         }
         icon.image = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .bold))

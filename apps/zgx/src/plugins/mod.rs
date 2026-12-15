@@ -259,11 +259,11 @@ pub fn expose_own(host: &ScriptHost, id: &str) {
 const PRELOAD_WAIT: std::time::Duration = std::time::Duration::from_millis(150);
 
 fn preload(b: &Rc<Bridge>) {
-    let Some((port, data_dir)) = engine::get().ipc_endpoint() else { return };
+    let Some((port, data_dir, token_file)) = engine::get().ipc_target() else { return };
     if engine::get().started_engine() || !zeron_launch::data_dir_held(&data_dir) {
         return;
     }
-    let Some(list) = crate::engine::rpc::ask_now(port, &data_dir, "WatchPlugins", json!({}), PRELOAD_WAIT) else {
+    let Some(list) = crate::engine::rpc::ask_now_with_token(port, &data_dir, token_file.as_deref(), "WatchPlugins", json!({}), PRELOAD_WAIT) else {
         return;
     };
     if list.get("plugins").is_some_and(Json::is_array) {
@@ -1705,6 +1705,35 @@ thread_local! {
 pub(crate) fn spawn_on_bridge(work: impl std::future::Future<Output = ()> + 'static) {
     if let Some(b) = BRIDGE.with(|b| b.borrow().upgrade()) {
         b.tasks.spawn(work);
+    }
+}
+
+pub(crate) async fn review_plugin_consent(id: &str) {
+    if id.is_empty() {
+        return;
+    }
+    let Some(b) = BRIDGE.with(|b| b.borrow().upgrade()) else {
+        return;
+    };
+    if b.item(id).is_none()
+        && let Ok(reply) = crate::auth::after_setup(|| async { engine::get().call("ListPlugins", json!({})).await }).await
+        && should_reconcile_rescan_reply(&reply)
+    {
+        b.heard(&reply);
+    }
+    if let Some(b) = BRIDGE.with(|b| b.borrow().upgrade()) {
+        consent::review(&b, id, None);
+    }
+}
+
+pub(crate) fn review_template_pending(pending: &str) {
+    if pending.is_empty() {
+        return;
+    }
+    if let Some(b) = BRIDGE.with(|b| b.borrow().upgrade()) {
+        b.told.borrow_mut().insert(format!("template:{pending}"));
+        template_consent::review(&b, pending);
+        b.look();
     }
 }
 

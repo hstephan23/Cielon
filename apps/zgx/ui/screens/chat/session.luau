@@ -1,13 +1,17 @@
 -- A session's page: its conversation, virtualized (ds/transcript), a reply streaming into it in place, and room at its foot for the composer, which docks there (s
 
 local ds = require("@ds")
+local locale = require("@ds/locale")
+local multiplayer = require("@account/multiplayer")
 local T = require("@ds/transcript")
+local Comments = require("@app/screens/chat/thread_comments")
 local store = require("@app/screens/chat/store")
 local route = require("@app/screens/shell/route")
 local lanes = require("@app/screens/chat/lanes")
 local TurnGlue = require("@app/screens/chat/turn_glue")
 local shared = require("@app/screens/chat/shared")
 local prefs = require("@app/screens/settings/prefs")
+local settings_store = require("@app/screens/settings/store")
 local ReplyImages = require("@app/screens/chat/reply_images")
 local FileLinks = require("@app/screens/chat/file_links")
 local LinkChips = require("@app/screens/chat/link_chips")
@@ -214,6 +218,87 @@ local function Session(id: Id?): Node
 				h_full = true,
 				min_h = 0,
 				pb = Dock.page_pad(),
+				ui.presence(function(): string?
+					local share = multiplayer.share_for(which())
+					if share and share.role == "driver" and not multiplayer.is_read_only(share.chat_id) then
+						return share.host_kind
+					end
+					return nil
+				end, function(host: string): Node
+					return ui.div {
+						id = "session-driver-usage",
+						w_full = true,
+						px = "$space.4",
+						pt = "$space.2",
+						ui.text {
+							if host == "local" then locale.t("multiplayer.share.local_usage")
+								elseif host == "org_cloud" then locale.t("multiplayer.share.org_usage")
+								else locale.t("multiplayer.share.personal_usage"),
+							w_full = true,
+							text_size = "$font.size.sm",
+							color = "$text.secondary",
+						},
+					}
+				end),
+				ui.presence(function(): string?
+					local id = which()
+					if not id then
+						return nil
+					end
+					local s = store.session:get()
+					local share = multiplayer.share_for(id)
+					local ro = multiplayer.is_read_only(id) or (s ~= nil and s.id == id and (s.role == "viewer" or s.frozen == true))
+					if not ro then
+						return nil
+					end
+					local is_frozen = (share ~= nil and share.frozen == true) or (s ~= nil and s.id == id and s.frozen == true)
+					local can_fork = settings_store.features:get().driving == true
+					return `{if is_frozen then "frozen" elseif share and share.host_kind == "local" then "local" else "viewer"}:{id}:{tostring(can_fork)}`
+				end, function(mode: string): Node
+					local is_frozen = string.sub(mode, 1, 6) == "frozen"
+					local can_fork = settings_store.features:peek().driving == true
+					local actions: { any } = {
+						{
+							label = locale.t("multiplayer.notes.button"),
+							on_click = function()
+								local panel: any = boundary.load("@app/screens/panel")
+								if panel and panel.show_notes then
+									panel.show_notes()
+								end
+							end,
+						},
+					}
+					if can_fork then
+						table.insert(actions, {
+							label = locale.t("multiplayer.fork.button"),
+							primary = true,
+							on_click = function()
+								local open_id = which()
+								if open_id and open_id ~= "" then
+									local modal: any = boundary.load("@app/screens/chat/fork_modal")
+									if modal and modal.open_for then
+										modal.open_for(open_id)
+									end
+								end
+							end,
+						})
+					end
+					return ui.div {
+						id = "session-readonly-banner",
+						w_full = true,
+						px = "$space.4",
+						pt = "$space.2",
+						ds.Banner {
+							tone = if is_frozen then "warning" else "info",
+							icon = if is_frozen then "shield-check" else "eye",
+							title = if is_frozen
+								then locale.t("multiplayer.readonly.frozen_banner")
+								elseif string.sub(mode, 1, 5) == "local" then locale.t("multiplayer.readonly.local_banner")
+								else locale.t("multiplayer.readonly.viewer_banner"),
+							actions = actions,
+						},
+					}
+				end),
 				ui.column {
 					w_full = true,
 					grow = 1,
@@ -226,6 +311,7 @@ local function Session(id: Id?): Node
 						side = 20,
 						fade_lead = 12,
 						messages = store.messages,
+						after_message = Comments.rows(which, store.messages),
 						offset = offset,
 						keep = shared.anchor,
 						session = shared.shown,
