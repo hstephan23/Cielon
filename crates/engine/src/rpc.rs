@@ -11170,7 +11170,7 @@ mod m3_tests {
 
         let root = tempfile::tempdir().unwrap();
         let repo_dir = tempfile::tempdir().unwrap();
-        git(repo_dir.path(), &["init"]);
+        git(repo_dir.path(), &["init", "-b", "main"]);
         git(repo_dir.path(), &["config", "user.email", "test@example.com"]);
         git(repo_dir.path(), &["config", "user.name", "Test"]);
         std::fs::write(repo_dir.path().join("README.md"), "# hi\n").unwrap();
