@@ -178,10 +178,6 @@ local function stack_w(): number
 	return TILE + STEP * (math.max(#marks:get(), 1) - 1)
 end
 
-function M.width(): number
-	return if shown() then INSET_L + stack_w() + GAP + GLYPH + INSET_R else 0
-end
-
 local function state(): string
 	local list = rows:get()
 	local all_done = #list > 0

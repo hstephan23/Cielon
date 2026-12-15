@@ -6,10 +6,12 @@ local sessions = require("@account/sessions")
 local chat_store = require("@app/screens/chat/store")
 local boundary = require("@app/screens/shell/boundary")
 local route = require("@app/screens/shell/route")
+local fit = require("@app/screens/shell/fit")
 local settings_store = require("@app/screens/settings/store")
 local ds = require("@ds")
 local people = require("@ds/people")
 local Menu = require("@ds/menu")
+local Tooltip = require("@ds/tooltip")
 local locale = require("@ds/locale")
 
 local M = {}
@@ -803,6 +805,11 @@ function M.View(): Node
 		})
 	end
 
+	-- Leave room for the active tab even with updates, presence and the panel open.
+	local function show_labels(): boolean
+		return fit.viewport:get() >= 1000
+	end
+
 	return ui.row {
 		id = "titlebar-share-controls",
 		items = "center",
@@ -826,20 +833,26 @@ function M.View(): Node
 				end, ui.row {
 					items = "center",
 					gap = "$space.1",
+					tooltip = Tooltip { function(): string
+						return active_status_text:get()
+					end },
 					ds.Dot { tone = "success", pulse = true, size = 6 },
-					ui.text {
+					ui.show(show_labels, ds.FadeText {
 						function(): string
 							return active_status_text:get()
 						end,
-						literal = true,
+						max_w = 180,
 						text_size = "$font.size.xs",
 						color = "$text.secondary",
-					},
+					}),
 				}),
 			}
 		end),
 		ds.Button {
 			id = "share-team-notes-btn",
+			label = locale.t("multiplayer.notes.button"),
+			tooltip = locale.s("multiplayer.notes.button"),
+			tooltip_side = "bottom",
 			size = "xs",
 			tone = "ghost",
 			on_click = open_notes_panel,
@@ -847,11 +860,11 @@ function M.View(): Node
 				items = "center",
 				gap = "$space.1",
 				ds.Icon { name = "chat-round-line", size = 14 },
-				ui.text {
+				ui.show(show_labels, ui.text {
 					locale.t("multiplayer.notes.button"),
 					text_size = "$font.size.xs",
 					weight = "$font.weight.medium",
-				},
+				}),
 				ui.show(function(): boolean
 					return #notes_list:get() > 0
 				end, ds.Count {
@@ -877,6 +890,9 @@ function M.View(): Node
 			return sess ~= nil and sess.id == id and sess.shared == true
 		end, ds.Button {
 			id = "share-fork-btn",
+			label = locale.t("multiplayer.fork.button"),
+			tooltip = locale.s("multiplayer.fork.button"),
+			tooltip_side = "bottom",
 			size = "xs",
 			tone = "ghost",
 			on_click = function()
@@ -889,11 +905,11 @@ function M.View(): Node
 				items = "center",
 				gap = "$space.1",
 				ds.Icon { name = "git-branch", size = 14 },
-				ui.text {
+				ui.show(show_labels, ui.text {
 					locale.t("multiplayer.fork.button"),
 					text_size = "$font.size.xs",
 					weight = "$font.weight.medium",
-				},
+				}),
 			},
 		}),
 		ui.show(can_manage, function(): Node

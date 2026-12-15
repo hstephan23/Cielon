@@ -27,6 +27,65 @@ local function mount_signed_in(seed: boolean?): any
 	return app
 end
 
+test("multiplayer-m2: tabs, updates and sharing controls stay separate as the panel opens", function()
+	local app = mount_signed_in(true)
+	app:command("multiplayer_stub.seed_owned_local_share")
+	app:frames(20)
+	app:set_state("multiplayer_stub_presence", { a1 = {
+		{ user_id = "user_grace", state = "typing", role = "driver", updated_at = os.time() },
+		{ user_id = "user_alan", state = "viewing", role = "viewer", updated_at = os.time() },
+	} })
+	app:click("#shared-row-a1")
+	app:set_state("updates", { rows = {
+		{
+			id = "here:codex", device = "here", here = true, connected = true, kind = "agent",
+			harness = "codex", name = "Codex", phase = "available", installed = "1", latest = "2", action = "update",
+		},
+	} })
+	app:frames(30)
+
+	local function bounds(target: string): (number, number)
+		local x, w = app:tree(target):match("^%s*@%d+[^\n]- ([%-%d.]+),[%-%d.]+ ([%d.]+)x[%d.]+")
+		return tonumber(x) :: number, tonumber(w) :: number
+	end
+	local function separate(left: string, right: string)
+		local x, w = bounds(left)
+		local next_x = bounds(right)
+		if x + w > next_x then
+			error(`{left} ends at {x + w}, overlapping {right} at {next_x}`)
+		end
+	end
+
+	separate("#session-tabs-scroll", "#updates-button")
+	separate("#updates-button", "#titlebar-share-controls")
+	separate("#share-fork-btn", "#share-popover-trigger")
+	app:click("#updates-button")
+	app:frames(15)
+	expect(app:has('role:button "Update · Codex"')).to_be(true)
+	app:key("Escape")
+	app:frames(15)
+	app:click("#share-team-notes-btn")
+	app:frames(40)
+	separate("#updates-button", "#titlebar-share-controls")
+	separate("#share-popover-trigger", "#panel-expand")
+	app:resize(760, 600)
+	app:frames(40)
+	local _, narrow = bounds("#session-tabs-scroll")
+	expect(narrow >= 100).to_be(true)
+	separate("#session-tabs-scroll", "#updates-button")
+	separate("#updates-button", "#presence-stack")
+	separate("#share-popover-trigger", "#panel-expand")
+	app:set_state("updates", { rows = {} })
+	app:frames(20)
+	local _, freed = bounds("#session-tabs-scroll")
+	expect(freed > narrow).to_be(true)
+	separate("#session-tabs-scroll", "#titlebar-share-controls")
+	app:click("#share-popover-trigger")
+	app:frames(15)
+	expect(app:has("#share-popover")).to_be(true)
+	expect(app:error()).to_be_nil()
+end)
+
 test("multiplayer-m2: shared sidebar shows host metadata, org tags, deduplicates Activity, and opens shared sessions with presence", function()
 	local app = mount_signed_in(true)
 
