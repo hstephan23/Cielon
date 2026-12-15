@@ -18,6 +18,7 @@ const BACKOFF_CAP: Duration = Duration::from_secs(16);
 const STABLE_RESET: Duration = Duration::from_secs(30);
 const OFFLINE_PARK_RECHECK: Duration = Duration::from_secs(30);
 const PROBE_QUIET_DEFAULT: Duration = Duration::from_secs(900);
+const VIEWER_HEAD_CHECK: Duration = Duration::from_secs(10);
 const CHECKPOINT_FETCH_DEADLINE: Duration = Duration::from_secs(300);
 const QUOTA_RETRY: Duration = Duration::from_secs(5);
 const HTTP_THROTTLE_BASE: Duration = Duration::from_secs(5);
@@ -2100,6 +2101,7 @@ impl Actor {
         }
 
         let mut last_frame = tokio::time::Instant::now();
+        let mut last_transcript_check = last_frame;
         let mut probe_deadline: Option<tokio::time::Instant> = None;
         let mut gap_repairs = 0u32;
         let mut refresh_in_flight: Option<(u64, tokio::time::Instant)> = None;
@@ -2151,7 +2153,12 @@ impl Actor {
                 .map(|(_, at)| at)
                 .or(refresh_gap_deadline)
                 .unwrap_or_else(|| tokio::time::Instant::now() + Duration::from_secs(86_400));
-            let quiet_probe_at = last_frame + self.tuning.probe_quiet;
+            // Viewers depend on stored rows. Presence and comments can keep
+            // the socket busy indefinitely without proving the transcript is current.
+            let mut quiet_probe_at = last_frame + self.tuning.probe_quiet;
+            if flags_read_only(&self.flags) && probe_deadline.is_none() {
+                quiet_probe_at = quiet_probe_at.min(last_transcript_check + VIEWER_HEAD_CHECK);
+            }
             let deadline_at = probe_deadline
                 .unwrap_or_else(|| tokio::time::Instant::now() + Duration::from_secs(86_400));
             let retry_at = lock(&self.shared)
@@ -2168,6 +2175,9 @@ impl Actor {
                         tracing::warn!("chat2: unparseable frame");
                         return SessionEnd::Reconnect("unparseable frame".into());
                     };
+                    if matches!(frame.kind, frame_type::ROW | frame_type::PROBE_OK) {
+                        last_transcript_check = last_frame;
+                    }
                     let refreshed_head = if frame.kind == frame_type::ROWS_DONE {
                         serde_json::from_value::<wire::RowsDoneHeader>(frame.header.clone()).ok()
                     } else {
@@ -2309,6 +2319,7 @@ impl Actor {
                         return pipe.take_session_end();
                     }
                     last_frame = tokio::time::Instant::now();
+                    last_transcript_check = last_frame;
                 }
                 _ = tokio::time::sleep_until(deadline_at) => {
                     tracing::warn!("chat2: probe unanswered past deadline; redialing");
@@ -2976,8 +2987,19 @@ impl Actor {
             }
             frame_type::PROBE_OK => {
                 if let Ok(probe) = serde_json::from_value::<wire::ProbeOkHeader>(frame.header) {
-                    if let Some(server) = &mut lock(&self.shared).server {
+                    let mut shared = lock(&self.shared);
+                    if let Some(server) = &mut shared.server {
                         server.head_seq = server.head_seq.max(probe.head_seq);
+                    }
+                    // A missing final row has no later sequence gap to trigger
+                    // recovery. Reuse the bounded wake catch-up on this socket.
+                    if flags_read_only(&self.flags)
+                        && probe.head_seq > shared.cursor
+                        && !shared.relay_parked
+                        && !shared.rows_req_outstanding
+                        && shared.refresh_requested == shared.refresh_completed
+                    {
+                        shared.refresh_requested += 1;
                     }
                 }
             }

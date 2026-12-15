@@ -10193,6 +10193,187 @@ mod m3_tests {
         }
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn open_shared_viewer_receives_replaced_checkpoint_then_live_message() {
+        use futures::SinkExt;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio_tungstenite::tungstenite::{Message, protocol::CloseFrame};
+        use zeron_sync::chat_frames::{decode, encode, frame_type};
+
+        let id = "remote-viewer";
+        let source = zeron_doc::SessionDoc::init(id).unwrap();
+        let append = |key: &str| {
+            source
+                .push_message(&zeron_doc::SessionMessageEntry {
+                    id: key.into(),
+                    role: zeron_doc::MessageRole::User,
+                    parts: vec![MessagePart::Text {
+                        id: "text".into(),
+                        text: key.into(),
+                    }],
+                    created_at: 1,
+                    device_id: "host".into(),
+                    status: None,
+                    continuation_of: None,
+                    duration_ms: None,
+                    author_user_id: Some("u-owner".into()),
+                    author_name: None,
+                    human_only: true,
+                })
+                .unwrap();
+        };
+        let snapshot = || {
+            (
+                source.export_snapshot().unwrap(),
+                source.doc().oplog_vv().encode(),
+            )
+        };
+        append("old");
+        let old = snapshot();
+        append("recovered");
+        let fresh = snapshot();
+        let before = source.doc().oplog_vv();
+        append("live");
+        let row = source
+            .doc()
+            .export(loro::ExportMode::updates(&before))
+            .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let (advance, stage) = watch::channel(0);
+        let server = tokio::spawn(async move {
+            let mut peers = tokio::task::JoinSet::new();
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut stage = stage.clone();
+                let initial = *stage.borrow() == 0;
+                let (checkpoint, frontier) = if initial { old.clone() } else { fresh.clone() };
+                let row = row.clone();
+                peers.spawn(async move {
+                    let mut buf = [0; 8192];
+                    loop {
+                        let n = socket.peek(&mut buf).await.unwrap_or(0);
+                        if n == 0 || n == buf.len() {
+                            return;
+                        }
+                        if buf[..n].windows(4).any(|w| w == b"\r\n\r\n") {
+                            break;
+                        }
+                        tokio::task::yield_now().await;
+                    }
+                    if !buf.starts_with(b"GET /chat2/remote-viewer/ws") {
+                        let n = socket.read(&mut buf).await.unwrap();
+                        if buf[..n].starts_with(b"GET /chat2/remote-viewer/checkpoint") {
+                            let header = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                checkpoint.len(),
+                            );
+                            socket.write_all(header.as_bytes()).await.unwrap();
+                            socket.write_all(&checkpoint).await.unwrap();
+                        } else {
+                            let _ = socket
+                                .write_all(
+                                    b"HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                                )
+                                .await;
+                        }
+                        return;
+                    }
+                    let mut ws = tokio_tungstenite::accept_async(socket).await.unwrap();
+                    while let Some(Ok(Message::Binary(bytes))) = ws.next().await {
+                        let frame = decode(&bytes).unwrap();
+                        let reply = match frame.kind {
+                            frame_type::HELLO => encode(
+                                frame_type::STATE,
+                                &serde_json::json!({
+                                    "role": "viewer", "headSeq": 0, "seqFloor": 0,
+                                    "checkpointSize": checkpoint.len(), "checkpointSeq": 0
+                                }),
+                                &frontier,
+                            ),
+                            frame_type::ROWS_REQ => {
+                                let done = encode(
+                                    frame_type::ROWS_DONE,
+                                    &serde_json::json!({"headSeq": 0}),
+                                    &[],
+                                );
+                                ws.send(done.into()).await.unwrap();
+                                if stage
+                                    .wait_for(|n| *n >= if initial { 1 } else { 2 })
+                                    .await
+                                    .is_err()
+                                {
+                                    return;
+                                }
+                                if initial {
+                                    ws.close(Some(CloseFrame {
+                                        code: 1012.into(),
+                                        reason: "checkpoint updated".into(),
+                                    }))
+                                    .await
+                                    .unwrap();
+                                    return;
+                                }
+                                encode(
+                                    frame_type::ROW,
+                                    &serde_json::json!({"seq":1,"batchId":"new","device":"host"}),
+                                    &row,
+                                )
+                            }
+                            _ => continue,
+                        };
+                        ws.send(reply.into()).await.unwrap();
+                    }
+                });
+            }
+        });
+        let root = tempfile::tempdir().unwrap();
+        let edge = crate::EdgeConfig::with_static_token(url, "token")
+            .with_device("local")
+            .with_org(Some("org-1".into()));
+        let core = crate::EngineCore::assemble_with_identity(
+            root.path(),
+            Arc::new(crate::default_registry()),
+            HarnessId::Mock,
+            Some(edge),
+            "org-1",
+            "u-peer",
+        )
+        .unwrap();
+        let mut share = make_share(id, "host", SessionHostKind::Local, None);
+        share.role = ShareRole::Viewer;
+        share.org_role = OrgShareRole::None;
+        core.org_sync.seed_shares_for_test(vec![share]);
+        let RpcReply::Stream(mut stream) = core
+            .rpc_service()
+            .handle(
+                methods::WATCH_DOC_MESSAGES,
+                serde_json::json!({"chatId":id,"partPatches":true,"openingTail":true}),
+            )
+            .await
+            .unwrap()
+        else {
+            panic!()
+        };
+        let mut entries = Vec::new();
+        for (index, expected) in ["old", "recovered", "live"].iter().enumerate() {
+            advance.send(index).unwrap();
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while entries.len() <= index {
+                    let update: zeron_doc::TranscriptUpdate =
+                        serde_json::from_value(stream.next().await.unwrap()).unwrap();
+                    zeron_doc::apply_transcript_frame(&mut entries, update.frame).unwrap();
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("missing {expected}"));
+            assert_eq!(entries[index].id, *expected);
+            assert!(core.doc_host.is_read_only(id));
+        }
+        drop(stream);
+        core.shutdown().await;
+        server.abort();
+    }
+
     fn make_grant(
         chat_id: &str,
         space_id: Option<&str>,

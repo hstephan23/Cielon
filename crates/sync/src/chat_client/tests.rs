@@ -1950,6 +1950,64 @@ async fn expect_refresh(end: &mut ServerEnd) -> wire::WireFrame {
 }
 
 #[tokio::test(start_paused = true)]
+async fn viewer_checks_for_a_missed_last_row_even_with_other_socket_traffic() {
+    let (pipe, mut end) = pipe_pair();
+    let sink = Arc::new(RecordingSink::default());
+    let (fetch, _) = fetcher(b"");
+    let server = tokio::spawn(async move {
+        let mut state = empty_state_json();
+        state["role"] = "viewer".into();
+        serve_join(&mut end, state, &[], vec![], false).await;
+        end
+    });
+    let client = ChatClient::connect_with_tuned(
+        connector(vec![pipe]),
+        sink.clone(),
+        fetch,
+        "viewer",
+        0,
+        ChatTuning::default(),
+    )
+    .await
+    .unwrap();
+    let mut end = server.await.unwrap();
+    assert!(client.is_read_only());
+    // No further row arrives to expose the gap. Presence must not hide it.
+    tokio::time::advance(Duration::from_secs(8)).await;
+    send(
+        &end,
+        frame_type::PRESENCE,
+        serde_json::json!({"device":"host","at":1}),
+        &[],
+    )
+    .await;
+    tokio::time::timeout(
+        Duration::from_secs(3),
+        expect_kind(&mut end, frame_type::PROBE),
+    )
+    .await
+    .expect("viewer never checked the room head");
+    let head = serde_json::json!({"headSeq":1});
+    send(&end, frame_type::PROBE_OK, head.clone(), &[]).await;
+    let req = expect_kind(&mut end, frame_type::ROWS_REQ).await;
+    assert_eq!(req.header["after"], 0);
+    send(
+        &end,
+        frame_type::ROW,
+        serde_json::json!({"seq":1,"device":"host","batchId":"missed"}),
+        b"remote edit",
+    )
+    .await;
+    send(&end, frame_type::ROWS_DONE, head.clone(), &[]).await;
+    expect_kind(&mut end, frame_type::PROBE).await;
+    assert_eq!(*lock(&sink.rows), vec![(b"remote edit".to_vec(), 1)]);
+    send(&end, frame_type::PROBE_OK, head, &[]).await;
+    // Already up to date, so the next request must be another lightweight probe.
+    expect_kind(&mut end, frame_type::PROBE).await;
+    assert!(client.is_read_only());
+}
+
+#[tokio::test(start_paused = true)]
 async fn renewed_wakes_require_fresh_reads_without_reconnecting() {
     let (pipe, mut end) = pipe_pair();
     let sink = Arc::new(RecordingSink::default());
