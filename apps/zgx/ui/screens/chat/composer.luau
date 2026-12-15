@@ -815,6 +815,13 @@ local function Composer(): Node
 			ZeronCommands.run(zeron, session_id:peek())
 			return
 		end
+		local running_mode = prefs.send_while_running:peek()
+		if sid and running:peek() and running_mode == "wait" then
+			local preview_info = Completions.analyze_mentions(shared.text:peek(), shared.atoms:peek())
+			if not preview_info.human_only then
+				return
+			end
+		end
 		local intent = access_plan:peek()
 		local typed, carried, raw_draft, raw_atoms = shared.take()
 		local invitation = MentionAccess.confirm(intent, raw_atoms)
@@ -874,8 +881,28 @@ local function Composer(): Node
 				return
 			end
 			if not mention_info.human_only and running:peek() then
-				deliver(nil)
-				return
+				if running_mode == "wait" then
+					return
+				end
+				req.running_mode = running_mode
+				if running_mode ~= "steer" then
+					deliver(nil)
+					return
+				end
+				local s = open()
+				local can_direct_steer = s ~= nil
+					and s.steers == true
+					and #attachments == 0
+					and #(req.appshots or {}) == 0
+					and req.harness == nil
+					and req.model == nil
+					and req.effort == nil
+					and req.fast == nil
+					and req.options == nil
+				if not can_direct_steer then
+					deliver(nil)
+					return
+				end
 			end
 			local mid = store.new_id()
 			local catalog = store.catalog:peek()
@@ -1282,6 +1309,23 @@ local function Composer(): Node
 			end,
 			send_with = function(): string
 				return prefs.send_with:get()
+			end,
+			send_while_running = function(): string
+				return prefs.send_while_running:get()
+			end,
+			allow_running_send = function(): boolean
+				if editing:get() ~= nil then
+					return true
+				end
+				local raw = shared.text:get()
+				if completions.command_of(raw) ~= nil then
+					return true
+				end
+				local atoms = shared.atoms:get()
+				if #atoms > 0 and Completions.analyze_mentions(raw, atoms).human_only then
+					return true
+				end
+				return false
 			end,
 			on_escape = store.escape,
 			queue = shown_queue,

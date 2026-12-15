@@ -20,7 +20,7 @@ pub async fn quiesce_cli(ipc_port: u16, data_dir: &std::path::Path) -> anyhow::R
 pub async fn sync_cli(ipc_port: u16, data_dir: &std::path::Path) -> anyhow::Result<()> {
     let client = crate::connect_configured_ipc(ipc_port, data_dir)
         .await
-        .map_err(|e| anyhow::anyhow!("{e} — is zeron running?"))?;
+        .map_err(|e| anyhow::anyhow!("{e} — is cielon running?"))?;
     let status = client
         .call(zeron_rpc::methods::SYNC_STATUS, serde_json::json!({}))
         .await

@@ -41,11 +41,11 @@ fn main() {
     println!("cargo:rustc-env=ZERON_VERSION={version}");
     println!("cargo:rustc-env=ZERON_APP_VERSION={app}");
 
-    println!("cargo:rerun-if-changed=../../dist/windows/zeron.rc");
-    println!("cargo:rerun-if-changed=../../dist/windows/zeron.ico");
+    println!("cargo:rerun-if-changed=../../dist/windows/cielon.rc");
+    println!("cargo:rerun-if-changed=../../dist/windows/cielon.ico");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         embed_resource::compile_for(
-            "../../dist/windows/zeron.rc",
+            "../../dist/windows/cielon.rc",
             &["zeron-zgx"],
             embed_resource::NONE,
         )

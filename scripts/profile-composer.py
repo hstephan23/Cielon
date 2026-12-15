@@ -90,7 +90,7 @@ def phase(name, fn):
     print(json.dumps(result), flush=True)
 try:
     time.sleep(2)
-    ids = subprocess.check_output(['xdotool', 'search', '--class', 'zeron'], env=env, text=True).splitlines()
+    ids = subprocess.check_output(['xdotool', 'search', '--class', 'cielon'], env=env, text=True).splitlines()
     wid = ids[-1]
     key('windowmap', wid, 'windowsize', wid, '1280', '900', 'windowmove', wid, '0', '0', 'windowfocus', wid)
     time.sleep(1)

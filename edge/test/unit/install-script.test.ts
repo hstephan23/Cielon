@@ -40,12 +40,12 @@ const setup = () => {
   const home = join(root, "home");
   const units = join(root, "units");
   const release = join(root, "release");
-  for (const dir of [bin, home, units, join(release, "zeron-1.2.3-linux-x86_64")]) mkdirSync(dir, { recursive: true });
-  const fakeZeron = join(release, "zeron-1.2.3-linux-x86_64", "zeron");
-  writeFileSync(fakeZeron, "#!/bin/sh\necho zeron 1.2.3\n");
+  for (const dir of [bin, home, units, join(release, "cielon-1.2.3-linux-x86_64")]) mkdirSync(dir, { recursive: true });
+  const fakeZeron = join(release, "cielon-1.2.3-linux-x86_64", "cielon");
+  writeFileSync(fakeZeron, "#!/bin/sh\necho cielon 1.2.3\n");
   chmodSync(fakeZeron, 0o755);
-  writeFileSync(join(release, "zeron-1.2.3-linux-x86_64", "zeron-engine"), "#!/bin/sh\nexit 1\n");
-  execFileSync("tar", ["-czf", join(release, "zeron.tar.gz"), "-C", release, "zeron-1.2.3-linux-x86_64"]);
+  writeFileSync(join(release, "cielon-1.2.3-linux-x86_64", "cielon-engine"), "#!/bin/sh\nexit 1\n");
+  execFileSync("tar", ["-czf", join(release, "cielon.tar.gz"), "-C", release, "cielon-1.2.3-linux-x86_64"]);
   const log = join(root, "calls.log");
   writeFileSync(log, "");
   stub(bin, "curl", `echo "curl $*" >> "${log}"
@@ -53,7 +53,7 @@ out=""; url=""
 while [ $# -gt 0 ]; do case "$1" in -o) out="$2"; shift 2;; -*) shift;; *) url="$1"; shift;; esac; done
 case "$url" in
   */releases/latest.txt) echo "1.2.3" ;;
-  */releases/zeron-1.2.3-linux-x86_64.tar.gz) cp "${join(release, "zeron.tar.gz")}" "$out" ;;
+  */releases/cielon-1.2.3-linux-x86_64.tar.gz) cp "${join(release, "cielon.tar.gz")}" "$out" ;;
   *) exit 22 ;;
 esac`);
   stub(bin, "sudo", `"$@"`);
@@ -88,7 +88,7 @@ afterEach(() => {
 describe("cloud install script", { timeout: 60_000 }, () => {
   it("is ASCII (it travels base64-encoded via btoa) and carries its idempotency guards", () => {
     expect(/^[\x00-\x7f]*$/.test(CLOUD_INSTALL_SCRIPT)).toBe(true);
-    for (const marker of ["#!/bin/sh", "set -eu", "umask 077", "flock 9", 'if [ -x "$dest/zeron" ]', "ln -sfn", "chmod 600", "cmp -s", "systemctl enable", "EnvironmentFile="]) {
+    for (const marker of ["#!/bin/sh", "set -eu", "umask 077", "flock 9", 'if [ -x "$dest/cielon" ]', "ln -sfn", "chmod 600", "cmp -s", "systemctl enable", "EnvironmentFile="]) {
       expect(CLOUD_INSTALL_SCRIPT).toContain(marker);
     }
   });
@@ -99,8 +99,8 @@ describe("cloud install script", { timeout: 60_000 }, () => {
 
     const data = join(home, ".zeron");
     expect(readlinkSync(join(data, "app", "current"))).toBe(join(data, "app", "1.2.3"));
-    expect(existsSync(join(data, "app", "1.2.3", "zeron"))).toBe(true);
-    expect(existsSync(join(data, "app", "1.2.3", "zeron-engine"))).toBe(true);
+    expect(existsSync(join(data, "app", "1.2.3", "cielon"))).toBe(true);
+    expect(existsSync(join(data, "app", "1.2.3", "cielon-engine"))).toBe(true);
     expect(statSync(join(data, "repair-engine")).mode & 0o777).toBe(0o700);
     expect(readFileSync(join(data, "repair-engine"), "utf8")).toBe(REPAIR_ENGINE_SCRIPT);
     expect(readFileSync(join(units, "zeron-cloud.service.d", "repair-engine.conf"), "utf8")).toBe(
@@ -130,7 +130,7 @@ describe("cloud install script", { timeout: 60_000 }, () => {
     expect(unit).toContain(`User=${userInfo().username}`);
     expect(unit).toContain(`WorkingDirectory=${home}`);
     expect(unit).toContain(`EnvironmentFile=${envFile}`);
-    expect(unit).toContain(`ExecStart=${join(data, "app", "current", "zeron")} headless`);
+    expect(unit).toContain(`ExecStart=${join(data, "app", "current", "cielon")} headless`);
     expect(unit).toContain("Restart=always");
     expect(calls().filter((c) => c.startsWith("curl"))).toHaveLength(2);
     expect(calls().find((c) => c.includes(".tar.gz"))).toMatch(/--retry 3 .*--speed-limit \d+ --speed-time \d+/);
@@ -151,10 +151,10 @@ describe("cloud install script", { timeout: 60_000 }, () => {
     expect(calls()).toContain("systemctl restart zeron-cloud.service");
   });
 
-  it("downloads again a version installed without its zeron-engine", () => {
+  it("downloads again a version installed without its cielon-engine", () => {
     const { home, run, calls, clearCalls } = setup();
     run("org.user.cloud-1.codeA");
-    const engine = join(home, ".zeron", "app", "1.2.3", "zeron-engine");
+    const engine = join(home, ".zeron", "app", "1.2.3", "cielon-engine");
     rmSync(engine);
     clearCalls();
     run("org.user.cloud-1.codeA");
@@ -162,11 +162,11 @@ describe("cloud install script", { timeout: 60_000 }, () => {
     expect(calls().filter((c) => c.includes(".tar.gz"))).toHaveLength(1);
   });
 
-  it("puts back a zeron-engine an update left out, and does nothing once it's there", () => {
+  it("puts back a cielon-engine an update left out, and does nothing once it's there", () => {
     const { home, run, calls, clearCalls } = setup();
     run("org.user.cloud-1.codeA");
     const data = join(home, ".zeron");
-    const engine = join(data, "app", "1.2.3", "zeron-engine");
+    const engine = join(data, "app", "1.2.3", "cielon-engine");
     const repair = () =>
       execFileSync("sh", [join(data, "repair-engine")], {
         env: { PATH: `${join(root, "bin")}:/usr/bin:/bin`, ZERON_CLOUD_HOME: home, ZERON_EDGE_URL: "https://edge.test" },
@@ -174,10 +174,10 @@ describe("cloud install script", { timeout: 60_000 }, () => {
       });
     rmSync(engine);
     clearCalls();
-    expect(repair()).toContain("put back zeron-engine for 1.2.3");
+    expect(repair()).toContain("put back cielon-engine for 1.2.3");
     expect(existsSync(engine)).toBe(true);
     expect(statSync(engine).mode & 0o111).not.toBe(0);
-    expect(calls().filter((c) => c.includes("/releases/zeron-1.2.3-linux-x86_64.tar.gz"))).toHaveLength(1);
+    expect(calls().filter((c) => c.includes("/releases/cielon-1.2.3-linux-x86_64.tar.gz"))).toHaveLength(1);
     clearCalls();
     repair();
     expect(calls().filter((c) => c.startsWith("curl"))).toHaveLength(0);

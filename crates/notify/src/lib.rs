@@ -9,7 +9,8 @@ const DISABLE_ENV: &str = "ZERON_DISABLE_NOTIFICATIONS";
 
 pub const AGENT_UPDATES_TARGET: &str = "__zeron_agent_updates__";
 
-pub const LINK_PREFIX: &str = "zeron://notification/";
+pub const LINK_PREFIX: &str = "cielon://notification/";
+const LEGACY_LINK_PREFIX: &str = "zeron://notification/";
 
 pub fn link(target: &str) -> String {
     format!("{LINK_PREFIX}{target}")
@@ -17,6 +18,7 @@ pub fn link(target: &str) -> String {
 
 pub fn link_target(url: &str) -> Option<&str> {
     url.strip_prefix(LINK_PREFIX)
+        .or_else(|| url.strip_prefix(LEGACY_LINK_PREFIX))
         .filter(|target| !target.is_empty())
 }
 
@@ -359,7 +361,7 @@ fn post_impl(title: &str, body: &str, _target: Option<&str>) {
     let (title, body) = (title.to_string(), body.to_string());
     std::thread::spawn(move || {
         let result = std::process::Command::new("notify-send")
-            .args(["--app-name=Zeron", "--", &title, &body])
+            .args(["--app-name=Cielon", "--", &title, &body])
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .status();
@@ -390,10 +392,11 @@ mod tests {
 
     #[test]
     fn links_round_trip_their_target() {
-        assert_eq!(link("chat-1"), "zeron://notification/chat-1");
+        assert_eq!(link("chat-1"), "cielon://notification/chat-1");
         assert_eq!(link_target(&link("chat-1")), Some("chat-1"));
+        assert_eq!(link_target("zeron://notification/chat-1"), Some("chat-1"));
         assert_eq!(link_target(LINK_PREFIX), None);
-        assert_eq!(link_target("zeron://chat/x"), None);
+        assert_eq!(link_target("cielon://chat/x"), None);
     }
 
     #[test]

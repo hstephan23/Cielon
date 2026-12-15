@@ -1874,12 +1874,12 @@ describe("Zeron Pages (MCP + Admin API + isolated pages.zeron.sh)", () => {
     // Kit v1 remains frozen and reachable for existing pages
     const v1Css = await callPublic("https://pages.zeron.sh/kit/v1/zeron-page.css", { method: "GET" }, customEnv);
     expect(v1Css.status).toBe(200);
-    expect(await v1Css.text()).toContain("Zeron Pages Kit v1");
+    expect(await v1Css.text()).toContain("Cielon Pages Kit v1");
 
     // Kit v2 serves Air x Metal CSS, JS runtime, base HTML, and guide on both hosts
     const v2Css = await callPublic("https://pages.zeron.sh/kit/v2/zeron-page.css", { method: "GET" }, customEnv);
     expect(v2Css.status).toBe(200);
-    expect(await v2Css.text()).toContain("Zeron Pages Kit v2");
+    expect(await v2Css.text()).toContain("Cielon Pages Kit v2");
 
     const v2Js = await callPublic("https://pages.zeron.sh/kit/v2/zeron-page.js", { method: "GET" }, customEnv);
     expect(v2Js.status).toBe(200);

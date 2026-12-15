@@ -410,7 +410,7 @@ class AppModel(private val app: Application) {
 
     val accountDetail: String
         get() = if (isDemo) "Offline demo workspace" else credentials.profile.let { p ->
-            listOfNotNull(if (p.name != null) p.email else null, p.orgName).joinToString(" · ").ifEmpty { "Zeron account" }
+            listOfNotNull(if (p.name != null) p.email else null, p.orgName).joinToString(" · ").ifEmpty { "Cielon account" }
         }
 
     private fun handle(event: ClientEvent) {
@@ -766,7 +766,7 @@ fun forkChatError(e: Throwable): String = when (e) {
     is CoreException.NotFound -> "That session or project couldn't be found."
     is CoreException.InvalidArgument -> e.reason.ifBlank { "Check your fork settings and try again." }
     is CoreException.HostUnavailable -> "Its computer isn't reachable right now."
-    is CoreException.Unsupported -> "Its computer needs a newer Zeron to fork."
+    is CoreException.Unsupported -> "Its computer needs a newer Cielon to fork."
     is CoreException.Auth -> "You don't have access to fork this session."
     else -> CloudStore.message(e)
 }

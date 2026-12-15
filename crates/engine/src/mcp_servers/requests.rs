@@ -40,9 +40,9 @@ impl McpServers {
     ) -> Result<McpRequestView, String> {
         if require_window && self.windows.load(std::sync::atomic::Ordering::Acquire) == 0 {
             return Err(
-                "No Zeron window is open on this device to ask the person in. Ask them to add or \
+                "No Cielon window is open on this device to ask the person in. Ask them to add or \
                  change it in Settings → MCP on their computer (it syncs here), or with \
-                 `zeron mcp` in a terminal."
+                 `cielon mcp` in a terminal."
                     .into(),
             );
         }

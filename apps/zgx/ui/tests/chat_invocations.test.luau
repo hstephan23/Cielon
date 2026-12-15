@@ -182,9 +182,9 @@ test("Zeron's own commands end the `/` list, named clear of the agent's, and onl
 	settle(app)
 	expect(app:has('role:option "/model"')).to_be(true)
 	expect(app:has('role:option "/stop"')).to_be(true)
-	expect(app:has('~"Zeron: open settings"')).to_be(true)
+	expect(app:has('~"Cielon: open settings"')).to_be(true)
 	expect(app:has('role:option "/new"')).to_be(true)
-	expect(app:has('role:option "/zeron:new"')).to_be(true)
+	expect(app:has('role:option "/cielon:new"')).to_be(true)
 	app:key("Escape")
 	app:fill("role:textbox", "")
 	app:command("go_home")
@@ -217,7 +217,7 @@ test("one of Zeron's own picked runs at once, its token gone and the rest kept; 
 end)
 
 test("every one of Zeron's own runs from the chat page without an error", function()
-	for _, name in { "model", "resume", "settings", "files", "terminal", "zeron:new" } do
+	for _, name in { "model", "resume", "settings", "files", "terminal", "cielon:new" } do
 		local app = chat()
 		app:type("role:textbox", `/{name}`)
 		settle(app)

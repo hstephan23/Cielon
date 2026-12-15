@@ -583,7 +583,7 @@ export function PageDetailView(props: PageDetailViewProps) {
                         <span class="pages-vis-option-icon"><LockIcon size={14} /></span>
                         <span class="pages-vis-option-copy">
                           <strong>Private</strong>
-                          <span>Only authorized Zeron Admins on admin.zeron.sh.</span>
+                          <span>Only authorized Cielon Admins on admin.zeron.sh.</span>
                         </span>
                         <Show when={p().visibility === "private"}>
                           <CheckIcon size={13} class="pages-vis-check" />

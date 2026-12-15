@@ -25,10 +25,13 @@ function M.set_files(on: boolean)
 	if not id then
 		return
 	end
+	local was_open = M.files:peek()
 	local now = table.clone(M.panels:peek())
 	now[id] = if on then true else nil
 	M.panels:set(now)
-	if not on and M.expanded_panels:peek()[id] then
+	if on then
+		require("@app/screens/shell/fit").panel_opened(was_open)
+	elseif M.expanded_panels:peek()[id] then
 		M.expanded_panels:set_key(id, nil)
 	end
 end
@@ -46,6 +49,7 @@ function M.toggle_expanded()
 	end
 	M.expanded_panels:set_key(id, if M.expanded:peek() then nil else true)
 end
+M.titlebar_actions_width = ui.state("shell_titlebar_actions_w", 0)
 M.sidebar_shown = ui.state("shell_sidebar_shown", 0)
 M.seam_reset = ui.state("shell_seam_reset", 0)
 M.palette = ui.state("shell_palette_open", false)

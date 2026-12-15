@@ -57,7 +57,7 @@ pub async fn run(
                 .await?;
             println!("Signed out of {}.", full_name(server));
             if server.auth_kind == McpAuthKind::OAuth {
-                println!("Sign in again with `zeron mcp sign-in {}`.", handle(server));
+                println!("Sign in again with `cielon mcp sign-in {}`.", handle(server));
             }
         }
         McpCommand::Rename { server, account } => {
@@ -182,7 +182,7 @@ impl Mcp {
         if let Some(id) = add.preset.as_deref() {
             let preset = find_preset(&snapshot, id)?;
             if preset.client_required && app.id.is_none() {
-                let retry = format!("zeron mcp add {}", preset.id);
+                let retry = format!("cielon mcp add {}", preset.id);
                 anyhow::bail!(
                     "{}",
                     client_required(&preset.name, &snapshot.client_redirect_uri, &retry)
@@ -240,7 +240,7 @@ impl Mcp {
                 request.env.insert(var.clone(), passed_env(var)?);
             }
         } else {
-            anyhow::bail!("Name a server to add: one of Zeron's, --url or --command.");
+            anyhow::bail!("Name a server to add: one of Cielon's, --url or --command.");
         }
         if request.auth_kind != McpAuthKind::OAuth && app.id.is_some() {
             anyhow::bail!("--client-id is for a server that signs in with OAuth.");
@@ -256,7 +256,7 @@ impl Mcp {
             let Some(account) = account.as_deref() else {
                 let also = if first.auth_kind == McpAuthKind::OAuth {
                     format!(
-                        ", or sign in to it with `zeron mcp sign-in {}`",
+                        ", or sign in to it with `cielon mcp sign-in {}`",
                         handle(first)
                     )
                 } else {
@@ -287,7 +287,7 @@ impl Mcp {
             .servers
             .iter()
             .find(|s| !before.contains(s.id.as_str()))
-            .ok_or_else(|| anyhow::anyhow!("Zeron didn't add it (it isn't in the list after)."))?;
+            .ok_or_else(|| anyhow::anyhow!("Cielon didn't add it (it isn't in the list after)."))?;
         println!("Added {}, kept {}.", full_name(made), kept_in(made));
         if made.auth_kind == McpAuthKind::OAuth && made.transport != McpTransport::Stdio {
             println!();
@@ -325,14 +325,14 @@ impl Mcp {
         {
             Ok(started) => started,
             Err(error) if error.to_string().contains(MCP_CLIENT_REQUIRED) => {
-                let retry = format!("zeron mcp sign-in {}", handle(server));
+                let retry = format!("cielon mcp sign-in {}", handle(server));
                 anyhow::bail!("{}", client_required(&name, redirect_uri, &retry))
             }
             Err(error) => return Err(error),
         };
         if !openable_auth_url(&started.auth_url) {
             self.cancel(&started.flow_id).await;
-            anyhow::bail!("Zeron's sign-in page for {name} isn't a web address to open.");
+            anyhow::bail!("Cielon's sign-in page for {name} isn't a web address to open.");
         }
         println!(
             "Sign in to {name} in your browser:\n\n  {}\n",
@@ -438,7 +438,7 @@ impl Mcp {
             );
         } else {
             println!(
-                "{} is off: agents don't get it. `zeron mcp on {}` turns it back on.",
+                "{} is off: agents don't get it. `cielon mcp on {}` turns it back on.",
                 full_name(server),
                 handle(server)
             );
@@ -472,7 +472,7 @@ fn confirm_remove(server: &McpServerView) -> anyhow::Result<bool> {
         anyhow::bail!("Removing {name} takes a yes: run it again with --yes.");
     }
     let from = match server.storage {
-        McpStorage::Vault => "from Zeron Vault, on every device",
+        McpStorage::Vault => "from Cielon Vault, on every device",
         McpStorage::Local => "from this device",
     };
     print!(
@@ -514,7 +514,7 @@ fn passed_env(var: &str) -> anyhow::Result<String> {
 
 fn client_required(name: &str, redirect_uri: &str, retry: &str) -> String {
     format!(
-        "{name} signs in only with an OAuth app of your own: it can't register Zeron's by itself.\n\
+        "{name} signs in only with an OAuth app of your own: it can't register Cielon's by itself.\n\
          Make one in its developer settings, allowing the redirect URL\n\n  {redirect_uri}\n\n\
          then run\n\n  {retry} --client-id <ID> --client-secret-env <VAR>\n\n\
          (<VAR> names the environment variable holding its client secret; leave it out for an app without one)."
@@ -530,7 +530,7 @@ fn find_preset<'a>(snapshot: &'a McpServersSnapshot, id: &str) -> anyhow::Result
         .ok_or_else(|| {
             let ids: Vec<&str> = snapshot.presets.iter().map(|p| p.id.as_str()).collect();
             anyhow::anyhow!(
-                "Zeron has no server {id:?}. Its servers: {}. Add another by its address with --url, or one this device runs with --command.",
+                "Cielon has no server {id:?}. Its servers: {}. Add another by its address with --url, or one this device runs with --command.",
                 ids.join(", ")
             )
         })
@@ -541,7 +541,7 @@ fn resolve<'a>(servers: &'a [McpServerView], query: &str) -> Result<&'a McpServe
     let bare = query.strip_prefix("mcp:").unwrap_or(query);
     if bare.is_empty() {
         return Err(
-            "Name a server: its id, the name agents see it by, or service/account (`zeron mcp list` names them)."
+            "Name a server: its id, the name agents see it by, or service/account (`cielon mcp list` names them)."
                 .into(),
         );
     }
@@ -570,7 +570,7 @@ fn resolve<'a>(servers: &'a [McpServerView], query: &str) -> Result<&'a McpServe
                 .collect();
             if accounts.is_empty() {
                 Err(format!(
-                    "No MCP server is named {query}. `zeron mcp list` names them."
+                    "No MCP server is named {query}. `cielon mcp list` names them."
                 ))
             } else {
                 Err(format!(
@@ -694,7 +694,7 @@ fn service_name(snapshot: &McpServersSnapshot, server: &McpServerView) -> String
 
 fn kept_in(server: &McpServerView) -> &'static str {
     match server.storage {
-        McpStorage::Vault => "in Zeron Vault",
+        McpStorage::Vault => "in Cielon Vault",
         McpStorage::Local => "on this device",
     }
 }
@@ -752,7 +752,7 @@ fn list_text(snapshot: &McpServersSnapshot) -> String {
                         agent_name(server).to_owned(),
                         status_text(server).to_owned(),
                         match server.storage {
-                            McpStorage::Vault => "Zeron Vault".into(),
+                            McpStorage::Vault => "Cielon Vault".into(),
                             McpStorage::Local => "this device".into(),
                         },
                         server.id.clone(),
@@ -795,7 +795,7 @@ fn list_text(snapshot: &McpServersSnapshot) -> String {
         .filter(|p| !added.contains(p.id.as_str()))
         .collect();
     if !to_add.is_empty() {
-        out.push_str("\nAdd with `zeron mcp add <id>`:\n");
+        out.push_str("\nAdd with `cielon mcp add <id>`:\n");
         let width = to_add
             .iter()
             .map(|p| p.id.chars().count())
@@ -814,7 +814,7 @@ fn list_text(snapshot: &McpServersSnapshot) -> String {
         }
     }
     if !snapshot.vault_available {
-        out.push_str("\nZeron Vault isn't available here (sign in to Zeron for it): servers are kept on this device.\n");
+        out.push_str("\nCielon Vault isn't available here (sign in to Cielon for it): servers are kept on this device.\n");
     }
     out
 }
@@ -848,10 +848,10 @@ fn plain(error: zeron_rpc::RpcError) -> String {
     match error {
         zeron_rpc::RpcError::Failed(message) => message,
         zeron_rpc::RpcError::UnknownMethod(_) => {
-            "This Zeron is too old to manage MCP servers from the command line. Update it first."
+            "This Cielon is too old to manage MCP servers from the command line. Update it first."
                 .into()
         }
-        zeron_rpc::RpcError::Closed => "Zeron closed the connection (did it quit?).".into(),
+        zeron_rpc::RpcError::Closed => "Cielon closed the connection (did it quit?).".into(),
         other => other.to_string(),
     }
 }
@@ -967,7 +967,7 @@ mod tests {
         let error = resolve(&servers, "github").unwrap_err();
         assert_eq!(
             error,
-            "No MCP server is named github. `zeron mcp list` names them."
+            "No MCP server is named github. `cielon mcp list` names them."
         );
         assert!(resolve(&servers, "  ").is_err());
         assert!(resolve(&[], "linear").is_err());
@@ -1017,14 +1017,14 @@ mod tests {
         assert_eq!(
             list_text(&snapshot),
             "\
-SERVICE   ACCOUNT   AGENT NAME       STATUS         KEPT         ID
-Linear    Work      linear_work      connected      Zeron Vault  linear
-          Personal  linear_personal  error          this device  linear-2
+SERVICE   ACCOUNT   AGENT NAME       STATUS         KEPT          ID
+Linear    Work      linear_work      connected      Cielon Vault  linear
+          Personal  linear_personal  error          this device   linear-2
           token expired
-Context7  -         context7         off            this device  context7
-Files     -         files            not signed in  this device  files
+Context7  -         context7         off            this device   context7
+Files     -         files            not signed in  this device   files
 
-Add with `zeron mcp add <id>`:
+Add with `cielon mcp add <id>`:
   notion  Notion: Notion things.
   slack   Slack: Slack things. (with an OAuth app of your own)
 "
@@ -1032,7 +1032,7 @@ Add with `zeron mcp add <id>`:
         let empty = McpServersSnapshot::default();
         assert_eq!(
             list_text(&empty),
-            "No MCP servers yet.\n\nZeron Vault isn't available here (sign in to Zeron for it): servers are kept on this device.\n"
+            "No MCP servers yet.\n\nCielon Vault isn't available here (sign in to Cielon for it): servers are kept on this device.\n"
         );
     }
 

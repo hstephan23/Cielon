@@ -226,11 +226,11 @@ export function AppShell(props: AppShellProps) {
               props.onNavigate("errors");
               props.onCloseMobile();
             }}
-            aria-label="Zeron Admin home"
+            aria-label="Cielon Admin home"
           >
-            <ZeronMark height={12} class="rail-brand-mark" />
+            <ZeronMark height={15} class="rail-brand-mark" />
             <Show when={!collapsed()}>
-              <span class="rail-brand-wordmark">Zeron</span>
+              <span class="rail-brand-wordmark">Cielon</span>
               <Show
                 when={envLabel}
                 fallback={<span class="rail-brand-scope">Admin</span>}

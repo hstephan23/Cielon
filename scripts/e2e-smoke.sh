@@ -76,10 +76,10 @@ else
   wait_for "edge /health" 90 curl -sf -m 3 "$EDGE_URL/health"
 fi
 
-echo "build: zeron + e2e_driver"
+echo "build: cielon + e2e_driver"
 (cd "$ROOT" && cargo build -q -p zeron)
 (cd "$ROOT" && cargo build -q -p zeron-rpc --example e2e_driver)
-ZERON="$ROOT/target/debug/zeron"
+ZERON="$ROOT/target/debug/cielon"
 DRIVER="$ROOT/target/debug/examples/e2e_driver"
 
 rm -rf "$A_DIR" "$B_DIR"

@@ -34,7 +34,7 @@ pub const HOST_COMMANDS: &str = "zeron.";
 
 pub const DEFAULT_INTERFACE_KEY: &str = "cmd+alt+shift+home";
 
-const USE_ZERON_TITLE: &str = "Use Zeron v3";
+const USE_ZERON_TITLE: &str = "Use Cielon v3";
 
 pub fn is_plugins(command: &Command) -> bool {
     command.id.contains('/')

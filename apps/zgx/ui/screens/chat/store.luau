@@ -52,6 +52,7 @@ export type Session = {
 export type Catalog = { state: string, harnesses: { ds.Harness }, models: { ds.Model } }
 export type Request = {
 	session: string?,
+	running_mode: string?,
 	text: string,
 	attachments: { { kind: string, path: string, name: string } }?,
 	appshots: { any }?,

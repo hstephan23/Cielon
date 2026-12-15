@@ -751,7 +751,7 @@ export const handleAdminOAuthRoute = async (
           503,
           "",
           {},
-          { href: "/", label: "Return to Zeron Admin" }
+          { href: "/", label: "Return to Cielon Admin" }
         );
       }
       if (liveAccess.allowed) {
@@ -829,11 +829,11 @@ export const handleAdminOAuthRoute = async (
       // an admin's active consent cookie via a top-level cross-site POST navigation.
       return errorPage(
         "Cross-site request blocked",
-        "Consent form must be submitted directly from Zeron Admin.",
+        "Consent form must be submitted directly from Cielon Admin.",
         403,
         "",
         {},
-        { href: "/", label: "Return to Zeron Admin" }
+        { href: "/", label: "Return to Cielon Admin" }
       );
     }
     const originValid =
@@ -843,11 +843,11 @@ export const handleAdminOAuthRoute = async (
     if (!originValid) {
       return errorPage(
         "Invalid request origin",
-        "Consent form must be submitted from Zeron Admin.",
+        "Consent form must be submitted from Cielon Admin.",
         403,
         "",
         {},
-        { href: "/", label: "Return to Zeron Admin" }
+        { href: "/", label: "Return to Cielon Admin" }
       );
     }
 
@@ -859,7 +859,7 @@ export const handleAdminOAuthRoute = async (
         413,
         "",
         {},
-        { href: "/", label: "Return to Zeron Admin" }
+        { href: "/", label: "Return to Cielon Admin" }
       );
     }
     const params = parsed.ok ? parsed.params : undefined;
@@ -894,7 +894,7 @@ export const handleAdminOAuthRoute = async (
         400,
         "",
         clearHeaders,
-        { href: "/", label: "Return to Zeron Admin" }
+        { href: "/", label: "Return to Cielon Admin" }
       );
     }
 
@@ -921,7 +921,7 @@ export const handleAdminOAuthRoute = async (
           503,
           "",
           undefined,
-          { href: "/", label: "Return to Zeron Admin" }
+          { href: "/", label: "Return to Cielon Admin" }
         );
       }
       return mcpCallbackRedirect(

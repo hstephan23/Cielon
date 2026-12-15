@@ -53,7 +53,7 @@ pub fn find_org_descriptor(
 
 #[derive(Parser)]
 #[command(
-    name = "zeron",
+    name = "cielon",
     version,
     about = "Multi-device controller for coding agents"
 )]
@@ -68,11 +68,11 @@ struct Cli {
         help = "Target a specific organization engine."
     )]
     org: Option<String>,
-    #[arg(value_name = "URL", help = "Open a Zeron conversation URL.")]
+    #[arg(value_name = "URL", help = "Open a Cielon conversation URL.")]
     open_url: Option<String>,
     #[arg(
         long,
-        help = "Open with Zeron's own interface, whatever template is in use (as holding Alt, or ⌥ on a Mac, as Zeron opens does)."
+        help = "Open with Cielon's own interface, whatever template is in use (as holding Alt, or ⌥ on a Mac, as Cielon opens does)."
     )]
     safe_mode: bool,
     #[cfg(windows)]
@@ -86,7 +86,7 @@ enum Command {
     Headless,
     #[command(
         hide = true,
-        about = "The desktop app's background engine (`zeron-engine` where it ships separately): started by the app, it keeps sessions running with the app closed."
+        about = "The desktop app's background engine (`cielon-engine` where it ships separately): started by the app, it keeps sessions running with the app closed."
     )]
     Engine,
     #[command(about = "Sign in and enable sync on the next engine start.")]
@@ -108,33 +108,33 @@ enum Command {
     #[command(about = "Trigger an Appshot in the running headed instance (desktop shortcut fallback).")]
     Appshot,
     #[command(
-        about = "Serve the Zeron MCP (Model Context Protocol) server on stdin/stdout, proxying to the running engine's IPC. Agents use it to create, read, and message chats. Logs go to stderr; stdout is the protocol.",
-        long_about = "Serve the Zeron MCP (Model Context Protocol) server on stdin/stdout, proxying to the running engine's IPC. Agents use it to create, read, and message chats. Logs go to stderr; stdout is the protocol.\n\nWith a subcommand, manage the other MCP servers Zeron gives agents (Linear, Notion, your own…) through the running Zeron, as Settings → MCP does."
+        about = "Serve the Cielon MCP (Model Context Protocol) server on stdin/stdout, proxying to the running engine's IPC. Agents use it to create, read, and message chats. Logs go to stderr; stdout is the protocol.",
+        long_about = "Serve the Cielon MCP (Model Context Protocol) server on stdin/stdout, proxying to the running engine's IPC. Agents use it to create, read, and message chats. Logs go to stderr; stdout is the protocol.\n\nWith a subcommand, manage the other MCP servers Cielon gives agents (Linear, Notion, your own…) through the running Cielon, as Settings → MCP does."
     )]
     Mcp {
         #[command(subcommand)]
         command: Option<McpCommand>,
     },
     #[command(
-        about = "Call Zeron's own agent tools statelessly (`list`, `schema`, `call`) from an agent shell using `ZERON_RUN_FILE` (or `ZERON_MCP_URL` + token)."
+        about = "Call Cielon's own agent tools statelessly (`list`, `schema`, `call`) from an agent shell using `ZERON_RUN_FILE` (or `ZERON_MCP_URL` + token)."
     )]
     Tool {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
-    #[command(about = "Make, sign, check and list plugins (through the running Zeron).")]
+    #[command(about = "Make, sign, check and list plugins (through the running Cielon).")]
     Plugin {
         #[command(subcommand)]
         command: PluginCommand,
     },
     #[command(
-        about = "List, make, use and delete templates: whole replacements of Zeron's interface (through the running Zeron). `zeron template use zeron` puts Zeron's own back."
+        about = "List, make, use and delete templates: whole replacements of Cielon's interface (through the running Cielon). `cielon template use zeron` puts Cielon's own back."
     )]
     Template {
         #[command(subcommand)]
         command: TemplateCommand,
     },
-    #[command(about = "Manage `zeron headless` as a background service (launchd / systemd --user).")]
+    #[command(about = "Manage `cielon headless` as a background service (launchd / systemd --user).")]
     Daemon {
         #[command(subcommand)]
         command: DaemonCommand,
@@ -181,7 +181,7 @@ enum DaemonCommand {
 
 #[derive(Subcommand)]
 pub enum PluginCommand {
-    #[command(about = "Make a new plugin in Zeron's plugins folder, signed as you.")]
+    #[command(about = "Make a new plugin in Cielon's plugins folder, signed as you.")]
     New {
         #[arg(help = "Its id: lowercase letters, digits and dashes.")]
         id: String,
@@ -198,19 +198,19 @@ pub enum PluginCommand {
     Sign { target: String },
     #[command(about = "Check a plugin folder's signature and who made it.")]
     Verify { path: String },
-    #[command(about = "List the plugins Zeron knows.")]
+    #[command(about = "List the plugins Cielon knows.")]
     List,
     #[command(
         about = "Save a plugin as one signed .zeron-plugin file to share (attach it to a GitHub release, or send it): anyone installs it from that file or its link. Your own plugin is signed again first."
     )]
     Export {
-        #[arg(help = "The plugin's id (`zeron plugin list` names them).")]
+        #[arg(help = "The plugin's id (`cielon plugin list` names them).")]
         id: String,
         #[arg(
             long,
             value_name = "PATH",
             value_parser = absolute_path,
-            help = "Where to save it: a folder, or a file ending .zeron-plugin (defaults to Zeron's plugin-exports folder)."
+            help = "Where to save it: a folder, or a file ending .zeron-plugin (defaults to Cielon's plugin-exports folder)."
         )]
         to: Option<std::path::PathBuf>,
     },
@@ -225,19 +225,19 @@ fn absolute_path(text: &str) -> Result<std::path::PathBuf, String> {
 
 #[derive(Subcommand)]
 pub enum TemplateCommand {
-    #[command(about = "List the templates on this device, Zeron's own first.")]
+    #[command(about = "List the templates on this device, Cielon's own first.")]
     List,
     #[command(
-        about = "Run Zeron's window with a template. `zeron template use zeron` puts Zeron's own back, even with Zeron closed."
+        about = "Run Cielon's window with a template. `cielon template use zeron` puts Cielon's own back, even with Cielon closed."
     )]
     Use { id: String },
-    #[command(about = "Make a new template: a full copy of Zeron's interface to rewrite.")]
+    #[command(about = "Make a new template: a full copy of Cielon's interface to rewrite.")]
     Create {
         #[arg(help = "Its id: lowercase letters, digits and dashes.")]
         id: String,
         #[arg(long, help = "Its name (defaults to the id).")]
         name: Option<String>,
-        #[arg(long, help = "A template to start from (defaults to Zeron's own).")]
+        #[arg(long, help = "A template to start from (defaults to Cielon's own).")]
         from: Option<String>,
     },
     #[command(about = "Show a template's errors, out-of-date files and what it inherits.")]
@@ -252,11 +252,11 @@ pub enum McpCommand {
         about = "List the servers, by service: each account, the name agents see it by, whether it's signed in and where it's kept. Then the ones there are to add."
     )]
     List {
-        #[arg(long, help = "Print the running Zeron's whole list (servers and the ones to add) as JSON.")]
+        #[arg(long, help = "Print the running Cielon's whole list (servers and the ones to add) as JSON.")]
         json: bool,
     },
     #[command(
-        about = "Add a server: one of Zeron's by its id (`zeron mcp list` names them), a remote one by its address (`--url`), or one this device runs (`--command`). One that signs in in the browser starts its sign-in."
+        about = "Add a server: one of Cielon's by its id (`cielon mcp list` names them), a remote one by its address (`--url`), or one this device runs (`--command`). One that signs in in the browser starts its sign-in."
     )]
     Add(McpAdd),
     #[command(about = "Sign in to a server in the browser (Ctrl-C cancels).")]
@@ -306,7 +306,7 @@ pub enum McpCommand {
 #[derive(clap::Args, Debug, PartialEq, Eq)]
 #[command(group(clap::ArgGroup::new("server").required(true).args(["preset", "url", "command"])))]
 pub struct McpAdd {
-    #[arg(value_name = "ID", help = "One of Zeron's servers, by id (`linear`, `notion`, …).")]
+    #[arg(value_name = "ID", help = "One of Cielon's servers, by id (`linear`, `notion`, …).")]
     pub preset: Option<String>,
     #[arg(
         long,
@@ -644,12 +644,12 @@ pub fn subcommand_paths(version: &'static str) -> Vec<Vec<String>> {
 }
 
 pub fn help_for(version: &'static str, path: &[String]) -> String {
-    let argv = std::iter::once("zeron".to_owned())
+    let argv = std::iter::once("cielon".to_owned())
         .chain(path.iter().cloned())
         .chain(std::iter::once("--help".to_owned()));
     match command(version).try_get_matches_from(argv) {
         Err(help) if help.kind() == clap::error::ErrorKind::DisplayHelp => help.render().to_string(),
-        other => panic!("zeron {} --help didn't print help: {other:?}", path.join(" ")),
+        other => panic!("cielon {} --help didn't print help: {other:?}", path.join(" ")),
     }
 }
 
@@ -854,7 +854,7 @@ mod tests {
     #[test]
     fn the_version_is_the_build_s() {
         let version = command("0.2.136-beta.1").render_version();
-        assert_eq!(version.trim(), "zeron 0.2.136-beta.1");
+        assert_eq!(version.trim(), "cielon 0.2.136-beta.1");
     }
 
     #[test]

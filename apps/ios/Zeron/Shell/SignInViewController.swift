@@ -9,7 +9,7 @@ enum Endpoints {
         #endif
         return "client_01KWD0EAKZKD50YCQJNYSRE4BY"
     }
-    static let callbackScheme = "zeron"
+    static let callbackScheme = "cielon"
 
     #if DEBUG
     static func debugOverride(_ flag: String, key: String) -> String? {
@@ -66,7 +66,7 @@ final class SignInViewController: UIViewController {
             mark.heightAnchor.constraint(equalToConstant: 53),
         ])
         let title = UILabel()
-        title.text = "Welcome to Zeron"
+        title.text = "Welcome to Cielon"
         title.font = Fonts.ui(.sansSemibold, 30)
         title.textColor = Palette.text
         title.textAlignment = .center
@@ -121,7 +121,7 @@ final class WorkOSSignIn: NSObject, ASWebAuthenticationPresentationContextProvid
                 if let error = error as? ASWebAuthenticationSessionError, error.code == .canceledLogin {
                     return cont.resume(returning: nil)
                 }
-                cont.resume(returning: url ?? URL(string: "zeron://callback?failed=1"))
+                cont.resume(returning: url ?? URL(string: "cielon://callback?failed=1"))
             }
             s.presentationContextProvider = self
             s.prefersEphemeralWebBrowserSession = false

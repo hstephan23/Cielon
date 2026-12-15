@@ -607,7 +607,7 @@ fn provider_switch_needs_a_host_that_switches() {
     let before = client.session_config("chat-blog").unwrap();
     let (result, _) = switched("chat-blog");
     let error = result.expect_err("an older host refuses").to_string();
-    assert!(error.contains("newer Zeron"), "{error}");
+    assert!(error.contains("newer Cielon"), "{error}");
     assert_eq!(client.session_config("chat-blog").unwrap(), before);
     let mut model = before.clone();
     model.model = Some("another-model".into());

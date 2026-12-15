@@ -9,7 +9,7 @@ fn scratch(name: &str) -> PathBuf {
 }
 
 fn zeron_in(dir: &Path) -> PathBuf {
-    let link = dir.join("zeron");
+    let link = dir.join("cielon");
     std::fs::hard_link(env!("CARGO_BIN_EXE_zeron-zgx"), &link)
         .or_else(|_| std::fs::copy(env!("CARGO_BIN_EXE_zeron-zgx"), &link).map(|_| ()))
         .unwrap();
@@ -32,7 +32,7 @@ fn every_subcommand_s_help_is_the_shared_command_line_s() {
         assert_eq!(
             String::from_utf8_lossy(&out.stdout).trim_end(),
             zeron_cli::help_for(version, &path).trim_end(),
-            "zeron {} --help",
+            "cielon {} --help",
             path.join(" ")
         );
     }
@@ -45,7 +45,7 @@ fn version_is_zeron_and_this_build_s() {
     assert!(out.status.success());
     assert_eq!(
         String::from_utf8_lossy(&out.stdout).trim(),
-        format!("zeron {}", env!("ZERON_APP_VERSION"))
+        format!("cielon {}", env!("ZERON_APP_VERSION"))
     );
 }
 

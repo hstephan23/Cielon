@@ -123,12 +123,12 @@ jobs:
       - name: package
         run: |
           mkdir -p out/android
-          apk="out/android/zeron-$VERSION-$BUILD_NUMBER-android-arm64.apk"
+          apk="out/android/cielon-$VERSION-$BUILD_NUMBER-android-arm64.apk"
           cp apps/android/app/build/outputs/apk/release/app-release.apk "$apk"
           "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --print-certs "$apk"
           (cd out/android && sha256sum "$(basename "$apk")" > "$(basename "$apk").sha256")
           if [ "${{ github.event_name }}" != "pull_request" ]; then
-            aab="out/android/zeron-$VERSION-$BUILD_NUMBER-android-arm64.aab"
+            aab="out/android/cielon-$VERSION-$BUILD_NUMBER-android-arm64.aab"
             cp apps/android/app/build/outputs/bundle/release/app-release.aab "$aab"
             jarsigner -verify "$aab" | tee "$RUNNER_TEMP/aab-verification.txt"
             grep -q 'jar verified' "$RUNNER_TEMP/aab-verification.txt"
@@ -229,7 +229,7 @@ jobs:
       - name: upload to R2 (zeron.sh/releases/*)
         if: env.CLOUDFLARE_API_TOKEN != ''
         run: |
-          apk="out/android/zeron-$VERSION-$BUILD_NUMBER-android-arm64.apk"
+          apk="out/android/cielon-$VERSION-$BUILD_NUMBER-android-arm64.apk"
           (cd out/android && sha256sum -c "$(basename "$apk").sha256")
           put() {
             npx wrangler@4 r2 object put "comet-native-releases/$1" --file "$2" --remote \
@@ -239,6 +239,6 @@ jobs:
           immutable="public, max-age=31536000, immutable"
           put "$(basename "$apk")" "$apk" "$type" "$immutable"
           put "$(basename "$apk").sha256" "$apk.sha256" text/plain "$immutable"
-          put zeron-android-arm64.apk "$apk" "$type" "no-cache"
-          sed "s/$(basename "$apk")/zeron-android-arm64.apk/" "$apk.sha256" > latest.sha256
-          put zeron-android-arm64.apk.sha256 latest.sha256 text/plain "no-cache"
+          put cielon-android-arm64.apk "$apk" "$type" "no-cache"
+          sed "s/$(basename "$apk")/cielon-android-arm64.apk/" "$apk.sha256" > latest.sha256
+          put cielon-android-arm64.apk.sha256 latest.sha256 text/plain "no-cache"

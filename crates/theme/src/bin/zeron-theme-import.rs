@@ -22,7 +22,7 @@ impl From<AppearanceArg> for Appearance {
 }
 
 #[derive(Debug, Parser)]
-#[command(about = "Convert a VS Code JSON/JSONC color theme into a complete Zeron theme draft.")]
+#[command(about = "Convert a VS Code JSON/JSONC color theme into a complete Cielon theme draft.")]
 struct Args {
     #[arg(long)]
     input: PathBuf,

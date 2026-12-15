@@ -1697,7 +1697,7 @@ impl SessionHandle {
             && !client.is_demo()
         {
             return Err(ClientError::Unsupported(
-                "the host is too old for image attachments — update Zeron on it".into(),
+                "the host is too old for image attachments — update Cielon on it".into(),
             ));
         }
         let via_store = !request.attachments.is_empty()

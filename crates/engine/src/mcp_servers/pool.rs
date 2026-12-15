@@ -990,7 +990,7 @@ impl PoolInner {
         transport: McpTransport,
     ) -> Result<CatalogSlotLease, String> {
         if self.is_shutdown() {
-            return Err("Zeron MCP pool has shut down".to_owned());
+            return Err("Cielon MCP pool has shut down".to_owned());
         }
         let key = SessionKey {
             server_id: server_id.to_owned(),
@@ -1020,7 +1020,7 @@ impl PoolInner {
         transport: McpTransport,
     ) -> Result<SessionSlotLease, String> {
         if self.is_shutdown() {
-            return Err("Zeron MCP pool has shut down".to_owned());
+            return Err("Cielon MCP pool has shut down".to_owned());
         }
         let key = SessionKey {
             server_id: server_id.to_owned(),
@@ -1046,7 +1046,7 @@ impl PoolInner {
     fn servers(&self) -> Result<Arc<McpServers>, String> {
         self.servers
             .upgrade()
-            .ok_or_else(|| "Zeron MCP servers manager has shut down".to_owned())
+            .ok_or_else(|| "Cielon MCP servers manager has shut down".to_owned())
     }
 
     fn is_ready(view: &McpServerView) -> bool {
@@ -1072,7 +1072,7 @@ impl PoolInner {
         };
         if !view.enabled {
             return Err(format!(
-                "MCP server '{}' is disabled in Zeron",
+                "MCP server '{}' is disabled in Cielon",
                 display_name(&view)
             ));
         }
@@ -1120,7 +1120,7 @@ impl PoolInner {
                 .collect();
             return if available.is_empty() {
                 Err(format!(
-                    "MCP server '{needle}' not found (no connected MCP servers configured in Zeron)"
+                    "MCP server '{needle}' not found (no connected MCP servers configured in Cielon)"
                 ))
             } else {
                 Err(format!(
@@ -1132,21 +1132,21 @@ impl PoolInner {
 
         if !view.enabled {
             return Err(format!(
-                "MCP server '{}' is disabled in Zeron",
+                "MCP server '{}' is disabled in Cielon",
                 display_name(&view)
             ));
         }
         if !Self::is_ready(&view) {
             let why = match view.status {
-                McpServerStatus::NeedsAuth => "needs sign-in in Zeron (Settings → MCP)",
+                McpServerStatus::NeedsAuth => "needs sign-in in Cielon (Settings → MCP)",
                 McpServerStatus::Authorizing => "sign-in is still in progress in the browser",
                 McpServerStatus::ReauthRequired => {
-                    "needs re-authentication in Zeron (Settings → MCP)"
+                    "needs re-authentication in Cielon (Settings → MCP)"
                 }
                 McpServerStatus::Error => view
                     .last_error
                     .as_deref()
-                    .unwrap_or("is in an error state in Zeron"),
+                    .unwrap_or("is in an error state in Cielon"),
                 _ => "is not ready",
             };
             return Err(format!("MCP server '{}' {why}", display_name(&view)));
@@ -1600,7 +1600,7 @@ impl PoolInner {
             })?
             .map_err(|err| {
                 RpcFailure::Definitive(format!(
-                    "MCP server '{server_id}' needs re-authentication in Zeron (Settings → MCP): {err}"
+                    "MCP server '{server_id}' needs re-authentication in Cielon (Settings → MCP): {err}"
                 ))
             })?;
 
@@ -1623,7 +1623,7 @@ impl PoolInner {
         }
         if resp.status() == reqwest::StatusCode::UNAUTHORIZED {
             return Err(RpcFailure::Definitive(format!(
-                "MCP server '{server_id}' rejected its credentials (HTTP 401); sign in again in Zeron (Settings → MCP)"
+                "MCP server '{server_id}' rejected its credentials (HTTP 401); sign in again in Cielon (Settings → MCP)"
             )));
         }
 
@@ -1908,7 +1908,7 @@ impl PoolInner {
             .map_err(|_| format!("MCP SSE server '{server_id}' OAuth refresh timed out"))?
             .map_err(|err| {
                 format!(
-                    "MCP server '{server_id}' needs re-authentication in Zeron (Settings → MCP): {err}"
+                    "MCP server '{server_id}' needs re-authentication in Cielon (Settings → MCP): {err}"
                 )
             })?;
             if !binding.matches(&upstream) {
@@ -1932,7 +1932,7 @@ impl PoolInner {
         }
         if resp.status() == reqwest::StatusCode::UNAUTHORIZED {
             return Err(format!(
-                "MCP server '{server_id}' rejected its credentials (HTTP 401); sign in again in Zeron (Settings → MCP)"
+                "MCP server '{server_id}' rejected its credentials (HTTP 401); sign in again in Cielon (Settings → MCP)"
             ));
         }
         if !resp.status().is_success() {
@@ -2163,7 +2163,7 @@ impl PoolInner {
             })?
             .map_err(|err| {
                 RpcFailure::Definitive(format!(
-                    "MCP server '{server_id}' needs re-authentication in Zeron (Settings → MCP): {err}"
+                    "MCP server '{server_id}' needs re-authentication in Cielon (Settings → MCP): {err}"
                 ))
             })?;
 
@@ -2225,7 +2225,7 @@ impl PoolInner {
 
         if resp.status() == reqwest::StatusCode::UNAUTHORIZED {
             return Err(RpcFailure::Definitive(format!(
-                "MCP server '{server_id}' rejected its credentials (HTTP 401); sign in again in Zeron (Settings → MCP)"
+                "MCP server '{server_id}' rejected its credentials (HTTP 401); sign in again in Cielon (Settings → MCP)"
             )));
         }
         if !resp.status().is_success() {
@@ -2302,7 +2302,7 @@ impl PoolInner {
             .local_server(server_id)
             .ok_or_else(|| format!("local stdio MCP server '{server_id}' not found"))?;
         if !server.enabled {
-            return Err(format!("MCP server '{server_id}' is disabled in Zeron"));
+            return Err(format!("MCP server '{server_id}' is disabled in Cielon"));
         }
         if server.transport != McpTransport::Stdio {
             return Err(format!("MCP server '{server_id}' is no longer a stdio server"));
@@ -2936,7 +2936,7 @@ impl ExternalMcpPool for McpClientPool {
         let scope = scope.clone();
         Box::pin(async move {
             if inner.is_shutdown() {
-                return Err("Zeron MCP pool has shut down".to_owned());
+                return Err("Cielon MCP pool has shut down".to_owned());
             }
             let needle = search
                 .as_deref()
@@ -3030,7 +3030,7 @@ impl ExternalMcpPool for McpClientPool {
         let scope = scope.clone();
         Box::pin(async move {
             if inner.is_shutdown() {
-                return Err("Zeron MCP pool has shut down".to_owned());
+                return Err("Cielon MCP pool has shut down".to_owned());
             }
             let view = inner.resolve_server(&server)?;
             let server_name = display_name(&view).to_owned();
@@ -3077,7 +3077,7 @@ impl ExternalMcpPool for McpClientPool {
         let scope = scope.clone();
         Box::pin(async move {
             if inner.is_shutdown() {
-                return Err("Zeron MCP pool has shut down".to_owned());
+                return Err("Cielon MCP pool has shut down".to_owned());
             }
             let view = inner.resolve_server(&server)?;
             let slot = inner.lease_session(&view.id, &scope, view.transport)?;

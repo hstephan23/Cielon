@@ -13,7 +13,7 @@ fn free_port() -> u16 {
 fn background_engine_serves_its_port_and_stops_on_request() {
     let dir = tempfile::tempdir().unwrap();
     let port = free_port();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_zeron-engine"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_cielon-engine"))
         .env("ZERON_DATA_DIR", dir.path())
         .env("ZERON_IPC_PORT", port.to_string())
         .env("ZERON_WORKOS_CLIENT_ID", "")
