@@ -19,9 +19,9 @@ fn main() -> anyhow::Result<()> {
         Launch::Done(result) => result,
         Launch::Engine(command) => zeron_app::run_engine_command(command),
         #[cfg(target_os = "linux")]
-        Launch::Appshot => anyhow::bail!("Appshots are the desktop app's: open Zeron and use its shortcut"),
+        Launch::Appshot => anyhow::bail!("Appshots are the desktop app's: open Cielon and use its shortcut"),
         Launch::Window { .. } => anyhow::bail!(
-            "this `zeron` has no window: open the Zeron app, or run `zeron headless` for the engine alone"
+            "this `cielon` has no window: open the Cielon app, or run `cielon headless` for the engine alone"
         ),
     }
 }

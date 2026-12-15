@@ -1839,10 +1839,10 @@ fn plugins_bundled_builtin_dir_resolves_only_verified_packaged_layouts() {
     // Valid Windows stable and beta layouts
     let win_install = root.join("win");
     std::fs::create_dir_all(win_install.join("beta/0.3.23/engine")).unwrap();
-    std::fs::write(win_install.join("zeron.exe"), "").unwrap();
+    std::fs::write(win_install.join("cielon.exe"), "").unwrap();
     std::fs::write(win_install.join("zeron-update.json"), "{}").unwrap();
     write_packaged_desktop_resources(&win_install.join("beta/0.3.23"), Some("0.3.23"));
-    let win_exe = win_install.join("beta/0.3.23/engine/zeron.exe");
+    let win_exe = win_install.join("beta/0.3.23/engine/cielon.exe");
     std::fs::write(&win_exe, "").unwrap();
     assert_eq!(
         super::bundled_builtin_dir_for(&win_exe, "windows", "0.3.23"),
@@ -1854,7 +1854,7 @@ fn plugins_bundled_builtin_dir_resolves_only_verified_packaged_layouts() {
     // a different beta engine version is REJECTED.
     std::fs::create_dir_all(win_install.join("beta/0.3.23-beta.4/engine")).unwrap();
     write_packaged_desktop_resources(&win_install.join("beta/0.3.23-beta.4"), Some("0.3.23-beta.4"));
-    let win_beta_exe = win_install.join("beta/0.3.23-beta.4/engine/zeron.exe");
+    let win_beta_exe = win_install.join("beta/0.3.23-beta.4/engine/cielon.exe");
     std::fs::write(&win_beta_exe, "").unwrap();
     assert_eq!(
         super::bundled_builtin_dir_for(&win_beta_exe, "windows", "0.3.23-beta.4"),
@@ -1873,7 +1873,7 @@ fn plugins_bundled_builtin_dir_resolves_only_verified_packaged_layouts() {
     // Beta UI folder shipping an earlier beta engine matches that exact engine version only.
     std::fs::create_dir_all(win_install.join("beta/0.3.23-beta.5/engine")).unwrap();
     write_packaged_desktop_resources(&win_install.join("beta/0.3.23-beta.5"), Some("0.3.23-beta.3"));
-    let win_mixed_beta_exe = win_install.join("beta/0.3.23-beta.5/engine/zeron.exe");
+    let win_mixed_beta_exe = win_install.join("beta/0.3.23-beta.5/engine/cielon.exe");
     std::fs::write(&win_mixed_beta_exe, "").unwrap();
     assert_eq!(
         super::bundled_builtin_dir_for(&win_mixed_beta_exe, "windows", "0.3.23-beta.3"),
@@ -1904,7 +1904,7 @@ fn plugins_bundled_builtin_dir_resolves_only_verified_packaged_layouts() {
     let standalone_win = root.join("standalone-win");
     std::fs::create_dir_all(standalone_win.join("bin")).unwrap();
     write_packaged_desktop_resources(&standalone_win, Some("0.3.23"));
-    let standalone_win_exe = standalone_win.join("bin/zeron.exe");
+    let standalone_win_exe = standalone_win.join("bin/cielon.exe");
     std::fs::write(&standalone_win_exe, "").unwrap();
     assert_eq!(
         super::bundled_builtin_dir_for(&standalone_win_exe, "windows", "0.3.23"),
@@ -1914,8 +1914,8 @@ fn plugins_bundled_builtin_dir_resolves_only_verified_packaged_layouts() {
     // Valid macOS .app bundle
     let mac_bundle = root.join("Zeron.app");
     std::fs::create_dir_all(mac_bundle.join("Contents/MacOS")).unwrap();
-    std::fs::write(mac_bundle.join("Contents/MacOS/zeron"), "").unwrap();
-    let mac_exe = mac_bundle.join("Contents/MacOS/Zeron Engine");
+    std::fs::write(mac_bundle.join("Contents/MacOS/cielon"), "").unwrap();
+    let mac_exe = mac_bundle.join("Contents/MacOS/Cielon Engine");
     std::fs::write(&mac_exe, "").unwrap();
     std::fs::write(
         mac_bundle.join("Contents/Info.plist"),
@@ -1931,8 +1931,8 @@ fn plugins_bundled_builtin_dir_resolves_only_verified_packaged_layouts() {
     // macOS beta bundle matches exact engine version only (not another beta of the same core version).
     let mac_beta = root.join("ZeronBeta.app");
     std::fs::create_dir_all(mac_beta.join("Contents/MacOS")).unwrap();
-    std::fs::write(mac_beta.join("Contents/MacOS/zeron"), "").unwrap();
-    let mac_beta_exe = mac_beta.join("Contents/MacOS/Zeron Engine");
+    std::fs::write(mac_beta.join("Contents/MacOS/cielon"), "").unwrap();
+    let mac_beta_exe = mac_beta.join("Contents/MacOS/Cielon Engine");
     std::fs::write(&mac_beta_exe, "").unwrap();
     std::fs::write(
         mac_beta.join("Contents/Info.plist"),
@@ -1950,9 +1950,9 @@ fn plugins_bundled_builtin_dir_resolves_only_verified_packaged_layouts() {
     // Valid Linux desktop package with package-manifest.json vs version mismatch vs unversioned
     let linux_pkg = root.join("linux-pkg");
     std::fs::create_dir_all(&linux_pkg).unwrap();
-    std::fs::write(linux_pkg.join("zeron"), "").unwrap();
-    std::fs::write(linux_pkg.join("zeron.desktop"), "").unwrap();
-    let linux_exe = linux_pkg.join("zeron-engine");
+    std::fs::write(linux_pkg.join("cielon"), "").unwrap();
+    std::fs::write(linux_pkg.join("cielon.desktop"), "").unwrap();
+    let linux_exe = linux_pkg.join("cielon-engine");
     std::fs::write(&linux_exe, "").unwrap();
     write_packaged_desktop_resources(&linux_pkg, Some("0.3.23"));
     assert_eq!(
@@ -1964,9 +1964,9 @@ fn plugins_bundled_builtin_dir_resolves_only_verified_packaged_layouts() {
     assert_eq!(super::bundled_builtin_dir_for(&linux_exe, "linux", "0.3.23-beta.1"), None);
     let linux_beta = root.join("linux-beta");
     std::fs::create_dir_all(&linux_beta).unwrap();
-    std::fs::write(linux_beta.join("zeron"), "").unwrap();
-    std::fs::write(linux_beta.join("zeron.desktop"), "").unwrap();
-    let linux_beta_exe = linux_beta.join("zeron-engine");
+    std::fs::write(linux_beta.join("cielon"), "").unwrap();
+    std::fs::write(linux_beta.join("cielon.desktop"), "").unwrap();
+    let linux_beta_exe = linux_beta.join("cielon-engine");
     std::fs::write(&linux_beta_exe, "").unwrap();
     write_packaged_desktop_resources(&linux_beta, Some("0.3.23-beta.4"));
     assert_eq!(
@@ -1982,9 +1982,9 @@ fn plugins_bundled_builtin_dir_resolves_only_verified_packaged_layouts() {
     // location (so restart can report integrity failure) but fails strict package verification.
     let linux_ver = root.join("0.3.23");
     std::fs::create_dir_all(&linux_ver).unwrap();
-    std::fs::write(linux_ver.join("zeron"), "").unwrap();
-    std::fs::write(linux_ver.join("zeron.desktop"), "").unwrap();
-    let linux_ver_exe = linux_ver.join("zeron-engine");
+    std::fs::write(linux_ver.join("cielon"), "").unwrap();
+    std::fs::write(linux_ver.join("cielon.desktop"), "").unwrap();
+    let linux_ver_exe = linux_ver.join("cielon-engine");
     std::fs::write(&linux_ver_exe, "").unwrap();
     write_packaged_desktop_resources(&linux_ver, None);
     assert!(super::detect_bundled_install_for(&linux_ver_exe, "linux", "0.3.23").is_some());
@@ -1995,7 +1995,7 @@ fn plugins_bundled_builtin_dir_resolves_only_verified_packaged_layouts() {
     std::fs::create_dir_all(linux_standalone.join("plugins-builtin/git")).unwrap();
     std::fs::write(linux_standalone.join("plugins-builtin/git/zeron-plugin.json"), r#"{"id":"git"}"#).unwrap();
     std::fs::write(linux_standalone.join("plugins-builtin/git/init.luau"), "return {}").unwrap();
-    let linux_standalone_exe = linux_standalone.join("zeron-engine");
+    let linux_standalone_exe = linux_standalone.join("cielon-engine");
     std::fs::write(&linux_standalone_exe, "").unwrap();
     assert_eq!(
         super::bundled_builtin_dir_for(&linux_standalone_exe, "linux", "0.3.23"),
@@ -2007,9 +2007,9 @@ fn plugins_bundled_builtin_dir_resolves_only_verified_packaged_layouts() {
     {
         let linked_pkg = root.join("linux-linked");
         std::fs::create_dir_all(&linked_pkg).unwrap();
-        std::fs::write(linked_pkg.join("zeron"), "").unwrap();
-        std::fs::write(linked_pkg.join("zeron.desktop"), "").unwrap();
-        let linked_exe = linked_pkg.join("zeron-engine");
+        std::fs::write(linked_pkg.join("cielon"), "").unwrap();
+        std::fs::write(linked_pkg.join("cielon.desktop"), "").unwrap();
+        let linked_exe = linked_pkg.join("cielon-engine");
         std::fs::write(&linked_exe, "").unwrap();
         let ui = linked_pkg.join("ui");
         std::fs::create_dir_all(&ui).unwrap();
@@ -2176,7 +2176,7 @@ async fn plugins_set_builtin_enforces_packaged_verification_and_gates_dev_roots(
             "macos" => {
                 let app = f.data.join(format!("{label}.app"));
                 std::fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
-                std::fs::write(app.join("Contents/MacOS/zeron"), "").unwrap();
+                std::fs::write(app.join("Contents/MacOS/cielon"), "").unwrap();
                 std::fs::write(
                     app.join("Contents/Info.plist"),
                     format!(
@@ -2192,18 +2192,18 @@ async fn plugins_set_builtin_enforces_packaged_verification_and_gates_dev_roots(
                 let install = f.data.join(label);
                 let res = install.join("beta").join(engine_ver);
                 std::fs::create_dir_all(res.join("engine")).unwrap();
-                std::fs::write(install.join("zeron.exe"), "").unwrap();
+                std::fs::write(install.join("cielon.exe"), "").unwrap();
                 std::fs::write(install.join("zeron-update.json"), "{}").unwrap();
-                std::fs::write(res.join("engine/zeron.exe"), "").unwrap();
+                std::fs::write(res.join("engine/cielon.exe"), "").unwrap();
                 write_packaged_desktop_resources(&res, Some(engine_ver));
                 res
             }
             _ => {
                 let res = f.data.join(label);
                 std::fs::create_dir_all(&res).unwrap();
-                std::fs::write(res.join("zeron"), "").unwrap();
-                std::fs::write(res.join("zeron.desktop"), "").unwrap();
-                std::fs::write(res.join("zeron-engine"), "").unwrap();
+                std::fs::write(res.join("cielon"), "").unwrap();
+                std::fs::write(res.join("cielon.desktop"), "").unwrap();
+                std::fs::write(res.join("cielon-engine"), "").unwrap();
                 write_packaged_desktop_resources(&res, Some(engine_ver));
                 res
             }
@@ -2297,7 +2297,7 @@ async fn plugins_set_builtin_enforces_packaged_verification_and_gates_dev_roots(
     );
     let mac_own = f.data.join("Own.app");
     std::fs::create_dir_all(mac_own.join("Contents/MacOS")).unwrap();
-    std::fs::write(mac_own.join("Contents/MacOS/zeron"), "").unwrap();
+    std::fs::write(mac_own.join("Contents/MacOS/cielon"), "").unwrap();
     std::fs::write(
         mac_own.join("Contents/Info.plist"),
         format!("<plist><dict><key>ZeronEngineVersion</key><string>{cur}</string></dict></plist>"),
@@ -2346,7 +2346,7 @@ async fn plugins_set_builtin_enforces_packaged_verification_and_gates_dev_roots(
     //    (even if `bundled_package` was None due to damage at startup!) and refuses re-pinning mutated files.
     let mac_forged = f.data.join("Forged.app");
     std::fs::create_dir_all(mac_forged.join("Contents/MacOS")).unwrap();
-    std::fs::write(mac_forged.join("Contents/MacOS/zeron"), "").unwrap();
+    std::fs::write(mac_forged.join("Contents/MacOS/cielon"), "").unwrap();
     std::fs::write(
         mac_forged.join("Contents/Info.plist"),
         format!("<plist><dict><key>ZeronEngineVersion</key><string>{cur}</string></dict></plist>"),
@@ -2525,7 +2525,7 @@ async fn plugins_packaged_builtin_integrity_is_rechecked_on_every_rescan() {
         "macos" => {
             let app = f.data.join("Recheck.app");
             std::fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
-            std::fs::write(app.join("Contents/MacOS/zeron"), "").unwrap();
+            std::fs::write(app.join("Contents/MacOS/cielon"), "").unwrap();
             std::fs::write(
                 app.join("Contents/Info.plist"),
                 format!(
@@ -2541,18 +2541,18 @@ async fn plugins_packaged_builtin_integrity_is_rechecked_on_every_rescan() {
             let install = f.data.join("RecheckWin");
             let res = install.join("beta").join(cur);
             std::fs::create_dir_all(res.join("engine")).unwrap();
-            std::fs::write(install.join("zeron.exe"), "").unwrap();
+            std::fs::write(install.join("cielon.exe"), "").unwrap();
             std::fs::write(install.join("zeron-update.json"), "{}").unwrap();
-            std::fs::write(res.join("engine/zeron.exe"), "").unwrap();
+            std::fs::write(res.join("engine/cielon.exe"), "").unwrap();
             write_packaged_desktop_resources(&res, Some(cur));
             res
         }
         _ => {
             let res = f.data.join("recheck-linux");
             std::fs::create_dir_all(&res).unwrap();
-            std::fs::write(res.join("zeron"), "").unwrap();
-            std::fs::write(res.join("zeron.desktop"), "").unwrap();
-            std::fs::write(res.join("zeron-engine"), "").unwrap();
+            std::fs::write(res.join("cielon"), "").unwrap();
+            std::fs::write(res.join("cielon.desktop"), "").unwrap();
+            std::fs::write(res.join("cielon-engine"), "").unwrap();
             write_packaged_desktop_resources(&res, Some(cur));
             res
         }
@@ -2832,7 +2832,7 @@ async fn plugins_failed_builtin_integrity_keeps_reserved_user_ids_broken() {
         "macos" => {
             let app = f.data.join("Reserved.app");
             std::fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
-            std::fs::write(app.join("Contents/MacOS/zeron"), "").unwrap();
+            std::fs::write(app.join("Contents/MacOS/cielon"), "").unwrap();
             std::fs::write(
                 app.join("Contents/Info.plist"),
                 format!("<plist><dict><key>ZeronEngineVersion</key><string>{cur}</string></dict></plist>"),
@@ -2846,18 +2846,18 @@ async fn plugins_failed_builtin_integrity_keeps_reserved_user_ids_broken() {
             let install = f.data.join("ReservedWin");
             let res = install.join("beta").join(cur);
             std::fs::create_dir_all(res.join("engine")).unwrap();
-            std::fs::write(install.join("zeron.exe"), "").unwrap();
+            std::fs::write(install.join("cielon.exe"), "").unwrap();
             std::fs::write(install.join("zeron-update.json"), "{}").unwrap();
-            std::fs::write(res.join("engine/zeron.exe"), "").unwrap();
+            std::fs::write(res.join("engine/cielon.exe"), "").unwrap();
             write_packaged_desktop_resources(&res, Some(cur));
             res
         }
         _ => {
             let res = f.data.join("reserved-linux");
             std::fs::create_dir_all(&res).unwrap();
-            std::fs::write(res.join("zeron"), "").unwrap();
-            std::fs::write(res.join("zeron.desktop"), "").unwrap();
-            std::fs::write(res.join("zeron-engine"), "").unwrap();
+            std::fs::write(res.join("cielon"), "").unwrap();
+            std::fs::write(res.join("cielon.desktop"), "").unwrap();
+            std::fs::write(res.join("cielon-engine"), "").unwrap();
             write_packaged_desktop_resources(&res, Some(cur));
             res
         }
@@ -2906,8 +2906,8 @@ async fn plugins_restarted_engine_with_damaged_package_publishes_integrity_failu
         "macos" => {
             let app = dir.path().join("Damaged.app");
             std::fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
-            std::fs::write(app.join("Contents/MacOS/zeron"), "").unwrap();
-            let exe = app.join("Contents/MacOS/Zeron Engine");
+            std::fs::write(app.join("Contents/MacOS/cielon"), "").unwrap();
+            let exe = app.join("Contents/MacOS/Cielon Engine");
             std::fs::write(&exe, "").unwrap();
             std::fs::write(
                 app.join("Contents/Info.plist"),
@@ -2922,9 +2922,9 @@ async fn plugins_restarted_engine_with_damaged_package_publishes_integrity_failu
             let install = dir.path().join("DamagedWin");
             let res = install.join("beta").join(cur);
             std::fs::create_dir_all(res.join("engine")).unwrap();
-            std::fs::write(install.join("zeron.exe"), "").unwrap();
+            std::fs::write(install.join("cielon.exe"), "").unwrap();
             std::fs::write(install.join("zeron-update.json"), "{}").unwrap();
-            let exe = res.join("engine/zeron.exe");
+            let exe = res.join("engine/cielon.exe");
             std::fs::write(&exe, "").unwrap();
             write_packaged_desktop_resources(&res, Some(cur));
             (res, exe, "windows")
@@ -2932,9 +2932,9 @@ async fn plugins_restarted_engine_with_damaged_package_publishes_integrity_failu
         _ => {
             let res = dir.path().join("damaged-linux");
             std::fs::create_dir_all(&res).unwrap();
-            std::fs::write(res.join("zeron"), "").unwrap();
-            std::fs::write(res.join("zeron.desktop"), "").unwrap();
-            let exe = res.join("zeron-engine");
+            std::fs::write(res.join("cielon"), "").unwrap();
+            std::fs::write(res.join("cielon.desktop"), "").unwrap();
+            let exe = res.join("cielon-engine");
             std::fs::write(&exe, "").unwrap();
             write_packaged_desktop_resources(&res, Some(cur));
             (res, exe, "linux")
@@ -2950,9 +2950,9 @@ async fn plugins_restarted_engine_with_damaged_package_publishes_integrity_failu
         let win_mixed = dir.path().join("MixedWin");
         let win_beta_dir = win_mixed.join("beta/9.9.9-beta.1");
         std::fs::create_dir_all(win_beta_dir.join("engine")).unwrap();
-        std::fs::write(win_mixed.join("zeron.exe"), "").unwrap();
+        std::fs::write(win_mixed.join("cielon.exe"), "").unwrap();
         std::fs::write(win_mixed.join("zeron-update.json"), "{}").unwrap();
-        let win_exe = win_beta_dir.join("engine/zeron.exe");
+        let win_exe = win_beta_dir.join("engine/cielon.exe");
         std::fs::write(&win_exe, "").unwrap();
         write_packaged_desktop_resources(&win_beta_dir, Some("0.0.1-wrong"));
         assert!(
@@ -2967,9 +2967,9 @@ async fn plugins_restarted_engine_with_damaged_package_publishes_integrity_failu
 
         let lin_wrong = dir.path().join("wrong-linux");
         std::fs::create_dir_all(&lin_wrong).unwrap();
-        std::fs::write(lin_wrong.join("zeron"), "").unwrap();
-        std::fs::write(lin_wrong.join("zeron.desktop"), "").unwrap();
-        let lin_exe = lin_wrong.join("zeron-engine");
+        std::fs::write(lin_wrong.join("cielon"), "").unwrap();
+        std::fs::write(lin_wrong.join("cielon.desktop"), "").unwrap();
+        let lin_exe = lin_wrong.join("cielon-engine");
         std::fs::write(&lin_exe, "").unwrap();
         write_packaged_desktop_resources(&lin_wrong, Some("0.0.1-wrong"));
         assert!(
@@ -3065,9 +3065,9 @@ async fn plugins_cold_start_damaged_manifest_reserves_embedded_ids_and_ignores_u
     // real embedded built-in IDs.
     let pkg = dir.path().join("extra-linux");
     std::fs::create_dir_all(&pkg).unwrap();
-    std::fs::write(pkg.join("zeron"), "").unwrap();
-    std::fs::write(pkg.join("zeron.desktop"), "").unwrap();
-    let exe = pkg.join("zeron-engine");
+    std::fs::write(pkg.join("cielon"), "").unwrap();
+    std::fs::write(pkg.join("cielon.desktop"), "").unwrap();
+    let exe = pkg.join("cielon-engine");
     std::fs::write(&exe, "").unwrap();
     write_packaged_desktop_resources(&pkg, Some(cur));
     std::fs::write(
@@ -3179,7 +3179,7 @@ async fn plugins_standalone_rejected_set_builtin_publishes_corrective_integrity_
         "macos" => {
             let app = f.data.join("StandaloneCorrective.app");
             std::fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
-            std::fs::write(app.join("Contents/MacOS/zeron"), "").unwrap();
+            std::fs::write(app.join("Contents/MacOS/cielon"), "").unwrap();
             std::fs::write(
                 app.join("Contents/Info.plist"),
                 format!("<plist><dict><key>ZeronEngineVersion</key><string>{cur}</string></dict></plist>"),
@@ -3193,18 +3193,18 @@ async fn plugins_standalone_rejected_set_builtin_publishes_corrective_integrity_
             let install = f.data.join("StandaloneWin");
             let res = install.join("beta").join(cur);
             std::fs::create_dir_all(res.join("engine")).unwrap();
-            std::fs::write(install.join("zeron.exe"), "").unwrap();
+            std::fs::write(install.join("cielon.exe"), "").unwrap();
             std::fs::write(install.join("zeron-update.json"), "{}").unwrap();
-            std::fs::write(res.join("engine/zeron.exe"), "").unwrap();
+            std::fs::write(res.join("engine/cielon.exe"), "").unwrap();
             write_packaged_desktop_resources(&res, Some(cur));
             res
         }
         _ => {
             let res = f.data.join("standalone-linux");
             std::fs::create_dir_all(&res).unwrap();
-            std::fs::write(res.join("zeron"), "").unwrap();
-            std::fs::write(res.join("zeron.desktop"), "").unwrap();
-            std::fs::write(res.join("zeron-engine"), "").unwrap();
+            std::fs::write(res.join("cielon"), "").unwrap();
+            std::fs::write(res.join("cielon.desktop"), "").unwrap();
+            std::fs::write(res.join("cielon-engine"), "").unwrap();
             write_packaged_desktop_resources(&res, Some(cur));
             res
         }
@@ -3251,9 +3251,9 @@ async fn plugins_legacy_linux_package_not_misclassified_as_damaged_zgx_package()
     //    `zeron.desktop`, with NO `zgx-package`, `ui/`, `plugins-builtin/`, or manifest.
     let legacy_pkg = dir.path().join("legacy-linux");
     std::fs::create_dir_all(&legacy_pkg).unwrap();
-    std::fs::write(legacy_pkg.join("zeron"), "").unwrap();
-    std::fs::write(legacy_pkg.join("zeron.desktop"), "").unwrap();
-    let legacy_exe = legacy_pkg.join("zeron-engine");
+    std::fs::write(legacy_pkg.join("cielon"), "").unwrap();
+    std::fs::write(legacy_pkg.join("cielon.desktop"), "").unwrap();
+    let legacy_exe = legacy_pkg.join("cielon-engine");
     std::fs::write(&legacy_exe, "").unwrap();
     assert!(
         super::detect_bundled_install_for(&legacy_exe, "linux", cur).is_none(),
@@ -3293,10 +3293,10 @@ async fn plugins_legacy_linux_package_not_misclassified_as_damaged_zgx_package()
     //    as a damaged packaged install.
     let damaged_zgx = dir.path().join("damaged-zgx-linux");
     std::fs::create_dir_all(&damaged_zgx).unwrap();
-    std::fs::write(damaged_zgx.join("zeron"), "").unwrap();
-    std::fs::write(damaged_zgx.join("zeron.desktop"), "").unwrap();
+    std::fs::write(damaged_zgx.join("cielon"), "").unwrap();
+    std::fs::write(damaged_zgx.join("cielon.desktop"), "").unwrap();
     std::fs::write(damaged_zgx.join("zgx-package"), format!("{cur}\n")).unwrap();
-    let zgx_exe = damaged_zgx.join("zeron-engine");
+    let zgx_exe = damaged_zgx.join("cielon-engine");
     std::fs::write(&zgx_exe, "").unwrap();
     assert!(super::detect_bundled_install_for(&zgx_exe, "linux", cur).is_some());
 
@@ -3324,9 +3324,9 @@ async fn plugins_legacy_linux_package_not_misclassified_as_damaged_zgx_package()
     //    (not fall back to non-packaged mode).
     let missing_desktop = dir.path().join("missing-desktop-zgx-linux");
     std::fs::create_dir_all(&missing_desktop).unwrap();
-    std::fs::write(missing_desktop.join("zeron"), "").unwrap();
+    std::fs::write(missing_desktop.join("cielon"), "").unwrap();
     std::fs::write(missing_desktop.join("zgx-package"), format!("{cur}\n")).unwrap();
-    let missing_desktop_exe = missing_desktop.join("zeron-engine");
+    let missing_desktop_exe = missing_desktop.join("cielon-engine");
     std::fs::write(&missing_desktop_exe, "").unwrap();
     write_packaged_desktop_resources(&missing_desktop, Some(cur));
     assert!(
@@ -3368,7 +3368,7 @@ async fn plugins_packaged_builtin_dotfile_policy_matches_packaging_and_inspectio
         "macos" => {
             let app = f.data.join("Dotfile.app");
             std::fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
-            std::fs::write(app.join("Contents/MacOS/zeron"), "").unwrap();
+            std::fs::write(app.join("Contents/MacOS/cielon"), "").unwrap();
             std::fs::write(
                 app.join("Contents/Info.plist"),
                 format!("<plist><dict><key>ZeronEngineVersion</key><string>{cur}</string></dict></plist>"),
@@ -3382,18 +3382,18 @@ async fn plugins_packaged_builtin_dotfile_policy_matches_packaging_and_inspectio
             let install = f.data.join("DotfileWin");
             let res = install.join("beta").join(cur);
             std::fs::create_dir_all(res.join("engine")).unwrap();
-            std::fs::write(install.join("zeron.exe"), "").unwrap();
+            std::fs::write(install.join("cielon.exe"), "").unwrap();
             std::fs::write(install.join("zeron-update.json"), "{}").unwrap();
-            std::fs::write(res.join("engine/zeron.exe"), "").unwrap();
+            std::fs::write(res.join("engine/cielon.exe"), "").unwrap();
             write_packaged_desktop_resources(&res, Some(cur));
             res
         }
         _ => {
             let res = f.data.join("dotfile-linux");
             std::fs::create_dir_all(&res).unwrap();
-            std::fs::write(res.join("zeron"), "").unwrap();
-            std::fs::write(res.join("zeron.desktop"), "").unwrap();
-            std::fs::write(res.join("zeron-engine"), "").unwrap();
+            std::fs::write(res.join("cielon"), "").unwrap();
+            std::fs::write(res.join("cielon.desktop"), "").unwrap();
+            std::fs::write(res.join("cielon-engine"), "").unwrap();
             write_packaged_desktop_resources(&res, Some(cur));
             res
         }
@@ -3434,7 +3434,7 @@ async fn plugins_transient_child_read_error_does_not_trigger_builtin_integrity_f
         "macos" => {
             let app = f.data.join("Transient.app");
             std::fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
-            std::fs::write(app.join("Contents/MacOS/zeron"), "").unwrap();
+            std::fs::write(app.join("Contents/MacOS/cielon"), "").unwrap();
             std::fs::write(
                 app.join("Contents/Info.plist"),
                 format!("<plist><dict><key>ZeronEngineVersion</key><string>{cur}</string></dict></plist>"),
@@ -3447,9 +3447,9 @@ async fn plugins_transient_child_read_error_does_not_trigger_builtin_integrity_f
         _ => {
             let res = f.data.join("transient-linux");
             std::fs::create_dir_all(&res).unwrap();
-            std::fs::write(res.join("zeron"), "").unwrap();
-            std::fs::write(res.join("zeron.desktop"), "").unwrap();
-            std::fs::write(res.join("zeron-engine"), "").unwrap();
+            std::fs::write(res.join("cielon"), "").unwrap();
+            std::fs::write(res.join("cielon.desktop"), "").unwrap();
+            std::fs::write(res.join("cielon-engine"), "").unwrap();
             write_packaged_desktop_resources(&res, Some(cur));
             res
         }
@@ -3524,8 +3524,8 @@ async fn plugins_transient_macos_info_plist_read_error_preserves_cached_builtins
 
     let app = dir.path().join("PlistTransient.app");
     std::fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
-    std::fs::write(app.join("Contents/MacOS/zeron"), "").unwrap();
-    let exe = app.join("Contents/MacOS/Zeron Engine");
+    std::fs::write(app.join("Contents/MacOS/cielon"), "").unwrap();
+    let exe = app.join("Contents/MacOS/Cielon Engine");
     std::fs::write(&exe, "").unwrap();
     let plist = app.join("Contents/Info.plist");
     std::fs::write(
@@ -3660,8 +3660,8 @@ async fn plugins_unreadable_state_json_is_not_overwritten_by_builtin_migration_a
         "macos" => {
             let app = dir.path().join("StateGuard.app");
             std::fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
-            std::fs::write(app.join("Contents/MacOS/zeron"), "").unwrap();
-            let exe = app.join("Contents/MacOS/Zeron Engine");
+            std::fs::write(app.join("Contents/MacOS/cielon"), "").unwrap();
+            let exe = app.join("Contents/MacOS/Cielon Engine");
             std::fs::write(&exe, "").unwrap();
             std::fs::write(
                 app.join("Contents/Info.plist"),
@@ -3674,10 +3674,10 @@ async fn plugins_unreadable_state_json_is_not_overwritten_by_builtin_migration_a
         _ => {
             let pkg = dir.path().join("state-guard-linux");
             std::fs::create_dir_all(&pkg).unwrap();
-            std::fs::write(pkg.join("zeron"), "").unwrap();
-            std::fs::write(pkg.join("zeron.desktop"), "").unwrap();
+            std::fs::write(pkg.join("cielon"), "").unwrap();
+            std::fs::write(pkg.join("cielon.desktop"), "").unwrap();
             std::fs::write(pkg.join("zgx-package"), format!("{cur}\n")).unwrap();
-            let exe = pkg.join("zeron-engine");
+            let exe = pkg.join("cielon-engine");
             std::fs::write(&exe, "").unwrap();
             write_packaged_desktop_resources(&pkg, Some(cur));
             exe
@@ -3957,8 +3957,8 @@ async fn plugins_corrupt_state_json_is_preserved_and_withholds_runnable_plugins(
         "macos" => {
             let app = dir.path().join("CorruptState.app");
             std::fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
-            std::fs::write(app.join("Contents/MacOS/zeron"), "").unwrap();
-            let exe = app.join("Contents/MacOS/Zeron Engine");
+            std::fs::write(app.join("Contents/MacOS/cielon"), "").unwrap();
+            let exe = app.join("Contents/MacOS/Cielon Engine");
             std::fs::write(&exe, "").unwrap();
             std::fs::write(
                 app.join("Contents/Info.plist"),
@@ -3972,9 +3972,9 @@ async fn plugins_corrupt_state_json_is_preserved_and_withholds_runnable_plugins(
             let install = dir.path().join("CorruptWin");
             let res = install.join("beta").join(cur);
             std::fs::create_dir_all(res.join("engine")).unwrap();
-            std::fs::write(install.join("zeron.exe"), "").unwrap();
+            std::fs::write(install.join("cielon.exe"), "").unwrap();
             std::fs::write(install.join("zeron-update.json"), "{}").unwrap();
-            let exe = res.join("engine/zeron.exe");
+            let exe = res.join("engine/cielon.exe");
             std::fs::write(&exe, "").unwrap();
             write_packaged_desktop_resources(&res, Some(cur));
             exe
@@ -3982,10 +3982,10 @@ async fn plugins_corrupt_state_json_is_preserved_and_withholds_runnable_plugins(
         _ => {
             let pkg = dir.path().join("corrupt-state-linux");
             std::fs::create_dir_all(&pkg).unwrap();
-            std::fs::write(pkg.join("zeron"), "").unwrap();
-            std::fs::write(pkg.join("zeron.desktop"), "").unwrap();
+            std::fs::write(pkg.join("cielon"), "").unwrap();
+            std::fs::write(pkg.join("cielon.desktop"), "").unwrap();
             std::fs::write(pkg.join("zgx-package"), format!("{cur}\n")).unwrap();
-            let exe = pkg.join("zeron-engine");
+            let exe = pkg.join("cielon-engine");
             std::fs::write(&exe, "").unwrap();
             write_packaged_desktop_resources(&pkg, Some(cur));
             exe
@@ -7759,9 +7759,9 @@ async fn plugins_forged_manifest_rejected_on_fresh_restart_against_embedded_dige
     let cur = zeron_update::current_version();
     let pkg = dir.path().join("linux-pkg");
     std::fs::create_dir_all(&pkg).unwrap();
-    std::fs::write(pkg.join("zeron"), "").unwrap();
-    std::fs::write(pkg.join("zeron.desktop"), "").unwrap();
-    let exe = pkg.join("zeron-engine");
+    std::fs::write(pkg.join("cielon"), "").unwrap();
+    std::fs::write(pkg.join("cielon.desktop"), "").unwrap();
+    let exe = pkg.join("cielon-engine");
     std::fs::write(&exe, "").unwrap();
     write_packaged_desktop_resources(&pkg, Some(cur));
 

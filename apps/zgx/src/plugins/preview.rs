@@ -272,7 +272,7 @@ impl Switch {
         before_reload();
         let finished = match host.reload() {
             Ok(()) if relaid => Finished::Settled,
-            Ok(()) => Finished::Failed { error: "the template's files weren't laid again: Zeron's own loaded".into(), lifted: true },
+            Ok(()) => Finished::Failed { error: "the template's files weren't laid again: Cielon's own loaded".into(), lifted: true },
             Err(error) => Finished::Failed { error, lifted: true },
         };
         owe(finished != Finished::Settled);
@@ -284,7 +284,7 @@ pub fn refuse(action: &str) -> Result<(), String> {
     match current() {
         Some(p) if blocked(action) => {
             eprintln!("zeron-zgx: preview: {action} refused while {} isn't kept", p.id);
-            Err(format!("{} is a preview. Keep it first, or go back to Zeron v3.", p.name))
+            Err(format!("{} is a preview. Keep it first, or go back to Cielon v3.", p.name))
         }
         _ => Ok(()),
     }
@@ -307,7 +307,7 @@ pub fn refused(error: &str) -> bool {
 pub fn guard(kind: zgx_script::GuardKind, name: &str) -> Result<(), String> {
     use zgx_script::GuardKind as Kind;
     let Some(p) = current() else { return Ok(()) };
-    let refused = || Err(format!("{}{IS_A_PREVIEW}. Keep it first, or go back to Zeron v3.", p.name));
+    let refused = || Err(format!("{}{IS_A_PREVIEW}. Keep it first, or go back to Cielon v3.", p.name));
     match kind {
         Kind::Clipboard | Kind::Dialog | Kind::File | Kind::Folder | Kind::Notification | Kind::Window => Ok(()),
         Kind::Action | Kind::AsyncAction | Kind::Function => match REFUSED_BY_GUARD.iter().any(|b| name.starts_with(b)) {

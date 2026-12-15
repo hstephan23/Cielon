@@ -685,7 +685,7 @@ export function SettingsPage(props: SettingsPageProps) {
                         <p class="settings-section-desc">
                           Sync first-party <code>zeronsh</code> repositories or external
                           repositories verified via your connected GitHub account. Other
-                          customers&apos; Zeron Bot installations are never enumerated.
+                          customers&apos; Cielon Bot installations are never enumerated.
                         </p>
                       </div>
                       <Show when={botRepos()?.configured}>
@@ -889,7 +889,7 @@ export function SettingsPage(props: SettingsPageProps) {
                       <div>
                         <h3 class="settings-section-title">Model &amp; Reasoning</h3>
                         <p class="settings-section-desc">
-                          Synced with Zeron&apos;s live Codex model catalog. Drives the Durable
+                          Synced with Cielon&apos;s live Codex model catalog. Drives the Durable
                           Object analyzer, domain specialists, and adversarial verifier.
                         </p>
                       </div>
@@ -1122,8 +1122,8 @@ export function SettingsPage(props: SettingsPageProps) {
                         <div class="settings-row-info">
                           <div class="toggle-title">Auto-post completed reviews to GitHub</div>
                           <div class="toggle-desc">
-                            When off (recommended), reviews stay inside Zeron Admin so you can
-                            inspect findings and publish selectively as yourself or Zeron Bot.
+                            When off (recommended), reviews stay inside Cielon Admin so you can
+                            inspect findings and publish selectively as yourself or Cielon Bot.
                           </div>
                         </div>
                         <SwitchControl
@@ -1425,9 +1425,9 @@ export function SettingsPage(props: SettingsPageProps) {
                   <section class="settings-section">
                     <div class="settings-section-head">
                       <div>
-                        <h3 class="settings-section-title">Zeron Admin MCP</h3>
+                        <h3 class="settings-section-title">Cielon Admin MCP</h3>
                         <p class="settings-section-desc">
-                          Connect AI agents to Zeron Admin over WorkOS-authenticated MCP to sync
+                          Connect AI agents to Cielon Admin over WorkOS-authenticated MCP to sync
                           PRs, trigger reviews, inspect findings, post comments, and publish pages.
                         </p>
                       </div>

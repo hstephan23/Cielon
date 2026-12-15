@@ -59,13 +59,13 @@ pub fn complete_if_needed(argv: &[String]) -> Result<Option<PathBuf>, Failed> {
     if zeron_update::windows_version_files_complete(&version_dir) {
         return Ok(Some(version_dir));
     }
-    if !windows::is_managed(&directory.join("zeron.exe")) {
+    if !windows::is_managed(&directory.join("cielon.exe")) {
         return Ok(None);
     }
     // A window launch: nothing, a link, or the update's relaunch.
     let window = argv
         .get(1)
-        .is_none_or(|arg| arg.starts_with("--") || arg.starts_with("zeron:"));
+        .is_none_or(|arg| arg.starts_with("--") || arg.starts_with("cielon:") || arg.starts_with("zeron:"));
     loop {
         match complete(&directory) {
             Ok(Completion::Complete | Completion::Installed) => return Ok(Some(version_dir)),
@@ -74,7 +74,7 @@ pub fn complete_if_needed(argv: &[String]) -> Result<Option<PathBuf>, Failed> {
             }
             Err(error) => {
                 if !window || !ask_to_retry(&error) {
-                    return Err(Failed(format!("Zeron couldn't finish installing this update: {error}")));
+                    return Err(Failed(format!("Cielon couldn't finish installing this update: {error}")));
                 }
             }
         }
@@ -92,10 +92,10 @@ fn complete(directory: &Path) -> Result<Completion, String> {
 }
 
 fn run_installed(directory: &Path, args: &[String], version: &str) -> Failed {
-    let installed = directory.join("zeron.exe");
+    let installed = directory.join("cielon.exe");
     match std::process::Command::new(&installed).args(args).status() {
         Ok(status) => std::process::exit(status.code().unwrap_or(1)),
-        Err(error) => Failed(format!("Zeron {version} is installed, but couldn't start: {error}")),
+        Err(error) => Failed(format!("Cielon {version} is installed, but couldn't start: {error}")),
     }
 }
 
@@ -104,10 +104,10 @@ fn ask_to_retry(error: &str) -> bool {
         IDRETRY, MB_ICONERROR, MB_RETRYCANCEL, MB_SETFOREGROUND, MessageBoxW,
     };
     let text = format!(
-        "Zeron couldn't finish installing its update.\n\n{error}\n\nCheck your internet connection and choose Retry. Nothing was removed: if you cancel, Zeron tries again the next time it opens."
+        "Cielon couldn't finish installing its update.\n\n{error}\n\nCheck your internet connection and choose Retry. Nothing was removed: if you cancel, Cielon tries again the next time it opens."
     );
     let wide = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
-    let (text, caption) = (wide(&text), wide("Zeron"));
+    let (text, caption) = (wide(&text), wide("Cielon"));
     let answer = unsafe {
         MessageBoxW(
             std::ptr::null_mut(),
@@ -127,7 +127,7 @@ pub fn show_missing_files(message: &str) {
         MB_ICONERROR, MB_OK, MB_SETFOREGROUND, MessageBoxW,
     };
     let wide = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
-    let (text, caption) = (wide(message), wide("Zeron"));
+    let (text, caption) = (wide(message), wide("Cielon"));
     // SAFETY: both are NUL-terminated UTF-16 strings that outlive the call.
     unsafe {
         MessageBoxW(

@@ -62,7 +62,7 @@ jobs:
             apps/zgx/build.rs apps/zgx/Cargo.toml apps/zgx/Cargo.lock \
             dist/macos scripts/package-zgx-macos.sh scripts/ci/ghostty-cache.sh .github/actions/setup-sccache "${windows_package_paths[@]}"
           scope edge edge apps/card-web
-          scope installer edge/src/install.sh scripts/package-linux.sh scripts/test-linux-desktop-entry.sh dist/zeron.desktop dist/zeron.png scripts/ci/apt-install.sh
+          scope installer edge/src/install.sh scripts/package-linux.sh scripts/test-linux-desktop-entry.sh dist/cielon.desktop dist/cielon.png scripts/ci/apt-install.sh
           scope windows-package "${windows_package_paths[@]}"
           mobile_paths=("${toolchain_paths[@]}" crates/mobile crates/mobile-bindgen crates/client assets/fonts .github/actions/setup-sccache)
           scope ios "${mobile_paths[@]}" crates/text apps/ios scripts/ios .github/workflows/macos.yml

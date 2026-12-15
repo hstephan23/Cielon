@@ -291,7 +291,7 @@ fn detect_bundled_install_for(
 ) -> Option<BundledInstallSpec> {
     match os {
         "macos" => {
-            if exe.file_name()?.to_str()? != "Zeron Engine" {
+            if exe.file_name()?.to_str()? != "Cielon Engine" {
                 return None;
             }
             let macos = exe.parent()?;
@@ -306,7 +306,7 @@ fn detect_bundled_install_for(
             if !bundle.extension().is_some_and(|e| e == "app") {
                 return None;
             }
-            if !zeron_update::is_real_file(&macos.join("zeron")) {
+            if !zeron_update::is_real_file(&macos.join("cielon")) {
                 return None;
             }
             let resource_root = contents.join("Resources");
@@ -318,7 +318,7 @@ fn detect_bundled_install_for(
             })
         }
         "windows" => {
-            if !exe.file_name()?.eq_ignore_ascii_case("zeron.exe") {
+            if !exe.file_name()?.eq_ignore_ascii_case("cielon.exe") {
                 return None;
             }
             let engine_dir = exe.parent()?;
@@ -332,7 +332,7 @@ fn detect_bundled_install_for(
                 return None;
             }
             let install_dir = beta_dir.parent()?;
-            if !zeron_update::is_real_file(&install_dir.join("zeron.exe"))
+            if !zeron_update::is_real_file(&install_dir.join("cielon.exe"))
                 || !zeron_update::is_real_file(&install_dir.join("zeron-update.json"))
             {
                 return None;
@@ -345,13 +345,13 @@ fn detect_bundled_install_for(
             })
         }
         _ => {
-            if exe.file_name()?.to_str()? != "zeron-engine" {
+            if exe.file_name()?.to_str()? != "cielon-engine" {
                 return None;
             }
             let dir = exe.parent()?;
             let has_explicit_marker = zeron_update::is_real_file(&dir.join("zgx-package"));
-            let has_desktop_markers = zeron_update::is_real_file(&dir.join("zeron"))
-                && zeron_update::is_real_file(&dir.join("zeron.desktop"));
+            let has_desktop_markers = zeron_update::is_real_file(&dir.join("cielon"))
+                && zeron_update::is_real_file(&dir.join("cielon.desktop"));
             // Distinguish zgx Linux desktop packages from legacy (non-zgx)
             // Linux packages built without `ZGX_VERSION`, which also ship
             // `zeron`, `zeron-engine`, and `zeron.desktop` but no zgx assets.
@@ -427,7 +427,7 @@ fn packaged_layout_matches_typed(
                     "macOS bundle must end in .app".into(),
                 ));
             }
-            check_real_file_typed(&contents.join("MacOS").join("zeron"))?;
+            check_real_file_typed(&contents.join("MacOS").join("cielon"))?;
             match zeron_update::bundle_engine_version_checked(bundle)? {
                 Some(ver) if ver.trim() == engine_version => Ok(()),
                 _ => Err(zeron_update::PackageVerifyError::Integrity(
@@ -454,15 +454,15 @@ fn packaged_layout_matches_typed(
                     "Windows beta folder has no install root".into(),
                 ));
             };
-            check_real_file_typed(&install_dir.join("zeron.exe"))?;
+            check_real_file_typed(&install_dir.join("cielon.exe"))?;
             check_real_file_typed(&install_dir.join("zeron-update.json"))?;
-            check_real_file_typed(&resource_root.join("engine").join("zeron.exe"))?;
+            check_real_file_typed(&resource_root.join("engine").join("cielon.exe"))?;
             Ok(())
         }
         _ => {
-            check_real_file_typed(&resource_root.join("zeron"))?;
-            check_real_file_typed(&resource_root.join("zeron.desktop"))?;
-            check_real_file_typed(&resource_root.join("zeron-engine"))?;
+            check_real_file_typed(&resource_root.join("cielon"))?;
+            check_real_file_typed(&resource_root.join("cielon.desktop"))?;
+            check_real_file_typed(&resource_root.join("cielon-engine"))?;
             Ok(())
         }
     }

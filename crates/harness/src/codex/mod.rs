@@ -285,7 +285,7 @@ impl CodexHarness {
                     json!({
                         "clientInfo": {
                             "name": "zeron-native",
-                            "title": "Zeron",
+                            "title": "Cielon",
                             "version": env!("CARGO_PKG_VERSION"),
                         },
                         "capabilities": { "experimentalApi": true },
@@ -332,7 +332,7 @@ impl CodexHarness {
                     json!({
                         "clientInfo": {
                             "name": "zeron-native",
-                            "title": "Zeron",
+                            "title": "Cielon",
                             "version": env!("CARGO_PKG_VERSION"),
                         },
                         "capabilities": { "experimentalApi": true },
@@ -1057,7 +1057,7 @@ fn initialize_params(opt_out: bool) -> Value {
     json!({
         "clientInfo": {
             "name": "zeron-native",
-            "title": "Zeron",
+            "title": "Cielon",
             "version": env!("CARGO_PKG_VERSION"),
         },
         "capabilities": capabilities,
@@ -1294,7 +1294,7 @@ fn command_request(
         | "diff" | "mention" | "mcp" | "skills" | "plan" | "fast" | "logout" | "quit" | "exit"
         | "init" | "rename" | "feedback" | "ps" | "stop" | "clean" | "archive" | "delete" => {
             Err(HarnessError::Protocol(format!(
-                "/{name} is not mapped in Zeron's Codex integration. Available commands: /compact and /review."
+                "/{name} is not mapped in Cielon's Codex integration. Available commands: /compact and /review."
             )))
         }
         _ => Ok(None),

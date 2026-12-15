@@ -181,7 +181,7 @@ impl ExternalMcpProxy for McpGateway {
                             "mcp gateway: OAuth refresh after 401 failed"
                         );
                         return Err(format!(
-                            "MCP server '{}' needs re-authentication in Zeron (Settings → MCP): {refresh_err}",
+                            "MCP server '{}' needs re-authentication in Cielon (Settings → MCP): {refresh_err}",
                             req.server_id
                         ));
                     }
@@ -216,7 +216,7 @@ impl ExternalMcpProxy for McpGateway {
                 );
                 if resp.status() == reqwest::StatusCode::UNAUTHORIZED {
                     return Err(format!(
-                        "MCP server '{}' rejected its credentials (HTTP 401); sign in again in Zeron (Settings → MCP)",
+                        "MCP server '{}' rejected its credentials (HTTP 401); sign in again in Cielon (Settings → MCP)",
                         req.server_id
                     ));
                 }

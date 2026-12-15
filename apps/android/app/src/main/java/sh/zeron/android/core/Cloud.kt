@@ -324,7 +324,7 @@ class BrowserReturns {
     }
 
     companion object {
-        const val SIGNED_IN = "zeron://signed-in"
+        const val SIGNED_IN = "cielon://signed-in"
     }
 }
 

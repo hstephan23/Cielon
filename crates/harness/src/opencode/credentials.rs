@@ -6,7 +6,7 @@ use crate::HarnessError;
 
 pub const CREDENTIALS_ENV: &str = "ZERON_OPENCODE_CREDENTIALS";
 
-pub const LABEL: &str = "Zeron Cloud";
+pub const LABEL: &str = "Cielon Cloud";
 
 #[derive(Debug, Clone, PartialEq, Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]

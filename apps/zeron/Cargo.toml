@@ -10,11 +10,11 @@ name = "zeron_app"
 path = "src/lib.rs"
 
 [[bin]]
-name = "zeron"
+name = "cielon"
 path = "src/main.rs"
 
 [[bin]]
-name = "zeron-engine"
+name = "cielon-engine"
 path = "src/bin/zeron-engine.rs"
 
 [dependencies]

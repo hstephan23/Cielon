@@ -18,18 +18,18 @@ pub async fn update(edge_url: &str, check_only: bool) -> anyhow::Result<()> {
     ) {
         Offer::Newer | Offer::Switch => {}
         Offer::Held(why) => {
-            println!("zeron {current}: {} isn't installable here. {why}", manifest.version);
+            println!("cielon {current}: {} isn't installable here. {why}", manifest.version);
             return Ok(());
         }
         Offer::Current => {
             println!(
-                "zeron {current} is up to date (latest: {}).",
+                "cielon {current} is up to date (latest: {}).",
                 manifest.version
             );
             return Ok(());
         }
     }
-    println!("zeron {current} → {} available", manifest.version);
+    println!("cielon {current} → {} available", manifest.version);
     if check_only {
         std::process::exit(1);
     }
@@ -63,7 +63,7 @@ pub async fn update(edge_url: &str, check_only: bool) -> anyhow::Result<()> {
                 zeron_update::transaction::fail_request(
                     &data_dir,
                     &requested.id,
-                    "Zeron couldn't restart to install the update, so nothing changed.".into(),
+                    "Cielon couldn't restart to install the update, so nothing changed.".into(),
                 );
                 bail!("couldn't restart the engine service: {err:#}");
             }
@@ -98,7 +98,7 @@ pub async fn update(edge_url: &str, check_only: bool) -> anyhow::Result<()> {
             let data_dir = super::paths::data_dir();
             let staged = zeron_update::stage_mac_app(edge_url, &manifest, &data_dir).await?;
             zeron_update::apply_mac_app(&staged, &bundle)?;
-            println!("updated {} — relaunch Zeron to finish.", bundle.display());
+            println!("updated {} — relaunch Cielon to finish.", bundle.display());
             Ok(())
         }
         #[cfg(windows)]
@@ -106,7 +106,7 @@ pub async fn update(edge_url: &str, check_only: bool) -> anyhow::Result<()> {
             let staged = zeron_update::windows::stage(edge_url, &manifest, &directory).await?;
             zeron_update::windows::apply(&staged, &directory, false)?;
             println!(
-                "updated to {} — relaunch Zeron to finish.",
+                "updated to {} — relaunch Cielon to finish.",
                 manifest.version
             );
             Ok(())
@@ -115,8 +115,8 @@ pub async fn update(edge_url: &str, check_only: bool) -> anyhow::Result<()> {
             bail!(
                 "this binary is not update-managed (source build or hand-copied).\n\
                  Linux: curl -fsSL https://zeron.sh/install.sh | sh, or run install.sh from the release tarball\n\
-                 macOS: download the new Zeron.app dmg, or rebuild from source.\n\
-                 Windows: install with the Zeron setup .exe from {}, or rebuild from source.",
+                 macOS: download the new Cielon.app dmg, or rebuild from source.\n\
+                 Windows: install with the Cielon setup .exe from {}, or rebuild from source.",
                 zeron_update::LATEST_RELEASE_PAGE
             )
         }
@@ -154,7 +154,7 @@ async fn wait_for_outcome(
         }
     }
     bail!(
-        "the update hasn't finished after {} min. Check `zeron daemon status`.",
+        "the update hasn't finished after {} min. Check `cielon daemon status`.",
         limit.as_secs() / 60
     )
 }

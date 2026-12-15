@@ -79,7 +79,7 @@ jobs:
       - uses: ./.github/actions/windows-ci-setup
         with:
           sccache-write-token: ${{ secrets.CI_CACHE_WRITE_TOKEN }}
-      - name: Build the zeron binary
+      - name: Build the cielon binary
         env:
           LUAU_CXXFLAGS: -DNDEBUG
         run: cargo build --release --locked -p zeron
@@ -96,7 +96,7 @@ jobs:
           $env:LOCALAPPDATA = Join-Path $env:RUNNER_TEMP "zeron smoke O'Brien 日本語"
           $expected = Join-Path $env:LOCALAPPDATA 'Zeron'
           $probe = [Diagnostics.ProcessStartInfo]::new()
-          $probe.FileName = (Resolve-Path -LiteralPath './target/release/zeron.exe').Path
+          $probe.FileName = (Resolve-Path -LiteralPath './target/release/cielon.exe').Path
           $probe.Arguments = 'status'
           $probe.UseShellExecute = $false
           $probe.CreateNoWindow = $true

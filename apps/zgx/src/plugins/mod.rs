@@ -968,7 +968,7 @@ fn reconcile_list(
                     let mut broken = old.clone();
                     broken.json["status"] = json!("broken");
                     broken.json["error"] =
-                        json!("Zeron's built-in plugins failed integrity verification");
+                        json!("Cielon's built-in plugins failed integrity verification");
                     broken.json["allowed"] = json!([]);
                     broken.json["permissions"] = json!([]);
                     broken.json["network_hosts"] = json!([]);
@@ -1563,7 +1563,7 @@ pub(crate) fn reset_live_fallback() {
 
 fn fallback_use_template_error(uses_live_entry: bool, id: &str) -> Option<&'static str> {
     (!uses_live_entry && id != live::BUILTIN).then_some(
-        "Template choice saved; relaunch Zeron to switch templates because this window started on the bundled fallback interface",
+        "Template choice saved; relaunch Cielon to switch templates because this window started on the bundled fallback interface",
     )
 }
 
@@ -1749,7 +1749,7 @@ pub(crate) fn shortcut_notice(lost: &[crate::menu_bar::Dropped], name_of: impl F
     let first = &lost[0];
     let key = shortcut_words(&first.key);
     let mut words = match &first.why {
-        Why::Zerons(title) => format!("Its {key} for “{}” is already Zeron's ({title}), so it's in the menu bar without one.", first.title),
+        Why::Zerons(title) => format!("Its {key} for “{}” is already Cielon's ({title}), so it's in the menu bar without one.", first.title),
         Why::Plugins(other) => format!("Its {key} for “{}” is already {}'s, so it's in the menu bar without one.", first.title, name_of(other)),
         Why::NoKey => format!("Its {key} for “{}” isn't a key a menu can show, so it's in the menu bar without one.", first.title),
         Why::NoModifier => format!("Its {key} for “{}” has no ⌘, ⌃ or ⌥, so it would take that key from everything you type in. It's in the menu bar without one.", first.title),
@@ -2983,7 +2983,7 @@ impl Bridge {
         let loaded = self.loaded.borrow().iter().any(|p| p.name == plugin && plugin != "templates");
         if !loaded {
             let name = self.item(&plugin).map(|i| i.name().to_string()).unwrap_or(plugin.clone());
-            answer_tool(id, false, Json::Null, format!("{name} isn't on in Zeron right now"));
+            answer_tool(id, false, Json::Null, format!("{name} isn't on in Cielon right now"));
             return;
         }
         let mut fields = vec![
@@ -3133,7 +3133,7 @@ impl Bridge {
                     }
                     let reply = call("CallPluginService", params).await.map_err(|e| {
                         if e.contains("unknown method") {
-                            "old_engine: This device's Zeron is from before plugin services".to_string()
+                            "old_engine: This device's Cielon is from before plugin services".to_string()
                         } else {
                             e
                         }
@@ -3167,7 +3167,7 @@ impl Bridge {
                     }
                     let reply = call("PluginAgents", params).await.map_err(|e| {
                         if e.contains("unknown method") {
-                            "old_engine: This device's Zeron is from before plugins could read usage".to_string()
+                            "old_engine: This device's Cielon is from before plugins could read usage".to_string()
                         } else {
                             e
                         }
@@ -3176,7 +3176,7 @@ impl Bridge {
                         return Err(format!(
                             "{}: {}",
                             reply["reason"].as_str().unwrap_or("failed"),
-                            reply["message"].as_str().unwrap_or("Zeron didn't answer")
+                            reply["message"].as_str().unwrap_or("Cielon didn't answer")
                         ));
                     }
                     let value = &reply["value"];
@@ -3860,7 +3860,7 @@ impl Bridge {
         let region = surfaces::around(&found, 24., bounds.width, bounds.height)
             .ok_or("None of its nodes shows now, so there's nothing of it to picture")?;
         let (w, h, pixels) = surfaces::crop(image.pixels(), image.width(), image.height(), region, scale);
-        let dir = engine::data_dir().ok_or("Zeron's data folder isn't known")?.join("plugins").join(".snapshots");
+        let dir = engine::data_dir().ok_or("Cielon's data folder isn't known")?.join("plugins").join(".snapshots");
         let path = dir.join(format!("{plugin}.png"));
         surfaces::save_png(&path, w, h, &pixels)?;
         Ok(json!({
@@ -5677,7 +5677,7 @@ mod menu_tests {
     fn the_host_s_menu_always_has_a_way_back_to_zeron_s_template() {
         let menus = format!("{:?}", crate::menu_bar::Bar::of(&[], &[], &[], None).menus);
         assert!(menus.contains("View"), "{menus}");
-        assert!(menus.contains("Use Zeron v3"), "{menus}");
+        assert!(menus.contains("Use Cielon v3"), "{menus}");
         assert!(menus.contains(super::USE_ZERON_TEMPLATE), "{menus}");
     }
 
@@ -5697,7 +5697,7 @@ mod menu_tests {
         let shown = format!("{bar:?}");
         assert!(zgx_desktop::app_menu_bar(bar, |_| {}).is_ok(), "the platform takes the bar: {shown}");
         assert_eq!(shown.matches(super::USE_ZERON_TEMPLATE).count(), 1, "{shown}");
-        assert!(shown.contains("Use Zeron v3") && !shown.contains("Stay Here") && !shown.contains("Keep Me"), "{shown}");
+        assert!(shown.contains("Use Cielon v3") && !shown.contains("Stay Here") && !shown.contains("Keep Me"), "{shown}");
         assert!(!shown.contains("zeron.anything") && shown.contains("New Chat"), "{shown}");
     }
 }

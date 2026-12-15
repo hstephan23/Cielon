@@ -1,6 +1,6 @@
 # The member card on the web
 
-Zeron's member card (`apps/zgx/ui/ds/member_card.luau`, the native one) as a
+Cielon's member card (`apps/zgx/ui/ds/member_card.luau`, the native one) as a
 web page: a canvas that draws the same card from the same numbers, a share
 page whose meta tags make X show it inside a post as a Player Card, and a
 still picture of it for everywhere else. The native card is the source of

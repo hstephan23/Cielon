@@ -25,5 +25,5 @@ export const DESKTOP_BUILDS = {
 
 export type BuildId = keyof typeof DESKTOP_BUILDS;
 
-export const ANDROID_APK = `${RELEASES_URL}zeron-android-arm64.apk`;
+export const ANDROID_APK = `${RELEASES_URL}cielon-android-arm64.apk`;
 export const APP_STORE = "https://apps.apple.com/us/app/zeron-coding-agents/id6803187897";

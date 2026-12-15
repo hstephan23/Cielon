@@ -2169,7 +2169,7 @@ describe("PR Review Dashboard, Settings, ChatGPT & GitHub Connections, PrReviewe
     const siwcUrl = new URL(siwcStart.authorizeUrl);
     expect(siwcUrl.origin + siwcUrl.pathname).toBe("https://auth.openai.com/api/accounts/authorize");
     expect(siwcUrl.searchParams.get("client_id")).toBe("dynamic_agent_client");
-    expect(siwcUrl.searchParams.get("agent_name_hint")).toBe("Zeron Admin");
+    expect(siwcUrl.searchParams.get("agent_name_hint")).toBe("Cielon Admin");
     expect(siwcUrl.searchParams.get("ext_agent_host_id")).toMatch(/^urn:uuid:/);
     expect(siwcUrl.searchParams.get("scope")).toContain("chatgpt.tokens.use.direct");
     expect(siwcUrl.searchParams.get("resource")).toBe("https://api.openai.com/v1");

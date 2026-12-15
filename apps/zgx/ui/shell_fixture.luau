@@ -357,7 +357,7 @@ stub.link = function(id: string): any
 	note(`link:{id}`)
 	return {
 		after = function(_, ok: (any) -> ())
-			ok(`zeron://open/chat/{id}?workspace=0123456789abcdef`)
+			ok(`cielon://open/chat/{id}?workspace=0123456789abcdef`)
 		end,
 	}
 end

@@ -512,7 +512,7 @@ final class DeviceSignIn: NSObject, ASWebAuthenticationPresentationContextProvid
 
     private func open(_ urlString: String) {
         guard let url = URL(string: urlString) else { return }
-        let s = ASWebAuthenticationSession(url: url, callback: .customScheme("zeron")) { [weak self] _, _ in
+        let s = ASWebAuthenticationSession(url: url, callback: .customScheme("cielon")) { [weak self] _, _ in
             self?.session = nil
         }
         s.presentationContextProvider = self

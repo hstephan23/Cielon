@@ -9,7 +9,7 @@ pub(crate) async fn connect(
     zeron_rpc::connect_ipc(ipc_port, Some(data_dir))
         .await
         .map_err(|_| {
-            anyhow::anyhow!("Zeron isn't running here. Open it, or start it with `zeron headless`.")
+            anyhow::anyhow!("Cielon isn't running here. Open it, or start it with `cielon headless`.")
         })
 }
 
@@ -36,7 +36,7 @@ pub async fn run_template(
         {
             templates::use_template(&data_dir.join(TEMPLATES_DIR), templates::ZERON, None)
                 .map_err(anyhow::Error::msg)?;
-            println!("Using Zeron's own interface.");
+            println!("Using Cielon's own interface.");
             return Ok(());
         }
         Err(error) => return Err(error),
@@ -52,7 +52,7 @@ pub async fn run_template(
         TemplateCommand::Use { id } => {
             let reply = call(&client, methods::USE_TEMPLATE, json!({ "id": id })).await?;
             match str_of(&reply, "active") {
-                templates::ZERON => println!("Using Zeron's own interface."),
+                templates::ZERON => println!("Using Cielon's own interface."),
                 active => println!("Using {active}."),
             }
         }
@@ -69,14 +69,14 @@ pub async fn run_template(
                 str_of(&reply, "dir"),
                 if files == 1 { "" } else { "s" }
             );
-            println!("Use it with `zeron template use {}`.", str_of(&reply, "id"));
+            println!("Use it with `cielon template use {}`.", str_of(&reply, "id"));
         }
         TemplateCommand::Status { id } => {
             let reply = call(&client, methods::TEMPLATE_STATUS, json!({ "id": id })).await?;
             let files = reply["files"].as_u64().unwrap_or(0);
             let inherits = reply["inherits"].as_u64().unwrap_or(0);
             println!(
-                "{}{}: {files} file{}, {inherits} inherited from Zeron.",
+                "{}{}: {files} file{}, {inherits} inherited from Cielon.",
                 str_of(&reply, "id"),
                 if reply["active"] == true {
                     " (in use)"
@@ -91,14 +91,14 @@ pub async fn run_template(
             if let Some(errors) = reply["file_errors"].as_object() {
                 for (rel, error) in errors {
                     println!(
-                        "Error in {rel} (Zeron's own shows instead): {}",
+                        "Error in {rel} (Cielon's own shows instead): {}",
                         error.as_str().unwrap_or("")
                     );
                 }
             }
             for rel in reply["out_of_date"].as_array().cloned().unwrap_or_default() {
                 println!(
-                    "Out of date: {} (Zeron's own has changed since it was copied)",
+                    "Out of date: {} (Cielon's own has changed since it was copied)",
                     rel.as_str().unwrap_or("")
                 );
             }
@@ -107,7 +107,7 @@ pub async fn run_template(
             let reply = call(&client, methods::DELETE_TEMPLATE, json!({ "id": id })).await?;
             println!("Deleted {}.", str_of(&reply, "deleted"));
             if str_of(&reply, "active") == templates::ZERON {
-                println!("Using Zeron's own interface.");
+                println!("Using Cielon's own interface.");
             }
         }
     }
@@ -205,7 +205,7 @@ pub async fn run(
             let list = call(methods::LIST_PLUGINS, json!({})).await?;
             let plugins = list["plugins"].as_array().cloned().unwrap_or_default();
             if plugins.is_empty() {
-                println!("No plugins yet. Make one with `zeron plugin new <id>`.");
+                println!("No plugins yet. Make one with `cielon plugin new <id>`.");
             }
             for item in &plugins {
                 println!("{}", line(item));
@@ -289,7 +289,7 @@ fn plain(error: zeron_rpc::RpcError) -> String {
     match error {
         zeron_rpc::RpcError::Failed(message) => message,
         zeron_rpc::RpcError::UnknownMethod(_) => {
-            "This Zeron is too old for plugins. Update it first.".into()
+            "This Cielon is too old for plugins. Update it first.".into()
         }
         other => other.to_string(),
     }

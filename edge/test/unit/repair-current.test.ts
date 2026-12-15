@@ -13,7 +13,7 @@ describe("REPAIR_ENGINE_SCRIPT and `current`", () => {
 
   const version = (app: string, v: string) => {
     mkdirSync(join(app, v), { recursive: true });
-    for (const bin of ["zeron", "zeron-engine"]) {
+    for (const bin of ["cielon", "cielon-engine"]) {
       writeFileSync(join(app, v, bin), "#!/bin/sh\n");
       chmodSync(join(app, v, bin), 0o755);
     }

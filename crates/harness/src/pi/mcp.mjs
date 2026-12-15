@@ -116,7 +116,7 @@ export function createExtension(config) {
     for (const request of [...pending.values()]) request.reject(error);
   }
   function close() {
-    fail(new Error("Zeron MCP connection closed"));
+    fail(new Error("Cielon MCP connection closed"));
     lines?.close();
     child?.kill();
     child = undefined;
@@ -125,11 +125,11 @@ export function createExtension(config) {
     if (!child?.stdin.writable) {
       return Promise.reject(
         new Error(
-          "Zeron MCP is not connected — use the `zeron` CLI in your shell instead (`zeron tool list`, `zeron tool call <name> --stdin`, `zeron mcp call <server> <tool> --stdin`)."
+          "Cielon MCP is not connected — use the `cielon` CLI in your shell instead (`cielon tool list`, `cielon tool call <name> --stdin`, `cielon mcp call <server> <tool> --stdin`)."
         )
       );
     }
-    if (signal?.aborted) return Promise.reject(new Error("Zeron MCP request cancelled"));
+    if (signal?.aborted) return Promise.reject(new Error("Cielon MCP request cancelled"));
     return new Promise((resolve, reject) => {
       const id = ++nextId;
       const cleanup = () => {
@@ -140,11 +140,11 @@ export function createExtension(config) {
       const abort = () => {
         child?.stdin.write(JSON.stringify({jsonrpc: "2.0", method: "notifications/cancelled", params: {requestId: id}}) + "\n");
         cleanup();
-        reject(new Error("Zeron MCP request cancelled"));
+        reject(new Error("Cielon MCP request cancelled"));
       };
       const timer = setTimeout(() => {
         cleanup();
-        reject(new Error(`Zeron MCP ${method} timed out`));
+        reject(new Error(`Cielon MCP ${method} timed out`));
       }, method === "tools/call" ? 660_000 : 30_000);
       pending.set(id, {
         resolve: value => { cleanup(); resolve(value); },
@@ -176,13 +176,13 @@ export function createExtension(config) {
         break;
       }
       if (seenCursors.has(next)) {
-        throw new Error("Zeron MCP tools/list returned a repeated pagination cursor");
+        throw new Error("Cielon MCP tools/list returned a repeated pagination cursor");
       }
       seenCursors.add(next);
       cursor = next;
     }
     if (cursor) {
-      throw new Error("Zeron MCP tools/list exceeded 50 pagination pages");
+      throw new Error("Cielon MCP tools/list exceeded 50 pagination pages");
     }
     return tools;
   }
@@ -196,14 +196,14 @@ export function createExtension(config) {
       nextNames.add(fullName);
       nextCatalog.set(fullName, tool.name);
       pi.registerTool({
-        name: fullName, label: `${config.name === "zeron" ? "Zeron" : config.name}: ${tool.name}`,
+        name: fullName, label: `${config.name === "zeron" ? "Cielon" : config.name}: ${tool.name}`,
         description: tool.description, parameters: tool.inputSchema,
         async execute(_id, args, signal) {
           if (!activeCatalog.has(fullName)) {
-            throw new Error(`Zeron tool "${tool.name}" is no longer available`);
+            throw new Error(`Cielon tool "${tool.name}" is no longer available`);
           }
           const result = await rpc("tools/call", {name: tool.name, arguments: args}, signal);
-          if (result.isError) throw new Error(result.content?.filter(c => c.type === "text").map(c => c.text).join("\n") || "Zeron tool failed");
+          if (result.isError) throw new Error(result.content?.filter(c => c.type === "text").map(c => c.text).join("\n") || "Cielon tool failed");
           return {content: result.content, details: result.structuredContent ?? {}};
         },
       });

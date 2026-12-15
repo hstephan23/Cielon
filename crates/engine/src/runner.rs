@@ -135,7 +135,7 @@ async fn prepare_checkout_with(
     if path.join(".git").exists() {
         record_setup("wake", "Woke the machine".into());
         if let Some(version) = crate::wake_trace::updated_to() {
-            record_setup("update", format!("Updated Zeron to {version}"));
+            record_setup("update", format!("Updated Cielon to {version}"));
         }
         return Ok(());
     }

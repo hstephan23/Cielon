@@ -1033,7 +1033,7 @@ fn a_plugin_breaking_a_rule_fails_alone_and_says_why() {
     assert_eq!(l.app.text("card"), "Zeron's", "the window carries on");
     for (id, says) in [
         ("slot", "a slot named “bar”, but a plugin's slots start with its id. Call it “slot.bar”"),
-        ("zeronish", "a slot named “zeron.chat”, but names starting with “zeron” are Zeron's own"),
+        ("zeronish", "a slot named “zeron.chat”, but names starting with “zeron” are Cielon's own"),
         ("key", "has the shortcut “k” with no ⌘, ⌃ or ⌥"),
         ("shift", "has the shortcut “shift+k” with no ⌘, ⌃ or ⌥"),
         ("command", "“zeron.go” starts with “zeron”"),

@@ -167,7 +167,7 @@ pub fn sync_zeron(ui: &Path, templates: &Path) -> std::io::Result<usize> {
             "id": BUILTIN,
             "name": super::official::DEFAULT_NAME,
             "description": super::official::DEFAULT_DESCRIPTION,
-            "author": "Zeron",
+            "author": "Cielon",
             "version": ZERON_VERSION,
             "zeron_version": ZERON_VERSION,
         })),

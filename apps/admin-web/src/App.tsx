@@ -936,20 +936,20 @@ export function App() {
     ({ page, slug, pr, contributor, title }) => {
       if (page === "pages") {
         document.title = slug
-          ? `${title ?? slug} — Pages · Zeron Admin`
-          : "Pages — Zeron Admin";
+          ? `${title ?? slug} — Pages · Cielon Admin`
+          : "Pages — Cielon Admin";
       } else if (page === "prs") {
         document.title = pr
-          ? `${pr.owner}/${pr.repo}#${pr.prNumber} — Pull Requests · Zeron Admin`
-          : "Pull Requests — Zeron Admin";
+          ? `${pr.owner}/${pr.repo}#${pr.prNumber} — Pull Requests · Cielon Admin`
+          : "Pull Requests — Cielon Admin";
       } else if (page === "contributors") {
         document.title = contributor
-          ? `@${contributor} — Contributors · Zeron Admin`
-          : "Contributors — Zeron Admin";
+          ? `@${contributor} — Contributors · Cielon Admin`
+          : "Contributors — Cielon Admin";
       } else if (page === "settings") {
-        document.title = "Settings — Zeron Admin";
+        document.title = "Settings — Cielon Admin";
       } else {
-        document.title = "Errors — Zeron Admin";
+        document.title = "Errors — Cielon Admin";
       }
     },
   );

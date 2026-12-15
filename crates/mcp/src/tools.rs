@@ -143,7 +143,7 @@ fn catalog() -> Vec<ToolDef> {
         },
         ToolDef {
             name: DEVICE_STATS,
-            description: "One device's machine stats, asked live of that device (local when omitted): OS (name, version, kernel, architecture), CPU (model, physical and logical cores), memory (total and available bytes), storage (the volumes holding Zeron's data and the home folder, plus every local volume: mount point, filesystem, total/available/used bytes), GPU names where the platform says them cheaply, uptime, load average (Unix), battery, and the Zeron engine version. Any field is null when that machine can't say. Another device answers within about 5 s, or the error says it's offline (with when it was last seen) or its Zeron is too old. Reports are cached for 5 s.",
+            description: "One device's machine stats, asked live of that device (local when omitted): OS (name, version, kernel, architecture), CPU (model, physical and logical cores), memory (total and available bytes), storage (the volumes holding Cielon's data and the home folder, plus every local volume: mount point, filesystem, total/available/used bytes), GPU names where the platform says them cheaply, uptime, load average (Unix), battery, and the Cielon engine version. Any field is null when that machine can't say. Another device answers within about 5 s, or the error says it's offline (with when it was last seen) or its Cielon is too old. Reports are cached for 5 s.",
             input_schema: json!({ "type": "object", "properties": { "device": device_schema() } }),
         },
         ToolDef {
@@ -380,7 +380,7 @@ fn compact_bridge_catalog() -> Vec<ToolDef> {
     vec![
         ToolDef {
             name: ZERON_DISCOVER,
-            description: "Discover Zeron tools (chats, devices, commands, visuals, themes, plugins) or connected external MCP server tools, or inspect one tool's full inputSchema. Pass `tool` (plus `server` for external MCP) for full schema; otherwise lists/searches compact summaries.",
+            description: "Discover Cielon tools (chats, devices, commands, visuals, themes, plugins) or connected external MCP server tools, or inspect one tool's full inputSchema. Pass `tool` (plus `server` for external MCP) for full schema; otherwise lists/searches compact summaries.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -394,7 +394,7 @@ fn compact_bridge_catalog() -> Vec<ToolDef> {
         },
         ToolDef {
             name: ZERON_CALL,
-            description: "Call a Zeron tool or connected external MCP server tool. Use `zeron_discover` first if unsure of parameters.",
+            description: "Call a Cielon tool or connected external MCP server tool. Use `zeron_discover` first if unsure of parameters.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -455,7 +455,7 @@ inside your turn instead.";
 const SHOW_IMAGE_DESCRIPTION: &str = "\
 Show an image file (a screenshot, a rendered chart or diagram, a photo) inline in this chat, above \
 your final text reply; call it before writing that reply, once per image, in the order they should \
-appear. PNG, JPEG, WebP, or GIF, at most 10 MB and 4096 pixels on a side. Zeron copies the file \
+appear. PNG, JPEG, WebP, or GIF, at most 10 MB and 4096 pixels on a side. Cielon copies the file \
 into the chat, so it stays visible after the file changes or is deleted. The reader \
 already sees the image, so the reply should not announce or describe it: add only what the image \
 doesn't show.";
@@ -463,7 +463,7 @@ doesn't show.";
 const SHOW_VISUAL_DESCRIPTION: &str = "\
 Show an interactive Luau visual (chart, table, dashboard, diagram, 2D canvas, 3D scene, or GPU shader) \
 inline in this chat above your final reply; call before writing that reply and don't restate it there. \
-For a plain image file use show_image. Call with `guide: true` (or run `zeron tool schema show_visual`) \
+For a plain image file use show_image. Call with `guide: true` (or run `cielon tool schema show_visual`) \
 on first use to read the full Luau API, theme tokens, and style rules; otherwise pass `script` and `title`.";
 
 pub(crate) const SHOW_VISUAL_GUIDE: &str = "\
@@ -473,10 +473,10 @@ than prose. The reader already sees it, so the reply should not announce, locate
 only what the visual doesn't say. To show an image file as it is (a screenshot, a photo), use \
 show_image instead.\n\
 \n\
-A visual is a Luau script (Lua 5.1 plus `+=`, `continue`, and `if` expressions). Zeron runs it in a \
+A visual is a Luau script (Lua 5.1 plus `+=`, `continue`, and `if` expressions). Cielon runs it in a \
 sandbox (no I/O or network; math.random is seeded, so data is the same on every render) and renders \
-what it returns with Zeron's own native interface. Build data and state at the top level, then return \
-a view function. Zeron calls the view again after every handler, so handlers just assign to state:\n\
+what it returns with Cielon's own native interface. Build data and state at the top level, then return \
+a view function. Cielon calls the view again after every handler, so handlers just assign to state:\n\
 \n\
 local s = ui.state { metric = \"p95\" }\n\
 local data = { { region = \"us-east\", p95 = 182, p99 = 240 }, { region = \"eu-west\", p95 = 140, p99 = 210 } }\n\
@@ -490,7 +490,7 @@ return function()\n\
   }\n\
 end\n\
 \n\
-Zeron runs the script before showing it (setup, render, every draw, and each tab, toggle, slider, and \
+Cielon runs the script before showing it (setup, render, every draw, and each tab, toggle, slider, and \
 button once) and returns the first error with its line; fix it and call again.\n\
 \n\
 Nodes are props tables: children are the array part, strings are plain text, nil and false children \
@@ -528,7 +528,7 @@ radians clockwise from 3 o'clock), g:text(x, y, str, { size, color, weight, alig
 effects with it); t is seconds, and animate = true redraws every frame while visible.\n\
 - ui.scene { height = 320, draw = function(s, t) ... end, orbit = true, spin = 0.3 (turntable \
 radians per second), camera = { yaw = 0.6, pitch = 0.45, zoom = 1 }, animate = bool }: real 3D, y up, \
-rendered on the GPU with depth, soft shadows from a key light, and bloom. Zeron frames the camera on \
+rendered on the GPU with depth, soft shadows from a key light, and bloom. Cielon frames the camera on \
 your geometry and the reader drags to orbit. Solids (box, sphere, cylinder, surface, mesh) take \
 material props: roughness (0 mirror to 1 matte), metal (0-1), glow (emits its color and blooms; \
 use for lamps, beams, highlights), glass = true (refracts what's behind it; ior = 1.5, dispersion \
@@ -597,7 +597,7 @@ Style, enforced: layout nodes have no fill, border, shadow, padding, or font pro
 of the reply, not a widget, so lay content directly on the chat with type, spacing, and alignment: no \
 cards, tiles, boxed panels, banners, or canvas backgrounds. Stats are a row of plain ui.stat figures; \
 a chart is a plain heading, then the chart; separate sections with gap or one ui.rule. Text renders \
-in Zeron's interface font at the reader's text size: body for most text, sm and xs for labels and \
+in Cielon's interface font at the reader's text size: body for most text, sm and xs for labels and \
 notes, lg and xl for headings, 2xl for a headline figure. The width is the reply column (about 720px, \
 as narrow as 360px), so lay out fluidly with grow, wrap, and grid, and give charts, canvases, and \
 scenes heights of 160-420px.";
@@ -1305,7 +1305,7 @@ impl Tools {
                 .iter()
                 .find(|t| t.name == target)
                 .or_else(|| all.iter().find(|t| t.name.eq_ignore_ascii_case(target)))
-                .ok_or_else(|| format!("Zeron tool '{target}' not found"))?;
+                .ok_or_else(|| format!("Cielon tool '{target}' not found"))?;
             let out = serde_json::to_value(found).map_err(|e| e.to_string())?;
             return Ok(enrich_tool_schema(out));
         }
@@ -1399,7 +1399,7 @@ impl Tools {
             return Err(format!("call `{tool}` directly rather than recursively"));
         }
         if !self.has(&tool) && !is_plugin_tool_name(&tool) {
-            return Err(format!("unknown Zeron tool: {tool}"));
+            return Err(format!("unknown Cielon tool: {tool}"));
         }
         Box::pin(self.call_mcp_with_source(&tool, arguments, from_cli, peer_pid)).await
     }
@@ -1522,7 +1522,7 @@ impl Tools {
         {
             Ok(stats) => stats,
             Err(zeron_rpc::RpcError::UnknownMethod(_)) => anyhow::bail!(
-                "This device's running Zeron is too old to report stats: update Zeron and restart it"
+                "This device's running Cielon is too old to report stats: update Cielon and restart it"
             ),
             Err(error) => anyhow::bail!("{error}"),
         };
@@ -2157,7 +2157,7 @@ impl Tools {
             .origin()
             .chat_id
             .clone()
-            .context("show_visual only works from an agent Zeron launched in a chat")?;
+            .context("show_visual only works from an agent Cielon launched in a chat")?;
         if args.guide {
             return Ok(json!({ "guide": SHOW_VISUAL_GUIDE }));
         }
@@ -2194,7 +2194,7 @@ impl Tools {
             .origin()
             .chat_id
             .clone()
-            .context("show_image only works from an agent Zeron launched in a chat")?;
+            .context("show_image only works from an agent Cielon launched in a chat")?;
         let cwd = self.zeron.origin().cwd.as_deref();
         let bytes = read_image(&args.path, cwd).await?;
         let name = std::path::Path::new(&args.path)
@@ -2224,7 +2224,7 @@ impl Tools {
             .origin()
             .chat_id
             .clone()
-            .context("wait_on_background only works from an agent Zeron launched in a chat")?;
+            .context("wait_on_background only works from an agent Cielon launched in a chat")?;
         let waiting = args.waiting.unwrap_or(true);
         let marked = self
             .zeron
@@ -2858,7 +2858,7 @@ mod tests {
         let start = SHOW_VISUAL_GUIDE.find("local s = ui.state").unwrap();
         let end = start
             + SHOW_VISUAL_GUIDE[start..]
-                .find("\n\nZeron runs the script")
+                .find("\n\nCielon runs the script")
                 .unwrap();
         let report = zeron_visual::check(&SHOW_VISUAL_GUIDE[start..end], 1).unwrap();
         assert_eq!(report.interactions, 2, "both tabs");
@@ -4736,7 +4736,7 @@ mod tests {
             "connected external server must be named in instructions: {instructions}"
         );
         assert!(
-            instructions.contains("zeron mcp"),
+            instructions.contains("cielon mcp"),
             "CLI instructions must be included: {instructions}"
         );
 

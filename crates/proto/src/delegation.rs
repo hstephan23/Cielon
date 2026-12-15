@@ -671,7 +671,16 @@ fn token_basename_lower(tok: &str) -> String {
 fn is_zeron_executable(tok: &str) -> bool {
     matches!(
         token_basename_lower(tok).as_str(),
-        "zeron" | "zeron.exe" | "zeron.cmd" | "zeron-engine" | "zeron-engine.exe"
+        "cielon"
+            | "cielon.exe"
+            | "cielon.cmd"
+            | "cielon-engine"
+            | "cielon-engine.exe"
+            | "zeron"
+            | "zeron.exe"
+            | "zeron.cmd"
+            | "zeron-engine"
+            | "zeron-engine.exe"
     )
 }
 
@@ -1302,17 +1311,17 @@ pub fn redact_zeron_cli_command(invocations: &[ZeronCliInvocation]) -> String {
     let labels: Vec<String> = invocations
         .iter()
         .filter_map(|inv| match inv {
-            ZeronCliInvocation::ToolCall { tool, .. } => Some(format!("zeron tool call {tool}")),
-            ZeronCliInvocation::ToolOther { subcommand } => Some(format!("zeron tool {subcommand}")),
+            ZeronCliInvocation::ToolCall { tool, .. } => Some(format!("cielon tool call {tool}")),
+            ZeronCliInvocation::ToolOther { subcommand } => Some(format!("cielon tool {subcommand}")),
             ZeronCliInvocation::McpCall { server, tool } => {
-                Some(format!("zeron mcp call {server} {tool}"))
+                Some(format!("cielon mcp call {server} {tool}"))
             }
-            ZeronCliInvocation::McpOther { subcommand } => Some(format!("zeron mcp {subcommand}")),
+            ZeronCliInvocation::McpOther { subcommand } => Some(format!("cielon mcp {subcommand}")),
             ZeronCliInvocation::Ambiguous => None,
         })
         .collect();
     if labels.is_empty() {
-        "zeron [redacted]".to_owned()
+        "cielon [redacted]".to_owned()
     } else {
         format!("{} [redacted]", labels.join("; "))
     }
@@ -1719,7 +1728,7 @@ mod tests {
                 panic!("ambiguous call must be Embedded: {cmd} -> {parsed:?}");
             };
             let redacted = redact_zeron_cli_command(&invs);
-            assert_eq!(redacted, "zeron [redacted]", "for {cmd}");
+            assert_eq!(redacted, "cielon [redacted]", "for {cmd}");
             assert!(contains_zeron_cli_invocation(&redacted));
             assert_eq!(
                 parse_zeron_cli_command(&redacted),

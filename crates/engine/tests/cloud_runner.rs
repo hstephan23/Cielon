@@ -1563,7 +1563,7 @@ async fn list_github_repos_on_a_local_engine_asks_for_a_signed_in_account() {
     .await
     .err()
     .expect("a local-only engine can't reach the vault");
-    assert!(err.to_string().contains("signed-in Zeron account"), "{err}");
+    assert!(err.to_string().contains("signed-in Cielon account"), "{err}");
     assert!(!err.to_string().contains(GITHUB_NOT_CONNECTED), "{err}");
     core.shutdown().await;
 }

@@ -133,7 +133,7 @@ async function recoverInterruptedRun(agentId) {
   if (interruptedRun && ["queued", "running"].includes(interruptedRun.status)) {
     await ownedStore.runs.update({run: {
       ...interruptedRun, status: "cancelled", endedAt: Date.now(), updatedAt: Date.now(),
-      error: "The previous Zeron process stopped before completing this turn.",
+      error: "The previous Cielon process stopped before completing this turn.",
     }});
   }
   await ownedStore.agents.update({agent: {
@@ -240,7 +240,7 @@ if (process.argv[2] === "login") {
       openBrowser: false,
       onLoginUrl: (url) => out({ ev: "auth-url", url }),
       store: new FileCredentialStore(storePath),
-      apiKeyName: `zeron — ${os.hostname()}`,
+      apiKeyName: `cielon — ${os.hostname()}`,
     });
     out({
       ev: "logged-in",

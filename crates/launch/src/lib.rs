@@ -5,11 +5,11 @@ use std::process::{Child, Command, Stdio};
 pub const ENGINE_SUBCOMMAND: &str = "engine";
 
 #[cfg(target_os = "macos")]
-pub const ENGINE_EXECUTABLES: &[&str] = &["Zeron Engine", "zeron-engine"];
+pub const ENGINE_EXECUTABLES: &[&str] = &["Cielon Engine", "cielon-engine", "Zeron Engine", "zeron-engine"];
 #[cfg(windows)]
-pub const ENGINE_EXECUTABLES: &[&str] = &["zeron-engine.exe"];
+pub const ENGINE_EXECUTABLES: &[&str] = &["cielon-engine.exe", "zeron-engine.exe"];
 #[cfg(not(any(target_os = "macos", windows)))]
-pub const ENGINE_EXECUTABLES: &[&str] = &["zeron-engine"];
+pub const ENGINE_EXECUTABLES: &[&str] = &["cielon-engine", "zeron-engine"];
 
 pub const MANAGED_ENV: &str = "ZERON_MANAGED_ENGINE";
 pub const APP_ENV: &str = "ZERON_APP";
@@ -239,12 +239,12 @@ mod tests {
     #[test]
     fn app_path_is_the_bundle_on_macos_layouts() {
         assert_eq!(
-            app_path(Path::new("/Applications/Zeron.app/Contents/MacOS/zeron")),
-            PathBuf::from("/Applications/Zeron.app")
+            app_path(Path::new("/Applications/Cielon.app/Contents/MacOS/cielon")),
+            PathBuf::from("/Applications/Cielon.app")
         );
         assert_eq!(
-            app_path(Path::new("/home/me/.zeron/app/current/zeron")),
-            PathBuf::from("/home/me/.zeron/app/current/zeron")
+            app_path(Path::new("/home/me/.zeron/app/current/cielon")),
+            PathBuf::from("/home/me/.zeron/app/current/cielon")
         );
     }
 

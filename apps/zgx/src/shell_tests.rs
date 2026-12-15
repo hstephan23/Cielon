@@ -583,13 +583,13 @@ fn a_sessions_copy_menu_copies_and_says_so() {
     assert!(app.wait_until(|app| app.find("role:menuitem \"Session ID\"").is_some()));
     assert!(app.find("role:menuitem \"Harness session ID\"").is_none(), "no harness id, none offered");
     app.frames(20);
-    app.click("role:menuitem \"Zeron conversation link\"");
+    app.click("role:menuitem \"Cielon conversation link\"");
     assert!(
-        app.wait_until(|app| app.desktop.as_ref().unwrap().clipboard().starts_with("zeron://open/chat/a3?workspace=")),
+        app.wait_until(|app| app.desktop.as_ref().unwrap().clipboard().starts_with("cielon://open/chat/a3?workspace=")),
         "the Zeron link: {:?}",
         app.desktop.as_ref().unwrap().clipboard()
     );
-    assert!(app.wait_until(|app| app.find("\"Zeron conversation link copied\"").is_some()), "said so");
+    assert!(app.wait_until(|app| app.find("\"Cielon conversation link copied\"").is_some()), "said so");
 }
 
 #[test]

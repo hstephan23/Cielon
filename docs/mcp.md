@@ -1,9 +1,9 @@
-# Zeron MCP server
+# Cielon MCP server
 
-`zeron mcp` serves the Model Context Protocol on stdin/stdout and proxies every
+`cielon mcp` serves the Model Context Protocol on stdin/stdout and proxies every
 tool into the running engine's localhost IPC (`ws://127.0.0.1:$ZERON_IPC_PORT`,
-default 27654) — the same `zeron_rpc` surface the headed app and `zeron sync`
-dial. It is a subcommand of the one `zeron` binary: no Node runtime, no extra
+default 27654) — the same `zeron_rpc` surface the headed app and `cielon sync`
+dial. It is a subcommand of the one `cielon` binary: no Node runtime, no extra
 install, a few MB resident.
 
 Crate: `crates/mcp` (`zeron-mcp`). The protocol layer is hand-rolled
@@ -51,7 +51,7 @@ read with `ps`. A client run against a different data dir (e.g. a viewport on
 a daemon's port) sets `ZERON_IPC_TOKEN_FILE` to the daemon's file.
 
 When `ZERON_CHAT_ID` is set, every `send_message` is prefixed with a
-`[Message from Zeron chat <title> (<id8>) …]` line so the receiving agent and the
+`[Message from Cielon chat <title> (<id8>) …]` line so the receiving agent and the
 human reading that transcript can tell an agent-to-agent message from a typed
 one, and the server refuses to message its own chat. The transcript renders
 this routing header as “Message from **chat name**”, keeping the full routing
@@ -98,7 +98,7 @@ finds them.
 ### Injection
 
 The host engine stamps this server onto every run it drives
-(`RunRequest.mcp`, additive): the same `zeron` binary with `args: ["mcp"]`
+(`RunRequest.mcp`, additive): the same `cielon` binary with `args: ["mcp"]`
 and the variables above, pointed at the port the engine itself serves
 (never a port it lost the bind race for). Each driver spells it in its own
 dialect and leaves the user's configured servers alone:
@@ -123,7 +123,7 @@ registers `zeron_<tool>` tools, propagates cancellation and errors, and closes
 the MCP child when the Pi session shuts down.
 
 Title runs never carry it. A run with no served port (embedded engine that
-lost the bind) gets no Zeron tools rather than a dead server.
+lost the bind) gets no Cielon tools rather than a dead server.
 
 ### Forks and the session card
 
@@ -226,7 +226,7 @@ inline in the calling chat, above the agent's final reply. A visual is a Luau
 script, not a web page. The script builds its data and state once and returns a
 view function; the view returns a tree of `ui.*` nodes (rows, columns, grids,
 text, stats, tables, charts, tabs, toggles, sliders, buttons, links, 2D
-canvases, 3D scenes, and GPU shaders). Controls call the script's handlers, and Zeron renders
+canvases, 3D scenes, and GPU shaders). Controls call the script's handlers, and Cielon renders
 the view again.
 
 `crates/visual` (`zeron-visual`) is the runtime. Scripts run in a Luau sandbox
@@ -243,7 +243,7 @@ have no fill, border, shadow, padding, or font props; using one is an error that
 names the rule. 3D scenes render on the GPU (`zeron-visual-gpu`: physically
 based materials, shadows, glass with dispersion, glTF models, textures,
 environment maps, sprites and bloom), with the runtime's software rasterizer
-(`raster.rs`) as the fallback where there's no GPU: Zeron frames an orbit
+(`raster.rs`) as the fallback where there's no GPU: Cielon frames an orbit
 camera on the geometry and draws it into one transparent image. A visual's
 files (`assets`: at most 16, 8 MB each, 10 MB together) are stored beside its
 script as `{id}-asset-{name}` with an `{id}-assets.json` list, and travel to
@@ -443,18 +443,18 @@ both the MCP transport and engine support concurrent chat runs.
 
 ## CLI-first tools, 2-tool sandboxed bridge & external MCP pool
 
-By default, Zeron runs **CLI-first** (`RunRequest.mcp = None`) instead of injecting 58 `mcp__zeron__*` tool schemas (~45 KB / ~12,000+ tokens) and per-chat MCP connections into every agent:
+By default, Cielon runs **CLI-first** (`RunRequest.mcp = None`) instead of injecting 58 `mcp__zeron__*` tool schemas (~45 KB / ~12,000+ tokens) and per-chat MCP connections into every agent:
 
-- **Run-scoped stateless CLI (`ZERON_RUN_FILE`)**: every agent run receives `ZERON_RUN_FILE` pointing to a `0600` JSON file (`{"url":"http://127.0.0.1:<port>/mcp","token":"<run-token>"}`) inside a private `0700` per-engine directory (revoked and unlinked when the run's `Grant` drops; the env var name intentionally omits `KEY`/`SECRET`/`TOKEN` so Codex's default shell env policy preserves it), plus `{data_dir}/bin` on `PATH` so `zeron` resolves to the running engine binary. Fast-path std-only subcommands (`crates/mcp/src/cli.rs`) short-circuit before clap/tokio/engine setup (~2–3 ms startup, zero persistent child processes):
-  - `zeron tool list [--search <query>] [--json]`
-  - `zeron tool schema <name> [--json]` (includes full `show_visual` Luau guide)
-  - `zeron tool call <name> [<json_args>] [--stdin] [--json]`
-  - `zeron mcp servers [--json]`
-  - `zeron mcp tools [<server>] [--search <query>] [--refresh] [--json]`
-  - `zeron mcp schema <server> <tool> [--json]`
-  - `zeron mcp call <server> <tool> [<json_args>] [--stdin] [--json]`
+- **Run-scoped stateless CLI (`ZERON_RUN_FILE`)**: every agent run receives `ZERON_RUN_FILE` pointing to a `0600` JSON file (`{"url":"http://127.0.0.1:<port>/mcp","token":"<run-token>"}`) inside a private `0700` per-engine directory (revoked and unlinked when the run's `Grant` drops; the env var name intentionally omits `KEY`/`SECRET`/`TOKEN` so Codex's default shell env policy preserves it), plus `{data_dir}/bin` on `PATH` so `cielon` resolves to the running engine binary. Fast-path std-only subcommands (`crates/mcp/src/cli.rs`) short-circuit before clap/tokio/engine setup (~2–3 ms startup, zero persistent child processes):
+  - `cielon tool list [--search <query>] [--json]`
+  - `cielon tool schema <name> [--json]` (includes full `show_visual` Luau guide)
+  - `cielon tool call <name> [<json_args>] [--stdin] [--json]`
+  - `cielon mcp servers [--json]`
+  - `cielon mcp tools [<server>] [--search <query>] [--refresh] [--json]`
+  - `cielon mcp schema <server> <tool> [--json]`
+  - `cielon mcp call <server> <tool> [<json_args>] [--stdin] [--json]`
 - **Compact developer instructions (~150 tokens)**: injected via native system/developer channels (`--append-system-prompt` on Claude Code and Pi, `developerInstructions` on Codex `thread/start` and `thread/resume`, and a first-turn `<zeron_cli>` block on ACP/Cursor/OpenCode/Muse), listing the CLI commands, connected external MCP server names, delegation rules, and `wait_on_background` guidance.
-- **2-tool compact MCP bridge for sandboxed Codex**: macOS Seatbelt blocks loopback TCP in Codex `Auto` / `AutoAcceptEdits` / `Supervised` modes (`access != FullAccess`). For those sandboxed Codex runs only, Zeron attaches its loopback MCP server in `compact_bridge` mode, exposing **only 2 tiny tools** (~1.2 KB total instead of 58 tools / ~45 KB):
+- **2-tool compact MCP bridge for sandboxed Codex**: macOS Seatbelt blocks loopback TCP in Codex `Auto` / `AutoAcceptEdits` / `Supervised` modes (`access != FullAccess`). For those sandboxed Codex runs only, Cielon attaches its loopback MCP server in `compact_bridge` mode, exposing **only 2 tiny tools** (~1.2 KB total instead of 58 tools / ~45 KB):
   - `zeron_discover { kind?: "zeron"|"mcp", server?, search?, tool?, refresh? }`
   - `zeron_call { kind?: "zeron"|"mcp", server?, tool, arguments? }`
   Switching a parked Codex chat between `FullAccess` (CLI-only) and sandboxed modes (2-tool bridge) replaces the parked runtime automatically.
@@ -463,13 +463,13 @@ By default, Zeron runs **CLI-first** (`RunRequest.mcp = None`) instead of inject
   - Legacy SSE (`GET` stream + same-origin `event: endpoint` POST) and lazily spawned local stdio child processes reaped by a deadline-driven, zero-idle-CPU reaper.
   - Paginated `tools/list` (following `nextCursor` across all pages) cached in `Arc` with TTL and invalidated on `notifications/tools/list_changed` or server edits/auth changes.
 - **Legacy escape hatches**:
-  - `ZERON_LEGACY_MCP=1` restores full 58-tool `RunRequest.mcp` injection for Zeron's own tools.
+  - `ZERON_LEGACY_MCP=1` restores full 58-tool `RunRequest.mcp` injection for Cielon's own tools.
   - `ZERON_DIRECT_MCP=1` restores direct per-server stamping of managed external MCP servers into `RunRequest.extra_mcp`.
 
 ## Smoke recipe
 
 ```sh
-BIN=target/debug/zeron
+BIN=target/debug/cielon
 { echo '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}'
   echo '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_chats","arguments":{"limit":5}}}'
   sleep 5; } | ZERON_IPC_PORT=27655 ZERON_DATA_DIR=/path/to/that/engine/data $BIN mcp

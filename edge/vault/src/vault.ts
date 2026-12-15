@@ -710,7 +710,7 @@ export class Vault implements VaultRpc {
       if (!repo || !proofToken || expectedRepoId === null) {
         return fail(
           "forbidden",
-          `Zeron Admin is restricted to first-party GitHub organizations unless repository ownership and immutable repository ID are verified; "${owner}" is not permitted`,
+          `Cielon Admin is restricted to first-party GitHub organizations unless repository ownership and immutable repository ID are verified; "${owner}" is not permitted`,
           403
         );
       }
@@ -727,7 +727,7 @@ export class Vault implements VaultRpc {
       if (!listed.ok) return fail("upstream", listed.reason, 502);
       const match = listed.installations.find((i) => i.target.toLowerCase() === owner);
       if (!match) {
-        return fail("not_found", `Zeron GitHub App is not installed on "${owner}"`, 404);
+        return fail("not_found", `Cielon GitHub App is not installed on "${owner}"`, 404);
       }
       const minted = await mintBotInstallationToken(
         jwt,

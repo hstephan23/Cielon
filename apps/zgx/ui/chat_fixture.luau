@@ -1830,7 +1830,7 @@ ui.command {
 	end,
 }
 sessions_stub.link = function(id: string): any
-	return settled(`zeron://open/chat/{id}?workspace=w1`)
+	return settled(`cielon://open/chat/{id}?workspace=w1`)
 end
 local files_stub = (require :: any)("@app/screens/files/api")
 files_stub.reveal = function(target: any, path: string): any

@@ -1,6 +1,6 @@
-# Contributing to Zeron
+# Contributing to Cielon
 
-Thanks for helping build Zeron. This guide covers how to set up, what a good
+Thanks for helping build Cielon. This guide covers how to set up, what a good
 pull request looks like, and the handful of rules that keep a local-first,
 multi-device app working across versions.
 
@@ -38,10 +38,10 @@ Ghostty for the panel's terminals in `apps/zgx`; cached in
 ### Running the desktop app (`apps/zgx`)
 
 The shipping desktop app lives in [`apps/zgx`](apps/zgx/README.md) (its own
-Cargo workspace) and talks to `zeron-engine` built from the root workspace:
+Cargo workspace) and talks to `cielon-engine` built from the root workspace:
 
 ```sh
-cargo build -p zeron --bin zeron-engine
+cargo build -p zeron --bin cielon-engine
 cd apps/zgx
 cargo run --release              # intro / onboarding / main window
 cargo run --release -- main      # straight to the main window
@@ -51,7 +51,7 @@ cargo run --release -- gallery   # design-system workbench (light + dark)
 Edits under `apps/zgx/ui/` hot-reload in place without rebuilding Rust.
 Dev builds default to the staging engine (`~/.zeron-staging`, port `27871`) and
 refuse the production data dir and port so they never touch your installed
-Zeron. Override with `ZERON_ZGX_ENGINE_PORT`, `ZERON_ZGX_ENGINE_DATA`, and
+Cielon. Override with `ZERON_ZGX_ENGINE_PORT`, `ZERON_ZGX_ENGINE_DATA`, and
 `ZERON_ZGX_ENGINE_HOME` for a throwaway engine (see
 [`apps/zgx/README.md`](apps/zgx/README.md)).
 
@@ -61,7 +61,7 @@ An installed daemon holds the default data directory and IPC port. Give a
 standalone engine or headless CLI run its own so the two never share state:
 
 ```sh
-ZERON_DATA_DIR=~/.zeron-dev ZERON_IPC_PORT=27700 cargo run -p zeron --bin zeron-engine
+ZERON_DATA_DIR=~/.zeron-dev ZERON_IPC_PORT=27700 cargo run -p zeron --bin cielon-engine
 # Or via the CLI binary (`apps/zeron` opens no window; use `apps/zgx` for desktop):
 ZERON_DATA_DIR=~/.zeron-dev ZERON_IPC_PORT=27700 cargo run -p zeron -- headless
 ```
@@ -120,7 +120,7 @@ cargo test --locked -p zeron-preview
 
 ### Compatibility across versions
 
-Zeron runs on several devices at once, and they update independently. A UI may
+Cielon runs on several devices at once, and they update independently. A UI may
 talk to an older local daemon, and a chat may be hosted on a remote device
 running an older engine. So:
 
@@ -133,7 +133,8 @@ running an older engine. So:
 - Never rename or repurpose persisted keys, RPC method names, or document
   fields. Add new ones instead.
 - Some infrastructure (Cloudflare worker, R2 buckets) keeps its old `comet`
-  name on purpose. Don't rename it.
+  name on purpose, and internal `zeron` crate, data-directory, and
+  infrastructure names stay intact too. Don't rename them.
 
 ### Agent harnesses
 
@@ -206,5 +207,5 @@ running an older engine. So:
 
 ## License
 
-Zeron is [MIT licensed](LICENSE). By contributing, you agree that your
+Cielon is [MIT licensed](LICENSE). By contributing, you agree that your
 contributions are licensed under the same terms.

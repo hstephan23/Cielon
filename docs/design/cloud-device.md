@@ -7,7 +7,7 @@ note in the encrypted-sync RFC for the Cloud device only.
 
 **Cloud is a place a session runs, and every Cloud session gets its own machine.** It is a
 row of the composer's device menu, after the devices holding the project: offered while Cloud
-is on, for any project whose GitHub repository (the folder's `origin`) the Zeron GitHub App
+is on, for any project whose GitHub repository (the folder's `origin`) the Cielon GitHub App
 reaches. Picked, the composer drops the checkout menu (the machine clones the picked branch
 fresh), and the model menu offers only the agents Cloud has an active account for. A session started there runs in its own sandbox — which clones the repository, sleeps
 when the session is idle and wakes when the chat is sent to — instead of on the computer the
@@ -20,7 +20,7 @@ device list shows it.
   fx, Pi, OpenCode, Antigravity and Muse Code — each on the vault credentials listed in
   "Providers" (agents added from the ACP registry stay on the devices that added them). A
   machine installs an agent's CLI the first time a session runs it.
-- v1 repositories on Cloud: **GitHub repositories** the user installed the Zeron GitHub App on.
+- v1 repositories on Cloud: **GitHub repositories** the user installed the Cielon GitHub App on.
   Each session sandbox clones its project's repository from the branch picked in the composer;
   agents get a one-hour GitHub App installation token for `git push` and `gh pr create`, so
   pushes and pull requests act as the App (see "GitHub").
@@ -43,19 +43,19 @@ session engine ┘  runner JWT   Worker │    secret KEK (rotatable), daily can
                                       └─ Workflows per session: provision / wake / sleep / delete
 ```
 
-Each **session device** is an ordinary Zeron engine (`zeron headless`) running as a systemd
+Each **session device** is an ordinary Cielon engine (`cielon headless`) running as a systemd
 service inside one sandbox ([Boat](https://docs.boat.dev) today). It hosts its own DeviceRoom
 and its chat, so transcripts, diffs, terminals, file browsing and side chats work unchanged. We
 do not use Boat's integrated agents (`POST /prompt`): they would bypass the session doc, the
 command plane and every existing UI surface. Every sandbox is created `noEnv: true` (nothing of
-Zeron's Boat account reaches it).
+Cielon's Boat account reaches it).
 
 ### Devices and ids
 
 | Device | Id | Registry row | Engine |
 | --- | --- | --- | --- |
 | Logical Cloud device | `cloud-{uuid}`, minted at enable | none — it is the vault parent provider connections are authorized for, and the runner JWT's `cld` | none — never dialed or forwarded to |
-| Session device | `cloud-{uuid}`, minted per session | written by its engine: `platform: "cloud"`, capability `cloud-session` | `zeron headless` in the session's sandbox |
+| Session device | `cloud-{uuid}`, minted per session | written by its engine: `platform: "cloud"`, capability `cloud-session` | `cielon headless` in the session's sandbox |
 
 Projects stay where they are: a space on the computer whose folder it is, whose owner stamps
 `githubRepo` (`owner/name` of the folder's `origin`) next to `gitDetected`, so every device can
@@ -215,7 +215,7 @@ User bearers are unaffected by all of the above.
 #### Delegation
 
 A session's machine may start and manage **delegates** of the chat it runs
-(Zeron MCP `create_chat { cloud: true }`), one level deep. A delegate is a Cloud session of
+(Cielon MCP `create_chat { cloud: true }`), one level deep. A delegate is a Cloud session of
 its own, on its own machine, recorded with `parentChatId` = the parent's chat.
 
 - **Start** (`POST /cloud/{org}/sessions {chatId, parentChatId, branch?, config?}` with a
@@ -265,7 +265,7 @@ until ready → `exec` the install script → `waitForEvent("enrolled", 10 min)`
 install script (`edge/src/cloud/install-script.ts`) is idempotent POSIX `sh`: it downloads the
 Linux release from `{edge}/releases/`, writes `~/.zeron/env` (0600) from the per-sandbox env
 (systemd services don't see it), and enables a **system** unit `zeron-cloud.service` running
-`zeron headless` as the exec user with `Restart=always`. Enabled units restart on resume
+`cielon headless` as the exec user with `Restart=always`. Enabled units restart on resume
 (verified on Boat: a resumed sandbox lands on a new machine in ~4 s with the service up).
 
 **WakeWorkflow** — one step (`edge/src/cloud/wake.ts`, `fastWake`): `resume`, then at once
@@ -280,7 +280,7 @@ idempotent `sudo systemctl restart zeron-cloud` and waits 5 more minutes before 
 this gates the queued message: the engine drains it as soon as it joins its room, so the
 workflow only decides when the session reads `ready`.
 
-**SleepWorkflow** — `zeron quiesce` → `sudo systemctl stop zeron-cloud` → `stop` → poll until
+**SleepWorkflow** — `cielon quiesce` → `sudo systemctl stop zeron-cloud` → `stop` → poll until
 stopped. A refused stop is retried (the provider bills nothing while a stop is refused); it is
 never forced.
 - *Quiesce* (headless IPC `QuiesceForSleep`): the engine starts no new work from here on, so a
@@ -453,7 +453,7 @@ act, plain `systemctl` to read.
 
 That only helps an engine new enough to have it. One older than this logs "update available" and
 stays where it is (seen on 0.2.114), so a machine provisioned earlier keeps its engine, and everything
-that needs a newer one, until something installs it. `zeron update` works from there: it installs and
+that needs a newer one, until something installs it. `cielon update` works from there: it installs and
 switches `current`, its restart fails (it looks for the user unit), and the next start runs the new
 version.
 
@@ -487,16 +487,16 @@ machine (`ZERON_DEVICE_PLATFORM=cloud`) keeps none of them: going back there is 
 downloads anyway. Other Linux installs keep the newest older one, to go back to by hand. Never
 `current`, the running executable's folder, or a newer version (an update being staged).
 
-A Cloud machine keeps the release's `zeron-engine` (78 MB). From 2026-11-07 to 2026-11-15 the
-installer, the updater and the tidy left it out, when the unit's `zeron headless` linked the engine;
-since 0.3.0 the release's `zeron` is the zgx app, whose `zeron headless` runs that `zeron-engine`, so
+A Cloud machine keeps the release's `cielon-engine` (78 MB). From 2026-11-07 to 2026-11-15 the
+installer, the updater and the tidy left it out, when the unit's `cielon headless` linked the engine;
+since 0.3.0 the release's `cielon` is the zgx app, whose `cielon headless` runs that `cielon-engine`, so
 a machine without it exited at once and never enrolled. The installer keeps it now, and a repair
 (`~/.zeron/repair-engine`, the unit's `ExecStartPre=-`, set up by the installer and every wake) puts
 it back before each start if an older updater left it out (edge/src/cloud/install-script.ts).
 
 A longer wake reads as updating: the engine says so (`POST /runner/wake-stage`), `CloudSession.stage`
 is `updating` while it lasts (a stage nobody clears stops showing after 10 minutes), the desktop's
-waiting word follows it, and the answer's setup steps include "Updated Zeron to X".
+waiting word follows it, and the answer's setup steps include "Updated Cielon to X".
 
 ### Waking
 
@@ -534,7 +534,7 @@ Boat is one implementation of a provider-neutral `SandboxProvider` interface
 (normalized state), stop, resume, delete, extend TTL, exec, usage, list. Only
 `edge/src/cloud/providers/boat.ts` knows Boat's API; `SANDBOX_PROVIDER` selects the
 implementation. Everything above it (workflows, the CloudAccount DO, metering) and everything
-inside the sandbox (a POSIX install script, a systemd unit, a `zeron headless` runner configured
+inside the sandbox (a POSIX install script, a systemd unit, a `cielon headless` runner configured
 purely by `ZERON_*` env) is provider-neutral. Sandbox references are stored as
 `{provider, sandboxId}`, so a user can hold sandboxes on two providers during a migration and
 billing stays exact.
@@ -548,7 +548,7 @@ GitHub, so only unpushed work in an old session's machine is tied to the old pro
 
 ### Metering
 
-Cloud machine time is billed to Zeron by Boat and will be charged on to users, so every
+Cloud machine time is billed to Cielon by Boat and will be charged on to users, so every
 second is attributed to a user and reconciled against Boat's own meter rather than estimated
 from our lifecycle events.
 
@@ -565,7 +565,7 @@ from our lifecycle events.
   sandbox is deleted. Reconciliation failures never block lifecycle actions.
 - A `CloudIndex` DO lists every Cloud user so an hourly cron can reconcile all of them, and a
   daily scan of Boat's sandbox list reports **orphans** (sandboxes no user owns, usually a
-  crashed provision) — those are Zeron's cost, not a user's.
+  crashed provision) — those are Cielon's cost, not a user's.
 - Rows are per **UTC day** and sandbox (a month is the sum of its days), so users see credits
   per day: Settings → Cloud → Usage, a range (last 7/30/90 days, this or last month) and a bar
   per day (`GET /cloud/{orgId}/usage?from&to`). Operators bill from
@@ -682,7 +682,7 @@ card is how to prefer it.
 
 **Claude subscriptions.** Anthropic's published Claude Code terms restrict third parties from
 storing or intermediating Claude.ai credentials "unless we've mutually agreed otherwise".
-Zeron holds Claude logins in the vault under its arrangement with Anthropic for running
+Cielon holds Claude logins in the vault under its arrangement with Anthropic for running
 Claude Code on users' Cloud devices (confirmed by Wing, 2026-10-01; keep the written
 confirmation on file next to this doc). Claude grants are delivered only to the user's own
 Cloud machines: to the unmodified Claude Code CLI, and — by Wing's decision of 2026-11-18 — to
@@ -857,7 +857,7 @@ Kill switches: per device (revoke), per user (`POST /vault/{orgId}/disable`), an
 ### Daily canary
 
 A cron trigger (`0 6 * * *`) refreshes one canary credential per refreshable provider (codex,
-claude, github — the connections of the dedicated Zeron account named by `CANARY_USER_ID`) and
+claude, github — the connections of the dedicated Cielon account named by `CANARY_USER_ID`) and
 checks the GitHub App's own credentials, records `{provider, ok, status, at}` in a `canary` table and logs a
 structured `vault.canary` line (Workers observability alert on `ok=false`). A provider whose
 refresh contract changes is caught within a day, before users' grants start failing.
@@ -1020,7 +1020,7 @@ provider for orphan sandboxes (logged as `{"event":"cloud.orphan", provider, san
 
 1. **Localhost IPC (P1, local-process vector).** The engine's IPC port accepted any local
    process. It now requires a per-install bearer (`{data_dir}/ipc-token`, 0600, rotated on each
-   engine start) on the WebSocket handshake. Viewports, the CLI and `zeron mcp` read it at
+   engine start) on the WebSocket handshake. Viewports, the CLI and `cielon mcp` read it at
    dial time; the engine passes the file's path (`ZERON_IPC_TOKEN_FILE`, never the token —
    Claude gets MCP env on its argv) to the MCP servers it injects. See `docs/mcp.md`.
 2. **Claude injected-token expiry probe.** The Cloud engine writes vault-granted Claude access

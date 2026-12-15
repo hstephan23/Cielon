@@ -53,7 +53,7 @@ const formatPublicDate = (ms: number): string => {
   }
 };
 
-const ZERON_MARK_SVG = `<svg width="20" height="12" viewBox="0 0 49 29" fill="currentColor" aria-hidden="true" style="display:block;flex:none"><rect x="0" y="0" width="9" height="9" rx="2.7"/><rect x="10" y="0" width="9" height="9" rx="2.7"/><rect x="20" y="0" width="9" height="9" rx="2.7"/><rect x="40" y="0" width="9" height="9" rx="2.7"/><rect x="0" y="10" width="9" height="9" rx="2.7"/><rect x="10" y="10" width="9" height="9" rx="2.7"/><rect x="30" y="10" width="9" height="9" rx="2.7"/><rect x="40" y="10" width="9" height="9" rx="2.7"/><rect x="0" y="20" width="9" height="9" rx="2.7"/><rect x="20" y="20" width="9" height="9" rx="2.7"/><rect x="30" y="20" width="9" height="9" rx="2.7"/><rect x="40" y="20" width="9" height="9" rx="2.7"/></svg>`;
+const ZERON_MARK_SVG = `<svg width="16" height="16" viewBox="0 0 780 780" fill="currentColor" aria-hidden="true" style="display:block;flex:none"><path d="M712.74,292.00 C690.84,212.77 643.13,144.67 578.34,100.15 C513.56,55.64 436.03,37.68 359.94,49.58 C283.85,61.48 214.29,102.43 163.99,164.94 C113.68,227.45 86.00,307.34 86.00,390.00 C86.00,472.66 113.68,552.55 163.99,615.06 C214.29,677.57 283.85,718.52 359.94,730.42 C436.03,742.32 513.56,724.36 578.34,679.85 C643.13,635.33 690.84,567.23 712.74,488.00 L563.87,488.00 C544.67,527.73 514.34,559.09 477.68,577.13 C441.01,595.17 400.09,598.86 361.37,587.63 C322.65,576.40 288.33,550.88 263.81,515.10 C239.30,479.31 226.00,435.30 226.00,390.00 C226.00,344.70 239.30,300.69 263.81,264.90 C288.33,229.12 322.65,203.60 361.37,192.37 C400.09,181.14 441.01,184.83 477.68,202.87 C514.34,220.91 544.67,252.27 563.87,292.00 Z"/></svg>`;
 
 const SHELL_SECURITY_HEADERS: Record<string, string> = {
   "content-type": "text/html; charset=utf-8",
@@ -70,7 +70,7 @@ const renderNotFoundHtml = (): string => `<!doctype html>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="robots" content="noindex,nofollow">
-  <title>Page not found · Zeron</title>
+  <title>Page not found · Cielon</title>
   <style>
     :root { color-scheme: dark; }
     * { box-sizing: border-box; }
@@ -84,7 +84,7 @@ const renderNotFoundHtml = (): string => `<!doctype html>
 </head>
 <body>
   <div class="card">
-    <a class="brand" href="https://zeron.sh" rel="noopener noreferrer">${ZERON_MARK_SVG}<span>Zeron</span></a>
+    <a class="brand" href="https://zeron.sh" rel="noopener noreferrer">${ZERON_MARK_SVG}<span>Cielon</span></a>
     <h1>Page not found</h1>
     <p>This link may have expired, moved, or is no longer publicly shared.</p>
   </div>
@@ -106,7 +106,7 @@ const renderPublicViewerHtml = (page: PublicPageRow): string => {
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="robots" content="noindex,nofollow">
-  <title>${safeTitle} · Zeron</title>
+  <title>${safeTitle} · Cielon</title>
   <meta name="description" content="${safeDesc}">
   <meta property="og:type" content="article">
   <meta property="og:title" content="${safeTitle}">
@@ -173,7 +173,7 @@ const renderPublicViewerHtml = (page: PublicPageRow): string => {
   <div class="shell" id="shell">
     <header class="bar">
       <div class="bar-left">
-        <a class="brand" href="https://zeron.sh" rel="noopener noreferrer" aria-label="Zeron">${ZERON_MARK_SVG}<span>Zeron</span></a>
+        <a class="brand" href="https://zeron.sh" rel="noopener noreferrer" aria-label="Cielon">${ZERON_MARK_SVG}<span>Cielon</span></a>
         <span class="sep" aria-hidden="true"></span>
         <span class="title">${safeTitle}</span>
       </div>

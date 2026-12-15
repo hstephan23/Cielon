@@ -326,7 +326,7 @@ impl Commands {
 
     fn get(&self, id: &str) -> Result<Arc<Background>, String> {
         lock(&self.inner.background).get(id).cloned().ok_or_else(|| {
-            format!("No command {id} on this device (it may have ended over an hour ago, or Zeron restarted there)")
+            format!("No command {id} on this device (it may have ended over an hour ago, or Cielon restarted there)")
         })
     }
 

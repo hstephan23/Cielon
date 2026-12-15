@@ -11,7 +11,7 @@
 
 export const PAGES_KIT_VERSION = "v1";
 
-export const ZERON_PAGE_CSS = `/* Zeron Pages Kit v1 — Editorial Design System */
+export const ZERON_PAGE_CSS = `/* Cielon Pages Kit v1 — Editorial Design System */
 :root {
   --bg: #09090b;
   --surface: #111114;
@@ -809,7 +809,7 @@ details.agent-context .agent-context-body {
 }
 `;
 
-export const ZERON_PAGE_JS = `/* Zeron Pages Kit v1 — Lightweight Runtime */
+export const ZERON_PAGE_JS = `/* Cielon Pages Kit v1 — Lightweight Runtime */
 (() => {
   const root = document.documentElement;
   const savedTheme = (() => {
@@ -941,14 +941,14 @@ export const ZERON_PAGE_BASE_HTML = `<!doctype html>
 </html>
 `;
 
-export const ZERON_PAGE_GUIDE_MD = `# Zeron Pages — Authoring & Design Guide
+export const ZERON_PAGE_GUIDE_MD = `# Cielon Pages — Authoring & Design Guide
 
-Zeron Pages are self-contained HTML artifacts published through the Zeron Admin MCP (\`publish_page\`) and viewed inside \`admin.zeron.sh/pages/<slug>\` — or shared publicly on \`pages.zeron.sh/<slug>\` when visibility is switched to \`public\`.
+Cielon Pages are self-contained HTML artifacts published through the Cielon Admin MCP (\`publish_page\`) and viewed inside \`admin.zeron.sh/pages/<slug>\` — or shared publicly on \`pages.zeron.sh/<slug>\` when visibility is switched to \`public\`.
 
 ## Workflow
 1. Call \`get_pages_guide\` once per session (you have it now).
 2. If embedding screenshots, diagrams, or videos, upload them first with \`upload_page_asset\` — it returns a \`https://pages.zeron.sh/a/<assetId>\` URL that inherits the referencing page's visibility (private on \`admin.zeron.sh\` and publicly served on \`pages.zeron.sh\` only while referenced by an active public page).
-3. Build a clean, editorial HTML document using the hosted Zeron Pages Kit:
+3. Build a clean, editorial HTML document using the hosted Cielon Pages Kit:
    - CSS: \`https://pages.zeron.sh/kit/v1/zeron-page.css\`
    - JS: \`https://pages.zeron.sh/kit/v1/zeron-page.js\`
 4. Call \`publish_page\` with \`title\`, \`html\`, optional \`slug\`, \`description\`, \`note\` (revision changelog), and \`visibility\` (defaults to \`"private"\`).
@@ -957,7 +957,7 @@ Zeron Pages are self-contained HTML artifacts published through the Zeron Admin 
 ## Visual Craft & Anti-Slop Rules
 - **Editorial restraint**: monochrome neutral surfaces (\`--bg\`, \`--surface\`, \`--surface-2\`), hairline \`1px\` borders, zero dark-mode drop shadows, and a single subtle accent (\`--accent\`).
 - **Lead with the verdict**: open directly with a crisp \`<h1>\`, a 1–2 sentence \`.lede\`, and a \`.verdict\` callout before diving into supporting evidence.
-- **No duplicate chrome or branding hairlines**: **never** add a \`"Zeron Admin"\` or \`"Zeron"\` eyebrow/kicker/top-bar hairline, and **never** add an in-page light/dark mode toggle button. Both the admin and public viewer headers already provide shell chrome and a light/dark mode switch that automatically syncs \`html[data-theme="dark" | "light"]\` into your page.
+- **No duplicate chrome or branding hairlines**: **never** add a \`"Cielon Admin"\` or \`"Cielon"\` eyebrow/kicker/top-bar hairline, and **never** add an in-page light/dark mode toggle button. Both the admin and public viewer headers already provide shell chrome and a light/dark mode switch that automatically syncs \`html[data-theme="dark" | "light"]\` into your page.
 - **Typography**: Inter variable font (\`opsz,wght@14..32,300..650\`) + JetBrains Mono. Never put \`tabular-nums\` on \`body\` — keep it on \`.tabular\`, tables, stats, and dates.
 - **Structure**: use \`.layout.has-ticks\` + \`<nav class="tick-nav">\` + \`<section id="..." data-nav="...">\` for automatic precision scroll-spy navigation.
 - **Primitives included in \`zeron-page.css\`**: \`.hero\`, \`.eyebrow\`, \`.lede\`, \`.meta\`, \`.verdict\` (\`.ok\`/\`.warn\`/\`.bad\`), \`.stats\`/\`.stat\`, \`.delta\` (\`.up\`/\`.down\`/\`.warn\`), \`.figure-out\`, \`.compare\`/\`.compare-card\`, \`.table-wrap\`, \`.bars\`/\`.bar-row\`, \`.flow\`/\`.flow-step\`, \`.diff\`/\`.diff-line\`, \`.checks\`, \`.aside\`, \`.quote\`, and \`details.agent-context\`.

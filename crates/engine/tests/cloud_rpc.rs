@@ -916,7 +916,7 @@ async fn cloud_agent_settings_are_the_accounts_and_answered_here() {
             (set.err().map(|e| e.to_string()), got.is_ok())
         })
         .await;
-        assert!(set.is_some_and(|e| e.contains("Zeron's own window")), "{caller:?}");
+        assert!(set.is_some_and(|e| e.contains("Cielon's own window")), "{caller:?}");
         assert!(got, "{caller:?}");
     }
     assert_eq!(core.workspace.cloud_agent_choices(HarnessId::Codex).zeron_mcp_only, Some(true));
@@ -1018,7 +1018,7 @@ async fn provider_switch_is_refused_for_a_host_that_cannot_switch() {
         .await
         .unwrap_err()
         .to_string();
-    assert!(refused.contains("newer Zeron"), "{refused}");
+    assert!(refused.contains("newer Cielon"), "{refused}");
     switch("old-host-chat", "claude-code").await.unwrap();
     switch("own-chat", "codex").await.unwrap();
     core.shutdown().await;

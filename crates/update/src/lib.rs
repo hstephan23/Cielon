@@ -112,7 +112,7 @@ fn require_mac_app_update_platform() -> anyhow::Result<()> {
 
 pub fn headless_artifact(version: &str) -> String {
     let (os, arch) = platform_key();
-    format!("zeron-{version}-{os}-{arch}.tar.gz")
+    format!("cielon-{version}-{os}-{arch}.tar.gz")
 }
 
 pub fn managed_dir(version: &str) -> String {
@@ -124,7 +124,7 @@ pub fn managed_dir(version: &str) -> String {
 
 pub fn mac_app_artifact(version: &str) -> String {
     let (_, arch) = platform_key();
-    format!("zeron-{version}-macos-{arch}-app.tar.gz")
+    format!("cielon-{version}-macos-{arch}-app.tar.gz")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -242,7 +242,7 @@ fn offer_given(
         && !channel::macos_at_least(system, minimum)
     {
         return Offer::Held(format!(
-            "Zeron {latest} needs macOS {minimum} or later. This Mac has macOS {system}."
+            "Cielon {latest} needs macOS {minimum} or later. This Mac has macOS {system}."
         ));
     }
     if !leaving_beta {
@@ -253,7 +253,7 @@ fn offer_given(
         && version_newer(engine, target_engine)
     {
         return Offer::Held(format!(
-            "This beta's engine ({engine}) is newer than Zeron {latest}'s. You'll move to Stable once it catches up."
+            "This beta's engine ({engine}) is newer than Cielon {latest}'s. You'll move to Stable once it catches up."
         ));
     }
     if version_newer(latest, running) {
@@ -453,12 +453,12 @@ impl std::fmt::Display for UpdateBlocker {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Translocated | Self::DiskImage => f.write_str(
-                "Zeron is running from a temporary, read-only location. Move Zeron to your \
+                "Cielon is running from a temporary, read-only location. Move Cielon to your \
                  Applications folder and reopen it to turn on updates.",
             ),
             Self::NotWritable(dir) => write!(
                 f,
-                "Zeron doesn't have permission to replace itself in {}.",
+                "Cielon doesn't have permission to replace itself in {}.",
                 dir.display()
             ),
         }
@@ -548,7 +548,7 @@ impl InstallKind {
                     .context("staged install has no version directory")?;
                 apply_headless(app_root, dir.strip_prefix("beta-").unwrap_or(dir))?;
                 if relaunch {
-                    let binary = app_root.join("current").join("zeron");
+                    let binary = app_root.join("current").join("cielon");
                     relaunch_after_exit(&binary, Path::new(""));
                 }
                 Ok(())
@@ -644,14 +644,14 @@ impl UpdateAbility {
         match kind {
             InstallKind::Managed { .. } if os != "linux" => Self::refused(
                 InstallMethod::Unmanaged,
-                "Zeron on a Mac updates through the Zeron app. Install the app on this Mac.",
+                "Cielon on a Mac updates through the Cielon app. Install the app on this Mac.",
                 None,
             ),
             InstallKind::Managed { .. } if !supervised => Self::refused(
                 InstallMethod::StartedByHand,
-                "Zeron was started by hand on this device, so nothing would start it again \
+                "Cielon was started by hand on this device, so nothing would start it again \
                  after an update. Update it on the device, then start it again.",
-                Some("zeron update"),
+                Some("cielon update"),
             ),
             InstallKind::Managed { .. } => {
                 let install = if systemd {
@@ -671,22 +671,22 @@ impl UpdateAbility {
             }
             InstallKind::MacApp { .. } => Self::desktop(
                 InstallMethod::MacApp,
-                "This Zeron wasn't started by the app, so nothing would bring it back after an \
-                 update. Update it from the Zeron app on that Mac.",
+                "This Cielon wasn't started by the app, so nothing would bring it back after an \
+                 update. Update it from the Cielon app on that Mac.",
                 supervised,
                 blocker,
             ),
             #[cfg(windows)]
             InstallKind::WindowsPortable { .. } => Self::desktop(
                 InstallMethod::WindowsApp,
-                "This Zeron wasn't started by the app, so nothing would bring it back after an \
-                 update. Update it from the Zeron app on that PC.",
+                "This Cielon wasn't started by the app, so nothing would bring it back after an \
+                 update. Update it from the Cielon app on that PC.",
                 supervised,
                 blocker,
             ),
             InstallKind::Unmanaged => Self::refused(
                 InstallMethod::Unmanaged,
-                "This copy of Zeron wasn't installed by the installer, so it can't replace itself.",
+                "This copy of Cielon wasn't installed by the installer, so it can't replace itself.",
                 (os == "linux").then_some(LINUX_INSTALL_COMMAND),
             ),
         }
@@ -1518,7 +1518,7 @@ pub fn verify_windows_version_files(
         }
     }
     let engine_dir = files.join("engine");
-    let engine_exe = engine_dir.join("zeron.exe");
+    let engine_exe = engine_dir.join("cielon.exe");
     check_real_dir_typed(files)?;
     check_real_dir_typed(&engine_dir)?;
     check_real_file_typed(&engine_exe)?;
@@ -1746,7 +1746,7 @@ pub fn validate_windows_apply_stage(
         Some("single-exe") => {
             anyhow::ensure!(
                 !is_zgx_install && std::fs::symlink_metadata(&package_dir).is_err(),
-                "a single-executable update cannot replace a packaged Zeron installation"
+                "a single-executable update cannot replace a packaged Cielon installation"
             );
             WindowsStageKind::SingleExe
         }
@@ -1766,7 +1766,7 @@ pub fn validate_windows_apply_stage(
         Some("legacy-packaged") => {
             anyhow::ensure!(
                 allow_pre_zgx && std::fs::symlink_metadata(&package_beta).is_err(),
-                "staged legacy package is not valid for Zeron {version}"
+                "staged legacy package is not valid for Cielon {version}"
             );
             WindowsStageKind::LegacyPackaged
         }
@@ -2078,8 +2078,8 @@ async fn verify_staged_binary(binary: &Path, version: &str) -> anyhow::Result<()
     .with_context(|| format!("running {} --version", binary.display()))?;
     let reported = String::from_utf8_lossy(&output.stdout).trim().to_owned();
     anyhow::ensure!(
-        output.status.success() && reported == format!("zeron {version}"),
-        "staged binary reported {reported:?} (exit {}), expected \"zeron {version}\"",
+        output.status.success() && reported == format!("cielon {version}"),
+        "staged binary reported {reported:?} (exit {}), expected \"cielon {version}\"",
         output.status
     );
     Ok(())
@@ -2106,7 +2106,7 @@ async fn stage_headless_on(
         "invalid release version {version:?}"
     );
     let dest = app_root.join(managed_dir(version));
-    if dest.join("zeron").exists() {
+    if dest.join("cielon").exists() {
         return Ok(dest);
     }
     let file = headless_artifact(version);
@@ -2128,16 +2128,16 @@ async fn stage_headless_on(
                 "--strip-components=1",
             ],
         )?;
-        if !unpacked.join("zeron").is_file() {
-            bail!("tarball {file} did not contain a zeron binary");
+        if !unpacked.join("cielon").is_file() {
+            bail!("tarball {file} did not contain a cielon binary");
         }
-        verify_staged_binary(&unpacked.join("zeron"), version).await?;
+        verify_staged_binary(&unpacked.join("cielon"), version).await?;
         if cloud {
             strip_cloud_unused(&unpacked);
         }
         match std::fs::rename(&unpacked, &dest) {
             Ok(()) => {}
-            Err(_) if dest.join("zeron").exists() => {}
+            Err(_) if dest.join("cielon").exists() => {}
             Err(err) => {
                 return Err(err).with_context(|| format!("moving {} into place", dest.display()));
             }
@@ -2165,11 +2165,11 @@ pub fn apply_headless(app_root: &Path, version: &str) -> anyhow::Result<()> {
             })?
             .ok_or_else(|| {
                 anyhow::anyhow!(
-                    "another Zeron installation is in progress ({}); retry shortly",
+                    "another Cielon installation is in progress ({}); retry shortly",
                     install_lock_path(app_root).display()
                 )
             })?;
-        if !target.join("zeron").exists() {
+        if !target.join("cielon").exists() {
             bail!("{} is not a staged install", target.display());
         }
         let tmp = app_root.join(format!(".current-{}", std::process::id()));
@@ -2297,7 +2297,7 @@ pub fn prune_installed_versions(
     } else {
         app_root.join(&current_target)
     };
-    if !current_dir.join("zeron").is_file() {
+    if !current_dir.join("cielon").is_file() {
         return Vec::new();
     }
     let Some(current) = current_target
@@ -2592,8 +2592,8 @@ pub async fn stage_mac_app(
     );
     let updates = data_dir.join("updates");
     let dir = updates.join(version);
-    let staged = dir.join("Zeron.app");
-    let staged_binary = staged.join("Contents/MacOS/zeron");
+    let staged = dir.join("Cielon.app");
+    let staged_binary = staged.join("Contents/MacOS/cielon");
     if staged_binary.exists() && verify_staged_binary(&staged_binary, version).await.is_ok() {
         return Ok(staged);
     }
@@ -2614,13 +2614,13 @@ pub async fn stage_mac_app(
             &unpack.to_string_lossy(),
         ],
     )
-    .map(|()| unpack.join("Zeron.app"));
+    .map(|()| unpack.join("Cielon.app"));
     std::fs::remove_file(&tarball).ok();
     let unpacked = unpacked?;
-    let unpacked_binary = unpacked.join("Contents/MacOS/zeron");
+    let unpacked_binary = unpacked.join("Contents/MacOS/cielon");
     if !unpacked_binary.exists() {
         let _ = std::fs::remove_dir_all(&dir);
-        bail!("app tarball {file} did not contain Zeron.app");
+        bail!("app tarball {file} did not contain Cielon.app");
     }
     if let Err(err) = verify_staged_binary(&unpacked_binary, version).await {
         let _ = std::fs::remove_dir_all(&dir);
@@ -3309,7 +3309,7 @@ impl Updater {
                 transaction::fail_request(
                     &data_dir,
                     &requested.id,
-                    "Zeron couldn't restart to install the update, so nothing changed.".into(),
+                    "Cielon couldn't restart to install the update, so nothing changed.".into(),
                 );
                 self.refresh_update_report();
             }
@@ -3396,7 +3396,7 @@ impl Updater {
                     transaction::fail_request(
                         data_dir,
                         id,
-                        "Zeron couldn't restart to install the update, so nothing changed.".into(),
+                        "Cielon couldn't restart to install the update, so nothing changed.".into(),
                     );
                     updater.refresh_update_report();
                 }
@@ -3648,7 +3648,7 @@ pub async fn prepare_install(
     app_root: &Path,
     data_dir: &Path,
 ) -> anyhow::Result<()> {
-    let download = if app_root.join(&manifest.version).join("zeron").exists() {
+    let download = if app_root.join(&manifest.version).join("cielon").exists() {
         0
     } else {
         artifact_size(edge_url, manifest, &headless_artifact(&manifest.version))
@@ -3947,7 +3947,7 @@ mod tests {
         let (base, server) = serve_forever(good.clone()).await;
         install_release_within(&base, &manifest(&good), &app_root, &data, limit).await.unwrap();
         server.abort();
-        assert!(app_root.join("9.9.9").join("zeron").is_file());
+        assert!(app_root.join("9.9.9").join("cielon").is_file());
     }
 
     #[tokio::test]
@@ -4039,7 +4039,7 @@ mod tests {
         let by_hand = UpdateAbility::decide(&managed(), "linux", false, false, None);
         assert_eq!(by_hand.install, InstallMethod::StartedByHand);
         assert!(!by_hand.can_apply_remotely);
-        assert_eq!(by_hand.manual_command.as_deref(), Some("zeron update"));
+        assert_eq!(by_hand.manual_command.as_deref(), Some("cielon update"));
 
         let read_only = UpdateAbility::decide(
             &managed(),
@@ -4117,7 +4117,7 @@ mod tests {
         let value = serde_json::to_value(&status).unwrap();
         assert_eq!(value["install"], "startedByHand");
         assert_eq!(value["canApplyRemotely"], false);
-        assert_eq!(value["manualCommand"], "zeron update");
+        assert_eq!(value["manualCommand"], "cielon update");
         assert!(value["cannotApplyReason"].is_string());
     }
 
@@ -4361,10 +4361,10 @@ mod tests {
     #[test]
     fn artifact_names_match_packaging() {
         let (os, arch) = platform_key();
-        assert!(headless_artifact("0.2.0").starts_with("zeron-0.2.0-"));
+        assert!(headless_artifact("0.2.0").starts_with("cielon-0.2.0-"));
         assert_eq!(
             headless_artifact("0.2.0"),
-            format!("zeron-0.2.0-{os}-{arch}.tar.gz")
+            format!("cielon-0.2.0-{os}-{arch}.tar.gz")
         );
         assert!(mac_app_artifact("0.2.0").ends_with("-app.tar.gz"));
     }
@@ -4454,7 +4454,7 @@ mod tests {
         let app_root = tmp.path().join("app");
         for ver in ["0.1.0", "0.1.1"] {
             std::fs::create_dir_all(app_root.join(ver)).unwrap();
-            std::fs::write(app_root.join(ver).join("zeron"), ver).unwrap();
+            std::fs::write(app_root.join(ver).join("cielon"), ver).unwrap();
         }
         apply_headless(&app_root, "0.1.0").unwrap();
         assert_eq!(
@@ -4473,7 +4473,7 @@ mod tests {
     fn versions_installed(app_root: &Path, versions: &[&str]) {
         for ver in versions {
             std::fs::create_dir_all(app_root.join(ver)).unwrap();
-            std::fs::write(app_root.join(ver).join("zeron"), ver).unwrap();
+            std::fs::write(app_root.join(ver).join("cielon"), ver).unwrap();
         }
     }
 
@@ -4567,7 +4567,7 @@ mod tests {
 
         for ver in ["0.2.10", "0.2.11"] {
             assert!(app_root.join(ver).join("zeron-engine").exists(), "{ver}");
-            assert!(app_root.join(ver).join("zeron").exists(), "{ver}");
+            assert!(app_root.join(ver).join("cielon").exists(), "{ver}");
         }
         assert!(app_root.join("notes").join("zeron-engine").exists());
     }
@@ -4600,7 +4600,7 @@ mod tests {
         let legacy_mid = app_root.join("0.2.11");
         for dir in [&gen_old, &gen_prev_same, &gen_cur, &legacy_mid] {
             std::fs::create_dir_all(dir).unwrap();
-            std::fs::write(dir.join("zeron"), "").unwrap();
+            std::fs::write(dir.join("cielon"), "").unwrap();
         }
         std::os::unix::fs::symlink(&gen_cur, app_root.join("current")).unwrap();
         assert_eq!(
@@ -4617,7 +4617,7 @@ mod tests {
         assert!(!gen_old.parent().unwrap().exists());
         assert!(!gen_prev_same.parent().unwrap().exists());
         assert!(legacy_mid.exists(), "newest older version must be kept");
-        assert!(gen_cur.join("zeron").is_file(), "active generation must stay");
+        assert!(gen_cur.join("cielon").is_file(), "active generation must stay");
     }
 
     #[cfg(unix)]
@@ -4629,7 +4629,7 @@ mod tests {
         let gen_new = app_root.join(".releases/0.2.12.gen-bbbbbb/0.2.12");
         for dir in [&gen_old, &gen_new] {
             std::fs::create_dir_all(dir).unwrap();
-            std::fs::write(dir.join("zeron"), "").unwrap();
+            std::fs::write(dir.join("cielon"), "").unwrap();
         }
         std::os::unix::fs::symlink(&gen_old, app_root.join("current")).unwrap();
 
@@ -4639,7 +4639,7 @@ mod tests {
             "pruner must defer while an installer holds .install.lock"
         );
         assert!(
-            gen_new.join("zeron").is_file(),
+            gen_new.join("cielon").is_file(),
             "in-progress installer generation must remain untouched under lock"
         );
         drop(held);
@@ -4647,7 +4647,7 @@ mod tests {
         let removed = prune_installed_versions(&app_root, 0, None);
         assert_eq!(removed, ["0.2.12"]);
         assert!(!gen_new.parent().unwrap().exists());
-        assert!(gen_old.join("zeron").is_file());
+        assert!(gen_old.join("cielon").is_file());
     }
 
     #[cfg(unix)]
@@ -4689,7 +4689,7 @@ mod tests {
         let beta3_dup = app_root.join(".releases/beta-0.3.24-beta.3.gen-dddddd/beta-0.3.24-beta.3");
         for dir in [&beta1, &beta2, &beta3, &beta3_dup] {
             std::fs::create_dir_all(dir).unwrap();
-            std::fs::write(dir.join("zeron"), "").unwrap();
+            std::fs::write(dir.join("cielon"), "").unwrap();
         }
         std::os::unix::fs::symlink(&beta3, app_root.join("current")).unwrap();
 
@@ -4698,21 +4698,21 @@ mod tests {
         assert!(removed_beta.contains(&"beta-0.3.24-beta.3".to_owned()), "{removed_beta:?}");
         assert!(!beta1.parent().unwrap().exists());
         assert!(!beta3_dup.parent().unwrap().exists());
-        assert!(beta2.join("zeron").is_file(), "newest older beta must be kept");
-        assert!(beta3.join("zeron").is_file(), "active beta generation must stay");
+        assert!(beta2.join("cielon").is_file(), "newest older beta must be kept");
+        assert!(beta3.join("cielon").is_file(), "active beta generation must stay");
 
         // Switching current to a stable release reclaims older beta generations too.
         let stable = app_root.join(".releases/0.3.25.gen-eeeeee/0.3.25");
         std::fs::create_dir_all(&stable).unwrap();
-        std::fs::write(stable.join("zeron"), "").unwrap();
+        std::fs::write(stable.join("cielon"), "").unwrap();
         std::fs::remove_file(app_root.join("current")).unwrap();
         std::os::unix::fs::symlink(&stable, app_root.join("current")).unwrap();
 
         let removed_after_stable = prune_installed_versions(&app_root, 1, None);
         assert_eq!(removed_after_stable, ["beta-0.3.24-beta.2"]);
         assert!(!beta2.parent().unwrap().exists());
-        assert!(beta3.join("zeron").is_file(), "most recent prior beta kept as older_kept=1");
-        assert!(stable.join("zeron").is_file(), "active stable generation must stay");
+        assert!(beta3.join("cielon").is_file(), "most recent prior beta kept as older_kept=1");
+        assert!(stable.join("cielon").is_file(), "active stable generation must stay");
     }
 
     #[cfg(target_os = "linux")]
@@ -4860,7 +4860,7 @@ mod tests {
         let app_root = root.path().join("app");
         for dir in ["beta-0.2.137-beta.1", "0.2.136"] {
             std::fs::create_dir_all(app_root.join(dir)).unwrap();
-            std::fs::write(app_root.join(dir).join("zeron"), "").unwrap();
+            std::fs::write(app_root.join(dir).join("cielon"), "").unwrap();
         }
         let managed = InstallKind::Managed { app_root: app_root.clone() };
         apply_headless(&app_root, "0.2.137-beta.1").unwrap();
@@ -4870,7 +4870,7 @@ mod tests {
 
         let prerelease_gen = app_root.join(".releases/0.2.137-beta.1.gen-aaaaaa/0.2.137-beta.1");
         std::fs::create_dir_all(&prerelease_gen).unwrap();
-        std::fs::write(prerelease_gen.join("zeron"), "").unwrap();
+        std::fs::write(prerelease_gen.join("cielon"), "").unwrap();
         std::fs::remove_file(app_root.join("current")).unwrap();
         std::os::unix::fs::symlink(&prerelease_gen, app_root.join("current")).unwrap();
         assert_eq!(installed_version(&managed).as_deref(), Some("0.2.137-beta.1"));
@@ -4995,7 +4995,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let app_root = tmp.path().join("app");
         std::fs::create_dir_all(app_root.join("0.4.0")).unwrap();
-        std::fs::write(app_root.join("0.4.0").join("zeron"), "").unwrap();
+        std::fs::write(app_root.join("0.4.0").join("cielon"), "").unwrap();
         let managed = InstallKind::Managed {
             app_root: app_root.clone(),
         };
@@ -5098,8 +5098,8 @@ mod tests {
         use std::os::unix::fs::PermissionsExt as _;
         let root = dir.join("zeron-pkg");
         std::fs::create_dir_all(&root).unwrap();
-        let binary = root.join("zeron");
-        std::fs::write(&binary, format!("#!/bin/sh\necho \"zeron {reported}\"\n")).unwrap();
+        let binary = root.join("cielon");
+        std::fs::write(&binary, format!("#!/bin/sh\necho \"cielon {reported}\"\n")).unwrap();
         std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
         let tarball = dir.join("pkg.tar.gz");
         run(
@@ -5141,7 +5141,7 @@ mod tests {
             .unwrap_err();
         server.abort();
         assert!(
-            format!("{error:#}").contains("expected \"zeron 9.9.9\""),
+            format!("{error:#}").contains("expected \"cielon 9.9.9\""),
             "unexpected error: {error:#}"
         );
         assert!(!app_root.join("9.9.9").exists());
@@ -5154,7 +5154,7 @@ mod tests {
             .unwrap();
         server.abort();
         assert_eq!(staged, app_root.join("9.9.9"));
-        assert!(staged.join("zeron").is_file());
+        assert!(staged.join("cielon").is_file());
     }
 
     #[cfg(unix)]
@@ -5182,7 +5182,7 @@ mod tests {
             let (base, server) = serve_forever(bytes.clone()).await;
             let staged = stage_headless_on(&base, &manifest, &app_root, cloud).await.unwrap();
             server.abort();
-            assert!(staged.join("zeron").is_file(), "cloud {cloud}");
+            assert!(staged.join("cielon").is_file(), "cloud {cloud}");
             assert_eq!(staged.join("zeron-engine").exists(), kept, "cloud {cloud}");
         }
     }
@@ -5215,7 +5215,7 @@ mod tests {
         std::fs::create_dir_all(pkg.join("engine")).unwrap();
         std::fs::create_dir_all(pkg.join("ui")).unwrap();
         std::fs::create_dir_all(pkg.join("plugins-builtin/git")).unwrap();
-        std::fs::write(pkg.join("engine/zeron.exe"), "engine").unwrap();
+        std::fs::write(pkg.join("engine/cielon.exe"), "engine").unwrap();
         // Only app.luau present (partial extraction missing intro.luau and consent scripts)
         std::fs::write(pkg.join("ui/app.luau"), "return {}").unwrap();
         std::fs::write(pkg.join("plugins-builtin/git/zeron-plugin.json"), r#"{"id":"git","entry":"init.luau"}"#).unwrap();
@@ -5298,9 +5298,9 @@ mod tests {
 
         // Zero-byte `engine/zeron.exe` is REJECTED even when `package-manifest.json`
         // and every UI + built-in plugin file match.
-        std::fs::write(pkg.join("engine/zeron.exe"), "").unwrap();
+        std::fs::write(pkg.join("engine/cielon.exe"), "").unwrap();
         assert!(!windows_version_files_complete(&pkg));
-        std::fs::write(pkg.join("engine/zeron.exe"), "engine").unwrap();
+        std::fs::write(pkg.join("engine/cielon.exe"), "engine").unwrap();
         assert!(windows_version_files_complete(&pkg));
 
         // Zero-byte required UI entry scripts (`app.luau`, `intro.luau`, etc.)
@@ -5343,12 +5343,12 @@ mod tests {
         // `engine/zeron.exe` is rejected while the matching binary passes.
         let mut with_engine_sha = valid_manifest.clone();
         with_engine_sha["engine_sha256"] =
-            serde_json::json!(sha256_real_file_hex(&pkg.join("engine/zeron.exe")).unwrap());
+            serde_json::json!(sha256_real_file_hex(&pkg.join("engine/cielon.exe")).unwrap());
         std::fs::write(pkg.join(PACKAGE_MANIFEST_FILE), with_engine_sha.to_string()).unwrap();
         assert!(windows_version_files_complete(&pkg));
-        std::fs::write(pkg.join("engine/zeron.exe"), "corrupt-engine").unwrap();
+        std::fs::write(pkg.join("engine/cielon.exe"), "corrupt-engine").unwrap();
         assert!(!windows_version_files_complete(&pkg));
-        std::fs::write(pkg.join("engine/zeron.exe"), "engine").unwrap();
+        std::fs::write(pkg.join("engine/cielon.exe"), "engine").unwrap();
         assert!(windows_version_files_complete(&pkg));
         std::fs::write(pkg.join(PACKAGE_MANIFEST_FILE), valid_manifest.to_string()).unwrap();
 
@@ -5404,7 +5404,7 @@ mod tests {
             assert!(windows_version_files_complete(&pkg));
             let real_engine = dir.path().join("real-engine");
             std::fs::create_dir_all(&real_engine).unwrap();
-            std::fs::write(real_engine.join("zeron.exe"), "").unwrap();
+            std::fs::write(real_engine.join("cielon.exe"), "").unwrap();
             std::fs::remove_dir_all(pkg.join("engine")).unwrap();
             std::os::unix::fs::symlink(&real_engine, pkg.join("engine")).unwrap();
             assert!(!windows_version_files_complete(&pkg));
@@ -5414,7 +5414,7 @@ mod tests {
             // complete version tree: startup/repair verification must reject it!
             std::fs::remove_file(pkg.join("engine")).unwrap();
             std::fs::create_dir_all(pkg.join("engine")).unwrap();
-            std::fs::write(pkg.join("engine/zeron.exe"), "engine").unwrap();
+            std::fs::write(pkg.join("engine/cielon.exe"), "engine").unwrap();
             assert!(windows_version_files_complete(&pkg));
             let external_beta = dir.path().join("external-beta");
             std::fs::rename(dir.path().join("beta"), &external_beta).unwrap();
@@ -5446,10 +5446,10 @@ mod tests {
         std::fs::write(decoy.join("zeron-update.json"), "{}").unwrap();
         std::fs::write(decoy_stage.join("version"), "0.3.24\n").unwrap();
 
-        let install_exe = install.join("zeron.exe");
-        let alias_exe = alias.join("zeron.exe");
-        let staged_exe = stage.join("zeron.exe");
-        let decoy_staged_alias = decoy_stage.join("zeron.exe");
+        let install_exe = install.join("cielon.exe");
+        let alias_exe = alias.join("cielon.exe");
+        let staged_exe = stage.join("cielon.exe");
+        let decoy_staged_alias = decoy_stage.join("cielon.exe");
         std::fs::write(&install_exe, "").unwrap();
         std::fs::write(&alias_exe, "").unwrap();
         std::fs::write(&staged_exe, "").unwrap();
@@ -5495,8 +5495,8 @@ mod tests {
         std::fs::write(evil.join("zeron-update.json"), "{}").unwrap();
         std::fs::write(stage.join("version"), "0.3.24\n").unwrap();
 
-        let staged_exe = stage.join("zeron.exe");
-        let installed_exe = install.join("zeron.exe");
+        let staged_exe = stage.join("cielon.exe");
+        let installed_exe = install.join("cielon.exe");
         std::fs::write(&staged_exe, "").unwrap();
         std::fs::write(&installed_exe, "").unwrap();
 
@@ -5664,7 +5664,7 @@ mod tests {
         // `0.3.22` (an older zgx release!), `0.3.23`, and `0.3.24`, and accepted
         // ONLY for strictly older pre-zgx stable releases (`< 0.3.0`, e.g. `0.2.139`).
         let unpacked = tempfile::tempdir().unwrap();
-        std::fs::write(unpacked.path().join("zeron.exe"), "").unwrap();
+        std::fs::write(unpacked.path().join("cielon.exe"), "").unwrap();
         assert!(!windows_unpacked_package_complete(unpacked.path(), "0.3.22", "0.3.23"));
         assert!(!windows_unpacked_package_complete(unpacked.path(), "0.3.23", "0.3.23"));
         assert!(!windows_unpacked_package_complete(unpacked.path(), "0.3.23", "0.3.23-beta.2"));
@@ -5675,7 +5675,7 @@ mod tests {
         // when candidate >= running (0.3.23 from 0.3.23-beta.2), accepted when older (0.3.23 from 0.3.24).
         let legacy_ver = unpacked.path().join("beta/0.3.24");
         std::fs::create_dir_all(legacy_ver.join("engine")).unwrap();
-        std::fs::write(legacy_ver.join("engine/zeron.exe"), "engine").unwrap();
+        std::fs::write(legacy_ver.join("engine/cielon.exe"), "engine").unwrap();
         std::fs::create_dir_all(legacy_ver.join("ui")).unwrap();
         for f in REQUIRED_UI_FILES {
             std::fs::write(legacy_ver.join("ui").join(f), "return {}").unwrap();
@@ -5702,12 +5702,12 @@ mod tests {
         assert!(windows_unpacked_package_complete(unpacked.path(), "0.3.24", "0.3.25"));
         // Zero-byte `engine/zeron.exe` must be rejected even when UI/built-ins
         // (and manifest, if present) are otherwise complete.
-        std::fs::write(legacy_ver.join("engine/zeron.exe"), "").unwrap();
+        std::fs::write(legacy_ver.join("engine/cielon.exe"), "").unwrap();
         assert!(
             !windows_version_files_complete_for_release_from(&legacy_ver, "0.3.24", "0.3.25", true),
             "zero-byte engine/zeron.exe must be rejected"
         );
-        std::fs::write(legacy_ver.join("engine/zeron.exe"), "engine").unwrap();
+        std::fs::write(legacy_ver.join("engine/cielon.exe"), "engine").unwrap();
     }
 
     #[test]
@@ -5772,12 +5772,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let stage = dir.path().join(".zeron-update-test");
         std::fs::create_dir_all(&stage).unwrap();
-        let staged_exe = stage.join("zeron.exe");
+        let staged_exe = stage.join("cielon.exe");
         std::fs::write(&staged_exe, "").unwrap();
 
         let write_complete_ver = |root: &Path, ver: &str| {
             std::fs::create_dir_all(root.join("engine")).unwrap();
-            std::fs::write(root.join("engine/zeron.exe"), "engine").unwrap();
+            std::fs::write(root.join("engine/cielon.exe"), "engine").unwrap();
             std::fs::create_dir_all(root.join("ui")).unwrap();
             for f in REQUIRED_UI_FILES {
                 std::fs::write(root.join("ui").join(f), "return {}").unwrap();

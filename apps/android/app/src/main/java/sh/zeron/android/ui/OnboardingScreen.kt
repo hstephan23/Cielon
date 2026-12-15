@@ -385,12 +385,12 @@ private fun AppearancePage(model: AppModel) {
 
 @Composable
 private fun SyncPage(model: AppModel) {
-    Heading("Sync your work", "Log in to keep your chats, projects and settings in step everywhere you use Zeron.")
+    Heading("Sync your work", "Log in to keep your chats, projects and settings in step everywhere you use Cielon.")
     InfoRows(
         listOf(
             Triple(ZIcons.Phone, "On every device", "Pick up a chat on your phone or another computer, right where you left it."),
             Triple(ZIcons.Laptop, "Run agents anywhere", "Start work on any of your machines from whichever one you're at."),
-            Triple(ZIcons.Cloud, "Zeron Cloud", "Hand chats to cloud machines that keep going while your computer sleeps."),
+            Triple(ZIcons.Cloud, "Cielon Cloud", "Hand chats to cloud machines that keep going while your computer sleeps."),
         ),
     )
     val email = model.credentials.profile.email
@@ -451,9 +451,9 @@ private fun AgentsPage(model: AppModel, cloudWithheld: Boolean) {
     val names = found.values.filterNotNull().flatten().distinct()
     val detail = when {
         cloudShown -> "Cloud runs ${join(CloudStore.agents.map { it.name })} with your own subscriptions. Sign in to any you'd like to use."
-        hosts.isEmpty() -> "Zeron runs the coding agents you already use. Install Zeron on a computer and they'll show up here."
+        hosts.isEmpty() -> "Cielon runs the coding agents you already use. Install Cielon on a computer and they'll show up here."
         found.values.any { it == null } -> "Looking for coding agents…"
-        names.isEmpty() -> "Zeron runs the coding agents you already use, and none are on your computers yet."
+        names.isEmpty() -> "Cielon runs the coding agents you already use, and none are on your computers yet."
         else -> "Found ${if (names.size > 3) "${names.size} agents" else join(names)} on your computers. Turn them on or off any time in Settings → Providers."
     }
     Heading("Your agents", detail)
