@@ -332,6 +332,67 @@ describe("Multiplayer Session Core (Milestone 2)", () => {
     live.ws.close();
   });
 
+  it("refreshes a stale viewer checkpoint and streams later messages without viewer relay privileges", async () => {
+    const org = newId("org");
+    const owner = newUserId("owner");
+    const guest = newUserId("guest");
+    await seedOrg(org, [{ userId: owner, role: "admin" }, { userId: guest, role: "member" }]);
+    const tok = bearerOf(owner, org);
+    const peer = bearerOf(guest, org);
+    const chat = newId("chat");
+    const path = `/org/${org}/shares/${chat}`;
+    const room = env.CHAT_ROOMS.get(env.CHAT_ROOMS.idFromName(`chat2/${chat}`));
+    await runInDurableObject(room, instance => {
+      const target = instance as unknown as { env: Record<string, unknown> };
+      target.env = { ...target.env, CHAT_RELAY_LAYER: "1" };
+    });
+    const host = await connectChatWs(chat, tok, "host", { relay: true, relaying: true });
+    expect(host.state.header.legacyPeers).toBe(0);
+    host.sendFrame(FRAME.push, { batchId: "old" }, enc.encode("old"));
+    expect((await host.nextOf(FRAME.ack)).header.seq).toBe(1);
+    host.sendFrame(FRAME.relay, {}, enc.encode("newer transcript"));
+    expect((await api("PUT", path, tok, { hostDeviceId: "host", members: [{ userId: guest }] })).status).toBe(200);
+    host.sendFrame(FRAME.probe, { id: "before-viewer" });
+    await host.nextOf(FRAME.probeOk);
+    expect(host.frames.some(f => f.type === FRAME.legacyPeer)).toBe(true);
+    host.frames.length = 0;
+    const stale = await connectChatWs(chat, peer, "reader", { relay: true, cursor: 1 });
+    expect(stale.state.header.role).toBe("viewer");
+    expect(stale.state.header.relay).toBeUndefined();
+    // The engine switches to stored updates and uploads the missing history on this signal.
+    host.sendFrame(FRAME.probe, { id: "flush" });
+    await host.nextOf(FRAME.probeOk);
+    expect(host.frames.some(f => f.type === FRAME.legacyPeer)).toBe(true);
+    const heal = await SELF.fetch(`https://edge.test/chat2/${chat}/checkpoint?seqCovered=1&atFloor=1&heal=1`, {
+      method: "POST", headers: { authorization: `Bearer ${tok}`, "x-chat2-frontier": "AQ==" },
+      body: enc.encode("old + newer transcript")
+    });
+    expect(heal.status).toBe(200);
+    expect((await stale.waitForClosed()).code).toBe(1012);
+    const reader = await connectChatWs(chat, peer, "reader", { relay: true, cursor: 1 });
+    expect(reader.state.header.checkpointSize).toBeGreaterThan(0);
+    const snapshot = await api("GET", `/chat2/${chat}/checkpoint`, peer);
+    expect(dec.decode(await snapshot.arrayBuffer())).toBe("old + newer transcript");
+    host.sendFrame(FRAME.push, { batchId: "new" }, enc.encode("@guest can you see this now?"));
+    expect(dec.decode((await reader.nextOf(FRAME.row)).payload)).toBe("@guest can you see this now?");
+    reader.sendFrame(FRAME.relay, {}, enc.encode("blocked"));
+    expect((await reader.nextOf(FRAME.error)).header.code).toBe("read_only");
+    const late = await connectChatWs(chat, tok, "late-host", { relay: true });
+    expect(late.state.header.legacyPeers).toBe(1);
+    // A viewer may still advertise relay in the HTTP fallback transport.
+    const rows = await api("GET", `/chat2/${chat}/rows?relay=1&device=http-reader`, peer);
+    expect(rows.status).toBe(200);
+    await rows.arrayBuffer();
+    late.sendFrame(FRAME.probe, { id: "after-http" });
+    await late.nextOf(FRAME.probeOk);
+    expect(late.frames.some(f => f.type === FRAME.legacyPeer && f.header.device === "http-reader")).toBe(true);
+    expect((await api("DELETE", path, tok)).status).toBe(200);
+    expect((await reader.waitForClosed()).code).toBe(4403);
+    expect((await api("GET", `/chat2/${chat}/checkpoint`, peer)).status).toBe(403);
+    late.socket.close();
+    host.socket.close();
+  });
+
   it("requires confirmation to send local prompts and never grants device access", async () => {
     const org = newId("org");
     const owner = newUserId("owner");

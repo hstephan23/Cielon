@@ -486,7 +486,7 @@ export class ChatRoom implements DurableObject {
       const device = url.searchParams.get("device") ?? "";
       const exclude =
         url.searchParams.get("excludeOwn") === "1" && device !== "" ? device : undefined;
-      if (url.searchParams.get("relay") !== "1" || url.searchParams.get("fallback") === "1") {
+      if (readOnly || url.searchParams.get("relay") !== "1" || url.searchParams.get("fallback") === "1") {
         this.noteLegacyRead(device);
         const orgId = request.headers.get(AUTH_ORG_HEADER);
         if (!readOnly && orgId && this.relayEnabled() && this.relayDirty()) {
@@ -848,7 +848,9 @@ export class ChatRoom implements DurableObject {
     if (!state.relay) delete state.relay;
     ws.serializeAttachment(state);
     if (state.relay && header.relaying === 1) this.markRelayDirty();
-    if (!readOnly && layer && !state.relay) {
+    // A viewer can only consume checkpoints and stored rows. Tell the host
+    // to publish those even when the viewer's client advertised relay support.
+    if (layer && !state.relay) {
       this.drainQueueForLegacy();
       this.signalLegacyPeer(state.device);
     } else if (!layer) {
@@ -928,7 +930,7 @@ export class ChatRoom implements DurableObject {
     let count = Date.now() - this.legacyReadAt < LEGACY_READ_TTL_MS ? 1 : 0;
     for (const socket of this.ctx.getWebSockets()) {
       const peer = socket.deserializeAttachment() as SocketState | null;
-      if (peer?.ready && !peer.relay && !this.isSocketReadOnly(peer)) count += 1;
+      if (peer?.ready && !peer.relay) count += 1;
     }
     return count;
   }
@@ -1298,7 +1300,7 @@ export class ChatRoom implements DurableObject {
   private hasLegacySocket(): boolean {
     return this.ctx.getWebSockets().some(socket => {
       const peer = socket.deserializeAttachment() as SocketState | null;
-      return peer?.ready === true && !peer.relay && !this.isSocketReadOnly(peer);
+      return peer?.ready === true && !peer.relay;
     });
   }
 
@@ -1892,6 +1894,12 @@ export class ChatRoom implements DurableObject {
       }
     }
 
+    // Start catching up as soon as access is granted, including a live
+    // Driver-to-Viewer downgrade where there will be no new socket hello.
+    if (!deleted && !frozen && this.relayEnabled() &&
+        (orgRole === "viewer" || validMembers.some(m => m.role === "viewer"))) {
+      this.signalLegacyPeer("");
+    }
     return json({ ok: true });
   }
 
