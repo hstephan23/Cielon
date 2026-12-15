@@ -38,6 +38,19 @@ const NOUNS: &[&str] = &[
     "onyx", "quartz", "raven", "summit", "willow", "aspen",
 ];
 
+pub(crate) const BRANCH_PREFIX: &str = "cielon/";
+pub(crate) const LEGACY_BRANCH_PREFIX: &str = "zeron/";
+
+pub(crate) fn is_managed_branch(branch: &str) -> bool {
+    branch.starts_with(BRANCH_PREFIX) || branch.starts_with(LEGACY_BRANCH_PREFIX)
+}
+
+fn is_initial_worktree_branch(branch: &str, folder: &str) -> bool {
+    !folder.is_empty()
+        && (branch == format!("{BRANCH_PREFIX}{folder}")
+            || branch == format!("{LEGACY_BRANCH_PREFIX}{folder}"))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CheckoutIdentity {
     pub id: String,
@@ -1284,7 +1297,8 @@ impl Repos {
                 ADJECTIVES[(seed % ADJECTIVES.len() as u64) as usize],
                 NOUNS[((seed / 31) % NOUNS.len() as u64) as usize]
             );
-            if !base.join(&candidate).exists() && !existing.contains(&format!("zeron/{candidate}"))
+            if !base.join(&candidate).exists()
+                && !existing.contains(&format!("{BRANCH_PREFIX}{candidate}"))
             {
                 name = Some(candidate);
                 break;
@@ -1296,7 +1310,7 @@ impl Repos {
         #[cfg(windows)]
         validate_windows_worktree_path(&path.to_string_lossy())?;
         std::fs::create_dir_all(&base)?;
-        let branch_name = format!("zeron/{name}");
+        let branch_name = format!("{BRANCH_PREFIX}{name}");
         #[cfg(windows)]
         self.add_worktree_in_two_steps(repo_path, &path, &branch_name, branch)
             .await?;
@@ -1431,7 +1445,7 @@ impl Repos {
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_default();
-        if current != expected_branch || expected_branch != format!("zeron/{folder}") {
+        if current != expected_branch || !is_initial_worktree_branch(expected_branch, &folder) {
             return Ok(current);
         }
         let preferred = worktree_branch_from_title(title);
@@ -1486,7 +1500,7 @@ impl Repos {
             }
         }
         let _ = self.git(&["worktree", "prune"], Some(repo_path)).await;
-        if branch.starts_with("zeron/") {
+        if is_managed_branch(&branch) {
             let _ = self.git(&["branch", "-D", &branch], Some(repo_path)).await;
         }
         Ok(())
@@ -2159,7 +2173,10 @@ pub fn worktree_branch_from_title(title: &str) -> String {
     }
     slug.truncate(48);
     let slug = slug.trim_matches('-');
-    format!("zeron/{}", if slug.is_empty() { "update" } else { slug })
+    format!(
+        "{BRANCH_PREFIX}{}",
+        if slug.is_empty() { "update" } else { slug }
+    )
 }
 
 fn bounded_field(value: &str, max_chars: usize) -> String {
@@ -2423,7 +2440,7 @@ mod tests {
                 .await
                 .unwrap()
                 .iter()
-                .all(|b| !b.starts_with("zeron/"))
+                .all(|b| !is_managed_branch(b))
         );
 
         let sibling =
@@ -2486,7 +2503,7 @@ mod tests {
         let (tmp, repos, repo) = two_step_fixture(0).await;
         let path = tmp.path().join("new checkout");
         repos
-            .add_worktree_in_two_steps(&repo, &path, "zeron/test", "main")
+            .add_worktree_in_two_steps(&repo, &path, "cielon/test", "main")
             .await
             .unwrap();
         let head = repos
@@ -2529,7 +2546,7 @@ mod tests {
             .unwrap();
         let path = tmp.path().join("failed checkout");
         let error = repos
-            .add_worktree_in_two_steps(&repo, &path, "zeron/failed", "main")
+            .add_worktree_in_two_steps(&repo, &path, "cielon/failed", "main")
             .await
             .unwrap_err();
         assert!(error.to_string().contains("smudge"), "{error}");
@@ -2553,7 +2570,7 @@ mod tests {
         let path = tmp.path().join("hook failure");
         assert!(
             repos
-                .add_worktree_in_two_steps(&repo, &path, "zeron/hook-failure", "main")
+                .add_worktree_in_two_steps(&repo, &path, "cielon/hook-failure", "main")
                 .await
                 .is_err()
         );

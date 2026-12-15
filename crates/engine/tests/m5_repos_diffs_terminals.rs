@@ -142,7 +142,7 @@ async fn repos_round_trip_add_branches_worktrees() {
         .await
         .expect("worktree");
     assert!(
-        worktree.branch.starts_with("zeron/"),
+        worktree.branch.starts_with("cielon/"),
         "branch: {}",
         worktree.branch
     );
@@ -199,7 +199,61 @@ async fn repos_round_trip_add_branches_worktrees() {
         .expect("branches after delete");
     assert!(
         !branches.contains(&worktree.branch),
-        "zeron branch deleted: {branches:?}"
+        "cielon branch deleted: {branches:?}"
+    );
+
+    let legacy_wt = tmp.path().join("data").join("legacy-wt");
+    git(
+        &repo_dir,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "zeron/legacy-wt",
+            &legacy_wt.to_string_lossy(),
+            "main",
+        ],
+    )
+    .await;
+    repos
+        .delete_worktree(&repo_dir, &legacy_wt)
+        .await
+        .expect("delete legacy worktree");
+    assert!(!legacy_wt.exists());
+    let branches = repos
+        .branches(&repo_dir)
+        .await
+        .expect("branches after legacy delete");
+    assert!(
+        !branches.contains(&"zeron/legacy-wt".to_string()),
+        "legacy zeron branch deleted: {branches:?}"
+    );
+
+    let custom_wt = tmp.path().join("data").join("custom-wt");
+    git(
+        &repo_dir,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "feature/keep",
+            &custom_wt.to_string_lossy(),
+            "main",
+        ],
+    )
+    .await;
+    repos
+        .delete_worktree(&repo_dir, &custom_wt)
+        .await
+        .expect("delete custom worktree");
+    assert!(!custom_wt.exists());
+    let branches = repos
+        .branches(&repo_dir)
+        .await
+        .expect("branches after custom delete");
+    assert!(
+        branches.contains(&"feature/keep".to_string()),
+        "non-managed branch preserved: {branches:?}"
     );
 
     let created = repos.create("demo repo!").await.expect("create repo");
@@ -2263,7 +2317,7 @@ async fn rpc_dispatch_for_m5_methods() {
         worktree["branch"]
             .as_str()
             .expect("branch")
-            .starts_with("zeron/")
+            .starts_with("cielon/")
     );
     assert!(worktree["checkoutId"].is_string());
     assert!(worktree.get("setupAction").is_none());
