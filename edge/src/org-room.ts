@@ -1489,7 +1489,10 @@ export class OrgRoom extends DurableObject<Env> {
         return json({ error: "expected websocket" }, 426);
       }
       if (isRunner) return json({ error: "forbidden" }, 403);
-      this.ctx.waitUntil(this.repairViewerInvites(request, orgId, userId));
+      // Send one authoritative snapshot. A repair delta racing the initial
+      // hello can be discarded by reconnecting clients.
+      await this.repairViewerInvites(request, orgId, userId);
+      if (this.checkPurged() || this.isRevoked(userId)) return json({ error: "forbidden" }, 403);
       const device = url.searchParams.get("device") ?? undefined;
       const pair = new WebSocketPair();
       const state: OrgSocketState = { userId, ...(device ? { device } : {}), orgId };
@@ -2548,17 +2551,27 @@ export class OrgRoom extends DurableObject<Env> {
       active = new Map((await listOrgMembers(key, orgId))
         .filter(m => m.status === "active").map(m => [m.membershipId, m.userId]));
     } catch {
+      console.warn("viewer-repair: directory unavailable");
       // Keep the inaccessible entries for retry without blocking the rest of sync.
       return;
     }
-    if (![...active.values()].includes(owner)) return;
+    if (![...active.values()].includes(owner)) {
+      console.warn("viewer-repair: owner inactive");
+      return;
+    }
     for (const row of pending) {
       const chatId = String(row.chat_id);
       const legacy = String(row.user_id);
       const target = active.get(legacy);
-      if (!target?.startsWith("user_") || target === owner) continue;
+      if (!target?.startsWith("user_") || target === owner) {
+        console.warn(target === owner ? "viewer-repair: self" : "viewer-repair: no active match");
+        continue;
+      }
       if (this.checkPurged() || this.isRevoked(owner)) return;
-      if (this.isRevoked(target)) continue;
+      if (this.isRevoked(target)) {
+        console.warn("viewer-repair: revoked");
+        continue;
+      }
       // Re-read after every await so a concurrent removal or Stop sharing wins.
       const share = this.readShareRow(chatId);
       if (!share || share.deleted_at !== null || share.frozen || share.owner_user_id !== owner) continue;
@@ -2568,6 +2581,7 @@ export class OrgRoom extends DurableObject<Env> {
       // Otherwise a later removal could inadvertently restore this old invite.
       const previous = members.find(m => m.userId === target);
       await this.saveMember(share, members, orgId, target, previous?.role ?? "viewer", legacy);
+      console.info("viewer-repair: resolved");
     }
   }
 

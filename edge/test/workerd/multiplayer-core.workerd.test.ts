@@ -301,10 +301,13 @@ describe("Multiplayer Session Core (Milestone 2)", () => {
           state.storage.sql.exec("INSERT INTO share_members VALUES (?, ?, 'viewer', ?, ?)", chat, picked.id, owner, Date.now());
         });
         expect(await (await api("GET", list, guestTok)).json()).toEqual({ shares: [] });
-        for (let i = 0; i < 2; i++) {
-          const snapshot = await (await api("GET", list, ownerTok)).json<{ shares: ShareRecord[] }>();
-          expect(snapshot.shares[0]!.members).toMatchObject([{ userId: guest, role: "viewer" }]);
-        }
+        const reconnect = await connectOrgWs(ownerTok, orgId);
+        expect(reconnect.messages[0]).toMatchObject({
+          type: "hello", shares: [{ members: [{ userId: guest, role: "viewer" }] }]
+        });
+        reconnect.ws.close();
+        const snapshot = await (await api("GET", list, ownerTok)).json<{ shares: ShareRecord[] }>();
+        expect(snapshot.shares[0]!.members).toMatchObject([{ userId: guest, role: "viewer" }]);
       }
       await expect.poll(() => live.messages.some(m => m.type === "share_upsert" &&
         (m.share as ShareRecord).chatId === chat && (m.share as ShareRecord).role === "viewer")).toBe(true);
