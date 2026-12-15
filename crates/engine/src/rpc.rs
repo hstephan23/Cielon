@@ -11970,15 +11970,21 @@ mod m3_tests {
         .await
         .unwrap();
 
-        let after_local: zeron_proto::CommentsFeedSnapshot = serde_json::from_value(
-            tokio::time::timeout(Duration::from_secs(2), stream.next())
-                .await
-                .unwrap()
-                .unwrap(),
-        )
-        .unwrap();
-        assert_eq!(after_local.state, zeron_proto::SubscriptionState::Failed);
-        assert!(after_local.error.is_some());
+        // The WebSocket rejection can update the initial HTTP error before the local
+        // comment arrives. Every snapshot must stay failed, including the local echo.
+        let after_local = tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                let snapshot: zeron_proto::CommentsFeedSnapshot =
+                    serde_json::from_value(stream.next().await.unwrap()).unwrap();
+                assert_eq!(snapshot.state, zeron_proto::SubscriptionState::Failed);
+                assert!(snapshot.error.is_some());
+                if !snapshot.comments.is_empty() {
+                    break snapshot;
+                }
+            }
+        })
+        .await
+        .expect("local comment did not arrive on the failed stream");
         assert_eq!(after_local.comments.len(), 1);
         assert_eq!(after_local.comments[0].id, "c-local");
 
