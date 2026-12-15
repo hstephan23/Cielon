@@ -2,6 +2,8 @@
 
 local ds = require("@ds")
 local multiplayer = require("@account/multiplayer")
+local MentionAccess = require("@app/screens/chat/mention_access")
+local TeamNotes = require("@app/screens/panel/team_notes")
 local Draft = require("@ds/draft_text")
 local Dictation = require("@app/screens/chat/dictation")
 local motion = require("@ds/motion")
@@ -610,7 +612,7 @@ local function Composer(): Node
 		if not e then
 			return
 		end
-		store.send(e.req :: any):after(function() end, function(err: any)
+		store.send(e.req :: any):after(function() MentionAccess.sent(chat, e.mention_access) end, function(err: any)
 			local back = table.clone(e)
 			back.refused = true
 			Held.add(chat, back)
@@ -627,6 +629,9 @@ local function Composer(): Node
 				release(chat, e.id)
 			end
 		end
+	end)
+	local access_plan = ui.computed(function(): MentionAccess.Plan?
+		return MentionAccess.plan(session_id:get(), MentionAccess.picked(shared.atoms:get()), store.session:get())
 	end)
 	local notice = ui.computed(function(): any
 		local mine = own_notice:get()
@@ -806,7 +811,9 @@ local function Composer(): Node
 			ZeronCommands.run(zeron, session_id:peek())
 			return
 		end
+		local intent = access_plan:peek()
 		local typed, carried, raw_draft, raw_atoms = shared.take()
+		local invitation = MentionAccess.confirm(intent, raw_atoms)
 		local pack = Carried.pack(carried, typed, text)
 		local attachments = pack.attachments
 		local words = Carried.settle(Invocations.encode(if pack.typed ~= "" then pack.typed else text), carried)
@@ -842,6 +849,7 @@ local function Composer(): Node
 				local queued = message_id == nil
 				req.message_id = message_id
 				store.send(req :: any):after(function()
+					MentionAccess.sent(id, invitation)
 					if not queued and not mention_info.human_only and (req.model or req.effort or req.fast ~= nil or req.options) then
 						local all = table.clone(shared.picks:peek())
 						if same_pick(all[id], pick) then
@@ -858,7 +866,7 @@ local function Composer(): Node
 				end)
 			end
 			if machine.hold_reason() then
-				Held.add(id, { id = store.new_id(), at = os.time(), text = words, req = req })
+				Held.add(id, { id = store.new_id(), at = os.time(), text = words, req = req, mention_access = invitation })
 				return
 			end
 			if not mention_info.human_only and running:peek() then
@@ -972,7 +980,7 @@ local function Composer(): Node
 					req.cwd = if type(cwd) == "string" and cwd ~= "" then cwd else nil
 					reach:set(nil)
 					store.created(chat_id)
-					store.send(req):after(function() end, function(e: any)
+					store.send(req):after(function() MentionAccess.sent(chat_id, invitation) end, function(e: any)
 						first_send_failed(chat_id, e)
 					end)
 				end, function(e: any)
@@ -1028,7 +1036,7 @@ local function Composer(): Node
 				store.open(id)
 				slide_to = id
 				route.open_session(id)
-				store.send(req):after(function() end, function(e: any)
+				store.send(req):after(function() MentionAccess.sent(id, invitation) end, function(e: any)
 					first_send_failed(id, e)
 				end)
 			end, function(e: any)
@@ -1385,7 +1393,7 @@ local function Composer(): Node
 				own_notice:set(nil)
 			end,
 			on_notice_action = machine.wake,
-			alerts = machine.alerts,
+			alerts = MentionAccess.alerts(access_plan, machine.alerts),
 			on_alert_action = machine.on_alert,
 			on_dismiss_alert = machine.dismiss,
 			disabled = function(): boolean
@@ -1600,7 +1608,14 @@ local function Composer(): Node
 				on_drop = composer_zone.on_drop,
 				ui.show(function(): boolean
 					return not route.needs_project:get() and route.current:get().name ~= "plugin"
-				end, composer()),
+				end, TeamNotes.with_viewer_input(function(): string?
+					return session_id:get()
+				end, store.session, store.messages, composer(), function(size)
+					if size.h > 0 then
+						shared.dock_h:set(size.h)
+						shared.dock_target:set(size.h)
+					end
+				end)),
 			},
 		},
 		DropOverlay { shown = shared.carrying, id = "chat-drop" },

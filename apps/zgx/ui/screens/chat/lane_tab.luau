@@ -1,6 +1,10 @@
 --!strict
 
 local ds = require("@ds")
+local multiplayer = require("@account/multiplayer")
+local MentionAccess = require("@app/screens/chat/mention_access")
+local TeamNotes = require("@app/screens/panel/team_notes")
+local Comments = require("@app/screens/chat/thread_comments")
 local Dictation = require("@app/screens/chat/dictation")
 local T = require("@ds/transcript")
 local lanes = require("@app/screens/chat/lanes")
@@ -545,6 +549,9 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			ZeronCommands.run(command, if unsent() then nil else chat)
 		end
 	end
+	local access_plan = ui.computed(function(): MentionAccess.Plan?
+		return MentionAccess.plan(chat, MentionAccess.picked(atoms:get()), session:get())
+	end)
 	local completions = if split
 		then nil
 		else Completions.bind {
@@ -651,7 +658,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		end,
 		disabled = function(): boolean
 			local s = session:get()
-			return s ~= nil and (s.state == "missing" or s.state == "offline")
+			return multiplayer.is_read_only(chat) or (s ~= nil and (s.state == "missing" or s.state == "offline" or s.role == "viewer" or s.frozen == true))
 		end,
 		mentions = if completions then completions.lists else nil,
 		on_mention = if completions then completions.on_mention else nil,
@@ -669,7 +676,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			notice:set(nil)
 		end,
 		on_notice_action = machine.wake,
-		alerts = machine.alerts,
+		alerts = MentionAccess.alerts(access_plan, machine.alerts),
 		on_alert_action = machine.on_alert,
 		on_dismiss_alert = machine.dismiss,
 		harnesses = function(): { any }
@@ -708,6 +715,8 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			end
 		end,
 		on_send = function(text: string)
+			local current = session:peek()
+			if multiplayer.is_read_only(chat) or (current and (current.role == "viewer" or current.frozen)) then return end
 			if editing:peek() then
 				edits.finish("commit")
 				return
@@ -723,6 +732,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			end
 			local said_quotes = quotes:peek()
 			local said_atoms = ComposerAtoms.live(atoms)
+			local invitation = MentionAccess.confirm(access_plan:peek(), said_atoms)
 			local encoded = ComposerAtoms.encode(text, said_atoms)
 			local words = string.match(Quote.expand(encoded, Quote.kept(encoded, said_quotes)), "^%s*(.-)%s*$") or ""
 			if words == "" and #carried:peek() == 0 then
@@ -771,7 +781,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			end
 			if queued then
 				req.session, req.text = chat, prompt
-				store.send(req :: any):after(function() end, failed)
+				store.send(req :: any):after(function() MentionAccess.sent(chat, invitation) end, failed)
 				return
 			end
 			local mid = store.new_id()
@@ -808,7 +818,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 				req.session, req.text = chat, prompt
 				sent = store.send(req :: any)
 			end
-			sent:after(function() end, failed)
+			sent:after(function() MentionAccess.sent(chat, invitation) end, failed)
 		end,
 		on_stop = function()
 			store.interrupt(chat)
@@ -1053,6 +1063,7 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 		side = if split then 20 else nil,
 		fade_lead = if split then 12 else nil,
 		messages = messages,
+		after_message = Comments.rows(function() return chat end, messages),
 		draft = reply,
 		offset = offset,
 		keep = anchor,
@@ -1169,7 +1180,17 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 					hidden = function(): boolean
 						return split and focused_now()
 					end,
-					Dock.Dock { height = dock_h, composer = composer(chat, view, `lane.{slot}`, focus, open_model, data.split == true, if split then focused_now else nil, lane_draft, lane_atoms, dock_target), id = `lane-composer-{slot}` },
+					Dock.Dock {
+						height = dock_h,
+						id = `lane-composer-{slot}`,
+						composer = TeamNotes.with_viewer_input(
+							function() return chat end,
+							view.session,
+							messages,
+							composer(chat, view, `lane.{slot}`, focus, open_model, split, if split then focused_now else nil, lane_draft, lane_atoms, dock_target),
+							nil
+						),
+					},
 				},
 			}
 			if zone then

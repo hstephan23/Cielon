@@ -51,6 +51,7 @@ export type Message = {
 
 export type Props = {
 	messages: State<{ Message }>,
+	after_message: ((id: string) -> Node)?,
 	offset: State<number>?,
 	name: string?,
 	ref: Ref?,
@@ -2290,6 +2291,7 @@ local function Transcript(props: Props): Node
 						waiting_line(state, props.on_retry, props.turn_state),
 					}
 					else reply(m, state, props.draft, hovered, props.compact, { turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, shown_pictures = props.sent_pictures, open = props.open_link, link_menu = props.link_menu, link_chip = props.link_chip, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, find = find_for }),
+				if props.after_message then props.after_message(m.id) else nil,
 			},
 		}
 	end
@@ -2470,6 +2472,13 @@ local function Transcript(props: Props): Node
 					else List(),
 			},
 		},
+		if props.after_message then ui.show(function(): boolean
+			return count:get() == 0
+		end, ui.scroll {
+			absolute = true, left = 0, right = 0, top = 0, bottom = foot_target,
+			px = "$space.5", items = "center",
+			ui.column { w_full = true, max_w = measure, props.after_message("") },
+		}) else nil,
 		Rail {
 			id = "transcript-rail",
 			offset = offset,

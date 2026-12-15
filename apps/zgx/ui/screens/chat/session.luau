@@ -4,6 +4,7 @@ local ds = require("@ds")
 local locale = require("@ds/locale")
 local multiplayer = require("@account/multiplayer")
 local T = require("@ds/transcript")
+local Comments = require("@app/screens/chat/thread_comments")
 local store = require("@app/screens/chat/store")
 local route = require("@app/screens/shell/route")
 local lanes = require("@app/screens/chat/lanes")
@@ -310,6 +311,7 @@ local function Session(id: Id?): Node
 						side = 20,
 						fade_lead = 12,
 						messages = store.messages,
+						after_message = Comments.rows(which, store.messages),
 						offset = offset,
 						keep = shared.anchor,
 						session = shared.shown,

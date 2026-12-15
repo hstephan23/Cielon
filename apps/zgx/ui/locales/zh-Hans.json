@@ -4568,6 +4568,13 @@
       "private_notice": "对编程助手不可见",
       "empty_title": "暂无团队备注",
       "empty_body": "记录团队备注或 @提及 队友，不会影响编程助手上下文。",
+      "comment": "评论",
+      "invite_hint": "发送后，{names} 将能以查看者身份查看此会话的完整历史记录。",
+      "request_hint": "发送后，将请求所有者邀请 {names} 成为查看者。",
+      "request": "请所有者邀请 {names} 成为此会话的查看者。",
+      "invite_failed": "消息已发送，但无法完成共享。请在共享设置中检查权限。",
+      "inline_placeholder": "发表评论…",
+      "post_comment": "发布评论",
       "input_label": "添加团队备注",
       "placeholder": "编写团队备注（输入 @ 可提及队友）...",
       "edit_placeholder": "编辑团队备注...",
@@ -4616,8 +4623,8 @@
       "local_drivers_disabled": "组织策略已禁止本地会话的驾驶者权限"
     },
     "readonly": {
-      "local_banner": "正在查看本机会话。可在团队笔记中留言或向拥有者申请驾驶者权限。",
-      "viewer_banner": "当前为只读模式 — 可发布团队备注或等待驾驶者权限",
+      "local_banner": "你可以在这里评论。只有驾驶者和所有者能向智能体发送指令。",
+      "viewer_banner": "你可以在这里评论。评论不会进入智能体的上下文。",
       "frozen_banner": "此会话已冻结 — 仅可查看历史记录和团队备注"
     },
     "error": {

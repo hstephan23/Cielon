@@ -78,6 +78,8 @@ local function current_chat_meta(chat_id: string?): { [string]: any }?
 	}
 end
 
+M.current_chat_meta = current_chat_meta
+
 local function error_message(err: any): any
 	local s = if type(err) == "table" and type(err.message) == "string"
 		then err.message

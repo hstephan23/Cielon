@@ -4568,6 +4568,13 @@
       "private_notice": "Not visible to the coding agent",
       "empty_title": "No team notes yet",
       "empty_body": "Leave notes or @mention a teammate without affecting the coding agent context.",
+      "comment": "Comment",
+      "invite_hint": "Sending will give {names} Viewer access to this thread’s full history.",
+      "request_hint": "Sending will ask the owner to invite {names} as a Viewer.",
+      "request": "Could the owner invite {names} to this thread as a Viewer?",
+      "invite_failed": "Message sent. Couldn’t complete sharing. Check access in Share.",
+      "inline_placeholder": "Leave a comment…",
+      "post_comment": "Post comment",
       "input_label": "Add a team note",
       "placeholder": "Write a team note (use @ to mention a teammate)...",
       "edit_placeholder": "Edit team note...",
@@ -4616,8 +4623,8 @@
       "local_drivers_disabled": "Local-host drivers are disabled by organization policy"
     },
     "readonly": {
-      "local_banner": "Viewing a local thread. Post a Team Note or ask the owner for Driver access.",
-      "viewer_banner": "Viewing read-only — post a Team Note or wait for Driver access",
+      "local_banner": "You can comment here. Only Drivers and the owner can prompt the agent.",
+      "viewer_banner": "You can comment here. Comments stay out of the agent’s context.",
       "frozen_banner": "This session is frozen — reading history and Team Notes only"
     },
     "error": {

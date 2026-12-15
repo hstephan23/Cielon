@@ -4,7 +4,9 @@ local auth = require("@account/auth")
 local multiplayer = require("@account/multiplayer")
 local route = require("@app/screens/shell/route")
 local settings_store = require("@app/screens/settings/store")
-local ChatShared = require("@app/screens/chat/shared")
+local MentionAccess = require("@app/screens/chat/mention_access")
+local Comments = require("@app/screens/chat/thread_comments")
+local chat_store = require("@app/screens/chat/store")
 local ds = require("@ds")
 local comment_ds = require("@ds/comment")
 local locale = require("@ds/locale")
@@ -51,13 +53,12 @@ local function collect_mentions(body: string, picked: { string }, members: { any
 		end
 	end
 	for token in string.gmatch(` {body}`, "%s@([%w_%-%.]+)") do
-		local q = string.lower(token)
+		local q = string.lower((string.gsub(token, "%.+$", "")))
 		for _, m in members do
 			local uid = multiplayer.member_user_id(m, my_id)
 			if uid and not seen[uid] then
 				local tok = string.lower(multiplayer.mention_handle(m, my_id))
-				local name_l = if type(m.name) == "string" then string.lower(m.name) else ""
-				if tok == q or string.lower(uid) == q or (name_l ~= "" and string.find(name_l, q, 1, true) == 1) then
+				if tok == q or string.lower(uid) == q then
 					seen[uid] = true
 					table.insert(out, uid)
 				end
@@ -72,24 +73,25 @@ local function current_org_id(): string?
 	return if type(a) == "table" then a.organization_id else nil
 end
 
-local function note_error_message(err: any): any
+local function note_error_message(err: any): string
 	local s = if type(err) == "table" and type(err.message) == "string"
 		then err.message
 		elseif type(err) == "string" then err
 		else ""
 	if s == "stale" then
-		return locale.t("multiplayer.error.stale")
+		return locale.s("multiplayer.error.stale")
 	elseif s == "offline" then
-		return locale.t("multiplayer.error.offline")
+		return locale.s("multiplayer.error.offline")
 	elseif s == "forbidden" then
-		return locale.t("multiplayer.error.forbidden")
+		return locale.s("multiplayer.error.forbidden")
 	elseif s == "frozen" then
-		return locale.t("multiplayer.error.frozen")
+		return locale.s("multiplayer.error.frozen")
 	end
-	return locale.t("multiplayer.error.generic")
+	return locale.s("multiplayer.error.generic")
 end
 
-function M.Tab(props: { session: any, key: string?, tab: any? }): Node
+function M.Tab(props: { session: any, key: string?, tab: any?, inline: boolean?, messages: any? }): Node
+	local inline = props.inline == true
 	local draft = ui.use_state("")
 	local edit_draft = ui.use_state("")
 	local editing_id = ui.use_state(nil :: string?)
@@ -153,6 +155,7 @@ function M.Tab(props: { session: any, key: string?, tab: any? }): Node
 		local members = settings_store.members:get()
 		local out: { any } = {}
 		for _, m in members do
+			if inline and #out >= 5 then break end
 			if query == "" then
 				table.insert(out, m)
 			else
@@ -194,6 +197,7 @@ function M.Tab(props: { session: any, key: string?, tab: any? }): Node
 		local org = reactive_org_id:get()
 		local scope = `{id or ""}:{org or ""}`
 		if prev_scope ~= nil and prev_scope ~= scope then
+			draft:set("")
 			busy:set(false)
 			error_msg:set(nil)
 			editing_id:set(nil)
@@ -246,26 +250,64 @@ function M.Tab(props: { session: any, key: string?, tab: any? }): Node
 		mention_index:set(1)
 	end
 
+	-- A picker selection stops authorizing an invitation when its token disappears.
+	local function still_picked(): { string }
+		local picked = selected_mentions:get()
+		if #picked == 0 then return {} end
+		local tokens: { [string]: boolean } = {}
+		for token in string.gmatch(" " .. draft:get(), "%s@([%w_%.%-]+)") do
+			tokens[string.lower((string.gsub(token, "%.+$", "")))] = true
+		end
+		local live = {}
+		local me: any = auth.user:get()
+		for _, m in settings_store.members:get() do
+			local uid = multiplayer.member_user_id(m, me and me.id)
+			if uid and table.find(picked, uid) and tokens[string.lower(multiplayer.mention_handle(m, me and me.id))] then
+				table.insert(live, uid)
+			end
+		end
+		return live
+	end
+	ui.effect(function()
+		local live = still_picked()
+		if #live < #selected_mentions:peek() then selected_mentions:set(live) end
+	end)
+	local access_plan = ui.computed(function(): MentionAccess.Plan?
+		return MentionAccess.plan(chat_id:get(), still_picked(), chat_store.session:get())
+	end)
+
 	local function submit_note()
 		local id = chat_id:peek()
 		local body = trim(draft:peek())
 		if not id or id == "" or body == "" or busy:peek() then
 			return
 		end
+		local sh = multiplayer.peek_share_for(id)
+		if inline and (not sh or sh.frozen or sh.role ~= "viewer") then
+			error_msg:set(note_error_message("stale"))
+			return
+		end
+		local messages = props.messages or chat_store.messages
+		local session = chat_store.session:peek()
+		local anchor = if props.messages or (session and session.id == id) then Comments.anchor(messages) else nil
+		local original = draft:peek()
+		local invitation = access_plan:peek()
 		local req_chat = id
 		local req_org = current_org_id()
 		local me: any = auth.user:peek()
 		local my_id = if me and type(me.id) == "string" then me.id else nil
-		local mentions = collect_mentions(body, selected_mentions:peek(), settings_store.members:peek(), my_id)
+		local mentions = collect_mentions(body, still_picked(), settings_store.members:peek(), my_id)
 		busy:set(true)
 		error_msg:set(nil)
 		multiplayer
-			.post_comment(id, body, { mentions = mentions })
+			.post_comment(id, body, { mentions = mentions, reply_to_message_id = anchor })
 			:after(function()
+				MentionAccess.sent(req_chat, invitation)
 				if not same_scope(req_chat, req_org) then
 					return
 				end
 				busy:set(false)
+				if draft:peek() ~= original then return end
 				draft:set("")
 				selected_mentions:set({})
 				picker_forced:set(false)
@@ -404,7 +446,7 @@ function M.Tab(props: { session: any, key: string?, tab: any? }): Node
 				else nil
 
 			local share = multiplayer.share_for(chat_id:get())
-			if not mine and share and share.role == "owner" and share.host_kind == "local" and not share.frozen then
+			if not mine and Comments.can_review(share) then
 				local org = current_org_id()
 				actions = {
 					{
@@ -414,14 +456,7 @@ function M.Tab(props: { session: any, key: string?, tab: any? }): Node
 						on_click = function()
 							local id = comment.chat_id
 							if not same_scope(id, org) then return end
-							local current = multiplayer.peek_share_for(id)
-							if not current or current.role ~= "owner" or current.frozen or current.host_kind ~= "local" then return end
-							-- Stage a copy only. Preserve the owner's existing draft and require Send.
-							local draft_text = ChatShared.peek_text_of(id)
-							local separator = if draft_text == "" then "" else "\n\n"
-							local suggestion = locale.s("multiplayer.notes.suggestion", { name = author.name })
-							ChatShared.set_draft_of(id, "text", draft_text .. separator .. suggestion .. "\n" .. comment.body)
-							if ChatShared.showing() == id then ChatShared.focus:add(1) end
+							Comments.review(comment, author.name)
 						end,
 					},
 				}
@@ -445,6 +480,207 @@ function M.Tab(props: { session: any, key: string?, tab: any? }): Node
 				},
 			}
 		end)
+	end
+
+	local input = ui.column {
+		w_full = true,
+		shrink = 0,
+		gap = "$space.2",
+		ui.show(function(): boolean
+			return #mention_candidates:get() > 0 or picker_forced:get()
+		end, ui.column {
+			id = if inline then "inline-comment-mention-picker" else "team-notes-mention-picker",
+			w_full = true,
+			shrink = 0,
+			p = "$space.1",
+			rounded = "$radius.md",
+			bg = "$surface.raised",
+			border = "$border.subtle",
+			gap = "$space.1",
+			ui.each(mention_candidates, function(member: any): Node
+				local me: any = auth.user:peek()
+				local my_id = if me and type(me.id) == "string" then me.id else nil
+				local uid = multiplayer.member_user_id(member, my_id) or ""
+				local who = multiplayer.resolve_member(uid, settings_store.members:get(), me)
+				local function is_selected(): boolean
+					local list = mention_candidates:get()
+					local idx = mention_index:get()
+					return list[idx] == member
+				end
+				return ui.button {
+					id = if inline then `inline-comment-mention-{uid}` else `team-note-mention-{uid}`,
+					role = "option",
+					selected = is_selected,
+					w_full = true,
+					px = "$space.2",
+					py = "$space.1",
+					rounded = "$radius.sm",
+					cursor = "pointer",
+					bg = function(): string
+						return if is_selected() then "$hover" else "#00000000"
+					end,
+					border = 0,
+					hover = {},
+					active = { bg = "$pressed" },
+					focus = { outline = 0, border = 0 },
+					label = who.name,
+					on_hover = function(inside: boolean)
+						if inside then
+							local pos = table.find(mention_candidates:peek(), member)
+							if pos then
+								mention_index:set(pos)
+							end
+						end
+					end,
+					on_click = function()
+						insert_mention(member)
+					end,
+					ds.Person {
+						id = who.user_id,
+						name = who.name,
+						src = who.avatar,
+						detail = `@{multiplayer.mention_handle(member, my_id)}`,
+						size = 20,
+					},
+				}
+			end, {
+				key = function(member: any): string
+					return multiplayer.member_user_id(member) or tostring(member.name or "")
+				end,
+			}),
+			ui.show(function(): boolean
+				return #mention_candidates:get() == 0 and picker_forced:get()
+			end, ui.row {
+				id = if inline then "inline-comment-mention-empty" else "team-notes-mention-empty",
+				w_full = true,
+				px = "$space.2",
+				py = "$space.1",
+				items = "center",
+				ui.text {
+					function(): string
+						local st = settings_store.status:get()
+						if st.orgs == "loading" or st.members == "loading" then
+							return locale.s("ds.mention_launcher.loading")
+						end
+						return locale.s("ds.mention_launcher.empty.people")
+					end,
+					literal = true,
+					text_size = "$font.size.xs",
+					color = "$text.tertiary",
+				},
+			}),
+		}),
+		if not inline then ui.div { h = 1, w_full = true, shrink = 0, bg = "$border.subtle" } else nil,
+		ui.column {
+			w_full = true,
+			shrink = 0,
+			gap = "$space.2",
+			pt = "$space.2",
+			ui.show(function(): boolean return access_plan:get() ~= nil end, ui.text {
+				function(): string
+					local plan = access_plan:get()
+					return if plan then MentionAccess.hint(plan) else ""
+				end,
+				literal = true,
+				text_size = "$font.size.sm",
+				color = "$text.secondary",
+				wrap = true,
+			}),
+			ui.div {
+				id = if inline then "inline-comment-input-wrap" else "team-notes-input-wrap",
+				w_full = true,
+				ds.TextArea {
+					value = draft,
+					label = locale.t(if inline then "multiplayer.notes.comment" else "multiplayer.notes.input_label"),
+					placeholder = locale.t(if inline then "multiplayer.notes.inline_placeholder" else "multiplayer.notes.placeholder"),
+					rows = if inline then 1 else 2,
+					max_rows = 5,
+					on_key = function(e: any): boolean
+						local list = mention_candidates:peek()
+						if #list == 0 then
+							if inline and e.key == "Enter" and not e.shift and not e.alt then
+								submit_note()
+								return true
+							end
+							if e.key == "Escape" and picker_forced:peek() then
+								picker_forced:set(false)
+								return true
+							end
+							return false
+						end
+						if e.key == "ArrowDown" or e.key == "ArrowUp" then
+							local step = if e.key == "ArrowDown" then 1 else -1
+							mention_index:set((mention_index:peek() - 1 + step) % #list + 1)
+							return true
+						elseif (e.key == "Enter" and not e.cmd) or e.key == "Tab" then
+							local chosen = list[mention_index:peek()] or list[1]
+							if chosen then
+								insert_mention(chosen)
+								return true
+							end
+						elseif e.key == "Escape" then
+							picker_forced:set(false)
+							return true
+						end
+						return false
+					end,
+					on_submit = function()
+						submit_note()
+					end,
+				},
+			},
+			ui.show(function(): boolean
+				return error_msg:get() ~= nil
+			end, ui.text {
+				function(): any
+					return error_msg:get() or ""
+				end,
+				text_size = "$font.size.xs",
+				color = "$zeron.destructive.ink",
+			}),
+			ui.row {
+				w_full = true,
+				items = "center",
+				gap = "$space.2",
+				ds.Button {
+					id = if inline then "inline-comment-mention-btn" else "team-notes-mention-btn",
+					size = "xs",
+					tone = "ghost",
+					on_click = function()
+						local next_open = not picker_forced:peek()
+						picker_forced:set(next_open)
+						if next_open then
+							ensure_members_loaded()
+						end
+					end,
+					locale.t("multiplayer.notes.mention_btn"),
+				},
+				ui.div { grow = 1 },
+				ds.Button {
+					id = if inline then "inline-comment-post-btn" else "team-notes-post-btn",
+					size = "sm",
+					tone = "primary",
+					disabled = function(): boolean
+						local id = chat_id:get()
+						return busy:get() or not id or trim(draft:get()) == ""
+					end,
+					busy = busy,
+					on_click = submit_note,
+					locale.t(if inline then "multiplayer.notes.post_comment" else "multiplayer.notes.post"),
+				},
+			},
+		},
+	}
+	if inline then
+		return ui.column {
+			id = "inline-comment-composer",
+			w_full = true,
+			rounded = "$radius.lg",
+			p = "$space.2",
+			bg = "$surface.raised",
+			border = "$border.subtle",
+			input,
+		}
 	end
 
 	return ui.column {
@@ -547,181 +783,27 @@ function M.Tab(props: { session: any, key: string?, tab: any? }): Node
 				}),
 			},
 		},
-		ui.show(function(): boolean
-			return #mention_candidates:get() > 0 or picker_forced:get()
-		end, ui.column {
-			id = "team-notes-mention-picker",
-			w_full = true,
-			shrink = 0,
-			p = "$space.1",
-			rounded = "$radius.md",
-			bg = "$surface.raised",
-			border = "$border.subtle",
-			gap = "$space.1",
-			ui.each(mention_candidates, function(member: any): Node
-				local me: any = auth.user:peek()
-				local my_id = if me and type(me.id) == "string" then me.id else nil
-				local uid = multiplayer.member_user_id(member, my_id) or ""
-				local who = multiplayer.resolve_member(uid, settings_store.members:get(), me)
-				local function is_selected(): boolean
-					local list = mention_candidates:get()
-					local idx = mention_index:get()
-					return list[idx] == member
-				end
-				return ui.button {
-					id = `team-note-mention-{uid}`,
-					role = "option",
-					selected = is_selected,
-					w_full = true,
-					px = "$space.2",
-					py = "$space.1",
-					rounded = "$radius.sm",
-					cursor = "pointer",
-					bg = function(): string
-						return if is_selected() then "$hover" else "#00000000"
-					end,
-					border = 0,
-					hover = {},
-					active = { bg = "$pressed" },
-					focus = { outline = 0, border = 0 },
-					label = who.name,
-					on_hover = function(inside: boolean)
-						if inside then
-							local pos = table.find(mention_candidates:peek(), member)
-							if pos then
-								mention_index:set(pos)
-							end
-						end
-					end,
-					on_click = function()
-						insert_mention(member)
-					end,
-					ds.Person {
-						id = who.user_id,
-						name = who.name,
-						src = who.avatar,
-						detail = `@{multiplayer.mention_handle(member, my_id)}`,
-						size = 20,
-					},
-				}
-			end, {
-				key = function(member: any): string
-					return multiplayer.member_user_id(member) or tostring(member.name or "")
-				end,
-			}),
-			ui.show(function(): boolean
-				return #mention_candidates:get() == 0 and picker_forced:get()
-			end, ui.row {
-				id = "team-notes-mention-empty",
+		input,
+	}
+end
+
+-- A separate draft and send path prevent a comment becoming a prompt on promotion.
+function M.with_viewer_input(id: () -> string?, session: any, messages: any, agent: Node, resize: ((size: { w: number, h: number }) -> ())?): Node
+	local function viewer(): boolean
+		return Comments.viewer(id(), session:get())
+	end
+	return ui.column {
+		w_full = true,
+		ui.show(function(): boolean return not viewer() end, agent),
+		ui.presence(function(): string?
+			return if viewer() then id() else nil
+		end, function(chat: string): Node
+			return ui.column {
 				w_full = true,
-				px = "$space.2",
-				py = "$space.1",
-				items = "center",
-				ui.text {
-					function(): string
-						local st = settings_store.status:get()
-						if st.orgs == "loading" or st.members == "loading" then
-							return locale.s("ds.mention_launcher.loading")
-						end
-						return locale.s("ds.mention_launcher.empty.people")
-					end,
-					literal = true,
-					text_size = "$font.size.xs",
-					color = "$text.tertiary",
-				},
-			}),
-		}),
-		ui.div {
-			h = 1,
-			w_full = true,
-			shrink = 0,
-			bg = "$border.subtle",
-		},
-		ui.column {
-			w_full = true,
-			shrink = 0,
-			gap = "$space.2",
-			pt = "$space.2",
-			ui.div {
-				id = "team-notes-input-wrap",
-				w_full = true,
-				ds.TextArea {
-					value = draft,
-					label = locale.t("multiplayer.notes.input_label"),
-					placeholder = locale.t("multiplayer.notes.placeholder"),
-					rows = 2,
-					max_rows = 5,
-					on_key = function(e: any): boolean
-						local list = mention_candidates:peek()
-						if #list == 0 then
-							if e.key == "Escape" and picker_forced:peek() then
-								picker_forced:set(false)
-								return true
-							end
-							return false
-						end
-						if e.key == "ArrowDown" or e.key == "ArrowUp" then
-							local step = if e.key == "ArrowDown" then 1 else -1
-							mention_index:set((mention_index:peek() - 1 + step) % #list + 1)
-							return true
-						elseif (e.key == "Enter" and not e.cmd) or e.key == "Tab" then
-							local chosen = list[mention_index:peek()] or list[1]
-							if chosen then
-								insert_mention(chosen)
-								return true
-							end
-						elseif e.key == "Escape" then
-							picker_forced:set(false)
-							return true
-						end
-						return false
-					end,
-					on_submit = function()
-						submit_note()
-					end,
-				},
-			},
-			ui.show(function(): boolean
-				return error_msg:get() ~= nil
-			end, ui.text {
-				function(): any
-					return error_msg:get() or ""
-				end,
-				text_size = "$font.size.xs",
-				color = "$zeron.destructive.ink",
-			}),
-			ui.row {
-				w_full = true,
-				items = "center",
-				gap = "$space.2",
-				ds.Button {
-					id = "team-notes-mention-btn",
-					size = "xs",
-					tone = "ghost",
-					on_click = function()
-						local next_open = not picker_forced:peek()
-						picker_forced:set(next_open)
-						if next_open then
-							ensure_members_loaded()
-						end
-					end,
-					locale.t("multiplayer.notes.mention_btn"),
-				},
-				ui.div { grow = 1 },
-				ds.Button {
-					id = "team-notes-post-btn",
-					size = "sm",
-					tone = "primary",
-					disabled = function(): boolean
-						local id = chat_id:get()
-						return busy:get() or not id or trim(draft:get()) == ""
-					end,
-					busy = busy,
-					on_click = submit_note,
-					locale.t("multiplayer.notes.post"),
-				},
-			},
-		},
+				on_resize = resize,
+				M.Tab { session = chat, inline = true, messages = messages },
+			}
+		end),
 	}
 end
 
