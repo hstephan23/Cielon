@@ -164,7 +164,7 @@ test("the device choice sits at the top right, centred on the title's line; shor
 	local px, py, pw, ph = box(app, 'role:button "Device"')
 	expect(th > 0 and ph > 0).to_be(true)
 	expect(math.abs((py + ph / 2) - (ty + th / 2)) <= 1).to_be(true)
-	local dx, _, dw = box(app, '"What plugins add to Zeron on each of your computers, and the tools they give your agents."')
+	local dx, _, dw = box(app, '"What plugins add to Cielon on each of your computers, and the tools they give your agents."')
 	expect(px + pw > dx + dw or dw == 0).to_be(true)
 	app:resize(420, 900)
 	app:frames(20)

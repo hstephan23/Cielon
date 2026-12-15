@@ -15,7 +15,7 @@
 
 export const PAGES_KIT_VERSION = "v2";
 
-export const ZERON_PAGE_V1_CSS = `/* Zeron Pages Kit v1 — Editorial Design System */
+export const ZERON_PAGE_V1_CSS = `/* Cielon Pages Kit v1 — Editorial Design System */
 :root {
   --bg: #09090b;
   --surface: #111114;
@@ -813,7 +813,7 @@ details.agent-context .agent-context-body {
 }
 `;
 
-export const ZERON_PAGE_V1_JS = `/* Zeron Pages Kit v1 — Lightweight Runtime */
+export const ZERON_PAGE_V1_JS = `/* Cielon Pages Kit v1 — Lightweight Runtime */
 (() => {
   const root = document.documentElement;
   const savedTheme = (() => {
@@ -945,14 +945,14 @@ export const ZERON_PAGE_V1_BASE_HTML = `<!doctype html>
 </html>
 `;
 
-export const ZERON_PAGE_V1_GUIDE_MD = `# Zeron Pages — Authoring & Design Guide
+export const ZERON_PAGE_V1_GUIDE_MD = `# Cielon Pages — Authoring & Design Guide
 
-Zeron Pages are self-contained HTML artifacts published through the Zeron Admin MCP (\`publish_page\`) and viewed inside \`admin.zeron.sh/pages/<slug>\` — or shared publicly on \`pages.zeron.sh/<slug>\` when visibility is switched to \`public\`.
+Cielon Pages are self-contained HTML artifacts published through the Cielon Admin MCP (\`publish_page\`) and viewed inside \`admin.zeron.sh/pages/<slug>\` — or shared publicly on \`pages.zeron.sh/<slug>\` when visibility is switched to \`public\`.
 
 ## Workflow
 1. Call \`get_pages_guide\` once per session (you have it now).
 2. If embedding screenshots, diagrams, or videos, upload them first with \`upload_page_asset\` — it returns a \`https://pages.zeron.sh/a/<assetId>\` URL that inherits the referencing page's visibility (private on \`admin.zeron.sh\` and publicly served on \`pages.zeron.sh\` only while referenced by an active public page).
-3. Build a clean, editorial HTML document using the hosted Zeron Pages Kit:
+3. Build a clean, editorial HTML document using the hosted Cielon Pages Kit:
    - CSS: \`https://pages.zeron.sh/kit/v1/zeron-page.css\`
    - JS: \`https://pages.zeron.sh/kit/v1/zeron-page.js\`
 4. Call \`publish_page\` with \`title\`, \`html\`, optional \`slug\`, \`description\`, \`note\` (revision changelog), and \`visibility\` (defaults to \`"private"\`).
@@ -961,7 +961,7 @@ Zeron Pages are self-contained HTML artifacts published through the Zeron Admin 
 ## Visual Craft & Anti-Slop Rules
 - **Editorial restraint**: monochrome neutral surfaces (\`--bg\`, \`--surface\`, \`--surface-2\`), hairline \`1px\` borders, zero dark-mode drop shadows, and a single subtle accent (\`--accent\`).
 - **Lead with the verdict**: open directly with a crisp \`<h1>\`, a 1–2 sentence \`.lede\`, and a \`.verdict\` callout before diving into supporting evidence.
-- **No duplicate chrome or branding hairlines**: **never** add a \`"Zeron Admin"\` or \`"Zeron"\` eyebrow/kicker/top-bar hairline, and **never** add an in-page light/dark mode toggle button. Both the admin and public viewer headers already provide shell chrome and a light/dark mode switch that automatically syncs \`html[data-theme="dark" | "light"]\` into your page.
+- **No duplicate chrome or branding hairlines**: **never** add a \`"Cielon Admin"\` or \`"Cielon"\` eyebrow/kicker/top-bar hairline, and **never** add an in-page light/dark mode toggle button. Both the admin and public viewer headers already provide shell chrome and a light/dark mode switch that automatically syncs \`html[data-theme="dark" | "light"]\` into your page.
 - **Typography**: Inter variable font (\`opsz,wght@14..32,300..650\`) + JetBrains Mono. Never put \`tabular-nums\` on \`body\` — keep it on \`.tabular\`, tables, stats, and dates.
 - **Structure**: use \`.layout.has-ticks\` + \`<nav class="tick-nav">\` + \`<section id="..." data-nav="...">\` for automatic precision scroll-spy navigation.
 - **Primitives included in \`zeron-page.css\`**: \`.hero\`, \`.eyebrow\`, \`.lede\`, \`.meta\`, \`.verdict\` (\`.ok\`/\`.warn\`/\`.bad\`), \`.stats\`/\`.stat\`, \`.delta\` (\`.up\`/\`.down\`/\`.warn\`), \`.figure-out\`, \`.compare\`/\`.compare-card\`, \`.table-wrap\`, \`.bars\`/\`.bar-row\`, \`.flow\`/\`.flow-step\`, \`.diff\`/\`.diff-line\`, \`.checks\`, \`.aside\`, \`.quote\`, and \`details.agent-context\`.
@@ -974,7 +974,7 @@ Pages render inside a strictly sandboxed iframe (\`sandbox="allow-scripts allow-
 - External links automatically open in a new tab with \`noopener noreferrer\`.
 `;
 
-export const ZERON_PAGE_CSS = `/* Zeron Pages Kit v2 - Air x Metal Editorial System */
+export const ZERON_PAGE_CSS = `/* Cielon Pages Kit v2 - Air x Metal Editorial System */
 :root,
 [data-theme="light"] {
   color-scheme: light;
@@ -1189,7 +1189,7 @@ table,
   font-variant-numeric: tabular-nums;
 }
 
-/* Hide any standalone fallback theme toggle when hosted in Zeron Admin or Public Pages */
+/* Hide any standalone fallback theme toggle when hosted in Cielon Admin or Public Pages */
 :root[data-host-theme="1"] [data-theme-toggle],
 :root[data-host-theme="1"] .theme-btn {
   display: none !important;
@@ -1755,7 +1755,7 @@ details.agent-box summary::-webkit-details-marker {
 }
 `;
 
-export const ZERON_PAGE_JS = `/* Zeron Pages Kit v2 - Air x Metal Runtime */
+export const ZERON_PAGE_JS = `/* Cielon Pages Kit v2 - Air x Metal Runtime */
 (() => {
   const root = document.documentElement;
   const reducedMotion = Boolean(
@@ -2009,9 +2009,9 @@ export const ZERON_PAGE_BASE_HTML = `<!doctype html>
 </html>
 `;
 
-export const ZERON_PAGE_GUIDE_MD = `# Zeron Pages Authoring and Design Guide (Kit v2)
+export const ZERON_PAGE_GUIDE_MD = `# Cielon Pages Authoring and Design Guide (Kit v2)
 
-Build Zeron Admin Pages (\`publish_page\`) a teammate can understand in **5 seconds on glance** and finish in **under 30 seconds**. Pages view inside \`admin.zeron.sh/pages/<slug>\` (private by default) and can be shared on \`pages.zeron.sh/<slug>\` when switched to \`public\`.
+Build Cielon Admin Pages (\`publish_page\`) a teammate can understand in **5 seconds on glance** and finish in **under 30 seconds**. Pages view inside \`admin.zeron.sh/pages/<slug>\` (private by default) and can be shared on \`pages.zeron.sh/<slug>\` when switched to \`public\`.
 
 ## Workflow
 1. Call \`get_pages_guide\` once per session (you have it now).
@@ -2026,7 +2026,7 @@ Build Zeron Admin Pages (\`publish_page\`) a teammate can understand in **5 seco
 1. **Hero (\`620px\` column on \`.hero-band\`, NO bottom border line):**
    - **H1 statement title** (sentence case, no \`?\`): state the outcome or proposal directly.
    - **2-sentence lede** (\`.hero-lede\`): what changed, why it matters, and what is ready.
-   - **Reading time only** (\`.read-time\`, e.g. \`30 sec read\`). **Zero metadata slop above or inside the hero** (no dates, tags, eyebrows, "Zeron Admin" kickers, or pill bars). Dates and repo/PR links live quietly in \`<footer>\`.
+   - **Reading time only** (\`.read-time\`, e.g. \`30 sec read\`). **Zero metadata slop above or inside the hero** (no dates, tags, eyebrows, "Cielon Admin" kickers, or pill bars). Dates and repo/PR links live quietly in \`<footer>\`.
 2. **2 to 3 tight sections (\`620px\` prose + \`780px\` breakout \`.figure-out\` stages):**
    - **Tight prose budget (<=450 words total across the whole page):** each section gets one short sentence-case \`<h2>\` plus 2 to 3 crisp sentences. Let the visual stage carry the details.
    - Every \`.figure-out\` must be a real visual or interactive stage (animated SVG spatial state machine, proportional chart, or Retina product capture), never a static grid of text cards.
@@ -2038,7 +2038,7 @@ Build Zeron Admin Pages (\`publish_page\`) a teammate can understand in **5 seco
 - **Single font everywhere:** Load \`Inter\` variable (\`opsz,wght@14..32,300..650\`) once and use it across prose, headings, controls, SVG \`<text>\`, code, and footer. **Never put \`tabular-nums\` on \`body\` or prose** (it spaces out hyphens in Inter); restrict it to \`.tabular\`, tables, counters, and dates.
 - **True Metal neutral surfaces:** Light mode uses \`#fcfcfc / #ffffff / #f5f5f5\` with \`#1c1c1c\` ink; dark mode uses \`#0e0e0e / #141414 / #181818 / #1f1f1f\` with \`#f5f5f5\` ink and **zero drop shadows**.
 - **Color restraint:** Neutral borders/fills on every resting node. Highlight **at most one active or final outcome node** with \`--metal-blue-0\` or \`--metal-green-1\`. Never light up a chain of 3+ boxes in green at rest, and never use resting red borders.
-- **No duplicate chrome or theme toggle:** Both \`admin.zeron.sh\` and \`pages.zeron.sh\` provide shell chrome and a theme switch that syncs \`html[data-theme]\` via \`zeron-page-theme\` postMessage (handled automatically by \`kit/v2/zeron-page.js\`). Never add a "Zeron Admin" header or an in-page light/dark toggle button.
+- **No duplicate chrome or theme toggle:** Both \`admin.zeron.sh\` and \`pages.zeron.sh\` provide shell chrome and a theme switch that syncs \`html[data-theme]\` via \`zeron-page-theme\` postMessage (handled automatically by \`kit/v2/zeron-page.js\`). Never add a "Cielon Admin" header or an in-page light/dark toggle button.
 - **Far-left precision tick nav:** Include \`<nav class="tick-nav" aria-label="Page sections"></nav>\`; Kit v2 JS populates ticks with \`5px\` minor hairlines from \`header[id], section[id]\` and reveals labels on hover only.
 
 ## 3. Hard anti-slop rules

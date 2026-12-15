@@ -87,7 +87,7 @@ impl Layout {
         match self {
             Self::Versioned { app_root } => app_root.join("current").join(name),
             Self::MacBundle { bundle, .. } => bundle.join("Contents/MacOS").join(name),
-            Self::WindowsFolder { directory, .. } => directory.join("zeron.exe"),
+            Self::WindowsFolder { directory, .. } => directory.join("cielon.exe"),
         }
     }
 
@@ -139,7 +139,7 @@ impl Layout {
                 let files = |_: &str| false;
                 let me = if inside(incoming) || files(&transaction.target) {
                     transaction.target.clone()
-                } else if inside(&directory.join("zeron.exe")) || files(&current) {
+                } else if inside(&directory.join("cielon.exe")) || files(&current) {
                     current.clone()
                 } else {
                     return None;
@@ -407,7 +407,7 @@ fn room_verdict(free: u64, needed: u64) -> Result<(), String> {
     }
     Err(format!(
         "There isn't enough disk space to update safely: {} needed, {} free. Free up some space \
-         and try again. Zeron is still running.",
+         and try again. Cielon is still running.",
         gib(needed),
         gib(free)
     ))
@@ -415,7 +415,7 @@ fn room_verdict(free: u64, needed: u64) -> Result<(), String> {
 
 pub fn ensure_room(data_dir: &Path, app_root: &Path, download: u64) -> Result<(), String> {
     let cannot = |err: std::io::Error| {
-        format!("Zeron couldn't check the free disk space ({err}), so it didn't update.")
+        format!("Cielon couldn't check the free disk space ({err}), so it didn't update.")
     };
     let snapshot = store_bytes(data_dir);
     let snapshot_copy = snapshot + snapshot / 20;
@@ -918,7 +918,7 @@ pub fn boot<G>(
                 "another version was installed during the update; leaving its data alone"
             );
             let reason = format!(
-                "Zeron {} was installed while this update was running, so the update stopped there.",
+                "Cielon {} was installed while this update was running, so the update stopped there.",
                 who.me
             );
             let done = finish(data_dir, transaction, Phase::Failed, Some(reason))?;
@@ -965,14 +965,14 @@ fn start_trial<G>(
     let new_binary = transaction.layout.new_binary(&transaction.target, &exe_name);
     if !new_binary.is_file() {
         let why = format!(
-            "Zeron {}'s files are missing, so it stayed on {}.",
+            "Cielon {}'s files are missing, so it stayed on {}.",
             transaction.target, transaction.from
         );
         return give_up(transaction, why, new_binary.display().to_string());
     }
     if let Err(err) = take_snapshot(data_dir, &transaction.id) {
         let why = format!(
-            "Zeron couldn't back up its data before updating, so it stayed on {}.",
+            "Cielon couldn't back up its data before updating, so it stayed on {}.",
             transaction.from
         );
         return give_up(transaction, why, format!("{err:#}"));
@@ -985,7 +985,7 @@ fn start_trial<G>(
     crash_point("trial-marked");
     if let Err(err) = prepare_watchdog(data_dir, options, &transaction) {
         let why = format!(
-            "Zeron couldn't watch over the update, so it stayed on {}.",
+            "Cielon couldn't watch over the update, so it stayed on {}.",
             transaction.from
         );
         return give_up(transaction, why, format!("{err:#}"));
@@ -995,7 +995,7 @@ fn start_trial<G>(
     tracing::info!(version = %transaction.target, "starting the new version as a trial");
     let err = hand_over(data_dir, options, &mut transaction, &new_binary);
     let why = format!(
-        "Zeron {} couldn't start here, so it stayed on {}.",
+        "Cielon {} couldn't start here, so it stayed on {}.",
         transaction.target, transaction.from
     );
     give_up(transaction, why, err.to_string())
@@ -1068,7 +1068,7 @@ fn roll_back(data_dir: &Path, mut transaction: Transaction) -> anyhow::Result<()
         transaction.interrupted = true;
     }
     let why = if transaction.interrupted {
-        "Zeron was stopped while it was trying the new version (the machine went to sleep, or \
+        "Cielon was stopped while it was trying the new version (the machine went to sleep, or \
          the service restarted)."
             .to_owned()
     } else {
@@ -1091,7 +1091,7 @@ fn roll_back(data_dir: &Path, mut transaction: Transaction) -> anyhow::Result<()
     let outcome = if transaction.interrupted {
         format!("{why} It's on {from} for now and will try {target} again.")
     } else {
-        format!("{why} Zeron went back to {from} instead of {target}.")
+        format!("{why} Cielon went back to {from} instead of {target}.")
     };
     let done = finish(data_dir, transaction, Phase::RolledBack, Some(outcome))?;
     crash_point("rollback-recorded");
@@ -1693,13 +1693,13 @@ mod tests {
     fn a_zgx_engine_in_its_version_s_folder_is_part_of_the_installation() {
         let root = tempfile::tempdir().unwrap();
         let directory = root.path().to_path_buf();
-        std::fs::write(directory.join("zeron.exe"), "").unwrap();
+        std::fs::write(directory.join("cielon.exe"), "").unwrap();
         std::fs::write(directory.join("zeron-version"), "1.0.0").unwrap();
-        let incoming = directory.join(".zeron-update-x").join("zeron.exe");
+        let incoming = directory.join(".zeron-update-x").join("cielon.exe");
         std::fs::create_dir_all(incoming.parent().unwrap()).unwrap();
         std::fs::write(&incoming, "").unwrap();
         let engine = |version: &str| {
-            let exe = crate::windows::version_files(&directory, version).join("engine").join("zeron.exe");
+            let exe = crate::windows::version_files(&directory, version).join("engine").join("cielon.exe");
             std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
             std::fs::write(&exe, "").unwrap();
             exe
@@ -1707,7 +1707,7 @@ mod tests {
         let mut update = transaction(Phase::Requested);
         update.layout = Layout::WindowsFolder { directory: directory.clone(), incoming: incoming.clone() };
         assert_eq!(update.layout.whoami_of(&engine("1.0.0"), &update), Some(who("1.0.0", "1.0.0")));
-        assert_eq!(update.layout.whoami_of(&directory.join("zeron.exe"), &update), Some(who("1.0.0", "1.0.0")));
+        assert_eq!(update.layout.whoami_of(&directory.join("cielon.exe"), &update), Some(who("1.0.0", "1.0.0")));
         assert_eq!(update.layout.whoami_of(&engine("2.0.0"), &update), Some(who("2.0.0", "1.0.0")));
         assert_eq!(update.layout.whoami_of(&incoming, &update), Some(who("2.0.0", "1.0.0")));
         assert_eq!(update.layout.whoami_of(&engine("3.0.0"), &update), None);

@@ -65,7 +65,7 @@ fun CloudSettingsScreen(
         }
         cloud.problem?.let { problem -> item("problem") { ProblemCard(problem, onBilling = onOpenBilling) } }
 
-        cloudSection("GitHub", footer = "Cloud agents clone and push to the repositories the Zeron GitHub App is installed on.") {
+        cloudSection("GitHub", footer = "Cloud agents clone and push to the repositories the Cielon GitHub App is installed on.") {
             Box {
                 CloudRow(
                     0, 1,

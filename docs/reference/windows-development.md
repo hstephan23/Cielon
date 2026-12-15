@@ -1,22 +1,22 @@
 # Windows development
 
 Windows supports native x64 and ARM64 source builds, a per-user installer,
-and portable release ZIPs. The installer (`dist/windows/zeron.iss`, Inno
-Setup 6) installs into `%LOCALAPPDATA%\Programs\Zeron` without elevation,
-registers the Start menu entry, the `zeron://` link handler, and the Settings →
+and portable release ZIPs. The installer (`dist/windows/cielon.iss`, Inno
+Setup 6) installs into `%LOCALAPPDATA%\Programs\Cielon` without elevation,
+registers the Start menu entry, the `cielon://` link handler, and the Settings →
 Apps uninstall entry. Both release packages carry `zeron-update.json` beside
-`zeron.exe`, which lets the app replace its executable in place from GitHub
+`cielon.exe`, which lets the app replace its executable in place from GitHub
 releases; keep it there for portable copies. Artifact names use Rust's
 architecture token (`x86_64` or `aarch64`) so the updater can find the matching
 executable; published releases currently include x64 only. Background services
 are not supported yet.
 
 `scripts/package-windows.ps1` builds the portable ZIP, the standalone updater
-payload `.exe`, and `zeron-<version>-windows-<arch>-setup.exe` (Inno Setup 6
+payload `.exe`, and `cielon-<version>-windows-<arch>-setup.exe` (Inno Setup 6
 required: `winget install JRSoftware.InnoSetup`). Pass `-ZgxVersion <version>`
-and `-ZgxEngine <path-to-engine-zeron.exe>` (as `.github/workflows/zgx-build.yml`
+and `-ZgxEngine <path-to-engine-cielon.exe>` (as `.github/workflows/zgx-build.yml`
 does) to package the shipping **zgx** app (`apps/zgx` with `--features beta`,
-plus `beta\<version>\{ui,plugins-builtin,engine\zeron.exe}`); omitting them
+plus `beta\<version>\{ui,plugins-builtin,engine\cielon.exe}`); omitting them
 packages the standalone `apps/zeron` CLI/engine binary (exercised by Windows
 CI). `scripts/test-windows-installer.ps1` installs, inspects, and uninstalls
 the setup silently; it touches the current user's registration, so it only runs
@@ -34,7 +34,7 @@ alone is not enough.
 Build the engine from the repository root, then run `apps/zgx`:
 
 ```powershell
-cargo build -p zeron --bin zeron-engine
+cargo build -p zeron --bin cielon-engine
 cd apps/zgx
 cargo run --release              # intro / onboarding / main window (staging by default)
 cargo run --release -- gallery   # design-system workbench
@@ -59,7 +59,7 @@ For release engine builds (required by `scripts/package-windows.ps1`), set
 | --- | --- |
 | Application data | `%LOCALAPPDATA%\Zeron`, falling back to `%USERPROFILE%\AppData\Local\Zeron`. Override with `ZERON_DATA_DIR`. |
 | Managed adapters | `ZERON_ADAPTERS_DIR`, then `ZERON_DATA_DIR/adapters`, then the default application's `adapters` directory. |
-| Provider credentials | Keep their provider-owned locations; changing Zeron's data root does not migrate them. |
+| Provider credentials | Keep their provider-owned locations; changing Cielon's data root does not migrate them. |
 | `CODEX_EXECUTABLE` | Executable override. `.exe` (and `.com`) launch directly; `.cmd`/`.bat` shims launch through a wrapped `cmd.exe` with literal, individually escaped arguments. The override must exist on disk. |
 
 ACP, Claude, Codex, and opencode search PATH and known native installation
@@ -93,13 +93,13 @@ Window translucency respects Windows **Settings > Personalization > Colors >
 Transparency effects**, watched from the registry by
 `apps/zgx/src/transparency.rs`.
 
-When Windows disables **Animation effects**, Zeron's **Reduce motion: System**
+When Windows disables **Animation effects**, Cielon's **Reduce motion: System**
 setting skips transitions and softens activity indicators.
 
 ## Verification
 
 [Windows CI](../../.github/workflows/windows.yml) runs the Windows harness,
-CLI, updater, engine, and voice-media suites, builds the release `zeron`
+CLI, updater, engine, and voice-media suites, builds the release `cielon`
 binary, verifies portable ZIP and Inno Setup installer packaging
 (`scripts/package-windows.ps1` and `scripts/test-windows-installer.ps1`), and
 checks isolated CLI startup without `HOME`. Shared Rust regressions run on

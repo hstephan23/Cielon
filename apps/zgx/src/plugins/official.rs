@@ -21,7 +21,7 @@ pub struct Official {
 }
 
 pub const OFFICIAL: &[Official] = &[
-    Official { id: "zeron-v2", name: "Zeron v2", description: "The single-page layout from before Zeron v3." },
+    Official { id: "zeron-v2", name: "Cielon v2", description: "The single-page layout from before Cielon v3." },
     Official {
         id: "cielon-liquid",
         name: "Cielon Liquid",
@@ -29,7 +29,7 @@ pub const OFFICIAL: &[Official] = &[
     },
 ];
 
-pub const DEFAULT_NAME: &str = "Zeron v3";
+pub const DEFAULT_NAME: &str = "Cielon v3";
 pub const DEFAULT_DESCRIPTION: &str = "The default interface. Chats can sit side by side.";
 
 pub fn find(id: &str) -> Option<Official> {
@@ -53,7 +53,7 @@ pub fn manifest(o: &Official, id: &str) -> serde_json::Value {
         "id": id,
         "name": o.name,
         "description": o.description,
-        "author": "Zeron",
+        "author": "Cielon",
         "version": live::ZERON_VERSION,
         "zeron_version": live::ZERON_VERSION,
         MARK: o.id,
@@ -342,7 +342,7 @@ mod tests {
         want.sort();
         assert_eq!(held, want, "its interface, its .base.json and its manifest: nothing else");
         let m = read_json(&at.join(MANIFEST));
-        assert_eq!((m["name"].as_str(), m["author"].as_str(), m[MARK].as_str()), (Some("Zeron v2"), Some("Zeron"), Some("zeron-v2")));
+        assert_eq!((m["name"].as_str(), m["author"].as_str(), m[MARK].as_str()), (Some("Cielon v2"), Some("Cielon"), Some("zeron-v2")));
         assert_eq!(m["zeron_version"], live::ZERON_VERSION);
         let stamp = live::template_stamp(&at);
         assert_eq!(install(&ui(), &t), ids);

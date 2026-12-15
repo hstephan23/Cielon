@@ -608,7 +608,7 @@ fun SessionScreen(
             chatId = chatId,
             row = row,
             sharedChat = sharedChat,
-            localProjects = workspace?.projects.orEmpty().filter { !it.isCloud },
+            projects = workspace?.projects.orEmpty(),
             orgPolicies = orgPolicies,
             orgFeatures = orgFeatures,
             onDismiss = { showFork = false },
@@ -898,7 +898,7 @@ private fun ForkSessionSheet(
     chatId: String,
     row: SessionRow?,
     sharedChat: SharedChatItem?,
-    localProjects: List<ProjectView>,
+    projects: List<ProjectView>,
     orgPolicies: OrgPolicies,
     orgFeatures: OrgFeatures,
     onDismiss: () -> Unit,
@@ -908,6 +908,7 @@ private fun ForkSessionSheet(
     val scope = rememberCoroutineScope()
     val scheme = MaterialTheme.colorScheme
 
+    val localProjects = remember(projects) { projects.filter { !it.isCloud } }
     var mode by remember(chatId) {
         mutableStateOf(
             if (localProjects.isNotEmpty() && sharedChat?.hostKind != SessionHostKind.ORG_CLOUD && sharedChat?.hostKind != SessionHostKind.PERSONAL_CLOUD) {
@@ -940,7 +941,7 @@ private fun ForkSessionSheet(
         )
     }
     var repoUrl by remember(chatId) {
-        val repo = sharedChat?.githubRepo ?: row?.project?.githubRepo
+        val repo = sharedChat?.githubRepo ?: projects.firstOrNull { it.id == row?.project?.id }?.githubRepo
         mutableStateOf(repo?.let { if (it.contains("://")) it else "https://github.com/$it" } ?: "")
     }
     var cloudBranch by remember(chatId) {

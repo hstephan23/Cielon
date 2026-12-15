@@ -14,7 +14,7 @@ fn main() -> anyhow::Result<()> {
         Some("--noop-browser") => Ok(()),
         Some("mcp-proxy") => zeron_mcp::proxy::run(),
         Some("--version" | "-V") => {
-            println!("zeron-engine {}", zeron_update::current_version());
+            println!("cielon-engine {}", zeron_update::current_version());
             Ok(())
         }
         Some("--build-id") => {
@@ -30,10 +30,10 @@ fn main() -> anyhow::Result<()> {
             Launch::Done(result) => result,
             Launch::Engine(command) => zeron_app::run_engine_command(command),
             Launch::Window { .. } => {
-                anyhow::bail!("zeron-engine has no window: open the Zeron app")
+                anyhow::bail!("cielon-engine has no window: open the Cielon app")
             }
             #[cfg(target_os = "linux")]
-            Launch::Appshot => anyhow::bail!("zeron-engine has no window: open the Zeron app"),
+            Launch::Appshot => anyhow::bail!("cielon-engine has no window: open the Cielon app"),
         },
     }
 }

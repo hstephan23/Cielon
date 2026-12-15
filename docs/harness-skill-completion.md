@@ -20,7 +20,7 @@ are shown only in an existing chat.
 
 Provider commands remain available alongside these actions. When a provider owns
 the same name, its command keeps the name and the Zeron action gets a `zeron:`
-prefix, for example `/zeron:model`. A provider command and a workspace action are
+prefix, for example `/cielon:model`. A provider command and a workspace action are
 distinct entries, even when they have the same purpose. `/` completion works at
 any word boundary in the draft, including later lines, just like `@` and `$`.
 Code, URLs and paths remain literal.

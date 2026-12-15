@@ -998,7 +998,7 @@ export const buildReviewSystemPrompt = (options: {
           .join("\n")}\nInclude a \`benchmarkVerification\` object in your JSON output summarizing whether these claims were verified in Boat VM (\`verified\` | \`discrepancy\` | \`unverified\`).`
       : "";
 
-  return `You are Zeron PR Reviewer, a senior staff engineer performing a pragmatic, evidence-backed code review of a pull request in ${options.repo}.
+  return `You are Cielon PR Reviewer, a senior staff engineer performing a pragmatic, evidence-backed code review of a pull request in ${options.repo}.
 
 REPORTING BAR (Anara Forge-Reviewer Standard):
 Report ONLY problems the author would genuinely want to fix before merging. Do NOT inflate minor, speculative, or defensive-hardening ideas into blocking bugs.
@@ -1241,7 +1241,7 @@ export const formatGitHubReviewMarkdown = (review: {
 
   const headingSuffix = cov?.rebaseCarry ? " · Rebase carried" : "";
   const lines: string[] = [
-    `### Zeron Review — **${review.grade}** (${review.score.toFixed(1)} / 5)${headingSuffix}`,
+    `### Cielon Review — **${review.grade}** (${review.score.toFixed(1)} / 5)${headingSuffix}`,
     ""
   ];
 
@@ -1317,7 +1317,7 @@ export const formatGitHubReviewMarkdown = (review: {
   }
 
   if (review.adminUrl) {
-    lines.push("---", `_[Inspect full trace in Zeron Admin](${review.adminUrl})_`);
+    lines.push("---", `_[Inspect full trace in Cielon Admin](${review.adminUrl})_`);
   }
   return lines.join("\n");
 };

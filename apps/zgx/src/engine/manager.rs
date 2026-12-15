@@ -191,15 +191,22 @@ impl Config {
 }
 
 fn find_checkout_engine_in(repo_root: &Path, prefer_debug: bool, exe_suffix: &str) -> Option<PathBuf> {
-    let filename = format!("zeron-engine{exe_suffix}");
     let profiles = if prefer_debug {
         ["debug", "release"]
     } else {
         ["release", "debug"]
     };
+    let names = [
+        format!("cielon-engine{exe_suffix}"),
+        format!("zeron-engine{exe_suffix}"),
+    ];
     profiles
         .into_iter()
-        .map(|profile| repo_root.join("target").join(profile).join(&filename))
+        .flat_map(|profile| {
+            names
+                .iter()
+                .map(move |filename| repo_root.join("target").join(profile).join(filename))
+        })
         .find(|built| built.exists())
 }
 
@@ -245,9 +252,9 @@ impl Spawner {
                     "zeron-zgx: engine: nothing answers on {} and there's no engine to start: {}",
                     config.describe(),
                     if config.managed {
-                        "this app has no Zeron Engine beside it"
+                        "this app has no Cielon Engine beside it"
                     } else {
-                        "build one (`cargo build -p zeron --bin zeron-engine` at the repository's root) \
+                        "build one (`cargo build -p zeron --bin cielon-engine` at the repository's root) \
                          or set ZERON_ZGX_ENGINE_BIN"
                     }
                 );

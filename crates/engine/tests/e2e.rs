@@ -3740,7 +3740,7 @@ async fn chat_images_come_only_from_their_chats_own_folder() {
         ("ours", after.as_path(), "outside the chat's folder"),
         ("theirs", before.as_path(), "outside the chat's folder"),
         ("root", before.as_path(), "home folder, above it"),
-        ("data", before.as_path(), "around Zeron's data"),
+        ("data", before.as_path(), "around Cielon's data"),
         ("remote", before.as_path(), "another device"),
         ("missing", before.as_path(), "chat not found"),
     ] {

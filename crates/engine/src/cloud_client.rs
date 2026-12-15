@@ -24,7 +24,7 @@ use crate::http_error::describe_http_error;
 const HTTP_TIMEOUT: Duration = Duration::from_secs(20);
 
 pub(crate) const UNAVAILABLE: &str =
-    "Cloud needs a signed-in Zeron account with sync on. Sign in from Settings → Account.";
+    "Cloud needs a signed-in Cielon account with sync on. Sign in from Settings → Account.";
 
 fn http() -> reqwest::Client {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
@@ -1534,7 +1534,7 @@ impl Target {
         let bytes = self.call_raw(method, segments, query, body, what).await?;
         serde_json::from_slice::<T>(&bytes).map_err(|e| {
             Failure::Error(EngineError::Other(format!(
-                "{what}: unexpected reply from Zeron's servers ({e})"
+                "{what}: unexpected reply from Cielon's servers ({e})"
             )))
         })
     }
@@ -1565,7 +1565,7 @@ impl Target {
         }
         let response = request.send().await.map_err(|e| {
             EngineError::Other(format!(
-                "Couldn't reach Zeron's servers: {}",
+                "Couldn't reach Cielon's servers: {}",
                 describe_http_error(e)
             ))
         })?;
@@ -1671,7 +1671,7 @@ fn is_month(month: &str) -> bool {
 fn token_error(error: TokenError) -> Failure {
     Failure::Error(EngineError::Other(match error {
         TokenError::SignedOut => UNAVAILABLE.to_string(),
-        other => format!("Couldn't refresh your Zeron session: {other}"),
+        other => format!("Couldn't refresh your Cielon session: {other}"),
     }))
 }
 
@@ -1716,14 +1716,14 @@ fn edge_error(status: u16, body: &[u8], what: &str) -> EngineError {
         }
         (Some("membership_revoked"), _) => "Your organization membership was revoked.".into(),
         (_, 400) => format!("{what}: the request was rejected."),
-        (_, 401) => "Your Zeron session expired — sign in again.".into(),
+        (_, 401) => "Your Cielon session expired — sign in again.".into(),
         (_, 403) => "This account can't manage Cloud for this workspace.".into(),
         (_, 404) => format!("{what}: not found."),
         (_, 409) => "Cloud is busy with another change — try again in a moment.".into(),
         (_, 429) => "Too many requests — try again in a moment.".into(),
-        (_, 501 | 503) => "Cloud isn't available on this Zeron server yet.".into(),
+        (_, 501 | 503) => "Cloud isn't available on this Cielon server yet.".into(),
         (_, status) if status >= 500 => {
-            format!("{what} failed on Zeron's servers ({status}) — try again.")
+            format!("{what} failed on Cielon's servers ({status}) — try again.")
         }
         (_, status) => format!("{what} failed ({status})."),
     });

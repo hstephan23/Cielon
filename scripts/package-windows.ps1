@@ -6,7 +6,7 @@ param(
 $ErrorActionPreference = 'Stop'
 if (-not $ReleasesUrl.StartsWith('https://')) { throw 'Release feed must use HTTPS' }
 if ($ZgxVersion -and -not (Test-Path -LiteralPath $ZgxEngine -PathType Leaf)) {
-    throw "-ZgxEngine: the engine's zeron.exe"
+    throw "-ZgxEngine: the engine's cielon.exe"
 }
 $beta = $ZgxVersion -match '-beta\.\d+$'
 
@@ -56,7 +56,7 @@ function Get-ZeronVersion([string]$Path) {
             $process.Kill()
             throw 'Executable version probe timed out'
         }
-        $versionMatch = [regex]::Match($stdout.Result.Trim(), '\Azeron (\d+\.\d+\.\d+(?:-beta\.\d+)?)\z')
+        $versionMatch = [regex]::Match($stdout.Result.Trim(), '\Acielon (\d+\.\d+\.\d+(?:-beta\.\d+)?)\z')
         if ($process.ExitCode -ne 0 -or -not $versionMatch.Success) {
             throw "Cannot read executable version: $($stderr.Result)"
         }
@@ -157,7 +157,7 @@ try {
         $env:LUAU_CXXFLAGS = '-DNDEBUG'
         cargo build --release --locked -p zeron
         if ($LASTEXITCODE -ne 0) { throw 'Windows build failed' }
-        $built = (Resolve-Path -LiteralPath './target/release/zeron.exe').Path
+        $built = (Resolve-Path -LiteralPath './target/release/cielon.exe').Path
     }
     $version = Get-ZeronVersion $built
     if ($ZgxVersion) {
@@ -187,10 +187,10 @@ try {
     $engineText = $null
     $out = Join-Path $root 'target/package'
     $arch = Get-WindowsPackageArch $built
-    $stage = Join-Path $out "zeron-$version-windows-$arch"
+    $stage = Join-Path $out "cielon-$version-windows-$arch"
     if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
     New-Item -ItemType Directory -Force -Path $stage | Out-Null
-    Copy-Item -LiteralPath $built -Destination (Join-Path $stage 'zeron.exe')
+    Copy-Item -LiteralPath $built -Destination (Join-Path $stage 'cielon.exe')
     @{ releases_url = $ReleasesUrl } | ConvertTo-Json | Set-Content -Encoding utf8NoBOM -LiteralPath (Join-Path $stage 'zeron-update.json')
     Copy-Item -LiteralPath 'LICENSE','THIRD_PARTY_NOTICES.md' -Destination $stage
     $licenses = Join-Path $stage 'licenses/fonts'
@@ -207,9 +207,9 @@ try {
             Copy-Item -LiteralPath 'apps/zgx/plugins-sdk/zeron.luau' -Destination (Join-Path $dir.FullName 'zeron.luau') -Force
         }
         New-Item -ItemType Directory -Force -Path (Join-Path $files 'engine') | Out-Null
-        Copy-Item -LiteralPath $ZgxEngine -Destination (Join-Path $files 'engine/zeron.exe')
+        Copy-Item -LiteralPath $ZgxEngine -Destination (Join-Path $files 'engine/cielon.exe')
         $engineVersion = Get-ZeronVersion $ZgxEngine
-        $engineSha256 = (Get-FileHash -LiteralPath (Join-Path $files 'engine/zeron.exe') -Algorithm SHA256).Hash.ToLowerInvariant()
+        $engineSha256 = (Get-FileHash -LiteralPath (Join-Path $files 'engine/cielon.exe') -Algorithm SHA256).Hash.ToLowerInvariant()
         $uiRoot = ((Resolve-Path -LiteralPath (Join-Path $files 'ui')).Path).TrimEnd('\', '/')
         $uiFiles = @()
         $uiSha256 = [ordered]@{}
@@ -244,7 +244,7 @@ try {
         if ($engineBuiltinsDigest) {
             $stagedBuiltinsDigest = Get-StagedBuiltinsDigest $builtinsSha256
             if ($stagedBuiltinsDigest -ne $engineBuiltinsDigest) {
-                throw "Built-in plugins digest mismatch: $ZgxEngine embeds $engineBuiltinsDigest, but staged package-manifest.json hashes to $stagedBuiltinsDigest. Supply a matching -ZgxEngine or rebuild zeron.exe from this checkout."
+                throw "Built-in plugins digest mismatch: $ZgxEngine embeds $engineBuiltinsDigest, but staged package-manifest.json hashes to $stagedBuiltinsDigest. Supply a matching -ZgxEngine or rebuild cielon.exe from this checkout."
             }
         }
         Copy-Item -Path 'apps/zgx/fonts/*-OFL.txt' -Destination $licenses
@@ -269,14 +269,14 @@ try {
             [IO.Compression.ZipFile]::ExtractToDirectory($zipPath, $verifyDir)
             $extractedRoot = Join-Path $verifyDir "beta/$version"
             $manifestPath = Join-Path $extractedRoot 'package-manifest.json'
-            if (-not (Test-Path -LiteralPath (Join-Path $verifyDir 'zeron.exe') -PathType Leaf)) { throw 'ZIP missing zeron.exe' }
+            if (-not (Test-Path -LiteralPath (Join-Path $verifyDir 'cielon.exe') -PathType Leaf)) { throw 'ZIP missing cielon.exe' }
             if (-not (Test-Path -LiteralPath (Join-Path $verifyDir 'zeron-update.json') -PathType Leaf)) { throw 'ZIP missing zeron-update.json' }
-            if (-not (Test-Path -LiteralPath (Join-Path $extractedRoot 'engine/zeron.exe') -PathType Leaf)) { throw 'ZIP missing engine/zeron.exe' }
+            if (-not (Test-Path -LiteralPath (Join-Path $extractedRoot 'engine/cielon.exe') -PathType Leaf)) { throw 'ZIP missing engine/cielon.exe' }
             if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) { throw 'ZIP missing package-manifest.json' }
             $manifest = Get-Content -Raw -LiteralPath $manifestPath | ConvertFrom-Json
-            $extEngineSha = (Get-FileHash -LiteralPath (Join-Path $extractedRoot 'engine/zeron.exe') -Algorithm SHA256).Hash.ToLowerInvariant()
+            $extEngineSha = (Get-FileHash -LiteralPath (Join-Path $extractedRoot 'engine/cielon.exe') -Algorithm SHA256).Hash.ToLowerInvariant()
             if ($extEngineSha -ne $manifest.engine_sha256) {
-                throw 'Extracted ZIP engine/zeron.exe SHA-256 does not match package-manifest.json'
+                throw 'Extracted ZIP engine/cielon.exe SHA-256 does not match package-manifest.json'
             }
             $extUiRoot = ((Resolve-Path -LiteralPath (Join-Path $extractedRoot 'ui')).Path).TrimEnd('\', '/')
             $extUi = @(Get-ChildItem -File -Force -Recurse -LiteralPath $extUiRoot | ForEach-Object {
@@ -330,9 +330,9 @@ try {
     & $iscc /Qp "/DAppVersion=$version" "/DArch=$arch" @zgxDefines `
         "/DPackageDir=$([IO.Path]::GetFullPath($stage))" `
         "/DOutputDir=$([IO.Path]::GetFullPath($out))" `
-        ([IO.Path]::GetFullPath((Join-Path $root 'dist/windows/zeron.iss')))
+        ([IO.Path]::GetFullPath((Join-Path $root 'dist/windows/cielon.iss')))
     if ($LASTEXITCODE -ne 0) { throw 'Installer build failed' }
-    $setup = Join-Path $out "zeron-$version-windows-$arch-setup.exe"
+    $setup = Join-Path $out "cielon-$version-windows-$arch-setup.exe"
     if (-not (Test-Path -LiteralPath $setup)) { throw "Installer not produced: $setup" }
     if (-not $beta) {
         $file = Split-Path "$stage.exe" -Leaf

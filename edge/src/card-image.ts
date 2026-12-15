@@ -3,7 +3,7 @@ import type { Env } from "./env";
 import { stripPng } from "./png";
 import type { PublicCard } from "./user-directory";
 
-export const RENDER_VERSION = 6;
+export const RENDER_VERSION = 7;
 const IMAGE_TTL_SECONDS = 3600;
 const MISSING_IMAGE_TTL_SECONDS = 60;
 

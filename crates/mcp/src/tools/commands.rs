@@ -91,7 +91,7 @@ fn parse<T: serde::de::DeserializeOwned>(args: Value) -> Result<T, String> {
 fn said(error: RpcError) -> anyhow::Error {
     match error {
         RpcError::UnknownMethod(_) => anyhow::anyhow!(
-            "That device's Zeron is too old to run commands: update Zeron there and restart it"
+            "That device's Cielon is too old to run commands: update Cielon there and restart it"
         ),
         RpcError::Failed(message) => anyhow::anyhow!(message),
         other => anyhow::anyhow!("{other}"),

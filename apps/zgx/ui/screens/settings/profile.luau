@@ -501,7 +501,7 @@ local function missing(): Node
 			border = 1,
 			border_dash = { 4, 4 },
 			border_color = "$border.strong",
-			ui.text { "zeron", font = "$font.sans", weight = "$font.weight.bold", text_size = "$font.size.xs", color = "$text.disabled" },
+			ui.text { "cielon", font = "$font.sans", weight = "$font.weight.bold", text_size = "$font.size.xs", color = "$text.disabled" },
 		},
 		ui.text { ui.t("settings.profile.card.none"), text_size = "$font.size.sm", line_height = "$font.line.sm", color = "$text.tertiary" },
 		ds.Button {

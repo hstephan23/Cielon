@@ -123,7 +123,7 @@ pub fn declared(plugin: &str, manifest: &Json, builtin: bool) -> Vec<Setting> {
         }
         if kind == "permission" {
             if !builtin {
-                skip(&format!("{id}: a permission row is Zeron's own plugins' alone"));
+                skip(&format!("{id}: a permission row is Cielon's own plugins' alone"));
                 continue;
             }
             let Some(permission) = raw["permission"].as_str().filter(|p| PERMISSIONS.contains(p)) else {
@@ -227,7 +227,7 @@ fn plain(text: &str, most: usize) -> String {
 
 pub fn status(setting: &Setting, asked: &Json) -> Result<Option<Json>, String> {
     if zeron_s(&setting.kind) {
-        return Err(format!("A {} row's status is Zeron's", setting.kind));
+        return Err(format!("A {} row's status is Cielon's", setting.kind));
     }
     if asked.is_null() {
         return Ok(None);

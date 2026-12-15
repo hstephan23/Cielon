@@ -64,10 +64,10 @@ const DEFAULT_PROTOCOL_VERSION = "2025-06-18";
 const MAX_BODY_BYTES = 5 * 1024 * 1024; // 5 MiB (supports up to 3.5 MB HTML pages & 3 MB base64 assets)
 
 const MCP_INSTRUCTIONS = [
-  "Zeron Admin MCP server for admin.zeron.sh: (1) querying and triaging production/staging errors and crashes, (2) authoring, versioning, and sharing Zeron Pages, and (3) syncing GitHub PRs via Zeron Bot, triggering Durable Object AI PR reviews with on-demand Boat.dev VM testing, posting PR comments/reviews, and managing admin settings.",
+  "Cielon Admin MCP server for admin.zeron.sh: (1) querying and triaging production/staging errors and crashes, (2) authoring, versioning, and sharing Cielon Pages, and (3) syncing GitHub PRs via Cielon Bot, triggering Durable Object AI PR reviews with on-demand Boat.dev VM testing, posting PR comments/reviews, and managing admin settings.",
   "For errors: start with get_error_stats or list_error_issues, inspect details with get_error_issue / get_error_event, and triage with update_error_issue.",
-  "For pages: ALWAYS call get_pages_guide first before building HTML so your page uses the standardized Zeron Pages Kit (zeron-page.css / zeron-page.js) and editorial craft.",
-  "For PR reviews: sync_pull_requests pulls PRs via Zeron Bot into D1; list_pull_requests / get_pull_request inspect PRs and diffs; trigger_pr_review starts an async Durable Object review harness (with optional Boat.dev VM testing); get_pr_review polls live stage progress, findings, dropped false positives, and Boat VM logs; post_pr_comment and submit_pr_review post directly to GitHub."
+  "For pages: ALWAYS call get_pages_guide first before building HTML so your page uses the standardized Cielon Pages Kit (zeron-page.css / zeron-page.js) and editorial craft.",
+  "For PR reviews: sync_pull_requests pulls PRs via Cielon Bot into D1; list_pull_requests / get_pull_request inspect PRs and diffs; trigger_pr_review starts an async Durable Object review harness (with optional Boat.dev VM testing); get_pr_review polls live stage progress, findings, dropped false positives, and Boat VM logs; post_pr_comment and submit_pr_review post directly to GitHub."
 ].join(" ");
 
 const CORS_HEADERS: Record<string, string> = {
@@ -127,7 +127,7 @@ const TOOLS: readonly McpToolDefinition[] = [
   {
     name: "get_error_stats",
     description:
-      "Get overview metrics for the Zeron Admin errors dashboard: total/open/fatal issue counts, event count and affected users in the time range, time-bucketed trend, and top platforms, versions, and kinds.",
+      "Get overview metrics for the Cielon Admin errors dashboard: total/open/fatal issue counts, event count and affected users in the time range, time-bucketed trend, and top platforms, versions, and kinds.",
     inputSchema: {
       type: "object",
       properties: {
@@ -326,7 +326,7 @@ const TOOLS: readonly McpToolDefinition[] = [
   {
     name: "get_pages_guide",
     description:
-      "Return the Zeron Pages authoring & design guide, hosted Zeron Pages Kit URLs (CSS + JS), and starter base.html template. Always call this before building HTML for publish_page so pages follow standardized Zeron editorial styling.",
+      "Return the Cielon Pages authoring & design guide, hosted Cielon Pages Kit URLs (CSS + JS), and starter base.html template. Always call this before building HTML for publish_page so pages follow standardized Cielon editorial styling.",
     inputSchema: {
       type: "object",
       properties: {},
@@ -342,7 +342,7 @@ const TOOLS: readonly McpToolDefinition[] = [
   {
     name: "publish_page",
     description:
-      "Publish a new Zeron Page or publish a new immutable revision of an existing page. Pages default to 'private' (admin-only on admin.zeron.sh/pages/<slug>) and can be shared on pages.zeron.sh/<slug> when visibility is 'public'. Pass pageId (or slug) to update an existing page; identical HTML bytes are an idempotent no-op.",
+      "Publish a new Cielon Page or publish a new immutable revision of an existing page. Pages default to 'private' (admin-only on admin.zeron.sh/pages/<slug>) and can be shared on pages.zeron.sh/<slug> when visibility is 'public'. Pass pageId (or slug) to update an existing page; identical HTML bytes are an idempotent no-op.",
     inputSchema: {
       type: "object",
       properties: {
@@ -389,7 +389,7 @@ const TOOLS: readonly McpToolDefinition[] = [
   {
     name: "list_pages",
     description:
-      "List and search Zeron Pages with visibility counts, authors, current versions, and admin/public URLs.",
+      "List and search Cielon Pages with visibility counts, authors, current versions, and admin/public URLs.",
     inputSchema: {
       type: "object",
       properties: {
@@ -435,7 +435,7 @@ const TOOLS: readonly McpToolDefinition[] = [
   {
     name: "get_page",
     description:
-      "Fetch full metadata, author attribution, version history, audit activity, and optionally the HTML source (latest or any historical version) for a Zeron Page.",
+      "Fetch full metadata, author attribution, version history, audit activity, and optionally the HTML source (latest or any historical version) for a Cielon Page.",
     inputSchema: {
       type: "object",
       properties: {
@@ -472,7 +472,7 @@ const TOOLS: readonly McpToolDefinition[] = [
   {
     name: "update_page",
     description:
-      "Update a Zeron Page's visibility ('private' <-> 'public'), title, description, or slug without publishing a new HTML version.",
+      "Update a Cielon Page's visibility ('private' <-> 'public'), title, description, or slug without publishing a new HTML version.",
     inputSchema: {
       type: "object",
       properties: {
@@ -516,7 +516,7 @@ const TOOLS: readonly McpToolDefinition[] = [
   {
     name: "rollback_page",
     description:
-      "Restore a Zeron Page to an earlier immutable version from its history without losing newer versions.",
+      "Restore a Cielon Page to an earlier immutable version from its history without losing newer versions.",
     inputSchema: {
       type: "object",
       properties: {
@@ -553,7 +553,7 @@ const TOOLS: readonly McpToolDefinition[] = [
   {
     name: "delete_page",
     description:
-      "Unpublish and soft-delete a Zeron Page, immediately removing it from admin.zeron.sh and pages.zeron.sh and freeing its slug.",
+      "Unpublish and soft-delete a Cielon Page, immediately removing it from admin.zeron.sh and pages.zeron.sh and freeing its slug.",
     inputSchema: {
       type: "object",
       properties: {
@@ -575,7 +575,7 @@ const TOOLS: readonly McpToolDefinition[] = [
   {
     name: "upload_page_asset",
     description:
-      "Upload an image or video asset (up to 3 MB) for embedding inside Zeron Pages. Assets inherit the visibility of the page(s) referencing them: private on admin.zeron.sh and served on pages.zeron.sh/a/<assetId> only while referenced by an active public page.",
+      "Upload an image or video asset (up to 3 MB) for embedding inside Cielon Pages. Assets inherit the visibility of the page(s) referencing them: private on admin.zeron.sh and served on pages.zeron.sh/a/<assetId> only while referenced by an active public page.",
     inputSchema: {
       type: "object",
       properties: {
@@ -615,7 +615,7 @@ const TOOLS: readonly McpToolDefinition[] = [
   {
     name: "list_pull_requests",
     description:
-      "List pull requests synced into Zeron Admin by Zeron Bot, with filters for repo, state, review status, author, search query, and aggregate review metrics.",
+      "List pull requests synced into Cielon Admin by Cielon Bot, with filters for repo, state, review status, author, search query, and aggregate review metrics.",
     inputSchema: {
       type: "object",
       properties: {
@@ -639,7 +639,7 @@ const TOOLS: readonly McpToolDefinition[] = [
   {
     name: "sync_pull_requests",
     description:
-      "Sync pull requests from GitHub into Zeron Admin's D1 database using Zeron Bot (the zeronsh GitHub App).",
+      "Sync pull requests from GitHub into Cielon Admin's D1 database using Cielon Bot (the zeronsh GitHub App).",
     inputSchema: {
       type: "object",
       properties: {
@@ -666,7 +666,7 @@ const TOOLS: readonly McpToolDefinition[] = [
         repo: { type: "string", description: "Repository full name (owner/name, e.g. 'zeronsh/zeron')." },
         prNumber: { type: "integer", minimum: 1, description: "Pull request number." },
         includeFiles: { type: "boolean", description: "Include changed files and diff patches (default true)." },
-        refresh: { type: "boolean", description: "Refresh PR metadata and comments live from GitHub via Zeron Bot (default false)." }
+        refresh: { type: "boolean", description: "Refresh PR metadata and comments live from GitHub via Cielon Bot (default false)." }
       },
       required: ["repo", "prNumber"],
       additionalProperties: false
@@ -693,7 +693,7 @@ const TOOLS: readonly McpToolDefinition[] = [
         enableSpecialists: { type: "boolean", description: "Enable specialist passes (concurrency/security/performance/infra/cross-app)." },
         useBoatVm: { type: "boolean", description: "Allow the harness to spin up an isolated Boat.dev VM on demand for benchmark verification/testing/repro." },
         boatMachine: { type: "string", enum: ["small", "default", "large"], description: "Boat.dev VM machine class." },
-        autoPostReviews: { type: "boolean", description: "Automatically post the finished review to GitHub via Zeron Bot." },
+        autoPostReviews: { type: "boolean", description: "Automatically post the finished review to GitHub via Cielon Bot." },
         force: { type: "boolean", description: "Bypass patch-identical rebase carry and run a brand-new LLM review (default false)." }
       },
       required: ["repo", "prNumber"],
@@ -749,7 +749,7 @@ const TOOLS: readonly McpToolDefinition[] = [
   {
     name: "post_pr_comment",
     description:
-      "Post a top-level or inline diff comment on a GitHub pull request using the caller's connected GitHub account (or Zeron Bot when postAs='bot' or 'auto').",
+      "Post a top-level or inline diff comment on a GitHub pull request using the caller's connected GitHub account (or Cielon Bot when postAs='bot' or 'auto').",
     inputSchema: {
       type: "object",
       properties: {
@@ -770,7 +770,7 @@ const TOOLS: readonly McpToolDefinition[] = [
         postAs: {
           type: "string",
           enum: ["user", "bot", "auto"],
-          description: "Post as connected GitHub user ('user'), Zeron Bot ('bot'), or user-with-bot-fallback ('auto', default)."
+          description: "Post as connected GitHub user ('user'), Cielon Bot ('bot'), or user-with-bot-fallback ('auto', default)."
         },
         githubLogin: {
           type: "string",
@@ -802,7 +802,7 @@ const TOOLS: readonly McpToolDefinition[] = [
         postAs: {
           type: "string",
           enum: ["user", "bot", "auto"],
-          description: "Submit as connected GitHub user ('user'), Zeron Bot ('bot'), or 'auto' (default)."
+          description: "Submit as connected GitHub user ('user'), Cielon Bot ('bot'), or 'auto' (default)."
         },
         githubLogin: {
           type: "string",
@@ -817,7 +817,7 @@ const TOOLS: readonly McpToolDefinition[] = [
   {
     name: "list_pr_contributors",
     description:
-      "List PR contributors/authors tracked in Zeron Admin with merged PR counts, total PRs, merge rates, average review score/grade, clean review rates, findings breakdown, weekly trend, and AI review token/cost spend.",
+      "List PR contributors/authors tracked in Cielon Admin with merged PR counts, total PRs, merge rates, average review score/grade, clean review rates, findings breakdown, weekly trend, and AI review token/cost spend.",
     inputSchema: {
       type: "object",
       properties: {
@@ -864,17 +864,17 @@ const TOOLS: readonly McpToolDefinition[] = [
   },
   {
     name: "get_admin_settings",
-    description: "Read current Zeron Admin settings (synced repos, PR review harness defaults, Boat.dev VM settings).",
+    description: "Read current Cielon Admin settings (synced repos, PR review harness defaults, Boat.dev VM settings).",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }
   },
   {
     name: "update_admin_settings",
-    description: "Update Zeron Admin workspace settings (synced repos, reviewer model/depth, Boat.dev VM defaults, custom instructions).",
+    description: "Update Cielon Admin workspace settings (synced repos, reviewer model/depth, Boat.dev VM defaults, custom instructions).",
     inputSchema: {
       type: "object",
       properties: {
-        syncedRepos: { type: "array", items: { type: "string" }, description: "Repositories synced by Zeron Bot (owner/name)." },
+        syncedRepos: { type: "array", items: { type: "string" }, description: "Repositories synced by Cielon Bot (owner/name)." },
         autoSyncEnabled: { type: "boolean" },
         defaultModel: { type: "string" },
         defaultReasoningEffort: { type: "string", enum: ["low", "medium", "high", "xhigh", "max", "ultra"] },

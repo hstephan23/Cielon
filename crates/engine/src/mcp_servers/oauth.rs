@@ -558,7 +558,7 @@ async fn register_dynamic_client(
     scopes: &[String],
 ) -> Result<(String, Option<String>), String> {
     let mut payload = DynamicClientRegistrationRequest {
-        client_name: "Zeron".into(),
+        client_name: "Cielon".into(),
         redirect_uris: vec![redirect_uri.to_owned()],
         grant_types: vec!["authorization_code".into(), "refresh_token".into()],
         response_types: vec!["code".into()],
@@ -907,7 +907,7 @@ async fn run_callback_exchange(
                 &mut stream,
                 400,
                 "Invalid State",
-                "OAuth state mismatch. Please retry from Zeron.",
+                "OAuth state mismatch. Please retry from Cielon.",
             )
             .await;
             continue;
@@ -994,7 +994,7 @@ async fn run_callback_exchange(
             &mut stream,
             200,
             "Connected",
-            &format!("Connected to {server_name}. You can close this tab and return to Zeron."),
+            &format!("Connected to {server_name}. You can close this tab and return to Cielon."),
         )
         .await;
         return Ok(());

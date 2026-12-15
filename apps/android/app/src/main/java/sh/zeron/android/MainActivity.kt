@@ -92,7 +92,7 @@ class MainActivity : ComponentActivity() {
             return
         }
         val data = intent?.data ?: return
-        if (data.scheme != "zeron") return
+        if (data.scheme != "cielon" && data.scheme != "zeron") return
         if (data.host == "callback") model.handleCallback(data.toString()) else model.browser.links.tryEmit(data)
     }
 

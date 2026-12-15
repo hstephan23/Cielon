@@ -713,7 +713,10 @@ fn is_zeron_ips_filename(name: &str) -> bool {
     let Some(proc_name) = ips_filename_process(name) else {
         return false;
     };
-    (proc_name.starts_with("Zeron") || proc_name.starts_with("zeron"))
+    (proc_name.starts_with("Cielon")
+        || proc_name.starts_with("cielon")
+        || proc_name.starts_with("Zeron")
+        || proc_name.starts_with("zeron"))
         && !is_cargo_test_binary_name(proc_name)
 }
 
@@ -870,7 +873,7 @@ pub(crate) fn parse_macos_ips(raw: &str, install_id: &str, fallback_ts_ms: i64) 
         .get("procName")
         .and_then(|v| v.as_str())
         .or(header_app_name)
-        .unwrap_or("Zeron");
+        .unwrap_or("Cielon");
     let proc_path = body.get("procPath").and_then(|v| v.as_str());
     if is_cargo_test_ips(proc_name, header_app_name, proc_path, None) {
         return None;
@@ -990,14 +993,20 @@ pub(crate) fn parse_macos_ips(raw: &str, install_id: &str, fallback_ts_ms: i64) 
                 first_location = Some(loc_str.clone());
             }
             if app_location.is_none()
-                && (img_name.starts_with("Zeron") || img_name.starts_with("zeron"))
+                && (img_name.starts_with("Cielon")
+                    || img_name.starts_with("cielon")
+                    || img_name.starts_with("Zeron")
+                    || img_name.starts_with("zeron"))
             {
                 app_location = Some(loc_str);
             }
         }
     }
 
-    let source = if proc_name == "zeron-engine" || proc_name == "zeron" || proc_name == "Zeron Engine" {
+    let source = if matches!(
+        proc_name,
+        "cielon-engine" | "cielon" | "Cielon Engine" | "zeron-engine" | "zeron" | "Zeron Engine"
+    ) {
         "engine"
     } else {
         "desktop"

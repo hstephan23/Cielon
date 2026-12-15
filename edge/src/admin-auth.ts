@@ -125,7 +125,7 @@ export const MCP_CONSENT_TTL_SECONDS = 5 * 60;
 export const MCP_CODE_TTL_SECONDS = 120;
 export const MCP_CODE_PREFIX = "zmac_";
 export const WORKOS_AUTHORIZE_URL = "https://api.workos.com/user_management/authorize";
-export const GENERIC_UNAUTHORIZED_OAUTH_DESC = "This account is not authorized for Zeron Admin access.";
+export const GENERIC_UNAUTHORIZED_OAUTH_DESC = "This account is not authorized for Cielon Admin access.";
 
 export const b64urlEncode = (bytes: Uint8Array): string => {
   let binary = "";
@@ -624,7 +624,7 @@ export const errorPage = (
   for (const [k, v] of new Headers(headers).entries()) h.append(k, v);
   const body = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>${escapeHtml(title)} — Zeron Admin</title>
+<title>${escapeHtml(title)} — Cielon Admin</title>
 <style>
   body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0b0c10;color:#e6e8ef;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Inter,sans-serif}
   .card{max-width:460px;width:calc(100% - 32px);background:#12141b;border:1px solid #242836;border-radius:14px;padding:28px;box-shadow:0 16px 40px rgba(0,0,0,.45)}
@@ -701,7 +701,7 @@ export const renderMcpConsentResponse = async (
 
   const body = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Authorize MCP Client — Zeron Admin</title>
+<title>Authorize MCP Client — Cielon Admin</title>
 <style>
   body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0b0c10;color:#e6e8ef;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Inter,sans-serif;padding:16px}
   .card{max-width:480px;width:100%;background:#12141b;border:1px solid #242836;border-radius:14px;padding:28px;box-shadow:0 16px 40px rgba(0,0,0,.45)}
@@ -720,7 +720,7 @@ export const renderMcpConsentResponse = async (
 </style></head>
 <body><div class="card">
   <h1>Authorize ${escapeHtml(mcp.clientName)}?</h1>
-  <p>This MCP client is requesting full <code>${escapeHtml(mcp.scope)}</code> access to Zeron Admin on your behalf. Approve only if you initiated this request.</p>
+  <p>This MCP client is requesting full <code>${escapeHtml(mcp.scope)}</code> access to Cielon Admin on your behalf. Approve only if you initiated this request.</p>
   <div class="meta">
     <div class="row"><span class="label">Client</span><strong>${escapeHtml(mcp.clientName)}</strong></div>
     <div class="row"><span class="label">Redirect URI</span><code>${escapeHtml(mcp.redirectUri)}</code></div>
@@ -985,7 +985,7 @@ export const handleAdminAuthRoute = async (
       headers.append("set-cookie", clearCookie(sessionCookieName(url), url));
       return errorPage(
         "Access denied",
-        "Your WorkOS account is not authorized to view the Zeron admin dashboard. An operator can grant access by adding your WorkOS user ID, email, or org ID to ADMIN_ACCESS in Cloudflare.",
+        "Your WorkOS account is not authorized to view the Cielon admin dashboard. An operator can grant access by adding your WorkOS user ID, email, or org ID to ADMIN_ACCESS in Cloudflare.",
         403,
         `<div class="meta">Email: <code>${escapeHtml(exchanged.user.email)}</code><br>User ID: <code>${escapeHtml(exchanged.user.id)}</code></div>`,
         headers

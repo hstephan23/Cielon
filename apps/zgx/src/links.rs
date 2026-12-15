@@ -33,7 +33,7 @@ pub fn install(host: &ScriptHost) {
 
 pub fn open(url: &str) {
     let Some((target, workspace)) = parse(url) else {
-        eprintln!("zeron-zgx: links: not a Zeron link: {url}");
+        eprintln!("zeron-zgx: links: not a Cielon link: {url}");
         return;
     };
     let Some(workspace) = workspace else {

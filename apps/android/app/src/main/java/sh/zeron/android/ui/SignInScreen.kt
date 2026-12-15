@@ -58,7 +58,7 @@ fun SignInScreen(model: AppModel) {
                 .background(colorResource(R.color.icon_background)),
         )
         Spacer(Modifier.height(32.dp))
-        Text("Zeron", style = MaterialTheme.typography.displayMedium)
+        Text("Cielon", style = MaterialTheme.typography.displayMedium)
         Spacer(Modifier.height(10.dp))
         Text(
             "Follow and steer your coding agents from anywhere.",

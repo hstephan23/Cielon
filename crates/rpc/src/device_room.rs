@@ -482,7 +482,7 @@ fn reply_frames(conn_id: &str, chunks: bool, text: String) -> Result<Vec<Vec<u8>
         let refusal = serde_json::to_string(&crate::ServerFrame {
             id,
             err: Some(format!(
-                "reply of {} MiB is too large for this device's Zeron over the relay; update it",
+                "reply of {} MiB is too large for this device's Cielon over the relay; update it",
                 text.len() >> 20
             )),
             ..Default::default()

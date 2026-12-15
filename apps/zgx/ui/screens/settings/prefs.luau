@@ -5,6 +5,7 @@ local PrivateText = require("@ds/private_text")
 local M = {}
 
 M.send_with = ui.persist("settings_send_with", "enter")
+M.send_while_running = ui.persist("settings_send_while_running", "queue")
 M.dictation = ui.persist("settings_dictation", false)
 M.dictation_input = ui.persist("settings_dictation_input", "system")
 M.dictation_model = ui.persist("settings_dictation_model", "")
@@ -97,9 +98,16 @@ function M.SEND_WITH(): { { value: string, label: string } }
 		{ value = "mod_enter", label = ui.t("settings.prefs.send_with.mod_enter", { key = ui.shortcut_text("cmd+enter") }):get() },
 	}
 end
+function M.SEND_WHILE_RUNNING(): { { value: string, label: string } }
+	return {
+		{ value = "queue", label = ui.t("settings.prefs.send_while_running.queue"):get() },
+		{ value = "steer", label = ui.t("settings.prefs.send_while_running.steer"):get() },
+		{ value = "wait", label = ui.t("settings.prefs.send_while_running.wait"):get() },
+	}
+end
 function M.OPEN_LINKS(): { { value: string, label: string } }
 	return {
-		{ value = "zeron", label = "Zeron" },
+		{ value = "zeron", label = "Cielon" },
 		{ value = "external", label = ui.t("settings.prefs.default_browser"):get() },
 	}
 end

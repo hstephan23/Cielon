@@ -1004,7 +1004,7 @@ fn run_menu_command(host: &ScriptHost, id: &str) {
 
 fn intro_window() -> WindowOptions {
     WindowOptions {
-        title: "Zeron".into(),
+        title: "Cielon".into(),
         transparent: true,
         decorations: false,
         resizable: false,
@@ -1021,7 +1021,7 @@ fn zeron_glass() -> Glass {
 
 fn zeron_window(width: f64, height: f64) -> WindowOptions {
     WindowOptions {
-        title: "Zeron".into(),
+        title: "Cielon".into(),
         width,
         height,
         decorations: cfg!(target_os = "macos"),
@@ -1168,7 +1168,7 @@ fn resolve_windows_engine_for(
     let root = resolve_windows_root_for(exe, canonical_exe, windows_installed_at, version)?;
     let version_dir = root.join("beta").join(version);
     zeron_update::windows_version_files_complete(&version_dir)
-        .then(|| version_dir.join("engine").join("zeron.exe"))
+        .then(|| version_dir.join("engine").join("cielon.exe"))
 }
 
 /// Metadata-only CLI invocations (`--version`, `--help`, `help`) that clap
@@ -1221,7 +1221,7 @@ fn windows_verified_version_dir() -> Option<PathBuf> {
 
 #[cfg(all(windows, feature = "beta"))]
 fn windows_engine_path() -> Option<PathBuf> {
-    windows_verified_version_dir().map(|version_dir| version_dir.join("engine").join("zeron.exe"))
+    windows_verified_version_dir().map(|version_dir| version_dir.join("engine").join("cielon.exe"))
 }
 
 #[cfg(any(not(all(windows, feature = "beta")), test))]
@@ -1331,7 +1331,7 @@ fn is_verify_package_command(argv: &[String]) -> bool {
 
 #[cfg(any(target_os = "linux", test))]
 fn linux_engine_helper_valid(resource_root: &std::path::Path) -> bool {
-    let engine = resource_root.join("zeron-engine");
+    let engine = resource_root.join("cielon-engine");
     let Ok(meta) = std::fs::symlink_metadata(&engine) else {
         return false;
     };
@@ -1430,7 +1430,7 @@ fn linux_engine_helper_starts_within(
 
     if !linux_engine_helper_valid(resource_root) {
         return Err(format!(
-            "Zeron {} couldn't find an executable zeron-engine helper next to this executable. Reinstall Zeron and try again.",
+            "Cielon {} couldn't find an executable cielon-engine helper next to this executable. Reinstall Cielon and try again.",
             about::APP_VERSION
         ));
     }
@@ -1438,7 +1438,7 @@ fn linux_engine_helper_starts_within(
     if expected_version.is_empty() {
         return Err("package-manifest.json has an empty engine_version".into());
     }
-    let engine = resource_root.join("zeron-engine");
+    let engine = resource_root.join("cielon-engine");
     let mut cmd = std::process::Command::new(&engine);
     cmd.arg("--version")
         .stdin(std::process::Stdio::null())
@@ -1510,7 +1510,7 @@ fn linux_engine_helper_starts_within(
                     let stdout = stdout.trim();
                     let stderr = String::from_utf8_lossy(&stderr_buf);
                     let stderr = stderr.trim();
-                    let expected = format!("zeron-engine {expected_version}");
+                    let expected = format!("cielon-engine {expected_version}");
                     if status.success() && !stdout_truncated && stdout == expected {
                         return Ok(());
                     }
@@ -1596,14 +1596,14 @@ fn missing_bundled_ui_message() -> String {
         let exe_name = std::env::current_exe()
             .ok()
             .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
-            .unwrap_or_else(|| "zeron.exe".into());
+            .unwrap_or_else(|| "cielon.exe".into());
         format!(
-            "Zeron {version} couldn't find its packaged interface files (beta\\{version}\\ui) next to {exe_name}.\n\nIf you downloaded the ZIP archive, extract all files before running zeron.exe. Otherwise, install Zeron using the Windows installer (zeron-{version}-windows-{}-setup.exe).",
+            "Cielon {version} couldn't find its packaged interface files (beta\\{version}\\ui) next to {exe_name}.\n\nIf you downloaded the ZIP archive, extract all files before running cielon.exe. Otherwise, install Cielon using the Windows installer (cielon-{version}-windows-{}-setup.exe).",
             std::env::consts::ARCH
         )
     } else {
         format!(
-            "Zeron {version} couldn't find its packaged interface files next to this executable. Reinstall Zeron and try again."
+            "Cielon {version} couldn't find its packaged interface files next to this executable. Reinstall Cielon and try again."
         )
     }
 }
@@ -2320,7 +2320,7 @@ mod bundled_ui_tests {
 
     fn write_complete_windows_pkg(version_dir: &std::path::Path) {
         std::fs::create_dir_all(version_dir.join("engine")).unwrap();
-        std::fs::write(version_dir.join("engine/zeron.exe"), "engine").unwrap();
+        std::fs::write(version_dir.join("engine/cielon.exe"), "engine").unwrap();
         write_complete_ui(&version_dir.join("ui"));
         let mut builtins = serde_json::Map::new();
         let mut builtins_sha256 = serde_json::Map::new();
@@ -2373,8 +2373,8 @@ mod bundled_ui_tests {
         let evil_pkg = evil.join("beta/0.3.23");
         write_complete_windows_pkg(&evil_pkg);
 
-        let installed_exe = installed.join("zeron.exe");
-        let staged_exe = stage.join("zeron.exe");
+        let installed_exe = installed.join("cielon.exe");
+        let staged_exe = stage.join("cielon.exe");
         std::fs::write(&installed_exe, "").unwrap();
         std::fs::write(&staged_exe, "").unwrap();
 
@@ -2407,7 +2407,7 @@ mod bundled_ui_tests {
         // empty, relative, or non-staged standalone exe) is ignored.
         let standalone_dir = root.join("standalone");
         std::fs::create_dir_all(&standalone_dir).unwrap();
-        let standalone_exe = standalone_dir.join("zeron.exe");
+        let standalone_exe = standalone_dir.join("cielon.exe");
         std::fs::write(&standalone_exe, "").unwrap();
         for env_val in [
             Some(installed.as_os_str()),
@@ -2455,12 +2455,12 @@ mod bundled_ui_tests {
         );
         assert_eq!(
             resolve_windows_engine_for(&standalone_exe, Some(&installed_exe), None, "0.3.23"),
-            Some(installed_pkg.join("engine/zeron.exe"))
+            Some(installed_pkg.join("engine/cielon.exe"))
         );
         // Verified staged trial resolves BOTH UI and engine from the managed install.
         assert_eq!(
             resolve_windows_engine_for(&staged_exe, Some(&staged_exe), Some(installed.as_os_str()), "0.3.23"),
-            Some(installed_pkg.join("engine/zeron.exe"))
+            Some(installed_pkg.join("engine/cielon.exe"))
         );
 
         // Replacing `<install>/beta` with a symlink to a complete external tree
@@ -2646,7 +2646,7 @@ mod bundled_ui_tests {
         let helper_root = root.join("linux-helper");
         std::fs::create_dir_all(&helper_root).unwrap();
         assert!(!linux_engine_helper_valid(&helper_root));
-        let engine_path = helper_root.join("zeron-engine");
+        let engine_path = helper_root.join("cielon-engine");
         std::fs::write(&engine_path, b"").unwrap();
         #[cfg(unix)]
         {
@@ -2666,7 +2666,7 @@ mod bundled_ui_tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;
-            std::fs::write(&engine_path, b"#!/bin/sh\necho 'zeron-engine 0.3.23'\n").unwrap();
+            std::fs::write(&engine_path, b"#!/bin/sh\necho 'cielon-engine 0.3.23'\n").unwrap();
             std::fs::set_permissions(&engine_path, std::fs::Permissions::from_mode(0o755)).unwrap();
             assert!(linux_engine_helper_starts(&helper_root, "0.3.23").is_ok());
             let mismatch = linux_engine_helper_starts(&helper_root, "0.3.24").unwrap_err();
@@ -2696,7 +2696,7 @@ mod bundled_ui_tests {
 
             std::fs::write(
                 &engine_path,
-                b"#!/bin/sh\necho 'zeron-engine 0.3.23'\nsleep 30 &\nexit 0\n",
+                b"#!/bin/sh\necho 'cielon-engine 0.3.23'\nsleep 30 &\nexit 0\n",
             )
             .unwrap();
             std::fs::set_permissions(&engine_path, std::fs::Permissions::from_mode(0o755)).unwrap();

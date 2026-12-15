@@ -432,6 +432,9 @@ stub.warm_taken = function(id: string)
 end
 stub.send = function(req: any)
 	note(`send:{req.session or "new"}:{req.text}`)
+	if req.running_mode then
+		note(`running_mode:{req.running_mode}`)
+	end
 	if req.at or req.issued_at or req.sent_at or req.expires_at then
 		note(`stamped:{req.text}`)
 	end
@@ -1830,7 +1833,7 @@ ui.command {
 	end,
 }
 sessions_stub.link = function(id: string): any
-	return settled(`zeron://open/chat/{id}?workspace=w1`)
+	return settled(`cielon://open/chat/{id}?workspace=w1`)
 end
 local files_stub = (require :: any)("@app/screens/files/api")
 files_stub.reveal = function(target: any, path: string): any

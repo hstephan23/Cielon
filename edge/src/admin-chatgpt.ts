@@ -1445,7 +1445,7 @@ export const handleAdminChatGptApi = async (
 
     const auth = await resolveAdminAuth(request, env, url, nowMs);
     if (!auth.ok) {
-      return redirectWith({ chatgpt_error: "Sign in to Zeron Admin first, then retry Sign in with ChatGPT." });
+      return redirectWith({ chatgpt_error: "Sign in to Cielon Admin first, then retry Sign in with ChatGPT." });
     }
     const secret = signingSecret(env);
     if (!secret || !env.ERRORS_DB) {
@@ -1550,7 +1550,7 @@ export const handleAdminChatGptApi = async (
     authUrl.searchParams.set("response_type", "code");
     authUrl.searchParams.set("client_id", clientId);
     if (mode === "dynamic_loopback") {
-      authUrl.searchParams.set("agent_name_hint", "Zeron Admin");
+      authUrl.searchParams.set("agent_name_hint", "Cielon Admin");
       if (hostId) authUrl.searchParams.set("ext_agent_host_id", hostId);
     }
     authUrl.searchParams.set("redirect_uri", redirectUri);

@@ -18,7 +18,7 @@ creation time and socket descriptors to listening TCP sockets. On macOS it uses
 cwd belongs to a known local project are probed. The deepest matching project
 wins. Commands with explicit authentication arguments (`login`, `auth`,
 `authenticate`, `signin`, `sign-in`, `sso`, `oauth`, or `oauth2`, before `--`)
-are excluded before any connection, even when started by a Zeron terminal or
+are excluded before any connection, even when started by a Cielon terminal or
 agent. Their listeners may be one-shot browser callbacks: for example,
 `infisical login` fails with EOF if it receives a discovery HEAD without the
 browser's JSON body. This command check does not identify custom callback
@@ -30,7 +30,7 @@ authentication and application errors). Confirmed HTTP listeners are not
 probed again during that socket's lifetime; non-HTTP results use a capped
 exponential backoff.
 
-Zeron terminal/task/agent descendants are marked as Zeron-owned. Framework
+Cielon terminal/task/agent descendants are marked as Cielon-owned. Framework
 commands identify Vite, Next.js, Astro, Miniflare and Node servers; otherwise the
 list uses a generic HTTP label. Before a local backend connection, the daemon
 rechecks the listener's process identity and cwd to reject stale port reuse.

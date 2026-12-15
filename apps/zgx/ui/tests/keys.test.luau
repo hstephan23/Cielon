@@ -53,5 +53,5 @@ test("Reload Zeron and Reload interface are the app's, with no key of their own"
 		expect(k.group).to_be("App")
 		expect(k.key).to_be("")
 	end
-	expect((keys.get("shell.reload") :: any).title).to_be("Reload Zeron")
+	expect((keys.get("shell.reload") :: any).title).to_be("Reload Cielon")
 end)

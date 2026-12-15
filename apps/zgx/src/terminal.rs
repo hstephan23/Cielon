@@ -66,7 +66,7 @@ fn said(error: String) -> String {
     if engine::outcome(&error) == "offline" {
         "offline".into()
     } else if error.to_ascii_lowercase().contains("unknown method") {
-        "Update Zeron to use terminals here.".into()
+        "Update Cielon to use terminals here.".into()
     } else {
         error
     }
@@ -105,7 +105,7 @@ fn claims_dir() -> PathBuf {
 async fn start(arg: Value) -> Result<Value, String> {
     let target = arg.field("target").ok_or("no target")?;
     let params = open_params(target).await?;
-    let (port, data, token_file) = engine::get().ipc_target().ok_or("Zeron isn't available here")?;
+    let (port, data, token_file) = engine::get().ipc_target().ok_or("Cielon isn't available here")?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let dir = claims_dir();
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -206,7 +206,7 @@ fn quote_windows(word: &str) -> String {
 }
 
 fn command(arg: Value, device: Option<String>) -> Result<Value, String> {
-    let (port, data, token_file) = engine::get().ipc_target().ok_or("Zeron isn't available here")?;
+    let (port, data, token_file) = engine::get().ipc_target().ok_or("Cielon isn't available here")?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let id = text(arg.field("id"));
     if id.is_empty() {
@@ -541,7 +541,7 @@ pub fn bridge(args: &[String]) -> i32 {
     let mut socket = match dial(args.port, token.as_deref()) {
         Ok(socket) => socket,
         Err(why) => {
-            print!("\r\nZeron can't be reached right now ({why}).\r\n");
+            print!("\r\nCielon can't be reached right now ({why}).\r\n");
             let _ = std::io::stdout().flush();
             return 1;
         }
@@ -570,7 +570,7 @@ pub fn bridge(args: &[String]) -> i32 {
                 }
                 Err(why) => {
                     leave_claim(claim, &format!("error: {why}"));
-                    let shown = if why == "offline" { "Zeron can't reach this session's device right now.".to_owned() } else { why };
+                    let shown = if why == "offline" { "Cielon can't reach this session's device right now.".to_owned() } else { why };
                     print!("\r\n{shown}\r\n");
                     let _ = std::io::stdout().flush();
                     return 1;
@@ -688,7 +688,7 @@ pub fn bridge(args: &[String]) -> i32 {
                 Ok(_) => {}
                 Err(e) if rpc::would_block(&e) => break,
                 Err(_) => {
-                    print!("\r\nZeron's connection ended.\r\n");
+                    print!("\r\nCielon's connection ended.\r\n");
                     let _ = stdout.flush();
                     return 1;
                 }
@@ -766,7 +766,7 @@ mod tests {
 
     #[test]
     fn an_older_engine_says_to_update() {
-        assert_eq!(said("unknown method: TerminalStatus".into()), "Update Zeron to use terminals here.");
+        assert_eq!(said("unknown method: TerminalStatus".into()), "Update Cielon to use terminals here.");
         assert_eq!(said("no such terminal".into()), "no such terminal");
     }
 

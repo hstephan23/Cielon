@@ -2,7 +2,7 @@ export const CLOUD_UNIT_NAME = "zeron-cloud.service";
 
 export const CLOUD_BOOT_UNIT_NAME = "zeron-cloud-boot.service";
 export const CLOUD_BOOT_UNIT = `[Unit]
-Description=Start the Zeron Cloud engine when the machine comes back
+Description=Start the Cielon Cloud engine when the machine comes back
 
 [Service]
 Type=oneshot
@@ -14,20 +14,20 @@ WantedBy=multi-user.target
 `;
 
 export const REPAIR_ENGINE_SCRIPT = `#!/bin/sh
-# Zeron Cloud: put back a missing zeron-engine (edge/src/cloud/install-script.ts).
+# Cielon Cloud: put back a missing cielon-engine (edge/src/cloud/install-script.ts).
 home="\${ZERON_CLOUD_HOME:-$HOME}"
 cur="$home/.zeron/app/current"
 # A \`current\` naming no installed version (a machine restored from a snapshot
 # got back the link from before an update that had removed its version):
 # pointed at the newest version installed, or the unit can't start at all.
-if [ ! -x "$cur/zeron" ]; then
+if [ ! -x "$cur/cielon" ]; then
   best="$(ls -1 "$home/.zeron/app" 2>/dev/null | grep -E '^[0-9]+[.][0-9]+[.][0-9]+' | sort -V |
-    while read -r v; do [ -x "$home/.zeron/app/$v/zeron" ] && echo "$v"; done | tail -n 1)"
+    while read -r v; do [ -x "$home/.zeron/app/$v/cielon" ] && echo "$v"; done | tail -n 1)"
   [ -n "$best" ] && ln -sfn "$home/.zeron/app/$best" "$cur" &&
-    echo "zeron cloud: current named a missing version; now $best"
+    echo "cielon cloud: current named a missing version; now $best"
 fi
-[ -x "$cur/zeron" ] || exit 0
-[ -f "$cur/zeron-engine" ] && exit 0
+[ -x "$cur/cielon" ] || exit 0
+[ -f "$cur/cielon-engine" ] && exit 0
 dest="$(readlink -f "$cur")" || exit 0
 ver="$(basename "$dest")"
 case "$ver" in
@@ -42,11 +42,11 @@ esac
 tmp="$(mktemp -d "$home/.zeron/.repair.XXXXXX")" || exit 0
 trap 'rm -rf "$tmp"' EXIT
 curl -fsSL --retry 3 --connect-timeout 15 --speed-limit 1048576 --speed-time 15 \\
-  -o "$tmp/zeron.tar.gz" "$ZERON_EDGE_URL/releases/zeron-$ver-linux-$arch.tar.gz" || exit 0
-tar -xzf "$tmp/zeron.tar.gz" -C "$tmp" "zeron-$ver-linux-$arch/zeron-engine" || exit 0
-chmod 755 "$tmp/zeron-$ver-linux-$arch/zeron-engine"
-mv -f "$tmp/zeron-$ver-linux-$arch/zeron-engine" "$dest/zeron-engine"
-echo "zeron cloud: put back zeron-engine for $ver"
+  -o "$tmp/cielon.tar.gz" "$ZERON_EDGE_URL/releases/cielon-$ver-linux-$arch.tar.gz" || exit 0
+tar -xzf "$tmp/cielon.tar.gz" -C "$tmp" "cielon-$ver-linux-$arch/cielon-engine" || exit 0
+chmod 755 "$tmp/cielon-$ver-linux-$arch/cielon-engine"
+mv -f "$tmp/cielon-$ver-linux-$arch/cielon-engine" "$dest/cielon-engine"
+echo "cielon cloud: put back cielon-engine for $ver"
 `;
 
 export const ENSURE_REPAIR =
@@ -62,7 +62,7 @@ export const ENSURE_REPAIR =
   `rm -f "$t"; } >/dev/null 2>&1 || true`;
 
 export const CLOUD_INSTALL_SCRIPT = `#!/bin/sh
-# Zeron Cloud engine installer (edge/src/cloud/install-script.ts).
+# Cielon Cloud engine installer (edge/src/cloud/install-script.ts).
 # POSIX sh, idempotent, provider-neutral.
 set -eu
 
@@ -87,21 +87,21 @@ flock 9
 case "$(uname -m)" in
   x86_64 | amd64) arch=x86_64 ;;
   aarch64 | arm64) arch=aarch64 ;;
-  *) echo "zeron cloud install: unsupported architecture $(uname -m)" >&2; exit 1 ;;
+  *) echo "cielon cloud install: unsupported architecture $(uname -m)" >&2; exit 1 ;;
 esac
 
 # (No pipefail in POSIX sh: a failed fetch yields an empty version, refused below.)
 ver="$(curl -fsSL --retry 3 --max-time 30 "$ZERON_EDGE_URL/releases/latest.txt" | tr -d '[:space:]')"
 case "$ver" in
-  "" | *[!A-Za-z0-9._+-]*) echo "zeron cloud install: bad release version '$ver'" >&2; exit 1 ;;
+  "" | *[!A-Za-z0-9._+-]*) echo "cielon cloud install: bad release version '$ver'" >&2; exit 1 ;;
 esac
 
 restart=0
 dest="$app/$ver"
-# (Whole, its zeron-engine too: \`zeron headless\` runs it, and installs
+# (Whole, its cielon-engine too: \`cielon headless\` runs it, and installs
 # made before 2026-11-15 left it out.)
-if [ -x "$dest/zeron" ] && [ -f "$dest/zeron-engine" ]; then
-  echo "zeron $ver already installed"
+if [ -x "$dest/cielon" ] && [ -f "$dest/cielon-engine" ]; then
+  echo "cielon $ver already installed"
 else
   tmp="$(mktemp -d "$data/.download.XXXXXX")"
   trap 'rm -rf "$tmp"' EXIT
@@ -109,12 +109,12 @@ else
   # without a floor one bad connection trickled for good, holding the lock
   # every retried install then queued behind.
   curl -fsSL --retry 3 --connect-timeout 15 --speed-limit 1048576 --speed-time 15 \\
-    -o "$tmp/zeron.tar.gz" "$ZERON_EDGE_URL/releases/zeron-$ver-linux-$arch.tar.gz"
+    -o "$tmp/cielon.tar.gz" "$ZERON_EDGE_URL/releases/cielon-$ver-linux-$arch.tar.gz"
   mkdir "$tmp/unpacked"
-  tar -xzf "$tmp/zeron.tar.gz" -C "$tmp/unpacked" --strip-components=1
+  tar -xzf "$tmp/cielon.tar.gz" -C "$tmp/unpacked" --strip-components=1
   # Probe before switching: a binary that cannot start must not replace one that can.
-  "$tmp/unpacked/zeron" --version >/dev/null
-  # (zeron-engine stays: \`zeron headless\` runs it. Without it the unit
+  "$tmp/unpacked/cielon" --version >/dev/null
+  # (cielon-engine stays: \`cielon headless\` runs it. Without it the unit
   # exits at once and the machine never enrolls.)
   rm -rf "$dest"
   mv "$tmp/unpacked" "$dest"
@@ -152,7 +152,7 @@ fi
 unit_new="$(mktemp "$data/.unit.XXXXXX")"
 cat >"$unit_new" <<UNIT
 [Unit]
-Description=Zeron Cloud engine
+Description=Cielon Cloud engine
 StartLimitIntervalSec=0
 
 [Service]
@@ -160,7 +160,7 @@ User=$run_user
 WorkingDirectory=$home
 Environment=HOME=$home
 EnvironmentFile=$data/env
-ExecStart=$app/current/zeron headless
+ExecStart=$app/current/cielon headless
 Restart=always
 RestartSec=1
 # A program an agent runs that the kernel kills for memory dies alone: the
@@ -189,7 +189,7 @@ else
   rm -f "$boot_new"
 fi
 
-# A zeron-engine an update leaves out is put back before each start.
+# A cielon-engine an update leaves out is put back before each start.
 ${ENSURE_REPAIR}
 sudo systemctl daemon-reload
 sudo systemctl enable ${CLOUD_UNIT_NAME} ${CLOUD_BOOT_UNIT_NAME} >/dev/null
@@ -199,7 +199,7 @@ if [ "$restart" = 1 ]; then
 else
   sudo systemctl start ${CLOUD_UNIT_NAME}
 fi
-echo "zeron cloud: $ver ready"
+echo "cielon cloud: $ver ready"
 `;
 
 const ENROLL_RE = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
@@ -258,14 +258,14 @@ export const START_ENGINE_COMMAND =
   `sudo systemctl start --no-block ${CLOUD_UNIT_NAME} || ` +
   `{ sudo systemctl daemon-reload; sudo systemctl start --no-block ${CLOUD_UNIT_NAME}; }`;
 
-export const QUIESCE_ENGINE_COMMAND = `"$HOME/.zeron/app/current/zeron" quiesce`;
+export const QUIESCE_ENGINE_COMMAND = `"$HOME/.zeron/app/current/cielon" quiesce`;
 export const QUIESCE_BUSY_EXIT = 75;
 
 export const STOP_ENGINE_COMMAND = [
   `d="\${ZERON_CLOUD_UNIT_DIR:-/etc/systemd/system}"`,
   `if [ -f "$d/${CLOUD_UNIT_NAME}" ] && t="$(mktemp)"; then`,
   `  if awk '/^After=network-online.target$/||/^Wants=network-online.target$/||/^StartLimitIntervalSec=/{next} ` +
-    `/^RestartSec=5$/{print "RestartSec=1";next} {print} /^Description=Zeron Cloud engine$/{print "StartLimitIntervalSec=0"}' ` +
+    `/^RestartSec=5$/{print "RestartSec=1";next} {print} /^Description=(Zeron|Cielon) Cloud engine$/{print "StartLimitIntervalSec=0"}' ` +
     `"$d/${CLOUD_UNIT_NAME}" >"$t" && grep -q '^ExecStart=' "$t"; then`,
   `    cmp -s "$t" "$d/${CLOUD_UNIT_NAME}" || sudo install -m 0644 "$t" "$d/${CLOUD_UNIT_NAME}"`,
   `  fi`,

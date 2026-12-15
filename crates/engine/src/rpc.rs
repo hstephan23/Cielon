@@ -445,7 +445,7 @@ fn chat_image_folder(
             .filter_map(|dir| std::fs::canonicalize(dir).ok())
             .any(|dir| dir.starts_with(&canonical))
     {
-        return Err("the chat works in the home folder, above it, or around Zeron's data");
+        return Err("the chat works in the home folder, above it, or around Cielon's data");
     }
     Ok(folder)
 }
@@ -1247,7 +1247,7 @@ impl EngineRpc {
         if matches!(method, methods::SET_NATIVE_SUBAGENTS | methods::SET_CODE_MODE | methods::SET_ZERON_MCP_ONLY) {
             if !zeron_rpc::caller().is_local() {
                 return Err(RpcError::Failed(format!(
-                    "{method}: how agents run on Cloud is changed in Zeron's own window"
+                    "{method}: how agents run on Cloud is changed in Cielon's own window"
                 )));
             }
             let p: SetHarnessEnabledParams = parse_params(params)?;
@@ -1435,7 +1435,7 @@ impl EngineRpc {
             .find(|repo| repo.full_name.eq_ignore_ascii_case(&full_name))
             .ok_or_else(|| {
                 RpcError::Failed(format!(
-                    "Cloud can't reach {full_name} — install the Zeron GitHub App on it in Settings → Cloud."
+                    "Cloud can't reach {full_name} — install the Cielon GitHub App on it in Settings → Cloud."
                 ))
             })?;
         let session = cloud_client
@@ -2193,7 +2193,7 @@ impl EngineRpc {
     async fn forward_api_key(&self, target: &str, params: serde_json::Value) -> Result<RpcReply, RpcError> {
         if !zeron_rpc::caller().is_local() {
             return Err(RpcError::Failed(
-                "An API key is sent to another device only from this computer's own Zeron.".into(),
+                "An API key is sent to another device only from this computer's own Cielon.".into(),
             ));
         }
         let p: AddAgentApiKeyParams = serde_json::from_value(params.clone())
@@ -2836,7 +2836,7 @@ impl EngineRpc {
                 }
                 if switching && !self.host_switches_providers(&chat_id) {
                     return Err(RpcError::Failed(
-                        "This chat's computer needs a newer Zeron to switch provider".into(),
+                        "This chat's computer needs a newer Cielon to switch provider".into(),
                     ));
                 }
                 self.voice.retire_chat(&chat_id);
@@ -3185,8 +3185,8 @@ const CLOUD_KEYS_IN_VAULT: &str =
 fn older_key_engine(error: RpcError) -> RpcError {
     if error.to_string().contains("only answered over this device's local IPC") {
         RpcError::Failed(
-            "That device's Zeron is too old to take an API key from another device. \
-             Update Zeron there, or add the key on that device."
+            "That device's Cielon is too old to take an API key from another device. \
+             Update Cielon there, or add the key on that device."
                 .into(),
         )
     } else {
@@ -5323,7 +5323,7 @@ impl RpcService for EngineRpc {
                         .is_some_and(|current| current.harness != cfg.harness);
                     if switching && !self.host_switches_providers(&p.chat_id) {
                         return Err(RpcError::Failed(
-                            "This chat's computer needs a newer Zeron to switch provider".into(),
+                            "This chat's computer needs a newer Cielon to switch provider".into(),
                         ));
                     }
                 }
@@ -8764,10 +8764,10 @@ mod tests {
             (Some(home_text.as_str()), "home folder, above it"),
             (Some(above_home.as_str()), "home folder, above it"),
             (Some(root.as_str()), "home folder, above it"),
-            (Some(data_text.as_str()), "around Zeron's data"),
-            (Some(scratch_text.as_str()), "around Zeron's data"),
-            (Some("~/.zeron/scratch/."), "around Zeron's data"),
-            (Some("~/.zeron/scratch/.."), "around Zeron's data"),
+            (Some(data_text.as_str()), "around Cielon's data"),
+            (Some(scratch_text.as_str()), "around Cielon's data"),
+            (Some("~/.zeron/scratch/."), "around Cielon's data"),
+            (Some("~/.zeron/scratch/.."), "around Cielon's data"),
         ] {
             let error = folder(cwd).expect_err(&format!("{cwd:?}"));
             assert!(error.contains(why), "{cwd:?}: {error}");
@@ -11170,7 +11170,7 @@ mod m3_tests {
 
         let root = tempfile::tempdir().unwrap();
         let repo_dir = tempfile::tempdir().unwrap();
-        git(repo_dir.path(), &["init"]);
+        git(repo_dir.path(), &["init", "-b", "main"]);
         git(repo_dir.path(), &["config", "user.email", "test@example.com"]);
         git(repo_dir.path(), &["config", "user.name", "Test"]);
         std::fs::write(repo_dir.path().join("README.md"), "# hi\n").unwrap();
@@ -11970,15 +11970,21 @@ mod m3_tests {
         .await
         .unwrap();
 
-        let after_local: zeron_proto::CommentsFeedSnapshot = serde_json::from_value(
-            tokio::time::timeout(Duration::from_secs(2), stream.next())
-                .await
-                .unwrap()
-                .unwrap(),
-        )
-        .unwrap();
-        assert_eq!(after_local.state, zeron_proto::SubscriptionState::Failed);
-        assert!(after_local.error.is_some());
+        // The WebSocket rejection can update the initial HTTP error before the local
+        // comment arrives. Every snapshot must stay failed, including the local echo.
+        let after_local = tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                let snapshot: zeron_proto::CommentsFeedSnapshot =
+                    serde_json::from_value(stream.next().await.unwrap()).unwrap();
+                assert_eq!(snapshot.state, zeron_proto::SubscriptionState::Failed);
+                assert!(snapshot.error.is_some());
+                if !snapshot.comments.is_empty() {
+                    break snapshot;
+                }
+            }
+        })
+        .await
+        .expect("local comment did not arrive on the failed stream");
         assert_eq!(after_local.comments.len(), 1);
         assert_eq!(after_local.comments[0].id, "c-local");
 

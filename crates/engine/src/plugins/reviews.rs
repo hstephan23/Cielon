@@ -43,7 +43,7 @@ pub struct Reviews {
 
 pub fn needed(what: &str) -> RpcError {
     RpcError::Failed(format!(
-        "review: {what} needs Zeron's own consent window (open it there and decide again)"
+        "review: {what} needs Cielon's own consent window (open it there and decide again)"
     ))
 }
 

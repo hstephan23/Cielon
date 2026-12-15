@@ -419,7 +419,7 @@ return ui.component(function(props: Props): Node
 			ui.row {
 				items = "center",
 				ui.text {
-					"zeron",
+					"cielon",
 					font = "$font.sans",
 					weight = "$font.weight.bold",
 					text_size = "$zeron.card.size.mark",

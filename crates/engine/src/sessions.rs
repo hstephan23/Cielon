@@ -4437,7 +4437,7 @@ impl Inner {
 fn legacy_mcp_migration_notice(mode: ZeronToolsMode) -> Option<&'static str> {
     match mode {
         ZeronToolsMode::CliOnly => Some(
-            "This chat previously used the legacy `zeron` MCP server (`mcp__zeron__*` tools), which has been replaced by the `zeron` CLI — it has not disconnected. Do not say `zeron` MCP disconnected; use `zeron tool list`, `zeron tool schema <name>`, `zeron tool call <name> --stdin`, and `zeron mcp call <server> <tool> --stdin` in your shell instead.",
+            "This chat previously used the legacy `zeron` MCP server (`mcp__zeron__*` tools), which has been replaced by the `cielon` CLI — it has not disconnected. Do not say `zeron` MCP disconnected; use `cielon tool list`, `cielon tool schema <name>`, `cielon tool call <name> --stdin`, and `cielon mcp call <server> <tool> --stdin` in your shell instead.",
         ),
         ZeronToolsMode::CompactBridge => Some(
             "This chat previously used the legacy `zeron` MCP tools (`mcp__zeron__*`), which have been replaced by `zeron_discover` and `zeron_call` — the server has not disconnected. Use `zeron_discover` and `zeron_call` instead.",
@@ -10594,7 +10594,7 @@ mod tests {
                     codex_full
                         .system_instructions
                         .as_deref()
-                        .is_some_and(|s| s.contains("zeron tool list") && s.contains("zeron mcp"))
+                        .is_some_and(|s| s.contains("cielon tool list") && s.contains("cielon mcp"))
                 );
             }
             #[cfg(not(unix))]
@@ -11305,7 +11305,7 @@ mod tests {
         assert!(
             legacy_mcp_migration_notice(ZeronToolsMode::CliOnly)
                 .unwrap()
-                .contains("zeron tool call")
+                .contains("cielon tool call")
         );
         assert!(legacy_mcp_migration_notice(ZeronToolsMode::LegacyMcp).is_none());
     }
