@@ -134,3 +134,9 @@ test("mention token helpers handle nil sources, clamped carets, and UTF-8 labels
 	expect(#mentions.filter(nil :: any, "q")).to_be(0)
 	expect(mentions.short(utf8_items, utf8_items[1])).to_be("résumé—日本語.md")
 end)
+
+test("mention handles retain punctuation boundaries and ignore scoped names, addresses and code", function()
+	local text = "@Grace, ask (@alan.dev) about @grace/core or @cielon/pkg.\n"
+		.. "me@grace /@grace path\\@grace `@grace`\n```\n@alan\n```\n@team-mate."
+	expect(table.concat(mentions.handles(text), ",")).to_be("grace,alan.dev,team-mate")
+end)

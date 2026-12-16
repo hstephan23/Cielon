@@ -29,7 +29,7 @@ function M.review(comment: multiplayer.ChatComment, name: string)
 			local draft = shared.peek_text_of(id)
 			local sep = if draft == "" then "" else "\n\n"
 			local title = locale.s("multiplayer.notes.suggestion", { name = name })
-			shared.set_draft_of(id, "text", draft .. sep .. "@zeron " .. title .. "\n" .. comment.body)
+			shared.set_draft_of(id, "text", draft .. sep .. "@cielon " .. title .. "\n" .. comment.body)
 			if shared.showing() == id then shared.focus:add(1) end
 			return
 		end

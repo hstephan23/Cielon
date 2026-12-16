@@ -3594,7 +3594,7 @@
       "couldnt_stop_task": "Couldn't stop that process",
       "commands_or_skills": "commands or skills",
       "drop_to_mention": "Drop to mention",
-      "mention_zeron_detail": "Call the agent",
+      "mention_agent_detail": "Call the agent",
       "mention_sections": {
         "files": "Files",
         "chats": "Chats",

@@ -9,6 +9,7 @@ local Comments = require("@app/screens/chat/thread_comments")
 local chat_store = require("@app/screens/chat/store")
 local ds = require("@ds")
 local comment_ds = require("@ds/comment")
+local mention_tokens = require("@ds/mention_tokens")
 local locale = require("@ds/locale")
 
 local M = {}
@@ -52,8 +53,7 @@ local function collect_mentions(body: string, picked: { string }, members: { any
 			table.insert(out, uid)
 		end
 	end
-	for token in string.gmatch(` {body}`, "%s@([%w_%-%.]+)") do
-		local q = string.lower((string.gsub(token, "%.+$", "")))
+	for _, q in mention_tokens.handles(body) do
 		for _, m in members do
 			local uid = multiplayer.member_user_id(m, my_id)
 			if uid and not seen[uid] then
@@ -255,8 +255,8 @@ function M.Tab(props: { session: any, key: string?, tab: any?, inline: boolean?,
 		local picked = selected_mentions:get()
 		if #picked == 0 then return {} end
 		local tokens: { [string]: boolean } = {}
-		for token in string.gmatch(" " .. draft:get(), "%s@([%w_%.%-]+)") do
-			tokens[string.lower((string.gsub(token, "%.+$", "")))] = true
+		for _, token in mention_tokens.handles(draft:get()) do
+			tokens[token] = true
 		end
 		local live = {}
 		local me: any = auth.user:get()

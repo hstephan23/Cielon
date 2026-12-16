@@ -19,6 +19,27 @@ local WORD = "[%w%./_:%-]"
 
 local REACH = 1024
 
+-- Only standalone handles address people. Paths, scoped packages and code
+-- samples can contain the same names without intending to notify anyone.
+function M.handles(text: string): { string }
+	local out: { string } = {}
+	if not string.find(text, "@", 1, true) then return out end
+	local prose = string.gsub(text, "```.-```", " ")
+	prose = string.gsub(prose, "`[^`\n]+`", " ")
+	for at, token in string.gmatch(prose, "()@([%w._%-]+)") do
+		local word = token :: string
+		local after = at + 1 + #word
+		local left = string.sub(prose, at - 1, at - 1)
+		local right = string.sub(prose, after, after)
+		if string.match(left, "[%w._%%+@/\\%-]") or string.match(right, "[@/\\]") then
+			continue
+		end
+		local handle = string.lower((string.gsub(word, "%.+$", "")))
+		if handle ~= "" then table.insert(out, handle) end
+	end
+	return out
+end
+
 local function fenced(text: string, upto: number): boolean
 	local fences, from = 0, 1
 	while true do

@@ -230,11 +230,11 @@ function M.from_mention(item: any, trigger: string, token: string): ChipSpec?
 			if item.is_agent == true then
 				data = {
 					kind = "agent",
-					label = if type(item.label) == "string" and item.label ~= "" then item.label else "Zeron",
-					link = item.link or "@zeron",
+					label = if type(item.label) == "string" and item.label ~= "" then item.label else "Cielon",
+					link = item.link or "@cielon",
 					icon = item.icon or "magic-stick",
 					trigger = "@",
-					value = item.value or "zeron",
+					value = item.value or "cielon",
 				}
 			else
 				local fallback = if string.sub(token, 1, 1) == "@" then string.sub(token, 2) else token

@@ -9,7 +9,7 @@ local Carried = require("@app/screens/chat/carried")
 local ChatLinks = require("@app/screens/chat/chat_links")
 local locale = require("@ds/locale")
 local route = require("@app/screens/shell/route")
-local mentions = require("@ds/composer_mentions")
+local tokens = require("@ds/mention_tokens")
 local Draft = require("@ds/draft_text")
 local prefs = require("@app/screens/settings/prefs")
 local Invocations = require("@app/screens/chat/invocations")
@@ -137,12 +137,12 @@ function M.bind(b: Bind): { [string]: any }
 		local out: { any } = {
 			{
 				section = "people",
-				value = "zeron",
-				label = "Zeron",
-				detail = locale.s("chat.composer.mention_zeron_detail"),
+				value = "cielon",
+				label = "Cielon",
+				detail = locale.s("chat.composer.mention_agent_detail"),
 				is_agent = true,
 				icon = "magic-stick",
-				link = "@zeron",
+				link = "@cielon",
 			},
 		}
 		for _, m in members do
@@ -388,11 +388,16 @@ function M.current_author(): (string?, string?)
 	return my_id, if who.name ~= "" then who.name else nil
 end
 
+-- New drafts use @cielon. Existing drafts and older clients may still send @zeron.
+local function agent_handle(handle: string): boolean
+	return handle == "cielon" or handle == "zeron"
+end
+
 function M.analyze_mentions(
 	text: string,
 	atoms: { any }?
 ): { human_only: boolean, mentions: { string }, mentions_zeron: boolean }
-	local mentions_zeron = false
+	local agent = false
 	local mentions: { string } = {}
 	local seen: { [string]: boolean } = {}
 	local function add_user(uid: string?)
@@ -404,15 +409,16 @@ function M.analyze_mentions(
 	for _, atom in atoms or {} do
 		local d = if type(atom) == "table" then atom.data else nil
 		if type(d) == "table" then
-			if d.kind == "agent" or (d.kind == "person" and type(d.value) == "string" and string.lower(d.value) == "zeron") then
-				mentions_zeron = true
+			if d.kind == "agent" or (d.kind == "person" and type(d.value) == "string" and agent_handle(string.lower(d.value))) then
+				agent = true
 			elseif d.kind == "person" then
 				add_user(d.user_id)
 			end
 		end
 	end
+	local handles = tokens.handles(text)
 	local by_handle: { [string]: string } = {}
-	if auth.signed_in:peek() then
+	if #handles > 0 and auth.signed_in:peek() then
 		local members = settings_store.members:peek()
 		if type(members) == "table" and #members > 0 then
 			local me: any = auth.user:peek()
@@ -428,36 +434,18 @@ function M.analyze_mentions(
 			end
 		end
 	end
-	local pos = 1
-	while pos <= #text do
-		local at_s = string.find(text, "@", pos, true)
-		if not at_s then
-			break
-		end
-		local prev = if at_s > 1 then string.sub(text, at_s - 1, at_s - 1) else ""
-		local email_mid = prev ~= "" and string.match(prev, "[%w._%%+%-]") ~= nil
-		if email_mid then
-			pos = at_s + 1
+	for _, handle in handles do
+		if agent_handle(handle) then
+			agent = true
 		else
-			local raw_handle = string.match(text, "^([%w._%-]+)", at_s + 1)
-			if raw_handle then
-				pos = at_s + 1 + #raw_handle
-				local handle = string.lower(string.gsub(raw_handle, "[.,;:!?]+$", ""))
-				if handle == "zeron" then
-					mentions_zeron = true
-				elseif handle ~= "" and by_handle[handle] then
-					add_user(by_handle[handle])
-				end
-			else
-				pos = at_s + 1
-			end
+			add_user(by_handle[handle])
 		end
 	end
 	local is_slash = string.match(text, "^%s*/") ~= nil
 	return {
-		human_only = not is_slash and #mentions > 0 and not mentions_zeron,
+		human_only = not is_slash and #mentions > 0 and not agent,
 		mentions = mentions,
-		mentions_zeron = mentions_zeron,
+		mentions_zeron = agent,
 	}
 end
 

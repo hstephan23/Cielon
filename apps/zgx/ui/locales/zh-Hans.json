@@ -3594,7 +3594,7 @@
       "couldnt_stop_task": "无法停止该进程",
       "commands_or_skills": "命令或技能",
       "drop_to_mention": "松开以提及",
-      "mention_zeron_detail": "呼叫智能体",
+      "mention_agent_detail": "呼叫智能体",
       "mention_sections": {
         "files": "文件",
         "chats": "对话",
