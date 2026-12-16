@@ -534,16 +534,25 @@ function M.Tab(props: { session: any, key: string?, tab: any?, inline: boolean?,
 						local label = if summary.excerpt ~= ""
 							then locale.s("multiplayer.notes.anchored_to", { name = summary.author, excerpt = summary.excerpt })
 							else locale.s("multiplayer.notes.anchored_to_author", { name = summary.author })
-						quote_node = ui.row {
+						quote_node = ui.button {
 							id = `team-note-anchor-{comment.id}`,
 							class = "team-note-anchor",
+							label = label,
 							w_full = true,
 							px = "$space.2",
 							py = "$space.1",
 							gap = "$space.2",
 							items = "center",
+							justify = "start",
 							rounded = "$radius.sm",
+							border = 0,
 							bg = "$zeron.secondary.bg",
+							hover = { bg = "$hover" },
+							active = { bg = "$pressed" },
+							cursor = "pointer",
+							on_click = function()
+								Comments.jump_to_message(comment.chat_id, anchor_id)
+							end,
 							ui.div {
 								w = 2,
 								h = 12,
@@ -584,9 +593,30 @@ function M.Tab(props: { session: any, key: string?, tab: any?, inline: boolean?,
 				end
 			end
 
+			local function is_note_highlighted(): boolean
+				return Comments.is_comment_highlighted(comment.chat_id, comment.id)
+			end
 			return ui.div {
 				id = `team-note-{comment.id}`,
 				w_full = true,
+				relative = true,
+				rounded = "$radius.md",
+				bg = function(): string
+					return if is_note_highlighted() then "$zeron.tone.accent.wash" else "#00000000"
+				end,
+				ui.show(is_note_highlighted, ui.div {
+					id = `team-note-highlight-{comment.id}`,
+					class = "comment-highlighted",
+					absolute = true,
+					left = 0,
+					right = 0,
+					top = 0,
+					bottom = 0,
+					rounded = "$radius.md",
+					border = 1,
+					border_color = "$zeron.tone.accent.edge",
+					pointer_events = "none",
+				}),
 				ds.CommentCard {
 					author = {
 						id = author.user_id,

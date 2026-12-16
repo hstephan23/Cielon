@@ -2,6 +2,7 @@
 
 local sessions = require("@account/sessions")
 local multiplayer = require("@account/multiplayer")
+local auth = require("@account/auth")
 local look = require("@app/screens/shell/project_look")
 
 local M = {}
@@ -541,15 +542,54 @@ function M.settings(page: string?)
 	go("settings", { page = to })
 end
 
-local link = ui.shared("app.link", { seq = 0 } :: { seq: number, chat: string?, settings: string? })
+local link = ui.shared("app.link", { seq = 0 } :: {
+	seq: number,
+	chat: string?,
+	comment: string?,
+	message: string?,
+	org: string?,
+	settings: string?,
+})
+export type LinkTarget = {
+	seq: number,
+	chat_id: string?,
+	comment_id: string?,
+	message_id: string?,
+	org_id: string?,
+	at: number?,
+}
+M.link_target = ui.state("shell_link_target", { seq = 0 } :: LinkTarget)
 local followed = ui.state("shell_link_followed", 0)
 ui.effect(function()
 	local l = link:get()
 	if l.seq == 0 or l.seq == followed:peek() then
 		return
 	end
+	if type(l.org) == "string" and l.org ~= "" then
+		local acc = auth.account:get() :: auth.Account
+		if acc.state == "restoring" then
+			return
+		end
+		if acc.state ~= "signed_in" or acc.organization_id ~= l.org then
+			followed:set(l.seq)
+			return
+		end
+	end
 	followed:set(l.seq)
 	if l.chat then
+		local comment_id = if type(l.comment) == "string" and l.comment ~= "" then l.comment else nil
+		local message_id = if type(l.message) == "string" and l.message ~= "" then l.message else nil
+		local org_id = if type(l.org) == "string" and l.org ~= "" then l.org else nil
+		if comment_id or message_id then
+			M.link_target:set({
+				seq = l.seq,
+				chat_id = l.chat,
+				comment_id = comment_id,
+				message_id = message_id,
+				org_id = org_id,
+				at = ui.now(),
+			})
+		end
 		M.open_session(l.chat)
 	elseif l.settings then
 		M.settings(l.settings)

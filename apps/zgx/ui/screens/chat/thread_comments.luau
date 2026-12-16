@@ -27,9 +27,37 @@ export type FocusRequest = {
 	at: number,
 }
 
+export type JumpRequest = {
+	seq: number,
+	chat_id: string,
+	comment_id: string?,
+	message_id: string?,
+	org_id: string?,
+	at: number?,
+}
+
+export type HighlightState = {
+	seq: number,
+	chat_id: string,
+	org_id: string?,
+	message_id: string?,
+	comment_id: string?,
+}
+
 M.reply_target = ui.state("multiplayer_comment_reply_target", nil :: ReplyTarget?)
 M.focus_input = ui.state("multiplayer_comment_focus_input", nil :: FocusRequest?)
+M.jump_request = route.link_target
+M.highlight = ui.state("multiplayer_comment_highlight", { seq = 0 } :: {
+	seq: number,
+	chat_id: string?,
+	org_id: string?,
+	message_id: string?,
+	comment_id: string?,
+})
 local focus_seq = 0
+local local_jump_seq = 0
+local highlight_gen = 0
+local bind_jump_seq = 0
 
 local function auth_org_get(): string?
 	local a = auth.account:get() :: any
@@ -48,6 +76,9 @@ ui.effect(function()
 	local org = auth_org_get()
 	if (last_signed_in and not signed_in) or (last_org ~= nil and org ~= last_org) then
 		M.reply_target:set(nil)
+		M.jump_request:set({ seq = 0 })
+		highlight_gen += 1
+		M.highlight:set({ seq = 0 })
 	end
 	last_signed_in = signed_in
 	last_org = org
@@ -61,6 +92,15 @@ ui.effect(function()
 		local cur_target = M.reply_target:peek()
 		if cur_target and cur_target.chat_id == last_route_chat then
 			M.reply_target:set(nil)
+		end
+		local cur_hl = M.highlight:peek()
+		if cur_hl and cur_hl.chat_id and cur_hl.chat_id ~= next_chat then
+			highlight_gen += 1
+			M.highlight:set({ seq = 0 })
+		end
+		local cur_jump = M.jump_request:peek()
+		if cur_jump and cur_jump.chat_id and cur_jump.chat_id ~= next_chat then
+			M.jump_request:set({ seq = 0 })
 		end
 	end
 	last_route_chat = next_chat
@@ -285,6 +325,189 @@ function M.anchor(messages: any): string?
 	return if last and type(last.id) == "string" and #last.id > 0 and #last.id <= 128 then last.id else nil
 end
 
+function M.jump_to_message(chat_id: string?, message_id: string?)
+	if not chat_id or chat_id == "" or type(message_id) ~= "string" or message_id == "" then
+		return
+	end
+	local cur = M.jump_request:peek()
+	local base = if cur and type(cur.seq) == "number" then cur.seq else 0
+	local_jump_seq = math.max(local_jump_seq, base) + 1
+	M.jump_request:set({
+		seq = local_jump_seq,
+		chat_id = chat_id,
+		message_id = message_id,
+		org_id = auth_org_peek(),
+		at = ui.now(),
+	})
+end
+
+function M.highlighted_message(chat_id: string?): string?
+	if not chat_id or chat_id == "" then
+		return nil
+	end
+	local hl = M.highlight:get()
+	if not hl or hl.chat_id ~= chat_id or not hl.message_id then
+		return nil
+	end
+	if hl.org_id ~= nil and hl.org_id ~= auth_org_get() then
+		return nil
+	end
+	return hl.message_id
+end
+
+function M.is_comment_highlighted(chat_id: string?, comment_id: string?): boolean
+	if not chat_id or chat_id == "" or not comment_id or comment_id == "" then
+		return false
+	end
+	local hl = M.highlight:get()
+	if not hl or hl.chat_id ~= chat_id or hl.comment_id ~= comment_id then
+		return false
+	end
+	if hl.org_id ~= nil and hl.org_id ~= auth_org_get() then
+		return false
+	end
+	return true
+end
+
+function M.bind_jump(which: () -> string?, messages: any, session_fn: () -> any): State<{ seq: number, id: string }?>
+	bind_jump_seq += 1
+	local scroll_to = ui.state(`multiplayer_comment_scroll_{bind_jump_seq}`, nil :: { seq: number, id: string }?)
+	local handled_seq = 0
+	local scroll_seq = 0
+	local last_chat: string? = nil
+
+	local function activate_highlight(chat_id: string, org_id: string?, message_id: string?, comment_id: string?)
+		highlight_gen += 1
+		local gen = highlight_gen
+		M.highlight:set({
+			seq = gen,
+			chat_id = chat_id,
+			org_id = org_id,
+			message_id = message_id,
+			comment_id = comment_id,
+		})
+		ui.after(4500, function()
+			if highlight_gen == gen then
+				M.highlight:set({ seq = 0 })
+			end
+		end)
+	end
+
+	local function fire_scroll(message_id: string)
+		scroll_seq += 1
+		scroll_to:set({ seq = scroll_seq, id = message_id })
+	end
+
+	ui.effect(function()
+		local id = which()
+		if id ~= last_chat then
+			last_chat = id
+			scroll_to:set(nil)
+		end
+		local req = M.jump_request:get()
+		local sess = session_fn()
+		local _all = messages:get()
+		local cfeed = multiplayer.comments_now:get()
+		local _shares = multiplayer.shares_now:get()
+		local cur_org = auth_org_get()
+		local signed_in = auth.signed_in:get()
+
+		if not req or req.seq == 0 or req.seq == handled_seq or not id or req.chat_id ~= id then
+			return
+		end
+		if req.org_id ~= nil then
+			if not signed_in or cur_org ~= req.org_id then
+				M.jump_request:set({ seq = 0 })
+				return
+			end
+		end
+		if not sess or sess.id ~= id or sess.state == "loading" then
+			return
+		end
+		if sess.state == "missing" or sess.state == "offline" then
+			handled_seq = req.seq
+			return
+		end
+
+		local comment_id = req.comment_id
+		local message_id = req.message_id
+		if comment_id and comment_id ~= "" then
+			local found_comment: multiplayer.ChatComment? = nil
+			for _, c in multiplayer.comments_for(id) do
+				if c.id == comment_id then
+					found_comment = c
+					break
+				end
+			end
+			if found_comment then
+				handled_seq = req.seq
+				local explicit_anchor = if type(found_comment.reply_to_message_id) == "string"
+					and found_comment.reply_to_message_id ~= ""
+					then found_comment.reply_to_message_id
+					else nil
+				local anchor = explicit_anchor or message_id
+				if anchor and messages:index_of("id", anchor) ~= nil then
+					fire_scroll(anchor)
+					activate_highlight(id, cur_org, nil, found_comment.id)
+				elseif explicit_anchor == nil then
+					local latest = M.anchor(messages)
+					if latest then
+						fire_scroll(latest)
+					end
+					activate_highlight(id, cur_org, nil, found_comment.id)
+				else
+					-- Anchored comment whose message is not loaded: open Team Notes and highlight it there
+					-- rather than silently scrolling to an unrelated message.
+					local panel: any = boundary.load("@app/screens/panel")
+					if panel and panel.show_notes then
+						panel.show_notes()
+					end
+					activate_highlight(id, cur_org, nil, found_comment.id)
+				end
+				return
+			end
+
+			-- Inline @person transcript mentions encode messageId in commentId.
+			if messages:index_of("id", comment_id) ~= nil then
+				handled_seq = req.seq
+				fire_scroll(comment_id)
+				activate_highlight(id, cur_org, comment_id, nil)
+				return
+			end
+
+			local cstate = multiplayer.comments_state:get()
+			local share = multiplayer.share_for(id)
+			local waiting_for_comments = cstate == "loading"
+				or (share ~= nil and cfeed.chat_id ~= id and cstate ~= "failed" and cstate ~= "unavailable")
+				or (cfeed.chat_id == id and cstate == "idle")
+			if waiting_for_comments then
+				return
+			end
+
+			handled_seq = req.seq
+			if message_id and message_id ~= "" and messages:index_of("id", message_id) ~= nil then
+				fire_scroll(message_id)
+				activate_highlight(id, cur_org, message_id, nil)
+			else
+				highlight_gen += 1
+				M.highlight:set({ seq = 0 })
+			end
+			return
+		end
+
+		handled_seq = req.seq
+		if message_id and message_id ~= "" and messages:index_of("id", message_id) ~= nil then
+			fire_scroll(message_id)
+			activate_highlight(id, cur_org, message_id, nil)
+		else
+			highlight_gen += 1
+			M.highlight:set({ seq = 0 })
+		end
+	end)
+
+	return scroll_to
+end
+
 function M.rows(which: () -> string?, messages: any): (string) -> Node
 	local groups = ui.computed(function(): { [string]: { multiplayer.ChatComment } }
 		local id = which()
@@ -321,23 +544,47 @@ function M.rows(which: () -> string?, messages: any): (string) -> Node
 			end, function(): Node
 				local author = multiplayer.resolve_member(c.author_user_id, settings.members:peek(), auth.user:peek())
 				local review = M.can_review(multiplayer.peek_share_for(c.chat_id))
+				local function is_highlighted(): boolean
+					return M.is_comment_highlighted(c.chat_id, c.id)
+				end
 				return ui.column {
 					id = `thread-comment-{c.id}`,
 					w_full = true,
 					pt = "$space.3",
-					ds.CommentCard {
-						author = { id = author.user_id, name = author.name, src = author.avatar },
-						at = multiplayer.parse_timestamp(c.created_at),
-						body = c.body,
-						mine = author.you == true,
-						edited = c.edited_at ~= nil and c.edited_at ~= false and c.edited_at ~= "",
-						badge = ui.text { locale.t("multiplayer.notes.comment"), text_size = "$font.size.xs", color = "$text.tertiary" },
-						actions = if review then { {
-							id = `thread-review-{c.id}`,
-							icon = "pen",
-							label = locale.t("multiplayer.notes.review"),
-							on_click = function() M.review(c, author.name) end,
-						} } else {},
+					ui.div {
+						w_full = true,
+						relative = true,
+						rounded = "$radius.md",
+						bg = function(): string
+							return if is_highlighted() then "$zeron.tone.accent.wash" else "#00000000"
+						end,
+						ui.show(is_highlighted, ui.div {
+							id = `comment-highlight-{c.id}`,
+							class = "comment-highlighted",
+							absolute = true,
+							left = 0,
+							right = 0,
+							top = 0,
+							bottom = 0,
+							rounded = "$radius.md",
+							border = 1,
+							border_color = "$zeron.tone.accent.edge",
+							pointer_events = "none",
+						}),
+						ds.CommentCard {
+							author = { id = author.user_id, name = author.name, src = author.avatar },
+							at = multiplayer.parse_timestamp(c.created_at),
+							body = c.body,
+							mine = author.you == true,
+							edited = c.edited_at ~= nil and c.edited_at ~= false and c.edited_at ~= "",
+							badge = ui.text { locale.t("multiplayer.notes.comment"), text_size = "$font.size.xs", color = "$text.tertiary" },
+							actions = if review then { {
+								id = `thread-review-{c.id}`,
+								icon = "pen",
+								label = locale.t("multiplayer.notes.review"),
+								on_click = function() M.review(c, author.name) end,
+							} } else {},
+						},
 					},
 				}
 			end)

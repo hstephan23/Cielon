@@ -352,6 +352,12 @@ local function Session(id: Id?): Node
 						can_comment = function(): boolean
 							return Comments.can_comment(which(), store.session:get())
 						end,
+						scroll_to = Comments.bind_jump(which, store.messages, function(): any
+							return store.session:get()
+						end),
+						highlighted = function(): string?
+							return Comments.highlighted_message(which())
+						end,
 						pictures = pictures,
 						sent_pictures = sent_pictures,
 						on_open_subagent = function(sub: any)

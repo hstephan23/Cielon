@@ -306,6 +306,7 @@ impl Notifier {
         &mut self,
         notif: &zeron_proto::OrgNotification,
         current_user_id: Option<&str>,
+        current_org_id: Option<&str>,
     ) {
         if current_user_id.is_some_and(|me| !me.is_empty() && notif.actor_user_id == me)
             || (!notif.recipient_user_id.is_empty()
@@ -319,7 +320,15 @@ impl Notifier {
         if !self.seen_org_notifications.insert(notif.id.clone()) {
             return;
         }
-        let (title, body) = match notif.kind.as_str() {
+        let payload_id = |keys: &[&str]| -> Option<String> {
+            keys.iter()
+                .find_map(|key| notif.payload.get(*key))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && s.len() <= zeron_notify::MAX_NOTIFICATION_ID_LEN)
+                .map(str::to_owned)
+        };
+        let (title, body, comment_id, message_id) = match notif.kind.as_str() {
             "share_invited" => {
                 let chat_title = notif
                     .payload
@@ -339,7 +348,7 @@ impl Notifier {
                     (None, Some(r)) => format!("Invited as {r}"),
                     (None, None) => "You were invited to a shared session".to_string(),
                 };
-                ("Shared session invite", body)
+                ("Shared session invite", body, None, None)
             }
             "mention" => {
                 let preview = notif
@@ -352,14 +361,40 @@ impl Notifier {
                 let body = preview
                     .unwrap_or("Someone @mentioned you in a shared session")
                     .to_string();
-                ("Mentioned in session", body)
+                let comment_id = payload_id(&["commentId", "comment_id"]);
+                let message_id = payload_id(&[
+                    "replyToMessageId",
+                    "reply_to_message_id",
+                    "messageId",
+                    "message_id",
+                ]);
+                ("Mentioned in session", body, comment_id, message_id)
             }
             _ => return,
         };
         if self.allowed().is_none() {
             return;
         }
-        (self.post)(title, &body, notif.chat_id.as_deref());
+        let org_id = payload_id(&["orgId", "org_id"]).or_else(|| {
+            current_org_id
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && s.len() <= zeron_notify::MAX_NOTIFICATION_ID_LEN)
+                .map(str::to_owned)
+        });
+        let target = notif
+            .chat_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|chat_id| {
+                zeron_notify::encode_notification_target(&zeron_notify::NotificationTarget {
+                    chat_id: chat_id.to_owned(),
+                    comment_id,
+                    message_id,
+                    org_id,
+                })
+            });
+        (self.post)(title, &body, target.as_deref());
     }
 
     fn allowed(&self) -> Option<Prefs> {
@@ -554,6 +589,7 @@ pub(crate) fn spawn(core: &crate::EngineCore, data_dir: PathBuf) -> tokio::task:
                             notifier.org_notification(
                                 &notif,
                                 org_sync.current_user_id().as_deref(),
+                                org_sync.active_org_id().as_deref(),
                             );
                         }
                         Some(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => {}
@@ -827,10 +863,10 @@ mod tests {
             Some("chat-1"),
             serde_json::json!({ "bodyPreview": "hello" }),
         );
-        notifier.org_notification(&self_notif, Some("user-me"));
+        notifier.org_notification(&self_notif, Some("user-me"), Some("org-1"));
         assert!(posted.lock().unwrap().is_empty());
 
-        // 2. share_invited fires a notification and deduplicates by id.
+        // 2. share_invited fires a notification with org scope and deduplicates by id.
         let invite = mk_notif(
             "n-inv-1",
             "share_invited",
@@ -838,39 +874,73 @@ mod tests {
             Some("chat-shared"),
             serde_json::json!({ "title": "Auth refactor", "role": "driver" }),
         );
-        notifier.org_notification(&invite, Some("user-me"));
-        notifier.org_notification(&invite, Some("user-me"));
+        notifier.org_notification(&invite, Some("user-me"), Some("org-1"));
+        notifier.org_notification(&invite, Some("user-me"), Some("org-1"));
         {
             let items = posted.lock().unwrap();
             assert_eq!(items.len(), 1);
             assert_eq!(items[0].0, "Shared session invite");
             assert_eq!(items[0].1, "Auth refactor (driver)");
-            assert_eq!(items[0].2.as_deref(), Some("chat-shared"));
+            let parsed = zeron_notify::parse_notification_target(items[0].2.as_deref().unwrap())
+                .expect("parsed invite target");
+            assert_eq!(parsed.chat_id, "chat-shared");
+            assert_eq!(parsed.comment_id, None);
+            assert_eq!(parsed.message_id, None);
+            assert_eq!(parsed.org_id.as_deref(), Some("org-1"));
         }
 
-        // 3. mention fires with bodyPreview.
+        // 3. mention threads commentId, replyToMessageId, and active org into target.
         let mention = mk_notif(
             "n-men-1",
             "mention",
             "user-bob",
             Some("chat-shared"),
-            serde_json::json!({ "commentId": "c-1", "bodyPreview": "@me check this diff" }),
+            serde_json::json!({
+                "commentId": "c-1",
+                "replyToMessageId": "m-42",
+                "bodyPreview": "@me check this diff"
+            }),
         );
-        notifier.org_notification(&mention, Some("user-me"));
+        notifier.org_notification(&mention, Some("user-me"), Some("org-1"));
         {
             let items = posted.lock().unwrap();
             assert_eq!(items.len(), 2);
             assert_eq!(items[1].0, "Mentioned in session");
             assert_eq!(items[1].1, "@me check this diff");
-            assert_eq!(items[1].2.as_deref(), Some("chat-shared"));
+            let parsed = zeron_notify::parse_notification_target(items[1].2.as_deref().unwrap())
+                .expect("parsed mention target");
+            assert_eq!(parsed.chat_id, "chat-shared");
+            assert_eq!(parsed.comment_id.as_deref(), Some("c-1"));
+            assert_eq!(parsed.message_id.as_deref(), Some("m-42"));
+            assert_eq!(parsed.org_id.as_deref(), Some("org-1"));
         }
 
-        // 4. Already-read and background-focused notifications are suppressed (still deduped).
+        // 4. Inline @person mention (commentId only, no replyToMessageId) and missing org fall back cleanly.
+        let inline_mention = mk_notif(
+            "n-men-2",
+            "mention",
+            "user-bob",
+            Some("chat-shared"),
+            serde_json::json!({ "commentId": "msg-inline-7", "bodyPreview": "@me look here" }),
+        );
+        notifier.org_notification(&inline_mention, Some("user-me"), None);
+        {
+            let items = posted.lock().unwrap();
+            assert_eq!(items.len(), 3);
+            let parsed = zeron_notify::parse_notification_target(items[2].2.as_deref().unwrap())
+                .expect("parsed inline mention target");
+            assert_eq!(parsed.chat_id, "chat-shared");
+            assert_eq!(parsed.comment_id.as_deref(), Some("msg-inline-7"));
+            assert_eq!(parsed.message_id, None);
+            assert_eq!(parsed.org_id, None);
+        }
+
+        // 5. Already-read and background-focused notifications are suppressed (still deduped).
         let already_read = zeron_proto::OrgNotification {
             read_at: Some(2000),
             ..mk_notif("n-read", "mention", "user-bob", Some("c"), serde_json::json!({}))
         };
-        notifier.org_notification(&already_read, Some("user-me"));
+        notifier.org_notification(&already_read, Some("user-me"), Some("org-1"));
         focus.set("window", true);
         let while_focused = mk_notif(
             "n-focused",
@@ -879,10 +949,10 @@ mod tests {
             Some("chat-2"),
             serde_json::json!({ "title": "Quiet" }),
         );
-        notifier.org_notification(&while_focused, Some("user-me"));
+        notifier.org_notification(&while_focused, Some("user-me"), Some("org-1"));
         focus.set("window", false);
-        notifier.org_notification(&while_focused, Some("user-me"));
-        assert_eq!(posted.lock().unwrap().len(), 2);
+        notifier.org_notification(&while_focused, Some("user-me"), Some("org-1"));
+        assert_eq!(posted.lock().unwrap().len(), 3);
     }
 
     type Posted = Arc<Mutex<Vec<(String, String, Option<String>)>>>;

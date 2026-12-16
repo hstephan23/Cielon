@@ -907,6 +907,18 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 			else function(): boolean
 				return Comments.can_comment(chat, view.session:get())
 			end,
+		scroll_to = if tab.kind == "subagent"
+			then nil
+			else Comments.bind_jump(function(): string?
+				return chat
+			end, view.messages, function(): any
+				return view.session:get()
+			end),
+		highlighted = if tab.kind == "subagent"
+			then nil
+			else function(): string?
+				return Comments.highlighted_message(chat)
+			end,
 		find = find.marks(),
 		turn_state = if tab.kind == "subagent" then nil else TurnGlue.of(function(): any
 			return view.session:get()

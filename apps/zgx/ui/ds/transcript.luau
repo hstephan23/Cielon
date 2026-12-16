@@ -67,6 +67,8 @@ export type Props = {
 	on_attach: ((q: Quote.Quote) -> ())?,
 	on_comment: ((target: CommentTarget) -> ())?,
 	can_comment: (() -> boolean)?,
+	scroll_to: State<{ seq: number, id: string }?>?,
+	highlighted: (() -> string?)?,
 	on_retry: ((id: string) -> ())?,
 	turn_state: ((m: Message, sending: boolean) -> TurnLine?)?,
 	on_jump: (() -> ())?,
@@ -1225,6 +1227,7 @@ local function reply(
 		end
 		return n.text
 	end
+	local is_highlighted = if view and view.highlighted then view.highlighted else nil
 	return ui.column {
 		role = "article",
 		label = locale.t("ds.transcript.reply"),
@@ -1232,7 +1235,27 @@ local function reply(
 		class = "message message-assistant",
 		provide = { message = m.id },
 		w_full = true,
+		relative = true,
+		rounded = "$radius.lg",
+		bg = function(): string
+			return if is_highlighted and is_highlighted() then "$zeron.tone.accent.wash" else "#00000000"
+		end,
 		gap = "$space.3",
+		if is_highlighted
+			then ui.show(is_highlighted, ui.div {
+				id = `message-highlight-{m.id}`,
+				class = "message-highlight",
+				absolute = true,
+				left = 0,
+				right = 0,
+				top = 0,
+				bottom = 0,
+				rounded = "$radius.lg",
+				border = 1,
+				border_color = "$zeron.tone.accent.edge",
+				pointer_events = "none",
+			})
+			else nil,
 		if m.runs ~= nil or (m.blocks ~= nil and m.streaming)
 			then ui.presence(function(): string
 				local n = now()
@@ -1877,6 +1900,71 @@ local function Transcript(props: Props): Node
 			end)
 		end
 	end)
+	local last_jump_seq = 0
+	local pending_jump: { seq: number, id: string }? = nil
+	local function jump_to(target: { seq: number, id: string }): boolean
+		local index = messages:index_of("id", target.id)
+		local el = list:peek()
+		if not index or not el or not el.height or el.height <= 0 then
+			pending_jump = target
+			return false
+		end
+		pending_jump = nil
+		waiting = nil
+		returning = nil
+		end_held = false
+		if glide then
+			glides += 1
+			glide:pause()
+			glide = nil
+		end
+		ui.batch(function()
+			at_end:set(false)
+			placing:set(false)
+			gliding:set(false)
+		end)
+		local my_seq = target.seq
+		local my_turn = shown_turn
+		local jumped_at = ui.now()
+		el:scroll_to_row(index, { align = "center" })
+		local function settle_jump()
+			if shown_turn ~= my_turn or last_jump_seq ~= my_seq or wheeled_at >= jumped_at then
+				return
+			end
+			local list_el = list:peek()
+			local idx = messages:index_of("id", target.id)
+			if not list_el or not idx or not list_el.y or not list_el.height then
+				return
+			end
+			local r = rows[target.id]
+			local row_el = r and r.outer:peek()
+			local in_view = row_el ~= nil
+				and row_el.y ~= nil
+				and row_el.height ~= nil
+				and (row_el.y :: number) >= (list_el.y :: number)
+				and (row_el.y :: number) + math.min(row_el.height :: number, list_el.height :: number) <= (list_el.y :: number) + (list_el.height :: number)
+			if not in_view then
+				list_el:scroll_to_row(idx, { align = "center" })
+			end
+		end
+		ui.after(16, settle_jump)
+		ui.after(48, settle_jump)
+		ui.after(96, settle_jump)
+		return true
+	end
+	if props.scroll_to then
+		local scroll_state = props.scroll_to
+		ui.effect(function()
+			local _n = count:get()
+			local req = scroll_state:get()
+			if req and req.seq ~= last_jump_seq then
+				last_jump_seq = req.seq
+				jump_to(req)
+			elseif pending_jump then
+				jump_to(pending_jump)
+			end
+		end)
+	end
 	local hover = ui.state(`transcript_hover{kept}`, "")
 	local function set_hover(id: string)
 		if hover:peek() ~= id then
@@ -2338,6 +2426,9 @@ local function Transcript(props: Props): Node
 		local function hovered(): boolean
 			return hover:get() == m.id
 		end
+		local function is_highlighted(): boolean
+			return props.highlighted ~= nil and props.highlighted() == m.id
+		end
 		if mine or m.role == "switch" then
 			tops[m.id] = outer
 			ui.on_cleanup(function()
@@ -2418,6 +2509,24 @@ local function Transcript(props: Props): Node
 						class = "message message-user",
 						provide = { message = m.id },
 						w_full = true,
+						relative = true,
+						rounded = "$radius.lg",
+						bg = function(): string
+							return if is_highlighted() then "$zeron.tone.accent.wash" else "#00000000"
+						end,
+						ui.show(is_highlighted, ui.div {
+							id = `message-highlight-{m.id}`,
+							class = "message-highlight",
+							absolute = true,
+							left = 0,
+							right = 0,
+							top = 0,
+							bottom = 0,
+							rounded = "$radius.lg",
+							border = 1,
+							border_color = "$zeron.tone.accent.edge",
+							pointer_events = "none",
+						}),
 						if m.sender then sender_line(m, props) else author_line(state),
 						UserMessage {
 							id = m.id,
@@ -2435,7 +2544,7 @@ local function Transcript(props: Props): Node
 						strip(m, state, hovered, props.on_comment, props.can_comment),
 						waiting_line(state, props.on_retry, props.turn_state),
 					}
-					else reply(m, state, props.draft, hovered, props.compact, { turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, shown_pictures = props.sent_pictures, open = props.open_link, link_menu = props.link_menu, link_chip = props.link_chip, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, find = find_for, on_comment = props.on_comment, can_comment = props.can_comment }),
+					else reply(m, state, props.draft, hovered, props.compact, { turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, shown_pictures = props.sent_pictures, open = props.open_link, link_menu = props.link_menu, link_chip = props.link_chip, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, find = find_for, on_comment = props.on_comment, can_comment = props.can_comment, highlighted = is_highlighted }),
 				if props.after_message then props.after_message(m.id) else nil,
 			},
 		}
@@ -2455,6 +2564,22 @@ local function Transcript(props: Props): Node
 			end,
 			offset = offset,
 			on_mount = function(_el)
+				if props.scroll_to then
+					local req = props.scroll_to:peek()
+					if req and req.seq ~= last_jump_seq then
+						last_jump_seq = req.seq
+						pending_jump = req
+					end
+				end
+				if pending_jump then
+					if jump_to(pending_jump) then
+						return
+					end
+					end_held = false
+					at_end:set(false)
+					placing:set(false)
+					return
+				end
 				local at = if keep and not was_at_end then keep:peek() else nil
 				if at and go_back(at) then
 					return
@@ -2467,6 +2592,9 @@ local function Transcript(props: Props): Node
 			end,
 			measured = true,
 			on_resize = function(size: { w: number, h: number })
+				if pending_jump and size.h > 0 then
+					jump_to(pending_jump)
+				end
 				local held = waiting
 				if held and size.h > 0 and messages:index_of("id", held.id) then
 					waiting = nil
@@ -2563,6 +2691,8 @@ local function Transcript(props: Props): Node
 			glide = nil
 		end
 		here, waiting, returning, reading = nil, nil, nil, nil
+		pending_jump = nil
+		last_jump_seq = 0
 		sizes, known, seen_n = {}, 0, 0
 		last_w, last_h = nil, nil
 		end_held = not restoring
