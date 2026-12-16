@@ -16,12 +16,26 @@ local ContextMenu = require("@ds/context_menu")
 local SCRIPT = require("@app/screens/panel/annotate_script")
 local FIND_SCRIPT = require("@app/screens/panel/find_script")
 local shared: any = nil
+local Comments: any = nil
+local chat_store: any = nil
 do
 	local ok, found = pcall(function(): any
 		return (require :: any)("@app/screens/chat/shared")
 	end)
 	if ok then
 		shared = found
+	end
+	local ok_c, found_c = pcall(function(): any
+		return (require :: any)("@app/screens/chat/thread_comments")
+	end)
+	if ok_c then
+		Comments = found_c
+	end
+	local ok_s, found_s = pcall(function(): any
+		return (require :: any)("@app/screens/chat/store")
+	end)
+	if ok_s then
+		chat_store = found_s
 	end
 end
 local function profile_name(): string?
@@ -44,6 +58,7 @@ local focused_once = ui.state("panel_browser_focused", {} :: { [string]: boolean
 local webs: { [string]: any } = {}
 local nonces = ui.state("panel_browser_nonces", {} :: { [string]: number })
 local last_chips = ui.state("panel_browser_last_chip", {} :: { [string]: string })
+local last_picks = ui.state("panel_browser_last_pick", {} :: { [string]: any })
 local FIND_FIELD, FIND_TALLY = 360, 96
 local MOST_PICKS = 24
 
@@ -203,6 +218,7 @@ function M.close(tab: Tab)
 	annotating:set_key(tab.id, nil)
 	nonces:set_key(tab.id, nil)
 	last_chips:set_key(tab.id, nil)
+	last_picks:set_key(tab.id, nil)
 	session_picks:set_key(tab.id, nil)
 	marked:set_key(tab.id, nil)
 end
@@ -334,6 +350,10 @@ Page = ui.component(function(props: Props): Node
 	local problem = ui.use_state(nil :: string?)
 	local mode = ui.use_state(annotating:peek()[id] == true)
 
+	local chat_id = ui.computed(function(): string?
+		local s = read(props.session)
+		return if type(s) == "string" then s elseif type(s) == "table" then s.id else nil
+	end)
 	local committed = ui.use_state(false)
 	local crashed = ui.use_state(false)
 	local dismissed = ui.use_state(false)
@@ -533,6 +553,7 @@ Page = ui.component(function(props: Props): Node
 		end
 		local chip_id = shared.attach_annotation(pick, { tab = id, marker = marker })
 		last_chips:set_key(id, chip_id)
+		last_picks:set_key(id, pick)
 		if made >= MOST_PICKS then
 			web:run("window.__zeronAnnotator && window.__zeronAnnotator.stop();")
 			on_state("done")
@@ -914,6 +935,73 @@ Page = ui.component(function(props: Props): Node
 				end
 			end,
 		},
+		if Comments
+			then ui.show(function(): boolean
+				local cid = chat_id:get()
+				if not cid or cid == "" then
+					return false
+				end
+				return Comments.can_comment(cid, if chat_store then chat_store.session:get() else nil)
+			end, IconButton {
+				id = "panel-browser-comment-preview",
+				icon = "chat-round-line",
+				tone = "quiet",
+				label = ui.t("multiplayer.notes.comment_preview"),
+				-- zgx-lint: allow(untracked-get)
+				tooltip = ui.t("multiplayer.notes.comment_preview"):get(),
+				tooltip_side = "bottom",
+				disabled = function(): boolean
+					return not can_leave() or failed()
+				end,
+				on_click = function()
+					local cid = chat_id:peek()
+					local u = web.url
+					if not cid or cid == "" or type(u) ~= "string" or u == "" then
+						return
+					end
+					local preview_id: string? = nil
+					local preview_label: string? = nil
+					for _, sv in Previews.services(cid) do
+						local su = if type(sv.url) == "string" then sv.url elseif type(sv.proxy_url) == "string" then sv.proxy_url else nil
+						if su and (u == su or string.sub(u, 1, #su) == su) then
+							preview_id = if type(sv.id) == "string" and sv.id ~= "" then sv.id elseif type(sv.name) == "string" and sv.name ~= "" then sv.name else nil
+							preview_label = if type(sv.name) == "string" and sv.name ~= "" then sv.name else nil
+							break
+						end
+					end
+					local lp = last_picks:peek()[id]
+					local selector = if type(lp) == "table" and type(lp.selector) == "string" and lp.selector ~= "" then lp.selector else nil
+					local excerpt = if type(lp) == "table" and type(lp.text) == "string" and lp.text ~= ""
+						then lp.text
+						elseif type(lp) == "table" and type(lp.label) == "string" and lp.label ~= "" then lp.label
+						else nil
+					local norm_x: number? = nil
+					local norm_y: number? = nil
+					if type(lp) == "table" and type(lp.rect) == "table" and type(lp.viewport) == "table" then
+						local vw, vh = lp.viewport.w or lp.viewport.width, lp.viewport.h or lp.viewport.height
+						local rx, ry = lp.rect.x or lp.rect.left, lp.rect.y or lp.rect.top
+						if type(vw) == "number" and vw > 0 and type(vh) == "number" and vh > 0 and type(rx) == "number" and type(ry) == "number" then
+							local rw = if type(lp.rect.w or lp.rect.width) == "number" then (lp.rect.w or lp.rect.width) else 0
+							local rh = if type(lp.rect.h or lp.rect.height) == "number" then (lp.rect.h or lp.rect.height) else 0
+							norm_x = math.clamp((rx + rw / 2) / vw, 0, 1)
+							norm_y = math.clamp((ry + rh / 2) / vh, 0, 1)
+						end
+					end
+					local title = titles:peek()[id]
+					local label = preview_label or (if type(title) == "string" and title ~= "" then title else nil) or api.host_of(u) or u
+					Comments.select_anchor(cid, {
+						kind = "preview",
+						preview_id = preview_id,
+						url = u,
+						label = label,
+						selector = selector,
+						excerpt = excerpt,
+						x = norm_x,
+						y = norm_y,
+					}, nil, if chat_store then chat_store.session:peek() else nil)
+				end,
+			})
+			else nil,
 		more_menu,
 		},
 	}
@@ -1286,10 +1374,6 @@ Page = ui.component(function(props: Props): Node
 		},
 	})
 
-	local chat_id = ui.computed(function(): string?
-		local s = read(props.session)
-		return if type(s) == "string" then s elseif type(s) == "table" then s.id else nil
-	end)
 	local function watching(): boolean
 		return not has_page(web) and chat_id:get() ~= nil
 	end
@@ -1360,6 +1444,7 @@ Page = ui.component(function(props: Props): Node
 					dismissed:set(false)
 				elseif type(e) == "table" and e.kind == "committed" then
 					committed:set(true)
+					last_picks:set_key(id, nil)
 				end
 				if type(e) == "table" and e.kind == "committed" and annotating:peek()[id] then
 					on_state("cancelled")

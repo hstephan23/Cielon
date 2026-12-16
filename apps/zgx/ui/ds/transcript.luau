@@ -55,6 +55,7 @@ export type CommentTarget = {
 	text: string,
 	selection: string?,
 }
+export type DiffCommentTarget = Activity.DiffCommentTarget
 
 export type Props = {
 	messages: State<{ Message }>,
@@ -66,6 +67,7 @@ export type Props = {
 	on_mention: ((q: Quote.Quote) -> ())?,
 	on_attach: ((q: Quote.Quote) -> ())?,
 	on_comment: ((target: CommentTarget) -> ())?,
+	on_comment_diff: ((target: DiffCommentTarget) -> ())?,
 	can_comment: (() -> boolean)?,
 	scroll_to: State<{ seq: number, id: string, comment_id: string? }?>?,
 	comment_rect: ((comment_id: string) -> { y: number?, height: number? }?)?,
@@ -707,6 +709,10 @@ type View = {
 	chat_of: ((id: string) -> { title: string, mark: Mark.Name?, status: string?, detail: string? }?)?,
 	open_chat: ((chat: string, title: string) -> ())?,
 	find: ((key: string) -> any)?,
+	on_comment: ((target: CommentTarget) -> ())?,
+	on_comment_diff: ((target: DiffCommentTarget) -> ())?,
+	can_comment: (() -> boolean)?,
+	highlighted: (() -> boolean)?,
 }
 
 local function thought_of(m: Message, now: () -> Message, draft: State<Draft>?): Activity.Writing
@@ -813,10 +819,20 @@ end
 local function blocks_of(list: () -> { Block }, m: Message, now: () -> Message, draft: State<Draft>?, view: View?, aside: boolean?, sub_key: string?): Node
 	local function block(b: Block, brow: State<Block>): Node
 		if b.kind == "tools" or b.kind == "work" then
+			local cb = if view then view.on_comment_diff else nil
+			local diff_cb = if cb
+				then function(target: DiffCommentTarget)
+					local with_msg = table.clone(target)
+					with_msg.message_id = m.id
+					cb(with_msg)
+				end
+				else nil
 			return Activity {
 				key = `{m.id}:{b.id}`,
 				open_subagent = if view then view.open_subagent else nil,
 				pictures = if view then view.shown_pictures else nil,
+				on_comment_diff = diff_cb,
+				can_comment_diff = if view then view.can_comment else nil,
 				window = if view
 					then { key = `{m.id}:{b.id}`, view = view.view, offset = view.offset, at_end = view.at_end, row = view.row }
 					else nil,
@@ -1290,6 +1306,17 @@ local function reply(
 				key = m.id,
 				open_subagent = if view then view.open_subagent else nil,
 				pictures = if view then view.shown_pictures else nil,
+				on_comment_diff = if view and view.on_comment_diff
+					then function(target: DiffCommentTarget)
+						local cb = view.on_comment_diff
+						if cb then
+							local with_msg = table.clone(target)
+							with_msg.message_id = m.id
+							cb(with_msg)
+						end
+					end
+					else nil,
+				can_comment_diff = if view then view.can_comment else nil,
 				thought = thought_of(m, now, draft),
 				tools = function()
 					return now().tools or {}
@@ -2221,21 +2248,22 @@ local function Transcript(props: Props): Node
 		end
 		return { y = floor, right = b.x + b.w - el.x }
 	end
-	local function quote_of(s: any): (Quote.Quote, string?)
+	local function quote_of(s: any): (Quote.Quote, string?, string?)
 		local first = if s.top then row_at(s.top.y + s.top.h / 2) else nil
 		local said: Message? = if first then first.state:peek() else nil
 		local lead = if said then Quote.lead(s.text, said.text) else ""
 		local final = if s.bottom then row_at(s.bottom.y + s.bottom.h / 2) else nil
 		local from = if said and first == final then said.at else nil
 		local message_id = if said and type(said.id) == "string" and #said.id > 0 and #said.id <= 128 then said.id else nil
-		return { text = lead .. s.text, who = who(s), from = from }, message_id
+		local full_text = if said then message_excerpt(said) else nil
+		return { text = lead .. s.text, who = who(s), from = from }, message_id, full_text
 	end
 	local function settle()
 		local s = read()
 		local at = if s then place(s) else nil
 		if at then
-			local q, message_id = quote_of(s)
-			at.text, at.who, at.from, at.message_id, at.offset = q.text, q.who, q.from, message_id, offset:peek()
+			local q, message_id, full_text = quote_of(s)
+			at.text, at.who, at.from, at.message_id, at.full_text, at.offset = q.text, q.who, q.from, message_id, full_text, offset:peek()
 		end
 		spot:set(at)
 	end
@@ -2258,7 +2286,7 @@ local function Transcript(props: Props): Node
 	end
 	local function offers(s: any): { any }
 		spot:set(nil)
-		local q, message_id = quote_of(s)
+		local q, message_id, full_text = quote_of(s)
 		local out: { any } = {}
 		if props.on_mention then
 			table.insert(out, {
@@ -2286,7 +2314,7 @@ local function Transcript(props: Props): Node
 					take_comment({
 						message_id = message_id,
 						who = q.who,
-						text = q.text,
+						text = if full_text and full_text ~= "" then full_text else q.text,
 						selection = q.text,
 					})
 				end,
@@ -2379,7 +2407,7 @@ local function Transcript(props: Props): Node
 						take_comment({
 							message_id = at.message_id,
 							who = at.who,
-							text = at.text,
+							text = if at.full_text and at.full_text ~= "" then at.full_text else at.text,
 							selection = at.text,
 						})
 					end
@@ -2579,7 +2607,7 @@ local function Transcript(props: Props): Node
 						strip(m, state, hovered, props.on_comment, props.can_comment),
 						waiting_line(state, props.on_retry, props.turn_state),
 					}
-					else reply(m, state, props.draft, hovered, props.compact, { turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, shown_pictures = props.sent_pictures, open = props.open_link, link_menu = props.link_menu, link_chip = props.link_chip, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, find = find_for, on_comment = props.on_comment, can_comment = props.can_comment, highlighted = is_highlighted }),
+					else reply(m, state, props.draft, hovered, props.compact, { turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, shown_pictures = props.sent_pictures, open = props.open_link, link_menu = props.link_menu, link_chip = props.link_chip, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, find = find_for, on_comment = props.on_comment, on_comment_diff = props.on_comment_diff, can_comment = props.can_comment, highlighted = is_highlighted }),
 				if props.after_message then props.after_message(m.id) else nil,
 			},
 		}

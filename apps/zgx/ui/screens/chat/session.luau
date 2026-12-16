@@ -100,6 +100,7 @@ local function Session(id: Id?): Node
 	ui.effect(function()
 		store.open(which())
 	end)
+	Comments.bind_review_results(which, store.messages)
 	ui.on_cleanup(function()
 		ui.after(0, function()
 			if route.current:peek().name ~= "session" then
@@ -348,6 +349,18 @@ local function Session(id: Id?): Node
 						on_attach = shared.attach_quote,
 						on_comment = function(target: T.CommentTarget)
 							Comments.select_target(which(), target, store.session:peek())
+						end,
+						on_comment_diff = function(target: T.DiffCommentTarget)
+							Comments.select_anchor(which(), {
+								kind = "diff",
+								file_path = target.file_path,
+								start_line = target.start_line,
+								end_line = target.end_line,
+								side = target.side,
+								hunk_header = target.hunk_header,
+								excerpt = target.excerpt,
+								revision = target.message_id,
+							}, nil, store.session:peek())
 						end,
 						can_comment = function(): boolean
 							return Comments.can_comment(which(), store.session:get())

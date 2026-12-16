@@ -565,6 +565,18 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			return if link then LinkNotice.of { cloud = link } else nil
 		end),
 		destination = destination,
+		review_link = function(): ds.ComposerReviewLink?
+			local staged = Comments.staged_review_for(chat)
+			if not staged then
+				return nil
+			end
+			return {
+				label = locale.s("multiplayer.notes.reviewing_note", { name = staged.author }),
+				on_clear = function()
+					Comments.clear_staged_review(chat)
+				end,
+			}
+		end,
 		on_dismiss_notice = function()
 			notice:set(nil)
 		end,
@@ -664,12 +676,16 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			elseif queued then
 				req.running_mode = running_mode
 			end
+			local staged_review = if not is_unsent and not mention_info.human_only then Comments.take_staged_review(chat) else nil
 			local function failed(err: any)
 				ui.batch(function()
 					ComposerAtoms.apply(draft, atoms, text, said_atoms)
 					quotes:set(said_quotes)
 				end)
 				Shared.restore_cargo_of(chat, chips)
+				if staged_review then
+					Comments.restore_staged_review(chat, staged_review)
+				end
 				local why = if type(err) == "table" and err.message then tostring(err.message) elseif type(err) == "string" then err else nil
 				notice:set({
 					tone = "danger",
@@ -681,8 +697,14 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 				})
 			end
 			if queued then
+				local before_len = view.messages:len()
 				req.session, req.text = chat, prompt
-				store.send(req :: any):after(function() MentionAccess.sent(chat, invitation) end, failed)
+				store.send(req :: any):after(function()
+					MentionAccess.sent(chat, invitation)
+					if staged_review then
+						Comments.on_review_queued(chat, staged_review.comment_id, before_len)
+					end
+				end, failed)
 				return
 			end
 			local mid = store.new_id()
@@ -719,7 +741,12 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 				req.session, req.text = chat, prompt
 				sent = store.send(req :: any)
 			end
-			sent:after(function() MentionAccess.sent(chat, invitation) end, failed)
+			sent:after(function()
+				MentionAccess.sent(chat, invitation)
+				if staged_review then
+					Comments.on_review_sent(chat, staged_review.comment_id, mid)
+				end
+			end, failed)
 		end,
 		on_stop = function()
 			store.interrupt(chat)
@@ -878,6 +905,11 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 		end)
 		focus:add(1)
 	end
+	if tab.kind ~= "subagent" then
+		Comments.bind_review_results(function(): string?
+			return chat
+		end, view.messages)
+	end
 	local transcript = T.Transcript {
 		name = `lane.{slot}`,
 		measure = function(): number
@@ -908,6 +940,20 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 			then nil
 			else function(target: T.CommentTarget)
 				Comments.select_target(chat, target, view.session:peek())
+			end,
+		on_comment_diff = if tab.kind == "subagent"
+			then nil
+			else function(target: T.DiffCommentTarget)
+				Comments.select_anchor(chat, {
+					kind = "diff",
+					file_path = target.file_path,
+					start_line = target.start_line,
+					end_line = target.end_line,
+					side = target.side,
+					hunk_header = target.hunk_header,
+					excerpt = target.excerpt,
+					revision = target.message_id,
+				}, nil, view.session:peek())
 			end,
 		can_comment = if tab.kind == "subagent"
 			then nil

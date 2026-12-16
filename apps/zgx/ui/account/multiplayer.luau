@@ -46,8 +46,29 @@ export type PresenceMember = {
 	updated_at: any?,
 }
 
+export type CommentAnchor = {
+	kind: "message" | "code" | "diff" | "preview",
+	message_id: string?,
+	file_path: string?,
+	start_line: number?,
+	end_line: number?,
+	side: ("old" | "new" | "context")?,
+	hunk_header: string?,
+	preview_id: string?,
+	url: string?,
+	selector: string?,
+	label: string?,
+	excerpt: string?,
+	start_offset: number?,
+	end_offset: number?,
+	x: number?,
+	y: number?,
+	revision: string?,
+}
+
 export type ChatComment = {
 	seq: number,
+	rev_seq: number?,
 	id: string,
 	chat_id: string,
 	author_user_id: string,
@@ -57,6 +78,39 @@ export type ChatComment = {
 	created_at: any?,
 	edited_at: any?,
 	deleted_at: any?,
+	anchor: CommentAnchor?,
+	resolved_at: any?,
+	resolved_by_user_id: string?,
+	reviewed_request_message_id: string?,
+	reviewed_result_message_id: string?,
+	reviewed_by_user_id: string?,
+	reviewed_at: any?,
+}
+
+export type MessageReaction = {
+	seq: number,
+	rev_seq: number?,
+	chat_id: string,
+	message_id: string,
+	user_id: string,
+	emoji: string,
+	created_at: any?,
+	removed_at: any?,
+}
+
+export type GroupedReaction = {
+	emoji: string,
+	count: number,
+	user_ids: { string },
+	reacted_by_me: boolean,
+}
+
+export type ReactionsFeed = {
+	org_id: string?,
+	chat_id: string?,
+	reactions: { MessageReaction },
+	state: string,
+	error: string?,
 }
 
 export type SubscriptionState = "idle" | "loading" | "ready" | "disconnected" | "failed" | "unavailable"
@@ -171,6 +225,14 @@ M.comments_now = ui.shared("multiplayer.comments", {
 	error = nil,
 } :: CommentsFeed)
 
+M.reactions_now = ui.shared("multiplayer.reactions", {
+	org_id = nil,
+	chat_id = nil,
+	reactions = {} :: { MessageReaction },
+	state = "idle",
+	error = nil,
+} :: ReactionsFeed)
+
 M.org_id = ui.computed(function(): string?
 	return M.shares_now:get().org_id
 end)
@@ -248,6 +310,23 @@ end)
 
 M.comments_error = ui.computed(function(): string?
 	return M.comments_now:get().error
+end)
+
+M.reactions = ui.computed(function(): { MessageReaction }
+	local feed = M.reactions_now:get()
+	local active_org = auth_org_get()
+	if active_org and feed.org_id and feed.org_id ~= active_org then
+		return {}
+	end
+	return feed.reactions or {}
+end)
+
+M.reactions_state = ui.computed(function(): string
+	return normalize_state(M.reactions_now:get().state)
+end)
+
+M.reactions_error = ui.computed(function(): string?
+	return M.reactions_now:get().error
 end)
 
 local function find_share(list: { ShareSummary }?, chat_id: string?): ShareSummary?
@@ -339,6 +418,72 @@ function M.comments_for(chat_id: string?): { ChatComment }
 		end
 	end
 	return visible
+end
+
+local function is_removed_reaction(r: MessageReaction): boolean
+	return r.removed_at ~= nil and r.removed_at ~= "" and r.removed_at ~= false
+end
+
+function M.reactions_for(chat_id: string?): { MessageReaction }
+	if not chat_id or chat_id == "" then
+		return {}
+	end
+	local feed = M.reactions_now:get()
+	local active_org = auth_org_get()
+	if active_org and feed.org_id and feed.org_id ~= active_org then
+		return {}
+	end
+	if feed.chat_id ~= chat_id then
+		return {}
+	end
+	local active: { MessageReaction } = {}
+	for _, r in feed.reactions or {} do
+		if not is_removed_reaction(r) then
+			table.insert(active, r)
+		end
+	end
+	return active
+end
+
+function M.reactions_for_message(chat_id: string?, message_id: string?): { GroupedReaction }
+	if not chat_id or chat_id == "" or not message_id or message_id == "" then
+		return {}
+	end
+	local all = M.reactions_for(chat_id)
+	if #all == 0 then
+		return {}
+	end
+	local me: any = auth.user:get()
+	local my_id = if me and type(me.id) == "string" then me.id else nil
+	local by_emoji: { [string]: GroupedReaction } = {}
+	local order: { string } = {}
+	for _, r in all do
+		if r.message_id == message_id and type(r.emoji) == "string" and r.emoji ~= "" then
+			local group = by_emoji[r.emoji]
+			if not group then
+				group = {
+					emoji = r.emoji,
+					count = 0,
+					user_ids = {},
+					reacted_by_me = false,
+				}
+				by_emoji[r.emoji] = group
+				table.insert(order, r.emoji)
+			end
+			if not table.find(group.user_ids, r.user_id) then
+				table.insert(group.user_ids, r.user_id)
+				group.count += 1
+			end
+			if my_id ~= nil and r.user_id == my_id then
+				group.reacted_by_me = true
+			end
+		end
+	end
+	local out: { GroupedReaction } = {}
+	for _, emoji in order do
+		table.insert(out, by_emoji[emoji])
+	end
+	return out
 end
 
 function M.member_user_id(member: any, you_user_id: string?): string?
@@ -493,7 +638,11 @@ function M.set_presence(chat_id: string, state: PresenceState): any
 	})
 end
 
-function M.post_comment(chat_id: string, body: string, opts: { reply_to_message_id: string?, mentions: { string }? }?): any
+function M.post_comment(
+	chat_id: string,
+	body: string,
+	opts: { reply_to_message_id: string?, mentions: { string }?, anchor: CommentAnchor? }?
+): any
 	local payload: { [string]: any } = {
 		chat_id = chat_id,
 		body = body,
@@ -504,6 +653,9 @@ function M.post_comment(chat_id: string, body: string, opts: { reply_to_message_
 		end
 		if opts.mentions then
 			payload.mentions = opts.mentions
+		end
+		if opts.anchor then
+			payload.anchor = opts.anchor
 		end
 	end
 	return ui.call("multiplayer.post_comment", payload)
@@ -517,11 +669,72 @@ function M.edit_comment(chat_id: string, comment_id: string, body: string): any
 	})
 end
 
+function M.resolve_comment(chat_id: string, comment_id: string, resolved: boolean): any
+	return ui.call("multiplayer.resolve_comment", {
+		chat_id = chat_id,
+		comment_id = comment_id,
+		resolved = resolved == true,
+	})
+end
+
+function M.link_comment_review(
+	chat_id: string,
+	comment_id: string,
+	opts: { request_message_id: string?, result_message_id: string? }
+): any
+	local payload: { [string]: any } = {
+		chat_id = chat_id,
+		comment_id = comment_id,
+	}
+	if opts.request_message_id and opts.request_message_id ~= "" then
+		payload.request_message_id = opts.request_message_id
+	end
+	if opts.result_message_id and opts.result_message_id ~= "" then
+		payload.result_message_id = opts.result_message_id
+	end
+	return ui.call("multiplayer.link_comment_review", payload)
+end
+
 function M.delete_comment(chat_id: string, comment_id: string): any
 	return ui.call("multiplayer.delete_comment", {
 		chat_id = chat_id,
 		comment_id = comment_id,
 	})
+end
+
+function M.add_reaction(chat_id: string, message_id: string, emoji: string): any
+	return ui.call("multiplayer.add_reaction", {
+		chat_id = chat_id,
+		message_id = message_id,
+		emoji = emoji,
+	})
+end
+
+function M.remove_reaction(chat_id: string, message_id: string, emoji: string): any
+	return ui.call("multiplayer.remove_reaction", {
+		chat_id = chat_id,
+		message_id = message_id,
+		emoji = emoji,
+	})
+end
+
+function M.toggle_reaction(chat_id: string, message_id: string, emoji: string): any
+	local me: any = auth.user:peek()
+	local my_id = if me and type(me.id) == "string" then me.id else nil
+	local feed = M.reactions_now:peek()
+	local already = false
+	if my_id and feed and feed.chat_id == chat_id then
+		for _, r in feed.reactions or {} do
+			if r.message_id == message_id and r.user_id == my_id and r.emoji == emoji and not is_removed_reaction(r) then
+				already = true
+				break
+			end
+		end
+	end
+	if already then
+		return M.remove_reaction(chat_id, message_id, emoji)
+	end
+	return M.add_reaction(chat_id, message_id, emoji)
 end
 
 function M.fork_chat(params: ForkChatParams): any

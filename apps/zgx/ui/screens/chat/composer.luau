@@ -621,7 +621,17 @@ local function Composer(): Node
 		if not e then
 			return
 		end
-		store.send(e.req :: any):after(function() MentionAccess.sent(chat, e.mention_access) end, function(err: any)
+		store.send(e.req :: any):after(function()
+			MentionAccess.sent(chat, e.mention_access)
+			if e.staged_review then
+				local mid = if type(e.req) == "table" then (e.req :: any).message_id else nil
+				if type(mid) == "string" and mid ~= "" then
+					Comments.on_review_sent(chat, e.staged_review.comment_id, mid)
+				else
+					Comments.on_review_queued(chat, e.staged_review.comment_id, store.messages:len())
+				end
+			end
+		end, function(err: any)
 			local back = table.clone(e)
 			back.refused = true
 			Held.add(chat, back)
@@ -862,11 +872,20 @@ local function Composer(): Node
 					end
 				end
 			end
+			local staged_review: Comments.StagedReview? = nil
 			local function deliver(message_id: string?)
 				local queued = message_id == nil
+				local before_len = if queued then store.messages:len() else nil
 				req.message_id = message_id
 				store.send(req :: any):after(function()
 					MentionAccess.sent(id, invitation)
+					if staged_review and not mention_info.human_only then
+						if message_id and message_id ~= "" then
+							Comments.on_review_sent(id, staged_review.comment_id, message_id)
+						else
+							Comments.on_review_queued(id, staged_review.comment_id, before_len)
+						end
+					end
 					if not queued and not mention_info.human_only and (req.model or req.effort or req.fast ~= nil or req.options) then
 						local all = table.clone(shared.picks:peek())
 						if same_pick(all[id], pick) then
@@ -880,16 +899,21 @@ local function Composer(): Node
 						ComposerAtoms.apply(shared.text, shared.atoms, if #raw_atoms > 0 then raw_draft else text_out, raw_atoms)
 					end
 					shared.restore_cargo_of(id, carried)
+					if staged_review then
+						Comments.restore_staged_review(id, staged_review)
+					end
 				end)
 			end
 			if machine.hold_reason() then
-				Held.add(id, { id = store.new_id(), at = os.time(), text = words, req = req, mention_access = invitation })
+				staged_review = if not mention_info.human_only then Comments.take_staged_review(id) else nil
+				Held.add(id, { id = store.new_id(), at = os.time(), text = words, req = req, mention_access = invitation, staged_review = staged_review })
 				return
 			end
 			if not mention_info.human_only and running:peek() then
 				if running_mode == "wait" then
 					return
 				end
+				staged_review = Comments.take_staged_review(id)
 				req.running_mode = running_mode
 				if running_mode ~= "steer" then
 					deliver(nil)
@@ -909,6 +933,8 @@ local function Composer(): Node
 					deliver(nil)
 					return
 				end
+			else
+				staged_review = if not mention_info.human_only then Comments.take_staged_review(id) else nil
 			end
 			local mid = store.new_id()
 			local catalog = store.catalog:peek()
@@ -1477,6 +1503,19 @@ local function Composer(): Node
 			on_deny = asks.on_deny,
 			notice = notice,
 			destination = destination,
+			review_link = function(): ds.ComposerReviewLink?
+				local id = session_id:get()
+				local staged = Comments.staged_review_for(id)
+				if not staged then
+					return nil
+				end
+				return {
+					label = locale.s("multiplayer.notes.reviewing_note", { name = staged.author }),
+					on_clear = function()
+						Comments.clear_staged_review(id)
+					end,
+				}
+			end,
 			on_dismiss_notice = function()
 				own_notice:set(nil)
 			end,

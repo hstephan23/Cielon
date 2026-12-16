@@ -20,6 +20,7 @@ export type ComposerDevice = composer.Device
 export type ComposerUsage = composer.Usage
 export type ComposerFixed = composer.Fixed
 export type ComposerDestination = composer.Destination
+export type ComposerReviewLink = composer.ReviewLink
 export type CardLayer = member_card.Layer
 export type CardBadge = member_card.Badge
 local card_wall = require("@self/card_wall")

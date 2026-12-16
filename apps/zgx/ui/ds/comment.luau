@@ -19,6 +19,7 @@ export type Comment = {
 	edited: boolean?,
 	actions: { Action | Node }?,
 	content: Node?,
+	footer: Node?,
 }
 
 export type Action = {
@@ -123,6 +124,7 @@ M.CommentCard = ui.component(function(props: Comment & { on_edit: (() -> ())?, o
 				line_height = 20,
 				color = "$text.primary",
 			} },
+			props.footer,
 		},
 		if #actions > 0
 			then M.Actions(actions, function(inside: boolean)

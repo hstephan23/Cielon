@@ -14,10 +14,25 @@ local M = {}
 export type ReplyTarget = {
 	chat_id: string,
 	org_id: string?,
-	message_id: string,
+	kind: "message" | "code" | "diff" | "preview",
+	message_id: string?,
 	author: string,
 	excerpt: string,
 	selection: string?,
+	anchor: multiplayer.CommentAnchor,
+}
+
+export type StagedReview = {
+	comment_id: string,
+	author: string,
+	org_id: string?,
+}
+
+export type PendingReviewResult = {
+	comment_id: string,
+	request_message_id: string?,
+	after_index: number?,
+	org_id: string?,
 }
 
 export type FocusRequest = {
@@ -46,6 +61,8 @@ export type HighlightState = {
 
 M.reply_target = ui.state("multiplayer_comment_reply_target", nil :: ReplyTarget?)
 M.focus_input = ui.state("multiplayer_comment_focus_input", nil :: FocusRequest?)
+M.staged_review = ui.state("multiplayer_comment_staged_review", {} :: { [string]: StagedReview })
+M.pending_review_results = ui.state("multiplayer_comment_pending_review_results", {} :: { [string]: PendingReviewResult })
 M.jump_request = route.link_target
 M.highlight = ui.state("multiplayer_comment_highlight", { seq = 0 } :: {
 	seq: number,
@@ -87,6 +104,8 @@ ui.effect(function()
 	local org = auth_org_get()
 	if (last_signed_in and not signed_in) or (last_org ~= nil and org ~= last_org) then
 		M.reply_target:set(nil)
+		M.staged_review:set({})
+		M.pending_review_results:set({})
 		route.clear_link_target()
 		highlight_gen += 1
 		M.highlight:set({ seq = 0 })
@@ -227,6 +246,7 @@ local function can_comment_peek(id: string?, session: any): boolean
 	end
 	return session ~= nil and session.id == id and session.shared == true
 end
+M.can_comment_peek = can_comment_peek
 
 function M.target_for(chat_id: string?, org_id: string?): ReplyTarget?
 	local t = M.reply_target:get()
@@ -265,9 +285,39 @@ function M.clear_target(chat_id: string?, message_id: string?)
 	M.reply_target:set(nil)
 end
 
+function M.anchor_headline(anchor: multiplayer.CommentAnchor): string
+	if anchor.kind == "code" then
+		local path = anchor.file_path or ""
+		local start_line = anchor.start_line or 1
+		local lines = if anchor.end_line and anchor.end_line > start_line
+			then `L{start_line}-L{anchor.end_line}`
+			else `L{start_line}`
+		return locale.s("multiplayer.notes.anchor_code", { path = path, lines = lines })
+	elseif anchor.kind == "diff" then
+		local path = anchor.file_path or ""
+		local start_line = anchor.start_line or 1
+		local lines = if anchor.end_line and anchor.end_line > start_line
+			then `L{start_line}-L{anchor.end_line}`
+			else `L{start_line}`
+		return locale.s("multiplayer.notes.anchor_diff", { path = path, lines = lines })
+	elseif anchor.kind == "preview" then
+		local target = anchor.label or anchor.selector or anchor.url or anchor.preview_id or "preview"
+		return locale.s("multiplayer.notes.anchor_preview", { target = target })
+	end
+	return anchor.message_id or ""
+end
+
 function M.select_target(
 	chat_id: string?,
-	target: { message_id: string, who: string?, text: string?, selection: string? },
+	target: {
+		message_id: string,
+		who: string?,
+		text: string?,
+		selection: string?,
+		start_offset: number?,
+		end_offset: number?,
+		revision: string?,
+	},
 	session: any?
 )
 	if not chat_id or chat_id == "" then
@@ -288,13 +338,32 @@ function M.select_target(
 	end
 	local raw_sel = if type(target.selection) == "string" and target.selection ~= "" then M.normalize_excerpt(target.selection) else nil
 	local excerpt = raw_sel or M.normalize_excerpt(target.text or "")
+	local start_off = target.start_offset
+	local end_off = target.end_offset
+	if start_off == nil and type(target.selection) == "string" and target.selection ~= "" and type(target.text) == "string" and target.text ~= "" then
+		local s, e = string.find(target.text, target.selection, 1, true)
+		if s and e then
+			start_off = s - 1
+			end_off = e
+		end
+	end
+	local anchor: multiplayer.CommentAnchor = {
+		kind = "message",
+		message_id = target.message_id,
+		excerpt = if excerpt ~= "" then excerpt else nil,
+		start_offset = start_off,
+		end_offset = end_off,
+		revision = target.revision,
+	}
 	M.reply_target:set({
 		chat_id = chat_id,
 		org_id = auth_org_peek(),
+		kind = "message",
 		message_id = target.message_id,
 		author = target.who or "",
 		excerpt = excerpt,
 		selection = raw_sel,
+		anchor = anchor,
 	})
 	if not is_viewer then
 		local panel: any = boundary.load("@app/screens/panel")
@@ -311,8 +380,235 @@ function M.select_target(
 	})
 end
 
+function M.select_anchor(
+	chat_id: string?,
+	anchor: multiplayer.CommentAnchor,
+	label: string?,
+	session: any?
+)
+	if not chat_id or chat_id == "" or type(anchor) ~= "table" then
+		return
+	end
+	if not can_comment_peek(chat_id, session) then
+		return
+	end
+	local is_viewer = viewer_peek(chat_id, session)
+	if not is_viewer then
+		local cur = route.current:peek()
+		if cur.name ~= "session" or cur.session ~= chat_id then
+			route.open_session(chat_id)
+		end
+	end
+	local cloned = table.clone(anchor)
+	if type(cloned.excerpt) == "string" and cloned.excerpt ~= "" then
+		cloned.excerpt = M.normalize_excerpt(cloned.excerpt)
+	end
+	local heading = if type(label) == "string" and label ~= "" then label else M.anchor_headline(cloned)
+	M.reply_target:set({
+		chat_id = chat_id,
+		org_id = auth_org_peek(),
+		kind = cloned.kind,
+		message_id = if cloned.kind == "message" then cloned.message_id else nil,
+		author = heading,
+		excerpt = cloned.excerpt or "",
+		selection = nil,
+		anchor = cloned,
+	})
+	if not is_viewer then
+		local panel: any = boundary.load("@app/screens/panel")
+		if panel and panel.show_notes then
+			panel.show_notes()
+		end
+	end
+	focus_seq += 1
+	M.focus_input:set({
+		seq = focus_seq,
+		chat_id = chat_id,
+		target = if is_viewer then "inline" else "panel",
+		at = ui.now(),
+	})
+end
+
+function M.is_resolved(comment: multiplayer.ChatComment): boolean
+	return comment.resolved_at ~= nil and comment.resolved_at ~= "" and comment.resolved_at ~= false
+end
+
+function M.can_resolve(comment: multiplayer.ChatComment, share: multiplayer.ShareSummary?, my_id: string?): boolean
+	if share == nil or share.frozen == true then
+		return false
+	end
+	if share.role == "owner" or share.role == "driver" then
+		return true
+	end
+	return my_id ~= nil and my_id ~= "" and comment.author_user_id == my_id
+end
+
 function M.can_review(share: multiplayer.ShareSummary?): boolean
 	return share ~= nil and not share.frozen and (share.role == "owner" or share.role == "driver")
+end
+
+function M.staged_review_for(chat_id: string?): StagedReview?
+	if not chat_id or chat_id == "" then
+		return nil
+	end
+	local all = M.staged_review:get()
+	local entry = all[chat_id]
+	if not entry then
+		return nil
+	end
+	local cur_org = auth_org_get()
+	if entry.org_id ~= nil and entry.org_id ~= cur_org then
+		return nil
+	end
+	return entry
+end
+
+function M.clear_staged_review(chat_id: string?)
+	if not chat_id or chat_id == "" then
+		return
+	end
+	local all = M.staged_review:peek()
+	if all[chat_id] ~= nil then
+		local next_all = table.clone(all)
+		next_all[chat_id] = nil
+		M.staged_review:set(next_all)
+	end
+end
+
+function M.take_staged_review(chat_id: string?): StagedReview?
+	if not chat_id or chat_id == "" then
+		return nil
+	end
+	local all = M.staged_review:peek()
+	local entry = all[chat_id]
+	if not entry then
+		return nil
+	end
+	local cur_org = auth_org_peek()
+	local next_all = table.clone(all)
+	next_all[chat_id] = nil
+	M.staged_review:set(next_all)
+	if entry.org_id ~= nil and entry.org_id ~= cur_org then
+		return nil
+	end
+	return entry
+end
+
+function M.restore_staged_review(chat_id: string?, entry: StagedReview?)
+	if not chat_id or chat_id == "" or not entry then
+		return
+	end
+	local cur_org = auth_org_peek()
+	if entry.org_id ~= nil and entry.org_id ~= cur_org then
+		return
+	end
+	local next_all = table.clone(M.staged_review:peek())
+	next_all[chat_id] = entry
+	M.staged_review:set(next_all)
+end
+
+function M.on_review_sent(chat_id: string, comment_id: string, request_message_id: string)
+	if chat_id == "" or comment_id == "" or request_message_id == "" then
+		return
+	end
+	local org = auth_org_peek()
+	local next_pending = table.clone(M.pending_review_results:peek())
+	next_pending[chat_id] = {
+		comment_id = comment_id,
+		request_message_id = request_message_id,
+		org_id = org,
+	}
+	M.pending_review_results:set(next_pending)
+	pcall(function()
+		multiplayer.link_comment_review(chat_id, comment_id, {
+			request_message_id = request_message_id,
+		}):after(function() end, function() end)
+	end)
+end
+
+function M.on_review_queued(chat_id: string, comment_id: string, after_index: number?)
+	if chat_id == "" or comment_id == "" then
+		return
+	end
+	local org = auth_org_peek()
+	local next_pending = table.clone(M.pending_review_results:peek())
+	next_pending[chat_id] = {
+		comment_id = comment_id,
+		request_message_id = nil,
+		after_index = after_index or 0,
+		org_id = org,
+	}
+	M.pending_review_results:set(next_pending)
+end
+
+function M.bind_review_results(which: () -> string?, messages: any)
+	ui.effect(function()
+		local id = which()
+		if not id or id == "" then
+			return
+		end
+		local pending = M.pending_review_results:get()[id]
+		if not pending then
+			return
+		end
+		local cur_org = auth_org_get()
+		if pending.org_id ~= nil and pending.org_id ~= cur_org then
+			local next_p = table.clone(M.pending_review_results:peek())
+			next_p[id] = nil
+			M.pending_review_results:set(next_p)
+			return
+		end
+		local n = messages:len()
+		if n == 0 then
+			return
+		end
+		local req_id = pending.request_message_id
+		local req_idx: number? = nil
+		if req_id and req_id ~= "" then
+			req_idx = messages:index_of("id", req_id)
+		else
+			local start_i = math.max(1, (pending.after_index or 0) + 1)
+			for i = start_i, n do
+				local m = messages:at(i)
+				if m and m.role == "user" and not m.human_only and type(m.id) == "string" and m.id ~= "" then
+					req_id = m.id
+					req_idx = i
+					local next_p = table.clone(M.pending_review_results:peek())
+					next_p[id] = {
+						comment_id = pending.comment_id,
+						request_message_id = m.id,
+						org_id = pending.org_id,
+					}
+					M.pending_review_results:set(next_p)
+					local cid = pending.comment_id
+					pcall(function()
+						multiplayer.link_comment_review(id, cid, {
+							request_message_id = m.id,
+						}):after(function() end, function() end)
+					end)
+					break
+				end
+			end
+		end
+		if not req_idx then
+			return
+		end
+		for i = req_idx + 1, n do
+			local m = messages:at(i)
+			if m and m.role == "assistant" and not m.streaming and type(m.id) == "string" and m.id ~= "" then
+				local cid = pending.comment_id
+				local next_p = table.clone(M.pending_review_results:peek())
+				next_p[id] = nil
+				M.pending_review_results:set(next_p)
+				pcall(function()
+					multiplayer.link_comment_review(id, cid, {
+						result_message_id = m.id,
+					}):after(function() end, function() end)
+				end)
+				return
+			end
+		end
+	end)
 end
 
 function M.review(comment: multiplayer.ChatComment, name: string)
@@ -324,10 +620,366 @@ function M.review(comment: multiplayer.ChatComment, name: string)
 			local sep = if draft == "" then "" else "\n\n"
 			local title = locale.s("multiplayer.notes.suggestion", { name = name })
 			shared.set_draft_of(id, "text", draft .. sep .. "@zeron " .. title .. "\n" .. comment.body)
+			local next_staged = table.clone(M.staged_review:peek())
+			next_staged[id] = {
+				comment_id = comment.id,
+				author = name,
+				org_id = auth_org_peek(),
+			}
+			M.staged_review:set(next_staged)
 			if shared.showing() == id then shared.focus:add(1) end
 			return
 		end
 	end
+end
+
+function M.card_anchor(
+	comment: multiplayer.ChatComment,
+	opts: {
+		prefix: string,
+		messages: any?,
+		has_messages: boolean?,
+		can_open_files: boolean?,
+		on_open_code: ((file_path: string, line: number) -> ())?,
+		on_open_preview: ((url: string) -> ())?,
+		permitted_preview_url: ((anchor: multiplayer.CommentAnchor) -> string?)?,
+	}
+): Node?
+	local anchor = comment.anchor
+	local reply_id = comment.reply_to_message_id
+	if anchor and anchor.kind ~= "message" then
+		local headline = M.anchor_headline(anchor)
+		local rev_text = if type(anchor.revision) == "string" and anchor.revision ~= ""
+			then locale.s("multiplayer.notes.anchor_revision", { revision = anchor.revision })
+			else nil
+		local excerpt = if type(anchor.excerpt) == "string" and anchor.excerpt ~= "" then anchor.excerpt else nil
+		local hunk = if anchor.kind == "diff" and type(anchor.hunk_header) == "string" and anchor.hunk_header ~= ""
+			then anchor.hunk_header
+			else nil
+		local on_activate: (() -> ())? = nil
+		local stale_or_unavailable = false
+		if anchor.kind == "code" then
+			if opts.can_open_files == true and opts.on_open_code and type(anchor.file_path) == "string" and anchor.file_path ~= "" then
+				on_activate = function()
+					(opts.on_open_code :: any)(anchor.file_path, anchor.start_line or 1)
+				end
+			else
+				stale_or_unavailable = true
+			end
+		elseif anchor.kind == "diff" then
+			local target_msg = if type(reply_id) == "string" and reply_id ~= ""
+				then reply_id
+				elseif type(anchor.revision) == "string" and opts.messages and opts.has_messages and opts.messages:index_of("id", anchor.revision) ~= nil then anchor.revision
+				else nil
+			if target_msg and opts.messages and opts.has_messages and opts.messages:index_of("id", target_msg) ~= nil then
+				on_activate = function()
+					M.jump_to_message(comment.chat_id, target_msg)
+				end
+			else
+				stale_or_unavailable = true
+			end
+		elseif anchor.kind == "preview" then
+			local permitted_url = if opts.permitted_preview_url then opts.permitted_preview_url(anchor) else nil
+			if permitted_url and opts.on_open_preview then
+				on_activate = function()
+					(opts.on_open_preview :: any)(permitted_url)
+				end
+			else
+				stale_or_unavailable = true
+			end
+		end
+
+		local body_col = ui.column {
+			w_full = true,
+			min_w = 0,
+			gap = "$space.1",
+			ui.row {
+				w_full = true,
+				min_w = 0,
+				gap = "$space.2",
+				items = "center",
+				ui.text {
+					headline,
+					literal = true,
+					grow = 1,
+					min_w = 0,
+					truncate = true,
+					font = "$font.mono",
+					text_size = "$font.size.xs",
+					color = "$text.secondary",
+				},
+				if rev_text
+					then ui.text {
+						rev_text,
+						literal = true,
+						shrink = 0,
+						font = "$font.mono",
+						text_size = "$font.size.xs",
+						color = "$text.tertiary",
+					}
+					else nil,
+			},
+			if hunk
+				then ui.text {
+					hunk,
+					literal = true,
+					truncate = true,
+					font = "$font.mono",
+					text_size = "$font.size.xs",
+					color = "$text.tertiary",
+				}
+				else nil,
+			if excerpt
+				then ui.text {
+					excerpt,
+					literal = true,
+					wrap = true,
+					font = if anchor.kind == "preview" then nil else "$font.mono",
+					text_size = "$font.size.xs",
+					color = "$text.primary",
+				}
+				else nil,
+			if stale_or_unavailable
+				then ui.text {
+					id = `{opts.prefix}-anchor-stale-{comment.id}`,
+					locale.t("multiplayer.notes.anchor_unavailable"),
+					wrap = true,
+					text_size = "$font.size.xs",
+					color = "$text.tertiary",
+				}
+				else nil,
+		}
+		if on_activate then
+			return ui.button {
+				id = `{opts.prefix}-anchor-{anchor.kind}-{comment.id}`,
+				class = `comment-anchor-{anchor.kind}`,
+				label = headline,
+				w_full = true,
+				px = "$space.2",
+				py = "$space.1",
+				rounded = "$radius.sm",
+				border = 0,
+				bg = "$zeron.secondary.bg",
+				hover = { bg = "$hover" },
+				active = { bg = "$pressed" },
+				cursor = "pointer",
+				on_click = on_activate,
+				body_col,
+			}
+		end
+		return ui.div {
+			id = `{opts.prefix}-anchor-{anchor.kind}-{comment.id}`,
+			class = `comment-anchor-{anchor.kind}`,
+			w_full = true,
+			px = "$space.2",
+			py = "$space.1",
+			rounded = "$radius.sm",
+			bg = "$zeron.secondary.bg",
+			body_col,
+		}
+	end
+
+	local anchor_id = if type(reply_id) == "string" and reply_id ~= ""
+		then reply_id
+		elseif anchor and anchor.kind == "message" and type(anchor.message_id) == "string" and anchor.message_id ~= "" then anchor.message_id
+		else nil
+	local saved_excerpt = if anchor and anchor.kind == "message" and type(anchor.excerpt) == "string" and anchor.excerpt ~= ""
+		then anchor.excerpt
+		else nil
+
+	if not anchor_id then
+		return nil
+	end
+	if opts.has_messages and opts.messages then
+		local summary = M.message_summary(opts.messages, anchor_id)
+		if summary then
+			local shown_excerpt = saved_excerpt or summary.excerpt
+			local label = if shown_excerpt ~= ""
+				then locale.s("multiplayer.notes.anchored_to", { name = summary.author, excerpt = shown_excerpt })
+				else locale.s("multiplayer.notes.anchored_to_author", { name = summary.author })
+			return ui.button {
+				id = `{opts.prefix}-anchor-{comment.id}`,
+				class = "team-note-anchor",
+				label = label,
+				w_full = true,
+				px = "$space.2",
+				py = "$space.1",
+				gap = "$space.2",
+				items = "center",
+				justify = "start",
+				rounded = "$radius.sm",
+				border = 0,
+				bg = "$zeron.secondary.bg",
+				hover = { bg = "$hover" },
+				active = { bg = "$pressed" },
+				cursor = "pointer",
+				on_click = function()
+					M.jump_to_message(comment.chat_id, anchor_id)
+				end,
+				ui.div {
+					w = 2,
+					h = 12,
+					shrink = 0,
+					rounded = "$radius.full",
+					bg = "$border.strong",
+					aria_hidden = true,
+				},
+				ui.text {
+					label,
+					literal = true,
+					grow = 1,
+					min_w = 0,
+					truncate = true,
+					text_size = "$font.size.xs",
+					color = "$text.secondary",
+				},
+			}
+		end
+		return ui.column {
+			id = `{opts.prefix}-anchor-missing-{comment.id}`,
+			class = "team-note-anchor-missing",
+			w_full = true,
+			px = "$space.2",
+			py = "$space.1",
+			gap = "$space.1",
+			rounded = "$radius.sm",
+			bg = "$zeron.secondary.bg",
+			if saved_excerpt
+				then ui.text {
+					saved_excerpt,
+					literal = true,
+					wrap = true,
+					text_size = "$font.size.xs",
+					color = "$text.secondary",
+				}
+				else nil,
+			ui.text {
+				locale.t("multiplayer.notes.target_not_loaded"),
+				truncate = true,
+				text_size = "$font.size.xs",
+				color = "$text.tertiary",
+			},
+		}
+	end
+	if saved_excerpt then
+		return ui.row {
+			id = `{opts.prefix}-anchor-excerpt-{comment.id}`,
+			w_full = true,
+			px = "$space.2",
+			py = "$space.1",
+			gap = "$space.2",
+			items = "center",
+			rounded = "$radius.sm",
+			bg = "$zeron.secondary.bg",
+			ui.div { w = 2, h = 12, shrink = 0, rounded = "$radius.full", bg = "$border.strong", aria_hidden = true },
+			ui.text {
+				saved_excerpt,
+				literal = true,
+				grow = 1,
+				min_w = 0,
+				truncate = true,
+				text_size = "$font.size.xs",
+				color = "$text.secondary",
+			},
+		}
+	end
+	return nil
+end
+
+function M.card_footer(comment: multiplayer.ChatComment, members: { any }, me: any?, prefix: string): Node?
+	local resolved = M.is_resolved(comment)
+	local req_id = if type(comment.reviewed_request_message_id) == "string" and comment.reviewed_request_message_id ~= ""
+		then comment.reviewed_request_message_id
+		else nil
+	local res_id = if type(comment.reviewed_result_message_id) == "string" and comment.reviewed_result_message_id ~= ""
+		then comment.reviewed_result_message_id
+		else nil
+	if not resolved and not req_id and not res_id then
+		return nil
+	end
+	local resolver_name = if resolved and type(comment.resolved_by_user_id) == "string" and comment.resolved_by_user_id ~= ""
+		then multiplayer.resolve_member(comment.resolved_by_user_id, members, me).name
+		else nil
+	return ui.row {
+		w_full = true,
+		pt = "$space.1",
+		gap = "$space.2",
+		flex_wrap = true,
+		items = "center",
+		if resolved
+			then ui.row {
+				id = `{prefix}-resolved-{comment.id}`,
+				class = "comment-resolved-badge",
+				px = "$space.2",
+				py = "$space.0_5",
+				gap = "$space.1",
+				items = "center",
+				rounded = "$radius.full",
+				bg = "$zeron.tone.success.wash",
+				ds.Icon { name = "check-circle", size = 11, color = "$zeron.tone.success.ink" },
+				ui.text {
+					if resolver_name
+						then locale.s("multiplayer.notes.resolved_by", { name = resolver_name })
+						else locale.s("ds.comment.resolved"),
+					literal = true,
+					text_size = "$font.size.xs",
+					color = "$zeron.tone.success.ink",
+				},
+			}
+			else nil,
+		if req_id
+			then ui.button {
+				id = `{prefix}-review-request-{comment.id}`,
+				class = "comment-review-link",
+				label = locale.t("multiplayer.notes.reviewed_prompt"),
+				px = "$space.2",
+				py = "$space.0_5",
+				gap = "$space.1",
+				items = "center",
+				rounded = "$radius.full",
+				border = 0,
+				bg = "$zeron.secondary.bg",
+				hover = { bg = "$hover" },
+				active = { bg = "$pressed" },
+				cursor = "pointer",
+				on_click = function()
+					M.jump_to_message(comment.chat_id, req_id)
+				end,
+				ds.Icon { name = "arrow-up-right", size = 11, color = "$text.secondary" },
+				ui.text {
+					locale.t("multiplayer.notes.reviewed_prompt"),
+					text_size = "$font.size.xs",
+					color = "$text.secondary",
+				},
+			}
+			else nil,
+		if res_id
+			then ui.button {
+				id = `{prefix}-review-result-{comment.id}`,
+				class = "comment-review-link",
+				label = locale.t("multiplayer.notes.reviewed_result"),
+				px = "$space.2",
+				py = "$space.0_5",
+				gap = "$space.1",
+				items = "center",
+				rounded = "$radius.full",
+				border = 0,
+				bg = "$zeron.secondary.bg",
+				hover = { bg = "$hover" },
+				active = { bg = "$pressed" },
+				cursor = "pointer",
+				on_click = function()
+					M.jump_to_message(comment.chat_id, res_id)
+				end,
+				ds.Icon { name = "check", size = 11, color = "$text.secondary" },
+				ui.text {
+					locale.t("multiplayer.notes.reviewed_result"),
+					text_size = "$font.size.xs",
+					color = "$text.secondary",
+				},
+			}
+			else nil,
+	}
 end
 
 function M.anchor(messages: any): string?
@@ -466,6 +1118,7 @@ function M.bind_jump(
 			end
 			if found_comment then
 				handled_seq = req.seq
+				local non_msg_anchor = found_comment.anchor ~= nil and found_comment.anchor.kind ~= "message"
 				local explicit_anchor = if type(found_comment.reply_to_message_id) == "string"
 					and found_comment.reply_to_message_id ~= ""
 					then found_comment.reply_to_message_id
@@ -474,15 +1127,15 @@ function M.bind_jump(
 				if anchor and messages:index_of("id", anchor) ~= nil then
 					fire_scroll(anchor, found_comment.id)
 					activate_highlight(id, cur_org, nil, found_comment.id)
-				elseif explicit_anchor == nil then
+				elseif explicit_anchor == nil and not non_msg_anchor then
 					local latest = M.anchor(messages)
 					if latest then
 						fire_scroll(latest, found_comment.id)
 					end
 					activate_highlight(id, cur_org, nil, found_comment.id)
 				else
-					-- Anchored comment whose message is not loaded: open Team Notes and highlight it there
-					-- rather than silently scrolling to an unrelated message.
+					-- Anchored comment whose target is not loaded or targets code/diff/preview:
+					-- open Team Notes and highlight it there rather than scrolling to an unrelated message.
 					local panel: any = boundary.load("@app/screens/panel")
 					if panel and panel.show_notes then
 						panel.show_notes()
@@ -545,12 +1198,13 @@ function M.rows(which: () -> string?, messages: any): (string) -> Node
 		for _, c in list do
 			if c.chat_id ~= id then continue end
 			local anchor = c.reply_to_message_id
+			local non_msg_anchor = c.anchor ~= nil and c.anchor.kind ~= "message"
 			local key: string? = nil
 			if type(anchor) == "string" and anchor ~= "" then
 				if messages:index_of("id", anchor) ~= nil then
 					key = anchor
 				end
-			else
+			elseif not non_msg_anchor then
 				if fallback == nil then
 					fallback = M.anchor(messages) or ""
 				end
@@ -569,11 +1223,20 @@ function M.rows(which: () -> string?, messages: any): (string) -> Node
 		end)
 		return ui.each(entries, function(c: multiplayer.ChatComment): Node
 			return ui.presence(function(): string
-				local author = multiplayer.resolve_member(c.author_user_id, settings.members:get(), auth.user:get())
-				return `{author.name}:{tostring(M.can_review(multiplayer.share_for(c.chat_id)))}`
+				local share = multiplayer.share_for(c.chat_id)
+				local me: any = auth.user:get()
+				local my_id = if me and type(me.id) == "string" then me.id else nil
+				local author = multiplayer.resolve_member(c.author_user_id, settings.members:get(), me)
+				return `{author.name}:{tostring(M.can_review(share))}:{tostring(M.can_resolve(c, share, my_id))}:{tostring(c.resolved_at)}:{tostring(c.resolved_by_user_id)}:{tostring(c.reviewed_request_message_id)}:{tostring(c.reviewed_result_message_id)}`
 			end, function(): Node
-				local author = multiplayer.resolve_member(c.author_user_id, settings.members:peek(), auth.user:peek())
-				local review = M.can_review(multiplayer.peek_share_for(c.chat_id))
+				local members = settings.members:peek()
+				local me: any = auth.user:peek()
+				local my_id = if me and type(me.id) == "string" then me.id else nil
+				local author = multiplayer.resolve_member(c.author_user_id, members, me)
+				local share = multiplayer.peek_share_for(c.chat_id)
+				local review = M.can_review(share)
+				local resolvable = M.can_resolve(c, share, my_id)
+				local resolved = M.is_resolved(c)
 				local function is_highlighted(): boolean
 					return M.is_comment_highlighted(c.chat_id, c.id)
 				end
@@ -593,6 +1256,53 @@ function M.rows(which: () -> string?, messages: any): (string) -> Node
 						end
 					end
 				end)
+				local card_actions: { any } = {}
+				if resolvable then
+					table.insert(card_actions, {
+						id = `thread-resolve-{c.id}`,
+						icon = if resolved then "refresh" else "check-circle",
+						label = locale.t(if resolved then "multiplayer.notes.reopen" else "multiplayer.notes.resolve"),
+						on_click = function()
+							pcall(function()
+								multiplayer.resolve_comment(c.chat_id, c.id, not resolved):after(function() end, function() end)
+							end)
+						end,
+					})
+				end
+				if review then
+					table.insert(card_actions, {
+						id = `thread-review-{c.id}`,
+						icon = "pen",
+						label = locale.t("multiplayer.notes.review"),
+						on_click = function() M.review(c, author.name) end,
+					})
+				end
+				local quote_excerpt = if c.anchor
+						and c.anchor.kind == "message"
+						and (c.anchor.start_offset ~= nil or c.anchor.end_offset ~= nil)
+						and type(c.anchor.excerpt) == "string"
+						and c.anchor.excerpt ~= ""
+					then ui.row {
+						id = `thread-comment-excerpt-{c.id}`,
+						w_full = true,
+						px = "$space.2",
+						py = "$space.1",
+						gap = "$space.2",
+						items = "center",
+						rounded = "$radius.sm",
+						bg = "$zeron.secondary.bg",
+						ui.div { w = 2, h = 12, shrink = 0, rounded = "$radius.full", bg = "$border.strong", aria_hidden = true },
+						ui.text {
+							c.anchor.excerpt,
+							literal = true,
+							grow = 1,
+							min_w = 0,
+							truncate = true,
+							text_size = "$font.size.xs",
+							color = "$text.secondary",
+						},
+					}
+					else nil
 				return ui.column {
 					id = `thread-comment-{c.id}`,
 					ref = card_ref,
@@ -622,22 +1332,19 @@ function M.rows(which: () -> string?, messages: any): (string) -> Node
 							author = { id = author.user_id, name = author.name, src = author.avatar },
 							at = multiplayer.parse_timestamp(c.created_at),
 							body = c.body,
+							quote = quote_excerpt,
 							mine = author.you == true,
 							edited = c.edited_at ~= nil and c.edited_at ~= false and c.edited_at ~= "",
 							badge = ui.text { locale.t("multiplayer.notes.comment"), text_size = "$font.size.xs", color = "$text.tertiary" },
-							actions = if review then { {
-								id = `thread-review-{c.id}`,
-								icon = "pen",
-								label = locale.t("multiplayer.notes.review"),
-								on_click = function() M.review(c, author.name) end,
-							} } else {},
+							actions = card_actions,
+							footer = M.card_footer(c, members, me, "thread-comment"),
 						},
 					},
 				}
 			end)
 		end, {
 			key = function(c: multiplayer.ChatComment): string
-				return `{c.chat_id}:{c.id}:{tostring(c.edited_at)}:{c.body}`
+				return `{c.chat_id}:{c.id}:{tostring(c.rev_seq)}:{tostring(c.edited_at)}:{tostring(c.resolved_at)}:{tostring(c.reviewed_request_message_id)}:{tostring(c.reviewed_result_message_id)}:{c.body}`
 			end,
 		})
 	end

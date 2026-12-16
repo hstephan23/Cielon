@@ -8,6 +8,15 @@ local M = {}
 
 export type Line = { kind: string, old: number?, new: number?, text: string }
 export type Diff = { kind: "diff", path: string?, lines: { Line }, added: number?, removed: number?, more: number? }
+export type DiffCommentTarget = {
+	message_id: string?,
+	file_path: string,
+	start_line: number,
+	end_line: number?,
+	side: ("old" | "new" | "context")?,
+	hunk_header: string?,
+	excerpt: string?,
+}
 export type Output = { kind: "output", lines: { string }, more: number? }
 export type Stat = { path: string, added: number, removed: number }
 export type Tool = {
@@ -1043,7 +1052,75 @@ local function diff_line(l: Line): Node
 	}
 end
 
-local function diff_view(d: Diff, hide_header: boolean): Node
+local function extract_diff_target(d: Diff, fallback_path: string?): DiffCommentTarget?
+	local path = if type(d.path) == "string" and d.path ~= "" then d.path elseif type(fallback_path) == "string" and fallback_path ~= "" then fallback_path else nil
+	if not path then
+		return nil
+	end
+	local hunk_header: string? = nil
+	local start_line: number? = nil
+	local end_line: number? = nil
+	local fallback_line: number? = nil
+	local saw_add, saw_del = false, false
+	local changed_excerpt: { string } = {}
+	local any_excerpt: { string } = {}
+	if type(d.lines) == "table" then
+		for _, l in d.lines do
+			if type(l) == "table" then
+				local text = if type(l.text) == "string" then l.text else ""
+				if l.kind == "hunk" then
+					if not hunk_header and text ~= "" then
+						hunk_header = text
+					end
+				else
+					local num = if l.kind == "-" then (l.old or l.new) else (l.new or l.old)
+					if num and not fallback_line then
+						fallback_line = num
+					end
+					if l.kind == "+" or l.kind == "-" then
+						if l.kind == "+" then
+							saw_add = true
+						else
+							saw_del = true
+						end
+						if num then
+							if not start_line then
+								start_line = num
+							end
+							end_line = num
+						end
+						if #changed_excerpt < 2 and text ~= "" then
+							table.insert(changed_excerpt, `{l.kind}{text}`)
+						end
+					elseif #any_excerpt < 2 and text ~= "" then
+						table.insert(any_excerpt, text)
+					end
+				end
+			end
+		end
+	end
+	local sline = start_line or fallback_line or 1
+	local eline = if end_line and end_line >= sline then end_line else sline
+	local side: "old" | "new" | "context" = if saw_add then "new" elseif saw_del then "old" else "context"
+	local excerpt_lines = if #changed_excerpt > 0 then changed_excerpt else any_excerpt
+	local excerpt = if #excerpt_lines > 0 then table.concat(excerpt_lines, "\n") else nil
+	return {
+		file_path = path,
+		start_line = sline,
+		end_line = eline,
+		side = side,
+		hunk_header = hunk_header,
+		excerpt = excerpt,
+	}
+end
+
+local function diff_view(
+	d: Diff,
+	hide_header: boolean,
+	on_comment_diff: ((target: DiffCommentTarget) -> ())?,
+	can_comment_diff: (() -> boolean)?,
+	fallback_path: string?
+): Node
 	local rows: { Node } = {}
 	if type(d.lines) == "table" then
 		for _, l in d.lines do
@@ -1053,6 +1130,50 @@ local function diff_view(d: Diff, hide_header: boolean): Node
 		end
 	end
 	local has_head = not hide_header and type(d.path) == "string" and d.path ~= ""
+	local function can_comment(): boolean
+		if not on_comment_diff then
+			return false
+		end
+		if can_comment_diff and not can_comment_diff() then
+			return false
+		end
+		return extract_diff_target(d, fallback_path) ~= nil
+	end
+	local comment_btn = if on_comment_diff
+		then ui.show(
+			can_comment,
+			ui.button {
+				id = "tool-diff-comment",
+				class = "tool-diff-comment",
+				label = locale.t("ds.tool_detail.comment_diff"),
+				tooltip = locale.s("ds.tool_detail.comment_diff"),
+				h = 22,
+				px = "$space.2",
+				gap = "$space.1",
+				shrink = 0,
+				items = "center",
+				rounded = "$radius.sm",
+				bg = "#00000000",
+				color = "$text.secondary",
+				hover = { bg = "$hover", color = "$text.primary" },
+				active = { bg = "$pressed" },
+				focus = control.ring,
+				cursor = "pointer",
+				on_click = function()
+					local target = extract_diff_target(d, fallback_path)
+					if target and on_comment_diff then
+						on_comment_diff(target)
+					end
+				end,
+				Icon { name = "chat-round-line", size = 12 },
+				ui.text {
+					locale.t("ds.tool_detail.comment_diff"),
+					text_size = "$font.size.xs",
+					weight = "$font.weight.medium",
+				},
+			}
+		)
+		else nil
 	return ui.column {
 		w_full = true,
 		class = "tool-diff",
@@ -1085,9 +1206,27 @@ local function diff_view(d: Diff, hide_header: boolean): Node
 					if type(d.removed) == "number" and d.removed > 0
 						then ui.text { `−{d.removed}`, shrink = 0, tabular = true, font = "$font.mono", text_size = "$font.size.xs", color = "$zeron.diff.removed" }
 						else nil,
+					comment_btn,
 				},
 				divider(),
 			}
+			elseif comment_btn then ui.show(
+				can_comment,
+				ui.column {
+					w_full = true,
+					ui.row {
+						w_full = true,
+						h = 28,
+						px = "$space.3",
+						gap = "$space.2",
+						items = "center",
+						justify = "end",
+						selectable = false,
+						comment_btn,
+					},
+					divider(),
+				}
+			)
 			else nil,
 		if #rows > 16
 			then ui.scroll {
@@ -1168,7 +1307,12 @@ end
 M.CopyButton = CopyButton
 M.highlighted_node = highlighted_node
 
-M.ToolDetail = ui.component(function(props: { tool: () -> Tool, embedded: boolean? }): Node
+M.ToolDetail = ui.component(function(props: {
+	tool: () -> Tool,
+	embedded: boolean?,
+	on_comment_diff: ((target: DiffCommentTarget) -> ())?,
+	can_comment_diff: (() -> boolean)?,
+}): Node
 	local embedded = props.embedded == true
 	local function now(): Tool
 		return props.tool()
@@ -1330,7 +1474,8 @@ M.ToolDetail = ui.component(function(props: { tool: () -> Tool, embedded: boolea
 			if type(v) ~= "table" then
 				return ui.div {}
 			end
-			local view = diff_view(v, embedded and same_path(v.path, now().target))
+			local tnow = now()
+			local view = diff_view(v, embedded and same_path(v.path, tnow.target), props.on_comment_diff, props.can_comment_diff, tnow.target)
 			if key == "diff" then
 				return ui.column {
 					w_full = true,

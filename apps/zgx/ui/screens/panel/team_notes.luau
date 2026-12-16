@@ -2,12 +2,15 @@
 
 local auth = require("@account/auth")
 local multiplayer = require("@account/multiplayer")
+local sessions = require("@account/sessions")
 local route = require("@app/screens/shell/route")
 local settings_store = require("@app/screens/settings/store")
 local MentionAccess = require("@app/screens/chat/mention_access")
 local SendDestination = require("@app/screens/chat/send_destination")
 local Comments = require("@app/screens/chat/thread_comments")
 local chat_store = require("@app/screens/chat/store")
+local Previews = require("@app/screens/panel/previews")
+local boundary = require("@app/screens/shell/boundary")
 local ds = require("@ds")
 local comment_ds = require("@ds/comment")
 local locale = require("@ds/locale")
@@ -100,6 +103,7 @@ function M.Tab(props: { session: any, key: string?, tab: any?, inline: boolean?,
 	local picker_forced = ui.use_state(false)
 	local busy = ui.use_state(false)
 	local error_msg = ui.use_state(nil :: any)
+	local filter_mode = ui.use_state("all" :: "all" | "open" | "resolved")
 	local input_ref = ui.ref()
 	local stream_ref = ui.ref()
 	local stream_offset = ui.use_state(0)
@@ -191,8 +195,33 @@ function M.Tab(props: { session: any, key: string?, tab: any?, inline: boolean?,
 		end)
 	end
 
-	local comments = ui.computed(function(): { multiplayer.ChatComment }
+	local all_comments = ui.computed(function(): { multiplayer.ChatComment }
 		return multiplayer.comments_for(chat_id:get())
+	end)
+
+	local has_resolved = ui.computed(function(): boolean
+		for _, c in all_comments:get() do
+			if Comments.is_resolved(c) then
+				return true
+			end
+		end
+		return false
+	end)
+
+	local comments = ui.computed(function(): { multiplayer.ChatComment }
+		local list = all_comments:get()
+		local mode = filter_mode:get()
+		if mode == "all" then
+			return list
+		end
+		local out: { multiplayer.ChatComment } = {}
+		for _, c in list do
+			local res = Comments.is_resolved(c)
+			if (mode == "open" and not res) or (mode == "resolved" and res) then
+				table.insert(out, c)
+			end
+		end
+		return out
 	end)
 
 	local comments_state = multiplayer.comments_state
@@ -288,6 +317,7 @@ function M.Tab(props: { session: any, key: string?, tab: any?, inline: boolean?,
 			selected_mentions:set({})
 			picker_forced:set(false)
 			last_commenting:set(false)
+			filter_mode:set("all")
 		end
 		prev_scope = scope
 		prev_chat = id
@@ -377,11 +407,15 @@ function M.Tab(props: { session: any, key: string?, tab: any?, inline: boolean?,
 		local req_chat = id
 		local req_org = current_org_id()
 		local picked_target = Comments.peek_target_for(req_chat, req_org)
-		local anchor: string? = nil
-		if picked_target and type(picked_target.message_id) == "string" and #picked_target.message_id > 0 and #picked_target.message_id <= 128 then
-			anchor = picked_target.message_id
+		local reply_to_id: string? = nil
+		local anchor_payload: multiplayer.CommentAnchor? = nil
+		if picked_target then
+			anchor_payload = picked_target.anchor
+			if picked_target.kind == "message" and type(picked_target.message_id) == "string" and #picked_target.message_id > 0 and #picked_target.message_id <= 128 then
+				reply_to_id = picked_target.message_id
+			end
 		elseif props.messages or (session and session.id == id) then
-			anchor = Comments.anchor(messages)
+			reply_to_id = Comments.anchor(messages)
 		end
 		local original = draft:peek()
 		local invitation = access_plan:peek()
@@ -391,7 +425,7 @@ function M.Tab(props: { session: any, key: string?, tab: any?, inline: boolean?,
 		busy:set(true)
 		error_msg:set(nil)
 		multiplayer
-			.post_comment(id, body, { mentions = mentions, reply_to_message_id = anchor })
+			.post_comment(id, body, { mentions = mentions, reply_to_message_id = reply_to_id, anchor = anchor_payload })
 			:after(function()
 				MentionAccess.sent(req_chat, invitation)
 				if not same_scope(req_chat, req_org) then
@@ -399,7 +433,7 @@ function M.Tab(props: { session: any, key: string?, tab: any?, inline: boolean?,
 				end
 				busy:set(false)
 				if picked_target then
-					Comments.clear_target(req_chat, picked_target.message_id)
+					Comments.clear_target(req_chat)
 				end
 				if draft:peek() ~= original then return end
 				draft:set("")
@@ -430,8 +464,23 @@ function M.Tab(props: { session: any, key: string?, tab: any?, inline: boolean?,
 				else
 					anchor_key = "pending"
 				end
+			elseif comment.anchor then
+				local live_prev = ""
+				if comment.anchor.kind == "preview" and id then
+					for _, sv in Previews.services(id) do
+						if not sv.closed and type(sv.url) == "string" and sv.url ~= "" then
+							if (comment.anchor.preview_id and (sv.id == comment.anchor.preview_id or sv.name == comment.anchor.preview_id))
+								or (comment.anchor.url and sv.url == comment.anchor.url)
+							then
+								live_prev = sv.url
+								break
+							end
+						end
+					end
+				end
+				anchor_key = `{comment.anchor.kind}:{comment.anchor.file_path or comment.anchor.url or comment.anchor.selector or ""}:{tostring(comment.anchor.start_line)}:{comment.anchor.revision or ""}:{live_prev}`
 			end
-			return `{if share then share.role else ""}:{tostring(share and share.frozen)}:{comment.id}:{tostring(editing_id:get() == comment.id)}:{tostring(comment.edited_at)}:{comment.body}:{anchor_key}`
+			return `{if share then share.role else ""}:{tostring(share and share.frozen)}:{comment.id}:{tostring(comment.rev_seq)}:{tostring(editing_id:get() == comment.id)}:{tostring(comment.edited_at)}:{tostring(comment.resolved_at)}:{tostring(comment.resolved_by_user_id)}:{tostring(comment.reviewed_request_message_id)}:{tostring(comment.reviewed_result_message_id)}:{comment.body}:{anchor_key}`
 		end, function(): Node
 			local members = settings_store.members:get()
 			local me: any = auth.user:get()
@@ -507,141 +556,140 @@ function M.Tab(props: { session: any, key: string?, tab: any?, inline: boolean?,
 				}
 				else nil
 
-			local actions: { comment_ds.Action }? = if mine
-				then {
-					{
-						id = `team-note-edit-{comment.id}`,
-						icon = "pen",
-						label = locale.t("multiplayer.notes.edit"),
-						on_click = function()
-							editing_id:set(comment.id)
-							edit_draft:set(comment.body)
-						end,
-					},
-					{
-						id = `team-note-delete-{comment.id}`,
-						icon = "trash-bin-minimalistic",
-						label = locale.t("multiplayer.notes.delete"),
-						danger = true,
-						on_click = function()
-							local id = chat_id:peek()
-							if not id or busy:peek() then
-								return
-							end
-							local req_chat = id
-							local req_org = current_org_id()
-							busy:set(true)
-							error_msg:set(nil)
-							multiplayer
-								.delete_comment(id, comment.id)
-								:after(function()
-									if not same_scope(req_chat, req_org) then
-										return
-									end
-									busy:set(false)
-									if editing_id:peek() == comment.id then
-										editing_id:set(nil)
-									end
-								end, function(err: any)
-									if not same_scope(req_chat, req_org) then
-										return
-									end
-									busy:set(false)
-									error_msg:set(note_error_message(err))
-								end)
-						end,
-					},
-				}
-				else nil
-
 			local share = multiplayer.share_for(chat_id:get())
-			if not mine and Comments.can_review(share) then
+			local resolved = Comments.is_resolved(comment)
+			local resolvable = Comments.can_resolve(comment, share, my_id)
+			local actions: { comment_ds.Action } = {}
+			if resolvable then
+				local req_chat = comment.chat_id
+				local req_org = current_org_id()
+				table.insert(actions, {
+					id = `team-note-resolve-{comment.id}`,
+					icon = if resolved then "refresh" else "check-circle",
+					label = locale.t(if resolved then "multiplayer.notes.reopen" else "multiplayer.notes.resolve"),
+					on_click = function()
+						if busy:peek() then
+							return
+						end
+						busy:set(true)
+						error_msg:set(nil)
+						multiplayer
+							.resolve_comment(req_chat, comment.id, not resolved)
+							:after(function()
+								if not same_scope(req_chat, req_org) then
+									return
+								end
+								busy:set(false)
+							end, function(err: any)
+								if not same_scope(req_chat, req_org) then
+									return
+								end
+								busy:set(false)
+								error_msg:set(note_error_message(err))
+							end)
+					end,
+				})
+			end
+			if mine then
+				table.insert(actions, {
+					id = `team-note-edit-{comment.id}`,
+					icon = "pen",
+					label = locale.t("multiplayer.notes.edit"),
+					on_click = function()
+						editing_id:set(comment.id)
+						edit_draft:set(comment.body)
+					end,
+				})
+				table.insert(actions, {
+					id = `team-note-delete-{comment.id}`,
+					icon = "trash-bin-minimalistic",
+					label = locale.t("multiplayer.notes.delete"),
+					danger = true,
+					on_click = function()
+						local id = chat_id:peek()
+						if not id or busy:peek() then
+							return
+						end
+						local req_chat = id
+						local req_org = current_org_id()
+						busy:set(true)
+						error_msg:set(nil)
+						multiplayer
+							.delete_comment(id, comment.id)
+							:after(function()
+								if not same_scope(req_chat, req_org) then
+									return
+								end
+								busy:set(false)
+								if editing_id:peek() == comment.id then
+									editing_id:set(nil)
+								end
+							end, function(err: any)
+								if not same_scope(req_chat, req_org) then
+									return
+								end
+								busy:set(false)
+								error_msg:set(note_error_message(err))
+							end)
+					end,
+				})
+			elseif Comments.can_review(share) then
 				local org = current_org_id()
-				actions = {
-					{
-						id = `team-note-review-{comment.id}`,
-						icon = "pen",
-						label = locale.t("multiplayer.notes.review"),
-						on_click = function()
-							local id = comment.chat_id
-							if not same_scope(id, org) then return end
-							Comments.review(comment, author.name)
-						end,
-					},
-				}
+				table.insert(actions, {
+					id = `team-note-review-{comment.id}`,
+					icon = "pen",
+					label = locale.t("multiplayer.notes.review"),
+					on_click = function()
+						local id = comment.chat_id
+						if not same_scope(id, org) then return end
+						Comments.review(comment, author.name)
+					end,
+				})
 			end
 
-			local quote_node: Node? = nil
-			local anchor_id = comment.reply_to_message_id
-			if type(anchor_id) == "string" and anchor_id ~= "" then
-				local id = chat_id:peek()
-				local msgs = props.messages or chat_store.messages
-				local sess = chat_store.session:peek()
-				local has_msgs = props.messages ~= nil or (sess ~= nil and sess.id == id and sess.state == "ready")
-				if has_msgs then
-					local summary = Comments.message_summary(msgs, anchor_id)
-					if summary then
-						local label = if summary.excerpt ~= ""
-							then locale.s("multiplayer.notes.anchored_to", { name = summary.author, excerpt = summary.excerpt })
-							else locale.s("multiplayer.notes.anchored_to_author", { name = summary.author })
-						quote_node = ui.button {
-							id = `team-note-anchor-{comment.id}`,
-							class = "team-note-anchor",
-							label = label,
-							w_full = true,
-							px = "$space.2",
-							py = "$space.1",
-							gap = "$space.2",
-							items = "center",
-							justify = "start",
-							rounded = "$radius.sm",
-							border = 0,
-							bg = "$zeron.secondary.bg",
-							hover = { bg = "$hover" },
-							active = { bg = "$pressed" },
-							cursor = "pointer",
-							on_click = function()
-								Comments.jump_to_message(comment.chat_id, anchor_id)
-							end,
-							ui.div {
-								w = 2,
-								h = 12,
-								shrink = 0,
-								rounded = "$radius.full",
-								bg = "$border.strong",
-								aria_hidden = true,
-							},
-							ui.text {
-								label,
-								literal = true,
-								grow = 1,
-								min_w = 0,
-								truncate = true,
-								text_size = "$font.size.xs",
-								color = "$text.secondary",
-							},
-						}
-					else
-						quote_node = ui.row {
-							id = `team-note-anchor-missing-{comment.id}`,
-							class = "team-note-anchor-missing",
-							w_full = true,
-							px = "$space.2",
-							py = "$space.1",
-							gap = "$space.2",
-							items = "center",
-							rounded = "$radius.sm",
-							bg = "$zeron.secondary.bg",
-							ui.text {
-								locale.t("multiplayer.notes.target_not_loaded"),
-								truncate = true,
-								text_size = "$font.size.xs",
-								color = "$text.tertiary",
-							},
-						}
+			local cur_id = chat_id:peek()
+			local msgs = props.messages or chat_store.messages
+			local sess = chat_store.session:peek()
+			local has_msgs = props.messages ~= nil or (sess ~= nil and sess.id == cur_id and sess.state == "ready")
+			-- Code anchors NEVER grant local file or device access to viewers or non-local participants.
+			local can_open_files = (share == nil or share.role == "owner")
+				and sess ~= nil
+				and sess.id == cur_id
+				and sess.device ~= nil
+				and sess.device == sessions.here:peek()
+			local quote_node = Comments.card_anchor(comment, {
+				prefix = "team-note",
+				messages = msgs,
+				has_messages = has_msgs,
+				can_open_files = can_open_files,
+				on_open_code = function(file_path: string, line: number)
+					local panel: any = boundary.load("@app/screens/panel")
+					if panel and panel.open_file and cur_id then
+						panel.open_file(cur_id, file_path, route.project:peek(), { line = line })
 					end
-				end
-			end
+				end,
+				permitted_preview_url = function(a: multiplayer.CommentAnchor): string?
+					if not cur_id then return nil end
+					local svcs = Previews.services(cur_id)
+					for _, sv in svcs do
+						if not sv.closed and type(sv.url) == "string" and sv.url ~= "" then
+							if (a.preview_id and (sv.id == a.preview_id or sv.name == a.preview_id))
+								or (a.url and sv.url == a.url)
+							then
+								return sv.url
+							end
+						end
+					end
+					return nil
+				end,
+				on_open_preview = function(url: string)
+					local panel: any = boundary.load("@app/screens/panel")
+					if panel and panel.open_url and cur_id then
+						panel.open_url(cur_id, url)
+					end
+				end,
+			})
+			local footer_node = Comments.card_footer(comment, members, me, "team-note")
 
 			local function is_note_highlighted(): boolean
 				return Comments.is_comment_highlighted(comment.chat_id, comment.id)
@@ -686,8 +734,9 @@ function M.Tab(props: { session: any, key: string?, tab: any?, inline: boolean?,
 					quote = quote_node,
 					mine = mine,
 					edited = is_edited,
-					actions = actions :: any,
+					actions = if #actions > 0 then (actions :: any) else nil,
 					content = edit_content,
+					footer = footer_node,
 				},
 			}
 		end)
@@ -868,6 +917,9 @@ function M.Tab(props: { session: any, key: string?, tab: any?, inline: boolean?,
 						function(): string
 							local t = reply_target:get()
 							if not t then return "" end
+							if t.kind ~= "message" then
+								return if t.author ~= "" then t.author else Comments.anchor_headline(t.anchor)
+							end
 							local who = if t.author ~= "" then t.author else locale.s("ds.transcript.message_from")
 							return locale.s("multiplayer.notes.replying_to", { name = who })
 						end,
@@ -1020,6 +1072,42 @@ function M.Tab(props: { session: any, key: string?, tab: any?, inline: boolean?,
 			},
 		},
 		ui.show(function(): boolean
+			return has_resolved:get()
+		end, ui.row {
+			id = "team-notes-filter-bar",
+			w_full = true,
+			shrink = 0,
+			gap = "$space.1",
+			items = "center",
+			ds.Button {
+				id = "team-notes-filter-all",
+				size = "xs",
+				tone = function(): any
+					return if filter_mode:get() == "all" then "secondary" else "ghost"
+				end,
+				on_click = function() filter_mode:set("all") end,
+				locale.t("multiplayer.notes.filter_all"),
+			},
+			ds.Button {
+				id = "team-notes-filter-open",
+				size = "xs",
+				tone = function(): any
+					return if filter_mode:get() == "open" then "secondary" else "ghost"
+				end,
+				on_click = function() filter_mode:set("open") end,
+				locale.t("multiplayer.notes.filter_open"),
+			},
+			ds.Button {
+				id = "team-notes-filter-resolved",
+				size = "xs",
+				tone = function(): any
+					return if filter_mode:get() == "resolved" then "secondary" else "ghost"
+				end,
+				on_click = function() filter_mode:set("resolved") end,
+				locale.t("multiplayer.notes.filter_resolved"),
+			},
+		}),
+		ui.show(function(): boolean
 			return comments_state:get() == "disconnected"
 		end, ui.div {
 			id = "team-notes-disconnected-banner",
@@ -1088,7 +1176,7 @@ function M.Tab(props: { session: any, key: string?, tab: any?, inline: boolean?,
 				}),
 				ui.each(comments, comment_row, {
 					key = function(c: multiplayer.ChatComment): string
-						return `{c.id}:{c.seq}:{tostring(c.edited_at)}:{c.body}`
+						return `{c.id}:{c.seq}:{tostring(c.rev_seq)}:{tostring(c.edited_at)}:{tostring(c.resolved_at)}:{tostring(c.reviewed_request_message_id)}:{tostring(c.reviewed_result_message_id)}:{c.body}`
 					end,
 				}),
 				ui.show(function(): boolean

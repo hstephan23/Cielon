@@ -22,6 +22,44 @@ do
 		menus = found
 	end
 end
+local Comments: any = nil
+local chat_store: any = nil
+do
+	local ok1, c = pcall(function()
+		return (require :: any)("@app/screens/chat/thread_comments")
+	end)
+	if ok1 then
+		Comments = c
+	end
+	local ok2, cs = pcall(function()
+		return (require :: any)("@app/screens/chat/store")
+	end)
+	if ok2 then
+		chat_store = cs
+	end
+end
+
+local function line_excerpt(text: string?, line: number): string?
+	if type(text) ~= "string" or text == "" or line < 1 then
+		return nil
+	end
+	local cur = 1
+	local idx = 1
+	while cur <= #text do
+		local nl = string.find(text, "\n", cur, true)
+		local seg = if nl then string.sub(text, cur, nl - 1) else string.sub(text, cur)
+		if idx == line then
+			local trimmed = string.match(seg, "^%s*(.-)%s*$") or ""
+			return if trimmed ~= "" then trimmed else nil
+		end
+		if not nl then
+			break
+		end
+		cur = nl + 1
+		idx += 1
+	end
+	return nil
+end
 
 export type Props = {
 	project: any?,
@@ -345,6 +383,13 @@ local function folder(w: Workspace, v: View, props: Props, here: () -> Where?): 
 				local d = v.doc:peek()
 				local path = if d then d.path else ""
 				if b.kind == "draft" then
+					local chat_id = w.target.chat
+					local sess = if chat_store then chat_store.session:peek() else nil
+					local can_team_note = not (draft:peek() and (draft:peek() :: any).editing)
+						and Comments ~= nil
+						and type(chat_id) == "string"
+						and chat_id ~= ""
+						and Comments.can_comment_peek(chat_id, sess)
 					return ds.InlineComposer {
 						inset = c.inset,
 						joined = c.joined,
@@ -353,6 +398,30 @@ local function folder(w: Workspace, v: View, props: Props, here: () -> Where?): 
 						value = draft_text,
 						placeholder = ui.t("files.comment.placeholder") :: any,
 						submit = ui.t("files.comment.submit") :: any,
+						extra_action = if can_team_note
+							then {
+								id = "files-team-note-anchor-btn",
+								label = ui.t("multiplayer.notes.comment_code"),
+								on_click = function()
+									local cur_doc = v.doc:peek()
+									local cur_sess = if chat_store then chat_store.session:peek() else nil
+									local rev = if cur_sess and type(cur_sess.branch) == "string" and cur_sess.branch ~= ""
+										then cur_sess.branch
+										elseif cur_doc and type(cur_doc.hash) == "string" and cur_doc.hash ~= "" then cur_doc.hash
+										else nil
+									Comments.select_anchor(chat_id, {
+										kind = "code",
+										file_path = path,
+										start_line = b.line,
+										end_line = b.line,
+										revision = rev,
+										excerpt = line_excerpt(if cur_doc then cur_doc.text else nil, b.line),
+									}, nil, cur_sess)
+									draft:set(nil)
+									draft_text:set("")
+								end,
+							}
+							else nil,
 						on_cancel = function()
 							draft:set(nil)
 							draft_text:set("")

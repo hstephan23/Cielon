@@ -13,6 +13,7 @@ local shares_map = ui.state("multiplayer_stub_shares", {} :: { [string]: multipl
 local share_order = ui.state("multiplayer_stub_order", {} :: { string })
 local presence_map = ui.state("multiplayer_stub_presence", {} :: { [string]: { multiplayer.PresenceMember } })
 local comments_map = ui.state("multiplayer_stub_comments", {} :: { [string]: { multiplayer.ChatComment } })
+local reactions_map = ui.state("multiplayer_stub_reactions", {} :: { [string]: { multiplayer.MessageReaction } })
 local forks_log = ui.state("multiplayer_stub_forks", {} :: { any })
 local active_chat = ui.state("multiplayer_stub_active_chat", nil :: string?)
 local shares_state_val = ui.state("multiplayer_stub_shares_state", "ready")
@@ -21,8 +22,11 @@ local presence_state_val = ui.state("multiplayer_stub_presence_state", nil :: st
 local presence_error_val = ui.state("multiplayer_stub_presence_error", nil :: string?)
 local comments_state_val = ui.state("multiplayer_stub_comments_state", nil :: string?)
 local comments_error_val = ui.state("multiplayer_stub_comments_error", nil :: string?)
+local reactions_state_val = ui.state("multiplayer_stub_reactions_state", nil :: string?)
+local reactions_error_val = ui.state("multiplayer_stub_reactions_error", nil :: string?)
 local fixture_chats = ui.shared("fixture.chats", {} :: { [string]: any })
 local next_seq = 100
+local next_reaction_seq = 100
 local next_fork = 0
 local fork_fail_next: string? = nil
 local fork_hold = false
@@ -97,8 +101,10 @@ local function sync()
 	if chat_id and chat_id ~= "" then
 		local p_state = presence_state_val:peek() or "ready"
 		local c_state = comments_state_val:peek() or "ready"
+		local r_state = reactions_state_val:peek() or "ready"
 		local p = if p_state == "ready" then (presence_map:peek()[chat_id] or {}) else {}
 		local c = comments_map:peek()[chat_id] or {}
+		local r = reactions_map:peek()[chat_id] or {}
 		multiplayer.presence_now:set({
 			org_id = org,
 			chat_id = chat_id,
@@ -113,6 +119,13 @@ local function sync()
 			state = c_state,
 			error = comments_error_val:peek(),
 		})
+		multiplayer.reactions_now:set({
+			org_id = org,
+			chat_id = chat_id,
+			reactions = table.clone(r),
+			state = r_state,
+			error = reactions_error_val:peek(),
+		})
 	else
 		multiplayer.presence_now:set({
 			org_id = org,
@@ -125,6 +138,13 @@ local function sync()
 			org_id = org,
 			chat_id = nil,
 			comments = {},
+			state = "idle",
+			error = nil,
+		})
+		multiplayer.reactions_now:set({
+			org_id = org,
+			chat_id = nil,
+			reactions = {},
 			state = "idle",
 			error = nil,
 		})
@@ -157,6 +177,8 @@ ui.effect(function()
 	presence_error_val:get()
 	comments_state_val:get()
 	comments_error_val:get()
+	reactions_state_val:get()
+	reactions_error_val:get()
 	sync()
 end)
 
@@ -366,22 +388,35 @@ mp.set_presence = function(chat_id: string, state: multiplayer.PresenceState): a
 	return settled({ ok = true })
 end
 
-mp.post_comment = function(chat_id: string, body: string, opts: { reply_to_message_id: string?, mentions: { string }? }?): any
+mp.post_comment = function(
+	chat_id: string,
+	body: string,
+	opts: { reply_to_message_id: string?, mentions: { string }?, anchor: multiplayer.CommentAnchor? }?
+): any
 	local mentions = if opts and opts.mentions then opts.mentions else {}
 	log(`multiplayer.post_comment:{chat_id}:{table.concat(mentions, ",")}:{body}`)
 	return maybe_hold(function()
 		next_seq += 1
+		local anchor = if opts and opts.anchor then table.clone(opts.anchor) else nil
+		local reply_to = if opts then opts.reply_to_message_id else nil
+		if (not reply_to or reply_to == "") and anchor and anchor.kind == "message" and anchor.message_id then
+			reply_to = anchor.message_id
+		end
 		local comment: multiplayer.ChatComment = {
 			seq = next_seq,
+			rev_seq = next_seq,
 			id = `note_{next_seq}`,
 			chat_id = chat_id,
 			author_user_id = my_user_id(),
 			body = body,
-			reply_to_message_id = if opts then opts.reply_to_message_id else nil,
+			reply_to_message_id = reply_to,
 			mentions = table.clone(mentions),
 			created_at = os.time(),
 			edited_at = nil,
 			deleted_at = nil,
+			anchor = anchor,
+			resolved_at = nil,
+			resolved_by_user_id = nil,
 		}
 		local all = table.clone(comments_map:peek())
 		local list = table.clone(all[chat_id] or {})
@@ -390,6 +425,185 @@ mp.post_comment = function(chat_id: string, body: string, opts: { reply_to_messa
 		comments_map:set(all)
 		sync()
 		return { comment = comment }
+	end)
+end
+
+mp.resolve_comment = function(chat_id: string, comment_id: string, resolved: boolean): any
+	log(`multiplayer.resolve_comment:{chat_id}:{comment_id}:{tostring(resolved == true)}`)
+	local share = shares_map:peek()[chat_id]
+	if share and share.frozen then
+		return maybe_hold(function() return nil end, "frozen")
+	end
+	local all = table.clone(comments_map:peek())
+	local list = table.clone(all[chat_id] or {})
+	local found_idx: number? = nil
+	local me = my_user_id()
+	for i, c in list do
+		if c.id == comment_id then
+			local allowed = (share and (share.role == "owner" or share.role == "driver")) or c.author_user_id == me
+			if not allowed then
+				return maybe_hold(function() return nil end, "forbidden")
+			end
+			found_idx = i
+			break
+		end
+	end
+	if not found_idx then
+		return maybe_hold(function() return nil end, "not_found")
+	end
+	return maybe_hold(function()
+		local copy = table.clone(list[found_idx :: number])
+		if resolved == true then
+			if copy.resolved_at == nil then
+				next_seq += 1
+				copy.rev_seq = next_seq
+				copy.resolved_at = os.time()
+				copy.resolved_by_user_id = me
+			end
+		elseif copy.resolved_at ~= nil then
+			next_seq += 1
+			copy.rev_seq = next_seq
+			copy.resolved_at = nil
+			copy.resolved_by_user_id = nil
+		end
+		list[found_idx :: number] = copy
+		all[chat_id] = list
+		comments_map:set(all)
+		sync()
+		return { comment = copy }
+	end)
+end
+
+mp.link_comment_review = function(
+	chat_id: string,
+	comment_id: string,
+	opts: { request_message_id: string?, result_message_id: string? }
+): any
+	log(`multiplayer.link_comment_review:{chat_id}:{comment_id}:{opts.request_message_id or ""}:{opts.result_message_id or ""}`)
+	local share = shares_map:peek()[chat_id]
+	if share and share.frozen then
+		return maybe_hold(function() return nil end, "frozen")
+	end
+	if share and share.role ~= "owner" and share.role ~= "driver" then
+		return maybe_hold(function() return nil end, "forbidden")
+	end
+	local all = table.clone(comments_map:peek())
+	local list = table.clone(all[chat_id] or {})
+	local found_idx: number? = nil
+	for i, c in list do
+		if c.id == comment_id then
+			found_idx = i
+			break
+		end
+	end
+	if not found_idx then
+		return maybe_hold(function() return nil end, "not_found")
+	end
+	return maybe_hold(function()
+		local copy = table.clone(list[found_idx :: number])
+		local me = my_user_id()
+		local changed = false
+		if opts.request_message_id and opts.request_message_id ~= "" and copy.reviewed_request_message_id ~= opts.request_message_id then
+			copy.reviewed_request_message_id = opts.request_message_id
+			copy.reviewed_by_user_id = me
+			copy.reviewed_at = os.time()
+			changed = true
+		end
+		if opts.result_message_id and opts.result_message_id ~= "" and copy.reviewed_result_message_id ~= opts.result_message_id then
+			copy.reviewed_result_message_id = opts.result_message_id
+			if not copy.reviewed_by_user_id then
+				copy.reviewed_by_user_id = me
+			end
+			if copy.reviewed_at == nil then
+				copy.reviewed_at = os.time()
+			end
+			changed = true
+		end
+		if changed then
+			next_seq += 1
+			copy.rev_seq = next_seq
+		end
+		list[found_idx :: number] = copy
+		all[chat_id] = list
+		comments_map:set(all)
+		sync()
+		return { comment = copy }
+	end)
+end
+
+mp.add_reaction = function(chat_id: string, message_id: string, emoji: string): any
+	log(`multiplayer.add_reaction:{chat_id}:{message_id}:{emoji}`)
+	local share = shares_map:peek()[chat_id]
+	if share and share.frozen then
+		return maybe_hold(function() return nil end, "frozen")
+	end
+	return maybe_hold(function()
+		local me = my_user_id()
+		local all = table.clone(reactions_map:peek())
+		local list = table.clone(all[chat_id] or {})
+		for i, r in list do
+			if r.message_id == message_id and r.user_id == me and r.emoji == emoji then
+				if r.removed_at == nil then
+					return { ok = true, reaction = table.clone(r) }
+				end
+				next_reaction_seq += 1
+				local copy = table.clone(r)
+				copy.rev_seq = next_reaction_seq
+				copy.created_at = os.time()
+				copy.removed_at = nil
+				list[i] = copy
+				all[chat_id] = list
+				reactions_map:set(all)
+				sync()
+				return { ok = true, reaction = copy }
+			end
+		end
+		next_reaction_seq += 1
+		local created: multiplayer.MessageReaction = {
+			seq = next_reaction_seq,
+			rev_seq = next_reaction_seq,
+			chat_id = chat_id,
+			message_id = message_id,
+			user_id = me,
+			emoji = emoji,
+			created_at = os.time(),
+			removed_at = nil,
+		}
+		table.insert(list, created)
+		all[chat_id] = list
+		reactions_map:set(all)
+		sync()
+		return { ok = true, reaction = created }
+	end)
+end
+
+mp.remove_reaction = function(chat_id: string, message_id: string, emoji: string): any
+	log(`multiplayer.remove_reaction:{chat_id}:{message_id}:{emoji}`)
+	local share = shares_map:peek()[chat_id]
+	if share and share.frozen then
+		return maybe_hold(function() return nil end, "frozen")
+	end
+	return maybe_hold(function()
+		local me = my_user_id()
+		local all = table.clone(reactions_map:peek())
+		local list = table.clone(all[chat_id] or {})
+		for i, r in list do
+			if r.message_id == message_id and r.user_id == me and r.emoji == emoji then
+				if r.removed_at ~= nil then
+					return { ok = true, reaction = table.clone(r) }
+				end
+				next_reaction_seq += 1
+				local copy = table.clone(r)
+				copy.rev_seq = next_reaction_seq
+				copy.removed_at = os.time()
+				list[i] = copy
+				all[chat_id] = list
+				reactions_map:set(all)
+				sync()
+				return { ok = true, reaction = copy }
+			end
+		end
+		return { ok = true, reaction = nil }
 	end)
 end
 
@@ -608,8 +822,10 @@ function M.retry_active(): any
 	log("multiplayer.retry_active")
 	presence_error_val:set(nil)
 	comments_error_val:set(nil)
+	reactions_error_val:set(nil)
 	presence_state_val:set(nil)
 	comments_state_val:set(nil)
+	reactions_state_val:set(nil)
 	sync()
 	return settled({ ok = true })
 end
@@ -623,6 +839,7 @@ local function reset_all()
 	share_order:set({})
 	presence_map:set({})
 	comments_map:set({})
+	reactions_map:set({})
 	forks_log:set({})
 	shares_state_val:set("ready")
 	shares_error_val:set(nil)
@@ -630,6 +847,8 @@ local function reset_all()
 	presence_error_val:set(nil)
 	comments_state_val:set(nil)
 	comments_error_val:set(nil)
+	reactions_state_val:set(nil)
+	reactions_error_val:set(nil)
 	next_fork = 0
 	fork_fail_next = nil
 	fork_hold = false

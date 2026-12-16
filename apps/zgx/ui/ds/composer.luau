@@ -61,6 +61,10 @@ export type Destination = {
 	hint: string?,
 	tone: ("neutral" | "info" | "warning")?,
 }
+export type ReviewLink = {
+	label: string,
+	on_clear: () -> (),
+}
 export type Answer = { values: { string }, text: string }
 export type Fixed = {
 	device: string?,
@@ -172,6 +176,7 @@ export type Props = {
 	on_notice_action: (() -> ())?,
 	on_dismiss_notice: (() -> ())?,
 	destination: State<Destination?>?,
+	review_link: (() -> ReviewLink?)?,
 	dictating: State<boolean>?,
 	on_dictate: (() -> ())?,
 	on_cancel_dictation: (() -> ())?,
@@ -2399,6 +2404,57 @@ return ui.component(function(props: Props): Node
 		}
 	end
 
+	local review_strip: Node? = if props.review_link
+		then (function(): Node
+			local get_review = props.review_link :: () -> ReviewLink?
+			return ui.show(function(): boolean
+				return get_review() ~= nil
+			end, ui.column {
+				id = "composer-review-link",
+				class = "composer-review-link",
+				w_full = true,
+				shrink = 0,
+				ui.row {
+					w_full = true,
+					shrink = 0,
+					px = "$space.3",
+					py = "$zeron.space.tight",
+					gap = "$space.2",
+					items = "center",
+					Icon { name = "chat-round-line", size = 12, color = "$text.secondary" },
+					ui.text {
+						id = "composer-review-link-label",
+						function(): string
+							local r = get_review()
+							return if r then r.label else ""
+						end,
+						literal = true,
+						grow = 1,
+						min_w = 0,
+						truncate = true,
+						text_size = "$font.size.xs",
+						weight = "$font.weight.medium",
+						color = "$text.secondary",
+					},
+					IconButton {
+						id = "composer-review-link-clear",
+						icon = "close",
+						size = "sm",
+						tone = "quiet",
+						label = locale.t("multiplayer.notes.clear_target"),
+						on_click = function()
+							local r = get_review()
+							if r then
+								r.on_clear()
+							end
+						end,
+					},
+				},
+				ui.div { h = 1, w_full = true, shrink = 0, bg = "$border.subtle", aria_hidden = true },
+			})
+		end)()
+		else nil
+
 	local destination_strip: Node? = if props.destination
 		then (function(): Node
 			local dest = props.destination :: State<Destination?>
@@ -2560,7 +2616,7 @@ return ui.component(function(props: Props): Node
 					return if material.see_through() then "$zeron.composer.rest" else "$zeron.composer.shadow"
 				end,
 			},
-			ui.column { ref = deck_size, w_full = true, shrink = 0, trays, destination_strip },
+			ui.column { ref = deck_size, w_full = true, shrink = 0, trays, review_strip, destination_strip },
 			ui.popover(m.popover(surface)),
 		},
 		ui.column { ref = footer_size, w_full = true, shrink = 0, footer },
