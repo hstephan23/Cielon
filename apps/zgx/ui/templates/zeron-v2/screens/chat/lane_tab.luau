@@ -6,6 +6,7 @@ local MentionAccess = require("@app/screens/chat/mention_access")
 local SendDestination = require("@app/screens/chat/send_destination")
 local TeamNotes = require("@app/screens/panel/team_notes")
 local Comments = require("@app/screens/chat/thread_comments")
+local Reactions = require("@app/screens/chat/message_reactions")
 local Dictation = require("@app/screens/chat/dictation")
 local T = require("@ds/transcript")
 local lanes = require("@app/screens/chat/lanes")
@@ -960,6 +961,23 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 			else function(): boolean
 				return Comments.can_comment(chat, view.session:get())
 			end,
+		on_react = if tab.kind == "subagent"
+			then nil
+			else function(message_id: string)
+				Reactions.toggle_picker(chat, message_id, view.session:peek())
+			end,
+		can_react = if tab.kind == "subagent"
+			then nil
+			else function(): boolean
+				return Reactions.can_react(chat, view.session:get())
+			end,
+		reactions_bar = if tab.kind == "subagent"
+			then nil
+			else Reactions.bar(function(): string?
+				return chat
+			end, function(): any
+				return view.session:get()
+			end),
 		scroll_to = if tab.kind == "subagent"
 			then nil
 			else Comments.bind_jump(function(): string?

@@ -69,6 +69,9 @@ export type Props = {
 	on_comment: ((target: CommentTarget) -> ())?,
 	on_comment_diff: ((target: DiffCommentTarget) -> ())?,
 	can_comment: (() -> boolean)?,
+	on_react: ((message_id: string) -> ())?,
+	can_react: (() -> boolean)?,
+	reactions_bar: ((id: string, mine: boolean) -> Node)?,
 	scroll_to: State<{ seq: number, id: string, comment_id: string? }?>?,
 	comment_rect: ((comment_id: string) -> { y: number?, height: number? }?)?,
 	highlighted: (() -> string?)?,
@@ -206,7 +209,15 @@ local function message_excerpt(m: Message): string
 	return ""
 end
 
-local function strip(m: Message, row: State<Message>, hovered: () -> boolean, on_comment: ((target: CommentTarget) -> ())?, can_comment: (() -> boolean)?): Node
+local function strip(
+	m: Message,
+	row: State<Message>,
+	hovered: () -> boolean,
+	on_comment: ((target: CommentTarget) -> ())?,
+	can_comment: (() -> boolean)?,
+	on_react: ((message_id: string) -> ())?,
+	can_react: (() -> boolean)?
+): Node
 	local mine = m.role == "user"
 	local function set_copied(on: boolean)
 		local all = table.clone(COPIED:peek())
@@ -221,6 +232,16 @@ local function strip(m: Message, row: State<Message>, hovered: () -> boolean, on
 			return false
 		end
 		if can_comment and not can_comment() then
+			return false
+		end
+		local now = row:get()
+		return type(now.id) == "string" and #now.id > 0 and #now.id <= 128 and not now.streaming
+	end
+	local function reactable(): boolean
+		if not on_react then
+			return false
+		end
+		if can_react and not can_react() then
 			return false
 		end
 		local now = row:get()
@@ -252,7 +273,8 @@ local function strip(m: Message, row: State<Message>, hovered: () -> boolean, on
 		ui.presence(function(): string?
 			local now = row:get()
 			local can_c = commentable()
-			return if hovered() and (now.at or now.copy or can_c) and not now.streaming then "shown" else nil
+			local can_r = reactable()
+			return if hovered() and (now.at or now.copy or can_c or can_r) and not now.streaming then "shown" else nil
 		end, function(): Node
 			return ui.row {
 				class = "message-actions",
@@ -324,6 +346,32 @@ local function strip(m: Message, row: State<Message>, hovered: () -> boolean, on
 							})
 						end,
 						Icon { name = "chat-round-line", size = 14 },
+					}
+				),
+				ui.show(
+					reactable,
+					ui.button {
+						id = `message-react-{m.id}`,
+						label = locale.t("ds.transcript.add_reaction"),
+						tooltip = locale.s("ds.transcript.add_reaction"),
+						w = 24,
+						h = 24,
+						p = 0,
+						items = "center",
+						justify = "center",
+						rounded = "$radius.md",
+						bg = "#00000000",
+						color = "$text.secondary",
+						hover = { bg = "$zeron.secondary.bg" },
+						active = { bg = "$zeron.secondary.hover" },
+						focus = control.ring,
+						cursor = "pointer",
+						on_click = function()
+							if on_react then
+								on_react(row:peek().id)
+							end
+						end,
+						Icon { name = "emoji-funny-circle", size = 14 },
 					}
 				),
 				ui.row { hook = "chat.message.actions", gap = "$space.2", items = "center" },
@@ -712,6 +760,8 @@ type View = {
 	on_comment: ((target: CommentTarget) -> ())?,
 	on_comment_diff: ((target: DiffCommentTarget) -> ())?,
 	can_comment: (() -> boolean)?,
+	on_react: ((message_id: string) -> ())?,
+	can_react: (() -> boolean)?,
 	highlighted: (() -> boolean)?,
 }
 
@@ -1372,7 +1422,7 @@ local function reply(
 					},
 				}
 			end, { exit = { opacity = 0, duration = 160 } }),
-			strip(m, row, hovered, view and view.on_comment, view and view.can_comment),
+			strip(m, row, hovered, view and view.on_comment, view and view.can_comment, view and view.on_react, view and view.can_react),
 		},
 	}
 end
@@ -2604,10 +2654,11 @@ local function Transcript(props: Props): Node
 							pictures = props.sent_pictures,
 							find = if find_for then find_for(`{m.id}:u`) else nil,
 						},
-						strip(m, state, hovered, props.on_comment, props.can_comment),
+						strip(m, state, hovered, props.on_comment, props.can_comment, props.on_react, props.can_react),
 						waiting_line(state, props.on_retry, props.turn_state),
 					}
-					else reply(m, state, props.draft, hovered, props.compact, { turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, shown_pictures = props.sent_pictures, open = props.open_link, link_menu = props.link_menu, link_chip = props.link_chip, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, find = find_for, on_comment = props.on_comment, on_comment_diff = props.on_comment_diff, can_comment = props.can_comment, highlighted = is_highlighted }),
+					else reply(m, state, props.draft, hovered, props.compact, { turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, shown_pictures = props.sent_pictures, open = props.open_link, link_menu = props.link_menu, link_chip = props.link_chip, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, find = find_for, on_comment = props.on_comment, on_comment_diff = props.on_comment_diff, can_comment = props.can_comment, on_react = props.on_react, can_react = props.can_react, highlighted = is_highlighted }),
+				if props.reactions_bar and m.role ~= "switch" and m.role ~= "wake" then props.reactions_bar(m.id, mine) else nil,
 				if props.after_message then props.after_message(m.id) else nil,
 			},
 		}

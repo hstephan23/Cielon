@@ -5,6 +5,7 @@ local locale = require("@ds/locale")
 local multiplayer = require("@account/multiplayer")
 local T = require("@ds/transcript")
 local Comments = require("@app/screens/chat/thread_comments")
+local Reactions = require("@app/screens/chat/message_reactions")
 local store = require("@app/screens/chat/store")
 local route = require("@app/screens/shell/route")
 local lanes = require("@app/screens/chat/lanes")
@@ -365,6 +366,15 @@ local function Session(id: Id?): Node
 						can_comment = function(): boolean
 							return Comments.can_comment(which(), store.session:get())
 						end,
+						on_react = function(message_id: string)
+							Reactions.toggle_picker(which(), message_id, store.session:peek())
+						end,
+						can_react = function(): boolean
+							return Reactions.can_react(which(), store.session:get())
+						end,
+						reactions_bar = Reactions.bar(which, function(): any
+							return store.session:get()
+						end),
 						scroll_to = Comments.bind_jump(which, store.messages, function(): any
 							return store.session:get()
 						end),
