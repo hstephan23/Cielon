@@ -8,7 +8,7 @@ local function project_editor(): any
 	return require("@app/screens/shell/project_editor")
 end
 local auth = require("@account/auth")
-local multiplayer = require("@account/multiplayer")
+local sharing = require("@app/screens/shell/sidebar_sharing")
 local PrivateText = require("@ds/private_text")
 local status = require("@ds/status")
 local route = require("@app/screens/shell/route")
@@ -350,6 +350,7 @@ local shelf = ui.computed(function(): { any }
 	local of = groups:get().of
 	local out = {}
 	for _, c in sessions.archived:get() do
+		if not sharing.in_projects(c.id) then continue end
 		table.insert(out, {
 			id = c.id,
 			title = c.title,
@@ -388,17 +389,9 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 	end
 	local loose = made[NO_PROJECT]
 	local just_group = if just then by[just] else nil
-	local shared_ids: { [string]: boolean } = {}
-	if auth.signed_in:get() then
-		for _, sh in multiplayer.sidebar_shares:get() do
-			if type(sh.chat_id) == "string" and sh.chat_id ~= "" then
-				shared_ids[sh.chat_id] = true
-			end
-		end
-	end
 	local listed: { [any]: boolean } = {}
 	for _, c in now.chats do
-		if shared_ids[c.id] then
+		if not sharing.in_projects(c.id) then
 			continue
 		end
 		local group = if c.project then by[c.project] else nil
@@ -408,6 +401,7 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 	end
 	local archived: { [any]: boolean } = {}
 	for _, c in now.archived or {} do
+		if not sharing.in_projects(c.id) then continue end
 		local group = if c.project then by[c.project] else nil
 		if group then
 			archived[group] = true
@@ -422,7 +416,7 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 		end
 	end
 	for _, c in now.chats do
-		if shared_ids[c.id] then
+		if not sharing.in_projects(c.id) then
 			continue
 		end
 		if just and not (just_group and c.project and by[c.project] == just_group) then
@@ -456,7 +450,7 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 	if #loose.sessions > 0 then
 		table.insert(out, loose)
 	end
-	if only then
+	if only or sharing.filter:get() ~= "all" then
 		local kept: { ds.SidebarProject } = {}
 		for _, g in out do
 			if #g.sessions > 0 then
@@ -1463,6 +1457,9 @@ M.Sidebar = ui.component(function(props: Props): Node
 		M.card:set(nil)
 	end
 	local card = not props.island and props.card ~= false
+	local function has_local(): boolean
+		return #projects:get() > 0 or (#shelf:get() > 0 and (activity.on:get() or shared.details.archived:get()))
+	end
 	local bar = ds.Sidebar {
 		compact = shared.compact,
 		organize = shared.organize :: any,
@@ -1524,7 +1521,19 @@ M.Sidebar = ui.component(function(props: Props): Node
 		menu_many = menu_of,
 		project_menu = project_menu,
 		narrowed = function(): boolean
-			return narrow:get() ~= nil
+			return narrow:get() ~= nil or sharing.filter:get() ~= "all"
+		end,
+		hide_empty = function(): boolean
+			return (sharing.filter:get() ~= "all" or #sharing.separate:get() > 0) and not has_local()
+		end,
+		session_badge = function(id: string): Node
+			return ui.show(function(): boolean
+				local share = sharing.by_id:get()[id]
+				return share ~= nil and share.role == "owner"
+			end, function(): Node
+				local section: any = boundary.load("@app/screens/shell/shared_section")
+				return if section then section.OwnerBadge(id) else ui.div {}
+			end)
 		end,
 		notice = if props.island
 			then nil
@@ -1539,7 +1548,7 @@ M.Sidebar = ui.component(function(props: Props): Node
 				filter_notice(),
 				ui.show(auth.signed_in, function(): Node?
 					local shared_sec: any = boundary.load("@app/screens/shell/shared_section")
-					return if shared_sec then shared_sec.View() else nil
+					return if shared_sec then shared_sec.View(has_local) else nil
 				end),
 			},
 		tip = if props.island then nil else foot_notes(),

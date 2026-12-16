@@ -4608,7 +4608,9 @@
       "failed_notice": "Couldn't load shared sessions"
     },
     "filter": {
-      "all": "All",
+      "label": "Filter by sharing",
+      "all": "All chats",
+      "mine": "Shared by me",
       "direct": "Shared with me",
       "org": "Org-wide"
     },

@@ -13,7 +13,7 @@ test("shared activity: a background chat keeps its working indicator and updates
 	local app = signed_in()
 	app:command("multiplayer_stub.seed_owned_local_share")
 	app:frames(20)
-	local row = "#shared-row-a1"
+	local row = '#shell-sidebar >> role:button "Fix the build"'
 	expect(app:tree(row)).to_contain("Working")
 	app:set_state("chat.asks", { a1 = "approval" })
 	app:frames(10)
@@ -30,7 +30,7 @@ test("shared activity: teammate presence and working status coexist until the op
 	local app = signed_in()
 	app:command("multiplayer_stub.seed_owned_local_share")
 	app:frames(20)
-	local row = "#shared-row-a1"
+	local row = '#shell-sidebar >> role:button "Fix the build"'
 	app:set_state("multiplayer_stub_presence", { a1 = {
 		{ user_id = "user_grace", state = "viewing", role = "viewer", updated_at = os.time() },
 	} })

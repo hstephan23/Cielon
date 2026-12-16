@@ -106,13 +106,13 @@ test("multiplayer-m2: shared sidebar shows host metadata, org tags, deduplicates
 	expect(app:has('#shell-sidebar >> #shared-row-sh_frozen_local >> "· Org"')).to_be(true)
 	expect(app:has('#shell-sidebar >> #shared-row-sh_frozen_local >> "Frozen"')).to_be(true)
 
-	-- Shared sessions in Activity are deduplicated into the Shared section
+	-- An owner keeps the original row, including its status and project actions.
 	expect(app:count('#shell-sidebar >> "Fix the build"')).to_be(1)
 	app:command("multiplayer_stub.seed_owned_local_share")
 	app:frames(20)
-	expect(app:has('#shell-sidebar >> #shared-row-a1 >> "Fix the build"')).to_be(true)
-	expect(app:has('#shell-sidebar >> #shared-row-a1 >> "MacBook Pro"')).to_be(true)
-	expect(app:has('#shell-sidebar >> #shared-row-a1 >> "Owner"')).to_be(true)
+	expect(app:has('#shell-sidebar >> role:button "Fix the build" >> #shared-row-a1')).to_be(true)
+	expect(app:tree("#shared-row-a1")).to_contain("Alan Turing")
+	expect(app:has("#shared-section >> #shared-row-a1")).to_be(false)
 	expect(app:count('#shell-sidebar >> "Fix the build"')).to_be(1)
 
 	-- Click opens the shared session and shows live presence + Team Notes badge
