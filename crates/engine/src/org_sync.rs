@@ -93,6 +93,7 @@ struct OrgSyncInner {
     notifications: broadcast::Sender<OrgNotification>,
     seen_notifications: Mutex<SeenNotifications>,
     comment_updates: broadcast::Sender<(String, zeron_proto::SessionComment)>,
+    reaction_updates: broadcast::Sender<(String, zeron_proto::MessageReaction)>,
     children: Mutex<HashMap<String, String>>,
     member_names: Mutex<HashMap<String, String>>,
     members_fetched_at_ms: Mutex<Option<i64>>,
@@ -150,6 +151,7 @@ impl OrgSync {
         let (catalog_items_tx, _) = watch::channel((initial_org.clone(), Vec::new()));
         let (notifications, _) = broadcast::channel(64);
         let (comment_updates, _) = broadcast::channel(128);
+        let (reaction_updates, _) = broadcast::channel(128);
         Self {
             inner: Arc::new(OrgSyncInner {
                 scope,
@@ -173,6 +175,7 @@ impl OrgSync {
                 notifications,
                 seen_notifications: Mutex::new(SeenNotifications::default()),
                 comment_updates,
+                reaction_updates,
                 children: Mutex::new(HashMap::new()),
                 member_names: Mutex::new(HashMap::new()),
                 members_fetched_at_ms: Mutex::new(None),
@@ -887,6 +890,12 @@ impl OrgSync {
         self.inner.comment_updates.subscribe()
     }
 
+    pub fn subscribe_reaction_updates(
+        &self,
+    ) -> broadcast::Receiver<(String, zeron_proto::MessageReaction)> {
+        self.inner.reaction_updates.subscribe()
+    }
+
     pub fn seed_shares_for_test(&self, shares: Vec<ShareSummary>) {
         {
             let _guard = lock(&self.inner.feed_lock);
@@ -1217,6 +1226,7 @@ impl OrgSync {
         body: &str,
         reply_to_message_id: Option<&str>,
         mentions: &[String],
+        anchor: Option<&zeron_proto::CommentAnchor>,
     ) -> Result<zeron_proto::SessionComment, EngineError> {
         let mut payload = serde_json::json!({
             "body": body,
@@ -1224,6 +1234,10 @@ impl OrgSync {
         });
         if let Some(reply) = reply_to_message_id {
             payload["replyToMessageId"] = serde_json::Value::String(reply.to_string());
+        }
+        if let Some(anchor) = anchor {
+            payload["anchor"] = serde_json::to_value(anchor)
+                .map_err(|e| EngineError::Other(format!("invalid comment anchor: {e}")))?;
         }
         let path = format!("/chat2/{chat_id}/comments");
         let res = self
@@ -1265,6 +1279,70 @@ impl OrgSync {
         Ok(comment)
     }
 
+    pub async fn resolve_comment(
+        &self,
+        chat_id: &str,
+        comment_id: &str,
+        resolved: bool,
+    ) -> Result<zeron_proto::SessionComment, EngineError> {
+        let path = format!("/chat2/{chat_id}/comments/{comment_id}");
+        let res = self
+            .http_send(
+                reqwest::Method::PATCH,
+                &path,
+                Some(serde_json::json!({ "resolved": resolved })),
+            )
+            .await?;
+        if !res.status().is_success() {
+            return Err(http_status_to_engine_error(res).await);
+        }
+        let comment = decode_comment_response(res).await?;
+        let _ = self
+            .inner
+            .comment_updates
+            .send((chat_id.to_string(), comment.clone()));
+        Ok(comment)
+    }
+
+    pub async fn link_comment_review(
+        &self,
+        chat_id: &str,
+        comment_id: &str,
+        request_message_id: Option<&str>,
+        result_message_id: Option<&str>,
+    ) -> Result<zeron_proto::SessionComment, EngineError> {
+        let mut review = serde_json::Map::new();
+        if let Some(req) = request_message_id {
+            review.insert(
+                "requestMessageId".into(),
+                serde_json::Value::String(req.to_string()),
+            );
+        }
+        if let Some(res_id) = result_message_id {
+            review.insert(
+                "resultMessageId".into(),
+                serde_json::Value::String(res_id.to_string()),
+            );
+        }
+        let path = format!("/chat2/{chat_id}/comments/{comment_id}");
+        let res = self
+            .http_send(
+                reqwest::Method::PATCH,
+                &path,
+                Some(serde_json::json!({ "review": serde_json::Value::Object(review) })),
+            )
+            .await?;
+        if !res.status().is_success() {
+            return Err(http_status_to_engine_error(res).await);
+        }
+        let comment = decode_comment_response(res).await?;
+        let _ = self
+            .inner
+            .comment_updates
+            .send((chat_id.to_string(), comment.clone()));
+        Ok(comment)
+    }
+
     pub async fn delete_comment(
         &self,
         chat_id: &str,
@@ -1283,6 +1361,93 @@ impl OrgSync {
             .comment_updates
             .send((chat_id.to_string(), comment.clone()));
         Ok(comment)
+    }
+
+    pub async fn fetch_reactions(
+        &self,
+        chat_id: &str,
+        after_seq: u64,
+    ) -> Result<(u64, Vec<zeron_proto::MessageReaction>), EngineError> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Resp {
+            #[serde(default)]
+            reactions: Vec<zeron_proto::MessageReaction>,
+            #[serde(default)]
+            head_seq: u64,
+        }
+        let path = format!("/chat2/{chat_id}/reactions?afterSeq={after_seq}");
+        let res = self.http_send(reqwest::Method::GET, &path, None).await?;
+        if !res.status().is_success() {
+            return Err(http_status_to_engine_error(res).await);
+        }
+        let resp: Resp = res.json().await.map_err(|e| {
+            EngineError::Other(format!(
+                "malformed reactions response: {}",
+                describe_http_error(e)
+            ))
+        })?;
+        Ok((resp.head_seq, resp.reactions))
+    }
+
+    pub async fn add_reaction(
+        &self,
+        chat_id: &str,
+        message_id: &str,
+        emoji: &str,
+    ) -> Result<Option<zeron_proto::MessageReaction>, EngineError> {
+        let path = format!("/chat2/{chat_id}/reactions");
+        let res = self
+            .http_send(
+                reqwest::Method::POST,
+                &path,
+                Some(serde_json::json!({
+                    "messageId": message_id,
+                    "emoji": emoji,
+                })),
+            )
+            .await?;
+        if !res.status().is_success() {
+            return Err(http_status_to_engine_error(res).await);
+        }
+        let reaction = decode_reaction_response(res).await?;
+        if let Some(ref r) = reaction {
+            let _ = self
+                .inner
+                .reaction_updates
+                .send((chat_id.to_string(), r.clone()));
+        }
+        Ok(reaction)
+    }
+
+    pub async fn remove_reaction(
+        &self,
+        chat_id: &str,
+        message_id: &str,
+        emoji: &str,
+    ) -> Result<Option<zeron_proto::MessageReaction>, EngineError> {
+        let path = format!("/chat2/{chat_id}/reactions");
+        let res = self
+            .http_send(
+                reqwest::Method::DELETE,
+                &path,
+                Some(serde_json::json!({
+                    "messageId": message_id,
+                    "emoji": emoji,
+                })),
+            )
+            .await?;
+        if !res.status().is_success() {
+            return Err(http_status_to_engine_error(res).await);
+        }
+        let reaction = decode_reaction_response(res).await?;
+        if let Some(ref r) = reaction {
+            let _ = self
+                .inner
+                .reaction_updates
+                .send((chat_id.to_string(), r.clone()));
+        }
+        Ok(reaction)
     }
 
     pub fn current_user_id(&self) -> Option<String> {
@@ -1846,6 +2011,34 @@ async fn decode_comment_response(
     } else {
         serde_json::from_value::<zeron_proto::SessionComment>(val)
             .map_err(|e| EngineError::Other(format!("malformed comment response: {e}")))
+    }
+}
+
+async fn decode_reaction_response(
+    res: reqwest::Response,
+) -> Result<Option<zeron_proto::MessageReaction>, EngineError> {
+    #[derive(serde::Deserialize)]
+    struct Resp {
+        #[serde(default)]
+        reaction: Option<zeron_proto::MessageReaction>,
+    }
+    let val: serde_json::Value = res.json().await.map_err(|e| {
+        EngineError::Other(format!(
+            "malformed reaction response: {}",
+            describe_http_error(e)
+        ))
+    })?;
+    if val.get("reaction").is_some() {
+        Ok(serde_json::from_value::<Resp>(val)
+            .map_err(|e| EngineError::Other(format!("malformed reaction response: {e}")))?
+            .reaction)
+    } else if val.get("messageId").is_some() {
+        Ok(Some(
+            serde_json::from_value::<zeron_proto::MessageReaction>(val)
+                .map_err(|e| EngineError::Other(format!("malformed reaction response: {e}")))?,
+        ))
+    } else {
+        Ok(None)
     }
 }
 

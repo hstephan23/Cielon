@@ -337,6 +337,11 @@ pub mod methods {
     pub const POST_CHAT_COMMENT: &str = "PostChatComment";
     pub const EDIT_CHAT_COMMENT: &str = "EditChatComment";
     pub const DELETE_CHAT_COMMENT: &str = "DeleteChatComment";
+    pub const RESOLVE_CHAT_COMMENT: &str = "ResolveChatComment";
+    pub const LINK_CHAT_COMMENT_REVIEW: &str = "LinkChatCommentReview";
+    pub const WATCH_CHAT_REACTIONS: &str = "WatchChatReactions";
+    pub const ADD_CHAT_REACTION: &str = "AddChatReaction";
+    pub const REMOVE_CHAT_REACTION: &str = "RemoveChatReaction";
     pub const FORK_CHAT: &str = "ForkChat";
     pub const GET_ORG_POLICIES: &str = "GetOrgPolicies";
 }
@@ -1228,6 +1233,11 @@ mod tests {
             methods::POST_CHAT_COMMENT,
             methods::EDIT_CHAT_COMMENT,
             methods::DELETE_CHAT_COMMENT,
+            methods::RESOLVE_CHAT_COMMENT,
+            methods::LINK_CHAT_COMMENT_REVIEW,
+            methods::WATCH_CHAT_REACTIONS,
+            methods::ADD_CHAT_REACTION,
+            methods::REMOVE_CHAT_REACTION,
             methods::UPDATE_CHAT_SHARE,
             methods::DELETE_CHAT_SHARE,
             methods::ADD_CHAT_SHARE_MEMBER,

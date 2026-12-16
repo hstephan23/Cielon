@@ -99,7 +99,7 @@ pub(crate) struct PresenceMember {
     pub updated_at: Json,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ChatComment {
     #[serde(default)]
@@ -124,6 +124,86 @@ pub(crate) struct ChatComment {
     pub edited_at: Json,
     #[serde(default)]
     pub deleted_at: Json,
+    #[serde(default)]
+    pub anchor: Option<Json>,
+    #[serde(default)]
+    pub resolved_at: Json,
+    #[serde(default)]
+    pub resolved_by_user_id: Option<String>,
+    #[serde(default)]
+    pub reviewed_request_message_id: Option<String>,
+    #[serde(default)]
+    pub reviewed_result_message_id: Option<String>,
+    #[serde(default)]
+    pub reviewed_by_user_id: Option<String>,
+    #[serde(default)]
+    pub reviewed_at: Json,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ChatReaction {
+    #[serde(default)]
+    pub seq: i64,
+    #[serde(default)]
+    pub rev_seq: Option<i64>,
+    #[serde(default)]
+    pub chat_id: String,
+    #[serde(default)]
+    pub message_id: String,
+    #[serde(default)]
+    pub user_id: String,
+    #[serde(default)]
+    pub emoji: String,
+    #[serde(default)]
+    pub created_at: Json,
+    #[serde(default)]
+    pub removed_at: Json,
+}
+
+impl ChatReaction {
+    fn watermark(&self) -> i64 {
+        self.rev_seq.unwrap_or(self.seq)
+    }
+
+    fn key(&self) -> (String, String, String) {
+        (
+            self.message_id.clone(),
+            self.user_id.clone(),
+            self.emoji.clone(),
+        )
+    }
+
+    fn is_removed(&self) -> bool {
+        match &self.removed_at {
+            Json::Null => false,
+            Json::Bool(b) => *b,
+            Json::String(s) => !s.is_empty(),
+            _ => true,
+        }
+    }
+}
+
+fn merge_chat_reaction(
+    existing: Option<&ChatReaction>,
+    incoming: ChatReaction,
+) -> Option<ChatReaction> {
+    if let Some(existing) = existing {
+        let incoming_wm = incoming.watermark();
+        let existing_wm = existing.watermark();
+        if incoming_wm < existing_wm {
+            return None;
+        }
+        if incoming_wm == existing_wm {
+            if existing.is_removed() && !incoming.is_removed() {
+                return None;
+            }
+            if existing == &incoming {
+                return None;
+            }
+        }
+    }
+    Some(incoming)
 }
 
 impl ChatComment {
@@ -185,12 +265,17 @@ struct Multiplayer {
     comments: RefCell<Vec<ChatComment>>,
     comments_state: RefCell<&'static str>,
     comments_error: RefCell<Option<String>>,
+    reactions: RefCell<Vec<ChatReaction>>,
+    reactions_state: RefCell<&'static str>,
+    reactions_error: RefCell<Option<String>>,
     shares_watch: RefCell<Option<Watch>>,
     presence_watch: RefCell<Option<Watch>>,
     comments_watch: RefCell<Option<Watch>>,
+    reactions_watch: RefCell<Option<Watch>>,
     shares_shared: RefCell<Vec<(u64, Shared)>>,
     presence_shared: RefCell<Vec<(u64, Shared)>>,
     comments_shared: RefCell<Vec<(u64, Shared)>>,
+    reactions_shared: RefCell<Vec<(u64, Shared)>>,
     next_window: Cell<u64>,
 }
 
@@ -215,12 +300,17 @@ impl Default for Multiplayer {
             comments: RefCell::new(Vec::new()),
             comments_state: RefCell::new("idle"),
             comments_error: RefCell::new(None),
+            reactions: RefCell::new(Vec::new()),
+            reactions_state: RefCell::new("idle"),
+            reactions_error: RefCell::new(None),
             shares_watch: RefCell::new(None),
             presence_watch: RefCell::new(None),
             comments_watch: RefCell::new(None),
+            reactions_watch: RefCell::new(None),
             shares_shared: RefCell::new(Vec::new()),
             presence_shared: RefCell::new(Vec::new()),
             comments_shared: RefCell::new(Vec::new()),
+            reactions_shared: RefCell::new(Vec::new()),
             next_window: Cell::new(0),
         }
     }
@@ -333,10 +423,131 @@ fn presence_value(member: &PresenceMember) -> Value {
     ])
 }
 
+fn num_field(args: &Value, snake: &str, camel: &str) -> Option<f64> {
+    args.field(snake)
+        .or_else(|| args.field(camel))
+        .and_then(|v| match v {
+            Value::Num(n) if n.is_finite() => Some(*n),
+            _ => None,
+        })
+}
+
+fn anchor_to_json(val: &Value) -> Option<Json> {
+    let kind = str_field(val, "kind", "kind")?;
+    let mut obj = serde_json::Map::new();
+    obj.insert("kind".into(), Json::String(kind.clone()));
+    let opt_str_fields: &[(&str, &str)] = match kind.as_str() {
+        "message" => &[
+            ("message_id", "messageId"),
+            ("excerpt", "excerpt"),
+            ("revision", "revision"),
+        ],
+        "code" => &[
+            ("file_path", "filePath"),
+            ("revision", "revision"),
+            ("excerpt", "excerpt"),
+        ],
+        "diff" => &[
+            ("file_path", "filePath"),
+            ("side", "side"),
+            ("hunk_header", "hunkHeader"),
+            ("revision", "revision"),
+            ("excerpt", "excerpt"),
+        ],
+        "preview" => &[
+            ("preview_id", "previewId"),
+            ("url", "url"),
+            ("selector", "selector"),
+            ("label", "label"),
+            ("excerpt", "excerpt"),
+            ("revision", "revision"),
+        ],
+        _ => return None,
+    };
+    for &(snake, camel) in opt_str_fields {
+        if let Some(s) = str_field(val, snake, camel) {
+            obj.insert(camel.into(), Json::String(s));
+        }
+    }
+    match kind.as_str() {
+        "message" => {
+            if let Some(n) = num_field(val, "start_offset", "startOffset") {
+                obj.insert("startOffset".into(), json!(n.max(0.0) as u64));
+            }
+            if let Some(n) = num_field(val, "end_offset", "endOffset") {
+                obj.insert("endOffset".into(), json!(n.max(0.0) as u64));
+            }
+        }
+        "code" | "diff" => {
+            if let Some(n) = num_field(val, "start_line", "startLine") {
+                obj.insert("startLine".into(), json!(n.max(1.0) as u64));
+            }
+            if let Some(n) = num_field(val, "end_line", "endLine") {
+                obj.insert("endLine".into(), json!(n.max(1.0) as u64));
+            }
+        }
+        "preview" => {
+            if let Some(x) = num_field(val, "x", "x") {
+                obj.insert("x".into(), json!(x));
+            }
+            if let Some(y) = num_field(val, "y", "y") {
+                obj.insert("y".into(), json!(y));
+            }
+        }
+        _ => {}
+    }
+    Some(Json::Object(obj))
+}
+
+fn anchor_value(anchor: &Option<Json>) -> Value {
+    let Some(Json::Object(map)) = anchor else {
+        return Value::Nil;
+    };
+    let get_str = |camel: &str, snake: &str| {
+        map.get(camel)
+            .or_else(|| map.get(snake))
+            .and_then(Json::as_str)
+            .filter(|s| !s.is_empty())
+            .map(Value::from)
+            .unwrap_or(Value::Nil)
+    };
+    let get_num = |camel: &str, snake: &str| {
+        map.get(camel)
+            .or_else(|| map.get(snake))
+            .and_then(Json::as_f64)
+            .map(Value::from)
+            .unwrap_or(Value::Nil)
+    };
+    let kind = get_str("kind", "kind");
+    if matches!(kind, Value::Nil) {
+        return Value::Nil;
+    }
+    Value::record([
+        ("kind", kind),
+        ("message_id", get_str("messageId", "message_id")),
+        ("file_path", get_str("filePath", "file_path")),
+        ("start_line", get_num("startLine", "start_line")),
+        ("end_line", get_num("endLine", "end_line")),
+        ("side", get_str("side", "side")),
+        ("hunk_header", get_str("hunkHeader", "hunk_header")),
+        ("preview_id", get_str("previewId", "preview_id")),
+        ("url", get_str("url", "url")),
+        ("selector", get_str("selector", "selector")),
+        ("label", get_str("label", "label")),
+        ("excerpt", get_str("excerpt", "excerpt")),
+        ("start_offset", get_num("startOffset", "start_offset")),
+        ("end_offset", get_num("endOffset", "end_offset")),
+        ("x", get_num("x", "x")),
+        ("y", get_num("y", "y")),
+        ("revision", get_str("revision", "revision")),
+    ])
+}
+
 fn comment_value(comment: &ChatComment) -> Value {
     let mentions: Vec<Value> = comment.mentions.iter().map(|m| Value::from(m.as_str())).collect();
     Value::record([
         ("seq", Value::from(comment.seq as f64)),
+        ("rev_seq", comment.rev_seq.map_or(Value::Nil, |r| Value::from(r as f64))),
         ("id", Value::from(comment.id.as_str())),
         ("chat_id", Value::from(comment.chat_id.as_str())),
         ("author_user_id", Value::from(comment.author_user_id.as_str())),
@@ -346,6 +557,26 @@ fn comment_value(comment: &ChatComment) -> Value {
         ("created_at", json_scalar(&comment.created_at)),
         ("edited_at", json_scalar(&comment.edited_at)),
         ("deleted_at", json_scalar(&comment.deleted_at)),
+        ("anchor", anchor_value(&comment.anchor)),
+        ("resolved_at", json_scalar(&comment.resolved_at)),
+        ("resolved_by_user_id", opt_str(&comment.resolved_by_user_id)),
+        ("reviewed_request_message_id", opt_str(&comment.reviewed_request_message_id)),
+        ("reviewed_result_message_id", opt_str(&comment.reviewed_result_message_id)),
+        ("reviewed_by_user_id", opt_str(&comment.reviewed_by_user_id)),
+        ("reviewed_at", json_scalar(&comment.reviewed_at)),
+    ])
+}
+
+fn reaction_value(reaction: &ChatReaction) -> Value {
+    Value::record([
+        ("seq", Value::from(reaction.seq as f64)),
+        ("rev_seq", reaction.rev_seq.map_or(Value::Nil, |r| Value::from(r as f64))),
+        ("chat_id", Value::from(reaction.chat_id.as_str())),
+        ("message_id", Value::from(reaction.message_id.as_str())),
+        ("user_id", Value::from(reaction.user_id.as_str())),
+        ("emoji", Value::from(reaction.emoji.as_str())),
+        ("created_at", json_scalar(&reaction.created_at)),
+        ("removed_at", json_scalar(&reaction.removed_at)),
     ])
 }
 
@@ -497,6 +728,18 @@ fn parse_comment_answer(answer: &Json) -> Option<ChatComment> {
     Some(comment)
 }
 
+fn parse_reaction_answer(answer: &Json) -> Option<ChatReaction> {
+    let candidate = answer.get("reaction").unwrap_or(answer);
+    if candidate.is_null() || !candidate.is_object() {
+        return None;
+    }
+    let reaction: ChatReaction = serde_json::from_value(candidate.clone()).ok()?;
+    if reaction.message_id.is_empty() || reaction.emoji.is_empty() {
+        return None;
+    }
+    Some(reaction)
+}
+
 impl Multiplayer {
     fn bump_epoch(&self) -> u64 {
         let next = self.epoch.get().wrapping_add(1);
@@ -545,6 +788,18 @@ impl Multiplayer {
         ])
     }
 
+    fn reactions_value(&self) -> Value {
+        let active = self.active_chat.borrow();
+        let items: Vec<Value> = self.reactions.borrow().iter().map(reaction_value).collect();
+        Value::record([
+            ("org_id", opt_str(&self.org_id.borrow())),
+            ("chat_id", active.as_deref().map_or(Value::Nil, Value::from)),
+            ("reactions", Value::List(items.into())),
+            ("state", Value::from(*self.reactions_state.borrow())),
+            ("error", opt_str(&self.reactions_error.borrow())),
+        ])
+    }
+
     fn publish_shares(&self) {
         let value = self.shares_value();
         for (_, shared) in self.shares_shared.borrow().iter() {
@@ -566,18 +821,30 @@ impl Multiplayer {
         }
     }
 
+    fn publish_reactions(&self) {
+        let value = self.reactions_value();
+        for (_, shared) in self.reactions_shared.borrow().iter() {
+            shared.set(value.clone());
+        }
+    }
+
     fn clear_active_watches(&self) {
         *self.presence_watch.borrow_mut() = None;
         *self.comments_watch.borrow_mut() = None;
+        *self.reactions_watch.borrow_mut() = None;
         *self.watching_chat.borrow_mut() = None;
         self.presence.borrow_mut().clear();
         self.comments.borrow_mut().clear();
+        self.reactions.borrow_mut().clear();
         *self.presence_error.borrow_mut() = None;
         *self.comments_error.borrow_mut() = None;
+        *self.reactions_error.borrow_mut() = None;
         *self.presence_state.borrow_mut() = "idle";
         *self.comments_state.borrow_mut() = "idle";
+        *self.reactions_state.borrow_mut() = "idle";
         self.publish_presence();
         self.publish_comments();
+        self.publish_reactions();
     }
 
     fn reset_for_connection(&self) -> u64 {
@@ -589,6 +856,7 @@ impl Multiplayer {
         *self.shares_watch.borrow_mut() = None;
         *self.presence_watch.borrow_mut() = None;
         *self.comments_watch.borrow_mut() = None;
+        *self.reactions_watch.borrow_mut() = None;
         *self.watching_chat.borrow_mut() = None;
         self.shares_retries.set(0);
         self.active_retries.set(0);
@@ -600,13 +868,17 @@ impl Multiplayer {
         *self.shares_state.borrow_mut() = "loading";
         self.presence.borrow_mut().clear();
         self.comments.borrow_mut().clear();
+        self.reactions.borrow_mut().clear();
         *self.presence_error.borrow_mut() = None;
         *self.comments_error.borrow_mut() = None;
+        *self.reactions_error.borrow_mut() = None;
         *self.presence_state.borrow_mut() = if self.active_chat.borrow().is_some() { "loading" } else { "idle" };
         *self.comments_state.borrow_mut() = if self.active_chat.borrow().is_some() { "loading" } else { "idle" };
+        *self.reactions_state.borrow_mut() = if self.active_chat.borrow().is_some() { "loading" } else { "idle" };
         self.publish_shares();
         self.publish_presence();
         self.publish_comments();
+        self.publish_reactions();
         crate::chat::refresh_sessions();
         epoch
     }
@@ -616,6 +888,7 @@ impl Multiplayer {
         *self.shares_watch.borrow_mut() = None;
         *self.presence_watch.borrow_mut() = None;
         *self.comments_watch.borrow_mut() = None;
+        *self.reactions_watch.borrow_mut() = None;
         *self.watching_chat.borrow_mut() = None;
         if *self.shares_state.borrow() != "ready" {
             self.shares.borrow_mut().clear();
@@ -632,9 +905,15 @@ impl Multiplayer {
         }
         *self.comments_error.borrow_mut() = None;
         *self.comments_state.borrow_mut() = if self.active_chat.borrow().is_some() { "disconnected" } else { "idle" };
+        if *self.reactions_state.borrow() != "ready" {
+            self.reactions.borrow_mut().clear();
+        }
+        *self.reactions_error.borrow_mut() = None;
+        *self.reactions_state.borrow_mut() = if self.active_chat.borrow().is_some() { "disconnected" } else { "idle" };
         self.publish_shares();
         self.publish_presence();
         self.publish_comments();
+        self.publish_reactions();
         crate::chat::refresh_sessions();
     }
 
@@ -643,6 +922,7 @@ impl Multiplayer {
         *self.shares_watch.borrow_mut() = None;
         *self.presence_watch.borrow_mut() = None;
         *self.comments_watch.borrow_mut() = None;
+        *self.reactions_watch.borrow_mut() = None;
         *self.watching_chat.borrow_mut() = None;
         self.shares_retries.set(0);
         self.active_retries.set(0);
@@ -654,13 +934,17 @@ impl Multiplayer {
         *self.shares_state.borrow_mut() = "idle";
         self.presence.borrow_mut().clear();
         self.comments.borrow_mut().clear();
+        self.reactions.borrow_mut().clear();
         *self.presence_error.borrow_mut() = None;
         *self.comments_error.borrow_mut() = None;
+        *self.reactions_error.borrow_mut() = None;
         *self.presence_state.borrow_mut() = "idle";
         *self.comments_state.borrow_mut() = "idle";
+        *self.reactions_state.borrow_mut() = "idle";
         self.publish_shares();
         self.publish_presence();
         self.publish_comments();
+        self.publish_reactions();
         crate::chat::refresh_sessions();
     }
 
@@ -922,6 +1206,80 @@ impl Multiplayer {
         self.publish_comments();
     }
 
+    fn upsert_reaction(&self, reaction: ChatReaction) {
+        if reaction.message_id.is_empty()
+            || reaction.emoji.is_empty()
+            || (!reaction.chat_id.is_empty()
+                && self.active_chat.borrow().as_deref() != Some(reaction.chat_id.as_str()))
+        {
+            return;
+        }
+        let mut reactions = self.reactions.borrow_mut();
+        let key = reaction.key();
+        let existing = reactions.iter().find(|r| r.key() == key);
+        let Some(merged) = merge_chat_reaction(existing, reaction) else {
+            return;
+        };
+        if let Some(slot) = reactions.iter_mut().find(|r| r.key() == key) {
+            *slot = merged;
+        } else {
+            reactions.push(merged);
+        }
+        reactions.sort_by(|a, b| {
+            a.seq
+                .cmp(&b.seq)
+                .then_with(|| a.message_id.cmp(&b.message_id))
+                .then_with(|| a.user_id.cmp(&b.user_id))
+                .then_with(|| a.emoji.cmp(&b.emoji))
+        });
+        drop(reactions);
+        self.publish_reactions();
+    }
+
+    fn apply_reactions_list(&self, chat_id: &str, list: Vec<ChatReaction>) {
+        if self.active_chat.borrow().as_deref() != Some(chat_id) {
+            return;
+        }
+        let mut merged_map: HashMap<(String, String, String), ChatReaction> = {
+            let existing = self.reactions.borrow();
+            let mut map = HashMap::with_capacity(existing.len().max(list.len()));
+            for reaction in existing.iter() {
+                if !reaction.message_id.is_empty()
+                    && !reaction.emoji.is_empty()
+                    && (reaction.chat_id.is_empty() || reaction.chat_id == chat_id)
+                {
+                    map.insert(reaction.key(), reaction.clone());
+                }
+            }
+            map
+        };
+        for reaction in list {
+            if reaction.message_id.is_empty()
+                || reaction.emoji.is_empty()
+                || (!reaction.chat_id.is_empty() && reaction.chat_id != chat_id)
+            {
+                continue;
+            }
+            let key = reaction.key();
+            if let Some(merged) = merge_chat_reaction(merged_map.get(&key), reaction) {
+                merged_map.insert(key, merged);
+            }
+        }
+        let mut merged: Vec<ChatReaction> = merged_map.into_values().collect();
+        merged.sort_by(|a, b| {
+            a.seq
+                .cmp(&b.seq)
+                .then_with(|| a.message_id.cmp(&b.message_id))
+                .then_with(|| a.user_id.cmp(&b.user_id))
+                .then_with(|| a.emoji.cmp(&b.emoji))
+        });
+        *self.reactions.borrow_mut() = merged;
+        *self.reactions_error.borrow_mut() = None;
+        *self.reactions_state.borrow_mut() = "ready";
+        self.active_retries.set(0);
+        self.publish_reactions();
+    }
+
     fn handle_shares_frame(&self, item: &Json, active_org: Option<&str>) {
         if matches!(
             item.get("type").and_then(Json::as_str),
@@ -1083,6 +1441,60 @@ impl Multiplayer {
         }
     }
 
+    fn handle_reactions_frame(&self, chat_id: &str, item: &Json, active_org: Option<&str>) {
+        if self.active_chat.borrow().as_deref() != Some(chat_id) {
+            return;
+        }
+        let Some(env) = parse_envelope(item, &["reactions", "items"]) else {
+            return;
+        };
+        if env.chat_id.is_some_and(|id| id != chat_id) {
+            return;
+        }
+        if self.resolve_and_check_org(active_org, env.org_id).is_none() {
+            return;
+        }
+        match env.state {
+            "ready" => {
+                if let Some(arr) = env.items {
+                    let parsed: Vec<ChatReaction> = arr
+                        .iter()
+                        .filter_map(|v| serde_json::from_value::<ChatReaction>(v.clone()).ok())
+                        .filter(|r| {
+                            !r.message_id.is_empty()
+                                && !r.emoji.is_empty()
+                                && (r.chat_id.is_empty() || r.chat_id == chat_id)
+                        })
+                        .collect();
+                    self.apply_reactions_list(chat_id, parsed);
+                } else {
+                    *self.reactions_error.borrow_mut() = None;
+                    *self.reactions_state.borrow_mut() = "ready";
+                    self.active_retries.set(0);
+                    self.publish_reactions();
+                }
+            }
+            "loading" => {
+                *self.reactions_error.borrow_mut() = None;
+                *self.reactions_state.borrow_mut() = "loading";
+                self.publish_reactions();
+            }
+            "disconnected" => {
+                *self.reactions_error.borrow_mut() = env.error.map(str::to_string);
+                *self.reactions_state.borrow_mut() = "disconnected";
+                self.publish_reactions();
+            }
+            other => {
+                if other == "idle" {
+                    self.reactions.borrow_mut().clear();
+                }
+                *self.reactions_error.borrow_mut() = env.error.map(str::to_string);
+                *self.reactions_state.borrow_mut() = other;
+                self.publish_reactions();
+            }
+        }
+    }
+
     fn check_scope(
         &self,
         req_epoch: u64,
@@ -1139,6 +1551,23 @@ impl Multiplayer {
             Ok(Value::record([("ok", Value::Bool(true))]))
         } else {
             Ok(Value::record([("comment", Value::Nil)]))
+        }
+    }
+
+    fn apply_reaction_answer(
+        &self,
+        answer: &Json,
+        req_epoch: u64,
+        req_org: &Option<String>,
+        current_org: Option<&str>,
+    ) -> Result<Value, String> {
+        self.check_scope(req_epoch, req_org, current_org, None)?;
+        if let Some(reaction) = parse_reaction_answer(answer) {
+            let value = reaction_value(&reaction);
+            self.upsert_reaction(reaction);
+            Ok(Value::record([("ok", Value::Bool(true)), ("reaction", value)]))
+        } else {
+            Ok(Value::record([("ok", Value::Bool(true)), ("reaction", Value::Nil)]))
         }
     }
 
@@ -1200,10 +1629,13 @@ impl Multiplayer {
         *self.watching_chat.borrow_mut() = Some(chat_id.to_string());
         *self.presence_error.borrow_mut() = None;
         *self.comments_error.borrow_mut() = None;
+        *self.reactions_error.borrow_mut() = None;
         *self.presence_state.borrow_mut() = "loading";
         *self.comments_state.borrow_mut() = "loading";
+        *self.reactions_state.borrow_mut() = "loading";
         self.publish_presence();
         self.publish_comments();
+        self.publish_reactions();
 
         let chat = chat_id.to_string();
         let weak_p = Rc::downgrade(self);
@@ -1276,8 +1708,45 @@ impl Multiplayer {
             },
         );
 
+        let weak_r = Rc::downgrade(self);
+        let ended_r = weak_r.clone();
+        let chat_r = chat.clone();
+        let chat_re = chat.clone();
+        let reactions_watch = rpc.watch_ending(
+            "WatchChatReactions",
+            json!({ "chatId": chat_id }),
+            move |item| {
+                let Some(me) = weak_r.upgrade() else { return };
+                if me.epoch.get() != epoch {
+                    return;
+                }
+                me.handle_reactions_frame(&chat_r, &item, engine::get().active_org().as_deref());
+            },
+            move |why| {
+                let Some(me) = ended_r.upgrade() else { return };
+                if me.epoch.get() != epoch || me.active_chat.borrow().as_deref() != Some(chat_re.as_str()) {
+                    return;
+                }
+                *me.reactions_watch.borrow_mut() = None;
+                if setup_incomplete(&why) && me.active_retries.get() < MAX_SETUP_RETRIES {
+                    me.schedule_active_retry(&chat_re, epoch);
+                    return;
+                }
+                let next_state = end_state(&why);
+                if next_state == "idle" {
+                    me.reactions.borrow_mut().clear();
+                }
+                *me.reactions_error.borrow_mut() = matches!(next_state, "failed" | "disconnected")
+                    .then(|| why.clone())
+                    .filter(|s| !s.is_empty());
+                *me.reactions_state.borrow_mut() = next_state;
+                me.publish_reactions();
+            },
+        );
+
         *self.presence_watch.borrow_mut() = Some(presence_watch);
         *self.comments_watch.borrow_mut() = Some(comments_watch);
+        *self.reactions_watch.borrow_mut() = Some(reactions_watch);
     }
 
     fn retry_shares(self: &Rc<Self>) {
@@ -1299,10 +1768,12 @@ impl Multiplayer {
     fn retry_active(self: &Rc<Self>) {
         *self.presence_watch.borrow_mut() = None;
         *self.comments_watch.borrow_mut() = None;
+        *self.reactions_watch.borrow_mut() = None;
         *self.watching_chat.borrow_mut() = None;
         self.active_retries.set(0);
         *self.presence_error.borrow_mut() = None;
         *self.comments_error.borrow_mut() = None;
+        *self.reactions_error.borrow_mut() = None;
         let active = self.active_chat.borrow().clone();
         if let Some(chat_id) = active {
             if let Some(rpc) = engine::get().current().filter(|r| !r.is_closed()) {
@@ -1315,14 +1786,18 @@ impl Multiplayer {
                 };
                 *self.presence_state.borrow_mut() = state;
                 *self.comments_state.borrow_mut() = state;
+                *self.reactions_state.borrow_mut() = state;
                 self.publish_presence();
                 self.publish_comments();
+                self.publish_reactions();
             }
         } else {
             *self.presence_state.borrow_mut() = "idle";
             *self.comments_state.borrow_mut() = "idle";
+            *self.reactions_state.borrow_mut() = "idle";
             self.publish_presence();
             self.publish_comments();
+            self.publish_reactions();
         }
     }
 
@@ -1339,6 +1814,7 @@ impl Multiplayer {
             if me.watching_chat.borrow().as_deref() == Some(target.as_str())
                 && me.presence_watch.borrow().is_some()
                 && me.comments_watch.borrow().is_some()
+                && me.reactions_watch.borrow().is_some()
             {
                 return;
             }
@@ -1352,7 +1828,10 @@ impl Multiplayer {
         let next = chat_id.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
         if *self.active_chat.borrow() == next {
             if let Some(id) = next.as_deref() {
-                if self.presence_watch.borrow().is_none() && self.comments_watch.borrow().is_none() {
+                if self.presence_watch.borrow().is_none()
+                    && self.comments_watch.borrow().is_none()
+                    && self.reactions_watch.borrow().is_none()
+                {
                     if let Some(rpc) = engine::get().current() {
                         self.watch_active(&rpc, id, self.epoch.get());
                     }
@@ -1523,15 +2002,18 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     let shares_shared = host.shared("multiplayer.shares", mp.shares_value());
     let presence_shared = host.shared("multiplayer.presence", mp.presence_value());
     let comments_shared = host.shared("multiplayer.comments", mp.comments_value());
+    let reactions_shared = host.shared("multiplayer.reactions", mp.reactions_value());
     mp.shares_shared.borrow_mut().push((window_id, shares_shared));
     mp.presence_shared.borrow_mut().push((window_id, presence_shared));
     mp.comments_shared.borrow_mut().push((window_id, comments_shared));
+    mp.reactions_shared.borrow_mut().push((window_id, reactions_shared));
 
     let cleanup = mp.clone();
     cx.on_closed(move || {
         cleanup.shares_shared.borrow_mut().retain(|(id, _)| *id != window_id);
         cleanup.presence_shared.borrow_mut().retain(|(id, _)| *id != window_id);
         cleanup.comments_shared.borrow_mut().retain(|(id, _)| *id != window_id);
+        cleanup.reactions_shared.borrow_mut().retain(|(id, _)| *id != window_id);
     });
 
     if !mp.installed.replace(true) {
@@ -1697,6 +2179,7 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         let body = str_field(&args, "body", "body");
         let reply_to = str_field(&args, "reply_to_message_id", "replyToMessageId");
         let mentions = string_list_field(&args, "mentions", "mentions");
+        let anchor = args.field("anchor").and_then(anchor_to_json);
         let req_epoch = m.epoch.get();
         let req_org = engine::get().active_org();
         async move {
@@ -1713,11 +2196,132 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
             if let Some(mentions) = mentions {
                 params.insert("mentions".into(), Json::Array(mentions.into_iter().map(Json::String).collect()));
             }
+            if let Some(anchor) = anchor {
+                params.insert("anchor".into(), anchor);
+            }
             let answer = engine::get().call("PostChatComment", Json::Object(params)).await;
             let current_org = engine::get().active_org();
             m.check_scope(req_epoch, &req_org, current_org.as_deref(), None)?;
             let answer = answer.map_err(|e| map_rpc_error(&e))?;
             m.apply_comment_answer(&answer, req_epoch, &req_org, current_org.as_deref(), false)
+        }
+    });
+
+    let m = mp.clone();
+    host.async_action("multiplayer.resolve_comment", move |args| {
+        let m = m.clone();
+        let allowed = crate::plugins::preview::refuse("multiplayer.resolve_comment");
+        let chat_id = str_field(&args, "chat_id", "chatId");
+        let comment_id = str_field(&args, "comment_id", "commentId");
+        let resolved = bool_field(&args, "resolved", "resolved");
+        let req_epoch = m.epoch.get();
+        let req_org = engine::get().active_org();
+        async move {
+            allowed?;
+            let (Some(chat_id), Some(comment_id), Some(resolved)) = (chat_id, comment_id, resolved) else {
+                return Err("invalid".to_string());
+            };
+            let answer = engine::get()
+                .call(
+                    "ResolveChatComment",
+                    json!({ "chatId": chat_id, "commentId": comment_id, "resolved": resolved }),
+                )
+                .await;
+            let current_org = engine::get().active_org();
+            m.check_scope(req_epoch, &req_org, current_org.as_deref(), None)?;
+            let answer = answer.map_err(|e| map_rpc_error(&e))?;
+            m.apply_comment_answer(&answer, req_epoch, &req_org, current_org.as_deref(), false)
+        }
+    });
+
+    let m = mp.clone();
+    host.async_action("multiplayer.link_comment_review", move |args| {
+        let m = m.clone();
+        let allowed = crate::plugins::preview::refuse("multiplayer.link_comment_review");
+        let chat_id = str_field(&args, "chat_id", "chatId");
+        let comment_id = str_field(&args, "comment_id", "commentId");
+        let request_message_id = str_field(&args, "request_message_id", "requestMessageId");
+        let result_message_id = str_field(&args, "result_message_id", "resultMessageId");
+        let req_epoch = m.epoch.get();
+        let req_org = engine::get().active_org();
+        async move {
+            allowed?;
+            let (Some(chat_id), Some(comment_id)) = (chat_id, comment_id) else {
+                return Err("invalid".to_string());
+            };
+            if request_message_id.is_none() && result_message_id.is_none() {
+                return Err("invalid".to_string());
+            }
+            let mut params = serde_json::Map::new();
+            params.insert("chatId".into(), Json::String(chat_id));
+            params.insert("commentId".into(), Json::String(comment_id));
+            if let Some(req_id) = request_message_id {
+                params.insert("requestMessageId".into(), Json::String(req_id));
+            }
+            if let Some(res_id) = result_message_id {
+                params.insert("resultMessageId".into(), Json::String(res_id));
+            }
+            let answer = engine::get()
+                .call("LinkChatCommentReview", Json::Object(params))
+                .await;
+            let current_org = engine::get().active_org();
+            m.check_scope(req_epoch, &req_org, current_org.as_deref(), None)?;
+            let answer = answer.map_err(|e| map_rpc_error(&e))?;
+            m.apply_comment_answer(&answer, req_epoch, &req_org, current_org.as_deref(), false)
+        }
+    });
+
+    let m = mp.clone();
+    host.async_action("multiplayer.add_reaction", move |args| {
+        let m = m.clone();
+        let allowed = crate::plugins::preview::refuse("multiplayer.add_reaction");
+        let chat_id = str_field(&args, "chat_id", "chatId");
+        let message_id = str_field(&args, "message_id", "messageId");
+        let emoji = str_field(&args, "emoji", "emoji");
+        let req_epoch = m.epoch.get();
+        let req_org = engine::get().active_org();
+        async move {
+            allowed?;
+            let (Some(chat_id), Some(message_id), Some(emoji)) = (chat_id, message_id, emoji) else {
+                return Err("invalid".to_string());
+            };
+            let answer = engine::get()
+                .call(
+                    "AddChatReaction",
+                    json!({ "chatId": chat_id, "messageId": message_id, "emoji": emoji }),
+                )
+                .await;
+            let current_org = engine::get().active_org();
+            m.check_scope(req_epoch, &req_org, current_org.as_deref(), None)?;
+            let answer = answer.map_err(|e| map_rpc_error(&e))?;
+            m.apply_reaction_answer(&answer, req_epoch, &req_org, current_org.as_deref())
+        }
+    });
+
+    let m = mp.clone();
+    host.async_action("multiplayer.remove_reaction", move |args| {
+        let m = m.clone();
+        let allowed = crate::plugins::preview::refuse("multiplayer.remove_reaction");
+        let chat_id = str_field(&args, "chat_id", "chatId");
+        let message_id = str_field(&args, "message_id", "messageId");
+        let emoji = str_field(&args, "emoji", "emoji");
+        let req_epoch = m.epoch.get();
+        let req_org = engine::get().active_org();
+        async move {
+            allowed?;
+            let (Some(chat_id), Some(message_id), Some(emoji)) = (chat_id, message_id, emoji) else {
+                return Err("invalid".to_string());
+            };
+            let answer = engine::get()
+                .call(
+                    "RemoveChatReaction",
+                    json!({ "chatId": chat_id, "messageId": message_id, "emoji": emoji }),
+                )
+                .await;
+            let current_org = engine::get().active_org();
+            m.check_scope(req_epoch, &req_org, current_org.as_deref(), None)?;
+            let answer = answer.map_err(|e| map_rpc_error(&e))?;
+            m.apply_reaction_answer(&answer, req_epoch, &req_org, current_org.as_deref())
         }
     });
 
@@ -2185,6 +2789,7 @@ mod tests {
             created_at: Json::String("2026-04-01T12:01:00Z".into()),
             edited_at: Json::Null,
             deleted_at: Json::Null,
+            ..Default::default()
         });
         mp.upsert_comment(ChatComment {
             seq: 1,
@@ -2198,6 +2803,7 @@ mod tests {
             created_at: Json::String("2026-04-01T12:00:00Z".into()),
             edited_at: Json::Null,
             deleted_at: Json::Null,
+            ..Default::default()
         });
         let comments = mp.comments.borrow();
         assert_eq!(comments.len(), 2);
@@ -2224,6 +2830,7 @@ mod tests {
             created_at: json!(1_760_000_000),
             edited_at: Json::Null,
             deleted_at: Json::Null,
+            ..Default::default()
         };
         mp.upsert_comment(base.clone());
         assert_eq!(*mp.comments_state.borrow(), "loading", "upsert_comment must preserve loading state");
@@ -2294,6 +2901,7 @@ mod tests {
             created_at: json!(1_760_000_030),
             edited_at: Json::Null,
             deleted_at: Json::Null,
+            ..Default::default()
         };
         mp.upsert_comment(local_new);
         mp.apply_comments_list("c_1", vec![deleted]);
@@ -2658,5 +3266,98 @@ return ui.row {{
         assert_eq!(map_fork_error("member_spend_cap_exceeded: over monthly cap"), "member_spend_cap_exceeded");
         assert_eq!(map_fork_error("org_cloud_disabled"), "org_cloud_disabled");
         assert_eq!(map_fork_error("membership_revoked"), "membership_revoked");
+    }
+
+    #[test]
+    fn m2_comment_anchors_review_and_reactions_round_trip() {
+        let code_anchor = anchor_to_json(&Value::record([
+            ("kind", Value::from("code")),
+            ("file_path", Value::from("src/auth.rs")),
+            ("start_line", Value::from(12.0)),
+            ("end_line", Value::from(18.0)),
+            ("revision", Value::from("rev-1")),
+            ("excerpt", Value::from("fn verify()")),
+        ]))
+        .expect("code anchor json");
+        assert_eq!(code_anchor["kind"], "code");
+        assert_eq!(code_anchor["filePath"], "src/auth.rs");
+        assert_eq!(code_anchor["startLine"], 12);
+        assert_eq!(code_anchor["endLine"], 18);
+
+        let comment = ChatComment {
+            seq: 4,
+            rev_seq: Some(6),
+            id: "cmt_4".into(),
+            chat_id: "c_1".into(),
+            author_user_id: "u_viewer".into(),
+            body: "Check null case".into(),
+            reply_to_message_id: None,
+            mentions: vec![],
+            created_at: json!(1_760_000_000),
+            edited_at: Json::Null,
+            deleted_at: Json::Null,
+            anchor: Some(code_anchor),
+            resolved_at: json!(1_760_000_050),
+            resolved_by_user_id: Some("u_owner".into()),
+            reviewed_request_message_id: Some("m_req".into()),
+            reviewed_result_message_id: Some("m_res".into()),
+            reviewed_by_user_id: Some("u_driver".into()),
+            reviewed_at: json!(1_760_000_020),
+        };
+        let cv = comment_value(&comment);
+        let av = cv.field("anchor").expect("anchor value");
+        assert_eq!(av.field("kind").map(text).as_deref(), Some("code"));
+        assert_eq!(av.field("file_path").map(text).as_deref(), Some("src/auth.rs"));
+        assert_eq!(cv.field("resolved_by_user_id").map(text).as_deref(), Some("u_owner"));
+        assert_eq!(cv.field("reviewed_request_message_id").map(text).as_deref(), Some("m_req"));
+        assert_eq!(cv.field("reviewed_result_message_id").map(text).as_deref(), Some("m_res"));
+
+        // Reactions frame + monotonic merge + org switch cleanup.
+        let mp = Rc::new(Multiplayer::default());
+        mp.reset_for_connection_with_org(Some("org_1".into()));
+        *mp.active_chat.borrow_mut() = Some("c_1".into());
+        mp.handle_reactions_frame(
+            "c_1",
+            &json!({
+                "state": "ready",
+                "orgId": "org_1",
+                "chatId": "c_1",
+                "reactions": [
+                    { "seq": 1, "revSeq": 1, "chatId": "c_1", "messageId": "m_1", "userId": "u_1", "emoji": "👍", "createdAt": 100 }
+                ]
+            }),
+            Some("org_1"),
+        );
+        assert_eq!(*mp.reactions_state.borrow(), "ready");
+        assert_eq!(mp.reactions.borrow().len(), 1);
+
+        // Remove at revSeq 2, then reject stale add at revSeq 1.
+        mp.upsert_reaction(ChatReaction {
+            seq: 1,
+            rev_seq: Some(2),
+            chat_id: "c_1".into(),
+            message_id: "m_1".into(),
+            user_id: "u_1".into(),
+            emoji: "👍".into(),
+            created_at: json!(100),
+            removed_at: json!(200),
+        });
+        assert!(mp.reactions.borrow()[0].is_removed());
+        mp.upsert_reaction(ChatReaction {
+            seq: 1,
+            rev_seq: Some(1),
+            chat_id: "c_1".into(),
+            message_id: "m_1".into(),
+            user_id: "u_1".into(),
+            emoji: "👍".into(),
+            created_at: json!(100),
+            removed_at: Json::Null,
+        });
+        assert!(mp.reactions.borrow()[0].is_removed());
+
+        // Sign out clears reactions cleanly.
+        mp.clear_for_sign_out();
+        assert!(mp.reactions.borrow().is_empty());
+        assert_eq!(*mp.reactions_state.borrow(), "idle");
     }
 }

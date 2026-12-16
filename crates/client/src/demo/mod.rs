@@ -1449,6 +1449,7 @@ impl DemoHost {
                 created_at: now - 90_000,
                 edited_at: None,
                 deleted_at: None,
+                ..Default::default()
             }],
         );
         dm.comments.insert(
@@ -1467,6 +1468,7 @@ impl DemoHost {
                     created_at: now - 150_000,
                     edited_at: None,
                     deleted_at: None,
+                    ..Default::default()
                 },
                 SessionComment {
                     seq: 3,
@@ -1480,6 +1482,7 @@ impl DemoHost {
                     created_at: now - 80_000,
                     edited_at: None,
                     deleted_at: None,
+                    ..Default::default()
                 },
             ],
         );
@@ -1519,6 +1522,7 @@ impl DemoHost {
             created_at: now_ms(),
             edited_at: None,
             deleted_at: None,
+            ..Default::default()
         };
         dm.comments
             .entry(chat_id.to_owned())
