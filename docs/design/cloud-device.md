@@ -872,7 +872,7 @@ refresh contract changes is caught within a day, before users' grants start fail
 - **Session machines** (`ZERON_CLOUD_*`, persisted to `cloud-session.json`): the device row
   carries `cloud-session`; at boot the engine clones the project into `ZERON_CLOUD_PATH` (with
   the GitHub grant's credential store; retried with backoff) and checks out
-  `zeron/cloud-{12 alphanumerics of the chat id}` — one branch per session, so neighbours on one
+  `cielon/cloud-{12 alphanumerics of the chat id}` — one branch per session, so neighbours on one
   repository never push the same branch. A run dispatched meanwhile starts its harness only
   once the checkout is ready. A wake or restart keeps the existing checkout. A Cloud machine
   writes no viewport rows (sidebar pins) and no legacy diff sidecar. Every boot also schedules
@@ -880,7 +880,7 @@ refresh contract changes is caught within a day, before users' grants start fail
   warning (provider auto-stop, crash) after accepting a send still finds the message in its
   chat's room.
 - **Setup steps, live**: the boot's steps ("Started a machine" / "Woke the machine", "Cloning
-  owner/repo" → "Cloned owner/repo", "Checking out zeron/cloud-…") open the first answer after
+  owner/repo" → "Cloned owner/repo", "Checking out cielon/cloud-…") open the first answer after
   it as tool chips (`ToolCall::Unknown` tagged `cloudSetup`; the start/wake chip says how long
   the message waited), each spinning until its step finishes, grouped as "Set up the Cloud
   machine" / "Woke the Cloud machine". Before the machine can write anything, the sender shows

@@ -1,5 +1,6 @@
 -- The session page's right panel: tabs, as Zeron's right panel has them (crates/ui/src/shell.rs `render_right_tab_strip`, surface_chrome.rs), each tab a file view
 
+local finish = require("@ds/decoration").glass
 local ds = require("@ds")
 local control = require("@ds/control")
 local token = require("@ds/token")
@@ -1436,6 +1437,8 @@ M.Panel = ui.component(function(props: Props): Node
 		overflow = "hidden",
 		rounded = "$zeron.inset.radius",
 		bg = "$zeron.inset.bg",
+		backdrop_blur = if finish then finish.blur else nil,
+		if finish then finish.rim() else nil,
 		border = CARD_EDGE,
 		border_color = "$zeron.inset.edge",
 		ui.column(inner),

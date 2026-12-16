@@ -11430,7 +11430,7 @@ mod m3_tests {
                 .chat
                 .branch
                 .as_deref()
-                .is_some_and(|b| b.starts_with("zeron/"))
+                .is_some_and(|b| b.starts_with("cielon/"))
         );
         let _ = std::fs::remove_dir_all(wt_cwd);
         let _ = std::process::Command::new("git")

@@ -1,5 +1,6 @@
 -- The window's one composer, wired: it travels between a new chat (lifted to a little over the page's middle, opened out, its menus below) and a session (docked a
 
+local finish = require("@ds/decoration").glass
 local ds = require("@ds")
 local multiplayer = require("@account/multiplayer")
 local MentionAccess = require("@app/screens/chat/mention_access")
@@ -123,6 +124,9 @@ local function Composer(): Node
 	local function shown_new(): boolean
 		return form_new:get()
 	end
+	local decoration = if finish then finish.composer(shown_new, function(): boolean
+		return route.needs_project:get()
+	end) else nil
 	local function open(): store.Session?
 		local s = store.session:get()
 		local id = session_id:get()
@@ -1246,7 +1250,7 @@ local function Composer(): Node
 				return { tokens = s.context_tokens, window = s.context_window }
 			end,
 			over_art = function(): boolean
-				return shown_new() and art.showing:get()
+				return shown_new() and ((finish ~= nil and finish.enabled()) or art.showing:get())
 			end,
 			project = project,
 			projects = where.projects,
@@ -1639,6 +1643,8 @@ local function Composer(): Node
 			ui.div {
 				id = "chat-composer",
 				hook = "chat.composer",
+				on_pointer_move = if decoration then decoration.move else nil,
+				if decoration then decoration.frame else nil,
 				provide = { session = session_id },
 				w_full = true,
 				pointer_events = "auto",
@@ -1654,7 +1660,10 @@ local function Composer(): Node
 				drop_when = composer_zone.drop_when,
 				on_drag_over = composer_zone.on_drag_over,
 				on_drag_leave = composer_zone.on_drag_leave,
-				on_hover = composer_zone.on_hover,
+				on_hover = if decoration then function(inside: boolean)
+					decoration.hover(inside)
+					composer_zone.on_hover(inside)
+				end else composer_zone.on_hover,
 				on_drop = composer_zone.on_drop,
 				ui.show(function(): boolean
 					return not route.needs_project:get() and route.current:get().name ~= "plugin"

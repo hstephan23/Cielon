@@ -1322,6 +1322,56 @@
         "terms": "玻璃 半透明 不透明 透明 模糊 材质 glass translucent opaque transparency blur vibrancy material",
         "description": "透过窗口显示桌面。关闭时窗口不透明。"
       },
+      "liquid": {
+        "title": "Cielon Liquid",
+        "reset": "恢复默认设置",
+        "crystal": "水晶",
+        "frosted": "磨砂",
+        "smoked": "烟熏",
+        "solid": "不透明",
+        "custom": "自定义",
+        "preset": {
+          "label": "玻璃预设",
+          "description": "选择一种预设，然后分别调整各区域。",
+          "terms": "水晶 磨砂 烟熏 不透明 玻璃 透明度"
+        },
+        "sidebar": {
+          "label": "侧边栏",
+          "description": "聊天列表的背景不透明度。",
+          "terms": "侧边栏 透明度"
+        },
+        "chat": {
+          "label": "对话",
+          "description": "消息和面板的背景不透明度。",
+          "terms": "对话 面板 透明度"
+        },
+        "input": {
+          "label": "消息框",
+          "description": "草稿的背景不透明度。",
+          "terms": "消息框 输入框 透明度"
+        },
+        "adaptive": {
+          "label": "自适应对比度",
+          "description": "必要时自动提高不透明度以便阅读，滑块值保持不变。",
+          "terms": "自适应 对比度 可读性"
+        },
+        "glass_only": {
+          "label": "仅玻璃效果",
+          "description": "透过玻璃显示桌面，隐藏天空、壁纸和调暗图层。",
+          "terms": "桌面 透明 背景 天空 壁纸 调暗"
+        },
+        "desktop": {
+          "label": "桌面混合度",
+          "description": "淡化天空，让桌面更清晰。",
+          "terms": "天空 壁纸 透明度 不透明度 毛玻璃"
+        },
+        "dim": {
+          "label": "背景调暗",
+          "description": "调暗背景，保持文字清晰。",
+          "terms": "色调 亮度 暗度 玻璃"
+        },
+        "wallpaper_hint": "关闭“仅玻璃效果”即可显示壁纸。"
+      },
       "font_default": "默认（{name}）",
       "font_search": "搜索字体",
       "font_none": "没有匹配的字体。",
@@ -4352,6 +4402,9 @@
     "init": {
       "waiting": "{name}正在等待你的授权",
       "review": "查看",
+      "liquid_recovery": "你的本地玻璃模板可能需要更新",
+      "liquid_recovery_body": "切换到内置的 Cielon Liquid 即可使用最新的消息框。你的本地模板和自定义内容将会保留。",
+      "liquid_switch": "使用内置 Liquid",
       "template_waiting_body": "来自其他人的模板。",
       "failed": "{name}已停止运行",
       "failed_body": "在插件更新或修复前，Cielon 会在不使用它的情况下继续运行。",

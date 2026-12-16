@@ -16,6 +16,10 @@ stub_plugins.check_updates = function(): any
 	return nil
 end
 local stub_templates = templates :: any
+stub_templates.use = function(id: string)
+	called(`use:{id}`)
+	templates.now:set({ state = "ready", active = id, list = {} })
+end
 stub_templates.review = function(name: string)
 	called(`template:{name}`)
 end
@@ -89,6 +93,9 @@ command("waiting.loading", function()
 	plugins.now:set({ state = "loading", list = {} })
 end)
 
+command("waiting.recover", function()
+	templates.now:set({ state = "ready", active = "cielon-liquid", liquid_recovery = "cielon-liquid-2", list = {} })
+end)
 command("waiting.template", function()
 	pending { { pending = "dusk-1", name = "Dusk" } }
 end)

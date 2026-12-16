@@ -1,0 +1,111 @@
+diff --git a/screens/chat/composer.luau b/screens/chat/composer.luau
+--- a/screens/chat/composer.luau
++++ b/screens/chat/composer.luau
+@@ -4,4 +4,5 @@ local ds = require("@ds")
+ local multiplayer = require("@account/multiplayer")
+ local MentionAccess = require("@app/screens/chat/mention_access")
++local Comments = require("@app/screens/chat/thread_comments")
+ local TeamNotes = require("@app/screens/panel/team_notes")
+ local Draft = require("@ds/draft_text")
+@@ -108,4 +109,7 @@ local function Composer(): Node
+ 		return if now.name == "session" then now.session else nil
+ 	end)
++	local function viewer(): boolean
++		return Comments.viewer(session_id:get(), store.session:get())
++	end
+ 	local function new_chat(): boolean
+ 		return session_id:get() == nil
+@@ -812,4 +816,11 @@ local function Composer(): Node
+ 			return
+ 		end
++		local running_mode = prefs.send_while_running:peek()
++		if sid and running:peek() and running_mode == "wait" then
++			local preview_info = Completions.analyze_mentions(shared.text:peek(), shared.atoms:peek())
++			if not preview_info.human_only then
++				return
++			end
++		end
+ 		local intent = access_plan:peek()
+ 		local typed, carried, raw_draft, raw_atoms = shared.take()
+@@ -871,6 +882,26 @@ local function Composer(): Node
+ 			end
+ 			if not mention_info.human_only and running:peek() then
+-				deliver(nil)
+-				return
++				if running_mode == "wait" then
++					return
++				end
++				req.running_mode = running_mode
++				if running_mode ~= "steer" then
++					deliver(nil)
++					return
++				end
++				local s = open()
++				local can_direct_steer = s ~= nil
++					and s.steers == true
++					and #attachments == 0
++					and #(req.appshots or {}) == 0
++					and req.harness == nil
++					and req.model == nil
++					and req.effort == nil
++					and req.fast == nil
++					and req.options == nil
++				if not can_direct_steer then
++					deliver(nil)
++					return
++				end
+ 			end
+ 			local mid = store.new_id()
+@@ -1280,4 +1311,21 @@ local function Composer(): Node
+ 				return prefs.send_with:get()
+ 			end,
++			send_while_running = function(): string
++				return prefs.send_while_running:get()
++			end,
++			allow_running_send = function(): boolean
++				if editing:get() ~= nil then
++					return true
++				end
++				local raw = shared.text:get()
++				if completions.command_of(raw) ~= nil then
++					return true
++				end
++				local atoms = shared.atoms:get()
++				if #atoms > 0 and Completions.analyze_mentions(raw, atoms).human_only then
++					return true
++				end
++				return false
++			end,
+ 			on_escape = store.escape,
+ 			queue = shown_queue,
+@@ -1572,5 +1620,7 @@ local function Composer(): Node
+ 				return if new_chat() then nil else FOOT
+ 			end,
+-			px = require("@app/screens/chat/dock").SIDES,
++			px = function(): any
++				return Dock.sides(viewer(), true)
++			end,
+ 			justify = "center",
+ 			id = "chat-composer-dock",
+@@ -1595,5 +1645,5 @@ local function Composer(): Node
+ 				max_w = ui.spring(
+ 					ui.computed(function(): number
+-						return prefs.conversation_width:get()
++						return Dock.measure(viewer())
+ 					end),
+ 					DOCK
+@@ -1611,5 +1661,5 @@ local function Composer(): Node
+ 				end, TeamNotes.with_viewer_input(function(): string?
+ 					return session_id:get()
+-				end, store.session, store.messages, composer(), function(size)
++				end, viewer, store.messages, composer(), function(size)
+ 					if size.h > 0 then
+ 						shared.dock_h:set(size.h)
+diff --git a/.base.json b/.base.json
+--- a/.base.json
++++ b/.base.json
+@@ -1181,3 +1181,3 @@
+   "screens/chat/completions.luau": "ad6a0db4419c53d0",
+-  "screens/chat/composer.luau": "1ab9993f07b1ea18",
++  "screens/chat/composer.luau": "7ee75c7cc828b862",
+   "screens/chat/composer_place.luau": "a0884f7de664ff88",

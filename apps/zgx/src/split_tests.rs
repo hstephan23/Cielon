@@ -450,6 +450,64 @@ fn zeron_v2_is_installed_as_zeron_s_and_runs_one_page() {
     assert!(near(app.bounds("shell-page").y, 42.));
 }
 
+#[test]
+fn cielon_liquid_preserves_local_templates_and_restores_the_optional_sky() {
+    let root = scratch("liquid-install");
+    let t = root.join("templates");
+    live::put(&t.join("cielon-liquid/zeron-template.json"), br#"{"name":"My local glass"}"#).unwrap();
+    live::sync_zeron(&ui(), &t).unwrap();
+    let id = "cielon-liquid-2";
+    assert_eq!(live::chosen(&t), live::BUILTIN);
+    assert_eq!(official::verified(&t.join(id)), official::find("cielon-liquid"));
+    assert_eq!(std::fs::read(t.join("cielon-liquid/zeron-template.json")).unwrap(), br#"{"name":"My local glass"}"#);
+    let live = compose(&t, id);
+    let art = std::fs::read(live.join("assets/art/glass-sky.webp")).unwrap();
+    assert!(image::load_from_memory(&art).is_ok());
+    let mut app = mount_at(&live.join("shell_fixture.luau"), &root.join("state"));
+    assert!(app.host.run_command("shell.new_chat"));
+    assert!(app.host.run_command("fixture.wallpaper"));
+    app.frames(40);
+    assert!(app.find("#liquid-composer").is_some());
+    assert!(app.find("#liquid-sky").is_none());
+    assert!(app.find("#wallpaper-layer").is_none());
+
+    app.host.set_state("liquid_glass_only", false.into()).unwrap();
+    app.frames(40);
+    assert!(app.find("#liquid-art").is_some() && app.find("#liquid-dim").is_some());
+    assert!(app.find("#wallpaper-layer").is_some());
+    app.host.set_state("liquid_glass_only", true.into()).unwrap();
+    app.frames(40);
+    assert!(app.find("#liquid-sky").is_none() && app.find("#wallpaper-layer").is_none());
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
+#[test]
+fn cielon_liquid_hover_does_not_repaint_the_window() {
+    let root = scratch("liquid-damage");
+    let t = root.join("templates");
+    live::sync_zeron(&ui(), &t).unwrap();
+    let live = compose(&t, "cielon-liquid");
+    let mut app = mount_at(&live.join("shell_fixture.luau"), &root.join("state"));
+    assert!(app.host.run_command("shell.session_1"));
+    app.frames(60);
+    let (x, y) = middle(app.bounds("#liquid-composer"));
+    pointer(&mut app, InputEvent::PointerMove { x, y });
+    app.frames(40);
+    app.ui.scene.borrow_mut().flush();
+    // A full-height backdrop reader expands even a caret repaint to its entire pane.
+    for (rect, _) in app.ui.scene.borrow().backdrop_filters() {
+        assert!(rect.height < H * 0.8, "redundant blur over desktop glass: {rect:?}");
+    }
+    for step in 1..=6 {
+        app.ui.dispatch_with_modifiers(InputEvent::PointerMove { x: x + 15. * step as f32, y }, Modifiers::default());
+        app.frame();
+        let report = app.ui.scene.borrow_mut().flush();
+        let area: f32 = report.damage.iter().map(|r| r.width * r.height).sum();
+        assert!(area < W * H * 0.5, "composer hover repainted {area} square points");
+    }
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
 fn in_front(app: &mut TestApp, over: &str, under: &str, (x, y): (f32, f32)) -> Result<(), String> {
     let a = app.target(over)?;
     let b = app.target(under)?;

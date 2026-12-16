@@ -13,6 +13,16 @@ end)
 toast.action("templates.review", function(name: string)
 	templates.review(name)
 end)
+toast.action("templates.use_liquid", function(id: string)
+	-- A notice may have been clicked while the template list was refreshing.
+	if templates.now:peek().liquid_recovery ~= id then return end
+	local switched = templates.use(id)
+	if switched then
+		switched:after(function() end, function()
+			toast.show { title = ui.t("templates.page.couldnt_use", { name = "Cielon Liquid" }), tone = "warning" }
+		end)
+	end
+end)
 toast.action("mcp.review", function(_id: string)
 	require("@app/screens/shell/route").settings("mcp")
 end)
@@ -23,6 +33,7 @@ type Kind = {
 	ready: () -> boolean,
 	waiting: () -> { any },
 	review: string,
+	label: Message?,
 	body: Message?,
 	title: ((it: any) -> Message)?,
 }
@@ -44,6 +55,24 @@ local KINDS: { Kind } = {
 			return out
 		end,
 		review = "plugins.review",
+	},
+	{
+		group = "template-recovery",
+		prefix = "recover:",
+		ready = function(): boolean
+			return templates.now:get().state == "ready"
+		end,
+		waiting = function(): { any }
+			local now = templates.now:get()
+			if not now.liquid_recovery or not now.active then return {} end
+			return { { key = `recover:{now.active}:{now.liquid_recovery}`, value = now.liquid_recovery } }
+		end,
+		title = function(_it: any): Message
+			return ui.t("plugins.init.liquid_recovery")
+		end,
+		body = ui.t("plugins.init.liquid_recovery_body"),
+		label = ui.t("plugins.init.liquid_switch"),
+		review = "templates.use_liquid",
 	},
 	{
 		group = "templates-waiting",
@@ -100,7 +129,7 @@ local function notices(kind: Kind, left: { any }): { toast.Toast }
 			body = kind.body,
 			tone = "info",
 			duration = 0,
-			action = { label = ui.t("plugins.init.review"), run = kind.review, value = it.value, keep = true },
+			action = { label = kind.label or ui.t("plugins.init.review"), run = kind.review, value = it.value, keep = true },
 		})
 	end
 	return out

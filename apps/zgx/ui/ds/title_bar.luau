@@ -1,3 +1,4 @@
+local finish = require("@self/decoration").glass
 local Icon = require("@self/icon")
 local SidebarIcon = require("@self/sidebar_icon")
 local island = require("@self/island")
@@ -360,10 +361,12 @@ local TitleBar = ui.component(function(props: Props): Node
 			opacity = ui.tween(on_art, { duration = 220, ease = "out(3)" }),
 		}
 		island.glass(actions_island)
-		actions_island.rounded_tl = hung
-		actions_island.rounded_tr = hung
-		actions_island.rounded_br = hung
-		actions_island.rounded_bl = "$zeron.island.radius"
+		if not finish or not on_macos() then
+			actions_island.rounded_tl = hung
+			actions_island.rounded_tr = hung
+			actions_island.rounded_br = hung
+			actions_island.rounded_bl = "$zeron.island.radius"
+		end
 		table.insert(bar, ui.div(actions_island))
 		table.insert(
 			bar,

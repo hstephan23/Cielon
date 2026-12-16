@@ -20,8 +20,14 @@ pub struct Official {
     pub description: &'static str,
 }
 
-pub const OFFICIAL: &[Official] =
-    &[Official { id: "zeron-v2", name: "Cielon v2", description: "The single-page layout from before Cielon v3." }];
+pub const OFFICIAL: &[Official] = &[
+    Official { id: "zeron-v2", name: "Cielon v2", description: "The single-page layout from before Cielon v3." },
+    Official {
+        id: "cielon-liquid",
+        name: "Cielon Liquid",
+        description: "Frosted glass over your desktop. Turn off Glass only in Appearance to bring back the twilight sky.",
+    },
+];
 
 pub const DEFAULT_NAME: &str = "Cielon v3";
 pub const DEFAULT_DESCRIPTION: &str = "The default interface. Chats can sit side by side.";
@@ -217,6 +223,29 @@ pub fn verified(dir: &Path) -> Option<Official> {
     found
 }
 
+// Local copies predate the bundled template. An upgrade can change the composer
+// contract without changing the workspace version. Never replace the local files
+// or infer the official destination from a name (it may have a numbered suffix).
+pub fn liquid_recovery<'a>(root: &Path, installed: &'a [live::Installed], active: &str, failed: bool) -> Option<&'a str> {
+    let current = installed.iter().find(|t| t.id == active && t.official.is_none() && t.id != live::BUILTIN)?;
+    let dir = root.join(&current.id);
+    if !dir.join("ds/liquid.luau").is_file() && !dir.join("screens/chat/sky.luau").is_file() {
+        return None;
+    }
+    if !failed && !current.out_of_date {
+        let base = read_json(&dir.join(BASE));
+        let now = read_json(&root.join(live::ZERON).join(".hashes.json"));
+        let stale = ["screens/chat/composer.luau", "ds/decoration.luau"].iter().any(|&rel| {
+            dir.join(rel).is_file() && now[rel].is_string() && base[rel].is_string() && now[rel] != base[rel]
+        });
+        if !stale {
+            return None;
+        }
+    }
+    let liquid = find("cielon-liquid")?;
+    installed.iter().find(|t| t.official == Some(liquid)).map(|t| t.id.as_str())
+}
+
 pub fn order(id: &str, official: Option<Official>) -> usize {
     match official {
         _ if id == live::BUILTIN => 0,
@@ -252,20 +281,19 @@ mod tests {
         live::files(&source(&ui(), &V2), |_| true).into_keys().collect()
     }
 
-    #[test]
-    fn zeron_v2_is_in_step_with_the_default() {
-        let src = source(&ui(), &V2);
+    fn check_base(template: &Official, bless: &str) {
+        let src = source(&ui(), template);
         let base_path = src.join(BASE);
         let base: BTreeMap<String, String> = serde_json::from_slice(&std::fs::read(&base_path).unwrap_or_default()).unwrap_or_default();
-        let now: BTreeMap<String, String> = overlay()
-            .into_iter()
+        let now: BTreeMap<String, String> = live::files(&src, |_| true)
+            .into_keys()
             .map(|rel| {
                 let bytes = std::fs::read(ui().join(&rel)).unwrap_or_default();
                 let text = String::from_utf8_lossy(&bytes).replace("\r\n", "\n");
                 (rel, live::hash(text.as_bytes()))
             })
             .collect();
-        if std::env::var_os("ZERON_V2_BLESS").is_some() {
+        if std::env::var_os(bless).is_some() {
             let mut json = serde_json::to_vec_pretty(&now).unwrap();
             json.push(b'\n');
             std::fs::write(&base_path, json).unwrap();
@@ -275,10 +303,57 @@ mod tests {
         let gone: Vec<&String> = base.keys().filter(|rel| !now.contains_key(*rel)).collect();
         assert!(
             moved.is_empty() && gone.is_empty(),
-            "The default's {moved:?} changed since Zeron v2 was last brought in step with it (and {gone:?} left v2). \
-             v2 keeps its own copy of each (ui/templates/zeron-v2/). Bring your change over to v2's copy if it \
-             applies to the single-page layout, then record it: ZERON_V2_BLESS=1 cargo test --bin zeron-zgx zeron_v2_is_in_step"
+            "The default changed under {} in {moved:?} and the overlay dropped {gone:?}. \
+             Port any relevant changes to ui/templates/{}/, then run {bless}=1 cargo test --bin zeron-zgx is_in_step",
+            template.name, template.id,
         );
+    }
+
+    #[test]
+    fn liquid_recovery_only_offers_a_verified_copy_and_preserves_local_files() {
+        let t = dir("liquid-recovery");
+        let id = "cielon-liquid";
+        write(&t, "cielon-liquid/zeron-template.json", r#"{"name":"Personal glass"}"#);
+        write(&t, "cielon-liquid/ds/liquid.luau", "-- custom");
+        write(&t, "cielon-liquid/screens/chat/composer.luau", "-- keep me");
+        write(&t, "cielon-liquid/.base.json", r#"{"screens/chat/composer.luau":"old"}"#);
+        write(&t, ".zeron/.hashes.json", r#"{"screens/chat/composer.luau":"new"}"#);
+        let mut list = vec![live::Installed { id: id.into(), ..Default::default() }];
+        assert_eq!(liquid_recovery(&t, &list, id, true), None);
+        let target = install_one(&ui(), &t, &find(id).unwrap()).unwrap();
+        let path = t.join(&target);
+        assert_eq!(target, "cielon-liquid-2");
+        list.push(live::Installed { id: target.clone(), official: verified_at(&ui(), &path), ..Default::default() });
+        assert_eq!(liquid_recovery(&t, &list, id, false), Some(target.as_str()));
+        assert_eq!(liquid_recovery(&t, &list, &target, true), None);
+        write(&t, "cielon-liquid/.base.json", r#"{"screens/chat/composer.luau":"new"}"#);
+        assert_eq!(liquid_recovery(&t, &list, id, false), None);
+        assert_eq!(liquid_recovery(&t, &list, id, true), Some(target.as_str()));
+        list[0].out_of_date = true;
+        assert_eq!(liquid_recovery(&t, &list, id, false), Some(target.as_str()));
+        std::fs::remove_file(t.join("cielon-liquid/ds/liquid.luau")).unwrap();
+        assert_eq!(liquid_recovery(&t, &list, id, true), None);
+        write(&t, "cielon-liquid/screens/chat/sky.luau", "-- local Glass");
+        assert_eq!(liquid_recovery(&t, &list, id, false), Some(target.as_str()));
+        assert_eq!(std::fs::read_to_string(t.join("cielon-liquid/screens/chat/composer.luau")).unwrap(), "-- keep me");
+    }
+
+    #[test]
+    fn liquid_inherits_the_composer_sidebar_and_shell() {
+        let dir = source(&ui(), &find("cielon-liquid").unwrap());
+        for rel in ["screens/chat/composer.luau", "ds/sidebar.luau", "screens/shell/page.luau", "screens/settings/appearance.luau"] {
+            assert!(!dir.join(rel).exists(), "Liquid must inherit {rel}");
+        }
+    }
+
+    #[test]
+    fn zeron_v2_is_in_step_with_the_default() {
+        check_base(&V2, "ZERON_V2_BLESS");
+    }
+
+    #[test]
+    fn cielon_liquid_is_in_step_with_the_default() {
+        check_base(&find("cielon-liquid").unwrap(), "CIELON_LIQUID_BLESS");
     }
 
     #[test]
@@ -316,7 +391,7 @@ mod tests {
         write(&t, "zeron-v2/zeron-template.json", r#"{"name":"My v2","author":"you"}"#);
         write(&t, "zeron-v2/screens/shell/page.luau", "-- mine");
         let ids = install(&ui(), &t);
-        assert_eq!(ids, ["zeron-v2-2"]);
+        assert_eq!(ids, ["zeron-v2-2", "cielon-liquid"]);
         assert_eq!(std::fs::read_to_string(t.join("zeron-v2/screens/shell/page.luau")).unwrap(), "-- mine", "yours, untouched");
         assert!(verified_at(&ui(), &t.join("zeron-v2")).is_none());
         let at = t.join("zeron-v2-2");
@@ -351,7 +426,7 @@ mod tests {
         assert!(!missing(&ui(), &gone));
         std::fs::remove_dir_all(gone.join("zeron-v2")).unwrap();
         assert!(missing(&ui(), &gone));
-        assert_eq!(install(&ui(), &t), ["zeron-v2-3"]);
+        assert_eq!(install(&ui(), &t), ["zeron-v2-3", "cielon-liquid"]);
         assert_eq!(std::fs::read_to_string(at.join("screens/extra.luau")).unwrap(), "-- an agent's");
     }
 
@@ -384,7 +459,8 @@ mod tests {
         std::fs::remove_file(t.join("zeron-v2/.imported.json")).unwrap();
         write(&t, ".zeron/zeron-template.json", r#"{"name":"Zeron v3","author":"Zeron"}"#);
         let listed = live::installed(&t);
-        assert_eq!(listed.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), [live::BUILTIN, "zeron-v2", "my-v2"], "the default, Zeron's, then the rest");
+        let ids: Vec<_> = listed.iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(ids, [live::BUILTIN, "zeron-v2", "cielon-liquid", "my-v2"], "the default, Zeron's, then the rest");
         assert_eq!(listed[1].official, Some(V2));
     }
 }

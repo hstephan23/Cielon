@@ -1,3 +1,4 @@
+local finish = require("@self/decoration").glass
 local motion = require("@self/motion")
 
 local function id_of(key: string, what: string): string
@@ -108,7 +109,11 @@ function M.Highlight(props: HighlightProps): Node
 			id = id_of(props.key, "chosen"),
 			h = props.h,
 			rounded = props.rounded,
-			bg = "$zeron.selected.flat.bg",
+			bg = function(): string
+				if props.key == "session_tab" and finish and finish.clear() then return "$zeron.island.tint" end
+				return "$zeron.selected.flat.bg"
+			end,
+			inset_shadow = if finish then "$zeron.selected.highlight" else nil,
 			pointer_events = "none",
 			x = motion.spring(ui.computed(function(): number
 				return left_in(props.order(), props.width, chosen())

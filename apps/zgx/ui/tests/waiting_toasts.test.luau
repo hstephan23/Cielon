@@ -42,6 +42,17 @@ local function press(app: any, target: string)
 	expect(app:error()).to_be_nil()
 end
 
+test("waiting: Liquid recovery waits for a click and selects the numbered built-in", function()
+	local app = open()
+	run(app, "waiting.recover")
+	local button = 'role:status >> role:button "Use built-in Liquid"'
+	expect(app:has(button)).to_be(true)
+	expect(calls(app)).to_be("")
+	press(app, button)
+	expect(calls(app)).to_be("use:cielon-liquid-2")
+	expect(app:has(button)).to_be(false)
+end)
+
 test("waiting: each waiting plugin's notice has a Review that opens that plugin's window", function()
 	local app = open()
 	expect(app:count(REVIEW)).to_be(0)

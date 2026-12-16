@@ -118,7 +118,7 @@ ui/
   consent.luau       isolated plugin permission consent window
   template_consent.luau  isolated consent window for keeping/installing templates
   locales/           ICU MessageFormat catalogs (en.json, zh-Hans.json)
-  templates/         built-in template overlays (zeron-v2/)
+  templates/         built-in template overlays (zeron-v2/ and cielon-liquid/)
   ds/                the design system: the only place values live
     init.luau        what screens import: Text, Button, Surface, Mark, Steps, setup…
     tokens.luau      app tokens (zeron.*), declared in standard tokens; loads themes
@@ -324,8 +324,12 @@ it opened on. From a fullscreen app it is covered and waits; zgx's
 - Allowing happens in a window of its own with no plugins (`ui/consent.luau`).
 
 **Templates are whole interfaces**, like WordPress themes. Each is a folder, `<data>/templates/<id>/`, holding `zeron-template.json` and any part of Cielon's UI (`app.luau`, `screens/`, `ds/`, `assets/`…). A file it leaves out is Cielon's own.
-- One template is in use at a time. The default, "Cielon v3" (id `zeron`), is always there. "Cielon v2" (id `zeron-v2`), the single-page layout from before v3, is Cielon's too: its files are `ui/templates/zeron-v2/`, installed into `<data>/templates/zeron-v2/` and kept current with each version, built in and trusted only while exactly as this build wrote it (`src/plugins/official.rs`). A test fails when a default file v2 replaces changes, until v2's copy is brought in step (`zeron_v2_is_in_step_with_the_default`).
-- Settings → Templates lists them as Plugins lists plugins: Installed (the default and Cielon v2, built in, first) and Yours, a row each with Use and a ⋯ menu (its folder, Duplicate, Delete), and New template (a copy of Cielon's own).
+- Settings → Templates lets you switch between Cielon v3 (the default), Cielon v2 (the classic single-page layout), Cielon Liquid (glass over the desktop), and your own templates.
+- The desktop build bundles `ui/templates/`. On startup, `src/plugins/official.rs` installs each overlay under `<data>/templates/` and verifies the installed contents against the build. If a local template already owns an id, the bundled copy gets a numbered suffix.
+- Cielon Liquid inherits the composer, sidebar, panels and shell. Its overlay supplies `ds/decoration.luau` for glass styling, `ds/liquid.luau` for rendering and preferences, `screens/settings/template_appearance.luau` for controls, and the sky image. Keep chat behavior in the shared code. The host blurs the desktop, so glass-only mode needs no pane-wide backdrop filter.
+- When an active local Glass or Liquid template has a stale composer or decoration, an older app version, or a runtime error, Cielon offers to switch to the verified built-in Liquid. It preserves the custom folder. A preview still uses the normal Keep and Revert flow.
+- To repair an older custom copy of Glass 1.0 or Liquid 1.1 in place, use the [composer patch](docs/cielon-composer.patch) for composer baseline `1ab9993f07b1ea18`. Back up the folder and run `git apply --check /path/to/cielon-composer.patch` inside it. If that succeeds, run `git apply /path/to/cielon-composer.patch` there and check `template_status`. The patch only updates the viewer and message controls and their baseline.
+- From `apps/zgx`, run `bash scripts/test-liquid.sh /path/to/zgx` for the pull request UI checks. Run `cargo test --locked --bin zeron-zgx liquid` for installation, recovery, baseline and repaint tests. Review changes to each overridden file before recording a new baseline with `CIELON_LIQUID_BLESS=1 cargo test --bin zeron-zgx cielon_liquid_is_in_step` or `ZERON_V2_BLESS=1 cargo test --bin zeron-zgx zeron_v2_is_in_step`.
 - One is out of date when it was made for another version of Cielon: its manifest's `zeron_version` against this build's (the root workspace's version, which `build.rs` hands zgx as `ZERON_VERSION`). A save to Cielon's own while developing never makes one out of date; `template_status` still names the files whose Cielon original changed.
 - Agents make and change them through Cielon's MCP server: `list_templates`, `create_template`, `use_template`, `template_status`, `delete_template` and `describe_app`.
 

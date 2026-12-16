@@ -932,7 +932,7 @@ async fn titling_e2e_names_chat_and_renames_worktree_branch() {
     })
     .await;
     assert_eq!(chat.title.as_deref(), Some("Fix Login Flow"));
-    assert_eq!(chat.branch.as_deref(), Some("zeron/fix-login-flow"));
+    assert_eq!(chat.branch.as_deref(), Some("cielon/fix-login-flow"));
     let head = tokio::process::Command::new("git")
         .args(["branch", "--show-current"])
         .current_dir(&worktree.path)
@@ -941,7 +941,7 @@ async fn titling_e2e_names_chat_and_renames_worktree_branch() {
         .expect("git");
     assert_eq!(
         String::from_utf8_lossy(&head.stdout).trim(),
-        "zeron/fix-login-flow"
+        "cielon/fix-login-flow"
     );
 
     core.workspace
@@ -996,7 +996,7 @@ async fn rename_worktree_branch_guards_and_collisions() {
     let wt_path = Path::new(&wt.path);
 
     let unchanged = repos
-        .rename_worktree_branch(wt_path, "zeron/not-this-one", "Some Title")
+        .rename_worktree_branch(wt_path, "cielon/not-this-one", "Some Title")
         .await
         .expect("guarded");
     assert_eq!(unchanged, wt.branch);
@@ -1005,13 +1005,13 @@ async fn rename_worktree_branch_guards_and_collisions() {
         .rename_worktree_branch(wt_path, &wt.branch, "Add Dark Mode!")
         .await
         .expect("renamed");
-    assert_eq!(renamed, "zeron/add-dark-mode");
+    assert_eq!(renamed, "cielon/add-dark-mode");
 
     let again = repos
-        .rename_worktree_branch(wt_path, "zeron/add-dark-mode", "Different Title")
+        .rename_worktree_branch(wt_path, "cielon/add-dark-mode", "Different Title")
         .await
         .expect("second rename");
-    assert_eq!(again, "zeron/add-dark-mode");
+    assert_eq!(again, "cielon/add-dark-mode");
 
     let wt2 = repos
         .create_worktree(&repo_dir, "main")
@@ -1022,19 +1022,38 @@ async fn rename_worktree_branch_guards_and_collisions() {
         .await
         .expect("suffixed rename");
     assert!(
-        renamed2.starts_with("zeron/add-dark-mode-")
-            && renamed2.len() == "zeron/add-dark-mode-".len() + 6,
+        renamed2.starts_with("cielon/add-dark-mode-")
+            && renamed2.len() == "cielon/add-dark-mode-".len() + 6,
         "suffixed: {renamed2}"
     );
 
+    let legacy_wt = tmp.path().join("worktrees").join("repo").join("legacy-folder");
+    git(
+        &repo_dir,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "zeron/legacy-folder",
+            &legacy_wt.to_string_lossy(),
+            "main",
+        ],
+    )
+    .await;
+    let legacy_renamed = repos
+        .rename_worktree_branch(&legacy_wt, "zeron/legacy-folder", "Legacy Rename")
+        .await
+        .expect("legacy rename");
+    assert_eq!(legacy_renamed, "cielon/legacy-rename");
+
     assert_eq!(
         worktree_branch_from_title("  Fix `Login` Flow!  "),
-        "zeron/fix-login-flow"
+        "cielon/fix-login-flow"
     );
-    assert_eq!(worktree_branch_from_title("***"), "zeron/update");
+    assert_eq!(worktree_branch_from_title("***"), "cielon/update");
     assert_eq!(
         worktree_branch_from_title("Cafe's Dark Mode"),
-        "zeron/cafes-dark-mode"
+        "cielon/cafes-dark-mode"
     );
 }
 

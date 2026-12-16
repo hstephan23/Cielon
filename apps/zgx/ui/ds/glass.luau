@@ -1,3 +1,4 @@
+local finish = require("@self/decoration").glass
 local material = require("@self/material")
 
 export type Kind = "menu" | "island"
@@ -9,6 +10,9 @@ end
 local M = {}
 
 function M.style(props: { [any]: any }, kind: Kind?): { [any]: any }
+	if finish then
+		props.inset_shadow = "$zeron.highlight"
+	end
 	if kind == "island" then
 		props.rounded = props.rounded or "$zeron.island.radius"
 		props.bg = function()

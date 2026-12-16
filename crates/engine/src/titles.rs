@@ -107,7 +107,7 @@ impl TitleGenerator {
         }
 
         if let (Some(chat_cwd), Some(branch)) = (&latest.cwd, &latest.branch)
-            && branch.starts_with("zeron/")
+            && crate::repos::is_managed_branch(branch)
         {
             match self
                 .inner

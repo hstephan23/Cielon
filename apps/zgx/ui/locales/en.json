@@ -1322,6 +1322,56 @@
         "terms": "glass translucent opaque transparency blur vibrancy material",
         "description": "The desktop shows through the window. Off, it's solid."
       },
+      "liquid": {
+        "title": "Cielon Liquid",
+        "reset": "Reset to defaults",
+        "crystal": "Crystal",
+        "frosted": "Frosted",
+        "smoked": "Smoked",
+        "solid": "Solid",
+        "custom": "Custom",
+        "preset": {
+          "label": "Glass preset",
+          "description": "Choose a starting point, then adjust each surface.",
+          "terms": "liquid crystal frosted smoked solid glass opacity transparency"
+        },
+        "sidebar": {
+          "label": "Sidebar",
+          "description": "Opacity behind your chat list.",
+          "terms": "liquid sidebar opacity transparency"
+        },
+        "chat": {
+          "label": "Conversation",
+          "description": "Opacity behind messages and panels.",
+          "terms": "liquid chat conversation opacity transparency"
+        },
+        "input": {
+          "label": "Message box",
+          "description": "Opacity behind your draft.",
+          "terms": "liquid composer message input opacity transparency"
+        },
+        "adaptive": {
+          "label": "Adaptive contrast",
+          "description": "Increase opacity when needed to keep text readable. Your slider values stay the same.",
+          "terms": "liquid adaptive contrast readability"
+        },
+        "glass_only": {
+          "label": "Glass only",
+          "description": "Show the desktop without a sky, wallpaper or dimming layer.",
+          "terms": "desktop clear transparent background sky wallpaper dimming"
+        },
+        "desktop": {
+          "label": "Desktop blend",
+          "description": "Fade the sky to show more of the desktop.",
+          "terms": "sky wallpaper transparency opacity frosted glass"
+        },
+        "dim": {
+          "label": "Background dimming",
+          "description": "Dim the backdrop while keeping text clear.",
+          "terms": "tint brightness darkness glass"
+        },
+        "wallpaper_hint": "Turn off Glass only to show your wallpaper."
+      },
       "font_default": "Default ({name})",
       "font_search": "Search fonts",
       "font_none": "No fonts match.",
@@ -4352,6 +4402,9 @@
     "init": {
       "waiting": "{name} is waiting for you to allow it",
       "review": "Review",
+      "liquid_recovery": "Your local glass template may need an update",
+      "liquid_recovery_body": "Switch to the current message box in Cielon Liquid. Your local template and customizations will stay in place.",
+      "liquid_switch": "Use built-in Liquid",
       "template_waiting_body": "A template from someone else.",
       "failed": "{name} stopped working",
       "failed_body": "Cielon keeps working without it until it's updated or fixed.",

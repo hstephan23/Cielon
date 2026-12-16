@@ -2711,7 +2711,8 @@ impl Bridge {
                 .map(|t| crate::themes::TemplateTheme { template: t.id.clone(), name: t.name.clone(), file: self.looks.theme_file(&root, &t.id) })
                 .collect(),
         );
-        for t in installed {
+        let mut recovery = Value::Nil;
+        for t in &installed {
             let broken = self.broken.borrow().why(&t.id).map(String::from);
             let errors: BTreeMap<String, String> = live::files(&root.join(&t.id), |_| true)
                 .keys()
@@ -2726,6 +2727,11 @@ impl Bridge {
             } else {
                 ("ok", None)
             };
+            if t.id == active && preview::current().is_none()
+                && let Some(target) = official::liquid_recovery(&root, &installed, &active, broken.is_some() || !errors.is_empty())
+            {
+                recovery = Value::from(target);
+            }
             if broken.is_some() || !errors.is_empty() {
                 let mut entry = json!({ "files": errors });
                 if let Some(why) = &broken {
@@ -2772,6 +2778,7 @@ impl Bridge {
         self.templates_page.set(Value::record([
             ("state", Value::from("ready")),
             ("active", Value::from(active.as_str())),
+            ("liquid_recovery", recovery),
             ("dir", Value::from(root.to_string_lossy().as_ref())),
             ("list", vlist(list)),
             ("pending", vlist(pending.iter().map(json_value).collect())),

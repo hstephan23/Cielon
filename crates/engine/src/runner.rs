@@ -65,14 +65,24 @@ impl CloudSession {
         serde_json::from_slice(&raw).ok()
     }
 
-    pub fn session_branch(&self) -> String {
-        let short: String = self
-            .chat_id
+    fn short_chat_id(&self) -> String {
+        self.chat_id
             .chars()
             .filter(char::is_ascii_alphanumeric)
             .take(12)
-            .collect();
-        format!("zeron/cloud-{short}")
+            .collect()
+    }
+
+    pub fn session_branch(&self) -> String {
+        format!("{}cloud-{}", crate::repos::BRANCH_PREFIX, self.short_chat_id())
+    }
+
+    fn legacy_session_branch(&self) -> String {
+        format!(
+            "{}cloud-{}",
+            crate::repos::LEGACY_BRANCH_PREFIX,
+            self.short_chat_id()
+        )
     }
 
     pub fn github_repo(&self) -> Option<String> {
@@ -210,8 +220,20 @@ async fn prepare_checkout_with(
         Some(format!("in {}", format_wait(clone_started.elapsed()))),
         true,
     );
-    let branch = session.session_branch();
-    let pushed = pushed_session_branch(path, &branch).await;
+    let mut branch = session.session_branch();
+    let pushed = match pushed_session_branch(path, &branch).await {
+        Some(pushed) => Some(pushed),
+        None => {
+            let legacy = session.legacy_session_branch();
+            match pushed_session_branch(path, &legacy).await {
+                Some(pushed) => {
+                    branch = legacy;
+                    Some(pushed)
+                }
+                None => None,
+            }
+        }
+    };
     let branch_step = begin_step(
         "branch",
         format!("Checking out {branch}"),
@@ -1350,7 +1372,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let session = CloudSession::resolve_with(dir.path(), session_vars).unwrap();
         assert_eq!(session.chat_id, "0123456789abcdef");
-        assert_eq!(session.session_branch(), "zeron/cloud-0123456789ab");
+        assert_eq!(session.session_branch(), "cielon/cloud-0123456789ab");
         assert_eq!(
             CloudSession::resolve_with(dir.path(), |_| None),
             Some(session)
@@ -1406,15 +1428,15 @@ mod tests {
             ),
             step(
                 "branch",
-                "Couldn't check out zeron/cloud-x",
-                Some("git checkout -B zeron/cloud-x"),
+                "Couldn't check out cielon/cloud-x",
+                Some("git checkout -B cielon/cloud-x"),
                 Some("fatal: nope"),
                 false,
                 false,
             ),
             step(
                 "branch",
-                "Checking out zeron/cloud-y",
+                "Checking out cielon/cloud-y",
                 None,
                 None,
                 true,
@@ -1479,7 +1501,7 @@ mod tests {
                 ),
                 row(
                     "m1.cloud-branch",
-                    "Couldn't check out zeron/cloud-x",
+                    "Couldn't check out cielon/cloud-x",
                     "branch",
                     true,
                     true,
@@ -1487,7 +1509,7 @@ mod tests {
                 ),
                 row(
                     "m1.cloud-branch",
-                    "Checking out zeron/cloud-y",
+                    "Checking out cielon/cloud-y",
                     "branch",
                     false,
                     false,
@@ -1577,7 +1599,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             String::from_utf8_lossy(&head.stdout).trim(),
-            "zeron/cloud-abcdef0123"
+            "cielon/cloud-abcdef0123"
         );
         std::fs::write(path.join("notes.txt"), "work in progress").unwrap();
         prepare_checkout(&session, None).await.unwrap();
@@ -1585,14 +1607,14 @@ mod tests {
             std::fs::read_to_string(path.join("notes.txt")).unwrap(),
             "work in progress"
         );
-        assert_eq!(pushed_session_branch(&path, "zeron/cloud-abcdef0123").await, None);
-        git(&origin, &["branch", "zeron/cloud-abcdef0123"]);
+        assert_eq!(pushed_session_branch(&path, "cielon/cloud-abcdef0123").await, None);
+        git(&origin, &["branch", "cielon/cloud-abcdef0123"]);
         git(&path, &["fetch", "-q", "origin"]);
         assert_eq!(
-            pushed_session_branch(&path, "zeron/cloud-abcdef0123")
+            pushed_session_branch(&path, "cielon/cloud-abcdef0123")
                 .await
                 .as_deref(),
-            Some("origin/zeron/cloud-abcdef0123")
+            Some("origin/cielon/cloud-abcdef0123")
         );
         let broken = CloudSession {
             repo: Some(dir.path().join("missing").to_string_lossy().into_owned()),
@@ -1626,7 +1648,7 @@ mod tests {
             [
                 step("Started a machine", false),
                 step(&format!("Cloned {origin_name}"), false),
-                step("Checked out zeron/cloud-abcdef0123", false),
+                step("Checked out cielon/cloud-abcdef0123", false),
                 step("Woke the machine", false),
                 step("Started a machine", false),
                 step(
@@ -1637,6 +1659,48 @@ mod tests {
                     true
                 ),
             ]
+        );
+
+        // Pre-upgrade sessions that pushed zeron/cloud-{short} recover that branch when replaced.
+        git(&origin, &["checkout", "-q", "-b", "zeron/cloud-legacy1234"]);
+        std::fs::write(origin.join("legacy.txt"), "recovered").unwrap();
+        git(&origin, &["add", "legacy.txt"]);
+        git(
+            &origin,
+            &[
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "user.name=t",
+                "commit",
+                "-q",
+                "-m",
+                "legacy commit",
+            ],
+        );
+        git(&origin, &["checkout", "-q", "main"]);
+        let legacy_path = dir.path().join("legacy-work").join("app");
+        let legacy_session = CloudSession {
+            account: "cloud-acct".into(),
+            chat_id: "legacy1234".into(),
+            repo: Some(origin.to_string_lossy().into_owned()),
+            path: Some(legacy_path.to_string_lossy().into_owned()),
+            branch: Some("main".into()),
+        };
+        prepare_checkout(&legacy_session, None).await.unwrap();
+        let legacy_head = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&legacy_path)
+            .args(["rev-parse", "--abbrev-ref", "HEAD"])
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&legacy_head.stdout).trim(),
+            "zeron/cloud-legacy1234"
+        );
+        assert_eq!(
+            std::fs::read_to_string(legacy_path.join("legacy.txt")).unwrap(),
+            "recovered"
         );
     }
 

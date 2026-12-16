@@ -1,5 +1,6 @@
 -- The main window's title bar: the design system's (ds.TitleBar: the window's buttons, the sidebar's toggle, back and forward, at Zeron's places), over the window
 
+local finish = require("@ds/decoration").glass
 local ds = require("@ds")
 local auth = require("@account/auth")
 local route = require("@app/screens/shell/route")
@@ -175,7 +176,7 @@ return function(props: Props): Node
 			collapsed = props.collapsed,
 			on_toggle = fit.toggle_sidebar,
 			island = function(): boolean
-				return props.collapsed:get() and props.art()
+				return (finish ~= nil or props.collapsed:get()) and props.art()
 			end,
 			can_back = route.can_back,
 			can_forward = route.can_forward,
