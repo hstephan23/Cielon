@@ -14,9 +14,9 @@ To make a copy, use `create_template` with `from` set to the template's id.
 
 ## Adjusting Cielon Liquid
 
-With Frosted glass enabled, open **Settings → Appearance → Cielon Liquid**. Choose Crystal, Frosted, Smoked, or Solid. The preview and the window update as you move the Sidebar, Conversation, and Message box sliders. **Reset to defaults** restores Frosted, adaptive contrast, Glass only, 80% desktop blend, and 30% dimming. It keeps your wallpaper and other app preferences.
+With Frosted glass enabled, open **Settings → Appearance → Cielon Liquid**. Choose Crystal, Frosted, Smoked, or Solid. Crystal has a bright edge and a clear tint. Frosted uses a softer neutral tint, and Smoked uses a denser slate tint. The preview shows the Sidebar, Conversation, and Message box over a sample desktop and follows your sky and dimming settings. **Reset to defaults** restores Frosted, adaptive contrast, Glass only, 80% desktop blend, and 30% dimming. It keeps your wallpaper and other app preferences.
 
-**Adaptive contrast** increases opacity when text could become hard to read. It calculates a safe tint from the light or dark scheme, background dimming and available blur information without reading your desktop. The sliders keep your chosen values. Reduced transparency and high contrast take priority.
+**Adaptive contrast** increases opacity when text could become hard to read. It calculates a safe tint from the light or dark scheme, background dimming and available blur information without reading your desktop. When a surface needs more opacity, its slider keeps your chosen value and the row shows the percentage applied. Reduced transparency and high contrast take priority.
 
 **Glass only** shows the desktop through the window. Turn it off to restore the twilight sky, Desktop blend, Background dimming and your new-chat wallpaper. Solid turns off the glass effects.
 

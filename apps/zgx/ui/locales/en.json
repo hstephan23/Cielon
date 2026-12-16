@@ -1330,6 +1330,8 @@
         "smoked": "Smoked",
         "solid": "Solid",
         "custom": "Custom",
+        "applied": "Adaptive contrast raises {requested}% to {applied}%.",
+        "sample": "Ready for review.",
         "preset": {
           "label": "Glass preset",
           "description": "Choose a starting point, then adjust each surface.",

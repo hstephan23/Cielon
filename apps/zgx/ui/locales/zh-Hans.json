@@ -1330,6 +1330,8 @@
         "smoked": "烟熏",
         "solid": "不透明",
         "custom": "自定义",
+        "applied": "自适应对比度将不透明度从 {requested}% 提高到 {applied}%。",
+        "sample": "可以开始审阅了。",
         "preset": {
           "label": "玻璃预设",
           "description": "选择一种预设，然后分别调整各区域。",
