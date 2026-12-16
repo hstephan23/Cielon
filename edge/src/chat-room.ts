@@ -40,7 +40,10 @@ import {
   isShareMemberRole,
   type AclSyncPayload,
   type CommandAuthorRecord,
+  type CommentAnchor,
+  type CommentDiffSide,
   type HostKind,
+  type MessageReaction,
   type OrgShareRole,
   type PresenceMember,
   type PresenceState,
@@ -60,9 +63,20 @@ const MAX_FRAME_BYTES = MAX_ROW_BYTES + 8192;
 const MAX_SIDECAR_BYTES = 4 * 1024 * 1024;
 const MAX_COMMENT_BYTES = 16 * 1024;
 const MAX_COMMENT_MENTIONS = 100;
+const MAX_ANCHOR_EXCERPT_CHARS = 1000;
+const MAX_ANCHOR_PATH_CHARS = 512;
+const MAX_ANCHOR_SELECTOR_CHARS = 512;
+const MAX_ANCHOR_URL_CHARS = 1024;
+const MAX_ANCHOR_LABEL_CHARS = 256;
+const MAX_ANCHOR_HUNK_CHARS = 256;
+const MAX_ANCHOR_REV_CHARS = 128;
+const MAX_REACTION_EMOJI_BYTES = 32;
 const COMMENT_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 const USER_ID_RE = /^[A-Za-z0-9_.:-]{1,128}$/;
 const COMMAND_ID_RE = /^[A-Za-z0-9_.:-]{1,128}$/;
+const MESSAGE_ID_RE = /^[A-Za-z0-9_.:-]{1,128}$/;
+const CONTROL_CHAR_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/;
+const SINGLE_LINE_CONTROL_RE = /[\u0000-\u001f\u007f]/;
 export const MAX_CHECKPOINT_BYTES = 32 * 1024 * 1024;
 export const MAX_CHECKPOINT_PART_BYTES = 8 * 1024 * 1024;
 export const MAX_STAGED_CHECKPOINT_BYTES = 256 * 1024 * 1024;
@@ -84,6 +98,7 @@ const STAGED_UPLOAD_TTL_MS = 15 * 60_000;
 const MAX_STAGED_UPLOADS = 8;
 const ACL_STATE_META = "aclState";
 const COMMENT_REV_SEQ_META = "commentRevSeq";
+const REACTION_REV_SEQ_META = "reactionRevSeq";
 
 interface CachedAclState {
   orgId: string;
@@ -117,6 +132,24 @@ interface CommentRow {
   created_at: number;
   edited_at: number | null;
   deleted_at: number | null;
+  anchor_json: string | null;
+  resolved_at: number | null;
+  resolved_by_user_id: string | null;
+  reviewed_request_message_id: string | null;
+  reviewed_result_message_id: string | null;
+  reviewed_by_user_id: string | null;
+  reviewed_at: number | null;
+}
+
+interface ReactionRow {
+  seq: number;
+  rev_seq: number;
+  chat_id: string;
+  message_id: string;
+  user_id: string;
+  emoji: string;
+  created_at: number;
+  removed_at: number | null;
 }
 
 interface CommandAuthorRow {
@@ -307,8 +340,20 @@ export class ChatRoom implements DurableObject {
     const commentMatch = url.pathname.match(/^\/comments\/([A-Za-z0-9_-]{1,128})$/);
     if (commentMatch) {
       const commentId = commentMatch[1]!;
-      if (request.method === "PATCH") return this.handlePatchCommentHttp(request, commentId, access);
+      if (request.method === "PATCH") {
+        return this.handlePatchCommentHttp(request, commentId, access, driverFeatureBlocked);
+      }
       if (request.method === "DELETE") return this.handleDeleteCommentHttp(request, commentId, access);
+    }
+
+    if (url.pathname === "/reactions") {
+      if (request.method === "GET") return this.handleGetReactionsHttp(url);
+      if (request.method === "POST") {
+        return this.handleMutateReactionHttp(request, access, requestChatId, "add");
+      }
+      if (request.method === "DELETE") {
+        return this.handleMutateReactionHttp(request, access, requestChatId, "remove");
+      }
     }
 
     if (url.pathname === "/command-authors" && request.method === "POST") {
@@ -773,6 +818,9 @@ export class ChatRoom implements DurableObject {
         return;
       case FRAME.commentsSync:
         this.handleCommentsSyncWs(ws, state, frame.header);
+        return;
+      case FRAME.reactionsSync:
+        this.handleReactionsSyncWs(ws, state, frame.header);
         return;
       case FRAME.driverCmd:
         await this.handleDriverCmdWs(ws, state, frame.header, frame.payload);
@@ -1958,7 +2006,14 @@ export class ChatRoom implements DurableObject {
   }
 
   private validateCommentCreateInput(raw: Record<string, unknown>):
-    | { ok: true; body: string; replyToMessageId: string | null; mentions: string[]; clientId?: string }
+    | {
+        ok: true;
+        body: string;
+        replyToMessageId: string | null;
+        mentions: string[];
+        anchor: CommentAnchor | null;
+        clientId?: string;
+      }
     | { ok: false; message: string } {
     const body = raw.body;
     if (typeof body !== "string" || body.trim().length === 0 || body.length > MAX_COMMENT_BYTES) {
@@ -1967,33 +2022,50 @@ export class ChatRoom implements DurableObject {
     const replyRaw = raw.replyToMessageId;
     let replyToMessageId: string | null = null;
     if (replyRaw !== undefined && replyRaw !== null) {
-      if (typeof replyRaw !== "string" || replyRaw.length === 0 || replyRaw.length > 128) {
+      if (typeof replyRaw !== "string" || !MESSAGE_ID_RE.test(replyRaw)) {
         return { ok: false, message: "Invalid replyToMessageId." };
       }
       replyToMessageId = replyRaw;
     }
+    const anchorParsed = parseCommentAnchor(raw.anchor);
+    if (!anchorParsed.ok) return anchorParsed;
+    const anchor = anchorParsed.anchor;
+    if (anchor?.kind === "message") {
+      if (replyToMessageId === null) {
+        replyToMessageId = anchor.messageId;
+      } else if (replyToMessageId !== anchor.messageId) {
+        return { ok: false, message: "replyToMessageId must match message anchor messageId." };
+      }
+    }
     const mentionsParsed = parseMentions(raw.mentions);
     if (!mentionsParsed.ok) return mentionsParsed;
     const clientId = typeof raw.clientId === "string" && raw.clientId.length <= 128 ? raw.clientId : undefined;
-    return { ok: true, body, replyToMessageId, mentions: mentionsParsed.mentions, clientId };
+    return { ok: true, body, replyToMessageId, mentions: mentionsParsed.mentions, anchor, clientId };
   }
 
   private async createAndBroadcastComment(
     chatId: string,
     authorUserId: string,
     orgId: string | undefined,
-    input: { body: string; replyToMessageId: string | null; mentions: string[]; clientId?: string }
+    input: {
+      body: string;
+      replyToMessageId: string | null;
+      mentions: string[];
+      anchor: CommentAnchor | null;
+      clientId?: string;
+    }
   ): Promise<SessionComment> {
     const sql = this.ctx.storage.sql;
     const id = `cmt_${crypto.randomUUID().replaceAll("-", "")}`;
     const now = Date.now();
     const mentionsJson = JSON.stringify(input.mentions);
+    const anchorJson = input.anchor ? JSON.stringify(input.anchor) : null;
     const inserted = this.ctx.storage.transactionSync(() => {
       const revSeq = nextCommentRevSeq(sql);
       return sql
         .exec(
-          `INSERT INTO comments (id, chat_id, author_user_id, body, reply_to_message_id, mentions_json, created_at, edited_at, deleted_at, rev_seq)
-           VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?) RETURNING *`,
+          `INSERT INTO comments (id, chat_id, author_user_id, body, reply_to_message_id, mentions_json, created_at, edited_at, deleted_at, rev_seq, anchor_json)
+           VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?) RETURNING *`,
           id,
           chatId,
           authorUserId,
@@ -2001,7 +2073,8 @@ export class ChatRoom implements DurableObject {
           input.replyToMessageId,
           mentionsJson,
           now,
-          revSeq
+          revSeq,
+          anchorJson
         )
         .toArray()[0] as unknown as CommentRow;
     });
@@ -2087,7 +2160,8 @@ export class ChatRoom implements DurableObject {
   private async handlePatchCommentHttp(
     request: Request,
     commentId: string,
-    access: CallerAccess
+    access: CallerAccess,
+    driverFeatureBlocked: boolean
   ): Promise<Response> {
     if (!COMMENT_ID_RE.test(commentId)) return json({ error: "not_found" }, 404);
     const sql = this.ctx.storage.sql;
@@ -2097,10 +2171,6 @@ export class ChatRoom implements DurableObject {
     if (!existing || existing.deleted_at !== null) return json({ error: "not_found" }, 404);
 
     const callerUserId = request.headers.get(AUTH_USER_HEADER)!;
-    if (existing.author_user_id !== callerUserId && access.role !== "owner") {
-      return json({ error: "forbidden" }, 403);
-    }
-
     const rawText = await request.text();
     if (rawText.length > MAX_COMMENT_BYTES + 4096) return json({ error: "too_large" }, 413);
     let raw: unknown;
@@ -2110,26 +2180,140 @@ export class ChatRoom implements DurableObject {
       return json({ error: "invalid" }, 400);
     }
     if (!isPlainObject(raw)) return json({ error: "invalid" }, 400);
-    const body = raw.body;
-    if (typeof body !== "string" || body.trim().length === 0 || body.length > MAX_COMMENT_BYTES) {
-      return json({ error: "invalid", message: "Comment body must be a non-empty string up to 16 KiB." }, 400);
+
+    const hasBodyEdit = raw.body !== undefined || raw.mentions !== undefined;
+    const hasResolvedEdit = raw.resolved !== undefined;
+    const hasReviewEdit = raw.review !== undefined;
+    if (!hasBodyEdit && !hasResolvedEdit && !hasReviewEdit) {
+      return json({ error: "invalid", message: "No mutable comment fields provided." }, 400);
     }
-    let mentionsJson = existing.mentions_json;
-    if (raw.mentions !== undefined) {
-      const parsed = parseMentions(raw.mentions);
-      if (!parsed.ok) return json({ error: "invalid", message: parsed.message }, 400);
-      mentionsJson = JSON.stringify(parsed.mentions);
+
+    let nextBody = existing.body;
+    let nextMentionsJson = existing.mentions_json;
+    let nextEditedAt = existing.edited_at;
+    let changed = false;
+
+    if (hasBodyEdit) {
+      if (existing.author_user_id !== callerUserId && access.role !== "owner") {
+        return json({ error: "forbidden" }, 403);
+      }
+      const body = raw.body;
+      if (typeof body !== "string" || body.trim().length === 0 || body.length > MAX_COMMENT_BYTES) {
+        return json({ error: "invalid", message: "Comment body must be a non-empty string up to 16 KiB." }, 400);
+      }
+      nextBody = body;
+      if (raw.mentions !== undefined) {
+        const parsed = parseMentions(raw.mentions);
+        if (!parsed.ok) return json({ error: "invalid", message: parsed.message }, 400);
+        nextMentionsJson = JSON.stringify(parsed.mentions);
+      }
+      changed = true;
     }
+
+    let nextResolvedAt = existing.resolved_at;
+    let nextResolvedBy = existing.resolved_by_user_id;
     const now = Date.now();
+
+    if (hasResolvedEdit) {
+      if (typeof raw.resolved !== "boolean") {
+        return json({ error: "invalid", message: "resolved must be a boolean." }, 400);
+      }
+      if (access.frozen) {
+        return json({ error: "session_frozen", message: "Session is frozen (read-only)." }, 403);
+      }
+      const canResolve =
+        access.role === "owner" ||
+        access.role === "driver" ||
+        existing.author_user_id === callerUserId;
+      if (!canResolve) {
+        return json({ error: "forbidden", message: "Only the owner, a driver, or the comment author can resolve or reopen." }, 403);
+      }
+      if (raw.resolved) {
+        if (existing.resolved_at === null) {
+          nextResolvedAt = now;
+          nextResolvedBy = callerUserId;
+          changed = true;
+        }
+      } else if (existing.resolved_at !== null) {
+        nextResolvedAt = null;
+        nextResolvedBy = null;
+        changed = true;
+      }
+    }
+
+    let nextReviewReq = existing.reviewed_request_message_id;
+    let nextReviewRes = existing.reviewed_result_message_id;
+    let nextReviewBy = existing.reviewed_by_user_id;
+    let nextReviewAt = existing.reviewed_at;
+
+    if (hasReviewEdit) {
+      if (driverFeatureBlocked) return featureDisabledResponse("driving");
+      if (access.frozen) {
+        return json({ error: "session_frozen", message: "Session is frozen (read-only)." }, 403);
+      }
+      if (access.role !== "owner" && access.role !== "driver") {
+        return json({ error: "forbidden", message: "Only the owner or a driver can link reviewed runs." }, 403);
+      }
+      if (!isPlainObject(raw.review)) {
+        return json({ error: "invalid", message: "review must be an object." }, 400);
+      }
+      const reqId = raw.review.requestMessageId;
+      const resId = raw.review.resultMessageId;
+      if (reqId === undefined && resId === undefined) {
+        return json({ error: "invalid", message: "review requires requestMessageId or resultMessageId." }, 400);
+      }
+      if (reqId !== undefined) {
+        if (typeof reqId !== "string" || !MESSAGE_ID_RE.test(reqId)) {
+          return json({ error: "invalid", message: "Invalid review.requestMessageId." }, 400);
+        }
+        if (nextReviewReq !== reqId) {
+          nextReviewReq = reqId;
+          nextReviewBy = callerUserId;
+          nextReviewAt = now;
+          changed = true;
+        }
+      }
+      if (resId !== undefined) {
+        if (typeof resId !== "string" || !MESSAGE_ID_RE.test(resId)) {
+          return json({ error: "invalid", message: "Invalid review.resultMessageId." }, 400);
+        }
+        if (nextReviewRes !== resId) {
+          nextReviewRes = resId;
+          if (!nextReviewBy) nextReviewBy = callerUserId;
+          if (nextReviewAt === null) nextReviewAt = now;
+          changed = true;
+        }
+      }
+    }
+
+    if (hasBodyEdit) {
+      nextEditedAt = now;
+    }
+
+    if (!changed) {
+      return json({ comment: toSessionComment(existing) });
+    }
+
     const updated = this.ctx.storage.transactionSync(() => {
       const revSeq = nextCommentRevSeq(sql);
       return sql
         .exec(
-          "UPDATE comments SET body = ?, mentions_json = ?, edited_at = ?, rev_seq = ? WHERE id = ? RETURNING *",
-          body,
-          mentionsJson,
-          now,
+          `UPDATE comments
+           SET body = ?, mentions_json = ?, edited_at = ?, rev_seq = ?,
+               resolved_at = ?, resolved_by_user_id = ?,
+               reviewed_request_message_id = ?, reviewed_result_message_id = ?,
+               reviewed_by_user_id = ?, reviewed_at = ?
+           WHERE id = ? RETURNING *`,
+          nextBody,
+          nextMentionsJson,
+          nextEditedAt,
           revSeq,
+          nextResolvedAt,
+          nextResolvedBy,
+          nextReviewReq,
+          nextReviewRes,
+          nextReviewBy,
+          nextReviewAt,
           commentId
         )
         .toArray()[0] as unknown as CommentRow;
@@ -2162,7 +2346,7 @@ export class ChatRoom implements DurableObject {
       const revSeq = nextCommentRevSeq(sql);
       return sql
         .exec(
-          "UPDATE comments SET body = '', deleted_at = ?, rev_seq = ? WHERE id = ? RETURNING *",
+          "UPDATE comments SET body = '', anchor_json = NULL, deleted_at = ?, rev_seq = ? WHERE id = ? RETURNING *",
           now,
           revSeq,
           commentId
@@ -2227,6 +2411,190 @@ export class ChatRoom implements DurableObject {
       ws,
       FRAME.commentsSync,
       { headSeq: result.headSeq, afterSeq, count: result.comments.length },
+      textEncoder.encode(JSON.stringify(result))
+    );
+  }
+
+  private reactionsAfter(afterSeq: number): { reactions: MessageReaction[]; headSeq: number } {
+    const sql = this.ctx.storage.sql;
+    const rows = sql
+      .exec(
+        "SELECT * FROM message_reactions WHERE COALESCE(NULLIF(rev_seq, 0), seq) > ? ORDER BY seq ASC",
+        afterSeq
+      )
+      .toArray() as unknown as ReactionRow[];
+    const headRow = sql
+      .exec("SELECT COALESCE(MAX(COALESCE(NULLIF(rev_seq, 0), seq)), 0) AS head FROM message_reactions")
+      .toArray()[0] as { head: number } | undefined;
+    return {
+      reactions: rows.map(toMessageReaction),
+      headSeq: headRow?.head ?? 0
+    };
+  }
+
+  private broadcastReactionEvent(op: "add" | "remove", reaction: MessageReaction): void {
+    const payload = textEncoder.encode(JSON.stringify({ op, reaction }));
+    const header: Record<string, unknown> = {
+      op,
+      seq: reaction.seq,
+      revSeq: reaction.revSeq,
+      messageId: reaction.messageId,
+      userId: reaction.userId,
+      emoji: reaction.emoji
+    };
+    for (const socket of this.ctx.getWebSockets()) {
+      const peer = socket.deserializeAttachment() as SocketState | null;
+      if (!peer?.ready) continue;
+      send(socket, FRAME.reactionEvent, header, payload);
+    }
+  }
+
+  private handleGetReactionsHttp(url: URL): Response {
+    const afterRaw = url.searchParams.get("afterSeq");
+    let afterSeq = 0;
+    if (afterRaw !== null) {
+      if (!/^\d{1,15}$/.test(afterRaw)) return json({ error: "bad_after_seq" }, 400);
+      afterSeq = Number(afterRaw);
+    }
+    return json(this.reactionsAfter(afterSeq));
+  }
+
+  private async handleMutateReactionHttp(
+    request: Request,
+    access: CallerAccess,
+    chatId: string,
+    defaultAction: "add" | "remove"
+  ): Promise<Response> {
+    if (access.frozen) {
+      return json({ error: "session_frozen", message: "Session is frozen (read-only)." }, 403);
+    }
+    const url = new URL(request.url);
+    let raw: Record<string, unknown> = {};
+    const rawText = await request.text();
+    if (rawText.length > 4096) return json({ error: "too_large" }, 413);
+    if (rawText.trim().length > 0) {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(rawText);
+      } catch {
+        return json({ error: "invalid" }, 400);
+      }
+      if (!isPlainObject(parsed)) return json({ error: "invalid" }, 400);
+      raw = parsed;
+    } else if (defaultAction === "remove") {
+      raw = {
+        messageId: url.searchParams.get("messageId") ?? undefined,
+        emoji: url.searchParams.get("emoji") ?? undefined
+      };
+    }
+
+    const parsedInput = parseReactionInput(raw, defaultAction);
+    if (!parsedInput.ok) return json({ error: "invalid", message: parsedInput.message }, 400);
+
+    const callerUserId = request.headers.get(AUTH_USER_HEADER)!;
+    const sql = this.ctx.storage.sql;
+    const resolvedChatId = chatId || getMeta(sql, "chatId") || "";
+    const now = Date.now();
+
+    if (parsedInput.action === "add") {
+      const outcome = this.ctx.storage.transactionSync(() => {
+        const existing = sql
+          .exec(
+            "SELECT * FROM message_reactions WHERE message_id = ? AND user_id = ? AND emoji = ?",
+            parsedInput.messageId,
+            callerUserId,
+            parsedInput.emoji
+          )
+          .toArray()[0] as unknown as ReactionRow | undefined;
+        if (existing) {
+          if (existing.removed_at === null) {
+            return { reaction: toMessageReaction(existing), changed: false };
+          }
+          const revSeq = nextReactionRevSeq(sql);
+          const updated = sql
+            .exec(
+              `UPDATE message_reactions
+               SET removed_at = NULL, created_at = ?, rev_seq = ?
+               WHERE seq = ? RETURNING *`,
+              now,
+              revSeq,
+              existing.seq
+            )
+            .toArray()[0] as unknown as ReactionRow;
+          return { reaction: toMessageReaction(updated), changed: true };
+        }
+        const revSeq = nextReactionRevSeq(sql);
+        const inserted = sql
+          .exec(
+            `INSERT INTO message_reactions (rev_seq, chat_id, message_id, user_id, emoji, created_at, removed_at)
+             VALUES (?, ?, ?, ?, ?, ?, NULL) RETURNING *`,
+            revSeq,
+            resolvedChatId,
+            parsedInput.messageId,
+            callerUserId,
+            parsedInput.emoji,
+            now
+          )
+          .toArray()[0] as unknown as ReactionRow;
+        return { reaction: toMessageReaction(inserted), changed: true };
+      });
+      if (outcome.changed) {
+        this.broadcastReactionEvent("add", outcome.reaction);
+      }
+      return json({ ok: true, reaction: outcome.reaction, changed: outcome.changed });
+    }
+
+    const outcome = this.ctx.storage.transactionSync(() => {
+      const existing = sql
+        .exec(
+          "SELECT * FROM message_reactions WHERE message_id = ? AND user_id = ? AND emoji = ?",
+          parsedInput.messageId,
+          callerUserId,
+          parsedInput.emoji
+        )
+        .toArray()[0] as unknown as ReactionRow | undefined;
+      if (!existing) {
+        return { reaction: null as MessageReaction | null, changed: false };
+      }
+      if (existing.removed_at !== null) {
+        return { reaction: toMessageReaction(existing), changed: false };
+      }
+      const revSeq = nextReactionRevSeq(sql);
+      const updated = sql
+        .exec(
+          `UPDATE message_reactions
+           SET removed_at = ?, rev_seq = ?
+           WHERE seq = ? RETURNING *`,
+          now,
+          revSeq,
+          existing.seq
+        )
+        .toArray()[0] as unknown as ReactionRow;
+      return { reaction: toMessageReaction(updated), changed: true };
+    });
+    if (outcome.changed && outcome.reaction) {
+      this.broadcastReactionEvent("remove", outcome.reaction);
+    }
+    return json({ ok: true, reaction: outcome.reaction, changed: outcome.changed });
+  }
+
+  private handleReactionsSyncWs(
+    ws: WebSocket,
+    state: SocketState,
+    header: Record<string, unknown>
+  ): void {
+    if (!state.ready) {
+      send(ws, FRAME.error, { code: "hello_first", message: "reactionsSync before hello" });
+      return;
+    }
+    const afterRaw = header.afterSeq ?? header.after ?? 0;
+    const afterSeq =
+      typeof afterRaw === "number" && Number.isInteger(afterRaw) && afterRaw >= 0 ? afterRaw : 0;
+    const result = this.reactionsAfter(afterSeq);
+    send(
+      ws,
+      FRAME.reactionsSync,
+      { headSeq: result.headSeq, afterSeq, count: result.reactions.length },
       textEncoder.encode(JSON.stringify(result))
     );
   }
@@ -2890,12 +3258,31 @@ const ensureChatMultiplayer = (sql: SqlStorage): void => {
       created_at INTEGER NOT NULL,
       edited_at INTEGER,
       deleted_at INTEGER,
-      rev_seq INTEGER NOT NULL DEFAULT 0
+      rev_seq INTEGER NOT NULL DEFAULT 0,
+      anchor_json TEXT,
+      resolved_at INTEGER,
+      resolved_by_user_id TEXT,
+      reviewed_request_message_id TEXT,
+      reviewed_result_message_id TEXT,
+      reviewed_by_user_id TEXT,
+      reviewed_at INTEGER
     )`
   );
-  const commentColumns = [...sql.exec("PRAGMA table_info(comments)")];
-  if (!commentColumns.some((col) => col.name === "rev_seq")) {
-    sql.exec("ALTER TABLE comments ADD COLUMN rev_seq INTEGER NOT NULL DEFAULT 0");
+  const commentColumns = new Set([...sql.exec("PRAGMA table_info(comments)")].map((col) => String(col.name)));
+  const commentMigrations: ReadonlyArray<readonly [string, string]> = [
+    ["rev_seq", "INTEGER NOT NULL DEFAULT 0"],
+    ["anchor_json", "TEXT"],
+    ["resolved_at", "INTEGER"],
+    ["resolved_by_user_id", "TEXT"],
+    ["reviewed_request_message_id", "TEXT"],
+    ["reviewed_result_message_id", "TEXT"],
+    ["reviewed_by_user_id", "TEXT"],
+    ["reviewed_at", "INTEGER"]
+  ];
+  for (const [col, def] of commentMigrations) {
+    if (!commentColumns.has(col)) {
+      sql.exec(`ALTER TABLE comments ADD COLUMN ${col} ${def}`);
+    }
   }
   if (getMeta(sql, COMMENT_REV_SEQ_META) === undefined) {
     const row = sql
@@ -2906,6 +3293,31 @@ const ensureChatMultiplayer = (sql: SqlStorage): void => {
     const baseline = Math.max(row?.max_seq ?? 0, row?.max_rev_seq ?? 0);
     if (baseline > 0) {
       setMeta(sql, COMMENT_REV_SEQ_META, String(baseline));
+    }
+  }
+  sql.exec(
+    `CREATE TABLE IF NOT EXISTS message_reactions (
+      seq INTEGER PRIMARY KEY AUTOINCREMENT,
+      rev_seq INTEGER NOT NULL DEFAULT 0,
+      chat_id TEXT NOT NULL,
+      message_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      emoji TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      removed_at INTEGER,
+      UNIQUE(message_id, user_id, emoji)
+    )`
+  );
+  sql.exec("CREATE INDEX IF NOT EXISTS idx_message_reactions_rev ON message_reactions(rev_seq)");
+  if (getMeta(sql, REACTION_REV_SEQ_META) === undefined) {
+    const row = sql
+      .exec(
+        "SELECT COALESCE(MAX(seq), 0) AS max_seq, COALESCE(MAX(rev_seq), 0) AS max_rev_seq FROM message_reactions"
+      )
+      .toArray()[0] as { max_seq: number; max_rev_seq: number } | undefined;
+    const baseline = Math.max(row?.max_seq ?? 0, row?.max_rev_seq ?? 0);
+    if (baseline > 0) {
+      setMeta(sql, REACTION_REV_SEQ_META, String(baseline));
     }
   }
   sql.exec(
@@ -2933,8 +3345,238 @@ const nextCommentRevSeq = (sql: SqlStorage): number => {
   return next;
 };
 
+const nextReactionRevSeq = (sql: SqlStorage): number => {
+  const row = sql
+    .exec(
+      "SELECT COALESCE(MAX(seq), 0) AS max_seq, COALESCE(MAX(rev_seq), 0) AS max_rev_seq FROM message_reactions"
+    )
+    .toArray()[0] as { max_seq: number; max_rev_seq: number } | undefined;
+  const storedRaw = Number(getMeta(sql, REACTION_REV_SEQ_META) ?? "0");
+  const stored = Number.isFinite(storedRaw) && storedRaw > 0 ? storedRaw : 0;
+  const maxSeq = row?.max_seq ?? 0;
+  const maxRevSeq = row?.max_rev_seq ?? 0;
+  const next = Math.max(stored, maxSeq, maxRevSeq) + 1;
+  setMeta(sql, REACTION_REV_SEQ_META, String(next));
+  return next;
+};
+
 const isPlainObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
+
+const parseOptionalSingleLineText = (
+  raw: unknown,
+  field: string,
+  maxLen: number
+): { ok: true; value: string | null } | { ok: false; message: string } => {
+  if (raw === undefined || raw === null) return { ok: true, value: null };
+  if (typeof raw !== "string") return { ok: false, message: `${field} must be a string.` };
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) return { ok: true, value: null };
+  if (trimmed.length > maxLen || SINGLE_LINE_CONTROL_RE.test(trimmed)) {
+    return { ok: false, message: `Invalid ${field}.` };
+  }
+  return { ok: true, value: trimmed };
+};
+
+const parseOptionalExcerpt = (
+  raw: unknown
+): { ok: true; value: string | null } | { ok: false; message: string } => {
+  if (raw === undefined || raw === null) return { ok: true, value: null };
+  if (typeof raw !== "string") return { ok: false, message: "anchor.excerpt must be a string." };
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) return { ok: true, value: null };
+  if (trimmed.length > MAX_ANCHOR_EXCERPT_CHARS || CONTROL_CHAR_RE.test(trimmed)) {
+    return { ok: false, message: "Invalid anchor.excerpt." };
+  }
+  return { ok: true, value: trimmed };
+};
+
+const parseCommentAnchor = (
+  raw: unknown
+): { ok: true; anchor: CommentAnchor | null } | { ok: false; message: string } => {
+  if (raw === undefined || raw === null) return { ok: true, anchor: null };
+  if (!isPlainObject(raw) || typeof raw.kind !== "string") {
+    return { ok: false, message: "Invalid comment anchor." };
+  }
+  const revision = parseOptionalSingleLineText(raw.revision, "anchor.revision", MAX_ANCHOR_REV_CHARS);
+  if (!revision.ok) return revision;
+  const excerpt = parseOptionalExcerpt(raw.excerpt);
+  if (!excerpt.ok) return excerpt;
+
+  if (raw.kind === "message") {
+    if (typeof raw.messageId !== "string" || !MESSAGE_ID_RE.test(raw.messageId)) {
+      return { ok: false, message: "Invalid message anchor messageId." };
+    }
+    let startOffset: number | null = null;
+    if (raw.startOffset !== undefined && raw.startOffset !== null) {
+      if (typeof raw.startOffset !== "number" || !Number.isSafeInteger(raw.startOffset) || raw.startOffset < 0) {
+        return { ok: false, message: "Invalid anchor.startOffset." };
+      }
+      startOffset = raw.startOffset;
+    }
+    let endOffset: number | null = null;
+    if (raw.endOffset !== undefined && raw.endOffset !== null) {
+      if (typeof raw.endOffset !== "number" || !Number.isSafeInteger(raw.endOffset) || raw.endOffset < 0) {
+        return { ok: false, message: "Invalid anchor.endOffset." };
+      }
+      endOffset = raw.endOffset;
+    }
+    if (startOffset !== null && endOffset !== null && endOffset < startOffset) {
+      return { ok: false, message: "anchor.endOffset must be >= anchor.startOffset." };
+    }
+    return {
+      ok: true,
+      anchor: {
+        kind: "message",
+        messageId: raw.messageId,
+        ...(excerpt.value !== null ? { excerpt: excerpt.value } : {}),
+        ...(startOffset !== null ? { startOffset } : {}),
+        ...(endOffset !== null ? { endOffset } : {}),
+        ...(revision.value !== null ? { revision: revision.value } : {})
+      }
+    };
+  }
+
+  if (raw.kind === "code" || raw.kind === "diff") {
+    const filePath = parseOptionalSingleLineText(raw.filePath, "anchor.filePath", MAX_ANCHOR_PATH_CHARS);
+    if (!filePath.ok || filePath.value === null) {
+      return { ok: false, message: filePath.ok ? "anchor.filePath is required." : filePath.message };
+    }
+    if (typeof raw.startLine !== "number" || !Number.isSafeInteger(raw.startLine) || raw.startLine < 1) {
+      return { ok: false, message: "anchor.startLine must be a positive integer." };
+    }
+    let endLine: number | null = null;
+    if (raw.endLine !== undefined && raw.endLine !== null) {
+      if (
+        typeof raw.endLine !== "number" ||
+        !Number.isSafeInteger(raw.endLine) ||
+        raw.endLine < raw.startLine
+      ) {
+        return { ok: false, message: "anchor.endLine must be an integer >= startLine." };
+      }
+      endLine = raw.endLine;
+    }
+    if (raw.kind === "code") {
+      return {
+        ok: true,
+        anchor: {
+          kind: "code",
+          filePath: filePath.value,
+          startLine: raw.startLine,
+          ...(endLine !== null ? { endLine } : {}),
+          ...(revision.value !== null ? { revision: revision.value } : {}),
+          ...(excerpt.value !== null ? { excerpt: excerpt.value } : {})
+        }
+      };
+    }
+    let side: CommentDiffSide | null = null;
+    if (raw.side !== undefined && raw.side !== null) {
+      if (raw.side !== "old" && raw.side !== "new" && raw.side !== "context") {
+        return { ok: false, message: "Invalid diff anchor side." };
+      }
+      side = raw.side;
+    }
+    const hunkHeader = parseOptionalSingleLineText(raw.hunkHeader, "anchor.hunkHeader", MAX_ANCHOR_HUNK_CHARS);
+    if (!hunkHeader.ok) return hunkHeader;
+    return {
+      ok: true,
+      anchor: {
+        kind: "diff",
+        filePath: filePath.value,
+        startLine: raw.startLine,
+        ...(endLine !== null ? { endLine } : {}),
+        ...(side !== null ? { side } : {}),
+        ...(hunkHeader.value !== null ? { hunkHeader: hunkHeader.value } : {}),
+        ...(revision.value !== null ? { revision: revision.value } : {}),
+        ...(excerpt.value !== null ? { excerpt: excerpt.value } : {})
+      }
+    };
+  }
+
+  if (raw.kind === "preview") {
+    const previewId = parseOptionalSingleLineText(raw.previewId, "anchor.previewId", 128);
+    if (!previewId.ok) return previewId;
+    const url = parseOptionalSingleLineText(raw.url, "anchor.url", MAX_ANCHOR_URL_CHARS);
+    if (!url.ok) return url;
+    if (
+      url.value !== null &&
+      !/^(https?:\/\/|\/)/i.test(url.value)
+    ) {
+      return { ok: false, message: "anchor.url must use http(s) or a relative path." };
+    }
+    const selector = parseOptionalSingleLineText(raw.selector, "anchor.selector", MAX_ANCHOR_SELECTOR_CHARS);
+    if (!selector.ok) return selector;
+    const label = parseOptionalSingleLineText(raw.label, "anchor.label", MAX_ANCHOR_LABEL_CHARS);
+    if (!label.ok) return label;
+    if (!previewId.value && !url.value && !selector.value && !label.value) {
+      return { ok: false, message: "Preview anchor requires at least one stable identifier." };
+    }
+    let x: number | null = null;
+    if (raw.x !== undefined && raw.x !== null) {
+      if (typeof raw.x !== "number" || !Number.isFinite(raw.x) || raw.x < 0 || raw.x > 1) {
+        return { ok: false, message: "anchor.x must be a number in [0, 1]." };
+      }
+      x = raw.x;
+    }
+    let y: number | null = null;
+    if (raw.y !== undefined && raw.y !== null) {
+      if (typeof raw.y !== "number" || !Number.isFinite(raw.y) || raw.y < 0 || raw.y > 1) {
+        return { ok: false, message: "anchor.y must be a number in [0, 1]." };
+      }
+      y = raw.y;
+    }
+    return {
+      ok: true,
+      anchor: {
+        kind: "preview",
+        ...(previewId.value !== null ? { previewId: previewId.value } : {}),
+        ...(url.value !== null ? { url: url.value } : {}),
+        ...(selector.value !== null ? { selector: selector.value } : {}),
+        ...(label.value !== null ? { label: label.value } : {}),
+        ...(excerpt.value !== null ? { excerpt: excerpt.value } : {}),
+        ...(x !== null ? { x } : {}),
+        ...(y !== null ? { y } : {}),
+        ...(revision.value !== null ? { revision: revision.value } : {})
+      }
+    };
+  }
+
+  return { ok: false, message: "Unsupported anchor kind." };
+};
+
+const parseReactionInput = (
+  raw: Record<string, unknown>,
+  defaultAction: "add" | "remove"
+):
+  | { ok: true; messageId: string; emoji: string; action: "add" | "remove" }
+  | { ok: false; message: string } => {
+  const messageId = raw.messageId;
+  if (typeof messageId !== "string" || !MESSAGE_ID_RE.test(messageId)) {
+    return { ok: false, message: "Invalid messageId." };
+  }
+  const emojiRaw = raw.emoji;
+  if (typeof emojiRaw !== "string") {
+    return { ok: false, message: "Invalid reaction emoji." };
+  }
+  const emoji = emojiRaw.trim();
+  const emojiBytes = textEncoder.encode(emoji).byteLength;
+  if (
+    emoji.length === 0 ||
+    emojiBytes > MAX_REACTION_EMOJI_BYTES ||
+    /\s/.test(emoji) ||
+    SINGLE_LINE_CONTROL_RE.test(emoji)
+  ) {
+    return { ok: false, message: "Invalid reaction emoji." };
+  }
+  let action = defaultAction;
+  if (raw.action !== undefined) {
+    if (raw.action !== "add" && raw.action !== "remove") {
+      return { ok: false, message: "Invalid reaction action." };
+    }
+    action = raw.action;
+  }
+  return { ok: true, messageId, emoji, action };
+};
 
 const parseMentions = (
   raw: unknown
@@ -2966,6 +3608,14 @@ const toSessionComment = (row: CommentRow): SessionComment => {
     }
   } catch {
   }
+  let anchor: CommentAnchor | null = null;
+  if (typeof row.anchor_json === "string" && row.anchor_json.length > 0) {
+    try {
+      const parsed = parseCommentAnchor(JSON.parse(row.anchor_json));
+      if (parsed.ok) anchor = parsed.anchor;
+    } catch {
+    }
+  }
   return {
     seq: row.seq,
     revSeq: typeof row.rev_seq === "number" && row.rev_seq > 0 ? row.rev_seq : row.seq,
@@ -2977,9 +3627,27 @@ const toSessionComment = (row: CommentRow): SessionComment => {
     mentions,
     createdAt: row.created_at,
     editedAt: row.edited_at,
-    deletedAt: row.deleted_at
+    deletedAt: row.deleted_at,
+    ...(anchor ? { anchor } : {}),
+    resolvedAt: row.resolved_at ?? null,
+    resolvedByUserId: row.resolved_by_user_id ?? null,
+    ...(row.reviewed_request_message_id ? { reviewedRequestMessageId: row.reviewed_request_message_id } : {}),
+    ...(row.reviewed_result_message_id ? { reviewedResultMessageId: row.reviewed_result_message_id } : {}),
+    ...(row.reviewed_by_user_id ? { reviewedByUserId: row.reviewed_by_user_id } : {}),
+    ...(row.reviewed_at !== null && row.reviewed_at !== undefined ? { reviewedAt: row.reviewed_at } : {})
   };
 };
+
+const toMessageReaction = (row: ReactionRow): MessageReaction => ({
+  seq: row.seq,
+  revSeq: typeof row.rev_seq === "number" && row.rev_seq > 0 ? row.rev_seq : row.seq,
+  chatId: row.chat_id,
+  messageId: row.message_id,
+  userId: row.user_id,
+  emoji: row.emoji,
+  createdAt: row.created_at,
+  removedAt: row.removed_at
+});
 
 const decodeBase64 = (text: string): Uint8Array | undefined => {
   try {

@@ -34,6 +34,47 @@ export interface ShareRecord {
   readonly members: ShareMemberRecord[];
 }
 
+export type CommentDiffSide = "old" | "new" | "context";
+
+export type CommentAnchor =
+  | {
+      readonly kind: "message";
+      readonly messageId: string;
+      readonly excerpt?: string | null;
+      readonly startOffset?: number | null;
+      readonly endOffset?: number | null;
+      readonly revision?: string | null;
+    }
+  | {
+      readonly kind: "code";
+      readonly filePath: string;
+      readonly startLine: number;
+      readonly endLine?: number | null;
+      readonly revision?: string | null;
+      readonly excerpt?: string | null;
+    }
+  | {
+      readonly kind: "diff";
+      readonly filePath: string;
+      readonly startLine: number;
+      readonly endLine?: number | null;
+      readonly side?: CommentDiffSide | null;
+      readonly hunkHeader?: string | null;
+      readonly revision?: string | null;
+      readonly excerpt?: string | null;
+    }
+  | {
+      readonly kind: "preview";
+      readonly previewId?: string | null;
+      readonly url?: string | null;
+      readonly selector?: string | null;
+      readonly label?: string | null;
+      readonly excerpt?: string | null;
+      readonly x?: number | null;
+      readonly y?: number | null;
+      readonly revision?: string | null;
+    };
+
 export interface SessionComment {
   readonly seq: number;
   readonly revSeq?: number;
@@ -46,6 +87,24 @@ export interface SessionComment {
   readonly createdAt: number;
   readonly editedAt: number | null;
   readonly deletedAt: number | null;
+  readonly anchor?: CommentAnchor | null;
+  readonly resolvedAt?: number | null;
+  readonly resolvedByUserId?: string | null;
+  readonly reviewedRequestMessageId?: string | null;
+  readonly reviewedResultMessageId?: string | null;
+  readonly reviewedByUserId?: string | null;
+  readonly reviewedAt?: number | null;
+}
+
+export interface MessageReaction {
+  readonly seq: number;
+  readonly revSeq: number;
+  readonly chatId: string;
+  readonly messageId: string;
+  readonly userId: string;
+  readonly emoji: string;
+  readonly createdAt: number;
+  readonly removedAt: number | null;
 }
 
 export interface PresenceMember {

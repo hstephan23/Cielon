@@ -72,6 +72,7 @@ export function chatRoute(
         "checkpoint-upload-commit": ["POST"],
         rows: ["GET", "POST"],
         comments: ["GET", "POST"],
+        reactions: ["GET", "POST", "DELETE"],
         "command-authors": ["POST"],
         mentions: ["POST"],
         tail: ["GET", "PUT"], diff: ["GET", "PUT"], stats: ["GET"], reset: ["POST"]
