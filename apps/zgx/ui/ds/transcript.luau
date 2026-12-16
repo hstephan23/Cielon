@@ -49,6 +49,13 @@ export type Message = {
 	human_only: boolean?,
 }
 
+export type CommentTarget = {
+	message_id: string,
+	who: string,
+	text: string,
+	selection: string?,
+}
+
 export type Props = {
 	messages: State<{ Message }>,
 	after_message: ((id: string) -> Node)?,
@@ -58,6 +65,8 @@ export type Props = {
 	draft: State<Draft>?,
 	on_mention: ((q: Quote.Quote) -> ())?,
 	on_attach: ((q: Quote.Quote) -> ())?,
+	on_comment: ((target: CommentTarget) -> ())?,
+	can_comment: (() -> boolean)?,
 	on_retry: ((id: string) -> ())?,
 	turn_state: ((m: Message, sending: boolean) -> TurnLine?)?,
 	on_jump: (() -> ())?,
@@ -161,7 +170,38 @@ local LANE_TOP = 8
 
 local COPIED = ui.state("transcript_copied", {} :: { [string]: boolean })
 
-local function strip(m: Message, row: State<Message>, hovered: () -> boolean): Node
+local function message_author(m: Message): string
+	if m.author_name and m.author_name ~= "" then
+		return m.author_name
+	end
+	if m.role == "user" then
+		return locale.s("ds.transcript.you")
+	end
+	return m.model or locale.s("ds.transcript.agent")
+end
+
+local function message_excerpt(m: Message): string
+	if m.copy and m.copy ~= "" then
+		return m.copy
+	end
+	if m.text and m.text ~= "" then
+		return m.text
+	end
+	if m.blocks then
+		local parts: { string } = {}
+		for _, b in m.blocks do
+			if b.kind == "text" and b.text and b.text ~= "" then
+				table.insert(parts, b.text)
+			end
+		end
+		if #parts > 0 then
+			return table.concat(parts, "\n")
+		end
+	end
+	return ""
+end
+
+local function strip(m: Message, row: State<Message>, hovered: () -> boolean, on_comment: ((target: CommentTarget) -> ())?, can_comment: (() -> boolean)?): Node
 	local mine = m.role == "user"
 	local function set_copied(on: boolean)
 		local all = table.clone(COPIED:peek())
@@ -170,6 +210,16 @@ local function strip(m: Message, row: State<Message>, hovered: () -> boolean): N
 	end
 	local function is_copied(): boolean
 		return COPIED:get()[m.id] == true
+	end
+	local function commentable(): boolean
+		if not on_comment then
+			return false
+		end
+		if can_comment and not can_comment() then
+			return false
+		end
+		local now = row:get()
+		return type(now.id) == "string" and #now.id > 0 and #now.id <= 128 and not now.streaming
 	end
 	local stop: (() -> ())? = nil
 	local function copy()
@@ -196,7 +246,8 @@ local function strip(m: Message, row: State<Message>, hovered: () -> boolean): N
 		selectable = false,
 		ui.presence(function(): string?
 			local now = row:get()
-			return if hovered() and (now.at or now.copy) and not now.streaming then "shown" else nil
+			local can_c = commentable()
+			return if hovered() and (now.at or now.copy or can_c) and not now.streaming then "shown" else nil
 		end, function(): Node
 			return ui.row {
 				class = "message-actions",
@@ -236,6 +287,38 @@ local function strip(m: Message, row: State<Message>, hovered: () -> boolean): N
 							end,
 							size = 14,
 						},
+					}
+				),
+				ui.show(
+					commentable,
+					ui.button {
+						id = `message-comment-{m.id}`,
+						label = locale.t("ds.transcript.comment_message"),
+						tooltip = locale.s("ds.transcript.comment_message"),
+						w = 24,
+						h = 24,
+						p = 0,
+						items = "center",
+						justify = "center",
+						rounded = "$radius.md",
+						bg = "#00000000",
+						color = "$text.secondary",
+						hover = { bg = "$zeron.secondary.bg" },
+						active = { bg = "$zeron.secondary.hover" },
+						focus = control.ring,
+						cursor = "pointer",
+						on_click = function()
+							if not on_comment then
+								return
+							end
+							local now = row:peek()
+							on_comment({
+								message_id = now.id,
+								who = message_author(now),
+								text = message_excerpt(now),
+							})
+						end,
+						Icon { name = "chat-round-line", size = 14 },
 					}
 				),
 				ui.row { hook = "chat.message.actions", gap = "$space.2", items = "center" },
@@ -1238,7 +1321,7 @@ local function reply(
 					},
 				}
 			end, { exit = { opacity = 0, duration = 160 } }),
-			strip(m, row, hovered),
+			strip(m, row, hovered, view and view.on_comment, view and view.can_comment),
 		},
 	}
 end
@@ -1977,6 +2060,10 @@ local function Transcript(props: Props): Node
 		local first = if s.top then row_at(s.top.y + s.top.h / 2) else nil
 		local final = if s.bottom then row_at(s.bottom.y + s.bottom.h / 2) else nil
 		local function name(r: any): string
+			local now = r.state:peek()
+			if now and now.author_name and now.author_name ~= "" then
+				return now.author_name
+			end
 			return if r.m.role == "user" then locale.s("ds.transcript.you") else r.m.model or locale.s("ds.transcript.agent")
 		end
 		if not first or not final then
@@ -2011,20 +2098,21 @@ local function Transcript(props: Props): Node
 		end
 		return { y = floor, right = b.x + b.w - el.x }
 	end
-	local function quote_of(s: any): Quote.Quote
+	local function quote_of(s: any): (Quote.Quote, string?)
 		local first = if s.top then row_at(s.top.y + s.top.h / 2) else nil
 		local said: Message? = if first then first.state:peek() else nil
 		local lead = if said then Quote.lead(s.text, said.text) else ""
 		local final = if s.bottom then row_at(s.bottom.y + s.bottom.h / 2) else nil
 		local from = if said and first == final then said.at else nil
-		return { text = lead .. s.text, who = who(s), from = from }
+		local message_id = if said and type(said.id) == "string" and #said.id > 0 and #said.id <= 128 then said.id else nil
+		return { text = lead .. s.text, who = who(s), from = from }, message_id
 	end
 	local function settle()
 		local s = read()
 		local at = if s then place(s) else nil
 		if at then
-			local q = quote_of(s)
-			at.text, at.who, at.from, at.offset = q.text, q.who, q.from, offset:peek()
+			local q, message_id = quote_of(s)
+			at.text, at.who, at.from, at.message_id, at.offset = q.text, q.who, q.from, message_id, offset:peek()
 		end
 		spot:set(at)
 	end
@@ -2035,9 +2123,19 @@ local function Transcript(props: Props): Node
 			act(q)
 		end
 	end
+	local function comment_enabled(): boolean
+		return props.on_comment ~= nil and (props.can_comment == nil or props.can_comment())
+	end
+	local function take_comment(target: CommentTarget?)
+		spot:set(nil)
+		SelectionMenu.clear()
+		if target and props.on_comment then
+			props.on_comment(target)
+		end
+	end
 	local function offers(s: any): { any }
 		spot:set(nil)
-		local q = quote_of(s)
+		local q, message_id = quote_of(s)
 		local out: { any } = {}
 		if props.on_mention then
 			table.insert(out, {
@@ -2054,6 +2152,20 @@ local function Transcript(props: Props): Node
 				icon = "paperclip",
 				on_select = function()
 					take(props.on_attach, q)
+				end,
+			})
+		end
+		if message_id and comment_enabled() then
+			table.insert(out, {
+				label = locale.s("ds.transcript.comment"),
+				icon = "chat-round-line",
+				on_select = function()
+					take_comment({
+						message_id = message_id,
+						who = q.who,
+						text = q.text,
+						selection = q.text,
+					})
 				end,
 			})
 		end
@@ -2122,6 +2234,35 @@ local function Transcript(props: Props): Node
 			selectable = false,
 			word(locale.t("ds.transcript.mention"), locale.t("ds.transcript.mention_hint"), props.on_mention),
 			word(locale.t("ds.transcript.attach"), locale.t("ds.transcript.attach_hint"), props.on_attach),
+			ui.show(function(): boolean
+				local at = standing()
+				return at ~= nil and at.message_id ~= nil and comment_enabled()
+			end, ui.button {
+				id = "selection-comment-btn",
+				label = locale.t("ds.transcript.comment_hint"),
+				h = WORD,
+				px = "$zeron.space.snug",
+				rounded = "$radius.full",
+				bg = "#00000000",
+				color = "$text.primary",
+				text_size = "$font.size.sm",
+				weight = "$font.weight.medium",
+				cursor = "pointer",
+				hover = { bg = "$hover" },
+				active = { bg = "$pressed" },
+				on_click = function()
+					local at = spot:peek()
+					if at and at.message_id then
+						take_comment({
+							message_id = at.message_id,
+							who = at.who,
+							text = at.text,
+							selection = at.text,
+						})
+					end
+				end,
+				locale.t("ds.transcript.comment"),
+			}),
 		}
 		control.contain(glass.style(bar, "menu"), { radius = "$radius.full", inset = "$zeron.space.hair", border = 1 })
 		return ui.row(bar)
@@ -2291,10 +2432,10 @@ local function Transcript(props: Props): Node
 							pictures = props.sent_pictures,
 							find = if find_for then find_for(`{m.id}:u`) else nil,
 						},
-						strip(m, state, hovered),
+						strip(m, state, hovered, props.on_comment, props.can_comment),
 						waiting_line(state, props.on_retry, props.turn_state),
 					}
-					else reply(m, state, props.draft, hovered, props.compact, { turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, shown_pictures = props.sent_pictures, open = props.open_link, link_menu = props.link_menu, link_chip = props.link_chip, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, find = find_for }),
+					else reply(m, state, props.draft, hovered, props.compact, { turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, shown_pictures = props.sent_pictures, open = props.open_link, link_menu = props.link_menu, link_chip = props.link_chip, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, find = find_for, on_comment = props.on_comment, can_comment = props.can_comment }),
 				if props.after_message then props.after_message(m.id) else nil,
 			},
 		}
@@ -2461,7 +2602,7 @@ local function Transcript(props: Props): Node
 				w_full = true,
 				h_full = true,
 				more = offers,
-				on_release = if props.on_mention or props.on_attach
+				on_release = if props.on_mention or props.on_attach or props.on_comment
 					then function()
 						ui.after(0, settle)
 					end

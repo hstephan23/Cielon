@@ -346,6 +346,12 @@ local function Session(id: Id?): Node
 							end
 						end,
 						on_attach = shared.attach_quote,
+						on_comment = function(target: T.CommentTarget)
+							Comments.select_target(which(), target, store.session:peek())
+						end,
+						can_comment = function(): boolean
+							return Comments.can_comment(which(), store.session:get())
+						end,
 						pictures = pictures,
 						sent_pictures = sent_pictures,
 						on_open_subagent = function(sub: any)

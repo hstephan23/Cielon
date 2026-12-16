@@ -6,8 +6,120 @@ local auth = require("@account/auth")
 local multiplayer = require("@account/multiplayer")
 local settings = require("@app/screens/settings/store")
 local shared = require("@app/screens/chat/shared")
+local route = require("@app/screens/shell/route")
+local boundary = require("@app/screens/shell/boundary")
 
 local M = {}
+
+export type ReplyTarget = {
+	chat_id: string,
+	org_id: string?,
+	message_id: string,
+	author: string,
+	excerpt: string,
+	selection: string?,
+}
+
+export type FocusRequest = {
+	seq: number,
+	chat_id: string,
+	target: "inline" | "panel",
+	at: number,
+}
+
+M.reply_target = ui.state("multiplayer_comment_reply_target", nil :: ReplyTarget?)
+M.focus_input = ui.state("multiplayer_comment_focus_input", nil :: FocusRequest?)
+local focus_seq = 0
+
+local function auth_org_get(): string?
+	local a = auth.account:get() :: any
+	return if type(a) == "table" then a.organization_id else nil
+end
+
+local function auth_org_peek(): string?
+	local a = auth.account:peek() :: any
+	return if type(a) == "table" then a.organization_id else nil
+end
+
+local last_org: string? = nil
+local last_signed_in = false
+ui.effect(function()
+	local signed_in = auth.signed_in:get()
+	local org = auth_org_get()
+	if (last_signed_in and not signed_in) or (last_org ~= nil and org ~= last_org) then
+		M.reply_target:set(nil)
+	end
+	last_signed_in = signed_in
+	last_org = org
+end)
+
+local last_route_chat: string? = nil
+ui.effect(function()
+	local cur = route.current:get()
+	local next_chat = if cur.name == "session" then cur.session else nil
+	if last_route_chat ~= nil and next_chat ~= last_route_chat then
+		local cur_target = M.reply_target:peek()
+		if cur_target and cur_target.chat_id == last_route_chat then
+			M.reply_target:set(nil)
+		end
+	end
+	last_route_chat = next_chat
+end)
+
+function M.normalize_excerpt(text: string): string
+	local collapsed = string.gsub(text, "%s+", " ")
+	local trimmed = string.match(collapsed, "^%s*(.-)%s*$") or ""
+	if trimmed == "" then
+		return ""
+	end
+	local chars = utf8.len(trimmed)
+	if chars and chars > 140 then
+		local cut = utf8.offset(trimmed, 141)
+		if cut then
+			return string.sub(trimmed, 1, cut - 1) .. "…"
+		end
+	elseif not chars and #trimmed > 140 then
+		return string.sub(trimmed, 1, 140) .. "…"
+	end
+	return trimmed
+end
+
+function M.message_summary(messages: any, message_id: string?): { author: string, excerpt: string }?
+	if not messages or type(message_id) ~= "string" or message_id == "" then
+		return nil
+	end
+	local _n = messages:len()
+	local idx = messages:index_of("id", message_id)
+	if not idx then
+		return nil
+	end
+	local m = messages:at(idx)
+	if not m then
+		return nil
+	end
+	local author = if type(m.author_name) == "string" and m.author_name ~= ""
+		then m.author_name
+		elseif m.role == "user" then locale.s("ds.transcript.you")
+		else (m.model or locale.s("ds.transcript.agent"))
+	local raw = ""
+	if type(m.copy) == "string" and m.copy ~= "" then
+		raw = m.copy
+	elseif type(m.text) == "string" and m.text ~= "" then
+		raw = m.text
+	elseif type(m.blocks) == "table" then
+		local parts: { string } = {}
+		for _, b in m.blocks do
+			if b.kind == "text" and type(b.text) == "string" and b.text ~= "" then
+				table.insert(parts, b.text)
+			end
+		end
+		raw = table.concat(parts, " ")
+	end
+	return {
+		author = author,
+		excerpt = M.normalize_excerpt(raw),
+	}
+end
 
 function M.viewer(id: string?, session: any): boolean
 	if not id then return false end
@@ -20,6 +132,132 @@ function M.viewer(id: string?, session: any): boolean
 		return false
 	end
 	return current ~= nil and not current.frozen and current.role == "viewer"
+end
+
+local function viewer_peek(id: string?, session: any): boolean
+	if not id then return false end
+	local share = multiplayer.peek_share_for(id)
+	local current = if session and session.id == id then session else nil
+	if share ~= nil then
+		return not (share.frozen or (current and current.frozen)) and share.role == "viewer"
+	end
+	local feed = multiplayer.shares_now:peek()
+	if feed and feed.state == "ready" and feed.org_id ~= nil then
+		return false
+	end
+	return current ~= nil and not current.frozen and current.role == "viewer"
+end
+
+function M.can_comment(id: string?, session: any): boolean
+	if not id or id == "" or not auth.signed_in:get() then
+		return false
+	end
+	local share = multiplayer.share_for(id)
+	if share ~= nil then
+		return multiplayer.has_audience(share) or #multiplayer.comments_for(id) > 0
+	end
+	if multiplayer.state:get() == "ready" and multiplayer.org_id:get() ~= nil then
+		return false
+	end
+	return session ~= nil and session.id == id and session.shared == true
+end
+
+local function can_comment_peek(id: string?, session: any): boolean
+	if not id or id == "" or not auth.signed_in:peek() then
+		return false
+	end
+	local share = multiplayer.peek_share_for(id)
+	if share ~= nil then
+		return multiplayer.has_audience(share) or #multiplayer.comments_for(id) > 0
+	end
+	local feed = multiplayer.shares_now:peek()
+	if feed and feed.state == "ready" and feed.org_id ~= nil then
+		return false
+	end
+	return session ~= nil and session.id == id and session.shared == true
+end
+
+function M.target_for(chat_id: string?, org_id: string?): ReplyTarget?
+	local t = M.reply_target:get()
+	if not t or not chat_id or chat_id == "" then
+		return nil
+	end
+	if t.chat_id ~= chat_id or t.org_id ~= org_id then
+		return nil
+	end
+	return t
+end
+
+function M.peek_target_for(chat_id: string?, org_id: string?): ReplyTarget?
+	local t = M.reply_target:peek()
+	if not t or not chat_id or chat_id == "" then
+		return nil
+	end
+	if t.chat_id ~= chat_id or t.org_id ~= org_id then
+		return nil
+	end
+	return t
+end
+
+function M.clear_target(chat_id: string?, message_id: string?)
+	if chat_id == nil then
+		M.reply_target:set(nil)
+		return
+	end
+	local cur = M.reply_target:peek()
+	if not cur or cur.chat_id ~= chat_id then
+		return
+	end
+	if message_id ~= nil and cur.message_id ~= message_id then
+		return
+	end
+	M.reply_target:set(nil)
+end
+
+function M.select_target(
+	chat_id: string?,
+	target: { message_id: string, who: string?, text: string?, selection: string? },
+	session: any?
+)
+	if not chat_id or chat_id == "" then
+		return
+	end
+	if type(target.message_id) ~= "string" or #target.message_id == 0 or #target.message_id > 128 then
+		return
+	end
+	if not can_comment_peek(chat_id, session) then
+		return
+	end
+	local is_viewer = viewer_peek(chat_id, session)
+	if not is_viewer then
+		local cur = route.current:peek()
+		if cur.name ~= "session" or cur.session ~= chat_id then
+			route.open_session(chat_id)
+		end
+	end
+	local raw_sel = if type(target.selection) == "string" and target.selection ~= "" then M.normalize_excerpt(target.selection) else nil
+	local excerpt = raw_sel or M.normalize_excerpt(target.text or "")
+	M.reply_target:set({
+		chat_id = chat_id,
+		org_id = auth_org_peek(),
+		message_id = target.message_id,
+		author = target.who or "",
+		excerpt = excerpt,
+		selection = raw_sel,
+	})
+	if not is_viewer then
+		local panel: any = boundary.load("@app/screens/panel")
+		if panel and panel.show_notes then
+			panel.show_notes()
+		end
+	end
+	focus_seq += 1
+	M.focus_input:set({
+		seq = focus_seq,
+		chat_id = chat_id,
+		target = if is_viewer then "inline" else "panel",
+		at = ui.now(),
+	})
 end
 
 function M.can_review(share: multiplayer.ShareSummary?): boolean
@@ -52,12 +290,23 @@ function M.rows(which: () -> string?, messages: any): (string) -> Node
 		local id = which()
 		local out: { [string]: { multiplayer.ChatComment } } = {}
 		if not multiplayer.share_for(id) then return out end
+		local _all = messages:get()
+		local fallback = M.anchor(messages) or ""
 		for _, c in multiplayer.comments_for(id) do
 			if c.chat_id ~= id then continue end
 			local anchor = c.reply_to_message_id
-			local key = if anchor and messages:index_of("id", anchor) then anchor else M.anchor(messages) or ""
-			out[key] = out[key] or {}
-			table.insert(out[key], c)
+			local key: string? = nil
+			if type(anchor) == "string" and anchor ~= "" then
+				if messages:index_of("id", anchor) ~= nil then
+					key = anchor
+				end
+			else
+				key = fallback
+			end
+			if key ~= nil then
+				out[key] = out[key] or {}
+				table.insert(out[key], c)
+			end
 		end
 		return out
 	end)

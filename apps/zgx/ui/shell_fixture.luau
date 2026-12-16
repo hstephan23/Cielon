@@ -11,6 +11,21 @@ sidebar_options.details.empty_projects:set(true)
 local actions = require("@screens/onboarding/actions")
 local store = require("@app/screens/chat/store")
 local lanes = require("@app/screens/chat/lanes")
+local SelectionMenu = require("@ds/selection_menu")
+local fixture_selection = ui.state("fixture_selection", nil :: any)
+local real_read_selection = SelectionMenu.read
+local real_clear_selection = SelectionMenu.clear
+SelectionMenu.read = function(): any
+	local fake = fixture_selection:peek()
+	if fake ~= nil then
+		return fake
+	end
+	return real_read_selection()
+end
+SelectionMenu.clear = function()
+	fixture_selection:set(nil)
+	real_clear_selection()
+end
 local split_lanes = ui.state("split_lanes", {} :: { [string]: string })
 local fixture_chats = ui.shared("fixture.chats", {} :: { [string]: any })
 local multiplayer = require("@account/multiplayer")

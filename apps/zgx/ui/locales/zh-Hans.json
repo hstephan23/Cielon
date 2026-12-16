@@ -758,8 +758,11 @@
       "n_messages": "{n} 条消息",
       "mention": "提及",
       "attach": "附加",
+      "comment": "评论",
       "mention_hint": "在草稿中提及所选内容",
       "attach_hint": "将所选内容附加到消息",
+      "comment_hint": "在团队备注中评论所选内容",
+      "comment_message": "评论此消息",
       "conversation": "对话",
       "jump_to_latest": "跳至最新",
       "new_reply": "新回复",
@@ -4671,7 +4674,12 @@
       "loading": "正在加载团队备注…",
       "disconnected_banner": "连接已断开 — 正在显示已缓存的团队备注",
       "failed_title": "无法加载团队备注",
-      "failed_body": "请检查连接，然后重试。"
+      "failed_body": "请检查连接，然后重试。",
+      "replying_to": "回复 {name}",
+      "clear_target": "清除引用目标",
+      "anchored_to": "针对 {name}：{excerpt}",
+      "anchored_to_author": "针对 {name} 的消息",
+      "target_not_loaded": "原始消息尚未加载"
     },
     "share": {
       "button": "共享",

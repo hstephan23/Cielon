@@ -758,8 +758,11 @@
       "n_messages": "{n} messages",
       "mention": "Mention",
       "attach": "Attach",
+      "comment": "Comment",
       "mention_hint": "Mention the selection in the draft",
       "attach_hint": "Attach the selection to the message",
+      "comment_hint": "Comment on the selection in Team Notes",
+      "comment_message": "Comment on message",
       "conversation": "Conversation",
       "jump_to_latest": "Jump to latest",
       "new_reply": "New reply",
@@ -4671,7 +4674,12 @@
       "loading": "Loading team notes…",
       "disconnected_banner": "Disconnected — showing cached team notes",
       "failed_title": "Couldn't load team notes",
-      "failed_body": "Check your connection and try again."
+      "failed_body": "Check your connection and try again.",
+      "replying_to": "Replying to {name}",
+      "clear_target": "Clear quote target",
+      "anchored_to": "On {name}: {excerpt}",
+      "anchored_to_author": "On {name}'s message",
+      "target_not_loaded": "Original message not loaded"
     },
     "share": {
       "button": "Share",

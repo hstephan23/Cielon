@@ -897,6 +897,16 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 			Shared.attach_quote(q, chat)
 			focus:add(1)
 		end,
+		on_comment = if tab.kind == "subagent"
+			then nil
+			else function(target: T.CommentTarget)
+				Comments.select_target(chat, target, view.session:peek())
+			end,
+		can_comment = if tab.kind == "subagent"
+			then nil
+			else function(): boolean
+				return Comments.can_comment(chat, view.session:get())
+			end,
 		find = find.marks(),
 		turn_state = if tab.kind == "subagent" then nil else TurnGlue.of(function(): any
 			return view.session:get()

@@ -14,6 +14,7 @@ export type Comment = {
 	at: number?,
 	body: string,
 	badge: Node?,
+	quote: Node?,
 	mine: boolean?,
 	edited: boolean?,
 	actions: { Action | Node }?,
@@ -113,6 +114,7 @@ M.CommentCard = ui.component(function(props: Comment & { on_edit: (() -> ())?, o
 				if props.edited then ui.text { "· edited", shrink = 0, text_size = "$font.size.sm", color = "$text.tertiary" } else nil,
 				props.badge,
 			},
+			props.quote,
 			props.content or SelectionMenu { w_full = true, ui.text {
 				props.body,
 				literal = true,
