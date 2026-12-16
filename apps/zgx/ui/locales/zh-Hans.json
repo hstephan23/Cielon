@@ -4628,6 +4628,22 @@
       "typing": "{name} 正在输入...",
       "commenting": "{name} 正在编写备注..."
     },
+    "destination": {
+      "agent_badge": "智能体",
+      "agent_run_detail": "开始新的智能体轮次",
+      "agent_queue_badge": "智能体 · 队列",
+      "agent_queue_detail": "当前轮次结束后自动发给智能体",
+      "agent_steer_badge": "智能体 · 引导",
+      "agent_steer_detail": "引导当前正在运行的智能体轮次",
+      "agent_steer_interrupt_detail": "中断当前轮次并立即运行此提示",
+      "agent_wait_badge": "智能体 · 等待",
+      "agent_wait_detail": "等待当前轮次完成后发送（提及 @成员 可直接讨论）",
+      "discussion_badge": "会话内讨论",
+      "discussion_detail": "不会触发智能体轮次 · 可能随下次提示一起传给智能体。添加 @zeron 可运行智能体。",
+      "team_note_badge": "团队备注",
+      "team_note_detail": "不会进入智能体上下文",
+      "team_note_inline_detail": "不会进入智能体上下文 · 只有驾驶者和拥有者可以向智能体发送指令"
+    },
     "notes": {
       "button": "团队备注",
       "review": "在输入框中审核",

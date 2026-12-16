@@ -4628,6 +4628,22 @@
       "typing": "{name} typing...",
       "commenting": "{name} writing a note..."
     },
+    "destination": {
+      "agent_badge": "Agent",
+      "agent_run_detail": "Starts an agent turn",
+      "agent_queue_badge": "Agent · Queue",
+      "agent_queue_detail": "Queues for the agent after the current turn",
+      "agent_steer_badge": "Agent · Steer",
+      "agent_steer_detail": "Steers the running agent turn",
+      "agent_steer_interrupt_detail": "Interrupts the current turn to run this prompt",
+      "agent_wait_badge": "Agent · Wait",
+      "agent_wait_detail": "Waits until the current turn finishes (mention @person for discussion)",
+      "discussion_badge": "Thread discussion",
+      "discussion_detail": "Doesn't run a turn · may reach the next agent prompt. Add @zeron to run the agent.",
+      "team_note_badge": "Team Note",
+      "team_note_detail": "Stays out of agent context",
+      "team_note_inline_detail": "Stays out of agent context · only Drivers and the owner can prompt the agent"
+    },
     "notes": {
       "button": "Team Notes",
       "review": "Review in composer",

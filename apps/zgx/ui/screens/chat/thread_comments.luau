@@ -13,8 +13,13 @@ function M.viewer(id: string?, session: any): boolean
 	if not id then return false end
 	local share = multiplayer.share_for(id)
 	local current = if session and session.id == id then session else nil
-	return not (share and share.frozen or current and current.frozen)
-		and ((share ~= nil and share.role == "viewer") or (current ~= nil and current.role == "viewer"))
+	if share ~= nil then
+		return not (share.frozen or (current and current.frozen)) and share.role == "viewer"
+	end
+	if multiplayer.state:get() == "ready" and multiplayer.org_id:get() ~= nil then
+		return false
+	end
+	return current ~= nil and not current.frozen and current.role == "viewer"
 end
 
 function M.can_review(share: multiplayer.ShareSummary?): boolean

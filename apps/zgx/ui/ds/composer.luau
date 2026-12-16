@@ -53,6 +53,14 @@ export type Notice = {
 	dismissable: boolean?,
 	quiet: boolean?,
 }
+export type Destination = {
+	kind: string?,
+	icon: Icon.Name,
+	badge: string,
+	detail: string,
+	hint: string?,
+	tone: ("neutral" | "info" | "warning")?,
+}
 export type Answer = { values: { string }, text: string }
 export type Fixed = {
 	device: string?,
@@ -163,6 +171,7 @@ export type Props = {
 	notice: State<Notice?>?,
 	on_notice_action: (() -> ())?,
 	on_dismiss_notice: (() -> ())?,
+	destination: State<Destination?>?,
 	dictating: State<boolean>?,
 	on_dictate: (() -> ())?,
 	on_cancel_dictation: (() -> ())?,
@@ -2390,6 +2399,105 @@ return ui.component(function(props: Props): Node
 		}
 	end
 
+	local destination_strip: Node? = if props.destination
+		then (function(): Node
+			local dest = props.destination :: State<Destination?>
+			return ui.show(function(): boolean
+				return dest:get() ~= nil
+			end, ui.column {
+				id = "composer-destination",
+				class = "composer-destination",
+				w_full = true,
+				shrink = 0,
+				ui.column {
+					w_full = true,
+					shrink = 0,
+					px = "$space.3",
+					py = "$zeron.space.tight",
+					gap = "$space.1",
+					ui.row {
+						w_full = true,
+						items = "center",
+						gap = "$space.2",
+						ui.row {
+							id = "composer-destination-badge",
+							shrink = 0,
+							items = "center",
+							gap = "$space.1",
+							px = "$space.2",
+							py = "$zeron.space.hair",
+							rounded = "$radius.full",
+							bg = function(): string
+								local d = dest:get()
+								if d and d.tone == "info" then
+									return "$zeron.tone.info.wash"
+								elseif d and d.tone == "warning" then
+									return "$zeron.tone.warning.wash"
+								end
+								return "$zeron.secondary.bg"
+							end,
+							color = function(): string
+								local d = dest:get()
+								if d and d.tone == "info" then
+									return "$zeron.tone.info.ink"
+								elseif d and d.tone == "warning" then
+									return "$zeron.tone.warning.ink"
+								end
+								return "$text.secondary"
+							end,
+							Icon {
+								name = function(): Icon.Name
+									local d = dest:get()
+									return if d then d.icon else "magic-stick"
+								end,
+								size = 12,
+							},
+							ui.text {
+								function(): string
+									local d = dest:get()
+									return if d then d.badge else ""
+								end,
+								literal = true,
+								shrink = 0,
+								text_size = "$font.size.xs",
+								weight = "$font.weight.medium",
+							},
+						},
+						ui.text {
+							id = "composer-destination-detail",
+							function(): string
+								local d = dest:get()
+								return if d then d.detail else ""
+							end,
+							literal = true,
+							grow = 1,
+							min_w = 0,
+							wrap = true,
+							text_size = "$font.size.xs",
+							color = "$text.secondary",
+						},
+					},
+					ui.show(function(): boolean
+						local d = dest:get()
+						return d ~= nil and d.hint ~= nil and d.hint ~= ""
+					end, ui.text {
+						id = "composer-destination-hint",
+						function(): string
+							local d = dest:get()
+							return if d and d.hint then d.hint else ""
+						end,
+						literal = true,
+						w_full = true,
+						wrap = true,
+						text_size = "$font.size.xs",
+						color = "$text.secondary",
+					}),
+				},
+				ui.div { h = 1, w_full = true, shrink = 0, bg = "$border.subtle", aria_hidden = true },
+			})
+		end)()
+		else nil
+
 	local footer_size, deck_size, outer_size = ui.ref(), ui.ref(), ui.ref()
 	local body = ui.column {
 		w_full = true,
@@ -2452,7 +2560,7 @@ return ui.component(function(props: Props): Node
 					return if material.see_through() then "$zeron.composer.rest" else "$zeron.composer.shadow"
 				end,
 			},
-			ui.column { ref = deck_size, w_full = true, shrink = 0, trays },
+			ui.column { ref = deck_size, w_full = true, shrink = 0, trays, destination_strip },
 			ui.popover(m.popover(surface)),
 		},
 		ui.column { ref = footer_size, w_full = true, shrink = 0, footer },

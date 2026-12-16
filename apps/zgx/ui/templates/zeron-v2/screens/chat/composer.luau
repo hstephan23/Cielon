@@ -1,6 +1,7 @@
 local ds = require("@ds")
 local multiplayer = require("@account/multiplayer")
 local MentionAccess = require("@app/screens/chat/mention_access")
+local SendDestination = require("@app/screens/chat/send_destination")
 local Comments = require("@app/screens/chat/thread_comments")
 local TeamNotes = require("@app/screens/panel/team_notes")
 local Draft = require("@ds/draft_text")
@@ -1152,6 +1153,34 @@ local function Composer(): Node
 		return asks.question:get() ~= nil or asks.approval:get() ~= nil or route.current:get().name == "settings" or route.current:get().name == "plugin"
 	end, "main")
 
+	local function is_disabled(): boolean
+		local s = store.session:get()
+		local id = session_id:get()
+		if id and multiplayer.is_read_only(id) then
+			return true
+		end
+		return id ~= nil and s ~= nil and s.id == id and (s.state == "missing" or s.state == "offline" or s.role == "viewer" or s.frozen == true)
+	end
+	local destination = ui.computed(function(): ds.ComposerDestination?
+		local id = session_id:get()
+		local s = open()
+		local raw = shared.text:get()
+		return SendDestination.resolve {
+			chat_id = id,
+			session = s or store.session:get(),
+			text = raw,
+			atoms = shared.atoms:get(),
+			running = running:get(),
+			running_mode = prefs.send_while_running:get(),
+			can_steer = not (s ~= nil and s.steers == false),
+			disabled = is_disabled(),
+			asking = asks.question:get() ~= nil or asks.approval:get() ~= nil,
+			editing = editing:get() ~= nil,
+			local_command = completions.command_of(raw) ~= nil,
+			access_plan = access_plan:get(),
+		}
+	end)
+
 	local composer_sizes = ui.state("chat_composer_sizes", nil :: ds.ComposerSizes?)
 	local function composer(): Node
 		return ds.Composer {
@@ -1308,11 +1337,7 @@ local function Composer(): Node
 				if completions.command_of(raw) ~= nil then
 					return true
 				end
-				local atoms = shared.atoms:get()
-				if #atoms > 0 and Completions.analyze_mentions(raw, atoms).human_only then
-					return true
-				end
-				return false
+				return SendDestination.is_human_only(raw, shared.atoms:get())
 			end,
 			on_escape = store.escape,
 			queue = shown_queue,
@@ -1424,21 +1449,15 @@ local function Composer(): Node
 			on_approve = asks.on_approve,
 			on_deny = asks.on_deny,
 			notice = notice,
+			destination = destination,
 			on_dismiss_notice = function()
 				own_notice:set(nil)
 			end,
 			on_notice_action = machine.wake,
-			alerts = MentionAccess.alerts(access_plan, machine.alerts),
+			alerts = machine.alerts,
 			on_alert_action = machine.on_alert,
 			on_dismiss_alert = machine.dismiss,
-			disabled = function(): boolean
-				local s = store.session:get()
-				local id = session_id:get()
-				if id and multiplayer.is_read_only(id) then
-					return true
-				end
-				return id ~= nil and s ~= nil and s.id == id and (s.state == "missing" or s.state == "offline" or s.role == "viewer" or s.frozen == true)
-			end,
+			disabled = is_disabled,
 			focus = shared.focus,
 			mentions = completions.lists,
 			on_mention = completions.on_mention,

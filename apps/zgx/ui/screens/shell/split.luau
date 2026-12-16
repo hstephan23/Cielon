@@ -2,6 +2,7 @@
 
 local route = require("@app/screens/shell/route")
 local sessions = require("@account/sessions")
+local multiplayer = require("@account/multiplayer")
 
 local motion = require("@ds/motion")
 
@@ -276,6 +277,9 @@ local known = steady(function(): { [string]: boolean }?
 	end
 	for _, c in now.archived or {} do
 		out[c.id] = true
+	end
+	for _, s in multiplayer.shares:get() do
+		out[s.chat_id] = true
 	end
 	return out
 end)

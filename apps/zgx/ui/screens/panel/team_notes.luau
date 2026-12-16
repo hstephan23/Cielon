@@ -5,6 +5,7 @@ local multiplayer = require("@account/multiplayer")
 local route = require("@app/screens/shell/route")
 local settings_store = require("@app/screens/settings/store")
 local MentionAccess = require("@app/screens/chat/mention_access")
+local SendDestination = require("@app/screens/chat/send_destination")
 local Comments = require("@app/screens/chat/thread_comments")
 local chat_store = require("@app/screens/chat/store")
 local ds = require("@ds")
@@ -577,7 +578,46 @@ function M.Tab(props: { session: any, key: string?, tab: any?, inline: boolean?,
 			shrink = 0,
 			gap = "$space.2",
 			pt = "$space.2",
+			ui.row {
+				id = if inline then "inline-comment-destination" else "team-notes-destination",
+				class = "composer-destination",
+				w_full = true,
+				items = "center",
+				gap = "$space.2",
+				ui.row {
+					shrink = 0,
+					items = "center",
+					gap = "$space.1",
+					px = "$space.2",
+					py = "$zeron.space.hair",
+					rounded = "$radius.full",
+					bg = "$zeron.secondary.bg",
+					color = "$text.secondary",
+					ds.Icon { name = "eye-closed", size = 12 },
+					ui.text {
+						function(): string
+							return SendDestination.team_note(inline, nil).badge
+						end,
+						literal = true,
+						shrink = 0,
+						text_size = "$font.size.xs",
+						weight = "$font.weight.medium",
+					},
+				},
+				ui.text {
+					function(): string
+						return SendDestination.team_note(inline, nil).detail
+					end,
+					literal = true,
+					grow = 1,
+					min_w = 0,
+					wrap = true,
+					text_size = "$font.size.xs",
+					color = "$text.secondary",
+				},
+			},
 			ui.show(function(): boolean return access_plan:get() ~= nil end, ui.text {
+				id = if inline then "inline-comment-invite-hint" else "team-notes-invite-hint",
 				function(): string
 					local plan = access_plan:get()
 					return if plan then MentionAccess.hint(plan) else ""

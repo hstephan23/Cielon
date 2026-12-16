@@ -3,6 +3,7 @@
 local ds = require("@ds")
 local multiplayer = require("@account/multiplayer")
 local MentionAccess = require("@app/screens/chat/mention_access")
+local SendDestination = require("@app/screens/chat/send_destination")
 local TeamNotes = require("@app/screens/panel/team_notes")
 local Comments = require("@app/screens/chat/thread_comments")
 local Dictation = require("@app/screens/chat/dictation")
@@ -587,6 +588,29 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 				return chat
 			end,
 		}
+	local function is_disabled(): boolean
+		local s = session:get()
+		return multiplayer.is_read_only(chat) or (s ~= nil and (s.state == "missing" or s.state == "offline" or s.role == "viewer" or s.frozen == true))
+	end
+	local destination = ui.computed(function(): ds.ComposerDestination?
+		local s = session:get()
+		local raw = draft:get()
+		return SendDestination.resolve {
+			chat_id = chat,
+			session = s,
+			text = raw,
+			atoms = atoms:get(),
+			running = running:get(),
+			running_mode = prefs.send_while_running:get(),
+			can_steer = not (s ~= nil and s.steers == false),
+			disabled = is_disabled(),
+			asking = asks.question:get() ~= nil or asks.approval:get() ~= nil,
+			editing = editing:get() ~= nil,
+			local_command = completions ~= nil and completions.command_of(raw) ~= nil,
+			access_plan = access_plan:get(),
+			is_unsent = unsent(),
+		}
+	end)
 	local dictation = Dictation.bind(draft, function(): string
 		local edit = editing:get()
 		return `{chat}|{name}|{if edit then edit.item else ""}`
@@ -653,13 +677,23 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		send_with = function(): string
 			return prefs.send_with:get()
 		end,
+		send_while_running = function(): string
+			return prefs.send_while_running:get()
+		end,
+		allow_running_send = function(): boolean
+			if editing:get() ~= nil then
+				return true
+			end
+			local raw = draft:get()
+			if completions ~= nil and completions.command_of(raw) ~= nil then
+				return true
+			end
+			return SendDestination.is_human_only(raw, atoms:get())
+		end,
 		on_escape = function(): boolean
 			return store.escape_chat(chat, running:peek())
 		end,
-		disabled = function(): boolean
-			local s = session:get()
-			return multiplayer.is_read_only(chat) or (s ~= nil and (s.state == "missing" or s.state == "offline" or s.role == "viewer" or s.frozen == true))
-		end,
+		disabled = is_disabled,
 		mentions = if completions then completions.lists else nil,
 		on_mention = if completions then completions.on_mention else nil,
 		mention_empty = if completions then completions.empty else nil,
@@ -672,11 +706,12 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			local link = machine.cloud_link(Draft.has_text(draft))
 			return if link then LinkNotice.of { cloud = link } else nil
 		end),
+		destination = destination,
 		on_dismiss_notice = function()
 			notice:set(nil)
 		end,
 		on_notice_action = machine.wake,
-		alerts = MentionAccess.alerts(access_plan, machine.alerts),
+		alerts = machine.alerts,
 		on_alert_action = machine.on_alert,
 		on_dismiss_alert = machine.dismiss,
 		harnesses = function(): { any }
@@ -743,6 +778,13 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 				notice:set({ tone = "danger", text = where.blocked:peek(), dismissable = true })
 				return
 			end
+			local running_mode = prefs.send_while_running:peek()
+			if not is_unsent and running:peek() and running_mode == "wait" then
+				local preview_info = Completions.analyze_mentions(words, said_atoms)
+				if not preview_info.human_only then
+					return
+				end
+			end
 			ui.batch(function()
 				draft:set("")
 				atoms:set({})
@@ -762,6 +804,8 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			if mention_info.human_only then
 				req.human_only = true
 				req.mentions = mention_info.mentions
+			elseif queued then
+				req.running_mode = running_mode
 			end
 			local function failed(err: any)
 				ui.batch(function()
