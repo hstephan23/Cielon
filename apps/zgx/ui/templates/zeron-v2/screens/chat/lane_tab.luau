@@ -698,12 +698,14 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 				})
 			end
 			if queued then
-				local before_len = view.messages:len()
 				req.session, req.text = chat, prompt
-				store.send(req :: any):after(function()
+				store.send(req :: any):after(function(res: any)
 					MentionAccess.sent(chat, invitation)
 					if staged_review then
-						Comments.on_review_queued(chat, staged_review.comment_id, before_len)
+						local sent_id = Comments.extract_send_id(res, nil)
+						if sent_id and sent_id ~= "" then
+							Comments.on_review_sent(chat, staged_review.comment_id, sent_id, { queued = true })
+						end
 					end
 				end, failed)
 				return
@@ -742,10 +744,13 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 				req.session, req.text = chat, prompt
 				sent = store.send(req :: any)
 			end
-			sent:after(function()
+			sent:after(function(res: any)
 				MentionAccess.sent(chat, invitation)
 				if staged_review then
-					Comments.on_review_sent(chat, staged_review.comment_id, mid)
+					local sent_id, is_queued = Comments.extract_send_id(res, mid)
+					if sent_id and sent_id ~= "" then
+						Comments.on_review_sent(chat, staged_review.comment_id, sent_id, { queued = is_queued })
+					end
 				end
 			end, failed)
 		end,
@@ -774,7 +779,10 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		on_queue_edit = edits.on_queue_edit,
 		on_queue_save = edits.on_queue_save,
 		on_queue_cancel = edits.on_queue_cancel,
-		on_queue_remove = asks.on_queue_remove,
+		on_queue_remove = function(row: string)
+			Comments.on_queue_cancelled(chat, row)
+			asks.on_queue_remove(row)
+		end,
 		on_queue_reorder = asks.on_queue_reorder,
 		todos = asks.todos,
 		tasks = asks.tasks,

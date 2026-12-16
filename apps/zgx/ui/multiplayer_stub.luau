@@ -466,6 +466,8 @@ mp.resolve_comment = function(chat_id: string, comment_id: string, resolved: boo
 			copy.rev_seq = next_seq
 			copy.resolved_at = nil
 			copy.resolved_by_user_id = nil
+			copy.reopened_at = os.time()
+			copy.reopened_by_user_id = me
 		end
 		list[found_idx :: number] = copy
 		all[chat_id] = list
@@ -478,7 +480,7 @@ end
 mp.link_comment_review = function(
 	chat_id: string,
 	comment_id: string,
-	opts: { request_message_id: string?, result_message_id: string? }
+	opts: { request_message_id: string?, result_message_id: string?, expected_request_message_id: string? }
 ): any
 	log(`multiplayer.link_comment_review:{chat_id}:{comment_id}:{opts.request_message_id or ""}:{opts.result_message_id or ""}`)
 	local share = shares_map:peek()[chat_id]
@@ -500,33 +502,65 @@ mp.link_comment_review = function(
 	if not found_idx then
 		return maybe_hold(function() return nil end, "not_found")
 	end
+	local existing = list[found_idx :: number]
+	if opts.result_message_id and opts.result_message_id ~= "" then
+		local req_after = if opts.request_message_id and opts.request_message_id ~= ""
+			then opts.request_message_id
+			else existing.reviewed_request_message_id
+		local required = opts.expected_request_message_id or opts.request_message_id
+		if required and req_after ~= required then
+			return maybe_hold(function() return nil end, "stale_review_request")
+		end
+		if not req_after or req_after == "" then
+			return maybe_hold(function() return nil end, "stale_review_request")
+		end
+	end
 	return maybe_hold(function()
-		local copy = table.clone(list[found_idx :: number])
+		local cur_all = table.clone(comments_map:peek())
+		local cur_list = table.clone(cur_all[chat_id] or {})
+		local cur_idx: number? = nil
+		for i, c in cur_list do
+			if c.id == comment_id then
+				cur_idx = i
+				break
+			end
+		end
+		if not cur_idx then
+			return nil
+		end
+		local copy = table.clone(cur_list[cur_idx :: number])
 		local me = my_user_id()
 		local changed = false
 		if opts.request_message_id and opts.request_message_id ~= "" and copy.reviewed_request_message_id ~= opts.request_message_id then
 			copy.reviewed_request_message_id = opts.request_message_id
+			copy.reviewed_result_message_id = nil
 			copy.reviewed_by_user_id = me
 			copy.reviewed_at = os.time()
 			changed = true
 		end
-		if opts.result_message_id and opts.result_message_id ~= "" and copy.reviewed_result_message_id ~= opts.result_message_id then
-			copy.reviewed_result_message_id = opts.result_message_id
-			if not copy.reviewed_by_user_id then
-				copy.reviewed_by_user_id = me
+		if opts.result_message_id and opts.result_message_id ~= "" then
+			local required = opts.expected_request_message_id or opts.request_message_id
+			if required and copy.reviewed_request_message_id ~= required then
+				return { comment = copy }
 			end
-			if copy.reviewed_at == nil then
-				copy.reviewed_at = os.time()
+			if copy.reviewed_result_message_id ~= opts.result_message_id then
+				copy.reviewed_result_message_id = opts.result_message_id
+				if not copy.reviewed_by_user_id then
+					copy.reviewed_by_user_id = me
+				end
+				if copy.reviewed_at == nil then
+					copy.reviewed_at = os.time()
+				end
+				changed = true
 			end
-			changed = true
 		end
 		if changed then
 			next_seq += 1
 			copy.rev_seq = next_seq
 		end
-		list[found_idx :: number] = copy
-		all[chat_id] = list
-		comments_map:set(all)
+		cur_list[cur_idx :: number] = copy
+		cur_all[chat_id] = cur_list
+		comments_map:set(cur_all)
 		sync()
 		return { comment = copy }
 	end)

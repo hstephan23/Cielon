@@ -213,13 +213,20 @@ end
 chat_store.open = open_store
 local sent = ui.state("fixture_sent", {} :: { any })
 chat_store.send = function(req: any): any
+	local is_queued = type(req) == "table" and (req.message_id == nil or req.message_id == "")
+	local resolved_id = if type(req) == "table" and type(req.message_id) == "string" and req.message_id ~= ""
+		then req.message_id
+		else store.new_id()
+	if is_queued and type(req) == "table" then
+		req.queued_id = resolved_id
+	end
 	local now = table.clone(sent:peek())
 	table.insert(now, req)
 	sent:set(now)
 	return {
 		after = function(_, ok: (any) -> ())
 			ui.after(0, function()
-				ok(nil)
+				ok({ message_id = resolved_id, queued = is_queued })
 			end)
 		end,
 	}

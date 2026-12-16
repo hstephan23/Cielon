@@ -607,14 +607,13 @@ local function Composer(): Node
 		if not e then
 			return
 		end
-		store.send(e.req :: any):after(function()
+		store.send(e.req :: any):after(function(res: any)
 			MentionAccess.sent(chat, e.mention_access)
 			if e.staged_review then
-				local mid = if type(e.req) == "table" then (e.req :: any).message_id else nil
-				if type(mid) == "string" and mid ~= "" then
-					Comments.on_review_sent(chat, e.staged_review.comment_id, mid)
-				else
-					Comments.on_review_queued(chat, e.staged_review.comment_id, store.messages:len())
+				local fallback = if type(e.req) == "table" then (e.req :: any).message_id else nil
+				local sent_id, is_queued = Comments.extract_send_id(res, fallback)
+				if sent_id and sent_id ~= "" then
+					Comments.on_review_sent(chat, e.staged_review.comment_id, sent_id, { queued = is_queued })
 				end
 			end
 		end, function(err: any)
@@ -861,15 +860,13 @@ local function Composer(): Node
 			local staged_review: Comments.StagedReview? = nil
 			local function deliver(message_id: string?)
 				local queued = message_id == nil
-				local before_len = if queued then store.messages:len() else nil
 				req.message_id = message_id
-				store.send(req :: any):after(function()
+				store.send(req :: any):after(function(res: any)
 					MentionAccess.sent(id, invitation)
 					if staged_review and not mention_info.human_only then
-						if message_id and message_id ~= "" then
-							Comments.on_review_sent(id, staged_review.comment_id, message_id)
-						else
-							Comments.on_review_queued(id, staged_review.comment_id, before_len)
+						local sent_id, is_queued = Comments.extract_send_id(res, message_id)
+						if sent_id and sent_id ~= "" then
+							Comments.on_review_sent(id, staged_review.comment_id, sent_id, { queued = queued or is_queued })
 						end
 					end
 					if not queued and not mention_info.human_only and (req.model or req.effort or req.fast ~= nil or req.options) then
@@ -1406,6 +1403,9 @@ local function Composer(): Node
 				if e then
 					local words, draft = e.req.text or e.text, shared.text:peek()
 					shared.text:set(if draft == "" then words else `{draft}\n\n{words}`)
+					if chat and e.staged_review then
+						Comments.restore_staged_review(chat, e.staged_review)
+					end
 				end
 			end,
 			on_queue_save = edits.on_queue_save,
@@ -1428,12 +1428,17 @@ local function Composer(): Node
 								break
 							end
 						end
-						store.remove_held(chat, sent, message):after(function() end, function()
+						store.remove_held(chat, sent, message):after(function()
+							if message then
+								Comments.on_queue_cancelled(chat, message)
+							end
+						end, function()
 							own_notice:set { tone = "danger", key = "chat.composer.didnt_remove", dismissable = true }
 						end)
 					end
 					return
 				end
+				Comments.on_queue_cancelled(chat, row)
 				asks.on_queue_remove(row)
 			end,
 			on_queue_reorder = function(from: number, to: number)

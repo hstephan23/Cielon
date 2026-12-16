@@ -30,8 +30,13 @@ export type StagedReview = {
 
 export type PendingReviewResult = {
 	comment_id: string,
-	request_message_id: string?,
-	after_index: number?,
+	request_message_id: string,
+	queued: boolean,
+	request_linked: boolean,
+	request_linking: boolean?,
+	request_failed: boolean?,
+	result_linking: boolean?,
+	result_failed: boolean?,
 	org_id: string?,
 }
 
@@ -62,7 +67,7 @@ export type HighlightState = {
 M.reply_target = ui.state("multiplayer_comment_reply_target", nil :: ReplyTarget?)
 M.focus_input = ui.state("multiplayer_comment_focus_input", nil :: FocusRequest?)
 M.staged_review = ui.state("multiplayer_comment_staged_review", {} :: { [string]: StagedReview })
-M.pending_review_results = ui.state("multiplayer_comment_pending_review_results", {} :: { [string]: PendingReviewResult })
+M.pending_review_results = ui.state("multiplayer_comment_pending_review_results", {} :: { [string]: { PendingReviewResult } })
 M.jump_request = route.link_target
 M.highlight = ui.state("multiplayer_comment_highlight", { seq = 0 } :: {
 	seq: number,
@@ -507,105 +512,274 @@ function M.restore_staged_review(chat_id: string?, entry: StagedReview?)
 	M.staged_review:set(next_all)
 end
 
-function M.on_review_sent(chat_id: string, comment_id: string, request_message_id: string)
-	if chat_id == "" or comment_id == "" or request_message_id == "" then
-		return
+local function is_permanent_review_link_error(err: any): boolean
+	local s = string.lower(tostring(err or ""))
+	return string.find(s, "forbidden", 1, true) ~= nil
+		or string.find(s, "not_found", 1, true) ~= nil
+		or string.find(s, "frozen", 1, true) ~= nil
+		or string.find(s, "stale_review_request", 1, true) ~= nil
+		or string.find(s, "stale", 1, true) ~= nil
+end
+
+local function update_pending_review_list(chat_id: string, mutate: (list: { PendingReviewResult }) -> { PendingReviewResult })
+	local cur_all = M.pending_review_results:peek()
+	local cur_list = cur_all[chat_id] or {}
+	local next_list = mutate(table.clone(cur_list))
+	local next_all = table.clone(cur_all)
+	if #next_list == 0 then
+		next_all[chat_id] = nil
+	else
+		next_all[chat_id] = next_list
 	end
-	local org = auth_org_peek()
-	local next_pending = table.clone(M.pending_review_results:peek())
-	next_pending[chat_id] = {
-		comment_id = comment_id,
-		request_message_id = request_message_id,
-		org_id = org,
-	}
-	M.pending_review_results:set(next_pending)
-	pcall(function()
-		multiplayer.link_comment_review(chat_id, comment_id, {
-			request_message_id = request_message_id,
-		}):after(function() end, function() end)
+	M.pending_review_results:set(next_all)
+end
+
+local function patch_pending_entry(
+	chat_id: string,
+	comment_id: string,
+	request_message_id: string,
+	transform: (entry: PendingReviewResult) -> PendingReviewResult?
+)
+	update_pending_review_list(chat_id, function(list)
+		local out: { PendingReviewResult } = {}
+		for _, item in list do
+			if item.comment_id == comment_id and item.request_message_id == request_message_id then
+				local updated = transform(table.clone(item))
+				if updated then
+					table.insert(out, updated)
+				end
+			else
+				table.insert(out, item)
+			end
+		end
+		return out
 	end)
 end
 
-function M.on_review_queued(chat_id: string, comment_id: string, after_index: number?)
-	if chat_id == "" or comment_id == "" then
+local function dispatch_request_link(chat_id: string, entry: PendingReviewResult)
+	local cid = entry.comment_id
+	local req_id = entry.request_message_id
+	local expected_org = entry.org_id
+	patch_pending_entry(chat_id, cid, req_id, function(it)
+		it.request_linking = true
+		it.request_failed = nil
+		return it
+	end)
+	local ok = pcall(function()
+		multiplayer.link_comment_review(chat_id, cid, {
+			request_message_id = req_id,
+		}):after(function()
+			if expected_org ~= nil and auth_org_peek() ~= expected_org then
+				return
+			end
+			patch_pending_entry(chat_id, cid, req_id, function(it)
+				it.request_linked = true
+				it.request_linking = nil
+				it.request_failed = nil
+				return it
+			end)
+		end, function(err: any)
+			if expected_org ~= nil and auth_org_peek() ~= expected_org then
+				return
+			end
+			patch_pending_entry(chat_id, cid, req_id, function(it)
+				if is_permanent_review_link_error(err) then
+					return nil
+				end
+				it.request_linking = nil
+				it.request_failed = true
+				return it
+			end)
+		end)
+	end)
+	if not ok then
+		patch_pending_entry(chat_id, cid, req_id, function(it)
+			it.request_linking = nil
+			it.request_failed = true
+			return it
+		end)
+	end
+end
+
+function M.extract_send_id(res: any, fallback_id: string?): (string?, boolean)
+	if type(res) == "table" then
+		local mid = if type(res.message_id) == "string" and res.message_id ~= ""
+			then res.message_id
+			elseif type(res.id) == "string" and res.id ~= "" then res.id
+			else fallback_id
+		return mid, res.queued == true
+	elseif type(res) == "string" and res ~= "" then
+		return res, fallback_id == nil
+	end
+	return fallback_id, fallback_id == nil
+end
+
+function M.on_review_sent(chat_id: string, comment_id: string, request_message_id: string?, opts: { queued: boolean? }?)
+	if chat_id == "" or comment_id == "" or type(request_message_id) ~= "string" or request_message_id == "" then
 		return
 	end
 	local org = auth_org_peek()
-	local next_pending = table.clone(M.pending_review_results:peek())
-	next_pending[chat_id] = {
+	local is_queued = opts ~= nil and opts.queued == true
+	local entry: PendingReviewResult = {
 		comment_id = comment_id,
-		request_message_id = nil,
-		after_index = after_index or 0,
+		request_message_id = request_message_id,
+		queued = is_queued,
+		request_linked = false,
+		request_linking = nil,
+		result_linking = nil,
 		org_id = org,
 	}
-	M.pending_review_results:set(next_pending)
+	update_pending_review_list(chat_id, function(list)
+		local out: { PendingReviewResult } = {}
+		for _, item in list do
+			-- Re-reviewing the same comment replaces its older pending link while preserving
+			-- independent pending reviews for other comments in the same chat.
+			if item.comment_id ~= comment_id and item.request_message_id ~= request_message_id then
+				table.insert(out, item)
+			end
+		end
+		table.insert(out, entry)
+		return out
+	end)
+	if not is_queued then
+		dispatch_request_link(chat_id, entry)
+	end
+end
+
+function M.on_queue_cancelled(chat_id: string?, queue_item_id: string?)
+	if not chat_id or chat_id == "" or type(queue_item_id) ~= "string" or queue_item_id == "" then
+		return
+	end
+	update_pending_review_list(chat_id, function(list)
+		local out: { PendingReviewResult } = {}
+		for _, item in list do
+			if not (item.queued and item.request_message_id == queue_item_id) then
+				table.insert(out, item)
+			end
+		end
+		return out
+	end)
 end
 
 function M.bind_review_results(which: () -> string?, messages: any)
+	local prev_cstate: string? = nil
 	ui.effect(function()
 		local id = which()
 		if not id or id == "" then
 			return
 		end
-		local pending = M.pending_review_results:get()[id]
-		if not pending then
+		local list = M.pending_review_results:get()[id]
+		if not list or #list == 0 then
 			return
 		end
 		local cur_org = auth_org_get()
-		if pending.org_id ~= nil and pending.org_id ~= cur_org then
-			local next_p = table.clone(M.pending_review_results:peek())
-			next_p[id] = nil
-			M.pending_review_results:set(next_p)
-			return
-		end
+		local cstate = multiplayer.comments_state:get()
+		local reconnected = cstate == "ready" and prev_cstate ~= nil and prev_cstate ~= "ready"
+		prev_cstate = cstate
 		local n = messages:len()
-		if n == 0 then
-			return
-		end
-		local req_id = pending.request_message_id
-		local req_idx: number? = nil
-		if req_id and req_id ~= "" then
-			req_idx = messages:index_of("id", req_id)
-		else
-			local start_i = math.max(1, (pending.after_index or 0) + 1)
-			for i = start_i, n do
+
+		for _, pending in table.clone(list) do
+			if pending.org_id ~= nil and pending.org_id ~= cur_org then
+				patch_pending_entry(id, pending.comment_id, pending.request_message_id, function()
+					return nil
+				end)
+				continue
+			end
+
+			local req_idx = if n > 0 then messages:index_of("id", pending.request_message_id) else nil
+			if not req_idx then
+				-- Queued reviews wait strictly for their own stable request_message_id;
+				-- never guess by list position or attach to another participant's message.
+				if not pending.queued and not pending.request_linked and not pending.request_linking and (reconnected or not pending.request_failed) then
+					dispatch_request_link(id, pending)
+				end
+				continue
+			end
+
+			-- The exact reviewed user prompt has landed in the transcript.
+			if pending.queued then
+				patch_pending_entry(id, pending.comment_id, pending.request_message_id, function(it)
+					it.queued = false
+					return it
+				end)
+				if not pending.request_linked and not pending.request_linking then
+					dispatch_request_link(id, pending)
+				end
+			elseif not pending.request_linked and not pending.request_linking and reconnected then
+				dispatch_request_link(id, pending)
+			end
+
+			-- Correlate only the immediate assistant reply for this exact request_message_id.
+			-- If another non-human-only user prompt starts before any assistant reply finishes,
+			-- the turn was interrupted/superseded and must NEVER link a later unrelated answer.
+			for i = req_idx + 1, n do
 				local m = messages:at(i)
-				if m and m.role == "user" and not m.human_only and type(m.id) == "string" and m.id ~= "" then
-					req_id = m.id
-					req_idx = i
-					local next_p = table.clone(M.pending_review_results:peek())
-					next_p[id] = {
-						comment_id = pending.comment_id,
-						request_message_id = m.id,
-						org_id = pending.org_id,
-					}
-					M.pending_review_results:set(next_p)
-					local cid = pending.comment_id
-					pcall(function()
-						multiplayer.link_comment_review(id, cid, {
-							request_message_id = m.id,
-						}):after(function() end, function() end)
+				if not m or m.role == "switch" or m.role == "wake" or m.human_only == true then
+					continue
+				end
+				if m.role == "user" then
+					patch_pending_entry(id, pending.comment_id, pending.request_message_id, function()
+						return nil
 					end)
 					break
 				end
-			end
-		end
-		if not req_idx then
-			return
-		end
-		for i = req_idx + 1, n do
-			local m = messages:at(i)
-			if m and m.role == "assistant" and not m.streaming and type(m.id) == "string" and m.id ~= "" then
-				local cid = pending.comment_id
-				local next_p = table.clone(M.pending_review_results:peek())
-				next_p[id] = nil
-				M.pending_review_results:set(next_p)
-				pcall(function()
-					multiplayer.link_comment_review(id, cid, {
-						result_message_id = m.id,
-					}):after(function() end, function() end)
-				end)
-				return
+				if m.role == "assistant" then
+					if m.streaming then
+						break
+					end
+					if m.waiting == "failed" then
+						patch_pending_entry(id, pending.comment_id, pending.request_message_id, function()
+							return nil
+						end)
+						break
+					end
+					if type(m.id) == "string" and m.id ~= "" and not pending.result_linking and (reconnected or not pending.result_failed) then
+						local cid = pending.comment_id
+						local req_id = pending.request_message_id
+						local res_id = m.id
+						local need_req = not pending.request_linked
+						local expected_org = pending.org_id
+						patch_pending_entry(id, cid, req_id, function(it)
+							it.result_linking = true
+							it.result_failed = nil
+							return it
+						end)
+						local ok = pcall(function()
+							multiplayer.link_comment_review(id, cid, {
+								request_message_id = if need_req then req_id else nil,
+								expected_request_message_id = req_id,
+								result_message_id = res_id,
+							}):after(function()
+								if expected_org ~= nil and auth_org_peek() ~= expected_org then
+									return
+								end
+								patch_pending_entry(id, cid, req_id, function()
+									return nil
+								end)
+							end, function(err: any)
+								if expected_org ~= nil and auth_org_peek() ~= expected_org then
+									return
+								end
+								patch_pending_entry(id, cid, req_id, function(it)
+									if is_permanent_review_link_error(err) then
+										return nil
+									end
+									it.result_linking = nil
+									it.result_failed = true
+									return it
+								end)
+							end)
+						end)
+						if not ok then
+							patch_pending_entry(id, cid, req_id, function(it)
+								it.result_linking = nil
+								it.result_failed = true
+								return it
+							end)
+						end
+					end
+					break
+				end
 			end
 		end
 	end)

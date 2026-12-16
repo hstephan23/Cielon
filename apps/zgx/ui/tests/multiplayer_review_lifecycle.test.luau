@@ -675,3 +675,176 @@ test("multiplayer-review: split pane composer preserves out-of-band review link 
 	expect(app:has("#lane-split-sh_org_cloud_driver >> #thread-comment-review-result-c_split")).to_be(true)
 	expect(app:error()).to_be(nil)
 end)
+
+test("multiplayer-review: queued review correlates by stable queue ID, ignores other participants, survives independent reviews, and does not link interrupted or cancelled turns", function()
+	local app = boot(1400, 860)
+	local sess = {
+		id = "sh_org_cloud_driver",
+		state = "ready",
+		running = true,
+		title = "Org auth refactor",
+		project = "atlas",
+		device = "cloud-org-1",
+		branch = "feat/multiplayer",
+		cloud = true,
+		shared = true,
+		role = "driver",
+		frozen = false,
+		owner_user_id = "user_grace",
+		host_kind = "org_cloud",
+	}
+	local msgs = {
+		{ id = "m1", role = "assistant", model = "Claude", text = "Initial JWT middleware draft", copy = "Initial JWT middleware draft", at = "10:01 AM" },
+	}
+	seed_chat(app, "sh_org_cloud_driver", sess, msgs)
+	set_stub_comments(app, "sh_org_cloud_driver", {
+		{
+			id = "c_q1",
+			chat_id = "sh_org_cloud_driver",
+			author_user_id = "user_grace",
+			body = "Reject tokens signed with none algorithm",
+			reply_to_message_id = "m1",
+			created_at = "2026-04-12T10:02:00Z",
+			rev_seq = 1,
+		},
+		{
+			id = "c_q2",
+			chat_id = "sh_org_cloud_driver",
+			author_user_id = "user_linus",
+			body = "Audit refresh token TTL",
+			reply_to_message_id = "m1",
+			created_at = "2026-04-12T10:02:30Z",
+			rev_seq = 2,
+		},
+	})
+
+	app:click("#shared-row-sh_org_cloud_driver")
+	wait(app, 6)
+	app:set_state("settings_send_while_running", "queue")
+	wait(app, 4)
+
+	-- Queue review for c_q1
+	app:hover("#thread-comment-c_q1")
+	wait(app, 4)
+	app:click("#thread-review-c_q1")
+	wait(app, 4)
+	app:click('#chat-composer >> role:button "Queue message"')
+	wait(app, 6)
+	expect(app:has("#composer-review-link")).to_be(false)
+	local sent1 = stub_sent(app)[1]
+	expect(type(sent1.queued_id)).to_be("string")
+	local q1_id = sent1.queued_id
+
+	-- Queue a second independent review for c_q2 in the same chat
+	app:hover("#thread-comment-c_q2")
+	wait(app, 4)
+	app:click("#thread-review-c_q2")
+	wait(app, 4)
+	app:click('#chat-composer >> role:button "Queue message"')
+	wait(app, 6)
+	local sent2 = stub_sent(app)[2]
+	expect(type(sent2.queued_id)).to_be("string")
+	local q2_id = sent2.queued_id
+
+	-- Another participant's turn + reply lands first: NEITHER c_q1 NOR c_q2 may bind to it!
+	seed_chat(app, "sh_org_cloud_driver", sess, {
+		msgs[1],
+		{ id = "other_user_turn", role = "user", author_user_id = "user_grace", author_name = "Grace Hopper", text = "Check docs first", at = "10:03 AM" },
+		{ id = "other_user_reply", role = "assistant", model = "Claude", text = "Checked docs.", at = "10:04 AM", streaming = false },
+	})
+	wait(app, 6)
+	local q1_mid = find_comment_by_id(stub_comments(app, "sh_org_cloud_driver"), "c_q1")
+	local q2_mid = find_comment_by_id(stub_comments(app, "sh_org_cloud_driver"), "c_q2")
+	expect(q1_mid.reviewed_request_message_id).to_be(nil)
+	expect(q1_mid.reviewed_result_message_id).to_be(nil)
+	expect(q2_mid.reviewed_request_message_id).to_be(nil)
+
+	-- Now q1 lands and gets interrupted by next_request before producing an assistant reply,
+	-- while q2 lands cleanly and gets its own completed reply res_q2.
+	seed_chat(app, "sh_org_cloud_driver", sess, {
+		msgs[1],
+		{ id = "other_user_turn", role = "user", author_user_id = "user_grace", text = "Check docs first", at = "10:03 AM" },
+		{ id = "other_user_reply", role = "assistant", model = "Claude", text = "Checked docs.", at = "10:04 AM", streaming = false },
+		{ id = q1_id, role = "user", author_user_id = "user_ada", text = "Review c_q1", at = "10:05 AM" },
+		{ id = "interrupter_req", role = "user", author_user_id = "user_grace", text = "Stop. Do something else.", at = "10:06 AM" },
+		{ id = "interrupter_reply", role = "assistant", model = "Claude", text = "Did something else.", at = "10:07 AM", streaming = false },
+		{ id = q2_id, role = "user", author_user_id = "user_ada", text = "Review c_q2", at = "10:08 AM" },
+		{ id = "res_q2", role = "assistant", model = "Claude", text = "Audited refresh token TTL.", at = "10:09 AM", streaming = false },
+	})
+	wait(app, 6)
+
+	local q1_final = find_comment_by_id(stub_comments(app, "sh_org_cloud_driver"), "c_q1")
+	local q2_final = find_comment_by_id(stub_comments(app, "sh_org_cloud_driver"), "c_q2")
+	-- c_q1 linked its actual request q1_id, but did NOT misattribute interrupter_reply!
+	expect(q1_final.reviewed_request_message_id).to_be(q1_id)
+	expect(q1_final.reviewed_result_message_id).to_be(nil)
+	-- c_q2 independently linked BOTH its exact q2_id and res_q2!
+	expect(q2_final.reviewed_request_message_id).to_be(q2_id)
+	expect(q2_final.reviewed_result_message_id).to_be("res_q2")
+	expect(app:error()).to_be(nil)
+end)
+
+test("multiplayer-review: transient request-link failure self-heals when reply finishes without silently losing the link", function()
+	local app = boot(1400, 860)
+	local sess = {
+		id = "sh_org_cloud_driver",
+		state = "ready",
+		title = "Org auth refactor",
+		project = "atlas",
+		device = "cloud-org-1",
+		branch = "feat/multiplayer",
+		cloud = true,
+		shared = true,
+		role = "driver",
+		frozen = false,
+		owner_user_id = "user_grace",
+		host_kind = "org_cloud",
+	}
+	local msgs = {
+		{ id = "m1", role = "assistant", model = "Claude", text = "Initial JWT middleware draft", copy = "Initial JWT middleware draft", at = "10:01 AM" },
+	}
+	seed_chat(app, "sh_org_cloud_driver", sess, msgs)
+	set_stub_comments(app, "sh_org_cloud_driver", {
+		{
+			id = "c_retry",
+			chat_id = "sh_org_cloud_driver",
+			author_user_id = "user_grace",
+			body = "Verify key rotation rollover",
+			reply_to_message_id = "m1",
+			created_at = "2026-04-12T10:02:00Z",
+			rev_seq = 1,
+		},
+	})
+
+	app:click("#shared-row-sh_org_cloud_driver")
+	wait(app, 6)
+	app:hover("#thread-comment-c_retry")
+	wait(app, 4)
+	app:click("#thread-review-c_retry")
+	wait(app, 4)
+
+	-- Hold and fail the initial link_comment_review request after chat.send succeeds
+	app:command("multiplayer_stub.hold_next_op")
+	app:click('#chat-composer >> role:button "Send message"')
+	wait(app, 4)
+	app:command("multiplayer_stub.fail_held_ops")
+	wait(app, 5)
+
+	local sent_req = stub_sent(app)[1]
+	expect(type(sent_req.message_id)).to_be("string")
+	local mid = sent_req.message_id
+	expect(find_comment_by_id(stub_comments(app, "sh_org_cloud_driver"), "c_retry").reviewed_request_message_id).to_be(nil)
+
+	-- When the assistant reply completes, both request and result link together cleanly
+	seed_chat(app, "sh_org_cloud_driver", sess, {
+		msgs[1],
+		{ id = mid, role = "user", author_user_id = "user_ada", text = "@zeron Verify key rotation rollover", at = "10:03 AM" },
+		{ id = "m_retry_res", role = "assistant", model = "Claude", text = "Key rotation rollover verified.", at = "10:04 AM", streaming = false },
+	})
+	wait(app, 6)
+
+	local healed = find_comment_by_id(stub_comments(app, "sh_org_cloud_driver"), "c_retry")
+	expect(healed.reviewed_request_message_id).to_be(mid)
+	expect(healed.reviewed_result_message_id).to_be("m_retry_res")
+	expect(app:error()).to_be(nil)
+end)
