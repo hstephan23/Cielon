@@ -67,7 +67,8 @@ export type Props = {
 	on_attach: ((q: Quote.Quote) -> ())?,
 	on_comment: ((target: CommentTarget) -> ())?,
 	can_comment: (() -> boolean)?,
-	scroll_to: State<{ seq: number, id: string }?>?,
+	scroll_to: State<{ seq: number, id: string, comment_id: string? }?>?,
+	comment_rect: ((comment_id: string) -> { y: number?, height: number? }?)?,
 	highlighted: (() -> string?)?,
 	on_retry: ((id: string) -> ())?,
 	turn_state: ((m: Message, sending: boolean) -> TurnLine?)?,
@@ -1901,8 +1902,8 @@ local function Transcript(props: Props): Node
 		end
 	end)
 	local last_jump_seq = 0
-	local pending_jump: { seq: number, id: string }? = nil
-	local function jump_to(target: { seq: number, id: string }): boolean
+	local pending_jump: { seq: number, id: string, comment_id: string? }? = nil
+	local function jump_to(target: { seq: number, id: string, comment_id: string? }): boolean
 		local index = messages:index_of("id", target.id)
 		local el = list:peek()
 		if not index or not el or not el.height or el.height <= 0 then
@@ -1926,7 +1927,8 @@ local function Transcript(props: Props): Node
 		local my_seq = target.seq
 		local my_turn = shown_turn
 		local jumped_at = ui.now()
-		el:scroll_to_row(index, { align = "center" })
+		local align: "center" | "end" = if target.comment_id then "end" else "center"
+		el:scroll_to_row(index, { align = align })
 		local function settle_jump()
 			if shown_turn ~= my_turn or last_jump_seq ~= my_seq or wheeled_at >= jumped_at then
 				return
@@ -1936,31 +1938,64 @@ local function Transcript(props: Props): Node
 			if not list_el or not idx or not list_el.y or not list_el.height then
 				return
 			end
+			local view_top = (list_el.y :: number) + 24
+			local view_bottom = (list_el.y :: number) + (list_el.height :: number) - math.max(24, foot_target())
+			local view_h = math.max(40, view_bottom - view_top)
+			if target.comment_id and props.comment_rect then
+				local rect = props.comment_rect(target.comment_id)
+				if rect and rect.y ~= nil and rect.height ~= nil then
+					local cy = rect.y :: number
+					local ch = rect.height :: number
+					local visible_h = math.min(ch, view_h)
+					if cy < view_top or (cy + visible_h) > view_bottom then
+						local cur_off = offset:peek()
+						if cur_off < PAST_END / 2 then
+							local delta = (cy - view_top) - math.max(0, (view_h - visible_h) / 2)
+							offset:set(math.max(0, cur_off + delta))
+						else
+							list_el:scroll_to_row(idx, { align = "end" })
+						end
+					end
+					return
+				end
+				list_el:scroll_to_row(idx, { align = "end" })
+				return
+			end
 			local r = rows[target.id]
 			local row_el = r and r.outer:peek()
 			local in_view = row_el ~= nil
 				and row_el.y ~= nil
 				and row_el.height ~= nil
-				and (row_el.y :: number) >= (list_el.y :: number)
-				and (row_el.y :: number) + math.min(row_el.height :: number, list_el.height :: number) <= (list_el.y :: number) + (list_el.height :: number)
+				and (row_el.y :: number) >= view_top
+				and (row_el.y :: number) + math.min(row_el.height :: number, view_h) <= view_bottom
 			if not in_view then
-				list_el:scroll_to_row(idx, { align = "center" })
+				if row_el and row_el.y ~= nil and row_el.height ~= nil and offset:peek() < PAST_END / 2 then
+					local ry = row_el.y :: number
+					local rh = row_el.height :: number
+					local visible_h = math.min(rh, view_h)
+					local delta = (ry - view_top) - math.max(0, (view_h - visible_h) / 2)
+					offset:set(math.max(0, offset:peek() + delta))
+				else
+					list_el:scroll_to_row(idx, { align = align })
+				end
 			end
 		end
 		ui.after(16, settle_jump)
 		ui.after(48, settle_jump)
 		ui.after(96, settle_jump)
+		ui.after(160, settle_jump)
 		return true
 	end
 	if props.scroll_to then
 		local scroll_state = props.scroll_to
 		ui.effect(function()
-			local _n = count:get()
 			local req = scroll_state:get()
 			if req and req.seq ~= last_jump_seq then
+				local _n = count:get()
 				last_jump_seq = req.seq
 				jump_to(req)
 			elseif pending_jump then
+				local _n = count:get()
 				jump_to(pending_jump)
 			end
 		end)

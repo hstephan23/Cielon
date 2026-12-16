@@ -355,6 +355,9 @@ local function Session(id: Id?): Node
 						scroll_to = Comments.bind_jump(which, store.messages, function(): any
 							return store.session:get()
 						end),
+						comment_rect = function(comment_id: string): { y: number?, height: number? }?
+							return Comments.comment_rect(which(), comment_id)
+						end,
 						highlighted = function(): string?
 							return Comments.highlighted_message(which())
 						end,

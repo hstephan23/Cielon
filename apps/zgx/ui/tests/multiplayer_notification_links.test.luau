@@ -62,10 +62,19 @@ local function shared_session(id: string, title: string, role: string, frozen: b
 end
 
 local link_seq = 0
-local function emit_link(app: any, payload: { [string]: any })
-	link_seq += 1
+local function bounds_of(app: any, sel: string): (number?, number?)
+	local y, h = app:tree(sel):match("^%s*@%d+[^\n]- [%-%d.]+,([%-%d.]+) [%d.]+x([%d.]+)")
+	return tonumber(y), tonumber(h)
+end
+
+local function emit_link(app: any, payload: { [string]: any }, explicit_seq: number?)
+	if explicit_seq then
+		link_seq = math.max(link_seq, explicit_seq)
+	else
+		link_seq += 1
+	end
 	local next_link = table.clone(payload)
-	next_link.seq = link_seq
+	next_link.seq = explicit_seq or link_seq
 	app:set_state("app.link", next_link)
 	wait(app, 10)
 end
@@ -261,6 +270,100 @@ test("multiplayer-links: inline @person mention, deleted comment fallback, unkno
 	wait(app, 12)
 	expect(app:has("#transcript >> #message-highlight-fb_5")).to_be(true)
 	expect(app:has('#transcript >> ~"Message number 5 in long thread fb"')).to_be(true)
+
+	-- 6) Mixed sequence: OS notification with a colliding app.link seq (1) right after local chip jump is NOT dropped
+	app:set_state("shell_link_followed", 0)
+	emit_link(app, {
+		chat = "sh_org_cloud_driver",
+		comment = "fb_19",
+		org = "org_1",
+	}, 1)
+	wait(app, 12)
+	expect(app:has("#transcript >> #message-highlight-fb_19")).to_be(true)
+
+	-- 7) Later plain chat link clears active highlight/pending state cleanly
+	emit_link(app, {
+		chat = "sh_org_cloud_driver",
+		org = "org_1",
+	})
+	wait(app, 8)
+	expect(app:has(".message-highlight")).to_be(false)
+	expect(app:has(".comment-highlighted")).to_be(false)
+	expect(app:error()).to_be(nil)
+end)
+
+test("multiplayer-links: overflow scrolling reveals highlighted notes in Team Notes and inline comments beneath very tall replies", function()
+	local app = boot(1280, 760)
+	local tall_lines = {}
+	for i = 1, 55 do
+		table.insert(tall_lines, `Paragraph {i}: detailed implementation walk-through for auth token validation and retry logic across edge rooms.`)
+	end
+	local tall_body = table.concat(tall_lines, "\n\n")
+	seed_chat(app, "sh_org_cloud_driver", shared_session("sh_org_cloud_driver", "Org auth refactor", "driver"), {
+		{ id = "tall_1", role = "user", author_name = "Grace Hopper", text = "Explain the full token flow", copy = "Explain the full token flow", at = "10:00 AM" },
+		{ id = "tall_2", role = "assistant", model = "Claude", text = tall_body, copy = tall_body, at = "10:01 AM" },
+		{ id = "tall_3", role = "user", author_name = "Alan Turing", text = "Following up on step 1", copy = "Following up on step 1", at = "10:02 AM" },
+		{ id = "tall_4", role = "assistant", model = "Claude", text = "Added follow-up tests and verified staging.", copy = "Added follow-up tests and verified staging.", at = "10:03 AM" },
+	})
+
+	-- Build 45 overflowing Team Notes (including one anchored to tall_2 and one anchored to an unloaded message near the bottom)
+	local many_notes = {}
+	for i = 1, 44 do
+		table.insert(many_notes, {
+			seq = i,
+			id = `overflow_note_{i}`,
+			chat_id = "sh_org_cloud_driver",
+			author_user_id = "user_grace",
+			body = `Team note entry #{i} capturing review context and verification steps.`,
+			reply_to_message_id = if i == 1 then "tall_2" else "unloaded_old_msg",
+			mentions = { "user_ada" },
+			created_at = os.time() - (100 - i),
+		})
+	end
+	table.insert(many_notes, {
+		seq = 45,
+		id = "overflow_note_45",
+		chat_id = "sh_org_cloud_driver",
+		author_user_id = "user_alan",
+		body = "@ada final deep-linked note at the bottom of overflowing Team Notes",
+		reply_to_message_id = "unloaded_old_msg",
+		mentions = { "user_ada" },
+		created_at = os.time(),
+	})
+	local comments = table.clone((app:state("multiplayer_stub_comments") :: any) or {})
+	comments.sh_org_cloud_driver = many_notes
+	app:set_state("multiplayer_stub_comments", comments)
+	app:command("multiplayer_stub.set_comments_state")
+	wait(app, 5)
+
+	-- 1) Highlighting overflow_note_1 under very tall reply tall_2 brings #thread-comment-overflow_note_1 into visible transcript bounds
+	emit_link(app, {
+		chat = "sh_org_cloud_driver",
+		comment = "overflow_note_1",
+		message = "tall_2",
+		org = "org_1",
+	})
+	wait(app, 18)
+	expect(app:has("#transcript >> #comment-highlight-overflow_note_1")).to_be(true)
+	local ty, th = bounds_of(app, "#transcript")
+	local cy, ch = bounds_of(app, "#thread-comment-overflow_note_1")
+	expect(ty ~= nil and th ~= nil and cy ~= nil and ch ~= nil).to_be(true)
+	expect((cy :: number) >= (ty :: number) and (cy :: number) + (ch :: number) <= (ty :: number) + (th :: number)).to_be(true)
+
+	-- 2) Highlighting overflow_note_45 (unloaded anchor) opens Team Notes and scrolls #team-notes-stream so #team-note-overflow_note_45 is inside the visible area
+	emit_link(app, {
+		chat = "sh_org_cloud_driver",
+		comment = "overflow_note_45",
+		message = "unloaded_old_msg",
+		org = "org_1",
+	})
+	wait(app, 18)
+	expect(app:has("#team-notes-panel")).to_be(true)
+	expect(app:has("#team-note-highlight-overflow_note_45")).to_be(true)
+	local sy, sh = bounds_of(app, "#team-notes-stream")
+	local ny, nh = bounds_of(app, "#team-note-overflow_note_45")
+	expect(sy ~= nil and sh ~= nil and ny ~= nil and nh ~= nil).to_be(true)
+	expect((ny :: number) >= (sy :: number) and (ny :: number) + (nh :: number) <= (sy :: number) + (sh :: number)).to_be(true)
 	expect(app:error()).to_be(nil)
 end)
 

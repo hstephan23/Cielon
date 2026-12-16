@@ -807,8 +807,9 @@ local function Composer(): Node
 			return
 		end
 		local running_mode = prefs.send_while_running:peek()
+		local kept_quotes = shared.quotes:peek()
 		if sid and running:peek() and running_mode == "wait" then
-			local preview_info = Completions.analyze_mentions(shared.text:peek(), shared.atoms:peek())
+			local preview_info = SendDestination.classify_mentions(shared.text:peek(), ComposerAtoms.live(shared.atoms), kept_quotes)
 			if not preview_info.human_only then
 				return
 			end
@@ -820,7 +821,7 @@ local function Composer(): Node
 		local attachments = pack.attachments
 		local words = Carried.settle(Invocations.encode(if pack.typed ~= "" then pack.typed else text), carried)
 		local text_out = Carried.text(words, pack)
-		local mention_info = Completions.analyze_mentions(words, raw_atoms)
+		local mention_info = SendDestination.classify_mentions(raw_draft, raw_atoms, kept_quotes)
 		local author_uid, author_name = Completions.current_author()
 		local id = session_id:peek()
 		own_notice:set(nil)
@@ -1165,14 +1166,23 @@ local function Composer(): Node
 		local id = session_id:get()
 		local s = open()
 		local raw = shared.text:get()
+		local quotes = shared.quotes:get()
+		local pick = if id then shared.picks:get()[id] else nil
+		local reconfigures = SendDestination.reconfigures(
+			s,
+			{ model = model:get(), effort = effort:get(), fast = fast:get(), options = options:get() },
+			pick
+		)
 		return SendDestination.resolve {
 			chat_id = id,
 			session = s or store.session:get(),
 			text = raw,
 			atoms = shared.atoms:get(),
+			quotes = quotes,
 			running = running:get(),
 			running_mode = prefs.send_while_running:get(),
 			can_steer = not (s ~= nil and s.steers == false),
+			reconfigures = reconfigures,
 			disabled = is_disabled(),
 			asking = asks.question:get() ~= nil or asks.approval:get() ~= nil,
 			editing = editing:get() ~= nil,
@@ -1337,7 +1347,7 @@ local function Composer(): Node
 				if completions.command_of(raw) ~= nil then
 					return true
 				end
-				return SendDestination.is_human_only(raw, shared.atoms:get())
+				return SendDestination.is_human_only(raw, shared.atoms:get(), shared.quotes:get())
 			end,
 			on_escape = store.escape,
 			queue = shown_queue,

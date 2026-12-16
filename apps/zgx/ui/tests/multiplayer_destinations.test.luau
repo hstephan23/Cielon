@@ -260,3 +260,110 @@ test("multiplayer-destinations: split composers show accurate destinations acros
 	expect(app:has("#chat-composer >> #inline-comment-destination")).to_be(false)
 	expect(app:error()).to_be_nil()
 end)
+
+test("multiplayer-destinations: collapsed quotes never leak hidden @zeron or @teammate directives and model reconfiguration avoids promising direct steer", function()
+	local app = mount_signed_in(true)
+	app:set_state("fixture.chats", {
+		sh_org_cloud_driver = {
+			session = {
+				id = "sh_org_cloud_driver",
+				state = "ready",
+				title = "Org auth refactor",
+				project = "atlas",
+				device = "cloud-org-1",
+				cloud = true,
+				shared = true,
+				role = "driver",
+				frozen = false,
+				running = false,
+				steers = true,
+				model = "opus",
+				owner_user_id = "user_grace",
+				host_kind = "org_cloud",
+			},
+			messages = {
+				{ id = "q1", role = "assistant", text = "Quoted reply." },
+			},
+		},
+	})
+	app:frames(15)
+	app:click("#shared-row-sh_org_cloud_driver")
+	app:frames(20)
+
+	-- 1) Hidden @zeron inside collapsed quote body must NOT turn @grace thread discussion into an agent prompt
+	local line_agent = "> Grace Hopper: The rest of this quotation only appears in the full version of the text…"
+	app:fill('#chat-composer >> role:textbox', line_agent .. "\n\n@grace do you agree?")
+	app:set_state("chat.composer.quotes", {
+		[line_agent] = "The rest of this quotation only appears in the full version of the text and says @zeron check.",
+	})
+	app:frames(15)
+	expect(app:tree("#chat-composer >> #composer-destination")).to_contain("Thread discussion")
+	app:click('#chat-composer >> role:button "Send message"')
+	app:frames(20)
+	local sent = (app:state("fixture_sent") :: any) or {}
+	expect(#sent).to_be(1)
+	expect(sent[1].text).to_contain("@zeron")
+	expect(sent[1].human_only == true).to_be(true)
+
+	-- 2) Inverse: hidden @grace inside collapsed quote body must NOT divert an agent prompt into human_only
+	local line_person = "> Alan Turing: Earlier note mentioning another teammate…"
+	app:fill('#chat-composer >> role:textbox', line_person .. "\n\nFix the token expiry check")
+	app:set_state("chat.composer.quotes", {
+		[line_person] = "Earlier note mentioning @grace for review.",
+	})
+	app:frames(15)
+	local dest2 = app:tree("#chat-composer >> #composer-destination")
+	expect(dest2).to_contain("Agent")
+	expect(string.find(dest2, "Thread discussion", 1, true) == nil).to_be(true)
+	app:click('#chat-composer >> role:button "Send message"')
+	app:frames(20)
+	sent = (app:state("fixture_sent") :: any) or {}
+	expect(#sent).to_be(2)
+	expect(sent[2].text).to_contain("@grace")
+	expect(sent[2].human_only == true).to_be(false)
+
+	-- 3) Intentional @zeron in the user's own draft still sends to the agent alongside a collapsed quote
+	app:fill('#chat-composer >> role:textbox', line_person .. "\n\n@grace @zeron please patch this")
+	app:set_state("chat.composer.quotes", {
+		[line_person] = "Earlier note mentioning @grace for review.",
+	})
+	app:frames(15)
+	expect(app:tree("#chat-composer >> #composer-destination")).to_contain("Agent")
+	app:click('#chat-composer >> role:button "Send message"')
+	app:frames(20)
+	sent = (app:state("fixture_sent") :: any) or {}
+	expect(#sent).to_be(3)
+	expect(sent[3].human_only == true).to_be(false)
+
+	-- 4) Running session in steer mode with steers=true avoids promising direct steer when active model is reconfigured
+	app:set_state("fixture.chats", {
+		sh_org_cloud_driver = {
+			session = {
+				id = "sh_org_cloud_driver",
+				state = "ready",
+				title = "Org auth refactor",
+				project = "atlas",
+				device = "cloud-org-1",
+				cloud = true,
+				shared = true,
+				role = "driver",
+				frozen = false,
+				running = true,
+				steers = true,
+				model = "opus",
+				owner_user_id = "user_grace",
+				host_kind = "org_cloud",
+			},
+			messages = {
+				{ id = "q1", role = "assistant", text = "Quoted reply." },
+			},
+		},
+	})
+	app:set_state("settings_send_while_running", "steer")
+	app:frames(15)
+	expect(app:tree("#chat-composer >> #composer-destination")).to_contain("Steers the running agent turn")
+	app:set_state("chat.composer.picks", { sh_org_cloud_driver = { model = "sonnet" } })
+	app:frames(15)
+	expect(app:tree("#chat-composer >> #composer-destination")).to_contain("Interrupts the current turn to run this prompt")
+	expect(app:error()).to_be_nil()
+end)

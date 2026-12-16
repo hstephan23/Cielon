@@ -55,9 +55,20 @@ M.highlight = ui.state("multiplayer_comment_highlight", { seq = 0 } :: {
 	comment_id: string?,
 })
 local focus_seq = 0
-local local_jump_seq = 0
 local highlight_gen = 0
 local bind_jump_seq = 0
+local comment_refs: { [string]: { [string]: Ref } } = {}
+
+local last_cleared = 0
+ui.effect(function()
+	local req = M.jump_request:get()
+	local cleared = if req and type(req.cleared) == "number" then req.cleared else 0
+	if req and req.seq == 0 and cleared ~= last_cleared then
+		last_cleared = cleared
+		highlight_gen += 1
+		M.highlight:set({ seq = 0 })
+	end
+end)
 
 local function auth_org_get(): string?
 	local a = auth.account:get() :: any
@@ -76,7 +87,7 @@ ui.effect(function()
 	local org = auth_org_get()
 	if (last_signed_in and not signed_in) or (last_org ~= nil and org ~= last_org) then
 		M.reply_target:set(nil)
-		M.jump_request:set({ seq = 0 })
+		route.clear_link_target()
 		highlight_gen += 1
 		M.highlight:set({ seq = 0 })
 	end
@@ -100,7 +111,7 @@ ui.effect(function()
 		end
 		local cur_jump = M.jump_request:peek()
 		if cur_jump and cur_jump.chat_id and cur_jump.chat_id ~= next_chat then
-			M.jump_request:set({ seq = 0 })
+			route.clear_link_target()
 		end
 	end
 	last_route_chat = next_chat
@@ -329,16 +340,24 @@ function M.jump_to_message(chat_id: string?, message_id: string?)
 	if not chat_id or chat_id == "" or type(message_id) ~= "string" or message_id == "" then
 		return
 	end
-	local cur = M.jump_request:peek()
-	local base = if cur and type(cur.seq) == "number" then cur.seq else 0
-	local_jump_seq = math.max(local_jump_seq, base) + 1
-	M.jump_request:set({
-		seq = local_jump_seq,
+	route.request_link_target({
 		chat_id = chat_id,
 		message_id = message_id,
 		org_id = auth_org_peek(),
-		at = ui.now(),
 	})
+end
+
+function M.comment_rect(chat_id: string?, comment_id: string?): { y: number?, height: number? }?
+	if not chat_id or not comment_id then
+		return nil
+	end
+	local by_chat = comment_refs[chat_id]
+	local r = if by_chat then by_chat[comment_id] else nil
+	local el = if r then r:peek() else nil
+	if not el or el.y == nil or el.height == nil then
+		return nil
+	end
+	return { y = el.y, height = el.height }
 end
 
 function M.highlighted_message(chat_id: string?): string?
@@ -369,9 +388,16 @@ function M.is_comment_highlighted(chat_id: string?, comment_id: string?): boolea
 	return true
 end
 
-function M.bind_jump(which: () -> string?, messages: any, session_fn: () -> any): State<{ seq: number, id: string }?>
+function M.bind_jump(
+	which: () -> string?,
+	messages: any,
+	session_fn: () -> any
+): State<{ seq: number, id: string, comment_id: string? }?>
 	bind_jump_seq += 1
-	local scroll_to = ui.state(`multiplayer_comment_scroll_{bind_jump_seq}`, nil :: { seq: number, id: string }?)
+	local scroll_to = ui.state(
+		`multiplayer_comment_scroll_{bind_jump_seq}`,
+		nil :: { seq: number, id: string, comment_id: string? }?
+	)
 	local handled_seq = 0
 	local scroll_seq = 0
 	local last_chat: string? = nil
@@ -393,9 +419,9 @@ function M.bind_jump(which: () -> string?, messages: any, session_fn: () -> any)
 		end)
 	end
 
-	local function fire_scroll(message_id: string)
+	local function fire_scroll(message_id: string, comment_id: string?)
 		scroll_seq += 1
-		scroll_to:set({ seq = scroll_seq, id = message_id })
+		scroll_to:set({ seq = scroll_seq, id = message_id, comment_id = comment_id })
 	end
 
 	ui.effect(function()
@@ -405,22 +431,18 @@ function M.bind_jump(which: () -> string?, messages: any, session_fn: () -> any)
 			scroll_to:set(nil)
 		end
 		local req = M.jump_request:get()
-		local sess = session_fn()
-		local _all = messages:get()
-		local cfeed = multiplayer.comments_now:get()
-		local _shares = multiplayer.shares_now:get()
-		local cur_org = auth_org_get()
-		local signed_in = auth.signed_in:get()
-
 		if not req or req.seq == 0 or req.seq == handled_seq or not id or req.chat_id ~= id then
 			return
 		end
+		local cur_org = auth_org_get()
+		local signed_in = auth.signed_in:get()
 		if req.org_id ~= nil then
 			if not signed_in or cur_org ~= req.org_id then
-				M.jump_request:set({ seq = 0 })
+				route.clear_link_target()
 				return
 			end
 		end
+		local sess = session_fn()
 		if not sess or sess.id ~= id or sess.state == "loading" then
 			return
 		end
@@ -428,10 +450,13 @@ function M.bind_jump(which: () -> string?, messages: any, session_fn: () -> any)
 			handled_seq = req.seq
 			return
 		end
+		-- Only subscribe to message list length & feeds once an active target exists.
+		local _n = messages:len()
 
 		local comment_id = req.comment_id
 		local message_id = req.message_id
 		if comment_id and comment_id ~= "" then
+			local cfeed = multiplayer.comments_now:get()
 			local found_comment: multiplayer.ChatComment? = nil
 			for _, c in multiplayer.comments_for(id) do
 				if c.id == comment_id then
@@ -447,12 +472,12 @@ function M.bind_jump(which: () -> string?, messages: any, session_fn: () -> any)
 					else nil
 				local anchor = explicit_anchor or message_id
 				if anchor and messages:index_of("id", anchor) ~= nil then
-					fire_scroll(anchor)
+					fire_scroll(anchor, found_comment.id)
 					activate_highlight(id, cur_org, nil, found_comment.id)
 				elseif explicit_anchor == nil then
 					local latest = M.anchor(messages)
 					if latest then
-						fire_scroll(latest)
+						fire_scroll(latest, found_comment.id)
 					end
 					activate_highlight(id, cur_org, nil, found_comment.id)
 				else
@@ -470,7 +495,7 @@ function M.bind_jump(which: () -> string?, messages: any, session_fn: () -> any)
 			-- Inline @person transcript mentions encode messageId in commentId.
 			if messages:index_of("id", comment_id) ~= nil then
 				handled_seq = req.seq
-				fire_scroll(comment_id)
+				fire_scroll(comment_id, nil)
 				activate_highlight(id, cur_org, comment_id, nil)
 				return
 			end
@@ -486,7 +511,7 @@ function M.bind_jump(which: () -> string?, messages: any, session_fn: () -> any)
 
 			handled_seq = req.seq
 			if message_id and message_id ~= "" and messages:index_of("id", message_id) ~= nil then
-				fire_scroll(message_id)
+				fire_scroll(message_id, nil)
 				activate_highlight(id, cur_org, message_id, nil)
 			else
 				highlight_gen += 1
@@ -497,7 +522,7 @@ function M.bind_jump(which: () -> string?, messages: any, session_fn: () -> any)
 
 		handled_seq = req.seq
 		if message_id and message_id ~= "" and messages:index_of("id", message_id) ~= nil then
-			fire_scroll(message_id)
+			fire_scroll(message_id, nil)
 			activate_highlight(id, cur_org, message_id, nil)
 		else
 			highlight_gen += 1
@@ -513,9 +538,11 @@ function M.rows(which: () -> string?, messages: any): (string) -> Node
 		local id = which()
 		local out: { [string]: { multiplayer.ChatComment } } = {}
 		if not multiplayer.share_for(id) then return out end
-		local _all = messages:get()
-		local fallback = M.anchor(messages) or ""
-		for _, c in multiplayer.comments_for(id) do
+		local list = multiplayer.comments_for(id)
+		if #list == 0 then return out end
+		local _n = messages:len()
+		local fallback: string? = nil
+		for _, c in list do
 			if c.chat_id ~= id then continue end
 			local anchor = c.reply_to_message_id
 			local key: string? = nil
@@ -524,6 +551,9 @@ function M.rows(which: () -> string?, messages: any): (string) -> Node
 					key = anchor
 				end
 			else
+				if fallback == nil then
+					fallback = M.anchor(messages) or ""
+				end
 				key = fallback
 			end
 			if key ~= nil then
@@ -547,8 +577,25 @@ function M.rows(which: () -> string?, messages: any): (string) -> Node
 				local function is_highlighted(): boolean
 					return M.is_comment_highlighted(c.chat_id, c.id)
 				end
+				local card_ref = ui.ref()
+				local by_chat = comment_refs[c.chat_id]
+				if not by_chat then
+					by_chat = {}
+					comment_refs[c.chat_id] = by_chat
+				end
+				by_chat[c.id] = card_ref
+				ui.on_cleanup(function()
+					local map = comment_refs[c.chat_id]
+					if map and map[c.id] == card_ref then
+						map[c.id] = nil
+						if next(map) == nil then
+							comment_refs[c.chat_id] = nil
+						end
+					end
+				end)
 				return ui.column {
 					id = `thread-comment-{c.id}`,
+					ref = card_ref,
 					w_full = true,
 					pt = "$space.3",
 					ui.div {

@@ -101,6 +101,10 @@ function M.Tab(props: { session: any, key: string?, tab: any?, inline: boolean?,
 	local busy = ui.use_state(false)
 	local error_msg = ui.use_state(nil :: any)
 	local input_ref = ui.ref()
+	local stream_ref = ui.ref()
+	local stream_offset = ui.use_state(0)
+	local stream_wheeled_at = -math.huge
+	local note_refs: { [string]: Ref } = {}
 
 	ui.effect(function()
 		if auth.signed_in:get() and #settings_store.members:peek() == 0 then
@@ -139,6 +143,53 @@ function M.Tab(props: { session: any, key: string?, tab: any?, inline: boolean?,
 			end)
 		end
 	end)
+
+	local last_hl_scroll_seq = 0
+	if not inline then
+		ui.effect(function()
+			local hl = Comments.highlight:get()
+			local id = chat_id:get()
+			local org = reactive_org_id:get()
+			if
+				not hl
+				or hl.seq == 0
+				or hl.seq == last_hl_scroll_seq
+				or not id
+				or hl.chat_id ~= id
+				or not hl.comment_id
+				or (hl.org_id ~= nil and hl.org_id ~= org)
+			then
+				return
+			end
+			last_hl_scroll_seq = hl.seq
+			local cid = hl.comment_id
+			local my_seq = hl.seq
+			local started_at = ui.now()
+			local function reveal_note()
+				if last_hl_scroll_seq ~= my_seq or stream_wheeled_at >= started_at then
+					return
+				end
+				local sc = stream_ref:peek()
+				local nr = note_refs[cid]
+				local el = if nr then nr:peek() else nil
+				if not sc or not el or sc.y == nil or sc.height == nil or sc.height <= 0 or el.y == nil or el.height == nil then
+					return
+				end
+				local top = sc.y :: number
+				local bottom = top + (sc.height :: number)
+				local ey = el.y :: number
+				local eh = el.height :: number
+				local visible_h = math.min(eh, sc.height :: number)
+				if ey < top or (ey + visible_h) > bottom then
+					local desired = math.max(0, stream_offset:peek() + (ey - top) - math.max(0, ((sc.height :: number) - visible_h) / 3))
+					stream_offset:set(desired)
+				end
+			end
+			ui.after(0, reveal_note)
+			ui.after(32, reveal_note)
+			ui.after(96, reveal_note)
+		end)
+	end
 
 	local comments = ui.computed(function(): { multiplayer.ChatComment }
 		return multiplayer.comments_for(chat_id:get())
@@ -374,7 +425,6 @@ function M.Tab(props: { session: any, key: string?, tab: any?, inline: boolean?,
 				local sess = chat_store.session:get()
 				local has_msgs = props.messages ~= nil or (sess ~= nil and sess.id == id and sess.state == "ready")
 				if has_msgs then
-					local _all = msgs:get()
 					local found = Comments.message_summary(msgs, anchor_id)
 					anchor_key = if found then `found:{found.author}:{found.excerpt}` else "missing"
 				else
@@ -596,8 +646,16 @@ function M.Tab(props: { session: any, key: string?, tab: any?, inline: boolean?,
 			local function is_note_highlighted(): boolean
 				return Comments.is_comment_highlighted(comment.chat_id, comment.id)
 			end
+			local note_ref = ui.ref()
+			note_refs[comment.id] = note_ref
+			ui.on_cleanup(function()
+				if note_refs[comment.id] == note_ref then
+					note_refs[comment.id] = nil
+				end
+			end)
 			return ui.div {
 				id = `team-note-{comment.id}`,
+				ref = note_ref,
 				w_full = true,
 				relative = true,
 				rounded = "$radius.md",
@@ -1000,6 +1058,11 @@ function M.Tab(props: { session: any, key: string?, tab: any?, inline: boolean?,
 		}),
 		ui.scroll {
 			id = "team-notes-stream",
+			ref = stream_ref,
+			offset = stream_offset,
+			on_wheel = function()
+				stream_wheeled_at = ui.now()
+			end,
 			grow = 1,
 			w_full = true,
 			min_h = 0,

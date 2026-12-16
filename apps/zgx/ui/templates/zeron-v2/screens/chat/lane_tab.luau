@@ -450,14 +450,22 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 	local destination = ui.computed(function(): ds.ComposerDestination?
 		local s = session:get()
 		local raw = draft:get()
+		local kept_quotes = quotes:get()
+		local reconfigures = SendDestination.reconfigures(
+			s,
+			{ model = model:get(), effort = effort:get(), fast = fast:get(), options = options:get() },
+			nil
+		)
 		return SendDestination.resolve {
 			chat_id = chat,
 			session = s,
 			text = raw,
 			atoms = atoms:get(),
+			quotes = kept_quotes,
 			running = running:get(),
 			running_mode = prefs.send_while_running:get(),
 			can_steer = not (s ~= nil and s.steers == false),
+			reconfigures = reconfigures,
 			disabled = is_disabled(),
 			asking = asks.question:get() ~= nil or asks.approval:get() ~= nil,
 			editing = editing:get() ~= nil,
@@ -537,7 +545,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			if completions.command_of(raw) ~= nil then
 				return true
 			end
-			return SendDestination.is_human_only(raw, atoms:get())
+			return SendDestination.is_human_only(raw, atoms:get(), quotes:get())
 		end,
 		on_escape = function(): boolean
 			return store.escape_chat(chat, running:peek())
@@ -629,9 +637,9 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 				return
 			end
 			local running_mode = prefs.send_while_running:peek()
+			local mention_info = SendDestination.classify_mentions(text, said_atoms, said_quotes)
 			if not is_unsent and running:peek() and running_mode == "wait" then
-				local preview_info = Completions.analyze_mentions(words, said_atoms)
-				if not preview_info.human_only then
+				if not mention_info.human_only then
 					return
 				end
 			end
@@ -645,7 +653,6 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			local pack = Carried.pack(chips, words, words)
 			local typed = Carried.settle(Invocations.encode(pack.typed), chips)
 			local prompt = Carried.text(typed, pack)
-			local mention_info = Completions.analyze_mentions(words, said_atoms)
 			local author_uid, author_name = Completions.current_author()
 			local queued = not is_unsent and not mention_info.human_only and running:peek()
 			local req: { [string]: any } = picks()
@@ -914,6 +921,11 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 			end, view.messages, function(): any
 				return view.session:get()
 			end),
+		comment_rect = if tab.kind == "subagent"
+			then nil
+			else function(comment_id: string): { y: number?, height: number? }?
+				return Comments.comment_rect(chat, comment_id)
+			end,
 		highlighted = if tab.kind == "subagent"
 			then nil
 			else function(): string?
