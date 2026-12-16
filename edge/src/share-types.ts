@@ -90,6 +90,8 @@ export interface SessionComment {
   readonly anchor?: CommentAnchor | null;
   readonly resolvedAt?: number | null;
   readonly resolvedByUserId?: string | null;
+  readonly reopenedAt?: number | null;
+  readonly reopenedByUserId?: string | null;
   readonly reviewedRequestMessageId?: string | null;
   readonly reviewedResultMessageId?: string | null;
   readonly reviewedByUserId?: string | null;

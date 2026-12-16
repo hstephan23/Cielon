@@ -1310,6 +1310,7 @@ impl OrgSync {
         comment_id: &str,
         request_message_id: Option<&str>,
         result_message_id: Option<&str>,
+        expected_request_message_id: Option<&str>,
     ) -> Result<zeron_proto::SessionComment, EngineError> {
         let mut review = serde_json::Map::new();
         if let Some(req) = request_message_id {
@@ -1322,6 +1323,12 @@ impl OrgSync {
             review.insert(
                 "resultMessageId".into(),
                 serde_json::Value::String(res_id.to_string()),
+            );
+        }
+        if let Some(expected_req) = expected_request_message_id {
+            review.insert(
+                "expectedRequestMessageId".into(),
+                serde_json::Value::String(expected_req.to_string()),
             );
         }
         let path = format!("/chat2/{chat_id}/comments/{comment_id}");

@@ -8126,6 +8126,8 @@ impl RpcService for EngineRpc {
                     request_message_id: Option<String>,
                     #[serde(default)]
                     result_message_id: Option<String>,
+                    #[serde(default)]
+                    expected_request_message_id: Option<String>,
                 }
                 let p: Params = parse_params(params)?;
                 let comment = self
@@ -8135,6 +8137,7 @@ impl RpcService for EngineRpc {
                         &p.comment_id,
                         p.request_message_id.as_deref(),
                         p.result_message_id.as_deref(),
+                        p.expected_request_message_id.as_deref(),
                     )
                     .await
                     .map_err(engine_rpc_error)?;

@@ -135,6 +135,8 @@ interface CommentRow {
   anchor_json: string | null;
   resolved_at: number | null;
   resolved_by_user_id: string | null;
+  reopened_at: number | null;
+  reopened_by_user_id: string | null;
   reviewed_request_message_id: string | null;
   reviewed_result_message_id: string | null;
   reviewed_by_user_id: string | null;
@@ -2164,13 +2166,9 @@ export class ChatRoom implements DurableObject {
     driverFeatureBlocked: boolean
   ): Promise<Response> {
     if (!COMMENT_ID_RE.test(commentId)) return json({ error: "not_found" }, 404);
-    const sql = this.ctx.storage.sql;
-    const existing = sql
-      .exec("SELECT * FROM comments WHERE id = ?", commentId)
-      .toArray()[0] as unknown as CommentRow | undefined;
-    if (!existing || existing.deleted_at !== null) return json({ error: "not_found" }, 404);
-
     const callerUserId = request.headers.get(AUTH_USER_HEADER)!;
+    // Read and validate the entire request body before reading SQLite so concurrent
+    // PATCH requests cannot interleave across `await request.text()` with stale rows.
     const rawText = await request.text();
     if (rawText.length > MAX_COMMENT_BYTES + 4096) return json({ error: "too_large" }, 413);
     let raw: unknown;
@@ -2188,32 +2186,22 @@ export class ChatRoom implements DurableObject {
       return json({ error: "invalid", message: "No mutable comment fields provided." }, 400);
     }
 
-    let nextBody = existing.body;
-    let nextMentionsJson = existing.mentions_json;
-    let nextEditedAt = existing.edited_at;
-    let changed = false;
-
+    let validatedBody: string | undefined;
+    let validatedMentionsJson: string | undefined;
     if (hasBodyEdit) {
-      if (existing.author_user_id !== callerUserId && access.role !== "owner") {
-        return json({ error: "forbidden" }, 403);
-      }
       const body = raw.body;
       if (typeof body !== "string" || body.trim().length === 0 || body.length > MAX_COMMENT_BYTES) {
         return json({ error: "invalid", message: "Comment body must be a non-empty string up to 16 KiB." }, 400);
       }
-      nextBody = body;
+      validatedBody = body;
       if (raw.mentions !== undefined) {
         const parsed = parseMentions(raw.mentions);
         if (!parsed.ok) return json({ error: "invalid", message: parsed.message }, 400);
-        nextMentionsJson = JSON.stringify(parsed.mentions);
+        validatedMentionsJson = JSON.stringify(parsed.mentions);
       }
-      changed = true;
     }
 
-    let nextResolvedAt = existing.resolved_at;
-    let nextResolvedBy = existing.resolved_by_user_id;
-    const now = Date.now();
-
+    let validatedResolved: boolean | undefined;
     if (hasResolvedEdit) {
       if (typeof raw.resolved !== "boolean") {
         return json({ error: "invalid", message: "resolved must be a boolean." }, 400);
@@ -2221,31 +2209,12 @@ export class ChatRoom implements DurableObject {
       if (access.frozen) {
         return json({ error: "session_frozen", message: "Session is frozen (read-only)." }, 403);
       }
-      const canResolve =
-        access.role === "owner" ||
-        access.role === "driver" ||
-        existing.author_user_id === callerUserId;
-      if (!canResolve) {
-        return json({ error: "forbidden", message: "Only the owner, a driver, or the comment author can resolve or reopen." }, 403);
-      }
-      if (raw.resolved) {
-        if (existing.resolved_at === null) {
-          nextResolvedAt = now;
-          nextResolvedBy = callerUserId;
-          changed = true;
-        }
-      } else if (existing.resolved_at !== null) {
-        nextResolvedAt = null;
-        nextResolvedBy = null;
-        changed = true;
-      }
+      validatedResolved = raw.resolved;
     }
 
-    let nextReviewReq = existing.reviewed_request_message_id;
-    let nextReviewRes = existing.reviewed_result_message_id;
-    let nextReviewBy = existing.reviewed_by_user_id;
-    let nextReviewAt = existing.reviewed_at;
-
+    let reqId: string | undefined;
+    let resId: string | undefined;
+    let expectedReqId: string | undefined;
     if (hasReviewEdit) {
       if (driverFeatureBlocked) return featureDisabledResponse("driving");
       if (access.frozen) {
@@ -2257,50 +2226,160 @@ export class ChatRoom implements DurableObject {
       if (!isPlainObject(raw.review)) {
         return json({ error: "invalid", message: "review must be an object." }, 400);
       }
-      const reqId = raw.review.requestMessageId;
-      const resId = raw.review.resultMessageId;
-      if (reqId === undefined && resId === undefined) {
+      const rawReqId = raw.review.requestMessageId;
+      const rawResId = raw.review.resultMessageId;
+      const rawExpectedReqId = raw.review.expectedRequestMessageId;
+      if (rawReqId === undefined && rawResId === undefined) {
         return json({ error: "invalid", message: "review requires requestMessageId or resultMessageId." }, 400);
       }
-      if (reqId !== undefined) {
-        if (typeof reqId !== "string" || !MESSAGE_ID_RE.test(reqId)) {
+      if (rawReqId !== undefined) {
+        if (typeof rawReqId !== "string" || !MESSAGE_ID_RE.test(rawReqId)) {
           return json({ error: "invalid", message: "Invalid review.requestMessageId." }, 400);
         }
-        if (nextReviewReq !== reqId) {
-          nextReviewReq = reqId;
-          nextReviewBy = callerUserId;
-          nextReviewAt = now;
-          changed = true;
-        }
+        reqId = rawReqId;
       }
-      if (resId !== undefined) {
-        if (typeof resId !== "string" || !MESSAGE_ID_RE.test(resId)) {
+      if (rawResId !== undefined) {
+        if (typeof rawResId !== "string" || !MESSAGE_ID_RE.test(rawResId)) {
           return json({ error: "invalid", message: "Invalid review.resultMessageId." }, 400);
         }
-        if (nextReviewRes !== resId) {
-          nextReviewRes = resId;
-          if (!nextReviewBy) nextReviewBy = callerUserId;
-          if (nextReviewAt === null) nextReviewAt = now;
-          changed = true;
+        resId = rawResId;
+      }
+      if (rawExpectedReqId !== undefined) {
+        if (typeof rawExpectedReqId !== "string" || !MESSAGE_ID_RE.test(rawExpectedReqId)) {
+          return json({ error: "invalid", message: "Invalid review.expectedRequestMessageId." }, 400);
         }
+        expectedReqId = rawExpectedReqId;
       }
     }
 
-    if (hasBodyEdit) {
-      nextEditedAt = now;
-    }
+    const sql = this.ctx.storage.sql;
+    type PatchOutcome =
+      | { readonly kind: "error"; readonly status: number; readonly body: Record<string, unknown> }
+      | { readonly kind: "unchanged"; readonly comment: SessionComment }
+      | { readonly kind: "updated"; readonly comment: SessionComment };
 
-    if (!changed) {
-      return json({ comment: toSessionComment(existing) });
-    }
+    const outcome: PatchOutcome = this.ctx.storage.transactionSync(() => {
+      const existing = sql
+        .exec("SELECT * FROM comments WHERE id = ?", commentId)
+        .toArray()[0] as unknown as CommentRow | undefined;
+      if (!existing || existing.deleted_at !== null) {
+        return { kind: "error", status: 404, body: { error: "not_found" } };
+      }
 
-    const updated = this.ctx.storage.transactionSync(() => {
+      const now = Date.now();
+      let nextBody = existing.body;
+      let nextMentionsJson = existing.mentions_json;
+      let nextEditedAt = existing.edited_at;
+      let changed = false;
+
+      if (hasBodyEdit) {
+        if (existing.author_user_id !== callerUserId && access.role !== "owner") {
+          return { kind: "error", status: 403, body: { error: "forbidden" } };
+        }
+        nextBody = validatedBody!;
+        if (validatedMentionsJson !== undefined) {
+          nextMentionsJson = validatedMentionsJson;
+        }
+        nextEditedAt = now;
+        changed = true;
+      }
+
+      let nextResolvedAt = existing.resolved_at;
+      let nextResolvedBy = existing.resolved_by_user_id;
+      let nextReopenedAt = existing.reopened_at;
+      let nextReopenedBy = existing.reopened_by_user_id;
+
+      if (validatedResolved !== undefined) {
+        const canResolve =
+          access.role === "owner" ||
+          access.role === "driver" ||
+          existing.author_user_id === callerUserId;
+        if (!canResolve) {
+          return {
+            kind: "error",
+            status: 403,
+            body: {
+              error: "forbidden",
+              message: "Only the owner, a driver, or the comment author can resolve or reopen."
+            }
+          };
+        }
+        if (validatedResolved) {
+          if (existing.resolved_at === null) {
+            nextResolvedAt = now;
+            nextResolvedBy = callerUserId;
+            changed = true;
+          }
+        } else if (existing.resolved_at !== null) {
+          nextResolvedAt = null;
+          nextResolvedBy = null;
+          nextReopenedAt = now;
+          nextReopenedBy = callerUserId;
+          changed = true;
+        }
+      }
+
+      let nextReviewReq = existing.reviewed_request_message_id;
+      let nextReviewRes = existing.reviewed_result_message_id;
+      let nextReviewBy = existing.reviewed_by_user_id;
+      let nextReviewAt = existing.reviewed_at;
+
+      if (hasReviewEdit) {
+        if (reqId !== undefined) {
+          if (expectedReqId !== undefined && nextReviewReq !== expectedReqId && nextReviewReq !== reqId) {
+            return {
+              kind: "error",
+              status: 409,
+              body: { error: "stale_review_request", comment: toSessionComment(existing) }
+            };
+          }
+          if (nextReviewReq !== reqId) {
+            nextReviewReq = reqId;
+            // Starting a new review run invalidates any previous run's result unless
+            // a matching resultMessageId is explicitly supplied alongside reqId.
+            nextReviewRes = null;
+            nextReviewBy = callerUserId;
+            nextReviewAt = now;
+            changed = true;
+          }
+        }
+        if (resId !== undefined) {
+          const requiredReq = expectedReqId ?? reqId;
+          if (requiredReq !== undefined) {
+            if (nextReviewReq !== requiredReq) {
+              return {
+                kind: "error",
+                status: 409,
+                body: { error: "stale_review_request", comment: toSessionComment(existing) }
+              };
+            }
+          } else if (nextReviewReq === null) {
+            return {
+              kind: "error",
+              status: 409,
+              body: { error: "stale_review_request", comment: toSessionComment(existing) }
+            };
+          }
+          if (nextReviewRes !== resId) {
+            nextReviewRes = resId;
+            if (!nextReviewBy) nextReviewBy = callerUserId;
+            if (nextReviewAt === null) nextReviewAt = now;
+            changed = true;
+          }
+        }
+      }
+
+      if (!changed) {
+        return { kind: "unchanged", comment: toSessionComment(existing) };
+      }
+
       const revSeq = nextCommentRevSeq(sql);
-      return sql
+      const updated = sql
         .exec(
           `UPDATE comments
            SET body = ?, mentions_json = ?, edited_at = ?, rev_seq = ?,
                resolved_at = ?, resolved_by_user_id = ?,
+               reopened_at = ?, reopened_by_user_id = ?,
                reviewed_request_message_id = ?, reviewed_result_message_id = ?,
                reviewed_by_user_id = ?, reviewed_at = ?
            WHERE id = ? RETURNING *`,
@@ -2310,6 +2389,8 @@ export class ChatRoom implements DurableObject {
           revSeq,
           nextResolvedAt,
           nextResolvedBy,
+          nextReopenedAt,
+          nextReopenedBy,
           nextReviewReq,
           nextReviewRes,
           nextReviewBy,
@@ -2317,10 +2398,16 @@ export class ChatRoom implements DurableObject {
           commentId
         )
         .toArray()[0] as unknown as CommentRow;
+      return { kind: "updated", comment: toSessionComment(updated) };
     });
-    const comment = toSessionComment(updated);
-    this.broadcastCommentEvent("edit", comment);
-    return json({ comment });
+
+    if (outcome.kind === "error") {
+      return json(outcome.body, outcome.status);
+    }
+    if (outcome.kind === "updated") {
+      this.broadcastCommentEvent("edit", outcome.comment);
+    }
+    return json({ comment: outcome.comment });
   }
 
   private handleDeleteCommentHttp(
@@ -3262,6 +3349,8 @@ const ensureChatMultiplayer = (sql: SqlStorage): void => {
       anchor_json TEXT,
       resolved_at INTEGER,
       resolved_by_user_id TEXT,
+      reopened_at INTEGER,
+      reopened_by_user_id TEXT,
       reviewed_request_message_id TEXT,
       reviewed_result_message_id TEXT,
       reviewed_by_user_id TEXT,
@@ -3274,6 +3363,8 @@ const ensureChatMultiplayer = (sql: SqlStorage): void => {
     ["anchor_json", "TEXT"],
     ["resolved_at", "INTEGER"],
     ["resolved_by_user_id", "TEXT"],
+    ["reopened_at", "INTEGER"],
+    ["reopened_by_user_id", "TEXT"],
     ["reviewed_request_message_id", "TEXT"],
     ["reviewed_result_message_id", "TEXT"],
     ["reviewed_by_user_id", "TEXT"],
@@ -3631,6 +3722,8 @@ const toSessionComment = (row: CommentRow): SessionComment => {
     ...(anchor ? { anchor } : {}),
     resolvedAt: row.resolved_at ?? null,
     resolvedByUserId: row.resolved_by_user_id ?? null,
+    ...(row.reopened_at !== null && row.reopened_at !== undefined ? { reopenedAt: row.reopened_at } : {}),
+    ...(row.reopened_by_user_id ? { reopenedByUserId: row.reopened_by_user_id } : {}),
     ...(row.reviewed_request_message_id ? { reviewedRequestMessageId: row.reviewed_request_message_id } : {}),
     ...(row.reviewed_result_message_id ? { reviewedResultMessageId: row.reviewed_result_message_id } : {}),
     ...(row.reviewed_by_user_id ? { reviewedByUserId: row.reviewed_by_user_id } : {}),

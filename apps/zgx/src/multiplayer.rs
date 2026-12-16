@@ -131,6 +131,10 @@ pub(crate) struct ChatComment {
     #[serde(default)]
     pub resolved_by_user_id: Option<String>,
     #[serde(default)]
+    pub reopened_at: Json,
+    #[serde(default)]
+    pub reopened_by_user_id: Option<String>,
+    #[serde(default)]
     pub reviewed_request_message_id: Option<String>,
     #[serde(default)]
     pub reviewed_result_message_id: Option<String>,
@@ -560,6 +564,8 @@ fn comment_value(comment: &ChatComment) -> Value {
         ("anchor", anchor_value(&comment.anchor)),
         ("resolved_at", json_scalar(&comment.resolved_at)),
         ("resolved_by_user_id", opt_str(&comment.resolved_by_user_id)),
+        ("reopened_at", json_scalar(&comment.reopened_at)),
+        ("reopened_by_user_id", opt_str(&comment.reopened_by_user_id)),
         ("reviewed_request_message_id", opt_str(&comment.reviewed_request_message_id)),
         ("reviewed_result_message_id", opt_str(&comment.reviewed_result_message_id)),
         ("reviewed_by_user_id", opt_str(&comment.reviewed_by_user_id)),
@@ -2242,6 +2248,8 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         let comment_id = str_field(&args, "comment_id", "commentId");
         let request_message_id = str_field(&args, "request_message_id", "requestMessageId");
         let result_message_id = str_field(&args, "result_message_id", "resultMessageId");
+        let expected_request_message_id =
+            str_field(&args, "expected_request_message_id", "expectedRequestMessageId");
         let req_epoch = m.epoch.get();
         let req_org = engine::get().active_org();
         async move {
@@ -2260,6 +2268,12 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
             }
             if let Some(res_id) = result_message_id {
                 params.insert("resultMessageId".into(), Json::String(res_id));
+            }
+            if let Some(expected_req_id) = expected_request_message_id {
+                params.insert(
+                    "expectedRequestMessageId".into(),
+                    Json::String(expected_req_id),
+                );
             }
             let answer = engine::get()
                 .call("LinkChatCommentReview", Json::Object(params))
@@ -3299,6 +3313,8 @@ return ui.row {{
             anchor: Some(code_anchor),
             resolved_at: json!(1_760_000_050),
             resolved_by_user_id: Some("u_owner".into()),
+            reopened_at: json!(1_760_000_060),
+            reopened_by_user_id: Some("u_driver".into()),
             reviewed_request_message_id: Some("m_req".into()),
             reviewed_result_message_id: Some("m_res".into()),
             reviewed_by_user_id: Some("u_driver".into()),

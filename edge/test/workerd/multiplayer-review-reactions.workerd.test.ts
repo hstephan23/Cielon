@@ -684,4 +684,94 @@ describe("Multiplayer Review Anchors, Lifecycle & Reactions (Milestone 2)", () =
     ownerWs.socket.close();
     viewerWs2.socket.close();
   });
+
+  it("clears stale results on re-review, binds results to expectedRequestMessageId, retains reopen attribution, and avoids lost concurrent edits", async () => {
+    const ctx = await setupSharedChat();
+    const chat = `/chat2/${ctx.chatId}/comments`;
+    const created = await api("POST", chat, ctx.viewerATok, { body: "Review the wording" });
+    expect(created.status).toBe(200);
+    const { comment: c } = (await created.json()) as { comment: SessionComment };
+    const path = `${chat}/${c.id}`;
+
+    // 1. First review links req1 + res1.
+    const first = await api("PATCH", path, ctx.driverTok, {
+      review: { requestMessageId: "req1", resultMessageId: "res1" }
+    });
+    expect(first.status).toBe(200);
+    const { comment: afterFirst } = (await first.json()) as { comment: SessionComment };
+    expect(afterFirst.reviewedRequestMessageId).toBe("req1");
+    expect(afterFirst.reviewedResultMessageId).toBe("res1");
+    expect(afterFirst.reviewedByUserId).toBe(ctx.driverId);
+
+    // 2. Second review switches req1 -> req2 and MUST clear previous res1.
+    const second = await api("PATCH", path, ctx.ownerTok, {
+      review: { requestMessageId: "req2" }
+    });
+    expect(second.status).toBe(200);
+    const { comment: afterSecond } = (await second.json()) as { comment: SessionComment };
+    expect(afterSecond.reviewedRequestMessageId).toBe("req2");
+    expect(afterSecond.reviewedResultMessageId).toBeUndefined();
+    expect(afterSecond.reviewedByUserId).toBe(ctx.ownerId);
+
+    // 3. Delayed result for req1 (bound via expectedRequestMessageId) is rejected with 409 and cannot overwrite req2.
+    const staleResult = await api("PATCH", path, ctx.driverTok, {
+      review: { expectedRequestMessageId: "req1", resultMessageId: "res1_late" }
+    });
+    expect(staleResult.status).toBe(409);
+    const staleBody = (await staleResult.json()) as { error: string; comment: SessionComment };
+    expect(staleBody.error).toBe("stale_review_request");
+    expect(staleBody.comment.reviewedRequestMessageId).toBe("req2");
+    expect(staleBody.comment.reviewedResultMessageId).toBeUndefined();
+
+    // 4. Matching result for req2 attaches cleanly; idempotent replay does not bump revSeq.
+    const matched = await api("PATCH", path, ctx.ownerTok, {
+      review: { expectedRequestMessageId: "req2", resultMessageId: "res2" }
+    });
+    expect(matched.status).toBe(200);
+    const { comment: afterMatched } = (await matched.json()) as { comment: SessionComment };
+    expect(afterMatched.reviewedRequestMessageId).toBe("req2");
+    expect(afterMatched.reviewedResultMessageId).toBe("res2");
+
+    const replay = await api("PATCH", path, ctx.ownerTok, {
+      review: { expectedRequestMessageId: "req2", resultMessageId: "res2" }
+    });
+    expect(replay.status).toBe(200);
+    const { comment: afterReplay } = (await replay.json()) as { comment: SessionComment };
+    expect(afterReplay.revSeq).toBe(afterMatched.revSeq);
+
+    // 5. Resolve then reopen retains reopenedAt + reopenedByUserId while clearing resolved fields.
+    const resolvedRes = await api("PATCH", path, ctx.driverTok, { resolved: true });
+    expect(resolvedRes.status).toBe(200);
+    const { comment: resolvedComment } = (await resolvedRes.json()) as { comment: SessionComment };
+    expect(resolvedComment.resolvedByUserId).toBe(ctx.driverId);
+    expect(typeof resolvedComment.resolvedAt).toBe("number");
+
+    const reopenedRes = await api("PATCH", path, ctx.ownerTok, { resolved: false });
+    expect(reopenedRes.status).toBe(200);
+    const { comment: reopenedComment } = (await reopenedRes.json()) as { comment: SessionComment };
+    expect(reopenedComment.resolvedAt).toBeNull();
+    expect(reopenedComment.resolvedByUserId).toBeNull();
+    expect(typeof reopenedComment.reopenedAt).toBe("number");
+    expect(reopenedComment.reopenedByUserId).toBe(ctx.ownerId);
+
+    // 6. Concurrent unrelated PATCHes (body edit + resolve + new review link) do not overwrite each other.
+    const [pBody, pResolve, pReview] = await Promise.all([
+      api("PATCH", path, ctx.viewerATok, { body: "Review the updated wording" }),
+      api("PATCH", path, ctx.driverTok, { resolved: true }),
+      api("PATCH", path, ctx.ownerTok, { review: { requestMessageId: "req3", resultMessageId: "res3" } })
+    ]);
+    expect(pBody.status).toBe(200);
+    expect(pResolve.status).toBe(200);
+    expect(pReview.status).toBe(200);
+    await Promise.all([pBody.body?.cancel(), pResolve.body?.cancel(), pReview.body?.cancel()]);
+
+    const listed = (await (await api("GET", chat, ctx.ownerTok)).json()) as { comments: SessionComment[] };
+    const finalComment = listed.comments.find((row) => row.id === c.id);
+    expect(finalComment).toBeDefined();
+    expect(finalComment!.body).toBe("Review the updated wording");
+    expect(finalComment!.resolvedByUserId).toBe(ctx.driverId);
+    expect(finalComment!.reviewedRequestMessageId).toBe("req3");
+    expect(finalComment!.reviewedResultMessageId).toBe("res3");
+    expect(finalComment!.reopenedByUserId).toBe(ctx.ownerId);
+  });
 });

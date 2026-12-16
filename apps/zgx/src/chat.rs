@@ -17,6 +17,11 @@ use crate::engine::{
 
 type Outcome = &'static str;
 
+struct SendOutcome {
+    message_id: Option<String>,
+    queued: bool,
+}
+
 const STALE_SECONDS: i64 = 45;
 const CHUNK: usize = 680_000;
 
@@ -1110,7 +1115,16 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
                     }
                 }
             }
-            sent.map(|_| Value::Nil).map_err(String::from)
+            sent.map(|outcome| {
+                Value::record([
+                    (
+                        "message_id",
+                        outcome.message_id.as_deref().map_or(Value::Nil, Value::from),
+                    ),
+                    ("queued", Value::from(outcome.queued)),
+                ])
+            })
+            .map_err(String::from)
         } }
     });
     host.async_action("chat.interrupt", move |id| async move {
@@ -3826,7 +3840,7 @@ impl View {
         self.session.set(value);
     }
 
-    async fn send(self: &Rc<Self>, req: Value) -> Result<(), Outcome> {
+    async fn send(self: &Rc<Self>, req: Value) -> Result<SendOutcome, Outcome> {
         let chats = CHATS.with(Rc::clone);
         let id = req.field("session").map(text).filter(|s| !s.is_empty()).ok_or("missing")?;
         let fresh = req.field("fresh").is_some_and(Value::truthy);
@@ -3913,7 +3927,7 @@ impl View {
         self.publish_messages();
         if !fresh && chats.creating.borrow().contains_key(&id) {
             chats.after_create.borrow_mut().entry(id).or_default().push(req);
-            return Ok(());
+            return Ok(SendOutcome { message_id: Some(message_id), queued: false });
         }
         let field = |key: &str| req.field(key).map(text).filter(|s| !s.is_empty());
         let cwd = field("cwd")
@@ -4018,7 +4032,7 @@ impl View {
                         self.mark_failed(&id, &message_id, Some(steer));
                     }
                     self.publish_messages();
-                    return sent;
+                    return sent.map(|_| SendOutcome { message_id: Some(message_id), queued: false });
                 }
                 RunningSendPlan::Queue
                 | RunningSendPlan::QueueAndSteerNow
@@ -4049,13 +4063,17 @@ impl View {
                         .call("QueueMessage", params)
                         .await
                         .map_err(|e| engine::outcome(&e))?;
+                    let queued_id = queued["id"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned);
                     let now_method = match plan {
                         RunningSendPlan::QueueAndSteerNow => Some("SteerQueuedMessageNow"),
                         RunningSendPlan::QueueAndInterruptNow => Some("SendQueuedMessageNow"),
                         _ => None,
                     };
                     if let Some(method) = now_method
-                        && let Some(item_id) = queued["id"].as_str().filter(|s| !s.is_empty())
+                        && let Some(item_id) = queued_id.as_deref()
                     {
                         let mut now_params = json!({ "chatId": id, "id": item_id });
                         if let Some(t) = &target {
@@ -4067,7 +4085,7 @@ impl View {
                             );
                         }
                     }
-                    return Ok(());
+                    return Ok(SendOutcome { message_id: queued_id, queued: true });
                 }
             }
         }
@@ -4112,7 +4130,7 @@ impl View {
                 self.mark_failed(&id, &message_id, Some(post));
             }
             self.publish_messages();
-            return sent;
+            return sent.map(|_| SendOutcome { message_id: Some(message_id), queued: false });
         }
         let set_config = fresh.then(|| json!({ "op": "setChatConfig", "chatId": id, "config": config }));
         let switching = fresh && changes_agent(&chat["config"], &config);
@@ -4166,7 +4184,7 @@ impl View {
             }
         }
         self.publish_messages();
-        sent
+        sent.map(|_| SendOutcome { message_id: Some(message_id), queued: false })
     }
 
     fn follow_held(&self, held: &[Json]) {

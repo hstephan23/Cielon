@@ -2188,6 +2188,10 @@ pub struct SessionComment {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolved_by_user_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reopened_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reopened_by_user_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reviewed_request_message_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reviewed_result_message_id: Option<String>,
@@ -3857,6 +3861,8 @@ mod cross_version_compat_tests {
             }),
             resolved_at: Some(1_700_000_000_300),
             resolved_by_user_id: Some("u-owner".into()),
+            reopened_at: Some(1_700_000_000_350),
+            reopened_by_user_id: Some("u-driver".into()),
             reviewed_request_message_id: Some("msg-req-1".into()),
             reviewed_result_message_id: Some("msg-res-1".into()),
             reviewed_by_user_id: Some("u-owner".into()),
