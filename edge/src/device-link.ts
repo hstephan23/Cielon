@@ -169,11 +169,28 @@ export const handleDeviceRoute = async (
   if (!deviceId || !roomName || !action) return undefined;
 
   const requestedRole = action === "ws" && url.searchParams.get("role") === "host" ? "host" : "client";
+  const peerHttpEligible =
+    (action === "status" && !sub && request.method === "GET") ||
+    (action === "nudge" && !sub && request.method === "POST");
+
+  let bufferedBodyBytes: ArrayBuffer | undefined;
+  let bodyChatId: string | null = null;
+  if (action === "nudge" && !sub && request.method === "POST") {
+    bufferedBodyBytes = await request.arrayBuffer();
+    try {
+      const parsed = JSON.parse(new TextDecoder().decode(bufferedBodyBytes)) as { chatId?: unknown } | null;
+      if (typeof parsed?.chatId === "string" && parsed.chatId.length > 0) {
+        bodyChatId = parsed.chatId;
+      }
+    } catch {
+    }
+  }
 
   let peerGrant: SharedPeerGrant | undefined;
   let peerHostOwnerUserId: string | undefined;
   if (env.ORG_ROOMS && orgIdForCheck) {
-    const chatIdParam = url.searchParams.get("chatId");
+    const queryChatId = url.searchParams.get("chatId");
+    const chatIdParam = queryChatId ?? bodyChatId;
     const features = orgFeatures(env, { userId: auth.userId, orgId: orgIdForCheck });
     const blocked = await callOrgRoom(
       env,
@@ -196,7 +213,7 @@ export const handleDeviceRoute = async (
           return json({ error: "forbidden" }, 403);
         }
       }
-    } else if (action === "ws" && requestedRole === "client" && chatIdParam !== null) {
+    } else if (((action === "ws" && requestedRole === "client") || peerHttpEligible) && chatIdParam !== null) {
       if (!ID_RE.test(chatIdParam)) {
         return json({ error: "forbidden" }, 403);
       }
@@ -296,19 +313,30 @@ export const handleDeviceRoute = async (
   }
 
   const forwardWithUnownedFallback = async (path: string): Promise<Response> => {
-    if (!fallbackRoomName) {
-      return forward(env.DEVICE_ROOMS, roomName!, request, auth, path, "");
-    }
+    const forwardOpts = peerGrant ? { peerGrant } : undefined;
     const hasBody = request.method !== "GET" && request.method !== "HEAD";
-    const bodyBytes = hasBody ? await request.arrayBuffer() : undefined;
+    const bodyBytes = hasBody ? (bufferedBodyBytes ?? (await request.arrayBuffer())) : undefined;
     const cloneReq = () =>
       hasBody
         ? new Request(request.url, { method: request.method, headers: request.headers, body: bodyBytes })
         : request;
-    const primaryRes = await forward(env.DEVICE_ROOMS, roomName!, cloneReq(), auth, path, "");
-    if (await shouldFallbackToAltRoom(env, primaryRes, roomName!, auth.userId)) {
+    if (peerGrant && peerHostOwnerUserId && fallbackRoomName) {
+      let targetRoom = roomName!;
+      if (
+        (await probeRoomOwner(env, roomName!, peerHostOwnerUserId)) === "unowned" &&
+        (await probeRoomOwner(env, fallbackRoomName, peerHostOwnerUserId)) === "same_owner"
+      ) {
+        targetRoom = fallbackRoomName;
+      }
+      return forward(env.DEVICE_ROOMS, targetRoom, cloneReq(), auth, path, "", undefined, undefined, undefined, forwardOpts);
+    }
+    if (!fallbackRoomName) {
+      return forward(env.DEVICE_ROOMS, roomName!, cloneReq(), auth, path, "", undefined, undefined, undefined, forwardOpts);
+    }
+    const primaryRes = await forward(env.DEVICE_ROOMS, roomName!, cloneReq(), auth, path, "", undefined, undefined, undefined, forwardOpts);
+    if (!peerGrant && (await shouldFallbackToAltRoom(env, primaryRes, roomName!, auth.userId))) {
       await drainBody(primaryRes);
-      return forward(env.DEVICE_ROOMS, fallbackRoomName, cloneReq(), auth, path, "");
+      return forward(env.DEVICE_ROOMS, fallbackRoomName, cloneReq(), auth, path, "", undefined, undefined, undefined, forwardOpts);
     }
     return primaryRes;
   };
@@ -320,7 +348,14 @@ export const handleDeviceRoute = async (
     return forwardWithUnownedFallback("/status");
   }
   if (action === "nudge" && !sub && request.method === "POST") {
-    autoWakeCloudDevice(env, ctx, auth, deviceId, env.CLOUD_EDGE_URL ?? url.origin);
+    autoWakeCloudDevice(
+      env,
+      ctx,
+      auth,
+      deviceId,
+      env.CLOUD_EDGE_URL ?? url.origin,
+      peerGrant && peerHostOwnerUserId ? { ownerUserId: peerHostOwnerUserId, peerGrant } : undefined
+    );
     return forwardWithUnownedFallback("/nudge");
   }
 

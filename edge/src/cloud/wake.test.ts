@@ -214,6 +214,18 @@ describe("fastWake", () => {
     const s = scripted({ states: ["stopped", new SandboxError("retryable", "502", "http_502", "boat"), "ready"] });
     expect((await fastWake(s.provider, "bx", s.options)).state).toBe("ready");
   });
+
+  it("skips exec and engine grace wait when supportsExec is false", async () => {
+    const s = scripted({ states: ["stopped", "provisioning", "ready"] });
+    (s.provider as { capabilities: { supportsExec?: boolean } }).capabilities.supportsExec = false;
+    const before = s.time();
+    const wake = await fastWake(s.provider, "gcp-1", s.options);
+    expect(s.calls).toEqual(["get", "resume", "get", "get"]);
+    expect(s.calls).not.toContain("exec");
+    expect(wake.state).toBe("ready");
+    expect(wake.stages.engineExit).toBeUndefined();
+    expect(s.time() - before).toBe(500);
+  });
 });
 
 describe("wake timing", () => {

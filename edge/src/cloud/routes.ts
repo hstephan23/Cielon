@@ -12,6 +12,7 @@ import { json, jsonError, readJsonBody } from "../http";
 import { callOrgRoom, callUserDirectory, verifyOrgMemberAccess } from "../org-access";
 import { featureDisabledResponse, orgFeatures } from "../org-features";
 import { isRunnerReach } from "../registry-runner";
+import type { SharedPeerGrant } from "../share-types";
 import type { CloudAccount, CloudResult, RepoInput } from "./cloud-account";
 import type { OrgCloudAccount } from "./org-cloud-account";
 import type { SandboxMachine } from "./sandbox-provider";
@@ -511,8 +512,48 @@ export const handleCloudRoute = async (
         const body = await readJsonBody(request, MAX_RUNNER_BODY);
         const picked = machineOfBody(body);
         if (picked === "bad") return jsonError(400, "bad_request", BAD_MACHINE);
-        const options = { ...picked, ...(isObject(body) && body.wake === false ? { wake: false } : {}) };
-        return sessionRpc(() => stub.wakeSession(caller, chatId, options));
+        const wakeFlag = isObject(body) && body.wake === false ? false : true;
+        const options = { ...picked, ...(!wakeFlag ? { wake: false } : {}) };
+        return sessionRpc(async () => {
+          const own = await stub.wakeSession(caller, chatId, options);
+          if (
+            !own.ok &&
+            own.status === 404 &&
+            auth.kind !== "runner" &&
+            env.ORG_ROOMS &&
+            picked.machine === undefined &&
+            wakeFlag &&
+            orgFeatures(env, { userId: auth.userId, orgId }).driving
+          ) {
+            const detail = await callOrgRoom(
+              env,
+              orgId,
+              (r) => r.resolveChatAccessDetail(chatId, auth.userId),
+              { safeToRetry: true }
+            );
+            const access = !detail.revoked ? detail.access : null;
+            if (
+              access &&
+              !access.frozen &&
+              access.role === "driver" &&
+              access.hostKind === "personal_cloud" &&
+              access.ownerUserId !== auth.userId &&
+              cloudOffered(env, { userId: access.ownerUserId, orgId })
+            ) {
+              const grant = await callOrgRoom(
+                env,
+                orgId,
+                (r) => r.resolveDeviceAccess(access.hostDeviceId, auth.userId, chatId),
+                { safeToRetry: true }
+              );
+              if (grant && grant.hostKind === "personal_cloud") {
+                const ownerCaller = { orgId, userId: access.ownerUserId };
+                return accountStub(ns, orgId, access.ownerUserId).wakeSession(ownerCaller, chatId, { wake: true });
+              }
+            }
+          }
+          return own;
+        });
       }
       if (rest[2] === "sleep") return sessionRpc(() => stub.sleepSession(caller, chatId));
       if (rest[2] === "reach") {
@@ -547,14 +588,19 @@ export const autoWakeCloudDevice = (
   ctx: Pick<ExecutionContext, "waitUntil">,
   auth: Verified,
   deviceId: string,
-  edgeUrl?: string
+  edgeUrl?: string,
+  sharedPeer?: { readonly ownerUserId: string; readonly peerGrant: SharedPeerGrant }
 ): void => {
   if (!isAnyCloudDevice(deviceId) || !auth.orgId) return;
   if (auth.kind === "runner" && !auth.deviceId) return;
   if (isOrgCloudDevice(deviceId)) {
     if (!orgFeatures(env, auth).orgCloud) return;
-  } else if (!cloudOffered(env, auth)) {
-    return;
+  } else {
+    const ownerForAccess =
+      sharedPeer && sharedPeer.peerGrant.hostKind === "personal_cloud" && sharedPeer.peerGrant.role === "driver"
+        ? { userId: sharedPeer.ownerUserId, orgId: auth.orgId }
+        : auth;
+    if (!cloudOffered(env, ownerForAccess)) return;
   }
   const caller =
     auth.kind === "runner"
@@ -573,9 +619,18 @@ export const autoWakeCloudDevice = (
   }
   const ns = env.CLOUD_ACCOUNTS;
   if (!ns) return;
+  const targetUserId =
+    sharedPeer &&
+    sharedPeer.peerGrant.hostKind === "personal_cloud" &&
+    sharedPeer.peerGrant.role === "driver" &&
+    sharedPeer.ownerUserId
+      ? sharedPeer.ownerUserId
+      : caller.userId;
+  const targetCaller =
+    targetUserId === caller.userId ? caller : { orgId: caller.orgId, userId: targetUserId };
   ctx.waitUntil(
-    accountStub(ns, caller.orgId, caller.userId)
-      .autoWake(caller, deviceId, edgeUrl)
+    accountStub(ns, caller.orgId, targetUserId)
+      .autoWake(targetCaller, deviceId, edgeUrl)
       .then(() => undefined)
       .catch((e: unknown) => console.warn("cloud auto-wake failed", String(e)))
   );

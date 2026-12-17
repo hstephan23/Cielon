@@ -508,25 +508,29 @@ export class DeviceRoom implements DurableObject {
       return json({ owner: owner ?? null });
     }
 
+    const parseRequestPeerGrant = (): SharedPeerGrant | null | "invalid" => {
+      const rawPeerGrant = request.headers.get(PEER_GRANT_HEADER);
+      if (rawPeerGrant === null) return null;
+      try {
+        const parsed = JSON.parse(rawPeerGrant) as unknown;
+        if (!isSharedPeerGrant(parsed) || parsed.hostKind === "local" || parsed.userId !== userId) {
+          return "invalid";
+        }
+        if (parsed.controlGrantId && parsed.expiresAt !== undefined && parsed.expiresAt <= Date.now()) {
+          return "invalid";
+        }
+        return parsed;
+      } catch {
+        return "invalid";
+      }
+    };
+
     if (url.pathname === "/ws") {
       const role = url.searchParams.get("role") === "host" ? "host" : "client";
-      const rawPeerGrant = request.headers.get(PEER_GRANT_HEADER);
-      let peerGrant: SharedPeerGrant | undefined;
-      if (rawPeerGrant !== null) {
-        if (role === "host") return new Response("forbidden", { status: 403 });
-        try {
-          const parsed = JSON.parse(rawPeerGrant) as unknown;
-          if (!isSharedPeerGrant(parsed) || parsed.hostKind === "local" || parsed.userId !== userId) {
-            return new Response("forbidden", { status: 403 });
-          }
-          if (parsed.controlGrantId && parsed.expiresAt !== undefined && parsed.expiresAt <= Date.now()) {
-            return new Response("forbidden", { status: 403 });
-          }
-          peerGrant = parsed;
-        } catch {
-          return new Response("forbidden", { status: 403 });
-        }
-      }
+      const parsedGrant = parseRequestPeerGrant();
+      if (parsedGrant === "invalid") return new Response("forbidden", { status: 403 });
+      const peerGrant: SharedPeerGrant | undefined = parsedGrant ?? undefined;
+      if (peerGrant && role === "host") return new Response("forbidden", { status: 403 });
       if (role === "host") {
         if (!owner) this.setOwner(userId);
         else if (owner !== userId) return new Response("forbidden", { status: 403 });
@@ -694,7 +698,10 @@ export class DeviceRoom implements DurableObject {
     }
 
     if (url.pathname === "/status" && request.method === "GET") {
-      if (!owner || owner !== userId) return json({ error: "forbidden" }, owner ? 403 : 404);
+      const parsedGrant = parseRequestPeerGrant();
+      if (parsedGrant === "invalid") return json({ error: "forbidden" }, 403);
+      if (!owner) return json({ error: "forbidden" }, 404);
+      if (owner !== userId && !parsedGrant) return json({ error: "forbidden" }, 403);
       return json({
         hostConnected: this.liveHost() !== undefined,
         hostSockets: this.ctx.getWebSockets(HOST_TAG).length
@@ -708,11 +715,17 @@ export class DeviceRoom implements DurableObject {
     }
 
     if (url.pathname === "/nudge" && request.method === "POST") {
-      if (!owner || owner !== userId) return json({ error: "forbidden" }, owner ? 403 : 404);
+      const parsedGrant = parseRequestPeerGrant();
+      if (parsedGrant === "invalid") return json({ error: "forbidden" }, 403);
+      if (!owner) return json({ error: "forbidden" }, 404);
+      if (owner !== userId && !parsedGrant) return json({ error: "forbidden" }, 403);
       const body = (await request.json().catch(() => null)) as { chatId?: string } | null;
       if (this.purgeFlight || this.checkPurged()) return purgedResponse();
       const chatId = body?.chatId;
       if (!chatId || !CHAT_ID_RE.test(chatId)) return json({ error: "bad_chat_id" }, 400);
+      if (owner !== userId && parsedGrant && chatId !== parsedGrant.chatId && chatId !== parsedGrant.rootChatId) {
+        return json({ error: "forbidden" }, 403);
+      }
       const token = crypto.randomUUID();
       const queued = enqueueNudge(this.ctx.storage.sql, chatId, token);
       const host = this.liveHost();

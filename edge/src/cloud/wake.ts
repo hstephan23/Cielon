@@ -86,9 +86,11 @@ export const fastWake = async (
     }
   }
 
-  let answered = false;
+  const canExec = provider.capabilities.supportsExec !== false;
+  let answered = !canExec;
   let over = false;
   const startEngine = async (): Promise<void> => {
+    if (!canExec) return;
     while (!over && now() < deadline) {
       try {
         const result = await provider.exec(sandboxId, { command: options.startCommand, timeoutSeconds: 60 });
@@ -109,7 +111,7 @@ export const fastWake = async (
   };
   const engine = startEngine();
 
-  const commandRan = () => answered && typeof stages.engineExit === "number";
+  const commandRan = () => canExec && answered && typeof stages.engineExit === "number";
   while (state !== "ready" && !commandRan() && now() < deadline) {
     await sleep(wakePollMs(now() - started));
     if (commandRan()) break;
@@ -121,7 +123,7 @@ export const fastWake = async (
   }
   if (commandRan()) state = "ready";
   if (state === "ready") stages.ready = now();
-  if (!answered) await Promise.race([engine, sleep(ENGINE_START_GRACE_MS)]);
+  if (canExec && !answered) await Promise.race([engine, sleep(ENGINE_START_GRACE_MS)]);
   over = true;
   return { state, stages };
 };

@@ -261,23 +261,31 @@ export class ProvisionWorkflow extends WorkflowEntrypoint<Env, ProvisionParams> 
       const id = sandboxId;
       const refused = await ensureRunning(step, provider, id, ttlSeconds, "boot");
       if (refused) throw new NonRetryableError(refused.kind === "data_expired" ? "The Cloud sandbox's data was deleted." : "The Cloud sandbox's disk doesn't fit its machine size.");
-      await step.do(
-        "install-engine",
-        { retries: { limit: 3, delay: "15 seconds", backoff: "exponential" }, timeout: "11 minutes", sensitive: "output" },
-        async () => {
-          const result = await providerCall("install the Cloud engine", () =>
-            provider.exec(id, { command: installCommand(env), timeoutSeconds: 600 })
-          );
-          if (result.exitCode !== 0) {
-            throw new Error(
-              `Cloud engine install failed (exit ${result.exitCode ?? "?"}${result.timedOut ? ", timed out" : ""}): ${tail(result.stderr || result.stdout)}`
+      if (provider.capabilities.supportsExec !== false) {
+        await step.do(
+          "install-engine",
+          { retries: { limit: 3, delay: "15 seconds", backoff: "exponential" }, timeout: "11 minutes", sensitive: "output" },
+          async () => {
+            const result = await providerCall("install the Cloud engine", () =>
+              provider.exec(id, { command: installCommand(env), timeoutSeconds: 600 })
             );
+            if (result.exitCode !== 0) {
+              throw new Error(
+                `Cloud engine install failed (exit ${result.exitCode ?? "?"}${result.timedOut ? ", timed out" : ""}): ${tail(result.stderr || result.stdout)}`
+              );
+            }
+            return { installed: true };
           }
-          return { installed: true };
-        }
-      );
+        );
+      }
       if (!(await awaitSignal(step, "enrolled", "", () => account.wfEnrolled(p.chatId, p.generation), "10 minutes"))) {
         throw new NonRetryableError("The Cloud engine didn't come online (no enrollment within 10 minutes).");
+      }
+      if (provider.clearBootstrap) {
+        await step.do("clear-bootstrap", DO_STEP, async () => {
+          await provider.clearBootstrap?.(id);
+          return true;
+        });
       }
       await step.do("mark-ready", DO_STEP, () => account.wfReady(p.chatId, p.generation));
     } catch (e) {
@@ -343,9 +351,10 @@ export class WakeWorkflow extends WorkflowEntrypoint<Env, LifecycleParams> {
       if (machine) {
         await step.do("record-size", DO_STEP, () => account.wfResumedOn(p.chatId, p.generation, machine));
       }
+      const canExec = provider.capabilities.supportsExec !== false;
       const online = () => account.wfOnline(p.chatId, p.generation);
       const stages: WakeStages = { ...wake.stages, ...slow };
-      if (wake.stages.engineExit !== 0 && !(await step.do("check-online-first", DO_STEP, online))) {
+      if (canExec && wake.stages.engineExit !== 0 && !(await step.do("check-online-first", DO_STEP, online))) {
         stages.engineRetried = await step.do(
           "start-engine",
           { retries: { limit: 2, delay: "5 seconds", backoff: "constant" }, timeout: "2 minutes" },
@@ -370,17 +379,25 @@ export class WakeWorkflow extends WorkflowEntrypoint<Env, LifecycleParams> {
         up = await awaitSignal(step, "online", "-slow", online, Math.max(onlineMs - slowMs, 30_000));
       }
       if (!up) {
-        await step.do(
-          "restart-engine",
-          { retries: { limit: 2, delay: "10 seconds", backoff: "constant" }, timeout: "2 minutes" },
-          async () => {
-            const result = await providerCall("restart the Cloud engine", () =>
-              provider.exec(p.sandboxId, { command: RESTART_ENGINE_COMMAND, timeoutSeconds: 60 })
-            );
-            return { exitCode: result.exitCode };
-          }
-        );
-        up = await awaitSignal(step, "online", "-2", online, "5 minutes");
+        if (canExec) {
+          await step.do(
+            "restart-engine",
+            { retries: { limit: 2, delay: "10 seconds", backoff: "constant" }, timeout: "2 minutes" },
+            async () => {
+              const result = await providerCall("restart the Cloud engine", () =>
+                provider.exec(p.sandboxId, { command: RESTART_ENGINE_COMMAND, timeoutSeconds: 60 })
+              );
+              return { exitCode: result.exitCode };
+            }
+          );
+          up = await awaitSignal(step, "online", "-2", online, "5 minutes");
+        } else if (provider.reset) {
+          await step.do("reset-sandbox", PROVIDER_STEP, async () => {
+            await providerCall("reset the Cloud sandbox", () => provider.reset!(p.sandboxId));
+            return true;
+          });
+          up = await awaitSignal(step, "online", "-2", online, "5 minutes");
+        }
       }
       if (!up) {
         throw new NonRetryableError("The Cloud engine didn't come back after waking (no contact within 7 minutes).");
@@ -431,34 +448,36 @@ export class SleepWorkflow extends WorkflowEntrypoint<Env, LifecycleParams> {
         await step.do("mark-sleeping", DO_STEP, () => account.wfStopped(p.chatId, p.generation));
         return;
       }
-      const quiesce = await step.do(
-        "quiesce-engine",
-        { retries: { limit: 1, delay: "5 seconds", backoff: "constant" }, timeout: "2 minutes" },
-        async () => {
-          try {
-            const result = await provider.exec(p.sandboxId, { command: QUIESCE_ENGINE_COMMAND, timeoutSeconds: 60 });
-            return { exitCode: result.exitCode, output: tail(result.stderr || result.stdout) };
-          } catch (e) {
-            return { exitCode: null, output: failureMessage(e) };
+      if (provider.capabilities.supportsExec !== false) {
+        const quiesce = await step.do(
+          "quiesce-engine",
+          { retries: { limit: 1, delay: "5 seconds", backoff: "constant" }, timeout: "2 minutes" },
+          async () => {
+            try {
+              const result = await provider.exec(p.sandboxId, { command: QUIESCE_ENGINE_COMMAND, timeoutSeconds: 60 });
+              return { exitCode: result.exitCode, output: tail(result.stderr || result.stdout) };
+            } catch (e) {
+              return { exitCode: null, output: failureMessage(e) };
+            }
           }
+        );
+        if (quiesce.exitCode === QUIESCE_BUSY_EXIT && !p.force) {
+          await step.do("decline-sleep", DO_STEP, () => account.wfSleepDeclined(p.chatId, p.generation, quiesce.output));
+          return;
         }
-      );
-      if (quiesce.exitCode === QUIESCE_BUSY_EXIT && !p.force) {
-        await step.do("decline-sleep", DO_STEP, () => account.wfSleepDeclined(p.chatId, p.generation, quiesce.output));
-        return;
-      }
-      if (quiesce.exitCode !== 0) {
-        console.warn("cloud sleep: the engine didn't quiesce; stopping it anyway", quiesce.exitCode, quiesce.output);
-      }
-      await step.do("stop-engine", { retries: { limit: 1, delay: "5 seconds", backoff: "constant" }, timeout: "2 minutes" }, async () => {
-        try {
-          const result = await provider.exec(p.sandboxId, { command: STOP_ENGINE_COMMAND, timeoutSeconds: 60 });
-          return { exitCode: result.exitCode };
-        } catch (e) {
-          console.warn("cloud sleep: stopping the engine failed; stopping the sandbox anyway", failureMessage(e));
-          return { exitCode: null };
+        if (quiesce.exitCode !== 0) {
+          console.warn("cloud sleep: the engine didn't quiesce; stopping it anyway", quiesce.exitCode, quiesce.output);
         }
-      });
+        await step.do("stop-engine", { retries: { limit: 1, delay: "5 seconds", backoff: "constant" }, timeout: "2 minutes" }, async () => {
+          try {
+            const result = await provider.exec(p.sandboxId, { command: STOP_ENGINE_COMMAND, timeoutSeconds: 60 });
+            return { exitCode: result.exitCode };
+          } catch (e) {
+            console.warn("cloud sleep: stopping the engine failed; stopping the sandbox anyway", failureMessage(e));
+            return { exitCode: null };
+          }
+        });
+      }
       if ((await stopSandbox(step, provider, p.sandboxId, "put Cloud to sleep")) === "error") {
         throw new NonRetryableError("The Cloud sandbox is in an error state.");
       }

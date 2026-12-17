@@ -7,6 +7,10 @@ export interface SandboxCapabilities {
   readonly maxTtlSeconds: number | null;
   readonly stoppedRetentionMs?: number;
   readonly diskOverheadGiB?: number;
+  /** Whether the provider supports remote `exec()` (default `true`). Providers
+   *  that disable remote exec for security (e.g. private-VPC GCP VMs) bootstrap
+   *  via `create()` metadata and rely on systemd + ACPI shutdown. */
+  readonly supportsExec?: boolean;
 }
 
 export type SandboxFailure =
@@ -75,6 +79,10 @@ export interface SandboxProvider {
   exec(sandboxId: string, options: { readonly command: string; readonly timeoutSeconds: number }): Promise<ExecResult>;
   usage(sandboxId: string, window: { readonly since: number; readonly until: number }): Promise<SandboxUsage>;
   list(): AsyncIterable<ListedSandbox>;
+  /** Optional hard reset used by WakeWorkflow when `supportsExec === false`. */
+  reset?(sandboxId: string): Promise<void>;
+  /** Optional hook called after initial enrollment to strip one-time bootstrap metadata. */
+  clearBootstrap?(sandboxId: string): Promise<void>;
 }
 
 export type SandboxErrorKind = "retryable" | "config" | "notFound" | "conflict" | "fatal";

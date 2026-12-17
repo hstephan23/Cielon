@@ -92,8 +92,8 @@ export interface Env {
   ORG_PURGE?: Workflow<OrgPurgeParams>;
   /** zeron-vault's `VaultApi` entrypoint (service binding; no HTTP). */
   VAULT?: VaultRpc;
-  /** Provider for NEW Cloud sandboxes (cloud/providers): "boat" (default)
-   * or "fake" (in-memory, local dev only). */
+  /** Provider for NEW Cloud sandboxes (cloud/providers): "boat" (default),
+   * "gcp" (locked-down private-VPC Shielded GCE VMs), or "fake" (in-memory, local dev only). */
   SANDBOX_PROVIDER?: string;
   /** Sandbox auto-stop, seconds; unset = none (idle sleep is ours). Needed
    * when the provider account forces auto-stop (Boat trial: ≤7200). */
@@ -103,6 +103,23 @@ export interface Env {
   BOAT_API_KEY?: string;
   /** Default `https://boat.dev/api/v1`. */
   BOAT_API_BASE?: string;
+  /** GCP Compute Engine provider settings (`SANDBOX_PROVIDER="gcp"`). */
+  GCP_PROJECT_ID?: string;
+  /** GCE zone for new Cloud sandboxes (default `us-west1-b`). */
+  GCP_ZONE?: string;
+  /** Private VPC subnetwork for Cloud sandboxes (name, `regions/...`, or full `projects/...` path). */
+  GCP_SUBNETWORK?: string;
+  /** Base GCE image or family (default Ubuntu 24.04 LTS). */
+  GCP_IMAGE?: string;
+  /** Persistent disk type (default `pd-balanced`). */
+  GCP_DISK_TYPE?: string;
+  /** Optional machine-type overrides per Cielon machine size. */
+  GCP_MACHINE_SMALL?: string;
+  GCP_MACHINE_DEFAULT?: string;
+  GCP_MACHINE_LARGE?: string;
+  GCP_MACHINE_XLARGE?: string;
+  /** Minimal-privilege GCP Service Account JSON key (secret) for GCE lifecycle. */
+  GCP_SERVICE_ACCOUNT_KEY?: string;
   /** Idle minutes before an unused Cloud session sleeps (default 20). */
   CLOUD_IDLE_MINUTES?: string;
   /** Seconds before a wake reads `slow` and a stuck resume is kicked (default 45). */
