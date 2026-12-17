@@ -653,6 +653,8 @@ pub(crate) struct RawChat {
     slept_at: Option<i64>,
     #[serde(default)]
     sleep_woke_at: Option<i64>,
+    #[serde(default)]
+    api_usage: Option<serde_json::Value>,
 }
 
 fn lenient_chat_config<'de, D>(deserializer: D) -> Result<Option<ChatConfig>, D::Error>
@@ -692,6 +694,9 @@ impl From<RawChat> for Chat {
             room_gen: raw.room_gen,
             parent_chat_id: raw.parent_chat_id,
             child_kind: raw.child_kind,
+            api_usage: raw
+                .api_usage
+                .and_then(|value| serde_json::from_value(value).ok()),
             sleep: raw.sleep_until.map(|until| zeron_proto::ChatSleep {
                 until: dt(until),
                 at: dt(raw.slept_at.unwrap_or(until)),
@@ -837,6 +842,7 @@ mod tests {
             space_id: None,
             last_seen_at: None,
             room_gen: None,
+            api_usage: None,
             sleep: None,
         }
     }

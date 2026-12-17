@@ -694,10 +694,10 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		on_accounts_open = accounts.on_accounts_open,
 		usage = function(): any
 			local s = session:get()
-			if not s or (s.context_tokens == nil and s.context_window == nil) then
+			if not s or (s.context_tokens == nil and s.context_window == nil and s.api_usage == nil) then
 				return nil
 			end
-			return { tokens = s.context_tokens, window = s.context_window }
+			return { tokens = s.context_tokens, window = s.context_window, api = s.api_usage, month = sessions.now:get().monthly_usage }
 		end,
 		project = project,
 		projects = where.projects,

@@ -335,6 +335,12 @@ async fn happy_path_maps_deltas_items_usage_and_done() {
         2
     );
 
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::ApiUsage { usage, .. }
+        if usage.input == 42 && usage.output == 7))
+    );
     let usage_pos = events
         .iter()
         .position(|e| {

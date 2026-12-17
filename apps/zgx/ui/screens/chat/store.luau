@@ -1,6 +1,7 @@
 -- A chat as the host keeps it (src/chat.rs): the session open in this window, its transcript and what streams into it, the models to choose from, and what can be
 
 local Transcript = require("@ds/transcript")
+local api_usage = require("@ds/api_usage")
 local ds = require("@ds")
 local shared = require("@app/screens/chat/shared")
 local prefs = require("@app/screens/settings/prefs")
@@ -43,6 +44,7 @@ export type Session = {
 	context: number?,
 	context_tokens: number?,
 	context_window: number?,
+	api_usage: api_usage.Chat?,
 	ask: Ask?,
 	queue: { any }?,
 	todos: { any }?,

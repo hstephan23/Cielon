@@ -1762,6 +1762,7 @@ impl EngineRpc {
             room_gen: Some(2),
             parent_chat_id: None,
             child_kind: None,
+            api_usage: None,
             sleep: None,
         };
 
@@ -11232,6 +11233,7 @@ mod m3_tests {
             room_gen: Some(2),
             parent_chat_id: None,
             child_kind: None,
+            api_usage: None,
             sleep: None,
         };
         core.workspace.import_chat_row(&src_chat).unwrap();

@@ -21,6 +21,7 @@ local locale = require("@self/locale")
 local Tooltip = require("@self/tooltip")
 local VoiceWave = require("@self/voice_wave").VoiceWave
 local context_usage = require("@self/context_usage")
+local api_usage = require("@self/api_usage")
 local TextMetrics = require("@self/composer_metrics")
 local Draft = require("@self/draft_text")
 local Layout = require("@self/composer_layout")
@@ -34,7 +35,7 @@ type ViewGeometry = {
 	controls: Layout.Controls,
 }
 
-export type Usage = context_usage.Usage
+export type Usage = context_usage.Usage & { api: api_usage.Chat?, month: api_usage.Month? }
 
 export type Device = {
 	value: string,
@@ -2303,6 +2304,13 @@ return ui.component(function(props: Props): Node
 				items = "center",
 				shrink = 0,
 				ui.row { on_resize = measure(model_w, "w"), items = "center", shrink = 0, model },
+				if props.usage then api_usage.Chip(function(): api_usage.Chat?
+					local usage = (props.usage :: () -> Usage?)()
+					return if usage then usage.api else nil
+				end, function(): api_usage.Month?
+					local usage = (props.usage :: () -> Usage?)()
+					return if usage then usage.month else nil
+				end, side) else nil,
 				if props.usage
 					then ui.show(function(): boolean
 						local u = (props.usage :: () -> Usage?)()

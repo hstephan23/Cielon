@@ -111,13 +111,26 @@ impl Normalizer {
                 let usage = &message["usage"];
                 if usage.is_object() {
                     let n = |key| usage[key].as_u64().unwrap_or(0);
-                    let input = n("input") + n("cacheRead") + n("cacheWrite");
+                    let input = n("input")
+                        .saturating_add(n("cacheRead"))
+                        .saturating_add(n("cacheWrite"));
+                    events.extend(crate::api_usage::event(
+                        string(message, "model"),
+                        zeron_proto::ApiUsage {
+                            input: n("input"),
+                            cache_read: n("cacheRead"),
+                            cache_write: n("cacheWrite"),
+                            output: n("output"),
+                            cost_nanos: crate::api_usage::nanos(&usage["cost"]["total"]),
+                            ..Default::default()
+                        },
+                    ));
                     events.push(AgentEvent::Usage {
                         input_tokens: input,
                         output_tokens: n("output"),
                     });
                     events.push(AgentEvent::ContextUsage {
-                        tokens: Some(input + n("output")),
+                        tokens: Some(input.saturating_add(n("output"))),
                         window: self.window,
                     });
                 }
@@ -265,6 +278,23 @@ fn tool(name: &str, args: &Value, omp: bool) -> ToolCall {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn api_usage_includes_both_cache_buckets_and_reported_cost() {
+        let mut n = Normalizer::default();
+        let events = n.map(&json!({"type":"message_end","message":{
+            "role":"assistant", "model":"local/test", "stopReason":"stop", "content":[],
+            "usage":{"input":22, "cacheRead":8, "cacheWrite":10, "output":2, "cost":{"total":0.015}}
+        }}));
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, AgentEvent::ApiUsage { model, usage }
+            if model == "local/test" && usage.tokens() == 42 && usage.cache_read == 8
+                && usage.cache_write == 10 && usage.cost_nanos == 15_000_000))
+        );
+    }
+
     #[test]
     fn final_message_reconciles_without_duplicate_text_and_retry_clears_error() {
         let mut n = Normalizer::default();

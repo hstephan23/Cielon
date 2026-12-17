@@ -1155,6 +1155,22 @@
         "people": "No people match “{q}”"
       },
       "placeholder": "Search files, chats, attachments"
+    },
+    "api_usage": {
+      "title": "Estimated API cost",
+      "estimate": "Est. {amount}",
+      "chat": "This chat",
+      "tokens": "{n} tokens",
+      "input": "Uncached input",
+      "output": "Output",
+      "read": "Cache reads",
+      "write": "Cache writes",
+      "models": "By model",
+      "other": "Other models",
+      "unpriced": "No price",
+      "partial": "Some tokens have no known price and are excluded.",
+      "month": "All chats this month (UTC)",
+      "detail": "USD at API rates, including usage covered by subscriptions."
     }
   },
   "settings": {
@@ -1802,6 +1818,13 @@
         "enrolled": "Enrolled",
         "enroll": "Enroll device",
         "reenroll": "Re-enroll"
+      },
+      "api_usage": {
+        "title": "Estimated API cost this month",
+        "terms": "costs usage tokens monthly spend price savings subscriptions",
+        "detail": "{tokens} tokens across {chats, plural, one {# chat} other {# chats}}. Includes archived chats across all devices. Resets on the first of the month at 00:00 UTC.",
+        "empty": "No token usage recorded this month.",
+        "partial": "Only tokens with known prices are included in the estimate."
       }
     },
     "devices": {

@@ -1581,6 +1581,7 @@ struct PartState {
 #[derive(Default)]
 struct SessionFeed {
     assistant_messages: HashMap<String, bool>,
+    usage: HashMap<String, zeron_proto::ApiUsage>,
     pending_parts: Vec<Value>,
     parts: HashMap<String, PartState>,
 }
@@ -2645,6 +2646,25 @@ async fn create_session(
     unreachable!("create_session retry loop returns from every path")
 }
 
+fn api_usage_event(feed: &mut SessionFeed, message: &str, info: &Value) -> Option<AgentEvent> {
+    let tokens = info.get("tokens")?;
+    let now = zeron_proto::ApiUsage {
+        input: tokens["input"].as_u64().unwrap_or(0),
+        output: tokens["output"].as_u64().unwrap_or(0),
+        cache_read: tokens["cache"]["read"].as_u64().unwrap_or(0),
+        cache_write: tokens["cache"]["write"].as_u64().unwrap_or(0),
+        cost_nanos: crate::api_usage::nanos(&info["cost"]),
+        ..Default::default()
+    };
+    let previous = feed.usage.entry(message.to_owned()).or_default();
+    if now.tokens() <= previous.tokens() {
+        return None;
+    }
+    let delta = crate::api_usage::delta(now, *previous);
+    *previous = now;
+    crate::api_usage::event(info["modelID"].as_str().unwrap_or_default(), delta)
+}
+
 fn context_usage_event(info: &Value, context_windows: &HashMap<String, u64>) -> Option<AgentEvent> {
     let tokens = info.get("tokens")?;
     let counts: Vec<u64> = [
@@ -3389,6 +3409,11 @@ async fn handle_bus_event(ctx: BusCtx<'_>) -> BusOutcome {
                 if role == "assistant"
                     && let Some(tokens) = info.get("tokens")
                 {
+                    if let Some(usage) = api_usage_event(main_feed, message, info)
+                        && !send(event_tx, usage).await
+                    {
+                        return BusOutcome::ConsumerGone;
+                    }
                     if let Some(usage) = context_usage_event(info, context_windows)
                         && !send(event_tx, usage).await
                     {
@@ -3407,6 +3432,12 @@ async fn handle_bus_event(ctx: BusCtx<'_>) -> BusOutcome {
                 return forward(event_tx, events).await;
             }
             if let Some(child) = children.get_mut(session) {
+                if role == "assistant"
+                    && let Some(usage) = api_usage_event(&mut child.feed, message, info)
+                    && !send(event_tx, usage).await
+                {
+                    return BusOutcome::ConsumerGone;
+                }
                 child
                     .feed
                     .assistant_messages
@@ -4896,6 +4927,31 @@ mod tests;
 #[cfg(test)]
 mod context_tests {
     use super::*;
+
+    #[test]
+    fn api_usage_counts_only_new_tokens_and_cost_per_message() {
+        let mut feed = SessionFeed::default();
+        let mut info = json!({
+            "modelID":"custom", "cost":0.02,
+            "tokens":{"input":10, "output":4, "cache":{"read":200, "write":30}}
+        });
+        let Some(AgentEvent::ApiUsage { model, usage }) = api_usage_event(&mut feed, "a", &info)
+        else {
+            panic!("missing first report");
+        };
+        assert_eq!(model, "custom");
+        assert_eq!(usage.tokens(), 244);
+        assert_eq!(usage.cost_nanos, 20_000_000);
+        assert_eq!(api_usage_event(&mut feed, "a", &info), None);
+        info["tokens"]["output"] = json!(9);
+        info["cost"] = json!(0.021);
+        assert!(matches!(api_usage_event(&mut feed, "a", &info),
+            Some(AgentEvent::ApiUsage { usage, .. })
+                if usage.tokens() == 5 && usage.cost_nanos == 1_000_000));
+        assert!(matches!(api_usage_event(&mut feed, "b", &info),
+            Some(AgentEvent::ApiUsage { usage, .. }) if usage.tokens() == 249));
+    }
+
     #[test]
     fn context_includes_cache_and_uses_reported_model_limit() {
         let windows = HashMap::from([("provider/model".into(), 200000)]);

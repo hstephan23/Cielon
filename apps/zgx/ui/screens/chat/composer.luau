@@ -1244,10 +1244,10 @@ local function Composer(): Node
 			on_accounts_open = accounts.on_accounts_open,
 			usage = function(): ds.ComposerUsage?
 				local s = open()
-				if not s or (s.context_tokens == nil and s.context_window == nil) then
+				if not s or (s.context_tokens == nil and s.context_window == nil and s.api_usage == nil) then
 					return nil
 				end
-				return { tokens = s.context_tokens, window = s.context_window }
+				return { tokens = s.context_tokens, window = s.context_window, api = s.api_usage, month = sessions.now:get().monthly_usage }
 			end,
 			over_art = function(): boolean
 				return shown_new() and ((finish ~= nil and finish.enabled()) or art.showing:get())

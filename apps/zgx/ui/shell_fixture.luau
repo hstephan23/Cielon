@@ -841,6 +841,15 @@ ui.command {
 	end,
 }
 ui.command {
+	id = "usage_stub.month",
+	title = "Record monthly usage for two chats",
+	run = function()
+		local now = table.clone(sessions.now:peek() :: any)
+		now.monthly_usage = { tokens = 12500, usd = 12.76, unpriced = 10, chats = 2 }
+		sessions.now:set(now)
+	end,
+}
+ui.command {
 	id = "delegate",
 	title = "Write the docs waits on its subagents",
 	run = function()

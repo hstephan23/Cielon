@@ -1780,6 +1780,7 @@ async fn run_session(session: Session) {
     let mut streamed_text: HashSet<String> = HashSet::new();
     let mut reasoning_streams: HashMap<String, ReasoningStream> = HashMap::new();
     let mut pending_usage: Option<AgentEvent> = None;
+    let mut meter = normalize::UsageMeter::default();
     let mut held_error: Option<String> = None;
     let mut rate_limits: Option<Value> = None;
     let request_slots = Arc::new(tokio::sync::Semaphore::new(MAX_PENDING_SERVER_REQUESTS));
@@ -1813,6 +1814,12 @@ async fn run_session(session: Session) {
                     && !nthread.is_empty()
                     && nthread != thread_id
                 {
+                    if method == "thread/tokenUsage/updated"
+                        && let Some(usage) = children.usage(&nthread, &params)
+                        && !send(&event_tx, usage).await
+                    {
+                        break 'main;
+                    }
                     match route_child_notification(&method) {
                         ChildRoute::Parent => {
                         }
@@ -1830,6 +1837,9 @@ async fn run_session(session: Session) {
                 match method.as_str() {
                     "turn/started" => {
                         let id = turn_id(&params);
+                        if !router.is_completed(&id) {
+                            meter.model = None;
+                        }
                         if done_current && !id.is_empty() && !router.is_completed(&id) {
                             done_current = false;
                             let (prev, next) = rotate(&mut assistant_message_id);
@@ -1987,8 +1997,18 @@ async fn run_session(session: Session) {
                         }
                     }
 
+                    "model/rerouted" => {
+                        if params["threadId"].as_str() == Some(&thread_id) {
+                            meter.model = params["toModel"].as_str().map(str::to_owned);
+                        }
+                    }
                     "thread/tokenUsage/updated" => {
                         if let Some(usage) = normalize::context_usage_event(&params)
+                            && !send(&event_tx, usage).await { break 'main; }
+                        let turn_id = params["turnId"].as_str().unwrap_or_default();
+                        let model = live.model.as_deref().unwrap_or(&thread_mode.model);
+                        if !done_current && router.settles(turn_id)
+                            && let Some(usage) = meter.report(&params, model)
                             && !send(&event_tx, usage).await { break 'main; }
                         if let Some(usage) = usage_event(&params) {
                             pending_usage = Some(usage);

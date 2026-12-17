@@ -415,3 +415,43 @@ test("composer place: Work in submenus keep a slight gap from the parent dropdow
 	expect(gap >= 1 and gap <= 4).to_be(true)
 	expect(app:error()).to_be(nil)
 end)
+
+test("API usage: per-chat estimate, cache counts and monthly total update independently of context", function()
+	local app = mounted()
+	app:resize(960, 880)
+	expect(app:has("#composer-api-usage")).to_be(false)
+	local usage = {
+		api = {
+			tokens = 12345, input = 2000, read = 9000, write = 1000, output = 345, usd = 1.236, unpriced = 0,
+			models = {
+				{ model = "gpt-6.3-astra", tokens = 11345, usd = 1.233, unpriced = 0 },
+				{ model = "claude-sonnet-5", tokens = 1000, usd = 0.003, unpriced = 0 },
+			},
+		},
+		month = { tokens = 99999, usd = 21.123, unpriced = 0, chats = 3 },
+	}
+	app:set_state("test_place_usage", usage)
+	settle(app)
+	expect(app:text("#api-usage-chip-text")).to_be("Est. $1.24")
+	expect(showing(app, "#composer-context")).to_be(false)
+	app:click("#composer-api-usage")
+	settle(app)
+	expect(app:text("#api-usage-total")).to_be("$1.24")
+	expect(app:text("#api-usage-month")).to_be("$21.12")
+	expect(app:text("#api-usage-tokens")).to_be("12,345 tokens")
+	expect(app:text("#api-usage-read")).to_be("9,000")
+	expect(app:has('#api-usage-breakdown >> "gpt-6.3-astra"')).to_be(true)
+	expect(app:has('#api-usage-breakdown >> "<$0.01"')).to_be(true)
+	usage.api.unpriced = 1000
+	usage.api.models[2] = { model = "custom", tokens = 1000, usd = 0, unpriced = 1000 }
+	usage.month.usd = 25
+	app:set_state("test_place_usage", usage)
+	settle(app)
+	expect(app:text("#api-usage-total")).to_be("$1.24*")
+	expect(app:text("#api-usage-month")).to_be("$25.00")
+	expect(app:has('#api-usage-breakdown >> "No price"')).to_be(true)
+	app:set_state("test_place_usage", nil)
+	settle(app)
+	expect(app:has("#composer-api-usage")).to_be(false)
+	expect(app:error()).to_be(nil)
+end)

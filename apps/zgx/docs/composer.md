@@ -23,6 +23,24 @@ view and published sizes → page placement/transcript clearance. Footer folding
 and deck/tray layout keep their own responsibilities; their measurements feed
 the size contract without supplying text-layout rules.
 
+## Estimated API cost
+
+After the first usage report, select the estimate beside the model picker
+to see this chat's tokens and estimated USD cost by model. The context
+indicator shows the latest context size. The estimate accumulates requests
+across turns and model changes, including usage covered by a subscription.
+
+The engine uses the agent's reported cost when available. Otherwise it
+applies the [standard rates](../../../crates/harness/src/api_usage.rs) at
+the time of the report, using short-lived cache pricing when the agent
+omits the cache lifetime. An asterisk marks a partial estimate. Tokens with
+unknown prices still appear in the counts. Previous chats accumulate new
+reports from the time tracking becomes available.
+
+The popover and **Settings → Providers** show the current UTC month's total
+across the profile's chats. The usage data lives on each chat's registry
+row. Archiving keeps its contribution and deleting the chat removes it.
+
 ## Modes and visible layout
 
 In compact mode, one line of text sits between the leading attachment control

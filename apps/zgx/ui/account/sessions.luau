@@ -58,6 +58,7 @@ export type Now = {
 	places: Places,
 	places_ready: boolean,
 	connection: string?,
+	monthly_usage: { tokens: number, usd: number, unpriced: number, chats: number }?,
 }
 
 M.now = ui.shared("sessions", {

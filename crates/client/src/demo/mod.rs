@@ -1705,6 +1705,7 @@ impl DemoHost {
             room_gen: Some(2),
             parent_chat_id: None,
             child_kind: None,
+            api_usage: None,
             sleep: None,
         };
         let copied_messages = copied.len();

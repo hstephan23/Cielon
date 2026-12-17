@@ -1155,6 +1155,22 @@
         "people": "没有与“{q}”匹配的成员"
       },
       "placeholder": "搜索文件、对话和附件"
+    },
+    "api_usage": {
+      "title": "预估 API 费用",
+      "estimate": "约 {amount}",
+      "chat": "当前对话",
+      "tokens": "{n} 个词元",
+      "input": "未缓存输入",
+      "output": "输出",
+      "read": "缓存读取",
+      "write": "缓存写入",
+      "models": "按模型统计",
+      "other": "其他模型",
+      "unpriced": "价格未知",
+      "partial": "部分词元的价格未知，未计入预估费用。",
+      "month": "本月所有对话（UTC）",
+      "detail": "按 API 价格估算美元费用，含订阅覆盖的用量。"
     }
   },
   "settings": {
@@ -1802,6 +1818,13 @@
         "enrolled": "已登记",
         "enroll": "登记设备",
         "reenroll": "重新登记"
+      },
+      "api_usage": {
+        "title": "本月预估 API 费用",
+        "terms": "费用 用量 词元 每月 开支 价格 订阅 costs usage tokens monthly spend",
+        "detail": "共 {chats} 个对话，使用 {tokens} 个词元。包含所有设备上的已归档对话。每月 1 日 00:00（UTC）重置。",
+        "empty": "本月尚未记录词元用量。",
+        "partial": "预估费用仅包含有已知价格的词元。"
       }
     },
     "devices": {

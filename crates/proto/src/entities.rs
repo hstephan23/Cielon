@@ -331,6 +331,8 @@ pub struct Chat {
     pub child_kind: Option<ChildKind>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sleep: Option<ChatSleep>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_usage: Option<Box<crate::ChatUsage>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -3564,6 +3566,7 @@ mod cross_version_compat_tests {
             room_gen: Some(3),
             parent_chat_id: None,
             child_kind: Some(crate::ChildKind::Subagent),
+            api_usage: None,
             sleep: Some(crate::ChatSleep {
                 until: now,
                 at: now,

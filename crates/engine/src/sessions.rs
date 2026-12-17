@@ -6899,6 +6899,7 @@ async fn drive_run(
                                 event,
                                 AgentEvent::ContextUsage { .. }
                                     | AgentEvent::PlanUsage { .. }
+                                    | AgentEvent::ApiUsage { .. }
                                     | AgentEvent::Usage { .. }
                                     | AgentEvent::AvailableCommands { .. }
                             );
@@ -7423,6 +7424,49 @@ async fn drive_run(
                     continue;
                 }
             }
+        }
+        // Detailed drivers also emit the legacy turn summary. Only fall
+        // back to that summary on adapters without per-request reports.
+        let report = match &event {
+            AgentEvent::ApiUsage { model, usage } => Some((model.clone(), *usage)),
+            AgentEvent::Usage {
+                input_tokens,
+                output_tokens,
+            } if !matches!(
+                harness_id,
+                HarnessId::Codex
+                    | HarnessId::ClaudeCode
+                    | HarnessId::Pi
+                    | HarnessId::Omp
+                    | HarnessId::Opencode
+                    | HarnessId::Muse
+            ) =>
+            {
+                let model = lock(&inner.last_requests)
+                    .get(&chat_id)
+                    .and_then(|r| r.model.clone())
+                    .unwrap_or_else(|| harness_id.as_str().to_owned());
+                let usage = zeron_harness::api_usage::estimate(
+                    &model,
+                    zeron_proto::ApiUsage {
+                        input: *input_tokens,
+                        output: *output_tokens,
+                        ..Default::default()
+                    },
+                );
+                Some((model, usage))
+            }
+            _ => None,
+        };
+        if let Some((model, usage)) = report
+            && usage.tokens() > 0
+            && let Some(workspace) = inner.workspace()
+            && let Err(err) = workspace.record_api_usage(&chat_id, &model, usage)
+        {
+            tracing::warn!(%chat_id, error = %err, "API usage write failed");
+        }
+        if matches!(&event, AgentEvent::ApiUsage { .. }) {
+            continue;
         }
         if let AgentEvent::PlanUsage {
             windows,

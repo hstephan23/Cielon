@@ -53,6 +53,7 @@ pub(super) struct Runner {
     deliveries: VecDeque<()>,
     initial_message: bool,
     seen_messages: HashSet<String>,
+    cumulative_usage: Option<(u64, u64)>,
     pub input: Option<Arc<Input>>,
     dialogs: JoinSet<()>,
     questions: HashMap<String, AbortHandle>,
@@ -98,6 +99,7 @@ impl Runner {
             deliveries: VecDeque::new(),
             initial_message: true,
             seen_messages: HashSet::new(),
+            cumulative_usage: None,
             input: None,
             dialogs: JoinSet::new(),
             questions: HashMap::new(),
@@ -617,12 +619,54 @@ impl Runner {
             }
             "session/tokenUsage" if self.active.is_some() => {
                 let usage = &params["usage"];
+                let input = params["promptTokens"]
+                    .as_u64()
+                    .or_else(|| usage["inputTokens"].as_u64())
+                    .unwrap_or(0);
+                let output = usage["outputTokens"].as_u64().unwrap_or(0);
+                let read = usage["cacheReadTokens"]
+                    .as_u64()
+                    .or_else(|| usage["cachedTokens"].as_u64())
+                    .unwrap_or(0)
+                    .min(input);
+                let write = usage["cacheWriteTokens"]
+                    .as_u64()
+                    .unwrap_or(0)
+                    .min(input - read);
+                let cumulative = &params["cumulative"];
+                let cost = &cumulative["cost"];
+                let nanos = crate::api_usage::nanos(&cost["usd"]);
+                let total = cumulative["totalTokens"].as_u64();
+                let previous = self.cumulative_usage;
+                self.cumulative_usage = total.map(|n| (n, nanos));
+                let count = input.saturating_add(output);
+                // A resumed session's first cumulative cost can include older turns.
+                let cost_nanos = match (total, previous) {
+                    _ if cost["partial"] == true => 0,
+                    (Some(n), _) if n == count => nanos,
+                    (Some(n), Some((before, paid))) if n.saturating_sub(before) == count => {
+                        nanos.saturating_sub(paid)
+                    }
+                    _ => 0,
+                };
+                if (total.is_none() || previous.map(|p| p.0) != total)
+                    && let Some(report) = crate::api_usage::event(
+                        params["modelId"].as_str().unwrap_or_default(),
+                        zeron_proto::ApiUsage {
+                            input: input - read - write,
+                            cache_read: read,
+                            cache_write: write,
+                            output,
+                            cost_nanos,
+                            ..Default::default()
+                        },
+                    )
+                {
+                    self.emit(report).await?;
+                }
                 self.emit(AgentEvent::Usage {
-                    input_tokens: params["promptTokens"]
-                        .as_u64()
-                        .or_else(|| usage["inputTokens"].as_u64())
-                        .unwrap_or(0),
-                    output_tokens: usage["outputTokens"].as_u64().unwrap_or(0),
+                    input_tokens: input,
+                    output_tokens: output,
                 })
                 .await?;
             }

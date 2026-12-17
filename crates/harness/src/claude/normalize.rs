@@ -521,6 +521,8 @@ struct TypedFork {
 pub(crate) struct Normalizer {
     saw_init: bool,
     last_model: Option<String>,
+    model_usage: std::collections::HashMap<String, zeron_proto::ApiUsage>,
+    total_cost_nanos: u64,
     agent_tasks: std::collections::HashMap<String, String>,
     agent_tool_spawns: std::collections::HashMap<String, String>,
     skill_calls: std::collections::HashMap<String, Value>,
@@ -542,6 +544,8 @@ impl Normalizer {
         Self {
             saw_init: false,
             last_model: None,
+            model_usage: Default::default(),
+            total_cost_nanos: 0,
             agent_tasks: std::collections::HashMap::new(),
             agent_tool_spawns: std::collections::HashMap::new(),
             skill_calls: std::collections::HashMap::new(),
@@ -557,6 +561,58 @@ impl Normalizer {
             limit_shown: false,
             retry_noticed: false,
         }
+    }
+
+    fn api_usage(&mut self, result: &ResultFrame) -> Vec<AgentEvent> {
+        use crate::api_usage::{delta, event, nanos};
+        use zeron_proto::ApiUsage;
+
+        // modelUsage is cumulative for this CLI process, including its
+        // subagents. The top-level usage covers only the current turn.
+        let mut events = Vec::new();
+        let new_cost = nanos(&result.total_cost_usd);
+        let cost = new_cost.saturating_sub(self.total_cost_nanos);
+        self.total_cost_nanos = new_cost;
+        let mut has_counts = false;
+        for (key, entry) in &result.model_usage {
+            let n = |name: &str| entry[name].as_u64().unwrap_or(0);
+            let now = ApiUsage {
+                input: n("inputTokens"),
+                output: n("outputTokens"),
+                cache_read: n("cacheReadInputTokens"),
+                cache_write: n("cacheCreationInputTokens"),
+                cost_nanos: nanos(&entry["costUSD"]),
+                ..Default::default()
+            };
+            if now.tokens() == 0 {
+                continue;
+            }
+            has_counts = true;
+            let previous = self
+                .model_usage
+                .insert(key.clone(), now)
+                .unwrap_or_default();
+            let model = entry["canonicalModel"].as_str().unwrap_or(key);
+            if let Some(report) = event(model, delta(now, previous)) {
+                events.push(report);
+            }
+        }
+        if !has_counts {
+            let model = self.last_model.as_deref().unwrap_or_default();
+            let usage = &result.usage;
+            events.extend(event(
+                model,
+                ApiUsage {
+                    input: usage.input_tokens,
+                    output: usage.output_tokens,
+                    cache_read: usage.cache_read_input_tokens.unwrap_or(0),
+                    cache_write: usage.cache_creation_input_tokens.unwrap_or(0),
+                    cost_nanos: cost,
+                    ..Default::default()
+                },
+            ));
+        }
+        events
     }
 
     fn tool_result_events(
@@ -989,6 +1045,7 @@ impl Normalizer {
                     return Vec::new();
                 }
                 self.saw_init = true;
+                self.last_model = Some(f.model.clone());
                 self.session_id = Some(f.session_id.clone());
                 vec![AgentEvent::SessionStarted {
                     harness: HarnessId::ClaudeCode,
@@ -1236,6 +1293,7 @@ impl Normalizer {
                     });
                     return out;
                 }
+                let reports = self.api_usage(&f);
                 let model_usage = self
                     .last_model
                     .as_ref()
@@ -1332,6 +1390,7 @@ impl Normalizer {
                         window: Some(window),
                     });
                 }
+                out.extend(reports);
                 out.push(usage);
                 if let AgentEvent::Done { status, .. } = &done {
                     out.extend(self.settle_typed_fork(*status));
@@ -1352,6 +1411,38 @@ impl Normalizer {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn api_usage_counts_cumulative_model_deltas_including_subagents_once() {
+        let mut normalizer = Normalizer::new();
+        let mut report = |models: Value| {
+            let frame = json!({"type":"result", "subtype":"success", "modelUsage":models,
+                "usage":{"input_tokens":99999, "output_tokens":1}});
+            normalizer
+                .normalize(
+                    super::super::wire::parse_frame(&frame.to_string()).unwrap(),
+                    false,
+                )
+                .into_iter()
+                .filter_map(|e| match e {
+                    AgentEvent::ApiUsage { model, usage } => Some((model, usage)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let first = report(json!({"A":{"inputTokens":10, "outputTokens":15, "costUSD":0.01}}));
+        assert_eq!(first[0].1.cost_nanos, 10_000_000);
+        let now = json!({
+            "A":{"inputTokens":15,"outputTokens":25,"cacheReadInputTokens":100,"costUSD":0.012},
+            "B":{"inputTokens":2,"cacheCreationInputTokens":5,"costUSD":0.001}
+        });
+        let second = report(now.clone());
+        assert_eq!(second.len(), 2);
+        assert_eq!(second[0].1.tokens(), 115);
+        assert_eq!(second[0].1.cost_nanos, 2_000_000);
+        assert_eq!(second[1].1.tokens(), 7);
+        assert!(report(now).is_empty());
+    }
 
     #[test]
     fn decodes_typed_tools() {
