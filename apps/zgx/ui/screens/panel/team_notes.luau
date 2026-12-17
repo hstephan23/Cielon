@@ -14,8 +14,145 @@ local boundary = require("@app/screens/shell/boundary")
 local ds = require("@ds")
 local comment_ds = require("@ds/comment")
 local locale = require("@ds/locale")
+local FilesMod: any = nil
+do
+	local ok_f, found_f = pcall(function(): any
+		return (require :: any)("@app/screens/files")
+	end)
+	if ok_f then
+		FilesMod = found_f
+	end
+end
 
 local M = {}
+
+local function parse_origin_and_path(raw: string?): (string?, string?)
+	if type(raw) ~= "string" or raw == "" then
+		return nil, nil
+	end
+	local trimmed = string.match(raw, "^%s*(.-)%s*$") or ""
+	local scheme, authority, rest = string.match(trimmed, "^([a-zA-Z][%w%+%-%.]*)://([^/%?#]+)(.*)$")
+	if not scheme or not authority then
+		return nil, nil
+	end
+	local low_scheme = string.lower(scheme)
+	if low_scheme ~= "http" and low_scheme ~= "https" then
+		return nil, nil
+	end
+	if string.find(authority, "@", 1, true) or string.find(authority, "%s") then
+		return nil, nil
+	end
+	local norm_auth = string.lower(authority)
+	if low_scheme == "http" then
+		norm_auth = string.gsub(norm_auth, ":80$", "")
+	elseif low_scheme == "https" then
+		norm_auth = string.gsub(norm_auth, ":443$", "")
+	end
+	if norm_auth == "" then
+		return nil, nil
+	end
+	local path_part = string.match(rest or "", "^([^%?#]*)") or ""
+	if path_part == "" then
+		path_part = "/"
+	elseif string.sub(path_part, 1, 1) ~= "/" then
+		path_part = "/" .. path_part
+	end
+	if string.find(path_part, "[%c%s]") then
+		return nil, nil
+	end
+	return `{low_scheme}://{norm_auth}`, path_part
+end
+
+local function safe_relative_pathname(raw: string?): string?
+	if type(raw) ~= "string" or raw == "" then
+		return nil
+	end
+	if string.sub(raw, 1, 1) ~= "/" or string.sub(raw, 1, 2) == "//" then
+		return nil
+	end
+	local path_part = string.match(raw, "^([^%?#]*)") or ""
+	if path_part == "" or string.find(path_part, "[%c%s]") then
+		return nil
+	end
+	return path_part
+end
+
+local function permitted_preview_url_for(cid: string?, anchor: multiplayer.CommentAnchor): string?
+	if not cid or cid == "" or anchor.kind ~= "preview" then
+		return nil
+	end
+	local rel_path = safe_relative_pathname(anchor.url)
+	local anc_origin, anc_path = nil, nil
+	if not rel_path and type(anchor.url) == "string" and anchor.url ~= "" then
+		anc_origin, anc_path = parse_origin_and_path(anchor.url)
+	end
+	for _, sv in Previews.services(cid) do
+		if type(sv) == "table" and sv.closed ~= true then
+			local su = if type(sv.url) == "string" and sv.url ~= ""
+				then sv.url
+				elseif type(sv.proxy_url) == "string" and sv.proxy_url ~= "" then sv.proxy_url
+				else nil
+			local sv_origin, sv_path = parse_origin_and_path(su)
+			if sv_origin and sv_path then
+				local id_matches = type(anchor.preview_id) == "string"
+					and anchor.preview_id ~= ""
+					and (sv.id == anchor.preview_id or sv.name == anchor.preview_id)
+				if id_matches then
+					if rel_path then
+						local path_ok = sv_path == "/"
+							or rel_path == sv_path
+							or string.sub(rel_path, 1, #sv_path + 1) == sv_path .. "/"
+						if path_ok then
+							return sv_origin .. rel_path
+						end
+					elseif anc_origin and anc_path then
+						if anc_origin == sv_origin then
+							local path_ok = sv_path == "/"
+								or anc_path == sv_path
+								or string.sub(anc_path, 1, #sv_path + 1) == sv_path .. "/"
+							if path_ok then
+								return sv_origin .. anc_path
+							end
+						end
+					elseif anchor.url == nil or anchor.url == "" then
+						return sv_origin .. sv_path
+					end
+				elseif (anchor.preview_id == nil or anchor.preview_id == "") and anc_origin == sv_origin and anc_path then
+					local path_ok = sv_path == "/"
+						or anc_path == sv_path
+						or string.sub(anc_path, 1, #sv_path + 1) == sv_path .. "/"
+					if path_ok then
+						return sv_origin .. anc_path
+					end
+				end
+			end
+		end
+	end
+	return nil
+end
+
+local function check_code_anchor_status(
+	share: multiplayer.ShareSummary?,
+	sess: any,
+	cur_id: string?,
+	anchor: multiplayer.CommentAnchor,
+	reactive: boolean
+): "available" | "stale" | "unavailable"
+	local here_dev = if reactive then sessions.here:get() else sessions.here:peek()
+	local can_open = (share == nil or share.role == "owner")
+		and sess ~= nil
+		and sess.id == cur_id
+		and sess.device ~= nil
+		and sess.device == here_dev
+	if not can_open or type(anchor.file_path) ~= "string" or anchor.file_path == "" then
+		return "unavailable"
+	end
+	if FilesMod and FilesMod.check_file then
+		local proj = if reactive then route.project:get() else route.project:peek()
+		return FilesMod.check_file(proj, sess, anchor.file_path, anchor.revision, reactive)
+	end
+	return "available"
+end
 
 local function resolve_chat_id(props: { session: any }): string?
 	local s = props.session
@@ -129,6 +266,22 @@ function M.Tab(props: { session: any, key: string?, tab: any?, inline: boolean?,
 		return Comments.target_for(chat_id:get(), reactive_org_id:get())
 	end)
 
+	ui.effect(function()
+		local t = reply_target:get()
+		if not t or type(t.draft_body) ~= "string" or trim(t.draft_body) == "" then
+			return
+		end
+		local transferred = Comments.consume_target_draft(t.chat_id, t.seq)
+		if transferred and trim(transferred) ~= "" then
+			local cur = draft:peek()
+			if trim(cur) == "" then
+				draft:set(transferred)
+			else
+				draft:set(`{cur}\n{transferred}`)
+			end
+		end
+	end)
+
 	local last_focus_seq = 0
 	ui.effect(function()
 		local req = Comments.focus_input:get()
@@ -146,6 +299,41 @@ function M.Tab(props: { session: any, key: string?, tab: any?, inline: boolean?,
 				end
 			end)
 		end
+	end)
+
+	local all_comments = ui.computed(function(): { multiplayer.ChatComment }
+		return multiplayer.comments_for(chat_id:get())
+	end)
+
+	local has_resolved = ui.computed(function(): boolean
+		for _, c in all_comments:get() do
+			if Comments.is_resolved(c) then
+				return true
+			end
+		end
+		return false
+	end)
+
+	ui.effect(function()
+		if not has_resolved:get() and filter_mode:peek() ~= "all" then
+			filter_mode:set("all")
+		end
+	end)
+
+	local comments = ui.computed(function(): { multiplayer.ChatComment }
+		local list = all_comments:get()
+		local mode = filter_mode:get()
+		if mode == "all" then
+			return list
+		end
+		local out: { multiplayer.ChatComment } = {}
+		for _, c in list do
+			local res = Comments.is_resolved(c)
+			if (mode == "open" and not res) or (mode == "resolved" and res) then
+				table.insert(out, c)
+			end
+		end
+		return out
 	end)
 
 	local last_hl_scroll_seq = 0
@@ -168,6 +356,19 @@ function M.Tab(props: { session: any, key: string?, tab: any?, inline: boolean?,
 			last_hl_scroll_seq = hl.seq
 			local cid = hl.comment_id
 			local my_seq = hl.seq
+			-- Ensure a deep-linked target is never hidden behind an active Open/Resolved filter.
+			if filter_mode:peek() ~= "all" then
+				local visible = false
+				for _, c in comments:peek() do
+					if c.id == cid then
+						visible = true
+						break
+					end
+				end
+				if not visible then
+					filter_mode:set("all")
+				end
+			end
 			local started_at = ui.now()
 			local function reveal_note()
 				if last_hl_scroll_seq ~= my_seq or stream_wheeled_at >= started_at then
@@ -194,35 +395,6 @@ function M.Tab(props: { session: any, key: string?, tab: any?, inline: boolean?,
 			ui.after(96, reveal_note)
 		end)
 	end
-
-	local all_comments = ui.computed(function(): { multiplayer.ChatComment }
-		return multiplayer.comments_for(chat_id:get())
-	end)
-
-	local has_resolved = ui.computed(function(): boolean
-		for _, c in all_comments:get() do
-			if Comments.is_resolved(c) then
-				return true
-			end
-		end
-		return false
-	end)
-
-	local comments = ui.computed(function(): { multiplayer.ChatComment }
-		local list = all_comments:get()
-		local mode = filter_mode:get()
-		if mode == "all" then
-			return list
-		end
-		local out: { multiplayer.ChatComment } = {}
-		for _, c in list do
-			local res = Comments.is_resolved(c)
-			if (mode == "open" and not res) or (mode == "resolved" and res) then
-				table.insert(out, c)
-			end
-		end
-		return out
-	end)
 
 	local comments_state = multiplayer.comments_state
 
@@ -466,19 +638,14 @@ function M.Tab(props: { session: any, key: string?, tab: any?, inline: boolean?,
 				end
 			elseif comment.anchor then
 				local live_prev = ""
+				local live_code = ""
 				if comment.anchor.kind == "preview" and id then
-					for _, sv in Previews.services(id) do
-						if not sv.closed and type(sv.url) == "string" and sv.url ~= "" then
-							if (comment.anchor.preview_id and (sv.id == comment.anchor.preview_id or sv.name == comment.anchor.preview_id))
-								or (comment.anchor.url and sv.url == comment.anchor.url)
-							then
-								live_prev = sv.url
-								break
-							end
-						end
-					end
+					live_prev = permitted_preview_url_for(id, comment.anchor) or ""
+				elseif comment.anchor.kind == "code" and id then
+					local sess = chat_store.session:get()
+					live_code = check_code_anchor_status(share, sess, id, comment.anchor, true)
 				end
-				anchor_key = `{comment.anchor.kind}:{comment.anchor.file_path or comment.anchor.url or comment.anchor.selector or ""}:{tostring(comment.anchor.start_line)}:{comment.anchor.revision or ""}:{live_prev}`
+				anchor_key = `{comment.anchor.kind}:{comment.anchor.file_path or comment.anchor.url or comment.anchor.selector or ""}:{tostring(comment.anchor.start_line)}:{tostring(comment.anchor.end_line)}:{comment.anchor.revision or ""}:{live_prev}:{live_code}`
 			end
 			return `{if share then share.role else ""}:{tostring(share and share.frozen)}:{comment.id}:{tostring(comment.rev_seq)}:{tostring(editing_id:get() == comment.id)}:{tostring(comment.edited_at)}:{tostring(comment.resolved_at)}:{tostring(comment.resolved_by_user_id)}:{tostring(comment.reviewed_request_message_id)}:{tostring(comment.reviewed_result_message_id)}:{comment.body}:{anchor_key}`
 		end, function(): Node
@@ -648,6 +815,7 @@ function M.Tab(props: { session: any, key: string?, tab: any?, inline: boolean?,
 			end
 
 			local cur_id = chat_id:peek()
+			local cur_org = current_org_id()
 			local msgs = props.messages or chat_store.messages
 			local sess = chat_store.session:peek()
 			local has_msgs = props.messages ~= nil or (sess ~= nil and sess.id == cur_id and sess.state == "ready")
@@ -662,30 +830,46 @@ function M.Tab(props: { session: any, key: string?, tab: any?, inline: boolean?,
 				messages = msgs,
 				has_messages = has_msgs,
 				can_open_files = can_open_files,
-				on_open_code = function(file_path: string, line: number)
+				code_status = function(a: multiplayer.CommentAnchor): "available" | "stale" | "unavailable"
+					return check_code_anchor_status(share, sess, cur_id, a, false)
+				end,
+				on_open_code = function(file_path: string, line: number, a: multiplayer.CommentAnchor)
+					if not cur_id or not same_scope(cur_id, cur_org) then
+						return
+					end
+					local live_share = multiplayer.peek_share_for(cur_id)
+					local live_sess = chat_store.session:peek()
+					local status = check_code_anchor_status(live_share, live_sess, cur_id, a, false)
+					if status == "unavailable" then
+						error_msg:set(locale.s("multiplayer.notes.anchor_unavailable"))
+						return
+					end
+					local safe_path = if FilesMod and FilesMod.safe_relative_path
+						then FilesMod.safe_relative_path(file_path, nil)
+						else file_path
+					if not safe_path then
+						return
+					end
 					local panel: any = boundary.load("@app/screens/panel")
-					if panel and panel.open_file and cur_id then
-						panel.open_file(cur_id, file_path, route.project:peek(), { line = line })
+					if panel and panel.open_file then
+						panel.open_file(cur_id, safe_path, route.project:peek(), { line = line })
 					end
 				end,
 				permitted_preview_url = function(a: multiplayer.CommentAnchor): string?
-					if not cur_id then return nil end
-					local svcs = Previews.services(cur_id)
-					for _, sv in svcs do
-						if not sv.closed and type(sv.url) == "string" and sv.url ~= "" then
-							if (a.preview_id and (sv.id == a.preview_id or sv.name == a.preview_id))
-								or (a.url and sv.url == a.url)
-							then
-								return sv.url
-							end
-						end
-					end
-					return nil
+					return permitted_preview_url_for(cur_id, a)
 				end,
-				on_open_preview = function(url: string)
+				on_open_preview = function(_url: string, a: multiplayer.CommentAnchor)
+					if not cur_id or not same_scope(cur_id, cur_org) then
+						return
+					end
+					local live_url = permitted_preview_url_for(cur_id, a)
+					if not live_url then
+						error_msg:set(locale.s("multiplayer.notes.anchor_unavailable"))
+						return
+					end
 					local panel: any = boundary.load("@app/screens/panel")
-					if panel and panel.open_url and cur_id then
-						panel.open_url(cur_id, url)
+					if panel and panel.open_url then
+						panel.open_url(cur_id, live_url)
 					end
 				end,
 			})
@@ -1072,7 +1256,7 @@ function M.Tab(props: { session: any, key: string?, tab: any?, inline: boolean?,
 			},
 		},
 		ui.show(function(): boolean
-			return has_resolved:get()
+			return has_resolved:get() or filter_mode:get() ~= "all"
 		end, ui.row {
 			id = "team-notes-filter-bar",
 			w_full = true,

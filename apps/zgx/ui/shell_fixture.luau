@@ -173,6 +173,7 @@ local function settle(value: any): any
 	}
 end
 local README = { name = "README.md", path = "README.md", dir = false, kind = "file", size = 7, ignored = false, readonly = false, rev = "r1" }
+local fixture_files = ui.state("fixture.files", nil :: { [string]: { text: string, hash: string? } }?)
 for name, f in files_api do
 	if type(f) == "function" then
 		files_api[name] = function()
@@ -180,16 +181,170 @@ for name, f in files_api do
 		end
 	end
 end
-files_api.list = function(): any
+files_api.list = function(_target: any, dir: string?): any
+	local custom = fixture_files:peek()
+	if type(custom) == "table" then
+		local prefix = if type(dir) == "string" and dir ~= "" and dir ~= "." then dir .. "/" else ""
+		local seen_dirs: { [string]: boolean } = {}
+		local entries: { any } = {}
+		for p, info in custom do
+			if prefix == "" or string.sub(p, 1, #prefix) == prefix then
+				local rest = if prefix == "" then p else string.sub(p, #prefix + 1)
+				local slash = string.find(rest, "/", 1, true)
+				if slash then
+					local dname = string.sub(rest, 1, slash - 1)
+					if not seen_dirs[dname] then
+						seen_dirs[dname] = true
+						table.insert(entries, { name = dname, path = prefix .. dname, dir = true, kind = "dir", size = 0, ignored = false, readonly = false })
+					end
+				elseif rest ~= "" then
+					table.insert(entries, { name = rest, path = p, dir = false, kind = "file", size = #(info.text or ""), ignored = false, readonly = false, rev = info.hash or "r1" })
+				end
+			end
+		end
+		table.sort(entries, function(a, b) return a.name < b.name end)
+		return settle({ checkout = "c1", can_move = false, can_delete = false, truncated = false, entries = entries })
+	end
 	return settle({ checkout = "c1", can_move = false, can_delete = false, truncated = false, entries = { README } })
 end
-files_api.read = function(): any
+files_api.read = function(_target: any, path: string?): any
+	local custom = fixture_files:peek()
+	if type(custom) == "table" and type(path) == "string" then
+		local info = custom[path]
+		if info then
+			return settle({ text = info.text or "", hash = info.hash, encoding = "utf8", size = #(info.text or ""), here = true })
+		end
+		return {
+			after = function(_, _ok: (any) -> (), fail: ((any) -> ())?)
+				if fail then
+					ui.after(0, function()
+						fail({ message = "not found" })
+					end)
+				end
+			end,
+		}
+	end
 	return settle({ text = "# Atlas", rev = "r1", kind = "text" })
 end
 files_api.watch = function(): any
 	return settle(nil)
 end
 files_api.unwatch = function() end
+
+local bapi = require("@app/screens/panel/browser_api") :: any
+local fixture_webs: { [string]: any } = {}
+local fixture_web_handlers: { [string]: any } = {}
+local fixture_web_nonce = ui.state("fixture_web_nonce", 0)
+local function make_fixture_web(wid: string): any
+	local fields: { [string]: any } = {
+		url = ui.state(`fixture_web_url_{wid}`, ""),
+		title = ui.state(`fixture_web_title_{wid}`, ""),
+		loading = ui.state(`fixture_web_loading_{wid}`, false),
+		progress = ui.state(`fixture_web_progress_{wid}`, 0),
+		can_go_back = ui.state(`fixture_web_back_{wid}`, false),
+		can_go_forward = ui.state(`fixture_web_forward_{wid}`, false),
+		error = ui.state(`fixture_web_error_{wid}`, nil :: string?),
+		focused = ui.state(`fixture_web_focused_{wid}`, false),
+	}
+	local methods: { [string]: any } = {
+		load = function(_self: any, url: string)
+			fields.url:set(url)
+			fields.title:set(`Page at {string.match(url, "^%a+://([^/]+)") or url}`)
+			fields.can_go_back:set(true)
+			local h = fixture_web_handlers[wid]
+			if h and h.on_navigate then
+				h.on_navigate({ kind = "started", url = url })
+				h.on_navigate({ kind = "committed", url = url })
+				h.on_navigate({ kind = "finished", url = url })
+			end
+		end,
+		back = function() end,
+		forward = function() end,
+		reload = function() end,
+		stop = function() end,
+		focus = function() end,
+		blur = function() end,
+		zoom = function() end,
+		devtools = function() end,
+		run = function(_self: any, js: string)
+			if string.find(js, "__zeronAnnotator.start", 1, true) then
+				fixture_web_nonce:set(tonumber(string.match(js, "__zeronAnnotator%.start%((%d+)") or "0") or 0)
+			end
+		end,
+		close = function()
+			fixture_webs[wid] = nil
+			fixture_web_handlers[wid] = nil
+		end,
+		eval = function(_self: any, _js: string, reply: ((any, string?) -> ())?)
+			if reply then reply(nil, nil) end
+		end,
+	}
+	return setmetatable({ _fields = fields, _id = wid }, {
+		__index = function(_t, k)
+			if fields[k] then return fields[k]:get() end
+			return methods[k]
+		end,
+	})
+end
+bapi.web = function(wid: string, _opts: any?): any
+	if not fixture_webs[wid] then
+		fixture_webs[wid] = make_fixture_web(wid)
+	end
+	return fixture_webs[wid]
+end
+bapi.view = function(p: any): Node
+	local wid = if p.web and p.web._id then p.web._id else "default"
+	fixture_web_handlers[wid] = { on_message = p.on_message, on_navigate = p.on_navigate }
+	return ui.div { id = p.id or "fixture-web-view", w_full = true, grow = 1 }
+end
+local fixture_web_msg = ui.state("fixture_web_msg", nil :: any)
+local fixture_web_url_cmd = ui.state("fixture_web_url_cmd", "")
+local fixture_open_file_cmd = ui.state("fixture_open_file_cmd", nil :: any)
+ui.command {
+	id = "fixture.open_browser_url",
+	title = "Fixture: open browser url",
+	run = function()
+		local p = require("@app/screens/panel")
+		local s = require("@app/screens/shell/route").session:peek()
+		if s and p and p.open_url then
+			p.open_url(s.id, fixture_web_url_cmd:peek())
+		end
+	end,
+}
+ui.command {
+	id = "fixture.web_navigate",
+	title = "Fixture: navigate web",
+	run = function()
+		local url = fixture_web_url_cmd:peek()
+		for _, w in fixture_webs do
+			w:load(url)
+		end
+	end,
+}
+ui.command {
+	id = "fixture.web_message",
+	title = "Fixture: send web message",
+	run = function()
+		local msg = fixture_web_msg:peek()
+		for _, h in fixture_web_handlers do
+			if h and h.on_message then
+				h.on_message(msg, "https://preview.local", true)
+			end
+		end
+	end,
+}
+ui.command {
+	id = "fixture.open_panel_file",
+	title = "Fixture: open panel file",
+	run = function()
+		local req = fixture_open_file_cmd:peek()
+		local p = require("@app/screens/panel")
+		local s = require("@app/screens/shell/route").session:peek()
+		if req and s and p and p.open_file then
+			p.open_file(s.id, req.path, require("@app/screens/shell/route").project:peek(), req.at)
+		end
+	end,
+}
 files_api.search_content = function(): any
 	return settle({
 		matches = { { path = "README.md", line = 1, column = 3, text = "# Atlas", ranges = { { from = 2, to = 7 } } } },

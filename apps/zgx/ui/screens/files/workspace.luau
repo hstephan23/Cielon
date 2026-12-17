@@ -71,7 +71,8 @@ end
 local function parent_of(path: string): string
 	return string.match(path, "^(.*)/[^/]*$") or ""
 end
-local base_name = require("@app/screens/files/paths").base_name
+local FilePaths = require("@app/screens/files/paths")
+local base_name = FilePaths.base_name
 local function under(path: string, dir: string): boolean
 	return path == dir or string.sub(path, 1, #dir + 1) == dir .. "/"
 end
@@ -1117,6 +1118,132 @@ function M.open_external(w: Workspace, path: string)
 	api.open_external(w.target, relative(w, path)):after(function() end, function(err: any)
 		w.problem:set(trouble("files.workspace.not_opened", path, err))
 	end)
+end
+
+local function hash_text_rev(text: string): string
+	local h = 2166136261
+	for i = 1, #text do
+		h = bit32.bxor(h, string.byte(text, i))
+		-- 32-bit FNV-1a prime (16777619) split to stay exact in double-precision floats.
+		local lo = bit32.band(h, 0xffff)
+		local hi = bit32.rshift(h, 16)
+		h = bit32.band(lo * 16777619 + bit32.lshift(bit32.band(hi * 16777619, 0xffff), 16), 0xffffffff)
+	end
+	return string.format("c:%08x", h)
+end
+
+function M.safe_relative_path(raw: string?, root: string?): string?
+	if type(raw) ~= "string" or raw == "" then
+		return nil
+	end
+	local p = string.gsub(raw, "\\", "/")
+	if type(root) == "string" and root ~= "" then
+		local r = string.gsub(string.gsub(root, "\\", "/"), "/+$", "")
+		if r ~= "" and string.sub(p, 1, #r + 1) == r .. "/" then
+			p = string.sub(p, #r + 2)
+		elseif r ~= "" and p == r then
+			return nil
+		end
+	end
+	while string.sub(p, 1, 2) == "./" do
+		p = string.sub(p, 3)
+	end
+	if p == "" or string.sub(p, 1, 1) == "/" or string.sub(p, 1, 1) == "~" or string.match(p, "^[A-Za-z]:") then
+		return nil
+	end
+	for seg in string.gmatch(p, "[^/]+") do
+		if seg == ".." or seg == "." then
+			return nil
+		end
+	end
+	if string.find(p, "//", 1, true) then
+		return nil
+	end
+	return p
+end
+
+function M.content_revision(w: Workspace?, path: string, doc: any?): string?
+	if w then
+		local dirty_draft = w.drafts:peek()[path]
+		if dirty_draft and type(dirty_draft.text) == "string" then
+			return hash_text_rev(dirty_draft.text)
+		end
+		local meta = w.meta[path]
+		if meta and type(meta.hash) == "string" and meta.hash ~= "" then
+			return string.sub(meta.hash, 1, 16)
+		end
+	end
+	if type(doc) == "table" then
+		if type(doc.hash) == "string" and doc.hash ~= "" then
+			return string.sub(doc.hash, 1, 16)
+		end
+		if type(doc.text) == "string" then
+			return hash_text_rev(doc.text)
+		end
+	end
+	return nil
+end
+
+function M.check_file(project: any, session: any, path: string, expected_rev: string?, reactive: boolean?): "available" | "stale" | "unavailable"
+	local safe = M.safe_relative_path(path, nil)
+	if not safe then
+		return "unavailable"
+	end
+	local target = FilePaths.target_of(project, session)
+	if not target then
+		return "unavailable"
+	end
+	local key = `{target.device or "here"}:{target.root or target.chat or target.space}`
+	local w = cache[key]
+	if not w and target.chat then
+		for _, candidate in cache do
+			if candidate.target.chat == target.chat then
+				w = candidate
+				break
+			end
+		end
+	end
+	if not w then
+		return "available"
+	end
+	if reactive then
+		w.revision:get()
+		w.drafts:get()
+	end
+	local st = if reactive then w.status:get() else w.status:peek()
+	if st == "offline" or st == "failed" then
+		return "unavailable"
+	end
+	local open_doc: Doc? = nil
+	for _, view in w.views do
+		local d = if reactive then view.doc:get() else view.doc:peek()
+		if d and d.path == safe then
+			if d.state == "deleted" or d.state == "missing" or d.state == "error" then
+				return "unavailable"
+			end
+			open_doc = d
+		end
+	end
+	if w.listed then
+		local parent = parent_of(safe)
+		local parent_loaded = parent == ""
+		if not parent_loaded then
+			local pid = w.model.by_path[parent]
+			if pid and w.model.nodes[pid] and w.model.nodes[pid].loaded ~= false then
+				parent_loaded = true
+			end
+		end
+		if parent_loaded and w.model.by_path[safe] == nil then
+			return "unavailable"
+		end
+	end
+	if type(expected_rev) == "string" and expected_rev ~= "" then
+		local live_rev = M.content_revision(w, safe, open_doc)
+		if live_rev ~= nil and live_rev ~= expected_rev then
+			return "stale"
+		end
+	end
+	return "available"
 end
 
 M.base_name = base_name

@@ -12,6 +12,7 @@ local boundary = require("@app/screens/shell/boundary")
 local M = {}
 
 export type ReplyTarget = {
+	seq: number?,
 	chat_id: string,
 	org_id: string?,
 	kind: "message" | "code" | "diff" | "preview",
@@ -19,6 +20,7 @@ export type ReplyTarget = {
 	author: string,
 	excerpt: string,
 	selection: string?,
+	draft_body: string?,
 	anchor: multiplayer.CommentAnchor,
 }
 
@@ -77,6 +79,7 @@ M.highlight = ui.state("multiplayer_comment_highlight", { seq = 0 } :: {
 	comment_id: string?,
 })
 local focus_seq = 0
+local reply_target_seq = 0
 local highlight_gen = 0
 local bind_jump_seq = 0
 local comment_refs: { [string]: { [string]: Ref } } = {}
@@ -312,6 +315,21 @@ function M.anchor_headline(anchor: multiplayer.CommentAnchor): string
 	return anchor.message_id or ""
 end
 
+function M.consume_target_draft(chat_id: string?, seq: number?): string?
+	local cur = M.reply_target:peek()
+	if not cur or cur.chat_id ~= chat_id or (seq ~= nil and cur.seq ~= seq) then
+		return nil
+	end
+	local body = cur.draft_body
+	if type(body) ~= "string" or body == "" then
+		return nil
+	end
+	local next_t = table.clone(cur)
+	next_t.draft_body = nil
+	M.reply_target:set(next_t)
+	return body
+end
+
 function M.select_target(
 	chat_id: string?,
 	target: {
@@ -360,7 +378,9 @@ function M.select_target(
 		end_offset = end_off,
 		revision = target.revision,
 	}
+	reply_target_seq += 1
 	M.reply_target:set({
+		seq = reply_target_seq,
 		chat_id = chat_id,
 		org_id = auth_org_peek(),
 		kind = "message",
@@ -385,17 +405,44 @@ function M.select_target(
 	})
 end
 
+local function is_safe_relative_anchor_path(path: string?): boolean
+	if type(path) ~= "string" or path == "" then
+		return false
+	end
+	local norm = string.gsub(path, "\\", "/")
+	if string.sub(norm, 1, 1) == "/" or string.sub(norm, 1, 1) == "~" or string.match(norm, "^[A-Za-z]:") or string.find(norm, "//", 1, true) then
+		return false
+	end
+	for seg in string.gmatch(norm, "[^/]+") do
+		if seg == ".." or seg == "." then
+			return false
+		end
+	end
+	return true
+end
+
 function M.select_anchor(
 	chat_id: string?,
 	anchor: multiplayer.CommentAnchor,
 	label: string?,
-	session: any?
-)
+	session: any?,
+	opts: { draft_body: string? }?
+): boolean
 	if not chat_id or chat_id == "" or type(anchor) ~= "table" then
-		return
+		return false
+	end
+	if anchor.kind == "code" and not is_safe_relative_anchor_path(anchor.file_path) then
+		return false
+	end
+	if anchor.kind == "preview" then
+		local has_id = type(anchor.preview_id) == "string" and anchor.preview_id ~= ""
+		local has_url = type(anchor.url) == "string" and anchor.url ~= ""
+		if not has_id and not has_url then
+			return false
+		end
 	end
 	if not can_comment_peek(chat_id, session) then
-		return
+		return false
 	end
 	local is_viewer = viewer_peek(chat_id, session)
 	if not is_viewer then
@@ -409,7 +456,11 @@ function M.select_anchor(
 		cloned.excerpt = M.normalize_excerpt(cloned.excerpt)
 	end
 	local heading = if type(label) == "string" and label ~= "" then label else M.anchor_headline(cloned)
+	local raw_draft = if opts and type(opts.draft_body) == "string" then string.match(opts.draft_body, "^%s*(.-)%s*$") else nil
+	local draft_body = if type(raw_draft) == "string" and raw_draft ~= "" then raw_draft else nil
+	reply_target_seq += 1
 	M.reply_target:set({
+		seq = reply_target_seq,
 		chat_id = chat_id,
 		org_id = auth_org_peek(),
 		kind = cloned.kind,
@@ -417,6 +468,7 @@ function M.select_anchor(
 		author = heading,
 		excerpt = cloned.excerpt or "",
 		selection = nil,
+		draft_body = draft_body,
 		anchor = cloned,
 	})
 	if not is_viewer then
@@ -432,6 +484,7 @@ function M.select_anchor(
 		target = if is_viewer then "inline" else "panel",
 		at = ui.now(),
 	})
+	return true
 end
 
 function M.is_resolved(comment: multiplayer.ChatComment): boolean
@@ -814,8 +867,9 @@ function M.card_anchor(
 		messages: any?,
 		has_messages: boolean?,
 		can_open_files: boolean?,
-		on_open_code: ((file_path: string, line: number) -> ())?,
-		on_open_preview: ((url: string) -> ())?,
+		code_status: ((anchor: multiplayer.CommentAnchor) -> ("available" | "stale" | "unavailable"))?,
+		on_open_code: ((file_path: string, line: number, anchor: multiplayer.CommentAnchor) -> ())?,
+		on_open_preview: ((url: string, anchor: multiplayer.CommentAnchor) -> ())?,
 		permitted_preview_url: ((anchor: multiplayer.CommentAnchor) -> string?)?,
 	}
 ): Node?
@@ -833,9 +887,17 @@ function M.card_anchor(
 		local on_activate: (() -> ())? = nil
 		local stale_or_unavailable = false
 		if anchor.kind == "code" then
-			if opts.can_open_files == true and opts.on_open_code and type(anchor.file_path) == "string" and anchor.file_path ~= "" then
+			local status: "available" | "stale" | "unavailable" = if opts.can_open_files == true
+					and opts.on_open_code ~= nil
+					and is_safe_relative_anchor_path(anchor.file_path)
+				then (if opts.code_status then opts.code_status(anchor) else "available")
+				else "unavailable"
+			if status == "available" or status == "stale" then
 				on_activate = function()
-					(opts.on_open_code :: any)(anchor.file_path, anchor.start_line or 1)
+					(opts.on_open_code :: any)(anchor.file_path, anchor.start_line or 1, anchor)
+				end
+				if status == "stale" then
+					stale_or_unavailable = true
 				end
 			else
 				stale_or_unavailable = true
@@ -856,7 +918,7 @@ function M.card_anchor(
 			local permitted_url = if opts.permitted_preview_url then opts.permitted_preview_url(anchor) else nil
 			if permitted_url and opts.on_open_preview then
 				on_activate = function()
-					(opts.on_open_preview :: any)(permitted_url)
+					(opts.on_open_preview :: any)(permitted_url, anchor)
 				end
 			else
 				stale_or_unavailable = true
