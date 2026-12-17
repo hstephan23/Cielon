@@ -1336,3 +1336,140 @@ test("multiplayer-pointers: long diff highlight aligns with scrollable hunk acro
 	end
 	expect(app:error()).to_be(nil)
 end)
+
+test("multiplayer-pointers: prefers matched hunk over overlapping old/new line numbers and skips held/optimistic live-end rows until confirmed", function()
+	-- 1. Deletion of old lines 1..50 followed by addition at new line 12: matched hunk header wins over old line 12!
+	local lines: { any } = { { kind = "hunk", text = "@@ -1,50 +0,0 @@" } }
+	for i = 1, 50 do
+		table.insert(lines, { kind = "-", old = i, text = `removed row {i}` })
+	end
+	table.insert(lines, { kind = "hunk", text = "@@ -61,0 +12,1 @@" })
+	table.insert(lines, { kind = "+", new = 12, text = "new line twelve target" })
+	local app = boot(1400, 960)
+	local cid = "sh_org_cloud_driver"
+	local sess = {
+		id = cid,
+		state = "ready",
+		title = "Org auth refactor",
+		project = "atlas",
+		cloud = true,
+		device = "cloud-org-1",
+		role = "driver",
+		shared = true,
+		frozen = false,
+		owner_user_id = "user_grace",
+		host_kind = "org_cloud",
+	}
+	seed_chat(app, cid, sess, {
+		{
+			id = "m_04",
+			role = "assistant",
+			model = "Claude",
+			text = "Updates",
+			copy = "Updates",
+			at = "10:01 AM",
+			tools = {
+				{
+					id = "tool_overlap_1",
+					kind = "edit",
+					verb = "Edited",
+					target = "src/auth.rs",
+					added = 1,
+					removed = 50,
+					diff = { kind = "diff", path = "src/auth.rs", added = 1, removed = 50, lines = lines },
+				},
+				{ id = "tool_b", kind = "edit", verb = "Edited", target = "src/other.rs", added = 1, removed = 1 },
+			},
+		},
+	})
+	app:click("#shared-row-sh_org_cloud_driver")
+	wait(app, 8)
+	set_presence(app, cid, {
+		{
+			user_id = "user_grace",
+			device_id = "dev-laptop",
+			state = "viewing",
+			role = "owner",
+			updated_at = os.time() * 1000,
+			viewport = {
+				kind = "diff",
+				message_id = "m_04",
+				artifact_id = "tool_overlap_1",
+				file_path = "src/auth.rs",
+				hunk_header = "@@ -61,0 +12,1 @@",
+				line = 12,
+				revision = "m_04",
+				seq = 2,
+			},
+			pointer = {
+				kind = "diff",
+				target_id = "tool_overlap_1",
+				subtarget = "src/auth.rs",
+				revision = "m_04",
+				x = 0.5,
+				y = 0.96,
+				rect = { x = 0.02, y = 0.95, w = 0.96, h = 0.05 },
+				label = "L12",
+				seq = 2,
+				expires_at = (os.time() + 10) * 1000,
+			},
+		},
+	})
+	app:click("#presence-follow-trigger")
+	wait(app, 4)
+	app:click("#presence-follow-btn-user_grace-dev-laptop")
+	settle_timers(app)
+	wait(app, 12)
+	expect_visible_in(app, "#tool-diff-scroll-tool_overlap_1", '~"new line twelve target"')
+	expect_visible_in(app, "#tool-diff-scroll-tool_overlap_1", "#live-pointer-rect-diff-user_grace_dev-laptop")
+	expect(app:error()).to_be(nil)
+end)
+
+test("multiplayer-follow: skips held, here, and waiting live-end rows until confirmed durable", function()
+	local app = boot(1200, 620)
+	local cid = "sh_org_cloud_driver"
+	local sess = {
+		id = cid,
+		state = "ready",
+		title = "Org auth refactor",
+		project = "atlas",
+		cloud = true,
+		device = "cloud-org-1",
+		role = "driver",
+		shared = true,
+		frozen = false,
+		owner_user_id = "user_grace",
+		host_kind = "org_cloud",
+	}
+	seed_chat(app, cid, sess, {
+		{ id = "m_01", role = "user", text = "First message" },
+		{ id = "m_02", role = "assistant", text = "Confirmed reply", copy = "Confirmed reply" },
+		{ id = "pending_held", role = "user", here = true, held = true, text = "Unsent local draft" },
+		{ id = "pending_failed", role = "user", waiting = "failed", text = "Failed send" },
+	})
+	app:click("#shared-row-sh_org_cloud_driver")
+	wait(app, 10)
+	settle_timers(app)
+	expect(last_sent_viewport(app, cid).message_id).to_be("m_02")
+
+	-- Confirming a pending row in place (same list length, clearing here/held/waiting) makes it eligible!
+	seed_chat(app, cid, sess, {
+		{ id = "m_01", role = "user", text = "First message" },
+		{ id = "m_02", role = "assistant", text = "Confirmed reply", copy = "Confirmed reply" },
+		{ id = "pending_held", role = "user", text = "Confirmed message now durable" },
+		{ id = "pending_failed", role = "user", waiting = "failed", text = "Still failed send" },
+	})
+	settle_timers(app)
+	expect(last_sent_viewport(app, cid).message_id).to_be("pending_held")
+
+	-- Confirming the tail row in place (clearing waiting="failed") publishes it as the new live-end target!
+	seed_chat(app, cid, sess, {
+		{ id = "m_01", role = "user", text = "First message" },
+		{ id = "m_02", role = "assistant", text = "Confirmed reply", copy = "Confirmed reply" },
+		{ id = "pending_held", role = "user", text = "Confirmed message now durable" },
+		{ id = "pending_failed", role = "user", text = "Now confirmed tail message" },
+	})
+	settle_timers(app)
+	expect(last_sent_viewport(app, cid).message_id).to_be("pending_failed")
+	expect(app:error()).to_be(nil)
+end)

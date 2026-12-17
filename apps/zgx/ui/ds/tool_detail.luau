@@ -1376,8 +1376,9 @@ local function diff_view(
 	end
 
 	local rows: { Node } = {}
-	local row_by_header: { [string]: number } = {}
-	local row_by_line: { [number]: number } = {}
+	local hunk_info_by_header: { [string]: { start_row: number, new_lines: { [number]: number }, old_lines: { [number]: number } } } = {}
+	local row_by_new_line: { [number]: number } = {}
+	local row_by_old_line: { [number]: number } = {}
 	if has_explicit_hunks then
 		local commentable_idx = 0
 		local row_cursor = 1
@@ -1386,8 +1387,10 @@ local function diff_view(
 			local pbtn: Node? = nil
 			local hunk_start = row_cursor
 			local hunk_span = 1 + #hunk.lines
-			if hunk.header and hunk.header ~= "" and row_by_header[hunk.header] == nil then
-				row_by_header[hunk.header] = hunk_start
+			local h_info: { start_row: number, new_lines: { [number]: number }, old_lines: { [number]: number } }? = nil
+			if hunk.header and hunk.header ~= "" and hunk_info_by_header[hunk.header] == nil then
+				h_info = { start_row = hunk_start, new_lines = {}, old_lines = {} }
+				hunk_info_by_header[hunk.header] = h_info
 			end
 			if #hunk.lines > 0 then
 				commentable_idx += 1
@@ -1418,11 +1421,21 @@ local function diff_view(
 			})
 			for line_i, l in hunk.lines do
 				local r_idx = hunk_start + line_i
-				if type(l.new) == "number" and row_by_line[l.new] == nil then
-					row_by_line[l.new] = r_idx
+				if type(l.new) == "number" then
+					if row_by_new_line[l.new] == nil then
+						row_by_new_line[l.new] = r_idx
+					end
+					if h_info and h_info.new_lines[l.new] == nil then
+						h_info.new_lines[l.new] = r_idx
+					end
 				end
-				if type(l.old) == "number" and row_by_line[l.old] == nil then
-					row_by_line[l.old] = r_idx
+				if type(l.old) == "number" then
+					if row_by_old_line[l.old] == nil then
+						row_by_old_line[l.old] = r_idx
+					end
+					if h_info and h_info.old_lines[l.old] == nil then
+						h_info.old_lines[l.old] = r_idx
+					end
 				end
 				table.insert(rows, diff_line(l))
 			end
@@ -1433,11 +1446,11 @@ local function diff_view(
 		for _, hunk in hunks do
 			for _, l in hunk.lines do
 				r_idx += 1
-				if type(l.new) == "number" and row_by_line[l.new] == nil then
-					row_by_line[l.new] = r_idx
+				if type(l.new) == "number" and row_by_new_line[l.new] == nil then
+					row_by_new_line[l.new] = r_idx
 				end
-				if type(l.old) == "number" and row_by_line[l.old] == nil then
-					row_by_line[l.old] = r_idx
+				if type(l.old) == "number" and row_by_old_line[l.old] == nil then
+					row_by_old_line[l.old] = r_idx
 				end
 				table.insert(rows, diff_line(l))
 			end
@@ -1459,10 +1472,18 @@ local function diff_view(
 				return
 			end
 			local target_row: number? = nil
-			if type(target.line) == "number" and row_by_line[target.line] ~= nil then
-				target_row = row_by_line[target.line]
-			elseif type(target.hunk_header) == "string" and row_by_header[target.hunk_header] ~= nil then
-				target_row = row_by_header[target.hunk_header]
+			local matched_hunk = if type(target.hunk_header) == "string" then hunk_info_by_header[target.hunk_header] else nil
+			if matched_hunk then
+				-- Prefer the exact matched hunk so overlapping old/new line numbers in earlier hunks never hijack scroll.
+				if type(target.line) == "number" then
+					target_row = matched_hunk.new_lines[target.line] or matched_hunk.old_lines[target.line]
+				end
+				if not target_row then
+					target_row = matched_hunk.start_row
+				end
+			elseif type(target.line) == "number" then
+				-- Preserve line-only fallback for legacy frames without hunk_header.
+				target_row = row_by_new_line[target.line] or row_by_old_line[target.line]
 			end
 			if target_row then
 				local seq_now = target.seq

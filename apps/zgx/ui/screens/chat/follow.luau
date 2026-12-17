@@ -1169,10 +1169,13 @@ local function is_durable_viewport_message(m: any): boolean
 	if type(m) ~= "table" or type(m.id) ~= "string" or m.id == "" or #m.id > 128 then
 		return false
 	end
-	if m.role == "switch" or m.role == "wake" then
+	if m.role ~= "user" and m.role ~= "assistant" then
 		return false
 	end
-	if m.streaming == true or m.waiting == "sending" then
+	if m.held == true or m.here == true or m.streaming == true then
+		return false
+	end
+	if type(m.waiting) == "string" and m.waiting ~= "" then
 		return false
 	end
 	return is_safe_id(m.id)
