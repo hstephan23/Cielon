@@ -29,6 +29,8 @@ pub mod frame_type {
     pub const DRIVER_CMD_BROADCAST: u8 = 0x1a;
     pub const REACTION_EVENT: u8 = 0x1b;
     pub const REACTIONS_SYNC: u8 = 0x1c;
+    pub const PROPOSAL_EVENT: u8 = 0x1d;
+    pub const PROPOSALS_SYNC: u8 = 0x1e;
 }
 
 pub fn is_relay_frame(kind: u8) -> bool {
@@ -286,6 +288,61 @@ pub struct ReactionsSyncPayload {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
+pub struct ProposalEventHeader {
+    pub op: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub seq: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rev_seq: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub current_room_head_seq: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProposalEventPayload {
+    #[serde(default)]
+    pub op: String,
+    pub proposal: zeron_proto::SessionProposal,
+    #[serde(default)]
+    pub current_room_head_seq: u64,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProposalsSyncReqHeader {
+    pub after_seq: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ProposalsSyncHeader {
+    pub head_seq: u64,
+    #[serde(default)]
+    pub current_room_head_seq: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub after_seq: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub count: Option<u64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ProposalsSyncPayload {
+    #[serde(default)]
+    pub proposals: Vec<zeron_proto::SessionProposal>,
+    #[serde(default)]
+    pub head_seq: u64,
+    #[serde(default)]
+    pub current_room_head_seq: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 pub struct DriverCmdHeader {
     pub command_id: String,
 }
@@ -455,6 +512,96 @@ pub fn parse_reactions_sync(frame: &WireFrame) -> Option<ReactionsSyncPayload> {
     header.map(|h| ReactionsSyncPayload {
         reactions: Vec::new(),
         head_seq: h.head_seq,
+    })
+}
+
+pub fn parse_proposal_event(frame: &WireFrame) -> Option<ProposalEventPayload> {
+    let header_op = frame
+        .header
+        .get("op")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_string();
+    let header_room_head = frame
+        .header
+        .get("currentRoomHeadSeq")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
+    if !frame.payload.is_empty() {
+        if let Ok(mut parsed) = serde_json::from_slice::<ProposalEventPayload>(&frame.payload) {
+            if parsed.op.is_empty() {
+                parsed.op = header_op;
+            }
+            if parsed.current_room_head_seq == 0 {
+                parsed.current_room_head_seq = header_room_head;
+            }
+            return Some(parsed);
+        }
+        if let Ok(proposal) = serde_json::from_slice::<zeron_proto::SessionProposal>(&frame.payload)
+        {
+            return Some(ProposalEventPayload {
+                op: header_op,
+                proposal,
+                current_room_head_seq: header_room_head,
+            });
+        }
+    }
+    if frame.header.get("proposal").is_some()
+        && let Ok(mut parsed) = serde_json::from_value::<ProposalEventPayload>(frame.header.clone())
+    {
+        if parsed.op.is_empty() {
+            parsed.op = header_op;
+        }
+        if parsed.current_room_head_seq == 0 {
+            parsed.current_room_head_seq = header_room_head;
+        }
+        return Some(parsed);
+    }
+    None
+}
+
+pub fn parse_proposals_sync(frame: &WireFrame) -> Option<ProposalsSyncPayload> {
+    let header = serde_json::from_value::<ProposalsSyncHeader>(frame.header.clone()).ok();
+    let header_head_seq = header.as_ref().map(|h| h.head_seq).unwrap_or(0);
+    let header_room_head = header
+        .as_ref()
+        .map(|h| h.current_room_head_seq)
+        .unwrap_or(0);
+    if !frame.payload.is_empty() {
+        if let Ok(mut parsed) = serde_json::from_slice::<ProposalsSyncPayload>(&frame.payload) {
+            if parsed.head_seq == 0 {
+                parsed.head_seq = header_head_seq;
+            }
+            if parsed.current_room_head_seq == 0 {
+                parsed.current_room_head_seq = header_room_head;
+            }
+            return Some(parsed);
+        }
+        if let Ok(proposals) =
+            serde_json::from_slice::<Vec<zeron_proto::SessionProposal>>(&frame.payload)
+        {
+            return Some(ProposalsSyncPayload {
+                proposals,
+                head_seq: header_head_seq,
+                current_room_head_seq: header_room_head,
+            });
+        }
+    }
+    if frame.header.get("proposals").is_some()
+        && let Ok(mut parsed) = serde_json::from_value::<ProposalsSyncPayload>(frame.header.clone())
+    {
+        if parsed.head_seq == 0 {
+            parsed.head_seq = header_head_seq;
+        }
+        if parsed.current_room_head_seq == 0 {
+            parsed.current_room_head_seq = header_room_head;
+        }
+        return Some(parsed);
+    }
+    header.map(|h| ProposalsSyncPayload {
+        proposals: Vec::new(),
+        head_seq: h.head_seq,
+        current_room_head_seq: h.current_room_head_seq,
     })
 }
 
@@ -708,5 +855,85 @@ mod tests {
         let parsed_sync = parse_reactions_sync(&sync_frame).unwrap();
         assert_eq!(parsed_sync.head_seq, 5);
         assert_eq!(parsed_sync.reactions, vec![reaction]);
+    }
+
+    #[test]
+    fn proposal_frames_parse_header_and_payload() {
+        let proposal = zeron_proto::SessionProposal {
+            seq: 1,
+            rev_seq: Some(4),
+            id: "prop-1".into(),
+            chat_id: "chat-1".into(),
+            author_user_id: "u-viewer".into(),
+            title: "Use safe timeout".into(),
+            rationale: "Avoid hang on slow proxy".into(),
+            test_evidence: Some("npm test: 12 passed".into()),
+            base_message_id: Some("m-2".into()),
+            base_head_seq: Some(10),
+            base_branch: Some("main".into()),
+            changes: vec![zeron_proto::ProposalChange::Diff {
+                id: "c1".into(),
+                file_path: "src/http.ts".into(),
+                hunk_header: Some("@@ -10,3 +10,4 @@".into()),
+                diff_text: "+const timeoutMs = 5000;".into(),
+                added: Some(1),
+                removed: Some(0),
+            }],
+            status: zeron_proto::ProposalStatus::Open,
+            created_at: 1_700_000_000_000,
+            updated_at: 1_700_000_000_500,
+            decided_at: None,
+            decided_by_user_id: None,
+            decision_note: None,
+            applied_request_message_id: None,
+            applied_result_message_id: None,
+            applied_by_user_id: None,
+            applied_at: None,
+        };
+        let event_payload = serde_json::to_vec(&serde_json::json!({
+            "op": "created",
+            "proposal": proposal,
+            "currentRoomHeadSeq": 14,
+        }))
+        .unwrap();
+        let event_frame = decode(&encode(
+            frame_type::PROPOSAL_EVENT,
+            &ProposalEventHeader {
+                op: "created".into(),
+                seq: Some(1),
+                rev_seq: Some(4),
+                id: Some("prop-1".into()),
+                status: Some("open".into()),
+                current_room_head_seq: Some(14),
+            },
+            &event_payload,
+        ))
+        .unwrap();
+        let parsed_event = parse_proposal_event(&event_frame).unwrap();
+        assert_eq!(parsed_event.op, "created");
+        assert_eq!(parsed_event.current_room_head_seq, 14);
+        assert_eq!(parsed_event.proposal, proposal);
+
+        let sync_payload = serde_json::to_vec(&ProposalsSyncPayload {
+            proposals: vec![proposal.clone()],
+            head_seq: 4,
+            current_room_head_seq: 15,
+        })
+        .unwrap();
+        let sync_frame = decode(&encode(
+            frame_type::PROPOSALS_SYNC,
+            &ProposalsSyncHeader {
+                head_seq: 4,
+                current_room_head_seq: 15,
+                after_seq: Some(0),
+                count: Some(1),
+            },
+            &sync_payload,
+        ))
+        .unwrap();
+        let parsed_sync = parse_proposals_sync(&sync_frame).unwrap();
+        assert_eq!(parsed_sync.head_seq, 4);
+        assert_eq!(parsed_sync.current_room_head_seq, 15);
+        assert_eq!(parsed_sync.proposals, vec![proposal]);
     }
 }

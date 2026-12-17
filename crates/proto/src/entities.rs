@@ -2267,6 +2267,151 @@ pub fn merge_message_reaction(
     Some(incoming)
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProposalStatus {
+    #[default]
+    Open,
+    Accepted,
+    Declined,
+    Applied,
+}
+
+impl ProposalStatus {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Open => "open",
+            Self::Accepted => "accepted",
+            Self::Declined => "declined",
+            Self::Applied => "applied",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum ProposalChange {
+    #[serde(rename_all = "camelCase")]
+    Diff {
+        id: String,
+        file_path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hunk_header: Option<String>,
+        diff_text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        added: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        removed: Option<u64>,
+    },
+    #[serde(rename_all = "camelCase")]
+    Note {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        content: String,
+    },
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SessionProposal {
+    pub seq: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rev_seq: Option<u64>,
+    pub id: String,
+    pub chat_id: String,
+    pub author_user_id: String,
+    pub title: String,
+    pub rationale: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub test_evidence: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_message_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_head_seq: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_branch: Option<String>,
+    #[serde(default)]
+    pub changes: Vec<ProposalChange>,
+    pub status: ProposalStatus,
+    pub created_at: i64,
+    pub updated_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decided_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decided_by_user_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision_note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub applied_request_message_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub applied_result_message_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub applied_by_user_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub applied_at: Option<i64>,
+}
+
+impl SessionProposal {
+    pub fn watermark(&self) -> u64 {
+        self.rev_seq.unwrap_or(self.seq)
+    }
+}
+
+/// Monotonically merges an incoming `SessionProposal` against an existing cached
+/// entry keyed by `id`. Rejects stale snapshots/events (`incoming.watermark() <
+/// existing.watermark()`), prefers `Applied` on equal watermarks, and drops
+/// identical duplicates.
+pub fn merge_session_proposal(
+    existing: Option<&SessionProposal>,
+    incoming: SessionProposal,
+) -> Option<SessionProposal> {
+    if let Some(existing) = existing {
+        let incoming_wm = incoming.watermark();
+        let existing_wm = existing.watermark();
+        if incoming_wm < existing_wm {
+            return None;
+        }
+        if incoming_wm == existing_wm {
+            if existing.status == ProposalStatus::Applied
+                && incoming.status != ProposalStatus::Applied
+            {
+                return None;
+            }
+            if existing == &incoming {
+                return None;
+            }
+        }
+    }
+    Some(incoming)
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct QueuedProposalApply {
+    pub proposal_id: String,
+    pub expected_rev_seq: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewed_room_head_seq: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reviewed_conflict_files: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reviewed_conflict_proposal_ids: Vec<String>,
+    #[serde(default)]
+    pub acknowledge_stale: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ProposalsFeedSnapshot {
+    pub state: SubscriptionState,
+    pub chat_id: String,
+    pub proposals: Vec<SessionProposal>,
+    pub current_room_head_seq: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
 impl SessionComment {
     /// Returns the revision watermark (`rev_seq` for edits/deletes, falling back to `seq`).
     pub fn watermark(&self) -> u64 {
@@ -2533,6 +2678,10 @@ pub struct ForkOrigin {
     pub forked_at_ms: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub forked_by_user_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_head_seq: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_branch: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -3593,13 +3742,89 @@ mod org_policy_tests {
             at_message_id: Some("msg-5".into()),
             forked_at_ms: 1_700_000_005_000,
             forked_by_user_id: Some("u-driver".into()),
+            base_head_seq: Some(42),
+            base_branch: Some("main".into()),
         };
         let origin_json = serde_json::to_value(&origin).unwrap();
         assert_eq!(origin_json["sourceChatId"], "chat-1");
         assert_eq!(origin_json["atMessageId"], "msg-5");
         assert_eq!(origin_json["forkedAtMs"], 1_700_000_005_000i64);
         assert_eq!(origin_json["forkedByUserId"], "u-driver");
+        assert_eq!(origin_json["baseHeadSeq"], 42);
+        assert_eq!(origin_json["baseBranch"], "main");
         assert_eq!(serde_json::from_value::<ForkOrigin>(origin_json).unwrap(), origin);
+
+        // Legacy ForkOrigin payloads without baseHeadSeq/baseBranch still deserialize cleanly.
+        let legacy_origin: ForkOrigin = serde_json::from_value(serde_json::json!({
+            "sourceChatId": "chat-1",
+            "atMessageId": "msg-5",
+            "forkedAtMs": 1_700_000_005_000i64,
+            "forkedByUserId": "u-driver",
+        }))
+        .unwrap();
+        assert_eq!(legacy_origin.base_head_seq, None);
+        assert_eq!(legacy_origin.base_branch, None);
+
+        // SessionProposal serde + monotonic merge check.
+        let proposal = SessionProposal {
+            seq: 1,
+            rev_seq: Some(2),
+            id: "prop-1".into(),
+            chat_id: "chat-1".into(),
+            author_user_id: "u-viewer".into(),
+            title: "Fix retry backoff".into(),
+            rationale: "Avoid thundering herd".into(),
+            test_evidence: Some("cargo test retry_backoff: 4 passed".into()),
+            base_message_id: Some("msg-5".into()),
+            base_head_seq: Some(10),
+            base_branch: Some("main".into()),
+            changes: vec![
+                ProposalChange::Diff {
+                    id: "c1".into(),
+                    file_path: "src/retry.rs".into(),
+                    hunk_header: Some("@@ -1,2 +1,3 @@".into()),
+                    diff_text: "+let delay = base * 2;".into(),
+                    added: Some(1),
+                    removed: Some(0),
+                },
+                ProposalChange::Note {
+                    id: "c2".into(),
+                    title: Some("Follow-up".into()),
+                    content: "Keep default jitter".into(),
+                },
+            ],
+            status: ProposalStatus::Accepted,
+            created_at: 1_700_000_006_000,
+            updated_at: 1_700_000_007_000,
+            decided_at: Some(1_700_000_007_000),
+            decided_by_user_id: Some("u-owner".into()),
+            decision_note: Some("Looks good".into()),
+            applied_request_message_id: None,
+            applied_result_message_id: None,
+            applied_by_user_id: None,
+            applied_at: None,
+        };
+        let prop_json = serde_json::to_value(&proposal).unwrap();
+        assert_eq!(prop_json["status"], "accepted");
+        assert_eq!(prop_json["changes"][0]["kind"], "diff");
+        assert_eq!(prop_json["changes"][0]["filePath"], "src/retry.rs");
+        assert_eq!(prop_json["changes"][1]["kind"], "note");
+        assert_eq!(serde_json::from_value::<SessionProposal>(prop_json).unwrap(), proposal);
+
+        let mut stale = proposal.clone();
+        stale.rev_seq = Some(1);
+        stale.status = ProposalStatus::Open;
+        assert!(merge_session_proposal(Some(&proposal), stale).is_none());
+        assert!(merge_session_proposal(Some(&proposal), proposal.clone()).is_none());
+
+        let mut newer = proposal.clone();
+        newer.rev_seq = Some(3);
+        newer.status = ProposalStatus::Applied;
+        newer.applied_request_message_id = Some("m-req".into());
+        assert_eq!(
+            merge_session_proposal(Some(&proposal), newer.clone()),
+            Some(newer)
+        );
 
         let params = ForkChatParams {
             source_chat_id: "chat-1".into(),
