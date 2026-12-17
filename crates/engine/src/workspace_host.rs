@@ -772,9 +772,17 @@ impl WorkspaceHost {
     pub fn note_message(&self, chat_id: &str, text: &str) {
         let text = zeron_proto::annotation::annotation_display(text);
         let preview: String = text.chars().take(120).collect();
+        let now = Utc::now();
         let result = self.claim_chat(chat_id, None).and_then(|_| {
-            self.mutate(|doc| doc.set_chat_last_message(chat_id, &preview, Utc::now()))
+            if preview.trim().is_empty() {
+                self.mutate(|doc| {
+                    doc.set_chat_activity(chat_id, Some(now.timestamp_millis()), None)
+                })
                 .map_err(EngineError::from)
+            } else {
+                self.mutate(|doc| doc.set_chat_last_message(chat_id, &preview, now))
+                    .map_err(EngineError::from)
+            }
         });
         if let Err(err) = result {
             tracing::warn!(chat = %chat_id, error = %err, "registry last-message write failed");
@@ -2554,5 +2562,51 @@ mod tests {
         std::fs::create_dir_all(&odd).unwrap();
         std::fs::write(odd.join(".git"), "gitdir: /somewhere/else\n").unwrap();
         assert_eq!(linked_worktree_root(&odd), None);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn note_message_empty_text_updates_last_message_at_without_clearing_preview() {
+        use super::*;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(DocsStore::open(dir.path()).unwrap());
+        let host = WorkspaceHost::open(
+            store,
+            WorkspaceHostConfig {
+                device_id: "test-device".into(),
+                device_name: "Test device".into(),
+                platform: "macos".into(),
+                org_id: "test-org".into(),
+                user_id: "test-user".into(),
+                edge: None,
+                local_only: true,
+            },
+        )
+        .unwrap();
+
+        host.create_chat("chat-empty-note", None, Some("test-device"), None, None)
+            .unwrap();
+        host.note_message("chat-empty-note", "hello world");
+        let after_text = host.read(|doc| doc.chat("chat-empty-note")).unwrap().unwrap();
+        assert_eq!(
+            after_text.last_message_preview.as_deref(),
+            Some("hello world")
+        );
+        assert!(after_text.last_message_at.is_some());
+
+        // Roll lastMessageAt back so an empty-text note (e.g. attachment-only prompt or tool-only turn)
+        // visibly advances lastMessageAt without erasing the existing preview.
+        host.set_chat_activity("chat-empty-note", Some(1_000), None)
+            .unwrap();
+        host.note_message("chat-empty-note", "");
+        let after_empty = host.read(|doc| doc.chat("chat-empty-note")).unwrap().unwrap();
+        assert_eq!(
+            after_empty.last_message_preview.as_deref(),
+            Some("hello world")
+        );
+        assert!(
+            after_empty.last_message_at.unwrap().timestamp_millis() > 1_000,
+            "empty-text note_message must advance lastMessageAt"
+        );
     }
 }

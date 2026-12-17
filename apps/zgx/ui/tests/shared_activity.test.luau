@@ -66,3 +66,58 @@ test("shared activity: a viewer sees an open remote reply through a teammate mes
 	reply(false)
 	expect(app:tree(row)).never.to_contain("Working")
 end)
+
+test("shared activity: a shared row updates its timestamp in place when share activity advances", function()
+	local app = signed_in()
+	app:command("multiplayer_stub.seed_default")
+	app:frames(20)
+	local row = "#shared-row-sh_direct_viewer"
+	local function set_viewer_updated_at(updated_at_ms: number)
+		local feed = table.clone(app:state("multiplayer.shares"))
+		local shares = {}
+		for _, share in feed.shares do
+			local copy = table.clone(share)
+			if copy.chat_id == "sh_direct_viewer" then
+				copy.updated_at = updated_at_ms
+			end
+			table.insert(shares, copy)
+		end
+		feed.shares = shares
+		app:set_state("multiplayer.shares", feed)
+		app:frames(10)
+	end
+	set_viewer_updated_at((os.time() - 2 * 3600) * 1000)
+	expect(app:tree(row)).to_contain('text "2h"')
+	set_viewer_updated_at(os.time() * 1000)
+	expect(app:tree(row)).to_contain('text "now"')
+	expect(app:tree(row)).never.to_contain('text "2h"')
+end)
+
+test("shared activity: an open guest shared row reflects newer transcript messages", function()
+	local app = signed_in()
+	app:command("multiplayer_stub.seed_default")
+	app:frames(20)
+	local row = "#shared-row-sh_direct_viewer"
+	local feed = table.clone(app:state("multiplayer.shares"))
+	local shares = {}
+	for _, share in feed.shares do
+		local copy = table.clone(share)
+		if copy.chat_id == "sh_direct_viewer" then
+			copy.updated_at = (os.time() - 3 * 3600) * 1000
+		end
+		table.insert(shares, copy)
+	end
+	feed.shares = shares
+	app:set_state("multiplayer.shares", feed)
+	app:frames(10)
+	expect(app:tree(row)).to_contain('text "3h"')
+	app:click(row)
+	app:frames(20)
+	app:set_state("multiplayer_stub_presence_state", "idle")
+	app:set_state("chat.messages", {
+		{ id = "m1", role = "assistant", streaming = false, started = os.time(), text = "Just finished" },
+	})
+	app:frames(10)
+	expect(app:tree(row)).to_contain('text "now"')
+	expect(app:tree(row)).never.to_contain('text "3h"')
+end)

@@ -7567,6 +7567,9 @@ impl DocHost {
                     verified_uid.as_deref(),
                     verified_name.as_deref(),
                 )?;
+                if let Some(ws) = self.workspace() {
+                    ws.note_message(chat_id, &resolved);
+                }
                 if share.is_some()
                     && !mentions.is_empty()
                     && let Some(org) = self.org_sync()
@@ -10937,6 +10940,12 @@ mod m3_co_driving_tests {
             .unwrap();
         assert_eq!(st2, SessionCommandStatus::Applied);
         assert!(prompts.lock().unwrap().is_empty());
+        let chat_after_post = core.workspace.chat("c-shared").unwrap().unwrap();
+        assert!(chat_after_post.last_message_at.is_some());
+        assert_eq!(
+            chat_after_post.last_message_preview.as_deref(),
+            Some("@alice looks fixable")
+        );
 
         let entries_before = handle.doc().read_entries().unwrap();
         assert_eq!(entries_before.len(), 2);
