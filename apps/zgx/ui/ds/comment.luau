@@ -14,10 +14,12 @@ export type Comment = {
 	at: number?,
 	body: string,
 	badge: Node?,
+	quote: Node?,
 	mine: boolean?,
 	edited: boolean?,
 	actions: { Action | Node }?,
 	content: Node?,
+	footer: Node?,
 }
 
 export type Action = {
@@ -113,6 +115,7 @@ M.CommentCard = ui.component(function(props: Comment & { on_edit: (() -> ())?, o
 				if props.edited then ui.text { "· edited", shrink = 0, text_size = "$font.size.sm", color = "$text.tertiary" } else nil,
 				props.badge,
 			},
+			props.quote,
 			props.content or SelectionMenu { w_full = true, ui.text {
 				props.body,
 				literal = true,
@@ -121,6 +124,7 @@ M.CommentCard = ui.component(function(props: Comment & { on_edit: (() -> ())?, o
 				line_height = 20,
 				color = "$text.primary",
 			} },
+			props.footer,
 		},
 		if #actions > 0
 			then M.Actions(actions, function(inside: boolean)

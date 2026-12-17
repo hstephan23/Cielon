@@ -135,7 +135,9 @@ describe("OrgRoom DO and /org/:orgId routes", () => {
       features: { multiplayer: true, driving: true, orgCloud: true, orgCatalog: true },
       revocationEpoch: 0,
       shares: [],
-      unreadNotifications: []
+      unreadNotifications: [],
+      unreadCount: 0,
+      visits: []
     });
 
     // Strict patch validation rejects bad types, unknown keys, negative caps, and empty objects.
@@ -202,7 +204,9 @@ describe("OrgRoom DO and /org/:orgId routes", () => {
       features: { multiplayer: true, driving: true, orgCloud: true, orgCatalog: true },
       revocationEpoch: 0,
       shares: [],
-      unreadNotifications: []
+      unreadNotifications: [],
+      unreadCount: 0,
+      visits: []
     });
 
     const stub = env.ORG_ROOMS.get(env.ORG_ROOMS.idFromName(`org1/${orgId}`));

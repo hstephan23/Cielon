@@ -848,6 +848,42 @@ impl ChatDocHandle {
         }
     }
 
+    pub fn chat2_reactions_snapshot(&self) -> (u64, Vec<zeron_proto::MessageReaction>) {
+        lock(&self.chat2)
+            .as_ref()
+            .map(zeron_sync::ChatClient::reactions_snapshot)
+            .unwrap_or((0, Vec::new()))
+    }
+
+    pub fn chat2_reactions_reconciled_seq(&self) -> u64 {
+        lock(&self.chat2)
+            .as_ref()
+            .map(zeron_sync::ChatClient::reactions_reconciled_seq)
+            .unwrap_or(0)
+    }
+
+    pub fn chat2_merge_reactions(&self, head_seq: u64, reactions: Vec<zeron_proto::MessageReaction>) {
+        if let Some(client) = lock(&self.chat2).as_ref() {
+            client.merge_reactions(head_seq, reactions);
+        }
+    }
+
+    pub fn chat2_merge_reconciled_reactions(
+        &self,
+        head_seq: u64,
+        reactions: Vec<zeron_proto::MessageReaction>,
+    ) {
+        if let Some(client) = lock(&self.chat2).as_ref() {
+            client.merge_reconciled_reactions(head_seq, reactions);
+        }
+    }
+
+    pub fn chat2_request_reactions(&self, after_seq: u64) {
+        if let Some(client) = lock(&self.chat2).as_ref() {
+            let _ = client.request_reactions(after_seq);
+        }
+    }
+
     pub fn subscribe_chat2_events(
         &self,
     ) -> Option<tokio::sync::broadcast::Receiver<zeron_sync::ChatEvent>> {
@@ -2352,6 +2388,12 @@ impl DocHost {
     pub fn merge_comment_if_open(&self, chat_id: &str, comment: zeron_proto::SessionComment) {
         if let Some(handle) = lock(&self.inner.handles).get(chat_id).cloned() {
             handle.chat2_merge_comments(comment.watermark(), vec![comment]);
+        }
+    }
+
+    pub fn merge_reaction_if_open(&self, chat_id: &str, reaction: zeron_proto::MessageReaction) {
+        if let Some(handle) = lock(&self.inner.handles).get(chat_id).cloned() {
+            handle.chat2_merge_reactions(reaction.watermark(), vec![reaction]);
         }
     }
 

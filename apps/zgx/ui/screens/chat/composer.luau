@@ -4,6 +4,7 @@ local finish = require("@ds/decoration").glass
 local ds = require("@ds")
 local multiplayer = require("@account/multiplayer")
 local MentionAccess = require("@app/screens/chat/mention_access")
+local SendDestination = require("@app/screens/chat/send_destination")
 local Comments = require("@app/screens/chat/thread_comments")
 local TeamNotes = require("@app/screens/panel/team_notes")
 local Draft = require("@ds/draft_text")
@@ -620,7 +621,19 @@ local function Composer(): Node
 		if not e then
 			return
 		end
-		store.send(e.req :: any):after(function() MentionAccess.sent(chat, e.mention_access) end, function(err: any)
+		store.send(e.req :: any):after(function(res: any)
+			MentionAccess.sent(chat, e.mention_access)
+			if e.staged_review then
+				local fallback = if type(e.req) == "table" then (e.req :: any).message_id else nil
+				local sent_id, is_queued = Comments.extract_send_id(res, fallback)
+				if sent_id and sent_id ~= "" then
+					Comments.on_review_sent(chat, e.staged_review.comment_id, sent_id, {
+						queued = is_queued,
+						base_request_message_id = e.staged_review.base_request_message_id,
+					})
+				end
+			end
+		end, function(err: any)
 			local back = table.clone(e)
 			back.refused = true
 			Held.add(chat, back)
@@ -820,8 +833,9 @@ local function Composer(): Node
 			return
 		end
 		local running_mode = prefs.send_while_running:peek()
+		local kept_quotes = shared.quotes:peek()
 		if sid and running:peek() and running_mode == "wait" then
-			local preview_info = Completions.analyze_mentions(shared.text:peek(), shared.atoms:peek())
+			local preview_info = SendDestination.classify_mentions(shared.text:peek(), ComposerAtoms.live(shared.atoms), kept_quotes)
 			if not preview_info.human_only then
 				return
 			end
@@ -833,7 +847,7 @@ local function Composer(): Node
 		local attachments = pack.attachments
 		local words = Carried.settle(Invocations.encode(if pack.typed ~= "" then pack.typed else text), carried)
 		local text_out = Carried.text(words, pack)
-		local mention_info = Completions.analyze_mentions(words, raw_atoms)
+		local mention_info = SendDestination.classify_mentions(raw_draft, raw_atoms, kept_quotes)
 		local author_uid, author_name = Completions.current_author()
 		local id = session_id:peek()
 		own_notice:set(nil)
@@ -860,11 +874,21 @@ local function Composer(): Node
 					end
 				end
 			end
+			local staged_review: Comments.StagedReview? = nil
 			local function deliver(message_id: string?)
 				local queued = message_id == nil
 				req.message_id = message_id
-				store.send(req :: any):after(function()
+				store.send(req :: any):after(function(res: any)
 					MentionAccess.sent(id, invitation)
+					if staged_review and not mention_info.human_only then
+						local sent_id, is_queued = Comments.extract_send_id(res, message_id)
+						if sent_id and sent_id ~= "" then
+							Comments.on_review_sent(id, staged_review.comment_id, sent_id, {
+								queued = queued or is_queued,
+								base_request_message_id = staged_review.base_request_message_id,
+							})
+						end
+					end
 					if not queued and not mention_info.human_only and (req.model or req.effort or req.fast ~= nil or req.options) then
 						local all = table.clone(shared.picks:peek())
 						if same_pick(all[id], pick) then
@@ -878,16 +902,21 @@ local function Composer(): Node
 						ComposerAtoms.apply(shared.text, shared.atoms, if #raw_atoms > 0 then raw_draft else text_out, raw_atoms)
 					end
 					shared.restore_cargo_of(id, carried)
+					if staged_review then
+						Comments.restore_staged_review(id, staged_review)
+					end
 				end)
 			end
 			if machine.hold_reason() then
-				Held.add(id, { id = store.new_id(), at = os.time(), text = words, req = req, mention_access = invitation })
+				staged_review = if not mention_info.human_only then Comments.take_staged_review(id) else nil
+				Held.add(id, { id = store.new_id(), at = os.time(), text = words, req = req, mention_access = invitation, staged_review = staged_review })
 				return
 			end
 			if not mention_info.human_only and running:peek() then
 				if running_mode == "wait" then
 					return
 				end
+				staged_review = Comments.take_staged_review(id)
 				req.running_mode = running_mode
 				if running_mode ~= "steer" then
 					deliver(nil)
@@ -907,6 +936,8 @@ local function Composer(): Node
 					deliver(nil)
 					return
 				end
+			else
+				staged_review = if not mention_info.human_only then Comments.take_staged_review(id) else nil
 			end
 			local mid = store.new_id()
 			local catalog = store.catalog:peek()
@@ -1173,6 +1204,43 @@ local function Composer(): Node
 		return asks.question:get() ~= nil or asks.approval:get() ~= nil or route.current:get().name == "settings" or route.current:get().name == "plugin"
 	end, "main")
 
+	local function is_disabled(): boolean
+		local s = store.session:get()
+		local id = session_id:get()
+		if id and multiplayer.is_read_only(id) then
+			return true
+		end
+		return id ~= nil and s ~= nil and s.id == id and (s.state == "missing" or s.state == "offline" or s.role == "viewer" or s.frozen == true)
+	end
+	local destination = ui.computed(function(): ds.ComposerDestination?
+		local id = session_id:get()
+		local s = open()
+		local raw = shared.text:get()
+		local quotes = shared.quotes:get()
+		local pick = if id then shared.picks:get()[id] else nil
+		local reconfigures = SendDestination.reconfigures(
+			s,
+			{ model = model:get(), effort = effort:get(), fast = fast:get(), options = options:get() },
+			pick
+		)
+		return SendDestination.resolve {
+			chat_id = id,
+			session = s or store.session:get(),
+			text = raw,
+			atoms = shared.atoms:get(),
+			quotes = quotes,
+			running = running:get(),
+			running_mode = prefs.send_while_running:get(),
+			can_steer = not (s ~= nil and s.steers == false),
+			reconfigures = reconfigures,
+			disabled = is_disabled(),
+			asking = asks.question:get() ~= nil or asks.approval:get() ~= nil,
+			editing = editing:get() ~= nil,
+			local_command = completions.command_of(raw) ~= nil,
+			access_plan = access_plan:get(),
+		}
+	end)
+
 	local composer_sizes = ui.state("chat_composer_sizes", nil :: ds.ComposerSizes?)
 	local function composer(): Node
 		return ds.Composer {
@@ -1325,11 +1393,7 @@ local function Composer(): Node
 				if completions.command_of(raw) ~= nil then
 					return true
 				end
-				local atoms = shared.atoms:get()
-				if #atoms > 0 and Completions.analyze_mentions(raw, atoms).human_only then
-					return true
-				end
-				return false
+				return SendDestination.is_human_only(raw, shared.atoms:get(), shared.quotes:get())
 			end,
 			on_escape = store.escape,
 			queue = shown_queue,
@@ -1362,6 +1426,9 @@ local function Composer(): Node
 				if e then
 					local words, draft = e.req.text or e.text, shared.text:peek()
 					shared.text:set(if draft == "" then words else `{draft}\n\n{words}`)
+					if chat and e.staged_review then
+						Comments.restore_staged_review(chat, e.staged_review)
+					end
 				end
 			end,
 			on_queue_save = edits.on_queue_save,
@@ -1384,12 +1451,17 @@ local function Composer(): Node
 								break
 							end
 						end
-						store.remove_held(chat, sent, message):after(function() end, function()
+						store.remove_held(chat, sent, message):after(function()
+							if message then
+								Comments.on_queue_cancelled(chat, message)
+							end
+						end, function()
 							own_notice:set { tone = "danger", key = "chat.composer.didnt_remove", dismissable = true }
 						end)
 					end
 					return
 				end
+				Comments.on_queue_cancelled(chat, row)
 				asks.on_queue_remove(row)
 			end,
 			on_queue_reorder = function(from: number, to: number)
@@ -1441,21 +1513,28 @@ local function Composer(): Node
 			on_approve = asks.on_approve,
 			on_deny = asks.on_deny,
 			notice = notice,
+			destination = destination,
+			review_link = function(): ds.ComposerReviewLink?
+				local id = session_id:get()
+				local staged = Comments.staged_review_for(id)
+				if not staged then
+					return nil
+				end
+				return {
+					label = locale.s("multiplayer.notes.reviewing_note", { name = staged.author }),
+					on_clear = function()
+						Comments.clear_staged_review(id)
+					end,
+				}
+			end,
 			on_dismiss_notice = function()
 				own_notice:set(nil)
 			end,
 			on_notice_action = machine.wake,
-			alerts = MentionAccess.alerts(access_plan, machine.alerts),
+			alerts = machine.alerts,
 			on_alert_action = machine.on_alert,
 			on_dismiss_alert = machine.dismiss,
-			disabled = function(): boolean
-				local s = store.session:get()
-				local id = session_id:get()
-				if id and multiplayer.is_read_only(id) then
-					return true
-				end
-				return id ~= nil and s ~= nil and s.id == id and (s.state == "missing" or s.state == "offline" or s.role == "viewer" or s.frozen == true)
-			end,
+			disabled = is_disabled,
 			focus = shared.focus,
 			mentions = completions.lists,
 			on_mention = completions.on_mention,

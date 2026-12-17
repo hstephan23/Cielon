@@ -8,6 +8,15 @@ local M = {}
 
 export type Line = { kind: string, old: number?, new: number?, text: string }
 export type Diff = { kind: "diff", path: string?, lines: { Line }, added: number?, removed: number?, more: number? }
+export type DiffCommentTarget = {
+	message_id: string?,
+	file_path: string,
+	start_line: number,
+	end_line: number?,
+	side: ("old" | "new" | "context")?,
+	hunk_header: string?,
+	excerpt: string?,
+}
 export type Output = { kind: "output", lines: { string }, more: number? }
 export type Stat = { path: string, added: number, removed: number }
 export type Tool = {
@@ -1043,15 +1052,268 @@ local function diff_line(l: Line): Node
 	}
 end
 
-local function diff_view(d: Diff, hide_header: boolean): Node
-	local rows: { Node } = {}
+local function normalize_relative_diff_path(raw: string?): string?
+	if type(raw) ~= "string" or raw == "" then
+		return nil
+	end
+	local norm = string.gsub(raw, "\\", "/")
+	while string.sub(norm, 1, 2) == "./" do
+		norm = string.sub(norm, 3)
+	end
+	if
+		norm == ""
+		or string.sub(norm, 1, 1) == "/"
+		or string.sub(norm, 1, 1) == "~"
+		or string.match(norm, "^[A-Za-z]:")
+		or string.find(norm, "//", 1, true)
+	then
+		return nil
+	end
+	for seg in string.gmatch(norm, "[^/]+") do
+		if seg == "." or seg == ".." then
+			return nil
+		end
+	end
+	return norm
+end
+
+local function safe_relative_diff_path(diff_path: string?, fallback_path: string?): string?
+	local direct = normalize_relative_diff_path(diff_path)
+	if direct then
+		return direct
+	end
+	local fb = normalize_relative_diff_path(fallback_path)
+	if fb then
+		if type(diff_path) ~= "string" or diff_path == "" then
+			return fb
+		end
+		local norm_raw = string.gsub(diff_path, "\\", "/")
+		if norm_raw == fb or string.sub(norm_raw, -(#fb + 1)) == "/" .. fb then
+			return fb
+		end
+	end
+	return nil
+end
+
+local function extract_hunk_target(
+	path: string,
+	lines: { Line },
+	hunk_header: string?
+): DiffCommentTarget?
+	if path == "" or #lines == 0 then
+		return nil
+	end
+	local add_start: number? = nil
+	local add_end: number? = nil
+	local del_start: number? = nil
+	local del_end: number? = nil
+	local fallback_line: number? = nil
+	local saw_add, saw_del = false, false
+	local changed_excerpt: { string } = {}
+	local any_excerpt: { string } = {}
+	for _, l in lines do
+		if type(l) == "table" and l.kind ~= "hunk" then
+			local text = if type(l.text) == "string" then l.text else ""
+			local any_num = l.new or l.old
+			if any_num and not fallback_line then
+				fallback_line = any_num
+			end
+			if l.kind == "+" then
+				saw_add = true
+				local n = l.new or l.old
+				if n then
+					if not add_start then
+						add_start = n
+					end
+					add_end = n
+				end
+				if #changed_excerpt < 2 and text ~= "" then
+					table.insert(changed_excerpt, `+{text}`)
+				end
+			elseif l.kind == "-" then
+				saw_del = true
+				local o = l.old or l.new
+				if o then
+					if not del_start then
+						del_start = o
+					end
+					del_end = o
+				end
+				if #changed_excerpt < 2 and text ~= "" then
+					table.insert(changed_excerpt, `-{text}`)
+				end
+			elseif #any_excerpt < 2 and text ~= "" then
+				table.insert(any_excerpt, text)
+			end
+		end
+	end
+	if not saw_add and not saw_del and fallback_line == nil then
+		return nil
+	end
+	local side: "old" | "new" | "context"
+	local sline: number
+	local eline: number
+	if saw_add then
+		side = "new"
+		sline = add_start or fallback_line or 1
+		eline = if add_end and add_end >= sline then add_end else sline
+	elseif saw_del then
+		side = "old"
+		sline = del_start or fallback_line or 1
+		eline = if del_end and del_end >= sline then del_end else sline
+	else
+		side = "context"
+		sline = fallback_line or 1
+		eline = sline
+	end
+	local excerpt_lines = if #changed_excerpt > 0 then changed_excerpt else any_excerpt
+	local excerpt = if #excerpt_lines > 0 then table.concat(excerpt_lines, "\n") else nil
+	return {
+		file_path = path,
+		start_line = sline,
+		end_line = eline,
+		side = side,
+		hunk_header = hunk_header,
+		excerpt = excerpt,
+	}
+end
+
+type DiffHunk = {
+	header: string?,
+	lines: { Line },
+}
+
+local function split_diff_hunks(d: Diff): ({ DiffHunk }, boolean)
+	local hunks: { DiffHunk } = {}
+	local has_explicit_hunks = false
+	local current: DiffHunk? = nil
 	if type(d.lines) == "table" then
 		for _, l in d.lines do
 			if type(l) == "table" then
+				if l.kind == "hunk" then
+					has_explicit_hunks = true
+					local hdr = if type(l.text) == "string" and l.text ~= "" then l.text else nil
+					current = { header = hdr, lines = {} }
+					table.insert(hunks, current :: DiffHunk)
+				else
+					if not current then
+						current = { header = nil, lines = {} }
+						table.insert(hunks, current :: DiffHunk)
+					end
+					table.insert((current :: DiffHunk).lines, l)
+				end
+			end
+		end
+	end
+	return hunks, has_explicit_hunks
+end
+
+local function diff_view(
+	d: Diff,
+	hide_header: boolean,
+	on_comment_diff: ((target: DiffCommentTarget) -> ())?,
+	can_comment_diff: (() -> boolean)?,
+	fallback_path: string?
+): Node
+	local path = safe_relative_diff_path(d.path, fallback_path) or ""
+	local hunks, has_explicit_hunks = split_diff_hunks(d)
+	local function can_comment(): boolean
+		if not on_comment_diff or path == "" then
+			return false
+		end
+		if can_comment_diff and not can_comment_diff() then
+			return false
+		end
+		return true
+	end
+	local function comment_button_for(hunk_index: number, hunk: DiffHunk): Node?
+		if not on_comment_diff or path == "" or #hunk.lines == 0 then
+			return nil
+		end
+		local target = extract_hunk_target(path, hunk.lines, hunk.header)
+		if not target then
+			return nil
+		end
+		local btn_id = if hunk_index == 1 then "tool-diff-comment" else `tool-diff-comment-{hunk_index}`
+		return ui.show(
+			can_comment,
+			ui.button {
+				id = btn_id,
+				class = "tool-diff-comment",
+				label = locale.t("ds.tool_detail.comment_diff"),
+				tooltip = locale.s("ds.tool_detail.comment_diff"),
+				h = 20,
+				px = "$space.2",
+				gap = "$space.1",
+				shrink = 0,
+				items = "center",
+				rounded = "$radius.sm",
+				bg = "#00000000",
+				color = "$text.secondary",
+				hover = { bg = "$hover", color = "$text.primary" },
+				active = { bg = "$pressed" },
+				focus = control.ring,
+				cursor = "pointer",
+				on_click = function()
+					if on_comment_diff then
+						on_comment_diff(target)
+					end
+				end,
+				Icon { name = "chat-round-line", size = 12 },
+				ui.text {
+					locale.t("ds.tool_detail.comment_diff"),
+					text_size = "$font.size.xs",
+					weight = "$font.weight.medium",
+				},
+			}
+		)
+	end
+
+	local rows: { Node } = {}
+	if has_explicit_hunks then
+		local commentable_idx = 0
+		for _, hunk in hunks do
+			local btn: Node? = nil
+			if #hunk.lines > 0 then
+				commentable_idx += 1
+				btn = comment_button_for(commentable_idx, hunk)
+				if not btn then
+					commentable_idx -= 1
+				end
+			end
+			table.insert(rows, ui.row {
+				w_full = true,
+				h = LINE,
+				px = "$space.3",
+				gap = "$space.2",
+				items = "center",
+				ui.text {
+					hunk.header or "",
+					literal = true,
+					grow = 1,
+					min_w = 0,
+					truncate = true,
+					font = "$font.mono",
+					text_size = "$font.size.xs",
+					color = "$text.tertiary",
+				},
+				btn,
+			})
+			for _, l in hunk.lines do
+				table.insert(rows, diff_line(l))
+			end
+		end
+	else
+		for _, hunk in hunks do
+			for _, l in hunk.lines do
 				table.insert(rows, diff_line(l))
 			end
 		end
 	end
+
+	local header_comment_btn = if not has_explicit_hunks and #hunks > 0
+		then comment_button_for(1, hunks[1])
+		else nil
 	local has_head = not hide_header and type(d.path) == "string" and d.path ~= ""
 	return ui.column {
 		w_full = true,
@@ -1085,9 +1347,27 @@ local function diff_view(d: Diff, hide_header: boolean): Node
 					if type(d.removed) == "number" and d.removed > 0
 						then ui.text { `−{d.removed}`, shrink = 0, tabular = true, font = "$font.mono", text_size = "$font.size.xs", color = "$zeron.diff.removed" }
 						else nil,
+					header_comment_btn,
 				},
 				divider(),
 			}
+			elseif header_comment_btn then ui.show(
+				can_comment,
+				ui.column {
+					w_full = true,
+					ui.row {
+						w_full = true,
+						h = 28,
+						px = "$space.3",
+						gap = "$space.2",
+						items = "center",
+						justify = "end",
+						selectable = false,
+						header_comment_btn,
+					},
+					divider(),
+				}
+			)
 			else nil,
 		if #rows > 16
 			then ui.scroll {
@@ -1168,7 +1448,12 @@ end
 M.CopyButton = CopyButton
 M.highlighted_node = highlighted_node
 
-M.ToolDetail = ui.component(function(props: { tool: () -> Tool, embedded: boolean? }): Node
+M.ToolDetail = ui.component(function(props: {
+	tool: () -> Tool,
+	embedded: boolean?,
+	on_comment_diff: ((target: DiffCommentTarget) -> ())?,
+	can_comment_diff: (() -> boolean)?,
+}): Node
 	local embedded = props.embedded == true
 	local function now(): Tool
 		return props.tool()
@@ -1330,7 +1615,8 @@ M.ToolDetail = ui.component(function(props: { tool: () -> Tool, embedded: boolea
 			if type(v) ~= "table" then
 				return ui.div {}
 			end
-			local view = diff_view(v, embedded and same_path(v.path, now().target))
+			local tnow = now()
+			local view = diff_view(v, embedded and same_path(v.path, tnow.target), props.on_comment_diff, props.can_comment_diff, tnow.target)
 			if key == "diff" then
 				return ui.column {
 					w_full = true,

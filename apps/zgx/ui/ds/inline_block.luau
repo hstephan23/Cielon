@@ -92,14 +92,35 @@ export type ComposerProps = Merge<Props, {
 	submit: string?,
 	on_submit: ((text: string) -> ())?,
 	on_cancel: (() -> ())?,
+	extra_action: { id: string?, label: any, on_click: () -> () }?,
 }>
 
 function M.Composer(props: ComposerProps): Node
+	local extra = props.extra_action
 	return M.InlineBlock {
 		inset = props.inset,
 		joined = props.joined,
 		reveal = props.reveal,
-		if props.location then ui.row { w_full = true, min_w = 0, comment.Location(props.location) } else nil,
+		if props.location or extra
+			then ui.row {
+				w_full = true,
+				min_w = 0,
+				items = "center",
+				justify = "between",
+				gap = "$space.2",
+				if props.location then ui.div { grow = 1, min_w = 0, comment.Location(props.location) } else ui.div { grow = 1 },
+				if extra
+					then Button {
+						extra.label,
+						id = extra.id,
+						size = "sm",
+						tone = "ghost",
+						shrink = 0,
+						on_click = extra.on_click,
+					}
+					else nil,
+			}
+			else nil,
 		comment.ReplyComposer {
 			value = props.value,
 			open = true,

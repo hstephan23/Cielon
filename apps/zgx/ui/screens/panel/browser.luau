@@ -16,6 +16,9 @@ local ContextMenu = require("@ds/context_menu")
 local SCRIPT = require("@app/screens/panel/annotate_script")
 local FIND_SCRIPT = require("@app/screens/panel/find_script")
 local shared: any = nil
+local Comments: any = nil
+local chat_store: any = nil
+local auth_mod: any = nil
 do
 	local ok, found = pcall(function(): any
 		return (require :: any)("@app/screens/chat/shared")
@@ -23,6 +26,131 @@ do
 	if ok then
 		shared = found
 	end
+	local ok_c, found_c = pcall(function(): any
+		return (require :: any)("@app/screens/chat/thread_comments")
+	end)
+	if ok_c then
+		Comments = found_c
+	end
+	local ok_s, found_s = pcall(function(): any
+		return (require :: any)("@app/screens/chat/store")
+	end)
+	if ok_s then
+		chat_store = found_s
+	end
+	local ok_a, found_a = pcall(function(): any
+		return (require :: any)("@account/auth")
+	end)
+	if ok_a then
+		auth_mod = found_a
+	end
+end
+
+local function current_org_peek(): string?
+	if not auth_mod or not auth_mod.account then
+		return nil
+	end
+	local a = auth_mod.account:peek() :: any
+	return if type(a) == "table" then a.organization_id else nil
+end
+
+local function current_org_get(): string?
+	if not auth_mod or not auth_mod.account then
+		return nil
+	end
+	local a = auth_mod.account:get() :: any
+	return if type(a) == "table" then a.organization_id else nil
+end
+
+local function parse_origin_and_path(raw: string?): (string?, string?)
+	if type(raw) ~= "string" or raw == "" then
+		return nil, nil
+	end
+	local trimmed = string.match(raw, "^%s*(.-)%s*$") or ""
+	local scheme, authority, rest = string.match(trimmed, "^([a-zA-Z][%w%+%-%.]*)://([^/%?#]+)(.*)$")
+	if not scheme or not authority then
+		return nil, nil
+	end
+	local low_scheme = string.lower(scheme)
+	if low_scheme ~= "http" and low_scheme ~= "https" then
+		return nil, nil
+	end
+	-- Reject credentials/userinfo or whitespace in authority.
+	if string.find(authority, "@", 1, true) or string.find(authority, "%s") then
+		return nil, nil
+	end
+	local norm_auth = string.lower(authority)
+	if low_scheme == "http" then
+		norm_auth = string.gsub(norm_auth, ":80$", "")
+	elseif low_scheme == "https" then
+		norm_auth = string.gsub(norm_auth, ":443$", "")
+	end
+	if norm_auth == "" then
+		return nil, nil
+	end
+	local path_part = string.match(rest or "", "^([^%?#]*)") or ""
+	if path_part == "" then
+		path_part = "/"
+	elseif string.sub(path_part, 1, 1) ~= "/" then
+		path_part = "/" .. path_part
+	end
+	if string.find(path_part, "[%c%s]") then
+		return nil, nil
+	end
+	return `{low_scheme}://{norm_auth}`, path_part
+end
+
+type MatchedPreview = {
+	preview_id: string,
+	label: string,
+	origin: string,
+	pathname: string,
+	revision: string,
+}
+
+local function active_shared_preview(cid: string?, current_url: string?): MatchedPreview?
+	if not cid or cid == "" then
+		return nil
+	end
+	local cur_origin, cur_path = parse_origin_and_path(current_url)
+	if not cur_origin or not cur_path then
+		return nil
+	end
+	for _, sv in Previews.services(cid) do
+		if type(sv) == "table" and sv.closed ~= true then
+			local su = if type(sv.url) == "string" and sv.url ~= ""
+				then sv.url
+				elseif type(sv.proxy_url) == "string" and sv.proxy_url ~= "" then sv.proxy_url
+				else nil
+			local sv_origin, sv_path = parse_origin_and_path(su)
+			if sv_origin and sv_path and sv_origin == cur_origin then
+				local path_ok = sv_path == "/"
+					or cur_path == sv_path
+					or string.sub(cur_path, 1, #sv_path + 1) == sv_path .. "/"
+				if path_ok then
+					local pid = if type(sv.id) == "string" and sv.id ~= ""
+						then sv.id
+						elseif type(sv.name) == "string" and sv.name ~= "" then sv.name
+						else nil
+					if pid then
+						local label = if type(sv.name) == "string" and sv.name ~= "" then sv.name else pid
+						local rev = if type(sv.revision) == "string" and sv.revision ~= ""
+							then sv.revision
+							elseif sv.started ~= nil then tostring(sv.started)
+							else cur_path
+						return {
+							preview_id = pid,
+							label = label,
+							origin = cur_origin,
+							pathname = cur_path,
+							revision = rev,
+						}
+					end
+				end
+			end
+		end
+	end
+	return nil
 end
 local function profile_name(): string?
 	return data.profile()
@@ -44,6 +172,7 @@ local focused_once = ui.state("panel_browser_focused", {} :: { [string]: boolean
 local webs: { [string]: any } = {}
 local nonces = ui.state("panel_browser_nonces", {} :: { [string]: number })
 local last_chips = ui.state("panel_browser_last_chip", {} :: { [string]: string })
+local last_picks = ui.state("panel_browser_last_pick", {} :: { [string]: any })
 local FIND_FIELD, FIND_TALLY = 360, 96
 local MOST_PICKS = 24
 
@@ -203,6 +332,7 @@ function M.close(tab: Tab)
 	annotating:set_key(tab.id, nil)
 	nonces:set_key(tab.id, nil)
 	last_chips:set_key(tab.id, nil)
+	last_picks:set_key(tab.id, nil)
 	session_picks:set_key(tab.id, nil)
 	marked:set_key(tab.id, nil)
 end
@@ -334,6 +464,10 @@ Page = ui.component(function(props: Props): Node
 	local problem = ui.use_state(nil :: string?)
 	local mode = ui.use_state(annotating:peek()[id] == true)
 
+	local chat_id = ui.computed(function(): string?
+		local s = read(props.session)
+		return if type(s) == "string" then s elseif type(s) == "table" then s.id else nil
+	end)
 	local committed = ui.use_state(false)
 	local crashed = ui.use_state(false)
 	local dismissed = ui.use_state(false)
@@ -368,6 +502,7 @@ Page = ui.component(function(props: Props): Node
 		problem:set(nil)
 		submitted = text
 		last_url = url
+		last_picks:set_key(id, nil)
 		state.set_url(key, id, url)
 		web:load(url)
 	end
@@ -439,6 +574,18 @@ Page = ui.component(function(props: Props): Node
 		local next_title = if type(t) == "string" and t ~= "" then t else nil
 		if now ~= next_title then
 			titles:set_key(id, next_title)
+		end
+	end)
+
+	ui.effect(function()
+		local cid = chat_id:get()
+		local org = current_org_get()
+		local cur_origin, cur_path = parse_origin_and_path(web.url)
+		local lp = last_picks:peek()[id]
+		if type(lp) == "table" then
+			if lp.chat_id ~= cid or lp.org_id ~= org or lp.origin ~= cur_origin or lp.pathname ~= cur_path then
+				last_picks:set_key(id, nil)
+			end
 		end
 	end)
 
@@ -533,6 +680,18 @@ Page = ui.component(function(props: Props): Node
 		end
 		local chip_id = shared.attach_annotation(pick, { tab = id, marker = marker })
 		last_chips:set_key(id, chip_id)
+		local pick_origin, pick_path = parse_origin_and_path(if type(pick.url) == "string" and pick.url ~= "" then pick.url else web.url)
+		if pick_origin and pick_path then
+			last_picks:set_key(id, {
+				pick = pick,
+				chat_id = chat_id:peek(),
+				org_id = current_org_peek(),
+				origin = pick_origin,
+				pathname = pick_path,
+			})
+		else
+			last_picks:set_key(id, nil)
+		end
 		if made >= MOST_PICKS then
 			web:run("window.__zeronAnnotator && window.__zeronAnnotator.stop();")
 			on_state("done")
@@ -914,6 +1073,85 @@ Page = ui.component(function(props: Props): Node
 				end
 			end,
 		},
+		if Comments
+			then ui.show(function(): boolean
+				local cid = chat_id:get()
+				if not cid or cid == "" then
+					return false
+				end
+				if not Comments.can_comment(cid, if chat_store then chat_store.session:get() else nil) then
+					return false
+				end
+				return active_shared_preview(cid, web.url) ~= nil
+			end, IconButton {
+				id = "panel-browser-comment-preview",
+				icon = "chat-round-line",
+				tone = "quiet",
+				label = ui.t("multiplayer.notes.comment_preview"),
+				-- zgx-lint: allow(untracked-get)
+				tooltip = ui.t("multiplayer.notes.comment_preview"):get(),
+				tooltip_side = "bottom",
+				disabled = function(): boolean
+					return not can_leave() or failed()
+				end,
+				on_click = function()
+					local cid = chat_id:peek()
+					local u = web.url
+					local matched = active_shared_preview(cid, u)
+					if not cid or cid == "" or not matched then
+						return
+					end
+					local stored = last_picks:peek()[id]
+					local lp: { [string]: any }? = nil
+					if
+						type(stored) == "table"
+						and type(stored.pick) == "table"
+						and stored.chat_id == cid
+						and stored.org_id == current_org_peek()
+						and stored.origin == matched.origin
+						and stored.pathname == matched.pathname
+					then
+						local candidate = stored.pick
+						local ok_pick = true
+						if type(candidate.url) == "string" and candidate.url ~= "" then
+							local po, pp = parse_origin_and_path(candidate.url)
+							ok_pick = po == matched.origin and pp == matched.pathname
+						end
+						if ok_pick then
+							lp = candidate
+						end
+					end
+					local selector = if lp and type(lp.selector) == "string" and lp.selector ~= "" then lp.selector else nil
+					local excerpt = if lp and type(lp.text) == "string" and lp.text ~= ""
+						then lp.text
+						elseif lp and type(lp.label) == "string" and lp.label ~= "" then lp.label
+						else nil
+					local norm_x: number? = nil
+					local norm_y: number? = nil
+					if lp and type(lp.rect) == "table" and type(lp.viewport) == "table" then
+						local vw, vh = lp.viewport.w or lp.viewport.width, lp.viewport.h or lp.viewport.height
+						local rx, ry = lp.rect.x or lp.rect.left, lp.rect.y or lp.rect.top
+						if type(vw) == "number" and vw > 0 and type(vh) == "number" and vh > 0 and type(rx) == "number" and type(ry) == "number" then
+							local rw = if type(lp.rect.w or lp.rect.width) == "number" then (lp.rect.w or lp.rect.width) else 0
+							local rh = if type(lp.rect.h or lp.rect.height) == "number" then (lp.rect.h or lp.rect.height) else 0
+							norm_x = math.clamp((rx + rw / 2) / vw, 0, 1)
+							norm_y = math.clamp((ry + rh / 2) / vh, 0, 1)
+						end
+					end
+					Comments.select_anchor(cid, {
+						kind = "preview",
+						preview_id = matched.preview_id,
+						url = matched.pathname,
+						label = matched.label,
+						revision = matched.revision,
+						selector = selector,
+						excerpt = excerpt,
+						x = norm_x,
+						y = norm_y,
+					}, nil, if chat_store then chat_store.session:peek() else nil)
+				end,
+			})
+			else nil,
 		more_menu,
 		},
 	}
@@ -1286,10 +1524,6 @@ Page = ui.component(function(props: Props): Node
 		},
 	})
 
-	local chat_id = ui.computed(function(): string?
-		local s = read(props.session)
-		return if type(s) == "string" then s elseif type(s) == "table" then s.id else nil
-	end)
 	local function watching(): boolean
 		return not has_page(web) and chat_id:get() ~= nil
 	end
@@ -1358,8 +1592,10 @@ Page = ui.component(function(props: Props): Node
 					committed:set(false)
 					crashed:set(false)
 					dismissed:set(false)
+					last_picks:set_key(id, nil)
 				elseif type(e) == "table" and e.kind == "committed" then
 					committed:set(true)
+					last_picks:set_key(id, nil)
 				end
 				if type(e) == "table" and e.kind == "committed" and annotating:peek()[id] then
 					on_state("cancelled")

@@ -3,8 +3,10 @@
 local ds = require("@ds")
 local multiplayer = require("@account/multiplayer")
 local MentionAccess = require("@app/screens/chat/mention_access")
+local SendDestination = require("@app/screens/chat/send_destination")
 local TeamNotes = require("@app/screens/panel/team_notes")
 local Comments = require("@app/screens/chat/thread_comments")
+local Reactions = require("@app/screens/chat/message_reactions")
 local Dictation = require("@app/screens/chat/dictation")
 local T = require("@ds/transcript")
 local lanes = require("@app/screens/chat/lanes")
@@ -587,6 +589,37 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 				return chat
 			end,
 		}
+	local function is_disabled(): boolean
+		local s = session:get()
+		return multiplayer.is_read_only(chat) or (s ~= nil and (s.state == "missing" or s.state == "offline" or s.role == "viewer" or s.frozen == true))
+	end
+	local destination = ui.computed(function(): ds.ComposerDestination?
+		local s = session:get()
+		local raw = draft:get()
+		local kept_quotes = quotes:get()
+		local reconfigures = SendDestination.reconfigures(
+			s,
+			{ model = model:get(), effort = effort:get(), fast = fast:get(), options = options:get() },
+			nil
+		)
+		return SendDestination.resolve {
+			chat_id = chat,
+			session = s,
+			text = raw,
+			atoms = atoms:get(),
+			quotes = kept_quotes,
+			running = running:get(),
+			running_mode = prefs.send_while_running:get(),
+			can_steer = not (s ~= nil and s.steers == false),
+			reconfigures = reconfigures,
+			disabled = is_disabled(),
+			asking = asks.question:get() ~= nil or asks.approval:get() ~= nil,
+			editing = editing:get() ~= nil,
+			local_command = completions ~= nil and completions.command_of(raw) ~= nil,
+			access_plan = access_plan:get(),
+			is_unsent = unsent(),
+		}
+	end)
 	local dictation = Dictation.bind(draft, function(): string
 		local edit = editing:get()
 		return `{chat}|{name}|{if edit then edit.item else ""}`
@@ -653,13 +686,23 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		send_with = function(): string
 			return prefs.send_with:get()
 		end,
+		send_while_running = function(): string
+			return prefs.send_while_running:get()
+		end,
+		allow_running_send = function(): boolean
+			if editing:get() ~= nil then
+				return true
+			end
+			local raw = draft:get()
+			if completions ~= nil and completions.command_of(raw) ~= nil then
+				return true
+			end
+			return SendDestination.is_human_only(raw, atoms:get(), quotes:get())
+		end,
 		on_escape = function(): boolean
 			return store.escape_chat(chat, running:peek())
 		end,
-		disabled = function(): boolean
-			local s = session:get()
-			return multiplayer.is_read_only(chat) or (s ~= nil and (s.state == "missing" or s.state == "offline" or s.role == "viewer" or s.frozen == true))
-		end,
+		disabled = is_disabled,
 		mentions = if completions then completions.lists else nil,
 		on_mention = if completions then completions.on_mention else nil,
 		mention_empty = if completions then completions.empty else nil,
@@ -672,11 +715,24 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			local link = machine.cloud_link(Draft.has_text(draft))
 			return if link then LinkNotice.of { cloud = link } else nil
 		end),
+		destination = destination,
+		review_link = function(): ds.ComposerReviewLink?
+			local staged = Comments.staged_review_for(chat)
+			if not staged then
+				return nil
+			end
+			return {
+				label = locale.s("multiplayer.notes.reviewing_note", { name = staged.author }),
+				on_clear = function()
+					Comments.clear_staged_review(chat)
+				end,
+			}
+		end,
 		on_dismiss_notice = function()
 			notice:set(nil)
 		end,
 		on_notice_action = machine.wake,
-		alerts = MentionAccess.alerts(access_plan, machine.alerts),
+		alerts = machine.alerts,
 		on_alert_action = machine.on_alert,
 		on_dismiss_alert = machine.dismiss,
 		harnesses = function(): { any }
@@ -743,6 +799,13 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 				notice:set({ tone = "danger", text = where.blocked:peek(), dismissable = true })
 				return
 			end
+			local running_mode = prefs.send_while_running:peek()
+			local mention_info = SendDestination.classify_mentions(text, said_atoms, said_quotes)
+			if not is_unsent and running:peek() and running_mode == "wait" then
+				if not mention_info.human_only then
+					return
+				end
+			end
 			ui.batch(function()
 				draft:set("")
 				atoms:set({})
@@ -753,7 +816,6 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			local pack = Carried.pack(chips, words, words)
 			local typed = Carried.settle(Invocations.encode(pack.typed), chips)
 			local prompt = Carried.text(typed, pack)
-			local mention_info = Completions.analyze_mentions(words, said_atoms)
 			local author_uid, author_name = Completions.current_author()
 			local queued = not is_unsent and not mention_info.human_only and running:peek()
 			local req: { [string]: any } = picks()
@@ -762,13 +824,19 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			if mention_info.human_only then
 				req.human_only = true
 				req.mentions = mention_info.mentions
+			elseif queued then
+				req.running_mode = running_mode
 			end
+			local staged_review = if not is_unsent and not mention_info.human_only then Comments.take_staged_review(chat) else nil
 			local function failed(err: any)
 				ui.batch(function()
 					ComposerAtoms.apply(draft, atoms, text, said_atoms)
 					quotes:set(said_quotes)
 				end)
 				Shared.restore_cargo_of(chat, chips)
+				if staged_review then
+					Comments.restore_staged_review(chat, staged_review)
+				end
 				local why = if type(err) == "table" and err.message then tostring(err.message) elseif type(err) == "string" then err else nil
 				notice:set({
 					tone = "danger",
@@ -781,7 +849,18 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			end
 			if queued then
 				req.session, req.text = chat, prompt
-				store.send(req :: any):after(function() MentionAccess.sent(chat, invitation) end, failed)
+				store.send(req :: any):after(function(res: any)
+					MentionAccess.sent(chat, invitation)
+					if staged_review then
+						local sent_id = Comments.extract_send_id(res, nil)
+						if sent_id and sent_id ~= "" then
+							Comments.on_review_sent(chat, staged_review.comment_id, sent_id, {
+								queued = true,
+								base_request_message_id = staged_review.base_request_message_id,
+							})
+						end
+					end
+				end, failed)
 				return
 			end
 			local mid = store.new_id()
@@ -818,7 +897,18 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 				req.session, req.text = chat, prompt
 				sent = store.send(req :: any)
 			end
-			sent:after(function() MentionAccess.sent(chat, invitation) end, failed)
+			sent:after(function(res: any)
+				MentionAccess.sent(chat, invitation)
+				if staged_review then
+					local sent_id, is_queued = Comments.extract_send_id(res, mid)
+					if sent_id and sent_id ~= "" then
+						Comments.on_review_sent(chat, staged_review.comment_id, sent_id, {
+							queued = is_queued,
+							base_request_message_id = staged_review.base_request_message_id,
+						})
+					end
+				end
+			end, failed)
 		end,
 		on_stop = function()
 			store.interrupt(chat)
@@ -851,7 +941,10 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		on_queue_edit = if split then nil else edits.on_queue_edit,
 		on_queue_save = if split then nil else edits.on_queue_save,
 		on_queue_cancel = if split then nil else edits.on_queue_cancel,
-		on_queue_remove = asks.on_queue_remove,
+		on_queue_remove = function(row: string)
+			Comments.on_queue_cancelled(chat, row)
+			asks.on_queue_remove(row)
+		end,
 		on_queue_reorder = asks.on_queue_reorder,
 		todos = asks.todos,
 		tasks = asks.tasks,
@@ -1058,6 +1151,11 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 		focus:add(1)
 	end
 	local function make_transcript(): Node
+		if tab.kind ~= "subagent" then
+			Comments.bind_review_results(function(): string?
+				return chat
+			end, messages)
+		end
 		return T.Transcript {
 		name = `lane.{slot}`,
 		measure = function(): number
@@ -1083,6 +1181,64 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 		end,
 		on_mention = quote,
 		on_attach = attach_quote,
+		on_comment = if tab.kind == "subagent"
+			then nil
+			else function(target: T.CommentTarget)
+				Comments.select_target(chat, target, view.session:peek())
+			end,
+		on_comment_diff = if tab.kind == "subagent"
+			then nil
+			else function(target: T.DiffCommentTarget)
+				Comments.select_anchor(chat, {
+					kind = "diff",
+					file_path = target.file_path,
+					start_line = target.start_line,
+					end_line = target.end_line,
+					side = target.side,
+					hunk_header = target.hunk_header,
+					excerpt = target.excerpt,
+					revision = target.message_id,
+				}, nil, view.session:peek())
+			end,
+		can_comment = if tab.kind == "subagent"
+			then nil
+			else function(): boolean
+				return Comments.can_comment(chat, view.session:get())
+			end,
+		on_react = if tab.kind == "subagent"
+			then nil
+			else function(message_id: string)
+				Reactions.toggle_picker(chat, message_id, view.session:peek())
+			end,
+		can_react = if tab.kind == "subagent"
+			then nil
+			else function(): boolean
+				return Reactions.can_react(chat, view.session:get())
+			end,
+		reactions_bar = if tab.kind == "subagent"
+			then nil
+			else Reactions.bar(function(): string?
+				return chat
+			end, function(): any
+				return view.session:get()
+			end),
+		scroll_to = if tab.kind == "subagent"
+			then nil
+			else Comments.bind_jump(function(): string?
+				return chat
+			end, messages, function(): any
+				return view.session:get()
+			end),
+		comment_rect = if tab.kind == "subagent"
+			then nil
+			else function(comment_id: string): { y: number?, height: number? }?
+				return Comments.comment_rect(chat, comment_id)
+			end,
+		highlighted = if tab.kind == "subagent"
+			then nil
+			else function(): string?
+				return Comments.highlighted_message(chat)
+			end,
 		find = if split then nil else find.marks(),
 		turn_state = if tab.kind == "subagent" then nil else TurnGlue.of(function(): any
 			return view.session:get()

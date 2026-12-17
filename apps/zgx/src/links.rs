@@ -4,20 +4,55 @@ use zgx_script::{ScriptHost, Shared, Value};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Target {
-    Chat(String),
+    Chat {
+        id: String,
+        comment: Option<String>,
+        message: Option<String>,
+        org: Option<String>,
+    },
     Settings(&'static str),
 }
 
 pub fn parse(url: &str) -> Option<(Target, Option<String>)> {
     if let Some(target) = zeron_notify::link_target(url) {
-        return Some(if target == zeron_notify::AGENT_UPDATES_TARGET {
-            (Target::Settings("providers"), None)
-        } else {
-            (Target::Chat(target.to_owned()), None)
-        });
+        if target == zeron_notify::AGENT_UPDATES_TARGET {
+            return Some((Target::Settings("providers"), None));
+        }
+        let parsed = zeron_notify::parse_notification_target(target)?;
+        return Some((
+            Target::Chat {
+                id: parsed.chat_id,
+                comment: parsed.comment_id,
+                message: parsed.message_id,
+                org: parsed.org_id,
+            },
+            None,
+        ));
     }
     let link = zeron_notify::links::parse_conversation_link(url).ok()?;
-    Some((Target::Chat(link.chat_id), Some(link.workspace)))
+    Some((
+        Target::Chat {
+            id: link.chat_id,
+            comment: None,
+            message: None,
+            org: None,
+        },
+        Some(link.workspace),
+    ))
+}
+
+fn org_allowed(expected_org: Option<&str>, access: &crate::auth::OrgAccess) -> bool {
+    let Some(expected) = expected_org else {
+        return true;
+    };
+    match access {
+        crate::auth::OrgAccess::SignedIn(current) => current.as_deref() == Some(expected),
+        // Still restoring session right after open_main: forward with `org` intact so
+        // shell/route.luau waits until auth settles and enforces the org match.
+        crate::auth::OrgAccess::Restoring => true,
+        // Confirmed signed out: fail closed immediately.
+        crate::auth::OrgAccess::SignedOut => false,
+    }
 }
 
 thread_local! {
@@ -32,10 +67,21 @@ pub fn install(host: &ScriptHost) {
 }
 
 pub fn open(url: &str) {
+    let access = crate::auth::org_access();
+    open_with_access(url, &access);
+}
+
+fn open_with_access(url: &str, access: &crate::auth::OrgAccess) {
     let Some((target, workspace)) = parse(url) else {
         eprintln!("zeron-zgx: links: not a Cielon link: {url}");
         return;
     };
+    if let Target::Chat { org: Some(ref expected), .. } = target
+        && !org_allowed(Some(expected.as_str()), access)
+    {
+        eprintln!("zeron-zgx: links: this notification belongs to another organization");
+        return;
+    }
     let Some(workspace) = workspace else {
         tell(target);
         return;
@@ -81,7 +127,23 @@ fn tell(target: Target) {
     });
     let mut fields = vec![("seq", Value::from(seq as f64))];
     match target {
-        Target::Chat(id) => fields.push(("chat", Value::from(id.as_str()))),
+        Target::Chat {
+            id,
+            comment,
+            message,
+            org,
+        } => {
+            fields.push(("chat", Value::from(id.as_str())));
+            if let Some(comment) = comment {
+                fields.push(("comment", Value::from(comment.as_str())));
+            }
+            if let Some(message) = message {
+                fields.push(("message", Value::from(message.as_str())));
+            }
+            if let Some(org) = org {
+                fields.push(("org", Value::from(org.as_str())));
+            }
+        }
         Target::Settings(page) => fields.push(("settings", Value::from(page))),
     }
     let value = Value::record(fields);
@@ -97,7 +159,13 @@ fn tell(target: Target) {
 mod tests {
     use super::*;
 
-    fn last() -> (Option<String>, Option<String>) {
+    fn last() -> (
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    ) {
         LAST.with(|l| {
             let l = l.borrow();
             let text = |k: &str| match l.field(k) {
@@ -105,28 +173,213 @@ mod tests {
                 Some(Value::Text(s)) => Some(s.to_string()),
                 _ => None,
             };
-            (text("chat"), text("settings"))
+            (
+                text("chat"),
+                text("comment"),
+                text("message"),
+                text("org"),
+                text("settings"),
+            )
         })
     }
 
     #[test]
     fn a_clicked_banner_opens_its_chat() {
         clicked("chat-42");
-        assert_eq!(last(), (Some("chat-42".into()), None));
+        assert_eq!(last(), (Some("chat-42".into()), None, None, None, None));
         clicked(zeron_notify::AGENT_UPDATES_TARGET);
-        assert_eq!(last(), (None, Some("providers".into())));
+        assert_eq!(last(), (None, None, None, None, Some("providers".into())));
+    }
+
+    #[test]
+    fn mention_banner_threads_comment_message_and_org() {
+        let encoded = zeron_notify::encode_notification_target(&zeron_notify::NotificationTarget {
+            chat_id: "sh_1".into(),
+            comment_id: Some("c_99".into()),
+            message_id: Some("m_12".into()),
+            org_id: Some("org_1".into()),
+        });
+        open_with_access(
+            &zeron_notify::link(&encoded),
+            &crate::auth::OrgAccess::SignedIn(Some("org_1".into())),
+        );
+        assert_eq!(
+            last(),
+            (
+                Some("sh_1".into()),
+                Some("c_99".into()),
+                Some("m_12".into()),
+                Some("org_1".into()),
+                None,
+            )
+        );
+
+        // Wrong org, signed-in without org, and confirmed signed-out all fail closed.
+        let other = zeron_notify::encode_notification_target(&zeron_notify::NotificationTarget {
+            chat_id: "sh_secret".into(),
+            comment_id: Some("c_secret".into()),
+            message_id: None,
+            org_id: Some("org_2".into()),
+        });
+        open_with_access(
+            &zeron_notify::link(&other),
+            &crate::auth::OrgAccess::SignedIn(Some("org_1".into())),
+        );
+        assert_eq!(last().0.as_deref(), Some("sh_1"));
+
+        open_with_access(
+            &zeron_notify::link(&other),
+            &crate::auth::OrgAccess::SignedIn(None),
+        );
+        assert_eq!(last().0.as_deref(), Some("sh_1"));
+
+        open_with_access(
+            &zeron_notify::link(&other),
+            &crate::auth::OrgAccess::SignedOut,
+        );
+        assert_eq!(last().0.as_deref(), Some("sh_1"));
+
+        // Cold-start while auth is restoring forwards with org intact so UI route gates it.
+        open_with_access(
+            &zeron_notify::link(&other),
+            &crate::auth::OrgAccess::Restoring,
+        );
+        assert_eq!(
+            last(),
+            (
+                Some("sh_secret".into()),
+                Some("c_secret".into()),
+                None,
+                Some("org_2".into()),
+                None,
+            )
+        );
+    }
+
+    #[test]
+    fn cold_start_open_with_window_installed_respects_auth_restoring_vs_signed_out() {
+        let dir = std::env::temp_dir().join(format!(
+            "zeron_links_cold_start_{}_{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        let script = dir.join("empty.luau");
+        std::fs::write(
+            &script,
+            "local l = ui.shared(\"app.link\", { seq = 0 })\nreturn ui.div { ui.text(function() local v = l:get(); return (v.chat or \"\") .. \"|\" .. (v.comment or \"\") .. \"|\" .. (v.org or \"\") end) }\n",
+        )
+        .unwrap();
+
+        let mut app = zgx_script::testing::TestApp::new(|runtime| {
+            let host = ScriptHost::new(runtime, script.clone());
+            install(&host);
+            host
+        });
+        assert!(WINDOWS.with(|w| !w.borrow().is_empty()));
+
+        let url = zeron_notify::link(&zeron_notify::encode_notification_target(
+            &zeron_notify::NotificationTarget {
+                chat_id: "sh_cold".into(),
+                comment_id: Some("c_cold".into()),
+                message_id: Some("m_cold".into()),
+                org_id: Some("org_cold".into()),
+            },
+        ));
+        let other_url = zeron_notify::link(&zeron_notify::encode_notification_target(
+            &zeron_notify::NotificationTarget {
+                chat_id: "sh_blocked".into(),
+                comment_id: Some("c_blocked".into()),
+                message_id: None,
+                org_id: Some("org_other".into()),
+            },
+        ));
+
+        // Cold start right after open_main: window is already installed while auth is still restoring.
+        crate::auth::set_test_session(crate::auth::OrgAccess::Restoring, false);
+        open(&url);
+        app.frames(2);
+        assert!(app.tree().contains("sh_cold|c_cold|org_cold"));
+        assert_eq!(
+            last(),
+            (
+                Some("sh_cold".into()),
+                Some("c_cold".into()),
+                Some("m_cold".into()),
+                Some("org_cold".into()),
+                None,
+            )
+        );
+
+        // Once restore times out (gave_up = true), confirmed signed-out, or wrong org -> fail closed.
+        crate::auth::set_test_session(crate::auth::OrgAccess::Restoring, true);
+        open(&other_url);
+        app.frames(2);
+        assert!(app.tree().contains("sh_cold|c_cold|org_cold"));
+        assert_eq!(last().0.as_deref(), Some("sh_cold"));
+
+        crate::auth::set_test_session(crate::auth::OrgAccess::SignedOut, false);
+        open(&other_url);
+        assert_eq!(last().0.as_deref(), Some("sh_cold"));
+
+        crate::auth::set_test_session(
+            crate::auth::OrgAccess::SignedIn(Some("org_cold".into())),
+            false,
+        );
+        open(&other_url);
+        assert_eq!(last().0.as_deref(), Some("sh_cold"));
+
+        // Reset test state cleanly.
+        crate::auth::set_test_session(crate::auth::OrgAccess::Restoring, false);
+        WINDOWS.with(|w| w.borrow_mut().clear());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn banners_and_chat_links_open_where_zeron_s_do() {
-        assert_eq!(parse(&zeron_notify::link("chat-1")), Some((Target::Chat("chat-1".into()), None)));
+        assert_eq!(
+            parse(&zeron_notify::link("chat-1")),
+            Some((
+                Target::Chat {
+                    id: "chat-1".into(),
+                    comment: None,
+                    message: None,
+                    org: None,
+                },
+                None
+            ))
+        );
+        assert_eq!(
+            parse("zeron://notification/chat-legacy?comment=c1&message=m1&org=org_1"),
+            Some((
+                Target::Chat {
+                    id: "chat-legacy".into(),
+                    comment: Some("c1".into()),
+                    message: Some("m1".into()),
+                    org: Some("org_1".into()),
+                },
+                None
+            ))
+        );
         assert_eq!(
             parse(&zeron_notify::link(zeron_notify::AGENT_UPDATES_TARGET)),
             Some((Target::Settings("providers"), None))
         );
         let link = zeron_notify::links::conversation_link("c 1", "abc");
-        assert_eq!(parse(&link), Some((Target::Chat("c 1".into()), Some("abc".into()))));
+        assert_eq!(
+            parse(&link),
+            Some((
+                Target::Chat {
+                    id: "c 1".into(),
+                    comment: None,
+                    message: None,
+                    org: None,
+                },
+                Some("abc".into())
+            ))
+        );
         assert_eq!(parse("https://example.com"), None);
         assert_eq!(parse("zeron://open/chat/id"), None);
+        assert_eq!(parse("cielon://notification/chat-1?org="), None);
     }
 }

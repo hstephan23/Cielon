@@ -8,9 +8,104 @@ use std::sync::Mutex;
 const DISABLE_ENV: &str = "ZERON_DISABLE_NOTIFICATIONS";
 
 pub const AGENT_UPDATES_TARGET: &str = "__zeron_agent_updates__";
+pub const MAX_NOTIFICATION_ID_LEN: usize = 128;
 
 pub const LINK_PREFIX: &str = "cielon://notification/";
 const LEGACY_LINK_PREFIX: &str = "zeron://notification/";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotificationTarget {
+    pub chat_id: String,
+    pub comment_id: Option<String>,
+    pub message_id: Option<String>,
+    pub org_id: Option<String>,
+}
+
+fn clean_optional_id(value: Option<&str>) -> Option<&str> {
+    value
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= MAX_NOTIFICATION_ID_LEN)
+}
+
+pub fn encode_notification_target(target: &NotificationTarget) -> String {
+    let chat = links::encode_component(&target.chat_id);
+    let mut params: Vec<(&str, &str)> = Vec::new();
+    if let Some(comment) = clean_optional_id(target.comment_id.as_deref()) {
+        params.push(("comment", comment));
+    }
+    if let Some(message) = clean_optional_id(target.message_id.as_deref()) {
+        params.push(("message", message));
+    }
+    if let Some(org) = clean_optional_id(target.org_id.as_deref()) {
+        params.push(("org", org));
+    }
+    if params.is_empty() {
+        return chat;
+    }
+    let mut out = format!("{chat}?");
+    for (idx, (key, value)) in params.into_iter().enumerate() {
+        if idx > 0 {
+            out.push('&');
+        }
+        out.push_str(key);
+        out.push('=');
+        out.push_str(&links::encode_component(value));
+    }
+    out
+}
+
+pub fn parse_notification_target(raw: &str) -> Option<NotificationTarget> {
+    if raw.is_empty() {
+        return None;
+    }
+    let (raw_chat, query) = match raw.split_once('?') {
+        Some((chat, q)) => (chat, Some(q)),
+        None => (raw, None),
+    };
+    if raw_chat.is_empty() || raw_chat.contains('/') {
+        return None;
+    }
+    let chat_id = links::decode_component(raw_chat).ok()?;
+    if chat_id.is_empty() {
+        return None;
+    }
+    let mut comment_id: Option<String> = None;
+    let mut message_id: Option<String> = None;
+    let mut org_id: Option<String> = None;
+    if let Some(query) = query {
+        for part in query.split('&') {
+            let Some((key, val)) = part.split_once('=') else {
+                continue;
+            };
+            match key {
+                "comment" => {
+                    let decoded = links::decode_component(val).ok()?;
+                    if let Some(clean) = clean_optional_id(Some(&decoded)) {
+                        comment_id = Some(clean.to_owned());
+                    }
+                }
+                "message" => {
+                    let decoded = links::decode_component(val).ok()?;
+                    if let Some(clean) = clean_optional_id(Some(&decoded)) {
+                        message_id = Some(clean.to_owned());
+                    }
+                }
+                "org" => {
+                    let decoded = links::decode_component(val).ok()?;
+                    let clean = clean_optional_id(Some(&decoded))?;
+                    org_id = Some(clean.to_owned());
+                }
+                _ => {}
+            }
+        }
+    }
+    Some(NotificationTarget {
+        chat_id,
+        comment_id,
+        message_id,
+        org_id,
+    })
+}
 
 pub fn link(target: &str) -> String {
     format!("{LINK_PREFIX}{target}")
@@ -397,6 +492,53 @@ mod tests {
         assert_eq!(link_target("zeron://notification/chat-1"), Some("chat-1"));
         assert_eq!(link_target(LINK_PREFIX), None);
         assert_eq!(link_target("cielon://chat/x"), None);
+    }
+
+    #[test]
+    fn notification_targets_round_trip_plain_and_anchored_params() {
+        let plain = NotificationTarget {
+            chat_id: "chat-1".into(),
+            comment_id: None,
+            message_id: None,
+            org_id: None,
+        };
+        let encoded_plain = encode_notification_target(&plain);
+        assert_eq!(encoded_plain, "chat-1");
+        assert_eq!(parse_notification_target(&encoded_plain), Some(plain));
+
+        let anchored = NotificationTarget {
+            chat_id: "chat/with space".into(),
+            comment_id: Some("c&1".into()),
+            message_id: Some("m?2=3".into()),
+            org_id: Some("org_123".into()),
+        };
+        let encoded = encode_notification_target(&anchored);
+        assert_eq!(
+            parse_notification_target(&encoded),
+            Some(anchored.clone())
+        );
+        let url = link(&encoded);
+        assert_eq!(
+            link_target(&url).and_then(parse_notification_target),
+            Some(anchored)
+        );
+        // Legacy prefix and unknown forward-compat params are accepted cleanly.
+        assert_eq!(
+            link_target("zeron://notification/chat-9?comment=c9&future=1&org=org_9")
+                .and_then(parse_notification_target),
+            Some(NotificationTarget {
+                chat_id: "chat-9".into(),
+                comment_id: Some("c9".into()),
+                message_id: None,
+                org_id: Some("org_9".into()),
+            })
+        );
+        // Malformed escapes, empty chat IDs, and invalid org params fail closed.
+        assert_eq!(parse_notification_target(""), None);
+        assert_eq!(parse_notification_target("?comment=c1"), None);
+        assert_eq!(parse_notification_target("a/b?comment=c1"), None);
+        assert_eq!(parse_notification_target("chat-1?comment=%GG"), None);
+        assert_eq!(parse_notification_target("chat-1?org="), None);
     }
 
     #[test]

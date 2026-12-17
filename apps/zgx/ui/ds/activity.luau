@@ -38,6 +38,7 @@ export type Tool = {
 }
 
 export type Writing = { words: (id: string) -> string?, seeded: () -> boolean }
+export type DiffCommentTarget = ToolDetail.DiffCommentTarget
 
 export type Props = {
 	tools: () -> { Tool },
@@ -50,6 +51,8 @@ export type Props = {
 	pictures: ReplyPicture.Pictures?,
 	thought: Writing?,
 	window: Window?,
+	on_comment_diff: ((target: DiffCommentTarget) -> ())?,
+	can_comment_diff: (() -> boolean)?,
 }
 
 export type Window = { key: string, view: Ref, offset: State<number>, at_end: State<boolean>?, row: Ref? }
@@ -146,7 +149,12 @@ local function tool_pictures(now: () -> Tool, shown: ReplyPicture.Pictures): Nod
 	return ReplyPicture.Thumbs { pictures = shown, items = entries, group = `tool:{group_id}`, set = entries }
 end
 
-local Opened = ui.component(function(props: { now: () -> Tool, pictures: ReplyPicture.Pictures? }): Node
+local Opened = ui.component(function(props: {
+	now: () -> Tool,
+	pictures: ReplyPicture.Pictures?,
+	on_comment_diff: ((target: DiffCommentTarget) -> ())?,
+	can_comment_diff: (() -> boolean)?,
+}): Node
 	local now = props.now
 	local pictures = props.pictures
 	return ui.column {
@@ -172,7 +180,12 @@ local Opened = ui.component(function(props: { now: () -> Tool, pictures: ReplyPi
 				return ToolDetail.has(now() :: any)
 			end,
 			function(): Node
-				return ToolDetail.ToolDetail { tool = now :: any, embedded = true }
+				return ToolDetail.ToolDetail {
+					tool = now :: any,
+					embedded = true,
+					on_comment_diff = props.on_comment_diff,
+					can_comment_diff = props.can_comment_diff,
+				}
 			end
 		),
 	}
@@ -516,7 +529,9 @@ local function row(
 	group: string?,
 	resized: ((size: { w: number, h: number }) -> ())?,
 	settled: boolean?,
-	pictures: ReplyPicture.Pictures?
+	pictures: ReplyPicture.Pictures?,
+	on_comment_diff: ((target: DiffCommentTarget) -> ())?,
+	can_comment_diff: (() -> boolean)?
 ): Node
 	local t = now()
 	if t.kind == "thought" then
@@ -883,7 +898,12 @@ local function row(
 					then ui.show(showing, expanded_exec_header, standard_header)
 					else standard_header(),
 				ui.show(showing, function(): Node
-					return Opened { now = now, pictures = pictures }
+					return Opened {
+						now = now,
+						pictures = pictures,
+						on_comment_diff = on_comment_diff,
+						can_comment_diff = can_comment_diff,
+					}
 				end),
 			},
 		},
@@ -1204,7 +1224,7 @@ return ui.component(function(props: Props): Node
 					return place() < last_branch:get()
 				end, function(): boolean
 					return live() and place() == count:get()
-				end, props.open_subagent, props.thought, props.key, resized, place() < count:peek(), props.pictures)
+				end, props.open_subagent, props.thought, props.key, resized, place() < count:peek(), props.pictures, props.on_comment_diff, props.can_comment_diff)
 			end
 			if arriving[id] then
 				arriving[id] = nil

@@ -46,8 +46,29 @@ export type PresenceMember = {
 	updated_at: any?,
 }
 
+export type CommentAnchor = {
+	kind: "message" | "code" | "diff" | "preview",
+	message_id: string?,
+	file_path: string?,
+	start_line: number?,
+	end_line: number?,
+	side: ("old" | "new" | "context")?,
+	hunk_header: string?,
+	preview_id: string?,
+	url: string?,
+	selector: string?,
+	label: string?,
+	excerpt: string?,
+	start_offset: number?,
+	end_offset: number?,
+	x: number?,
+	y: number?,
+	revision: string?,
+}
+
 export type ChatComment = {
 	seq: number,
+	rev_seq: number?,
 	id: string,
 	chat_id: string,
 	author_user_id: string,
@@ -57,6 +78,103 @@ export type ChatComment = {
 	created_at: any?,
 	edited_at: any?,
 	deleted_at: any?,
+	anchor: CommentAnchor?,
+	resolved_at: any?,
+	resolved_by_user_id: string?,
+	reopened_at: any?,
+	reopened_by_user_id: string?,
+	reviewed_request_message_id: string?,
+	reviewed_result_message_id: string?,
+	reviewed_by_user_id: string?,
+	reviewed_at: any?,
+}
+
+export type MessageReaction = {
+	seq: number,
+	rev_seq: number?,
+	chat_id: string,
+	message_id: string,
+	user_id: string,
+	emoji: string,
+	created_at: any?,
+	removed_at: any?,
+}
+
+export type GroupedReaction = {
+	emoji: string,
+	count: number,
+	user_ids: { string },
+	reacted_by_me: boolean,
+}
+
+export type ReactionsFeed = {
+	org_id: string?,
+	chat_id: string?,
+	reactions: { MessageReaction },
+	state: string,
+	error: string?,
+}
+
+export type OrgNotification = {
+	id: string,
+	recipient_user_id: string,
+	actor_user_id: string,
+	kind: string,
+	chat_id: string?,
+	payload: { [string]: any }?,
+	created_at: any?,
+	read_at: any?,
+}
+
+export type InboxLastSync = {
+	unread_count: number?,
+	read_ids: { string }?,
+	read_all: boolean?,
+	read_at: any?,
+	chat_id: string?,
+	kind: string?,
+	up_to_created_at: number?,
+	cleared_ids: { string }?,
+	cleared_chat_id: string?,
+}
+
+export type InboxFeed = {
+	org_id: string?,
+	notifications: { OrgNotification },
+	unread_count: number,
+	sync_seq: number?,
+	last_sync: InboxLastSync?,
+	state: string,
+	error: string?,
+}
+
+export type NotificationCursor = {
+	before_created_at: number,
+	before_id: string,
+}
+
+export type InboxNotificationsPage = {
+	notifications: { OrgNotification },
+	unread_count: number,
+	has_more: boolean,
+	next_cursor: NotificationCursor?,
+}
+
+export type ChatVisitCursor = {
+	chat_id: string,
+	user_id: string,
+	last_visited_at: number,
+	last_message_id: string?,
+	last_comment_seq: number,
+	last_reaction_seq: number,
+	updated_at: number,
+}
+
+export type VisitsFeed = {
+	org_id: string?,
+	visits: { ChatVisitCursor },
+	state: string,
+	error: string?,
 }
 
 export type SubscriptionState = "idle" | "loading" | "ready" | "disconnected" | "failed" | "unavailable"
@@ -171,6 +289,29 @@ M.comments_now = ui.shared("multiplayer.comments", {
 	error = nil,
 } :: CommentsFeed)
 
+M.reactions_now = ui.shared("multiplayer.reactions", {
+	org_id = nil,
+	chat_id = nil,
+	reactions = {} :: { MessageReaction },
+	state = "idle",
+	error = nil,
+} :: ReactionsFeed)
+
+M.inbox_now = ui.shared("multiplayer.inbox", {
+	org_id = nil,
+	notifications = {} :: { OrgNotification },
+	unread_count = 0,
+	state = "idle",
+	error = nil,
+} :: InboxFeed)
+
+M.visits_now = ui.shared("multiplayer.visits", {
+	org_id = nil,
+	visits = {} :: { ChatVisitCursor },
+	state = "idle",
+	error = nil,
+} :: VisitsFeed)
+
 M.org_id = ui.computed(function(): string?
 	return M.shares_now:get().org_id
 end)
@@ -249,6 +390,116 @@ end)
 M.comments_error = ui.computed(function(): string?
 	return M.comments_now:get().error
 end)
+
+M.reactions = ui.computed(function(): { MessageReaction }
+	local feed = M.reactions_now:get()
+	local active_org = auth_org_get()
+	if active_org and feed.org_id and feed.org_id ~= active_org then
+		return {}
+	end
+	return feed.reactions or {}
+end)
+
+M.reactions_state = ui.computed(function(): string
+	return normalize_state(M.reactions_now:get().state)
+end)
+
+M.reactions_error = ui.computed(function(): string?
+	return M.reactions_now:get().error
+end)
+
+M.inbox_state = ui.computed(function(): string
+	return normalize_state(M.inbox_now:get().state)
+end)
+
+M.inbox_error = ui.computed(function(): string?
+	return M.inbox_now:get().error
+end)
+
+M.unread_count = ui.computed(function(): number
+	local feed = M.inbox_now:get()
+	local active_org = auth_org_get()
+	if active_org and feed.org_id and feed.org_id ~= active_org then
+		return 0
+	end
+	if not auth.signed_in:get() then
+		return 0
+	end
+	return math.max(0, math.floor(tonumber(feed.unread_count) or 0))
+end)
+
+M.inbox_notifications = ui.computed(function(): { OrgNotification }
+	local feed = M.inbox_now:get()
+	local active_org = auth_org_get()
+	if not auth.signed_in:get() then
+		return {}
+	end
+	if active_org and feed.org_id and feed.org_id ~= active_org then
+		return {}
+	end
+	local list = feed.notifications or {}
+	if not active_org then
+		return list
+	end
+	local out: { OrgNotification } = {}
+	for _, n in list do
+		local p = n.payload
+		local porg = if type(p) == "table" then (p.orgId or p.org_id) else nil
+		if porg == nil or porg == "" or porg == active_org then
+			table.insert(out, n)
+		end
+	end
+	return out
+end)
+
+M.visits_state = ui.computed(function(): string
+	return normalize_state(M.visits_now:get().state)
+end)
+
+M.visits = ui.computed(function(): { ChatVisitCursor }
+	local feed = M.visits_now:get()
+	local active_org = auth_org_get()
+	if not auth.signed_in:get() then
+		return {}
+	end
+	if active_org and feed.org_id and feed.org_id ~= active_org then
+		return {}
+	end
+	return feed.visits or {}
+end)
+
+function M.visit_for(chat_id: string?): ChatVisitCursor?
+	if not chat_id or chat_id == "" then
+		return nil
+	end
+	local me: any = auth.user:get()
+	local my_id = if type(me) == "table" and type(me.id) == "string" then me.id else nil
+	for _, v in M.visits:get() do
+		if v.chat_id == chat_id and (my_id == nil or v.user_id == "" or v.user_id == my_id) then
+			return v
+		end
+	end
+	return nil
+end
+
+function M.peek_visit_for(chat_id: string?): ChatVisitCursor?
+	if not chat_id or chat_id == "" or not auth.signed_in:peek() then
+		return nil
+	end
+	local feed = M.visits_now:peek()
+	local active_org = auth_org_peek()
+	if active_org and feed and feed.org_id and feed.org_id ~= active_org then
+		return nil
+	end
+	local me: any = auth.user:peek()
+	local my_id = if type(me) == "table" and type(me.id) == "string" then me.id else nil
+	for _, v in (if feed then feed.visits else nil) or {} do
+		if v.chat_id == chat_id and (my_id == nil or v.user_id == "" or v.user_id == my_id) then
+			return v
+		end
+	end
+	return nil
+end
 
 local function find_share(list: { ShareSummary }?, chat_id: string?): ShareSummary?
 	if not chat_id or chat_id == "" or not list then
@@ -339,6 +590,72 @@ function M.comments_for(chat_id: string?): { ChatComment }
 		end
 	end
 	return visible
+end
+
+local function is_removed_reaction(r: MessageReaction): boolean
+	return r.removed_at ~= nil and r.removed_at ~= "" and r.removed_at ~= false
+end
+
+function M.reactions_for(chat_id: string?): { MessageReaction }
+	if not chat_id or chat_id == "" then
+		return {}
+	end
+	local feed = M.reactions_now:get()
+	local active_org = auth_org_get()
+	if active_org and feed.org_id and feed.org_id ~= active_org then
+		return {}
+	end
+	if feed.chat_id ~= chat_id then
+		return {}
+	end
+	local active: { MessageReaction } = {}
+	for _, r in feed.reactions or {} do
+		if not is_removed_reaction(r) then
+			table.insert(active, r)
+		end
+	end
+	return active
+end
+
+function M.reactions_for_message(chat_id: string?, message_id: string?): { GroupedReaction }
+	if not chat_id or chat_id == "" or not message_id or message_id == "" then
+		return {}
+	end
+	local all = M.reactions_for(chat_id)
+	if #all == 0 then
+		return {}
+	end
+	local me: any = auth.user:get()
+	local my_id = if me and type(me.id) == "string" then me.id else nil
+	local by_emoji: { [string]: GroupedReaction } = {}
+	local order: { string } = {}
+	for _, r in all do
+		if r.message_id == message_id and type(r.emoji) == "string" and r.emoji ~= "" then
+			local group = by_emoji[r.emoji]
+			if not group then
+				group = {
+					emoji = r.emoji,
+					count = 0,
+					user_ids = {},
+					reacted_by_me = false,
+				}
+				by_emoji[r.emoji] = group
+				table.insert(order, r.emoji)
+			end
+			if not table.find(group.user_ids, r.user_id) then
+				table.insert(group.user_ids, r.user_id)
+				group.count += 1
+			end
+			if my_id ~= nil and r.user_id == my_id then
+				group.reacted_by_me = true
+			end
+		end
+	end
+	local out: { GroupedReaction } = {}
+	for _, emoji in order do
+		table.insert(out, by_emoji[emoji])
+	end
+	return out
 end
 
 function M.member_user_id(member: any, you_user_id: string?): string?
@@ -493,7 +810,17 @@ function M.set_presence(chat_id: string, state: PresenceState): any
 	})
 end
 
-function M.post_comment(chat_id: string, body: string, opts: { reply_to_message_id: string?, mentions: { string }? }?): any
+function M.post_comment(
+	chat_id: string,
+	body: string,
+	opts: {
+		reply_to_message_id: string?,
+		mentions: { string }?,
+		anchor: CommentAnchor?,
+		request_review: boolean?,
+		reviewers: { string }?,
+	}?
+): any
 	local payload: { [string]: any } = {
 		chat_id = chat_id,
 		body = body,
@@ -505,8 +832,28 @@ function M.post_comment(chat_id: string, body: string, opts: { reply_to_message_
 		if opts.mentions then
 			payload.mentions = opts.mentions
 		end
+		if opts.anchor then
+			payload.anchor = opts.anchor
+		end
+		if opts.request_review == true then
+			payload.request_review = true
+		end
+		if opts.reviewers then
+			payload.reviewers = opts.reviewers
+		end
 	end
 	return ui.call("multiplayer.post_comment", payload)
+end
+
+function M.request_comment_review(chat_id: string, comment_id: string, reviewers: { string }?): any
+	local payload: { [string]: any } = {
+		chat_id = chat_id,
+		comment_id = comment_id,
+	}
+	if reviewers then
+		payload.reviewers = reviewers
+	end
+	return ui.call("multiplayer.request_comment_review", payload)
 end
 
 function M.edit_comment(chat_id: string, comment_id: string, body: string): any
@@ -517,11 +864,83 @@ function M.edit_comment(chat_id: string, comment_id: string, body: string): any
 	})
 end
 
+function M.resolve_comment(chat_id: string, comment_id: string, resolved: boolean): any
+	return ui.call("multiplayer.resolve_comment", {
+		chat_id = chat_id,
+		comment_id = comment_id,
+		resolved = resolved == true,
+	})
+end
+
+function M.link_comment_review(
+	chat_id: string,
+	comment_id: string,
+	opts: {
+		request_message_id: string?,
+		result_message_id: string?,
+		expected_request_message_id: string?,
+		previous_request_message_id: string?,
+	}
+): any
+	local payload: { [string]: any } = {
+		chat_id = chat_id,
+		comment_id = comment_id,
+	}
+	if opts.request_message_id and opts.request_message_id ~= "" then
+		payload.request_message_id = opts.request_message_id
+	end
+	if opts.result_message_id and opts.result_message_id ~= "" then
+		payload.result_message_id = opts.result_message_id
+	end
+	if opts.expected_request_message_id and opts.expected_request_message_id ~= "" then
+		payload.expected_request_message_id = opts.expected_request_message_id
+	end
+	if opts.previous_request_message_id ~= nil then
+		payload.previous_request_message_id = opts.previous_request_message_id
+	end
+	return ui.call("multiplayer.link_comment_review", payload)
+end
+
 function M.delete_comment(chat_id: string, comment_id: string): any
 	return ui.call("multiplayer.delete_comment", {
 		chat_id = chat_id,
 		comment_id = comment_id,
 	})
+end
+
+function M.add_reaction(chat_id: string, message_id: string, emoji: string): any
+	return ui.call("multiplayer.add_reaction", {
+		chat_id = chat_id,
+		message_id = message_id,
+		emoji = emoji,
+	})
+end
+
+function M.remove_reaction(chat_id: string, message_id: string, emoji: string): any
+	return ui.call("multiplayer.remove_reaction", {
+		chat_id = chat_id,
+		message_id = message_id,
+		emoji = emoji,
+	})
+end
+
+function M.toggle_reaction(chat_id: string, message_id: string, emoji: string): any
+	local me: any = auth.user:peek()
+	local my_id = if me and type(me.id) == "string" then me.id else nil
+	local feed = M.reactions_now:peek()
+	local already = false
+	if my_id and feed and feed.chat_id == chat_id then
+		for _, r in feed.reactions or {} do
+			if r.message_id == message_id and r.user_id == my_id and r.emoji == emoji and not is_removed_reaction(r) then
+				already = true
+				break
+			end
+		end
+	end
+	if already then
+		return M.remove_reaction(chat_id, message_id, emoji)
+	end
+	return M.add_reaction(chat_id, message_id, emoji)
 end
 
 function M.fork_chat(params: ForkChatParams): any
@@ -534,6 +953,90 @@ end
 
 function M.retry_active(): any
 	return ui.call("multiplayer.retry_active", {})
+end
+
+function M.retry_inbox(): any
+	return ui.call("multiplayer.retry_inbox", {})
+end
+
+function M.list_notifications(opts: {
+	limit: number?,
+	before_created_at: number?,
+	before_id: string?,
+	unread_only: boolean?,
+	kind: string?,
+}?): any
+	local payload: { [string]: any } = {}
+	if opts then
+		if opts.limit then
+			payload.limit = opts.limit
+		end
+		if opts.before_created_at then
+			payload.before_created_at = opts.before_created_at
+		end
+		if opts.before_id and opts.before_id ~= "" then
+			payload.before_id = opts.before_id
+		end
+		if opts.unread_only == true then
+			payload.unread_only = true
+		end
+		if opts.kind and opts.kind ~= "" then
+			payload.kind = opts.kind
+		end
+	end
+	return ui.call("multiplayer.list_notifications", payload)
+end
+
+function M.mark_notification_read(id: string): any
+	return ui.call("multiplayer.mark_notification_read", { id = id })
+end
+
+function M.mark_all_notifications_read(opts: {
+	chat_id: string?,
+	kind: string?,
+	up_to_created_at: number?,
+}?): any
+	local payload: { [string]: any } = {}
+	if opts then
+		if opts.chat_id and opts.chat_id ~= "" then
+			payload.chat_id = opts.chat_id
+		end
+		if opts.kind and opts.kind ~= "" then
+			payload.kind = opts.kind
+		end
+		if opts.up_to_created_at then
+			payload.up_to_created_at = opts.up_to_created_at
+		end
+	end
+	return ui.call("multiplayer.mark_all_notifications_read", payload)
+end
+
+function M.list_visits(): any
+	return ui.call("multiplayer.list_visits", {})
+end
+
+function M.record_visit(chat_id: string, opts: {
+	visited_at: number?,
+	last_message_id: string?,
+	last_comment_seq: number?,
+	last_reaction_seq: number?,
+}?): any
+	local payload: { [string]: any } = { chat_id = chat_id }
+	if opts then
+		if opts.visited_at then
+			payload.visited_at = opts.visited_at
+		end
+		if opts.last_message_id and opts.last_message_id ~= "" then
+			payload.last_message_id = opts.last_message_id
+		end
+		if opts.last_comment_seq ~= nil then
+			payload.last_comment_seq = opts.last_comment_seq
+		end
+		if opts.last_reaction_seq ~= nil then
+			payload.last_reaction_seq = opts.last_reaction_seq
+		end
+	end
+	return ui.call("multiplayer.record_visit", payload)
 end
 
 return M

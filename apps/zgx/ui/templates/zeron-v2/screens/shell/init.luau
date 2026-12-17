@@ -34,6 +34,8 @@ end
 
 local seen_told: string? = nil
 local fork_modal_used = ui.shared("chat.fork_modal_used", false)
+local inbox_modal_used = ui.shared("shell.inbox_modal_used", false)
+local catch_up_modal_used = ui.shared("chat.catch_up_modal_used", false)
 
 return function(): Node
 	route.make()
@@ -524,6 +526,20 @@ return function(): Node
 			end, function(): Node
 				return boundary.screen(boundary.named("multiplayer.fork.modal_title"), "@app/screens/chat/fork_modal", function(ForkModal): Node
 					return ForkModal.Modal()
+				end)
+			end),
+			ui.presence(function(): string?
+				return if inbox_modal_used:get() then "inbox" else nil
+			end, function(): Node
+				return boundary.screen(boundary.named("multiplayer.inbox.title"), "@app/screens/shell/inbox", function(InboxModal): Node
+					return InboxModal.Modal()
+				end)
+			end),
+			ui.presence(function(): string?
+				return if catch_up_modal_used:get() then "catch_up" else nil
+			end, function(): Node
+				return boundary.screen(boundary.named("multiplayer.catch_up.title"), "@app/screens/chat/catch_up", function(CatchUpModal): Node
+					return CatchUpModal.Modal()
 				end)
 			end),
 		},

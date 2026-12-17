@@ -4,6 +4,7 @@ local auth = require("@account/auth")
 local multiplayer = require("@account/multiplayer")
 local sessions = require("@account/sessions")
 local chat_store = require("@app/screens/chat/store")
+local CatchUp = require("@app/screens/chat/catch_up")
 local boundary = require("@app/screens/shell/boundary")
 local route = require("@app/screens/shell/route")
 local fit = require("@app/screens/shell/fit")
@@ -879,6 +880,47 @@ function M.View(): Node
 				}),
 			},
 		},
+		ui.show(function(): boolean
+			local id = chat_id:get()
+			if not id or id == "" then
+				return false
+			end
+			return share:get() ~= nil
+		end, ds.Button {
+			id = "share-catch-up-btn",
+			label = locale.t("multiplayer.catch_up.button"),
+			tooltip = locale.s("multiplayer.catch_up.button"),
+			tooltip_side = "bottom",
+			size = "xs",
+			tone = "ghost",
+			on_click = function()
+				local id = chat_id:peek()
+				if id and id ~= "" then
+					CatchUp.open(id)
+				end
+			end,
+			ui.row {
+				items = "center",
+				gap = "$space.1",
+				ds.Icon { name = "list", size = 14 },
+				ui.show(show_labels, ui.text {
+					locale.t("multiplayer.catch_up.button"),
+					text_size = "$font.size.xs",
+					weight = "$font.weight.medium",
+				}),
+				ui.show(function(): boolean
+					return CatchUp.unseen_count(chat_id:get()) > 0
+				end, ui.div {
+					id = "share-catch-up-badge",
+					ds.Count {
+						n = function(): number
+							return CatchUp.unseen_count(chat_id:get())
+						end,
+						tone = "accent",
+					},
+				}),
+			},
+		}),
 		ui.show(function(): boolean
 			if not features:get().driving then
 				return false

@@ -34,6 +34,47 @@ export interface ShareRecord {
   readonly members: ShareMemberRecord[];
 }
 
+export type CommentDiffSide = "old" | "new" | "context";
+
+export type CommentAnchor =
+  | {
+      readonly kind: "message";
+      readonly messageId: string;
+      readonly excerpt?: string | null;
+      readonly startOffset?: number | null;
+      readonly endOffset?: number | null;
+      readonly revision?: string | null;
+    }
+  | {
+      readonly kind: "code";
+      readonly filePath: string;
+      readonly startLine: number;
+      readonly endLine?: number | null;
+      readonly revision?: string | null;
+      readonly excerpt?: string | null;
+    }
+  | {
+      readonly kind: "diff";
+      readonly filePath: string;
+      readonly startLine: number;
+      readonly endLine?: number | null;
+      readonly side?: CommentDiffSide | null;
+      readonly hunkHeader?: string | null;
+      readonly revision?: string | null;
+      readonly excerpt?: string | null;
+    }
+  | {
+      readonly kind: "preview";
+      readonly previewId?: string | null;
+      readonly url?: string | null;
+      readonly selector?: string | null;
+      readonly label?: string | null;
+      readonly excerpt?: string | null;
+      readonly x?: number | null;
+      readonly y?: number | null;
+      readonly revision?: string | null;
+    };
+
 export interface SessionComment {
   readonly seq: number;
   readonly revSeq?: number;
@@ -46,6 +87,26 @@ export interface SessionComment {
   readonly createdAt: number;
   readonly editedAt: number | null;
   readonly deletedAt: number | null;
+  readonly anchor?: CommentAnchor | null;
+  readonly resolvedAt?: number | null;
+  readonly resolvedByUserId?: string | null;
+  readonly reopenedAt?: number | null;
+  readonly reopenedByUserId?: string | null;
+  readonly reviewedRequestMessageId?: string | null;
+  readonly reviewedResultMessageId?: string | null;
+  readonly reviewedByUserId?: string | null;
+  readonly reviewedAt?: number | null;
+}
+
+export interface MessageReaction {
+  readonly seq: number;
+  readonly revSeq: number;
+  readonly chatId: string;
+  readonly messageId: string;
+  readonly userId: string;
+  readonly emoji: string;
+  readonly createdAt: number;
+  readonly removedAt: number | null;
 }
 
 export interface PresenceMember {
@@ -56,6 +117,9 @@ export interface PresenceMember {
   readonly updatedAt: number;
 }
 
+export type NotificationKind = "mention" | "share_invited" | "review_request" | "pending_decision";
+export type PendingDecisionKind = "approval" | "question";
+
 export interface OrgNotification {
   readonly id: string;
   readonly recipientUserId: string;
@@ -65,6 +129,21 @@ export interface OrgNotification {
   readonly payload: Record<string, unknown>;
   readonly createdAt: number;
   readonly readAt: number | null;
+}
+
+export interface NotificationCursor {
+  readonly beforeCreatedAt: number;
+  readonly beforeId: string;
+}
+
+export interface ChatVisitCursor {
+  readonly chatId: string;
+  readonly userId: string;
+  readonly lastVisitedAt: number;
+  readonly lastMessageId: string | null;
+  readonly lastCommentSeq: number;
+  readonly lastReactionSeq: number;
+  readonly updatedAt: number;
 }
 
 export interface ResolvedChatAccess {
@@ -133,6 +212,27 @@ export interface MentionNotificationInput {
   readonly mentions: readonly string[];
   readonly bodyPreview?: string;
   readonly replyToMessageId?: string | null;
+}
+
+export interface ReviewRequestNotificationInput {
+  readonly chatId: string;
+  readonly commentId: string;
+  readonly actorUserId: string;
+  readonly reviewers?: readonly string[];
+  readonly bodyPreview?: string;
+  readonly replyToMessageId?: string | null;
+  readonly anchorKind?: string | null;
+  readonly anchorLabel?: string | null;
+}
+
+export interface PendingDecisionNotificationInput {
+  readonly chatId: string;
+  readonly decisionId: string;
+  readonly decisionKind: PendingDecisionKind;
+  readonly actorUserId: string;
+  readonly promptPreview?: string;
+  readonly toolName?: string;
+  readonly messageId?: string | null;
 }
 
 export const HOST_KINDS = new Set<HostKind>(["local", "personal_cloud", "org_cloud"]);

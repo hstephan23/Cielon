@@ -72,6 +72,23 @@ function M.expand(draft: string, quotes: { [string]: string }): string
 	return out
 end
 
+function M.strip(draft: string, quotes: { [string]: string }?): string
+	if not quotes or next(quotes) == nil then
+		return draft
+	end
+	local out = draft
+	for line in quotes do
+		if type(line) == "string" and line ~= "" then
+			local at, to = string.find(out, line, 1, true)
+			while at and to do
+				out = `{string.sub(out, 1, at - 1)}{string.sub(out, to + 1)}`
+				at, to = string.find(out, line, 1, true)
+			end
+		end
+	end
+	return out
+end
+
 function M.chip(q: Quote, id: string): { [string]: any }
 	return { id = id, kind = "annotation", name = q.who, meta = M.flat(q.text), quote = q.text, from = q.from }
 end

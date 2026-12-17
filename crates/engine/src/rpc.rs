@@ -3516,8 +3516,10 @@ fn is_stream_method(method: &str) -> bool {
             | methods::WATCH_PLUGINS
             | methods::WATCH_MCP_SERVERS
             | methods::WATCH_SHARED_CHATS
+            | methods::WATCH_ORG_INBOX
             | methods::WATCH_CHAT_PRESENCE
             | methods::WATCH_CHAT_COMMENTS
+            | methods::WATCH_CHAT_REACTIONS
     )
 }
 
@@ -3903,6 +3905,295 @@ fn chat_comments_stream(
                     state: st.state,
                     chat_id: st.handle.chat_id().to_string(),
                     comments: sorted_comments(&st.comments),
+                    error: st.error.clone(),
+                };
+                if st.last_emitted.as_ref() != Some(&snapshot) {
+                    st.last_emitted = Some(snapshot.clone());
+                    let val = serde_json::to_value(&snapshot).ok()?;
+                    return Some((val, st));
+                }
+            }
+        },
+    )
+    .boxed()
+}
+
+fn chat_reactions_stream(
+    handle: std::sync::Arc<crate::ChatDocHandle>,
+    org_sync: crate::org_sync::OrgSync,
+    initial_head: u64,
+    initial_reactions: Vec<zeron_proto::MessageReaction>,
+    initial_state: zeron_proto::SubscriptionState,
+    initial_error: Option<String>,
+    initial_synced: bool,
+) -> BoxStream<'static, serde_json::Value> {
+    use std::collections::HashMap;
+    use zeron_proto::{MessageReaction, ReactionsFeedSnapshot, SubscriptionState};
+    use zeron_sync::ChatEvent;
+
+    fn sorted_reactions(
+        map: &HashMap<(String, String, String), MessageReaction>,
+    ) -> Vec<MessageReaction> {
+        let mut out: Vec<_> = map.values().cloned().collect();
+        out.sort_by(|a, b| {
+            a.seq
+                .cmp(&b.seq)
+                .then_with(|| a.message_id.cmp(&b.message_id))
+                .then_with(|| a.user_id.cmp(&b.user_id))
+                .then_with(|| a.emoji.cmp(&b.emoji))
+        });
+        out
+    }
+
+    fn merge_reaction_into(
+        map: &mut HashMap<(String, String, String), MessageReaction>,
+        reaction: MessageReaction,
+    ) {
+        let key = reaction.key();
+        if let Some(merged) = zeron_proto::merge_message_reaction(map.get(&key), reaction) {
+            map.insert(key, merged);
+        }
+    }
+
+    struct State {
+        handle: std::sync::Arc<crate::ChatDocHandle>,
+        local_updates: tokio::sync::broadcast::Receiver<(String, MessageReaction)>,
+        ws_events: Option<tokio::sync::broadcast::Receiver<ChatEvent>>,
+        reactions: HashMap<(String, String, String), MessageReaction>,
+        head_seq: u64,
+        reconciled_seq: u64,
+        state: SubscriptionState,
+        error: Option<String>,
+        synced: bool,
+        ws_connected: bool,
+        last_emitted: Option<ReactionsFeedSnapshot>,
+        emitted_init: bool,
+    }
+
+    let mut reactions = HashMap::new();
+    let mut head_seq = initial_head;
+    let mut reconciled_seq = if initial_synced { initial_head } else { 0 };
+    for reaction in initial_reactions {
+        let wm = reaction.watermark();
+        head_seq = head_seq.max(wm);
+        if initial_synced {
+            reconciled_seq = reconciled_seq.max(wm);
+        }
+        merge_reaction_into(&mut reactions, reaction);
+    }
+    let (client_head, client_reactions) = handle.chat2_reactions_snapshot();
+    let client_reconciled = handle.chat2_reactions_reconciled_seq();
+    head_seq = head_seq.max(client_head);
+    reconciled_seq = reconciled_seq.max(client_reconciled);
+    for reaction in client_reactions {
+        head_seq = head_seq.max(reaction.watermark());
+        merge_reaction_into(&mut reactions, reaction);
+    }
+
+    let ws_events = handle.subscribe_chat2_events();
+    let (conn_state, conn_err) = handle.chat2_connection_state();
+    let ws_connected = ws_events.is_some() && conn_state == SubscriptionState::Ready;
+    let (mut state, mut error, mut synced) = (initial_state, initial_error, initial_synced);
+    if ws_events.is_some() && conn_state == SubscriptionState::Failed {
+        state = SubscriptionState::Failed;
+        error = conn_err;
+        synced = false;
+    }
+    let local_updates = org_sync.subscribe_reaction_updates();
+
+    futures::stream::unfold(
+        State {
+            handle,
+            local_updates,
+            ws_events,
+            reactions,
+            head_seq,
+            reconciled_seq,
+            state,
+            error,
+            synced,
+            ws_connected,
+            last_emitted: None,
+            emitted_init: false,
+        },
+        |mut st| async move {
+            loop {
+                if !st.emitted_init {
+                    st.emitted_init = true;
+                    let snapshot = ReactionsFeedSnapshot {
+                        state: st.state,
+                        chat_id: st.handle.chat_id().to_string(),
+                        reactions: sorted_reactions(&st.reactions),
+                        error: st.error.clone(),
+                    };
+                    st.last_emitted = Some(snapshot.clone());
+                    if st.ws_connected {
+                        st.handle.chat2_request_reactions(if st.synced {
+                            st.reconciled_seq
+                        } else {
+                            0
+                        });
+                    }
+                    let val = serde_json::to_value(&snapshot).ok()?;
+                    return Some((val, st));
+                }
+
+                enum Wake {
+                    Ws(Result<ChatEvent, tokio::sync::broadcast::error::RecvError>),
+                    Attached(tokio::sync::broadcast::Receiver<ChatEvent>),
+                    Local(
+                        Result<
+                            (String, MessageReaction),
+                            tokio::sync::broadcast::error::RecvError,
+                        >,
+                    ),
+                }
+
+                let wake = match st.ws_events.as_mut() {
+                    Some(rx) => tokio::select! {
+                        ev = rx.recv() => Wake::Ws(ev),
+                        ev = st.local_updates.recv() => Wake::Local(ev),
+                    },
+                    None => tokio::select! {
+                        rx = st.handle.wait_chat2_events() => Wake::Attached(rx),
+                        ev = st.local_updates.recv() => Wake::Local(ev),
+                    },
+                };
+
+                match wake {
+                    Wake::Attached(rx) => {
+                        st.ws_events = Some(rx);
+                        if st.synced {
+                            let seed: Vec<_> = st.reactions.values().cloned().collect();
+                            st.handle
+                                .chat2_merge_reconciled_reactions(st.reconciled_seq, seed);
+                        }
+                        let (conn_state, conn_err) = st.handle.chat2_connection_state();
+                        if conn_state == SubscriptionState::Ready {
+                            st.ws_connected = true;
+                            st.handle.chat2_request_reactions(if st.synced {
+                                st.reconciled_seq
+                            } else {
+                                0
+                            });
+                        } else if conn_state == SubscriptionState::Failed {
+                            st.state = SubscriptionState::Failed;
+                            st.error = conn_err;
+                            st.synced = false;
+                        }
+                        let (ch, client_reactions) = st.handle.chat2_reactions_snapshot();
+                        st.head_seq = st.head_seq.max(ch);
+                        st.reconciled_seq =
+                            st.reconciled_seq.max(st.handle.chat2_reactions_reconciled_seq());
+                        for r in client_reactions {
+                            st.head_seq = st.head_seq.max(r.watermark());
+                            merge_reaction_into(&mut st.reactions, r);
+                        }
+                    }
+                    Wake::Ws(Ok(ChatEvent::ReactionEvent { reaction, .. })) => {
+                        let wm = reaction.watermark();
+                        st.head_seq = st.head_seq.max(wm);
+                        merge_reaction_into(&mut st.reactions, reaction);
+                        if st.synced {
+                            st.reconciled_seq = st.reconciled_seq.max(wm);
+                            st.state = SubscriptionState::Ready;
+                            st.error = None;
+                        }
+                    }
+                    Wake::Ws(Ok(ChatEvent::ReactionsSync { head_seq, reactions })) => {
+                        st.head_seq = st.head_seq.max(head_seq);
+                        st.reconciled_seq = st.reconciled_seq.max(head_seq);
+                        for r in reactions {
+                            let wm = r.watermark();
+                            st.head_seq = st.head_seq.max(wm);
+                            st.reconciled_seq = st.reconciled_seq.max(wm);
+                            merge_reaction_into(&mut st.reactions, r);
+                        }
+                        st.synced = true;
+                        st.state = SubscriptionState::Ready;
+                        st.error = None;
+                    }
+                    Wake::Ws(Ok(ChatEvent::ReactionsCached { head_seq, reactions })) => {
+                        st.head_seq = st.head_seq.max(head_seq);
+                        for r in reactions {
+                            st.head_seq = st.head_seq.max(r.watermark());
+                            merge_reaction_into(&mut st.reactions, r);
+                        }
+                    }
+                    Wake::Ws(Ok(ChatEvent::Connected)) => {
+                        st.ws_connected = true;
+                        st.handle.chat2_request_reactions(if st.synced {
+                            st.reconciled_seq
+                        } else {
+                            0
+                        });
+                        continue;
+                    }
+                    Wake::Ws(Ok(ChatEvent::Disconnected)) => {
+                        if st.ws_connected {
+                            st.state = SubscriptionState::Disconnected;
+                            st.error = st
+                                .handle
+                                .chat2_connection_state()
+                                .1
+                                .or_else(|| Some("disconnected".into()));
+                        } else {
+                            continue;
+                        }
+                    }
+                    Wake::Ws(Ok(ChatEvent::StateChanged { state, error })) => match state {
+                        SubscriptionState::Failed => {
+                            st.state = SubscriptionState::Failed;
+                            st.error = error;
+                            st.synced = false;
+                        }
+                        SubscriptionState::Disconnected if st.ws_connected => {
+                            st.state = SubscriptionState::Disconnected;
+                            st.error = error.or_else(|| Some("disconnected".into()));
+                        }
+                        _ => continue,
+                    },
+                    Wake::Ws(Ok(_)) => continue,
+                    Wake::Ws(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => {
+                        let (ch, client_reactions) = st.handle.chat2_reactions_snapshot();
+                        st.head_seq = st.head_seq.max(ch);
+                        st.reconciled_seq =
+                            st.reconciled_seq.max(st.handle.chat2_reactions_reconciled_seq());
+                        for r in client_reactions {
+                            st.head_seq = st.head_seq.max(r.watermark());
+                            merge_reaction_into(&mut st.reactions, r);
+                        }
+                        if st.ws_connected {
+                            st.handle.chat2_request_reactions(if st.synced {
+                                st.reconciled_seq
+                            } else {
+                                0
+                            });
+                        }
+                    }
+                    Wake::Ws(Err(tokio::sync::broadcast::error::RecvError::Closed)) => {
+                        st.ws_events = None;
+                        continue;
+                    }
+                    Wake::Local(Ok((chat_id, reaction))) => {
+                        if chat_id != st.handle.chat_id() {
+                            continue;
+                        }
+                        st.head_seq = st.head_seq.max(reaction.watermark());
+                        merge_reaction_into(&mut st.reactions, reaction);
+                    }
+                    Wake::Local(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => {
+                        continue;
+                    }
+                    Wake::Local(Err(tokio::sync::broadcast::error::RecvError::Closed)) => {
+                        return None;
+                    }
+                }
+
+                let snapshot = ReactionsFeedSnapshot {
+                    state: st.state,
+                    chat_id: st.handle.chat_id().to_string(),
+                    reactions: sorted_reactions(&st.reactions),
                     error: st.error.clone(),
                 };
                 if st.last_emitted.as_ref() != Some(&snapshot) {
@@ -7534,6 +7825,143 @@ impl RpcService for EngineRpc {
                     self.org_sync.watch_shares_feed(),
                 )))
             }
+            methods::WATCH_ORG_INBOX => {
+                if matches!(zeron_rpc::caller(), zeron_rpc::Caller::Peer { .. }) {
+                    return Err(RpcError::PermissionDenied(
+                        "WatchOrgInbox is not permitted for peers".into(),
+                    ));
+                }
+                Ok(RpcReply::Stream(watch_stream(
+                    self.org_sync.watch_inbox_feed(),
+                )))
+            }
+            methods::LIST_ORG_NOTIFICATIONS => {
+                if matches!(zeron_rpc::caller(), zeron_rpc::Caller::Peer { .. }) {
+                    return Err(RpcError::PermissionDenied(
+                        "ListOrgNotifications is not permitted for peers".into(),
+                    ));
+                }
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Params {
+                    #[serde(default)]
+                    limit: Option<u32>,
+                    #[serde(default)]
+                    before_created_at: Option<i64>,
+                    #[serde(default)]
+                    before_id: Option<String>,
+                    #[serde(default)]
+                    unread_only: bool,
+                    #[serde(default)]
+                    kind: Option<String>,
+                }
+                let p: Params = parse_params(params)?;
+                let page = self
+                    .org_sync
+                    .list_notifications(
+                        p.limit.unwrap_or(50),
+                        p.before_created_at,
+                        p.before_id.as_deref(),
+                        p.unread_only,
+                        p.kind.as_deref(),
+                    )
+                    .await
+                    .map_err(engine_rpc_error)?;
+                RpcReply::value(&page)
+            }
+            methods::MARK_ORG_NOTIFICATION_READ => {
+                if matches!(zeron_rpc::caller(), zeron_rpc::Caller::Peer { .. }) {
+                    return Err(RpcError::PermissionDenied(
+                        "MarkOrgNotificationRead is not permitted for peers".into(),
+                    ));
+                }
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Params {
+                    id: String,
+                }
+                let p: Params = parse_params(params)?;
+                let res = self
+                    .org_sync
+                    .mark_notification_read(&p.id)
+                    .await
+                    .map_err(engine_rpc_error)?;
+                RpcReply::value(&res)
+            }
+            methods::MARK_ALL_ORG_NOTIFICATIONS_READ => {
+                if matches!(zeron_rpc::caller(), zeron_rpc::Caller::Peer { .. }) {
+                    return Err(RpcError::PermissionDenied(
+                        "MarkAllOrgNotificationsRead is not permitted for peers".into(),
+                    ));
+                }
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Params {
+                    #[serde(default)]
+                    chat_id: Option<String>,
+                    #[serde(default)]
+                    kind: Option<String>,
+                    #[serde(default)]
+                    up_to_created_at: Option<i64>,
+                }
+                let p: Params = parse_params(params)?;
+                let res = self
+                    .org_sync
+                    .mark_all_notifications_read(
+                        p.chat_id.as_deref(),
+                        p.kind.as_deref(),
+                        p.up_to_created_at,
+                    )
+                    .await
+                    .map_err(engine_rpc_error)?;
+                RpcReply::value(&res)
+            }
+            methods::LIST_CHAT_VISITS => {
+                if matches!(zeron_rpc::caller(), zeron_rpc::Caller::Peer { .. }) {
+                    return Err(RpcError::PermissionDenied(
+                        "ListChatVisits is not permitted for peers".into(),
+                    ));
+                }
+                let visits = self
+                    .org_sync
+                    .list_chat_visits()
+                    .await
+                    .map_err(engine_rpc_error)?;
+                RpcReply::value(&serde_json::json!({ "visits": visits }))
+            }
+            methods::RECORD_CHAT_VISIT => {
+                if matches!(zeron_rpc::caller(), zeron_rpc::Caller::Peer { .. }) {
+                    return Err(RpcError::PermissionDenied(
+                        "RecordChatVisit is not permitted for peers".into(),
+                    ));
+                }
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Params {
+                    chat_id: String,
+                    #[serde(default)]
+                    visited_at: Option<i64>,
+                    #[serde(default)]
+                    last_message_id: Option<String>,
+                    #[serde(default)]
+                    last_comment_seq: u64,
+                    #[serde(default)]
+                    last_reaction_seq: u64,
+                }
+                let p: Params = parse_params(params)?;
+                let visit = self
+                    .org_sync
+                    .record_chat_visit(
+                        &p.chat_id,
+                        p.visited_at,
+                        p.last_message_id.as_deref(),
+                        p.last_comment_seq,
+                        p.last_reaction_seq,
+                    )
+                    .await
+                    .map_err(engine_rpc_error)?;
+                RpcReply::value(&serde_json::json!({ "visit": visit }))
+            }
             methods::GET_ORG_POLICIES => {
                 if matches!(zeron_rpc::caller(), zeron_rpc::Caller::Peer { .. }) {
                     return Err(RpcError::PermissionDenied(
@@ -7795,6 +8223,12 @@ impl RpcService for EngineRpc {
                     reply_to_message_id: Option<String>,
                     #[serde(default)]
                     mentions: Vec<String>,
+                    #[serde(default)]
+                    anchor: Option<zeron_proto::CommentAnchor>,
+                    #[serde(default)]
+                    request_review: bool,
+                    #[serde(default)]
+                    reviewers: Option<Vec<String>>,
                 }
                 let p: Params = parse_params(params)?;
                 let comment = self
@@ -7804,12 +8238,36 @@ impl RpcService for EngineRpc {
                         &p.body,
                         p.reply_to_message_id.as_deref(),
                         &p.mentions,
+                        p.anchor.as_ref(),
+                        p.request_review,
+                        p.reviewers.as_deref(),
                     )
                     .await
                     .map_err(engine_rpc_error)?;
                 self.doc_host
                     .merge_comment_if_open(&p.chat_id, comment.clone());
                 RpcReply::value(&serde_json::json!({ "comment": comment }))
+            }
+            methods::REQUEST_CHAT_COMMENT_REVIEW => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Params {
+                    chat_id: String,
+                    comment_id: String,
+                    #[serde(default)]
+                    reviewers: Option<Vec<String>>,
+                }
+                let p: Params = parse_params(params)?;
+                let res = self
+                    .org_sync
+                    .request_comment_review(
+                        &p.chat_id,
+                        &p.comment_id,
+                        p.reviewers.as_deref(),
+                    )
+                    .await
+                    .map_err(engine_rpc_error)?;
+                RpcReply::value(&res)
             }
             methods::EDIT_CHAT_COMMENT => {
                 #[derive(Deserialize)]
@@ -7823,6 +8281,63 @@ impl RpcService for EngineRpc {
                 let comment = self
                     .org_sync
                     .edit_comment(&p.chat_id, &p.comment_id, &p.body)
+                    .await
+                    .map_err(engine_rpc_error)?;
+                self.doc_host
+                    .merge_comment_if_open(&p.chat_id, comment.clone());
+                RpcReply::value(&serde_json::json!({ "comment": comment }))
+            }
+            methods::RESOLVE_CHAT_COMMENT => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Params {
+                    chat_id: String,
+                    comment_id: String,
+                    resolved: bool,
+                }
+                let p: Params = parse_params(params)?;
+                let comment = self
+                    .org_sync
+                    .resolve_comment(&p.chat_id, &p.comment_id, p.resolved)
+                    .await
+                    .map_err(engine_rpc_error)?;
+                self.doc_host
+                    .merge_comment_if_open(&p.chat_id, comment.clone());
+                RpcReply::value(&serde_json::json!({ "comment": comment }))
+            }
+            methods::LINK_CHAT_COMMENT_REVIEW => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Params {
+                    chat_id: String,
+                    comment_id: String,
+                    #[serde(default)]
+                    request_message_id: Option<String>,
+                    #[serde(default)]
+                    result_message_id: Option<String>,
+                    #[serde(default)]
+                    expected_request_message_id: Option<String>,
+                    #[serde(default)]
+                    previous_request_message_id: Option<String>,
+                }
+                let p: Params = parse_params(params)?;
+                let prev_req = p.previous_request_message_id.as_deref().map(|s| {
+                    if s.is_empty() {
+                        None
+                    } else {
+                        Some(s)
+                    }
+                });
+                let comment = self
+                    .org_sync
+                    .link_comment_review(
+                        &p.chat_id,
+                        &p.comment_id,
+                        p.request_message_id.as_deref(),
+                        p.result_message_id.as_deref(),
+                        p.expected_request_message_id.as_deref(),
+                        prev_req,
+                    )
                     .await
                     .map_err(engine_rpc_error)?;
                 self.doc_host
@@ -7845,6 +8360,85 @@ impl RpcService for EngineRpc {
                 self.doc_host
                     .merge_comment_if_open(&p.chat_id, comment.clone());
                 RpcReply::value(&serde_json::json!({ "comment": comment }))
+            }
+            methods::WATCH_CHAT_REACTIONS => {
+                let p: ChatParams = parse_params(params)?;
+                let handle = self.doc_host.open(&p.chat_id).map_err(engine_rpc_error)?;
+                let org_sync = self.org_sync.clone();
+                let (initial_head, initial_reactions, initial_state, initial_error, initial_synced) =
+                    if !org_sync.has_edge() {
+                        (
+                            0,
+                            Vec::new(),
+                            zeron_proto::SubscriptionState::Ready,
+                            None,
+                            true,
+                        )
+                    } else {
+                        match org_sync.fetch_reactions(&p.chat_id, 0).await {
+                            Ok((head_seq, reactions)) => {
+                                handle.chat2_merge_reconciled_reactions(head_seq, reactions.clone());
+                                (
+                                    head_seq,
+                                    reactions,
+                                    zeron_proto::SubscriptionState::Ready,
+                                    None,
+                                    true,
+                                )
+                            }
+                            Err(err) => {
+                                let (state, msg) = classify_comments_fetch_error(&err);
+                                (0, Vec::new(), state, Some(msg), false)
+                            }
+                        }
+                    };
+                Ok(RpcReply::Stream(chat_reactions_stream(
+                    handle,
+                    org_sync,
+                    initial_head,
+                    initial_reactions,
+                    initial_state,
+                    initial_error,
+                    initial_synced,
+                )))
+            }
+            methods::ADD_CHAT_REACTION => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Params {
+                    chat_id: String,
+                    message_id: String,
+                    emoji: String,
+                }
+                let p: Params = parse_params(params)?;
+                let reaction = self
+                    .org_sync
+                    .add_reaction(&p.chat_id, &p.message_id, &p.emoji)
+                    .await
+                    .map_err(engine_rpc_error)?;
+                if let Some(ref r) = reaction {
+                    self.doc_host.merge_reaction_if_open(&p.chat_id, r.clone());
+                }
+                RpcReply::value(&serde_json::json!({ "reaction": reaction }))
+            }
+            methods::REMOVE_CHAT_REACTION => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Params {
+                    chat_id: String,
+                    message_id: String,
+                    emoji: String,
+                }
+                let p: Params = parse_params(params)?;
+                let reaction = self
+                    .org_sync
+                    .remove_reaction(&p.chat_id, &p.message_id, &p.emoji)
+                    .await
+                    .map_err(engine_rpc_error)?;
+                if let Some(ref r) = reaction {
+                    self.doc_host.merge_reaction_if_open(&p.chat_id, r.clone());
+                }
+                RpcReply::value(&serde_json::json!({ "reaction": reaction }))
             }
             other => Err(RpcError::UnknownMethod(other.to_string())),
         }
@@ -9843,11 +10437,14 @@ mod cold_open_tests {
             Arc::new(std::sync::Mutex::new(Vec::new()));
         let comments_db: Arc<std::sync::Mutex<Vec<zeron_proto::SessionComment>>> =
             Arc::new(std::sync::Mutex::new(Vec::new()));
+        let reactions_db: Arc<std::sync::Mutex<Vec<zeron_proto::MessageReaction>>> =
+            Arc::new(std::sync::Mutex::new(Vec::new()));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
 
         let children_srv = recorded_children.clone();
         let comments_srv = comments_db.clone();
+        let reactions_srv = reactions_db.clone();
         let server = tokio::spawn(async move {
             loop {
                 let Ok((mut socket, _)) = listener.accept().await else {
@@ -9855,6 +10452,7 @@ mod cold_open_tests {
                 };
                 let children = children_srv.clone();
                 let comments = comments_srv.clone();
+                let reactions = reactions_srv.clone();
                 tokio::spawn(async move {
                     let mut raw = Vec::new();
                     let mut buf = [0u8; 4096];
@@ -9927,6 +10525,8 @@ mod cold_open_tests {
                             created_at: 1000,
                             edited_at: None,
                             deleted_at: None,
+                            anchor: serde_json::from_value(body["anchor"].clone()).ok(),
+                            ..Default::default()
                         };
                         list.push(c.clone());
                         ("200 OK", serde_json::json!({ "comment": c }))
@@ -9936,16 +10536,83 @@ mod cold_open_tests {
                         match (method.as_str(), found) {
                             ("PATCH", Some(_)) => {
                                 let item = list.iter_mut().find(|c| c.id == cid).unwrap();
-                                item.body = body["body"].as_str().unwrap_or("").into();
-                                item.edited_at = Some(2000);
+                                let next_rev = item.watermark() + 1;
+                                item.rev_seq = Some(next_rev);
+                                if let Some(text) = body.get("body").and_then(|v| v.as_str()) {
+                                    item.body = text.into();
+                                    item.edited_at = Some(2000);
+                                }
+                                if let Some(resolved) = body.get("resolved").and_then(|v| v.as_bool()) {
+                                    if resolved {
+                                        item.resolved_at = Some(2100);
+                                        item.resolved_by_user_id = Some("u1".into());
+                                    } else {
+                                        item.resolved_at = None;
+                                        item.resolved_by_user_id = None;
+                                    }
+                                }
+                                if let Some(review) = body.get("review").and_then(|v| v.as_object()) {
+                                    if let Some(req_id) = review.get("requestMessageId").and_then(|v| v.as_str()) {
+                                        item.reviewed_request_message_id = Some(req_id.into());
+                                        item.reviewed_by_user_id = Some("u1".into());
+                                        item.reviewed_at = Some(2200);
+                                    }
+                                    if let Some(res_id) = review.get("resultMessageId").and_then(|v| v.as_str()) {
+                                        item.reviewed_result_message_id = Some(res_id.into());
+                                    }
+                                }
                                 ("200 OK", serde_json::json!({ "comment": item.clone() }))
                             }
                             ("DELETE", Some(_)) => {
                                 let item = list.iter_mut().find(|c| c.id == cid).unwrap();
+                                item.rev_seq = Some(item.watermark() + 1);
                                 item.deleted_at = Some(3000);
                                 ("200 OK", serde_json::json!({ "comment": item.clone() }))
                             }
                             _ => ("404 Not Found", serde_json::json!({ "error": "not_found" })),
+                        }
+                    } else if path == "/chat2/parent-chat/reactions" && method == "GET" {
+                        let list = reactions.lock().unwrap().clone();
+                        let head = list.iter().map(|r| r.watermark()).max().unwrap_or(0);
+                        (
+                            "200 OK",
+                            serde_json::json!({ "reactions": list, "headSeq": head }),
+                        )
+                    } else if path == "/chat2/parent-chat/reactions" && method == "POST" {
+                        let mut list = reactions.lock().unwrap();
+                        let msg_id = body["messageId"].as_str().unwrap_or("").to_string();
+                        let emoji = body["emoji"].as_str().unwrap_or("").to_string();
+                        let next_rev = list.iter().map(|r| r.watermark()).max().unwrap_or(0) + 1;
+                        if let Some(existing) = list.iter_mut().find(|r| r.message_id == msg_id && r.user_id == "u1" && r.emoji == emoji) {
+                            existing.removed_at = None;
+                            existing.rev_seq = Some(next_rev);
+                            ("200 OK", serde_json::json!({ "ok": true, "reaction": existing.clone() }))
+                        } else {
+                            let seq = (list.len() as u64) + 1;
+                            let r = zeron_proto::MessageReaction {
+                                seq,
+                                rev_seq: Some(next_rev),
+                                chat_id: "parent-chat".into(),
+                                message_id: msg_id,
+                                user_id: "u1".into(),
+                                emoji,
+                                created_at: 4000,
+                                removed_at: None,
+                            };
+                            list.push(r.clone());
+                            ("200 OK", serde_json::json!({ "ok": true, "reaction": r }))
+                        }
+                    } else if path == "/chat2/parent-chat/reactions" && method == "DELETE" {
+                        let mut list = reactions.lock().unwrap();
+                        let msg_id = body["messageId"].as_str().unwrap_or("");
+                        let emoji = body["emoji"].as_str().unwrap_or("");
+                        let next_rev = list.iter().map(|r| r.watermark()).max().unwrap_or(0) + 1;
+                        if let Some(existing) = list.iter_mut().find(|r| r.message_id == msg_id && r.user_id == "u1" && r.emoji == emoji) {
+                            existing.removed_at = Some(4100);
+                            existing.rev_seq = Some(next_rev);
+                            ("200 OK", serde_json::json!({ "ok": true, "reaction": existing.clone() }))
+                        } else {
+                            ("200 OK", serde_json::json!({ "ok": true, "reaction": serde_json::Value::Null }))
                         }
                     } else {
                         ("404 Not Found", serde_json::json!({ "error": "not_found" }))
@@ -10038,7 +10705,19 @@ mod cold_open_tests {
         let posted = rpc
             .handle(
                 methods::POST_CHAT_COMMENT,
-                serde_json::json!({ "chatId": "parent-chat", "body": "hello world", "mentions": ["u2"] }),
+                serde_json::json!({
+                    "chatId": "parent-chat",
+                    "body": "hello world",
+                    "mentions": ["u2"],
+                    "anchor": {
+                        "kind": "code",
+                        "filePath": "src/lib.rs",
+                        "startLine": 10,
+                        "endLine": 14,
+                        "revision": "rev-1",
+                        "excerpt": "fn check()"
+                    }
+                }),
             )
             .await
             .unwrap();
@@ -10046,6 +10725,7 @@ mod cold_open_tests {
             panic!("expected value");
         };
         assert_eq!(posted_val["comment"]["id"], "c-1");
+        assert_eq!(posted_val["comment"]["anchor"]["kind"], "code");
         let stream_after_post = tokio::time::timeout(Duration::from_secs(2), comment_stream.next())
             .await
             .unwrap()
@@ -10054,6 +10734,51 @@ mod cold_open_tests {
             serde_json::from_value(stream_after_post).unwrap();
         assert_eq!(post_snap.state, zeron_proto::SubscriptionState::Ready);
         assert_eq!(post_snap.comments[0].body, "hello world");
+        assert!(matches!(
+            post_snap.comments[0].anchor,
+            Some(zeron_proto::CommentAnchor::Code { start_line: 10, .. })
+        ));
+
+        let linked = rpc
+            .handle(
+                methods::LINK_CHAT_COMMENT_REVIEW,
+                serde_json::json!({
+                    "chatId": "parent-chat",
+                    "commentId": "c-1",
+                    "requestMessageId": "m-req-1",
+                    "resultMessageId": "m-res-1"
+                }),
+            )
+            .await
+            .unwrap();
+        let RpcReply::Value(linked_val) = linked else {
+            panic!("expected value");
+        };
+        assert_eq!(linked_val["comment"]["reviewedRequestMessageId"], "m-req-1");
+        assert_eq!(linked_val["comment"]["reviewedResultMessageId"], "m-res-1");
+
+        let resolved = rpc
+            .handle(
+                methods::RESOLVE_CHAT_COMMENT,
+                serde_json::json!({ "chatId": "parent-chat", "commentId": "c-1", "resolved": true }),
+            )
+            .await
+            .unwrap();
+        let RpcReply::Value(resolved_val) = resolved else {
+            panic!("expected value");
+        };
+        assert_eq!(resolved_val["comment"]["resolvedByUserId"], "u1");
+        let reopened = rpc
+            .handle(
+                methods::RESOLVE_CHAT_COMMENT,
+                serde_json::json!({ "chatId": "parent-chat", "commentId": "c-1", "resolved": false }),
+            )
+            .await
+            .unwrap();
+        let RpcReply::Value(reopened_val) = reopened else {
+            panic!("expected value");
+        };
+        assert!(reopened_val["comment"].get("resolvedAt").is_none());
 
         let edited = rpc
             .handle(
@@ -10078,6 +10803,59 @@ mod cold_open_tests {
         };
         assert_eq!(deleted_val["comment"]["deletedAt"], 3000);
         drop(comment_stream);
+
+        // WatchChatReactions + Add/RemoveChatReaction
+        let RpcReply::Stream(mut reaction_stream) = rpc
+            .handle(
+                methods::WATCH_CHAT_REACTIONS,
+                serde_json::json!({ "chatId": "parent-chat" }),
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("expected WatchChatReactions stream");
+        };
+        let init_r: zeron_proto::ReactionsFeedSnapshot =
+            serde_json::from_value(reaction_stream.next().await.unwrap()).unwrap();
+        assert_eq!(init_r.state, zeron_proto::SubscriptionState::Ready);
+        assert!(init_r.reactions.is_empty());
+
+        let added_r = rpc
+            .handle(
+                methods::ADD_CHAT_REACTION,
+                serde_json::json!({ "chatId": "parent-chat", "messageId": "m-1", "emoji": "👍" }),
+            )
+            .await
+            .unwrap();
+        let RpcReply::Value(added_r_val) = added_r else {
+            panic!("expected value");
+        };
+        assert_eq!(added_r_val["reaction"]["emoji"], "👍");
+        let after_add_r: zeron_proto::ReactionsFeedSnapshot = serde_json::from_value(
+            tokio::time::timeout(Duration::from_secs(2), reaction_stream.next())
+                .await
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(after_add_r.reactions.len(), 1);
+        assert_eq!(after_add_r.reactions[0].removed_at, None);
+
+        rpc.handle(
+            methods::REMOVE_CHAT_REACTION,
+            serde_json::json!({ "chatId": "parent-chat", "messageId": "m-1", "emoji": "👍" }),
+        )
+        .await
+        .unwrap();
+        let after_rm_r: zeron_proto::ReactionsFeedSnapshot = serde_json::from_value(
+            tokio::time::timeout(Duration::from_secs(2), reaction_stream.next())
+                .await
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(after_rm_r.reactions[0].removed_at, Some(4100));
+        drop(reaction_stream);
 
         // SetChatPresence + WatchChatPresence
         rpc.handle(
@@ -11635,6 +12413,7 @@ mod m3_tests {
                                                 created_at: 100,
                                                 edited_at: None,
                                                 deleted_at: None,
+                                                ..Default::default()
                                             };
                                             sent_c1 = true;
                                             ws.send(WsMessage::Binary(wire::encode(
@@ -11661,6 +12440,7 @@ mod m3_tests {
                                                 created_at: 100,
                                                 edited_at: Some(200),
                                                 deleted_at: Some(300),
+                                                ..Default::default()
                                             };
                                             let c2 = zeron_proto::SessionComment {
                                                 seq: 4,
@@ -11674,6 +12454,7 @@ mod m3_tests {
                                                 created_at: 400,
                                                 edited_at: None,
                                                 deleted_at: None,
+                                                ..Default::default()
                                             };
                                             ws.send(WsMessage::Binary(wire::encode(
                                                 frame_type::COMMENTS_SYNC,
@@ -11702,6 +12483,7 @@ mod m3_tests {
                                         created_at: 100,
                                         edited_at: Some(200),
                                         deleted_at: None,
+                                        ..Default::default()
                                     };
                                     sent_edit = true;
                                     ws.send(WsMessage::Binary(wire::encode(
@@ -11796,6 +12578,7 @@ mod m3_tests {
                 created_at: 50,
                 edited_at: None,
                 deleted_at: None,
+                ..Default::default()
             }],
         );
         let RpcReply::Stream(mut forbidden_stream) = rpc

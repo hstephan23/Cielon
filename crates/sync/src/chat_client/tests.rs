@@ -4512,6 +4512,7 @@ async fn presence_and_comment_frames_update_snapshots_and_emit_events() {
         created_at: 100,
         edited_at: None,
         deleted_at: None,
+        ..Default::default()
     };
     let c2 = zeron_proto::SessionComment {
         seq: 2,
@@ -4525,6 +4526,7 @@ async fn presence_and_comment_frames_update_snapshots_and_emit_events() {
         created_at: 200,
         edited_at: None,
         deleted_at: None,
+        ..Default::default()
     };
     send(
         &end1,
@@ -4671,6 +4673,7 @@ async fn comment_watermark_tracks_rev_seq_for_edits_and_deletes_and_sorts_by_seq
         created_at: 200,
         edited_at: None,
         deleted_at: None,
+        ..Default::default()
     };
     let c1 = zeron_proto::SessionComment {
         seq: 1,
@@ -4684,6 +4687,7 @@ async fn comment_watermark_tracks_rev_seq_for_edits_and_deletes_and_sorts_by_seq
         created_at: 100,
         edited_at: None,
         deleted_at: None,
+        ..Default::default()
     };
     // Initial sync with out-of-order comments -> snapshot sorted by (seq, id), head = 2.
     send(
@@ -4718,6 +4722,7 @@ async fn comment_watermark_tracks_rev_seq_for_edits_and_deletes_and_sorts_by_seq
         created_at: 100,
         edited_at: Some(500),
         deleted_at: None,
+        ..Default::default()
     };
     send(
         &end1,
@@ -4749,6 +4754,7 @@ async fn comment_watermark_tracks_rev_seq_for_edits_and_deletes_and_sorts_by_seq
         created_at: 200,
         edited_at: None,
         deleted_at: Some(800),
+        ..Default::default()
     };
     send(
         &end1,
@@ -5097,6 +5103,7 @@ async fn delayed_snapshot_must_not_restore_an_older_team_note() {
         created_at: 200,
         edited_at: None,
         deleted_at: None,
+        ..Default::default()
     };
 
     // A newer deletion has arrived on the socket when an older HTTP response completes.
@@ -5166,6 +5173,7 @@ async fn delayed_comment_event_and_reconciled_cursor_preserve_monotonic_team_not
         created_at: 500,
         edited_at: None,
         deleted_at: None,
+        ..Default::default()
     };
     client.merge_comments(5, vec![optimistic.clone()]);
     assert!(!client.comments_reconciled());
@@ -5186,6 +5194,7 @@ async fn delayed_comment_event_and_reconciled_cursor_preserve_monotonic_team_not
         created_at: 200,
         edited_at: None,
         deleted_at: None,
+        ..Default::default()
     };
     send(
         &end1,
@@ -5249,6 +5258,87 @@ async fn delayed_comment_event_and_reconciled_cursor_preserve_monotonic_team_not
     let (_, snap) = client.comments_snapshot();
     assert_eq!(snap.iter().find(|c| c.id == "c5").unwrap().body, "newer");
     assert_eq!(snap.iter().find(|c| c.id == "c5").unwrap().rev_seq, Some(7));
+
+    client.shutdown().await;
+}
+
+#[tokio::test]
+async fn reactions_sync_and_live_events_merge_monotonically() {
+    let (p1, mut end1) = pipe_pair();
+    let (fetch, _) = fetcher(b"");
+    let sink = Arc::new(RecordingSink::default());
+
+    let join = tokio::spawn(ChatClient::connect_with_tuned(
+        connector(vec![p1]),
+        sink,
+        fetch,
+        "dev-1",
+        0,
+        ChatTuning::default(),
+    ));
+    serve_join(
+        &mut end1,
+        serde_json::json!({
+            "headSeq": 0,
+            "seqFloor": 0,
+            "checkpointSeq": 0,
+            "checkpointSize": 0
+        }),
+        &[],
+        Vec::new(),
+        false,
+    )
+    .await;
+    let client = join.await.unwrap().unwrap();
+    let mut events = client.events();
+
+    client.request_reactions(0).unwrap();
+    let req = expect_kind(&mut end1, frame_type::REACTIONS_SYNC).await;
+    assert_eq!(req.header["afterSeq"], 0);
+
+    let r1 = zeron_proto::MessageReaction {
+        seq: 1,
+        rev_seq: Some(1),
+        chat_id: "chat-1".into(),
+        message_id: "m1".into(),
+        user_id: "u1".into(),
+        emoji: "👍".into(),
+        created_at: 100,
+        removed_at: None,
+    };
+    send(
+        &end1,
+        frame_type::REACTIONS_SYNC,
+        serde_json::json!({ "headSeq": 1, "afterSeq": 0, "count": 1 }),
+        &serde_json::to_vec(&serde_json::json!({ "reactions": [r1.clone()], "headSeq": 1 }))
+            .unwrap(),
+    )
+    .await;
+    while !matches!(events.recv().await.unwrap(), ChatEvent::ReactionsSync { .. }) {}
+    assert!(client.reactions_reconciled());
+    assert_eq!(client.reactions_reconciled_seq(), 1);
+
+    let r1_removed = zeron_proto::MessageReaction {
+        rev_seq: Some(3),
+        removed_at: Some(300),
+        ..r1.clone()
+    };
+    send(
+        &end1,
+        frame_type::REACTION_EVENT,
+        serde_json::json!({ "op": "remove", "seq": 1, "revSeq": 3 }),
+        &serde_json::to_vec(&serde_json::json!({ "op": "remove", "reaction": r1_removed }))
+            .unwrap(),
+    )
+    .await;
+    while !matches!(events.recv().await.unwrap(), ChatEvent::ReactionEvent { .. }) {}
+
+    // Stale add snapshot cannot resurrect removed reaction.
+    client.merge_reactions(2, vec![r1]);
+    let (head, snap) = client.reactions_snapshot();
+    assert_eq!(head, 3);
+    assert_eq!(snap.len(), 1);
+    assert_eq!(snap[0].removed_at, Some(300));
 
     client.shutdown().await;
 }

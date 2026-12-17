@@ -2513,6 +2513,7 @@ mod setup_placeholder_tests {
             created_at: 100,
             edited_at: rev_seq.map(|_| 200),
             deleted_at,
+            ..Default::default()
         }
     }
 

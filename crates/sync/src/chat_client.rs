@@ -39,7 +39,7 @@ impl Default for ChatTuning {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum ChatEvent {
     Connected,
     CaughtUp { head_seq: u64 },
@@ -63,6 +63,18 @@ pub enum ChatEvent {
     CommentsCached {
         head_seq: u64,
         comments: Vec<zeron_proto::SessionComment>,
+    },
+    ReactionEvent {
+        op: String,
+        reaction: zeron_proto::MessageReaction,
+    },
+    ReactionsSync {
+        head_seq: u64,
+        reactions: Vec<zeron_proto::MessageReaction>,
+    },
+    ReactionsCached {
+        head_seq: u64,
+        reactions: Vec<zeron_proto::MessageReaction>,
     },
     DriverCommand(zeron_proto::CommandAuthor),
 }
@@ -320,6 +332,10 @@ struct Shared {
     comments_head_seq: u64,
     comments_reconciled_seq: u64,
     comments_reconciled: bool,
+    reactions: HashMap<(String, String, String), zeron_proto::MessageReaction>,
+    reactions_head_seq: u64,
+    reactions_reconciled_seq: u64,
+    reactions_reconciled: bool,
     command_authors: HashMap<String, zeron_proto::CommandAuthor>,
 }
 
@@ -1221,6 +1237,7 @@ impl ChatClient {
             body: body.into(),
             reply_to_message_id,
             mentions,
+            anchor: None,
         })
         .map_err(|err| SyncError::Protocol(err.to_string()))?;
         let frame = wire::encode(
@@ -1324,6 +1341,103 @@ impl ChatClient {
                 ChatEvent::CommentsCached {
                     head_seq: merged_head,
                     comments: accepted,
+                }
+            };
+            let _ = self.events.send(ev);
+        }
+    }
+
+    pub fn request_reactions(&self, after_seq: u64) -> Result<(), SyncError> {
+        let frame = wire::encode(
+            frame_type::REACTIONS_SYNC,
+            &wire::ReactionsSyncReqHeader { after_seq },
+            &[],
+        );
+        self.ctrl_out.try_send(frame).map_err(|err| match err {
+            mpsc::error::TrySendError::Full(_) => {
+                SyncError::Protocol("outbound reaction queue full".into())
+            }
+            mpsc::error::TrySendError::Closed(_) => SyncError::Closed,
+        })
+    }
+
+    pub fn reactions_snapshot(&self) -> (u64, Vec<zeron_proto::MessageReaction>) {
+        let shared = lock(&self.shared);
+        let mut reactions: Vec<_> = shared.reactions.values().cloned().collect();
+        reactions.sort_by(|a, b| {
+            a.seq
+                .cmp(&b.seq)
+                .then_with(|| a.message_id.cmp(&b.message_id))
+                .then_with(|| a.user_id.cmp(&b.user_id))
+                .then_with(|| a.emoji.cmp(&b.emoji))
+        });
+        (shared.reactions_head_seq, reactions)
+    }
+
+    pub fn reactions_reconciled_seq(&self) -> u64 {
+        lock(&self.shared).reactions_reconciled_seq
+    }
+
+    pub fn reactions_reconciled(&self) -> bool {
+        lock(&self.shared).reactions_reconciled
+    }
+
+    pub fn merge_reactions(&self, head_seq: u64, reactions: Vec<zeron_proto::MessageReaction>) {
+        self.merge_reactions_inner(head_seq, reactions, false);
+    }
+
+    pub fn merge_reconciled_reactions(
+        &self,
+        head_seq: u64,
+        reactions: Vec<zeron_proto::MessageReaction>,
+    ) {
+        self.merge_reactions_inner(head_seq, reactions, true);
+    }
+
+    fn merge_reactions_inner(
+        &self,
+        head_seq: u64,
+        reactions: Vec<zeron_proto::MessageReaction>,
+        reconciled: bool,
+    ) {
+        if reactions.is_empty() && head_seq == 0 && !reconciled {
+            return;
+        }
+        let mut accepted = Vec::new();
+        let mut shared = lock(&self.shared);
+        if head_seq > shared.reactions_head_seq {
+            shared.reactions_head_seq = head_seq;
+        }
+        if reconciled {
+            shared.reactions_reconciled = true;
+            shared.reactions_reconciled_seq = shared.reactions_reconciled_seq.max(head_seq);
+        }
+        for reaction in reactions {
+            let watermark = reaction.watermark();
+            shared.reactions_head_seq = shared.reactions_head_seq.max(watermark);
+            if reconciled {
+                shared.reactions_reconciled_seq = shared.reactions_reconciled_seq.max(watermark);
+            }
+            let key = reaction.key();
+            if let Some(merged) =
+                zeron_proto::merge_message_reaction(shared.reactions.get(&key), reaction)
+            {
+                shared.reactions.insert(key, merged.clone());
+                accepted.push(merged);
+            }
+        }
+        let merged_head = shared.reactions_head_seq;
+        drop(shared);
+        if !accepted.is_empty() {
+            let ev = if reconciled {
+                ChatEvent::ReactionsSync {
+                    head_seq: merged_head,
+                    reactions: accepted,
+                }
+            } else {
+                ChatEvent::ReactionsCached {
+                    head_seq: merged_head,
+                    reactions: accepted,
                 }
             };
             let _ = self.events.send(ev);
@@ -2969,6 +3083,62 @@ impl Actor {
                     let _ = self.events.send(ChatEvent::CommentsSync {
                         head_seq: batch_head,
                         comments: accepted,
+                    });
+                }
+            }
+            frame_type::REACTION_EVENT => {
+                if let Some(ev) = wire::parse_reaction_event(&frame) {
+                    let merged = {
+                        let mut shared = lock(&self.shared);
+                        shared.reactions_head_seq =
+                            shared.reactions_head_seq.max(ev.reaction.watermark());
+                        let key = ev.reaction.key();
+                        let merged = zeron_proto::merge_message_reaction(
+                            shared.reactions.get(&key),
+                            ev.reaction,
+                        );
+                        if let Some(ref reaction) = merged {
+                            shared.reactions.insert(key, reaction.clone());
+                        }
+                        merged
+                    };
+                    if let Some(reaction) = merged {
+                        let _ = self.events.send(ChatEvent::ReactionEvent {
+                            op: ev.op,
+                            reaction,
+                        });
+                    }
+                }
+            }
+            frame_type::REACTIONS_SYNC => {
+                if let Some(sync) = wire::parse_reactions_sync(&frame) {
+                    let mut batch_head = sync.head_seq;
+                    let mut accepted = Vec::new();
+                    {
+                        let mut shared = lock(&self.shared);
+                        shared.reactions_reconciled = true;
+                        shared.reactions_head_seq = shared.reactions_head_seq.max(sync.head_seq);
+                        shared.reactions_reconciled_seq =
+                            shared.reactions_reconciled_seq.max(sync.head_seq);
+                        for reaction in sync.reactions {
+                            let watermark = reaction.watermark();
+                            batch_head = batch_head.max(watermark);
+                            shared.reactions_head_seq = shared.reactions_head_seq.max(watermark);
+                            shared.reactions_reconciled_seq =
+                                shared.reactions_reconciled_seq.max(watermark);
+                            let key = reaction.key();
+                            if let Some(merged) = zeron_proto::merge_message_reaction(
+                                shared.reactions.get(&key),
+                                reaction,
+                            ) {
+                                shared.reactions.insert(key, merged.clone());
+                                accepted.push(merged);
+                            }
+                        }
+                    }
+                    let _ = self.events.send(ChatEvent::ReactionsSync {
+                        head_seq: batch_head,
+                        reactions: accepted,
                     });
                 }
             }

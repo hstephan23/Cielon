@@ -5,6 +5,8 @@ local locale = require("@ds/locale")
 local multiplayer = require("@account/multiplayer")
 local T = require("@ds/transcript")
 local Comments = require("@app/screens/chat/thread_comments")
+local CatchUp = require("@app/screens/chat/catch_up")
+local Reactions = require("@app/screens/chat/message_reactions")
 local store = require("@app/screens/chat/store")
 local route = require("@app/screens/shell/route")
 local lanes = require("@app/screens/chat/lanes")
@@ -99,6 +101,10 @@ local function Session(id: Id?): Node
 	end
 	ui.effect(function()
 		store.open(which())
+	end)
+	Comments.bind_review_results(which, store.messages)
+	CatchUp.bind_tracker(which, store.messages, function(): any
+		return store.session:get()
 	end)
 	ui.on_cleanup(function()
 		ui.after(0, function()
@@ -346,6 +352,42 @@ local function Session(id: Id?): Node
 							end
 						end,
 						on_attach = shared.attach_quote,
+						on_comment = function(target: T.CommentTarget)
+							Comments.select_target(which(), target, store.session:peek())
+						end,
+						on_comment_diff = function(target: T.DiffCommentTarget)
+							Comments.select_anchor(which(), {
+								kind = "diff",
+								file_path = target.file_path,
+								start_line = target.start_line,
+								end_line = target.end_line,
+								side = target.side,
+								hunk_header = target.hunk_header,
+								excerpt = target.excerpt,
+								revision = target.message_id,
+							}, nil, store.session:peek())
+						end,
+						can_comment = function(): boolean
+							return Comments.can_comment(which(), store.session:get())
+						end,
+						on_react = function(message_id: string)
+							Reactions.toggle_picker(which(), message_id, store.session:peek())
+						end,
+						can_react = function(): boolean
+							return Reactions.can_react(which(), store.session:get())
+						end,
+						reactions_bar = Reactions.bar(which, function(): any
+							return store.session:get()
+						end),
+						scroll_to = Comments.bind_jump(which, store.messages, function(): any
+							return store.session:get()
+						end),
+						comment_rect = function(comment_id: string): { y: number?, height: number? }?
+							return Comments.comment_rect(which(), comment_id)
+						end,
+						highlighted = function(): string?
+							return Comments.highlighted_message(which())
+						end,
 						pictures = pictures,
 						sent_pictures = sent_pictures,
 						on_open_subagent = function(sub: any)
