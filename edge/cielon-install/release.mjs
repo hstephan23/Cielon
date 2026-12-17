@@ -265,7 +265,8 @@ try {
     .replaceAll("__WORKOS_CLIENT_ID__", workosClientId)
     .replaceAll("__BUNDLE_ID__", bundleId)
     .replaceAll("__CALLBACK_PORT__", callbackPort);
-  assert(!/__[A-Z0-9_]+__/.test(renderedInstaller), "Unreplaced template token in install.rb");
+  const leftoverTokens = (renderedInstaller.match(/__[A-Z0-9_]+__/g) || []).filter((t) => t !== "__FILE__");
+  assert.equal(leftoverTokens.length, 0, `Unreplaced template token(s) in install.rb: ${leftoverTokens.join(", ")}`);
 
   writeFileSync(installerPath, renderedInstaller);
   writeFileSync(releaseJsonPath, JSON.stringify(manifest, null, 2) + "\n");
