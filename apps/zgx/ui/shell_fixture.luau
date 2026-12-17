@@ -387,6 +387,26 @@ chat_store.send = function(req: any): any
 		end,
 	}
 end
+chat_store.queue = function(id: string, action: any)
+	if type(action) == "table" and action.op == "remove" and type(action.item) == "string" then
+		local cur = table.clone(fixture_chats:peek() or {})
+		local entry = cur[id]
+		if type(entry) == "table" and type(entry.session) == "table" and type(entry.session.queue) == "table" then
+			local next_q = {}
+			for _, row in entry.session.queue do
+				if row.id ~= action.item then
+					table.insert(next_q, row)
+				end
+			end
+			local next_s = table.clone(entry.session)
+			next_s.queue = next_q
+			local next_e = table.clone(entry)
+			next_e.session = next_s
+			cur[id] = next_e
+			fixture_chats:set(cur)
+		end
+	end
+end
 store.catalog:set({
 	state = "ready",
 	harnesses = { { id = "claude-code", label = "Claude", mark = "claude" } },

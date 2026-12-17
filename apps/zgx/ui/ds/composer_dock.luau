@@ -23,6 +23,8 @@ export type Queued = {
 	editing: boolean?,
 	locked: string?,
 	waiting: string?,
+	review_required: boolean?,
+	proposal_id: string?,
 	age: string?,
 	removable: boolean?,
 	reconfigures: boolean?,
@@ -70,6 +72,7 @@ export type Props = {
 	can_steer: (boolean | () -> boolean)?,
 	turn_running: (() -> boolean)?,
 	on_queue_send: ((id: string) -> ())?,
+	on_queue_review: ((id: string, proposal_id: string) -> ())?,
 	on_queue_edit: ((id: string) -> ())?,
 	on_queue_remove: ((id: string) -> ())?,
 	on_queue_reorder: ((from: number, to: number) -> ())?,
@@ -731,9 +734,20 @@ local function queue_row(q: Queued, i: () -> number, last: () -> boolean, row: S
 		return now().editing == true
 	end
 	local function waits(): boolean
-		return now().waiting ~= nil
+		return now().waiting ~= nil or now().review_required == true
+	end
+	local function can_review(): boolean
+		local cur = now()
+		return cur.review_required == true and type(cur.proposal_id) == "string" and cur.proposal_id ~= "" and props.on_queue_review ~= nil
 	end
 	local function send()
+		local cur = now()
+		if cur.review_required == true then
+			if type(cur.proposal_id) == "string" and cur.proposal_id ~= "" and props.on_queue_review then
+				props.on_queue_review(q.id, cur.proposal_id)
+			end
+			return
+		end
 		if props.on_queue_send then
 			props.on_queue_send(q.id)
 		end
@@ -769,18 +783,28 @@ local function queue_row(q: Queued, i: () -> number, last: () -> boolean, row: S
 			end,
 		},
 	}
+	local function waiting_label(): string?
+		local cur = now()
+		if cur.review_required == true and type(cur.proposal_id) == "string" and cur.proposal_id ~= "" then
+			return locale.s("multiplayer.proposals.queue_needs_review")
+		end
+		return cur.waiting
+	end
 	local function side(): Node
 		local compact: IconButtonModule.Props = {
 			icon = function(): Icon.Name
+				if can_review() then
+					return "eye"
+				end
 				return if action() == "steer" then "arrow-right" else "arrow-up"
 			end,
 			label = function(): string
-				return now().waiting or words()
+				return waiting_label() or words()
 			end,
 			tooltip = hint(),
 			size = "sm",
 			disabled = function(): boolean
-				return locked() or waits()
+				return locked() or (waits() and not can_review())
 			end,
 			on_click = send,
 		}
@@ -789,16 +813,16 @@ local function queue_row(q: Queued, i: () -> number, last: () -> boolean, row: S
 			tone = "secondary",
 			h = 24,
 			label = function(): string
-				return now().waiting or words()
+				return waiting_label() or words()
 			end,
 			tooltip = hint(),
 			disabled = function(): boolean
-				return locked() or waits()
+				return locked() or (waits() and not can_review())
 			end,
 			on_click = send,
 			ui.text {
 				function(): string
-					return now().waiting or words()
+					return waiting_label() or words()
 				end,
 				text_size = "$font.size.xs",
 			},

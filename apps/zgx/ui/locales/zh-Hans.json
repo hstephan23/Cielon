@@ -4962,6 +4962,7 @@
       "error_stale_proposal": "此提议已在其他设备上更新。请查看最新状态后重试。",
       "error_stale_apply": "此提议已由另一个请求应用。",
       "error_declined": "此提议已被拒绝，请先重新打开后再接受或应用。",
+      "queue_needs_review": "提议需要重新审核",
       "error_request_conflict": "该请求 ID 已提交过另一份不同内容的提议。草稿已保留，请重新提交。",
       "error_too_large": "提议内容超出服务器大小限制。",
       "error_already_applied": "已应用的提议不能再修改。",

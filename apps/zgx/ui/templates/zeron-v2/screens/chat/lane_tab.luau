@@ -848,6 +848,12 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			return running:get()
 		end,
 		on_queue_send = asks.on_queue_send,
+		on_queue_review = function(_row: string, proposal_id: string)
+			local proposals_mod: any = boundary.load("@app/screens/chat/proposals")
+			if proposals_mod and proposals_mod.open_proposals_tab then
+				proposals_mod.open_proposals_tab(chat, proposal_id)
+			end
+		end,
 		on_queue_edit = edits.on_queue_edit,
 		on_queue_save = edits.on_queue_save,
 		on_queue_cancel = edits.on_queue_cancel,

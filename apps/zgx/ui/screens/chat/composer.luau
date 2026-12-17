@@ -588,9 +588,15 @@ local function Composer(): Node
 		local out: { any } = {}
 		local now = machine.now()
 		for _, q in queue:get() do
-			if q.at and now - q.at > CloudMachine.LONG_WAIT then
+			local needs_copy = (q.at and now - q.at > CloudMachine.LONG_WAIT) or q.review_required == true
+			if needs_copy then
 				local row = table.clone(q)
-				row.age = CloudMachine.age_words(now - q.at)
+				if q.at and now - q.at > CloudMachine.LONG_WAIT then
+					row.age = CloudMachine.age_words(now - q.at)
+				end
+				if q.review_required == true and q.proposal_id then
+					row.waiting = locale.s("multiplayer.proposals.queue_needs_review")
+				end
 				table.insert(out, row)
 			else
 				table.insert(out, q)
@@ -598,10 +604,13 @@ local function Composer(): Node
 		end
 		local reason = machine.hold_reason()
 		for _, h in Held.of(session_id:get()) do
+			local blocked_prop = h.refused == true and h.staged_review ~= nil and h.staged_review.proposal_id ~= nil
 			table.insert(out, {
 				id = Held.PREFIX .. h.id,
 				text = h.text,
-				waiting = if h.refused and not reason then nil else CloudMachine.held_label(reason),
+				review_required = if blocked_prop then true else nil,
+				proposal_id = if blocked_prop and h.staged_review then h.staged_review.proposal_id else nil,
+				waiting = if blocked_prop then locale.s("multiplayer.proposals.queue_needs_review") elseif h.refused and not reason then nil else CloudMachine.held_label(reason),
 			})
 		end
 		for _, row in CloudMachine.outbox_rows(outbox:get(), can_remove_held()) do
@@ -1475,6 +1484,13 @@ local function Composer(): Node
 					asks.on_queue_send(row)
 				elseif chat and not machine.hold_reason() then
 					release(chat, held)
+				end
+			end,
+			on_queue_review = function(_row: string, proposal_id: string)
+				local chat = session_id:peek()
+				local proposals_mod: any = require("@app/screens/shell/boundary").load("@app/screens/chat/proposals")
+				if proposals_mod and proposals_mod.open_proposals_tab then
+					proposals_mod.open_proposals_tab(chat, proposal_id)
 				end
 			end,
 			on_queue_edit = function(row: string)

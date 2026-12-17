@@ -4962,6 +4962,7 @@
       "error_stale_proposal": "This proposal was updated on another device. Review the latest state and try again.",
       "error_stale_apply": "This proposal was already applied by another request.",
       "error_declined": "This proposal was declined. Reopen it before accepting or applying.",
+      "queue_needs_review": "Proposal needs review",
       "error_request_conflict": "A different proposal was already posted with that request ID. Your draft was kept—try posting again.",
       "error_too_large": "Proposal payload exceeds the server size limit.",
       "error_already_applied": "Applied proposals can no longer be changed.",

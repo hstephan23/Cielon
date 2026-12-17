@@ -7532,6 +7532,21 @@ fn session_value(chats: &Chats, open: &Open, offline: bool) -> Value {
                 if held_elsewhere(chats.here.borrow().as_deref(), who) {
                     fields.push(("locked", Value::from("Being edited on another device")));
                 }
+            } else if gate["kind"].as_str() == Some("reviewRequired") {
+                fields.push(("review_required", Value::Bool(true)));
+                let proposal_id = q["proposalApply"]["proposalId"]
+                    .as_str()
+                    .or_else(|| {
+                        gate["previousLeaseId"]
+                            .as_str()
+                            .and_then(|s| s.strip_prefix("proposal:"))
+                    });
+                if let Some(pid) = proposal_id {
+                    fields.push(("proposal_id", Value::from(pid)));
+                    fields.push(("waiting", Value::from("Proposal needs review")));
+                } else {
+                    fields.push(("waiting", Value::from("Needs review")));
+                }
             }
             if !q["config"].is_null() && runs_otherwise(&config, &q["config"]) {
                 fields.push(("reconfigures", Value::Bool(true)));

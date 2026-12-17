@@ -1366,3 +1366,74 @@ test("multiplayer-fork-propose: cloud-held proposals wake cleanly, keep stale he
 		expect(held_for(app)[1].user_id).to_be("user_grace")
 	end
 end)
+
+test("multiplayer-fork-propose: blocked queued proposal is identifiable as needing review, opens Proposals without sending, and can be discarded", function()
+	local app = boot()
+	set_user(app, "user_grace", "Grace Hopper", "grace@acme.dev")
+	set_share_role(app, "sh_org_cloud_driver", "owner", false)
+	seed_chat(app, "sh_org_cloud_driver", {
+		id = "sh_org_cloud_driver",
+		state = "ready",
+		title = "Org auth refactor",
+		project = "atlas",
+		device = "cloud-org-1",
+		branch = "feat/multiplayer",
+		cloud = true,
+		shared = true,
+		role = "owner",
+		frozen = false,
+		owner_user_id = "user_grace",
+		host_kind = "org_cloud",
+		queue = {
+			{
+				id = "q_blocked_1",
+				text = "Apply declined proposal prop_blocked_1",
+				review_required = true,
+				proposal_id = "prop_blocked_1",
+				waiting = "Proposal needs review",
+			},
+		},
+	}, {
+		{ id = "m1", role = "assistant", model = "Claude", text = "Baseline", copy = "Baseline", at = "10:00 AM" },
+	})
+	set_proposals(app, "sh_org_cloud_driver", {
+		{
+			seq = 1,
+			rev_seq = 3,
+			id = "prop_blocked_1",
+			chat_id = "sh_org_cloud_driver",
+			author_user_id = "user_ada",
+			title = "Blocked queued proposal",
+			rationale = "Declined before dispatch",
+			base_message_id = "m1",
+			base_head_seq = 10,
+			changes = {
+				{ id = "c1", kind = "diff", file_path = "src/jwt.rs", diff_text = "+check();" },
+			},
+			status = "declined",
+			created_at = 1760000100000,
+			updated_at = 1760000200000,
+		},
+	}, 10)
+
+	open_chat(app, "sh_org_cloud_driver")
+	app:click('role:button "Open Queued"')
+	wait(app, 6)
+	-- Blocked queued proposal MUST be visibly identified in the queue dock.
+	expect(app:tree("#chat-composer")).to_contain("Proposal needs review")
+	expect(app:tree("#chat-composer")).to_contain("Apply declined proposal prop_blocked_1")
+
+	-- Clicking the Proposal needs review button opens Proposals for review and NEVER dispatches to agent!
+	app:click('#chat-composer >> role:button "Proposal needs review"')
+	wait(app, 6)
+	expect(#stub_sent(app)).to_be(0)
+	expect(app:has("#proposals-panel")).to_be(true)
+	expect(app:tree("#proposals-panel")).to_contain("Blocked queued proposal")
+
+	-- Clicking Remove (discard) removes the blocked proposal cleanly!
+	app:hover('role:listitem "1. Apply declined proposal prop_blocked_1"')
+	wait(app, 4)
+	app:click('#chat-composer >> role:button "Remove"')
+	wait(app, 6)
+	expect(string.find(app:tree("#chat-composer"), "Apply declined proposal prop_blocked_1", 1, true)).to_be(nil)
+end)

@@ -5085,10 +5085,21 @@ impl DocHost {
             )));
         }
         let handle = self.open(chat_id)?;
-        let _drain = handle.drain_lock.lock().await;
-        let removed = handle.doc.remove_queued(id)?;
-        if removed {
-            handle.publish_queue();
+        let (removed, was_head_gated) = {
+            let _drain = handle.drain_lock.lock().await;
+            let was_head_gated = handle
+                .doc
+                .read_queue()?
+                .first()
+                .is_some_and(|head| head.id == id && head.delivery_gate.is_some());
+            let removed = handle.doc.remove_queued(id)?;
+            if removed {
+                handle.publish_queue();
+            }
+            (removed, was_head_gated)
+        };
+        if removed && was_head_gated {
+            self.drain_queue(&handle).await;
         }
         Ok(removed)
     }
@@ -5464,7 +5475,7 @@ impl DocHost {
             .dispatch_queued(&handle, &item, QueueSend::Interrupt)
             .await
         {
-            if was_paused || (item.proposal_apply.is_some() && matches!(err, EngineError::PermissionDenied(_))) {
+            if was_paused {
                 handle.queue_paused.store(true, Ordering::Release);
             }
             self.reinsert_failed_queued(&handle, &item, &err);
@@ -5524,7 +5535,7 @@ impl DocHost {
         let was_paused = handle.queue_paused.swap(false, Ordering::AcqRel);
         handle.publish_queue();
         if let Err(err) = self.dispatch_queued(&handle, &item, QueueSend::Steer).await {
-            if was_paused || (item.proposal_apply.is_some() && matches!(err, EngineError::PermissionDenied(_))) {
+            if was_paused {
                 handle.queue_paused.store(true, Ordering::Release);
             }
             self.reinsert_failed_queued(&handle, &item, &err);
@@ -5616,8 +5627,10 @@ impl DocHost {
             handle.publish_queue();
             if let Err(err) = self.dispatch_queued(handle, &item, send).await {
                 tracing::warn!(chat = %handle.chat_id, error = %err, "queued send failed");
-                handle.queue_paused.store(true, Ordering::Release);
-                self.reinsert_failed_queued(handle, &item, &err);
+                let gated = self.reinsert_failed_queued(handle, &item, &err);
+                if !gated {
+                    handle.queue_paused.store(true, Ordering::Release);
+                }
                 return;
             }
         }
@@ -5628,7 +5641,7 @@ impl DocHost {
         handle: &Arc<ChatDocHandle>,
         item: &QueuedMessage,
         err: &EngineError,
-    ) {
+    ) -> bool {
         let mut to_insert = item.clone();
         if let Some(binding) = &item.proposal_apply
             && matches!(err, EngineError::PermissionDenied(_))
@@ -5642,10 +5655,11 @@ impl DocHost {
             let _ = handle.doc.insert_queued(0, &to_insert);
             handle.publish_queue();
             self.save_snapshot(handle);
-            return;
+            return true;
         }
         let _ = handle.doc.insert_queued(0, &to_insert);
         handle.publish_queue();
+        false
     }
 
     pub(crate) fn validate_queued_proposal_snapshot(
@@ -11313,8 +11327,10 @@ mod m3_co_driving_tests {
         assert_eq!(rows[0].id, q1);
         assert!(matches!(rows[0].delivery_gate, Some(QueueDeliveryGate::ReviewRequired { .. })));
         assert!(handle.doc().take_queued(&q1).unwrap().is_none(), "ReviewRequired gate must prevent taking unattended");
-        assert!(handle.doc().remove_queued(&q1).unwrap());
-        handle.queue_paused.store(false, Ordering::Release);
+        assert!(core.doc_host.send_queued_now(chat_id, &q1).await.is_err(), "send_queued_now must reject ReviewRequired item");
+        assert!(core.doc_host.steer_queued_now(chat_id, &q1).await.is_err(), "steer_queued_now must reject ReviewRequired item");
+        assert!(!handle.queue_paused.load(Ordering::Acquire), "item-level ReviewRequired gate must not poison queue_paused");
+        assert!(core.doc_host.remove_queued_message(chat_id, &q1).await.unwrap());
 
         // 2. Overtaken by another accepted proposal touching src/jwt.rs -> MUST NOT run!
         *payload_state.lock().unwrap() = Ok(serde_json::json!({
@@ -11352,8 +11368,7 @@ mod m3_co_driving_tests {
         let rows = handle.doc().read_queue().unwrap();
         assert_eq!(rows.len(), 1);
         assert!(matches!(rows[0].delivery_gate, Some(QueueDeliveryGate::ReviewRequired { .. })));
-        assert!(handle.doc().remove_queued(&q2).unwrap());
-        handle.queue_paused.store(false, Ordering::Release);
+        assert!(core.doc_host.remove_queued_message(chat_id, &q2).await.unwrap());
 
         // 3. Edge unavailable (503) -> host cannot validate, MUST fail closed with ReviewRequired!
         *payload_state.lock().unwrap() = Err(503);
@@ -11374,8 +11389,7 @@ mod m3_co_driving_tests {
         let rows = handle.doc().read_queue().unwrap();
         assert_eq!(rows.len(), 1);
         assert!(matches!(rows[0].delivery_gate, Some(QueueDeliveryGate::ReviewRequired { .. })));
-        assert!(handle.doc().remove_queued(&q3).unwrap());
-        handle.queue_paused.store(false, Ordering::Release);
+        assert!(core.doc_host.remove_queued_message(chat_id, &q3).await.unwrap());
 
         // 3b. Ordinary queued message (proposal_apply = None) still dispatches normally even when proposals endpoint is 503!
         let _q_plain = core
@@ -11440,6 +11454,205 @@ mod m3_co_driving_tests {
         .expect("valid queued proposal should dispatch cleanly");
         assert_eq!(prompts.lock().unwrap().len(), 1);
         assert!(prompts.lock().unwrap()[0].contains("Apply prop_1 clean"));
+
+        core.shutdown().await;
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn removing_blocked_proposal_preserves_independent_pauses_and_gates_while_unblocking_ordinary_messages() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let payload = serde_json::json!({
+            "proposals": [{
+                "seq": 1, "revSeq": 3, "id": "prop_1", "chatId": "chat-q-pause",
+                "authorUserId": "u-viewer", "title": "Fix JWT", "rationale": "r",
+                "baseHeadSeq": 10, "status": "declined", "createdAt": 1, "updatedAt": 2,
+                "changes": [{"id": "c1", "kind": "diff", "filePath": "src/jwt.rs", "diffText": "+ok"}]
+            }],
+            "headSeq": 3,
+            "currentRoomHeadSeq": 10
+        })
+        .to_string();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let body = payload.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let _ = stream.read(&mut buf).await;
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let root = tempfile::tempdir().unwrap();
+        let prompts = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let notify = Arc::new(tokio::sync::Notify::new());
+        let registry = Arc::new(HarnessRegistry::new());
+        registry.register(Arc::new(PromptCaptureHarness {
+            prompts: prompts.clone(),
+            notify: notify.clone(),
+        }));
+        let edge = crate::EdgeConfig::with_static_token(format!("http://{addr}"), "tok-1")
+            .with_device("host-dev")
+            .with_org(Some("org-1".into()));
+        let core = crate::EngineCore::assemble_with_identity(
+            root.path(),
+            registry,
+            HarnessId::Mock,
+            Some(edge),
+            "org-1",
+            "u-owner",
+        )
+        .unwrap();
+        let chat_id = "chat-q-pause";
+        core.workspace
+            .create_chat(
+                chat_id,
+                None,
+                Some(&core.device_id),
+                None,
+                Some(root.path().to_string_lossy().into_owned()),
+            )
+            .unwrap();
+        core.org_sync.seed_shares_for_test(vec![zeron_proto::ShareSummary {
+            chat_id: chat_id.into(),
+            root_chat_id: chat_id.into(),
+            org_id: "org-1".into(),
+            owner_user_id: "u-owner".into(),
+            host_device_id: core.device_id.clone(),
+            host_kind: zeron_proto::SessionHostKind::Local,
+            space_id: None,
+            repo_id: None,
+            github_repo: None,
+            branch: None,
+            title: "Proposal queue pause test".into(),
+            org_role: zeron_proto::OrgShareRole::None,
+            local_terminal_opt_in: false,
+            local_write_opt_in: false,
+            owner_only_approvals: true,
+            frozen: false,
+            acl_version: 1,
+            updated_at: 1,
+            role: zeron_proto::ShareRole::Owner,
+            members: vec![],
+        }]);
+        let handle = core.doc_host.open(chat_id).unwrap();
+        let binding = zeron_proto::QueuedProposalApply {
+            proposal_id: "prop_1".into(),
+            expected_rev_seq: 2,
+            reviewed_room_head_seq: Some(10),
+            reviewed_conflict_files: vec![],
+            reviewed_conflict_proposal_ids: vec![],
+            acknowledge_stale: false,
+        };
+
+        // Case A: Declined proposal followed by an ordinary item -> removing the blocked proposal unblocks the ordinary item!
+        let q_bad = core
+            .doc_host
+            .queue_message_with_config_and_proposal(
+                chat_id,
+                "Apply declined prop",
+                vec![],
+                true,
+                vec![],
+                None,
+                Some(binding.clone()),
+            )
+            .unwrap();
+        let _q_behind = core
+            .doc_host
+            .queue_message_with_config(chat_id, "Waiting ordinary message", vec![], true, vec![], None)
+            .unwrap();
+        core.doc_host.drain_queue(&handle).await;
+        assert!(prompts.lock().unwrap().is_empty(), "blocked proposal at head keeps later items held until resolved");
+        assert!(core.doc_host.remove_queued_message(chat_id, &q_bad).await.unwrap());
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                if !prompts.lock().unwrap().is_empty() {
+                    break;
+                }
+                notify.notified().await;
+            }
+        })
+        .await
+        .expect("removing blocked head proposal should let waiting ordinary message dispatch");
+        assert!(prompts.lock().unwrap()[0].contains("Waiting ordinary message"));
+        prompts.lock().unwrap().clear();
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while core.sessions.turn_in_flight(chat_id) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+
+        // Case B: Independent stop/recovery pause MUST stay paused when removing a blocked proposal!
+        let q_bad_2 = core
+            .doc_host
+            .queue_message_with_config_and_proposal(
+                chat_id,
+                "Apply declined prop 2",
+                vec![],
+                true,
+                vec![],
+                None,
+                Some(binding.clone()),
+            )
+            .unwrap();
+        let q_paused_ordinary = core
+            .doc_host
+            .queue_message_with_config(chat_id, "Must stay paused", vec![], true, vec![], None)
+            .unwrap();
+        core.doc_host.drain_queue(&handle).await;
+        assert!(prompts.lock().unwrap().is_empty());
+        handle.queue_paused.store(true, Ordering::Release);
+        assert!(core.doc_host.remove_queued_message(chat_id, &q_bad_2).await.unwrap());
+        assert!(handle.queue_paused.load(Ordering::Acquire), "remove_queued_message must never blanket-clear independent queue_paused");
+        core.doc_host.drain_queue(&handle).await;
+        assert!(prompts.lock().unwrap().is_empty(), "independently paused queue must not dispatch");
+        assert!(core.doc_host.remove_queued_message(chat_id, &q_paused_ordinary).await.unwrap());
+        handle.queue_paused.store(false, Ordering::Release);
+
+        // Case C: Removing a blocked proposal ahead of an Editing-gated item MUST still respect the Editing gate!
+        let q_bad_3 = core
+            .doc_host
+            .queue_message_with_config_and_proposal(
+                chat_id,
+                "Apply declined prop 3",
+                vec![],
+                true,
+                vec![],
+                None,
+                Some(binding),
+            )
+            .unwrap();
+        let q_editing = core
+            .doc_host
+            .queue_message_with_config(chat_id, "Being edited", vec![], true, vec![], None)
+            .unwrap();
+        let lease = core
+            .doc_host
+            .begin_queued_message_edit(chat_id, &q_editing, &core.device_id, "inst-1")
+            .await
+            .unwrap();
+        assert!(matches!(lease, BeginQueueEditOutcome::Acquired { .. }));
+        core.doc_host.drain_queue(&handle).await;
+        assert!(prompts.lock().unwrap().is_empty());
+        assert!(core.doc_host.remove_queued_message(chat_id, &q_bad_3).await.unwrap());
+        core.doc_host.drain_queue(&handle).await;
+        assert!(prompts.lock().unwrap().is_empty(), "Editing gate on next item must remain respected");
+        let remaining = handle.doc().read_queue().unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].id, q_editing);
+        assert!(matches!(remaining[0].delivery_gate, Some(QueueDeliveryGate::Editing { .. })));
 
         core.shutdown().await;
         server.abort();
