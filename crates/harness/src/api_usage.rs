@@ -1,6 +1,8 @@
-//! Standard USD list rates, checked 2026-12-16.
+//! Standard USD list rates, checked 2026-12-17.
 //! https://developers.openai.com/api/docs/pricing.md
 //! https://platform.claude.com/docs/en/about-claude/pricing
+//! https://ai.google.dev/gemini-api/docs/pricing
+//! https://cloud.google.com/vertex-ai/generative-ai/pricing
 //! Prefer the agent's model-specific cost when available (it can also account
 //! for cache lifetimes, speed and other provider-specific pricing).
 use zeron_proto::{AgentEvent, ApiUsage};
@@ -31,21 +33,41 @@ pub(crate) fn event(model: &str, usage: ApiUsage) -> Option<AgentEvent> {
     })
 }
 
+fn normalize_model_name(model: &str) -> String {
+    let owned = model.trim().to_ascii_lowercase();
+    let mut name = owned.rsplit('/').next().unwrap_or_default();
+    name = name.strip_suffix("[1m]").unwrap_or(name);
+    for suffix in [
+        "-xhigh", "-high", "-medium", "-low", "-minimal", "-none", "-max",
+    ] {
+        if let Some(stem) = name.strip_suffix(suffix) {
+            name = stem;
+            break;
+        }
+    }
+    name = name.strip_suffix("-cyber-permissive").unwrap_or(name);
+    name = name.strip_suffix("-preview").unwrap_or(name);
+    if let Some((stem, date)) = name.rsplit_once('-')
+        && date.len() == 8
+        && date.bytes().all(|b| b.is_ascii_digit())
+    {
+        name = stem;
+    }
+    name = name.strip_suffix("-preview").unwrap_or(name);
+    name.to_owned()
+}
+
 pub fn estimate(model: &str, mut usage: ApiUsage) -> ApiUsage {
     if usage.cost_nanos > 0 {
         return usage;
     }
-    let name = model.trim().to_ascii_lowercase();
-    let name = name.rsplit('/').next().unwrap_or_default();
-    let name = name.strip_suffix("[1m]").unwrap_or(name);
-    let name = match name.rsplit_once('-') {
-        Some((stem, date)) if date.len() == 8 && date.bytes().all(|b| b.is_ascii_digit()) => stem,
-        _ => name,
-    };
+    let name = normalize_model_name(model);
     let uncached = usage.cache_read == 0 && usage.cache_write == 0;
+    let prompt_tokens = usage.tokens().saturating_sub(usage.output);
     // Nanodollars per token = dollars per million × 1,000. Cache writes use
     // the short TTL rate when the agent exposes only a combined count.
-    let (mut input, mut read, mut output, long_context): (u64, u64, u64, bool) = match name {
+    let (mut input, mut read, mut output, long_context): (u64, u64, u64, bool) = match name.as_str()
+    {
         "gpt-6.3-astra" | "gpt-6.2-astra" => (8000, 400, 40000, true),
         "gpt-6-astra" => (10000, 1000, 50000, true),
         "gpt-6.2-sol" | "gpt-6.1-sol" => (2000, 100, 10000, true),
@@ -77,16 +99,31 @@ pub fn estimate(model: &str, mut usage: ApiUsage) -> ApiUsage {
         "claude-sonnet-5" => (2000, 200, 10000, false),
         "claude-sonnet-4-6" | "claude-sonnet-4-5" | "claude-sonnet-4" => (3000, 300, 15000, false),
         "claude-haiku-4-5" => (1000, 100, 5000, false),
-        "claude-haiku-5-5" if usage.tokens().saturating_sub(usage.output) > 100_000 => {
-            (500, 50, 2500, false)
-        }
+        "claude-haiku-5-5" if prompt_tokens > 100_000 => (500, 50, 2500, false),
         "claude-haiku-5-5" => (100, 10, 500, false),
+        // Gemini 4 (global paid tier, flat across 1M context; Argon routes to Carbon).
+        "gemini-4-carbon" | "gemini-4-argon" => (4000, 200, 20000, false),
+        "gemini-4-neon" => (3000, 150, 15000, false),
+        "gemini-4-hydrogen" => (1500, 75, 7500, false),
+        // Gemini 3.8 / 3.7 / 3.6 Flash (introductory rate through 2026-12-31;
+        // standard rate is $1.50 / $0.15 / $7.50 starting 2027-01-01).
+        "gemini-3.8-flash" | "gemini-3.7-flash" | "gemini-3.6-flash" => (750, 75, 3750, false),
+        "gemini-3.5-flash-lite" => (300, 30, 2500, false),
+        "gemini-3.1-pro" | "gemini-3-pro" | "gemini-pro-agent" if prompt_tokens > 200_000 => {
+            (4000, 400, 18000, false)
+        }
+        "gemini-3.1-pro" | "gemini-3-pro" | "gemini-pro-agent" => (2000, 200, 12000, false),
+        "gemini-3-flash" => (500, 50, 3000, false),
+        "gemini-2.5-pro" if prompt_tokens > 200_000 => (2500, 250, 15000, false),
+        "gemini-2.5-pro" => (1250, 125, 10000, false),
+        "gemini-2.5-flash" => (300, 30, 2500, false),
+        "gemini-2.5-flash-lite" => (100, 10, 400, false),
         _ => {
             usage.unpriced_tokens = usage.tokens();
             return usage;
         }
     };
-    if long_context && usage.tokens().saturating_sub(usage.output) > 272_000 {
+    if long_context && prompt_tokens > 272_000 {
         input *= 2;
         read *= 2;
         output = output * 3 / 2;
@@ -137,5 +174,79 @@ mod tests {
         assert_eq!(estimate("claude-haiku-5-5", usage).cost_nanos, 10_410_000);
         usage.cache_read += 1;
         assert_eq!(estimate("claude-haiku-5-5", usage).cost_nanos, 52_050_050);
+    }
+
+    #[test]
+    fn gemini_and_antigravity_models_price_with_effort_and_context_tiers() {
+        let neon = estimate(
+            "gemini-4-neon-xhigh",
+            ApiUsage {
+                input: 100_000,
+                cache_read: 50_000,
+                cache_write: 10_000,
+                output: 2_000,
+                ..Default::default()
+            },
+        );
+        assert_eq!(neon.unpriced_tokens, 0);
+        // 100k * 3000 + 50k * 150 + 10k * 3750 + 2k * 15000 = 375_000_000 ($0.375)
+        assert_eq!(neon.cost_nanos, 375_000_000);
+
+        let carbon = estimate(
+            "google/gemini-4-carbon-high",
+            ApiUsage {
+                input: 10_000,
+                output: 1_000,
+                ..Default::default()
+            },
+        );
+        assert_eq!(carbon.cost_nanos, 60_000_000);
+        assert_eq!(
+            estimate(
+                "gemini-4-argon-medium",
+                ApiUsage {
+                    input: 10_000,
+                    output: 1_000,
+                    ..Default::default()
+                },
+            )
+            .cost_nanos,
+            60_000_000
+        );
+
+        let hydrogen = estimate(
+            "gemini-4-hydrogen-low",
+            ApiUsage {
+                input: 10_000,
+                output: 1_000,
+                ..Default::default()
+            },
+        );
+        assert_eq!(hydrogen.cost_nanos, 22_500_000);
+
+        let flash = estimate(
+            "gemini-3.8-flash-high",
+            ApiUsage {
+                input: 100_000,
+                output: 10_000,
+                ..Default::default()
+            },
+        );
+        assert_eq!(flash.cost_nanos, 112_500_000);
+
+        let mut pro = ApiUsage {
+            input: 200_000,
+            output: 1_000,
+            ..Default::default()
+        };
+        assert_eq!(
+            estimate("gemini-3.1-pro-preview", pro).cost_nanos,
+            412_000_000
+        );
+        pro.input += 1;
+        assert_eq!(
+            estimate("gemini-pro-agent", pro).cost_nanos,
+            818_004_000
+        );
     }
 }
