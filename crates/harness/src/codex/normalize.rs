@@ -269,6 +269,15 @@ pub(super) struct UsageMeter {
 
 impl UsageMeter {
     pub fn report(&mut self, params: &Value, fallback: &str) -> Option<AgentEvent> {
+        self.report_with_tier(params, fallback, crate::api_usage::ServiceTier::Standard)
+    }
+
+    pub fn report_with_tier(
+        &mut self,
+        params: &Value,
+        fallback: &str,
+        tier: crate::api_usage::ServiceTier,
+    ) -> Option<AgentEvent> {
         let usage = field(params, &["tokenUsage", "token_usage"])?;
         let last = usage.get("last")?;
         let count = |keys: &[&str]| field(last, keys).and_then(Value::as_u64).unwrap_or(0);
@@ -292,8 +301,9 @@ impl UsageMeter {
         let cache_read = count(&["cachedInputTokens", "cached_input_tokens"]).min(input);
         let cache_write =
             count(&["cacheWriteInputTokens", "cache_write_input_tokens"]).min(input - cache_read);
-        crate::api_usage::event(
+        crate::api_usage::event_with_tier(
             self.model.as_deref().unwrap_or(fallback),
+            tier,
             zeron_proto::ApiUsage {
                 input: input - cache_read - cache_write,
                 cache_read,
@@ -1382,6 +1392,25 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn api_usage_applies_codex_service_tier_rates() {
+        let mut meter = UsageMeter::default();
+        let params = json!({"tokenUsage": {
+            "total":{"totalTokens": 250},
+            "last":{"inputTokens": 200, "cachedInputTokens": 150, "cacheWriteInputTokens": 20,
+                    "outputTokens": 50, "reasoningOutputTokens": 25}
+        }});
+        let Some(AgentEvent::ApiUsage { model, usage }) = meter.report_with_tier(
+            &params,
+            "gpt-6.3-astra",
+            crate::api_usage::ServiceTier::Fast,
+        ) else {
+            panic!("missing fast usage");
+        };
+        assert_eq!(model, "gpt-6.3-astra");
+        assert_eq!(usage.cost_nanos, 5_000_000);
     }
 
     #[test]

@@ -7,6 +7,26 @@
 //! for cache lifetimes, speed and other provider-specific pricing).
 use zeron_proto::{AgentEvent, ApiUsage};
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum ServiceTier {
+    #[default]
+    Standard,
+    Fast,
+    Ultrafast,
+    Flex,
+}
+
+impl ServiceTier {
+    pub fn parse(raw: Option<&str>) -> Self {
+        match raw.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
+            Some("fast" | "priority") => Self::Fast,
+            Some("ultrafast") => Self::Ultrafast,
+            Some("flex") => Self::Flex,
+            _ => Self::Standard,
+        }
+    }
+}
+
 pub(crate) fn nanos(usd: &serde_json::Value) -> u64 {
     usd.as_f64()
         .filter(|n| n.is_finite() && *n > 0.0)
@@ -27,9 +47,17 @@ pub(crate) fn delta(now: ApiUsage, prev: ApiUsage) -> ApiUsage {
 }
 
 pub(crate) fn event(model: &str, usage: ApiUsage) -> Option<AgentEvent> {
+    event_with_tier(model, ServiceTier::Standard, usage)
+}
+
+pub(crate) fn event_with_tier(
+    model: &str,
+    tier: ServiceTier,
+    usage: ApiUsage,
+) -> Option<AgentEvent> {
     (usage.tokens() > 0).then(|| AgentEvent::ApiUsage {
         model: model.trim().to_owned(),
-        usage: estimate(model, usage),
+        usage: estimate_with_tier(model, tier, usage),
     })
 }
 
@@ -57,7 +85,41 @@ fn normalize_model_name(model: &str) -> String {
     name.to_owned()
 }
 
-pub fn estimate(model: &str, mut usage: ApiUsage) -> ApiUsage {
+fn service_tier_multiplier(name: &str, tier: ServiceTier, prompt_tokens: u64) -> (u64, u64) {
+    match tier {
+        ServiceTier::Standard => (1, 1),
+        ServiceTier::Fast => match name {
+            "gpt-6.3-astra" | "gpt-6.2-astra" | "gpt-6-astra" | "gpt-6.2-sol" | "gpt-6.1-sol"
+            | "gpt-6-sol" | "gpt-6.1-terra" | "gpt-6-luna" | "gpt-5.6-sol" | "gpt-5.6-terra"
+            | "gpt-5.6-luna" | "gpt-5.4-mini" | "gpt-5.3-codex" | "gpt-5.2" | "gpt-5.1" => (2, 1),
+            "gpt-5.5" if prompt_tokens <= 272_000 => (5, 2),
+            "gpt-5.4" if prompt_tokens <= 272_000 => (2, 1),
+            "gpt-4.1" | "gpt-4.1-mini" => (7, 4),
+            "gpt-4o" => (17, 10),
+            "gpt-4o-mini" => (5, 3),
+            _ => (1, 1),
+        },
+        ServiceTier::Ultrafast => match name {
+            // Promotional 3x through 2027-02-28 (6x starting 2027-03-01).
+            "gpt-6.2-astra" | "gpt-6.2-sol" => (3, 1),
+            "gpt-6-astra" | "gpt-6.1-sol" => (6, 1),
+            _ => (1, 1),
+        },
+        ServiceTier::Flex => match name {
+            "gpt-6-astra" | "gpt-6.1-sol" | "gpt-6.1-terra" | "gpt-6-luna" | "gpt-6-sol"
+            | "gpt-5.6-sol" | "gpt-5.6-terra" | "gpt-5.6-luna" | "gpt-5.5" | "gpt-5.4"
+            | "gpt-5.4-pro" | "gpt-5.4-mini" | "gpt-5.4-nano" | "gpt-5.2" | "gpt-5.1" => (1, 2),
+            "gpt-5.5-pro" if prompt_tokens <= 272_000 => (1, 2),
+            _ => (1, 1),
+        },
+    }
+}
+
+pub fn estimate(model: &str, usage: ApiUsage) -> ApiUsage {
+    estimate_with_tier(model, ServiceTier::Standard, usage)
+}
+
+pub fn estimate_with_tier(model: &str, tier: ServiceTier, mut usage: ApiUsage) -> ApiUsage {
     if usage.cost_nanos > 0 {
         return usage;
     }
@@ -70,18 +132,21 @@ pub fn estimate(model: &str, mut usage: ApiUsage) -> ApiUsage {
     {
         "gpt-6.3-astra" | "gpt-6.2-astra" => (8000, 400, 40000, true),
         "gpt-6-astra" => (10000, 1000, 50000, true),
+        "gpt-6-cyber" => (20000, 2000, 100000, true),
         "gpt-6.2-sol" | "gpt-6.1-sol" => (2000, 100, 10000, true),
         "gpt-6-sol" => (2000, 200, 10000, true),
         "gpt-6.1-terra" => (1000, 50, 5000, true),
         "gpt-6-luna" => (100, 10, 500, true),
+        "gpt-5.6-cyber" => (12500, 1250, 75000, false),
         "gpt-5.6-sol" | "gpt-5.5" => (5000, 500, 30000, true),
+        "chat-latest" => (5000, 500, 30000, false),
         "gpt-5.6-terra" => (2000, 200, 12000, true),
         "gpt-5.6-luna" => (200, 20, 1200, true),
         "gpt-5.4" => (2500, 250, 15000, true),
         "gpt-5.5-pro" | "gpt-5.4-pro" if uncached => (30000, 0, 180000, true),
         "gpt-5.4-mini" => (750, 75, 4500, false),
         "gpt-5.4-nano" => (200, 20, 1250, false),
-        "gpt-5.2" => (1750, 175, 14000, false),
+        "gpt-5.3-codex" | "gpt-5.2" => (1750, 175, 14000, false),
         "gpt-5.2-pro" if uncached => (21000, 0, 168000, false),
         "gpt-5.1" => (1250, 125, 10000, false),
         "gpt-4.1" => (2000, 500, 8000, false),
@@ -127,6 +192,12 @@ pub fn estimate(model: &str, mut usage: ApiUsage) -> ApiUsage {
         input *= 2;
         read *= 2;
         output = output * 3 / 2;
+    }
+    let (num, den) = service_tier_multiplier(&name, tier, prompt_tokens);
+    if num != den {
+        input = input * num / den;
+        read = read * num / den;
+        output = output * num / den;
     }
     let write = input * 5 / 4;
     usage.cost_nanos = usage
@@ -248,5 +319,99 @@ mod tests {
             estimate("gemini-pro-agent", pro).cost_nanos,
             818_004_000
         );
+    }
+
+    #[test]
+    fn codex_models_and_service_tiers_price_per_openai_list_rates() {
+        let usage = ApiUsage {
+            input: 100_000,
+            cache_read: 50_000,
+            cache_write: 10_000,
+            output: 2_000,
+            ..Default::default()
+        };
+        // gpt-5.3-codex Standard: 100k*1750 + 50k*175 + 10k*2187 + 2k*14000 = 233_620_000
+        assert_eq!(
+            estimate("gpt-5.3-codex", usage).cost_nanos,
+            233_620_000
+        );
+        // gpt-5.3-codex Fast (2x): 100k*3500 + 50k*350 + 10k*4375 + 2k*28000 = 467_250_000
+        assert_eq!(
+            estimate_with_tier("gpt-5.3-codex", ServiceTier::Fast, usage).cost_nanos,
+            467_250_000
+        );
+        // chat-latest: 100k*5000 + 50k*500 + 10k*6250 + 2k*30000 = 647_500_000
+        assert_eq!(
+            estimate("chat-latest", usage).cost_nanos,
+            647_500_000
+        );
+        // gpt-6-cyber short & long context
+        let mut cyber = ApiUsage {
+            input: 272_000,
+            output: 1_000,
+            ..Default::default()
+        };
+        assert_eq!(estimate("gpt-6-cyber", cyber).cost_nanos, 5_540_000_000);
+        cyber.input += 1;
+        assert_eq!(estimate("gpt-6-cyber", cyber).cost_nanos, 11_030_040_000);
+        assert_eq!(
+            estimate(
+                "gpt-5.6-cyber",
+                ApiUsage {
+                    input: 10_000,
+                    output: 1_000,
+                    ..Default::default()
+                }
+            )
+            .cost_nanos,
+            200_000_000
+        );
+
+        // Service tiers on flagship GPT-6 / GPT-5.5 models
+        let base = ApiUsage {
+            input: 10_000,
+            cache_read: 10_000,
+            cache_write: 10_000,
+            output: 1_000,
+            ..Default::default()
+        };
+        // gpt-6.3-astra Standard: 10k*8000 + 10k*400 + 10k*10000 + 1k*40000 = 224_000_000
+        assert_eq!(estimate("gpt-6.3-astra", base).cost_nanos, 224_000_000);
+        // Fast (2x): 448_000_000
+        assert_eq!(
+            estimate_with_tier("gpt-6.3-astra", ServiceTier::Fast, base).cost_nanos,
+            448_000_000
+        );
+        // gpt-6.3-astra does not support Flex (stays Standard)
+        assert_eq!(
+            estimate_with_tier("gpt-6.3-astra", ServiceTier::Flex, base).cost_nanos,
+            224_000_000
+        );
+        // gpt-6.2-astra Ultrafast (3x promo): 672_000_000
+        assert_eq!(
+            estimate_with_tier("gpt-6.2-astra", ServiceTier::Ultrafast, base).cost_nanos,
+            672_000_000
+        );
+        // gpt-6-astra Ultrafast (6x): 10k*60000 + 10k*6000 + 10k*75000 + 1k*300000 = 1_710_000_000
+        assert_eq!(
+            estimate_with_tier("gpt-6-astra", ServiceTier::Ultrafast, base).cost_nanos,
+            1_710_000_000
+        );
+        // gpt-6-astra Flex (0.5x): 10k*5000 + 10k*500 + 10k*6250 + 1k*25000 = 142_500_000
+        assert_eq!(
+            estimate_with_tier("gpt-6-astra", ServiceTier::Flex, base).cost_nanos,
+            142_500_000
+        );
+        // gpt-5.5 Fast (2.5x short context): 10k*12500 + 10k*1250 + 10k*15625 + 1k*75000 = 368_750_000
+        assert_eq!(
+            estimate_with_tier("gpt-5.5", ServiceTier::Fast, base).cost_nanos,
+            368_750_000
+        );
+        assert_eq!(ServiceTier::parse(Some("priority")), ServiceTier::Fast);
+        assert_eq!(ServiceTier::parse(Some("fast")), ServiceTier::Fast);
+        assert_eq!(ServiceTier::parse(Some("ultrafast")), ServiceTier::Ultrafast);
+        assert_eq!(ServiceTier::parse(Some("flex")), ServiceTier::Flex);
+        assert_eq!(ServiceTier::parse(Some("default")), ServiceTier::Standard);
+        assert_eq!(ServiceTier::parse(None), ServiceTier::Standard);
     }
 }

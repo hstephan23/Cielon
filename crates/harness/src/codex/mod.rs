@@ -1327,6 +1327,7 @@ async fn start_turn(client: &RpcClient, params: Value) -> Result<String, Harness
 struct ThreadMode {
     model: String,
     effort: Option<String>,
+    service_tier: Option<String>,
     plan: bool,
 }
 
@@ -1644,6 +1645,7 @@ async fn run_session(session: Session) {
         let thread_mode = ThreadMode {
             model: thread["model"].as_str().unwrap_or_default().to_owned(),
             effort: thread["reasoningEffort"].as_str().map(str::to_owned),
+            service_tier: thread["serviceTier"].as_str().map(str::to_owned),
             plan: thread.pointer("/collaborationMode/mode") == Some(&json!("plan")),
         };
         Ok::<_, HarnessError>((thread_id, children, voice_context, restore_notice, thread_mode))
@@ -1782,6 +1784,8 @@ async fn run_session(session: Session) {
     let mut reasoning_streams: HashMap<String, ReasoningStream> = HashMap::new();
     let mut pending_usage: Option<AgentEvent> = None;
     let mut meter = normalize::UsageMeter::default();
+    let mut settings_model: Option<String> = None;
+    let mut active_service_tier = thread_mode.service_tier.clone();
     let mut held_error: Option<String> = None;
     let mut rate_limits: Option<Value> = None;
     let request_slots = Arc::new(tokio::sync::Semaphore::new(MAX_PENDING_SERVER_REQUESTS));
@@ -2012,13 +2016,36 @@ async fn run_session(session: Session) {
                             meter.model = params["toModel"].as_str().map(str::to_owned);
                         }
                     }
+                    "thread/settings/updated" => {
+                        if params["threadId"].as_str() == Some(&thread_id)
+                            && let Some(settings) = params.get("threadSettings")
+                        {
+                            if let Some(model) =
+                                settings["model"].as_str().filter(|m| !m.is_empty())
+                            {
+                                settings_model = Some(model.to_owned());
+                            }
+                            if let Some(tier) = settings.get("serviceTier") {
+                                active_service_tier = tier.as_str().map(str::to_owned);
+                            }
+                        }
+                    }
                     "thread/tokenUsage/updated" => {
                         if let Some(usage) = normalize::context_usage_event(&params)
                             && !send(&event_tx, usage).await { break 'main; }
                         let turn_id = params["turnId"].as_str().unwrap_or_default();
-                        let model = live.model.as_deref().unwrap_or(&thread_mode.model);
+                        let model = live
+                            .model
+                            .as_deref()
+                            .or(settings_model.as_deref())
+                            .unwrap_or(&thread_mode.model);
+                        let tier = crate::api_usage::ServiceTier::parse(
+                            service_tier(&live)
+                                .as_deref()
+                                .or(active_service_tier.as_deref()),
+                        );
                         if !done_current && router.settles(turn_id)
-                            && let Some(usage) = meter.report(&params, model)
+                            && let Some(usage) = meter.report_with_tier(&params, model, tier)
                             && !send(&event_tx, usage).await { break 'main; }
                         if let Some(usage) = usage_event(&params) {
                             pending_usage = Some(usage);
