@@ -1,6 +1,20 @@
 name: zgx build
 
 on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: The app's version, the workspace's or a beta of it.
+        type: string
+        required: true
+      platforms:
+        description: Which to build.
+        type: string
+        default: linux
+      windows-feed:
+        description: cielon-update.json's releases_url for Windows installs.
+        type: string
+        default: ""
   workflow_call:
     inputs:
       version:
