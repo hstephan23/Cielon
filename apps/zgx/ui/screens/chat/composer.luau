@@ -17,6 +17,7 @@ local prefs = require("@app/screens/settings/prefs")
 local store = require("@app/screens/chat/store")
 local lanes = require("@app/screens/chat/lanes")
 local route = require("@app/screens/shell/route")
+local keys = require("@app/screens/shell/keys")
 local art = require("@app/screens/shell/art")
 local shared = require("@app/screens/chat/shared")
 local sessions = require("@account/sessions")
@@ -1644,6 +1645,7 @@ local function Composer(): Node
 			on_dismiss_alert = machine.dismiss,
 			disabled = is_disabled,
 			focus = shared.focus,
+			focus_key = keys.key("shell.focus_composer"),
 			mentions = completions.lists,
 			on_mention = completions.on_mention,
 			mention_enabled = completions.enabled,
