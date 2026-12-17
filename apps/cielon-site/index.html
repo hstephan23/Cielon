@@ -1,0 +1,247 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Cielon · Build together. With any agent. From anywhere.</title>
+  <meta name="description" content="Bring your team, Claude Code, Codex and more into one open-source workspace. Share a live session, review suggestions and keep working from your phone.">
+  <meta name="theme-color" content="#080f2d">
+  <meta property="og:title" content="Cielon · Build together. With any agent. From anywhere.">
+  <meta property="og:description" content="One shared workspace for your team and your AI coding agents.">
+  <meta property="og:type" content="website">
+  <meta property="og:image" content="assets/social.jpg">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Cielon. Build together. With any agent. From anywhere.">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" href="assets/cielon.svg" type="image/svg+xml">
+  <link rel="preload" as="image" href="assets/sky.webp">
+  <link rel="stylesheet" href="site.css">
+  <script src="site.js" defer></script>
+</head>
+<body>
+  <svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="arrow" viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7"/></symbol>
+    <symbol id="external" viewBox="0 0 24 24"><path d="M5 19 19 5M6 5h13v13"/></symbol>
+    <symbol id="play" viewBox="0 0 24 24"><path fill="currentColor" d="M6 4.6c0-1.3 1.4-2 2.5-1.3l12 7.4c1 .6 1 2 0 2.6l-12 7.4c-1.1.7-2.5 0-2.5-1.3Z" stroke="none"/></symbol>
+    <symbol id="pause" viewBox="0 0 24 24"><path d="M8 5v14M16 5v14" stroke-width="4"/></symbol>
+    <symbol id="replay" viewBox="0 0 24 24"><path d="M3 4v6h6M3.5 10a9 9 0 1 1 1.6 8"/></symbol>
+    <symbol id="check" viewBox="0 0 24 24"><path d="m4 12 5 5 11-11"/></symbol>
+    <symbol id="down" viewBox="0 0 24 24"><path d="M12 3v15m-6-6 6 6 6-6"/></symbol>
+    <symbol id="plus" viewBox="0 0 24 24"><path d="M4 12h16M12 4v16"/></symbol>
+    <symbol id="members" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.25"/><path d="M2.5 19v-1c0-2.5 2.6-4.5 6.5-4.5s6.5 2 6.5 4.5v1M15 5a3 3 0 0 1 0 6m2 3c2.5.4 4.5 1.8 4.5 4.5"/></symbol>
+    <symbol id="desktop" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/></symbol>
+    <symbol id="phone" viewBox="0 0 24 24"><rect x="6" y="2" width="12" height="20" rx="3"/><path d="M11 19h2"/></symbol>
+    <symbol id="cloud" viewBox="0 0 24 24"><path d="M6 19h12a4.6 4.6 0 0 0 .3-9.2A6.6 6.6 0 0 0 5.4 9 5 5 0 0 0 6 19Z"/></symbol>
+    <symbol id="branch" viewBox="0 0 24 24"><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="6" r="2.5"/><path d="M6 3v12.5c0-6 12-1 12-7"/></symbol>
+  </svg>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="mast" id="top">
+    <div class="wrap bar">
+      <a href="#top" class="brand" aria-label="Cielon home"><img src="assets/cielon.svg" width="40" height="40" alt="">Cielon</a>
+      <button type="button" id="menu" aria-controls="navigation" aria-expanded="false" aria-label="Menu"><span></span><span></span></button>
+      <nav id="navigation" aria-label="Main">
+        <a href="#demo">Multiplayer</a>
+        <a href="#agents">Agents</a>
+        <a href="#devices">Devices</a>
+        <a href="#faq">FAQ</a>
+      </nav>
+      <div class="tools">
+        <a class="git" href="https://github.com/hstephan23/zeron" aria-label="Cielon source on GitHub"><img src="assets/marks/github.svg" width="21" height="21" alt=""></a>
+        <a class="button glass small" href="#get">Get Cielon <svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="hero" aria-labelledby="hero-title">
+      <div class="horizon" aria-hidden="true"><img fetchpriority="high" src="assets/sky.webp" width="1900" height="828" alt=""></div>
+      <div class="wrap hero-inner">
+        <div class="introduction">
+          <h1 id="hero-title"><span>Build together.</span> <span>With any agent.</span> <span>From anywhere.</span></h1>
+          <p>Cielon brings your team and your AI coding agents into one shared, open-source workspace.</p>
+          <div class="actions">
+            <a class="button primary" href="#get">Get Cielon <svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
+            <a class="button glass" id="watch" href="#walkthrough"><svg class="icon" aria-hidden="true"><use href="#play"/></svg>Watch demo</a>
+          </div>
+        </div>
+        <div class="constellation" aria-hidden="true">
+          <svg viewBox="0 0 640 600" class="orbit" fill="none">
+            <defs>
+              <linearGradient id="trail" x2="1" y2="1">
+                <stop stop-color="white" stop-opacity="0"/>
+                <stop offset=".43" stop-color="#ccd7ff" stop-opacity=".76"/>
+                <stop offset=".92" stop-color="white" stop-opacity=".05"/>
+              </linearGradient>
+            </defs>
+            <ellipse id="uptrack" cx="343" cy="303" rx="382" ry="138" pathLength="100" transform="rotate(-36 343 303)" stroke="url(#trail)"/>
+            <ellipse id="downtrack" cx="343" cy="303" rx="358" ry="142" pathLength="100" transform="rotate(29 343 303)" stroke="url(#trail)"/>
+            <use href="#uptrack" class="glint"/>
+            <use href="#downtrack" class="glint"/>
+            <g fill="white">
+              <circle cx="166" cy="121" r="2.5"/><circle cx="582" cy="491" r="2"/>
+              <circle cx="395" cy="91" r="2"/><circle cx="278" cy="505" r="2"/>
+            </g>
+          </svg>
+          <div class="satellite claude"><img width="64" height="64" src="assets/marks/claude.svg" alt=""></div>
+          <div class="satellite codex"><img width="64" height="64" src="assets/marks/openai.svg" alt=""></div>
+          <div class="satellite cursor"><img width="64" height="64" src="assets/marks/cursor.svg" alt=""></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="wrap chapter story" id="demo" aria-labelledby="demo-title">
+      <div class="story-text">
+        <h2 id="demo-title">One thread.<br>A whole team.</h2>
+        <p>Teammates can comment on a live session without prompting the agent. You choose which suggestions become instructions.</p>
+        <div class="steps" aria-label="Demo steps" role="group">
+          <button data-step="0" aria-pressed="true"><span aria-hidden="true">01</span><span>Start with Claude Code</span><span class="compact" aria-hidden="true">Start</span></button>
+          <button data-step="1" aria-pressed="false"><span aria-hidden="true">02</span><span>Invite a teammate</span><span class="compact" aria-hidden="true">Invite</span></button>
+          <button data-step="2" aria-pressed="false"><span aria-hidden="true">03</span><span>Ask Codex to review</span><span class="compact" aria-hidden="true">Review</span></button>
+          <button data-step="3" aria-pressed="false"><span aria-hidden="true">04</span><span>Check in from your phone</span><span class="compact" aria-hidden="true">Check in</span></button>
+        </div>
+      </div>
+      <div class="showcase" id="walkthrough" tabindex="-1">
+        <div class="window" role="group" aria-label="Example shared coding session">
+          <div class="titlebar">
+            <div class="traffic" aria-hidden="true"><i></i><i></i><i></i></div>
+            <strong>Checkout retries</strong>
+            <div class="people" role="group" aria-label="Session participants"><span class="avatar you" title="You">J</span><span class="avatar maya" title="Maya">M</span></div>
+          </div>
+          <div class="scene" data-scene="0" role="group" aria-label="Start with Claude Code" tabindex="-1">
+            <div class="bubble">Fix checkout when the network drops halfway through a payment.</div>
+            <h3><img src="assets/marks/claude.svg" alt="" width="22" height="22">Claude Code</h3>
+            <p>I’ll retry the request when the connection comes back.</p>
+            <div class="file"><div class="file-title"><svg class="icon" aria-hidden="true"><use href="#branch"/></svg>checkout.ts</div>
+              <pre><code><span>− await pay(order)</span>
+<ins>+ await retry(() =&gt; pay(order))</ins></code></pre>
+            </div>
+            <button class="next" data-next="1"><svg class="icon" aria-hidden="true"><use href="#members"/></svg>Invite Maya as Viewer</button>
+          </div>
+          <div class="scene" data-scene="1" role="group" aria-label="Invite a teammate" tabindex="-1">
+            <h3><img src="assets/marks/claude.svg" alt="" width="22" height="22">Claude Code</h3>
+            <p>I’ll retry the request when the connection comes back.</p>
+            <div class="comment">
+              <h3><span class="avatar maya">M</span>Maya <small>Viewer</small></h3>
+              <p>What if the first payment went through? A retry could charge the customer twice.</p>
+              <button class="next" data-next="2">Review in composer <svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></button>
+            </div>
+            <p class="hint">Only your team sees this comment.</p>
+          </div>
+          <div class="scene" data-scene="2" role="group" aria-label="Ask Codex to review" tabindex="-1">
+            <h3><span class="avatar maya">M</span>Maya <small>Viewer</small></h3>
+            <p>A retry could charge the customer twice.</p>
+            <div class="draft">
+              <p>Review Claude’s change. Reuse the same payment key across retries and test that the customer pays only once.</p>
+              <div class="compose-row">
+                <strong><img src="assets/marks/openai.svg" class="invert" width="18" height="18" alt="">Codex</strong>
+                <button class="next" data-next="3">Send in demo <svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></button>
+              </div>
+            </div>
+            <p class="hint">You decide which suggestions reach the agent.</p>
+          </div>
+          <div class="scene handset" data-scene="3" role="group" aria-label="Check in from your phone" tabindex="-1">
+            <h3 class="phone-title"><svg class="icon" aria-hidden="true"><use href="#phone"/></svg>Checkout retries</h3>
+            <div class="bubble">Did the retry charge the customer twice?</div>
+            <h3><img src="assets/marks/openai.svg" class="invert" alt="" width="20" height="20">Codex</h3>
+            <p>No. I simulated a lost response. Both attempts used the same payment key, so the customer paid once.</p>
+            <div class="result"><svg class="icon" aria-hidden="true"><use href="#check"/></svg>3 tests passed</div>
+          </div>
+        </div>
+        <div class="player">
+          <button id="playback" type="button" aria-label="Play demo"><svg class="icon" aria-hidden="true"><use href="#play"/></svg></button>
+          <span id="position" aria-live="polite" aria-atomic="true">Step 1 of 4</span>
+          <div class="progress" aria-hidden="true"><div></div></div>
+          <span>Interactive demo</span>
+        </div>
+      </div>
+    </section>
+
+    <section class="chapter agents" id="agents" aria-labelledby="agents-title">
+      <div class="wrap">
+        <h2 id="agents-title">Bring the agents you already use.</h2>
+        <p>Keep your accounts and settings. Switch agents mid-conversation and Cielon passes along the earlier messages.</p>
+        <ul class="agent-list">
+          <li><img alt="" src="assets/marks/claude.svg">Claude Code</li>
+          <li><img alt="" src="assets/marks/openai.svg" class="invert">Codex</li>
+          <li><img alt="" src="assets/marks/cursor.svg" class="invert">Cursor</li>
+          <li><img alt="" src="assets/marks/opencode.svg">OpenCode</li>
+          <li><img alt="" src="assets/marks/devin.svg" class="invert">Devin</li>
+          <li><img alt="" src="assets/marks/grok.svg" class="invert">Grok</li>
+          <li><img alt="" src="assets/marks/hermes.svg" class="invert">Hermes</li>
+          <li><img alt="" src="assets/marks/pi.svg">Pi</li>
+          <li><img alt="" src="assets/marks/antigravity.svg">Antigravity</li>
+          <li><img alt="" src="assets/marks/muse.svg">Muse Code</li>
+          <li><img alt="" src="assets/marks/omp.svg" class="invert">Oh My Pi</li>
+          <li><img alt="" src="assets/marks/fx.svg" class="invert">fx</li>
+        </ul>
+      </div>
+    </section>
+
+    <section class="wrap chapter devices" id="devices" aria-labelledby="devices-title">
+      <div class="device-art" aria-hidden="true">
+        <div class="ripples"><i></i><i></i><i></i><i></i></div>
+        <img class="app-icon" width="144" height="144" src="assets/app.webp" alt="">
+        <div class="node desktop"><svg class="icon"><use href="#desktop"/></svg></div>
+        <div class="node mobile"><svg class="icon"><use href="#phone"/></svg></div>
+        <div class="node cloud"><svg class="icon"><use href="#cloud"/></svg></div>
+      </div>
+      <div class="device-copy">
+        <h2 id="devices-title">Leave your desk.<br>Keep the thread.</h2>
+        <p>Choose where the work runs and where you follow along.</p>
+        <ul>
+          <li><svg class="icon" aria-hidden="true"><use href="#desktop"/></svg><div><h3>On your computer</h3><p>Run sessions locally on macOS, Windows or Linux. In local mode, your history stays on that computer.</p></div></li>
+          <li><svg class="icon" aria-hidden="true"><use href="#cloud"/></svg><div><h3>On a server</h3><p>Run the agent on an always-on Linux machine so it can keep working when your laptop sleeps.</p></div></li>
+          <li><svg class="icon" aria-hidden="true"><use href="#phone"/></svg><div><h3>On the go</h3><p>With sync enabled, use your phone to follow progress, answer questions and send instructions.</p></div></li>
+        </ul>
+      </div>
+    </section>
+
+    <section class="wrap chapter questions" id="faq" aria-labelledby="faq-title">
+      <h2 id="faq-title">Questions, answered.</h2>
+      <div class="answers">
+        <details>
+          <summary>Can I use Cielon on my own?<svg class="icon" aria-hidden="true"><use href="#plus"/></svg></summary>
+          <p>Yes. Use the open-source desktop app in local mode without a Cielon account. Your coding agent may still need its own account and internet connection.</p>
+        </details>
+        <details>
+          <summary>What can a teammate do in my session?<svg class="icon" aria-hidden="true"><use href="#plus"/></svg></summary>
+          <p>In organizations with sharing enabled, teammates join as Viewers. They can read the full thread and leave comments. You or a Driver can turn a comment into a draft, edit it and send it to the agent.</p>
+        </details>
+        <details>
+          <summary>Who controls the agent on my computer?<svg class="icon" aria-hidden="true"><use href="#plus"/></svg></summary>
+          <p>Only you can answer approval requests on a local session. Where your organization allows it, you can grant a teammate Driver access. Their prompts use your AI account and can cause the agent to change files or run commands, including actions that run automatically.</p>
+        </details>
+        <details>
+          <summary>What happens when I switch agents?<svg class="icon" aria-hidden="true"><use href="#plus"/></svg></summary>
+          <p>The next agent receives earlier conversation context so you can continue in the same thread. Tool connections and live processes from the previous agent may need to be reopened.</p>
+        </details>
+        <details>
+          <summary>Can I change the workspace itself?<svg class="icon" aria-hidden="true"><use href="#plus"/></svg></summary>
+          <p>Pick a theme, adjust the transparency of Cielon Liquid or ask an agent to build a custom panel. You can preview a new desktop layout before keeping it.</p>
+        </details>
+      </div>
+    </section>
+
+    <section class="closing" id="get" aria-labelledby="get-title">
+      <div class="wrap">
+        <img class="app-icon" width="84" height="84" src="assets/app.webp" alt="">
+        <h2 id="get-title">Get Cielon.</h2>
+        <p>Build from the open-source project, or use the Mac installer if you have a TCD team account.</p>
+        <div class="actions">
+          <a class="button primary" href="https://github.com/hstephan23/zeron/tree/main/apps/zgx#running-it"><img alt="" width="19" height="19" src="assets/marks/github.svg">Build from source</a>
+          <a class="button glass" href="https://cielon-install.harrison-b86.workers.dev/">Mac team installer <svg class="icon" aria-hidden="true"><use href="#external"/></svg></a>
+        </div>
+      </div>
+    </section>
+  </main>
+  <footer>
+    <div class="wrap">
+      <a href="#top" class="brand" aria-label="Cielon, back to top"><img src="assets/cielon.svg" width="40" height="40" alt="">Cielon</a>
+      <a href="https://github.com/hstephan23/zeron">GitHub</a>
+      <a href="https://github.com/hstephan23/zeron/blob/main/LICENSE">MIT License</a>
+      <a href="#top">Back to top <svg class="icon" aria-hidden="true"><use href="#down"/></svg></a>
+    </div>
+  </footer>
+</body>
+</html>
