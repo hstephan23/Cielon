@@ -456,12 +456,13 @@ impl EngineCore {
         let harness_updates =
             harness_updates::HarnessUpdateCoordinator::new(data_dir, registry.clone());
         harness_updates.start();
-        sessions.set_titles(TitleGenerator::new(
+        let org_sync = OrgSync::new(profile.scope(), edge.clone(), device_id.clone());
+        sessions.set_titles(TitleGenerator::with_org_sync(
             workspace.clone(),
             registry.clone(),
             repos.clone(),
+            org_sync.clone(),
         ));
-        let org_sync = OrgSync::new(profile.scope(), edge.clone(), device_id.clone());
         doc_host.set_org_sync(org_sync.clone());
         plugins.set_org_sync(org_sync.clone());
         let diff_sync = CheckoutDiffSync::start(repos.clone(), workspace.clone(), &device_id, edge);

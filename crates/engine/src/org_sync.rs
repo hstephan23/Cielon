@@ -109,6 +109,7 @@ struct OrgSyncInner {
     control_grant_updates: broadcast::Sender<(String, zeron_proto::ControlGrant)>,
     control_grants_cache: Mutex<HashMap<String, HashMap<String, zeron_proto::ControlGrant>>>,
     children: Mutex<HashMap<String, String>>,
+    title_sync_pending: Mutex<HashMap<String, String>>,
     member_names: Mutex<HashMap<String, String>>,
     members_fetched_at_ms: Mutex<Option<i64>>,
     disconnected: std::sync::atomic::AtomicBool,
@@ -126,6 +127,20 @@ fn sort_shares(shares: &mut Vec<ShareSummary>) {
             .cmp(&a.updated_at)
             .then_with(|| a.chat_id.cmp(&b.chat_id))
     });
+}
+
+fn truncate_utf16(s: &str, max_units: usize) -> String {
+    let mut out = String::with_capacity(s.len().min(max_units));
+    let mut units = 0usize;
+    for ch in s.chars() {
+        let len = ch.len_utf16();
+        if units + len > max_units {
+            break;
+        }
+        units += len;
+        out.push(ch);
+    }
+    out
 }
 
 fn normalize_share(share: &mut ShareSummary, current_user_id: Option<&str>) {
@@ -215,6 +230,7 @@ impl OrgSync {
                 control_grant_updates,
                 control_grants_cache: Mutex::new(HashMap::new()),
                 children: Mutex::new(HashMap::new()),
+                title_sync_pending: Mutex::new(HashMap::new()),
                 member_names: Mutex::new(HashMap::new()),
                 members_fetched_at_ms: Mutex::new(None),
                 disconnected: std::sync::atomic::AtomicBool::new(false),
@@ -1044,6 +1060,15 @@ impl OrgSync {
         self.inner.features_tx.send_replace(features);
     }
 
+    pub fn direct_share_for(&self, chat_id: &str) -> Option<ShareSummary> {
+        self.inner
+            .shares_tx
+            .borrow()
+            .iter()
+            .find(|s| s.chat_id == chat_id)
+            .cloned()
+    }
+
     pub fn share_for(&self, chat_id: &str) -> Option<ShareSummary> {
         let shares = self.inner.shares_tx.borrow();
         if let Some(direct) = shares.iter().find(|s| s.chat_id == chat_id) {
@@ -1113,6 +1138,67 @@ impl OrgSync {
 
     pub fn is_read_only(&self, chat_id: &str) -> bool {
         self.share_for(chat_id).is_some_and(|s| s.is_read_only())
+    }
+
+    pub fn sync_share_title(&self, chat_id: &str, title: &str) {
+        let trimmed = title.trim();
+        if chat_id.is_empty() || trimmed.is_empty() {
+            return;
+        }
+        let Some(share) = self.direct_share_for(chat_id) else {
+            return;
+        };
+        if share.role != ShareRole::Owner {
+            return;
+        }
+        let normalized = truncate_utf16(trimmed, 512);
+        let Ok(rt) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        if self.inner.edge.is_none() || self.active_org_id().is_none() {
+            return;
+        }
+        let should_spawn = {
+            let mut pending = lock(&self.inner.title_sync_pending);
+            let already_running = pending.contains_key(chat_id);
+            if !already_running && share.title.trim() == normalized {
+                return;
+            }
+            pending.insert(chat_id.to_string(), normalized);
+            !already_running
+        };
+        if !should_spawn {
+            return;
+        }
+        let org_sync = self.clone();
+        let chat = chat_id.to_string();
+        rt.spawn(async move {
+            loop {
+                if org_sync.inner.shutdown.is_cancelled() {
+                    lock(&org_sync.inner.title_sync_pending).remove(&chat);
+                    return;
+                }
+                let next_title = lock(&org_sync.inner.title_sync_pending).get(&chat).cloned();
+                let Some(next_title) = next_title else {
+                    return;
+                };
+                if let Err(err) = org_sync
+                    .update_share(&chat, serde_json::json!({ "title": next_title }))
+                    .await
+                {
+                    tracing::debug!(
+                        chat = %chat,
+                        error = %err,
+                        "org share title sync failed"
+                    );
+                }
+                let mut pending = lock(&org_sync.inner.title_sync_pending);
+                if pending.get(&chat).map(String::as_str) == Some(next_title.as_str()) {
+                    pending.remove(&chat);
+                    return;
+                }
+            }
+        });
     }
 
     pub fn register_share_child(
@@ -4692,6 +4778,234 @@ mod tests {
             bodies[1].get("supportsControlGrants").is_none(),
             "remote host share update must not stamp supportsControlGrants=true: {:?}",
             bodies[1]
+        );
+
+        sync.shutdown();
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn sync_share_title_updates_owned_direct_share_and_ignores_others() {
+        let captured = Arc::new(Mutex::new(Vec::<(String, serde_json::Value)>::new()));
+        let acl_counter = Arc::new(std::sync::atomic::AtomicU64::new(1));
+        let cap_srv = captured.clone();
+        let acl_srv = acl_counter.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let cap = cap_srv.clone();
+                let acl = acl_srv.clone();
+                tokio::spawn(async move {
+                    let svc = hyper::service::service_fn(move |req: Request<Incoming>| {
+                        let cap = cap.clone();
+                        let acl = acl.clone();
+                        async move {
+                            let path = req.uri().path().to_string();
+                            let bytes = req.into_body().collect().await.unwrap().to_bytes();
+                            let body: serde_json::Value =
+                                serde_json::from_slice(&bytes).unwrap_or_default();
+                            let chat_id = path.rsplit('/').next().unwrap_or("").to_string();
+                            cap.lock().unwrap().push((chat_id.clone(), body.clone()));
+                            let title = body
+                                .get("title")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or_default()
+                                .to_string();
+                            let next_acl =
+                                acl.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                            Ok::<_, hyper::Error>(json_resp(
+                                StatusCode::OK,
+                                serde_json::json!({
+                                    "share": {
+                                        "chatId": chat_id,
+                                        "rootChatId": chat_id,
+                                        "orgId": "org-1",
+                                        "ownerUserId": "u-owner",
+                                        "hostDeviceId": "dev-local",
+                                        "hostKind": "local",
+                                        "title": title,
+                                        "orgRole": "none",
+                                        "localTerminalOptIn": false,
+                                        "localWriteOptIn": false,
+                                        "ownerOnlyApprovals": true,
+                                        "frozen": false,
+                                        "aclVersion": next_acl,
+                                        "updatedAt": 200 + next_acl,
+                                        "role": "owner",
+                                        "members": []
+                                    }
+                                }),
+                            ))
+                        }
+                    });
+                    let _ = hyper::server::conn::http1::Builder::new()
+                        .serve_connection(hyper_util_compat_io(stream), svc)
+                        .await;
+                });
+            }
+        });
+
+        let edge = EdgeConfig::with_static_token(format!("http://{addr}"), "tok-1")
+            .with_device("dev-local")
+            .with_org(Some("org-1".into()));
+        let sync = OrgSync::new(WorkspaceScope::Local, Some(edge), "dev-local".into());
+
+        let mut owned = test_share("chat-owned", ShareRole::Owner, false);
+        owned.title = "Old Title".into();
+        let mut viewed = test_share("chat-viewer", ShareRole::Viewer, true);
+        viewed.title = "Viewer Title".into();
+        let mut driven = test_share("chat-driver", ShareRole::Driver, false);
+        driven.title = "Driver Title".into();
+        sync.seed_shares_for_test(vec![owned, viewed, driven]);
+        lock(&sync.inner.children).insert("chat-child".into(), "chat-owned".into());
+
+        // Non-owned, unshared, child, blank, or unchanged renames must NOT trigger PUTs.
+        sync.sync_share_title("chat-unshared", "Whatever");
+        sync.sync_share_title("chat-viewer", "Hacked");
+        sync.sync_share_title("chat-driver", "Hacked");
+        sync.sync_share_title("chat-child", "Subagent Title");
+        sync.sync_share_title("chat-owned--sub--1", "Sub Title");
+        sync.sync_share_title("chat-owned", "   ");
+        sync.sync_share_title("chat-owned", "Old Title");
+        tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+        assert!(
+            captured.lock().unwrap().is_empty(),
+            "unexpected PUTs: {:?}",
+            *captured.lock().unwrap()
+        );
+
+        // Owned direct share rename -> PUT { "title": "Renamed Shared Chat" } and updates cache.
+        sync.sync_share_title("chat-owned", "  Renamed Shared Chat  ");
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            loop {
+                if sync
+                    .direct_share_for("chat-owned")
+                    .is_some_and(|s| s.title == "Renamed Shared Chat")
+                {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+            }
+        })
+        .await
+        .expect("share title should update in cache");
+
+        let puts = captured.lock().unwrap().clone();
+        assert_eq!(puts.len(), 1);
+        assert_eq!(puts[0].0, "chat-owned");
+        assert_eq!(puts[0].1["title"], "Renamed Shared Chat");
+
+        sync.shutdown();
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn sync_share_title_coalesces_rapid_renames_including_reverting_to_original() {
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let gate = Arc::new(tokio::sync::Notify::new());
+        let captured = Arc::new(Mutex::new(Vec::<String>::new()));
+        let acl_counter = Arc::new(std::sync::atomic::AtomicU64::new(1));
+        let entered_srv = entered.clone();
+        let gate_srv = gate.clone();
+        let cap_srv = captured.clone();
+        let acl_srv = acl_counter.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let entered = entered_srv.clone();
+                let gate = gate_srv.clone();
+                let cap = cap_srv.clone();
+                let acl = acl_srv.clone();
+                tokio::spawn(async move {
+                    let svc = hyper::service::service_fn(move |req: Request<Incoming>| {
+                        let entered = entered.clone();
+                        let gate = gate.clone();
+                        let cap = cap.clone();
+                        let acl = acl.clone();
+                        async move {
+                            let bytes = req.into_body().collect().await.unwrap().to_bytes();
+                            let body: serde_json::Value =
+                                serde_json::from_slice(&bytes).unwrap_or_default();
+                            let title = body["title"].as_str().unwrap_or_default().to_string();
+                            let seq = acl.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            cap.lock().unwrap().push(title.clone());
+                            if seq == 1 {
+                                entered.notify_one();
+                                gate.notified().await;
+                            }
+                            Ok::<_, hyper::Error>(json_resp(
+                                StatusCode::OK,
+                                serde_json::json!({
+                                    "share": {
+                                        "chatId": "chat-rapid",
+                                        "rootChatId": "chat-rapid",
+                                        "orgId": "org-1",
+                                        "ownerUserId": "u-owner",
+                                        "hostDeviceId": "dev-local",
+                                        "hostKind": "local",
+                                        "title": title,
+                                        "orgRole": "none",
+                                        "localTerminalOptIn": false,
+                                        "localWriteOptIn": false,
+                                        "ownerOnlyApprovals": true,
+                                        "frozen": false,
+                                        "aclVersion": seq + 1,
+                                        "updatedAt": 200 + seq,
+                                        "role": "owner",
+                                        "members": []
+                                    }
+                                }),
+                            ))
+                        }
+                    });
+                    let _ = hyper::server::conn::http1::Builder::new()
+                        .serve_connection(hyper_util_compat_io(stream), svc)
+                        .await;
+                });
+            }
+        });
+
+        let edge = EdgeConfig::with_static_token(format!("http://{addr}"), "tok-1")
+            .with_device("dev-local")
+            .with_org(Some("org-1".into()));
+        let sync = OrgSync::new(WorkspaceScope::Local, Some(edge), "dev-local".into());
+        let mut owned = test_share("chat-rapid", ShareRole::Owner, false);
+        owned.title = "Original".into();
+        sync.seed_shares_for_test(vec![owned]);
+
+        sync.sync_share_title("chat-rapid", "Intermediate");
+        entered.notified().await;
+        // While "Intermediate" is in flight, rename to "Draft" and then revert back to "Original".
+        sync.sync_share_title("chat-rapid", "Draft");
+        sync.sync_share_title("chat-rapid", "Original");
+        gate.notify_one();
+
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            loop {
+                if captured.lock().unwrap().len() >= 2
+                    && sync
+                        .direct_share_for("chat-rapid")
+                        .is_some_and(|s| s.title == "Original" && s.acl_version == 3)
+                {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+            }
+        })
+        .await
+        .expect("reverted title should sync after in-flight rename finishes");
+
+        assert_eq!(
+            *captured.lock().unwrap(),
+            vec!["Intermediate".to_string(), "Original".to_string()]
         );
 
         sync.shutdown();

@@ -10,6 +10,7 @@ use zeron_proto::{
 };
 
 use crate::EngineError;
+use crate::org_sync::OrgSync;
 use crate::registry::HarnessRegistry;
 use crate::repos::Repos;
 use crate::workspace_host::WorkspaceHost;
@@ -20,6 +21,7 @@ struct Inner {
     workspace: WorkspaceHost,
     registry: Arc<HarnessRegistry>,
     repos: Repos,
+    org_sync: Option<OrgSync>,
     in_flight: Mutex<HashSet<String>>,
 }
 
@@ -30,11 +32,30 @@ pub struct TitleGenerator {
 
 impl TitleGenerator {
     pub fn new(workspace: WorkspaceHost, registry: Arc<HarnessRegistry>, repos: Repos) -> Self {
+        Self::new_with_org_sync(workspace, registry, repos, None)
+    }
+
+    pub fn with_org_sync(
+        workspace: WorkspaceHost,
+        registry: Arc<HarnessRegistry>,
+        repos: Repos,
+        org_sync: OrgSync,
+    ) -> Self {
+        Self::new_with_org_sync(workspace, registry, repos, Some(org_sync))
+    }
+
+    fn new_with_org_sync(
+        workspace: WorkspaceHost,
+        registry: Arc<HarnessRegistry>,
+        repos: Repos,
+        org_sync: Option<OrgSync>,
+    ) -> Self {
         Self {
             inner: Arc::new(Inner {
                 workspace,
                 registry,
                 repos,
+                org_sync,
                 in_flight: Mutex::new(HashSet::new()),
             }),
         }
@@ -128,6 +149,9 @@ impl TitleGenerator {
         }
 
         self.inner.workspace.rename_chat(chat_id, &title)?;
+        if let Some(org_sync) = &self.inner.org_sync {
+            org_sync.sync_share_title(chat_id, &title);
+        }
         tracing::info!(chat = %chat_id, title = %title, "chat auto-titled");
         Ok(())
     }

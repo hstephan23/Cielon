@@ -2790,11 +2790,13 @@ impl EngineRpc {
                 });
                 Ok(())
             }
-            MutateParams::RenameChat { chat_id, title } => self
-                .workspace
-                .rename_chat(&chat_id, &title)
-                .map_err(failed)
-                .map(drop),
+            MutateParams::RenameChat { chat_id, title } => {
+                let renamed = self.workspace.rename_chat(&chat_id, &title).map_err(failed)?;
+                if renamed {
+                    self.org_sync.sync_share_title(&chat_id, &title);
+                }
+                Ok(())
+            }
             MutateParams::SetChatBranch { chat_id, branch } => self
                 .workspace
                 .set_chat_branch(&chat_id, &branch)
@@ -15783,5 +15785,180 @@ mod m3_tests {
         }
 
         core.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn mutate_rename_chat_syncs_owned_share_title_to_org_room() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let captured = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let cap_srv = captured.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let cap = cap_srv.clone();
+                tokio::spawn(async move {
+                    let mut raw = Vec::new();
+                    let mut buf = [0u8; 4096];
+                    let header_end = loop {
+                        let n = socket.read(&mut buf).await.unwrap_or(0);
+                        if n == 0 {
+                            return;
+                        }
+                        raw.extend_from_slice(&buf[..n]);
+                        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                            break pos + 4;
+                        }
+                    };
+                    let header_str = String::from_utf8_lossy(&raw[..header_end]).into_owned();
+                    let req_line = header_str.lines().next().unwrap_or("");
+                    let mut parts = req_line.split_whitespace();
+                    let method = parts.next().unwrap_or("GET");
+                    let path = parts.next().unwrap_or("/");
+                    let content_len = header_str
+                        .lines()
+                        .find_map(|line| {
+                            let (k, v) = line.split_once(':')?;
+                            k.eq_ignore_ascii_case("content-length")
+                                .then(|| v.trim().parse::<usize>().ok())
+                                .flatten()
+                        })
+                        .unwrap_or(0);
+                    while raw.len() < header_end + content_len {
+                        let n = socket.read(&mut buf).await.unwrap_or(0);
+                        if n == 0 {
+                            break;
+                        }
+                        raw.extend_from_slice(&buf[..n]);
+                    }
+                    if method != "PUT" || path != "/org/org-rename/shares/chat-shared-rename" {
+                        let wire = "HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
+                        let _ = socket.write_all(wire.as_bytes()).await;
+                        return;
+                    }
+                    let body: serde_json::Value =
+                        serde_json::from_slice(&raw[header_end..header_end + content_len])
+                            .unwrap_or_default();
+                    let title = body["title"].as_str().unwrap_or_default().to_string();
+                    cap.lock().unwrap().push(title.clone());
+                    let resp = serde_json::json!({
+                        "share": {
+                            "chatId": "chat-shared-rename",
+                            "rootChatId": "chat-shared-rename",
+                            "orgId": "org-rename",
+                            "ownerUserId": "u-owner",
+                            "hostDeviceId": "dev-host",
+                            "hostKind": "local",
+                            "title": title,
+                            "orgRole": "viewer",
+                            "localTerminalOptIn": false,
+                            "localWriteOptIn": false,
+                            "ownerOnlyApprovals": true,
+                            "frozen": false,
+                            "aclVersion": 2,
+                            "updatedAt": 200,
+                            "role": "owner",
+                            "members": []
+                        }
+                    })
+                    .to_string();
+                    let wire = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        resp.len(),
+                        resp
+                    );
+                    let _ = socket.write_all(wire.as_bytes()).await;
+                });
+            }
+        });
+
+        let temp = tempfile::tempdir().unwrap();
+        let edge = crate::EdgeConfig::with_static_token(format!("http://{addr}"), "tok-1")
+            .with_device("dev-host")
+            .with_org(Some("org-rename".into()));
+        let core = crate::EngineCore::assemble_with_profile(
+            crate::EngineProfile::local(temp.path()).unwrap(),
+            std::sync::Arc::new(crate::HarnessRegistry::new()),
+            zeron_proto::HarnessId::Codex,
+            Some(edge),
+        )
+        .unwrap();
+        core.workspace
+            .create_chat("chat-shared-rename", None, Some("dev-host"), None, None)
+            .unwrap();
+        core.workspace
+            .rename_chat("chat-shared-rename", "Old Shared Title")
+            .unwrap();
+        core.org_sync.seed_shares_for_test(vec![zeron_proto::ShareSummary {
+            chat_id: "chat-shared-rename".into(),
+            root_chat_id: "chat-shared-rename".into(),
+            org_id: "org-rename".into(),
+            owner_user_id: "u-owner".into(),
+            host_device_id: "dev-host".into(),
+            host_kind: zeron_proto::SessionHostKind::Local,
+            space_id: None,
+            repo_id: None,
+            github_repo: None,
+            branch: None,
+            title: "Old Shared Title".into(),
+            org_role: zeron_proto::OrgShareRole::Viewer,
+            local_terminal_opt_in: false,
+            local_write_opt_in: false,
+            owner_only_approvals: true,
+            frozen: false,
+            acl_version: 1,
+            updated_at: 100,
+            role: zeron_proto::ShareRole::Owner,
+            members: Vec::new(),
+            supports_control_grants: false,
+        }]);
+
+        let rpc = core.rpc_service();
+        rpc.handle(
+            methods::MUTATE,
+            serde_json::json!({
+                "op": "renameChat",
+                "chatId": "chat-shared-rename",
+                "title": "New Multiplayer Title"
+            }),
+        )
+        .await
+        .unwrap();
+
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            loop {
+                if core
+                    .org_sync
+                    .direct_share_for("chat-shared-rename")
+                    .is_some_and(|s| s.title == "New Multiplayer Title")
+                {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+            }
+        })
+        .await
+        .expect("Mutate renameChat should sync share title to OrgRoom");
+
+        assert_eq!(
+            *captured.lock().unwrap(),
+            vec!["New Multiplayer Title".to_string()]
+        );
+        assert_eq!(
+            core.workspace
+                .chat("chat-shared-rename")
+                .unwrap()
+                .unwrap()
+                .title
+                .as_deref(),
+            Some("New Multiplayer Title")
+        );
+
+        core.shutdown().await;
+        server.abort();
     }
 }
