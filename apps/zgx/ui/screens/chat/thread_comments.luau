@@ -50,6 +50,9 @@ export type PendingReviewResult = {
 	proposal_id: string?,
 	acknowledge_stale: boolean?,
 	expected_rev_seq: number?,
+	reviewed_room_head_seq: number?,
+	reviewed_conflict_files: { string }?,
+	reviewed_conflict_proposal_ids: { string }?,
 	queued: boolean,
 	request_linked: boolean,
 	request_linking: boolean?,
@@ -147,21 +150,35 @@ end
 local last_org: string? = nil
 local last_user: string? = nil
 local last_signed_in = false
+local staged_review_stash: { [string]: { [string]: StagedReview } } = {}
+local function identity_stash_key(org: string?, uid: string?, signed_in: boolean): string
+	return `{org or ""}|{uid or ""}|{if signed_in then "in" else "out"}`
+end
 ui.effect(function()
 	local signed_in = auth.signed_in:get()
 	local org = auth_org_get()
 	local uid = auth_user_get()
-	if (last_signed_in and not signed_in)
+	local changed = (last_signed_in and not signed_in)
 		or (last_org ~= nil and org ~= last_org)
 		or (last_user ~= nil and uid ~= last_user)
-	then
+	local next_key = identity_stash_key(org, uid, signed_in)
+	if changed then
+		local prev_key = identity_stash_key(last_org, last_user, last_signed_in)
+		local cur_staged = M.staged_review:peek()
+		if next(cur_staged) ~= nil and (last_signed_in or last_user ~= nil or last_org ~= nil) then
+			staged_review_stash[prev_key] = table.clone(cur_staged)
+		else
+			staged_review_stash[prev_key] = nil
+		end
 		M.reply_target:set(nil)
-		M.staged_review:set({})
+		M.staged_review:set(if signed_in and staged_review_stash[next_key] then table.clone(staged_review_stash[next_key]) else {})
 		M.pending_review_results:set({})
 		M.proposal_link_errors:set({})
 		route.clear_link_target()
 		highlight_gen += 1
 		M.highlight:set({ seq = 0 })
+	elseif not last_signed_in and signed_in and staged_review_stash[next_key] ~= nil and next(M.staged_review:peek()) == nil then
+		M.staged_review:set(table.clone(staged_review_stash[next_key]))
 	end
 	last_signed_in = signed_in
 	last_org = org
@@ -691,8 +708,13 @@ function M.check_staged_proposal_send(
 			can_rereview = share ~= nil,
 		}
 	end
+	local feed = if reactive then multiplayer.proposals_now:get() else multiplayer.peek_proposals_feed()
 	local pstate = if reactive then multiplayer.proposals_state:get() else multiplayer.proposals_state:peek()
-	if pstate == "disconnected" or pstate == "error" then
+	if pstate ~= "ready"
+		or not feed
+		or feed.chat_id ~= chat_id
+		or (cur_org ~= nil and feed.org_id ~= nil and feed.org_id ~= cur_org)
+	then
 		return {
 			ok = false,
 			reason = "proposals_unavailable",
@@ -852,6 +874,20 @@ function M.staged_review_link(chat_id: string?, messages: any): ds.ComposerRevie
 	}
 end
 
+function M.proposal_apply_binding(staged: StagedReview?): { [string]: any }?
+	if not staged or not staged.proposal_id or staged.proposal_id == "" then
+		return nil
+	end
+	return {
+		proposal_id = staged.proposal_id,
+		expected_rev_seq = staged.expected_rev_seq or 0,
+		reviewed_room_head_seq = staged.reviewed_room_head_seq,
+		reviewed_conflict_files = if staged.reviewed_conflict_files then table.clone(staged.reviewed_conflict_files) else {},
+		reviewed_conflict_proposal_ids = if staged.reviewed_conflict_proposal_ids then table.clone(staged.reviewed_conflict_proposal_ids) else {},
+		acknowledge_stale = staged.acknowledge_stale == true,
+	}
+end
+
 function M.staged_review_label(staged: StagedReview): string
 	if staged.proposal_id and staged.proposal_id ~= "" then
 		return locale.s("multiplayer.proposals.applying_proposal", {
@@ -930,8 +966,12 @@ local function dispatch_request_link(chat_id: string, entry: PendingReviewResult
 				action = "link_apply",
 				applied_request_message_id = req_id,
 				-- Pre-dispatch check already verified head/conflicts/acknowledgment right before send;
-				-- pass acknowledge_stale = true so the send itself advancing roomHead never causes a false 409 stale_base.
+				-- pass acknowledge_stale = true with the exact reviewed conflict set so the send itself
+				-- advancing roomHead never causes a false 409 stale_base while competing conflicts still reject.
 				acknowledge_stale = true,
+				acknowledged_room_head_seq = entry.reviewed_room_head_seq,
+				acknowledged_conflict_files = entry.reviewed_conflict_files,
+				acknowledged_conflict_proposal_ids = entry.reviewed_conflict_proposal_ids,
 				expected_rev_seq = entry.expected_rev_seq,
 			})
 			else multiplayer.link_comment_review(chat_id, cid, {
@@ -1007,6 +1047,9 @@ function M.on_review_sent(
 		proposal_id: string?,
 		acknowledge_stale: boolean?,
 		expected_rev_seq: number?,
+		reviewed_room_head_seq: number?,
+		reviewed_conflict_files: { string }?,
+		reviewed_conflict_proposal_ids: { string }?,
 	}?
 )
 	if chat_id == "" or comment_id == "" or type(request_message_id) ~= "string" or request_message_id == "" then
@@ -1034,6 +1077,9 @@ function M.on_review_sent(
 		proposal_id = proposal_id,
 		acknowledge_stale = true,
 		expected_rev_seq = if opts then opts.expected_rev_seq else nil,
+		reviewed_room_head_seq = if opts then opts.reviewed_room_head_seq else nil,
+		reviewed_conflict_files = if opts and opts.reviewed_conflict_files then table.clone(opts.reviewed_conflict_files) else nil,
+		reviewed_conflict_proposal_ids = if opts and opts.reviewed_conflict_proposal_ids then table.clone(opts.reviewed_conflict_proposal_ids) else nil,
 		queued = is_queued,
 		request_linked = false,
 		request_linking = nil,
@@ -1175,6 +1221,9 @@ function M.bind_review_results(which: () -> string?, messages: any)
 									applied_request_message_id = req_id,
 									applied_result_message_id = res_id,
 									acknowledge_stale = true,
+									acknowledged_room_head_seq = pending.reviewed_room_head_seq,
+									acknowledged_conflict_files = pending.reviewed_conflict_files,
+									acknowledged_conflict_proposal_ids = pending.reviewed_conflict_proposal_ids,
 									expected_rev_seq = if need_req then pending.expected_rev_seq else nil,
 								})
 								else multiplayer.link_comment_review(id, cid, {
@@ -1277,9 +1326,20 @@ function M.stage_proposal_review(
 	if proposal.status == "applied" or proposal.status == "declined" then
 		return
 	end
+	local cur_staged = M.staged_review:peek()[chat_id]
+	local cur_org = auth_org_peek()
+	local cur_user = auth_user_peek()
+	local same_staged = cur_staged ~= nil
+		and cur_staged.proposal_id == proposal.id
+		and (cur_staged.org_id == nil or cur_staged.org_id == cur_org)
+		and (cur_staged.user_id == nil or cur_staged.user_id == cur_user)
 	local draft = shared.peek_text_of(chat_id)
-	local sep = if draft == "" then "" else "\n\n"
-	shared.set_draft_of(chat_id, "text", draft .. sep .. opts.prompt_text)
+	-- When re-reviewing an already staged proposal whose draft is still present,
+	-- preserve user edits and refresh the staged snapshot without duplicating the prompt text.
+	if not (same_staged and draft ~= "") then
+		local sep = if draft == "" then "" else "\n\n"
+		shared.set_draft_of(chat_id, "text", draft .. sep .. opts.prompt_text)
+	end
 	local next_staged = table.clone(M.staged_review:peek())
 	next_staged[chat_id] = {
 		comment_id = `proposal:{proposal.id}`,
@@ -1292,8 +1352,8 @@ function M.stage_proposal_review(
 		reviewed_intervening_messages = opts.reviewed_intervening_messages,
 		reviewed_conflict_files = if opts.reviewed_conflict_files then table.clone(opts.reviewed_conflict_files) else {},
 		reviewed_conflict_proposal_ids = if opts.reviewed_conflict_proposal_ids then table.clone(opts.reviewed_conflict_proposal_ids) else {},
-		org_id = auth_org_peek(),
-		user_id = auth_user_peek(),
+		org_id = cur_org,
+		user_id = cur_user,
 	}
 	M.staged_review:set(next_staged)
 	if shared.showing() == chat_id then

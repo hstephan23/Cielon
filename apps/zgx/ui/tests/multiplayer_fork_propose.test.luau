@@ -1105,3 +1105,264 @@ test("multiplayer-fork-propose: unfocused split pane lane composer also blocks s
 	expect(#stub_sent(app)).to_be(0)
 	expect(app:text("#lane-split-sh_org_cloud_driver >> role:textbox")).to_contain("Split draft preserved.")
 end)
+
+local function stage_owner_handoff(app: any): ()
+	set_user(app, "user_grace", "Grace Hopper", "grace@acme.dev")
+	set_share_role(app, "sh_org_cloud_driver", "owner", false)
+	seed_chat(app, "sh_org_cloud_driver", {
+		id = "sh_org_cloud_driver",
+		state = "ready",
+		title = "Org auth refactor",
+		project = "atlas",
+		device = "cloud-org-1",
+		branch = "feat/multiplayer",
+		cloud = true,
+		shared = true,
+		role = "owner",
+		frozen = false,
+		owner_user_id = "user_grace",
+		host_kind = "org_cloud",
+	}, {
+		{ id = "m1", role = "assistant", model = "Claude", text = "Auth middleware baseline.", copy = "Auth middleware baseline.", at = "10:00 AM" },
+	})
+	set_proposals(app, "sh_org_cloud_driver", {
+		{
+			seq = 1,
+			rev_seq = 2,
+			id = "prop_handoff_1",
+			chat_id = "sh_org_cloud_driver",
+			author_user_id = "user_ada",
+			title = "Enforce strict audience claim",
+			rationale = "Prevent cross-service token replay",
+			test_evidence = "cargo test jwt_aud: 3 passed",
+			base_message_id = "m1",
+			base_head_seq = 10,
+			base_branch = "feat/multiplayer",
+			changes = {
+				{ id = "c1", kind = "diff", file_path = "src/jwt.rs", diff_text = "+require_aud(&claims, expected)?;" },
+			},
+			status = "accepted",
+			created_at = 1760000100000,
+			updated_at = 1760000200000,
+			decided_at = 1760000200000,
+			decided_by_user_id = "user_grace",
+		},
+	}, 10)
+	open_chat(app, "sh_org_cloud_driver")
+	app:click("#share-proposals-btn")
+	wait(app, 6)
+	app:fill("#chat-composer >> role:textbox", "Keep my existing owner note.")
+	wait(app, 3)
+	app:click("#proposal-apply-composer-prop_handoff_1")
+	wait(app, 6)
+	expect(#stub_sent(app)).to_be(0)
+	expect(app:has("#composer-review-link")).to_be(true)
+end
+
+test("multiplayer-fork-propose: staged proposals block while sync is loading, failed, or disconnected while inline @person stays allowed", function()
+	for _, sync_state in { "loading", "failed", "disconnected" } do
+		local app = boot()
+		stage_owner_handoff(app)
+		app:set_state("multiplayer_stub_proposals_state", sync_state)
+		app:command("multiplayer_stub.sync_inbox")
+		wait(app, 5)
+
+		-- Agent dispatch of cached staged proposal MUST be refused and draft preserved.
+		app:click('#chat-composer >> role:button "Send message"')
+		wait(app, 6)
+		expect(#stub_sent(app)).to_be(0)
+		expect(tostring(app:state("chat.composer.text") or "")).to_contain("Keep my existing owner note.")
+
+		-- Inline @person human-only discussion MUST continue working while sync is unavailable.
+		app:fill("#chat-composer >> role:textbox", "@ada syncing proposals right now")
+		wait(app, 3)
+		app:click('#chat-composer >> role:button "Send message"')
+		wait(app, 6)
+		expect(#stub_sent(app)).to_be(1)
+		expect(stub_sent(app)[1].human_only).to_be(true)
+	end
+end)
+
+test("multiplayer-fork-propose: overlapping conflict invalidates ack on unchanged list size, refuses Accept click, and re-review deduplicates prompt", function()
+	local app = boot()
+	stage_owner_handoff(app)
+	local cid = "sh_org_cloud_driver"
+
+	-- Part A: Re-review after source head changes preserves owner edits with ONLY ONE copy of the proposal prompt.
+	local cur = table.clone(stub_proposals(app, cid)[1])
+	set_proposals(app, cid, { cur }, 11)
+	expect(app:has("#composer-review-link-warning")).to_be(true)
+	app:click("#proposal-ack-stale-prop_handoff_1")
+	wait(app, 4)
+	app:click("#proposal-apply-composer-prop_handoff_1")
+	wait(app, 4)
+	expect(app:has("#composer-review-link-warning")).to_be(false)
+	local draft = tostring(app:state("chat.composer.text") or "")
+	expect(draft).to_contain("Keep my existing owner note.")
+	local _, copies = string.gsub(draft, "cargo test jwt_aud: 3 passed", "")
+	expect(copies).to_be(1)
+
+	-- Part B: Two proposals sharing src/jwt.rs -> ack A, then B becomes accepted at same head & list size -> ack invalidates & Accept refuses!
+	local p1 = table.clone(cur)
+	p1.status = "open"
+	p1.rev_seq = 3
+	local p2 = table.clone(p1)
+	p2.seq = 2
+	p2.rev_seq = 4
+	p2.id = "prop_alternate"
+	p2.title = "Alternate JWT policy"
+	set_proposals(app, cid, { p1, p2 }, 12)
+	app:click("#proposal-ack-stale-prop_handoff_1")
+	wait(app, 4)
+	expect(app:tree("#proposal-ack-stale-prop_handoff_1")).to_contain("acknowledged")
+
+	local p2_acc = table.clone(p2)
+	p2_acc.status = "accepted"
+	p2_acc.rev_seq = 5
+	set_proposals(app, cid, { p1, p2_acc }, 12)
+	expect(app:tree("#proposal-ack-stale-prop_handoff_1")).to_contain("Acknowledge stale base")
+	if not string.find(app:tree("#proposal-accept-prop_handoff_1"), "disabled", 1, true) then
+		app:click("#proposal-accept-prop_handoff_1")
+		wait(app, 4)
+	end
+	expect(stub_proposals(app, cid)[1].status).to_be("open")
+end)
+
+test("multiplayer-fork-propose: identity switch, org switch, and sign-out isolate main and split drafts and restore owner's recoverable draft on return", function()
+	local app = boot(1400, 860)
+	stage_owner_handoff(app)
+
+	-- Also seed a second chat in split view so sh_org_cloud_driver is in an unfocused split pane too.
+	seed_chat(app, "sh_direct_viewer", {
+		id = "sh_direct_viewer",
+		state = "ready",
+		title = "Second split pane",
+		project = "borealis",
+		device = "grace-mbp",
+		branch = "main",
+		cloud = false,
+		shared = true,
+		role = "viewer",
+		frozen = false,
+		owner_user_id = "user_grace",
+		host_kind = "local",
+	}, {
+		{ id = "sv1", role = "assistant", model = "Claude", text = "Other pane", copy = "Other pane", at = "10:00 AM" },
+	})
+	app:set_state("inset_split_trees", {
+		{
+			kind = "row",
+			children = {
+				{ kind = "leaf", id = "sh_org_cloud_driver" },
+				{ kind = "leaf", id = "sh_direct_viewer" },
+			},
+		},
+	})
+	wait(app, 6)
+
+	-- 1. Same-org user switch (Grace -> Alan): main composer AND staged chip MUST be hidden from Alan!
+	set_user(app, "user_alan", "Alan Turing", "alan@acme.dev")
+	expect(app:has("#composer-review-link")).to_be(false)
+	expect(string.find(app:text("#chat-composer >> role:textbox"), "Keep my existing owner note.", 1, true)).to_be(nil)
+
+	-- Focus sh_direct_viewer so sh_org_cloud_driver renders in its unfocused split pane -> Alan must NOT see Grace's text there either!
+	open_chat(app, "sh_direct_viewer")
+	wait(app, 6)
+	expect(string.find(app:text("#lane-split-sh_org_cloud_driver >> role:textbox"), "Keep my existing owner note.", 1, true)).to_be(nil)
+
+	-- 2. Return to Grace -> Grace's recoverable draft and staged proposal chip are restored!
+	open_chat(app, "sh_org_cloud_driver")
+	set_user(app, "user_grace", "Grace Hopper", "grace@acme.dev")
+	wait(app, 6)
+	expect(app:text("#chat-composer >> role:textbox")).to_contain("Keep my existing owner note.")
+	expect(app:has("#composer-review-link")).to_be(true)
+
+	-- 3. Sign out -> hides draft & chip; sign back in as Grace -> restores Grace's draft & chip!
+	local cur_acc: any = app:state("account") or {}
+	local signed_out = table.clone(cur_acc)
+	signed_out.state = "signed_out"
+	signed_out.user = nil
+	signed_out.organization_id = nil
+	app:set_state("account", signed_out)
+	wait(app, 6)
+	expect(app:has("#composer-review-link")).to_be(false)
+	expect(string.find(app:text("#chat-composer >> role:textbox"), "Keep my existing owner note.", 1, true)).to_be(nil)
+
+	app:set_state("account", cur_acc)
+	app:command("multiplayer_stub.sync_inbox")
+	wait(app, 6)
+	expect(app:text("#chat-composer >> role:textbox")).to_contain("Keep my existing owner note.")
+	expect(app:has("#composer-review-link")).to_be(true)
+end)
+
+test("multiplayer-fork-propose: cloud-held proposals wake cleanly, keep stale held items recoverable without colliding with new drafts, and never leak across identity switch", function()
+	local cid = "sh_org_cloud_driver"
+	local function set_cloud(app: any, blocked: boolean)
+		local wk: any = { chat = cid, device = "cloud-org-1", state = if blocked then "suspended" else "running", size = "medium" }
+		if blocked then
+			wk.wake_blocked = { reason = "disk_too_small", minimum_gb = 140 }
+		end
+		app:set_state("account/cloud.luau::account_org_cloud_sessions", { wk })
+		wait(app, 6)
+	end
+	local function held_for(app: any): { any }
+		return ((app:state("screens/chat/held.luau::cloud_held_sends") :: any) or {})[cid] or {}
+	end
+
+	-- Case 1: Clean held proposal dispatches once on wake and clears held entry.
+	do
+		local app = boot()
+		stage_owner_handoff(app)
+		set_cloud(app, true)
+		app:click('#chat-composer >> role:button "Send message"')
+		wait(app, 5)
+		expect(#stub_sent(app)).to_be(0)
+		expect(#held_for(app)).to_be(1)
+		set_cloud(app, false)
+		expect(#stub_sent(app)).to_be(1)
+		expect(#held_for(app)).to_be(0)
+	end
+
+	-- Case 2: Stale held proposal with a new unrelated draft stays recoverable & distinct without retry loop or chip collision.
+	do
+		local app = boot()
+		stage_owner_handoff(app)
+		set_cloud(app, true)
+		app:click('#chat-composer >> role:button "Send message"')
+		wait(app, 5)
+		expect(#held_for(app)).to_be(1)
+
+		app:fill("#chat-composer >> role:textbox", "An unrelated new draft")
+		wait(app, 4)
+		local declined = table.clone(stub_proposals(app, cid)[1])
+		declined.status = "declined"
+		declined.rev_seq += 1
+		set_proposals(app, cid, { declined }, 10)
+
+		set_cloud(app, false)
+		expect(#stub_sent(app)).to_be(0)
+		expect(app:text("#chat-composer >> role:textbox")).to_be("An unrelated new draft")
+		expect(#held_for(app)).to_be(1)
+		expect(held_for(app)[1].refused).to_be(true)
+		expect(held_for(app)[1].text).to_contain("Keep my existing owner note.")
+		expect(app:has("#composer-review-link")).to_be(false)
+	end
+
+	-- Case 3: Identity switch before wake NEVER sends or leaks the held proposal into the new user's composer, while preserving it for the original owner.
+	do
+		local app = boot()
+		stage_owner_handoff(app)
+		set_cloud(app, true)
+		app:click('#chat-composer >> role:button "Send message"')
+		wait(app, 5)
+		expect(#held_for(app)).to_be(1)
+
+		set_user(app, "user_alan", "Alan Turing", "alan@acme.dev")
+		set_cloud(app, false)
+		expect(#stub_sent(app)).to_be(0)
+		expect(string.find(app:text("#chat-composer >> role:textbox"), "Keep my existing owner note.", 1, true)).to_be(nil)
+		-- Original owner's held entry stays preserved in storage (not leaked or deleted by Alan).
+		expect(#held_for(app)).to_be(1)
+		expect(held_for(app)[1].user_id).to_be("user_grace")
+	end
+end)

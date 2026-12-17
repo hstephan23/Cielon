@@ -372,11 +372,12 @@ chat_store.send = function(req: any): any
 	local resolved_id = if type(req) == "table" and type(req.message_id) == "string" and req.message_id ~= ""
 		then req.message_id
 		else store.new_id()
-	if is_queued and type(req) == "table" then
-		req.queued_id = resolved_id
+	local logged = if type(req) == "table" then table.clone(req) else req
+	if is_queued and type(logged) == "table" then
+		logged.queued_id = resolved_id
 	end
 	local now = table.clone(sent:peek())
-	table.insert(now, req)
+	table.insert(now, logged)
 	sent:set(now)
 	return {
 		after = function(_, ok: (any) -> ())

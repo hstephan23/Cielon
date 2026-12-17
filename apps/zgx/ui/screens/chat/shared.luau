@@ -2,6 +2,7 @@
 
 local Quote = require("@ds/quote")
 local Annotation = require("@ds/annotation")
+local auth = require("@account/auth")
 local sessions = require("@account/sessions")
 local agents = require("@account/agents")
 local cloud = require("@account/cloud")
@@ -105,6 +106,94 @@ end)
 local kept = ui.shared("chat.composer.drafts", {} :: { [string]: any })
 local here = ui.shared("chat.composer.here", "")
 M.focus = ui.state("chat_focus", 0)
+
+export type IdentityScope = {
+	org_id: string?,
+	user_id: string?,
+	signed_in: boolean,
+	key: string,
+}
+
+local function identity_from_account(a: any): IdentityScope
+	if type(a) ~= "table" then
+		return { org_id = nil, user_id = nil, signed_in = false, key = "||signed_out" }
+	end
+	local org = if type(a.organization_id) == "string" and a.organization_id ~= "" then a.organization_id else nil
+	local u = a.user
+	local uid = if type(u) == "table" and type(u.id) == "string" and u.id ~= "" then u.id else nil
+	local signed_in = a.state == "signed_in"
+	local st = if type(a.state) == "string" then a.state else "signed_out"
+	return {
+		org_id = org,
+		user_id = uid,
+		signed_in = signed_in,
+		key = `{org or ""}|{uid or ""}|{st}`,
+	}
+end
+
+function M.current_identity(): IdentityScope
+	return identity_from_account(auth.account:peek())
+end
+
+M.identity_key = ui.computed(function(): string
+	return identity_from_account(auth.account:get()).key
+end)
+
+local identity_drafts: { [string]: { [string]: any } } = {}
+local last_identity: IdentityScope? = nil
+local saw_authenticated = false
+ui.effect(function()
+	local next_id = identity_from_account(auth.account:get())
+	local prev = last_identity
+	last_identity = next_id
+	if prev == nil or prev.key == next_id.key then
+		if next_id.signed_in or next_id.user_id ~= nil or next_id.org_id ~= nil then
+			saw_authenticated = true
+		end
+		return
+	end
+	-- Keep initial anonymous boot -> first sign-in seamless when no prior signed-in identity existed,
+	-- while strictly isolating drafts whenever leaving an authenticated user/org (user switch, org switch, or sign-out)
+	-- and restoring an identity's stashed draft when that user returns or signs back in.
+	local leaving_user = prev.signed_in or prev.user_id ~= nil or prev.org_id ~= nil
+	if leaving_user then
+		saw_authenticated = true
+	end
+	local has_saved = identity_drafts[next_id.key] ~= nil
+	if not leaving_user and not has_saved and not saw_authenticated then
+		if next_id.signed_in or next_id.user_id ~= nil or next_id.org_id ~= nil then
+			saw_authenticated = true
+		end
+		return
+	end
+	local cur_key = here:peek()
+	if leaving_user then
+		local stash = table.clone(kept:peek())
+		local text, atoms, cargo, quotes, chosen = M.text:peek(), ComposerAtoms.live(M.atoms), M.cargo:peek(), M.quotes:peek(), M.chosen:peek()
+		if text ~= "" or #cargo > 0 or next(chosen) ~= nil or next(quotes) ~= nil then
+			stash[cur_key] = { text = text, atoms = atoms, cargo = cargo, quotes = quotes, chosen = chosen }
+		else
+			stash[cur_key] = nil
+		end
+		identity_drafts[prev.key] = stash
+	end
+
+	local restored_all = table.clone(identity_drafts[next_id.key] or {})
+	local restored_cur = restored_all[cur_key]
+	restored_all[cur_key] = nil
+	ui.batch(function()
+		kept:set(restored_all)
+		ComposerAtoms.apply(
+			M.text,
+			M.atoms,
+			if restored_cur and type(restored_cur.text) == "string" then restored_cur.text else "",
+			if restored_cur and type(restored_cur.atoms) == "table" then restored_cur.atoms else {}
+		)
+		M.cargo:set(if restored_cur and type(restored_cur.cargo) == "table" then restored_cur.cargo else {})
+		M.quotes:set(if restored_cur and type(restored_cur.quotes) == "table" then restored_cur.quotes else {})
+		M.chosen:set(if restored_cur and type(restored_cur.chosen) == "table" then restored_cur.chosen else {})
+	end)
+end)
 M.dock_h = ui.state("chat_dock_h", 52)
 M.dock_target = ui.state("chat_dock_target", 52)
 local made = ui.shared("chat.composer.chips_made", 0)
@@ -966,13 +1055,14 @@ function M.draft_of(key: string): { text: string, atoms: { ComposerAtoms.AtomEnt
 end
 
 function M.track_draft_of(key: string)
+	local _ = M.identity_key:get()
 	if here:get() == key then
 		M.text:len()
 		M.atoms:len()
 		M.cargo:get()
 		M.chosen:get()
 	else
-		kept:len()
+		kept:get()
 	end
 end
 

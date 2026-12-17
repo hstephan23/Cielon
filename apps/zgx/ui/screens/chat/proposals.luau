@@ -1533,7 +1533,8 @@ M.Panel = ui.component(function(props: { session: string?, messages: any? }): No
 		cid: string,
 		proposal: multiplayer.SessionProposal,
 		action: "accept" | "decline" | "reopen",
-		ack_stale: boolean
+		ack_stale: boolean,
+		stale_snapshot: ProposalStaleInfo?
 	)
 		if busy_id:peek() ~= nil then
 			return
@@ -1543,12 +1544,18 @@ M.Panel = ui.component(function(props: { session: string?, messages: any? }): No
 		busy_id:set(proposal.id)
 		set_card_error(proposal.id, nil)
 		Comments.clear_proposal_link_error(proposal.id)
+		local payload: any = {
+			action = action,
+			expected_rev_seq = proposal.rev_seq or proposal.seq,
+			acknowledge_stale = ack_stale,
+		}
+		if action == "accept" and stale_snapshot ~= nil then
+			payload.acknowledged_room_head_seq = stale_snapshot.current_room_head_seq
+			payload.acknowledged_conflict_files = table.clone(stale_snapshot.conflicting_files)
+			payload.acknowledged_conflict_proposal_ids = table.clone(stale_snapshot.conflicting_proposal_ids)
+		end
 		multiplayer
-			.update_proposal(cid, proposal.id, {
-				action = action,
-				expected_rev_seq = proposal.rev_seq or proposal.seq,
-				acknowledge_stale = ack_stale,
-			})
+			.update_proposal(cid, proposal.id, payload)
 			:after(function()
 				if auth_org_peek() ~= req_org or my_user_id_peek() ~= req_user then
 					return
@@ -1574,6 +1581,8 @@ M.Panel = ui.component(function(props: { session: string?, messages: any? }): No
 				return if msgs and type(msgs.len) == "function" then msgs:len() else 0
 			end)
 			local msg_len = if ok_mlen and type(mlen) == "number" then mlen else 0
+			local live_stale = M.analyze_proposal_state(proposal, all, room_head, msgs)
+			local live_sig = M.review_snapshot_key(proposal, live_stale)
 			local hl = M.highlight:get()
 			local is_hl = hl ~= nil and hl.seq > 0 and hl.chat_id == id and hl.proposal_id == proposal.id
 			local ack_sig = ack_map:get()[proposal.id] or ""
@@ -1581,7 +1590,7 @@ M.Panel = ui.component(function(props: { session: string?, messages: any? }): No
 			local link_err_str = Comments.proposal_link_errors:get()[proposal.id] or ""
 			local is_busy = busy_id:get() == proposal.id
 			local my_uid = my_user_id_get() or ""
-			return `{proposal.id}:{tostring(proposal.rev_seq)}:{proposal.status}:{tostring(proposal.applied_request_message_id)}:{tostring(proposal.applied_result_message_id)}:{tostring(proposal.decided_by_user_id)}:{if share then share.role else ""}:{tostring(share and share.frozen)}:{room_head}:{#all}:{msg_len}:{tostring(is_hl)}:{ack_sig}:{tostring(is_busy)}:{my_uid}:{err_str}:{link_err_str}`
+			return `{proposal.id}:{tostring(proposal.rev_seq)}:{proposal.status}:{tostring(proposal.applied_request_message_id)}:{tostring(proposal.applied_result_message_id)}:{tostring(proposal.decided_by_user_id)}:{if share then share.role else ""}:{tostring(share and share.frozen)}:{room_head}:{live_sig}:{msg_len}:{tostring(is_hl)}:{ack_sig}:{tostring(is_busy)}:{my_uid}:{err_str}:{link_err_str}`
 		end, function(): Node
 			local id = chat_id:get()
 			local share = multiplayer.share_for(id)
@@ -1866,7 +1875,31 @@ M.Panel = ui.component(function(props: { session: string?, messages: any? }): No
 								tone = "primary",
 								disabled = is_busy or blocked_by_ack,
 								on_click = function()
-									run_action(id, proposal, "accept", acked)
+									local live_all = multiplayer.peek_proposals_for(id)
+									local live_head = multiplayer.peek_proposals_room_head_seq(id)
+									local live_prop: multiplayer.SessionProposal = proposal
+									for _, lp in live_all do
+										if lp.id == proposal.id then
+											live_prop = lp
+											break
+										end
+									end
+									local live_stale = M.analyze_proposal_state(live_prop, live_all, live_head, msgs)
+									local live_sig = M.review_snapshot_key(live_prop, live_stale)
+									local live_acked = ack_map:peek()[proposal.id] == live_sig
+									if live_stale.needs_ack and not live_acked then
+										local next_ack = table.clone(ack_map:peek())
+										next_ack[proposal.id] = nil
+										ack_map:set(next_ack)
+										set_card_error(
+											proposal.id,
+											if live_stale.has_conflict
+												then locale.s("multiplayer.proposals.error_conflict")
+												else locale.s("multiplayer.proposals.error_stale_base")
+										)
+										return
+									end
+									run_action(id, live_prop, "accept", live_acked, live_stale)
 								end,
 								locale.t("multiplayer.proposals.accept"),
 							}
@@ -1878,15 +1911,39 @@ M.Panel = ui.component(function(props: { session: string?, messages: any? }): No
 								tone = "secondary",
 								disabled = is_busy or blocked_by_ack,
 								on_click = function()
-									Comments.clear_proposal_link_error(proposal.id)
-									local prompt_text = build_apply_prompt(proposal, author.name, stale_info)
-									Comments.stage_proposal_review(id, proposal, author.name, {
+									local live_all = multiplayer.peek_proposals_for(id)
+									local live_head = multiplayer.peek_proposals_room_head_seq(id)
+									local live_prop: multiplayer.SessionProposal = proposal
+									for _, lp in live_all do
+										if lp.id == proposal.id then
+											live_prop = lp
+											break
+										end
+									end
+									local live_stale = M.analyze_proposal_state(live_prop, live_all, live_head, msgs)
+									local live_sig = M.review_snapshot_key(live_prop, live_stale)
+									local live_acked = ack_map:peek()[proposal.id] == live_sig
+									if live_stale.needs_ack and not live_acked then
+										local next_ack = table.clone(ack_map:peek())
+										next_ack[proposal.id] = nil
+										ack_map:set(next_ack)
+										set_card_error(
+											proposal.id,
+											if live_stale.has_conflict
+												then locale.s("multiplayer.proposals.error_conflict")
+												else locale.s("multiplayer.proposals.error_stale_base")
+										)
+										return
+									end
+									Comments.clear_proposal_link_error(live_prop.id)
+									local prompt_text = build_apply_prompt(live_prop, author.name, live_stale)
+									Comments.stage_proposal_review(id, live_prop, author.name, {
 										prompt_text = prompt_text,
-										acknowledge_stale = acked,
-										reviewed_room_head_seq = stale_info.current_room_head_seq,
-										reviewed_intervening_messages = stale_info.intervening_messages,
-										reviewed_conflict_files = stale_info.conflicting_files,
-										reviewed_conflict_proposal_ids = stale_info.conflicting_proposal_ids,
+										acknowledge_stale = live_acked,
+										reviewed_room_head_seq = live_stale.current_room_head_seq,
+										reviewed_intervening_messages = live_stale.intervening_messages,
+										reviewed_conflict_files = live_stale.conflicting_files,
+										reviewed_conflict_proposal_ids = live_stale.conflicting_proposal_ids,
 									})
 								end,
 								locale.t("multiplayer.proposals.apply_in_composer"),

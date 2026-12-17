@@ -1649,34 +1649,70 @@ mp.update_proposal = function(chat_id: string, proposal_id: string, params: { [s
 	if cur0.status == "declined" and (action == "accept" or action == "link_apply") then
 		return maybe_hold(function() return nil end, "proposal_declined")
 	end
-	if (action == "accept" or action == "link_apply") and params.acknowledge_stale ~= true then
+	if action == "accept" or action == "link_apply" then
 		local my_files: { [string]: boolean } = {}
 		for _, ch in cur0.changes or {} do
 			if ch.kind == "diff" and ch.file_path and ch.file_path ~= "" then
 				my_files[ch.file_path] = true
 			end
 		end
-		local has_conflict = false
+		local conflict_files: { [string]: boolean } = {}
+		local conflict_ids: { [string]: boolean } = {}
 		for _, other in list0 do
 			if other.id ~= proposal_id and (other.status == "accepted" or other.status == "applied") then
+				local hit = false
 				for _, oc in other.changes or {} do
 					if oc.kind == "diff" and oc.file_path and my_files[oc.file_path] then
-						has_conflict = true
+						conflict_files[oc.file_path] = true
+						hit = true
+					end
+				end
+				if hit then
+					conflict_ids[other.id] = true
+				end
+			end
+		end
+		local has_conflict = next(conflict_files) ~= nil
+		if has_conflict then
+			local files_covered = true
+			if type(params.acknowledged_conflict_files) == "table" then
+				local ack_f: { [string]: boolean } = {}
+				for _, f in params.acknowledged_conflict_files do
+					ack_f[tostring(f)] = true
+				end
+				for fp, _ in conflict_files do
+					if not ack_f[fp] then
+						files_covered = false
 						break
 					end
 				end
 			end
-			if has_conflict then
-				break
+			local ids_covered = true
+			if type(params.acknowledged_conflict_proposal_ids) == "table" then
+				local ack_id: { [string]: boolean } = {}
+				for _, pid in params.acknowledged_conflict_proposal_ids do
+					ack_id[tostring(pid)] = true
+				end
+				for pid, _ in conflict_ids do
+					if not ack_id[pid] then
+						ids_covered = false
+						break
+					end
+				end
+			end
+			if params.acknowledge_stale ~= true or not files_covered or not ids_covered then
+				sync()
+				return maybe_hold(function() return nil end, "proposal_conflict")
 			end
 		end
-		if has_conflict then
-			sync()
-			return maybe_hold(function() return nil end, "proposal_conflict")
-		end
 		if type(cur0.base_head_seq) == "number" and rh > cur0.base_head_seq then
-			sync()
-			return maybe_hold(function() return nil end, "stale_base")
+			local head_covered = action == "link_apply"
+				or type(params.acknowledged_room_head_seq) ~= "number"
+				or rh <= params.acknowledged_room_head_seq
+			if params.acknowledge_stale ~= true or not head_covered then
+				sync()
+				return maybe_hold(function() return nil end, "stale_base")
+			end
 		end
 	end
 	return maybe_hold(function()

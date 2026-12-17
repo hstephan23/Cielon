@@ -768,6 +768,10 @@ function M.peek_proposals_for(chat_id: string?): { SessionProposal }
 	return feed.proposals or {}
 end
 
+function M.peek_proposals_feed(): ProposalsFeed
+	return M.proposals_now:peek()
+end
+
 function M.proposals_room_head_seq(chat_id: string?): number
 	if not chat_id or chat_id == "" then
 		return 0
@@ -1204,6 +1208,9 @@ function M.update_proposal(chat_id: string, proposal_id: string, params: {
 	action: "accept" | "decline" | "reopen" | "link_apply",
 	expected_rev_seq: number?,
 	acknowledge_stale: boolean?,
+	acknowledged_room_head_seq: number?,
+	acknowledged_conflict_files: { string }?,
+	acknowledged_conflict_proposal_ids: { string }?,
 	decision_note: string?,
 	applied_request_message_id: string?,
 	applied_result_message_id: string?,
@@ -1218,6 +1225,15 @@ function M.update_proposal(chat_id: string, proposal_id: string, params: {
 	end
 	if params.acknowledge_stale == true then
 		payload.acknowledge_stale = true
+	end
+	if params.acknowledged_room_head_seq ~= nil then
+		payload.acknowledged_room_head_seq = params.acknowledged_room_head_seq
+	end
+	if params.acknowledged_conflict_files ~= nil then
+		payload.acknowledged_conflict_files = params.acknowledged_conflict_files
+	end
+	if params.acknowledged_conflict_proposal_ids ~= nil then
+		payload.acknowledged_conflict_proposal_ids = params.acknowledged_conflict_proposal_ids
 	end
 	if params.decision_note and params.decision_note ~= "" then
 		payload.decision_note = params.decision_note
