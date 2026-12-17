@@ -173,7 +173,7 @@ test("a refused wake says why, in words", function()
 	end
 	expect(body("disk_too_small")).to_be("That size can't hold this chat's files. Pick a bigger one.")
 	expect(body("offline")).to_be("You're offline. Try again once you're back.")
-	expect(body("You're out of Cloud credits. Add some in Settings → Billing.")).to_contain("out of Cloud credits")
+	expect(body("You're out of Cloud credits. Check Settings → Usage for details.")).to_contain("out of Cloud credits")
 	expect(body("failed")).to_be("The machine didn't wake. Try again in a moment.")
 end)
 

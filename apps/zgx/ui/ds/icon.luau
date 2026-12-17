@@ -129,6 +129,7 @@ export type Name =
 	| "paperclip"
 	| "restart"
 	| "scissors"
+	| "chart"
 
 export type Props = {
 	name: Name | () -> Name,

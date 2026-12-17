@@ -2430,7 +2430,7 @@
         "used": "{credits} used",
         "reading": "Reading usage…",
         "failed": "Couldn't read usage. It shows once Cielon can reach Cloud.",
-        "out": "Out of credits. Add some in Billing.",
+        "out": "Out of Cloud credits.",
         "left": "{credits} left",
         "range_name": "Usage range"
       },
@@ -2512,72 +2512,56 @@
         "member_usage_description": "Monthly Org Cloud credit consumption across organization members."
       }
     },
-    "billing": {
-      "title": "Billing",
-      "terms": "billing payment stripe credits plan subscription purchase invoice",
-      "description": "Credits run your Cloud chats.",
+    "usage": {
+      "title": "Usage",
+      "terms": "usage credits balance hours activity spend machines sessions cloud",
+      "description": "Credits and activity for your Cloud chats.",
       "hours": "about {n} small-machine hours",
-      "try_later": "Try again in a moment.",
-      "changed": {
-        "plan": "You're on {plan}: {credits} a month",
-        "ended": "Your plan has ended",
-        "wont_renew": "Your plan won't renew",
-        "will_renew": "Your plan will renew",
-        "added": "Added {credits}"
-      },
-      "plan_line": {
-        "past_due": "Your last payment didn't go through. Update your card to keep your plan.",
-        "ends": "Ends {date}. You keep its credits until then.",
-        "renews": "Renews {date}."
-      },
-      "stripe_failed": "Stripe's page didn't open",
+      "load_failed": "Couldn't load usage",
       "credits": {
         "title": "Credits",
-        "terms": "balance left remaining monthly extra hours",
-        "description": "What Cloud chats can spend. A credit is a minute of a small machine.",
-        "none": "Choose a plan or buy credits to run Cloud chats.",
+        "terms": "balance left remaining credits hours awake limit cap",
+        "description": "What Cloud chats spend. A credit is a minute of a small machine.",
+        "none": "Out of Cloud credits.",
         "unit": "{n, plural, one {credit} other {credits}}",
-        "split": "{plan} plan credits, {extra} extra",
-        "plan_label": "Plan credits",
-        "no_plan": "No plan yet. Choose one below.",
-        "of_resets": "Of {total} · resets {date}",
-        "of": "Of {total}",
-        "extra_label": "Extra credits",
-        "extra_description": "Never expire. Used once plan credits run out."
+        "used_label": "Used ({range})",
+        "used_none": "No usage in this period.",
+        "used_active": "{hours} · {days, plural, one {# active day} other {# active days}}",
+        "used_active_short": "{days, plural, one {# active day} other {# active days}}",
+        "awake_label": "Awake machines",
+        "awake_description": "Default: {machine} · {rate} credits/min",
+        "awake_description_plain": "Running Cloud sessions right now.",
+        "awake_value": "{awake} / {max}",
+        "member_cap_label": "Your monthly limit",
+        "member_cap_description": "Your Org Cloud usage this month.",
+        "member_cap_value": "{used} / {cap}"
       },
-      "plan": {
-        "title": "Plan",
-        "terms": "subscription subscribe base pro max monthly price manage cancel renew",
-        "description": "A plan's credits come each month and run out at its end.",
-        "current_plan": "Current plan",
-        "switch": "Switch",
-        "choose": "Choose {plan}",
-        "card_name": "{plan} plan",
-        "current": "Current",
-        "per_month": "/ month",
-        "a_month": "{credits} a month",
-        "current_row": "{plan} · {price} a month",
-        "manage": "Manage subscription"
+      "daily": {
+        "title": "Daily usage",
+        "terms": "daily credits used spent minutes chart days range",
+        "description": "Credits Cloud chats used each day."
       },
-      "extra": {
-        "title": "Extra credits",
-        "terms": "buy purchase packs top up never expire",
-        "description": "Bought once, never expire, and used once a plan's credits run out.",
-        "packs": "{n, plural, one {# pack} other {# packs}} · {hours}",
-        "packs_name": "Packs",
-        "buy": "Buy for {price}"
-      },
-      "load_failed": "Couldn't load billing",
-      "unavailable": {
-        "title": "Plans and credits can't be bought here yet",
-        "body": "Your credits still show here."
-      },
-      "pending": {
-        "title": "Finish in your browser",
-        "body": "This page updates when it's done."
+      "machines": {
+        "title": "Cloud machines",
+        "terms": "machines sessions running awake sleeping disk size",
+        "description": "Active and sleeping machines for your Cloud chats.",
+        "unnamed": "Cloud session",
+        "detail": "{machine} · {rate} credits/min",
+        "detail_disk": "{machine} · {rate} credits/min · {used} / {capacity} GB disk",
+        "state": {
+          "ready": "Awake",
+          "starting": "Starting",
+          "provisioning": "Starting",
+          "sleeping": "Sleeping",
+          "stopping": "Stopping",
+          "error": "Error",
+          "data_expired": "Expired"
+        }
       },
       "org": {
-        "member_readonly": "Only organization admins can change plans or purchase Org Cloud credits."
+        "disabled_title": "Org Cloud is disabled",
+        "disabled_body": "Enable Org Cloud in Settings → Cloud to track shared organization usage.",
+        "member_usage_terms": "members org team credits cap sessions"
       }
     },
     "profile": {

@@ -188,7 +188,7 @@ test("multiplayer-m4: composer device picker and fork modal select Personal vs O
 	expect(has_call(app, "multiplayer_stub_calls", "multiplayer.fork_chat:sh_org_cloud_driver:cloud:https://github.com/zeronsh/atlas:main:org")).to_be(true)
 end)
 
-test("multiplayer-m4: settings cloud and billing show Personal vs Org Cloud tabs, admin toggle, and member read-only gating", function()
+test("multiplayer-m4: settings cloud and usage show Personal vs Org Cloud tabs, admin toggle, member usage, and read-only gating", function()
 	local app = mount_signed_in()
 	app:command("cloud_stub.offer")
 	app:command("cloud_stub.org_offer")
@@ -209,19 +209,22 @@ test("multiplayer-m4: settings cloud and billing show Personal vs Org Cloud tabs
 	expect(has_call(app, "cloud_stub_calls", "cloud.org_enable")).to_be(true)
 	expect(shows(app, "#org-cloud-status-section", "Enabled")).to_be(true)
 	expect(app:has("#org-cloud-github-section")).to_be(true)
+
+	-- Open Settings -> Usage -> Org Cloud tab
+	app:click(`{NAV} >> role:tab "Usage"`)
+	app:frames(25)
+	expect(app:has("#settings-usage-tabs")).to_be(true)
+	app:click('#settings-usage-tabs >> role:tab "Org Cloud"')
+	app:frames(25)
+	expect(app:has("#settings-usage-org-body")).to_be(true)
+	expect(shows(app, "#settings-usage-org-body", "9,500")).to_be(true)
+	expect(shows(app, "#settings-usage-org-body", "360 credits used")).to_be(true)
 	expect(app:has("#org-cloud-member-usage-section")).to_be(true)
 	expect(shows(app, "#org-cloud-member-usage-section", "Ada Lovelace")).to_be(true)
+	expect(shows(app, "#settings-usage-org-body", "Choose Base")).to_be(false)
+	expect(shows(app, "#settings-usage-org-body", "Buy for")).to_be(false)
 
-	-- Open Settings -> Billing -> Org Cloud tab
-	app:click(`{NAV} >> role:tab "Billing"`)
-	app:frames(25)
-	expect(app:has("#settings-billing-tabs")).to_be(true)
-	app:click('#settings-billing-tabs >> role:tab "Org Cloud"')
-	app:frames(25)
-	expect(has_call(app, "cloud_stub_calls", "cloud.org_billing_status")).to_be(true)
-	expect(app:has("#settings-billing-org-body")).to_be(true)
-
-	-- Non-admin member sees read-only notice on Org Billing & Org Cloud
+	-- Non-admin member sees read-only notice on Org Cloud and usage without billing chrome on Usage
 	app:command("settings_stub.not_admin")
 	app:set_state("cloud_stub_org_is_admin", false)
 	app:click(`{NAV} >> role:tab "Cloud"`)
@@ -231,11 +234,12 @@ test("multiplayer-m4: settings cloud and billing show Personal vs Org Cloud tabs
 	expect(shows(app, "#org-cloud-status-section", "View only")).to_be(true)
 	expect(app:has('#org-cloud-status-section >> role:button "Disable Org Cloud"')).to_be(false)
 
-	app:click(`{NAV} >> role:tab "Billing"`)
+	app:click(`{NAV} >> role:tab "Usage"`)
 	app:frames(25)
-	app:click('#settings-billing-tabs >> role:tab "Org Cloud"')
+	app:click('#settings-usage-tabs >> role:tab "Org Cloud"')
 	app:frames(25)
-	expect(shows(app, "#settings-billing-org-body", "Only organization admins")).to_be(true)
+	expect(shows(app, "#settings-usage-org-body", "9,500")).to_be(true)
+	expect(shows(app, "#settings-usage-org-body", "Only organization admins")).to_be(false)
 end)
 
 test("multiplayer-m4: settings organization policies, members cap editor, and providers org vault", function()

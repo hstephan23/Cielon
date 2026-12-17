@@ -674,7 +674,7 @@ export abstract class CloudAccountBase extends DurableObject<Env> {
   }
 
   protected outOfCredits(): CloudResult<never> {
-    return fail(402, "no_credits", "You're out of Cloud credits. Add more in Settings → Billing.");
+    return fail(402, "no_credits", "You're out of Cloud credits. Check Settings → Usage for details.");
   }
 
   private sessionView(s: SessionRecord): CloudSessionView {

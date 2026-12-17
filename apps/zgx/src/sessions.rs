@@ -1464,7 +1464,7 @@ pub(crate) fn cloud_words(error: &str) -> String {
         }
     }
     if lower.contains("credit") {
-        return "You're out of Cloud credits. Add some in Settings → Billing.".into();
+        return "You're out of Cloud credits. Check Settings → Usage for details.".into();
     }
     let mut words = error.trim();
     for prefix in ["forwarded:", "github_not_connected:", "failed:"] {

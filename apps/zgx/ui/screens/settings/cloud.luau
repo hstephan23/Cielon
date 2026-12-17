@@ -15,50 +15,12 @@ M.ID = "cloud"
 M.TITLE = "Cloud"
 
 M.ROWS = {
-	{ key = "usage", title = ui.t("settings.cloud.usage.title"), terms = ui.t("settings.cloud.usage.terms") },
 	{ key = "machine", title = ui.t("settings.cloud.machine.title"), terms = ui.t("settings.cloud.machine.terms") },
 	{ key = "reach", title = ui.t("settings.cloud.reach.title"), terms = ui.t("settings.cloud.reach.terms") },
 	{ key = "github", title = "GitHub", terms = ui.t("settings.cloud.github.terms") },
 	{ key = "repos", title = ui.t("settings.cloud.repos.title"), terms = ui.t("settings.cloud.repos.terms") },
 }
 M.TERMS = ui.t("settings.cloud.terms")
-
-function M.RANGES(): { { value: string, label: string } }
-	return {
-		{ value = "7d", label = ui.t("settings.cloud.range.7d"):get() },
-		{ value = "30d", label = ui.t("settings.cloud.range.30d"):get() },
-		{ value = "month", label = ui.t("settings.cloud.range.month"):get() },
-		{ value = "last_month", label = ui.t("settings.cloud.range.last_month"):get() },
-		{ value = "90d", label = ui.t("settings.cloud.range.90d"):get() },
-	}
-end
-
-local DAY = 86400
-
-local function ymd(t: number): string
-	return os.date("!%Y-%m-%d", math.floor(t)) :: any
-end
-
-function M.days(range: string, now: number): (string, string)
-	local today = math.floor(now / DAY) * DAY
-	local function back(n: number): string
-		return ymd(today - (n - 1) * DAY)
-	end
-	local t = os.date("!*t", today) :: any
-	local month_start = today - (t.day - 1) * DAY
-	if range == "7d" then
-		return back(7), ymd(today)
-	elseif range == "90d" then
-		return back(90), ymd(today)
-	elseif range == "month" then
-		return ymd(month_start), ymd(today)
-	elseif range == "last_month" then
-		local last_end = month_start - DAY
-		local l = os.date("!*t", last_end) :: any
-		return ymd(last_end - (l.day - 1) * DAY), ymd(last_end)
-	end
-	return back(30), ymd(today)
-end
 
 function M.group(n: number): string
 	local digits = tostring(math.floor(math.abs(n) + 0.5))
@@ -76,59 +38,13 @@ function M.credits(n: number): string
 	return if number == "1" then ui.t("settings.cloud.credit", args):get() else ui.t("settings.cloud.credits", args):get()
 end
 
-function M.short_day(day: string): string
-	local _, m, d = string.match(day, "^(%d+)-(%d+)-(%d+)$")
-	if not m then
-		return day
-	end
-	return ui.t("time.month_day", { m = tostring(tonumber(m)), day = tostring(tonumber(d)) }):get()
-end
-
 local function row(key: string, node: Node): Node
 	return search.anchor(key, node)
 end
 
-local CHART_H = 88
-
-local function bar(now: State<any>, peak: () -> number, width: () -> number): Node
-	local function credits(): number
-		return now:get().credits or 0
-	end
-	return ui.column {
-		w = width,
-		shrink = 0,
-		h_full = true,
-		justify = "end",
-		role = "img",
-		label = function(): string
-			return ui.t("settings.cloud.bar.label", { day = M.short_day(now:get().day), credits = M.credits(credits()) }):get()
-		end,
-		tooltip = ds.Tooltip { function(): string
-			return ui.t("settings.cloud.bar.tooltip", { day = M.short_day(now:get().day), credits = M.credits(credits()) }):get()
-		end },
-		ui.div {
-			w_full = true,
-			h = function(): number
-				local c, p = credits(), peak()
-				if c <= 0 or p <= 0 then
-					return 2
-				end
-				return math.max(CHART_H * 0.04, CHART_H * c / p)
-			end,
-			rounded = "$radius.sm",
-			bg = function(): string
-				return if credits() > 0 then "$accent" else "$zeron.secondary.bg"
-			end,
-		},
-	}
-end
-
-M.range = ui.state("settings_cloud_range", "30d")
-
 type ScopeCfg = {
 	key: string,
 	load_repos: () -> (),
-	usage: (string, string) -> any,
 	set_machine: (string) -> (),
 	set_reach: (string) -> (),
 	machines: () -> { cloud.Machine },
@@ -145,7 +61,6 @@ local function personal_cfg(): ScopeCfg
 	return {
 		key = "personal",
 		load_repos = cloud.load_repos,
-		usage = cloud.usage,
 		set_machine = cloud.set_machine,
 		set_reach = cloud.set_reach,
 		machines = cloud.machines,
@@ -173,7 +88,6 @@ local function org_cfg(): ScopeCfg
 	return {
 		key = "org",
 		load_repos = org_cloud.load_repos,
-		usage = org_cloud.usage,
 		set_machine = org_cloud.set_machine,
 		set_reach = org_cloud.set_reach,
 		machines = org_cloud.machines,
@@ -192,144 +106,6 @@ local function org_cfg(): ScopeCfg
 			return org_cloud.now:get().repos
 		end,
 		can_edit = org_cloud.is_admin,
-	}
-end
-
-local function usage_for(cfg: ScopeCfg): Node
-	local range = M.range
-	local data = ui.state(`settings_{cfg.key}_cloud_usage`, nil :: any)
-	local failed = ui.state(`settings_{cfg.key}_cloud_usage_failed`, false)
-	local function load()
-		local r = range:peek()
-		local from, to = M.days(r, os.time())
-		failed:set(false)
-		cfg.usage(from, to):after(function(u: any)
-			if range:peek() == r then
-				data:set(if u and u.available then u else nil)
-			end
-		end, function()
-			if range:peek() == r then
-				failed:set(data:peek() == nil)
-			end
-		end)
-	end
-	ui.effect(function()
-		range:get()
-		load()
-	end)
-	local days = ui.computed(function(): { any }
-		local u = data:get()
-		return if u then u.days or {} else {}
-	end)
-	local function peak(): number
-		local p = 0
-		for _, d in days:get() do
-			p = math.max(p, d.credits or 0)
-		end
-		return p
-	end
-	local chart_w = ui.use_state(0)
-	local GAP = (ui.theme.get("zeron.space.hair") :: number?) or 2
-	local function width(): number
-		local n = #days:get()
-		if n == 0 then
-			return 0
-		end
-		return math.max(1, (chart_w:get() - GAP * (n - 1)) / n)
-	end
-	local function out(): boolean
-		local u = data:get()
-		return u ~= nil and u.balance <= 0
-	end
-	return ds.Settings.Section {
-		title = ui.t("settings.cloud.usage.title"),
-		description = ui.t("settings.cloud.usage.description"),
-		row(
-			"usage",
-			ds.Settings.Group {
-				ui.column {
-					w_full = true,
-					ds.Settings.Row {
-						label = function(): string
-							local u = data:get()
-							return if u
-								then ui.t("settings.cloud.usage.used", { credits = M.credits(u.credits) }):get()
-								elseif failed:get() then ui.t("settings.cloud.usage.title"):get()
-								else ui.t("settings.cloud.usage.reading"):get()
-						end,
-						description = function(): string
-							local u = data:get()
-							if failed:get() then
-								return ui.t("settings.cloud.usage.failed"):get()
-							elseif not u then
-								return " "
-							elseif out() then
-								return ui.t("settings.cloud.usage.out"):get()
-							end
-							return ui.t("settings.cloud.usage.left", { credits = M.credits(u.balance) }):get()
-						end,
-						control = ds.Select {
-							value = range,
-							options = M.RANGES,
-							name = ui.t("settings.cloud.usage.range_name"),
-							size = "sm",
-							w = 140,
-						},
-					},
-					ui.column {
-						w_full = true,
-						px = "$space.4",
-						pb = "$space.4",
-						gap = "$space.2",
-						ui.row {
-							w_full = true,
-							h = CHART_H,
-							items = "end",
-							on_resize = function(size: any)
-								if math.abs(chart_w:peek() - size.w) >= 0.5 then
-									chart_w:set(size.w)
-								end
-							end,
-							ui.each(days, function(_d: any, _i: number, now: State<any>): Node
-								return bar(now, peak, width)
-							end, {
-								key = function(d: any): string
-									return d.day
-								end,
-								w_full = true,
-								h_full = true,
-								grow = 1,
-								direction = "row",
-								items = "end",
-								gap = "$zeron.space.hair",
-							}),
-						},
-						ui.row {
-							w_full = true,
-							justify = "between",
-							ui.text {
-								function(): string
-									local list = days:get()
-									return if list[1] then M.short_day(list[1].day) else ""
-								end,
-								text_size = "$font.size.xs",
-								line_height = "$font.line.xs",
-								color = "$text.tertiary",
-							},
-							ui.text {
-								function(): string
-									local list = days:get()
-									return if #list > 0 then M.short_day(list[#list].day) else ""
-								end,
-								text_size = "$font.size.xs",
-								line_height = "$font.line.xs",
-								color = "$text.tertiary",
-							},
-						},
-					},
-				},
-			}
-		),
 	}
 end
 
@@ -920,7 +696,6 @@ local function org_cloud_overview(): Node
 								org_cloud.enable(function(ok: boolean)
 									if ok then
 										store.load_policies()
-										org_cloud.load_member_usage()
 										org_vault.load()
 									end
 								end)
@@ -1026,87 +801,6 @@ local function org_github_section(): Node
 	}
 end
 
-local function org_member_usage_section(): Node
-	local rows = ui.computed(function(): { org_cloud.MemberUsageRow }
-		local mu = org_cloud.now:get().member_usage
-		return if mu then mu.members else {}
-	end)
-	local names = ui.computed(function(): { [string]: string }
-		local map: { [string]: string } = {}
-		for _, m in store.members:get() do
-			local label = m.name or m.email or m.id
-			map[m.id] = label
-			local uid = (m :: any).user_id or (m :: any).userId
-			if type(uid) == "string" and uid ~= "" then
-				map[uid] = label
-			end
-		end
-		return map
-	end)
-	return ui.column {
-		id = "org-cloud-member-usage-section",
-		w_full = true,
-		ds.Settings.Section {
-			title = ui.t("settings.cloud.org.member_usage_title") :: any,
-			description = ui.t("settings.cloud.org.member_usage_description") :: any,
-			trail = ds.IconButton {
-				icon = "refresh",
-				label = ui.t("settings.members.org_cloud.refresh"),
-				size = "sm",
-				on_click = function()
-					org_cloud.load_member_usage()
-				end,
-			},
-			ds.Settings.Group {
-				ds.Settings.Row {
-					label = function(): string
-						local mu = org_cloud.now:get().member_usage
-						return if mu
-							then ui.t("settings.members.org_cloud.total_credits", { credits = M.group(math.floor(mu.total_credits)) }):get()
-							else ui.t("settings.members.org_cloud.loading"):get()
-					end,
-					description = function(): string
-						local mu = org_cloud.now:get().member_usage
-						if mu and mu.org_cap ~= nil then
-							return ui.t("settings.members.org_cloud.default_cap", { cap = M.group(math.floor(mu.org_cap)) }):get()
-						end
-						return ui.t("settings.members.org_cloud.no_default_cap"):get()
-					end,
-				},
-				ds.Settings.Each(rows, function(_r: org_cloud.MemberUsageRow, _i: number, row_state: State<org_cloud.MemberUsageRow>): Node
-					return ds.Settings.Row {
-						label = function(): string
-							local u = row_state:get()
-							return names:get()[u.user_id] or u.user_id
-						end,
-						description = function(): string
-							local u = row_state:get()
-							if u.cap ~= nil then
-								return ui.t("settings.members.org_cloud.member_with_cap", {
-									used = tostring(math.floor(u.credits)),
-									cap = tostring(math.floor(u.cap)),
-									sessions = tostring(math.floor(u.sessions)),
-								}):get()
-							end
-							return ui.t("settings.members.org_cloud.member_no_cap", {
-								used = tostring(math.floor(u.credits)),
-								sessions = tostring(math.floor(u.sessions)),
-							}):get()
-						end,
-						badge = ui.show(function(): boolean
-							return row_state:get().cap_exceeded
-						end, ds.Badge { ui.t("settings.members.org_cloud.cap_exceeded"), tone = "warning", size = "sm" }),
-					}
-				end, {
-					key = function(r: org_cloud.MemberUsageRow): string
-						return r.user_id
-					end,
-				}),
-			},
-		},
-	}
-end
-
 function M.view(): Node
 	cloud.load()
 	github.load()
@@ -1116,13 +810,11 @@ function M.view(): Node
 	local tab = ui.state("settings_cloud_scope_tab", "personal" :: "personal" | "org")
 	local loaded_tab = ""
 	local loaded_org: string? = nil
-	local loaded_usage_org: string? = nil
 	ui.effect(function()
 		local org = org_cloud.active_org()
 		if org == nil then
 			loaded_tab = ""
 			loaded_org = nil
-			loaded_usage_org = nil
 			if tab:peek() ~= "personal" then
 				tab:set("personal")
 			end
@@ -1135,23 +827,12 @@ function M.view(): Node
 			org_cloud.load()
 			org_vault.load()
 			store.load_org()
-			store.load_members()
 			if not store.policies:peek() then
 				store.load_policies(org)
 			end
 		elseif cur_tab ~= "org" then
 			loaded_tab = cur_tab
 			loaded_org = org
-		end
-	end)
-	ui.effect(function()
-		local org = org_cloud.active_org()
-		local on = org_cloud.on()
-		if org and on and tab:get() == "org" and loaded_usage_org ~= org then
-			loaded_usage_org = org
-			org_cloud.load_member_usage()
-		elseif not on then
-			loaded_usage_org = nil
 		end
 	end)
 	local p_cfg = personal_cfg()
@@ -1187,7 +868,6 @@ function M.view(): Node
 					ui.show(org_cloud.on, ui.column {
 						w_full = true,
 						gap = "$space.6",
-						usage_for(o_cfg),
 						default_machine_for(o_cfg),
 						default_reach_for(o_cfg),
 						org_github_section(),
@@ -1199,7 +879,6 @@ function M.view(): Node
 						end, function(): boolean
 							return false
 						end, nil),
-						org_member_usage_section(),
 					}),
 				}
 			end
@@ -1227,7 +906,6 @@ function M.view(): Node
 				end, ui.column {
 					w_full = true,
 					gap = "$space.6",
-					usage_for(p_cfg),
 					default_machine_for(p_cfg),
 					default_reach_for(p_cfg),
 					github_section(),

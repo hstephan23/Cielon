@@ -27,7 +27,7 @@ local organization = require("@app/screens/settings/organization")
 local org_catalog_page = require("@app/screens/settings/org_catalog")
 local about = require("@app/screens/settings/about")
 local cloud_page = require("@app/screens/settings/cloud")
-local billing_page = require("@app/screens/settings/billing")
+local usage_page = require("@app/screens/settings/usage")
 local cloud = require("@account/cloud")
 local org_cloud = require("@account/org_cloud")
 local org_vault = require("@account/org_vault")
@@ -88,16 +88,16 @@ settings.extra("cloud", function(): { any }
 	end
 	return {
 		{ id = cloud_page.ID, title = cloud_page.TITLE, icon = "cloud", group = "Cloud", view = cloud_page.view, private = true },
-		{ id = billing_page.ID, title = billing_page.TITLE, icon = "wallet", group = "Cloud", view = billing_page.view, private = true },
+		{ id = usage_page.ID, title = usage_page.TITLE, icon = "chart", group = "Cloud", view = usage_page.view, private = true },
 	}
 end)
 ui.effect(function()
 	if cloud.offered() or org_cloud.offered() then
 		search.index(cloud_page.ID, ui.t("settings.cloud.title"), cloud_page.TERMS, cloud_page.ROWS)
-		search.index(billing_page.ID, ui.t("settings.billing.title"), billing_page.TERMS, billing_page.ROWS)
+		search.index(usage_page.ID, ui.t("settings.usage.title"), usage_page.TERMS, usage_page.ROWS)
 	else
 		search.unindex(cloud_page.ID)
-		search.unindex(billing_page.ID)
+		search.unindex(usage_page.ID)
 	end
 end)
 local cloud_for = ui.state("settings_cloud_for", "")
@@ -158,6 +158,8 @@ ui.effect(function()
 	local r = route.current:get()
 	if r.name == "settings" and r.page == "account" then
 		search.open({ page = "profile", key = "email", title = "", where = "", score = 0 })
+	elseif r.name == "settings" and r.page == "billing" then
+		route.settings(usage_page.ID)
 	end
 end)
 

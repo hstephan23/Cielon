@@ -860,6 +860,19 @@ fn multiplayer_harden_luau_suite_passes() {
 }
 
 #[test]
+fn cloud_usage_luau_suite_passes() {
+    let ui = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui");
+    let report = zgx_script::test_runner::run(&ui, Some("cloud-usage:"), |outcome| {
+        if let Some(failure) = &outcome.failure {
+            eprintln!("{}: {failure}", outcome.name);
+        }
+    })
+    .expect("luau tests run");
+    assert!(!report.outcomes.is_empty(), "no test matched cloud-usage:");
+    assert_eq!(report.failed(), 0, "cloud-usage: {report:?}");
+}
+
+#[test]
 fn multiplayer_m4_luau_suite_passes() {
     let ui = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui");
     let report = zgx_script::test_runner::run(&ui, Some("multiplayer-m4:"), |outcome| {

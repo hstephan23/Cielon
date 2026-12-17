@@ -2430,7 +2430,7 @@
         "used": "已使用 {credits}",
         "reading": "正在读取用量…",
         "failed": "无法读取用量。Cielon 连接到 Cloud 后将显示。",
-        "out": "额度已用完。请在账单中添加额度。",
+        "out": "Cloud 额度已用完。",
         "left": "剩余 {credits}",
         "range_name": "用量范围"
       },
@@ -2512,72 +2512,56 @@
         "member_usage_description": "组织成员本月的组织云额度消耗。"
       }
     },
-    "billing": {
-      "title": "账单",
-      "terms": "账单 付款 额度 套餐 订阅 购买 发票 billing payment stripe credits plan subscription purchase invoice",
-      "description": "额度用于运行你的 Cloud 对话。",
+    "usage": {
+      "title": "用量",
+      "terms": "用量 额度 余额 小时 活动 消耗 机器 会话 usage credits balance hours activity spend machines sessions cloud",
+      "description": "Cloud 对话的额度与使用活动。",
       "hours": "小型机器约 {n} 小时",
-      "try_later": "请稍后重试。",
-      "changed": {
-        "plan": "你使用的是 {plan}：每月 {credits}",
-        "ended": "你的套餐已结束",
-        "wont_renew": "你的套餐将不再续订",
-        "will_renew": "你的套餐将续订",
-        "added": "已添加 {credits}"
-      },
-      "plan_line": {
-        "past_due": "上次付款未成功。请更新银行卡以保留套餐。",
-        "ends": "于 {date} 结束。在此之前可继续使用套餐额度。",
-        "renews": "于 {date} 续订。"
-      },
-      "stripe_failed": "无法打开 Stripe 页面",
+      "load_failed": "无法载入用量",
       "credits": {
         "title": "额度",
-        "terms": "余额 剩余 每月 额外 小时 balance left remaining monthly extra hours",
-        "description": "Cloud 对话可使用的额度。1 额度相当于小型机器运行 1 分钟。",
-        "none": "选择套餐或购买额度以运行 Cloud 对话。",
+        "terms": "余额 剩余 额度 小时 运行 机器 上限 balance left remaining credits hours awake limit cap",
+        "description": "Cloud 对话消耗的额度。1 额度相当于小型机器运行 1 分钟。",
+        "none": "Cloud 额度已用完。",
         "unit": "{n, plural, other {额度}}",
-        "split": "套餐额度 {plan}，额外额度 {extra}",
-        "plan_label": "套餐额度",
-        "no_plan": "暂无套餐。请在下方选择。",
-        "of_resets": "总计 {total} · {date}重置",
-        "of": "总计 {total}",
-        "extra_label": "额外额度",
-        "extra_description": "永不过期。套餐额度用完后使用。"
+        "used_label": "已使用（{range}）",
+        "used_none": "该时间段内无用量。",
+        "used_active": "{hours} · {days, plural, other {# 个活跃日}}",
+        "used_active_short": "{days, plural, other {# 个活跃日}}",
+        "awake_label": "运行中的机器",
+        "awake_description": "默认：{machine} · {rate} 额度/分钟",
+        "awake_description_plain": "当前正在运行的 Cloud 会话。",
+        "awake_value": "{awake} / {max}",
+        "member_cap_label": "你的月度上限",
+        "member_cap_description": "你本月的组织云用量。",
+        "member_cap_value": "{used} / {cap}"
       },
-      "plan": {
-        "title": "套餐",
-        "terms": "订阅 基础 专业 最高级 每月 价格 管理 取消 续订 subscription subscribe base pro max monthly price manage cancel renew",
-        "description": "套餐额度每月发放，月底到期。",
-        "current_plan": "当前套餐",
-        "switch": "切换",
-        "choose": "选择 {plan}",
-        "card_name": "{plan} 套餐",
-        "current": "当前",
-        "per_month": "/ 每月",
-        "a_month": "每月 {credits}",
-        "current_row": "{plan} · 每月 {price}",
-        "manage": "管理订阅"
+      "daily": {
+        "title": "每日用量",
+        "terms": "每日 额度 已使用 消耗 分钟 图表 天 范围 daily credits used spent minutes chart days range",
+        "description": "Cloud 对话每天消耗的额度。"
       },
-      "extra": {
-        "title": "额外额度",
-        "terms": "购买 额度包 充值 永不过期 buy purchase packs top up never expire",
-        "description": "一次购买，永不过期，套餐额度用完后使用。",
-        "packs": "{n, plural, other {# 个额度包}} · {hours}",
-        "packs_name": "额度包",
-        "buy": "以 {price} 购买"
-      },
-      "load_failed": "无法载入账单",
-      "unavailable": {
-        "title": "目前无法在此购买套餐和额度",
-        "body": "你的额度仍会显示在此处。"
-      },
-      "pending": {
-        "title": "在浏览器中完成",
-        "body": "完成后此页面会更新。"
+      "machines": {
+        "title": "Cloud 机器",
+        "terms": "机器 会话 运行 休眠 磁盘 规格 machines sessions running awake sleeping disk size",
+        "description": "你 Cloud 对话的运行中与休眠机器。",
+        "unnamed": "Cloud 会话",
+        "detail": "{machine} · {rate} 额度/分钟",
+        "detail_disk": "{machine} · {rate} 额度/分钟 · 磁盘 {used} / {capacity} GB",
+        "state": {
+          "ready": "运行中",
+          "starting": "启动中",
+          "provisioning": "启动中",
+          "sleeping": "已休眠",
+          "stopping": "正在休眠",
+          "error": "错误",
+          "data_expired": "已过期"
+        }
       },
       "org": {
-        "member_readonly": "仅组织管理员可以更改组织云套餐或购买额度。"
+        "disabled_title": "组织云已停用",
+        "disabled_body": "请在“设置 → Cloud”中启用组织云以查看组织共享用量。",
+        "member_usage_terms": "成员 组织 团队 额度 上限 会话 members org team credits cap sessions"
       }
     },
     "profile": {
