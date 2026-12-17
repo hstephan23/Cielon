@@ -199,6 +199,43 @@ export const handleOrgRoute = async (
       if (access.denied) return access.denied;
       return forwardOrg(request, `/shares/${chatId}/members/${memberUserId}`, "", access.isAdmin);
     }
+
+    if (
+      parts.length === 5 &&
+      chatId &&
+      ID_RE.test(chatId) &&
+      parts[4] === "pending-decision" &&
+      request.method === "POST"
+    ) {
+      if (auth.kind === "runner") {
+        if (auth.orgId !== orgId) return json({ error: "forbidden" }, 403);
+        const admission = await runnerChatGate(env, auth, chatId);
+        if (admission.refused) return admission.refused;
+      }
+      const access = await verifyOrgAccess(env, auth, orgId, false, true);
+      if (access.denied) return access.denied;
+      return forwardOrg(request, `/shares/${chatId}/pending-decision`, "", access.isAdmin);
+    }
+
+    const decisionId = parts[5];
+    if (
+      parts.length === 6 &&
+      chatId &&
+      ID_RE.test(chatId) &&
+      parts[4] === "pending-decision" &&
+      decisionId &&
+      USER_ID_RE.test(decisionId) &&
+      request.method === "DELETE"
+    ) {
+      if (auth.kind === "runner") {
+        if (auth.orgId !== orgId) return json({ error: "forbidden" }, 403);
+        const admission = await runnerChatGate(env, auth, chatId);
+        if (admission.refused) return admission.refused;
+      }
+      const access = await verifyOrgAccess(env, auth, orgId, false, true);
+      if (access.denied) return access.denied;
+      return forwardOrg(request, `/shares/${chatId}/pending-decision/${decisionId}`, "", access.isAdmin);
+    }
   }
 
   if (parts[2] === "notifications") {
@@ -207,11 +244,30 @@ export const handleOrgRoute = async (
       if (access.denied) return access.denied;
       return forwardOrg(request, "/notifications", url.search, access.isAdmin);
     }
+    if (parts.length === 4 && parts[3] === "read-all" && request.method === "POST") {
+      const access = await verifyOrgAccess(env, auth, orgId, false);
+      if (access.denied) return access.denied;
+      return forwardOrg(request, "/notifications/read-all", "", access.isAdmin);
+    }
     const notifId = parts[3];
     if (parts.length === 5 && notifId && ID_RE.test(notifId) && parts[4] === "read" && request.method === "POST") {
       const access = await verifyOrgAccess(env, auth, orgId, false);
       if (access.denied) return access.denied;
       return forwardOrg(request, `/notifications/${notifId}/read`, "", access.isAdmin);
+    }
+  }
+
+  if (parts[2] === "visits") {
+    if (parts.length === 3 && request.method === "GET") {
+      const access = await verifyOrgAccess(env, auth, orgId, false);
+      if (access.denied) return access.denied;
+      return forwardOrg(request, "/visits", "", access.isAdmin);
+    }
+    const visitChatId = parts[3];
+    if (parts.length === 4 && visitChatId && ID_RE.test(visitChatId) && request.method === "PUT") {
+      const access = await verifyOrgAccess(env, auth, orgId, false);
+      if (access.denied) return access.denied;
+      return forwardOrg(request, `/visits/${visitChatId}`, "", access.isAdmin);
     }
   }
 

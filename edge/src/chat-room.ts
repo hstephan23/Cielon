@@ -40,10 +40,16 @@ import {
   isShareMemberRole,
   type AclSyncPayload,
   type CommandAuthorRecord,
+  type CommentAnchor,
+  type CommentDiffSide,
   type HostKind,
+  type MessageReaction,
   type OrgShareRole,
   type PresenceMember,
+  type PresenceNormalizedRect,
+  type PresencePointer,
   type PresenceState,
+  type PresenceViewport,
   type ResolvedChatAccess,
   type SessionComment,
   type ShareMemberRole,
@@ -60,9 +66,20 @@ const MAX_FRAME_BYTES = MAX_ROW_BYTES + 8192;
 const MAX_SIDECAR_BYTES = 4 * 1024 * 1024;
 const MAX_COMMENT_BYTES = 16 * 1024;
 const MAX_COMMENT_MENTIONS = 100;
+const MAX_ANCHOR_EXCERPT_CHARS = 1000;
+const MAX_ANCHOR_PATH_CHARS = 512;
+const MAX_ANCHOR_SELECTOR_CHARS = 512;
+const MAX_ANCHOR_URL_CHARS = 1024;
+const MAX_ANCHOR_LABEL_CHARS = 256;
+const MAX_ANCHOR_HUNK_CHARS = 256;
+const MAX_ANCHOR_REV_CHARS = 128;
+const MAX_REACTION_EMOJI_BYTES = 32;
 const COMMENT_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 const USER_ID_RE = /^[A-Za-z0-9_.:-]{1,128}$/;
 const COMMAND_ID_RE = /^[A-Za-z0-9_.:-]{1,128}$/;
+const MESSAGE_ID_RE = /^[A-Za-z0-9_.:-]{1,128}$/;
+const CONTROL_CHAR_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/;
+const SINGLE_LINE_CONTROL_RE = /[\u0000-\u001f\u007f]/;
 export const MAX_CHECKPOINT_BYTES = 32 * 1024 * 1024;
 export const MAX_CHECKPOINT_PART_BYTES = 8 * 1024 * 1024;
 export const MAX_STAGED_CHECKPOINT_BYTES = 256 * 1024 * 1024;
@@ -84,6 +101,7 @@ const STAGED_UPLOAD_TTL_MS = 15 * 60_000;
 const MAX_STAGED_UPLOADS = 8;
 const ACL_STATE_META = "aclState";
 const COMMENT_REV_SEQ_META = "commentRevSeq";
+const REACTION_REV_SEQ_META = "reactionRevSeq";
 
 interface CachedAclState {
   orgId: string;
@@ -117,6 +135,26 @@ interface CommentRow {
   created_at: number;
   edited_at: number | null;
   deleted_at: number | null;
+  anchor_json: string | null;
+  resolved_at: number | null;
+  resolved_by_user_id: string | null;
+  reopened_at: number | null;
+  reopened_by_user_id: string | null;
+  reviewed_request_message_id: string | null;
+  reviewed_result_message_id: string | null;
+  reviewed_by_user_id: string | null;
+  reviewed_at: number | null;
+}
+
+interface ReactionRow {
+  seq: number;
+  rev_seq: number;
+  chat_id: string;
+  message_id: string;
+  user_id: string;
+  emoji: string;
+  created_at: number;
+  removed_at: number | null;
 }
 
 interface CommandAuthorRow {
@@ -142,6 +180,7 @@ interface SocketState {
   driverAccessChecked?: boolean;
   presenceState?: PresenceState;
   presenceAt?: number;
+  presenceViewport?: PresenceViewport;
 }
 
 interface PushOutcome {
@@ -162,6 +201,10 @@ export class ChatRoom implements DurableObject {
   private readonly blobs: BlobStore;
   private readonly presence = new Map<string, number>();
   private readonly presenceMembers = new Map<string, PresenceMember>();
+  private readonly presenceHighWater = new Map<
+    string,
+    { viewportSeq: number; pointerSeq: number; pointerCleared: boolean }
+  >();
   private readonly presenceAnnounced = new Set<WebSocket>();
   private readonly quotas = new Map<string, QuotaWindow>();
   private readonly unflushedOutcomes = new Map<string, PushOutcome>();
@@ -218,6 +261,7 @@ export class ChatRoom implements DurableObject {
       this.unflushedOutcomes.clear();
       this.presence.clear();
       this.presenceMembers.clear();
+      this.presenceHighWater.clear();
       this.presenceAnnounced.clear();
       this.flushAt = undefined;
       this.alarmEpoch += 1;
@@ -307,8 +351,25 @@ export class ChatRoom implements DurableObject {
     const commentMatch = url.pathname.match(/^\/comments\/([A-Za-z0-9_-]{1,128})$/);
     if (commentMatch) {
       const commentId = commentMatch[1]!;
-      if (request.method === "PATCH") return this.handlePatchCommentHttp(request, commentId, access);
+      if (request.method === "PATCH") {
+        return this.handlePatchCommentHttp(request, commentId, access, driverFeatureBlocked);
+      }
       if (request.method === "DELETE") return this.handleDeleteCommentHttp(request, commentId, access);
+    }
+
+    const reviewReqMatch = url.pathname.match(/^\/comments\/([A-Za-z0-9_-]{1,128})\/request-review$/);
+    if (reviewReqMatch && request.method === "POST") {
+      return this.handleRequestCommentReviewHttp(request, reviewReqMatch[1]!, access, requestChatId);
+    }
+
+    if (url.pathname === "/reactions") {
+      if (request.method === "GET") return this.handleGetReactionsHttp(url);
+      if (request.method === "POST") {
+        return this.handleMutateReactionHttp(request, access, requestChatId, "add");
+      }
+      if (request.method === "DELETE") {
+        return this.handleMutateReactionHttp(request, access, requestChatId, "remove");
+      }
     }
 
     if (url.pathname === "/command-authors" && request.method === "POST") {
@@ -665,6 +726,7 @@ export class ChatRoom implements DurableObject {
       this.unflushedOutcomes.clear();
       this.presence.clear();
       this.presenceMembers.clear();
+      this.presenceHighWater.clear();
       this.presenceAnnounced.clear();
       this.flushAt = undefined;
       this.roomGeneration += 1;
@@ -774,6 +836,9 @@ export class ChatRoom implements DurableObject {
       case FRAME.commentsSync:
         this.handleCommentsSyncWs(ws, state, frame.header);
         return;
+      case FRAME.reactionsSync:
+        this.handleReactionsSyncWs(ws, state, frame.header);
+        return;
       case FRAME.driverCmd:
         await this.handleDriverCmdWs(ws, state, frame.header, frame.payload);
         return;
@@ -808,6 +873,7 @@ export class ChatRoom implements DurableObject {
     if (state) {
       delete state.presenceState;
       delete state.presenceAt;
+      delete state.presenceViewport;
       try {
         ws.serializeAttachment(state);
       } catch {
@@ -816,6 +882,7 @@ export class ChatRoom implements DurableObject {
     if (state?.ready && state.device) {
       const key = `${state.userId}:${state.device}`;
       this.presenceMembers.delete(key);
+      this.presenceHighWater.delete(key);
       const at = Date.now();
       const role: ShareRole = state.role ?? "owner";
       for (const socket of this.ctx.getWebSockets()) {
@@ -890,13 +957,19 @@ export class ChatRoom implements DurableObject {
     );
     const livePeers = this.collectLivePresence(ws);
     for (const member of livePeers) {
-      send(ws, FRAME.presence, {
-        userId: member.userId,
-        device: member.deviceId,
-        state: member.state,
-        role: member.role,
-        at: member.updatedAt
-      });
+      const peerPayload = encodePresencePayload(member.viewport, member.pointer);
+      send(
+        ws,
+        FRAME.presence,
+        {
+          userId: member.userId,
+          device: member.deviceId,
+          state: member.state,
+          role: member.role,
+          at: member.updatedAt
+        },
+        peerPayload
+      );
     }
   }
 
@@ -1416,38 +1489,146 @@ export class ChatRoom implements DurableObject {
     if (!state.ready || state.device === "") return;
     const now = Date.now();
     const at = typeof header.at === "number" && Number.isFinite(header.at) ? header.at : now;
-    let rawState: unknown = header.state;
-    if (!isPresenceState(rawState) && payload.byteLength > 0 && payload.byteLength <= 4096) {
+    let parsedPayload: Record<string, unknown> | null = null;
+    if (payload.byteLength > 0 && payload.byteLength <= 4096) {
       try {
         const parsed = JSON.parse(textDecoder.decode(payload)) as unknown;
-        if (isPlainObject(parsed)) rawState = parsed.state;
+        if (isPlainObject(parsed)) parsedPayload = parsed;
       } catch {
       }
+    }
+    let rawState: unknown = header.state;
+    if (!isPresenceState(rawState) && parsedPayload) {
+      rawState = parsedPayload.state;
     }
     const presenceState: PresenceState = isPresenceState(rawState) ? rawState : "viewing";
     const effectiveRole: ShareRole = state.role ?? "owner";
 
     this.presence.set(state.device, at);
     const memberKey = `${state.userId}:${state.device}`;
+    const prev = this.presenceMembers.get(memberKey);
+
+    const hasStructuredM4Fields =
+      parsedPayload !== null &&
+      (Object.prototype.hasOwnProperty.call(parsedPayload, "viewport") ||
+        Object.prototype.hasOwnProperty.call(parsedPayload, "pointer"));
+
+    let nextViewport: PresenceViewport | undefined;
+    let clearViewport = false;
+    let nextPointer: PresencePointer | undefined;
+    let clearPointer = false;
+    let viewportStaleOrInvalid = false;
+    let pointerStaleOrInvalid = false;
+
     if (presenceState === "left") {
       this.presenceMembers.delete(memberKey);
+      this.presenceHighWater.delete(memberKey);
       this.presenceAnnounced.delete(ws);
       delete state.presenceState;
       delete state.presenceAt;
+      delete state.presenceViewport;
     } else {
+      const hw = this.presenceHighWater.get(memberKey) ?? {
+        viewportSeq: prev?.viewport?.seq ?? 0,
+        pointerSeq: prev?.pointer?.seq ?? 0,
+        pointerCleared: false
+      };
+      // Viewport: update if explicitly sent, clear on explicit null, preserve previous on pointer-only or legacy frames.
+      if (parsedPayload && Object.prototype.hasOwnProperty.call(parsedPayload, "viewport")) {
+        if (parsedPayload.viewport === null) {
+          nextViewport = undefined;
+          clearViewport = true;
+        } else {
+          const clean = sanitizePresenceViewport(parsedPayload.viewport, now);
+          if (clean) {
+            const nextSeq = clean.seq ?? 0;
+            if (hw.viewportSeq > 0 && nextSeq > 0 && nextSeq < hw.viewportSeq) {
+              nextViewport = prev?.viewport;
+              viewportStaleOrInvalid = true;
+            } else {
+              nextViewport = clean;
+              if (nextSeq > hw.viewportSeq) hw.viewportSeq = nextSeq;
+            }
+          } else {
+            // Invalid / unsafe viewport payload is rejected rather than forwarding raw fields.
+            nextViewport = prev?.viewport;
+            viewportStaleOrInvalid = true;
+          }
+        }
+      } else {
+        nextViewport = prev?.viewport;
+      }
+
+      // Pointer: short-lived & strictly monotonic per sender device across expiry and explicit clear.
+      const prevActivePointer = prev?.pointer && prev.pointer.expiresAt > now ? prev.pointer : undefined;
+      if (parsedPayload && Object.prototype.hasOwnProperty.call(parsedPayload, "pointer")) {
+        if (parsedPayload.pointer === null) {
+          nextPointer = undefined;
+          clearPointer = true;
+          hw.pointerCleared = true;
+        } else {
+          const clean = sanitizePresencePointer(parsedPayload.pointer, now);
+          if (clean) {
+            if (clean.seq > 0 && hw.pointerSeq > 0 && clean.seq < hw.pointerSeq) {
+              // Delayed older pointer cannot resurrect after clear/expiry or regress a newer pointer.
+              nextPointer = prevActivePointer;
+              pointerStaleOrInvalid = true;
+            } else if (clean.seq > 0 && hw.pointerSeq > 0 && clean.seq === hw.pointerSeq) {
+              // Duplicate pointer seq can never renew its original lifetime or resurrect a cleared/expired pointer.
+              nextPointer =
+                !hw.pointerCleared && prevActivePointer && prevActivePointer.seq === clean.seq
+                  ? prevActivePointer
+                  : undefined;
+              pointerStaleOrInvalid = true;
+            } else {
+              nextPointer = clean;
+              if (clean.seq > hw.pointerSeq) hw.pointerSeq = clean.seq;
+              hw.pointerCleared = false;
+            }
+          } else {
+            nextPointer = prevActivePointer;
+            pointerStaleOrInvalid = true;
+          }
+        }
+      } else {
+        nextPointer = prevActivePointer;
+      }
+      this.presenceHighWater.set(memberKey, hw);
+
       this.presenceMembers.set(memberKey, {
         userId: state.userId,
         deviceId: state.device,
         state: presenceState,
         role: effectiveRole,
-        updatedAt: now
+        updatedAt: now,
+        ...(nextViewport ? { viewport: nextViewport } : {}),
+        ...(nextPointer ? { pointer: nextPointer } : {})
       });
       this.presenceAnnounced.add(ws);
       state.presenceState = presenceState;
       state.presenceAt = now;
+      if (nextViewport) {
+        state.presenceViewport = nextViewport;
+      } else {
+        delete state.presenceViewport;
+      }
     }
     ws.serializeAttachment(state);
     this.sweepPresence();
+
+    // If a structured M4 frame carried ONLY stale/invalid viewport or pointer fields with no state change,
+    // drop the broadcast instead of rebroadcasting stale or unsafe payloads.
+    if (
+      presenceState !== "left" &&
+      hasStructuredM4Fields &&
+      !clearViewport &&
+      !clearPointer &&
+      (viewportStaleOrInvalid || !Object.prototype.hasOwnProperty.call(parsedPayload, "viewport")) &&
+      (pointerStaleOrInvalid || !Object.prototype.hasOwnProperty.call(parsedPayload, "pointer")) &&
+      prev?.state === presenceState
+    ) {
+      return;
+    }
 
     const broadcastHeader = {
       userId: state.userId,
@@ -1456,17 +1637,28 @@ export class ChatRoom implements DurableObject {
       role: effectiveRole,
       at
     };
+    // Structured M4 payloads are strictly re-encoded from allowlisted sanitized fields only.
+    // Legacy non-M4 opaque payloads without viewport/pointer stay backwards-compatible.
+    const broadcastPayload =
+      presenceState === "left"
+        ? new Uint8Array(0)
+        : hasStructuredM4Fields
+          ? encodePresencePayload(nextViewport, nextPointer, clearViewport, clearPointer)
+          : payload.byteLength > 0 && payload.byteLength <= 4096
+            ? payload
+            : encodePresencePayload(nextViewport, nextPointer);
     for (const socket of this.ctx.getWebSockets()) {
       if (socket === ws) continue;
       const socketState = socket.deserializeAttachment() as SocketState | null;
       if (!socketState?.ready) continue;
-      send(socket, FRAME.presence, broadcastHeader, payload);
+      send(socket, FRAME.presence, broadcastHeader, broadcastPayload);
     }
   }
 
   private collectLivePresence(exclude?: WebSocket): PresenceMember[] {
     this.sweepPresence();
-    const horizon = Date.now() - PRESENCE_TTL_MS;
+    const now = Date.now();
+    const horizon = now - PRESENCE_TTL_MS;
     const excludeState = exclude?.deserializeAttachment() as SocketState | null | undefined;
     const excludeKey = excludeState?.device ? `${excludeState.userId}:${excludeState.device}` : undefined;
     const byKey = new Map<string, PresenceMember>();
@@ -1474,7 +1666,16 @@ export class ChatRoom implements DurableObject {
     for (const [key, member] of this.presenceMembers) {
       if (member.updatedAt < horizon) continue;
       if (excludeKey && key === excludeKey) continue;
-      byKey.set(key, member);
+      const activePointer = member.pointer && member.pointer.expiresAt > now ? member.pointer : undefined;
+      byKey.set(key, {
+        userId: member.userId,
+        deviceId: member.deviceId,
+        state: member.state,
+        role: member.role,
+        updatedAt: member.updatedAt,
+        ...(member.viewport ? { viewport: member.viewport } : {}),
+        ...(activePointer ? { pointer: activePointer } : {})
+      });
     }
 
     for (const socket of this.ctx.getWebSockets()) {
@@ -1486,18 +1687,22 @@ export class ChatRoom implements DurableObject {
       const at = peer.presenceAt;
       if (typeof at !== "number" || !Number.isFinite(at) || at < horizon) continue;
       const key = `${peer.userId}:${peer.device}`;
+      const memExisting = this.presenceMembers.get(key);
+      const activePointer =
+        memExisting?.pointer && memExisting.pointer.expiresAt > now ? memExisting.pointer : undefined;
       const member: PresenceMember = {
         userId: peer.userId,
         deviceId: peer.device,
         state: peer.presenceState,
         role: peer.role ?? "owner",
-        updatedAt: at
+        updatedAt: at,
+        ...(peer.presenceViewport ? { viewport: peer.presenceViewport } : {}),
+        ...(activePointer ? { pointer: activePointer } : {})
       };
       const existing = byKey.get(key);
       if (!existing || member.updatedAt >= existing.updatedAt) {
         byKey.set(key, member);
       }
-      const memExisting = this.presenceMembers.get(key);
       if (!memExisting || member.updatedAt >= memExisting.updatedAt) {
         this.presenceMembers.set(key, member);
         this.presenceAnnounced.add(socket);
@@ -1511,12 +1716,25 @@ export class ChatRoom implements DurableObject {
   }
 
   private sweepPresence(): void {
-    const horizon = Date.now() - PRESENCE_TTL_MS;
+    const now = Date.now();
+    const horizon = now - PRESENCE_TTL_MS;
     for (const [device, at] of this.presence) {
       if (at < horizon) this.presence.delete(device);
     }
     for (const [key, member] of this.presenceMembers) {
-      if (member.updatedAt < horizon) this.presenceMembers.delete(key);
+      if (member.updatedAt < horizon) {
+        this.presenceMembers.delete(key);
+        this.presenceHighWater.delete(key);
+      } else if (member.pointer && member.pointer.expiresAt <= now) {
+        this.presenceMembers.set(key, {
+          userId: member.userId,
+          deviceId: member.deviceId,
+          state: member.state,
+          role: member.role,
+          updatedAt: member.updatedAt,
+          ...(member.viewport ? { viewport: member.viewport } : {})
+        });
+      }
     }
   }
 
@@ -1828,10 +2046,37 @@ export class ChatRoom implements DurableObject {
     const stats = logStats(sql);
     const frontier = this.blobs.get(FRONTIER_BLOB) ?? new Uint8Array(0);
 
+    const removedPresence: Array<{ userId: string; deviceId: string; role: ShareRole }> = [];
+    const roleUpdatedPresence: Array<{ ws: WebSocket; member: PresenceMember }> = [];
+    const revokedSockets = new Set<WebSocket>();
+
     for (const ws of this.ctx.getWebSockets()) {
       const sock = ws.deserializeAttachment() as SocketState | null;
       if (!sock) continue;
       if (revokedSet.has(sock.userId)) {
+        revokedSockets.add(ws);
+        if (sock.device) {
+          const key = `${sock.userId}:${sock.device}`;
+          const prev = this.presenceMembers.get(key);
+          const hadPresence = Boolean(prev || this.presenceAnnounced.has(ws) || (sock.presenceState && sock.presenceState !== "left"));
+          this.presenceMembers.delete(key);
+          this.presenceHighWater.delete(key);
+          this.presenceAnnounced.delete(ws);
+          delete sock.presenceState;
+          delete sock.presenceAt;
+          delete sock.presenceViewport;
+          try {
+            ws.serializeAttachment(sock);
+          } catch {
+          }
+          if (hadPresence) {
+            removedPresence.push({
+              userId: sock.userId,
+              deviceId: sock.device,
+              role: prev?.role ?? sock.role ?? "viewer"
+            });
+          }
+        }
         try {
           ws.close(4403, "membership_revoked");
         } catch {
@@ -1860,13 +2105,37 @@ export class ChatRoom implements DurableObject {
         nextFrozen = frozen;
       }
       if (nextRole === null) {
+        revokedSockets.add(ws);
+        if (sock.device) {
+          const key = `${sock.userId}:${sock.device}`;
+          const prev = this.presenceMembers.get(key);
+          const hadPresence = Boolean(prev || this.presenceAnnounced.has(ws) || (sock.presenceState && sock.presenceState !== "left"));
+          this.presenceMembers.delete(key);
+          this.presenceHighWater.delete(key);
+          this.presenceAnnounced.delete(ws);
+          delete sock.presenceState;
+          delete sock.presenceAt;
+          delete sock.presenceViewport;
+          try {
+            ws.serializeAttachment(sock);
+          } catch {
+          }
+          if (hadPresence) {
+            removedPresence.push({
+              userId: sock.userId,
+              deviceId: sock.device,
+              role: prev?.role ?? sock.role ?? "viewer"
+            });
+          }
+        }
         try {
           ws.close(4403, "access_revoked");
         } catch {
         }
         continue;
       }
-      const changed = sock.role !== nextRole || Boolean(sock.frozen) !== nextFrozen;
+      const roleChanged = sock.role !== nextRole;
+      const changed = roleChanged || Boolean(sock.frozen) !== nextFrozen;
       sock.role = nextRole;
       sock.frozen = nextFrozen;
       sock.isShared = nextShared;
@@ -1875,6 +2144,19 @@ export class ChatRoom implements DurableObject {
         delete sock.relay;
       }
       ws.serializeAttachment(sock);
+      if (roleChanged && sock.ready && sock.device) {
+        const key = `${sock.userId}:${sock.device}`;
+        const prev = this.presenceMembers.get(key);
+        if (prev) {
+          const updated: PresenceMember = {
+            ...prev,
+            role: nextRole,
+            updatedAt: Date.now()
+          };
+          this.presenceMembers.set(key, updated);
+          roleUpdatedPresence.push({ ws, member: updated });
+        }
+      }
       if (sock.ready && changed) {
         send(
           ws,
@@ -1891,6 +2173,56 @@ export class ChatRoom implements DurableObject {
           },
           frontier
         );
+      }
+    }
+
+    // Purge any cached presence entries for users who no longer have access (e.g. hibernated sockets).
+    for (const [key, member] of this.presenceMembers) {
+      const stillAllowed =
+        !revokedSet.has(member.userId) &&
+        (member.userId === ownerUserId || (!deleted && (memberRoleMap.has(member.userId) || orgRole !== "none")));
+      if (!stillAllowed) {
+        this.presenceMembers.delete(key);
+        this.presenceHighWater.delete(key);
+        removedPresence.push({
+          userId: member.userId,
+          deviceId: member.deviceId,
+          role: member.role
+        });
+      }
+    }
+
+    if (removedPresence.length > 0 || roleUpdatedPresence.length > 0) {
+      const now = Date.now();
+      for (const socket of this.ctx.getWebSockets()) {
+        if (revokedSockets.has(socket)) continue;
+        const peer = socket.deserializeAttachment() as SocketState | null;
+        if (!peer?.ready) continue;
+        for (const gone of removedPresence) {
+          send(socket, FRAME.presence, {
+            userId: gone.userId,
+            device: gone.deviceId,
+            state: "left",
+            role: gone.role,
+            at: now
+          });
+        }
+        for (const { ws: srcWs, member } of roleUpdatedPresence) {
+          if (socket === srcWs) continue;
+          const activePointer = member.pointer && member.pointer.expiresAt > now ? member.pointer : undefined;
+          send(
+            socket,
+            FRAME.presence,
+            {
+              userId: member.userId,
+              device: member.deviceId,
+              state: member.state,
+              role: member.role,
+              at: member.updatedAt
+            },
+            encodePresencePayload(member.viewport, activePointer)
+          );
+        }
       }
     }
 
@@ -1958,7 +2290,16 @@ export class ChatRoom implements DurableObject {
   }
 
   private validateCommentCreateInput(raw: Record<string, unknown>):
-    | { ok: true; body: string; replyToMessageId: string | null; mentions: string[]; clientId?: string }
+    | {
+        ok: true;
+        body: string;
+        replyToMessageId: string | null;
+        mentions: string[];
+        anchor: CommentAnchor | null;
+        clientId?: string;
+        requestReview?: boolean;
+        reviewers?: string[];
+      }
     | { ok: false; message: string } {
     const body = raw.body;
     if (typeof body !== "string" || body.trim().length === 0 || body.length > MAX_COMMENT_BYTES) {
@@ -1967,33 +2308,68 @@ export class ChatRoom implements DurableObject {
     const replyRaw = raw.replyToMessageId;
     let replyToMessageId: string | null = null;
     if (replyRaw !== undefined && replyRaw !== null) {
-      if (typeof replyRaw !== "string" || replyRaw.length === 0 || replyRaw.length > 128) {
+      if (typeof replyRaw !== "string" || !MESSAGE_ID_RE.test(replyRaw)) {
         return { ok: false, message: "Invalid replyToMessageId." };
       }
       replyToMessageId = replyRaw;
     }
+    const anchorParsed = parseCommentAnchor(raw.anchor);
+    if (!anchorParsed.ok) return anchorParsed;
+    const anchor = anchorParsed.anchor;
+    if (anchor?.kind === "message") {
+      if (replyToMessageId === null) {
+        replyToMessageId = anchor.messageId;
+      } else if (replyToMessageId !== anchor.messageId) {
+        return { ok: false, message: "replyToMessageId must match message anchor messageId." };
+      }
+    }
     const mentionsParsed = parseMentions(raw.mentions);
     if (!mentionsParsed.ok) return mentionsParsed;
     const clientId = typeof raw.clientId === "string" && raw.clientId.length <= 128 ? raw.clientId : undefined;
-    return { ok: true, body, replyToMessageId, mentions: mentionsParsed.mentions, clientId };
+    const requestReview = raw.requestReview === true;
+    let reviewers: string[] | undefined;
+    if (raw.reviewers !== undefined) {
+      const parsedReviewers = parseMentions(raw.reviewers);
+      if (!parsedReviewers.ok) return parsedReviewers;
+      reviewers = parsedReviewers.mentions;
+    }
+    return {
+      ok: true,
+      body,
+      replyToMessageId,
+      mentions: mentionsParsed.mentions,
+      anchor,
+      clientId,
+      requestReview,
+      reviewers
+    };
   }
 
   private async createAndBroadcastComment(
     chatId: string,
     authorUserId: string,
     orgId: string | undefined,
-    input: { body: string; replyToMessageId: string | null; mentions: string[]; clientId?: string }
+    input: {
+      body: string;
+      replyToMessageId: string | null;
+      mentions: string[];
+      anchor: CommentAnchor | null;
+      clientId?: string;
+      requestReview?: boolean;
+      reviewers?: string[];
+    }
   ): Promise<SessionComment> {
     const sql = this.ctx.storage.sql;
     const id = `cmt_${crypto.randomUUID().replaceAll("-", "")}`;
     const now = Date.now();
     const mentionsJson = JSON.stringify(input.mentions);
+    const anchorJson = input.anchor ? JSON.stringify(input.anchor) : null;
     const inserted = this.ctx.storage.transactionSync(() => {
       const revSeq = nextCommentRevSeq(sql);
       return sql
         .exec(
-          `INSERT INTO comments (id, chat_id, author_user_id, body, reply_to_message_id, mentions_json, created_at, edited_at, deleted_at, rev_seq)
-           VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?) RETURNING *`,
+          `INSERT INTO comments (id, chat_id, author_user_id, body, reply_to_message_id, mentions_json, created_at, edited_at, deleted_at, rev_seq, anchor_json)
+           VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?) RETURNING *`,
           id,
           chatId,
           authorUserId,
@@ -2001,7 +2377,8 @@ export class ChatRoom implements DurableObject {
           input.replyToMessageId,
           mentionsJson,
           now,
-          revSeq
+          revSeq,
+          anchorJson
         )
         .toArray()[0] as unknown as CommentRow;
     });
@@ -2027,6 +2404,34 @@ export class ChatRoom implements DurableObject {
         );
       } catch (err) {
         console.warn("chat2 mention notification failed", String(err));
+      }
+    }
+    if (input.requestReview && orgId && this.env.ORG_ROOMS) {
+      const anchorLabel =
+        comment.anchor?.kind === "code" || comment.anchor?.kind === "diff"
+          ? `${comment.anchor.filePath}:L${comment.anchor.startLine}`
+          : comment.anchor?.kind === "preview"
+            ? comment.anchor.label ?? comment.anchor.selector ?? comment.anchor.url ?? "preview"
+            : null;
+      try {
+        await callOrgRoom(
+          this.env,
+          orgId,
+          (room) =>
+            room.recordReviewRequestNotifications({
+              chatId,
+              commentId: comment.id,
+              actorUserId: authorUserId,
+              ...(input.reviewers !== undefined ? { reviewers: input.reviewers } : {}),
+              bodyPreview: comment.body.slice(0, 200),
+              replyToMessageId: comment.replyToMessageId,
+              anchorKind: comment.anchor?.kind ?? null,
+              anchorLabel
+            }),
+          { safeToRetry: false }
+        );
+      } catch (err) {
+        console.warn("chat2 review request notification failed", String(err));
       }
     }
     return comment;
@@ -2084,23 +2489,78 @@ export class ChatRoom implements DurableObject {
     return json({ comment });
   }
 
+  private async handleRequestCommentReviewHttp(
+    request: Request,
+    commentId: string,
+    access: CallerAccess,
+    chatId: string
+  ): Promise<Response> {
+    if (!COMMENT_ID_RE.test(commentId)) return json({ error: "not_found" }, 404);
+    if (access.frozen) {
+      return json({ error: "frozen", message: "Shared session is frozen." }, 403);
+    }
+    let reviewers: string[] | undefined;
+    const rawText = await request.text();
+    if (rawText.trim().length > 0) {
+      if (rawText.length > 16 * 1024) return json({ error: "too_large" }, 413);
+      let raw: unknown;
+      try {
+        raw = JSON.parse(rawText);
+      } catch {
+        return json({ error: "invalid" }, 400);
+      }
+      if (!isPlainObject(raw)) return json({ error: "invalid" }, 400);
+      if (raw.reviewers !== undefined) {
+        const parsed = parseMentions(raw.reviewers);
+        if (!parsed.ok) return json({ error: "invalid", message: parsed.message }, 400);
+        reviewers = parsed.mentions;
+      }
+    }
+    const existing = this.ctx.storage.sql
+      .exec("SELECT * FROM comments WHERE id = ? AND deleted_at IS NULL", commentId)
+      .toArray()[0] as unknown as CommentRow | undefined;
+    if (!existing) return json({ error: "not_found" }, 404);
+    const comment = toSessionComment(existing);
+    const actorUserId = request.headers.get(AUTH_USER_HEADER)!;
+    const orgId = access.orgId ?? getMeta(this.ctx.storage.sql, "orgId") ?? undefined;
+    let notified = 0;
+    if (access.isShared && orgId && this.env.ORG_ROOMS) {
+      const anchorLabel =
+        comment.anchor?.kind === "code" || comment.anchor?.kind === "diff"
+          ? `${comment.anchor.filePath}:L${comment.anchor.startLine}`
+          : comment.anchor?.kind === "preview"
+            ? comment.anchor.label ?? comment.anchor.selector ?? comment.anchor.url ?? "preview"
+            : null;
+      notified = await callOrgRoom(
+        this.env,
+        orgId,
+        (room) =>
+          room.recordReviewRequestNotifications({
+            chatId,
+            commentId: comment.id,
+            actorUserId,
+            ...(reviewers !== undefined ? { reviewers } : {}),
+            bodyPreview: comment.body.slice(0, 200),
+            replyToMessageId: comment.replyToMessageId,
+            anchorKind: comment.anchor?.kind ?? null,
+            anchorLabel
+          }),
+        { safeToRetry: false }
+      );
+    }
+    return json({ ok: true, notified, comment });
+  }
+
   private async handlePatchCommentHttp(
     request: Request,
     commentId: string,
-    access: CallerAccess
+    access: CallerAccess,
+    driverFeatureBlocked: boolean
   ): Promise<Response> {
     if (!COMMENT_ID_RE.test(commentId)) return json({ error: "not_found" }, 404);
-    const sql = this.ctx.storage.sql;
-    const existing = sql
-      .exec("SELECT * FROM comments WHERE id = ?", commentId)
-      .toArray()[0] as unknown as CommentRow | undefined;
-    if (!existing || existing.deleted_at !== null) return json({ error: "not_found" }, 404);
-
     const callerUserId = request.headers.get(AUTH_USER_HEADER)!;
-    if (existing.author_user_id !== callerUserId && access.role !== "owner") {
-      return json({ error: "forbidden" }, 403);
-    }
-
+    // Read and validate the entire request body before reading SQLite so concurrent
+    // PATCH requests cannot interleave across `await request.text()` with stale rows.
     const rawText = await request.text();
     if (rawText.length > MAX_COMMENT_BYTES + 4096) return json({ error: "too_large" }, 413);
     let raw: unknown;
@@ -2110,33 +2570,264 @@ export class ChatRoom implements DurableObject {
       return json({ error: "invalid" }, 400);
     }
     if (!isPlainObject(raw)) return json({ error: "invalid" }, 400);
-    const body = raw.body;
-    if (typeof body !== "string" || body.trim().length === 0 || body.length > MAX_COMMENT_BYTES) {
-      return json({ error: "invalid", message: "Comment body must be a non-empty string up to 16 KiB." }, 400);
+
+    const hasBodyEdit = raw.body !== undefined || raw.mentions !== undefined;
+    const hasResolvedEdit = raw.resolved !== undefined;
+    const hasReviewEdit = raw.review !== undefined;
+    if (!hasBodyEdit && !hasResolvedEdit && !hasReviewEdit) {
+      return json({ error: "invalid", message: "No mutable comment fields provided." }, 400);
     }
-    let mentionsJson = existing.mentions_json;
-    if (raw.mentions !== undefined) {
-      const parsed = parseMentions(raw.mentions);
-      if (!parsed.ok) return json({ error: "invalid", message: parsed.message }, 400);
-      mentionsJson = JSON.stringify(parsed.mentions);
+
+    let validatedBody: string | undefined;
+    let validatedMentionsJson: string | undefined;
+    if (hasBodyEdit) {
+      const body = raw.body;
+      if (typeof body !== "string" || body.trim().length === 0 || body.length > MAX_COMMENT_BYTES) {
+        return json({ error: "invalid", message: "Comment body must be a non-empty string up to 16 KiB." }, 400);
+      }
+      validatedBody = body;
+      if (raw.mentions !== undefined) {
+        const parsed = parseMentions(raw.mentions);
+        if (!parsed.ok) return json({ error: "invalid", message: parsed.message }, 400);
+        validatedMentionsJson = JSON.stringify(parsed.mentions);
+      }
     }
-    const now = Date.now();
-    const updated = this.ctx.storage.transactionSync(() => {
+
+    let validatedResolved: boolean | undefined;
+    if (hasResolvedEdit) {
+      if (typeof raw.resolved !== "boolean") {
+        return json({ error: "invalid", message: "resolved must be a boolean." }, 400);
+      }
+      if (access.frozen) {
+        return json({ error: "session_frozen", message: "Session is frozen (read-only)." }, 403);
+      }
+      validatedResolved = raw.resolved;
+    }
+
+    let reqId: string | undefined;
+    let resId: string | undefined;
+    let expectedReqId: string | undefined;
+    let prevReqId: string | null = null;
+    let checkPrevReqId = false;
+    if (hasReviewEdit) {
+      if (driverFeatureBlocked) return featureDisabledResponse("driving");
+      if (access.frozen) {
+        return json({ error: "session_frozen", message: "Session is frozen (read-only)." }, 403);
+      }
+      if (access.role !== "owner" && access.role !== "driver") {
+        return json({ error: "forbidden", message: "Only the owner or a driver can link reviewed runs." }, 403);
+      }
+      if (!isPlainObject(raw.review)) {
+        return json({ error: "invalid", message: "review must be an object." }, 400);
+      }
+      const rawReqId = raw.review.requestMessageId;
+      const rawResId = raw.review.resultMessageId;
+      const rawExpectedReqId = raw.review.expectedRequestMessageId;
+      const hasPrevReqId = Object.prototype.hasOwnProperty.call(raw.review, "previousRequestMessageId");
+      const rawPrevReqId = raw.review.previousRequestMessageId;
+      if (rawReqId === undefined && rawResId === undefined) {
+        return json({ error: "invalid", message: "review requires requestMessageId or resultMessageId." }, 400);
+      }
+      if (rawReqId !== undefined) {
+        if (typeof rawReqId !== "string" || !MESSAGE_ID_RE.test(rawReqId)) {
+          return json({ error: "invalid", message: "Invalid review.requestMessageId." }, 400);
+        }
+        reqId = rawReqId;
+      }
+      if (rawResId !== undefined) {
+        if (typeof rawResId !== "string" || !MESSAGE_ID_RE.test(rawResId)) {
+          return json({ error: "invalid", message: "Invalid review.resultMessageId." }, 400);
+        }
+        resId = rawResId;
+      }
+      if (rawExpectedReqId !== undefined) {
+        if (typeof rawExpectedReqId !== "string" || !MESSAGE_ID_RE.test(rawExpectedReqId)) {
+          return json({ error: "invalid", message: "Invalid review.expectedRequestMessageId." }, 400);
+        }
+        expectedReqId = rawExpectedReqId;
+      }
+      if (hasPrevReqId) {
+        if (rawPrevReqId === null || rawPrevReqId === "") {
+          prevReqId = null;
+        } else if (typeof rawPrevReqId === "string" && MESSAGE_ID_RE.test(rawPrevReqId)) {
+          prevReqId = rawPrevReqId;
+        } else {
+          return json({ error: "invalid", message: "Invalid review.previousRequestMessageId." }, 400);
+        }
+        checkPrevReqId = true;
+      }
+    }
+
+    const sql = this.ctx.storage.sql;
+    type PatchOutcome =
+      | { readonly kind: "error"; readonly status: number; readonly body: Record<string, unknown> }
+      | { readonly kind: "unchanged"; readonly comment: SessionComment }
+      | { readonly kind: "updated"; readonly comment: SessionComment };
+
+    const outcome: PatchOutcome = this.ctx.storage.transactionSync(() => {
+      const existing = sql
+        .exec("SELECT * FROM comments WHERE id = ?", commentId)
+        .toArray()[0] as unknown as CommentRow | undefined;
+      if (!existing || existing.deleted_at !== null) {
+        return { kind: "error", status: 404, body: { error: "not_found" } };
+      }
+
+      const now = Date.now();
+      let nextBody = existing.body;
+      let nextMentionsJson = existing.mentions_json;
+      let nextEditedAt = existing.edited_at;
+      let changed = false;
+
+      if (hasBodyEdit) {
+        if (existing.author_user_id !== callerUserId && access.role !== "owner") {
+          return { kind: "error", status: 403, body: { error: "forbidden" } };
+        }
+        nextBody = validatedBody!;
+        if (validatedMentionsJson !== undefined) {
+          nextMentionsJson = validatedMentionsJson;
+        }
+        nextEditedAt = now;
+        changed = true;
+      }
+
+      let nextResolvedAt = existing.resolved_at;
+      let nextResolvedBy = existing.resolved_by_user_id;
+      let nextReopenedAt = existing.reopened_at;
+      let nextReopenedBy = existing.reopened_by_user_id;
+
+      if (validatedResolved !== undefined) {
+        const canResolve =
+          access.role === "owner" ||
+          access.role === "driver" ||
+          existing.author_user_id === callerUserId;
+        if (!canResolve) {
+          return {
+            kind: "error",
+            status: 403,
+            body: {
+              error: "forbidden",
+              message: "Only the owner, a driver, or the comment author can resolve or reopen."
+            }
+          };
+        }
+        if (validatedResolved) {
+          if (existing.resolved_at === null) {
+            nextResolvedAt = now;
+            nextResolvedBy = callerUserId;
+            changed = true;
+          }
+        } else if (existing.resolved_at !== null) {
+          nextResolvedAt = null;
+          nextResolvedBy = null;
+          nextReopenedAt = now;
+          nextReopenedBy = callerUserId;
+          changed = true;
+        }
+      }
+
+      let nextReviewReq = existing.reviewed_request_message_id;
+      let nextReviewRes = existing.reviewed_result_message_id;
+      let nextReviewBy = existing.reviewed_by_user_id;
+      let nextReviewAt = existing.reviewed_at;
+
+      if (hasReviewEdit) {
+        if (reqId !== undefined) {
+          if (nextReviewReq !== reqId) {
+            if (checkPrevReqId) {
+              if (nextReviewReq !== prevReqId) {
+                return {
+                  kind: "error",
+                  status: 409,
+                  body: { error: "stale_review_request", comment: toSessionComment(existing) }
+                };
+              }
+            } else if (expectedReqId !== undefined) {
+              // When recovering an initial link (`requestMessageId === expectedRequestMessageId`),
+              // allow linking ONLY if the comment is still unlinked (null); never overwrite a newer request.
+              const allowed =
+                expectedReqId === reqId ? nextReviewReq === null : nextReviewReq === expectedReqId;
+              if (!allowed) {
+                return {
+                  kind: "error",
+                  status: 409,
+                  body: { error: "stale_review_request", comment: toSessionComment(existing) }
+                };
+              }
+            }
+            nextReviewReq = reqId;
+            // Starting a new review run invalidates any previous run's result unless
+            // a matching resultMessageId is explicitly supplied alongside reqId.
+            nextReviewRes = null;
+            nextReviewBy = callerUserId;
+            nextReviewAt = now;
+            changed = true;
+          }
+        }
+        if (resId !== undefined) {
+          const requiredReq = expectedReqId ?? reqId;
+          if (requiredReq !== undefined) {
+            if (nextReviewReq !== requiredReq) {
+              return {
+                kind: "error",
+                status: 409,
+                body: { error: "stale_review_request", comment: toSessionComment(existing) }
+              };
+            }
+          } else if (nextReviewReq === null) {
+            return {
+              kind: "error",
+              status: 409,
+              body: { error: "stale_review_request", comment: toSessionComment(existing) }
+            };
+          }
+          if (nextReviewRes !== resId) {
+            nextReviewRes = resId;
+            if (!nextReviewBy) nextReviewBy = callerUserId;
+            if (nextReviewAt === null) nextReviewAt = now;
+            changed = true;
+          }
+        }
+      }
+
+      if (!changed) {
+        return { kind: "unchanged", comment: toSessionComment(existing) };
+      }
+
       const revSeq = nextCommentRevSeq(sql);
-      return sql
+      const updated = sql
         .exec(
-          "UPDATE comments SET body = ?, mentions_json = ?, edited_at = ?, rev_seq = ? WHERE id = ? RETURNING *",
-          body,
-          mentionsJson,
-          now,
+          `UPDATE comments
+           SET body = ?, mentions_json = ?, edited_at = ?, rev_seq = ?,
+               resolved_at = ?, resolved_by_user_id = ?,
+               reopened_at = ?, reopened_by_user_id = ?,
+               reviewed_request_message_id = ?, reviewed_result_message_id = ?,
+               reviewed_by_user_id = ?, reviewed_at = ?
+           WHERE id = ? RETURNING *`,
+          nextBody,
+          nextMentionsJson,
+          nextEditedAt,
           revSeq,
+          nextResolvedAt,
+          nextResolvedBy,
+          nextReopenedAt,
+          nextReopenedBy,
+          nextReviewReq,
+          nextReviewRes,
+          nextReviewBy,
+          nextReviewAt,
           commentId
         )
         .toArray()[0] as unknown as CommentRow;
+      return { kind: "updated", comment: toSessionComment(updated) };
     });
-    const comment = toSessionComment(updated);
-    this.broadcastCommentEvent("edit", comment);
-    return json({ comment });
+
+    if (outcome.kind === "error") {
+      return json(outcome.body, outcome.status);
+    }
+    if (outcome.kind === "updated") {
+      this.broadcastCommentEvent("edit", outcome.comment);
+    }
+    return json({ comment: outcome.comment });
   }
 
   private handleDeleteCommentHttp(
@@ -2162,7 +2853,7 @@ export class ChatRoom implements DurableObject {
       const revSeq = nextCommentRevSeq(sql);
       return sql
         .exec(
-          "UPDATE comments SET body = '', deleted_at = ?, rev_seq = ? WHERE id = ? RETURNING *",
+          "UPDATE comments SET body = '', anchor_json = NULL, deleted_at = ?, rev_seq = ? WHERE id = ? RETURNING *",
           now,
           revSeq,
           commentId
@@ -2227,6 +2918,190 @@ export class ChatRoom implements DurableObject {
       ws,
       FRAME.commentsSync,
       { headSeq: result.headSeq, afterSeq, count: result.comments.length },
+      textEncoder.encode(JSON.stringify(result))
+    );
+  }
+
+  private reactionsAfter(afterSeq: number): { reactions: MessageReaction[]; headSeq: number } {
+    const sql = this.ctx.storage.sql;
+    const rows = sql
+      .exec(
+        "SELECT * FROM message_reactions WHERE COALESCE(NULLIF(rev_seq, 0), seq) > ? ORDER BY seq ASC",
+        afterSeq
+      )
+      .toArray() as unknown as ReactionRow[];
+    const headRow = sql
+      .exec("SELECT COALESCE(MAX(COALESCE(NULLIF(rev_seq, 0), seq)), 0) AS head FROM message_reactions")
+      .toArray()[0] as { head: number } | undefined;
+    return {
+      reactions: rows.map(toMessageReaction),
+      headSeq: headRow?.head ?? 0
+    };
+  }
+
+  private broadcastReactionEvent(op: "add" | "remove", reaction: MessageReaction): void {
+    const payload = textEncoder.encode(JSON.stringify({ op, reaction }));
+    const header: Record<string, unknown> = {
+      op,
+      seq: reaction.seq,
+      revSeq: reaction.revSeq,
+      messageId: reaction.messageId,
+      userId: reaction.userId,
+      emoji: reaction.emoji
+    };
+    for (const socket of this.ctx.getWebSockets()) {
+      const peer = socket.deserializeAttachment() as SocketState | null;
+      if (!peer?.ready) continue;
+      send(socket, FRAME.reactionEvent, header, payload);
+    }
+  }
+
+  private handleGetReactionsHttp(url: URL): Response {
+    const afterRaw = url.searchParams.get("afterSeq");
+    let afterSeq = 0;
+    if (afterRaw !== null) {
+      if (!/^\d{1,15}$/.test(afterRaw)) return json({ error: "bad_after_seq" }, 400);
+      afterSeq = Number(afterRaw);
+    }
+    return json(this.reactionsAfter(afterSeq));
+  }
+
+  private async handleMutateReactionHttp(
+    request: Request,
+    access: CallerAccess,
+    chatId: string,
+    defaultAction: "add" | "remove"
+  ): Promise<Response> {
+    if (access.frozen) {
+      return json({ error: "session_frozen", message: "Session is frozen (read-only)." }, 403);
+    }
+    const url = new URL(request.url);
+    let raw: Record<string, unknown> = {};
+    const rawText = await request.text();
+    if (rawText.length > 4096) return json({ error: "too_large" }, 413);
+    if (rawText.trim().length > 0) {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(rawText);
+      } catch {
+        return json({ error: "invalid" }, 400);
+      }
+      if (!isPlainObject(parsed)) return json({ error: "invalid" }, 400);
+      raw = parsed;
+    } else if (defaultAction === "remove") {
+      raw = {
+        messageId: url.searchParams.get("messageId") ?? undefined,
+        emoji: url.searchParams.get("emoji") ?? undefined
+      };
+    }
+
+    const parsedInput = parseReactionInput(raw, defaultAction);
+    if (!parsedInput.ok) return json({ error: "invalid", message: parsedInput.message }, 400);
+
+    const callerUserId = request.headers.get(AUTH_USER_HEADER)!;
+    const sql = this.ctx.storage.sql;
+    const resolvedChatId = chatId || getMeta(sql, "chatId") || "";
+    const now = Date.now();
+
+    if (parsedInput.action === "add") {
+      const outcome = this.ctx.storage.transactionSync(() => {
+        const existing = sql
+          .exec(
+            "SELECT * FROM message_reactions WHERE message_id = ? AND user_id = ? AND emoji = ?",
+            parsedInput.messageId,
+            callerUserId,
+            parsedInput.emoji
+          )
+          .toArray()[0] as unknown as ReactionRow | undefined;
+        if (existing) {
+          if (existing.removed_at === null) {
+            return { reaction: toMessageReaction(existing), changed: false };
+          }
+          const revSeq = nextReactionRevSeq(sql);
+          const updated = sql
+            .exec(
+              `UPDATE message_reactions
+               SET removed_at = NULL, created_at = ?, rev_seq = ?
+               WHERE seq = ? RETURNING *`,
+              now,
+              revSeq,
+              existing.seq
+            )
+            .toArray()[0] as unknown as ReactionRow;
+          return { reaction: toMessageReaction(updated), changed: true };
+        }
+        const revSeq = nextReactionRevSeq(sql);
+        const inserted = sql
+          .exec(
+            `INSERT INTO message_reactions (rev_seq, chat_id, message_id, user_id, emoji, created_at, removed_at)
+             VALUES (?, ?, ?, ?, ?, ?, NULL) RETURNING *`,
+            revSeq,
+            resolvedChatId,
+            parsedInput.messageId,
+            callerUserId,
+            parsedInput.emoji,
+            now
+          )
+          .toArray()[0] as unknown as ReactionRow;
+        return { reaction: toMessageReaction(inserted), changed: true };
+      });
+      if (outcome.changed) {
+        this.broadcastReactionEvent("add", outcome.reaction);
+      }
+      return json({ ok: true, reaction: outcome.reaction, changed: outcome.changed });
+    }
+
+    const outcome = this.ctx.storage.transactionSync(() => {
+      const existing = sql
+        .exec(
+          "SELECT * FROM message_reactions WHERE message_id = ? AND user_id = ? AND emoji = ?",
+          parsedInput.messageId,
+          callerUserId,
+          parsedInput.emoji
+        )
+        .toArray()[0] as unknown as ReactionRow | undefined;
+      if (!existing) {
+        return { reaction: null as MessageReaction | null, changed: false };
+      }
+      if (existing.removed_at !== null) {
+        return { reaction: toMessageReaction(existing), changed: false };
+      }
+      const revSeq = nextReactionRevSeq(sql);
+      const updated = sql
+        .exec(
+          `UPDATE message_reactions
+           SET removed_at = ?, rev_seq = ?
+           WHERE seq = ? RETURNING *`,
+          now,
+          revSeq,
+          existing.seq
+        )
+        .toArray()[0] as unknown as ReactionRow;
+      return { reaction: toMessageReaction(updated), changed: true };
+    });
+    if (outcome.changed && outcome.reaction) {
+      this.broadcastReactionEvent("remove", outcome.reaction);
+    }
+    return json({ ok: true, reaction: outcome.reaction, changed: outcome.changed });
+  }
+
+  private handleReactionsSyncWs(
+    ws: WebSocket,
+    state: SocketState,
+    header: Record<string, unknown>
+  ): void {
+    if (!state.ready) {
+      send(ws, FRAME.error, { code: "hello_first", message: "reactionsSync before hello" });
+      return;
+    }
+    const afterRaw = header.afterSeq ?? header.after ?? 0;
+    const afterSeq =
+      typeof afterRaw === "number" && Number.isInteger(afterRaw) && afterRaw >= 0 ? afterRaw : 0;
+    const result = this.reactionsAfter(afterSeq);
+    send(
+      ws,
+      FRAME.reactionsSync,
+      { headSeq: result.headSeq, afterSeq, count: result.reactions.length },
       textEncoder.encode(JSON.stringify(result))
     );
   }
@@ -2890,12 +3765,35 @@ const ensureChatMultiplayer = (sql: SqlStorage): void => {
       created_at INTEGER NOT NULL,
       edited_at INTEGER,
       deleted_at INTEGER,
-      rev_seq INTEGER NOT NULL DEFAULT 0
+      rev_seq INTEGER NOT NULL DEFAULT 0,
+      anchor_json TEXT,
+      resolved_at INTEGER,
+      resolved_by_user_id TEXT,
+      reopened_at INTEGER,
+      reopened_by_user_id TEXT,
+      reviewed_request_message_id TEXT,
+      reviewed_result_message_id TEXT,
+      reviewed_by_user_id TEXT,
+      reviewed_at INTEGER
     )`
   );
-  const commentColumns = [...sql.exec("PRAGMA table_info(comments)")];
-  if (!commentColumns.some((col) => col.name === "rev_seq")) {
-    sql.exec("ALTER TABLE comments ADD COLUMN rev_seq INTEGER NOT NULL DEFAULT 0");
+  const commentColumns = new Set([...sql.exec("PRAGMA table_info(comments)")].map((col) => String(col.name)));
+  const commentMigrations: ReadonlyArray<readonly [string, string]> = [
+    ["rev_seq", "INTEGER NOT NULL DEFAULT 0"],
+    ["anchor_json", "TEXT"],
+    ["resolved_at", "INTEGER"],
+    ["resolved_by_user_id", "TEXT"],
+    ["reopened_at", "INTEGER"],
+    ["reopened_by_user_id", "TEXT"],
+    ["reviewed_request_message_id", "TEXT"],
+    ["reviewed_result_message_id", "TEXT"],
+    ["reviewed_by_user_id", "TEXT"],
+    ["reviewed_at", "INTEGER"]
+  ];
+  for (const [col, def] of commentMigrations) {
+    if (!commentColumns.has(col)) {
+      sql.exec(`ALTER TABLE comments ADD COLUMN ${col} ${def}`);
+    }
   }
   if (getMeta(sql, COMMENT_REV_SEQ_META) === undefined) {
     const row = sql
@@ -2906,6 +3804,31 @@ const ensureChatMultiplayer = (sql: SqlStorage): void => {
     const baseline = Math.max(row?.max_seq ?? 0, row?.max_rev_seq ?? 0);
     if (baseline > 0) {
       setMeta(sql, COMMENT_REV_SEQ_META, String(baseline));
+    }
+  }
+  sql.exec(
+    `CREATE TABLE IF NOT EXISTS message_reactions (
+      seq INTEGER PRIMARY KEY AUTOINCREMENT,
+      rev_seq INTEGER NOT NULL DEFAULT 0,
+      chat_id TEXT NOT NULL,
+      message_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      emoji TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      removed_at INTEGER,
+      UNIQUE(message_id, user_id, emoji)
+    )`
+  );
+  sql.exec("CREATE INDEX IF NOT EXISTS idx_message_reactions_rev ON message_reactions(rev_seq)");
+  if (getMeta(sql, REACTION_REV_SEQ_META) === undefined) {
+    const row = sql
+      .exec(
+        "SELECT COALESCE(MAX(seq), 0) AS max_seq, COALESCE(MAX(rev_seq), 0) AS max_rev_seq FROM message_reactions"
+      )
+      .toArray()[0] as { max_seq: number; max_rev_seq: number } | undefined;
+    const baseline = Math.max(row?.max_seq ?? 0, row?.max_rev_seq ?? 0);
+    if (baseline > 0) {
+      setMeta(sql, REACTION_REV_SEQ_META, String(baseline));
     }
   }
   sql.exec(
@@ -2933,8 +3856,250 @@ const nextCommentRevSeq = (sql: SqlStorage): number => {
   return next;
 };
 
+const nextReactionRevSeq = (sql: SqlStorage): number => {
+  const row = sql
+    .exec(
+      "SELECT COALESCE(MAX(seq), 0) AS max_seq, COALESCE(MAX(rev_seq), 0) AS max_rev_seq FROM message_reactions"
+    )
+    .toArray()[0] as { max_seq: number; max_rev_seq: number } | undefined;
+  const storedRaw = Number(getMeta(sql, REACTION_REV_SEQ_META) ?? "0");
+  const stored = Number.isFinite(storedRaw) && storedRaw > 0 ? storedRaw : 0;
+  const maxSeq = row?.max_seq ?? 0;
+  const maxRevSeq = row?.max_rev_seq ?? 0;
+  const next = Math.max(stored, maxSeq, maxRevSeq) + 1;
+  setMeta(sql, REACTION_REV_SEQ_META, String(next));
+  return next;
+};
+
 const isPlainObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
+
+const parseOptionalSingleLineText = (
+  raw: unknown,
+  field: string,
+  maxLen: number
+): { ok: true; value: string | null } | { ok: false; message: string } => {
+  if (raw === undefined || raw === null) return { ok: true, value: null };
+  if (typeof raw !== "string") return { ok: false, message: `${field} must be a string.` };
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) return { ok: true, value: null };
+  if (trimmed.length > maxLen || SINGLE_LINE_CONTROL_RE.test(trimmed)) {
+    return { ok: false, message: `Invalid ${field}.` };
+  }
+  return { ok: true, value: trimmed };
+};
+
+const parseOptionalExcerpt = (
+  raw: unknown
+): { ok: true; value: string | null } | { ok: false; message: string } => {
+  if (raw === undefined || raw === null) return { ok: true, value: null };
+  if (typeof raw !== "string") return { ok: false, message: "anchor.excerpt must be a string." };
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) return { ok: true, value: null };
+  if (trimmed.length > MAX_ANCHOR_EXCERPT_CHARS || CONTROL_CHAR_RE.test(trimmed)) {
+    return { ok: false, message: "Invalid anchor.excerpt." };
+  }
+  return { ok: true, value: trimmed };
+};
+
+const isSafeWorkspaceRelativePath = (rawPath: string): boolean => {
+  if (!rawPath || rawPath.includes("\\") || rawPath.includes("//")) return false;
+  if (rawPath.startsWith("/") || rawPath.startsWith("~") || /^[A-Za-z]:/.test(rawPath)) return false;
+  for (const seg of rawPath.split("/")) {
+    if (seg === "" || seg === "." || seg === "..") return false;
+  }
+  return true;
+};
+
+const parseCommentAnchor = (
+  raw: unknown
+): { ok: true; anchor: CommentAnchor | null } | { ok: false; message: string } => {
+  if (raw === undefined || raw === null) return { ok: true, anchor: null };
+  if (!isPlainObject(raw) || typeof raw.kind !== "string") {
+    return { ok: false, message: "Invalid comment anchor." };
+  }
+  const revision = parseOptionalSingleLineText(raw.revision, "anchor.revision", MAX_ANCHOR_REV_CHARS);
+  if (!revision.ok) return revision;
+  const excerpt = parseOptionalExcerpt(raw.excerpt);
+  if (!excerpt.ok) return excerpt;
+
+  if (raw.kind === "message") {
+    if (typeof raw.messageId !== "string" || !MESSAGE_ID_RE.test(raw.messageId)) {
+      return { ok: false, message: "Invalid message anchor messageId." };
+    }
+    let startOffset: number | null = null;
+    if (raw.startOffset !== undefined && raw.startOffset !== null) {
+      if (typeof raw.startOffset !== "number" || !Number.isSafeInteger(raw.startOffset) || raw.startOffset < 0) {
+        return { ok: false, message: "Invalid anchor.startOffset." };
+      }
+      startOffset = raw.startOffset;
+    }
+    let endOffset: number | null = null;
+    if (raw.endOffset !== undefined && raw.endOffset !== null) {
+      if (typeof raw.endOffset !== "number" || !Number.isSafeInteger(raw.endOffset) || raw.endOffset < 0) {
+        return { ok: false, message: "Invalid anchor.endOffset." };
+      }
+      endOffset = raw.endOffset;
+    }
+    if (startOffset !== null && endOffset !== null && endOffset < startOffset) {
+      return { ok: false, message: "anchor.endOffset must be >= anchor.startOffset." };
+    }
+    return {
+      ok: true,
+      anchor: {
+        kind: "message",
+        messageId: raw.messageId,
+        ...(excerpt.value !== null ? { excerpt: excerpt.value } : {}),
+        ...(startOffset !== null ? { startOffset } : {}),
+        ...(endOffset !== null ? { endOffset } : {}),
+        ...(revision.value !== null ? { revision: revision.value } : {})
+      }
+    };
+  }
+
+  if (raw.kind === "code" || raw.kind === "diff") {
+    const filePath = parseOptionalSingleLineText(raw.filePath, "anchor.filePath", MAX_ANCHOR_PATH_CHARS);
+    if (!filePath.ok || filePath.value === null) {
+      return { ok: false, message: filePath.ok ? "anchor.filePath is required." : filePath.message };
+    }
+    if (!isSafeWorkspaceRelativePath(filePath.value)) {
+      return { ok: false, message: "anchor.filePath must be a workspace-relative path." };
+    }
+    if (typeof raw.startLine !== "number" || !Number.isSafeInteger(raw.startLine) || raw.startLine < 1) {
+      return { ok: false, message: "anchor.startLine must be a positive integer." };
+    }
+    let endLine: number | null = null;
+    if (raw.endLine !== undefined && raw.endLine !== null) {
+      if (
+        typeof raw.endLine !== "number" ||
+        !Number.isSafeInteger(raw.endLine) ||
+        raw.endLine < raw.startLine
+      ) {
+        return { ok: false, message: "anchor.endLine must be an integer >= startLine." };
+      }
+      endLine = raw.endLine;
+    }
+    if (raw.kind === "code") {
+      return {
+        ok: true,
+        anchor: {
+          kind: "code",
+          filePath: filePath.value,
+          startLine: raw.startLine,
+          ...(endLine !== null ? { endLine } : {}),
+          ...(revision.value !== null ? { revision: revision.value } : {}),
+          ...(excerpt.value !== null ? { excerpt: excerpt.value } : {})
+        }
+      };
+    }
+    let side: CommentDiffSide | null = null;
+    if (raw.side !== undefined && raw.side !== null) {
+      if (raw.side !== "old" && raw.side !== "new" && raw.side !== "context") {
+        return { ok: false, message: "Invalid diff anchor side." };
+      }
+      side = raw.side;
+    }
+    const hunkHeader = parseOptionalSingleLineText(raw.hunkHeader, "anchor.hunkHeader", MAX_ANCHOR_HUNK_CHARS);
+    if (!hunkHeader.ok) return hunkHeader;
+    return {
+      ok: true,
+      anchor: {
+        kind: "diff",
+        filePath: filePath.value,
+        startLine: raw.startLine,
+        ...(endLine !== null ? { endLine } : {}),
+        ...(side !== null ? { side } : {}),
+        ...(hunkHeader.value !== null ? { hunkHeader: hunkHeader.value } : {}),
+        ...(revision.value !== null ? { revision: revision.value } : {}),
+        ...(excerpt.value !== null ? { excerpt: excerpt.value } : {})
+      }
+    };
+  }
+
+  if (raw.kind === "preview") {
+    const previewId = parseOptionalSingleLineText(raw.previewId, "anchor.previewId", 128);
+    if (!previewId.ok) return previewId;
+    const url = parseOptionalSingleLineText(raw.url, "anchor.url", MAX_ANCHOR_URL_CHARS);
+    if (!url.ok) return url;
+    if (
+      url.value !== null &&
+      !/^(https?:\/\/|\/)/i.test(url.value)
+    ) {
+      return { ok: false, message: "anchor.url must use http(s) or a relative path." };
+    }
+    const selector = parseOptionalSingleLineText(raw.selector, "anchor.selector", MAX_ANCHOR_SELECTOR_CHARS);
+    if (!selector.ok) return selector;
+    const label = parseOptionalSingleLineText(raw.label, "anchor.label", MAX_ANCHOR_LABEL_CHARS);
+    if (!label.ok) return label;
+    if (!previewId.value && !url.value && !selector.value && !label.value) {
+      return { ok: false, message: "Preview anchor requires at least one stable identifier." };
+    }
+    let x: number | null = null;
+    if (raw.x !== undefined && raw.x !== null) {
+      if (typeof raw.x !== "number" || !Number.isFinite(raw.x) || raw.x < 0 || raw.x > 1) {
+        return { ok: false, message: "anchor.x must be a number in [0, 1]." };
+      }
+      x = raw.x;
+    }
+    let y: number | null = null;
+    if (raw.y !== undefined && raw.y !== null) {
+      if (typeof raw.y !== "number" || !Number.isFinite(raw.y) || raw.y < 0 || raw.y > 1) {
+        return { ok: false, message: "anchor.y must be a number in [0, 1]." };
+      }
+      y = raw.y;
+    }
+    return {
+      ok: true,
+      anchor: {
+        kind: "preview",
+        ...(previewId.value !== null ? { previewId: previewId.value } : {}),
+        ...(url.value !== null ? { url: url.value } : {}),
+        ...(selector.value !== null ? { selector: selector.value } : {}),
+        ...(label.value !== null ? { label: label.value } : {}),
+        ...(excerpt.value !== null ? { excerpt: excerpt.value } : {}),
+        ...(x !== null ? { x } : {}),
+        ...(y !== null ? { y } : {}),
+        ...(revision.value !== null ? { revision: revision.value } : {})
+      }
+    };
+  }
+
+  return { ok: false, message: "Unsupported anchor kind." };
+};
+
+const parseReactionInput = (
+  raw: Record<string, unknown>,
+  defaultAction: "add" | "remove"
+):
+  | { ok: true; messageId: string; emoji: string; action: "add" | "remove" }
+  | { ok: false; message: string } => {
+  const messageId = raw.messageId;
+  if (typeof messageId !== "string" || !MESSAGE_ID_RE.test(messageId)) {
+    return { ok: false, message: "Invalid messageId." };
+  }
+  const emojiRaw = raw.emoji;
+  if (typeof emojiRaw !== "string") {
+    return { ok: false, message: "Invalid reaction emoji." };
+  }
+  const emoji = emojiRaw.trim();
+  const emojiBytes = textEncoder.encode(emoji).byteLength;
+  if (
+    emoji.length === 0 ||
+    emojiBytes > MAX_REACTION_EMOJI_BYTES ||
+    /\s/.test(emoji) ||
+    SINGLE_LINE_CONTROL_RE.test(emoji)
+  ) {
+    return { ok: false, message: "Invalid reaction emoji." };
+  }
+  let action = defaultAction;
+  if (raw.action !== undefined) {
+    if (raw.action !== "add" && raw.action !== "remove") {
+      return { ok: false, message: "Invalid reaction action." };
+    }
+    action = raw.action;
+  }
+  return { ok: true, messageId, emoji, action };
+};
 
 const parseMentions = (
   raw: unknown
@@ -2966,6 +4131,14 @@ const toSessionComment = (row: CommentRow): SessionComment => {
     }
   } catch {
   }
+  let anchor: CommentAnchor | null = null;
+  if (typeof row.anchor_json === "string" && row.anchor_json.length > 0) {
+    try {
+      const parsed = parseCommentAnchor(JSON.parse(row.anchor_json));
+      if (parsed.ok) anchor = parsed.anchor;
+    } catch {
+    }
+  }
   return {
     seq: row.seq,
     revSeq: typeof row.rev_seq === "number" && row.rev_seq > 0 ? row.rev_seq : row.seq,
@@ -2977,9 +4150,29 @@ const toSessionComment = (row: CommentRow): SessionComment => {
     mentions,
     createdAt: row.created_at,
     editedAt: row.edited_at,
-    deletedAt: row.deleted_at
+    deletedAt: row.deleted_at,
+    ...(anchor ? { anchor } : {}),
+    resolvedAt: row.resolved_at ?? null,
+    resolvedByUserId: row.resolved_by_user_id ?? null,
+    ...(row.reopened_at !== null && row.reopened_at !== undefined ? { reopenedAt: row.reopened_at } : {}),
+    ...(row.reopened_by_user_id ? { reopenedByUserId: row.reopened_by_user_id } : {}),
+    ...(row.reviewed_request_message_id ? { reviewedRequestMessageId: row.reviewed_request_message_id } : {}),
+    ...(row.reviewed_result_message_id ? { reviewedResultMessageId: row.reviewed_result_message_id } : {}),
+    ...(row.reviewed_by_user_id ? { reviewedByUserId: row.reviewed_by_user_id } : {}),
+    ...(row.reviewed_at !== null && row.reviewed_at !== undefined ? { reviewedAt: row.reviewed_at } : {})
   };
 };
+
+const toMessageReaction = (row: ReactionRow): MessageReaction => ({
+  seq: row.seq,
+  revSeq: typeof row.rev_seq === "number" && row.rev_seq > 0 ? row.rev_seq : row.seq,
+  chatId: row.chat_id,
+  messageId: row.message_id,
+  userId: row.user_id,
+  emoji: row.emoji,
+  createdAt: row.created_at,
+  removedAt: row.removed_at
+});
 
 const decodeBase64 = (text: string): Uint8Array | undefined => {
   try {
@@ -2990,4 +4183,266 @@ const decodeBase64 = (text: string): Uint8Array | undefined => {
   } catch {
     return undefined;
   }
+};
+
+const POINTER_TTL_DEFAULT_MS = 4_500;
+const POINTER_TTL_MIN_MS = 500;
+const POINTER_TTL_MAX_MS = 6_000;
+const PRESENCE_ID_RE = /^[A-Za-z0-9._:@-]{1,128}$/;
+const PRIVATE_PATH_OR_URL_RE =
+  /(?:[a-zA-Z][a-zA-Z0-9+.-]*:\/\/|(?:^|[\s"'`])(?:\/Users\/|\/home\/|\/var\/|\/tmp\/|\/etc\/|\/private\/|[A-Za-z]:\\|\\\\))/;
+
+const isSafePresenceId = (raw: unknown): raw is string =>
+  typeof raw === "string" &&
+  PRESENCE_ID_RE.test(raw) &&
+  !raw.includes("..") &&
+  !PRIVATE_PATH_OR_URL_RE.test(raw);
+
+const normalizeSafePreviewPath = (raw: unknown): string | null => {
+  if (typeof raw !== "string") return null;
+  if (raw.length === 0 || raw.length > 256) return null;
+  if (!raw.startsWith("/") || raw.startsWith("//")) return null;
+  if (/[\x00-\x1f\x7f\s\\?#]/.test(raw) || raw.includes("://") || raw.includes("//")) return null;
+  if (/%2e|%2f|%5c|%00/i.test(raw)) return null;
+  const parts = raw.split("/").filter((s) => s.length > 0);
+  if (parts.some((seg) => seg === "." || seg === "..")) return null;
+  const normalized = parts.length === 0 ? "/" : `/${parts.join("/")}`;
+  if (PRIVATE_PATH_OR_URL_RE.test(normalized)) return null;
+  return normalized;
+};
+
+const sanitizeSafeShortText = (raw: unknown, maxLen: number): string | undefined => {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (trimmed.length === 0 || trimmed.length > maxLen) return undefined;
+  if (/[\x00-\x1f\x7f]/.test(trimmed)) return undefined;
+  if (PRIVATE_PATH_OR_URL_RE.test(trimmed)) return undefined;
+  return trimmed;
+};
+
+const sanitizePresenceViewport = (raw: unknown, now: number): PresenceViewport | null => {
+  if (!isPlainObject(raw) || typeof raw.kind !== "string") return null;
+  const kind = raw.kind;
+  if (kind !== "message" && kind !== "diff" && kind !== "preview" && kind !== "code") return null;
+
+  const revision =
+    raw.revision !== undefined && raw.revision !== null
+      ? sanitizeSafeShortText(raw.revision, 128)
+      : undefined;
+  if (raw.revision !== undefined && raw.revision !== null && !revision) return null;
+
+  const line =
+    raw.line !== undefined && raw.line !== null
+      ? typeof raw.line === "number" && Number.isSafeInteger(raw.line) && raw.line >= 1 && raw.line <= 1_000_000
+        ? raw.line
+        : null
+      : undefined;
+  if (line === null) return null;
+
+  const seq =
+    raw.seq !== undefined && raw.seq !== null
+      ? typeof raw.seq === "number" && Number.isSafeInteger(raw.seq) && raw.seq >= 0
+        ? raw.seq
+        : null
+      : undefined;
+  if (seq === null) return null;
+
+  if (kind === "message") {
+    if (typeof raw.messageId !== "string" || !MESSAGE_ID_RE.test(raw.messageId)) return null;
+    return {
+      kind,
+      messageId: raw.messageId,
+      ...(revision ? { revision } : {}),
+      ...(seq !== undefined ? { seq } : {}),
+      updatedAt: now
+    };
+  }
+
+  if (kind === "preview") {
+    if (!isSafePresenceId(raw.previewId)) return null;
+    const previewPath =
+      raw.previewPath !== undefined && raw.previewPath !== null
+        ? normalizeSafePreviewPath(raw.previewPath)
+        : undefined;
+    if (previewPath === null) return null;
+    return {
+      kind,
+      previewId: raw.previewId,
+      ...(previewPath ? { previewPath } : {}),
+      ...(revision ? { revision } : {}),
+      ...(seq !== undefined ? { seq } : {}),
+      updatedAt: now
+    };
+  }
+
+  if (kind === "code") {
+    if (typeof raw.filePath !== "string" || !isSafeWorkspaceRelativePath(raw.filePath)) return null;
+    return {
+      kind,
+      filePath: raw.filePath,
+      ...(line !== undefined ? { line } : {}),
+      ...(revision ? { revision } : {}),
+      ...(seq !== undefined ? { seq } : {}),
+      updatedAt: now
+    };
+  }
+
+  // kind === "diff"
+  const messageId =
+    raw.messageId !== undefined && raw.messageId !== null
+      ? typeof raw.messageId === "string" && MESSAGE_ID_RE.test(raw.messageId)
+        ? raw.messageId
+        : null
+      : undefined;
+  if (messageId === null) return null;
+  const artifactId =
+    raw.artifactId !== undefined && raw.artifactId !== null
+      ? isSafePresenceId(raw.artifactId)
+        ? raw.artifactId
+        : null
+      : undefined;
+  if (artifactId === null) return null;
+  const filePath =
+    raw.filePath !== undefined && raw.filePath !== null
+      ? typeof raw.filePath === "string" && isSafeWorkspaceRelativePath(raw.filePath)
+        ? raw.filePath
+        : null
+      : undefined;
+  if (filePath === null) return null;
+  const hunkHeader =
+    raw.hunkHeader !== undefined && raw.hunkHeader !== null
+      ? sanitizeSafeShortText(raw.hunkHeader, 128)
+      : undefined;
+  if (raw.hunkHeader !== undefined && raw.hunkHeader !== null && !hunkHeader) return null;
+  if (!messageId && !artifactId && !filePath) return null;
+  return {
+    kind,
+    ...(messageId ? { messageId } : {}),
+    ...(artifactId ? { artifactId } : {}),
+    ...(filePath ? { filePath } : {}),
+    ...(hunkHeader ? { hunkHeader } : {}),
+    ...(line !== undefined ? { line } : {}),
+    ...(revision ? { revision } : {}),
+    ...(seq !== undefined ? { seq } : {}),
+    updatedAt: now
+  };
+};
+
+const sanitizePresencePointer = (raw: unknown, now: number): PresencePointer | null => {
+  if (!isPlainObject(raw) || (raw.kind !== "preview" && raw.kind !== "diff")) return null;
+  if (!isSafePresenceId(raw.targetId)) return null;
+  if (
+    typeof raw.x !== "number" ||
+    !Number.isFinite(raw.x) ||
+    raw.x < 0 ||
+    raw.x > 1 ||
+    typeof raw.y !== "number" ||
+    !Number.isFinite(raw.y) ||
+    raw.y < 0 ||
+    raw.y > 1
+  ) {
+    return null;
+  }
+
+  let subtarget: string | undefined;
+  if (raw.subtarget !== undefined && raw.subtarget !== null) {
+    if (raw.kind === "preview") {
+      const normalized = normalizeSafePreviewPath(raw.subtarget);
+      if (!normalized) return null;
+      subtarget = normalized;
+    } else {
+      if (typeof raw.subtarget !== "string" || !isSafeWorkspaceRelativePath(raw.subtarget)) return null;
+      subtarget = raw.subtarget;
+    }
+  }
+
+  const revision =
+    raw.revision !== undefined && raw.revision !== null
+      ? sanitizeSafeShortText(raw.revision, 128)
+      : undefined;
+  if (raw.revision !== undefined && raw.revision !== null && !revision) return null;
+
+  const label =
+    raw.label !== undefined && raw.label !== null ? sanitizeSafeShortText(raw.label, 48) : undefined;
+  if (raw.label !== undefined && raw.label !== null && !label) return null;
+
+  let rect: PresenceNormalizedRect | undefined;
+  if (raw.rect !== undefined && raw.rect !== null) {
+    if (!isPlainObject(raw.rect)) return null;
+    const { x, y, w, h } = raw.rect;
+    if (
+      typeof x !== "number" ||
+      typeof y !== "number" ||
+      typeof w !== "number" ||
+      typeof h !== "number" ||
+      !Number.isFinite(x) ||
+      !Number.isFinite(y) ||
+      !Number.isFinite(w) ||
+      !Number.isFinite(h) ||
+      x < 0 ||
+      x > 1 ||
+      y < 0 ||
+      y > 1 ||
+      w <= 0 ||
+      h <= 0 ||
+      w > 1 ||
+      h > 1
+    ) {
+      return null;
+    }
+    rect = {
+      x,
+      y,
+      w: Math.min(w, Math.max(0, 1 - x)),
+      h: Math.min(h, Math.max(0, 1 - y))
+    };
+  }
+
+  let seq = 0;
+  if (raw.seq !== undefined && raw.seq !== null) {
+    if (typeof raw.seq !== "number" || !Number.isSafeInteger(raw.seq) || raw.seq < 0) return null;
+    seq = raw.seq;
+  }
+
+  let ttl = POINTER_TTL_DEFAULT_MS;
+  if (typeof raw.ttlMs === "number" && Number.isFinite(raw.ttlMs)) {
+    ttl = Math.min(POINTER_TTL_MAX_MS, Math.max(POINTER_TTL_MIN_MS, Math.floor(raw.ttlMs)));
+  } else if (typeof raw.expiresAt === "number" && Number.isFinite(raw.expiresAt)) {
+    const requested = raw.expiresAt - now;
+    ttl = Math.min(POINTER_TTL_MAX_MS, Math.max(POINTER_TTL_MIN_MS, Math.floor(requested)));
+  }
+
+  return {
+    kind: raw.kind,
+    targetId: raw.targetId,
+    ...(subtarget ? { subtarget } : {}),
+    ...(revision ? { revision } : {}),
+    x: raw.x,
+    y: raw.y,
+    ...(rect ? { rect } : {}),
+    ...(label ? { label } : {}),
+    seq,
+    expiresAt: now + ttl
+  };
+};
+
+const encodePresencePayload = (
+  viewport: PresenceViewport | undefined,
+  pointer: PresencePointer | undefined,
+  clearViewport = false,
+  clearPointer = false
+): Uint8Array => {
+  const obj: Record<string, unknown> = {};
+  if (viewport) {
+    obj.viewport = viewport;
+  } else if (clearViewport) {
+    obj.viewport = null;
+  }
+  if (pointer) {
+    obj.pointer = pointer;
+  } else if (clearPointer) {
+    obj.pointer = null;
+  }
+  if (Object.keys(obj).length === 0) return new Uint8Array(0);
+  return textEncoder.encode(JSON.stringify(obj));
 };

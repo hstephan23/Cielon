@@ -29,6 +29,17 @@ local function open(with_cloud: boolean): any
 	return app
 end
 
+test("API usage: Providers shows the current month across chats and flags missing prices", function()
+	local app = open(false)
+	expect(app:text("#providers-monthly-cost")).to_be("—")
+	app:command("usage_stub.month")
+	app:frames(30)
+	expect(app:text("#providers-monthly-cost")).to_be("$12.76*")
+	expect(shows(app, PAGE, "12,500 tokens across 2 chats")).to_be(true)
+	expect(shows(app, PAGE, "Only tokens with known prices")).to_be(true)
+	expect(app:error()).to_be_nil()
+end)
+
 test("with Cloud on, Providers offers Cloud: its agents' accounts, no switch or settings, keys added on each card", function()
 	local app = open(true)
 	app:click(`{PAGE} >> role:button "Device"`)

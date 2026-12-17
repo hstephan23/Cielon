@@ -39,7 +39,7 @@ impl Default for ChatTuning {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum ChatEvent {
     Connected,
     CaughtUp { head_seq: u64 },
@@ -63,6 +63,18 @@ pub enum ChatEvent {
     CommentsCached {
         head_seq: u64,
         comments: Vec<zeron_proto::SessionComment>,
+    },
+    ReactionEvent {
+        op: String,
+        reaction: zeron_proto::MessageReaction,
+    },
+    ReactionsSync {
+        head_seq: u64,
+        reactions: Vec<zeron_proto::MessageReaction>,
+    },
+    ReactionsCached {
+        head_seq: u64,
+        reactions: Vec<zeron_proto::MessageReaction>,
     },
     DriverCommand(zeron_proto::CommandAuthor),
 }
@@ -284,6 +296,106 @@ struct PendingPush {
     durable: bool,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+struct DesiredPresence {
+    state: zeron_proto::PresenceState,
+    viewport: Option<zeron_proto::PresenceViewport>,
+}
+
+fn now_unix_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn encode_presence_payload(
+    viewport: Option<Option<&zeron_proto::PresenceViewport>>,
+    pointer: Option<Option<&zeron_proto::PresencePointer>>,
+) -> Vec<u8> {
+    let mut obj = serde_json::Map::new();
+    match viewport {
+        Some(Some(vp)) => {
+            if let Ok(v) = serde_json::to_value(vp) {
+                obj.insert("viewport".into(), v);
+            }
+        }
+        Some(None) => {
+            obj.insert("viewport".into(), serde_json::Value::Null);
+        }
+        None => {}
+    }
+    match pointer {
+        Some(Some(ptr)) => {
+            if let Ok(v) = serde_json::to_value(ptr) {
+                obj.insert("pointer".into(), v);
+            }
+        }
+        Some(None) => {
+            obj.insert("pointer".into(), serde_json::Value::Null);
+        }
+        None => {}
+    }
+    if obj.is_empty() {
+        Vec::new()
+    } else {
+        serde_json::to_vec(&serde_json::Value::Object(obj)).unwrap_or_default()
+    }
+}
+
+fn coalesce_presence_burst(
+    first: (wire::PresenceOutHeader, Vec<u8>),
+    extra: Vec<(wire::PresenceOutHeader, Vec<u8>)>,
+) -> Vec<(wire::PresenceOutHeader, Vec<u8>)> {
+    if extra.is_empty() {
+        return vec![first];
+    }
+    let mut raw_passthrough = Vec::new();
+    let mut latest_header: Option<wire::PresenceOutHeader> = None;
+    let mut merged_payload = serde_json::Map::new();
+    let mut saw_left = false;
+
+    for (hdr, payload) in std::iter::once(first).chain(extra) {
+        if hdr.state.is_none() {
+            raw_passthrough.push((hdr, payload));
+            continue;
+        }
+        if hdr.state.as_deref() == Some("left") {
+            saw_left = true;
+            latest_header = Some(hdr);
+            merged_payload.clear();
+            continue;
+        }
+        if saw_left {
+            saw_left = false;
+            merged_payload.clear();
+        }
+        latest_header = Some(hdr);
+        if let Ok(serde_json::Value::Object(map)) = serde_json::from_slice(&payload) {
+            for (k, v) in map {
+                merged_payload.insert(k, v);
+            }
+        }
+    }
+
+    if let Some(hdr) = latest_header {
+        let payload = if saw_left || merged_payload.is_empty() {
+            Vec::new()
+        } else {
+            serde_json::to_vec(&serde_json::Value::Object(merged_payload)).unwrap_or_default()
+        };
+        raw_passthrough.push((hdr, payload));
+    }
+    raw_passthrough
+}
+
+#[derive(Default, Clone, Copy)]
+struct PresenceSeqHw {
+    viewport_seq: u64,
+    pointer_seq: u64,
+    pointer_cleared: bool,
+}
+
 #[derive(Default)]
 struct Shared {
     cursor: u64,
@@ -313,13 +425,18 @@ struct Shared {
     replay_requested: bool,
     closed: bool,
     presence: HashMap<(String, String), zeron_proto::PresenceMember>,
-    desired_presence: Option<zeron_proto::PresenceState>,
+    presence_hw: HashMap<(String, String), PresenceSeqHw>,
+    desired_presence: Option<DesiredPresence>,
     connection_state: zeron_proto::SubscriptionState,
     last_error: Option<String>,
     comments: HashMap<String, zeron_proto::SessionComment>,
     comments_head_seq: u64,
     comments_reconciled_seq: u64,
     comments_reconciled: bool,
+    reactions: HashMap<(String, String, String), zeron_proto::MessageReaction>,
+    reactions_head_seq: u64,
+    reactions_reconciled_seq: u64,
+    reactions_reconciled: bool,
     command_authors: HashMap<String, zeron_proto::CommandAuthor>,
 }
 
@@ -1178,30 +1295,71 @@ impl ChatClient {
     }
 
     pub fn send_presence_state(&self, state: zeron_proto::PresenceState) {
-        {
+        self.send_presence_update(state, None, None);
+    }
+
+    /// Sends a structured presence update.
+    /// - `viewport`: `None` preserves existing viewport, `Some(None)` clears it, `Some(Some(vp))` sets it.
+    /// - `pointer`: `None` omits pointer, `Some(None)` clears active pointer, `Some(Some(ptr))` emits transient pointer.
+    pub fn send_presence_update(
+        &self,
+        state: zeron_proto::PresenceState,
+        viewport: Option<Option<zeron_proto::PresenceViewport>>,
+        pointer: Option<Option<zeron_proto::PresencePointer>>,
+    ) {
+        let clear_viewport = matches!(viewport, Some(None));
+        let desired_viewport = {
             let mut shared = lock(&self.shared);
-            shared.desired_presence = if state == zeron_proto::PresenceState::Left {
+            if state == zeron_proto::PresenceState::Left {
+                shared.desired_presence = None;
                 None
             } else {
-                Some(state)
+                let next_vp = match viewport {
+                    Some(vp) => vp,
+                    None => shared.desired_presence.as_ref().and_then(|d| d.viewport.clone()),
+                };
+                shared.desired_presence = Some(DesiredPresence {
+                    state,
+                    viewport: next_vp.clone(),
+                });
+                next_vp
+            }
+        };
+        let at = now_unix_ms();
+        let payload = if state == zeron_proto::PresenceState::Left {
+            Vec::new()
+        } else {
+            let vp_for_wire = match desired_viewport.as_ref() {
+                Some(vp) => Some(Some(vp)),
+                None if clear_viewport => Some(None),
+                None => None,
             };
-        }
-        let at = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis() as i64)
-            .unwrap_or(0);
+            let ptr_for_wire = pointer.as_ref().map(|opt| opt.as_ref());
+            encode_presence_payload(vp_for_wire, ptr_for_wire)
+        };
         let _ = self.presence_out.try_send((
             wire::PresenceOutHeader {
                 at,
                 state: Some(state.as_str().to_string()),
             },
-            Vec::new(),
+            payload,
         ));
     }
 
     pub fn presence_snapshot(&self) -> Vec<zeron_proto::PresenceMember> {
+        let now = now_unix_ms();
         let shared = lock(&self.shared);
-        let mut members: Vec<_> = shared.presence.values().cloned().collect();
+        let mut members: Vec<_> = shared
+            .presence
+            .values()
+            .cloned()
+            .map(|mut m| {
+                if m.pointer.as_ref().is_some_and(|p| p.expires_at <= 0 || p.expires_at <= now) {
+                    m.pointer = None;
+                }
+                m
+            })
+            .collect();
         members.sort_by(|a, b| {
             a.user_id
                 .cmp(&b.user_id)
@@ -1221,6 +1379,7 @@ impl ChatClient {
             body: body.into(),
             reply_to_message_id,
             mentions,
+            anchor: None,
         })
         .map_err(|err| SyncError::Protocol(err.to_string()))?;
         let frame = wire::encode(
@@ -1324,6 +1483,103 @@ impl ChatClient {
                 ChatEvent::CommentsCached {
                     head_seq: merged_head,
                     comments: accepted,
+                }
+            };
+            let _ = self.events.send(ev);
+        }
+    }
+
+    pub fn request_reactions(&self, after_seq: u64) -> Result<(), SyncError> {
+        let frame = wire::encode(
+            frame_type::REACTIONS_SYNC,
+            &wire::ReactionsSyncReqHeader { after_seq },
+            &[],
+        );
+        self.ctrl_out.try_send(frame).map_err(|err| match err {
+            mpsc::error::TrySendError::Full(_) => {
+                SyncError::Protocol("outbound reaction queue full".into())
+            }
+            mpsc::error::TrySendError::Closed(_) => SyncError::Closed,
+        })
+    }
+
+    pub fn reactions_snapshot(&self) -> (u64, Vec<zeron_proto::MessageReaction>) {
+        let shared = lock(&self.shared);
+        let mut reactions: Vec<_> = shared.reactions.values().cloned().collect();
+        reactions.sort_by(|a, b| {
+            a.seq
+                .cmp(&b.seq)
+                .then_with(|| a.message_id.cmp(&b.message_id))
+                .then_with(|| a.user_id.cmp(&b.user_id))
+                .then_with(|| a.emoji.cmp(&b.emoji))
+        });
+        (shared.reactions_head_seq, reactions)
+    }
+
+    pub fn reactions_reconciled_seq(&self) -> u64 {
+        lock(&self.shared).reactions_reconciled_seq
+    }
+
+    pub fn reactions_reconciled(&self) -> bool {
+        lock(&self.shared).reactions_reconciled
+    }
+
+    pub fn merge_reactions(&self, head_seq: u64, reactions: Vec<zeron_proto::MessageReaction>) {
+        self.merge_reactions_inner(head_seq, reactions, false);
+    }
+
+    pub fn merge_reconciled_reactions(
+        &self,
+        head_seq: u64,
+        reactions: Vec<zeron_proto::MessageReaction>,
+    ) {
+        self.merge_reactions_inner(head_seq, reactions, true);
+    }
+
+    fn merge_reactions_inner(
+        &self,
+        head_seq: u64,
+        reactions: Vec<zeron_proto::MessageReaction>,
+        reconciled: bool,
+    ) {
+        if reactions.is_empty() && head_seq == 0 && !reconciled {
+            return;
+        }
+        let mut accepted = Vec::new();
+        let mut shared = lock(&self.shared);
+        if head_seq > shared.reactions_head_seq {
+            shared.reactions_head_seq = head_seq;
+        }
+        if reconciled {
+            shared.reactions_reconciled = true;
+            shared.reactions_reconciled_seq = shared.reactions_reconciled_seq.max(head_seq);
+        }
+        for reaction in reactions {
+            let watermark = reaction.watermark();
+            shared.reactions_head_seq = shared.reactions_head_seq.max(watermark);
+            if reconciled {
+                shared.reactions_reconciled_seq = shared.reactions_reconciled_seq.max(watermark);
+            }
+            let key = reaction.key();
+            if let Some(merged) =
+                zeron_proto::merge_message_reaction(shared.reactions.get(&key), reaction)
+            {
+                shared.reactions.insert(key, merged.clone());
+                accepted.push(merged);
+            }
+        }
+        let merged_head = shared.reactions_head_seq;
+        drop(shared);
+        if !accepted.is_empty() {
+            let ev = if reconciled {
+                ChatEvent::ReactionsSync {
+                    head_seq: merged_head,
+                    reactions: accepted,
+                }
+            } else {
+                ChatEvent::ReactionsCached {
+                    head_seq: merged_head,
+                    reactions: accepted,
                 }
             };
             let _ = self.events.send(ev);
@@ -1812,6 +2068,7 @@ impl Actor {
             shared.replaying_gap = false;
             shared.rows_req_outstanding = false;
             shared.presence.clear();
+            shared.presence_hw.clear();
         }
         self.flags.failed_dials.store(0, Relaxed);
         self.flags.socketless.store(false, Relaxed);
@@ -1929,19 +2186,18 @@ impl Actor {
                 return pipe.take_session_end();
             }
         }
-        let desired_presence = lock(&self.shared).desired_presence;
+        let desired_presence = lock(&self.shared).desired_presence.clone();
         if let Some(desired) = desired_presence {
-            let at = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_millis() as i64)
-                .unwrap_or(0);
+            let at = now_unix_ms();
+            // Reconnect re-announces state + current viewport, NEVER stale transient pointers.
+            let payload = encode_presence_payload(desired.viewport.as_ref().map(Some), None);
             let frame = wire::encode(
                 frame_type::PRESENCE,
                 &wire::PresenceOutHeader {
                     at,
-                    state: Some(desired.as_str().to_string()),
+                    state: Some(desired.state.as_str().to_string()),
                 },
-                &[],
+                &payload,
             );
             if pipe.tx.send(frame).await.is_err() {
                 return pipe.take_session_end();
@@ -2252,36 +2508,42 @@ impl Actor {
                     lock(&self.shared).park_wait = Some(park_wait);
                 }
                 beat = self.presence_rx.recv() => {
-                    if let Some((header, payload)) = beat {
-                        if header.state.as_deref().is_some_and(|s| s != "left") {
-                            presence_refresh.reset();
+                    if let Some(first) = beat {
+                        let mut extra = Vec::new();
+                        while let Ok(next) = self.presence_rx.try_recv() {
+                            extra.push(next);
                         }
-                        let frame = wire::encode(
-                            frame_type::PRESENCE,
-                            &header,
-                            &payload,
-                        );
-                        if pipe.tx.send(frame).await.is_err() {
-                            return pipe.take_session_end();
+                        for (header, payload) in coalesce_presence_burst(first, extra) {
+                            if header.state.as_deref().is_some_and(|s| s != "left") {
+                                presence_refresh.reset();
+                            }
+                            let frame = wire::encode(
+                                frame_type::PRESENCE,
+                                &header,
+                                &payload,
+                            );
+                            if pipe.tx.send(frame).await.is_err() {
+                                return pipe.take_session_end();
+                            }
                         }
                     }
                 }
-                _ = presence_refresh.tick(), if lock(&self.shared).desired_presence.is_some_and(|s| s != zeron_proto::PresenceState::Left) => {
+                _ = presence_refresh.tick(), if lock(&self.shared).desired_presence.as_ref().is_some_and(|d| d.state != zeron_proto::PresenceState::Left) => {
                     let desired = lock(&self.shared)
                         .desired_presence
-                        .filter(|s| *s != zeron_proto::PresenceState::Left);
+                        .clone()
+                        .filter(|d| d.state != zeron_proto::PresenceState::Left);
                     if let Some(desired) = desired {
-                        let at = std::time::SystemTime::now()
-                            .duration_since(std::time::UNIX_EPOCH)
-                            .map(|d| d.as_millis() as i64)
-                            .unwrap_or(0);
+                        let at = now_unix_ms();
+                        // Heartbeat refreshes state + viewport, NEVER re-emitting expired transient pointers.
+                        let payload = encode_presence_payload(desired.viewport.as_ref().map(Some), None);
                         let frame = wire::encode(
                             frame_type::PRESENCE,
                             &wire::PresenceOutHeader {
                                 at,
-                                state: Some(desired.as_str().to_string()),
+                                state: Some(desired.state.as_str().to_string()),
                             },
-                            &[],
+                            &payload,
                         );
                         if pipe.tx.send(frame).await.is_err() {
                             return pipe.take_session_end();
@@ -2900,18 +3162,106 @@ impl Actor {
                     } else {
                         user_id.clone()
                     };
+                    let now = now_unix_ms();
                     let mut shared = lock(&self.shared);
                     if state == zeron_proto::PresenceState::Left {
-                        shared.presence.remove(&(key_user, device_id));
+                        shared.presence.remove(&(key_user.clone(), device_id.clone()));
+                        shared.presence_hw.remove(&(key_user, device_id));
                     } else {
+                        let member_key = (key_user.clone(), device_id.clone());
+                        let prev = shared.presence.get(&member_key);
+                        let mut hw = shared
+                            .presence_hw
+                            .get(&member_key)
+                            .copied()
+                            .unwrap_or_else(|| PresenceSeqHw {
+                                viewport_seq: prev
+                                    .and_then(|p| p.viewport.as_ref())
+                                    .and_then(|v| v.seq)
+                                    .unwrap_or(0),
+                                pointer_seq: prev
+                                    .and_then(|p| p.pointer.as_ref())
+                                    .map(|p| p.seq)
+                                    .unwrap_or(0),
+                                pointer_cleared: false,
+                            });
+                        let payload_obj = payload_json.as_ref().and_then(|v| v.as_object());
+
+                        let next_viewport = match payload_obj.and_then(|o| o.get("viewport")) {
+                            Some(serde_json::Value::Null) => None,
+                            Some(val) => {
+                                match serde_json::from_value::<zeron_proto::PresenceViewport>(val.clone()) {
+                                    Ok(vp) => {
+                                        let next_seq = vp.seq.unwrap_or(0);
+                                        if hw.viewport_seq > 0 && next_seq > 0 && next_seq < hw.viewport_seq {
+                                            prev.and_then(|p| p.viewport.clone())
+                                        } else {
+                                            if next_seq > hw.viewport_seq {
+                                                hw.viewport_seq = next_seq;
+                                            }
+                                            Some(vp)
+                                        }
+                                    }
+                                    Err(_) => prev.and_then(|p| p.viewport.clone()),
+                                }
+                            }
+                            None => prev.and_then(|p| p.viewport.clone()),
+                        };
+
+                        let prev_active_pointer = prev
+                            .and_then(|p| p.pointer.clone())
+                            .filter(|ptr| ptr.expires_at > now);
+                        let next_pointer = match payload_obj.and_then(|o| o.get("pointer")) {
+                            Some(serde_json::Value::Null) => {
+                                hw.pointer_cleared = true;
+                                None
+                            }
+                            Some(val) => {
+                                match serde_json::from_value::<zeron_proto::PresencePointer>(val.clone()) {
+                                    Ok(ptr) => {
+                                        if ptr.expires_at <= 0 || ptr.expires_at <= now {
+                                            if ptr.seq > hw.pointer_seq {
+                                                hw.pointer_seq = ptr.seq;
+                                                hw.pointer_cleared = true;
+                                            }
+                                            None
+                                        } else if ptr.seq > 0 && hw.pointer_seq > 0 && ptr.seq < hw.pointer_seq {
+                                            prev_active_pointer
+                                        } else if ptr.seq > 0 && hw.pointer_seq > 0 && ptr.seq == hw.pointer_seq {
+                                            if !hw.pointer_cleared
+                                                && prev_active_pointer
+                                                    .as_ref()
+                                                    .is_some_and(|p| p.seq == ptr.seq)
+                                            {
+                                                prev_active_pointer
+                                            } else {
+                                                None
+                                            }
+                                        } else {
+                                            if ptr.seq > hw.pointer_seq {
+                                                hw.pointer_seq = ptr.seq;
+                                            }
+                                            hw.pointer_cleared = false;
+                                            Some(ptr)
+                                        }
+                                    }
+                                    Err(_) => prev_active_pointer,
+                                }
+                            }
+                            None => prev_active_pointer,
+                        };
+
+                        shared.presence_hw.insert(member_key.clone(), hw);
                         shared.presence.insert(
-                            (key_user, device_id.clone()),
+                            member_key,
                             zeron_proto::PresenceMember {
                                 user_id,
                                 device_id,
                                 state,
                                 role,
                                 updated_at: header.at,
+                                viewport: next_viewport,
+                                pointer: next_pointer,
                             },
                         );
                     }
@@ -2969,6 +3319,62 @@ impl Actor {
                     let _ = self.events.send(ChatEvent::CommentsSync {
                         head_seq: batch_head,
                         comments: accepted,
+                    });
+                }
+            }
+            frame_type::REACTION_EVENT => {
+                if let Some(ev) = wire::parse_reaction_event(&frame) {
+                    let merged = {
+                        let mut shared = lock(&self.shared);
+                        shared.reactions_head_seq =
+                            shared.reactions_head_seq.max(ev.reaction.watermark());
+                        let key = ev.reaction.key();
+                        let merged = zeron_proto::merge_message_reaction(
+                            shared.reactions.get(&key),
+                            ev.reaction,
+                        );
+                        if let Some(ref reaction) = merged {
+                            shared.reactions.insert(key, reaction.clone());
+                        }
+                        merged
+                    };
+                    if let Some(reaction) = merged {
+                        let _ = self.events.send(ChatEvent::ReactionEvent {
+                            op: ev.op,
+                            reaction,
+                        });
+                    }
+                }
+            }
+            frame_type::REACTIONS_SYNC => {
+                if let Some(sync) = wire::parse_reactions_sync(&frame) {
+                    let mut batch_head = sync.head_seq;
+                    let mut accepted = Vec::new();
+                    {
+                        let mut shared = lock(&self.shared);
+                        shared.reactions_reconciled = true;
+                        shared.reactions_head_seq = shared.reactions_head_seq.max(sync.head_seq);
+                        shared.reactions_reconciled_seq =
+                            shared.reactions_reconciled_seq.max(sync.head_seq);
+                        for reaction in sync.reactions {
+                            let watermark = reaction.watermark();
+                            batch_head = batch_head.max(watermark);
+                            shared.reactions_head_seq = shared.reactions_head_seq.max(watermark);
+                            shared.reactions_reconciled_seq =
+                                shared.reactions_reconciled_seq.max(watermark);
+                            let key = reaction.key();
+                            if let Some(merged) = zeron_proto::merge_message_reaction(
+                                shared.reactions.get(&key),
+                                reaction,
+                            ) {
+                                shared.reactions.insert(key, merged.clone());
+                                accepted.push(merged);
+                            }
+                        }
+                    }
+                    let _ = self.events.send(ChatEvent::ReactionsSync {
+                        head_seq: batch_head,
+                        reactions: accepted,
                     });
                 }
             }

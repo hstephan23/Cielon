@@ -1399,6 +1399,8 @@ impl DemoHost {
                     state: PresenceState::Typing,
                     role: Some(ShareRole::Owner),
                     updated_at: now - 15_000,
+                    viewport: None,
+                    pointer: None,
                 },
                 PresenceMember {
                     user_id: user_id.clone(),
@@ -1406,6 +1408,8 @@ impl DemoHost {
                     state: PresenceState::Viewing,
                     role: Some(ShareRole::Driver),
                     updated_at: now - 5_000,
+                    viewport: None,
+                    pointer: None,
                 },
             ],
         );
@@ -1418,6 +1422,8 @@ impl DemoHost {
                     state: PresenceState::Viewing,
                     role: Some(ShareRole::Owner),
                     updated_at: now - 60_000,
+                    viewport: None,
+                    pointer: None,
                 },
                 PresenceMember {
                     user_id: "user-leo".to_owned(),
@@ -1425,6 +1431,8 @@ impl DemoHost {
                     state: PresenceState::Commenting,
                     role: Some(ShareRole::Driver),
                     updated_at: now - 30_000,
+                    viewport: None,
+                    pointer: None,
                 },
                 PresenceMember {
                     user_id,
@@ -1432,6 +1440,8 @@ impl DemoHost {
                     state: PresenceState::Viewing,
                     role: Some(ShareRole::Viewer),
                     updated_at: now - 3_000,
+                    viewport: None,
+                    pointer: None,
                 },
             ],
         );
@@ -1449,6 +1459,7 @@ impl DemoHost {
                 created_at: now - 90_000,
                 edited_at: None,
                 deleted_at: None,
+                ..Default::default()
             }],
         );
         dm.comments.insert(
@@ -1467,6 +1478,7 @@ impl DemoHost {
                     created_at: now - 150_000,
                     edited_at: None,
                     deleted_at: None,
+                    ..Default::default()
                 },
                 SessionComment {
                     seq: 3,
@@ -1480,6 +1492,7 @@ impl DemoHost {
                     created_at: now - 80_000,
                     edited_at: None,
                     deleted_at: None,
+                    ..Default::default()
                 },
             ],
         );
@@ -1519,6 +1532,7 @@ impl DemoHost {
             created_at: now_ms(),
             edited_at: None,
             deleted_at: None,
+            ..Default::default()
         };
         dm.comments
             .entry(chat_id.to_owned())
@@ -1591,6 +1605,8 @@ impl DemoHost {
                 state,
                 role,
                 updated_at: now,
+                viewport: None,
+                pointer: None,
             });
         }
         Ok(())
@@ -1705,6 +1721,7 @@ impl DemoHost {
             room_gen: Some(2),
             parent_chat_id: None,
             child_kind: None,
+            api_usage: None,
             sleep: None,
         };
         let copied_messages = copied.len();

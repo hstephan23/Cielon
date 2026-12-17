@@ -331,6 +331,8 @@ pub struct Chat {
     pub child_kind: Option<ChildKind>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sleep: Option<ChatSleep>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_usage: Option<Box<crate::ChatUsage>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2055,7 +2057,7 @@ pub struct SharesFeedSnapshot {
     pub error: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct PresenceFeedSnapshot {
     pub state: SubscriptionState,
@@ -2065,7 +2067,7 @@ pub struct PresenceFeedSnapshot {
     pub error: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct CommentsFeedSnapshot {
     pub state: SubscriptionState,
@@ -2075,7 +2077,91 @@ pub struct CommentsFeedSnapshot {
     pub error: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CommentDiffSide {
+    Old,
+    New,
+    Context,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum CommentAnchor {
+    #[serde(rename_all = "camelCase")]
+    Message {
+        message_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        excerpt: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        start_offset: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        end_offset: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        revision: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    Code {
+        file_path: String,
+        start_line: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        end_line: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        revision: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        excerpt: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    Diff {
+        file_path: String,
+        start_line: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        end_line: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        side: Option<CommentDiffSide>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hunk_header: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        revision: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        excerpt: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    Preview {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        preview_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        url: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        selector: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        excerpt: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        x: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        y: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        revision: Option<String>,
+    },
+}
+
+fn deserialize_optional_anchor<'de, D>(deserializer: D) -> Result<Option<CommentAnchor>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = Option::<serde_json::Value>::deserialize(deserializer)?;
+    let Some(value) = raw else {
+        return Ok(None);
+    };
+    if value.is_null() {
+        return Ok(None);
+    }
+    Ok(serde_json::from_value::<CommentAnchor>(value).ok())
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct SessionComment {
     pub seq: u64,
@@ -2093,6 +2179,92 @@ pub struct SessionComment {
     pub edited_at: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deleted_at: Option<i64>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_optional_anchor"
+    )]
+    pub anchor: Option<CommentAnchor>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_by_user_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reopened_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reopened_by_user_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewed_request_message_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewed_result_message_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewed_by_user_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewed_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ReactionsFeedSnapshot {
+    pub state: SubscriptionState,
+    pub chat_id: String,
+    pub reactions: Vec<MessageReaction>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct MessageReaction {
+    pub seq: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rev_seq: Option<u64>,
+    pub chat_id: String,
+    pub message_id: String,
+    pub user_id: String,
+    pub emoji: String,
+    pub created_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removed_at: Option<i64>,
+}
+
+impl MessageReaction {
+    pub fn watermark(&self) -> u64 {
+        self.rev_seq.unwrap_or(self.seq)
+    }
+
+    pub fn key(&self) -> (String, String, String) {
+        (
+            self.message_id.clone(),
+            self.user_id.clone(),
+            self.emoji.clone(),
+        )
+    }
+}
+
+/// Monotonically merges an incoming `MessageReaction` against an existing cached
+/// entry keyed by `(message_id, user_id, emoji)`. Rejects stale snapshots/events,
+/// prefers tombstones on equal watermarks, and drops identical duplicates.
+pub fn merge_message_reaction(
+    existing: Option<&MessageReaction>,
+    incoming: MessageReaction,
+) -> Option<MessageReaction> {
+    if let Some(existing) = existing {
+        let incoming_wm = incoming.watermark();
+        let existing_wm = existing.watermark();
+        if incoming_wm < existing_wm {
+            return None;
+        }
+        if incoming_wm == existing_wm {
+            if existing.removed_at.is_some() && incoming.removed_at.is_none() {
+                return None;
+            }
+            if existing == &incoming {
+                return None;
+            }
+        }
+    }
+    Some(incoming)
 }
 
 impl SessionComment {
@@ -2151,7 +2323,85 @@ impl PresenceState {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PresenceViewportKind {
+    #[default]
+    Message,
+    Diff,
+    Preview,
+    Code,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PresenceViewport {
+    pub kind: PresenceViewportKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artifact_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hunk_header: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seq: Option<u64>,
+    #[serde(default)]
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PresencePointerKind {
+    #[default]
+    Preview,
+    Diff,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PresenceNormalizedRect {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PresencePointer {
+    pub kind: PresencePointerKind,
+    pub target_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subtarget: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<String>,
+    pub x: f64,
+    pub y: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rect: Option<PresenceNormalizedRect>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub seq: u64,
+    #[serde(default)]
+    pub expires_at: i64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct PresenceMember {
     pub user_id: String,
@@ -2160,6 +2410,10 @@ pub struct PresenceMember {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<ShareRole>,
     pub updated_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub viewport: Option<PresenceViewport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pointer: Option<PresencePointer>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -2175,6 +2429,75 @@ pub struct OrgNotification {
     pub created_at: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub read_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct NotificationCursor {
+    pub before_created_at: i64,
+    pub before_id: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct InboxNotificationsPage {
+    pub notifications: Vec<OrgNotification>,
+    pub unread_count: u64,
+    pub has_more: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<NotificationCursor>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct NotificationsSyncEvent {
+    pub unread_count: u64,
+    #[serde(default)]
+    pub read_ids: Vec<String>,
+    #[serde(default)]
+    pub read_all: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cleared_chat_id: Option<String>,
+    #[serde(default)]
+    pub cleared_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub up_to_created_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ChatVisitCursor {
+    pub chat_id: String,
+    pub user_id: String,
+    pub last_visited_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_message_id: Option<String>,
+    pub last_comment_seq: u64,
+    pub last_reaction_seq: u64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct InboxFeedSnapshot {
+    pub state: SubscriptionState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub org_id: Option<String>,
+    pub notifications: Vec<OrgNotification>,
+    pub unread_count: u64,
+    pub visits: Vec<ChatVisitCursor>,
+    #[serde(default)]
+    pub sync_seq: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_sync: Option<NotificationsSyncEvent>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -2922,6 +3245,7 @@ mod org_policy_tests {
             created_at: 100,
             edited_at: None,
             deleted_at: None,
+            ..Default::default()
         };
         assert_eq!(merge_session_comment(None, base.clone()), Some(base.clone()));
         assert_eq!(merge_session_comment(Some(&base), base.clone()), None);
@@ -3065,6 +3389,7 @@ mod org_policy_tests {
             created_at: 1_700_000_001_000,
             edited_at: None,
             deleted_at: None,
+            ..Default::default()
         };
         assert_eq!(comment.watermark(), 7);
         let comment_json = serde_json::to_value(&comment).unwrap();
@@ -3171,6 +3496,8 @@ mod org_policy_tests {
             state: PresenceState::Commenting,
             role: Some(ShareRole::Driver),
             updated_at: 1_700_000_002_000,
+            viewport: None,
+            pointer: None,
         };
         let presence_json = serde_json::to_value(&presence).unwrap();
         assert_eq!(presence_json["state"], "commenting");
@@ -3564,6 +3891,7 @@ mod cross_version_compat_tests {
             room_gen: Some(3),
             parent_chat_id: None,
             child_kind: Some(crate::ChildKind::Subagent),
+            api_usage: None,
             sleep: Some(crate::ChatSleep {
                 until: now,
                 at: now,
@@ -3680,11 +4008,74 @@ mod cross_version_compat_tests {
             created_at: 1_700_000_000_100,
             edited_at: Some(1_700_000_000_200),
             deleted_at: None,
+            anchor: Some(crate::CommentAnchor::Code {
+                file_path: "src/lib.rs".into(),
+                start_line: 12,
+                end_line: Some(15),
+                revision: Some("rev-1".into()),
+                excerpt: Some("fn verify()".into()),
+            }),
+            resolved_at: Some(1_700_000_000_300),
+            resolved_by_user_id: Some("u-owner".into()),
+            reopened_at: Some(1_700_000_000_350),
+            reopened_by_user_id: Some("u-driver".into()),
+            reviewed_request_message_id: Some("msg-req-1".into()),
+            reviewed_result_message_id: Some("msg-res-1".into()),
+            reviewed_by_user_id: Some("u-owner".into()),
+            reviewed_at: Some(1_700_000_000_250),
         };
         let legacy_comment: LegacySessionComment =
             serde_json::from_value(serde_json::to_value(&current_comment).unwrap()).unwrap();
         assert_eq!(legacy_comment.id, "cmt-9");
         assert_eq!(legacy_comment.body, "edited note");
+
+        // Unknown future anchor kind defaults cleanly to None without failing comment decode.
+        let future_comment: crate::SessionComment = serde_json::from_value(serde_json::json!({
+            "seq": 10,
+            "id": "cmt-future",
+            "chatId": "c-share",
+            "authorUserId": "u2",
+            "body": "future anchor",
+            "mentions": [],
+            "createdAt": 100,
+            "anchor": { "kind": "canvas3d", "node": "mesh-1" }
+        }))
+        .unwrap();
+        assert_eq!(future_comment.anchor, None);
+
+        // Reactions monotonic merge handles add, remove, tie-break, reactivation, and dedup.
+        let r1 = crate::MessageReaction {
+            seq: 1,
+            rev_seq: Some(1),
+            chat_id: "c-share".into(),
+            message_id: "m-1".into(),
+            user_id: "u2".into(),
+            emoji: "👍".into(),
+            created_at: 100,
+            removed_at: None,
+        };
+        assert_eq!(crate::merge_message_reaction(None, r1.clone()), Some(r1.clone()));
+        assert_eq!(crate::merge_message_reaction(Some(&r1), r1.clone()), None);
+        let r1_removed = crate::MessageReaction {
+            rev_seq: Some(2),
+            removed_at: Some(200),
+            ..r1.clone()
+        };
+        assert_eq!(
+            crate::merge_message_reaction(Some(&r1), r1_removed.clone()),
+            Some(r1_removed.clone())
+        );
+        assert_eq!(crate::merge_message_reaction(Some(&r1_removed), r1.clone()), None);
+        let r1_readded = crate::MessageReaction {
+            rev_seq: Some(3),
+            created_at: 300,
+            removed_at: None,
+            ..r1.clone()
+        };
+        assert_eq!(
+            crate::merge_message_reaction(Some(&r1_removed), r1_readded.clone()),
+            Some(r1_readded)
+        );
 
         let current_presence = crate::PresenceMember {
             user_id: "u2".into(),
@@ -3692,10 +4083,45 @@ mod cross_version_compat_tests {
             state: crate::PresenceState::Commenting,
             role: Some(crate::ShareRole::Driver),
             updated_at: 1_700_000_000_300,
+            viewport: Some(crate::PresenceViewport {
+                kind: crate::PresenceViewportKind::Preview,
+                preview_id: Some("svc_web".into()),
+                preview_path: Some("/settings".into()),
+                revision: Some("started:1700000000".into()),
+                seq: Some(4),
+                updated_at: 1_700_000_000_300,
+                ..crate::PresenceViewport::default()
+            }),
+            pointer: Some(crate::PresencePointer {
+                kind: crate::PresencePointerKind::Preview,
+                target_id: "svc_web".into(),
+                subtarget: Some("/settings".into()),
+                revision: Some("started:1700000000".into()),
+                x: 0.4,
+                y: 0.6,
+                rect: Some(crate::PresenceNormalizedRect {
+                    x: 0.35,
+                    y: 0.55,
+                    w: 0.2,
+                    h: 0.1,
+                }),
+                label: Some("CTA".into()),
+                seq: 7,
+                expires_at: 1_700_000_004_800,
+            }),
         };
         let legacy_presence: LegacyPresenceMember =
             serde_json::from_value(serde_json::to_value(&current_presence).unwrap()).unwrap();
         assert_eq!(legacy_presence.user_id, "u2");
+        let older_payload: crate::PresenceMember = serde_json::from_value(serde_json::json!({
+            "userId": "u3",
+            "deviceId": "old-dev",
+            "state": "viewing",
+            "updatedAt": 123
+        }))
+        .unwrap();
+        assert_eq!(older_payload.viewport, None);
+        assert_eq!(older_payload.pointer, None);
 
         let current_fork = crate::ForkTarget::Cloud {
             repo_url: Some("https://github.com/acme/web".into()),
@@ -3711,5 +4137,64 @@ mod cross_version_compat_tests {
                 branch: Some("main".into()),
             }
         );
+    }
+
+    #[test]
+    fn m3_inbox_page_sync_event_visit_cursor_and_snapshot_round_trip_with_defaults() {
+        let minimal_page: crate::InboxNotificationsPage =
+            serde_json::from_value(serde_json::json!({})).expect("defaults");
+        assert!(minimal_page.notifications.is_empty());
+        assert_eq!(minimal_page.unread_count, 0);
+        assert!(!minimal_page.has_more);
+        assert!(minimal_page.next_cursor.is_none());
+
+        let page = crate::InboxNotificationsPage {
+            notifications: vec![crate::OrgNotification {
+                id: "n1".into(),
+                recipient_user_id: "u1".into(),
+                actor_user_id: "u2".into(),
+                kind: "review_request".into(),
+                chat_id: Some("c1".into()),
+                payload: serde_json::json!({ "commentId": "cmt1" }),
+                created_at: 1000,
+                read_at: None,
+            }],
+            unread_count: 105,
+            has_more: true,
+            next_cursor: Some(crate::NotificationCursor {
+                before_created_at: 1000,
+                before_id: "n1".into(),
+            }),
+        };
+        let encoded = serde_json::to_value(&page).unwrap();
+        assert_eq!(encoded["unreadCount"], 105);
+        assert_eq!(encoded["hasMore"], true);
+        assert_eq!(encoded["nextCursor"]["beforeId"], "n1");
+        let decoded: crate::InboxNotificationsPage = serde_json::from_value(encoded).unwrap();
+        assert_eq!(decoded, page);
+
+        let visit = crate::ChatVisitCursor {
+            chat_id: "c1".into(),
+            user_id: "u1".into(),
+            last_visited_at: 2000,
+            last_message_id: Some("m9".into()),
+            last_comment_seq: 4,
+            last_reaction_seq: 2,
+            updated_at: 2000,
+        };
+        let visit_decoded: crate::ChatVisitCursor =
+            serde_json::from_value(serde_json::to_value(&visit).unwrap()).unwrap();
+        assert_eq!(visit_decoded, visit);
+
+        let snap: crate::InboxFeedSnapshot = serde_json::from_value(serde_json::json!({
+            "state": "ready",
+            "orgId": "org1",
+            "unreadCount": 3,
+            "visits": [serde_json::to_value(&visit).unwrap()]
+        }))
+        .unwrap();
+        assert_eq!(snap.state, crate::SubscriptionState::Ready);
+        assert_eq!(snap.unread_count, 3);
+        assert_eq!(snap.visits.len(), 1);
     }
 }

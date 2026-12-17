@@ -58,7 +58,7 @@ export type Props = {
 	readonly: boolean?,
 	blocks: any?,
 	block_view: CodeEditor.BlockView?,
-	on_add_block: ((line: number) -> ())?,
+	on_add_block: ((line: number, end_line: number?, selected_text: string?) -> ())?,
 	on_block_moved: ((key: string, line: number) -> ())?,
 	drafts: State<{ [string]: { text: string, base: string } }>?,
 	places: State<{ [string]: CodeEditor.Spot }>?,

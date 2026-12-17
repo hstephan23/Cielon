@@ -5,6 +5,31 @@ fn ts(ms: i64) -> DateTime<Utc> {
     DateTime::from_timestamp_millis(ms).unwrap_or(DateTime::UNIX_EPOCH)
 }
 
+#[test]
+fn api_usage_survives_registry_reload_and_archive_and_uses_the_report_month() {
+    let mut doc = RegistryDoc::new("host");
+    doc.set_local_only(true);
+    doc.upsert_chat(&chat("c", "host")).unwrap();
+    assert!(doc.chat("c").unwrap().unwrap().api_usage.is_none());
+    let usage = zeron_proto::ApiUsage {
+        input: 4,
+        cost_nanos: 100,
+        ..Default::default()
+    };
+    let jan = "2027-01-01T00:00:00Z".parse::<DateTime<Utc>>().unwrap();
+    doc.record_api_usage("c", "first", usage, jan - chrono::Duration::seconds(1))
+        .unwrap();
+    doc.record_api_usage("c", "second", usage, jan).unwrap();
+    doc.record_api_usage("c", "first", usage, jan).unwrap();
+    doc.set_chat_archived("c", true).unwrap();
+    let doc = RegistryDoc::from_bytes(&doc.to_bytes().unwrap(), "host").unwrap();
+    let saved = doc.read_chats().unwrap().pop().unwrap().api_usage.unwrap();
+    assert_eq!(saved.models["first"].cost_nanos, 200);
+    assert_eq!(saved.models["second"].cost_nanos, 100);
+    assert_eq!(saved.months["2026-12"].cost_nanos, 100);
+    assert_eq!(saved.months["2027-01"].cost_nanos, 200);
+}
+
 fn hlc(ms: i64) -> String {
     encode_hlc(ms, 0, "dev-a")
 }
@@ -268,6 +293,7 @@ fn chat(id: &str, device_id: &str) -> Chat {
         space_id: None,
         last_seen_at: None,
         room_gen: None,
+        api_usage: None,
         sleep: None,
     }
 }

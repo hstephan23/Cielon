@@ -10,6 +10,7 @@ local function say(key: string, english: string, args: { [string]: any }?): stri
 end
 
 M.GRACE = 15
+M.STREAM_FRESH = 45
 
 export type State = { text: string, spinner: boolean?, step: string?, summary: string? }
 export type Turn = {
@@ -24,6 +25,10 @@ export type Turn = {
 	wake_failed: boolean?,
 	held: boolean?,
 	setup: boolean?,
+	untracked: boolean?,
+	stream_heard: number?,
+	sessions_ready: boolean?,
+	settled: boolean?,
 }
 
 local function stage_words(stage: string?): string?
@@ -94,7 +99,7 @@ local function interrupted(why: string?): State
 end
 
 function M.of(t: Turn): State?
-	if not t.streaming then
+	if not t.streaming or t.settled then
 		return nil
 	end
 	local s = t.cloud
@@ -133,7 +138,10 @@ function M.of(t: Turn): State?
 		local host = t.host or say("the_host", "its computer")
 		return interrupted(say("unreachable", `Interrupted — can't reach {host}`, { host = host }))
 	end
-	if t.sending or t.live then
+	if t.sending or t.live or t.untracked or t.sessions_ready == false then
+		return nil
+	end
+	if t.stream_heard and t.now - t.stream_heard < M.STREAM_FRESH then
 		return nil
 	end
 	if t.started and t.now - t.started < M.GRACE then

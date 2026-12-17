@@ -9,6 +9,8 @@ local visits = require("@app/screens/settings/visits")
 local chat = require("@app/screens/chat/store")
 local language = require("@app/screens/language")
 
+local storage = require("@app/screens/settings/worktree_storage")
+
 local M = {}
 
 M.ID = "general"
@@ -26,6 +28,8 @@ search.index(M.ID, ui.t("settings.general.title"), ui.t("settings.general.terms"
 	{ key = "keep_chats_local", title = ui.t("settings.general.keep_chats_local.label"), section = ui.t("settings.general.privacy"), terms = ui.t("settings.general.keep_chats_local.terms") },
 	{ key = "error_reporting", title = ui.t("settings.general.error_reporting.label"), section = ui.t("settings.general.privacy"), terms = ui.t("settings.general.error_reporting.terms") },
 	{ key = "thread_naming", title = ui.t("settings.general.thread_naming.label"), terms = ui.t("settings.general.thread_naming.terms") },
+	{ key = "new_chat_worktree", title = ui.t("settings.general.new_chat_worktree.label"), section = ui.t("settings.general.git"), terms = ui.t("settings.general.new_chat_worktree.terms") },
+	{ key = "worktree_storage", title = ui.t("settings.storage.enable"), section = ui.t("settings.storage.title"), terms = ui.t("settings.storage.terms") },
 	{ key = "worktrees", title = ui.t("settings.general.worktrees.label"), section = ui.t("settings.general.git"), terms = ui.t("settings.general.worktrees.terms") },
 	{ key = "commit_credit", title = ui.t("settings.general.commit_credit.label"), section = ui.t("settings.general.git"), terms = ui.t("settings.general.commit_credit.terms") },
 })
@@ -103,6 +107,7 @@ local function load_all()
 		end
 	end, function() end)
 	load("credit", "GetCommitCredit", credit)
+	storage.load()
 	load("worktrees", "GetWorktreeSettings", worktrees)
 	load("titles", "GetTitleSettings", titles)
 	load("background", "GetBackgroundSettings", background)
@@ -364,6 +369,11 @@ function M.view(): Node
 			title = ui.t("settings.general.git"),
 			description = ui.t("settings.general.git_description"),
 			ds.Settings.Group {
+				row("new_chat_worktree", {
+					label = ui.t("settings.general.new_chat_worktree.label"),
+					description = ui.t("settings.general.new_chat_worktree.description"),
+					control = ds.Switch { value = prefs.new_chat_worktree, label = ui.t("settings.general.new_chat_worktree.label") },
+				}),
 				ui.column { w_full = true, row("worktrees", {
 					label = ui.t("settings.general.worktrees.label"),
 					truncate = true,
@@ -439,6 +449,7 @@ function M.view(): Node
 				}),
 			},
 		},
+		storage.view(),
 	}
 end
 

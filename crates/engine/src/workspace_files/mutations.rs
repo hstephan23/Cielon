@@ -681,6 +681,7 @@ mod tests {
     }
     fn create(root: &Path, path: &str, kind: WorkspaceEntryKind) -> MutationResult<WorkspaceEntry> {
         let workspace = ResolvedWorkspace {
+            lease: None,
             root: root.to_path_buf(),
             checkout_id: "checkout".into(),
         };
@@ -795,6 +796,7 @@ mod tests {
         std::fs::create_dir(root.join("folder")).unwrap();
         std::fs::write(root.join("folder/file"), "keep").unwrap();
         let ws = ResolvedWorkspace {
+            lease: None,
             checkout_id: "checkout".into(),
             root: root.into(),
         };
@@ -828,6 +830,7 @@ mod tests {
         std::fs::write(outside.path().join("keep"), "keep").unwrap();
         std::os::unix::fs::symlink(outside.path(), dir.path().join("folder/link")).unwrap();
         let ws = ResolvedWorkspace {
+            lease: None,
             checkout_id: "checkout".into(),
             root: dir.path().into(),
         };
@@ -857,6 +860,7 @@ mod tests {
         std::fs::create_dir(root.join("ab")).unwrap();
         std::fs::write(root.join("a/child/á.txt"), "keep").unwrap();
         let workspace = ResolvedWorkspace {
+            lease: None,
             checkout_id: "checkout".into(),
             root: root.into(),
         };
@@ -885,6 +889,7 @@ mod tests {
         let root = dir.path();
         std::fs::write(root.join("a"), "old").unwrap();
         let workspace = ResolvedWorkspace {
+            lease: None,
             checkout_id: "checkout".into(),
             root: root.into(),
         };
@@ -921,6 +926,7 @@ mod tests {
         std::os::unix::fs::symlink(outside.path().join("missing"), root.join("b")).unwrap();
         std::os::unix::fs::symlink(outside.path(), root.join("link")).unwrap();
         let ws = ResolvedWorkspace {
+            lease: None,
             checkout_id: "checkout".into(),
             root: root.into(),
         };

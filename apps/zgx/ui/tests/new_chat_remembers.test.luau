@@ -98,6 +98,35 @@ test("the new page's project, picked there, outlasts the project the route last 
 	expect(app:state("chat_project")).to_be("atlas")
 end)
 
+test("an old saved worktree default does not opt new chats into isolation", function()
+	local app = open()
+	go(app, "go_s1")
+	local old = table.clone(app:state("chat_new_defaults"))
+	old.checkout = "worktree"
+	old.branch = "fix/render-loop"
+	old.model = "sonnet"
+	app:set_state("chat_new_defaults", old)
+	go(app, "go_new")
+	expect(app:state("chat_model")).to_be("sonnet")
+	expect(app:state("chat_checkout")).to_be("local")
+	expect(app:state("chat_branch")).to_be("main")
+end)
+
+test("an unsent worktree draft keeps its checkout when revisited and relaunched", function()
+	local app = open()
+	app:set_state("chat_checkout", "worktree")
+	app:set_state("chat_branch", "release/2.4")
+	app:type('role:textbox "Message"', "Half a thought")
+	settle(app)
+	go(app, "go_s1")
+	go(app, "go_new")
+	expect(app:state("chat_checkout")).to_be("worktree")
+	expect(app:state("chat_branch")).to_be("release/2.4")
+	local again = open()
+	expect(again:state("chat_checkout")).to_be("worktree")
+	expect(again:state("chat_branch")).to_be("release/2.4")
+end)
+
 test("the new page's draft and what it carries come back after visiting a chat", function()
 	local app = open()
 	app:type('role:textbox "Message"', "Half a thought")

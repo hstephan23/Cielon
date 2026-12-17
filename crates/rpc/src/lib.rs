@@ -133,6 +133,7 @@ pub mod methods {
     pub const FETCH_ALL: &str = "FetchAll";
     pub const SWITCH_REF: &str = "SwitchRef";
     pub const LIST_FOLDERS: &str = "ListFolders";
+    pub const WORKTREE_STORAGE: &str = "WorktreeStorage";
     pub const GET_WORKTREE_SETTINGS: &str = "GetWorktreeSettings";
     pub const SET_WORKTREE_SETTINGS: &str = "SetWorktreeSettings";
     pub const LIST_DRIVES: &str = "ListDrives";
@@ -337,6 +338,18 @@ pub mod methods {
     pub const POST_CHAT_COMMENT: &str = "PostChatComment";
     pub const EDIT_CHAT_COMMENT: &str = "EditChatComment";
     pub const DELETE_CHAT_COMMENT: &str = "DeleteChatComment";
+    pub const RESOLVE_CHAT_COMMENT: &str = "ResolveChatComment";
+    pub const LINK_CHAT_COMMENT_REVIEW: &str = "LinkChatCommentReview";
+    pub const REQUEST_CHAT_COMMENT_REVIEW: &str = "RequestChatCommentReview";
+    pub const WATCH_CHAT_REACTIONS: &str = "WatchChatReactions";
+    pub const ADD_CHAT_REACTION: &str = "AddChatReaction";
+    pub const REMOVE_CHAT_REACTION: &str = "RemoveChatReaction";
+    pub const WATCH_ORG_INBOX: &str = "WatchOrgInbox";
+    pub const LIST_ORG_NOTIFICATIONS: &str = "ListOrgNotifications";
+    pub const MARK_ORG_NOTIFICATION_READ: &str = "MarkOrgNotificationRead";
+    pub const MARK_ALL_ORG_NOTIFICATIONS_READ: &str = "MarkAllOrgNotificationsRead";
+    pub const LIST_CHAT_VISITS: &str = "ListChatVisits";
+    pub const RECORD_CHAT_VISIT: &str = "RecordChatVisit";
     pub const FORK_CHAT: &str = "ForkChat";
     pub const GET_ORG_POLICIES: &str = "GetOrgPolicies";
 }
@@ -1228,6 +1241,11 @@ mod tests {
             methods::POST_CHAT_COMMENT,
             methods::EDIT_CHAT_COMMENT,
             methods::DELETE_CHAT_COMMENT,
+            methods::RESOLVE_CHAT_COMMENT,
+            methods::LINK_CHAT_COMMENT_REVIEW,
+            methods::WATCH_CHAT_REACTIONS,
+            methods::ADD_CHAT_REACTION,
+            methods::REMOVE_CHAT_REACTION,
             methods::UPDATE_CHAT_SHARE,
             methods::DELETE_CHAT_SHARE,
             methods::ADD_CHAT_SHARE_MEMBER,

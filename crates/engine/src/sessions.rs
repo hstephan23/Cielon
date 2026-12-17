@@ -382,6 +382,7 @@ struct Inner {
     legacy_mcp_notice_sent: Mutex<std::collections::HashSet<String>>,
     titles: OnceLock<crate::titles::TitleGenerator>,
     generated_images: OnceLock<(crate::uploads::Uploads, std::path::PathBuf)>,
+    storage: OnceLock<crate::worktree_storage::Storage>,
     scratch_root: OnceLock<std::path::PathBuf>,
     turn_listener: OnceLock<TurnListener>,
     plugins: OnceLock<crate::plugins::Plugins>,
@@ -576,6 +577,7 @@ impl SessionsEngine {
                 legacy_mcp_notice_sent: Mutex::new(std::collections::HashSet::new()),
                 titles: OnceLock::new(),
                 generated_images: OnceLock::new(),
+                storage: OnceLock::new(),
                 scratch_root: OnceLock::new(),
                 turn_listener: OnceLock::new(),
                 plugins: OnceLock::new(),
@@ -790,6 +792,10 @@ impl SessionsEngine {
     pub fn clear_doc_host(&self) {
         lock(&self.inner.doc_host).take();
         lock(&self.inner.mcp_endpoint).take();
+    }
+
+    pub(crate) fn set_storage(&self, storage: crate::worktree_storage::Storage) {
+        let _ = self.inner.storage.set(storage);
     }
 
     pub(crate) fn set_scratch_root(&self, root: std::path::PathBuf) {
@@ -1374,6 +1380,17 @@ impl SessionsEngine {
         request.disable_native_subagents = false;
         request.code_mode = false;
         request.zeron_mcp_only = false;
+        // A restricted harness may only write inside its checkout. Never
+        // widen its sandbox or direct Cargo to an inaccessible directory.
+        let allow_builds =
+            request.auto_approve || request.access == zeron_proto::AccessMode::FullAccess;
+        let storage = match self.inner.storage.get() {
+            Some(s) => {
+                s.for_path(std::path::Path::new(&request.cwd), allow_builds)
+                    .await?
+            }
+            None => Default::default(),
+        };
         let routed = lock(&self.inner.runs).get(chat_id).map(|h| {
             (
                 h.run_id.clone(),
@@ -1767,6 +1784,7 @@ impl SessionsEngine {
             });
 
         tokio::spawn(drive_run(
+            storage,
             self.inner.clone(),
             chat_id.to_string(),
             run_id.clone(),
@@ -5953,6 +5971,7 @@ async fn next_wake(
 }
 
 async fn drive_run(
+    storage: crate::worktree_storage::Launch,
     inner: Arc<Inner>,
     chat_id: String,
     run_id: String,
@@ -6198,6 +6217,10 @@ async fn drive_run(
     let active_grant_id = _mcp_grant.as_ref().map(|g| g.run_grant_id());
     let cli_grant_active = false;
     let mut exec_correlator = ExecCliCorrelator::for_grant(active_grant_id);
+    let mut pending_decisions = PendingDecisionTracker::for_org_sync(
+        &chat_id,
+        inner.doc_host().and_then(|h| h.org_sync()),
+    );
     let mut withheld_parent_segments: Vec<WithheldSegment> = Vec::new();
     let mut pending_frozen_subagents: Vec<PendingSubagentFreeze> = Vec::new();
     let mut frozen_subagent_docs: std::collections::HashSet<String> =
@@ -6335,6 +6358,10 @@ async fn drive_run(
                     listener(&chat_id, &request.cwd);
                 }
                 let mut wire_request = request;
+                // Device-local build paths must not be synced in chat requests.
+                for (name, value) in storage.env {
+                    wire_request.env.entry(name).or_insert(value);
+                }
                 if !matches!(harness_id, HarnessId::Cursor | HarnessId::Opencode) {
                     wire_request.prompt =
                         zeron_proto::invocation::harness_prompt(&wire_request.prompt, harness_id);
@@ -6899,6 +6926,7 @@ async fn drive_run(
                                 event,
                                 AgentEvent::ContextUsage { .. }
                                     | AgentEvent::PlanUsage { .. }
+                                    | AgentEvent::ApiUsage { .. }
                                     | AgentEvent::Usage { .. }
                                     | AgentEvent::AvailableCommands { .. }
                             );
@@ -7423,6 +7451,49 @@ async fn drive_run(
                     continue;
                 }
             }
+        }
+        // Detailed drivers also emit the legacy turn summary. Only fall
+        // back to that summary on adapters without per-request reports.
+        let report = match &event {
+            AgentEvent::ApiUsage { model, usage } => Some((model.clone(), *usage)),
+            AgentEvent::Usage {
+                input_tokens,
+                output_tokens,
+            } if !matches!(
+                harness_id,
+                HarnessId::Codex
+                    | HarnessId::ClaudeCode
+                    | HarnessId::Pi
+                    | HarnessId::Omp
+                    | HarnessId::Opencode
+                    | HarnessId::Muse
+            ) =>
+            {
+                let model = lock(&inner.last_requests)
+                    .get(&chat_id)
+                    .and_then(|r| r.model.clone())
+                    .unwrap_or_else(|| harness_id.as_str().to_owned());
+                let usage = zeron_harness::api_usage::estimate(
+                    &model,
+                    zeron_proto::ApiUsage {
+                        input: *input_tokens,
+                        output: *output_tokens,
+                        ..Default::default()
+                    },
+                );
+                Some((model, usage))
+            }
+            _ => None,
+        };
+        if let Some((model, usage)) = report
+            && usage.tokens() > 0
+            && let Some(workspace) = inner.workspace()
+            && let Err(err) = workspace.record_api_usage(&chat_id, &model, usage)
+        {
+            tracing::warn!(%chat_id, error = %err, "API usage write failed");
+        }
+        if matches!(&event, AgentEvent::ApiUsage { .. }) {
+            continue;
         }
         if let AgentEvent::PlanUsage {
             windows,
@@ -7961,11 +8032,16 @@ async fn drive_run(
                     .map_or_else(|| run_cwd.clone(), |(_, cwd)| cwd);
                 run_session = Some((session_id.clone(), cwd));
             }
-            AgentEvent::InputRequested { .. } => {
+            AgentEvent::InputRequested {
+                request_id,
+                questions,
+            } => {
                 inner.set_status(&chat_id, SessionStatus::AwaitingInput, false);
+                pending_decisions.on_requested(request_id, questions);
             }
-            AgentEvent::InputResolved { .. } => {
+            AgentEvent::InputResolved { request_id, .. } => {
                 inner.set_status(&chat_id, SessionStatus::Working, false);
+                pending_decisions.on_resolved(request_id);
             }
             _ => {}
         }
@@ -8085,6 +8161,7 @@ async fn drive_run(
         }
 
         if let AgentEvent::Done { status, .. } = &event {
+            pending_decisions.clear_turn();
             let pending_pair = lock(&inner.runs)
                 .get(&chat_id)
                 .filter(|h| h.run_id == run_id)
@@ -8400,6 +8477,7 @@ async fn drive_run(
 
     drop(_mcp_grant);
     drop(_extra_mcp_grants);
+    pending_decisions.close_and_clear();
 
     {
         let final_dispatches = inner.take_auth_tool_dispatches(&chat_id, active_grant_id);
@@ -8561,6 +8639,377 @@ async fn drive_run(
                 }
             }
         });
+    }
+}
+
+#[derive(Clone, Debug)]
+struct PendingDecisionSpec {
+    decision_kind: &'static str,
+    prompt_preview: Option<String>,
+    tool_name: Option<String>,
+}
+
+trait PendingDecisionSink: Send + Sync + 'static {
+    fn notify(
+        &self,
+        chat_id: String,
+        decision_id: String,
+        spec: PendingDecisionSpec,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = crate::org_sync::PendingDecisionDelivery> + Send>,
+    >;
+
+    fn clear(
+        &self,
+        chat_id: String,
+        decision_id: String,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = crate::org_sync::PendingDecisionDelivery> + Send>,
+    >;
+
+    fn watch_reconnect(&self) -> Option<tokio::sync::watch::Receiver<u64>>;
+}
+
+impl PendingDecisionSink for crate::org_sync::OrgSync {
+    fn notify(
+        &self,
+        chat_id: String,
+        decision_id: String,
+        spec: PendingDecisionSpec,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = crate::org_sync::PendingDecisionDelivery> + Send>,
+    > {
+        let org_sync = self.clone();
+        Box::pin(async move {
+            org_sync
+                .notify_pending_decision(
+                    &chat_id,
+                    &decision_id,
+                    spec.decision_kind,
+                    spec.prompt_preview.as_deref(),
+                    spec.tool_name.as_deref(),
+                )
+                .await
+        })
+    }
+
+    fn clear(
+        &self,
+        chat_id: String,
+        decision_id: String,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = crate::org_sync::PendingDecisionDelivery> + Send>,
+    > {
+        let org_sync = self.clone();
+        Box::pin(async move { org_sync.clear_pending_decision(&chat_id, &decision_id).await })
+    }
+
+    fn watch_reconnect(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
+        Some(self.watch_ready_epoch())
+    }
+}
+
+#[derive(Debug)]
+enum PendingDecisionCmd {
+    Notify(String),
+    Clear(String),
+}
+
+#[derive(Default)]
+struct PendingDecisionInner {
+    closed: bool,
+    pending: std::collections::HashMap<String, PendingDecisionSpec>,
+    retired: std::collections::HashSet<String>,
+    unconfirmed_notifies: std::collections::HashSet<String>,
+    pending_clears: std::collections::HashSet<String>,
+}
+
+struct PendingDecisionTracker {
+    state: Option<Arc<Mutex<PendingDecisionInner>>>,
+    tx: Option<tokio::sync::mpsc::UnboundedSender<PendingDecisionCmd>>,
+}
+
+impl PendingDecisionTracker {
+    fn for_org_sync(chat_id: &str, org_sync: Option<crate::org_sync::OrgSync>) -> Self {
+        match org_sync {
+            Some(sync) => Self::with_sink(chat_id, Arc::new(sync)),
+            None => Self {
+                state: None,
+                tx: None,
+            },
+        }
+    }
+
+    fn with_sink(chat_id: &str, sink: Arc<dyn PendingDecisionSink>) -> Self {
+        let Ok(rt) = tokio::runtime::Handle::try_current() else {
+            return Self {
+                state: None,
+                tx: None,
+            };
+        };
+        let state = Arc::new(Mutex::new(PendingDecisionInner::default()));
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let worker_state = state.clone();
+        let cid = chat_id.to_string();
+        rt.spawn(async move {
+            run_pending_decision_worker(cid, sink, worker_state, rx).await;
+        });
+        Self {
+            state: Some(state),
+            tx: Some(tx),
+        }
+    }
+
+    fn on_requested(&mut self, request_id: &str, questions: &[zeron_proto::UserInputQuestion]) {
+        let (Some(state), Some(tx)) = (self.state.as_ref(), self.tx.as_ref()) else {
+            return;
+        };
+        if request_id.trim().is_empty() {
+            return;
+        }
+        let decision_kind = if zeron_proto::is_approval(questions) {
+            "approval"
+        } else {
+            "question"
+        };
+        let prompt_preview = questions
+            .first()
+            .map(|q| {
+                let text = q.question.trim();
+                if text.is_empty() {
+                    q.header.trim()
+                } else {
+                    text
+                }
+            })
+            .filter(|s| !s.is_empty())
+            .map(|s| s.chars().take(200).collect::<String>());
+        let tool_name = questions
+            .first()
+            .map(|q| q.header.trim())
+            .filter(|s| !s.is_empty())
+            .map(|s| s.chars().take(128).collect::<String>());
+        let spec = PendingDecisionSpec {
+            decision_kind,
+            prompt_preview,
+            tool_name,
+        };
+        let mut inner = lock(state);
+        if inner.closed || inner.retired.contains(request_id) {
+            return;
+        }
+        inner.pending.insert(request_id.to_string(), spec);
+        inner.unconfirmed_notifies.insert(request_id.to_string());
+        drop(inner);
+        let _ = tx.send(PendingDecisionCmd::Notify(request_id.to_string()));
+    }
+
+    fn on_resolved(&mut self, request_id: &str) {
+        let (Some(state), Some(tx)) = (self.state.as_ref(), self.tx.as_ref()) else {
+            return;
+        };
+        if request_id.trim().is_empty() {
+            return;
+        }
+        let mut inner = lock(state);
+        let had_pending = inner.pending.remove(request_id).is_some();
+        inner.unconfirmed_notifies.remove(request_id);
+        let newly_retired = inner.retired.insert(request_id.to_string());
+        if had_pending || newly_retired {
+            inner.pending_clears.insert(request_id.to_string());
+            drop(inner);
+            let _ = tx.send(PendingDecisionCmd::Clear(request_id.to_string()));
+        }
+    }
+
+    fn clear_turn(&mut self) {
+        let (Some(state), Some(tx)) = (self.state.as_ref(), self.tx.as_ref()) else {
+            return;
+        };
+        let ids: Vec<String> = {
+            let mut inner = lock(state);
+            let ids: Vec<String> = inner.pending.drain().map(|(id, _)| id).collect();
+            for id in &ids {
+                inner.unconfirmed_notifies.remove(id);
+                inner.retired.insert(id.clone());
+                inner.pending_clears.insert(id.clone());
+            }
+            ids
+        };
+        for id in ids {
+            let _ = tx.send(PendingDecisionCmd::Clear(id));
+        }
+    }
+
+    fn close_and_clear(&mut self) {
+        let (Some(state), Some(tx)) = (self.state.as_ref(), self.tx.as_ref()) else {
+            return;
+        };
+        let ids: Vec<String> = {
+            let mut inner = lock(state);
+            inner.closed = true;
+            let ids: Vec<String> = inner.pending.drain().map(|(id, _)| id).collect();
+            for id in &ids {
+                inner.unconfirmed_notifies.remove(id);
+                inner.retired.insert(id.clone());
+                inner.pending_clears.insert(id.clone());
+            }
+            ids
+        };
+        for id in ids {
+            let _ = tx.send(PendingDecisionCmd::Clear(id));
+        }
+    }
+}
+
+impl Drop for PendingDecisionTracker {
+    fn drop(&mut self) {
+        self.close_and_clear();
+    }
+}
+
+async fn process_pending_notify(
+    chat_id: &str,
+    sink: &Arc<dyn PendingDecisionSink>,
+    state: &Arc<Mutex<PendingDecisionInner>>,
+    decision_id: &str,
+) {
+    let spec = {
+        let inner = lock(state);
+        if inner.closed || inner.retired.contains(decision_id) {
+            return;
+        }
+        match inner.pending.get(decision_id) {
+            Some(spec) => spec.clone(),
+            None => return,
+        }
+    };
+
+    let delivery = sink
+        .notify(chat_id.to_string(), decision_id.to_string(), spec)
+        .await;
+
+    let need_followup_clear = {
+        let mut inner = lock(state);
+        if inner.closed || inner.retired.contains(decision_id) {
+            inner.unconfirmed_notifies.remove(decision_id);
+            inner.pending_clears.insert(decision_id.to_string());
+            true
+        } else {
+            if delivery == crate::org_sync::PendingDecisionDelivery::Delivered {
+                inner.unconfirmed_notifies.remove(decision_id);
+            }
+            false
+        }
+    };
+
+    if need_followup_clear {
+        process_pending_clear(chat_id, sink, state, decision_id).await;
+    }
+}
+
+async fn process_pending_clear(
+    chat_id: &str,
+    sink: &Arc<dyn PendingDecisionSink>,
+    state: &Arc<Mutex<PendingDecisionInner>>,
+    decision_id: &str,
+) {
+    let delivery = sink
+        .clear(chat_id.to_string(), decision_id.to_string())
+        .await;
+    if delivery == crate::org_sync::PendingDecisionDelivery::Delivered {
+        lock(state).pending_clears.remove(decision_id);
+    }
+}
+
+async fn flush_pending_retries(
+    chat_id: &str,
+    sink: &Arc<dyn PendingDecisionSink>,
+    state: &Arc<Mutex<PendingDecisionInner>>,
+) {
+    let (clears, notifies) = {
+        let inner = lock(state);
+        let clears: Vec<String> = inner.pending_clears.iter().cloned().collect();
+        let notifies: Vec<String> = if inner.closed {
+            Vec::new()
+        } else {
+            inner
+                .unconfirmed_notifies
+                .iter()
+                .filter(|id| !inner.retired.contains(*id) && inner.pending.contains_key(*id))
+                .cloned()
+                .collect()
+        };
+        (clears, notifies)
+    };
+    for id in clears {
+        process_pending_clear(chat_id, sink, state, &id).await;
+    }
+    for id in notifies {
+        process_pending_notify(chat_id, sink, state, &id).await;
+    }
+}
+
+async fn run_pending_decision_worker(
+    chat_id: String,
+    sink: Arc<dyn PendingDecisionSink>,
+    state: Arc<Mutex<PendingDecisionInner>>,
+    mut rx: tokio::sync::mpsc::UnboundedReceiver<PendingDecisionCmd>,
+) {
+    let mut reconnect_rx = sink.watch_reconnect();
+    let mut rx_closed = false;
+
+    loop {
+        if rx_closed {
+            let has_pending_clears = !lock(&state).pending_clears.is_empty();
+            if !has_pending_clears {
+                break;
+            }
+            let Some(ref mut reconn) = reconnect_rx else {
+                break;
+            };
+            if reconn.changed().await.is_err() {
+                break;
+            }
+            flush_pending_retries(&chat_id, &sink, &state).await;
+            continue;
+        }
+
+        if let Some(ref mut reconn) = reconnect_rx {
+            tokio::select! {
+                biased;
+                cmd = rx.recv() => match cmd {
+                    Some(PendingDecisionCmd::Notify(id)) => {
+                        process_pending_notify(&chat_id, &sink, &state, &id).await;
+                    }
+                    Some(PendingDecisionCmd::Clear(id)) => {
+                        process_pending_clear(&chat_id, &sink, &state, &id).await;
+                    }
+                    None => {
+                        rx_closed = true;
+                    }
+                },
+                changed = reconn.changed() => {
+                    if changed.is_ok() {
+                        flush_pending_retries(&chat_id, &sink, &state).await;
+                    } else {
+                        reconnect_rx = None;
+                    }
+                }
+            }
+        } else {
+            match rx.recv().await {
+                Some(PendingDecisionCmd::Notify(id)) => {
+                    process_pending_notify(&chat_id, &sink, &state, &id).await;
+                }
+                Some(PendingDecisionCmd::Clear(id)) => {
+                    process_pending_clear(&chat_id, &sink, &state, &id).await;
+                }
+                None => {
+                    rx_closed = true;
+                }
+            }
+        }
     }
 }
 
@@ -11989,5 +12438,331 @@ mod tests {
             "<fork_handoff>\nPrevious decisions:\n- Use OAuth2 PKCE\n</fork_handoff>\n\nImplement the callback"
         );
         assert_eq!(captured[1].0, "Now add tests");
+    }
+
+    struct MockDecisionSink {
+        events: Mutex<Vec<(&'static str, String, String)>>,
+        online: std::sync::atomic::AtomicBool,
+        reconnect_tx: tokio::sync::watch::Sender<u64>,
+        notify_entered: Option<Arc<tokio::sync::Notify>>,
+        notify_release: Option<Arc<tokio::sync::Notify>>,
+    }
+
+    impl MockDecisionSink {
+        fn new(online: bool) -> Arc<Self> {
+            let (reconnect_tx, _) = tokio::sync::watch::channel(0);
+            Arc::new(Self {
+                events: Mutex::new(Vec::new()),
+                online: std::sync::atomic::AtomicBool::new(online),
+                reconnect_tx,
+                notify_entered: None,
+                notify_release: None,
+            })
+        }
+
+        fn with_notify_gate() -> (Arc<Self>, Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>) {
+            let (reconnect_tx, _) = tokio::sync::watch::channel(0);
+            let entered = Arc::new(tokio::sync::Notify::new());
+            let release = Arc::new(tokio::sync::Notify::new());
+            let sink = Arc::new(Self {
+                events: Mutex::new(Vec::new()),
+                online: std::sync::atomic::AtomicBool::new(true),
+                reconnect_tx,
+                notify_entered: Some(entered.clone()),
+                notify_release: Some(release.clone()),
+            });
+            (sink, entered, release)
+        }
+
+        fn set_online_and_reconnect(&self, online: bool) {
+            self.online
+                .store(online, std::sync::atomic::Ordering::Release);
+            if online {
+                self.reconnect_tx.send_modify(|n| *n = n.saturating_add(1));
+            }
+        }
+
+        fn snapshot(&self) -> Vec<(&'static str, String, String)> {
+            self.events.lock().unwrap().clone()
+        }
+    }
+
+    impl PendingDecisionSink for MockDecisionSink {
+        fn notify(
+            &self,
+            chat_id: String,
+            decision_id: String,
+            _spec: PendingDecisionSpec,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = crate::org_sync::PendingDecisionDelivery> + Send>,
+        > {
+            let online = self.online.load(std::sync::atomic::Ordering::Acquire);
+            let entered = self.notify_entered.clone();
+            let release = self.notify_release.clone();
+            if !online {
+                self.events
+                    .lock()
+                    .unwrap()
+                    .push(("notify_offline", chat_id, decision_id));
+                return Box::pin(async { crate::org_sync::PendingDecisionDelivery::RetryOnReconnect });
+            }
+            self.events
+                .lock()
+                .unwrap()
+                .push(("notify", chat_id, decision_id));
+            Box::pin(async move {
+                if let (Some(e), Some(r)) = (entered, release) {
+                    e.notify_one();
+                    r.notified().await;
+                }
+                crate::org_sync::PendingDecisionDelivery::Delivered
+            })
+        }
+
+        fn clear(
+            &self,
+            chat_id: String,
+            decision_id: String,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = crate::org_sync::PendingDecisionDelivery> + Send>,
+        > {
+            let online = self.online.load(std::sync::atomic::Ordering::Acquire);
+            if !online {
+                self.events
+                    .lock()
+                    .unwrap()
+                    .push(("clear_offline", chat_id, decision_id));
+                return Box::pin(async { crate::org_sync::PendingDecisionDelivery::RetryOnReconnect });
+            }
+            self.events
+                .lock()
+                .unwrap()
+                .push(("clear", chat_id, decision_id));
+            Box::pin(async { crate::org_sync::PendingDecisionDelivery::Delivered })
+        }
+
+        fn watch_reconnect(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
+            Some(self.reconnect_tx.subscribe())
+        }
+    }
+
+    fn sample_question(text: &str) -> Vec<zeron_proto::UserInputQuestion> {
+        vec![zeron_proto::UserInputQuestion {
+            id: "q1".into(),
+            question: text.into(),
+            header: "Decision".into(),
+            options: Vec::new(),
+            multi_select: false,
+            prefill: None,
+            multiline: false,
+            note: None,
+        }]
+    }
+
+    #[tokio::test]
+    async fn pending_decision_tracker_clears_on_turn_done_exit_and_drop_and_scopes_to_run() {
+        use std::time::Duration;
+        let sink = MockDecisionSink::new(true);
+        let q = sample_question("Approve deploy?");
+
+        // Run 1: clear_turn (normal/error/interrupted Done without InputResolved) clears dec_1.
+        let mut run1 = PendingDecisionTracker::with_sink("chat-1", sink.clone());
+        run1.on_requested("dec-turn", &q);
+        run1.clear_turn();
+        // Second decision in run1 cleared only when run1 exits/drops; must NOT affect run2!
+        run1.on_requested("dec-run1", &q);
+
+        let mut run2 = PendingDecisionTracker::with_sink("chat-1", sink.clone());
+        run2.on_requested("dec-run2", &q);
+
+        // Drop run1 (simulating stop / abort / error exit without InputResolved).
+        drop(run1);
+
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                let ev = sink.snapshot();
+                let cleared_turn = ev.iter().any(|e| e.0 == "clear" && e.2 == "dec-turn");
+                let cleared_run1 = ev.iter().any(|e| e.0 == "clear" && e.2 == "dec-run1");
+                let notified_run2 = ev.iter().any(|e| e.0 == "notify" && e.2 == "dec-run2");
+                if cleared_turn && cleared_run1 && notified_run2 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("run1 clears its own decisions without touching run2");
+
+        let ev_mid = sink.snapshot();
+        assert!(
+            !ev_mid.iter().any(|e| e.0 == "clear" && e.2 == "dec-run2"),
+            "run1 exit must never clear run2's active decision: {ev_mid:?}"
+        );
+
+        // Now resolve run2 explicitly.
+        run2.on_resolved("dec-run2");
+        run2.close_and_clear();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if sink
+                    .snapshot()
+                    .iter()
+                    .any(|e| e.0 == "clear" && e.2 == "dec-run2")
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("run2 resolves dec-run2");
+    }
+
+    #[tokio::test]
+    async fn pending_decision_tracker_prevents_late_create_after_cleanup_and_during_inflight_notify() {
+        use std::time::Duration;
+        let (sink, entered, release) = MockDecisionSink::with_notify_gate();
+        let q = sample_question("Run bash?");
+
+        let mut tracker = PendingDecisionTracker::with_sink("chat-late", sink.clone());
+        tracker.on_requested("dec-inflight", &q);
+        // Wait until notify HTTP call is actively in flight.
+        entered.notified().await;
+
+        // Run stops/exits while notify is in flight, AND a late duplicate request arrives after close.
+        tracker.close_and_clear();
+        tracker.on_requested("dec-after-close", &q);
+        tracker.on_requested("dec-inflight", &q);
+
+        // Now let the in-flight notify finish.
+        release.notify_one();
+
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if sink
+                    .snapshot()
+                    .iter()
+                    .any(|e| e.0 == "clear" && e.2 == "dec-inflight")
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("in-flight notify followed immediately by clear once closed");
+
+        let ev = sink.snapshot();
+        assert!(
+            !ev.iter().any(|e| e.2 == "dec-after-close"),
+            "late request after close must never be sent: {ev:?}"
+        );
+        let last_inflight = ev.iter().rev().find(|e| e.2 == "dec-inflight").unwrap();
+        assert_eq!(
+            last_inflight.0, "clear",
+            "final server action for in-flight decision must be clear: {ev:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn pending_decision_tracker_replays_pending_and_clears_across_reconnect() {
+        use std::time::Duration;
+        let sink = MockDecisionSink::new(false);
+        let q = sample_question("Choose option?");
+
+        let mut tracker = PendingDecisionTracker::with_sink("chat-reconn", sink.clone());
+        // Offline: dec-still-open remains pending; dec-closed-offline is cleared while still offline.
+        tracker.on_requested("dec-still-open", &q);
+        tracker.on_requested("dec-closed-offline", &q);
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if sink
+                    .snapshot()
+                    .iter()
+                    .filter(|e| e.0 == "notify_offline")
+                    .count()
+                    >= 2
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("offline attempts recorded");
+
+        tracker.on_resolved("dec-closed-offline");
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if sink
+                    .snapshot()
+                    .iter()
+                    .any(|e| e.0 == "clear_offline" && e.2 == "dec-closed-offline")
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("offline clear recorded");
+
+        // Reconnect: dec-still-open is delivered, dec-closed-offline is cleared (and NEVER re-notified!).
+        sink.set_online_and_reconnect(true);
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                let ev = sink.snapshot();
+                let open_ok = ev.iter().any(|e| e.0 == "notify" && e.2 == "dec-still-open");
+                let closed_ok = ev
+                    .iter()
+                    .any(|e| e.0 == "clear" && e.2 == "dec-closed-offline");
+                if open_ok && closed_ok {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("reconnect replays open notify and pending clear");
+
+        let ev = sink.snapshot();
+        assert!(
+            !ev.iter().any(|e| e.0 == "notify" && e.2 == "dec-closed-offline"),
+            "resolved decision must never be notified after reconnect: {ev:?}"
+        );
+
+        // Now go offline again and drop tracker -> clear must flush after next reconnect even after drop!
+        sink.set_online_and_reconnect(false);
+        drop(tracker);
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if sink
+                    .snapshot()
+                    .iter()
+                    .any(|e| e.0 == "clear_offline" && e.2 == "dec-still-open")
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("drop queues clear while offline");
+
+        sink.set_online_and_reconnect(true);
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if sink
+                    .snapshot()
+                    .iter()
+                    .any(|e| e.0 == "clear" && e.2 == "dec-still-open")
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("offline drop clear flushes on reconnect");
     }
 }

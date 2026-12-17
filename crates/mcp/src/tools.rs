@@ -1967,6 +1967,7 @@ impl Tools {
                 space_id: space.as_ref().map(|s| s.id.clone()),
                 last_seen_at: None,
                 room_gen: None,
+                api_usage: None,
                 sleep: None,
             };
             let wait = args.wait || args.mode == Some(delegation::Mode::Wait);

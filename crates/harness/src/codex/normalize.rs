@@ -256,6 +256,54 @@ pub(crate) fn settle_turn_error(
     }
 }
 
+/// Codex sends one snapshot per model request, including intermediate tool
+/// steps. The thread total can predate this run, so use it only to identify
+/// repeated notifications. Never bill the total from a resumed thread.
+#[derive(Default)]
+pub(super) struct UsageMeter {
+    total: Option<u64>,
+    pub model: Option<String>,
+}
+
+impl UsageMeter {
+    pub fn report(&mut self, params: &Value, fallback: &str) -> Option<AgentEvent> {
+        let usage = field(params, &["tokenUsage", "token_usage"])?;
+        let last = usage.get("last")?;
+        let count = |keys: &[&str]| field(last, keys).and_then(Value::as_u64).unwrap_or(0);
+        let total =
+            usage.get("total").and_then(|v| {
+                field(v, &["totalTokens", "total_tokens"])
+                    .and_then(Value::as_u64)
+                    .or_else(|| {
+                        let input = field(v, &["inputTokens", "input_tokens"])?.as_u64()?;
+                        Some(input.saturating_add(
+                            field(v, &["outputTokens", "output_tokens"])?.as_u64()?,
+                        ))
+                    })
+            });
+        if let Some(total) = total.filter(|n| *n > 0)
+            && self.total.replace(total) == Some(total)
+        {
+            return None;
+        }
+        let input = count(&["inputTokens", "input_tokens"]);
+        let cache_read = count(&["cachedInputTokens", "cached_input_tokens"]).min(input);
+        let cache_write =
+            count(&["cacheWriteInputTokens", "cache_write_input_tokens"]).min(input - cache_read);
+        crate::api_usage::event(
+            self.model.as_deref().unwrap_or(fallback),
+            zeron_proto::ApiUsage {
+                input: input - cache_read - cache_write,
+                cache_read,
+                cache_write,
+                // Reasoning is already included in outputTokens.
+                output: count(&["outputTokens", "output_tokens"]),
+                ..Default::default()
+            },
+        )
+    }
+}
+
 pub(crate) fn usage_event(params: &Value) -> Option<AgentEvent> {
     let last = field(params, &["tokenUsage", "token_usage"])?.get("last")?;
     let count = |keys: &[&str]| {
@@ -1167,6 +1215,37 @@ mod tests {
             ]
         );
         assert!(plan_update_events(&json!({ "threadId": "t" })).is_empty());
+    }
+
+    #[test]
+    fn api_usage_prices_each_new_request_once_even_across_model_switches() {
+        let mut meter = UsageMeter::default();
+        let mut params = json!({"tokenUsage": {
+            "total":{"totalTokens": 900_250},
+            "last":{"inputTokens": 200, "cachedInputTokens": 150, "cacheWriteInputTokens": 20,
+                    "outputTokens": 50, "reasoningOutputTokens": 25}
+        }});
+        let Some(AgentEvent::ApiUsage { model, usage }) = meter.report(&params, "gpt-6.3-astra")
+        else {
+            panic!("missing usage");
+        };
+        assert_eq!(model, "gpt-6.3-astra");
+        assert_eq!(usage.tokens(), 250);
+        assert_eq!(usage.input, 30);
+        assert_eq!(usage.cost_nanos, 2_500_000);
+        assert_eq!(meter.report(&params, "gpt-6.3-astra"), None);
+        params["tokenUsage"]["total"]["totalTokens"] = json!(900_500);
+        let Some(AgentEvent::ApiUsage { usage, .. }) = meter.report(&params, "gpt-6.2-sol") else {
+            panic!("missing second request");
+        };
+        assert_eq!(usage.cost_nanos, 625_000);
+        assert_eq!(
+            meter.report(
+                &json!({"tokenUsage":{"total":{"totalTokens":42}}}),
+                "gpt-5.4"
+            ),
+            None
+        );
     }
 
     #[test]

@@ -117,3 +117,61 @@ test("Liquid: glass only preserves the wallpaper and independent settings surviv
 	expect(restart:state("liquid_chat_opacity")).to_be(80)
 	expect(restart:tree("#setting-liquid_preset")).to_contain("Custom")
 end)
+
+local panes = { "sidebar", "chat", "input" }
+
+local function opacity(tint: string): number
+	return if #tint == 9 then math.round((tonumber(tint:sub(8), 16) :: number) * 100 / 255) else 100
+end
+
+test("Liquid: the preview follows the backdrop and applied opacity follows the rendered alpha", function()
+	local app = open()
+	settings(app)
+	expect(app:has("#liquid-preview-art")).to_be(false)
+	expect(app:tree("#liquid-sample-chat")).to_contain("Ready for review.")
+	preset(app, "Crystal")
+	for _, blur in { 40, 20, 0 } do
+		app:set_state("window.blur", blur)
+		run(app, "liquid.sample")
+		for _, key in panes do
+			local requested = app:state(`liquid_{key}_opacity`)
+			local applied = opacity(app:state("liquid_samples")[key])
+			expect(applied > requested).to_be(true)
+			expect(app:tree(`#setting-liquid_{key}`)).to_contain(`Adaptive contrast raises {requested}% to {applied}%.`)
+		end
+	end
+	app:set_state("liquid_glass_only", false)
+	app:frames(20)
+	expect(app:has("#liquid-preview-art")).to_be(true)
+	expect(app:has("#liquid-preview-dim")).to_be(true)
+	app:set_state("liquid_adaptive", false)
+	run(app, "liquid.sample")
+	for _, key in panes do
+		expect(opacity(app:state("liquid_samples")[key])).to_be(app:state(`liquid_{key}_opacity`))
+		expect(app:tree(`#setting-liquid_{key}`)).never.to_contain("Adaptive contrast raises")
+	end
+end)
+
+test("Liquid: distinct presets maintain contrast across light and dark desktops", function()
+	local app = open()
+	settings(app)
+	app:set_state("window.blur", 40)
+	for _, scheme in { "light", "dark" } do
+		run(app, `theme_{scheme}`)
+		local previous: any = nil
+		for _, name in { "Crystal", "Frosted", "Smoked", "Solid" } do
+			preset(app, name)
+			run(app, "liquid.sample")
+			local current = app:state("liquid_samples")
+			for _, key in panes do
+				if previous then
+					expect(opacity(current[key]) - opacity(previous[key]) >= 7).to_be(true)
+				end
+				if name ~= "Crystal" then
+					expect(app:tree(`#setting-liquid_{key}`)).never.to_contain("Adaptive contrast raises")
+				end
+			end
+			previous = current
+		end
+	end
+end)

@@ -11,6 +11,7 @@ type Outcome = &'static str;
 const ENGINE_METHODS: &[&str] = &[
     "GetCommitCredit",
     "SetCommitCredit",
+    "WorktreeStorage",
     "GetWorktreeSettings",
     "SetWorktreeSettings",
     "GetTitleSettings",

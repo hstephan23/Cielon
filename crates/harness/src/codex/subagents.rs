@@ -20,6 +20,7 @@ pub(super) struct Subagents {
     pending_bytes: usize,
     warned_overflow: bool,
     streams: HashMap<String, ChildStream>,
+    meters: HashMap<String, super::normalize::UsageMeter>,
     emitted_spawns: HashSet<String>,
     resolved_spawns: HashSet<String>,
 }
@@ -33,6 +34,7 @@ impl Subagents {
             pending_bytes: 0,
             warned_overflow: false,
             streams: HashMap::new(),
+            meters: HashMap::new(),
             emitted_spawns: HashSet::new(),
             resolved_spawns: HashSet::new(),
         }
@@ -57,6 +59,16 @@ impl Subagents {
                 self.parent_item(Phase::Completed, item);
             }
         }
+    }
+
+    pub(super) fn usage(&mut self, child: &str, params: &Value) -> Option<AgentEvent> {
+        // Ignore unrelated threads on the server. A child contributes to
+        // the chat estimate without affecting the parent's context meter.
+        self.spawns.get(child)?;
+        self.meters
+            .entry(child.to_owned())
+            .or_default()
+            .report(params, "")
     }
 
     pub(super) fn notification(
@@ -96,6 +108,10 @@ impl Subagents {
         let mut item = std::borrow::Cow::Borrowed(item);
         let mut buffered = Vec::new();
         if let Some(child) = child {
+            if let Some(model) = item.get("model").and_then(Value::as_str) {
+                self.meters.entry(child.to_owned()).or_default().model =
+                    Some(model.to_owned());
+            }
             let call = item
                 .get("id")
                 .and_then(Value::as_str)
@@ -175,6 +191,23 @@ mod tests {
 
     fn text(text: &str) -> AgentEvent {
         AgentEvent::TextDelta { text: text.into() }
+    }
+
+    #[test]
+    fn api_usage_meters_only_bound_children_and_uses_their_own_model() {
+        let mut children = Subagents::new("root".into());
+        let params = serde_json::json!({"tokenUsage":{
+            "last":{"inputTokens":30, "outputTokens":5}, "total":{"totalTokens":35}
+        }});
+        children.parent_item(Phase::Completed, &serde_json::json!({
+            "type":"subAgentActivity", "agentPath":"/root/helper", "agentThreadId":"child",
+            "kind":"spawned", "id":"spawn", "model":"gpt-6.2-sol"
+        }));
+        assert_eq!(children.usage("unknown", &params), None);
+        assert!(matches!(children.usage("child", &params),
+            Some(AgentEvent::ApiUsage { model, usage })
+                if model == "gpt-6.2-sol" && usage.cost_nanos == 110_000));
+        assert_eq!(children.usage("child", &params), None);
     }
 
     #[test]

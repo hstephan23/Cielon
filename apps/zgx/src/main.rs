@@ -5,6 +5,7 @@ mod about;
 mod windows_install;
 mod acp_registry;
 mod agents;
+mod api_usage;
 mod appshots;
 mod auth;
 mod carried_settings;

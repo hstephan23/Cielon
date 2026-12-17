@@ -1,0 +1,709 @@
+use super::*;
+use serde_json::{Value, json};
+use std::collections::BTreeSet;
+
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) enum Request {
+    Settings,
+    Configure { settings: Settings },
+    Preview,
+    Pin { id: String, pinned: bool },
+    Restore { id: String },
+    Recover { id: String },
+    Apply { token: String },
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Action {
+    Clear,
+    Stage,
+    Remove,
+}
+
+pub(super) struct Plan {
+    id: String,
+    revision: String,
+    used: i64,
+    action: Action,
+    settings: Settings,
+    created: i64,
+    due: bool,
+}
+
+// A device can run short of space even below its configured build budget.
+// Keep this trigger small and cap it on large volumes. It only selects
+// disposable output and never changes checkout retention.
+fn volume(path: &Path) -> Option<(u64, u64)> {
+    let disks = sysinfo::Disks::new_with_refreshed_list();
+    let disk = disks
+        .list()
+        .iter()
+        .filter(|disk| path.starts_with(disk.mount_point()))
+        .max_by_key(|disk| disk.mount_point().components().count())?;
+    Some((disk.total_space(), disk.available_space()))
+}
+
+fn cleanup_target(total: u64, cap: u64, space: Option<(u64, u64)>) -> u64 {
+    let budget = if total > cap { cap * 9 / 10 } else { total };
+    let shortage = space.map_or(0, |(capacity, free)| {
+        (capacity / 50).min(2 * GB).saturating_sub(free)
+    });
+    budget.min(total.saturating_sub(shortage))
+}
+
+fn tally(root: &Path, strict: bool) -> Result<u64> {
+    #[cfg(unix)]
+    use std::os::unix::fs::MetadataExt;
+    if !root.try_exists()? {
+        return Ok(0);
+    }
+    ensure!(
+        root.symlink_metadata()?.is_dir() && root.canonicalize()? == root,
+        "Storage path redirected"
+    );
+    #[cfg(unix)]
+    let device = root.metadata()?.dev();
+    let mut dirs = vec![root.to_owned()];
+    let mut total = 0u64;
+    while let Some(p) = dirs.pop() {
+        for item in fs::read_dir(p)? {
+            let item = item?;
+            let m = item.metadata()?;
+            if m.is_symlink() {
+                ensure!(!strict, "Link in managed output");
+                continue;
+            }
+            #[cfg(unix)]
+            if m.dev() != device {
+                ensure!(!strict, "Mount in managed output");
+                continue;
+            }
+            if m.is_dir() {
+                dirs.push(item.path())
+            } else if m.is_file() {
+                #[cfg(unix)]
+                {
+                    total = total.saturating_add(m.blocks() * 512);
+                }
+                #[cfg(not(unix))]
+                {
+                    total = total.saturating_add(m.len());
+                }
+            } else {
+                ensure!(!strict, "Special file in managed output");
+            }
+        }
+    }
+    Ok(total)
+}
+
+// Inspect all files, mapped binaries and working directories for the device
+// account. An unavailable or partial process list cannot authorize removal.
+pub(super) fn unused(paths: &[&Path]) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let tool = ["/usr/sbin/lsof", "/usr/bin/lsof", "/bin/lsof"]
+            .into_iter()
+            .find(|p| Path::new(p).is_file())
+            .context("Process activity unavailable")?;
+        let uid = unsafe { libc::geteuid() }.to_string();
+        let result = std::process::Command::new(tool)
+            .args(["-nP", "-F0n", "-u", &uid])
+            .output()?;
+        ensure!(
+            result.status.success() && result.stderr.is_empty() && !result.stdout.is_empty(),
+            "Process activity unknown"
+        );
+        for field in result.stdout.split(|&b| b == 0) {
+            if let Some(raw) = field.strip_prefix(b"n") {
+                let file = Path::new(std::ffi::OsStr::from_bytes(raw));
+                ensure!(
+                    !paths.iter().any(|p| file.starts_with(p)),
+                    "Open in another process"
+                );
+            }
+        }
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = paths;
+        bail!("External activity unavailable")
+    }
+}
+
+impl Storage {
+    fn compiler_dir(&self, e: &Entry) -> PathBuf {
+        self.0
+            .root
+            .join("compiler")
+            .join(key(&e.common.join(&e.owner)))
+    }
+
+    pub(super) fn compiler_env(&self, e: &Entry, env: &mut BTreeMap<String, String>) -> Result<()> {
+        // Never override a developer wrapper or inherit an external backend.
+        if !cfg!(unix)
+            || std::env::vars_os().any(|(k, _)| {
+                let k = k.to_string_lossy();
+                k.starts_with("SCCACHE_")
+                    || k.starts_with("AWS_")
+                    || matches!(
+                        k.as_ref(),
+                        "RUSTC_WRAPPER"
+                            | "RUSTC_WORKSPACE_WRAPPER"
+                            | "CARGO_BUILD_RUSTC_WRAPPER"
+                            | "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER"
+                    )
+            })
+        {
+            return Ok(());
+        }
+        let Some(exe) = compiler_exe() else {
+            return Ok(());
+        };
+        let dir = self.compiler_dir(e);
+        private_dir(dir.parent().unwrap())?;
+        private_dir(&dir)?;
+        let socket = self.0.root.join(format!("{}.sock", &key(&dir)[..16]));
+        ensure!(
+            socket.as_os_str().len() < 103,
+            "Compiler socket path too long"
+        );
+        let config = dir.join("local.toml");
+        if !config.try_exists()? {
+            File::create_new(&config)?;
+        }
+        ensure!(
+            config.symlink_metadata()?.is_file() && config.metadata()?.len() == 0,
+            "Compiler settings changed"
+        );
+        for (name, value) in [
+            ("RUSTC_WRAPPER", exe),
+            ("SCCACHE_DIR", dir.join("cache")),
+            ("SCCACHE_CONF", config),
+            ("SCCACHE_SERVER_UDS", socket),
+        ] {
+            env.insert(
+                name.into(),
+                value.to_str().context("Invalid compiler path")?.into(),
+            );
+        }
+        let mb = (self.settings()?.budget_gb * 200).min(4096);
+        env.insert("SCCACHE_CACHE_SIZE".into(), format!("{mb}M"));
+        Ok(())
+    }
+
+    pub(super) fn trash(&self, e: &Entry, generation: u64) -> PathBuf {
+        self.0
+            .root
+            .join("builds")
+            .join(format!(".discard-{}-{generation}", e.id))
+    }
+
+    fn disposal_lock(&self, e: &Entry) -> Result<File> {
+        lock_file(&self.0.root.join(format!("{}.disposal", e.id)))
+    }
+
+    fn remove_retired(&self, e: &Entry) -> Result<()> {
+        let Some((generation, expected)) = &e.disposing else {
+            return Ok(());
+        };
+        let trash = self.trash(e, *generation);
+        if trash.try_exists()? {
+            ensure!(file_id(&trash)? == *expected, "Discard directory changed");
+            tally(&trash, true)?;
+            unused(&[&trash])?;
+            fs::remove_dir_all(&trash)?;
+        }
+        Ok(())
+    }
+
+    // Runs only when retrying an interrupted disposal, under both locks.
+    fn finish_disposal(&self, e: &mut Entry) -> Result<()> {
+        let Some((generation, expected)) = e.disposing.clone() else {
+            return Ok(());
+        };
+        let path = self.allocation(e, generation);
+        let trash = self.trash(e, generation);
+        if path.try_exists()? {
+            ensure!(
+                !trash.try_exists()? && file_id(&path)? == expected,
+                "Conflicting build directories"
+            );
+            // Crash before the rename. Cancel and require a fresh plan.
+            e.disposing = None;
+            return self.save(e);
+        }
+        if e.generation == generation {
+            e.generation += 1;
+            e.allocation = None;
+            self.save(e)?;
+        }
+        self.remove_retired(e)?;
+        e.disposing = None;
+        self.save(e)
+    }
+
+    fn clear(&self, e: &mut Entry) -> Result<()> {
+        let expected = e.allocation.clone().context("No managed build output")?;
+        let path = self.allocation(e, e.generation);
+        let trash = self.trash(e, e.generation);
+        ensure!(
+            file_id(&path)? == expected && !trash.try_exists()?,
+            "Build directory changed"
+        );
+        tally(&path, true)?;
+        unused(&[&path, &e.current()])?;
+        e.disposing = Some((e.generation, expected));
+        self.save(e)?;
+        fs::rename(&path, &trash)?;
+        e.generation += 1;
+        e.allocation = None;
+        self.save(e)
+    }
+
+    fn sync_bindings(&self, e: &mut Entry) -> Result<Activity> {
+        let activity = self.activity(e, false)?;
+        let complete = !activity.bindings.is_empty()
+            && e.bindings
+                .keys()
+                .all(|id| activity.bindings.contains_key(id));
+        let archived = if complete && activity.archived && !activity.busy {
+            // A newly associated chat gets its full retention period.
+            Some(if e.bindings == activity.bindings {
+                e.archived.unwrap_or_else(now_ms)
+            } else {
+                now_ms()
+            })
+        } else {
+            None
+        };
+        if e.bindings != activity.bindings || archived != e.archived {
+            e.archived = archived;
+            // A missing chat might be a partial sync. Never silently forget it.
+            for (id, path) in &activity.bindings {
+                e.bindings.insert(id.clone(), path.clone());
+            }
+            self.save(e)?;
+        }
+        Ok(activity)
+    }
+
+    fn check(&self, e: &Entry, s: &Settings, action: Action, used: i64) -> Result<()> {
+        ensure!(s.enabled, "Management paused");
+        ensure!(
+            !e.pinned && !e.foreign_use,
+            "Pinned or used by another profile"
+        );
+        let activity = self.activity(e, true)?;
+        ensure!(
+            !activity.busy && activity.bindings == e.bindings,
+            "Queued work or changed chats"
+        );
+        let current = e.current();
+        let output = self.allocation(e, e.generation);
+        unused(&[&current, &output])?;
+        match action {
+            Action::Clear => {
+                ensure!(e.phase == Phase::Ready, "Checkout is not active");
+                e.verify(&current)?;
+                ensure!(
+                    e.allocation.as_deref() == Some(file_id(&output)?.as_str()),
+                    "Build ownership changed"
+                );
+            }
+            Action::Stage | Action::Remove => {
+                ensure!(
+                    s.hibernate
+                        && activity.archived
+                        && !activity.bindings.is_empty()
+                        && e.archived
+                            .is_some_and(|a| now_ms() - a.max(used) >= s.archive_days * DAY),
+                    "Archive retention not reached"
+                );
+                ensure!(
+                    e.phase
+                        == if action == Action::Stage {
+                            Phase::Ready
+                        } else {
+                            Phase::Staged
+                        },
+                    "Checkout state changed"
+                );
+                if action == Action::Remove {
+                    ensure!(
+                        e.staged.is_some_and(|at| now_ms() - at >= DAY),
+                        "24 hour undo period"
+                    );
+                }
+                e.clean_merged(&current)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn execute(&self, p: Plan) -> Result<()> {
+        ensure!(now_ms() - p.created <= 10 * 60 * 1000, "Preview expired");
+        let _gate = self.gate(&p.id)?;
+        let mut e = self.get(&p.id)?;
+        ensure!(
+            e.owner == self.owner() && e.revision == p.revision,
+            "Worktree changed since preview"
+        );
+        let lease = self.lease_file(&e)?;
+        lease.try_lock().context("Worktree now in use")?;
+        let policy = lock_file(&self.0.root.join("policy.lock"))?;
+        policy.lock_shared()?;
+        ensure!(
+            self.settings()? == p.settings && self.used(&e)? == p.used,
+            "Settings or activity changed"
+        );
+        self.check(&e, &p.settings, p.action, p.used)?;
+        let measure = if p.action == Action::Clear {
+            self.0.root.clone()
+        } else {
+            e.path
+                .parent()
+                .context("Missing worktree parent")?
+                .to_owned()
+        };
+        let before = volume(&measure);
+        match p.action {
+            Action::Clear => {
+                let disposal = self.disposal_lock(&e)?;
+                disposal.try_lock().context("Cache disposal in progress")?;
+                self.clear(&mut e)?;
+                // A fresh launch can use the new generation while we unlink
+                // the old files. Only the disposal worker owns the retired path.
+                drop((lease, _gate, policy));
+                self.remove_retired(&e)?;
+                let _gate = self.gate(&p.id)?;
+                let mut latest = self.get(&p.id)?;
+                ensure!(latest.disposing == e.disposing, "Cache journal changed");
+                latest.disposing = None;
+                self.save(&mut latest)
+            }
+            Action::Stage => self.stage(&mut e),
+            Action::Remove => self.hibernate(&mut e),
+        }?;
+        if let (Some((_, start)), Some((_, end))) = (before, volume(&measure)) {
+            tracing::info!(worktree = %p.id, action = ?p.action, available_before = start, available_after = end,
+                "Worktree maintenance completed");
+        }
+        Ok(())
+    }
+
+    fn offer(&self, plan: Plan) -> String {
+        let token = new_id();
+        let mut plans = self.0.plans.lock().unwrap_or_else(|p| p.into_inner());
+        let now = now_ms();
+        plans.retain(|_, p| now - p.created < 600_000 && p.id != plan.id);
+        plans.insert(token.clone(), plan);
+        token
+    }
+
+    fn take(&self, token: &str) -> Result<Plan> {
+        self.0
+            .plans
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(token)
+            .context("Preview expired")
+    }
+
+    fn change_entry(&self, id: &str, pin: Option<bool>) -> Result<()> {
+        let _gate = self.gate(id)?;
+        let mut e = self.get(id)?;
+        ensure!(e.owner == self.owner(), "Wrong profile");
+        if let Some(value) = pin {
+            e.pinned = value;
+            self.save(&mut e)?;
+        } else {
+            let file = self.lease_file(&e)?;
+            file.try_lock().context("Worktree in use")?;
+            self.wake(&mut e)?;
+            file.set_modified(SystemTime::now())?;
+        }
+        Ok(())
+    }
+
+    fn inspect(
+        &self,
+        id: &str,
+        s: &Settings,
+        pressure: bool,
+        bytes: u64,
+        automatic: bool,
+        row: &mut Value,
+    ) -> Result<Plan> {
+        let _gate = self.gate(id)?;
+        let mut e = self.get(id)?;
+        ensure!(e.owner == self.owner(), "Wrong profile");
+        let activity = self.sync_bindings(&mut e)?;
+        row["chats"] = json!(activity.bindings.keys().collect::<Vec<_>>());
+        row["archivedSince"] = json!(e.archived);
+        row["titles"] = json!(activity.titles);
+        let file = self.lease_file(&e)?;
+        file.try_lock()
+            .context("In use by an agent, editor or terminal")?;
+        ensure!(!e.foreign_use, "Shared with another profile");
+        if automatic && s.enabled && !e.pinned {
+            self.reconcile(&mut e)?;
+            if e.disposing.is_some() {
+                let disposal = self.disposal_lock(&e)?;
+                disposal.try_lock().context("Clearing retired output")?;
+                self.finish_disposal(&mut e)?;
+            }
+        }
+        ensure!(e.disposing.is_none(), "Cache disposal pending");
+        let used = self.used(&e)?;
+        if e.phase == Phase::Sleeping && !automatic && e.recovery_conflict()? {
+            row["canRecover"] = json!(true);
+            bail!("Path or branch changed. Recover the saved commit in a separate checkout.");
+        }
+        ensure!(!e.pinned, "Pinned");
+        ensure!(s.enabled, "Management paused");
+        ensure!(!activity.busy, "Scheduled or queued work");
+        ensure!(e.phase != Phase::Sleeping, "Sleeping · branch retained");
+        if e.phase == Phase::Ready {
+            ensure!(
+                file_id(&e.path)? == e.identity,
+                "Missing or changed checkout"
+            );
+        }
+        let archive = s.hibernate
+            && e.archived
+                .is_some_and(|at| now_ms() - at.max(used) >= s.archive_days * DAY);
+        let due = pressure || now_ms() - used >= s.idle_hours * HOUR;
+        let action = match e.phase {
+            Phase::Staged => Action::Remove,
+            Phase::Ready if bytes > 0 && (due || archive) => Action::Clear,
+            Phase::Ready if archive => Action::Stage,
+            Phase::Ready if !automatic && bytes > 0 => Action::Clear,
+            Phase::Ready => bail!("Within retention period"),
+            _ => bail!("Interrupted operation · review before continuing"),
+        };
+        self.check(&e, s, action, used)?;
+        row["action"] = json!(format!("{action:?}"));
+        row["reason"] = json!(match action {
+            Action::Clear if pressure => "Storage pressure · oldest first",
+            Action::Clear if due => "Idle cache expired",
+            Action::Clear if archive => "Clear cache before hibernating",
+            Action::Clear => "Optional · rebuild on next use",
+            Action::Stage => "Merged and archived · 24 hours to undo",
+            Action::Remove => "Undo period ended · keep branch",
+        });
+        Ok(Plan {
+            id: e.id,
+            revision: e.revision,
+            used,
+            action,
+            settings: s.clone(),
+            created: now_ms(),
+            due: due || archive,
+        })
+    }
+
+    pub(super) fn scan(&self, root: &Path, automatic: bool) -> Result<Value> {
+        let settings = self.settings()?;
+        if automatic && !settings.enabled {
+            return Ok(Value::Null);
+        }
+        let cap = settings.budget_gb * GB;
+        self.scan_to(root, automatic, settings, cap)
+    }
+
+    pub(super) fn scan_to(
+        &self,
+        root: &Path,
+        automatic: bool,
+        settings: Settings,
+        cap: u64,
+    ) -> Result<Value> {
+        let mut total = 0u64;
+        let mut shared = 0u64;
+        let mut dirs = BTreeSet::new();
+        let mut known = BTreeSet::new();
+        let mut items = Vec::new();
+        for e in self.entries()? {
+            known.insert(e.path.clone());
+            known.insert(e.stage_path());
+            let cache = self.allocation(&e, e.generation);
+            let bytes = if e.allocation.is_some() {
+                tally(&cache, false).unwrap_or_default()
+            } else {
+                0
+            };
+            total += bytes;
+            if let Some((generation, _)) = &e.disposing {
+                total += tally(&self.trash(&e, *generation), false).unwrap_or_default();
+            }
+            let compiler = self.compiler_dir(&e);
+            if dirs.insert(compiler.clone()) {
+                shared += tally(&compiler, false).unwrap_or_default();
+            }
+            if e.owner == self.owner() {
+                items.push((self.used(&e)?, e, bytes));
+            }
+        }
+        total += shared;
+        items.sort_by_key(|item| item.0);
+        let target = cleanup_target(total, cap, volume(&self.0.root));
+        let mut projected = total;
+        let mut rows = Vec::new();
+        for (used, e, bytes) in items {
+            let pressure = projected > target;
+            let mut row = json!({
+                "id": e.id, "path": e.path, "branch": e.branch, "head": e.head,
+                "phase": format!("{:?}", e.phase), "pinned": e.pinned,
+                "lastUse": used, "bytes": bytes, "restore": e.phase != Phase::Ready,
+                "stagedAt": e.staged, "chats": e.bindings.keys().collect::<Vec<_>>()
+            });
+            if !automatic {
+                row["checkoutBytes"] = json!(tally(&e.current(), false).ok());
+            }
+            match self.inspect(&e.id, &settings, pressure, bytes, automatic, &mut row) {
+                Ok(plan) => {
+                    let subtract = plan.action == Action::Clear && plan.due;
+                    if automatic {
+                        if let Err(err) = self.execute(plan) {
+                            tracing::info!(%err, worktree=%e.id, "Skipped worktree maintenance");
+                            continue;
+                        }
+                    } else {
+                        row["token"] = json!(self.offer(plan));
+                    }
+                    if subtract {
+                        projected = projected.saturating_sub(bytes);
+                    }
+                }
+                Err(err) => row["reason"] = json!(err.to_string()),
+            }
+            rows.push(row);
+        }
+        if !automatic {
+            // Discovery is report-only. Never adopt a directory by its name.
+            if let Ok(root) = root.canonicalize()
+                && let Ok(projects) = fs::read_dir(&root)
+            {
+                for project in projects
+                    .flatten()
+                    .filter(|p| p.file_type().is_ok_and(|ty| ty.is_dir()))
+                {
+                    let Ok(trees) = fs::read_dir(project.path()) else {
+                        continue;
+                    };
+                    for tree in trees
+                        .flatten()
+                        .filter(|p| p.file_type().is_ok_and(|ty| ty.is_dir()))
+                    {
+                        let path = tree.path();
+                        if !known.contains(&path)
+                            && path
+                                .join(".git")
+                                .symlink_metadata()
+                                .is_ok_and(|m| m.is_file())
+                        {
+                            rows.push(json!({
+                                "path": path, "phase": "Unmanaged",
+                                "checkoutBytes": tally(&path, false).ok(),
+                                "reason": "Existing checkout · report only"
+                            }));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(json!({
+            "settings": settings, "bytes": total, "shared": shared,
+            "projectedBytes": projected, "rows": rows,
+            "compilerAvailable": compiler_exe().is_some(), "supported": cfg!(unix)
+        }))
+    }
+
+    pub(crate) async fn request(
+        &self,
+        root: PathBuf,
+        request: Request,
+    ) -> Result<Value, EngineError> {
+        let s = self.clone();
+        tokio::task::spawn_blocking(move || -> Result<Value> {
+            let mut recovered = None;
+            match request {
+                Request::Configure { settings } => s.configure(settings)?,
+                Request::Settings => (),
+                Request::Pin { id, pinned } => s.change_entry(&id, Some(pinned))?,
+                Request::Restore { id } => s.change_entry(&id, None)?,
+                Request::Recover { id } => recovered = Some(s.recovery_copy(&id)?),
+                Request::Apply { token } => {
+                    let plan = s.take(&token)?;
+                    s.execute(plan)?;
+                }
+                Request::Preview => return s.scan(&root, false),
+            }
+            Ok(json!({
+                "settings": s.settings()?,
+                "compilerAvailable": compiler_exe().is_some(),
+                "supported": cfg!(unix),
+                "recovered": recovered,
+            }))
+        })
+        .await
+        .map_err(|e| EngineError::Other(e.to_string()))?
+        .map_err(error)
+    }
+
+    pub(crate) fn start(&self, shutdown: tokio_util::sync::CancellationToken) {
+        let s = self.clone();
+        tokio::spawn(async move {
+            let mut delay = Duration::from_secs(45);
+            loop {
+                tokio::select! {
+                    _ = shutdown.cancelled() => break,
+                    _ = tokio::time::sleep(delay) => (),
+                    _ = s.0.changed.notified() => {
+                        tokio::select! {
+                            _ = shutdown.cancelled() => break,
+                            _ = tokio::time::sleep(Duration::from_secs(60)) => ()
+                        }
+                    }
+                }
+                let manager = s.clone();
+                match tokio::task::spawn_blocking(move || manager.scan(Path::new(""), true)).await {
+                    Ok(Ok(_)) => (),
+                    Ok(Err(err)) => tracing::warn!(%err, "Worktree maintenance skipped"),
+                    Err(err) => tracing::warn!(%err, "Worktree maintenance worker stopped"),
+                }
+                delay = Duration::from_secs(30 * 60);
+            }
+        });
+    }
+}
+
+fn compiler_exe() -> Option<PathBuf> {
+    if !cfg!(unix) {
+        return None;
+    }
+    [
+        crate::repos::home_dir().join(".cargo/bin/sccache"),
+        PathBuf::from("/opt/homebrew/bin/sccache"),
+        PathBuf::from("/usr/local/bin/sccache"),
+        PathBuf::from("/usr/bin/sccache"),
+    ]
+    .into_iter()
+    .find(|path| path.is_file())
+}
+
+#[cfg(test)]
+#[test]
+fn budget_and_low_space_only_evict_to_the_needed_target() {
+    assert_eq!(cleanup_target(40 * GB, 40 * GB, None), 40 * GB);
+    assert_eq!(cleanup_target(41 * GB, 40 * GB, None), 36 * GB);
+    assert_eq!(
+        cleanup_target(10 * GB, 40 * GB, Some((500 * GB, GB))),
+        9 * GB
+    );
+    assert_eq!(cleanup_target(GB, 40 * GB, Some((25 * GB, GB / 2))), GB);
+}

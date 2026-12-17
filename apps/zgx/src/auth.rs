@@ -377,6 +377,40 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     });
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum OrgAccess {
+    Restoring,
+    SignedOut,
+    SignedIn(Option<String>),
+}
+
+pub(crate) fn org_access() -> OrgAccess {
+    AUTH.with(|a| match &*a.session.borrow() {
+        Session::SignedIn { org, .. } => OrgAccess::SignedIn(org.clone()),
+        Session::Unknown if !a.gave_up.get() => OrgAccess::Restoring,
+        _ => OrgAccess::SignedOut,
+    })
+}
+
+#[cfg(test)]
+pub(crate) fn set_test_session(access: OrgAccess, gave_up: bool) {
+    AUTH.with(|a| {
+        a.gave_up.set(gave_up);
+        *a.session.borrow_mut() = match access {
+            OrgAccess::Restoring => Session::Unknown,
+            OrgAccess::SignedOut => Session::SignedOut,
+            OrgAccess::SignedIn(org) => Session::SignedIn {
+                user: User {
+                    id: "u_test".into(),
+                    email: "test@example.com".into(),
+                    first_name: Some("Test".into()),
+                },
+                org,
+            },
+        };
+    });
+}
+
 pub(crate) fn signed_in() -> Option<(String, Option<String>)> {
     AUTH.with(|a| match &*a.session.borrow() {
         Session::SignedIn { user, org } => Some((user.id.clone(), org.clone())),

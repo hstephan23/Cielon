@@ -126,6 +126,7 @@ fn session_home_dir_with(
 struct ReposInner {
     data_dir: PathBuf,
     device_id: String,
+    storage: crate::worktree_storage::Storage,
     worktrees: crate::worktree_settings::WorktreePreferences,
     http: reqwest::Client,
     github_avatars: std::sync::Mutex<HashMap<String, String>>,
@@ -177,6 +178,7 @@ impl Repos {
             inner: std::sync::Arc::new(ReposInner {
                 data_dir: data_dir.to_path_buf(),
                 device_id: device_id.to_string(),
+                storage: crate::worktree_storage::Storage::new(data_dir, device_id),
                 worktrees: crate::worktree_settings::WorktreePreferences::open(
                     data_dir,
                     worktrees_root,
@@ -193,6 +195,10 @@ impl Repos {
                 workspace_search: WorkspaceSearch::new(),
             }),
         }
+    }
+
+    pub(crate) fn storage(&self) -> &crate::worktree_storage::Storage {
+        &self.inner.storage
     }
 
     pub fn worktree_settings(&self) -> zeron_proto::WorktreeSettingsStatus {
@@ -1297,8 +1303,16 @@ impl Repos {
                 ADJECTIVES[(seed % ADJECTIVES.len() as u64) as usize],
                 NOUNS[((seed / 31) % NOUNS.len() as u64) as usize]
             );
+            // Sleeping checkouts reserve their original names even after
+            // title-based branch renames. Avoid exhausting the short name pool.
+            let candidate = if attempt < 12 {
+                candidate
+            } else {
+                format!("{candidate}-{}", &crate::new_id()[..8])
+            };
             if !base.join(&candidate).exists()
                 && !existing.contains(&format!("{BRANCH_PREFIX}{candidate}"))
+                && !self.storage().reserved(&base.join(&candidate))?
             {
                 name = Some(candidate);
                 break;
@@ -1328,6 +1342,9 @@ impl Repos {
         )
         .await?;
         let checkout = self.checkout_identity(&path).await?;
+        self.storage()
+            .register(repo_path, &path, &branch_name, branch)
+            .await;
         Ok(Worktree {
             repo_path: repo_path.to_string_lossy().to_string(),
             path: path.to_string_lossy().to_string(),
@@ -1470,6 +1487,9 @@ impl Repos {
             Some(worktree_path),
         )
         .await?;
+        if let Err(error) = self.storage().renamed(worktree_path, &current, &target) {
+            tracing::warn!(%error, "Managed branch needs review");
+        }
         self.current_branch(worktree_path).await
     }
 

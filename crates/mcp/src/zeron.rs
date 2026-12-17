@@ -1096,6 +1096,7 @@ mod tests {
             space_id: None,
             last_seen_at: None,
             room_gen: None,
+            api_usage: None,
             sleep: None,
         }
     }

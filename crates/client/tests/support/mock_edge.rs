@@ -1440,6 +1440,7 @@ fn http_comments(headers: &str, body: &[u8], shared: &Shared) -> Option<Vec<u8>>
                     created_at: now,
                     edited_at: None,
                     deleted_at: None,
+                    ..Default::default()
                 };
                 room.comments.push(c.clone());
                 c

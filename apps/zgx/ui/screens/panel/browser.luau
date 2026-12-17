@@ -16,6 +16,11 @@ local ContextMenu = require("@ds/context_menu")
 local SCRIPT = require("@app/screens/panel/annotate_script")
 local FIND_SCRIPT = require("@app/screens/panel/find_script")
 local shared: any = nil
+local Comments: any = nil
+local Follow: any = nil
+local PointerOverlay: any = nil
+local chat_store: any = nil
+local auth_mod: any = nil
 do
 	local ok, found = pcall(function(): any
 		return (require :: any)("@app/screens/chat/shared")
@@ -23,6 +28,228 @@ do
 	if ok then
 		shared = found
 	end
+	local ok_c, found_c = pcall(function(): any
+		return (require :: any)("@app/screens/chat/thread_comments")
+	end)
+	if ok_c then
+		Comments = found_c
+	end
+	local ok_f, found_f = pcall(function(): any
+		return (require :: any)("@app/screens/chat/follow")
+	end)
+	if ok_f then
+		Follow = found_f
+	end
+	local ok_p, found_p = pcall(function(): any
+		return (require :: any)("@app/screens/chat/pointer_overlay")
+	end)
+	if ok_p then
+		PointerOverlay = found_p
+	end
+	local ok_s, found_s = pcall(function(): any
+		return (require :: any)("@app/screens/chat/store")
+	end)
+	if ok_s then
+		chat_store = found_s
+	end
+	local ok_a, found_a = pcall(function(): any
+		return (require :: any)("@account/auth")
+	end)
+	if ok_a then
+		auth_mod = found_a
+	end
+end
+
+local function current_org_peek(): string?
+	if not auth_mod or not auth_mod.account then
+		return nil
+	end
+	local a = auth_mod.account:peek() :: any
+	return if type(a) == "table" then a.organization_id else nil
+end
+
+local function current_org_get(): string?
+	if not auth_mod or not auth_mod.account then
+		return nil
+	end
+	local a = auth_mod.account:get() :: any
+	return if type(a) == "table" then a.organization_id else nil
+end
+
+local function normalize_safe_path(path_part: string): string?
+	if path_part == "" then
+		return "/"
+	end
+	if string.sub(path_part, 1, 1) ~= "/" then
+		path_part = "/" .. path_part
+	end
+	if #path_part > 256 or string.sub(path_part, 1, 2) == "//" or string.find(path_part, "//", 1, true) ~= nil then
+		return nil
+	end
+	if string.find(path_part, "[%c%s\\?#]") ~= nil or string.find(path_part, "://", 1, true) ~= nil then
+		return nil
+	end
+	local lower = string.lower(path_part)
+	if
+		string.find(lower, "%2e", 1, true) ~= nil
+		or string.find(lower, "%2f", 1, true) ~= nil
+		or string.find(lower, "%5c", 1, true) ~= nil
+		or string.find(lower, "%00", 1, true) ~= nil
+	then
+		return nil
+	end
+	local segs: { string } = {}
+	for seg in string.gmatch(path_part, "[^/]+") do
+		if seg == "." or seg == ".." then
+			return nil
+		end
+		table.insert(segs, seg)
+	end
+	return if #segs == 0 then "/" else "/" .. table.concat(segs, "/")
+end
+
+local function parse_origin_and_path(raw: string?): (string?, string?)
+	if type(raw) ~= "string" or raw == "" then
+		return nil, nil
+	end
+	local trimmed = string.match(raw, "^%s*(.-)%s*$") or ""
+	local scheme, authority, rest = string.match(trimmed, "^([a-zA-Z][%w%+%-%.]*)://([^/%?#]+)(.*)$")
+	if not scheme or not authority then
+		return nil, nil
+	end
+	local low_scheme = string.lower(scheme)
+	if low_scheme ~= "http" and low_scheme ~= "https" then
+		return nil, nil
+	end
+	-- Reject credentials/userinfo or whitespace in authority.
+	if string.find(authority, "@", 1, true) or string.find(authority, "%s") then
+		return nil, nil
+	end
+	local norm_auth = string.lower(authority)
+	if low_scheme == "http" then
+		norm_auth = string.gsub(norm_auth, ":80$", "")
+	elseif low_scheme == "https" then
+		norm_auth = string.gsub(norm_auth, ":443$", "")
+	end
+	if norm_auth == "" then
+		return nil, nil
+	end
+	local path_part = string.match(rest or "", "^([^%?#]*)") or ""
+	local norm_path = normalize_safe_path(path_part)
+	if not norm_path then
+		return nil, nil
+	end
+	return `{low_scheme}://{norm_auth}`, norm_path
+end
+
+-- Normalizes pick rect & viewport from BOTH annotate_script array form ({x,y,w,h}/{w,h})
+-- and keyed form ({x/left,y/top,w/width,h/height}/{w/width,h/height}).
+local function extract_pick_geometry(lp: { [string]: any }?): (number?, number?, { x: number, y: number, w: number, h: number }?)
+	if type(lp) ~= "table" or type(lp.rect) ~= "table" or type(lp.viewport) ~= "table" then
+		return nil, nil, nil
+	end
+	local vp = lp.viewport
+	local rc = lp.rect
+	local vw = if type(vp.w) == "number"
+		then vp.w
+		elseif type(vp.width) == "number" then vp.width
+		elseif type(vp[1]) == "number" then vp[1]
+		else nil
+	local vh = if type(vp.h) == "number"
+		then vp.h
+		elseif type(vp.height) == "number" then vp.height
+		elseif type(vp[2]) == "number" then vp[2]
+		else nil
+	local rx = if type(rc.x) == "number"
+		then rc.x
+		elseif type(rc.left) == "number" then rc.left
+		elseif type(rc[1]) == "number" then rc[1]
+		else nil
+	local ry = if type(rc.y) == "number"
+		then rc.y
+		elseif type(rc.top) == "number" then rc.top
+		elseif type(rc[2]) == "number" then rc[2]
+		else nil
+	local rw = if type(rc.w) == "number"
+		then rc.w
+		elseif type(rc.width) == "number" then rc.width
+		elseif type(rc[3]) == "number" then rc[3]
+		else 0
+	local rh = if type(rc.h) == "number"
+		then rc.h
+		elseif type(rc.height) == "number" then rc.height
+		elseif type(rc[4]) == "number" then rc[4]
+		else 0
+	if type(vw) ~= "number" or vw <= 0 or type(vh) ~= "number" or vh <= 0 or type(rx) ~= "number" or type(ry) ~= "number" then
+		return nil, nil, nil
+	end
+	local norm_x = math.clamp((rx + rw / 2) / vw, 0, 1)
+	local norm_y = math.clamp((ry + rh / 2) / vh, 0, 1)
+	local norm_rect: { x: number, y: number, w: number, h: number }? = nil
+	if rw > 0 and rh > 0 then
+		local nx = math.clamp(rx / vw, 0, 1)
+		local ny = math.clamp(ry / vh, 0, 1)
+		norm_rect = {
+			x = nx,
+			y = ny,
+			w = math.clamp(rw / vw, 0.01, math.max(0.01, 1 - nx)),
+			h = math.clamp(rh / vh, 0.01, math.max(0.01, 1 - ny)),
+		}
+	end
+	return norm_x, norm_y, norm_rect
+end
+
+type MatchedPreview = {
+	preview_id: string,
+	label: string,
+	origin: string,
+	pathname: string,
+	revision: string,
+}
+
+local function active_shared_preview(cid: string?, current_url: string?): MatchedPreview?
+	if not cid or cid == "" then
+		return nil
+	end
+	local cur_origin, cur_path = parse_origin_and_path(current_url)
+	if not cur_origin or not cur_path then
+		return nil
+	end
+	for _, sv in Previews.services(cid) do
+		if type(sv) == "table" and sv.closed ~= true then
+			local su = if type(sv.url) == "string" and sv.url ~= ""
+				then sv.url
+				elseif type(sv.proxy_url) == "string" and sv.proxy_url ~= "" then sv.proxy_url
+				else nil
+			local sv_origin, sv_path = parse_origin_and_path(su)
+			if sv_origin and sv_path and sv_origin == cur_origin then
+				local path_ok = sv_path == "/"
+					or cur_path == sv_path
+					or string.sub(cur_path, 1, #sv_path + 1) == sv_path .. "/"
+				if path_ok then
+					local pid = if type(sv.id) == "string" and sv.id ~= ""
+						then sv.id
+						elseif type(sv.name) == "string" and sv.name ~= "" then sv.name
+						else nil
+					if pid then
+						local label = if type(sv.name) == "string" and sv.name ~= "" then sv.name else pid
+						local rev = if type(sv.revision) == "string" and sv.revision ~= ""
+							then sv.revision
+							elseif sv.started ~= nil then tostring(sv.started)
+							else cur_path
+						return {
+							preview_id = pid,
+							label = label,
+							origin = cur_origin,
+							pathname = cur_path,
+							revision = rev,
+						}
+					end
+				end
+			end
+		end
+	end
+	return nil
 end
 local function profile_name(): string?
 	return data.profile()
@@ -44,6 +271,7 @@ local focused_once = ui.state("panel_browser_focused", {} :: { [string]: boolean
 local webs: { [string]: any } = {}
 local nonces = ui.state("panel_browser_nonces", {} :: { [string]: number })
 local last_chips = ui.state("panel_browser_last_chip", {} :: { [string]: string })
+local last_picks = ui.state("panel_browser_last_pick", {} :: { [string]: any })
 local FIND_FIELD, FIND_TALLY = 360, 96
 local MOST_PICKS = 24
 
@@ -203,6 +431,7 @@ function M.close(tab: Tab)
 	annotating:set_key(tab.id, nil)
 	nonces:set_key(tab.id, nil)
 	last_chips:set_key(tab.id, nil)
+	last_picks:set_key(tab.id, nil)
 	session_picks:set_key(tab.id, nil)
 	marked:set_key(tab.id, nil)
 end
@@ -334,6 +563,10 @@ Page = ui.component(function(props: Props): Node
 	local problem = ui.use_state(nil :: string?)
 	local mode = ui.use_state(annotating:peek()[id] == true)
 
+	local chat_id = ui.computed(function(): string?
+		local s = read(props.session)
+		return if type(s) == "string" then s elseif type(s) == "table" then s.id else nil
+	end)
 	local committed = ui.use_state(false)
 	local crashed = ui.use_state(false)
 	local dismissed = ui.use_state(false)
@@ -368,6 +601,7 @@ Page = ui.component(function(props: Props): Node
 		problem:set(nil)
 		submitted = text
 		last_url = url
+		last_picks:set_key(id, nil)
 		state.set_url(key, id, url)
 		web:load(url)
 	end
@@ -439,6 +673,27 @@ Page = ui.component(function(props: Props): Node
 		local next_title = if type(t) == "string" and t ~= "" then t else nil
 		if now ~= next_title then
 			titles:set_key(id, next_title)
+		end
+	end)
+
+	ui.effect(function()
+		local cid = chat_id:get()
+		local org = current_org_get()
+		local cur_origin, cur_path = parse_origin_and_path(web.url)
+		local matched = active_shared_preview(cid, web.url)
+		local lp = last_picks:peek()[id]
+		if type(lp) == "table" then
+			local svc_mismatch = (lp.preview_id ~= nil or lp.revision ~= nil)
+				and (not matched or lp.preview_id ~= matched.preview_id or lp.revision ~= matched.revision)
+			if
+				lp.chat_id ~= cid
+				or lp.org_id ~= org
+				or lp.origin ~= cur_origin
+				or lp.pathname ~= cur_path
+				or svc_mismatch
+			then
+				last_picks:set_key(id, nil)
+			end
 		end
 	end)
 
@@ -533,6 +788,22 @@ Page = ui.component(function(props: Props): Node
 		end
 		local chip_id = shared.attach_annotation(pick, { tab = id, marker = marker })
 		last_chips:set_key(id, chip_id)
+		local pick_url = if type(pick.url) == "string" and pick.url ~= "" then pick.url else web.url
+		local pick_origin, pick_path = parse_origin_and_path(pick_url)
+		local matched_on_pick = active_shared_preview(chat_id:peek(), pick_url)
+		if pick_origin and pick_path then
+			last_picks:set_key(id, {
+				pick = pick,
+				chat_id = chat_id:peek(),
+				org_id = current_org_peek(),
+				origin = pick_origin,
+				pathname = pick_path,
+				preview_id = if matched_on_pick then matched_on_pick.preview_id else nil,
+				revision = if matched_on_pick then matched_on_pick.revision else nil,
+			})
+		else
+			last_picks:set_key(id, nil)
+		end
 		if made >= MOST_PICKS then
 			web:run("window.__zeronAnnotator && window.__zeronAnnotator.stop();")
 			on_state("done")
@@ -914,6 +1185,158 @@ Page = ui.component(function(props: Props): Node
 				end
 			end,
 		},
+		if Comments
+			then ui.show(function(): boolean
+				local cid = chat_id:get()
+				if not cid or cid == "" then
+					return false
+				end
+				if not Comments.can_comment(cid, if chat_store then chat_store.session:get() else nil) then
+					return false
+				end
+				return active_shared_preview(cid, web.url) ~= nil
+			end, IconButton {
+				id = "panel-browser-comment-preview",
+				icon = "chat-round-line",
+				tone = "quiet",
+				label = ui.t("multiplayer.notes.comment_preview"),
+				-- zgx-lint: allow(untracked-get)
+				tooltip = ui.t("multiplayer.notes.comment_preview"):get(),
+				tooltip_side = "bottom",
+				disabled = function(): boolean
+					return not can_leave() or failed()
+				end,
+				on_click = function()
+					local cid = chat_id:peek()
+					local u = web.url
+					local matched = active_shared_preview(cid, u)
+					if not cid or cid == "" or not matched then
+						return
+					end
+					local stored = last_picks:peek()[id]
+					local lp: { [string]: any }? = nil
+					if
+						type(stored) == "table"
+						and type(stored.pick) == "table"
+						and stored.chat_id == cid
+						and stored.org_id == current_org_peek()
+						and stored.origin == matched.origin
+						and stored.pathname == matched.pathname
+						and (stored.preview_id == nil or stored.preview_id == matched.preview_id)
+						and (stored.revision == nil or stored.revision == matched.revision)
+					then
+						local candidate = stored.pick
+						local ok_pick = true
+						if type(candidate.url) == "string" and candidate.url ~= "" then
+							local po, pp = parse_origin_and_path(candidate.url)
+							ok_pick = po == matched.origin and pp == matched.pathname
+						end
+						if ok_pick then
+							lp = candidate
+						end
+					end
+					local selector = if lp and type(lp.selector) == "string" and lp.selector ~= "" then lp.selector else nil
+					local excerpt = if lp and type(lp.text) == "string" and lp.text ~= ""
+						then lp.text
+						elseif lp and type(lp.label) == "string" and lp.label ~= "" then lp.label
+						else nil
+					local norm_x, norm_y = extract_pick_geometry(lp)
+					Comments.select_anchor(cid, {
+						kind = "preview",
+						preview_id = matched.preview_id,
+						url = matched.pathname,
+						label = matched.label,
+						revision = matched.revision,
+						selector = selector,
+						excerpt = excerpt,
+						x = norm_x,
+						y = norm_y,
+					}, nil, if chat_store then chat_store.session:peek() else nil)
+				end,
+			})
+			else nil,
+		if Follow and Comments
+			then ui.show(function(): boolean
+				local cid = chat_id:get()
+				if not cid or cid == "" then
+					return false
+				end
+				if not Comments.can_comment(cid, if chat_store then chat_store.session:get() else nil) then
+					return false
+				end
+				return active_shared_preview(cid, web.url) ~= nil
+			end, IconButton {
+				id = "panel-browser-point-preview",
+				icon = "cursor",
+				tone = "quiet",
+				label = ui.t("multiplayer.pointer.button"),
+				-- zgx-lint: allow(untracked-get)
+				tooltip = ui.t("multiplayer.pointer.preview_hint"):get(),
+				tooltip_side = "bottom",
+				disabled = function(): boolean
+					return not can_leave() or failed()
+				end,
+				on_click = function()
+					local cid = chat_id:peek()
+					local u = web.url
+					local matched = active_shared_preview(cid, u)
+					if not cid or cid == "" or not matched then
+						return
+					end
+					local stored = last_picks:peek()[id]
+					local lp: { [string]: any }? = nil
+					if
+						type(stored) == "table"
+						and type(stored.pick) == "table"
+						and stored.chat_id == cid
+						and stored.org_id == current_org_peek()
+						and stored.origin == matched.origin
+						and stored.pathname == matched.pathname
+						and (stored.preview_id == nil or stored.preview_id == matched.preview_id)
+						and (stored.revision == nil or stored.revision == matched.revision)
+					then
+						local candidate = stored.pick
+						local ok_pick = true
+						if type(candidate.url) == "string" and candidate.url ~= "" then
+							local po, pp = parse_origin_and_path(candidate.url)
+							ok_pick = po == matched.origin and pp == matched.pathname
+						end
+						if ok_pick then
+							lp = candidate
+						end
+					end
+					local norm_x, norm_y = 0.5, 0.5
+					local norm_rect: { x: number, y: number, w: number, h: number }? = nil
+					local ptr_label: string? = matched.label
+					local px, py, prect = extract_pick_geometry(lp)
+					if px and py then
+						norm_x, norm_y, norm_rect = px, py, prect
+					end
+					if lp and type(lp.label) == "string" and lp.label ~= "" then
+						ptr_label = lp.label
+					elseif lp and type(lp.text) == "string" and lp.text ~= "" then
+						ptr_label = lp.text
+					end
+					-- Never publish private web.url, query strings, or fragments: only safe preview_id, pathname, revision.
+					Follow.publish_viewport(cid, {
+						kind = "preview",
+						preview_id = matched.preview_id,
+						preview_path = matched.pathname,
+						revision = matched.revision,
+					})
+					Follow.publish_pointer(cid, {
+						kind = "preview",
+						target_id = matched.preview_id,
+						subtarget = matched.pathname,
+						revision = matched.revision,
+						x = norm_x,
+						y = norm_y,
+						rect = norm_rect,
+						label = ptr_label,
+					})
+				end,
+			})
+			else nil,
 		more_menu,
 		},
 	}
@@ -1286,10 +1709,6 @@ Page = ui.component(function(props: Props): Node
 		},
 	})
 
-	local chat_id = ui.computed(function(): string?
-		local s = read(props.session)
-		return if type(s) == "string" then s elseif type(s) == "table" then s.id else nil
-	end)
 	local function watching(): boolean
 		return not has_page(web) and chat_id:get() ~= nil
 	end
@@ -1358,8 +1777,10 @@ Page = ui.component(function(props: Props): Node
 					committed:set(false)
 					crashed:set(false)
 					dismissed:set(false)
+					last_picks:set_key(id, nil)
 				elseif type(e) == "table" and e.kind == "committed" then
 					committed:set(true)
+					last_picks:set_key(id, nil)
 				end
 				if type(e) == "table" and e.kind == "committed" and annotating:peek()[id] then
 					on_state("cancelled")
@@ -1450,6 +1871,50 @@ Page = ui.component(function(props: Props): Node
 		end, { w_full = true, grow = 1, min_h = 0 }),
 	})
 
+	if Follow and Comments then
+		ui.effect(function()
+			local cid = chat_id:get()
+			if not cid or cid == "" then
+				return
+			end
+			if not Comments.can_comment(cid, if chat_store then chat_store.session:get() else nil) then
+				return
+			end
+			local matched = active_shared_preview(cid, web.url)
+			if not matched then
+				return
+			end
+			Follow.publish_viewport(cid, {
+				kind = "preview",
+				preview_id = matched.preview_id,
+				preview_path = matched.pathname,
+				revision = matched.revision,
+			})
+		end)
+	end
+
+	local preview_pointer_overlay = if PointerOverlay
+		then PointerOverlay.View {
+			chat_id = function(): string?
+				return chat_id:get()
+			end,
+			kind = "preview",
+			target_id = function(): string?
+				local matched = active_shared_preview(chat_id:get(), web.url)
+				return if matched then matched.preview_id else nil
+			end,
+			revision = function(): string?
+				local matched = active_shared_preview(chat_id:get(), web.url)
+				return if matched then matched.revision else nil
+			end,
+			subtarget = function(): string?
+				local matched = active_shared_preview(chat_id:get(), web.url)
+				return if matched then matched.pathname else nil
+			end,
+			overlay_id = `live-pointer-overlay-preview-{id}`,
+		}
+		else nil
+
 	return ui.column {
 		id = `panel-browser-{id}`,
 		ref = root_ref,
@@ -1458,8 +1923,13 @@ Page = ui.component(function(props: Props): Node
 		grow = 1,
 		min_h = 0,
 		on_key = function(e: any): boolean?
-			if e.key == "Escape" and not (e.shift or e.cmd or e.alt or e.ctrl) and dismiss() then
-				return true
+			if e.key == "Escape" and not (e.shift or e.cmd or e.alt or e.ctrl) then
+				if dismiss() then
+					return true
+				end
+				if Follow and Follow.on_escape() then
+					return true
+				end
 			end
 			return nil
 		end,
@@ -1473,6 +1943,7 @@ Page = ui.component(function(props: Props): Node
 			grow = 1,
 			min_h = 0,
 			content,
+			preview_pointer_overlay,
 			trouble,
 		},
 		suggestions.list(field_box, root_ref, FIELD_CORNER),

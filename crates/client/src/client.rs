@@ -516,6 +516,8 @@ impl ClientInner {
                 }
                 OrgRoomEvent::Connected
                 | OrgRoomEvent::Notification(_)
+                | OrgRoomEvent::NotificationsSync(_)
+                | OrgRoomEvent::VisitUpdate(_)
                 | OrgRoomEvent::SigningKeyUpdated(_)
                 | OrgRoomEvent::CatalogUpdated { .. } => {}
             }
@@ -1431,6 +1433,7 @@ impl Client {
             room_gen: Some(2),
             parent_chat_id: None,
             child_kind: None,
+            api_usage: None,
             sleep: None,
         };
         let id = chat.id.clone();

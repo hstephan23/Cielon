@@ -41,6 +41,7 @@ struct Sessions {
     heard: Cell<bool>,
     here: RefCell<Option<String>>,
     chats: RefCell<Json>,
+    month: RefCell<crate::api_usage::Month>,
     spaces: RefCell<Json>,
     devices: RefCell<Json>,
     live: RefCell<Json>,
@@ -913,7 +914,16 @@ impl Sessions {
         let stale = self.live_rows.borrow().stale.next_after(now);
         let offline = next_offline(&self.devices.borrow(), self.here.borrow().as_deref(), now);
         let wake = self.wakes.borrow().next_after(now);
-        let Some(at) = stale.into_iter().chain(offline).chain(wake).min() else { return };
+        let month = self.month.borrow().next_change();
+        let Some(at) = stale
+            .into_iter()
+            .chain(offline)
+            .chain(wake)
+            .chain(month)
+            .min()
+        else {
+            return;
+        };
         if self.due.get().is_some_and(|due| due <= at) {
             return;
         }
@@ -998,6 +1008,7 @@ impl Sessions {
     }
 
     fn chats_replaced(&self) {
+        self.month.replace(Default::default());
         self.chats_at.borrow_mut().forget();
         self.layout.borrow_mut().take();
         let mut wakes = self.wakes.borrow_mut();
@@ -1018,6 +1029,7 @@ impl Sessions {
         let mut layout = self.layout.borrow_mut();
         for id in touched {
             let entry = at.find(rows, "id", id).map(|i| &rows[i]);
+            self.month.borrow_mut().update(id, entry);
             wakes.put(id, entry.and_then(wake_at).into_iter().collect());
             if let Some(l) = layout.as_mut() {
                 let same = entry.is_some_and(|c| {
@@ -1140,6 +1152,10 @@ impl Sessions {
             ("chats", chats),
             ("children", children),
             ("archived", archived),
+            (
+                "monthly_usage",
+                self.month.borrow_mut().value(now, &self.chats.borrow()),
+            ),
             (
                 "places",
                 Value::record([("pinned", ids(&places.pinned)), ("sections", Value::List(sections.into()))]),

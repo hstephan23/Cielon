@@ -100,6 +100,7 @@ impl LiveTerminal {
 }
 
 struct TerminalsInner {
+    storage: std::sync::OnceLock<crate::worktree_storage::Storage>,
     sessions: Mutex<HashMap<String, Arc<Mutex<LiveTerminal>>>>,
     activity_tx: watch::Sender<Vec<(String, TerminalActivity)>>,
     opened_tx: watch::Sender<u64>,
@@ -232,10 +233,15 @@ pub(crate) fn is_powershell(shell: &str) -> bool {
 }
 
 impl Terminals {
+    pub(crate) fn set_storage(&self, storage: crate::worktree_storage::Storage) {
+        let _ = self.inner.storage.set(storage);
+    }
+
     pub fn new() -> Self {
         let (activity_tx, _) = watch::channel(Vec::new());
         let terminals = Self {
             inner: Arc::new(TerminalsInner {
+                storage: Default::default(),
                 sessions: Mutex::new(HashMap::new()),
                 activity_tx,
                 opened_tx: watch::Sender::new(0),
@@ -354,6 +360,18 @@ impl Terminals {
                 "Too many open terminals (maximum {MAX_TERMINALS})"
             )));
         }
+        let storage = self
+            .inner
+            .storage
+            .get()
+            .map(|s| s.launch(cwd, true))
+            .transpose()?
+            .unwrap_or_default();
+        let mut merged = environment.clone();
+        for (key, value) in storage.env {
+            merged.entry(key).or_insert(value);
+        }
+        let environment = &merged;
         if !std::fs::metadata(cwd).map(|m| m.is_dir()).unwrap_or(false) {
             return Err(EngineError::Other(
                 "Session working directory is unavailable".into(),
@@ -500,6 +518,7 @@ impl Terminals {
             tokio::spawn(async move { rx.await.map_err(std::io::Error::other)? })
         };
         tokio::spawn(pump_output(
+            storage.lease,
             Arc::downgrade(&session),
             Arc::downgrade(&self.inner),
             raw_rx,
@@ -715,6 +734,7 @@ fn read_pty(mut reader: Box<dyn Read + Send>, tx: mpsc::UnboundedSender<Vec<u8>>
 }
 
 async fn pump_output(
+    _lease: Option<Arc<crate::worktree_storage::Lease>>,
     session: Weak<Mutex<LiveTerminal>>,
     terminals: Weak<TerminalsInner>,
     mut raw_rx: mpsc::UnboundedReceiver<Vec<u8>>,

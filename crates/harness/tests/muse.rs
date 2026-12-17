@@ -211,6 +211,11 @@ async fn a_turn_streams_text_and_usage_then_ends_on_turn_completed() {
     let session = session_started(&events);
     assert_eq!(text(&events), "fixture simple ok");
     assert!(events.iter().any(|e| matches!(
+        e, AgentEvent::ApiUsage { model, usage }
+            if model == "muse-spark-1.3-contributor" && usage.cost_nanos == 3_239_800
+            && usage.tokens() == 32_374
+    )));
+    assert!(events.iter().any(|e| matches!(
         e,
         AgentEvent::Usage {
             input_tokens: 32350,

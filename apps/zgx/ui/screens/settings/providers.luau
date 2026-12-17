@@ -3,6 +3,7 @@
 local host = require("@app/screens/settings/host")
 local ds = require("@ds")
 local agents = require("@account/agents")
+local api_usage = require("@ds/api_usage")
 local toast = require("@ds/toast")
 local search = require("@app/screens/settings/search")
 local devices_page = require("@app/screens/settings/devices")
@@ -42,6 +43,7 @@ M.ID = "providers"
 M.TITLE = "Providers"
 
 search.index(M.ID, ui.t("settings.providers.title"), ui.t("settings.providers.terms"), {
+	{ key = "api_usage", title = ui.t("settings.providers.api_usage.title"), terms = ui.t("settings.providers.api_usage.terms") },
 	{ key = "agents", title = ui.t("settings.providers.agents.label"), terms = ui.t("settings.providers.agents.terms") },
 	{
 		key = "native_subagents",
@@ -920,6 +922,41 @@ local function settings_dialog(): Node
 	}
 end
 
+local function monthly_usage(): Node
+	return search.anchor("api_usage", ds.Settings.Section {
+		ds.Settings.Group {
+			ds.Settings.Row {
+				label = ui.t("settings.providers.api_usage.title"),
+				disabled = false,
+				description = function(): string
+					local u = sessions.now:get().monthly_usage
+					if not u then
+						return ui.t("settings.providers.api_usage.empty"):get()
+					end
+					return ui.t("settings.providers.api_usage.detail", {
+						tokens = ds.context_usage.grouped(u.tokens),
+						chats = u.chats,
+					}):get()
+				end,
+				detail = function(): string?
+					local u = sessions.now:get().monthly_usage
+					return if u and u.unpriced > 0 then ui.t("settings.providers.api_usage.partial"):get() else nil
+				end,
+				control = ui.text {
+					function(): string
+						return api_usage.amount(sessions.now:get().monthly_usage)
+					end,
+					id = "providers-monthly-cost",
+					tabular = true,
+					text_size = "$font.size.md",
+					color = "$text.primary",
+					weight = "$font.weight.medium",
+				},
+			},
+		},
+	})
+end
+
 local function agents_page(): Node
 	local vault_key_open = ui.state("settings_org_vault_key_open", false)
 	local vault_key_provider = ui.state("settings_org_vault_key_provider", "")
@@ -1229,6 +1266,7 @@ local function agents_page(): Node
 		description = ui.t("settings.providers.description"),
 		trail = devices_page.picker(shown_device, choose_device, cloud_choice),
 		trail_top = true,
+		monthly_usage(),
 		ui.presence(kind, body, { w_full = true, enter = { opacity = { 0, 1 }, duration = 120 }, exit = { opacity = 0, duration = 60 }, mode = "wait" }),
 		ui.show(function(): boolean
 			return auth.org_id() ~= nil

@@ -1092,6 +1092,11 @@ pub enum AgentEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         plan_label: Option<String>,
     },
+    /// One incremental usage report, consumed by the host before transcript folding.
+    ApiUsage {
+        model: String,
+        usage: crate::ApiUsage,
+    },
     #[serde(rename_all = "camelCase")]
     Usage {
         input_tokens: u64,

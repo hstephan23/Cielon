@@ -1415,7 +1415,7 @@ impl RegistryDoc {
             Some(config) => serde_json::to_value(config)?,
             None => Value::Null,
         };
-        let set = fields([
+        let mut set = fields([
             ("id", json!(chat.id)),
             ("deviceId", json!(chat.device_id)),
             ("title", opt_str(chat.title.as_deref())),
@@ -1460,8 +1460,40 @@ impl RegistryDoc {
             ("parentChatId", opt_str(chat.parent_chat_id.as_deref())),
             ("childKind", opt_str(chat.child_kind.map(zeron_proto::ChildKind::as_str))),
         ]);
+        if let Some(usage) = &chat.api_usage {
+            set.insert("apiUsage".into(), serde_json::to_value(usage)?);
+        }
         self.write(KIND_CHATS, &chat.id.clone(), OpKind::Upsert, set);
         Ok(())
+    }
+
+    /// Only the host running the agent records usage. Registry replicas
+    /// receive absolute totals, so reconnecting never adds a second copy.
+    pub fn record_api_usage(
+        &mut self,
+        chat_id: &str,
+        model: &str,
+        delta: zeron_proto::ApiUsage,
+        at: DateTime<Utc>,
+    ) -> Result<bool, DocError> {
+        if delta.tokens() == 0 {
+            return Ok(false);
+        }
+        let Some(mut row) = self.overlay_row(KIND_CHATS, chat_id) else {
+            return Ok(false);
+        };
+        let mut usage: zeron_proto::ChatUsage = match row.fields.remove("apiUsage") {
+            Some(value) if !value.is_null() => serde_json::from_value(value)?,
+            _ => Default::default(),
+        };
+        usage.record(model, delta, at);
+        self.write(
+            KIND_CHATS,
+            chat_id,
+            OpKind::Update,
+            fields([("apiUsage", serde_json::to_value(&usage)?)]),
+        );
+        Ok(true)
     }
 
     pub fn claim_chat(
@@ -1936,6 +1968,7 @@ impl RegistryDoc {
                     ("branch", opt_str(chat.branch.as_deref())),
                     ("checkoutId", opt_str(chat.checkout_id.as_deref())),
                     ("config", config),
+                    ("apiUsage", json!(chat.api_usage)),
                     (
                         "lastMessagePreview",
                         opt_str(chat.last_message_preview.as_deref()),
