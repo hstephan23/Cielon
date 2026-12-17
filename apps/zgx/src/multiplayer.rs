@@ -82,6 +82,8 @@ pub(crate) struct ShareSummary {
     pub role: String,
     #[serde(default)]
     pub members: Vec<ShareMember>,
+    #[serde(default)]
+    pub supports_control_grants: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
@@ -239,6 +241,51 @@ pub(crate) struct ChatProposal {
     pub applied_by_user_id: Option<String>,
     #[serde(default)]
     pub applied_at: Json,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ChatControlGrant {
+    #[serde(default)]
+    pub seq: i64,
+    #[serde(default)]
+    pub rev_seq: Option<i64>,
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub chat_id: String,
+    #[serde(default)]
+    pub requester_user_id: String,
+    #[serde(default)]
+    pub scope: String,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub created_at: Json,
+    #[serde(default)]
+    pub updated_at: Json,
+    #[serde(default)]
+    pub decided_at: Json,
+    #[serde(default)]
+    pub decided_by_user_id: Option<String>,
+    #[serde(default)]
+    pub decision_note: Option<String>,
+    #[serde(default)]
+    pub expires_at: Json,
+    #[serde(default)]
+    pub max_turns: Option<u64>,
+    #[serde(default)]
+    pub used_turns: u64,
+    #[serde(default)]
+    pub consumed_command_id: Option<String>,
+    #[serde(default)]
+    pub revoked_at: Json,
+    #[serde(default)]
+    pub revoked_by_user_id: Option<String>,
+    #[serde(default)]
+    pub expire_reason: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
@@ -422,6 +469,63 @@ fn merge_chat_proposal(
     Some(incoming)
 }
 
+impl ChatControlGrant {
+    fn watermark(&self) -> i64 {
+        self.rev_seq.unwrap_or(self.seq)
+    }
+
+    fn is_terminal(&self) -> bool {
+        matches!(self.status.as_str(), "declined" | "revoked" | "expired")
+    }
+
+    fn expires_at_ms(&self) -> Option<i64> {
+        match &self.expires_at {
+            Json::Number(n) => n.as_i64().or_else(|| n.as_f64().map(|f| f as i64)),
+            Json::String(s) => s.trim().parse::<i64>().ok(),
+            _ => None,
+        }
+    }
+
+    fn is_active_at(&self, now_ms: i64) -> bool {
+        if self.status != "approved" {
+            return false;
+        }
+        if let Some(exp) = self.expires_at_ms()
+            && exp <= now_ms
+        {
+            return false;
+        }
+        if let Some(max_turns) = self.max_turns
+            && self.used_turns >= max_turns
+        {
+            return false;
+        }
+        true
+    }
+}
+
+fn merge_chat_control_grant(
+    existing: Option<&ChatControlGrant>,
+    incoming: ChatControlGrant,
+) -> Option<ChatControlGrant> {
+    if let Some(existing) = existing {
+        let incoming_wm = incoming.watermark();
+        let existing_wm = existing.watermark();
+        if incoming_wm < existing_wm {
+            return None;
+        }
+        if incoming_wm == existing_wm {
+            if existing.is_terminal() && !incoming.is_terminal() {
+                return None;
+            }
+            if existing == &incoming {
+                return None;
+            }
+        }
+    }
+    Some(incoming)
+}
+
 impl ChatComment {
     fn watermark(&self) -> i64 {
         self.rev_seq.unwrap_or(self.seq)
@@ -488,6 +592,11 @@ struct Multiplayer {
     proposals_room_head_seq: Cell<u64>,
     proposals_state: RefCell<&'static str>,
     proposals_error: RefCell<Option<String>>,
+    control_grants: RefCell<Vec<ChatControlGrant>>,
+    control_grants_active: RefCell<Option<ChatControlGrant>>,
+    control_grants_supports: Cell<bool>,
+    control_grants_state: RefCell<&'static str>,
+    control_grants_error: RefCell<Option<String>>,
     inbox_notifications: RefCell<Vec<OrgNotificationItem>>,
     inbox_unread_count: Cell<u64>,
     inbox_visits: RefCell<Vec<ChatVisitItem>>,
@@ -502,6 +611,7 @@ struct Multiplayer {
     comments_watch: RefCell<Option<Watch>>,
     reactions_watch: RefCell<Option<Watch>>,
     proposals_watch: RefCell<Option<Watch>>,
+    control_grants_watch: RefCell<Option<Watch>>,
     shares_shared: RefCell<Vec<(u64, Shared)>>,
     inbox_shared: RefCell<Vec<(u64, Shared)>>,
     visits_shared: RefCell<Vec<(u64, Shared)>>,
@@ -509,6 +619,7 @@ struct Multiplayer {
     comments_shared: RefCell<Vec<(u64, Shared)>>,
     reactions_shared: RefCell<Vec<(u64, Shared)>>,
     proposals_shared: RefCell<Vec<(u64, Shared)>>,
+    control_grants_shared: RefCell<Vec<(u64, Shared)>>,
     next_window: Cell<u64>,
 }
 
@@ -540,6 +651,11 @@ impl Default for Multiplayer {
             proposals_room_head_seq: Cell::new(0),
             proposals_state: RefCell::new("idle"),
             proposals_error: RefCell::new(None),
+            control_grants: RefCell::new(Vec::new()),
+            control_grants_active: RefCell::new(None),
+            control_grants_supports: Cell::new(false),
+            control_grants_state: RefCell::new("idle"),
+            control_grants_error: RefCell::new(None),
             inbox_notifications: RefCell::new(Vec::new()),
             inbox_unread_count: Cell::new(0),
             inbox_visits: RefCell::new(Vec::new()),
@@ -554,6 +670,7 @@ impl Default for Multiplayer {
             comments_watch: RefCell::new(None),
             reactions_watch: RefCell::new(None),
             proposals_watch: RefCell::new(None),
+            control_grants_watch: RefCell::new(None),
             shares_shared: RefCell::new(Vec::new()),
             inbox_shared: RefCell::new(Vec::new()),
             visits_shared: RefCell::new(Vec::new()),
@@ -561,6 +678,7 @@ impl Default for Multiplayer {
             comments_shared: RefCell::new(Vec::new()),
             reactions_shared: RefCell::new(Vec::new()),
             proposals_shared: RefCell::new(Vec::new()),
+            control_grants_shared: RefCell::new(Vec::new()),
             next_window: Cell::new(0),
         }
     }
@@ -669,6 +787,7 @@ pub(crate) fn share_value(share: &ShareSummary) -> Value {
         ("updated_at", json_scalar(&share.updated_at)),
         ("role", Value::from(share.role.as_str())),
         ("members", Value::List(members.into())),
+        ("supports_control_grants", Value::Bool(share.supports_control_grants)),
     ])
 }
 
@@ -1082,6 +1201,31 @@ fn proposal_value(proposal: &ChatProposal) -> Value {
     ])
 }
 
+fn control_grant_value(grant: &ChatControlGrant) -> Value {
+    Value::record([
+        ("seq", Value::from(grant.seq as f64)),
+        ("rev_seq", grant.rev_seq.map_or(Value::Nil, |r| Value::from(r as f64))),
+        ("id", Value::from(grant.id.as_str())),
+        ("chat_id", Value::from(grant.chat_id.as_str())),
+        ("requester_user_id", Value::from(grant.requester_user_id.as_str())),
+        ("scope", Value::from(if grant.scope.is_empty() { "one_turn" } else { grant.scope.as_str() })),
+        ("status", Value::from(if grant.status.is_empty() { "pending" } else { grant.status.as_str() })),
+        ("reason", opt_str(&grant.reason)),
+        ("created_at", json_scalar(&grant.created_at)),
+        ("updated_at", json_scalar(&grant.updated_at)),
+        ("decided_at", json_scalar(&grant.decided_at)),
+        ("decided_by_user_id", opt_str(&grant.decided_by_user_id)),
+        ("decision_note", opt_str(&grant.decision_note)),
+        ("expires_at", json_scalar(&grant.expires_at)),
+        ("max_turns", grant.max_turns.map_or(Value::Nil, |n| Value::from(n as f64))),
+        ("used_turns", Value::from(grant.used_turns as f64)),
+        ("consumed_command_id", opt_str(&grant.consumed_command_id)),
+        ("revoked_at", json_scalar(&grant.revoked_at)),
+        ("revoked_by_user_id", opt_str(&grant.revoked_by_user_id)),
+        ("expire_reason", opt_str(&grant.expire_reason)),
+    ])
+}
+
 fn proposal_changes_to_json(val: &Value) -> Option<Vec<Json>> {
     let Value::List(items) = val else {
         return None;
@@ -1278,6 +1422,32 @@ fn map_rpc_error(error: &str) -> String {
         "already_applied".to_string()
     } else if lower.contains("invalid_proposal") {
         "invalid_proposal".to_string()
+    } else if lower.contains("incompatible_host") {
+        "incompatible_host".to_string()
+    } else if lower.contains("pending_request_exists") {
+        "pending_request_exists".to_string()
+    } else if lower.contains("control_grant_request_conflict") {
+        "control_grant_request_conflict".to_string()
+    } else if lower.contains("stale_control_grant") {
+        "stale_control_grant".to_string()
+    } else if lower.contains("already_has_control") {
+        "already_has_control".to_string()
+    } else if lower.contains("turn_already_used") {
+        "turn_already_used".to_string()
+    } else if lower.contains("grant_expired") {
+        "grant_expired".to_string()
+    } else if lower.contains("grant_revoked") {
+        "grant_revoked".to_string()
+    } else if lower.contains("command_already_dispatched") {
+        "command_already_dispatched".to_string()
+    } else if lower.contains("command_id_conflict") {
+        "command_id_conflict".to_string()
+    } else if lower.contains("local_driver_confirmation_required") {
+        "local_driver_confirmation_required".to_string()
+    } else if lower.contains("invalid_transition") {
+        "invalid_transition".to_string()
+    } else if lower.contains("host_disconnected") {
+        "host_disconnected".to_string()
     } else if lower.contains("too_large") {
         "too_large".to_string()
     } else if lower.contains("frozen") {
@@ -1441,6 +1611,25 @@ fn parse_proposal_answer(answer: &Json) -> Option<(ChatProposal, u64)> {
     Some((proposal, room_head))
 }
 
+fn parse_control_grant_answer(answer: &Json) -> Option<ChatControlGrant> {
+    let candidate = answer.get("grant").unwrap_or(answer);
+    if candidate.is_null() || !candidate.is_object() {
+        return None;
+    }
+    let grant: ChatControlGrant = serde_json::from_value(candidate.clone()).ok()?;
+    if grant.id.is_empty() {
+        return None;
+    }
+    Some(grant)
+}
+
+fn current_epoch_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
 impl Multiplayer {
     fn bump_epoch(&self) -> u64 {
         let next = self.epoch.get().wrapping_add(1);
@@ -1511,6 +1700,31 @@ impl Multiplayer {
             ("current_room_head_seq", Value::from(self.proposals_room_head_seq.get() as f64)),
             ("state", Value::from(*self.proposals_state.borrow())),
             ("error", opt_str(&self.proposals_error.borrow())),
+        ])
+    }
+
+    fn control_grants_value(&self) -> Value {
+        let active = self.active_chat.borrow();
+        let items: Vec<Value> = self
+            .control_grants
+            .borrow()
+            .iter()
+            .map(control_grant_value)
+            .collect();
+        let active_val = self
+            .control_grants_active
+            .borrow()
+            .as_ref()
+            .map(control_grant_value)
+            .unwrap_or(Value::Nil);
+        Value::record([
+            ("org_id", opt_str(&self.org_id.borrow())),
+            ("chat_id", active.as_deref().map_or(Value::Nil, Value::from)),
+            ("grants", Value::List(items.into())),
+            ("active_grant", active_val),
+            ("supports_control_grants", Value::Bool(self.control_grants_supports.get())),
+            ("state", Value::from(*self.control_grants_state.borrow())),
+            ("error", opt_str(&self.control_grants_error.borrow())),
         ])
     }
 
@@ -1596,29 +1810,43 @@ impl Multiplayer {
         }
     }
 
+    fn publish_control_grants(&self) {
+        let value = self.control_grants_value();
+        for (_, shared) in self.control_grants_shared.borrow().iter() {
+            shared.set(value.clone());
+        }
+    }
+
     fn clear_active_watches(&self) {
         *self.presence_watch.borrow_mut() = None;
         *self.comments_watch.borrow_mut() = None;
         *self.reactions_watch.borrow_mut() = None;
         *self.proposals_watch.borrow_mut() = None;
+        *self.control_grants_watch.borrow_mut() = None;
         *self.watching_chat.borrow_mut() = None;
         self.presence.borrow_mut().clear();
         self.comments.borrow_mut().clear();
         self.reactions.borrow_mut().clear();
         self.proposals.borrow_mut().clear();
         self.proposals_room_head_seq.set(0);
+        self.control_grants.borrow_mut().clear();
+        *self.control_grants_active.borrow_mut() = None;
+        self.control_grants_supports.set(false);
         *self.presence_error.borrow_mut() = None;
         *self.comments_error.borrow_mut() = None;
         *self.reactions_error.borrow_mut() = None;
         *self.proposals_error.borrow_mut() = None;
+        *self.control_grants_error.borrow_mut() = None;
         *self.presence_state.borrow_mut() = "idle";
         *self.comments_state.borrow_mut() = "idle";
         *self.reactions_state.borrow_mut() = "idle";
         *self.proposals_state.borrow_mut() = "idle";
+        *self.control_grants_state.borrow_mut() = "idle";
         self.publish_presence();
         self.publish_comments();
         self.publish_reactions();
         self.publish_proposals();
+        self.publish_control_grants();
     }
 
     fn reset_for_connection(&self) -> u64 {
@@ -1633,6 +1861,7 @@ impl Multiplayer {
         *self.comments_watch.borrow_mut() = None;
         *self.reactions_watch.borrow_mut() = None;
         *self.proposals_watch.borrow_mut() = None;
+        *self.control_grants_watch.borrow_mut() = None;
         *self.watching_chat.borrow_mut() = None;
         self.shares_retries.set(0);
         self.inbox_retries.set(0);
@@ -1655,14 +1884,19 @@ impl Multiplayer {
         self.reactions.borrow_mut().clear();
         self.proposals.borrow_mut().clear();
         self.proposals_room_head_seq.set(0);
+        self.control_grants.borrow_mut().clear();
+        *self.control_grants_active.borrow_mut() = None;
+        self.control_grants_supports.set(false);
         *self.presence_error.borrow_mut() = None;
         *self.comments_error.borrow_mut() = None;
         *self.reactions_error.borrow_mut() = None;
         *self.proposals_error.borrow_mut() = None;
+        *self.control_grants_error.borrow_mut() = None;
         *self.presence_state.borrow_mut() = if self.active_chat.borrow().is_some() { "loading" } else { "idle" };
         *self.comments_state.borrow_mut() = if self.active_chat.borrow().is_some() { "loading" } else { "idle" };
         *self.reactions_state.borrow_mut() = if self.active_chat.borrow().is_some() { "loading" } else { "idle" };
         *self.proposals_state.borrow_mut() = if self.active_chat.borrow().is_some() { "loading" } else { "idle" };
+        *self.control_grants_state.borrow_mut() = if self.active_chat.borrow().is_some() { "loading" } else { "idle" };
         self.publish_shares();
         self.publish_inbox();
         self.publish_visits();
@@ -1670,6 +1904,7 @@ impl Multiplayer {
         self.publish_comments();
         self.publish_reactions();
         self.publish_proposals();
+        self.publish_control_grants();
         crate::chat::refresh_sessions();
         epoch
     }
@@ -1682,6 +1917,7 @@ impl Multiplayer {
         *self.comments_watch.borrow_mut() = None;
         *self.reactions_watch.borrow_mut() = None;
         *self.proposals_watch.borrow_mut() = None;
+        *self.control_grants_watch.borrow_mut() = None;
         *self.watching_chat.borrow_mut() = None;
         if *self.shares_state.borrow() != "ready" {
             self.shares.borrow_mut().clear();
@@ -1716,6 +1952,13 @@ impl Multiplayer {
         }
         *self.proposals_error.borrow_mut() = None;
         *self.proposals_state.borrow_mut() = if self.active_chat.borrow().is_some() { "disconnected" } else { "idle" };
+        if *self.control_grants_state.borrow() != "ready" {
+            self.control_grants.borrow_mut().clear();
+            *self.control_grants_active.borrow_mut() = None;
+            self.control_grants_supports.set(false);
+        }
+        *self.control_grants_error.borrow_mut() = None;
+        *self.control_grants_state.borrow_mut() = if self.active_chat.borrow().is_some() { "disconnected" } else { "idle" };
         self.publish_shares();
         self.publish_inbox();
         self.publish_visits();
@@ -1723,6 +1966,7 @@ impl Multiplayer {
         self.publish_comments();
         self.publish_reactions();
         self.publish_proposals();
+        self.publish_control_grants();
         crate::chat::refresh_sessions();
     }
 
@@ -1734,6 +1978,7 @@ impl Multiplayer {
         *self.comments_watch.borrow_mut() = None;
         *self.reactions_watch.borrow_mut() = None;
         *self.proposals_watch.borrow_mut() = None;
+        *self.control_grants_watch.borrow_mut() = None;
         *self.watching_chat.borrow_mut() = None;
         self.shares_retries.set(0);
         self.inbox_retries.set(0);
@@ -1756,14 +2001,19 @@ impl Multiplayer {
         self.reactions.borrow_mut().clear();
         self.proposals.borrow_mut().clear();
         self.proposals_room_head_seq.set(0);
+        self.control_grants.borrow_mut().clear();
+        *self.control_grants_active.borrow_mut() = None;
+        self.control_grants_supports.set(false);
         *self.presence_error.borrow_mut() = None;
         *self.comments_error.borrow_mut() = None;
         *self.reactions_error.borrow_mut() = None;
         *self.proposals_error.borrow_mut() = None;
+        *self.control_grants_error.borrow_mut() = None;
         *self.presence_state.borrow_mut() = "idle";
         *self.comments_state.borrow_mut() = "idle";
         *self.reactions_state.borrow_mut() = "idle";
         *self.proposals_state.borrow_mut() = "idle";
+        *self.control_grants_state.borrow_mut() = "idle";
         self.publish_shares();
         self.publish_inbox();
         self.publish_visits();
@@ -1771,6 +2021,7 @@ impl Multiplayer {
         self.publish_comments();
         self.publish_reactions();
         self.publish_proposals();
+        self.publish_control_grants();
         crate::chat::refresh_sessions();
     }
 
@@ -2392,6 +2643,121 @@ impl Multiplayer {
         self.publish_proposals();
     }
 
+    fn recompute_active_control_grant(&self, chat_id: &str, hinted: Option<ChatControlGrant>) {
+        let supports = self.control_grants_supports.get();
+        let share = self.shares.borrow().get(chat_id).cloned();
+        if !supports
+            || share
+                .as_ref()
+                .is_some_and(|s| s.frozen || s.role != "viewer" || !s.supports_control_grants)
+        {
+            *self.control_grants_active.borrow_mut() = None;
+            return;
+        }
+        let now_ms = current_epoch_ms();
+        if let Some(hint) = hinted
+            && hint.is_active_at(now_ms)
+        {
+            *self.control_grants_active.borrow_mut() = Some(hint);
+            return;
+        }
+        let current_uid = crate::auth::signed_in().map(|(u, _)| u);
+        let picked = current_uid.and_then(|uid| {
+            self.control_grants
+                .borrow()
+                .iter()
+                .filter(|g| g.requester_user_id == uid && g.is_active_at(now_ms))
+                .max_by_key(|g| g.watermark())
+                .cloned()
+        });
+        *self.control_grants_active.borrow_mut() = picked;
+    }
+
+    fn upsert_control_grant(&self, grant: ChatControlGrant) {
+        if grant.id.is_empty()
+            || (!grant.chat_id.is_empty()
+                && self.active_chat.borrow().as_deref() != Some(grant.chat_id.as_str()))
+        {
+            return;
+        }
+        let chat_id = self.active_chat.borrow().clone().unwrap_or_else(|| grant.chat_id.clone());
+        let mut grants = self.control_grants.borrow_mut();
+        let existing = grants.iter().find(|g| g.id == grant.id);
+        let Some(merged) = merge_chat_control_grant(existing, grant) else {
+            return;
+        };
+        if let Some(slot) = grants.iter_mut().find(|g| g.id == merged.id) {
+            *slot = merged;
+        } else {
+            grants.push(merged);
+        }
+        grants.sort_by(|a, b| a.seq.cmp(&b.seq).then_with(|| a.id.cmp(&b.id)));
+        drop(grants);
+        self.recompute_active_control_grant(&chat_id, None);
+        self.publish_control_grants();
+    }
+
+    fn apply_control_grants_list(
+        &self,
+        chat_id: &str,
+        list: Vec<ChatControlGrant>,
+        active_grant: Option<ChatControlGrant>,
+        supports_control_grants: bool,
+    ) {
+        if self.active_chat.borrow().as_deref() != Some(chat_id) {
+            return;
+        }
+        let mut merged_map: HashMap<String, ChatControlGrant> = {
+            let existing = self.control_grants.borrow();
+            let mut map = HashMap::with_capacity(existing.len().max(list.len()));
+            for grant in existing.iter() {
+                if !grant.id.is_empty() && (grant.chat_id.is_empty() || grant.chat_id == chat_id) {
+                    map.insert(grant.id.clone(), grant.clone());
+                }
+            }
+            map
+        };
+        for grant in list {
+            if grant.id.is_empty() || (!grant.chat_id.is_empty() && grant.chat_id != chat_id) {
+                continue;
+            }
+            let id = grant.id.clone();
+            if let Some(merged) = merge_chat_control_grant(merged_map.get(&id), grant) {
+                merged_map.insert(id, merged);
+            }
+        }
+        let mut merged: Vec<ChatControlGrant> = merged_map.into_values().collect();
+        merged.sort_by(|a, b| a.seq.cmp(&b.seq).then_with(|| a.id.cmp(&b.id)));
+        *self.control_grants.borrow_mut() = merged;
+        self.control_grants_supports.set(supports_control_grants);
+        *self.control_grants_error.borrow_mut() = None;
+        *self.control_grants_state.borrow_mut() = "ready";
+        self.active_retries.set(0);
+        self.recompute_active_control_grant(chat_id, active_grant);
+        self.publish_control_grants();
+    }
+
+    fn active_control_grant_scope(&self, chat_id: &str) -> Option<String> {
+        if self.active_chat.borrow().as_deref() != Some(chat_id) {
+            return None;
+        }
+        if *self.control_grants_state.borrow() != "ready" || !self.control_grants_supports.get() {
+            return None;
+        }
+        let share = self.shares.borrow().get(chat_id).cloned()?;
+        if share.frozen || share.role != "viewer" || !share.supports_control_grants {
+            return None;
+        }
+        let now_ms = current_epoch_ms();
+        let active = self.control_grants_active.borrow();
+        let grant = active.as_ref()?;
+        if grant.chat_id == chat_id && grant.is_active_at(now_ms) {
+            Some(grant.scope.clone())
+        } else {
+            None
+        }
+    }
+
     fn handle_shares_frame(&self, item: &Json, active_org: Option<&str>) {
         if matches!(
             item.get("type").and_then(Json::as_str),
@@ -2668,6 +3034,76 @@ impl Multiplayer {
         }
     }
 
+    fn handle_control_grants_frame(&self, chat_id: &str, item: &Json, active_org: Option<&str>) {
+        if self.active_chat.borrow().as_deref() != Some(chat_id) {
+            return;
+        }
+        let Some(env) = parse_envelope(item, &["grants", "items"]) else {
+            return;
+        };
+        if env.chat_id.is_some_and(|id| id != chat_id) {
+            return;
+        }
+        if self.resolve_and_check_org(active_org, env.org_id).is_none() {
+            return;
+        }
+        let supports = item
+            .get("supportsControlGrants")
+            .or_else(|| item.get("supports_control_grants"))
+            .and_then(Json::as_bool)
+            .unwrap_or_else(|| {
+                self.shares
+                    .borrow()
+                    .get(chat_id)
+                    .is_some_and(|s| s.supports_control_grants)
+            });
+        let active_grant: Option<ChatControlGrant> = item
+            .get("activeGrant")
+            .or_else(|| item.get("active_grant"))
+            .filter(|v| v.is_object())
+            .and_then(|v| serde_json::from_value::<ChatControlGrant>(v.clone()).ok())
+            .filter(|g| !g.id.is_empty());
+        match env.state {
+            "ready" => {
+                if let Some(arr) = env.items {
+                    let parsed: Vec<ChatControlGrant> = arr
+                        .iter()
+                        .filter_map(|v| serde_json::from_value::<ChatControlGrant>(v.clone()).ok())
+                        .filter(|g| !g.id.is_empty() && (g.chat_id.is_empty() || g.chat_id == chat_id))
+                        .collect();
+                    self.apply_control_grants_list(chat_id, parsed, active_grant, supports);
+                } else {
+                    self.control_grants_supports.set(supports);
+                    *self.control_grants_error.borrow_mut() = None;
+                    *self.control_grants_state.borrow_mut() = "ready";
+                    self.active_retries.set(0);
+                    self.recompute_active_control_grant(chat_id, active_grant);
+                    self.publish_control_grants();
+                }
+            }
+            "loading" => {
+                *self.control_grants_error.borrow_mut() = None;
+                *self.control_grants_state.borrow_mut() = "loading";
+                self.publish_control_grants();
+            }
+            "disconnected" => {
+                *self.control_grants_error.borrow_mut() = env.error.map(str::to_string);
+                *self.control_grants_state.borrow_mut() = "disconnected";
+                self.publish_control_grants();
+            }
+            other => {
+                if other == "idle" {
+                    self.control_grants.borrow_mut().clear();
+                    *self.control_grants_active.borrow_mut() = None;
+                    self.control_grants_supports.set(false);
+                }
+                *self.control_grants_error.borrow_mut() = env.error.map(str::to_string);
+                *self.control_grants_state.borrow_mut() = other;
+                self.publish_control_grants();
+            }
+        }
+    }
+
     fn check_scope(
         &self,
         req_epoch: u64,
@@ -2777,6 +3213,36 @@ impl Multiplayer {
             ]))
         } else {
             Ok(Value::record([("ok", Value::Bool(true)), ("proposal", Value::Nil)]))
+        }
+    }
+
+    fn apply_control_grant_answer(
+        &self,
+        answer: &Json,
+        req_epoch: u64,
+        req_org: &Option<String>,
+        current_org: Option<&str>,
+    ) -> Result<Value, String> {
+        self.check_scope(req_epoch, req_org, current_org, None)?;
+        let changed = answer
+            .get("changed")
+            .and_then(Json::as_bool)
+            .unwrap_or(true);
+        let idempotent = answer
+            .get("idempotent")
+            .and_then(Json::as_bool)
+            .unwrap_or(false);
+        if let Some(grant) = parse_control_grant_answer(answer) {
+            let value = control_grant_value(&grant);
+            self.upsert_control_grant(grant);
+            Ok(Value::record([
+                ("ok", Value::Bool(true)),
+                ("grant", value),
+                ("changed", Value::Bool(changed)),
+                ("idempotent", Value::Bool(idempotent)),
+            ]))
+        } else {
+            Ok(Value::record([("ok", Value::Bool(true)), ("grant", Value::Nil)]))
         }
     }
 
@@ -2915,14 +3381,17 @@ impl Multiplayer {
         *self.comments_error.borrow_mut() = None;
         *self.reactions_error.borrow_mut() = None;
         *self.proposals_error.borrow_mut() = None;
+        *self.control_grants_error.borrow_mut() = None;
         *self.presence_state.borrow_mut() = "loading";
         *self.comments_state.borrow_mut() = "loading";
         *self.reactions_state.borrow_mut() = "loading";
         *self.proposals_state.borrow_mut() = "loading";
+        *self.control_grants_state.borrow_mut() = "loading";
         self.publish_presence();
         self.publish_comments();
         self.publish_reactions();
         self.publish_proposals();
+        self.publish_control_grants();
 
         let chat = chat_id.to_string();
         let weak_p = Rc::downgrade(self);
@@ -3070,10 +3539,55 @@ impl Multiplayer {
             },
         );
 
+        let weak_cg = Rc::downgrade(self);
+        let ended_cg = weak_cg.clone();
+        let chat_cg = chat.clone();
+        let chat_cge = chat.clone();
+        let control_grants_watch = rpc.watch_ending(
+            "WatchChatControlGrants",
+            json!({ "chatId": chat_id }),
+            move |item| {
+                let Some(me) = weak_cg.upgrade() else { return };
+                if me.epoch.get() != epoch {
+                    return;
+                }
+                me.handle_control_grants_frame(
+                    &chat_cg,
+                    &item,
+                    engine::get().active_org().as_deref(),
+                );
+            },
+            move |why| {
+                let Some(me) = ended_cg.upgrade() else { return };
+                if me.epoch.get() != epoch
+                    || me.active_chat.borrow().as_deref() != Some(chat_cge.as_str())
+                {
+                    return;
+                }
+                *me.control_grants_watch.borrow_mut() = None;
+                if setup_incomplete(&why) && me.active_retries.get() < MAX_SETUP_RETRIES {
+                    me.schedule_active_retry(&chat_cge, epoch);
+                    return;
+                }
+                let next_state = end_state(&why);
+                if next_state == "idle" {
+                    me.control_grants.borrow_mut().clear();
+                    *me.control_grants_active.borrow_mut() = None;
+                    me.control_grants_supports.set(false);
+                }
+                *me.control_grants_error.borrow_mut() = matches!(next_state, "failed" | "disconnected")
+                    .then(|| why.clone())
+                    .filter(|s| !s.is_empty());
+                *me.control_grants_state.borrow_mut() = next_state;
+                me.publish_control_grants();
+            },
+        );
+
         *self.presence_watch.borrow_mut() = Some(presence_watch);
         *self.comments_watch.borrow_mut() = Some(comments_watch);
         *self.reactions_watch.borrow_mut() = Some(reactions_watch);
         *self.proposals_watch.borrow_mut() = Some(proposals_watch);
+        *self.control_grants_watch.borrow_mut() = Some(control_grants_watch);
     }
 
     fn retry_shares(self: &Rc<Self>) {
@@ -3100,12 +3614,14 @@ impl Multiplayer {
         *self.comments_watch.borrow_mut() = None;
         *self.reactions_watch.borrow_mut() = None;
         *self.proposals_watch.borrow_mut() = None;
+        *self.control_grants_watch.borrow_mut() = None;
         *self.watching_chat.borrow_mut() = None;
         self.active_retries.set(0);
         *self.presence_error.borrow_mut() = None;
         *self.comments_error.borrow_mut() = None;
         *self.reactions_error.borrow_mut() = None;
         *self.proposals_error.borrow_mut() = None;
+        *self.control_grants_error.borrow_mut() = None;
         let active = self.active_chat.borrow().clone();
         if let Some(chat_id) = active {
             if let Some(rpc) = engine::get().current().filter(|r| !r.is_closed()) {
@@ -3120,20 +3636,24 @@ impl Multiplayer {
                 *self.comments_state.borrow_mut() = state;
                 *self.reactions_state.borrow_mut() = state;
                 *self.proposals_state.borrow_mut() = state;
+                *self.control_grants_state.borrow_mut() = state;
                 self.publish_presence();
                 self.publish_comments();
                 self.publish_reactions();
                 self.publish_proposals();
+                self.publish_control_grants();
             }
         } else {
             *self.presence_state.borrow_mut() = "idle";
             *self.comments_state.borrow_mut() = "idle";
             *self.reactions_state.borrow_mut() = "idle";
             *self.proposals_state.borrow_mut() = "idle";
+            *self.control_grants_state.borrow_mut() = "idle";
             self.publish_presence();
             self.publish_comments();
             self.publish_reactions();
             self.publish_proposals();
+            self.publish_control_grants();
         }
     }
 
@@ -3152,6 +3672,7 @@ impl Multiplayer {
                 && me.comments_watch.borrow().is_some()
                 && me.reactions_watch.borrow().is_some()
                 && me.proposals_watch.borrow().is_some()
+                && me.control_grants_watch.borrow().is_some()
             {
                 return;
             }
@@ -3169,6 +3690,7 @@ impl Multiplayer {
                     && self.comments_watch.borrow().is_none()
                     && self.reactions_watch.borrow().is_none()
                     && self.proposals_watch.borrow().is_none()
+                    && self.control_grants_watch.borrow().is_none()
                 {
                     if let Some(rpc) = engine::get().current() {
                         self.watch_active(&rpc, id, self.epoch.get());
@@ -3190,6 +3712,14 @@ impl Multiplayer {
 
 pub(crate) fn share_for(chat_id: &str) -> Option<ShareSummary> {
     MULTIPLAYER.with(|m| m.shares.borrow().get(chat_id).cloned())
+}
+
+pub(crate) fn active_control_grant_scope(chat_id: &str) -> Option<String> {
+    MULTIPLAYER.with(|m| m.active_control_grant_scope(chat_id))
+}
+
+pub(crate) fn has_active_control_grant(chat_id: &str) -> bool {
+    active_control_grant_scope(chat_id).is_some()
 }
 
 pub(crate) fn on_chat_open(chat_id: Option<&str>) {
@@ -3344,6 +3874,7 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     let comments_shared = host.shared("multiplayer.comments", mp.comments_value());
     let reactions_shared = host.shared("multiplayer.reactions", mp.reactions_value());
     let proposals_shared = host.shared("multiplayer.proposals", mp.proposals_value());
+    let control_grants_shared = host.shared("multiplayer.control_grants", mp.control_grants_value());
     mp.shares_shared.borrow_mut().push((window_id, shares_shared));
     mp.inbox_shared.borrow_mut().push((window_id, inbox_shared));
     mp.visits_shared.borrow_mut().push((window_id, visits_shared));
@@ -3351,6 +3882,7 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     mp.comments_shared.borrow_mut().push((window_id, comments_shared));
     mp.reactions_shared.borrow_mut().push((window_id, reactions_shared));
     mp.proposals_shared.borrow_mut().push((window_id, proposals_shared));
+    mp.control_grants_shared.borrow_mut().push((window_id, control_grants_shared));
 
     let cleanup = mp.clone();
     cx.on_closed(move || {
@@ -3361,6 +3893,7 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         cleanup.comments_shared.borrow_mut().retain(|(id, _)| *id != window_id);
         cleanup.reactions_shared.borrow_mut().retain(|(id, _)| *id != window_id);
         cleanup.proposals_shared.borrow_mut().retain(|(id, _)| *id != window_id);
+        cleanup.control_grants_shared.borrow_mut().retain(|(id, _)| *id != window_id);
     });
 
     if !mp.installed.replace(true) {
@@ -3896,6 +4429,135 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     });
 
     let m = mp.clone();
+    host.async_action("multiplayer.list_control_grants", move |args| {
+        let m = m.clone();
+        let chat_id = str_field(&args, "chat_id", "chatId");
+        let after_seq = num_field(&args, "after_seq", "afterSeq").map(|n| n.max(0.0) as u64);
+        let req_epoch = m.epoch.get();
+        let req_org = engine::get().active_org();
+        async move {
+            let Some(chat_id) = chat_id else {
+                return Err("invalid".to_string());
+            };
+            let mut params = json!({ "chatId": chat_id });
+            if let Some(after) = after_seq {
+                params["afterSeq"] = json!(after);
+            }
+            let answer = engine::get().call("ListChatControlGrants", params).await;
+            let current_org = engine::get().active_org();
+            m.check_scope(req_epoch, &req_org, current_org.as_deref(), None)?;
+            let answer = answer.map_err(|e| map_rpc_error(&e))?;
+            let supports = answer
+                .get("supportsControlGrants")
+                .or_else(|| answer.get("supports_control_grants"))
+                .and_then(Json::as_bool)
+                .unwrap_or(false);
+            let active_grant = answer
+                .get("activeGrant")
+                .or_else(|| answer.get("active_grant"))
+                .filter(|v| v.is_object())
+                .and_then(|v| serde_json::from_value::<ChatControlGrant>(v.clone()).ok())
+                .filter(|g| !g.id.is_empty());
+            let parsed: Vec<ChatControlGrant> = answer
+                .get("grants")
+                .and_then(Json::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|v| serde_json::from_value::<ChatControlGrant>(v.clone()).ok())
+                .filter(|g| !g.id.is_empty())
+                .collect();
+            let list_val: Vec<Value> = parsed.iter().map(control_grant_value).collect();
+            let active_val = active_grant
+                .as_ref()
+                .map(control_grant_value)
+                .unwrap_or(Value::Nil);
+            if m.active_chat.borrow().as_deref() == Some(chat_id.as_str()) {
+                m.apply_control_grants_list(&chat_id, parsed, active_grant, supports);
+            }
+            Ok(Value::record([
+                ("ok", Value::Bool(true)),
+                ("grants", Value::List(list_val.into())),
+                ("active_grant", active_val),
+                ("supports_control_grants", Value::Bool(supports)),
+            ]))
+        }
+    });
+
+    let m = mp.clone();
+    host.async_action("multiplayer.request_control", move |args| {
+        let m = m.clone();
+        let allowed = crate::plugins::preview::refuse("multiplayer.request_control");
+        let chat_id = str_field(&args, "chat_id", "chatId");
+        let scope = str_field(&args, "scope", "scope");
+        let reason = str_field(&args, "reason", "reason");
+        let client_request_id = str_field(&args, "client_request_id", "clientRequestId");
+        let req_epoch = m.epoch.get();
+        let req_org = engine::get().active_org();
+        async move {
+            allowed?;
+            let (Some(chat_id), Some(scope)) = (chat_id, scope) else {
+                return Err("invalid".to_string());
+            };
+            let mut params = json!({
+                "chatId": chat_id,
+                "scope": scope,
+            });
+            if let Some(reason) = reason {
+                params["reason"] = Json::String(reason);
+            }
+            if let Some(req_id) = client_request_id {
+                params["clientRequestId"] = Json::String(req_id);
+            }
+            let answer = engine::get().call("RequestChatControl", params).await;
+            let current_org = engine::get().active_org();
+            m.check_scope(req_epoch, &req_org, current_org.as_deref(), None)?;
+            let answer = answer.map_err(|e| map_rpc_error(&e))?;
+            m.apply_control_grant_answer(&answer, req_epoch, &req_org, current_org.as_deref())
+        }
+    });
+
+    let m = mp.clone();
+    host.async_action("multiplayer.update_control_grant", move |args| {
+        let m = m.clone();
+        let allowed = crate::plugins::preview::refuse("multiplayer.update_control_grant");
+        let chat_id = str_field(&args, "chat_id", "chatId");
+        let grant_id = str_field(&args, "grant_id", "grantId");
+        let action = str_field(&args, "action", "action");
+        let expected_rev_seq =
+            num_field(&args, "expected_rev_seq", "expectedRevSeq").map(|n| n.max(0.0) as u64);
+        let decision_note = str_field(&args, "decision_note", "decisionNote");
+        let confirm_local_driver =
+            bool_field(&args, "confirm_local_driver", "confirmLocalDriver");
+        let req_epoch = m.epoch.get();
+        let req_org = engine::get().active_org();
+        async move {
+            allowed?;
+            let (Some(chat_id), Some(grant_id), Some(action)) = (chat_id, grant_id, action) else {
+                return Err("invalid".to_string());
+            };
+            let mut params = json!({
+                "chatId": chat_id,
+                "grantId": grant_id,
+                "action": action,
+            });
+            if let Some(rev) = expected_rev_seq {
+                params["expectedRevSeq"] = json!(rev);
+            }
+            if let Some(note) = decision_note {
+                params["decisionNote"] = Json::String(note);
+            }
+            if let Some(confirm) = confirm_local_driver {
+                params["confirmLocalDriver"] = Json::Bool(confirm);
+            }
+            let answer = engine::get().call("UpdateChatControlGrant", params).await;
+            let current_org = engine::get().active_org();
+            m.check_scope(req_epoch, &req_org, current_org.as_deref(), None)?;
+            let answer = answer.map_err(|e| map_rpc_error(&e))?;
+            m.apply_control_grant_answer(&answer, req_epoch, &req_org, current_org.as_deref())
+        }
+    });
+
+    let m = mp.clone();
     host.async_action("multiplayer.edit_comment", move |args| {
         let m = m.clone();
         let allowed = crate::plugins::preview::refuse("multiplayer.edit_comment");
@@ -4325,6 +4987,7 @@ mod tests {
             updated_at: Json::Null,
             role: "owner".into(),
             members: Vec::new(),
+            supports_control_grants: true,
         };
         let args = Value::record([
             ("chat_id", Value::from("c_local_1")),
@@ -5548,5 +6211,147 @@ return ui.row {{
         // Explicit false encodes JSON null for clearing viewport / pointer over SetChatPresence.
         assert_eq!(viewport_to_json(&Value::Bool(false)), Some(Json::Null));
         assert_eq!(pointer_to_json(&Value::Bool(false)), Some(Json::Null));
+    }
+
+    #[test]
+    fn control_grants_bridge_enforces_monotonic_merge_clock_expiry_and_error_mapping() {
+        let mp = Rc::new(Multiplayer::default());
+        mp.reset_for_connection_with_org(Some("org_1".into()));
+        *mp.active_chat.borrow_mut() = Some("c_ctrl".into());
+
+        // Legacy share without supportsControlGrants defaults false (fail-closed).
+        let legacy: ShareSummary = serde_json::from_value(json!({
+            "chatId": "c_ctrl",
+            "orgId": "org_1",
+            "ownerUserId": "u_owner",
+            "hostKind": "local",
+            "role": "viewer"
+        }))
+        .unwrap();
+        assert!(!legacy.supports_control_grants);
+        assert_eq!(
+            share_value(&legacy).field("supports_control_grants"),
+            Some(&Value::Bool(false))
+        );
+        mp.upsert_share(legacy);
+
+        let now = current_epoch_ms();
+        let active_frame = json!({
+            "state": "ready",
+            "orgId": "org_1",
+            "chatId": "c_ctrl",
+            "supportsControlGrants": true,
+            "activeGrant": {
+                "seq": 1,
+                "revSeq": 2,
+                "id": "cg_1",
+                "chatId": "c_ctrl",
+                "requesterUserId": "u_viewer",
+                "scope": "one_turn",
+                "status": "approved",
+                "maxTurns": 1,
+                "usedTurns": 0
+            },
+            "grants": [{
+                "seq": 1,
+                "revSeq": 2,
+                "id": "cg_1",
+                "chatId": "c_ctrl",
+                "requesterUserId": "u_viewer",
+                "scope": "one_turn",
+                "status": "approved",
+                "maxTurns": 1,
+                "usedTurns": 0
+            }]
+        });
+        // Even with frame activeGrant, legacy share with supportsControlGrants=false stays fail-closed.
+        mp.handle_control_grants_frame("c_ctrl", &active_frame, Some("org_1"));
+        assert_eq!(mp.active_control_grant_scope("c_ctrl"), None);
+
+        // Upgrade share to supportsControlGrants=true -> active scope opens.
+        let supported: ShareSummary = serde_json::from_value(json!({
+            "chatId": "c_ctrl",
+            "orgId": "org_1",
+            "ownerUserId": "u_owner",
+            "hostKind": "local",
+            "role": "viewer",
+            "aclVersion": 2,
+            "supportsControlGrants": true
+        }))
+        .unwrap();
+        mp.upsert_share(supported);
+        mp.handle_control_grants_frame("c_ctrl", &active_frame, Some("org_1"));
+        assert_eq!(
+            mp.active_control_grant_scope("c_ctrl").as_deref(),
+            Some("one_turn")
+        );
+
+        // Terminal revoke wins and stale approved frame at lower revSeq cannot roll it back.
+        mp.upsert_control_grant(
+            serde_json::from_value(json!({
+                "seq": 1,
+                "revSeq": 3,
+                "id": "cg_1",
+                "chatId": "c_ctrl",
+                "requesterUserId": "u_viewer",
+                "scope": "one_turn",
+                "status": "revoked",
+                "revokedByUserId": "u_owner"
+            }))
+            .unwrap(),
+        );
+        assert_eq!(mp.active_control_grant_scope("c_ctrl"), None);
+        mp.upsert_control_grant(
+            serde_json::from_value(json!({
+                "seq": 1,
+                "revSeq": 2,
+                "id": "cg_1",
+                "chatId": "c_ctrl",
+                "requesterUserId": "u_viewer",
+                "scope": "one_turn",
+                "status": "approved"
+            }))
+            .unwrap(),
+        );
+        assert_eq!(mp.control_grants.borrow()[0].status, "revoked");
+
+        // Clock-expired 15m grant is never active even before server sweeps.
+        let expired_15m = json!({
+            "state": "ready",
+            "orgId": "org_1",
+            "chatId": "c_ctrl",
+            "supportsControlGrants": true,
+            "activeGrant": {
+                "seq": 2,
+                "revSeq": 4,
+                "id": "cg_2",
+                "chatId": "c_ctrl",
+                "requesterUserId": "u_viewer",
+                "scope": "fifteen_minutes",
+                "status": "approved",
+                "expiresAt": now - 1_000
+            },
+            "grants": []
+        });
+        mp.handle_control_grants_frame("c_ctrl", &expired_15m, Some("org_1"));
+        assert_eq!(mp.active_control_grant_scope("c_ctrl"), None);
+
+        // Error mapping preserves all control grant error codes.
+        for code in [
+            "incompatible_host",
+            "pending_request_exists",
+            "control_grant_request_conflict",
+            "stale_control_grant",
+            "already_has_control",
+            "turn_already_used",
+            "grant_expired",
+            "grant_revoked",
+            "command_already_dispatched",
+            "command_id_conflict",
+            "local_driver_confirmation_required",
+            "invalid_transition",
+        ] {
+            assert_eq!(map_rpc_error(&format!("RPC failed: {code}")), code);
+        }
     }
 }

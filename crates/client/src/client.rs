@@ -2585,6 +2585,7 @@ mod tests {
             updated_at: 99,
             role: zeron_proto::ShareRole::Driver,
             members: Vec::new(),
+            supports_control_grants: true,
         };
         let encoded = serde_json::to_value(&current_share).unwrap();
         let old_share: OldClientShare = serde_json::from_value(encoded).unwrap();
@@ -2784,6 +2785,7 @@ mod tests {
             updated_at: 200,
             role: zeron_proto::ShareRole::Viewer,
             members: Vec::new(),
+            supports_control_grants: false,
         }
     }
 

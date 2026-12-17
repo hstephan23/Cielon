@@ -239,6 +239,7 @@ mod tests {
                 updated_at: 400,
                 role: ShareRole::Owner,
                 members: Vec::new(),
+                supports_control_grants: false,
             };
             let s_direct_driver = ShareSummary {
                 chat_id: "chat-driver-2".into(),
@@ -266,6 +267,7 @@ mod tests {
                     invited_by: "u-alice".into(),
                     created_at: 100,
                 }],
+                supports_control_grants: false,
             };
             let s_org_viewer = ShareSummary {
                 chat_id: "chat-org-3".into(),
@@ -288,6 +290,7 @@ mod tests {
                 updated_at: 200,
                 role: ShareRole::Viewer,
                 members: Vec::new(),
+                supports_control_grants: false,
             };
             let s_frozen_org_driver = ShareSummary {
                 chat_id: "chat-frozen-4".into(),
@@ -310,6 +313,7 @@ mod tests {
                 updated_at: 100,
                 role: ShareRole::Driver,
                 members: Vec::new(),
+                supports_control_grants: false,
             };
 
             Self {

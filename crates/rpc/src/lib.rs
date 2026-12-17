@@ -347,6 +347,10 @@ pub mod methods {
     pub const LIST_CHAT_PROPOSALS: &str = "ListChatProposals";
     pub const CREATE_CHAT_PROPOSAL: &str = "CreateChatProposal";
     pub const UPDATE_CHAT_PROPOSAL: &str = "UpdateChatProposal";
+    pub const WATCH_CHAT_CONTROL_GRANTS: &str = "WatchChatControlGrants";
+    pub const LIST_CHAT_CONTROL_GRANTS: &str = "ListChatControlGrants";
+    pub const REQUEST_CHAT_CONTROL: &str = "RequestChatControl";
+    pub const UPDATE_CHAT_CONTROL_GRANT: &str = "UpdateChatControlGrant";
     pub const WATCH_ORG_INBOX: &str = "WatchOrgInbox";
     pub const LIST_ORG_NOTIFICATIONS: &str = "ListOrgNotifications";
     pub const MARK_ORG_NOTIFICATION_READ: &str = "MarkOrgNotificationRead";
@@ -1253,6 +1257,10 @@ mod tests {
             methods::LIST_CHAT_PROPOSALS,
             methods::CREATE_CHAT_PROPOSAL,
             methods::UPDATE_CHAT_PROPOSAL,
+            methods::WATCH_CHAT_CONTROL_GRANTS,
+            methods::LIST_CHAT_CONTROL_GRANTS,
+            methods::REQUEST_CHAT_CONTROL,
+            methods::UPDATE_CHAT_CONTROL_GRANT,
             methods::UPDATE_CHAT_SHARE,
             methods::DELETE_CHAT_SHARE,
             methods::ADD_CHAT_SHARE_MEMBER,

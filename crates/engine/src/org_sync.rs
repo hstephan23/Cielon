@@ -104,6 +104,8 @@ struct OrgSyncInner {
     comment_updates: broadcast::Sender<(String, zeron_proto::SessionComment)>,
     reaction_updates: broadcast::Sender<(String, zeron_proto::MessageReaction)>,
     proposal_updates: broadcast::Sender<(String, zeron_proto::SessionProposal, u64)>,
+    control_grant_updates: broadcast::Sender<(String, zeron_proto::ControlGrant)>,
+    control_grants_cache: Mutex<HashMap<String, HashMap<String, zeron_proto::ControlGrant>>>,
     children: Mutex<HashMap<String, String>>,
     member_names: Mutex<HashMap<String, String>>,
     members_fetched_at_ms: Mutex<Option<i64>>,
@@ -178,6 +180,7 @@ impl OrgSync {
         let (comment_updates, _) = broadcast::channel(128);
         let (reaction_updates, _) = broadcast::channel(128);
         let (proposal_updates, _) = broadcast::channel(128);
+        let (control_grant_updates, _) = broadcast::channel(128);
         Self {
             inner: Arc::new(OrgSyncInner {
                 scope,
@@ -205,6 +208,8 @@ impl OrgSync {
                 comment_updates,
                 reaction_updates,
                 proposal_updates,
+                control_grant_updates,
+                control_grants_cache: Mutex::new(HashMap::new()),
                 children: Mutex::new(HashMap::new()),
                 member_names: Mutex::new(HashMap::new()),
                 members_fetched_at_ms: Mutex::new(None),
@@ -959,6 +964,55 @@ impl OrgSync {
         self.inner.proposal_updates.subscribe()
     }
 
+    pub fn subscribe_control_grant_updates(
+        &self,
+    ) -> broadcast::Receiver<(String, zeron_proto::ControlGrant)> {
+        self.inner.control_grant_updates.subscribe()
+    }
+
+    pub fn record_control_grant_update(&self, chat_id: &str, grant: zeron_proto::ControlGrant) {
+        let mut cache = lock(&self.inner.control_grants_cache);
+        let by_id = cache.entry(chat_id.to_string()).or_default();
+        if let Some(merged) = zeron_proto::merge_control_grant(by_id.get(&grant.id), grant) {
+            by_id.insert(merged.id.clone(), merged.clone());
+            drop(cache);
+            let _ = self
+                .inner
+                .control_grant_updates
+                .send((chat_id.to_string(), merged));
+        }
+    }
+
+    pub fn has_active_control_grant_for_user(&self, chat_id: &str, user_id: &str) -> bool {
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0);
+        let cache = lock(&self.inner.control_grants_cache);
+        cache.get(chat_id).is_some_and(|by_id| {
+            by_id
+                .values()
+                .any(|g| g.requester_user_id == user_id && g.is_active_at(now_ms))
+        })
+    }
+
+    pub fn has_active_control_grant_for_current_user(&self, chat_id: &str) -> bool {
+        let Some(uid) = self.current_user_id() else {
+            return false;
+        };
+        self.has_active_control_grant_for_user(chat_id, &uid)
+    }
+
+    pub fn cached_control_grants(&self, chat_id: &str) -> Vec<zeron_proto::ControlGrant> {
+        let cache = lock(&self.inner.control_grants_cache);
+        let mut out: Vec<_> = cache
+            .get(chat_id)
+            .map(|m| m.values().cloned().collect())
+            .unwrap_or_default();
+        out.sort_by(|a, b| a.seq.cmp(&b.seq).then_with(|| a.id.cmp(&b.id)));
+        out
+    }
+
     pub fn seed_shares_for_test(&self, shares: Vec<ShareSummary>) {
         {
             let _guard = lock(&self.inner.feed_lock);
@@ -1139,11 +1193,16 @@ impl OrgSync {
     pub async fn update_share(
         &self,
         chat_id: &str,
-        body: serde_json::Value,
+        mut body: serde_json::Value,
     ) -> Result<ShareSummary, EngineError> {
         #[derive(serde::Deserialize)]
         struct Resp {
             share: ShareSummary,
+        }
+        if let Some(obj) = body.as_object_mut()
+            && !obj.contains_key("supportsControlGrants")
+        {
+            obj.insert("supportsControlGrants".to_string(), serde_json::Value::Bool(true));
         }
         let org_id = self.require_org_id()?;
         let path = format!("/org/{org_id}/shares/{chat_id}");
@@ -2075,6 +2134,231 @@ impl OrgSync {
         Ok((proposal, changed, idempotent, current_room_head_seq))
     }
 
+    pub async fn fetch_control_grants(
+        &self,
+        chat_id: &str,
+        after_seq: u64,
+    ) -> Result<
+        (
+            u64,
+            Option<zeron_proto::ControlGrant>,
+            bool,
+            Vec<zeron_proto::ControlGrant>,
+        ),
+        EngineError,
+    > {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Resp {
+            #[serde(default)]
+            grants: Vec<zeron_proto::ControlGrant>,
+            #[serde(default)]
+            head_seq: u64,
+            #[serde(default)]
+            active_grant: Option<zeron_proto::ControlGrant>,
+            #[serde(default)]
+            supports_control_grants: bool,
+        }
+        let expected_org = self.active_org_id();
+        let expected_user = self.current_user_id();
+        let path = format!("/chat2/{chat_id}/control-grants?afterSeq={after_seq}");
+        let res = self.http_send(reqwest::Method::GET, &path, None).await?;
+        if !res.status().is_success() {
+            return Err(http_status_to_engine_error(res).await);
+        }
+        let resp: Resp = res.json().await.map_err(|e| {
+            EngineError::Other(format!(
+                "malformed control grants response: {}",
+                describe_http_error(e)
+            ))
+        })?;
+        if self.active_org_id() == expected_org && self.current_user_id() == expected_user {
+            for grant in &resp.grants {
+                self.record_control_grant_update(chat_id, grant.clone());
+            }
+        }
+        Ok((
+            resp.head_seq,
+            resp.active_grant,
+            resp.supports_control_grants,
+            resp.grants,
+        ))
+    }
+
+    pub async fn request_chat_control(
+        &self,
+        chat_id: &str,
+        body: serde_json::Value,
+    ) -> Result<(zeron_proto::ControlGrant, bool), EngineError> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Resp {
+            grant: zeron_proto::ControlGrant,
+            #[serde(default)]
+            idempotent: bool,
+        }
+        let expected_org = self.active_org_id();
+        let expected_user = self.current_user_id();
+        let path = format!("/chat2/{chat_id}/control-grants");
+        let res = self
+            .http_send(reqwest::Method::POST, &path, Some(body))
+            .await?;
+        if !res.status().is_success() {
+            let status = res.status();
+            let text = res.text().await.unwrap_or_default();
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&text) {
+                if self.active_org_id() == expected_org
+                    && self.current_user_id() == expected_user
+                    && let Some(g_val) = val.get("grant")
+                    && let Ok(grant) =
+                        serde_json::from_value::<zeron_proto::ControlGrant>(g_val.clone())
+                {
+                    self.record_control_grant_update(chat_id, grant);
+                }
+                let parsed_err = val
+                    .get("error")
+                    .or_else(|| val.get("message"))
+                    .and_then(|m| m.as_str())
+                    .map(ToOwned::to_owned);
+                if status == reqwest::StatusCode::FORBIDDEN {
+                    return Err(EngineError::PermissionDenied(
+                        parsed_err.unwrap_or_else(|| "forbidden".to_string()),
+                    ));
+                }
+                if let Some(err) = parsed_err {
+                    return Err(EngineError::Other(err));
+                }
+            }
+            if status == reqwest::StatusCode::FORBIDDEN {
+                return Err(EngineError::PermissionDenied("forbidden".to_string()));
+            }
+            let detail = if text.trim().is_empty() {
+                format!("HTTP {}", status.as_u16())
+            } else {
+                text
+            };
+            return Err(EngineError::Other(detail));
+        }
+        let resp: Resp = res.json().await.map_err(|e| {
+            EngineError::Other(format!(
+                "malformed control grant response: {}",
+                describe_http_error(e)
+            ))
+        })?;
+        if self.active_org_id() == expected_org && self.current_user_id() == expected_user {
+            self.record_control_grant_update(chat_id, resp.grant.clone());
+        }
+        Ok((resp.grant, resp.idempotent))
+    }
+
+    pub async fn update_chat_control_grant(
+        &self,
+        chat_id: &str,
+        grant_id: &str,
+        body: serde_json::Value,
+    ) -> Result<(zeron_proto::ControlGrant, bool, bool), EngineError> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Resp {
+            grant: zeron_proto::ControlGrant,
+            #[serde(default)]
+            changed: bool,
+            #[serde(default)]
+            idempotent: bool,
+        }
+        let expected_org = self.active_org_id();
+        let expected_user = self.current_user_id();
+        let path = format!("/chat2/{chat_id}/control-grants/{grant_id}");
+        let res = self
+            .http_send(reqwest::Method::PATCH, &path, Some(body))
+            .await?;
+        if !res.status().is_success() {
+            let status = res.status();
+            let text = res.text().await.unwrap_or_default();
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&text) {
+                if self.active_org_id() == expected_org
+                    && self.current_user_id() == expected_user
+                    && let Some(g_val) = val.get("grant")
+                    && let Ok(grant) =
+                        serde_json::from_value::<zeron_proto::ControlGrant>(g_val.clone())
+                {
+                    self.record_control_grant_update(chat_id, grant);
+                }
+                let parsed_err = val
+                    .get("error")
+                    .or_else(|| val.get("message"))
+                    .and_then(|m| m.as_str())
+                    .map(ToOwned::to_owned);
+                if status == reqwest::StatusCode::FORBIDDEN {
+                    return Err(EngineError::PermissionDenied(
+                        parsed_err.unwrap_or_else(|| "forbidden".to_string()),
+                    ));
+                }
+                if let Some(err) = parsed_err {
+                    return Err(EngineError::Other(err));
+                }
+            }
+            if status == reqwest::StatusCode::FORBIDDEN {
+                return Err(EngineError::PermissionDenied("forbidden".to_string()));
+            }
+            let detail = if text.trim().is_empty() {
+                format!("HTTP {}", status.as_u16())
+            } else {
+                text
+            };
+            return Err(EngineError::Other(detail));
+        }
+        let resp: Resp = res.json().await.map_err(|e| {
+            EngineError::Other(format!(
+                "malformed control grant update response: {}",
+                describe_http_error(e)
+            ))
+        })?;
+        if self.active_org_id() == expected_org && self.current_user_id() == expected_user {
+            self.record_control_grant_update(chat_id, resp.grant.clone());
+        }
+        Ok((resp.grant, resp.changed, resp.idempotent))
+    }
+
+    pub async fn authorize_command_dispatch(
+        &self,
+        chat_id: &str,
+        user_id: &str,
+        command_id: &str,
+        phase: &str,
+    ) -> Result<zeron_proto::ControlCommandAuthResult, EngineError> {
+        let path = format!("/chat2/{chat_id}/control-grants/authorize-command");
+        let body = serde_json::json!({
+            "userId": user_id,
+            "commandId": command_id,
+            "phase": phase,
+        });
+        let res = self
+            .http_send(reqwest::Method::POST, &path, Some(body))
+            .await?;
+        let status = res.status();
+        let text = res.text().await.unwrap_or_default();
+        if let Ok(mut parsed) = serde_json::from_str::<zeron_proto::ControlCommandAuthResult>(&text)
+        {
+            if parsed.status_code == 0 {
+                parsed.status_code = status.as_u16();
+            }
+            if let Some(ref grant) = parsed.grant {
+                self.record_control_grant_update(chat_id, grant.clone());
+            }
+            return Ok(parsed);
+        }
+        if !status.is_success() {
+            return Err(EngineError::PermissionDenied(format!(
+                "authorize_command_dispatch failed: HTTP {}",
+                status.as_u16()
+            )));
+        }
+        Err(EngineError::Other(
+            "malformed authorize_command_dispatch response".to_string(),
+        ))
+    }
+
     pub fn current_user_id(&self) -> Option<String> {
         lock(&self.inner.auth)
             .as_ref()
@@ -2336,6 +2620,7 @@ impl OrgSync {
         org_id: Option<String>,
         error: Option<String>,
     ) {
+        lock(&self.inner.control_grants_cache).clear();
         self.set_feed_state(state, org_id, true, error);
     }
 
@@ -3020,6 +3305,7 @@ mod tests {
             updated_at: 1000,
             role,
             members: Vec::new(),
+            supports_control_grants: false,
         }
     }
 

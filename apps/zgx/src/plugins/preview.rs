@@ -94,6 +94,8 @@ pub const BLOCKED: &[&str] = &[
     "multiplayer.remove_reaction",
     "multiplayer.create_proposal",
     "multiplayer.update_proposal",
+    "multiplayer.request_control",
+    "multiplayer.update_control_grant",
     "multiplayer.mark_notification_read",
     "multiplayer.mark_all_notifications_read",
     "multiplayer.record_visit",

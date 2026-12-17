@@ -31,6 +31,8 @@ pub mod frame_type {
     pub const REACTIONS_SYNC: u8 = 0x1c;
     pub const PROPOSAL_EVENT: u8 = 0x1d;
     pub const PROPOSALS_SYNC: u8 = 0x1e;
+    pub const CONTROL_GRANT_EVENT: u8 = 0x1f;
+    pub const CONTROL_GRANTS_SYNC: u8 = 0x20;
 }
 
 pub fn is_relay_frame(kind: u8) -> bool {
@@ -560,6 +562,90 @@ pub fn parse_proposal_event(frame: &WireFrame) -> Option<ProposalEventPayload> {
     None
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ControlGrantsSyncReqHeader {
+    pub after_seq: u64,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ControlGrantsSyncHeader {
+    pub head_seq: u64,
+    pub after_seq: u64,
+    pub count: usize,
+    pub supports_control_grants: Option<bool>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ControlGrantsSyncPayload {
+    pub grants: Vec<zeron_proto::ControlGrant>,
+    pub head_seq: u64,
+    pub supports_control_grants: Option<bool>,
+}
+
+pub fn parse_control_grant_event(frame: &WireFrame) -> Option<zeron_proto::ControlGrant> {
+    if !frame.payload.is_empty()
+        && let Ok(grant) = serde_json::from_slice::<zeron_proto::ControlGrant>(&frame.payload)
+        && !grant.id.is_empty()
+    {
+        return Some(grant);
+    }
+    if let Some(val) = frame.header.get("grant")
+        && let Ok(grant) = serde_json::from_value::<zeron_proto::ControlGrant>(val.clone())
+        && !grant.id.is_empty()
+    {
+        return Some(grant);
+    }
+    None
+}
+
+pub fn parse_control_grants_sync(frame: &WireFrame) -> Option<ControlGrantsSyncPayload> {
+    let header = serde_json::from_value::<ControlGrantsSyncHeader>(frame.header.clone()).ok();
+    let header_head_seq = header.as_ref().map(|h| h.head_seq).unwrap_or(0);
+    let header_supports = header.as_ref().and_then(|h| h.supports_control_grants);
+    if !frame.payload.is_empty() {
+        if let Ok(mut parsed) = serde_json::from_slice::<ControlGrantsSyncPayload>(&frame.payload) {
+            if parsed.head_seq == 0 {
+                parsed.head_seq = header_head_seq;
+            }
+            if parsed.supports_control_grants.is_none() {
+                parsed.supports_control_grants = header_supports;
+            }
+            return Some(parsed);
+        }
+        if let Ok(grants) = serde_json::from_slice::<Vec<zeron_proto::ControlGrant>>(&frame.payload)
+        {
+            return Some(ControlGrantsSyncPayload {
+                grants,
+                head_seq: header_head_seq,
+                supports_control_grants: header_supports,
+            });
+        }
+    }
+    if frame.header.get("grants").is_some()
+        && let Ok(mut parsed) =
+            serde_json::from_value::<ControlGrantsSyncPayload>(frame.header.clone())
+    {
+        if parsed.head_seq == 0 {
+            parsed.head_seq = header_head_seq;
+        }
+        if parsed.supports_control_grants.is_none() {
+            parsed.supports_control_grants = header_supports;
+        }
+        return Some(parsed);
+    }
+    if header.is_some() {
+        return Some(ControlGrantsSyncPayload {
+            grants: Vec::new(),
+            head_seq: header_head_seq,
+            supports_control_grants: header_supports,
+        });
+    }
+    None
+}
+
 pub fn parse_proposals_sync(frame: &WireFrame) -> Option<ProposalsSyncPayload> {
     let header = serde_json::from_value::<ProposalsSyncHeader>(frame.header.clone()).ok();
     let header_head_seq = header.as_ref().map(|h| h.head_seq).unwrap_or(0);
@@ -935,5 +1021,58 @@ mod tests {
         assert_eq!(parsed_sync.head_seq, 4);
         assert_eq!(parsed_sync.current_room_head_seq, 15);
         assert_eq!(parsed_sync.proposals, vec![proposal]);
+    }
+
+    #[test]
+    fn control_grant_event_and_sync_frames_round_trip() {
+        let grant = zeron_proto::ControlGrant {
+            seq: 1,
+            rev_seq: Some(4),
+            id: "cgrant-1".into(),
+            chat_id: "chat-1".into(),
+            requester_user_id: "user-viewer".into(),
+            scope: zeron_proto::ControlGrantScope::OneTurn,
+            status: zeron_proto::ControlGrantStatus::Approved,
+            reason: Some("Run unit tests".into()),
+            created_at: 1000,
+            updated_at: 2000,
+            decided_at: Some(2000),
+            decided_by_user_id: Some("user-owner".into()),
+            decision_note: None,
+            expires_at: None,
+            max_turns: Some(1),
+            used_turns: 0,
+            consumed_command_id: None,
+            revoked_at: None,
+            revoked_by_user_id: None,
+            expire_reason: None,
+        };
+        let payload = serde_json::to_vec(&grant).unwrap();
+        let decoded = decode(&encode(
+            frame_type::CONTROL_GRANT_EVENT,
+            &serde_json::json!({ "id": "cgrant-1", "seq": 1, "revSeq": 4, "status": "approved" }),
+            &payload,
+        ))
+        .unwrap();
+        assert_eq!(decoded.kind, frame_type::CONTROL_GRANT_EVENT);
+        assert_eq!(parse_control_grant_event(&decoded).unwrap(), grant);
+
+        let sync_payload = serde_json::to_vec(&vec![grant.clone()]).unwrap();
+        let decoded_sync = decode(&encode(
+            frame_type::CONTROL_GRANTS_SYNC,
+            &serde_json::json!({
+                "headSeq": 4,
+                "afterSeq": 0,
+                "count": 1,
+                "supportsControlGrants": true
+            }),
+            &sync_payload,
+        ))
+        .unwrap();
+        assert_eq!(decoded_sync.kind, frame_type::CONTROL_GRANTS_SYNC);
+        let parsed_sync = parse_control_grants_sync(&decoded_sync).unwrap();
+        assert_eq!(parsed_sync.head_seq, 4);
+        assert_eq!(parsed_sync.supports_control_grants, Some(true));
+        assert_eq!(parsed_sync.grants, vec![grant]);
     }
 }
