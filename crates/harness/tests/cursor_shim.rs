@@ -538,7 +538,7 @@ async fn mcp_injection_reaches_sdk_on_create_and_resume_with_fresh_identity() {
                 resume,
                 serde_json::json!({
                     "name": "zeron", "command": "/path with spaces/zeron", "args": ["mcp"],
-                    "env": {"ZERON_CHAT_ID": chat, "ZERON_IPC_PORT": "27699"},
+                    "env": {"ZERON_CHAT_ID": chat, "CIELON_IPC_PORT": "27699"},
                 }),
             )
             .await;
@@ -561,7 +561,7 @@ async fn mcp_injection_reaches_sdk_on_create_and_resume_with_fresh_identity() {
         );
         assert_eq!(options["mcpServers"]["zeron"]["env"]["ZERON_CHAT_ID"], chat);
         assert_eq!(
-            options["mcpServers"]["zeron"]["env"]["ZERON_IPC_PORT"],
+            options["mcpServers"]["zeron"]["env"]["CIELON_IPC_PORT"],
             "27699"
         );
         assert_eq!(

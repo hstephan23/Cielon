@@ -1,21 +1,21 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-const PRODUCTION_DATA: &[&str] = &[".zeron", ".comet-native"];
+const PRODUCTION_DATA: &[&str] = &[".cielon-app", ".cielon-community", ".cielon", ".zeron", ".comet-native"];
 
-const PRODUCTION_PORTS: &[u16] = &[zeron_cli::DEFAULT_IPC_PORT, 27655];
+const PRODUCTION_PORTS: &[u16] = &[zeron_cli::DEFAULT_IPC_PORT, 27674, 27664, 27654, 27655];
 
 fn production_dirs(var: &impl Fn(&str) -> Option<String>, home: &Path) -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = PRODUCTION_DATA.iter().map(|dir| home.join(dir)).collect();
     if cfg!(windows) {
         let local = var("LOCALAPPDATA").map(PathBuf::from).or_else(|| var("USERPROFILE").map(|p| Path::new(&p).join("AppData").join("Local")));
-        dirs.extend(local.map(|local| local.join("Zeron")));
+        if let Some(local) = local { dirs.extend([local.join("Cielon"), local.join("Zeron")]); }
     }
     dirs
 }
 
-const STAGING_PORT: u16 = 27871;
-const STAGING_DATA: &str = ".zeron-staging";
+const STAGING_PORT: u16 = 27881;
+const STAGING_DATA: &str = ".cielon-dev";
 
 const BETA: bool = cfg!(feature = "beta");
 
@@ -98,13 +98,13 @@ impl Config {
         callback_port: u16,
     ) -> Result<Self, Refusal> {
         if BETA {
-            Self::zeron_app(var, home, exe, edge, client, callback_port)
+            Self::cielon_app(var, home, exe, edge, client, callback_port)
         } else {
             Self::staging(var, home, edge, client, callback_port)
         }
     }
 
-    fn zeron_app(
+    fn cielon_app(
         var: impl Fn(&str) -> Option<String>,
         home: &Path,
         exe: Option<&Path>,
@@ -116,7 +116,7 @@ impl Config {
         if (edge, client, callback_port) != (production.edge.as_str(), production.client.as_str(), production.port) {
             return Err(format!("{edge} isn't production's edge and sign-in"));
         }
-        let port = zeron_cli::ipc_port_from(var("ZERON_IPC_PORT").as_deref());
+        let port = zeron_cli::ipc_port_from(var("CIELON_IPC_PORT").as_deref());
         let data_dir = zeron_cli::paths::resolve_data_dir(|key| match key {
             "HOME" => Some(home.as_os_str().to_owned()),
             key => var(key).map(Into::into),
@@ -147,25 +147,25 @@ impl Config {
         client: &str,
         callback_port: u16,
     ) -> Result<Self, Refusal> {
-        let port = match var("ZERON_ZGX_ENGINE_PORT") {
+        let port = match var("CIELON_ZGX_ENGINE_PORT") {
             Some(raw) => raw
                 .trim()
                 .parse()
-                .map_err(|_| format!("ZERON_ZGX_ENGINE_PORT `{raw}` isn't a port"))?,
+                .map_err(|_| format!("CIELON_ZGX_ENGINE_PORT `{raw}` isn't a port"))?,
             None => STAGING_PORT,
         };
-        let data_dir = var("ZERON_ZGX_ENGINE_DATA")
+        let data_dir = var("CIELON_ZGX_ENGINE_DATA")
             .map(|dir| expand(&dir, home))
             .unwrap_or_else(|| home.join(STAGING_DATA));
-        if var("ZERON_ZGX_ENGINE_PRODUCTION").as_deref() != Some("1") {
+        if var("CIELON_ZGX_ENGINE_PRODUCTION").as_deref() != Some("1") {
             if PRODUCTION_PORTS.contains(&port) {
-                return Err(format!("port {port} is the production engine's (ZERON_ZGX_ENGINE_PRODUCTION=1 to use it anyway)"));
+                return Err(format!("port {port} is the production engine's (CIELON_ZGX_ENGINE_PRODUCTION=1 to use it anyway)"));
             }
             if let Some(dir) = production_dirs(&var, home).into_iter().find(|dir| same_dir(&data_dir, dir)) {
-                return Err(format!("{} is the production engine's (ZERON_ZGX_ENGINE_PRODUCTION=1 to use it anyway)", dir.display()));
+                return Err(format!("{} is the production engine's (CIELON_ZGX_ENGINE_PRODUCTION=1 to use it anyway)", dir.display()));
             }
         }
-        let bin = var("ZERON_ZGX_ENGINE_BIN").map(|p| expand(&p, home)).or_else(|| {
+        let bin = var("CIELON_ZGX_ENGINE_BIN").map(|p| expand(&p, home)).or_else(|| {
             find_checkout_engine_in(
                 &Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."),
                 cfg!(debug_assertions),
@@ -176,8 +176,8 @@ impl Config {
             port,
             data_dir,
             bin,
-            home: var("ZERON_ZGX_ENGINE_HOME").map(|dir| expand(&dir, home)),
-            spawn: var("ZERON_ZGX_ENGINE_SPAWN").as_deref() != Some("0"),
+            home: var("CIELON_ZGX_ENGINE_HOME").map(|dir| expand(&dir, home)),
+            spawn: var("CIELON_ZGX_ENGINE_SPAWN").as_deref() != Some("0"),
             edge: edge.into(),
             client: client.into(),
             callback_port,
@@ -196,17 +196,10 @@ fn find_checkout_engine_in(repo_root: &Path, prefer_debug: bool, exe_suffix: &st
     } else {
         ["release", "debug"]
     };
-    let names = [
-        format!("cielon-engine{exe_suffix}"),
-        format!("zeron-engine{exe_suffix}"),
-    ];
+    let filename = format!("cielon-engine{exe_suffix}");
     profiles
         .into_iter()
-        .flat_map(|profile| {
-            names
-                .iter()
-                .map(move |filename| repo_root.join("target").join(profile).join(filename))
-        })
+        .map(|profile| repo_root.join("target").join(profile).join(&filename))
         .find(|built| built.exists())
 }
 
@@ -255,7 +248,7 @@ impl Spawner {
                         "this app has no Cielon Engine beside it"
                     } else {
                         "build one (`cargo build -p zeron --bin cielon-engine` at the repository's root) \
-                         or set ZERON_ZGX_ENGINE_BIN"
+                         or set CIELON_ZGX_ENGINE_BIN"
                     }
                 );
             }
@@ -320,22 +313,23 @@ fn dev_engine_command(
     std::fs::create_dir_all(&config.data_dir)?;
     let mut command = std::process::Command::new(bin);
     command
-        .env("ZERON_DATA_DIR", &config.data_dir)
-        .env("ZERON_IPC_PORT", port.to_string())
+        .env("CIELON_DATA_DIR", &config.data_dir)
+        .env("CIELON_IPC_PORT", port.to_string())
         .env_remove("ZERON_EDGE_URL")
         .env_remove("ZERON_WORKOS_CLIENT_ID")
         .env_remove("ZERON_EDGE_TOKEN")
         .env("CIELON_EDGE_URL", &config.edge)
         .env("CIELON_WORKOS_CLIENT_ID", &config.client)
         .env("CIELON_CALLBACK_PORT", config.callback_port.to_string())
-        .env_remove("ZERON_APP")
+        .env_remove("CIELON_APP")
+        .env_remove("CIELON_MANAGED_ENGINE")
         .env_remove("ZERON_ORIGIN")
         .env_remove("CIELON_EDGE_TOKEN")
-        .env_remove("ZERON_IPC_TOKEN")
-        .env_remove("ZERON_IPC_TOKEN_FILE");
+        .env_remove("CIELON_IPC_TOKEN")
+        .env_remove("CIELON_IPC_TOKEN_FILE");
     match org_id {
-        Some(org) => command.env("ZERON_ORG_ID", org),
-        None => command.env_remove("ZERON_ORG_ID"),
+        Some(org) => command.env("CIELON_ORG_ID", org),
+        None => command.env_remove("CIELON_ORG_ID"),
     };
     match idle_exit_secs {
         Some(secs) => command.env("ZERON_IDLE_EXIT_SECS", secs.to_string()),
@@ -464,17 +458,28 @@ mod tests {
     #[test]
     fn a_development_build_refuses_the_production_engine() {
         let home = Path::new("/Users/someone");
-        let edge = "https://staging.zeron.sh";
-        assert!(config_of(&[("ZERON_ZGX_ENGINE_PORT", "27654")], home, None, edge).is_err());
-        assert!(config_of(&[("ZERON_ZGX_ENGINE_DATA", "~/.zeron")], home, None, edge).is_err());
-        assert!(config_of(&[("ZERON_ZGX_ENGINE_DATA", "~/.comet-native")], home, None, edge).is_err());
-        assert!(config_of(&[("ZERON_ZGX_ENGINE_PORT", "27655")], home, None, edge).is_err());
-        let production = config_of(&[("ZERON_ZGX_ENGINE_PORT", "27655"), ("ZERON_ZGX_ENGINE_DATA", "~/.zeron"), ("ZERON_ZGX_ENGINE_PRODUCTION", "1")], home, None, edge).unwrap();
-        assert_eq!((production.port, production.data_dir.clone()), (27655, home.join(".zeron")));
+        let edge = "https://staging.example";
+        for port in ["27684", "27674", "27664", "27654", "27655"] {
+            assert!(config_of(&[("CIELON_ZGX_ENGINE_PORT", port)], home, None, edge).is_err());
+        }
+        for profile in ["~/.cielon-app", "~/.cielon-community", "~/.cielon", "~/.zeron", "~/.comet-native"] {
+            assert!(config_of(&[("CIELON_ZGX_ENGINE_DATA", profile)], home, None, edge).is_err());
+        }
+        let production = config_of(
+            &[
+                ("CIELON_ZGX_ENGINE_PORT", "27684"),
+                ("CIELON_ZGX_ENGINE_DATA", "~/.cielon-app"),
+                ("CIELON_ZGX_ENGINE_PRODUCTION", "1"),
+            ],
+            home,
+            None,
+            edge,
+        ).unwrap();
+        assert_eq!((production.port, production.data_dir), (27684, home.join(".cielon-app")));
         if cfg!(windows) {
-            let local = [("LOCALAPPDATA", r"C:\Users\someone\AppData\Local"), ("ZERON_ZGX_ENGINE_DATA", r"C:\Users\someone\AppData\Local\Zeron")];
+            let local = [("LOCALAPPDATA", r"C:\Users\someone\AppData\Local"), ("CIELON_ZGX_ENGINE_DATA", r"C:\Users\someone\AppData\Local\Zeron")];
             assert!(config_of(&local, home, None, edge).is_err());
-            let profile = [("USERPROFILE", r"C:\Users\someone"), ("ZERON_ZGX_ENGINE_DATA", r"C:\Users\someone\AppData\Local\Zeron")];
+            let profile = [("USERPROFILE", r"C:\Users\someone"), ("CIELON_ZGX_ENGINE_DATA", r"C:\Users\someone\AppData\Local\Zeron")];
             assert!(config_of(&profile, home, None, edge).is_err());
         }
         let staging = config_of(&[], home, None, edge).unwrap();
@@ -487,7 +492,7 @@ mod tests {
     fn community_does_not_attach_to_a_team_engine() {
         let home = Path::new("/Users/someone");
         let config = config_of(
-            &[("ZERON_DATA_DIR", "/tmp/team"), ("ZERON_IPC_PORT", "27664")],
+            &[("CIELON_DATA_DIR", "/tmp/team"), ("CIELON_IPC_PORT", "27664")],
             home,
             None,
             &crate::auth::production().edge,
@@ -498,24 +503,24 @@ mod tests {
 
     #[cfg(all(feature = "beta", not(feature = "community")))]
     #[test]
-    fn a_beta_build_manages_zeron_app_s_engine() {
+    fn a_beta_build_manages_cielon_app_s_engine() {
         let dir = std::env::temp_dir().join(format!("zgx-beta-engine-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let macos = dir.join("Zeron.app/Contents/MacOS");
+        let macos = dir.join("Cielon.app/Contents/MacOS");
         std::fs::create_dir_all(&macos).unwrap();
-        let exe = macos.join("zeron");
-        std::fs::write(macos.join("Zeron Engine"), "").unwrap();
+        let exe = macos.join("cielon");
+        std::fs::write(macos.join("Cielon Engine"), "").unwrap();
         let home = Path::new("/Users/someone");
         let prod = crate::auth::production();
         let beta = config_of(&[], home, Some(&exe), &prod.edge).unwrap();
-        assert_eq!((beta.port, beta.data_dir.clone()), (27654, home.join(".zeron")));
-        assert_eq!(beta.startable(), Some(macos.join("Zeron Engine").as_path()));
+        assert_eq!((beta.port, beta.data_dir.clone()), (27684, home.join(".cielon-app")));
+        assert_eq!(beta.startable(), Some(macos.join("Cielon Engine").as_path()));
         assert_eq!((beta.edge.as_str(), beta.client.as_str(), beta.callback_port), (prod.edge.as_str(), prod.client.as_str(), 27661));
         assert!(beta.follows_bundle());
-        let moved = config_of(&[("ZERON_DATA_DIR", "/tmp/z"), ("ZERON_IPC_PORT", "27700"), ("ZERON_ZGX_ENGINE_PORT", "1")], home, Some(&exe), &prod.edge).unwrap();
+        let moved = config_of(&[("CIELON_DATA_DIR", "/tmp/z"), ("CIELON_IPC_PORT", "27700"), ("CIELON_ZGX_ENGINE_PORT", "1")], home, Some(&exe), &prod.edge).unwrap();
         assert_eq!((moved.port, moved.data_dir), (27700, PathBuf::from("/tmp/z")));
-        assert!(config_of(&[("ZERON_IPC_PORT", "27871")], home, Some(&exe), &prod.edge).is_err());
-        assert!(config_of(&[("ZERON_DATA_DIR", "/Users/someone/.zeron-staging")], home, Some(&exe), &prod.edge).is_err());
+        assert!(config_of(&[("CIELON_IPC_PORT", "27881")], home, Some(&exe), &prod.edge).is_err());
+        assert!(config_of(&[("CIELON_DATA_DIR", "/Users/someone/.cielon-dev")], home, Some(&exe), &prod.edge).is_err());
         assert!(config_of(&[], home, Some(&exe), "https://staging.zeron.sh").is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -582,19 +587,19 @@ mod tests {
         std::fs::create_dir_all(&rel_dir).unwrap();
 
         // Windows `.exe` discovery in both debug and release profiles.
-        let win_rel = rel_dir.join("zeron-engine.exe");
+        let win_rel = rel_dir.join("cielon-engine.exe");
         std::fs::write(&win_rel, "").unwrap();
         assert_eq!(find_checkout_engine_in(dir.path(), true, ".exe"), Some(win_rel.clone()));
         assert_eq!(find_checkout_engine_in(dir.path(), false, ".exe"), Some(win_rel.clone()));
         assert_eq!(find_checkout_engine_in(dir.path(), true, ""), None);
 
-        let win_dbg = dbg_dir.join("zeron-engine.exe");
+        let win_dbg = dbg_dir.join("cielon-engine.exe");
         std::fs::write(&win_dbg, "").unwrap();
         assert_eq!(find_checkout_engine_in(dir.path(), true, ".exe"), Some(win_dbg));
         assert_eq!(find_checkout_engine_in(dir.path(), false, ".exe"), Some(win_rel));
 
         // Unix extensionless discovery.
-        let unix_rel = rel_dir.join("zeron-engine");
+        let unix_rel = rel_dir.join("cielon-engine");
         std::fs::write(&unix_rel, "").unwrap();
         assert_eq!(find_checkout_engine_in(dir.path(), false, ""), Some(unix_rel));
     }
@@ -602,16 +607,16 @@ mod tests {
     #[test]
     fn home_relative_paths_expand() {
         let home = Path::new("/Users/someone");
-        assert_eq!(expand("~/.zeron-staging", home), home.join(".zeron-staging"));
+        assert_eq!(expand("~/.cielon-dev", home), home.join(".cielon-dev"));
         assert_eq!(expand("/tmp/x", home), PathBuf::from("/tmp/x"));
     }
 
     #[test]
     fn org_daemon_command_sets_ephemeral_port_org_id_and_idle_exit() {
         let dir = tempfile::tempdir().unwrap();
-        let bin = dir.path().join("zeron-engine");
+        let bin = dir.path().join("cielon-engine");
         let config = Config {
-            port: 27871,
+            port: 27881,
             data_dir: dir.path().join("data"),
             bin: Some(bin.clone()),
             home: None,
@@ -626,9 +631,9 @@ mod tests {
             .get_envs()
             .filter_map(|(k, v)| Some((k.to_str()?.to_string(), v.and_then(|s| s.to_str()).map(str::to_string))))
             .collect();
-        assert_eq!(envs.get("ZERON_IPC_PORT").and_then(|v| v.as_deref()), Some("0"));
-        assert_eq!(envs.get("ZERON_ORG_ID").and_then(|v| v.as_deref()), Some("org_01B"));
+        assert_eq!(envs.get("CIELON_IPC_PORT").and_then(|v| v.as_deref()), Some("0"));
+        assert_eq!(envs.get("CIELON_ORG_ID").and_then(|v| v.as_deref()), Some("org_01B"));
         assert_eq!(envs.get("ZERON_IDLE_EXIT_SECS").and_then(|v| v.as_deref()), Some("900"));
-        assert_eq!(envs.get("ZERON_DATA_DIR").and_then(|v| v.as_deref()), Some(config.data_dir.to_string_lossy().as_ref()));
+        assert_eq!(envs.get("CIELON_DATA_DIR").and_then(|v| v.as_deref()), Some(config.data_dir.to_string_lossy().as_ref()));
     }
 }

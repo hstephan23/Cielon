@@ -191,7 +191,7 @@ try {
     if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
     New-Item -ItemType Directory -Force -Path $stage | Out-Null
     Copy-Item -LiteralPath $built -Destination (Join-Path $stage 'cielon.exe')
-    @{ releases_url = $ReleasesUrl } | ConvertTo-Json | Set-Content -Encoding utf8NoBOM -LiteralPath (Join-Path $stage 'zeron-update.json')
+    @{ releases_url = $ReleasesUrl } | ConvertTo-Json | Set-Content -Encoding utf8NoBOM -LiteralPath (Join-Path $stage 'cielon-update.json')
     Copy-Item -LiteralPath 'LICENSE','THIRD_PARTY_NOTICES.md' -Destination $stage
     $licenses = Join-Path $stage 'licenses/fonts'
     New-Item -ItemType Directory -Force -Path $licenses | Out-Null
@@ -270,7 +270,7 @@ try {
             $extractedRoot = Join-Path $verifyDir "beta/$version"
             $manifestPath = Join-Path $extractedRoot 'package-manifest.json'
             if (-not (Test-Path -LiteralPath (Join-Path $verifyDir 'cielon.exe') -PathType Leaf)) { throw 'ZIP missing cielon.exe' }
-            if (-not (Test-Path -LiteralPath (Join-Path $verifyDir 'zeron-update.json') -PathType Leaf)) { throw 'ZIP missing zeron-update.json' }
+            if (-not (Test-Path -LiteralPath (Join-Path $verifyDir 'cielon-update.json') -PathType Leaf)) { throw 'ZIP missing cielon-update.json' }
             if (-not (Test-Path -LiteralPath (Join-Path $extractedRoot 'engine/cielon.exe') -PathType Leaf)) { throw 'ZIP missing engine/cielon.exe' }
             if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) { throw 'ZIP missing package-manifest.json' }
             $manifest = Get-Content -Raw -LiteralPath $manifestPath | ConvertFrom-Json

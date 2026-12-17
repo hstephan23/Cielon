@@ -8,7 +8,7 @@ export const RIG_DIR = dirname(fileURLToPath(import.meta.url));
 export const REPO = resolve(RIG_DIR, "../../../..");
 
 export const STATE =
-  process.env.ZERON_RIG_STATE || join(tmpdir(), "zeron-rig");
+  process.env.ZERON_RIG_STATE || join(tmpdir(), "cielon-rig");
 
 export const BIN = process.env.ZERON_RIG_BIN || join(REPO, "target/debug/cielon-engine");
 
@@ -40,11 +40,13 @@ export const ENGINES = [
   return { ...e, port, root, data: join(root, "data"), home: join(root, "home"), pidFile: join(root, "engine.pid") };
 });
 
-const PRODUCTION_PORT = 27654;
-const PRODUCTION_DATA = [join(homedir(), ".comet-native"), join(homedir(), ".zeron")];
+const PROTECTED_PORTS = new Set([27654, 27655, 27664, 27674, 27684, 27881]);
+const PRODUCTION_DATA = [
+  ".comet-native", ".zeron", ".cielon-app", ".cielon-dev", ".cielon", ".cielon-community",
+].map(dir => join(homedir(), dir));
 
 export function guard(port, data) {
-  if (Number(port) === PRODUCTION_PORT) throw new Error(`port ${PRODUCTION_PORT} is the production engine's`);
+  if (PROTECTED_PORTS.has(Number(port))) throw new Error(`port ${port} is the production engine's`);
   if (data) {
     const d = resolve(data);
     for (const p of PRODUCTION_DATA) {

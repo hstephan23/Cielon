@@ -159,7 +159,7 @@ cat >"$WORK/sigterm-shim/mv" <<SHIM
 rc=\$?
 if [ "\$rc" -eq 0 ]; then
   case "\$*" in
-    *"/.zeron/app/current") kill -TERM "\$PPID" ;;
+    *"/.cielon-app/app/current") kill -TERM "\$PPID" ;;
   esac
 fi
 exit "\$rc"
@@ -203,8 +203,9 @@ check() {
   local home="$1" data="$2" entry="$2/applications/cielon.desktop"
   [ -f "$entry" ] || fail "missing $entry"
   [ -f "$data/icons/hicolor/1024x1024/apps/cielon.png" ] || fail "missing hicolor icon"
-  grep -qxF "TryExec=$home/.zeron/app/current/cielon" "$entry" || fail "TryExec: $(grep '^TryExec' "$entry")"
-  grep -qxF "Icon=$home/.zeron/app/current/cielon.png" "$entry" || fail "Icon: $(grep '^Icon' "$entry")"
+  grep -qxF "TryExec=$home/.cielon-app/app/current/cielon" "$entry" || fail "TryExec: $(grep '^TryExec' "$entry")"
+  grep -qxF "Icon=$home/.cielon-app/app/current/cielon.png" "$entry" || fail "Icon: $(grep '^Icon' "$entry")"
+  grep -qxF "MimeType=x-scheme-handler/cielon;" "$entry" || fail "unexpected URL handlers"
   grep -qxF "StartupWMClass=cielon" "$entry" || fail "StartupWMClass changed"
   [ "$(grep -c '^\[Desktop Entry\]' "$entry")" = 1 ] || fail "duplicated entry"
   [ "$(grep -c '^Exec=' "$entry")" = 1 ] || fail "Exec lines"
@@ -217,50 +218,55 @@ check() {
 
 check_clean_app_root() {
   local home="$1" label="$2"
-  [ -L "$home/.zeron/app/current" ] || fail "$label: current is not a symlink"
-  [ "$(basename "$(readlink "$home/.zeron/app/current")")" = "$VERSION" ] \
-    || fail "$label: current target basename is not $VERSION ($(readlink "$home/.zeron/app/current"))"
-  [ "$(readlink "$home/.local/bin/cielon")" = "$home/.zeron/app/current/cielon" ] \
+  [ -L "$home/.cielon-app/app/current" ] || fail "$label: current is not a symlink"
+  [ "$(basename "$(readlink "$home/.cielon-app/app/current")")" = "$VERSION" ] \
+    || fail "$label: current target basename is not $VERSION ($(readlink "$home/.cielon-app/app/current"))"
+  [ "$(readlink "$home/.local/bin/cielon")" = "$home/.cielon-app/app/current/cielon" ] \
     || fail "$label: ~/.local/bin/cielon does not point to current/cielon"
   local gen_count
-  gen_count="$(find "$home/.zeron/app/.releases" -mindepth 1 -maxdepth 1 -type d | wc -l | tr -d '[:space:]')"
+  gen_count="$(find "$home/.cielon-app/app/.releases" -mindepth 1 -maxdepth 1 -type d | wc -l | tr -d '[:space:]')"
   [ "$gen_count" = "1" ] || fail "$label: expected 1 generation in .releases, got $gen_count"
-  [ -z "$(find "$home/.zeron/app" -maxdepth 1 -name '.*' ! -name '.releases')" ] \
-    || fail "$label: left hidden temp dirs/files in $home/.zeron/app"
-  [ -z "$(find "$home/.zeron/app/current" -maxdepth 1 -name '.install-*' -o -name '*.gen-*')" ] \
+  [ -z "$(find "$home/.cielon-app/app" -maxdepth 1 -name '.*' ! -name '.releases')" ] \
+    || fail "$label: left hidden temp dirs/files in $home/.cielon-app/app"
+  [ -z "$(find "$home/.cielon-app/app/current" -maxdepth 1 -name '.install-*' -o -name '*.gen-*')" ] \
     || fail "$label: found nested staging dir inside active generation"
 }
 
 for installer in curl tarball; do
   run() { "run_$installer" "$@"; }
 
-  home="$WORK/$installer-a/home"; mkdir -p "$home"
+  home="$WORK/$installer-a/home"
+  mkdir -p "$home/.zeron/app/old" "$home/.local/bin"
+  ln -s old "$home/.zeron/app/current"
+  echo upstream > "$home/.local/bin/zeron"
   run "$home"
+  [ "$(readlink "$home/.zeron/app/current")" = old ] || fail "$installer: changed Zeron's active version"
+  grep -qxF upstream "$home/.local/bin/zeron" || fail "$installer: changed Zeron's CLI"
   check "$home" "$home/.local/share"
   check_clean_app_root "$home" "$installer-initial"
-  grep -qxF "Exec=$home/.zeron/app/current/cielon %u" "$home/.local/share/applications/cielon.desktop" \
+  grep -qxF "Exec=$home/.cielon-app/app/current/cielon %u" "$home/.local/share/applications/cielon.desktop" \
     || fail "$installer: Exec line"
   before="$(cat "$home/.local/share/applications/cielon.desktop")"
 
   # 1. Remove a listed UI module while keeping the cielon binary executable, then
   #    rerun the same-version installer and confirm the missing module is restored.
-  [ -f "$home/.zeron/app/current/ui/ds/transcript.luau" ] \
+  [ -f "$home/.cielon-app/app/current/ui/ds/transcript.luau" ] \
     || fail "$installer: initial install missing ui/ds/transcript.luau"
-  rm -f "$home/.zeron/app/current/ui/ds/transcript.luau"
-  [ -x "$home/.zeron/app/current/cielon" ] \
+  rm -f "$home/.cielon-app/app/current/ui/ds/transcript.luau"
+  [ -x "$home/.cielon-app/app/current/cielon" ] \
     || fail "$installer: cielon executable missing before repair test"
   run "$home"
   check "$home" "$home/.local/share"
   check_clean_app_root "$home" "$installer-repair"
-  [ -f "$home/.zeron/app/current/ui/ds/transcript.luau" ] \
+  [ -f "$home/.cielon-app/app/current/ui/ds/transcript.luau" ] \
     || fail "$installer: same-version reinstall did not restore removed ui/ds/transcript.luau"
-  grep -qxF 'return "ok"' "$home/.zeron/app/current/ui/ds/transcript.luau" \
+  grep -qxF 'return "ok"' "$home/.cielon-app/app/current/ui/ds/transcript.luau" \
     || fail "$installer: restored ui/ds/transcript.luau had unexpected contents"
   [ "$before" = "$(cat "$home/.local/share/applications/cielon.desktop")" ] || fail "$installer: re-run changed the entry"
 
   # 2. Staged damaged desktop package (passes --version, fails --verify-package)
   #    must be rejected BEFORE modifying the healthy installation.
-  healthy_target="$(readlink "$home/.zeron/app/current")"
+  healthy_target="$(readlink "$home/.cielon-app/app/current")"
   if [ "$installer" = "curl" ]; then
     if run_curl_from "$WORK/bad-site" "$home" >"$WORK/bad.log" 2>&1; then
       fail "$installer: damaged staged desktop package unexpectedly succeeded"
@@ -270,59 +276,59 @@ for installer in curl tarball; do
       fail "$installer: damaged staged desktop package unexpectedly succeeded"
     fi
   fi
-  [ "$(readlink "$home/.zeron/app/current")" = "$healthy_target" ] \
+  [ "$(readlink "$home/.cielon-app/app/current")" = "$healthy_target" ] \
     || fail "$installer: damaged staged package altered current symlink"
-  [ -f "$home/.zeron/app/current/ui/ds/transcript.luau" ] \
+  [ -f "$home/.cielon-app/app/current/ui/ds/transcript.luau" ] \
     || fail "$installer: damaged staged package damaged existing ui/ds/transcript.luau"
   check_clean_app_root "$home" "$installer-after-bad-stage"
 
-  # 2b. Staged desktop package missing ONLY sibling zeron-engine helper must be rejected
+  # 2b. Staged desktop package missing ONLY sibling cielon-engine helper must be rejected
   #     BEFORE modifying the healthy installation.
   if [ "$installer" = "curl" ]; then
     if run_curl_from "$WORK/no-engine-site" "$home" >"$WORK/no-engine.log" 2>&1; then
-      fail "$installer: staged desktop package missing zeron-engine unexpectedly succeeded"
+      fail "$installer: staged desktop package missing cielon-engine unexpectedly succeeded"
     fi
   else
     if run_tarball_from "$WORK/no-engine-pkg/$PKG" "$home" >"$WORK/no-engine.log" 2>&1; then
-      fail "$installer: staged desktop package missing zeron-engine unexpectedly succeeded"
+      fail "$installer: staged desktop package missing cielon-engine unexpectedly succeeded"
     fi
   fi
-  [ "$(readlink "$home/.zeron/app/current")" = "$healthy_target" ] \
-    || fail "$installer: package missing zeron-engine altered current symlink"
-  [ -x "$home/.zeron/app/current/cielon-engine" ] \
+  [ "$(readlink "$home/.cielon-app/app/current")" = "$healthy_target" ] \
+    || fail "$installer: package missing cielon-engine altered current symlink"
+  [ -x "$home/.cielon-app/app/current/cielon-engine" ] \
     || fail "$installer: package missing cielon-engine damaged existing cielon-engine"
   check_clean_app_root "$home" "$installer-after-no-engine"
 
-  # 2b2. Staged desktop package whose sibling zeron-engine fails to start (loader error)
+  # 2b2. Staged desktop package whose sibling cielon-engine fails to start (loader error)
   #      must be rejected BEFORE modifying the healthy installation and surface the error.
   if [ "$installer" = "curl" ]; then
     if run_curl_from "$WORK/broken-engine-site" "$home" >"$WORK/broken-engine.log" 2>&1; then
-      fail "$installer: staged desktop package with unstartable zeron-engine unexpectedly succeeded"
+      fail "$installer: staged desktop package with unstartable cielon-engine unexpectedly succeeded"
     fi
   else
     if run_tarball_from "$WORK/broken-engine-pkg/$PKG" "$home" >"$WORK/broken-engine.log" 2>&1; then
-      fail "$installer: staged desktop package with unstartable zeron-engine unexpectedly succeeded"
+      fail "$installer: staged desktop package with unstartable cielon-engine unexpectedly succeeded"
     fi
   fi
   grep -q "libmissing.so.1" "$WORK/broken-engine.log" \
-    || fail "$installer: loader error from zeron-engine was not surfaced"
-  [ "$(readlink "$home/.zeron/app/current")" = "$healthy_target" ] \
-    || fail "$installer: package with unstartable zeron-engine altered current symlink"
+    || fail "$installer: loader error from cielon-engine was not surfaced"
+  [ "$(readlink "$home/.cielon-app/app/current")" = "$healthy_target" ] \
+    || fail "$installer: package with unstartable cielon-engine altered current symlink"
   check_clean_app_root "$home" "$installer-after-broken-engine"
 
-  # 2b3. Staged desktop package whose zeron-engine starts cleanly but reports a mismatched
+  # 2b3. Staged desktop package whose cielon-engine starts cleanly but reports a mismatched
   #      engine version (different from package-manifest.json) must be rejected.
   if [ "$installer" = "curl" ]; then
     if run_curl_from "$WORK/mismatch-engine-site" "$home" >"$WORK/mismatch-engine.log" 2>&1; then
-      fail "$installer: staged desktop package with mismatched zeron-engine version unexpectedly succeeded"
+      fail "$installer: staged desktop package with mismatched cielon-engine version unexpectedly succeeded"
     fi
   else
     if run_tarball_from "$WORK/mismatch-engine-pkg/$PKG" "$home" >"$WORK/mismatch-engine.log" 2>&1; then
-      fail "$installer: staged desktop package with mismatched zeron-engine version unexpectedly succeeded"
+      fail "$installer: staged desktop package with mismatched cielon-engine version unexpectedly succeeded"
     fi
   fi
-  [ "$(readlink "$home/.zeron/app/current")" = "$healthy_target" ] \
-    || fail "$installer: package with mismatched zeron-engine altered current symlink"
+  [ "$(readlink "$home/.cielon-app/app/current")" = "$healthy_target" ] \
+    || fail "$installer: package with mismatched cielon-engine altered current symlink"
   check_clean_app_root "$home" "$installer-after-mismatch-engine"
 
   # 2c. Running desktop/engine process in previous generation preserves that generation's
@@ -330,13 +336,13 @@ for installer in curl tarball; do
   SLEEP_BIN="$(command -v sleep)"
   home_busy="$WORK/$installer-busy/home"; mkdir -p "$home_busy"
   run "$home_busy"
-  busy_old="$(readlink "$home_busy/.zeron/app/current")"
+  busy_old="$(readlink "$home_busy/.cielon-app/app/current")"
   cp "$SLEEP_BIN" "$busy_old/cielon-engine"
   chmod 755 "$busy_old/cielon-engine"
   "$busy_old/cielon-engine" 30 &
   busy_pid=$!
   run "$home_busy"
-  busy_new="$(readlink "$home_busy/.zeron/app/current")"
+  busy_new="$(readlink "$home_busy/.cielon-app/app/current")"
   [ "$busy_new" != "$busy_old" ] || { kill "$busy_pid" 2>/dev/null || true; wait "$busy_pid" 2>/dev/null || true; fail "$installer: current did not switch to new generation"; }
   [ -f "$busy_old/ui/ds/transcript.luau" ] || { kill "$busy_pid" 2>/dev/null || true; wait "$busy_pid" 2>/dev/null || true; fail "$installer: deleted running generation's ui/ds/transcript.luau"; }
   kill "$busy_pid" 2>/dev/null || true
@@ -347,29 +353,29 @@ for installer in curl tarball; do
 
   # 2d. Same running-process preservation for a legacy $app_root/$VERSION directory.
   home_leg_busy="$WORK/$installer-legacy-busy/home"
-  mkdir -p "$home_leg_busy/.zeron/app/$VERSION"
-  cp -R "$WORK/pkg/$PKG/." "$home_leg_busy/.zeron/app/$VERSION/"
-  ln -s "$home_leg_busy/.zeron/app/$VERSION" "$home_leg_busy/.zeron/app/current"
-  cp "$SLEEP_BIN" "$home_leg_busy/.zeron/app/$VERSION/cielon-engine"
-  chmod 755 "$home_leg_busy/.zeron/app/$VERSION/cielon-engine"
-  "$home_leg_busy/.zeron/app/$VERSION/cielon-engine" 30 &
+  mkdir -p "$home_leg_busy/.cielon-app/app/$VERSION"
+  cp -R "$WORK/pkg/$PKG/." "$home_leg_busy/.cielon-app/app/$VERSION/"
+  ln -s "$home_leg_busy/.cielon-app/app/$VERSION" "$home_leg_busy/.cielon-app/app/current"
+  cp "$SLEEP_BIN" "$home_leg_busy/.cielon-app/app/$VERSION/cielon-engine"
+  chmod 755 "$home_leg_busy/.cielon-app/app/$VERSION/cielon-engine"
+  "$home_leg_busy/.cielon-app/app/$VERSION/cielon-engine" 30 &
   leg_busy_pid=$!
   run "$home_leg_busy"
-  [ -f "$home_leg_busy/.zeron/app/$VERSION/ui/ds/transcript.luau" ] || { kill "$leg_busy_pid" 2>/dev/null || true; wait "$leg_busy_pid" 2>/dev/null || true; fail "$installer: deleted running legacy version directory"; }
+  [ -f "$home_leg_busy/.cielon-app/app/$VERSION/ui/ds/transcript.luau" ] || { kill "$leg_busy_pid" 2>/dev/null || true; wait "$leg_busy_pid" 2>/dev/null || true; fail "$installer: deleted running legacy version directory"; }
   kill "$leg_busy_pid" 2>/dev/null || true
   wait "$leg_busy_pid" 2>/dev/null || true
   run "$home_leg_busy"
-  [ ! -e "$home_leg_busy/.zeron/app/$VERSION" ] || fail "$installer: did not clean up legacy directory after process exited"
+  [ ! -e "$home_leg_busy/.cielon-app/app/$VERSION" ] || fail "$installer: did not clean up legacy directory after process exited"
   check_clean_app_root "$home_leg_busy" "$installer-after-legacy-busy-exit"
 
   # 3. Concurrent overlapping same-version installers must serialize cleanly,
-  #    never drop the live current/zeron path, and never nest generations.
+  #    never drop the live current/cielon path, and never nest generations.
   stop_probe="$WORK/$installer-stop-probe"
   probe_fail="$WORK/$installer-probe-fail"
   rm -f "$stop_probe" "$probe_fail"
   (
     while [ ! -f "$stop_probe" ]; do
-      if [ ! -x "$home/.zeron/app/current/cielon" ] || [ ! -f "$home/.zeron/app/current/ui/ds/transcript.luau" ]; then
+      if [ ! -x "$home/.cielon-app/app/current/cielon" ] || [ ! -f "$home/.cielon-app/app/current/ui/ds/transcript.luau" ]; then
         echo "missing live path during reinstall" >"$probe_fail"
         exit 1
       fi
@@ -396,21 +402,21 @@ for installer in curl tarball; do
 
   # 4. Legacy $app_root/$VERSION damaged install is replaced cleanly via atomic current switch.
   home_leg="$WORK/$installer-legacy-migrate/home"
-  mkdir -p "$home_leg/.zeron/app/$VERSION"
-  cp -R "$WORK/bad-pkg/$PKG/." "$home_leg/.zeron/app/$VERSION/"
-  ln -s "$home_leg/.zeron/app/$VERSION" "$home_leg/.zeron/app/current"
+  mkdir -p "$home_leg/.cielon-app/app/$VERSION"
+  cp -R "$WORK/bad-pkg/$PKG/." "$home_leg/.cielon-app/app/$VERSION/"
+  ln -s "$home_leg/.cielon-app/app/$VERSION" "$home_leg/.cielon-app/app/current"
   run "$home_leg"
   check "$home_leg" "$home_leg/.local/share"
   check_clean_app_root "$home_leg" "$installer-legacy-migrate"
-  [ -f "$home_leg/.zeron/app/current/ui/ds/transcript.luau" ] \
+  [ -f "$home_leg/.cielon-app/app/current/ui/ds/transcript.luau" ] \
     || fail "$installer: legacy migration did not repair ui/ds/transcript.luau"
-  [ ! -e "$home_leg/.zeron/app/$VERSION" ] \
+  [ ! -e "$home_leg/.cielon-app/app/$VERSION" ] \
     || fail "$installer: legacy $VERSION directory was not cleaned up after atomic switch"
 
   # 5. Publication failure when ~/.local/bin/cielon cannot be updated leaves previous generation intact.
   home_fail="$WORK/$installer-bin-fail/home"; mkdir -p "$home_fail"
   run "$home_fail"
-  prev_target="$(readlink "$home_fail/.zeron/app/current")"
+  prev_target="$(readlink "$home_fail/.cielon-app/app/current")"
   rm -f "$home_fail/.local/bin/cielon"
   mkdir -p "$home_fail/.local/bin/cielon"
   if [ "$installer" = "curl" ]; then
@@ -424,13 +430,13 @@ for installer in curl tarball; do
   fi
   [ -d "$prev_target" ] && [ -f "$prev_target/ui/ds/transcript.luau" ] \
     || fail "$installer: failed publication deleted previous generation $prev_target"
-  [ -f "$home_fail/.zeron/app/current/ui/ds/transcript.luau" ] \
+  [ -f "$home_fail/.cielon-app/app/current/ui/ds/transcript.luau" ] \
     || fail "$installer: current symlink broken after ~/.local/bin/cielon failure"
 
   # 5b. Non-symlink $app_root/current is refused cleanly without removing it or leaving staged dirs.
   home_curdir="$WORK/$installer-curdir/home"
-  mkdir -p "$home_curdir/.zeron/app/current"
-  printf 'keep\n' >"$home_curdir/.zeron/app/current/sentinel"
+  mkdir -p "$home_curdir/.cielon-app/app/current"
+  printf 'keep\n' >"$home_curdir/.cielon-app/app/current/sentinel"
   if [ "$installer" = "curl" ]; then
     if run_curl_from "$WORK/site" "$home_curdir" >"$WORK/curdir.log" 2>&1; then
       fail "$installer: expected failure when current is a real directory"
@@ -440,9 +446,9 @@ for installer in curl tarball; do
       fail "$installer: expected failure when current is a real directory"
     fi
   fi
-  [ -f "$home_curdir/.zeron/app/current/sentinel" ] \
+  [ -f "$home_curdir/.cielon-app/app/current/sentinel" ] \
     || fail "$installer: non-symlink current directory was modified"
-  [ -z "$(find "$home_curdir/.zeron/app/.releases" -mindepth 1 -maxdepth 1 2>/dev/null)" ] \
+  [ -z "$(find "$home_curdir/.cielon-app/app/.releases" -mindepth 1 -maxdepth 1 2>/dev/null)" ] \
     || fail "$installer: left staged generation behind after current refusal"
 
   # 6. Legacy CLI-only package (no desktop markers) succeeds with --version only.
@@ -456,7 +462,7 @@ for installer in curl tarball; do
   fi
   check_clean_app_root "$home_cli" "$installer-legacy-cli"
 
-  # 6b. Pre-PR legacy desktop archive (ui/ + plugins-builtin/ + zeron-engine, no --verify-package)
+  # 6b. Pre-PR legacy desktop archive (ui/ + plugins-builtin/ + cielon-engine, no --verify-package)
   #     succeeds when complete and fails without modifying existing install when damaged.
   home_prepr="$WORK/$installer-prepr/home"; mkdir -p "$home_prepr"
   if [ "$installer" = "curl" ]; then
@@ -467,7 +473,7 @@ for installer in curl tarball; do
       || { cat "$WORK/prepr.log" >&2; fail "$installer: complete pre-PR desktop archive failed"; }
   fi
   check_clean_app_root "$home_prepr" "$installer-prepr-ok"
-  prepr_target="$(readlink "$home_prepr/.zeron/app/current")"
+  prepr_target="$(readlink "$home_prepr/.cielon-app/app/current")"
   if [ "$installer" = "curl" ]; then
     if run_curl_from "$WORK/prepr-bad-site" "$home_prepr" >"$WORK/prepr-bad.log" 2>&1; then
       fail "$installer: damaged pre-PR desktop archive unexpectedly succeeded"
@@ -477,25 +483,25 @@ for installer in curl tarball; do
       fail "$installer: damaged pre-PR desktop archive unexpectedly succeeded"
     fi
   fi
-  [ "$(readlink "$home_prepr/.zeron/app/current")" = "$prepr_target" ] \
+  [ "$(readlink "$home_prepr/.cielon-app/app/current")" = "$prepr_target" ] \
     || fail "$installer: damaged pre-PR desktop archive altered current symlink"
   if [ "$installer" = "curl" ]; then
     if run_curl_from "$WORK/prepr-broken-eng-site" "$home_prepr" >"$WORK/prepr-broken.log" 2>&1; then
-      fail "$installer: pre-PR desktop archive with unstartable zeron-engine unexpectedly succeeded"
+      fail "$installer: pre-PR desktop archive with unstartable cielon-engine unexpectedly succeeded"
     fi
   else
     if run_tarball_from "$WORK/prepr-broken-eng-pkg/$PKG" "$home_prepr" >"$WORK/prepr-broken.log" 2>&1; then
-      fail "$installer: pre-PR desktop archive with unstartable zeron-engine unexpectedly succeeded"
+      fail "$installer: pre-PR desktop archive with unstartable cielon-engine unexpectedly succeeded"
     fi
   fi
-  [ "$(readlink "$home_prepr/.zeron/app/current")" = "$prepr_target" ] \
-    || fail "$installer: pre-PR desktop archive with unstartable zeron-engine altered current symlink"
+  [ "$(readlink "$home_prepr/.cielon-app/app/current")" = "$prepr_target" ] \
+    || fail "$installer: pre-PR desktop archive with unstartable cielon-engine altered current symlink"
   check_clean_app_root "$home_prepr" "$installer-prepr-after-bad"
 
   # 6c. Missing flock fails cleanly before modifying an existing installation.
   home_noflock="$WORK/$installer-noflock/home"; mkdir -p "$home_noflock"
   run "$home_noflock"
-  noflock_target="$(readlink "$home_noflock/.zeron/app/current")"
+  noflock_target="$(readlink "$home_noflock/.cielon-app/app/current")"
   if [ "$installer" = "curl" ]; then
     if env -i HOME="$home_noflock" USER=tester PATH="$WORK/no-flock-bin" TMPDIR="$WORK/tmp" \
       CIELON_BASE_URL="file://$WORK/site" sh "$ROOT/edge/src/install.sh" >"$WORK/noflock.log" 2>&1; then
@@ -507,7 +513,7 @@ for installer in curl tarball; do
       fail "$installer: installer unexpectedly succeeded without flock"
     fi
   fi
-  [ "$(readlink "$home_noflock/.zeron/app/current")" = "$noflock_target" ] \
+  [ "$(readlink "$home_noflock/.cielon-app/app/current")" = "$noflock_target" ] \
     || fail "$installer: missing-flock run modified existing installation"
   check_clean_app_root "$home_noflock" "$installer-noflock"
 
@@ -515,7 +521,7 @@ for installer in curl tarball; do
   #     must NOT delete the newly published live generation during EXIT cleanup.
   home_sig="$WORK/$installer-sigterm/home"; mkdir -p "$home_sig"
   run "$home_sig"
-  sig_before="$(readlink "$home_sig/.zeron/app/current")"
+  sig_before="$(readlink "$home_sig/.cielon-app/app/current")"
   if [ "$installer" = "curl" ]; then
     if env -i HOME="$home_sig" USER=tester PATH="$WORK/sigterm-shim:$WORK/shim:/usr/bin:/bin" TMPDIR="$WORK/tmp" \
       CIELON_BASE_URL="file://$WORK/site" sh "$ROOT/edge/src/install.sh" >"$WORK/sig.log" 2>&1; then
@@ -527,20 +533,20 @@ for installer in curl tarball; do
       fail "$installer: SIGTERM test unexpectedly exited zero"
     fi
   fi
-  sig_after="$(readlink "$home_sig/.zeron/app/current")"
+  sig_after="$(readlink "$home_sig/.cielon-app/app/current")"
   [ "$sig_after" != "$sig_before" ] \
     || fail "$installer: SIGTERM shim did not trigger after current swap"
-  [ -x "$home_sig/.zeron/app/current/cielon" ] \
-    && [ -f "$home_sig/.zeron/app/current/ui/ds/transcript.luau" ] \
-    && [ -x "$home_sig/.zeron/app/current/cielon-engine" ] \
+  [ -x "$home_sig/.cielon-app/app/current/cielon" ] \
+    && [ -f "$home_sig/.cielon-app/app/current/ui/ds/transcript.luau" ] \
+    && [ -x "$home_sig/.cielon-app/app/current/cielon-engine" ] \
     || fail "$installer: EXIT cleanup deleted the live published generation after SIGTERM ($sig_after)"
 
   if [ "$installer" = "tarball" ]; then
     # 7. Running install.sh directly from active current directory verifies in place.
-    run_tarball_from "$home/.zeron/app/current" "$home" >"$WORK/inplace-ok.log" 2>&1 \
+    run_tarball_from "$home/.cielon-app/app/current" "$home" >"$WORK/inplace-ok.log" 2>&1 \
       || { cat "$WORK/inplace-ok.log" >&2; fail "tarball: in-place healthy install.sh failed"; }
-    rm -f "$home/.zeron/app/current/ui/ds/transcript.luau"
-    if run_tarball_from "$home/.zeron/app/current" "$home" >"$WORK/inplace-bad.log" 2>&1; then
+    rm -f "$home/.cielon-app/app/current/ui/ds/transcript.luau"
+    if run_tarball_from "$home/.cielon-app/app/current" "$home" >"$WORK/inplace-bad.log" 2>&1; then
       fail "tarball: in-place damaged install.sh unexpectedly succeeded"
     fi
   fi
@@ -556,7 +562,7 @@ for installer in curl tarball; do
   home="$WORK/$installer-d/h o\$me\"x%y"; mkdir -p "$home"
   run "$home"
   check "$home" "$home/.local/share"
-  want="Exec=\"$WORK/$installer-d/"'h o\\$me\\"x%%y'"/.zeron/app/current/cielon\" %u"
+  want="Exec=\"$WORK/$installer-d/"'h o\\$me\\"x%%y'"/.cielon-app/app/current/cielon\" %u"
   grep -qxF "$want" "$home/.local/share/applications/cielon.desktop" \
     || fail "$installer: Exec quoting: $(grep '^Exec=' "$home/.local/share/applications/cielon.desktop")"
   echo "ok: $installer installer"

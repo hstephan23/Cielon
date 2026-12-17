@@ -25,7 +25,7 @@ pub fn engine_config_from_env() -> zeron_engine::EngineConfig {
     let org_id = zeron_cli::selected_org()
         .map(str::to_owned)
         .or_else(|| {
-            std::env::var("ZERON_ORG_ID")
+            std::env::var("CIELON_ORG_ID")
                 .ok()
                 .map(|s| s.trim().to_owned())
                 .filter(|s| !s.is_empty())
@@ -50,7 +50,7 @@ pub fn resolve_ipc_target(
     data_dir: &std::path::Path,
 ) -> anyhow::Result<(u16, Option<std::path::PathBuf>, std::path::PathBuf)> {
     let explicit_org = zeron_cli::selected_org().map(str::to_owned).or_else(|| {
-        std::env::var("ZERON_ORG_ID")
+        std::env::var("CIELON_ORG_ID")
             .ok()
             .map(|s| s.trim().to_owned())
             .filter(|s| !s.is_empty())
@@ -65,7 +65,7 @@ pub fn resolve_ipc_target(
             return Ok((desc.port, Some(desc.ipc_token_file), token_dir));
         }
         if zeron_cli::selected_org().is_some() {
-            anyhow::bail!("no active Zeron engine found for organization '{org_id}'");
+            anyhow::bail!("no active Cielon engine found for organization '{org_id}'");
         }
     }
     if let Some(active) = zeron_cli::list_active_descriptors(data_dir)

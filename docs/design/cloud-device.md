@@ -263,24 +263,24 @@ set, per-sandbox env `ZERON_RUNNER_ENROLL`, `CIELON_EDGE_URL`, `ZERON_DEVICE_NAM
 session"`, `ZERON_DEVICE_PLATFORM=cloud`, `ZERON_CLOUD_{ACCOUNT,CHAT,REPO,PATH,BRANCH}`) → poll
 until ready → `exec` the install script → `waitForEvent("enrolled", 10 min)` (sent by `/runner/enroll`) → `ready`. The
 install script (`edge/src/cloud/install-script.ts`) is idempotent POSIX `sh`: it downloads the
-Linux release from `{edge}/releases/`, writes `~/.zeron/env` (0600) from the per-sandbox env
-(systemd services don't see it), and enables a **system** unit `zeron-cloud.service` running
+Linux release from `{edge}/releases/`, writes `~/.cielon-app/env` (0600) from the per-sandbox env
+(systemd services don't see it), and enables a **system** unit `cielon-cloud.service` running
 `cielon headless` as the exec user with `Restart=always`. Enabled units restart on resume
 (verified on Boat: a resumed sandbox lands on a new machine in ~4 s with the service up).
 
 **WakeWorkflow** — one step (`edge/src/cloud/wake.ts`, `fastWake`): `resume`, then at once
-`systemctl start --no-block zeron-cloud` (Boat holds a command until the machine can run it,
+`systemctl start --no-block cielon-cloud` (Boat holds a command until the machine can run it,
 so this races the machine's own start of its enabled units), polling the state every 250 ms,
 then easing off (no Workflow sleep: those cost whole seconds). A resume during a stop is taken
 (it keeps the machine); a refused one falls back to the slow poll. A wake onto another size stops
 the machine first, so that never applies to it. A resume refused for good comes back typed, as
 "A wake refused for want of disk" says. Then
 `waitForEvent("online", 90 s)` (the runner's first token after resume); on timeout it runs one
-idempotent `sudo systemctl restart zeron-cloud` and waits 5 more minutes before failing. None of
+idempotent `sudo systemctl restart cielon-cloud` and waits 5 more minutes before failing. None of
 this gates the queued message: the engine drains it as soon as it joins its room, so the
 workflow only decides when the session reads `ready`.
 
-**SleepWorkflow** — `cielon quiesce` → `sudo systemctl stop zeron-cloud` → `stop` → poll until
+**SleepWorkflow** — `cielon quiesce` → `sudo systemctl stop cielon-cloud` → `stop` → poll until
 stopped. A refused stop is retried (the provider bills nothing while a stop is refused); it is
 never forced.
 - *Quiesce* (headless IPC `QuiesceForSleep`): the engine starts no new work from here on, so a
@@ -446,7 +446,7 @@ What follows a machine dying mid-turn is a resume or a clear failure, never sile
 
 ### Engine updates on Cloud
 
-A Cloud machine runs a *system* unit, `zeron-cloud.service`, not the user unit installs elsewhere
+A Cloud machine runs a *system* unit, `cielon-cloud.service`, not the user unit installs elsewhere
 use. `zeron_update::service_unit()` knows it from `ZERON_DEVICE_PLATFORM=cloud` (written by the
 installer on every machine), and `ServiceScope::of(unit)` picks the manager: `sudo -n systemctl` to
 act, plain `systemctl` to read.
@@ -477,7 +477,7 @@ Nothing running is cut off. Nothing starts a turn while work is held, and a term
 ends the attempt. Past the wake, an update arriving mid-turn goes to the background path, which
 waits until no run or terminal is live and, on Cloud, no message is waiting.
 
-**Only the running version stays.** Each release is a folder of its own (`~/.zeron/app/<version>`,
+**Only the running version stays.** Each release is a folder of its own (`~/.cielon-app/app/<version>`,
 about 270 MB), and a resume copies the whole disk back in, all at once, while the engine starts:
 every old version kept was read in beside the one starting, and on staging a machine three updates
 in answered in about 39 s instead of 18 (send to first output, n=8 each), its release check alone
@@ -491,7 +491,7 @@ A Cloud machine keeps the release's `cielon-engine` (78 MB). From 2026-11-07 to 
 installer, the updater and the tidy left it out, when the unit's `cielon headless` linked the engine;
 since 0.3.0 the release's `cielon` is the zgx app, whose `cielon headless` runs that `cielon-engine`, so
 a machine without it exited at once and never enrolled. The installer keeps it now, and a repair
-(`~/.zeron/repair-engine`, the unit's `ExecStartPre=-`, set up by the installer and every wake) puts
+(`~/.cielon-app/repair-engine`, the unit's `ExecStartPre=-`, set up by the installer and every wake) puts
 it back before each start if an older updater left it out (edge/src/cloud/install-script.ts).
 
 A longer wake reads as updating: the engine says so (`POST /runner/wake-stage`), `CloudSession.stage`
@@ -507,8 +507,8 @@ agent in under 5 s; today's floor is below.
 | --- | --- | --- |
 | Send → nudge → `autoWake` → workflow | us | sender polls its durable job every 100 ms; the rest is a Worker and a DO |
 | Resume accepted, machine `ready` | Boat | "a few seconds"; every resume lands on a new machine and is a reboot (no memory, no processes) |
-| Engine started | us | `zeron-cloud-boot.service` (active through the snapshot, so it starts on any resume) races the exec; the unit no longer waits on `network-online.target` |
-| Binary loads | Boat's lazy disk | `~/.zeron/app` isn't in the base image, so it downloads on every resume; Boat's playbook (`~/.ascii/playbook.json`) fetches what we opened first, first; everything else on the disk downloads at the same time, so old engine versions are removed ("Engine updates on Cloud") |
+| Engine started | us | `cielon-cloud-boot.service` (active through the snapshot, so it starts on any resume) races the exec; the unit no longer waits on `network-online.target` |
+| Binary loads | Boat's lazy disk | `~/.cielon-app/app` isn't in the base image, so it downloads on every resume; Boat's playbook (`~/.ascii/playbook.json`) fetches what we opened first, first; everything else on the disk downloads at the same time, so old engine versions are removed ("Engine updates on Cloud") |
 | First token, room joined | us | connect timeout 3 s and 250 ms retries (a restored machine often loses its first connection) |
 | Release check | us | one small request beside the rest of the boot; a newer release is installed first ("Engine updates on Cloud") |
 | Command → agent running | us | grants and git identity primed at boot; for 2 minutes after boot no agent CLI check (its install would hold the run) |
@@ -1021,7 +1021,7 @@ provider for orphan sandboxes (logged as `{"event":"cloud.orphan", provider, san
 1. **Localhost IPC (P1, local-process vector).** The engine's IPC port accepted any local
    process. It now requires a per-install bearer (`{data_dir}/ipc-token`, 0600, rotated on each
    engine start) on the WebSocket handshake. Viewports, the CLI and `cielon mcp` read it at
-   dial time; the engine passes the file's path (`ZERON_IPC_TOKEN_FILE`, never the token —
+   dial time; the engine passes the file's path (`CIELON_IPC_TOKEN_FILE`, never the token —
    Claude gets MCP env on its argv) to the MCP servers it injects. See `docs/mcp.md`.
 2. **Claude injected-token expiry probe.** The Cloud engine writes vault-granted Claude access
    tokens (never refresh tokens) into Claude Code's credential file and rewrites it before

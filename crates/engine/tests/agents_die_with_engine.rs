@@ -152,7 +152,7 @@ fn engine(data: PathBuf, work: PathBuf) -> ! {
 fn agents_a_killed_engine_left_running_are_ended_by_the_next() {
     if std::env::var_os(ROLE).is_some() {
         engine(
-            std::env::var_os("ZERON_DATA_DIR").unwrap().into(),
+            std::env::var_os("CIELON_DATA_DIR").unwrap().into(),
             std::env::var_os("ZERON_AGENTS_DIE_WORK").unwrap().into(),
         );
     }
@@ -168,7 +168,7 @@ fn agents_a_killed_engine_left_running_are_ended_by_the_next() {
     }
     unsafe {
         std::env::set_var("HOME", &home);
-        std::env::set_var("ZERON_DATA_DIR", &data);
+        std::env::set_var("CIELON_DATA_DIR", &data);
     }
     let script = work.join("claude");
     std::fs::write(&script, FAKE_CLAUDE).unwrap();

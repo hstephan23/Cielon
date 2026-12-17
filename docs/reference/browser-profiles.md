@@ -30,7 +30,7 @@ chat. Browser data is not part of Cielon's workspace synchronization.
 On Linux, storage lives under:
 
 ```text
-{ZERON_DATA_DIR or ~/.zeron}/browser/{profile-hash}/
+{CIELON_DATA_DIR or ~/.zeron}/browser/{profile-hash}/
   cookies.sqlite     # WebKitGTK's persistent cookie database
   data/              # localStorage, IndexedDB and other website data
   cache/             # disposable WebKit cache

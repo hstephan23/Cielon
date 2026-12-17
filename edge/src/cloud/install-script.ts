@@ -1,6 +1,6 @@
-export const CLOUD_UNIT_NAME = "zeron-cloud.service";
+export const CLOUD_UNIT_NAME = "cielon-cloud.service";
 
-export const CLOUD_BOOT_UNIT_NAME = "zeron-cloud-boot.service";
+export const CLOUD_BOOT_UNIT_NAME = "cielon-cloud-boot.service";
 export const CLOUD_BOOT_UNIT = `[Unit]
 Description=Start the Cielon Cloud engine when the machine comes back
 
@@ -15,15 +15,15 @@ WantedBy=multi-user.target
 
 export const REPAIR_ENGINE_SCRIPT = `#!/bin/sh
 # Cielon Cloud: put back a missing cielon-engine (edge/src/cloud/install-script.ts).
-home="\${ZERON_CLOUD_HOME:-$HOME}"
-cur="$home/.zeron/app/current"
+home="\${CIELON_CLOUD_HOME:-$HOME}"
+cur="$home/.cielon-app/app/current"
 # A \`current\` naming no installed version (a machine restored from a snapshot
 # got back the link from before an update that had removed its version):
 # pointed at the newest version installed, or the unit can't start at all.
 if [ ! -x "$cur/cielon" ]; then
-  best="$(ls -1 "$home/.zeron/app" 2>/dev/null | grep -E '^[0-9]+[.][0-9]+[.][0-9]+' | sort -V |
-    while read -r v; do [ -x "$home/.zeron/app/$v/cielon" ] && echo "$v"; done | tail -n 1)"
-  [ -n "$best" ] && ln -sfn "$home/.zeron/app/$best" "$cur" &&
+  best="$(ls -1 "$home/.cielon-app/app" 2>/dev/null | grep -E '^[0-9]+[.][0-9]+[.][0-9]+' | sort -V |
+    while read -r v; do [ -x "$home/.cielon-app/app/$v/cielon" ] && echo "$v"; done | tail -n 1)"
+  [ -n "$best" ] && ln -sfn "$home/.cielon-app/app/$best" "$cur" &&
     echo "cielon cloud: current named a missing version; now $best"
 fi
 [ -x "$cur/cielon" ] || exit 0
@@ -39,7 +39,7 @@ case "$(uname -m)" in
   *) exit 0 ;;
 esac
 [ -n "\${CIELON_EDGE_URL:-}" ] || exit 0
-tmp="$(mktemp -d "$home/.zeron/.repair.XXXXXX")" || exit 0
+tmp="$(mktemp -d "$home/.cielon-app/.repair.XXXXXX")" || exit 0
 trap 'rm -rf "$tmp"' EXIT
 curl -fsSL --retry 3 --connect-timeout 15 --speed-limit 1048576 --speed-time 15 \\
   -o "$tmp/cielon.tar.gz" "$CIELON_EDGE_URL/releases/cielon-$ver-linux-$arch.tar.gz" || exit 0
@@ -50,8 +50,8 @@ echo "cielon cloud: put back cielon-engine for $ver"
 `;
 
 export const ENSURE_REPAIR =
-  `{ h="\${ZERON_CLOUD_HOME:-$HOME}"; r="$h/.zeron/repair-engine"; ` +
-  `dd="\${ZERON_CLOUD_UNIT_DIR:-/etc/systemd/system}/${CLOUD_UNIT_NAME}.d"; c=0; ` +
+  `{ h="\${CIELON_CLOUD_HOME:-$HOME}"; r="$h/.cielon-app/repair-engine"; ` +
+  `dd="\${CIELON_CLOUD_UNIT_DIR:-/etc/systemd/system}/${CLOUD_UNIT_NAME}.d"; c=0; ` +
   `t="$(mktemp)" && printf %s '${btoa(REPAIR_ENGINE_SCRIPT)}' | base64 -d >"$t" && ` +
   `{ cmp -s "$t" "$r" || install -m 0700 "$t" "$r"; } && ` +
   `printf '[Service]\\nExecStartPre=-%s\\n' "$r" >"$t" && ` +
@@ -70,9 +70,9 @@ set -eu
 : "\${CIELON_EDGE_URL:?CIELON_EDGE_URL is required}"
 
 run_user="$(id -un)"
-home="\${ZERON_CLOUD_HOME:-$HOME}"
-unit_dir="\${ZERON_CLOUD_UNIT_DIR:-/etc/systemd/system}"
-data="$home/.zeron"
+home="\${CIELON_CLOUD_HOME:-$HOME}"
+unit_dir="\${CIELON_CLOUD_UNIT_DIR:-/etc/systemd/system}"
+data="$home/.cielon-app"
 app="$data/app"
 unit="$unit_dir/${CLOUD_UNIT_NAME}"
 
@@ -258,11 +258,11 @@ export const START_ENGINE_COMMAND =
   `sudo systemctl start --no-block ${CLOUD_UNIT_NAME} || ` +
   `{ sudo systemctl daemon-reload; sudo systemctl start --no-block ${CLOUD_UNIT_NAME}; }`;
 
-export const QUIESCE_ENGINE_COMMAND = `"$HOME/.zeron/app/current/cielon" quiesce`;
+export const QUIESCE_ENGINE_COMMAND = `"$HOME/.cielon-app/app/current/cielon" quiesce`;
 export const QUIESCE_BUSY_EXIT = 75;
 
 export const STOP_ENGINE_COMMAND = [
-  `d="\${ZERON_CLOUD_UNIT_DIR:-/etc/systemd/system}"`,
+  `d="\${CIELON_CLOUD_UNIT_DIR:-/etc/systemd/system}"`,
   `if [ -f "$d/${CLOUD_UNIT_NAME}" ] && t="$(mktemp)"; then`,
   `  if awk '/^After=network-online.target$/||/^Wants=network-online.target$/||/^StartLimitIntervalSec=/{next} ` +
     `/^RestartSec=5$/{print "RestartSec=1";next} {print} /^Description=(Zeron|Cielon) Cloud engine$/{print "StartLimitIntervalSec=0"}' ` +

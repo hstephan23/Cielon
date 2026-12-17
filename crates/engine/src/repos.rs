@@ -157,8 +157,8 @@ impl Repos {
         Self::with_worktree_preferences(
             data_dir,
             device_id,
-            home_dir().join(".zeron").join("worktrees"),
-            std::env::var_os("ZERON_WORKTREES_DIR")
+            data_dir.join("worktrees"),
+            std::env::var_os("CIELON_WORKTREES_DIR")
                 .filter(|s| !s.is_empty())
                 .map(PathBuf::from),
         )
@@ -186,7 +186,7 @@ impl Repos {
                 ),
                 http: reqwest::Client::builder()
                     .timeout(GITHUB_AVATAR_TIMEOUT)
-                    .user_agent("Comet-Git-History")
+                    .user_agent("Cielon-Git-History")
                     .build()
                     .unwrap_or_else(|_| reqwest::Client::new()),
                 github_avatars: std::sync::Mutex::new(HashMap::new()),
@@ -2385,6 +2385,20 @@ fn windows_git_worktree_path(path: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn worktrees_and_scratch_follow_the_profile() {
+        let home = tempfile::tempdir().unwrap();
+        for name in [".cielon-community", ".cielon-app", ".cielon-dev"] {
+            let profile = home.path().join(name);
+            let repos = super::Repos::new(&profile, "test");
+            assert_eq!(
+                repos.worktree_settings().default_directory,
+                profile.join("worktrees").to_string_lossy()
+            );
+            assert_eq!(repos.scratch_root(), profile.join("scratch"));
+        }
+    }
+
     #[test]
     fn git_worktree_paths_strip_only_drive_and_unc_verbatim_prefixes() {
         for (native, expected) in [

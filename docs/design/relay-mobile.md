@@ -198,12 +198,12 @@ inherited environment first: an engine with none of this set would touch product
 (cd edge && npx wrangler dev --port 27650 --var AUTH_MODE:dev --var CHAT_RELAY_LAYER:1)
 python3 proxy.py 27660 27650   # any TCP forwarder you can kill, for playing a dead network
 
-env -u ZERON_APP -u ZERON_DATA_DIR -u ZERON_EDGE_URL -u ZERON_IPC_PORT -u ZERON_MANAGED_ENGINE \
-    -u ZERON_WORKOS_CLIENT_ID -u ZERON_CALLBACK_PORT \
-  ZERON_DATA_DIR=/tmp/relay-host ZERON_IPC_PORT=27811 ZERON_DEVICE_NAME=relay-host \
-  ZERON_EDGE_URL=http://localhost:27650 ZERON_EDGE_TOKEN=relaytest@org1 ZERON_ORG_ID=org1 \
+env -u CIELON_APP -u CIELON_DATA_DIR -u CIELON_EDGE_URL -u CIELON_IPC_PORT -u CIELON_MANAGED_ENGINE \
+    -u CIELON_WORKOS_CLIENT_ID -u CIELON_CALLBACK_PORT \
+  CIELON_DATA_DIR=/tmp/relay-host CIELON_IPC_PORT=27811 ZERON_DEVICE_NAME=relay-host \
+  CIELON_EDGE_URL=http://localhost:27650 CIELON_EDGE_TOKEN=relaytest@org1 CIELON_ORG_ID=org1 \
   ZERON_HARNESS=mock ZERON_MOCK_DELAY_MS=400 ZERON_RELAY_LAYER=1 RUST_LOG=info \
-  target/debug/zeron headless
+  target/debug/cielon headless
 
 cargo run -p zeron-rpc --example relay_rig -- 27811 /tmp/relay-host create   # prints the chat id
 cargo run -p zeron-rpc --example relay_rig -- 27811 /tmp/relay-host run <chat> "go"
@@ -235,7 +235,7 @@ For a link on an emulator, expect pairing to depend on your NAT. Falling back to
 file exists, and passes everything else, so signaling and the registry stay up. Run a turn. If the phone's copy grows, the
 link carried it. Cutting the whole edge proves nothing, because signaling goes with it (see [Traps](#traps)). To reach a
 host on another machine with a local edge, tunnel it: `ssh -R 27681:127.0.0.1:27650 -L 27871:127.0.0.1:27871 <machine>`, with
-`ZERON_EDGE_URL=http://localhost:27681` on the engine. That gave a real internet path between a simulator and a server.
+`CIELON_EDGE_URL=http://localhost:27681` on the engine. That gave a real internet path between a simulator and a server.
 
 **4. Measure on a real device before relying on it:** data used by a day of warm rooms, and battery with a chat left on
 screen. Neither has been measured on any phone.
@@ -279,7 +279,7 @@ These cost real time on iOS, or would have.
 - **Three failed dials used to mean "socketless".** They can take 2 s, and a network coming back answers HTTPS first. The
   next pull then said `fallback=1`, the room treated the phone as an old reader, and the chat left relaying for every device
   for 10 minutes. It now takes 30 s of failing dials. A phone on a poor network could have done this often.
-- **A rig's engine can reach things it shouldn't.** With no `ZERON_EDGE_URL` it uses production. A fresh data dir with a real
+- **A rig's engine can reach things it shouldn't.** Set `CIELON_EDGE_URL` to the local test Worker to override any compiled service. A fresh data dir with a real
   `HOME` also snapshots real agent logins. Use a private `HOME`, a `PATH` without agent CLIs, and the mock harness.
 - **`Syncing…` right after a host stops is correct.** Presence stays fresh for 45 s after the last beat, and the 20 s patience
   usually ends the wait first.

@@ -134,7 +134,7 @@ use zgx_desktop::{
 };
 use zgx_script::{ScriptHost, Shared, Value};
 
-const APP_ID: &str = if cfg!(feature = "community") { "cielon-community" } else if cfg!(feature = "beta") { "zeron" } else { "zeron-zgx" };
+const APP_ID: &str = if cfg!(feature = "community") { "cielon-community" } else if cfg!(feature = "beta") { "cielon-app" } else { "cielon-dev" };
 
 const ONBOARDING_SIZE: (f64, f64) = (680., 500.);
 
@@ -187,7 +187,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if is_verify_package_command(&argv) {
         return verify_packaged_resources();
     }
-    // On Windows this app's engine is a whole Zeron `zeron.exe`, in this
+    // On Windows this app's engine is a complete `cielon.exe`, in this
     // version's folder (scripts/package-windows.ps1), which an older updater
     // may not have brought: bring it in first (src/windows_install.rs), then
     // cache the single verified version directory for both engine and UI,
@@ -283,7 +283,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     if cfg!(feature = "beta") {
         application = application
-            .application_id(if cfg!(feature = "community") { "dev.cielon.community" } else { "sh.zeron.app" })?
+            .application_id(zeron_update::LAUNCHD_LABEL)?
             .on_application_event(|event, _| {
                 if let zgx_desktop::ApplicationEvent::OpenUrls(urls) = event {
                     for url in urls {
@@ -491,7 +491,7 @@ fn onboarded_marker() -> Option<PathBuf> {
 }
 
 fn onboarded() -> bool {
-    onboarded_marker().is_some_and(|path| path.is_file()) || (cfg!(feature = "beta") && !cfg!(feature = "community") && finished_in_zeron_app())
+    onboarded_marker().is_some_and(|path| path.is_file()) || (cfg!(feature = "beta") && !cfg!(feature = "community") && finished_in_current_profile())
 }
 
 static WELCOME: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -505,7 +505,7 @@ fn welcomed() -> bool {
 }
 
 fn finished_setup_before() -> bool {
-    onboarded_marker().is_some_and(|path| path.is_file()) || finished_in_zeron_app()
+    onboarded_marker().is_some_and(|path| path.is_file()) || finished_in_current_profile()
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -532,7 +532,7 @@ fn welcome_due(finished_before: bool, welcomed: bool) -> bool {
     finished_before && !welcomed
 }
 
-fn finished_in_zeron_app() -> bool {
+fn finished_in_current_profile() -> bool {
     engine::data_dir()
         .and_then(|dir| std::fs::read(dir.join("ui-settings.json")).ok())
         .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
@@ -1049,7 +1049,7 @@ fn onboarding_window() -> WindowOptions {
 fn main_window() -> WindowOptions {
     placed(WindowOptions {
         min_size: Some((760., 500.)),
-        frame_autosave: Some(if cfg!(feature = "community") { "cielon-community-main" } else { "zeron-zgx-main" }.into()),
+        frame_autosave: Some(if cfg!(feature = "community") { "cielon-community-main" } else if cfg!(feature = "beta") { "cielon-main" } else { "cielon-dev-main" }.into()),
         ..zeron_window(1240., 820.)
     })
 }
@@ -1074,7 +1074,7 @@ fn placed(mut options: WindowOptions) -> WindowOptions {
 fn gallery_window() -> WindowOptions {
     WindowOptions {
         min_size: Some((900., 560.)),
-        frame_autosave: Some("zeron-zgx-gallery".into()),
+        frame_autosave: Some("cielon-gallery".into()),
         ..zeron_window(1240., 820.)
     }
 }
@@ -1150,7 +1150,7 @@ impl Platform {
 }
 
 /// Resolve the single Windows install root for `exe` (preferring
-/// `canonical_exe` and validating `ZERON_INSTALLED_AT` for staged update
+/// `canonical_exe` and validating `CIELON_INSTALLED_AT` for staged update
 /// trials) so repair, engine selection, and UI discovery always agree on one
 /// installation.
 fn resolve_windows_root_for(
@@ -1296,7 +1296,7 @@ fn resolve_bundled_ui_for(
 /// The packaged scripts of the install this executable runs from, if any:
 /// `Contents/Resources/ui` of a macOS bundle, `ui` beside it on Linux (the
 /// tarball's, scripts/package-linux.sh), `beta\<version>\ui` beside it (or in
-/// a verified staged update trial's `ZERON_INSTALLED_AT`) on Windows
+/// a verified staged update trial's `CIELON_INSTALLED_AT`) on Windows
 /// (scripts/package-windows.ps1).
 fn bundled_ui() -> Option<PathBuf> {
     static BUNDLED: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
@@ -2368,11 +2368,11 @@ mod bundled_ui_tests {
         let root = temp_dir("win");
         let installed = root.join("install");
         let evil = root.join("evil");
-        let stage = installed.join(".zeron-update-trial1");
+        let stage = installed.join(".cielon-update-trial1");
         std::fs::create_dir_all(&stage).unwrap();
         std::fs::create_dir_all(&evil).unwrap();
-        std::fs::write(installed.join("zeron-update.json"), "{}").unwrap();
-        std::fs::write(evil.join("zeron-update.json"), "{}").unwrap();
+        std::fs::write(installed.join("cielon-update.json"), "{}").unwrap();
+        std::fs::write(evil.join("cielon-update.json"), "{}").unwrap();
         std::fs::write(stage.join("version"), "0.3.23\n").unwrap();
 
         let installed_pkg = installed.join("beta/0.3.23");
@@ -2386,7 +2386,7 @@ mod bundled_ui_tests {
         std::fs::write(&staged_exe, "").unwrap();
 
         // Installed exe prefers its own canonical versioned package even when
-        // ZERON_INSTALLED_AT points to a conflicting valid package.
+        // CIELON_INSTALLED_AT points to a conflicting valid package.
         assert_eq!(
             resolve_bundled_ui_for(
                 Platform::Windows,
@@ -2410,7 +2410,7 @@ mod bundled_ui_tests {
             Some(installed_pkg.join("ui"))
         );
 
-        // Unverified / hostile ZERON_INSTALLED_AT (wrong parent, wrong version,
+        // Unverified / hostile CIELON_INSTALLED_AT (wrong parent, wrong version,
         // empty, relative, or non-staged standalone exe) is ignored.
         let standalone_dir = root.join("standalone");
         std::fs::create_dir_all(&standalone_dir).unwrap();

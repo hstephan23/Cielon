@@ -229,7 +229,7 @@ case "$VERSION" in
     exit 1
     ;;
 esac
-DATA_ROOT="$HOME/.zeron"
+DATA_ROOT="$HOME/.cielon-app"
 APP_ROOT="$DATA_ROOT/app"
 RELEASES_ROOT="$APP_ROOT/.releases"
 case "$VERSION" in

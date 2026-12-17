@@ -4,7 +4,7 @@ Windows supports native x64 and ARM64 source builds, a per-user installer,
 and portable release ZIPs. The installer (`dist/windows/cielon.iss`, Inno
 Setup 6) installs into `%LOCALAPPDATA%\Programs\Cielon` without elevation,
 registers the Start menu entry, the `cielon://` link handler, and the Settings →
-Apps uninstall entry. Both release packages carry `zeron-update.json` beside
+Apps uninstall entry. Both release packages carry `cielon-update.json` beside
 `cielon.exe`, which lets the app replace its executable in place from GitHub
 releases; keep it there for portable copies. Artifact names use Rust's
 architecture token (`x86_64` or `aarch64`) so the updater can find the matching
@@ -57,8 +57,8 @@ For release engine builds (required by `scripts/package-windows.ps1`), set
 
 | Setting | Behavior |
 | --- | --- |
-| Application data | `%LOCALAPPDATA%\Zeron`, falling back to `%USERPROFILE%\AppData\Local\Zeron`. Override with `ZERON_DATA_DIR`. |
-| Managed adapters | `ZERON_ADAPTERS_DIR`, then `ZERON_DATA_DIR/adapters`, then the default application's `adapters` directory. |
+| Application data | `%LOCALAPPDATA%\Cielon`, falling back to `%USERPROFILE%\AppData\Local\Cielon`. Override with `CIELON_DATA_DIR`. |
+| Managed adapters | `CIELON_ADAPTERS_DIR`, then `CIELON_DATA_DIR/adapters`, then the default application's `adapters` directory. |
 | Provider credentials | Keep their provider-owned locations; changing Cielon's data root does not migrate them. |
 | `CODEX_EXECUTABLE` | Executable override. `.exe` (and `.com`) launch directly; `.cmd`/`.bat` shims launch through a wrapped `cmd.exe` with literal, individually escaped arguments. The override must exist on disk. |
 

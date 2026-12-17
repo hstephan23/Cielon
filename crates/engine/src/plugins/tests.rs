@@ -1840,7 +1840,7 @@ fn plugins_bundled_builtin_dir_resolves_only_verified_packaged_layouts() {
     let win_install = root.join("win");
     std::fs::create_dir_all(win_install.join("beta/0.3.23/engine")).unwrap();
     std::fs::write(win_install.join("cielon.exe"), "").unwrap();
-    std::fs::write(win_install.join("zeron-update.json"), "{}").unwrap();
+    std::fs::write(win_install.join("cielon-update.json"), "{}").unwrap();
     write_packaged_desktop_resources(&win_install.join("beta/0.3.23"), Some("0.3.23"));
     let win_exe = win_install.join("beta/0.3.23/engine/cielon.exe");
     std::fs::write(&win_exe, "").unwrap();
@@ -2193,7 +2193,7 @@ async fn plugins_set_builtin_enforces_packaged_verification_and_gates_dev_roots(
                 let res = install.join("beta").join(engine_ver);
                 std::fs::create_dir_all(res.join("engine")).unwrap();
                 std::fs::write(install.join("cielon.exe"), "").unwrap();
-                std::fs::write(install.join("zeron-update.json"), "{}").unwrap();
+                std::fs::write(install.join("cielon-update.json"), "{}").unwrap();
                 std::fs::write(res.join("engine/cielon.exe"), "").unwrap();
                 write_packaged_desktop_resources(&res, Some(engine_ver));
                 res
@@ -2542,7 +2542,7 @@ async fn plugins_packaged_builtin_integrity_is_rechecked_on_every_rescan() {
             let res = install.join("beta").join(cur);
             std::fs::create_dir_all(res.join("engine")).unwrap();
             std::fs::write(install.join("cielon.exe"), "").unwrap();
-            std::fs::write(install.join("zeron-update.json"), "{}").unwrap();
+            std::fs::write(install.join("cielon-update.json"), "{}").unwrap();
             std::fs::write(res.join("engine/cielon.exe"), "").unwrap();
             write_packaged_desktop_resources(&res, Some(cur));
             res
@@ -2847,7 +2847,7 @@ async fn plugins_failed_builtin_integrity_keeps_reserved_user_ids_broken() {
             let res = install.join("beta").join(cur);
             std::fs::create_dir_all(res.join("engine")).unwrap();
             std::fs::write(install.join("cielon.exe"), "").unwrap();
-            std::fs::write(install.join("zeron-update.json"), "{}").unwrap();
+            std::fs::write(install.join("cielon-update.json"), "{}").unwrap();
             std::fs::write(res.join("engine/cielon.exe"), "").unwrap();
             write_packaged_desktop_resources(&res, Some(cur));
             res
@@ -2923,7 +2923,7 @@ async fn plugins_restarted_engine_with_damaged_package_publishes_integrity_failu
             let res = install.join("beta").join(cur);
             std::fs::create_dir_all(res.join("engine")).unwrap();
             std::fs::write(install.join("cielon.exe"), "").unwrap();
-            std::fs::write(install.join("zeron-update.json"), "{}").unwrap();
+            std::fs::write(install.join("cielon-update.json"), "{}").unwrap();
             let exe = res.join("engine/cielon.exe");
             std::fs::write(&exe, "").unwrap();
             write_packaged_desktop_resources(&res, Some(cur));
@@ -2951,7 +2951,7 @@ async fn plugins_restarted_engine_with_damaged_package_publishes_integrity_failu
         let win_beta_dir = win_mixed.join("beta/9.9.9-beta.1");
         std::fs::create_dir_all(win_beta_dir.join("engine")).unwrap();
         std::fs::write(win_mixed.join("cielon.exe"), "").unwrap();
-        std::fs::write(win_mixed.join("zeron-update.json"), "{}").unwrap();
+        std::fs::write(win_mixed.join("cielon-update.json"), "{}").unwrap();
         let win_exe = win_beta_dir.join("engine/cielon.exe");
         std::fs::write(&win_exe, "").unwrap();
         write_packaged_desktop_resources(&win_beta_dir, Some("0.0.1-wrong"));
@@ -3194,7 +3194,7 @@ async fn plugins_standalone_rejected_set_builtin_publishes_corrective_integrity_
             let res = install.join("beta").join(cur);
             std::fs::create_dir_all(res.join("engine")).unwrap();
             std::fs::write(install.join("cielon.exe"), "").unwrap();
-            std::fs::write(install.join("zeron-update.json"), "{}").unwrap();
+            std::fs::write(install.join("cielon-update.json"), "{}").unwrap();
             std::fs::write(res.join("engine/cielon.exe"), "").unwrap();
             write_packaged_desktop_resources(&res, Some(cur));
             res
@@ -3383,7 +3383,7 @@ async fn plugins_packaged_builtin_dotfile_policy_matches_packaging_and_inspectio
             let res = install.join("beta").join(cur);
             std::fs::create_dir_all(res.join("engine")).unwrap();
             std::fs::write(install.join("cielon.exe"), "").unwrap();
-            std::fs::write(install.join("zeron-update.json"), "{}").unwrap();
+            std::fs::write(install.join("cielon-update.json"), "{}").unwrap();
             std::fs::write(res.join("engine/cielon.exe"), "").unwrap();
             write_packaged_desktop_resources(&res, Some(cur));
             res
@@ -3973,7 +3973,7 @@ async fn plugins_corrupt_state_json_is_preserved_and_withholds_runnable_plugins(
             let res = install.join("beta").join(cur);
             std::fs::create_dir_all(res.join("engine")).unwrap();
             std::fs::write(install.join("cielon.exe"), "").unwrap();
-            std::fs::write(install.join("zeron-update.json"), "{}").unwrap();
+            std::fs::write(install.join("cielon-update.json"), "{}").unwrap();
             let exe = res.join("engine/cielon.exe");
             std::fs::write(&exe, "").unwrap();
             write_packaged_desktop_resources(&res, Some(cur));

@@ -929,7 +929,7 @@ describe("Milestone 3 — Live Co-Driving, Tiered Host Boundaries & Session Prev
           APNS_KEY_P8: keyP8,
           APNS_KEY_ID: "KEY1234567",
           APNS_TEAM_ID: "5XY3M483YQ",
-          APNS_TOPIC: "sh.zeron.ios"
+          APNS_TOPIC: "dev.cielon.ios"
         };
       });
     }

@@ -349,7 +349,7 @@ pub fn agents_root() -> Option<PathBuf> {
     if let Some(dir) = ROOT.get() {
         return Some(dir.clone());
     }
-    if let Some(dir) = value("ZERON_DATA_DIR") {
+    if let Some(dir) = value("CIELON_DATA_DIR") {
         return Some(dir.join("agents"));
     }
     crate::adapter_install::adapters_root().and_then(|root| root.parent().map(|p| p.join("agents")))

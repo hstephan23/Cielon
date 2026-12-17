@@ -9,7 +9,7 @@ use zeron_proto::{AgentEvent, RunRequest};
 async fn managed_install_reaches_session_started() {
     let adapters = tempfile::tempdir().unwrap();
     unsafe {
-        std::env::set_var("ZERON_ADAPTERS_DIR", adapters.path());
+        std::env::set_var("CIELON_ADAPTERS_DIR", adapters.path());
         std::env::remove_var("GROK_EXECUTABLE");
     }
 

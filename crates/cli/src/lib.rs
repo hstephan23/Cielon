@@ -7,16 +7,18 @@ pub unsafe fn init_community() {
     assert!(profile.is_absolute() && !profile.is_symlink(), "Community needs its own local profile");
     unsafe {
         for key in ["CIELON_EDGE_TOKEN", "CIELON_EDGE_URL", "CIELON_WORKOS_CLIENT_ID", "CIELON_RELEASES_URL",
+                    "CIELON_ORG_ID", "CIELON_USER_ID", "CIELON_WORKOS_API_BASE", "CIELON_CALLBACK_PORT",
+                    "CIELON_SERVICE_UNIT", "CIELON_WORKTREES_DIR", "CIELON_ADAPTERS_DIR",
                     "ZERON_EDGE_TOKEN", "ZERON_ORG_ID", "ZERON_USER_ID", "ZERON_CALLBACK_PORT",
-                    "ZERON_WORKOS_API_BASE", "ZERON_WORKOS_CLIENT_ID", "ZERON_ZGX_ENGINE_DATA",
-                    "ZERON_ZGX_ENGINE_PORT", "ZERON_ZGX_EDGE", "ZERON_ZGX_WORKOS_CLIENT",
-                    "ZERON_ZGX_ENGINE_BIN", "ZERON_IPC_TOKEN_FILE", "ZERON_IPC_TOKEN",
-                    "ZERON_INSTALLED_AT", "ZERON_RELEASE_BASE", "ZERON_ZGX_STEP"] {
+                    "ZERON_WORKOS_API_BASE", "ZERON_WORKOS_CLIENT_ID", "CIELON_ZGX_ENGINE_DATA",
+                    "CIELON_ZGX_ENGINE_PORT", "ZERON_ZGX_EDGE", "ZERON_ZGX_WORKOS_CLIENT",
+                    "CIELON_ZGX_ENGINE_BIN", "CIELON_IPC_TOKEN_FILE", "CIELON_IPC_TOKEN",
+                    "CIELON_INSTALLED_AT", "ZERON_RELEASE_BASE", "ZERON_ZGX_STEP"] {
             std::env::remove_var(key);
         }
-        std::env::set_var("ZERON_DATA_DIR", profile);
-        std::env::set_var("ZERON_IPC_PORT", DEFAULT_IPC_PORT.to_string());
-        std::env::set_var("ZERON_EDGE_URL", DEFAULT_EDGE_URL);
+        std::env::set_var("CIELON_DATA_DIR", profile);
+        std::env::set_var("CIELON_IPC_PORT", DEFAULT_IPC_PORT.to_string());
+        std::env::remove_var("ZERON_EDGE_URL");
         std::env::set_var("ZERON_DISABLE_ERROR_REPORTING", "1");
     }
 }

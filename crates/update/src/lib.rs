@@ -599,7 +599,7 @@ fn mac_bundle_blocker(bundle: &Path, writable: impl Fn(&Path) -> bool) -> Option
 }
 
 fn dir_writable(dir: &Path) -> bool {
-    let probe = dir.join(format!(".zeron-write-probe-{}", std::process::id()));
+    let probe = dir.join(format!(".cielon-write-probe-{}", std::process::id()));
     match std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -748,7 +748,7 @@ impl UpdateAbility {
     }
 }
 
-pub const INSTALLED_AT_ENV: &str = "ZERON_INSTALLED_AT";
+pub const INSTALLED_AT_ENV: &str = "CIELON_INSTALLED_AT";
 
 /// Name of the per-release package inventory written by desktop packaging
 /// scripts (`scripts/package-windows.ps1`, `scripts/package-linux.sh`,
@@ -1688,7 +1688,7 @@ pub fn windows_unpacked_package_complete(
         && std::fs::symlink_metadata(&beta_dir).is_err()
 }
 
-/// Sidecar file inside a Windows `.zeron-update-*` staging directory recording
+/// Sidecar file inside a Windows `.cielon-update-*` staging directory recording
 /// how `windows::stage` / `windows::stage_package` staged the payload so
 /// `apply` can distinguish an intentional single-executable update from a
 /// damaged packaged update.
@@ -1828,7 +1828,7 @@ pub fn validate_windows_apply_stage(
 /// raw alias path after canonical trial validation fails) so running Zeron via
 /// a symlink or alias resolves the real installation consistently for startup
 /// repair, UI scripts, and engine helper launch alike:
-/// 1. Verified staged update trial inside a managed install (`ZERON_INSTALLED_AT`).
+/// 1. Verified staged update trial inside a managed install (`CIELON_INSTALLED_AT`).
 /// 2. Parent directory of the selected executable.
 pub fn resolve_windows_install_root(
     exe: &Path,
@@ -1845,14 +1845,14 @@ pub fn resolve_windows_install_root(
     effective.parent().map(Path::to_path_buf)
 }
 
-/// Validate `ZERON_INSTALLED_AT` for a Windows update trial binary at `exe`.
+/// Validate `CIELON_INSTALLED_AT` for a Windows update trial binary at `exe`.
 ///
 /// Only accepts `installed_at_env` when it is a non-empty absolute path to a
-/// managed installation (`zeron-update.json` present), `exe` is running from a
-/// `.zeron-update-*` staging directory directly inside that installation, and
+/// managed installation (`cielon-update.json` present), `exe` is running from a
+/// `.cielon-update-*` staging directory directly inside that installation, and
 /// the staging directory's `version` sidecar holds a valid version (matching
 /// `expected_version` when supplied). Prevents an ambient or hostile
-/// `ZERON_INSTALLED_AT` from redirecting a normal or standalone executable to
+/// `CIELON_INSTALLED_AT` from redirecting a normal or standalone executable to
 /// an unrelated directory.
 pub fn validated_windows_trial_install_dir(
     exe: &Path,
@@ -1861,12 +1861,12 @@ pub fn validated_windows_trial_install_dir(
 ) -> Option<PathBuf> {
     let raw = installed_at_env.filter(|v| !v.is_empty())?;
     let dir = PathBuf::from(raw);
-    if !dir.is_absolute() || !is_real_dir(&dir) || !is_real_file(&dir.join("zeron-update.json")) {
+    if !dir.is_absolute() || !is_real_dir(&dir) || !is_real_file(&dir.join("cielon-update.json")) {
         return None;
     }
     let stage_dir = exe.parent()?;
     let stage_name = stage_dir.file_name()?.to_str()?;
-    if !stage_name.starts_with(".zeron-update-") || stage_name == ".zeron-update-" {
+    if !stage_name.starts_with(".cielon-update-") || stage_name == ".cielon-update-" {
         return None;
     }
     if !is_real_dir(stage_dir) {
@@ -1950,7 +1950,7 @@ fn detect_install_from_for_os(exe: &Path, home: Option<&Path>, os: &str) -> Inst
         return InstallKind::Unmanaged;
     }
     if !cfg!(feature = "community") && let Some(home) = home {
-        let app_root = home.join(".zeron").join("app");
+        let app_root = home.join(".cielon-app").join("app");
         if exe.starts_with(&app_root) {
             return InstallKind::Managed { app_root };
         }
@@ -2502,21 +2502,27 @@ fn managed_restart_ready() -> bool {
     MANAGED_RESTART_READY.get().is_none_or(|ready| ready())
 }
 
+pub const LAUNCHD_LABEL: &str = if cfg!(feature = "community") {
+    "dev.cielon.community"
+} else {
+    "dev.cielon.app"
+};
+
 pub fn running_as_installed_service() -> bool {
     if MANAGED_RESTART.get().is_some() {
         return true;
     }
     if cfg!(target_os = "macos") {
-        std::env::var("XPC_SERVICE_NAME").is_ok_and(|label| label == "sh.zeron.app")
+        std::env::var("XPC_SERVICE_NAME").is_ok_and(|label| label == LAUNCHD_LABEL)
     } else if cfg!(target_os = "linux") {
         std::fs::read_to_string("/proc/self/cgroup")
-            .is_ok_and(|cgroups| in_zeron_service_cgroup(&cgroups))
+            .is_ok_and(|cgroups| in_cielon_service_cgroup(&cgroups))
     } else {
         false
     }
 }
 
-fn in_zeron_service_cgroup(cgroups: &str) -> bool {
+fn in_cielon_service_cgroup(cgroups: &str) -> bool {
     in_service_cgroup(cgroups, &service_unit())
 }
 
@@ -2527,11 +2533,11 @@ fn in_service_cgroup(cgroups: &str, unit: &str) -> bool {
         .any(|path| path.split('/').any(|part| part == unit))
 }
 
-pub const CLOUD_SERVICE_UNIT: &str = "zeron-cloud.service";
+pub const CLOUD_SERVICE_UNIT: &str = "cielon-cloud.service";
 
 pub fn service_unit() -> String {
     resolve_service_unit(
-        std::env::var("ZERON_SERVICE_UNIT").ok().as_deref(),
+        std::env::var("CIELON_SERVICE_UNIT").ok().as_deref(),
         std::env::var("ZERON_DEVICE_PLATFORM").ok().as_deref(),
     )
 }
@@ -2540,7 +2546,7 @@ fn resolve_service_unit(unit: Option<&str>, platform: Option<&str>) -> String {
     match unit.filter(|unit| !unit.trim().is_empty()) {
         Some(unit) => unit.to_owned(),
         None if platform == Some("cloud") => CLOUD_SERVICE_UNIT.to_owned(),
-        None => "zeron.service".to_owned(),
+        None => "cielon.service".to_owned(),
     }
 }
 
@@ -2594,7 +2600,7 @@ pub fn restart_service() -> anyhow::Result<()> {
         let uid = String::from_utf8_lossy(&output.stdout).trim().to_string();
         run(
             "launchctl",
-            &["kickstart", "-k", &format!("gui/{uid}/sh.zeron.app")],
+            &["kickstart", "-k", &format!("gui/{uid}/{LAUNCHD_LABEL}")],
         )
     } else {
         ask_systemd_to_restart(&service_unit())
@@ -3843,14 +3849,14 @@ mod tests {
 
     fn managed() -> InstallKind {
         InstallKind::Managed {
-            app_root: PathBuf::from("/home/me/.zeron/app"),
+            app_root: PathBuf::from("/home/me/.cielon-app/app"),
         }
     }
 
     #[test]
     fn the_service_is_recognised_by_its_own_unit_only() {
-        let cgroups = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/zeron.service\n";
-        assert!(in_service_cgroup(cgroups, "zeron.service"));
+        let cgroups = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/cielon.service\n";
+        assert!(in_service_cgroup(cgroups, "cielon.service"));
         assert!(!in_service_cgroup(cgroups, "zeron-test.service"));
     }
 
@@ -4036,7 +4042,7 @@ mod tests {
         assert_eq!(cloud, CLOUD_SERVICE_UNIT);
         assert_eq!(ServiceScope::of(&cloud), ServiceScope::System);
         assert!(in_service_cgroup(
-            "0::/system.slice/zeron-cloud.service\n",
+            "0::/system.slice/cielon-cloud.service\n",
             &cloud
         ));
 
@@ -4052,7 +4058,7 @@ mod tests {
         assert_eq!(query.get_args().count(), 0);
 
         let laptop = resolve_service_unit(None, None);
-        assert_eq!(laptop, "zeron.service");
+        assert_eq!(laptop, "cielon.service");
         assert_eq!(ServiceScope::of(&laptop), ServiceScope::User);
         let action = systemctl_action(&laptop);
         assert_eq!(action.get_program(), "systemctl");
@@ -4062,7 +4068,7 @@ mod tests {
             resolve_service_unit(Some("zeron-test.service"), Some("cloud")),
             "zeron-test.service"
         );
-        assert_eq!(resolve_service_unit(Some("  "), None), "zeron.service");
+        assert_eq!(resolve_service_unit(Some("  "), None), "cielon.service");
     }
 
     #[test]
@@ -4389,7 +4395,7 @@ mod tests {
     fn install_kind_detection() {
         assert_eq!(
             detect_install_from_for_os(
-                Path::new("/home/u/.zeron/app/0.1.1/zeron"),
+                Path::new("/home/u/.cielon-app/app/0.1.1/zeron"),
                 Some(Path::new("/home/u")),
                 "linux",
             ),
@@ -4397,7 +4403,7 @@ mod tests {
                 InstallKind::Unmanaged
             } else {
                 InstallKind::Managed {
-                    app_root: PathBuf::from("/home/u/.zeron/app"),
+                    app_root: PathBuf::from("/home/u/.cielon-app/app"),
                 }
             }
         );
@@ -4447,7 +4453,7 @@ mod tests {
     fn windows_install_is_always_unmanaged() {
         assert_eq!(
             detect_install_from(
-                Path::new(r"C:\Users\u\.zeron\app\0.2.0\zeron.exe"),
+                Path::new(r"C:\Users\u\.cielon-app\app\0.2.0\zeron.exe"),
                 Some(Path::new(r"C:\Users\u")),
             ),
             InstallKind::Unmanaged
@@ -4877,17 +4883,17 @@ mod tests {
 
     #[test]
     fn systemd_service_cgroup_is_recognized() {
-        assert!(in_zeron_service_cgroup(
-            "0::/user.slice/user-1000.slice/user@1000.service/app.slice/zeron.service\n"
+        assert!(in_cielon_service_cgroup(
+            "0::/user.slice/user-1000.slice/user@1000.service/app.slice/cielon.service\n"
         ));
-        assert!(in_zeron_service_cgroup(
-            "12:pids:/user.slice/user@1000.service/zeron.service\n1:name=systemd:/x\n"
+        assert!(in_cielon_service_cgroup(
+            "12:pids:/user.slice/user@1000.service/cielon.service\n1:name=systemd:/x\n"
         ));
-        assert!(!in_zeron_service_cgroup(
+        assert!(!in_cielon_service_cgroup(
             "0::/user.slice/user-1000.slice/session-3.scope\n"
         ));
-        assert!(!in_zeron_service_cgroup(
-            "0::/user.slice/user@1000.service/app.slice/zeron.service.d\n"
+        assert!(!in_cielon_service_cgroup(
+            "0::/user.slice/user@1000.service/app.slice/cielon.service.d\n"
         ));
     }
 
@@ -5505,15 +5511,15 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let install = root.path().join("install");
         let alias = root.path().join("alias");
-        let stage = install.join(".zeron-update-1");
+        let stage = install.join(".cielon-update-1");
         let decoy = root.path().join("decoy");
-        let decoy_stage = decoy.join(".zeron-update-decoy");
+        let decoy_stage = decoy.join(".cielon-update-decoy");
         std::fs::create_dir_all(&stage).unwrap();
         std::fs::create_dir_all(&alias).unwrap();
         std::fs::create_dir_all(&decoy_stage).unwrap();
-        std::fs::write(install.join("zeron-update.json"), "{}").unwrap();
+        std::fs::write(install.join("cielon-update.json"), "{}").unwrap();
         std::fs::write(stage.join("version"), "0.3.24\n").unwrap();
-        std::fs::write(decoy.join("zeron-update.json"), "{}").unwrap();
+        std::fs::write(decoy.join("cielon-update.json"), "{}").unwrap();
         std::fs::write(decoy_stage.join("version"), "0.3.24\n").unwrap();
 
         let install_exe = install.join("cielon.exe");
@@ -5558,11 +5564,11 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let install = root.path().join("install");
         let evil = root.path().join("evil");
-        let stage = install.join(".zeron-update-abc");
+        let stage = install.join(".cielon-update-abc");
         std::fs::create_dir_all(&stage).unwrap();
         std::fs::create_dir_all(&evil).unwrap();
-        std::fs::write(install.join("zeron-update.json"), "{}").unwrap();
-        std::fs::write(evil.join("zeron-update.json"), "{}").unwrap();
+        std::fs::write(install.join("cielon-update.json"), "{}").unwrap();
+        std::fs::write(evil.join("cielon-update.json"), "{}").unwrap();
         std::fs::write(stage.join("version"), "0.3.24\n").unwrap();
 
         let staged_exe = stage.join("cielon.exe");
@@ -5589,19 +5595,19 @@ mod tests {
             validated_windows_trial_install_dir(&staged_exe, Some(std::ffi::OsStr::new("relative/dir")), Some("0.3.24")),
             None
         );
-        // Pointing ZERON_INSTALLED_AT at a different directory than the stage's parent is rejected.
+        // Pointing CIELON_INSTALLED_AT at a different directory than the stage's parent is rejected.
         assert_eq!(
             validated_windows_trial_install_dir(&staged_exe, Some(evil.as_os_str()), Some("0.3.24")),
             None
         );
-        // A normal installed exe cannot be redirected by ZERON_INSTALLED_AT.
+        // A normal installed exe cannot be redirected by CIELON_INSTALLED_AT.
         assert_eq!(
             validated_windows_trial_install_dir(&installed_exe, Some(evil.as_os_str()), Some("0.3.24")),
             None
         );
 
         // Beta staged trials carry `app_version()` (e.g. `0.3.23-beta.4`) in
-        // `.zeron-update-*/version`, which differs from workspace `current_version()`.
+        // `.cielon-update-*/version`, which differs from workspace `current_version()`.
         std::fs::write(stage.join("version"), "0.3.23-beta.4\n").unwrap();
         assert_eq!(
             validated_windows_trial_install_dir(
@@ -5840,7 +5846,7 @@ mod tests {
     #[test]
     fn windows_apply_stage_requires_valid_version_and_distinguishes_single_exe_from_packaged() {
         let dir = tempfile::tempdir().unwrap();
-        let stage = dir.path().join(".zeron-update-test");
+        let stage = dir.path().join(".cielon-update-test");
         std::fs::create_dir_all(&stage).unwrap();
         let staged_exe = stage.join("cielon.exe");
         std::fs::write(&staged_exe, "").unwrap();

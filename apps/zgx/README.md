@@ -73,25 +73,25 @@ too. Signed out, or new, it's the intro and setup again.
 Sign-in, Your agents and Connect GitHub are the engine's, over its local
 IPC: the engine keeps the session (zgx keeps none of its own), finds the
 agents and runs their sign-ins, and runs GitHub's device flow. Dev builds use
-the staging engine, port 27871 with its data in `~/.zeron-staging`
-(`scripts/staging-app.sh`'s): one already running is used as it is,
-otherwise zgx starts `target/debug/cielon-engine` from this checkout's root
-(`cargo build -p zeron --bin cielon-engine` there first), detached, against
-zgx's edge and sign-in client. Signing in restarts it once, to sync. Dev builds
-never touch the production engine unless explicitly requested
-(`ZERON_ZGX_ENGINE_PRODUCTION=1`): ports 27654/27655, `~/.zeron`,
-`~/.comet-native`, and `%LOCALAPPDATA%\Zeron` are refused by default.
+port `27881` and `~/.cielon-dev`. If the development engine is stopped, zgx
+starts `target/debug/cielon-engine` from this checkout. Build it first with
+`cargo build -p zeron --bin cielon-engine` from the repository root.
+
+An installed standard build uses port `27684` and `~/.cielon-app`. Development
+builds refuse installed profiles and ports by default, including Community,
+Team and Zeron. Only use `CIELON_ZGX_ENGINE_PRODUCTION=1` to intentionally
+connect to an installed engine. To start a disposable engine, use
 
 ```sh
-ZERON_ZGX_ENGINE_PORT=27881 ZERON_ZGX_ENGINE_DATA=/tmp/zgx-engine \
-ZERON_ZGX_ENGINE_HOME=/tmp/zgx-home \
+CIELON_ZGX_ENGINE_PORT=27901 CIELON_ZGX_ENGINE_DATA=/tmp/zgx-engine \
+CIELON_ZGX_ENGINE_HOME=/tmp/zgx-home \
   cargo run --release -- onboarding     # an engine of its own, throwaway
 ```
 
-`ZERON_ZGX_ENGINE_HOME` gives the engine zgx starts a home of its own
+`CIELON_ZGX_ENGINE_HOME` gives the engine zgx starts a home of its own
 (`HOME`, `CLAUDE_CONFIG_DIR`, `CODEX_HOME`), so the agents' logins it reads
-and writes are that folder's, not this machine's. `ZERON_ZGX_ENGINE_BIN` picks
-another engine; `ZERON_ZGX_ENGINE_SPAWN=0` only uses one that's running.
+and writes are that folder's, not this machine's. `CIELON_ZGX_ENGINE_BIN` picks
+another engine; `CIELON_ZGX_ENGINE_SPAWN=0` only uses one that's running.
 `ZERON_ZGX_NO_BROWSER=1` opens no browser for a sign-in (a path instead
 writes the page there, for a test rig). See `src/engine/manager.rs`.
 `ZERON_ZGX_MOCK=1` offers the engine's mock agent in the model picker

@@ -17,7 +17,7 @@ fn this_version() -> String {
         if std::env::var_os(zeron_update::INSTALLED_AT_ENV).is_some() {
             return "2.0.0".into();
         }
-        std::fs::read_to_string(dir.join("zeron-version")).unwrap_or_else(|_| "1.0.0".into())
+        std::fs::read_to_string(dir.join("cielon-version")).unwrap_or_else(|_| "1.0.0".into())
     }
     #[cfg(unix)]
     {
@@ -193,7 +193,7 @@ impl Rig {
     fn new_windows(behavior: &str) -> Self {
         let mut rig = Self::new(behavior);
         let directory = rig.data.parent().unwrap().join("Cielon");
-        let incoming = directory.join(".zeron-update-test");
+        let incoming = directory.join(".cielon-update-test");
         std::fs::create_dir_all(&incoming).unwrap();
         let exe = std::env::current_exe().unwrap();
         std::fs::copy(&exe, directory.join("cielon.exe")).unwrap();
@@ -305,7 +305,7 @@ impl Rig {
 
     fn current(&self) -> String {
         if let Some((directory, _)) = &self.windows {
-            return std::fs::read_to_string(directory.join("zeron-version"))
+            return std::fs::read_to_string(directory.join("cielon-version"))
                 .unwrap_or_else(|_| "1.0.0".into());
         }
         if let Some(mac) = &self.mac {

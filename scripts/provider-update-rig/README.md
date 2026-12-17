@@ -1,12 +1,12 @@
 # Provider update rig
 
-Proves that updating an agent CLI from Zeron updates it through whatever
+Proves that updating an agent CLI from Cielon updates it through whatever
 installed it (npm, pnpm, bun, Homebrew, WinGet, Scoop, the CLI's own
 updater…), on a throwaway engine that can't touch anything real.
 
-Each run starts the real `zeron-engine` binary with:
+Each run starts the real `cielon-engine` binary with:
 
-- its own port (`ZERON_IPC_PORT`, never 27654) and data dir (`ZERON_DATA_DIR`),
+- its own port (`CIELON_IPC_PORT`, use a free port) and data dir (`CIELON_DATA_DIR`),
 - a fake `HOME` and XDG dirs inside the run's folder,
 - a Finder-like `PATH` (`/usr/bin:/bin:/usr/sbin:/sbin` plus the sandbox's
   node), and `ZERON_NO_LOGIN_SHELL=1`, so it can't borrow the shell's PATH,
@@ -19,8 +19,8 @@ It then runs `CheckHarnessUpdates`, then `ApplyHarnessUpdate` while watching
 `WatchHarnessUpdates`, printing each phase with a timestamp, and finally
 asks the launcher itself for its version.
 
-**Never** point `RIG_DIR` at `~/.zeron` or at a real install. Don't use
-port 27654. Don't restart Zeron.app or any engine the rig didn't start.
+**Never** point `RIG_DIR` at an installed profile. Avoid ports 27654, 27655,
+27664, 27674, 27684 and 27881. Don't restart Cielon.app or any engine the rig didn't start.
 
 ## Build
 
@@ -29,8 +29,8 @@ commit before it (`before`) in a separate worktree:
 
 ```sh
 git worktree add ../zeron-before ebd227f3          # the code before the fix
-ZGX_CHECK=0 cargo build -p zeron --bin zeron-engine
-(cd ../zeron-before && CARGO_TARGET_DIR=target-before ZGX_CHECK=0 cargo build -p zeron --bin zeron-engine)
+ZGX_CHECK=0 cargo build -p zeron --bin cielon-engine
+(cd ../zeron-before && CARGO_TARGET_DIR=target-before ZGX_CHECK=0 cargo build -p zeron --bin cielon-engine)
 cargo build --manifest-path scripts/provider-update-rig/rigclient/Cargo.toml
 ```
 
@@ -45,8 +45,8 @@ export RIG_DIR=$(mktemp -d)/rig
 export RIGCLIENT=$PWD/scripts/provider-update-rig/rigclient/target/debug/rigclient
 python3 scripts/provider-update-rig/rig.py setup
 for label in before after; do
-  engine=target/debug/zeron-engine
-  [ $label = before ] && engine=../zeron-before/target-before/debug/zeron-engine
+  engine=target/debug/cielon-engine
+  [ $label = before ] && engine=../zeron-before/target-before/debug/cielon-engine
   python3 scripts/provider-update-rig/rig.py run $engine $label \
     npm_nvm pnpm_global bun_global hermes_channel grok_fails grok_prompt cursor_native
 done 2>&1 | tee rig-results.txt
@@ -82,7 +82,7 @@ minutes per engine. Results on macOS (Apple silicon, 2026-11-06):
    its `version` command answers the way Grok's does. Only a check runs;
    nothing gets applied.
    ```sh
-   python3 scripts/provider-update-rig/rig.py run target/debug/zeron-engine after system_git
+   python3 scripts/provider-update-rig/rig.py run target/debug/cielon-engine after system_git
    ```
    Expect `canApply=False` and `manual=sudo apt install --only-upgrade git`
    (or `sudo dnf upgrade git` / `sudo pacman -S git`). The `before` engine
@@ -127,7 +127,7 @@ Linuxbrew isn't installed there, so step 4 didn't run.
 The Python rig is POSIX-only. On Windows each row runs through
 `windows-row.ps1`, in Windows PowerShell 5.1, with everything under
 `$rig = "$env:TEMP\zeron-rig"`. Per run it gives the engine its own port and
-`ZERON_DATA_DIR`, and a `USERPROFILE`/`HOME`, `APPDATA`, `LOCALAPPDATA` and
+`CIELON_DATA_DIR`, and a `USERPROFILE`/`HOME`, `APPDATA`, `LOCALAPPDATA` and
 `TEMP` inside `$rig\runs\<label>-<row>`. `PATH` is System32 plus what the row
 adds. Every provider is pinned: the one under test to its sandboxed install
 (`*_EXECUTABLE`), every other one to a path that doesn't exist. The script

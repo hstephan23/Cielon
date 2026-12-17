@@ -12,7 +12,7 @@ on:
         type: string
         default: macos linux windows
       windows-feed:
-        description: zeron-update.json's releases_url for Windows installs.
+        description: cielon-update.json's releases_url for Windows installs.
         type: string
         required: true
 
@@ -92,7 +92,7 @@ jobs:
           app="target/package-zgx/Cielon.app"
           plist="$app/Contents/Info.plist"
           plutil -p "$plist"
-          test "$(plutil -extract CFBundleIdentifier raw "$plist")" = sh.zeron.app
+          test "$(plutil -extract CFBundleIdentifier raw "$plist")" = dev.cielon.app
           test "$(plutil -extract ZeronVersion raw "$plist")" = "$ZGX_VERSION"
           test "$(plutil -extract LSMinimumSystemVersion raw "$plist")" = 13.0
           case "$ZGX_VERSION" in
@@ -181,8 +181,8 @@ jobs:
             *-beta.*) want="beta-$ZGX_VERSION" ;;
             *) want="$ZGX_VERSION" ;;
           esac
-          test "$(basename "$(readlink "$home/.zeron/app/current")")" = "$want"
-          test "$("$home/.zeron/app/current/cielon" --version)" = "cielon $ZGX_VERSION"
+          test "$(basename "$(readlink "$home/.cielon-app/app/current")")" = "$want"
+          test "$("$home/.cielon-app/app/current/cielon" --version)" = "cielon $ZGX_VERSION"
           du -sh "$dir"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -234,11 +234,11 @@ jobs:
           $files = "$dir/beta/$env:ZGX_VERSION"
           $engine = (& "$files/engine/cielon.exe" --version | Out-String).Trim()
           if ($engine -ne "cielon $env:ZGX_VERSION") { throw "the engine says '$engine'" }
-          foreach ($path in @("$files/ui/app.luau", "$files/plugins-builtin", "$dir/zeron-update.json")) {
+          foreach ($path in @("$files/ui/app.luau", "$files/plugins-builtin", "$dir/cielon-update.json")) {
             if (-not (Test-Path -LiteralPath $path)) { throw "no $path in the package" }
           }
           if (Test-Path -LiteralPath "$files/ui/tests") { throw 'the tests are in the package' }
-          $feed = (Get-Content -Raw "$dir/zeron-update.json" | ConvertFrom-Json).releases_url
+          $feed = (Get-Content -Raw "$dir/cielon-update.json" | ConvertFrom-Json).releases_url
           if ($feed -ne $env:FEED) { throw "the feed is $feed" }
           $standalone = "target/package/cielon-$env:ZGX_VERSION-windows-x86_64.exe"
           if (-not $beta) {

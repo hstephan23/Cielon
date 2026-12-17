@@ -155,7 +155,7 @@ async fn a_message_waiting_at_a_start_is_answered_with_zerons_tools() {
     wait_for(|| answered(&core, "waited"), "the waiting message's answer").await;
     let runs = rig.runs.lock().unwrap().clone();
     let zeron = runs[0].mcp.as_ref().expect("the run carries Zeron's tools");
-    assert_eq!(zeron.env.get("ZERON_IPC_PORT").map(String::as_str), Some("27699"));
+    assert_eq!(zeron.env.get("CIELON_IPC_PORT").map(String::as_str), Some("27699"));
     core.shutdown().await;
 }
 

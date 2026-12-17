@@ -149,7 +149,7 @@ final class AppModel {
                 self.pathShape = shape
             }
         }
-        path.start(queue: DispatchQueue(label: "sh.zeron.path"))
+        path.start(queue: DispatchQueue(label: "dev.cielon.path"))
         let args = ProcessInfo.processInfo.arguments
         #if DEBUG
         if args.contains("-signedout") {
@@ -1003,7 +1003,7 @@ extension Credentials {
         return false
     }
 
-    private static let service = "sh.zeron.ios"
+    private static let service = "dev.cielon.ios"
     private static let account = "credentials"
 
     static func stored() -> Credentials? {
@@ -1087,7 +1087,7 @@ struct AccountProfile: Codable {
     var email: String?
     var orgName: String?
 
-    private static let service = "sh.zeron.ios"
+    private static let service = "dev.cielon.ios"
     private static let account = "profile"
 
     static func load() -> AccountProfile {

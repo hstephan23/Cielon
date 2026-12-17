@@ -127,8 +127,8 @@ if [[ "$MODE" == boat ]]; then
 fi
 
 log "Zeron window as $USER_ID (data: $STATE/gui)"
-gui_env=(ZERON_DATA_DIR="$STATE/gui/data" ZERON_IPC_PORT="$GUI_PORT" CIELON_EDGE_URL="$EDGE"
-  CIELON_EDGE_TOKEN="$BEARER" ZERON_ORG_ID="$ORG_ID" ZERON_DEVICE_NAME="Cloud dev"
+gui_env=(CIELON_DATA_DIR="$STATE/gui/data" CIELON_IPC_PORT="$GUI_PORT" CIELON_EDGE_URL="$EDGE"
+  CIELON_EDGE_TOKEN="$BEARER" CIELON_ORG_ID="$ORG_ID" ZERON_DEVICE_NAME="Cloud dev"
   ZERON_OPEN_ROUTE="${OPEN_ROUTE:-settings/cloud}" ZERON_NO_LOGIN_SHELL=1 RUST_LOG="${GUI_RUST_LOG:-warn}"
   ZERON_EMBED_ENGINE=1)
 (cd "$STATE/gui" && env "${gui_env[@]}" "$ROOT/target/debug/cielon" > "$STATE/gui/ui.log" 2>&1 &
@@ -176,8 +176,8 @@ start_session() {
   local -a env_args=()
   while IFS= read -r line; do env_args+=("$line"); done < "$dir/env"
   (cd "$dir" && env -i PATH="$STATE/bin:$PATH" HOME="$dir/home" USER="$USER" GIT_CONFIG_NOSYSTEM=1 \
-    ZERON_NO_LOGIN_SHELL=1 ZERON_DATA_DIR="$dir/data" \
-    ZERON_IPC_PORT="$(cat "$dir/port")" RUST_LOG=info "${env_args[@]}" \
+    ZERON_NO_LOGIN_SHELL=1 CIELON_DATA_DIR="$dir/data" \
+    CIELON_IPC_PORT="$(cat "$dir/port")" RUST_LOG=info "${env_args[@]}" \
     "$ROOT/target/debug/cielon" headless >> "$dir/engine.log" 2>&1 & echo $! > "$dir/pid")
   log "session machine up: chat $(grep '^ZERON_CLOUD_CHAT=' "$dir/env" | cut -d= -f2) ($id, :$(cat "$dir/port"), log $dir/engine.log)"
 }

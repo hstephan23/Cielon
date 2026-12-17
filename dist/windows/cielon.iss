@@ -21,14 +21,14 @@
 #endif
 
 [Setup]
-AppId={{AD5DEC34-E254-467B-8F24-8127EBAF4DA6}
+AppId={{4EC26754-27DF-454B-A848-09E6CB167FAB}
 AppName=Cielon
 AppVersion={#AppVersion}
 AppVerName=Cielon {#AppVersion}
 AppPublisher=Cielon
-AppPublisherURL=https://zeron.sh
-AppSupportURL=https://github.com/zeronsh/zeron/issues
-AppUpdatesURL=https://github.com/zeronsh/zeron/releases
+AppPublisherURL=https://cielon.dev
+AppSupportURL=https://github.com/hstephan23/Cielon/issues
+AppUpdatesURL=https://github.com/hstephan23/Cielon/releases
 VersionInfoVersion={#FileVersion}
 PrivilegesRequired=lowest
 DefaultDirName={autopf}\Cielon
@@ -60,7 +60,7 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 
 [Files]
 Source: "{#PackageDir}\cielon.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#PackageDir}\zeron-update.json"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#PackageDir}\cielon-update.json"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PackageDir}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PackageDir}\THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PackageDir}\licenses\*"; DestDir: "{app}\licenses"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -83,8 +83,8 @@ Filename: "{app}\cielon.exe"; Description: "{cm:LaunchProgram,Cielon}"; Flags: n
 
 [UninstallDelete]
 Type: files; Name: "{app}\cielon.exe.old"
-Type: files; Name: "{app}\.zeron-update-incoming.exe"
-Type: filesandordirs; Name: "{app}\.zeron-update-*"
-Type: files; Name: "{app}\.zeron-completing.lock"
-Type: files; Name: "{app}\zeron-version"
+Type: files; Name: "{app}\.cielon-update-incoming.exe"
+Type: filesandordirs; Name: "{app}\.cielon-update-*"
+Type: files; Name: "{app}\.cielon-completing.lock"
+Type: files; Name: "{app}\cielon-version"
 Type: filesandordirs; Name: "{app}\beta"

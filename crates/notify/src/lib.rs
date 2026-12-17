@@ -246,7 +246,7 @@ mod macos {
         })
     }
 
-    const DEFAULT_BUNDLE_ID: &str = "sh.zeron.app";
+    const DEFAULT_BUNDLE_ID: &str = "dev.cielon.app";
 
     pub(super) static APP_BUNDLE_ID: OnceLock<String> = OnceLock::new();
 
@@ -549,12 +549,12 @@ mod tests {
         std::fs::write(
             contents.join("Info.plist"),
             "<dict>\n<key>CFBundleName</key>\n<string>Zeron Dev</string>\n\
-             <key>CFBundleIdentifier</key>\n    <string>sh.zeron.app.dev</string>\n</dict>",
+             <key>CFBundleIdentifier</key>\n    <string>dev.cielon.app.dev</string>\n</dict>",
         )
         .unwrap();
         assert_eq!(
             bundle_id_of(&dir.join("Zeron Dev.app")).as_deref(),
-            Some("sh.zeron.app.dev")
+            Some("dev.cielon.app.dev")
         );
         assert_eq!(bundle_id_of(&dir.join("Missing.app")), None);
         let _ = std::fs::remove_dir_all(dir);

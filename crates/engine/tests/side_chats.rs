@@ -206,11 +206,11 @@ async fn fork_is_frozen_durable_idempotent_and_has_an_independent_provider_sessi
         .expect("run carries the zeron MCP server");
     assert_eq!(mcp.name, "zeron");
     assert_eq!(mcp.args, ["mcp"]);
-    assert_eq!(mcp.env["ZERON_IPC_PORT"], "27699");
+    assert_eq!(mcp.env["CIELON_IPC_PORT"], "27699");
     assert_eq!(mcp.env["ZERON_CHAT_ID"], "side");
     assert_eq!(mcp.env["ZERON_DEVICE_ID"], core.device_id);
-    assert_eq!(mcp.env["ZERON_IPC_TOKEN_FILE"], "/data/ipc-token");
-    assert!(!mcp.env.contains_key("ZERON_IPC_TOKEN"));
+    assert_eq!(mcp.env["CIELON_IPC_TOKEN_FILE"], "/data/ipc-token");
+    assert!(!mcp.env.contains_key("CIELON_IPC_TOKEN"));
     assert!(request.prompt.contains("PINEAPPLE"));
     assert!(!request.prompt.contains("unfinished turn"));
     assert_eq!(source.doc().read_entries().unwrap().len(), 4);

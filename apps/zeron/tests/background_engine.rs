@@ -14,8 +14,8 @@ fn background_engine_serves_its_port_and_stops_on_request() {
     let dir = tempfile::tempdir().unwrap();
     let port = free_port();
     let mut child = Command::new(env!("CARGO_BIN_EXE_cielon-engine"))
-        .env("ZERON_DATA_DIR", dir.path())
-        .env("ZERON_IPC_PORT", port.to_string())
+        .env("CIELON_DATA_DIR", dir.path())
+        .env("CIELON_IPC_PORT", port.to_string())
         .env("CIELON_WORKOS_CLIENT_ID", "")
         .env_remove("CIELON_EDGE_TOKEN")
         .env("CIELON_EDGE_URL", "http://127.0.0.1:1")

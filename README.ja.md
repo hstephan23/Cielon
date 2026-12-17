@@ -43,7 +43,7 @@ cargo run --release
 リポジトリのルートで次のコマンドを実行すると、画面を開かずにエンジンを起動できます。インストール済みのアプリと同時に使えるよう、データディレクトリとポートを分けています。
 
 ```sh
-ZERON_DATA_DIR="$HOME/.cielon-dev" ZERON_IPC_PORT=27700 cargo run -p zeron --bin cielon -- headless
+CIELON_DATA_DIR="$HOME/.cielon-headless" CIELON_IPC_PORT=27700 cargo run -p zeron --bin cielon -- headless
 ```
 
 ## ローカルでの利用と任意のデバイス間同期

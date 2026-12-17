@@ -49,10 +49,10 @@ cargo run --release -- gallery   # design-system workbench (light + dark)
 ```
 
 Edits under `apps/zgx/ui/` hot-reload in place without rebuilding Rust.
-Dev builds default to the staging engine (`~/.zeron-staging`, port `27871`) and
+Dev builds default to a separate engine (`~/.cielon-dev`, port `27881`) and
 refuse the production data dir and port so they never touch your installed
-Cielon. Override with `ZERON_ZGX_ENGINE_PORT`, `ZERON_ZGX_ENGINE_DATA`, and
-`ZERON_ZGX_ENGINE_HOME` for a throwaway engine (see
+Cielon. Override with `CIELON_ZGX_ENGINE_PORT`, `CIELON_ZGX_ENGINE_DATA`, and
+`CIELON_ZGX_ENGINE_HOME` for a throwaway engine (see
 [`apps/zgx/README.md`](apps/zgx/README.md)).
 
 ### Running the engine or headless CLI (`apps/zeron`)
@@ -61,9 +61,9 @@ An installed daemon holds the default data directory and IPC port. Give a
 standalone engine or headless CLI run its own so the two never share state:
 
 ```sh
-ZERON_DATA_DIR=~/.zeron-dev ZERON_IPC_PORT=27700 cargo run -p zeron --bin cielon-engine
+CIELON_DATA_DIR=~/.cielon-headless CIELON_IPC_PORT=27700 cargo run -p zeron --bin cielon-engine
 # Or via the CLI binary (`apps/zeron` opens no window; use `apps/zgx` for desktop):
-ZERON_DATA_DIR=~/.zeron-dev ZERON_IPC_PORT=27700 cargo run -p zeron -- headless
+CIELON_DATA_DIR=~/.cielon-headless CIELON_IPC_PORT=27700 cargo run -p zeron -- headless
 ```
 
 Useful knobs for exercising the UI without a real agent or account:

@@ -1694,8 +1694,8 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let directory = root.path().to_path_buf();
         std::fs::write(directory.join("cielon.exe"), "").unwrap();
-        std::fs::write(directory.join("zeron-version"), "1.0.0").unwrap();
-        let incoming = directory.join(".zeron-update-x").join("cielon.exe");
+        std::fs::write(directory.join("cielon-version"), "1.0.0").unwrap();
+        let incoming = directory.join(".cielon-update-x").join("cielon.exe");
         std::fs::create_dir_all(incoming.parent().unwrap()).unwrap();
         std::fs::write(&incoming, "").unwrap();
         let engine = |version: &str| {
