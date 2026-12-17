@@ -38,12 +38,51 @@ export type ShareSummary = {
 	members: { ShareMember },
 }
 
+export type PresenceViewportKind = "message" | "diff" | "preview" | "code"
+
+export type PresenceViewport = {
+	kind: PresenceViewportKind,
+	message_id: string?,
+	artifact_id: string?,
+	file_path: string?,
+	preview_id: string?,
+	preview_path: string?,
+	hunk_header: string?,
+	line: number?,
+	revision: string?,
+	seq: number?,
+	updated_at: number?,
+}
+
+export type PresenceNormalizedRect = {
+	x: number,
+	y: number,
+	w: number,
+	h: number,
+}
+
+export type PresencePointer = {
+	kind: "preview" | "diff",
+	target_id: string,
+	subtarget: string?,
+	revision: string?,
+	x: number,
+	y: number,
+	rect: PresenceNormalizedRect?,
+	label: string?,
+	seq: number?,
+	ttl_ms: number?,
+	expires_at: number?,
+}
+
 export type PresenceMember = {
 	user_id: string,
 	device_id: string?,
 	state: PresenceState,
 	role: string?,
 	updated_at: any?,
+	viewport: PresenceViewport?,
+	pointer: PresencePointer?,
 }
 
 export type CommentAnchor = {
@@ -803,11 +842,27 @@ function M.remove_member(chat_id: string, user_id: string): any
 	})
 end
 
-function M.set_presence(chat_id: string, state: PresenceState): any
-	return ui.call("multiplayer.set_presence", {
+function M.set_presence(
+	chat_id: string,
+	state: PresenceState,
+	opts: {
+		viewport: (PresenceViewport | boolean)?,
+		pointer: (PresencePointer | boolean)?,
+	}?
+): any
+	local payload: { [string]: any } = {
 		chat_id = chat_id,
 		state = state,
-	})
+	}
+	if opts then
+		if opts.viewport ~= nil then
+			payload.viewport = opts.viewport
+		end
+		if opts.pointer ~= nil then
+			payload.pointer = opts.pointer
+		end
+	end
+	return ui.call("multiplayer.set_presence", payload)
 end
 
 function M.post_comment(

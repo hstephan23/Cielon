@@ -613,7 +613,7 @@ pub struct ChatDocHandle {
     retired: AtomicBool,
     chat2: Mutex<Option<zeron_sync::ChatClient>>,
     chat2_attached: Arc<tokio::sync::Notify>,
-    desired_presence: Mutex<Option<zeron_proto::PresenceState>>,
+    desired_presence: Mutex<Option<(zeron_proto::PresenceState, Option<zeron_proto::PresenceViewport>)>>,
     sync_started: AtomicBool,
     sync_requested: AtomicBool,
     sync_background: AtomicBool,
@@ -802,9 +802,29 @@ impl ChatDocHandle {
     }
 
     pub fn chat2_send_presence_state(&self, state: zeron_proto::PresenceState) {
-        *lock(&self.desired_presence) = Some(state);
+        self.chat2_send_presence_update(state, None, None);
+    }
+
+    pub fn chat2_send_presence_update(
+        &self,
+        state: zeron_proto::PresenceState,
+        viewport: Option<Option<zeron_proto::PresenceViewport>>,
+        pointer: Option<Option<zeron_proto::PresencePointer>>,
+    ) {
+        {
+            let mut desired = lock(&self.desired_presence);
+            if state == zeron_proto::PresenceState::Left {
+                *desired = None;
+            } else {
+                let next_vp = match viewport.clone() {
+                    Some(vp) => vp,
+                    None => desired.as_ref().and_then(|(_, vp)| vp.clone()),
+                };
+                *desired = Some((state, next_vp));
+            }
+        }
         if let Some(client) = lock(&self.chat2).as_ref() {
-            client.send_presence_state(state);
+            client.send_presence_update(state, viewport, pointer);
         }
     }
 
@@ -3615,8 +3635,12 @@ impl DocHost {
                         let initial_client_read_only = {
                             let mut client_slot = lock(&handle.chat2);
                             if host.inner.edge_disconnected.load(Ordering::Acquire) || cancel.is_cancelled() { return; }
-                            if let Some(desired) = *lock(&handle.desired_presence) {
-                                client.send_presence_state(desired);
+                            if let Some((desired_state, desired_vp)) = lock(&handle.desired_presence).clone() {
+                                client.send_presence_update(
+                                    desired_state,
+                                    desired_vp.map(Some),
+                                    None,
+                                );
                             }
                             let ro = client.is_read_only();
                             *client_slot = Some(client);

@@ -46,7 +46,10 @@ import {
   type MessageReaction,
   type OrgShareRole,
   type PresenceMember,
+  type PresenceNormalizedRect,
+  type PresencePointer,
   type PresenceState,
+  type PresenceViewport,
   type ResolvedChatAccess,
   type SessionComment,
   type ShareMemberRole,
@@ -177,6 +180,7 @@ interface SocketState {
   driverAccessChecked?: boolean;
   presenceState?: PresenceState;
   presenceAt?: number;
+  presenceViewport?: PresenceViewport;
 }
 
 interface PushOutcome {
@@ -197,6 +201,10 @@ export class ChatRoom implements DurableObject {
   private readonly blobs: BlobStore;
   private readonly presence = new Map<string, number>();
   private readonly presenceMembers = new Map<string, PresenceMember>();
+  private readonly presenceHighWater = new Map<
+    string,
+    { viewportSeq: number; pointerSeq: number; pointerCleared: boolean }
+  >();
   private readonly presenceAnnounced = new Set<WebSocket>();
   private readonly quotas = new Map<string, QuotaWindow>();
   private readonly unflushedOutcomes = new Map<string, PushOutcome>();
@@ -253,6 +261,7 @@ export class ChatRoom implements DurableObject {
       this.unflushedOutcomes.clear();
       this.presence.clear();
       this.presenceMembers.clear();
+      this.presenceHighWater.clear();
       this.presenceAnnounced.clear();
       this.flushAt = undefined;
       this.alarmEpoch += 1;
@@ -717,6 +726,7 @@ export class ChatRoom implements DurableObject {
       this.unflushedOutcomes.clear();
       this.presence.clear();
       this.presenceMembers.clear();
+      this.presenceHighWater.clear();
       this.presenceAnnounced.clear();
       this.flushAt = undefined;
       this.roomGeneration += 1;
@@ -863,6 +873,7 @@ export class ChatRoom implements DurableObject {
     if (state) {
       delete state.presenceState;
       delete state.presenceAt;
+      delete state.presenceViewport;
       try {
         ws.serializeAttachment(state);
       } catch {
@@ -871,6 +882,7 @@ export class ChatRoom implements DurableObject {
     if (state?.ready && state.device) {
       const key = `${state.userId}:${state.device}`;
       this.presenceMembers.delete(key);
+      this.presenceHighWater.delete(key);
       const at = Date.now();
       const role: ShareRole = state.role ?? "owner";
       for (const socket of this.ctx.getWebSockets()) {
@@ -945,13 +957,19 @@ export class ChatRoom implements DurableObject {
     );
     const livePeers = this.collectLivePresence(ws);
     for (const member of livePeers) {
-      send(ws, FRAME.presence, {
-        userId: member.userId,
-        device: member.deviceId,
-        state: member.state,
-        role: member.role,
-        at: member.updatedAt
-      });
+      const peerPayload = encodePresencePayload(member.viewport, member.pointer);
+      send(
+        ws,
+        FRAME.presence,
+        {
+          userId: member.userId,
+          device: member.deviceId,
+          state: member.state,
+          role: member.role,
+          at: member.updatedAt
+        },
+        peerPayload
+      );
     }
   }
 
@@ -1471,38 +1489,146 @@ export class ChatRoom implements DurableObject {
     if (!state.ready || state.device === "") return;
     const now = Date.now();
     const at = typeof header.at === "number" && Number.isFinite(header.at) ? header.at : now;
-    let rawState: unknown = header.state;
-    if (!isPresenceState(rawState) && payload.byteLength > 0 && payload.byteLength <= 4096) {
+    let parsedPayload: Record<string, unknown> | null = null;
+    if (payload.byteLength > 0 && payload.byteLength <= 4096) {
       try {
         const parsed = JSON.parse(textDecoder.decode(payload)) as unknown;
-        if (isPlainObject(parsed)) rawState = parsed.state;
+        if (isPlainObject(parsed)) parsedPayload = parsed;
       } catch {
       }
+    }
+    let rawState: unknown = header.state;
+    if (!isPresenceState(rawState) && parsedPayload) {
+      rawState = parsedPayload.state;
     }
     const presenceState: PresenceState = isPresenceState(rawState) ? rawState : "viewing";
     const effectiveRole: ShareRole = state.role ?? "owner";
 
     this.presence.set(state.device, at);
     const memberKey = `${state.userId}:${state.device}`;
+    const prev = this.presenceMembers.get(memberKey);
+
+    const hasStructuredM4Fields =
+      parsedPayload !== null &&
+      (Object.prototype.hasOwnProperty.call(parsedPayload, "viewport") ||
+        Object.prototype.hasOwnProperty.call(parsedPayload, "pointer"));
+
+    let nextViewport: PresenceViewport | undefined;
+    let clearViewport = false;
+    let nextPointer: PresencePointer | undefined;
+    let clearPointer = false;
+    let viewportStaleOrInvalid = false;
+    let pointerStaleOrInvalid = false;
+
     if (presenceState === "left") {
       this.presenceMembers.delete(memberKey);
+      this.presenceHighWater.delete(memberKey);
       this.presenceAnnounced.delete(ws);
       delete state.presenceState;
       delete state.presenceAt;
+      delete state.presenceViewport;
     } else {
+      const hw = this.presenceHighWater.get(memberKey) ?? {
+        viewportSeq: prev?.viewport?.seq ?? 0,
+        pointerSeq: prev?.pointer?.seq ?? 0,
+        pointerCleared: false
+      };
+      // Viewport: update if explicitly sent, clear on explicit null, preserve previous on pointer-only or legacy frames.
+      if (parsedPayload && Object.prototype.hasOwnProperty.call(parsedPayload, "viewport")) {
+        if (parsedPayload.viewport === null) {
+          nextViewport = undefined;
+          clearViewport = true;
+        } else {
+          const clean = sanitizePresenceViewport(parsedPayload.viewport, now);
+          if (clean) {
+            const nextSeq = clean.seq ?? 0;
+            if (hw.viewportSeq > 0 && nextSeq > 0 && nextSeq < hw.viewportSeq) {
+              nextViewport = prev?.viewport;
+              viewportStaleOrInvalid = true;
+            } else {
+              nextViewport = clean;
+              if (nextSeq > hw.viewportSeq) hw.viewportSeq = nextSeq;
+            }
+          } else {
+            // Invalid / unsafe viewport payload is rejected rather than forwarding raw fields.
+            nextViewport = prev?.viewport;
+            viewportStaleOrInvalid = true;
+          }
+        }
+      } else {
+        nextViewport = prev?.viewport;
+      }
+
+      // Pointer: short-lived & strictly monotonic per sender device across expiry and explicit clear.
+      const prevActivePointer = prev?.pointer && prev.pointer.expiresAt > now ? prev.pointer : undefined;
+      if (parsedPayload && Object.prototype.hasOwnProperty.call(parsedPayload, "pointer")) {
+        if (parsedPayload.pointer === null) {
+          nextPointer = undefined;
+          clearPointer = true;
+          hw.pointerCleared = true;
+        } else {
+          const clean = sanitizePresencePointer(parsedPayload.pointer, now);
+          if (clean) {
+            if (clean.seq > 0 && hw.pointerSeq > 0 && clean.seq < hw.pointerSeq) {
+              // Delayed older pointer cannot resurrect after clear/expiry or regress a newer pointer.
+              nextPointer = prevActivePointer;
+              pointerStaleOrInvalid = true;
+            } else if (clean.seq > 0 && hw.pointerSeq > 0 && clean.seq === hw.pointerSeq) {
+              // Duplicate pointer seq can never renew its original lifetime or resurrect a cleared/expired pointer.
+              nextPointer =
+                !hw.pointerCleared && prevActivePointer && prevActivePointer.seq === clean.seq
+                  ? prevActivePointer
+                  : undefined;
+              pointerStaleOrInvalid = true;
+            } else {
+              nextPointer = clean;
+              if (clean.seq > hw.pointerSeq) hw.pointerSeq = clean.seq;
+              hw.pointerCleared = false;
+            }
+          } else {
+            nextPointer = prevActivePointer;
+            pointerStaleOrInvalid = true;
+          }
+        }
+      } else {
+        nextPointer = prevActivePointer;
+      }
+      this.presenceHighWater.set(memberKey, hw);
+
       this.presenceMembers.set(memberKey, {
         userId: state.userId,
         deviceId: state.device,
         state: presenceState,
         role: effectiveRole,
-        updatedAt: now
+        updatedAt: now,
+        ...(nextViewport ? { viewport: nextViewport } : {}),
+        ...(nextPointer ? { pointer: nextPointer } : {})
       });
       this.presenceAnnounced.add(ws);
       state.presenceState = presenceState;
       state.presenceAt = now;
+      if (nextViewport) {
+        state.presenceViewport = nextViewport;
+      } else {
+        delete state.presenceViewport;
+      }
     }
     ws.serializeAttachment(state);
     this.sweepPresence();
+
+    // If a structured M4 frame carried ONLY stale/invalid viewport or pointer fields with no state change,
+    // drop the broadcast instead of rebroadcasting stale or unsafe payloads.
+    if (
+      presenceState !== "left" &&
+      hasStructuredM4Fields &&
+      !clearViewport &&
+      !clearPointer &&
+      (viewportStaleOrInvalid || !Object.prototype.hasOwnProperty.call(parsedPayload, "viewport")) &&
+      (pointerStaleOrInvalid || !Object.prototype.hasOwnProperty.call(parsedPayload, "pointer")) &&
+      prev?.state === presenceState
+    ) {
+      return;
+    }
 
     const broadcastHeader = {
       userId: state.userId,
@@ -1511,17 +1637,28 @@ export class ChatRoom implements DurableObject {
       role: effectiveRole,
       at
     };
+    // Structured M4 payloads are strictly re-encoded from allowlisted sanitized fields only.
+    // Legacy non-M4 opaque payloads without viewport/pointer stay backwards-compatible.
+    const broadcastPayload =
+      presenceState === "left"
+        ? new Uint8Array(0)
+        : hasStructuredM4Fields
+          ? encodePresencePayload(nextViewport, nextPointer, clearViewport, clearPointer)
+          : payload.byteLength > 0 && payload.byteLength <= 4096
+            ? payload
+            : encodePresencePayload(nextViewport, nextPointer);
     for (const socket of this.ctx.getWebSockets()) {
       if (socket === ws) continue;
       const socketState = socket.deserializeAttachment() as SocketState | null;
       if (!socketState?.ready) continue;
-      send(socket, FRAME.presence, broadcastHeader, payload);
+      send(socket, FRAME.presence, broadcastHeader, broadcastPayload);
     }
   }
 
   private collectLivePresence(exclude?: WebSocket): PresenceMember[] {
     this.sweepPresence();
-    const horizon = Date.now() - PRESENCE_TTL_MS;
+    const now = Date.now();
+    const horizon = now - PRESENCE_TTL_MS;
     const excludeState = exclude?.deserializeAttachment() as SocketState | null | undefined;
     const excludeKey = excludeState?.device ? `${excludeState.userId}:${excludeState.device}` : undefined;
     const byKey = new Map<string, PresenceMember>();
@@ -1529,7 +1666,16 @@ export class ChatRoom implements DurableObject {
     for (const [key, member] of this.presenceMembers) {
       if (member.updatedAt < horizon) continue;
       if (excludeKey && key === excludeKey) continue;
-      byKey.set(key, member);
+      const activePointer = member.pointer && member.pointer.expiresAt > now ? member.pointer : undefined;
+      byKey.set(key, {
+        userId: member.userId,
+        deviceId: member.deviceId,
+        state: member.state,
+        role: member.role,
+        updatedAt: member.updatedAt,
+        ...(member.viewport ? { viewport: member.viewport } : {}),
+        ...(activePointer ? { pointer: activePointer } : {})
+      });
     }
 
     for (const socket of this.ctx.getWebSockets()) {
@@ -1541,18 +1687,22 @@ export class ChatRoom implements DurableObject {
       const at = peer.presenceAt;
       if (typeof at !== "number" || !Number.isFinite(at) || at < horizon) continue;
       const key = `${peer.userId}:${peer.device}`;
+      const memExisting = this.presenceMembers.get(key);
+      const activePointer =
+        memExisting?.pointer && memExisting.pointer.expiresAt > now ? memExisting.pointer : undefined;
       const member: PresenceMember = {
         userId: peer.userId,
         deviceId: peer.device,
         state: peer.presenceState,
         role: peer.role ?? "owner",
-        updatedAt: at
+        updatedAt: at,
+        ...(peer.presenceViewport ? { viewport: peer.presenceViewport } : {}),
+        ...(activePointer ? { pointer: activePointer } : {})
       };
       const existing = byKey.get(key);
       if (!existing || member.updatedAt >= existing.updatedAt) {
         byKey.set(key, member);
       }
-      const memExisting = this.presenceMembers.get(key);
       if (!memExisting || member.updatedAt >= memExisting.updatedAt) {
         this.presenceMembers.set(key, member);
         this.presenceAnnounced.add(socket);
@@ -1566,12 +1716,25 @@ export class ChatRoom implements DurableObject {
   }
 
   private sweepPresence(): void {
-    const horizon = Date.now() - PRESENCE_TTL_MS;
+    const now = Date.now();
+    const horizon = now - PRESENCE_TTL_MS;
     for (const [device, at] of this.presence) {
       if (at < horizon) this.presence.delete(device);
     }
     for (const [key, member] of this.presenceMembers) {
-      if (member.updatedAt < horizon) this.presenceMembers.delete(key);
+      if (member.updatedAt < horizon) {
+        this.presenceMembers.delete(key);
+        this.presenceHighWater.delete(key);
+      } else if (member.pointer && member.pointer.expiresAt <= now) {
+        this.presenceMembers.set(key, {
+          userId: member.userId,
+          deviceId: member.deviceId,
+          state: member.state,
+          role: member.role,
+          updatedAt: member.updatedAt,
+          ...(member.viewport ? { viewport: member.viewport } : {})
+        });
+      }
     }
   }
 
@@ -1883,10 +2046,37 @@ export class ChatRoom implements DurableObject {
     const stats = logStats(sql);
     const frontier = this.blobs.get(FRONTIER_BLOB) ?? new Uint8Array(0);
 
+    const removedPresence: Array<{ userId: string; deviceId: string; role: ShareRole }> = [];
+    const roleUpdatedPresence: Array<{ ws: WebSocket; member: PresenceMember }> = [];
+    const revokedSockets = new Set<WebSocket>();
+
     for (const ws of this.ctx.getWebSockets()) {
       const sock = ws.deserializeAttachment() as SocketState | null;
       if (!sock) continue;
       if (revokedSet.has(sock.userId)) {
+        revokedSockets.add(ws);
+        if (sock.device) {
+          const key = `${sock.userId}:${sock.device}`;
+          const prev = this.presenceMembers.get(key);
+          const hadPresence = Boolean(prev || this.presenceAnnounced.has(ws) || (sock.presenceState && sock.presenceState !== "left"));
+          this.presenceMembers.delete(key);
+          this.presenceHighWater.delete(key);
+          this.presenceAnnounced.delete(ws);
+          delete sock.presenceState;
+          delete sock.presenceAt;
+          delete sock.presenceViewport;
+          try {
+            ws.serializeAttachment(sock);
+          } catch {
+          }
+          if (hadPresence) {
+            removedPresence.push({
+              userId: sock.userId,
+              deviceId: sock.device,
+              role: prev?.role ?? sock.role ?? "viewer"
+            });
+          }
+        }
         try {
           ws.close(4403, "membership_revoked");
         } catch {
@@ -1915,13 +2105,37 @@ export class ChatRoom implements DurableObject {
         nextFrozen = frozen;
       }
       if (nextRole === null) {
+        revokedSockets.add(ws);
+        if (sock.device) {
+          const key = `${sock.userId}:${sock.device}`;
+          const prev = this.presenceMembers.get(key);
+          const hadPresence = Boolean(prev || this.presenceAnnounced.has(ws) || (sock.presenceState && sock.presenceState !== "left"));
+          this.presenceMembers.delete(key);
+          this.presenceHighWater.delete(key);
+          this.presenceAnnounced.delete(ws);
+          delete sock.presenceState;
+          delete sock.presenceAt;
+          delete sock.presenceViewport;
+          try {
+            ws.serializeAttachment(sock);
+          } catch {
+          }
+          if (hadPresence) {
+            removedPresence.push({
+              userId: sock.userId,
+              deviceId: sock.device,
+              role: prev?.role ?? sock.role ?? "viewer"
+            });
+          }
+        }
         try {
           ws.close(4403, "access_revoked");
         } catch {
         }
         continue;
       }
-      const changed = sock.role !== nextRole || Boolean(sock.frozen) !== nextFrozen;
+      const roleChanged = sock.role !== nextRole;
+      const changed = roleChanged || Boolean(sock.frozen) !== nextFrozen;
       sock.role = nextRole;
       sock.frozen = nextFrozen;
       sock.isShared = nextShared;
@@ -1930,6 +2144,19 @@ export class ChatRoom implements DurableObject {
         delete sock.relay;
       }
       ws.serializeAttachment(sock);
+      if (roleChanged && sock.ready && sock.device) {
+        const key = `${sock.userId}:${sock.device}`;
+        const prev = this.presenceMembers.get(key);
+        if (prev) {
+          const updated: PresenceMember = {
+            ...prev,
+            role: nextRole,
+            updatedAt: Date.now()
+          };
+          this.presenceMembers.set(key, updated);
+          roleUpdatedPresence.push({ ws, member: updated });
+        }
+      }
       if (sock.ready && changed) {
         send(
           ws,
@@ -1946,6 +2173,56 @@ export class ChatRoom implements DurableObject {
           },
           frontier
         );
+      }
+    }
+
+    // Purge any cached presence entries for users who no longer have access (e.g. hibernated sockets).
+    for (const [key, member] of this.presenceMembers) {
+      const stillAllowed =
+        !revokedSet.has(member.userId) &&
+        (member.userId === ownerUserId || (!deleted && (memberRoleMap.has(member.userId) || orgRole !== "none")));
+      if (!stillAllowed) {
+        this.presenceMembers.delete(key);
+        this.presenceHighWater.delete(key);
+        removedPresence.push({
+          userId: member.userId,
+          deviceId: member.deviceId,
+          role: member.role
+        });
+      }
+    }
+
+    if (removedPresence.length > 0 || roleUpdatedPresence.length > 0) {
+      const now = Date.now();
+      for (const socket of this.ctx.getWebSockets()) {
+        if (revokedSockets.has(socket)) continue;
+        const peer = socket.deserializeAttachment() as SocketState | null;
+        if (!peer?.ready) continue;
+        for (const gone of removedPresence) {
+          send(socket, FRAME.presence, {
+            userId: gone.userId,
+            device: gone.deviceId,
+            state: "left",
+            role: gone.role,
+            at: now
+          });
+        }
+        for (const { ws: srcWs, member } of roleUpdatedPresence) {
+          if (socket === srcWs) continue;
+          const activePointer = member.pointer && member.pointer.expiresAt > now ? member.pointer : undefined;
+          send(
+            socket,
+            FRAME.presence,
+            {
+              userId: member.userId,
+              device: member.deviceId,
+              state: member.state,
+              role: member.role,
+              at: member.updatedAt
+            },
+            encodePresencePayload(member.viewport, activePointer)
+          );
+        }
       }
     }
 
@@ -3906,4 +4183,266 @@ const decodeBase64 = (text: string): Uint8Array | undefined => {
   } catch {
     return undefined;
   }
+};
+
+const POINTER_TTL_DEFAULT_MS = 4_500;
+const POINTER_TTL_MIN_MS = 500;
+const POINTER_TTL_MAX_MS = 6_000;
+const PRESENCE_ID_RE = /^[A-Za-z0-9._:@-]{1,128}$/;
+const PRIVATE_PATH_OR_URL_RE =
+  /(?:[a-zA-Z][a-zA-Z0-9+.-]*:\/\/|(?:^|[\s"'`])(?:\/Users\/|\/home\/|\/var\/|\/tmp\/|\/etc\/|\/private\/|[A-Za-z]:\\|\\\\))/;
+
+const isSafePresenceId = (raw: unknown): raw is string =>
+  typeof raw === "string" &&
+  PRESENCE_ID_RE.test(raw) &&
+  !raw.includes("..") &&
+  !PRIVATE_PATH_OR_URL_RE.test(raw);
+
+const normalizeSafePreviewPath = (raw: unknown): string | null => {
+  if (typeof raw !== "string") return null;
+  if (raw.length === 0 || raw.length > 256) return null;
+  if (!raw.startsWith("/") || raw.startsWith("//")) return null;
+  if (/[\x00-\x1f\x7f\s\\?#]/.test(raw) || raw.includes("://") || raw.includes("//")) return null;
+  if (/%2e|%2f|%5c|%00/i.test(raw)) return null;
+  const parts = raw.split("/").filter((s) => s.length > 0);
+  if (parts.some((seg) => seg === "." || seg === "..")) return null;
+  const normalized = parts.length === 0 ? "/" : `/${parts.join("/")}`;
+  if (PRIVATE_PATH_OR_URL_RE.test(normalized)) return null;
+  return normalized;
+};
+
+const sanitizeSafeShortText = (raw: unknown, maxLen: number): string | undefined => {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (trimmed.length === 0 || trimmed.length > maxLen) return undefined;
+  if (/[\x00-\x1f\x7f]/.test(trimmed)) return undefined;
+  if (PRIVATE_PATH_OR_URL_RE.test(trimmed)) return undefined;
+  return trimmed;
+};
+
+const sanitizePresenceViewport = (raw: unknown, now: number): PresenceViewport | null => {
+  if (!isPlainObject(raw) || typeof raw.kind !== "string") return null;
+  const kind = raw.kind;
+  if (kind !== "message" && kind !== "diff" && kind !== "preview" && kind !== "code") return null;
+
+  const revision =
+    raw.revision !== undefined && raw.revision !== null
+      ? sanitizeSafeShortText(raw.revision, 128)
+      : undefined;
+  if (raw.revision !== undefined && raw.revision !== null && !revision) return null;
+
+  const line =
+    raw.line !== undefined && raw.line !== null
+      ? typeof raw.line === "number" && Number.isSafeInteger(raw.line) && raw.line >= 1 && raw.line <= 1_000_000
+        ? raw.line
+        : null
+      : undefined;
+  if (line === null) return null;
+
+  const seq =
+    raw.seq !== undefined && raw.seq !== null
+      ? typeof raw.seq === "number" && Number.isSafeInteger(raw.seq) && raw.seq >= 0
+        ? raw.seq
+        : null
+      : undefined;
+  if (seq === null) return null;
+
+  if (kind === "message") {
+    if (typeof raw.messageId !== "string" || !MESSAGE_ID_RE.test(raw.messageId)) return null;
+    return {
+      kind,
+      messageId: raw.messageId,
+      ...(revision ? { revision } : {}),
+      ...(seq !== undefined ? { seq } : {}),
+      updatedAt: now
+    };
+  }
+
+  if (kind === "preview") {
+    if (!isSafePresenceId(raw.previewId)) return null;
+    const previewPath =
+      raw.previewPath !== undefined && raw.previewPath !== null
+        ? normalizeSafePreviewPath(raw.previewPath)
+        : undefined;
+    if (previewPath === null) return null;
+    return {
+      kind,
+      previewId: raw.previewId,
+      ...(previewPath ? { previewPath } : {}),
+      ...(revision ? { revision } : {}),
+      ...(seq !== undefined ? { seq } : {}),
+      updatedAt: now
+    };
+  }
+
+  if (kind === "code") {
+    if (typeof raw.filePath !== "string" || !isSafeWorkspaceRelativePath(raw.filePath)) return null;
+    return {
+      kind,
+      filePath: raw.filePath,
+      ...(line !== undefined ? { line } : {}),
+      ...(revision ? { revision } : {}),
+      ...(seq !== undefined ? { seq } : {}),
+      updatedAt: now
+    };
+  }
+
+  // kind === "diff"
+  const messageId =
+    raw.messageId !== undefined && raw.messageId !== null
+      ? typeof raw.messageId === "string" && MESSAGE_ID_RE.test(raw.messageId)
+        ? raw.messageId
+        : null
+      : undefined;
+  if (messageId === null) return null;
+  const artifactId =
+    raw.artifactId !== undefined && raw.artifactId !== null
+      ? isSafePresenceId(raw.artifactId)
+        ? raw.artifactId
+        : null
+      : undefined;
+  if (artifactId === null) return null;
+  const filePath =
+    raw.filePath !== undefined && raw.filePath !== null
+      ? typeof raw.filePath === "string" && isSafeWorkspaceRelativePath(raw.filePath)
+        ? raw.filePath
+        : null
+      : undefined;
+  if (filePath === null) return null;
+  const hunkHeader =
+    raw.hunkHeader !== undefined && raw.hunkHeader !== null
+      ? sanitizeSafeShortText(raw.hunkHeader, 128)
+      : undefined;
+  if (raw.hunkHeader !== undefined && raw.hunkHeader !== null && !hunkHeader) return null;
+  if (!messageId && !artifactId && !filePath) return null;
+  return {
+    kind,
+    ...(messageId ? { messageId } : {}),
+    ...(artifactId ? { artifactId } : {}),
+    ...(filePath ? { filePath } : {}),
+    ...(hunkHeader ? { hunkHeader } : {}),
+    ...(line !== undefined ? { line } : {}),
+    ...(revision ? { revision } : {}),
+    ...(seq !== undefined ? { seq } : {}),
+    updatedAt: now
+  };
+};
+
+const sanitizePresencePointer = (raw: unknown, now: number): PresencePointer | null => {
+  if (!isPlainObject(raw) || (raw.kind !== "preview" && raw.kind !== "diff")) return null;
+  if (!isSafePresenceId(raw.targetId)) return null;
+  if (
+    typeof raw.x !== "number" ||
+    !Number.isFinite(raw.x) ||
+    raw.x < 0 ||
+    raw.x > 1 ||
+    typeof raw.y !== "number" ||
+    !Number.isFinite(raw.y) ||
+    raw.y < 0 ||
+    raw.y > 1
+  ) {
+    return null;
+  }
+
+  let subtarget: string | undefined;
+  if (raw.subtarget !== undefined && raw.subtarget !== null) {
+    if (raw.kind === "preview") {
+      const normalized = normalizeSafePreviewPath(raw.subtarget);
+      if (!normalized) return null;
+      subtarget = normalized;
+    } else {
+      if (typeof raw.subtarget !== "string" || !isSafeWorkspaceRelativePath(raw.subtarget)) return null;
+      subtarget = raw.subtarget;
+    }
+  }
+
+  const revision =
+    raw.revision !== undefined && raw.revision !== null
+      ? sanitizeSafeShortText(raw.revision, 128)
+      : undefined;
+  if (raw.revision !== undefined && raw.revision !== null && !revision) return null;
+
+  const label =
+    raw.label !== undefined && raw.label !== null ? sanitizeSafeShortText(raw.label, 48) : undefined;
+  if (raw.label !== undefined && raw.label !== null && !label) return null;
+
+  let rect: PresenceNormalizedRect | undefined;
+  if (raw.rect !== undefined && raw.rect !== null) {
+    if (!isPlainObject(raw.rect)) return null;
+    const { x, y, w, h } = raw.rect;
+    if (
+      typeof x !== "number" ||
+      typeof y !== "number" ||
+      typeof w !== "number" ||
+      typeof h !== "number" ||
+      !Number.isFinite(x) ||
+      !Number.isFinite(y) ||
+      !Number.isFinite(w) ||
+      !Number.isFinite(h) ||
+      x < 0 ||
+      x > 1 ||
+      y < 0 ||
+      y > 1 ||
+      w <= 0 ||
+      h <= 0 ||
+      w > 1 ||
+      h > 1
+    ) {
+      return null;
+    }
+    rect = {
+      x,
+      y,
+      w: Math.min(w, Math.max(0, 1 - x)),
+      h: Math.min(h, Math.max(0, 1 - y))
+    };
+  }
+
+  let seq = 0;
+  if (raw.seq !== undefined && raw.seq !== null) {
+    if (typeof raw.seq !== "number" || !Number.isSafeInteger(raw.seq) || raw.seq < 0) return null;
+    seq = raw.seq;
+  }
+
+  let ttl = POINTER_TTL_DEFAULT_MS;
+  if (typeof raw.ttlMs === "number" && Number.isFinite(raw.ttlMs)) {
+    ttl = Math.min(POINTER_TTL_MAX_MS, Math.max(POINTER_TTL_MIN_MS, Math.floor(raw.ttlMs)));
+  } else if (typeof raw.expiresAt === "number" && Number.isFinite(raw.expiresAt)) {
+    const requested = raw.expiresAt - now;
+    ttl = Math.min(POINTER_TTL_MAX_MS, Math.max(POINTER_TTL_MIN_MS, Math.floor(requested)));
+  }
+
+  return {
+    kind: raw.kind,
+    targetId: raw.targetId,
+    ...(subtarget ? { subtarget } : {}),
+    ...(revision ? { revision } : {}),
+    x: raw.x,
+    y: raw.y,
+    ...(rect ? { rect } : {}),
+    ...(label ? { label } : {}),
+    seq,
+    expiresAt: now + ttl
+  };
+};
+
+const encodePresencePayload = (
+  viewport: PresenceViewport | undefined,
+  pointer: PresencePointer | undefined,
+  clearViewport = false,
+  clearPointer = false
+): Uint8Array => {
+  const obj: Record<string, unknown> = {};
+  if (viewport) {
+    obj.viewport = viewport;
+  } else if (clearViewport) {
+    obj.viewport = null;
+  }
+  if (pointer) {
+    obj.pointer = pointer;
+  } else if (clearPointer) {
+    obj.pointer = null;
+  }
+  if (Object.keys(obj).length === 0) return new Uint8Array(0);
+  return textEncoder.encode(JSON.stringify(obj));
 };

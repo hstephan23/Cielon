@@ -702,6 +702,7 @@
       "diff_of": "Diff of {path}",
       "diff_of_file": "Diff of the file",
       "comment_diff": "Comment on diff",
+      "point_diff": "Point",
       "show_full": "{what, select, diff {Show full diff} other {Show full output}}",
       "show_full_size": "{what, select, diff {Show full diff ({size})} other {Show full output ({size})}}",
       "loading_full": "{what, select, diff {Loading full diff…} other {Loading full output…}}",
@@ -4921,6 +4922,24 @@
       "assistant_update": "Agent update: {text}",
       "open_note_item": "{name}: {text}",
       "open_thread_question": "{name} asked: {text}"
+    },
+    "follow": {
+      "button": "Follow",
+      "stop": "Stop following",
+      "following": "Following {name}",
+      "following_device": "Following {name} ({device})",
+      "hint": "Scroll or press Esc to stop",
+      "menu_title": "Active teammates",
+      "menu_empty": "No other teammates are viewing this thread",
+      "device_label": "Device: {device}",
+      "target_unloaded": "{name} is viewing an earlier message outside the loaded window",
+      "preview_unavailable": "{name} is viewing a preview that is unavailable or restarted",
+      "code_viewing": "{name} is viewing {path}"
+    },
+    "pointer": {
+      "button": "Point",
+      "stop": "Stop pointing",
+      "preview_hint": "Point on this shared preview for teammates"
     }
   }
 }

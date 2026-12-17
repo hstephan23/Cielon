@@ -702,6 +702,7 @@
       "diff_of": "{path} 的差异",
       "diff_of_file": "文件差异",
       "comment_diff": "评论此差异",
+      "point_diff": "指向",
       "show_full": "{what, select, diff {显示完整差异} other {显示完整输出}}",
       "show_full_size": "{what, select, diff {显示完整差异（{size}）} other {显示完整输出（{size}）}}",
       "loading_full": "{what, select, diff {正在加载完整差异…} other {正在加载完整输出…}}",
@@ -4921,6 +4922,24 @@
       "assistant_update": "智能体进展：{text}",
       "open_note_item": "{name}：{text}",
       "open_thread_question": "{name} 提问：{text}"
+    },
+    "follow": {
+      "button": "跟随",
+      "stop": "停止跟随",
+      "following": "正在跟随 {name}",
+      "following_device": "正在跟随 {name}（{device}）",
+      "hint": "滚动或按 Esc 停止跟随",
+      "menu_title": "在线协作者",
+      "menu_empty": "当前没有其他协作者正在查看此会话",
+      "device_label": "设备：{device}",
+      "target_unloaded": "{name} 正在查看当前窗口之外的较早消息",
+      "preview_unavailable": "{name} 正在查看不可用或已重启的预览",
+      "code_viewing": "{name} 正在查看 {path}"
+    },
+    "pointer": {
+      "button": "指向",
+      "stop": "停止指向",
+      "preview_hint": "在此共享预览中为协作者标出位置"
     }
   }
 }

@@ -8167,9 +8167,29 @@ impl RpcService for EngineRpc {
                     chat_id: String,
                     state: zeron_proto::PresenceState,
                 }
+                let raw_viewport = params.as_object().and_then(|o| o.get("viewport")).cloned();
+                let raw_pointer = params.as_object().and_then(|o| o.get("pointer")).cloned();
                 let p: Params = parse_params(params)?;
+                let viewport = match raw_viewport {
+                    None => None,
+                    Some(serde_json::Value::Null) => Some(None),
+                    Some(val) => Some(Some(
+                        serde_json::from_value::<zeron_proto::PresenceViewport>(val).map_err(
+                            |e| RpcError::BadParams(format!("invalid viewport: {e}")),
+                        )?,
+                    )),
+                };
+                let pointer = match raw_pointer {
+                    None => None,
+                    Some(serde_json::Value::Null) => Some(None),
+                    Some(val) => Some(Some(
+                        serde_json::from_value::<zeron_proto::PresencePointer>(val).map_err(
+                            |e| RpcError::BadParams(format!("invalid pointer: {e}")),
+                        )?,
+                    )),
+                };
                 let handle = self.doc_host.open(&p.chat_id).map_err(engine_rpc_error)?;
-                handle.chat2_send_presence_state(p.state);
+                handle.chat2_send_presence_update(p.state, viewport, pointer);
                 RpcReply::value(&serde_json::json!({ "ok": true }))
             }
             methods::WATCH_CHAT_COMMENTS => {

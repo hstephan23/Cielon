@@ -5396,3 +5396,299 @@ async fn desired_presence_is_periodically_refreshed_every_15s_and_stops_on_left(
     tokio::time::resume();
     client.shutdown().await;
 }
+
+#[tokio::test]
+async fn m4_presence_coalesces_bursts_rejects_stale_seq_drops_expired_pointers_and_reannounces_viewport_without_pointer() {
+    let (p1, mut end1) = pipe_pair();
+    let (p2, mut end2) = pipe_pair();
+    let (fetch, _) = fetcher(b"");
+    let sink = Arc::new(RecordingSink::default());
+
+    let join = tokio::spawn(ChatClient::connect_with_tuned(
+        connector(vec![p1, p2]),
+        sink,
+        fetch,
+        "dev-self",
+        0,
+        ChatTuning::default(),
+    ));
+    serve_join(
+        &mut end1,
+        serde_json::json!({
+            "headSeq": 0,
+            "seqFloor": 0,
+            "checkpointSeq": 0,
+            "checkpointSize": 0
+        }),
+        &[],
+        Vec::new(),
+        false,
+    )
+    .await;
+    let client = join.await.unwrap().unwrap();
+    let mut events = client.events();
+
+    // 1. Outbound coalescing unit check: rapid pointer/viewport burst coalesces to latest fields.
+    let burst = super::coalesce_presence_burst(
+        (
+            wire::PresenceOutHeader {
+                at: 100,
+                state: Some("viewing".into()),
+            },
+            serde_json::to_vec(&serde_json::json!({
+                "viewport": { "kind": "message", "messageId": "m-1", "seq": 1 },
+                "pointer": { "kind": "preview", "targetId": "svc_1", "x": 0.1, "y": 0.1, "seq": 1 }
+            }))
+            .unwrap(),
+        ),
+        vec![(
+            wire::PresenceOutHeader {
+                at: 120,
+                state: Some("viewing".into()),
+            },
+            serde_json::to_vec(&serde_json::json!({
+                "pointer": { "kind": "preview", "targetId": "svc_1", "x": 0.8, "y": 0.9, "seq": 2 }
+            }))
+            .unwrap(),
+        )],
+    );
+    assert_eq!(burst.len(), 1);
+    let merged_json: serde_json::Value = serde_json::from_slice(&burst[0].1).unwrap();
+    assert_eq!(merged_json["viewport"]["messageId"], "m-1");
+    assert_eq!(merged_json["pointer"]["x"], 0.8);
+    assert_eq!(merged_json["pointer"]["seq"], 2);
+
+    // 2. Incoming presence: two devices for user-grace, stale seq ignored, expired pointer dropped.
+    let future_exp = super::now_unix_ms() + 30_000;
+    end1.tx
+        .send(wire::encode(
+            frame_type::PRESENCE,
+            &serde_json::json!({
+                "userId": "user-grace",
+                "device": "dev-laptop",
+                "state": "viewing",
+                "role": "owner",
+                "at": 1000
+            }),
+            &serde_json::to_vec(&serde_json::json!({
+                "viewport": { "kind": "message", "messageId": "m-5", "seq": 5, "updatedAt": 1000 },
+                "pointer": { "kind": "diff", "targetId": "t-1", "x": 0.5, "y": 0.5, "seq": 10, "expiresAt": future_exp }
+            }))
+            .unwrap(),
+        ))
+        .await
+        .unwrap();
+    let _ = events.recv().await;
+    // Delayed stale seq (3 < 5 for viewport, 8 < 10 for pointer) must NOT regress.
+    end1.tx
+        .send(wire::encode(
+            frame_type::PRESENCE,
+            &serde_json::json!({
+                "userId": "user-grace",
+                "device": "dev-laptop",
+                "state": "viewing",
+                "role": "owner",
+                "at": 1001
+            }),
+            &serde_json::to_vec(&serde_json::json!({
+                "viewport": { "kind": "message", "messageId": "m-old", "seq": 3, "updatedAt": 900 },
+                "pointer": { "kind": "diff", "targetId": "t-1", "x": 0.1, "y": 0.1, "seq": 8, "expiresAt": future_exp }
+            }))
+            .unwrap(),
+        ))
+        .await
+        .unwrap();
+    let _ = events.recv().await;
+    // Second device of user-grace with an already-expired pointer.
+    end1.tx
+        .send(wire::encode(
+            frame_type::PRESENCE,
+            &serde_json::json!({
+                "userId": "user-grace",
+                "device": "dev-tablet",
+                "state": "commenting",
+                "role": "owner",
+                "at": 1002
+            }),
+            &serde_json::to_vec(&serde_json::json!({
+                "viewport": { "kind": "preview", "previewId": "svc_web", "seq": 1, "updatedAt": 1002 },
+                "pointer": { "kind": "preview", "targetId": "svc_web", "x": 0.2, "y": 0.3, "seq": 1, "expiresAt": 1000 }
+            }))
+            .unwrap(),
+        ))
+        .await
+        .unwrap();
+    let _ = events.recv().await;
+
+    let snap = client.presence_snapshot();
+    assert_eq!(snap.len(), 2);
+    let laptop = snap.iter().find(|m| m.device_id == "dev-laptop").unwrap();
+    let tablet = snap.iter().find(|m| m.device_id == "dev-tablet").unwrap();
+    assert_eq!(
+        laptop.viewport.as_ref().and_then(|v| v.message_id.as_deref()),
+        Some("m-5")
+    );
+    assert_eq!(laptop.pointer.as_ref().map(|p| p.seq), Some(10));
+    assert_eq!(
+        tablet.viewport.as_ref().and_then(|v| v.preview_id.as_deref()),
+        Some("svc_web")
+    );
+    assert!(tablet.pointer.is_none(), "expired pointer must be dropped");
+
+    // 2b. High-water mark persists across explicit clear and expiry, blocks duplicate renewal,
+    //     rejects non-expiring (expiresAt=0) pointers, and lets newer viewports flow on mixed frames.
+    let laptop_exp1 = super::now_unix_ms() + 10_000;
+    end1.tx
+        .send(wire::encode(
+            frame_type::PRESENCE,
+            &serde_json::json!({
+                "userId": "user-grace",
+                "device": "dev-laptop",
+                "state": "viewing",
+                "role": "owner",
+                "at": 1003
+            }),
+            &serde_json::to_vec(&serde_json::json!({
+                "viewport": { "kind": "message", "messageId": "m-6", "seq": 6, "updatedAt": 1003 },
+                "pointer": { "kind": "diff", "targetId": "t-1", "x": 0.5, "y": 0.5, "seq": 12, "expiresAt": laptop_exp1 }
+            }))
+            .unwrap(),
+        ))
+        .await
+        .unwrap();
+    let _ = events.recv().await;
+    // Duplicate seq=12 with later expiresAt must NOT renew original expires_at while viewport seq=7 flows.
+    end1.tx
+        .send(wire::encode(
+            frame_type::PRESENCE,
+            &serde_json::json!({
+                "userId": "user-grace",
+                "device": "dev-laptop",
+                "state": "viewing",
+                "role": "owner",
+                "at": 1004
+            }),
+            &serde_json::to_vec(&serde_json::json!({
+                "viewport": { "kind": "message", "messageId": "m-7", "seq": 7, "updatedAt": 1004 },
+                "pointer": { "kind": "diff", "targetId": "t-1", "x": 0.5, "y": 0.5, "seq": 12, "expiresAt": laptop_exp1 + 99_000 }
+            }))
+            .unwrap(),
+        ))
+        .await
+        .unwrap();
+    let _ = events.recv().await;
+    let snap_dup = client.presence_snapshot();
+    let laptop_dup = snap_dup.iter().find(|m| m.device_id == "dev-laptop").unwrap();
+    assert_eq!(laptop_dup.viewport.as_ref().and_then(|v| v.message_id.as_deref()), Some("m-7"));
+    assert_eq!(laptop_dup.pointer.as_ref().map(|p| p.expires_at), Some(laptop_exp1));
+
+    // Explicit pointer null clears pointer while preserving hw=12; delayed seq=11 cannot resurrect while viewport seq=8 flows.
+    end1.tx
+        .send(wire::encode(
+            frame_type::PRESENCE,
+            &serde_json::json!({
+                "userId": "user-grace",
+                "device": "dev-laptop",
+                "state": "viewing",
+                "role": "owner",
+                "at": 1005
+            }),
+            &serde_json::to_vec(&serde_json::json!({ "pointer": null })).unwrap(),
+        ))
+        .await
+        .unwrap();
+    let _ = events.recv().await;
+    end1.tx
+        .send(wire::encode(
+            frame_type::PRESENCE,
+            &serde_json::json!({
+                "userId": "user-grace",
+                "device": "dev-laptop",
+                "state": "viewing",
+                "role": "owner",
+                "at": 1006
+            }),
+            &serde_json::to_vec(&serde_json::json!({
+                "viewport": { "kind": "message", "messageId": "m-8", "seq": 8, "updatedAt": 1006 },
+                "pointer": { "kind": "diff", "targetId": "t-1", "x": 0.5, "y": 0.5, "seq": 11, "expiresAt": future_exp }
+            }))
+            .unwrap(),
+        ))
+        .await
+        .unwrap();
+    let _ = events.recv().await;
+    // Non-expiring pointer (expiresAt=0) is rejected too.
+    end1.tx
+        .send(wire::encode(
+            frame_type::PRESENCE,
+            &serde_json::json!({
+                "userId": "user-grace",
+                "device": "dev-laptop",
+                "state": "viewing",
+                "role": "owner",
+                "at": 1007
+            }),
+            &serde_json::to_vec(&serde_json::json!({
+                "pointer": { "kind": "diff", "targetId": "t-1", "x": 0.5, "y": 0.5, "seq": 13, "expiresAt": 0 }
+            }))
+            .unwrap(),
+        ))
+        .await
+        .unwrap();
+    let _ = events.recv().await;
+    let snap_cleared = client.presence_snapshot();
+    let laptop_cleared = snap_cleared.iter().find(|m| m.device_id == "dev-laptop").unwrap();
+    assert_eq!(laptop_cleared.viewport.as_ref().and_then(|v| v.message_id.as_deref()), Some("m-8"));
+    assert!(laptop_cleared.pointer.is_none());
+
+    // 3. Reconnect re-announces viewport, NEVER stale transient pointer!
+    client.send_presence_update(
+        zeron_proto::PresenceState::Viewing,
+        Some(Some(zeron_proto::PresenceViewport {
+            kind: zeron_proto::PresenceViewportKind::Message,
+            message_id: Some("m-9".into()),
+            seq: Some(2),
+            updated_at: 2000,
+            ..zeron_proto::PresenceViewport::default()
+        })),
+        Some(Some(zeron_proto::PresencePointer {
+            kind: zeron_proto::PresencePointerKind::Preview,
+            target_id: "svc_web".into(),
+            x: 0.4,
+            y: 0.6,
+            seq: 4,
+            expires_at: future_exp,
+            ..zeron_proto::PresencePointer::default()
+        })),
+    );
+    let out1 = expect_kind(&mut end1, frame_type::PRESENCE).await;
+    let out1_json: serde_json::Value = serde_json::from_slice(&out1.payload).unwrap();
+    assert_eq!(out1_json["viewport"]["messageId"], "m-9");
+    assert_eq!(out1_json["pointer"]["targetId"], "svc_web");
+
+    drop(end1);
+    serve_join(
+        &mut end2,
+        serde_json::json!({
+            "headSeq": 0,
+            "seqFloor": 0,
+            "checkpointSeq": 0,
+            "checkpointSize": 0
+        }),
+        &[],
+        Vec::new(),
+        true,
+    )
+    .await;
+    let reann = tokio::time::timeout(Duration::from_secs(2), expect_kind(&mut end2, frame_type::PRESENCE))
+        .await
+        .expect("reconnect re-announces presence");
+    let reann_json: serde_json::Value = serde_json::from_slice(&reann.payload).unwrap();
+    assert_eq!(reann_json["viewport"]["messageId"], "m-9");
+    assert!(
+        reann_json.get("pointer").is_none(),
+        "reconnect must never replay stale transient pointer: {reann_json}"
+    );
+
+    client.shutdown().await;
+}

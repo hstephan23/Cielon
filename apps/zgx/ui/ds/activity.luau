@@ -39,6 +39,9 @@ export type Tool = {
 
 export type Writing = { words: (id: string) -> string?, seeded: () -> boolean }
 export type DiffCommentTarget = ToolDetail.DiffCommentTarget
+export type DiffPointTarget = ToolDetail.DiffPointTarget
+export type DiffOverlayContext = ToolDetail.DiffOverlayContext
+export type DiffFollowTarget = ToolDetail.DiffFollowTarget
 
 export type Props = {
 	tools: () -> { Tool },
@@ -53,6 +56,10 @@ export type Props = {
 	window: Window?,
 	on_comment_diff: ((target: DiffCommentTarget) -> ())?,
 	can_comment_diff: (() -> boolean)?,
+	on_point_diff: ((target: DiffPointTarget) -> ())?,
+	diff_pointer_overlay: ((ctx: DiffOverlayContext) -> Node?)?,
+	diff_follow_target: (() -> DiffFollowTarget?)?,
+	on_user_scroll: (() -> ())?,
 }
 
 export type Window = { key: string, view: Ref, offset: State<number>, at_end: State<boolean>?, row: Ref? }
@@ -154,6 +161,10 @@ local Opened = ui.component(function(props: {
 	pictures: ReplyPicture.Pictures?,
 	on_comment_diff: ((target: DiffCommentTarget) -> ())?,
 	can_comment_diff: (() -> boolean)?,
+	on_point_diff: ((target: DiffPointTarget) -> ())?,
+	diff_pointer_overlay: ((ctx: DiffOverlayContext) -> Node?)?,
+	diff_follow_target: (() -> DiffFollowTarget?)?,
+	on_user_scroll: (() -> ())?,
 }): Node
 	local now = props.now
 	local pictures = props.pictures
@@ -185,6 +196,10 @@ local Opened = ui.component(function(props: {
 					embedded = true,
 					on_comment_diff = props.on_comment_diff,
 					can_comment_diff = props.can_comment_diff,
+					on_point_diff = props.on_point_diff,
+					diff_pointer_overlay = props.diff_pointer_overlay,
+					diff_follow_target = props.diff_follow_target,
+					on_user_scroll = props.on_user_scroll,
 				}
 			end
 		),
@@ -531,7 +546,11 @@ local function row(
 	settled: boolean?,
 	pictures: ReplyPicture.Pictures?,
 	on_comment_diff: ((target: DiffCommentTarget) -> ())?,
-	can_comment_diff: (() -> boolean)?
+	can_comment_diff: (() -> boolean)?,
+	on_point_diff: ((target: DiffPointTarget) -> ())?,
+	diff_pointer_overlay: ((ctx: DiffOverlayContext) -> Node?)?,
+	diff_follow_target: (() -> DiffFollowTarget?)?,
+	on_user_scroll: (() -> ())?
 ): Node
 	local t = now()
 	if t.kind == "thought" then
@@ -903,6 +922,10 @@ local function row(
 						pictures = pictures,
 						on_comment_diff = on_comment_diff,
 						can_comment_diff = can_comment_diff,
+						on_point_diff = on_point_diff,
+						diff_pointer_overlay = diff_pointer_overlay,
+						diff_follow_target = diff_follow_target,
+						on_user_scroll = on_user_scroll,
 					}
 				end),
 			},
@@ -1131,6 +1154,31 @@ return ui.component(function(props: Props): Node
 			end)
 		end
 	end)
+	local last_follow_diff_seq = 0
+	if props.diff_follow_target then
+		local df = props.diff_follow_target
+		ui.effect(function()
+			local target = df()
+			if not target or target.seq == last_follow_diff_seq then
+				return
+			end
+			for _, t in tools:get() do
+				local id_match = type(target.artifact_id) == "string" and target.artifact_id ~= "" and t.id == target.artifact_id
+				local path_match = type(target.file_path) == "string"
+					and target.file_path ~= ""
+					and (t.target == target.file_path or (type(t.diff) == "table" and (t.diff :: any).path == target.file_path))
+				if id_match or (not target.artifact_id and path_match) then
+					last_follow_diff_seq = target.seq
+					if not open() then
+						choose(true)
+					end
+					CALLS_OPEN:set_key(key_of(t), true)
+					break
+				end
+			end
+		end)
+	end
+
 	local Tree = ui.component(function(_: {}): Node
 		local own_key = group_key
 		local heights = ui.use_state({} :: { number })
@@ -1224,7 +1272,7 @@ return ui.component(function(props: Props): Node
 					return place() < last_branch:get()
 				end, function(): boolean
 					return live() and place() == count:get()
-				end, props.open_subagent, props.thought, props.key, resized, place() < count:peek(), props.pictures, props.on_comment_diff, props.can_comment_diff)
+				end, props.open_subagent, props.thought, props.key, resized, place() < count:peek(), props.pictures, props.on_comment_diff, props.can_comment_diff, props.on_point_diff, props.diff_pointer_overlay, props.diff_follow_target, props.on_user_scroll)
 			end
 			if arriving[id] then
 				arriving[id] = nil

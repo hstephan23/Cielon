@@ -109,12 +109,52 @@ export interface MessageReaction {
   readonly removedAt: number | null;
 }
 
+export type PresenceViewportKind = "message" | "diff" | "preview" | "code";
+
+export interface PresenceViewport {
+  readonly kind: PresenceViewportKind;
+  readonly messageId?: string;
+  readonly artifactId?: string;
+  readonly filePath?: string;
+  readonly previewId?: string;
+  readonly previewPath?: string;
+  readonly hunkHeader?: string;
+  readonly line?: number;
+  readonly revision?: string;
+  readonly seq?: number;
+  readonly updatedAt: number;
+}
+
+export type PresencePointerKind = "preview" | "diff";
+
+export interface PresenceNormalizedRect {
+  readonly x: number;
+  readonly y: number;
+  readonly w: number;
+  readonly h: number;
+}
+
+export interface PresencePointer {
+  readonly kind: PresencePointerKind;
+  readonly targetId: string;
+  readonly subtarget?: string;
+  readonly revision?: string;
+  readonly x: number;
+  readonly y: number;
+  readonly rect?: PresenceNormalizedRect;
+  readonly label?: string;
+  readonly seq: number;
+  readonly expiresAt: number;
+}
+
 export interface PresenceMember {
   readonly userId: string;
   readonly deviceId: string;
   readonly state: PresenceState;
   readonly role: ShareRole;
   readonly updatedAt: number;
+  readonly viewport?: PresenceViewport;
+  readonly pointer?: PresencePointer;
 }
 
 export type NotificationKind = "mention" | "share_invited" | "review_request" | "pending_decision";

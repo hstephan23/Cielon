@@ -1399,6 +1399,8 @@ impl DemoHost {
                     state: PresenceState::Typing,
                     role: Some(ShareRole::Owner),
                     updated_at: now - 15_000,
+                    viewport: None,
+                    pointer: None,
                 },
                 PresenceMember {
                     user_id: user_id.clone(),
@@ -1406,6 +1408,8 @@ impl DemoHost {
                     state: PresenceState::Viewing,
                     role: Some(ShareRole::Driver),
                     updated_at: now - 5_000,
+                    viewport: None,
+                    pointer: None,
                 },
             ],
         );
@@ -1418,6 +1422,8 @@ impl DemoHost {
                     state: PresenceState::Viewing,
                     role: Some(ShareRole::Owner),
                     updated_at: now - 60_000,
+                    viewport: None,
+                    pointer: None,
                 },
                 PresenceMember {
                     user_id: "user-leo".to_owned(),
@@ -1425,6 +1431,8 @@ impl DemoHost {
                     state: PresenceState::Commenting,
                     role: Some(ShareRole::Driver),
                     updated_at: now - 30_000,
+                    viewport: None,
+                    pointer: None,
                 },
                 PresenceMember {
                     user_id,
@@ -1432,6 +1440,8 @@ impl DemoHost {
                     state: PresenceState::Viewing,
                     role: Some(ShareRole::Viewer),
                     updated_at: now - 3_000,
+                    viewport: None,
+                    pointer: None,
                 },
             ],
         );
@@ -1595,6 +1605,8 @@ impl DemoHost {
                 state,
                 role,
                 updated_at: now,
+                viewport: None,
+                pointer: None,
             });
         }
         Ok(())

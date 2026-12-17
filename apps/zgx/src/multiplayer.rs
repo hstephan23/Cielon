@@ -97,6 +97,10 @@ pub(crate) struct PresenceMember {
     pub role: Option<String>,
     #[serde(default)]
     pub updated_at: Json,
+    #[serde(default)]
+    pub viewport: Option<Json>,
+    #[serde(default)]
+    pub pointer: Option<Json>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
@@ -556,6 +560,203 @@ pub(crate) fn share_value(share: &ShareSummary) -> Value {
     ])
 }
 
+fn presence_viewport_value(val: Option<&Json>) -> Value {
+    let Some(obj) = val.and_then(Json::as_object) else {
+        return Value::Nil;
+    };
+    let get_str = |a: &str, b: &str| {
+        obj.get(a)
+            .or_else(|| obj.get(b))
+            .and_then(Json::as_str)
+            .filter(|s| !s.is_empty())
+            .map_or(Value::Nil, Value::from)
+    };
+    let get_num = |a: &str, b: &str| {
+        obj.get(a)
+            .or_else(|| obj.get(b))
+            .and_then(Json::as_f64)
+            .filter(|n| n.is_finite())
+            .map_or(Value::Nil, Value::from)
+    };
+    let kind = obj.get("kind").and_then(Json::as_str).unwrap_or_default();
+    if kind.is_empty() {
+        return Value::Nil;
+    }
+    Value::record([
+        ("kind", Value::from(kind)),
+        ("message_id", get_str("messageId", "message_id")),
+        ("artifact_id", get_str("artifactId", "artifact_id")),
+        ("file_path", get_str("filePath", "file_path")),
+        ("preview_id", get_str("previewId", "preview_id")),
+        ("preview_path", get_str("previewPath", "preview_path")),
+        ("hunk_header", get_str("hunkHeader", "hunk_header")),
+        ("line", get_num("line", "line")),
+        ("revision", get_str("revision", "revision")),
+        ("seq", get_num("seq", "seq")),
+        ("updated_at", get_num("updatedAt", "updated_at")),
+    ])
+}
+
+fn presence_pointer_value(val: Option<&Json>) -> Value {
+    let Some(obj) = val.and_then(Json::as_object) else {
+        return Value::Nil;
+    };
+    let kind = obj.get("kind").and_then(Json::as_str).unwrap_or_default();
+    let target_id = obj
+        .get("targetId")
+        .or_else(|| obj.get("target_id"))
+        .and_then(Json::as_str)
+        .unwrap_or_default();
+    let (Some(x), Some(y)) = (
+        obj.get("x").and_then(Json::as_f64).filter(|n| n.is_finite()),
+        obj.get("y").and_then(Json::as_f64).filter(|n| n.is_finite()),
+    ) else {
+        return Value::Nil;
+    };
+    if kind.is_empty() || target_id.is_empty() {
+        return Value::Nil;
+    }
+    let expires_at = obj
+        .get("expiresAt")
+        .or_else(|| obj.get("expires_at"))
+        .and_then(Json::as_f64)
+        .filter(|n| n.is_finite())
+        .unwrap_or(0.0);
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as f64)
+        .unwrap_or(0.0);
+    if expires_at <= 0.0 || expires_at <= now_ms {
+        return Value::Nil;
+    }
+    let get_str = |a: &str, b: &str| {
+        obj.get(a)
+            .or_else(|| obj.get(b))
+            .and_then(Json::as_str)
+            .filter(|s| !s.is_empty())
+            .map_or(Value::Nil, Value::from)
+    };
+    let rect = obj
+        .get("rect")
+        .and_then(Json::as_object)
+        .and_then(|r| {
+            let rx = r.get("x").and_then(Json::as_f64).filter(|n| n.is_finite())?;
+            let ry = r.get("y").and_then(Json::as_f64).filter(|n| n.is_finite())?;
+            let rw = r.get("w").and_then(Json::as_f64).filter(|n| n.is_finite())?;
+            let rh = r.get("h").and_then(Json::as_f64).filter(|n| n.is_finite())?;
+            Some(Value::record([
+                ("x", Value::from(rx)),
+                ("y", Value::from(ry)),
+                ("w", Value::from(rw)),
+                ("h", Value::from(rh)),
+            ]))
+        })
+        .unwrap_or(Value::Nil);
+    let seq = obj
+        .get("seq")
+        .and_then(Json::as_f64)
+        .filter(|n| n.is_finite())
+        .unwrap_or(0.0);
+    Value::record([
+        ("kind", Value::from(kind)),
+        ("target_id", Value::from(target_id)),
+        ("subtarget", get_str("subtarget", "subtarget")),
+        ("revision", get_str("revision", "revision")),
+        ("x", Value::from(x)),
+        ("y", Value::from(y)),
+        ("rect", rect),
+        ("label", get_str("label", "label")),
+        ("seq", Value::from(seq)),
+        ("expires_at", Value::from(expires_at)),
+    ])
+}
+
+fn viewport_to_json(val: &Value) -> Option<Json> {
+    if matches!(val, Value::Bool(false)) {
+        return Some(Json::Null);
+    }
+    let kind = str_field(val, "kind", "kind")?;
+    let mut obj = serde_json::Map::new();
+    obj.insert("kind".into(), Json::String(kind));
+    for (snake, camel) in [
+        ("message_id", "messageId"),
+        ("artifact_id", "artifactId"),
+        ("file_path", "filePath"),
+        ("preview_id", "previewId"),
+        ("preview_path", "previewPath"),
+        ("hunk_header", "hunkHeader"),
+        ("revision", "revision"),
+    ] {
+        if let Some(s) = str_field(val, snake, camel) {
+            obj.insert(camel.into(), Json::String(s));
+        }
+    }
+    if let Some(line) = num_field(val, "line", "line")
+        && line >= 1.0
+    {
+        obj.insert("line".into(), json!(line as u64));
+    }
+    if let Some(seq) = num_field(val, "seq", "seq")
+        && seq >= 0.0
+    {
+        obj.insert("seq".into(), json!(seq as u64));
+    }
+    if let Some(updated_at) = num_field(val, "updated_at", "updatedAt") {
+        obj.insert("updatedAt".into(), json!(updated_at as i64));
+    }
+    Some(Json::Object(obj))
+}
+
+fn pointer_to_json(val: &Value) -> Option<Json> {
+    if matches!(val, Value::Bool(false)) {
+        return Some(Json::Null);
+    }
+    let kind = str_field(val, "kind", "kind")?;
+    let target_id = str_field(val, "target_id", "targetId")?;
+    let x = num_field(val, "x", "x")?;
+    let y = num_field(val, "y", "y")?;
+    let mut obj = serde_json::Map::new();
+    obj.insert("kind".into(), Json::String(kind));
+    obj.insert("targetId".into(), Json::String(target_id));
+    obj.insert("x".into(), json!(x));
+    obj.insert("y".into(), json!(y));
+    for (snake, camel) in [
+        ("subtarget", "subtarget"),
+        ("revision", "revision"),
+        ("label", "label"),
+    ] {
+        if let Some(s) = str_field(val, snake, camel) {
+            obj.insert(camel.into(), Json::String(s));
+        }
+    }
+    if let Some(rect) = val.field("rect")
+        && let (Some(rx), Some(ry), Some(rw), Some(rh)) = (
+            num_field(rect, "x", "x"),
+            num_field(rect, "y", "y"),
+            num_field(rect, "w", "w"),
+            num_field(rect, "h", "h"),
+        )
+    {
+        obj.insert("rect".into(), json!({ "x": rx, "y": ry, "w": rw, "h": rh }));
+    }
+    if let Some(seq) = num_field(val, "seq", "seq")
+        && seq >= 0.0
+    {
+        obj.insert("seq".into(), json!(seq as u64));
+    }
+    if let Some(ttl_ms) = num_field(val, "ttl_ms", "ttlMs")
+        && ttl_ms > 0.0
+    {
+        obj.insert("ttlMs".into(), json!(ttl_ms as i64));
+    }
+    if let Some(exp) = num_field(val, "expires_at", "expiresAt")
+        && exp > 0.0
+    {
+        obj.insert("expiresAt".into(), json!(exp as i64));
+    }
+    Some(Json::Object(obj))
+}
+
 fn presence_value(member: &PresenceMember) -> Value {
     Value::record([
         ("user_id", Value::from(member.user_id.as_str())),
@@ -563,6 +764,8 @@ fn presence_value(member: &PresenceMember) -> Value {
         ("state", Value::from(member.state.as_str())),
         ("role", opt_str(&member.role)),
         ("updated_at", json_scalar(&member.updated_at)),
+        ("viewport", presence_viewport_value(member.viewport.as_ref())),
+        ("pointer", presence_pointer_value(member.pointer.as_ref())),
     ])
 }
 
@@ -2811,13 +3014,24 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         let allowed = crate::plugins::preview::refuse("multiplayer.set_presence");
         let chat_id = str_field(&args, "chat_id", "chatId");
         let state = str_field(&args, "state", "state");
+        let viewport = args.field("viewport").and_then(viewport_to_json);
+        let pointer = args.field("pointer").and_then(pointer_to_json);
         async move {
             allowed?;
             let (Some(chat_id), Some(state)) = (chat_id, state) else {
                 return Err("invalid".to_string());
             };
+            let mut params = serde_json::Map::new();
+            params.insert("chatId".into(), Json::String(chat_id));
+            params.insert("state".into(), Json::String(state));
+            if let Some(vp) = viewport {
+                params.insert("viewport".into(), vp);
+            }
+            if let Some(ptr) = pointer {
+                params.insert("pointer".into(), ptr);
+            }
             engine::get()
-                .call("SetChatPresence", json!({ "chatId": chat_id, "state": state }))
+                .call("SetChatPresence", Json::Object(params))
                 .await
                 .map_err(|e| map_rpc_error(&e))?;
             Ok(Value::record([("ok", Value::Bool(true))]))
@@ -4491,5 +4705,83 @@ return ui.row {{
         // Sign out resets to idle.
         mp.clear_for_sign_out();
         assert_eq!(*mp.inbox_state.borrow(), "idle");
+    }
+
+    #[test]
+    fn m4_presence_viewport_and_pointer_serialization_and_expiry_filter() {
+        let future_exp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64
+            + 60_000;
+        let past_exp = 1_000_i64;
+
+        let active = PresenceMember {
+            user_id: "u_grace".into(),
+            device_id: Some("dev_laptop".into()),
+            state: "viewing".into(),
+            role: Some("owner".into()),
+            updated_at: json!(1760000100000_i64),
+            viewport: Some(json!({
+                "kind": "preview",
+                "previewId": "svc_web",
+                "previewPath": "/billing",
+                "revision": "started:1760000000",
+                "seq": 3,
+                "updatedAt": 1760000100000_i64
+            })),
+            pointer: Some(json!({
+                "kind": "preview",
+                "targetId": "svc_web",
+                "subtarget": "/billing",
+                "revision": "started:1760000000",
+                "x": 0.4,
+                "y": 0.5,
+                "rect": { "x": 0.3, "y": 0.4, "w": 0.2, "h": 0.1 },
+                "label": "Pay",
+                "seq": 5,
+                "expiresAt": future_exp
+            })),
+        };
+        let v = presence_value(&active);
+        let vp = v.field("viewport").expect("viewport present");
+        assert_eq!(vp.field("kind"), Some(&Value::from("preview")));
+        assert_eq!(vp.field("preview_id"), Some(&Value::from("svc_web")));
+        assert_eq!(vp.field("preview_path"), Some(&Value::from("/billing")));
+        let ptr = v.field("pointer").expect("active pointer present");
+        assert_eq!(ptr.field("target_id"), Some(&Value::from("svc_web")));
+        assert_eq!(ptr.field("label"), Some(&Value::from("Pay")));
+
+        let expired = PresenceMember {
+            pointer: Some(json!({
+                "kind": "preview",
+                "targetId": "svc_web",
+                "x": 0.4,
+                "y": 0.5,
+                "seq": 5,
+                "expiresAt": past_exp
+            })),
+            ..active.clone()
+        };
+        let v_exp = presence_value(&expired);
+        assert_eq!(v_exp.field("pointer"), Some(&Value::Nil));
+
+        let no_expiry = PresenceMember {
+            pointer: Some(json!({
+                "kind": "preview",
+                "targetId": "svc_web",
+                "x": 0.4,
+                "y": 0.5,
+                "seq": 6,
+                "expiresAt": 0
+            })),
+            ..active
+        };
+        let v_no_exp = presence_value(&no_expiry);
+        assert_eq!(v_no_exp.field("pointer"), Some(&Value::Nil));
+
+        // Explicit false encodes JSON null for clearing viewport / pointer over SetChatPresence.
+        assert_eq!(viewport_to_json(&Value::Bool(false)), Some(Json::Null));
+        assert_eq!(pointer_to_json(&Value::Bool(false)), Some(Json::Null));
     }
 }

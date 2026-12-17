@@ -2057,7 +2057,7 @@ pub struct SharesFeedSnapshot {
     pub error: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct PresenceFeedSnapshot {
     pub state: SubscriptionState,
@@ -2323,7 +2323,85 @@ impl PresenceState {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PresenceViewportKind {
+    #[default]
+    Message,
+    Diff,
+    Preview,
+    Code,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PresenceViewport {
+    pub kind: PresenceViewportKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artifact_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hunk_header: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seq: Option<u64>,
+    #[serde(default)]
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PresencePointerKind {
+    #[default]
+    Preview,
+    Diff,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PresenceNormalizedRect {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PresencePointer {
+    pub kind: PresencePointerKind,
+    pub target_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subtarget: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<String>,
+    pub x: f64,
+    pub y: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rect: Option<PresenceNormalizedRect>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub seq: u64,
+    #[serde(default)]
+    pub expires_at: i64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct PresenceMember {
     pub user_id: String,
@@ -2332,6 +2410,10 @@ pub struct PresenceMember {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<ShareRole>,
     pub updated_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub viewport: Option<PresenceViewport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pointer: Option<PresencePointer>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -3414,6 +3496,8 @@ mod org_policy_tests {
             state: PresenceState::Commenting,
             role: Some(ShareRole::Driver),
             updated_at: 1_700_000_002_000,
+            viewport: None,
+            pointer: None,
         };
         let presence_json = serde_json::to_value(&presence).unwrap();
         assert_eq!(presence_json["state"], "commenting");
@@ -3999,10 +4083,45 @@ mod cross_version_compat_tests {
             state: crate::PresenceState::Commenting,
             role: Some(crate::ShareRole::Driver),
             updated_at: 1_700_000_000_300,
+            viewport: Some(crate::PresenceViewport {
+                kind: crate::PresenceViewportKind::Preview,
+                preview_id: Some("svc_web".into()),
+                preview_path: Some("/settings".into()),
+                revision: Some("started:1700000000".into()),
+                seq: Some(4),
+                updated_at: 1_700_000_000_300,
+                ..crate::PresenceViewport::default()
+            }),
+            pointer: Some(crate::PresencePointer {
+                kind: crate::PresencePointerKind::Preview,
+                target_id: "svc_web".into(),
+                subtarget: Some("/settings".into()),
+                revision: Some("started:1700000000".into()),
+                x: 0.4,
+                y: 0.6,
+                rect: Some(crate::PresenceNormalizedRect {
+                    x: 0.35,
+                    y: 0.55,
+                    w: 0.2,
+                    h: 0.1,
+                }),
+                label: Some("CTA".into()),
+                seq: 7,
+                expires_at: 1_700_000_004_800,
+            }),
         };
         let legacy_presence: LegacyPresenceMember =
             serde_json::from_value(serde_json::to_value(&current_presence).unwrap()).unwrap();
         assert_eq!(legacy_presence.user_id, "u2");
+        let older_payload: crate::PresenceMember = serde_json::from_value(serde_json::json!({
+            "userId": "u3",
+            "deviceId": "old-dev",
+            "state": "viewing",
+            "updatedAt": 123
+        }))
+        .unwrap();
+        assert_eq!(older_payload.viewport, None);
+        assert_eq!(older_payload.pointer, None);
 
         let current_fork = crate::ForkTarget::Cloud {
             repo_url: Some("https://github.com/acme/web".into()),
