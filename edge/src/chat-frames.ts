@@ -33,7 +33,10 @@ export const FRAME = {
   driverCmdBroadcast: 0x1a,
 
   reactionEvent: 0x1b,
-  reactionsSync: 0x1c
+  reactionsSync: 0x1c,
+
+  proposalEvent: 0x1d,
+  proposalsSync: 0x1e
 } as const;
 
 export const RELAY_FRAME_TYPES: ReadonlySet<number> = new Set([

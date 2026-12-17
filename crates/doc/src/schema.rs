@@ -2544,6 +2544,7 @@ mod tests {
             edited_at: None,
             delivery_gate: None,
             config: None,
+            proposal_apply: None,
         };
         a.push_queued(&row("q1")).unwrap();
         a.set_queued_text("q1", "later, edited", 2).unwrap();
@@ -3903,6 +3904,8 @@ mod multiplayer_doc_m3_tests {
             at_message_id: Some("m-1".into()),
             forked_at_ms: 2_000,
             forked_by_user_id: Some("user-alice".into()),
+            base_head_seq: Some(12),
+            base_branch: Some("main".into()),
         };
         doc.set_forked_from(&origin).unwrap();
         doc.set_root_chat_id("root-1").unwrap();

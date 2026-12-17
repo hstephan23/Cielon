@@ -115,6 +115,34 @@ local function open_fork_modal(id: string)
 	end
 end
 
+local function open_propose_modal(id: string)
+	local mod: any = boundary.load("@app/screens/chat/proposals")
+	if mod and mod.open_propose_modal then
+		mod.open_propose_modal(id, chat_store.session:peek(), chat_store.messages)
+	end
+end
+
+local function open_proposals_panel(id: string)
+	local mod: any = boundary.load("@app/screens/chat/proposals")
+	if mod and mod.open_proposals_tab then
+		mod.open_proposals_tab(id, nil)
+	else
+		open_notes_panel()
+	end
+end
+
+local function has_fork_origin(sess: any): boolean
+	if type(sess) ~= "table" then
+		return false
+	end
+	local origin = sess.forked_from or sess.forkedFrom
+	if type(origin) ~= "table" then
+		return false
+	end
+	local src = origin.source_chat_id or origin.sourceChatId
+	return type(src) == "string" and src ~= ""
+end
+
 function M.View(): Node
 	local popover_open = ui.use_state(false)
 	local follow_popover_open = ui.use_state(false)
@@ -1009,6 +1037,78 @@ function M.View(): Node
 				}),
 			},
 		},
+		ui.show(function(): boolean
+			local id = chat_id:get()
+			if not id or id == "" then
+				return false
+			end
+			return share:get() ~= nil and #multiplayer.proposals_for(id) > 0
+		end, ds.Button {
+			id = "share-proposals-btn",
+			label = locale.t("multiplayer.proposals.button"),
+			tooltip = locale.s("multiplayer.proposals.button"),
+			tooltip_side = "bottom",
+			size = "xs",
+			tone = "ghost",
+			on_click = function()
+				local id = chat_id:peek()
+				if id and id ~= "" then
+					open_proposals_panel(id)
+				end
+			end,
+			ui.row {
+				items = "center",
+				gap = "$space.1",
+				ds.Icon { name = "git-branch", size = 14 },
+				ui.show(show_labels, ui.text {
+					locale.t("multiplayer.proposals.button"),
+					text_size = "$font.size.xs",
+					weight = "$font.weight.medium",
+				}),
+				ui.show(function(): boolean
+					return multiplayer.open_proposals_count(chat_id:get()) > 0
+				end, ui.div {
+					id = "share-proposals-badge",
+					ds.Count {
+						n = function(): number
+							return multiplayer.open_proposals_count(chat_id:get())
+						end,
+						tone = "accent",
+					},
+				}),
+			},
+		}),
+		ui.show(function(): boolean
+			local id = chat_id:get()
+			if not id or id == "" or share:get() ~= nil then
+				return false
+			end
+			local sess = chat_store.session:get()
+			return sess ~= nil and sess.id == id and has_fork_origin(sess)
+		end, ds.Button {
+			id = "fork-propose-btn",
+			label = locale.t("multiplayer.propose.button"),
+			tooltip = locale.s("multiplayer.propose.button_tooltip"),
+			tooltip_side = "bottom",
+			size = "xs",
+			tone = "secondary",
+			on_click = function()
+				local id = chat_id:peek()
+				if id and id ~= "" then
+					open_propose_modal(id)
+				end
+			end,
+			ui.row {
+				items = "center",
+				gap = "$space.1",
+				ds.Icon { name = "git-branch", size = 14 },
+				ui.text {
+					locale.t("multiplayer.propose.button"),
+					text_size = "$font.size.xs",
+					weight = "$font.weight.medium",
+				},
+			},
+		}),
 		ui.show(function(): boolean
 			local id = chat_id:get()
 			if not id or id == "" then

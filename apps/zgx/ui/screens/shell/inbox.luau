@@ -571,6 +571,11 @@ local function headline_for(n: multiplayer.OrgNotification, actor_name: string):
 	if n.kind == "share_invited" then
 		return locale.s("multiplayer.inbox.summary_invite", { actor = actor_name, title = title })
 	elseif n.kind == "review_request" then
+		local prop_id = payload_str(n, { "proposalId", "proposal_id" })
+		if prop_id then
+			local prop_title = payload_str(n, { "proposalTitle", "proposal_title", "anchorLabel" }) or title
+			return locale.s("multiplayer.inbox.summary_proposal", { actor = actor_name, title = prop_title })
+		end
 		return locale.s("multiplayer.inbox.summary_review", { actor = actor_name })
 	elseif n.kind == "pending_decision" then
 		local dec_kind = payload_str(n, { "decisionKind", "decision_kind" })
@@ -700,12 +705,14 @@ local function jump_to_item(n: multiplayer.OrgNotification)
 		end
 	end
 	local comment_id = payload_str(n, { "commentId", "comment_id" })
+	local proposal_id = payload_str(n, { "proposalId", "proposal_id" })
 	local message_id = payload_str(n, { "replyToMessageId", "reply_to_message_id", "messageId", "message_id" })
 	open:set(false)
-	if comment_id or message_id then
+	if proposal_id or comment_id or message_id then
 		route.request_link_target({
 			chat_id = cid,
-			comment_id = comment_id,
+			comment_id = if not proposal_id then comment_id else nil,
+			proposal_id = proposal_id,
 			message_id = message_id,
 			org_id = active_org,
 		})
@@ -713,7 +720,29 @@ local function jump_to_item(n: multiplayer.OrgNotification)
 		route.clear_link_target()
 	end
 	route.open_session(cid)
-	if comment_id then
+	if proposal_id then
+		local target_cid = cid
+		local target_org = active_org
+		local target_pid = proposal_id
+		ui.after(0, function()
+			if current_org_peek() ~= target_org then
+				return
+			end
+			local cur_route = route.current:peek()
+			if cur_route.name ~= "session" or cur_route.session ~= target_cid then
+				return
+			end
+			local proposals_mod: any = boundary.load("@app/screens/chat/proposals")
+			if proposals_mod and proposals_mod.open_proposals_tab then
+				proposals_mod.open_proposals_tab(target_cid, target_pid)
+			else
+				local panel: any = boundary.load("@app/screens/panel")
+				if panel and panel.show_notes then
+					panel.show_notes()
+				end
+			end
+		end)
+	elseif comment_id then
 		local target_cid = cid
 		local target_org = active_org
 		ui.after(0, function()

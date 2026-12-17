@@ -574,9 +574,15 @@ local function Composer(): Node
 		local out: { any } = {}
 		local now = machine.now()
 		for _, q in queue:get() do
-			if q.at and now - q.at > CloudMachine.LONG_WAIT then
+			local needs_copy = (q.at and now - q.at > CloudMachine.LONG_WAIT) or q.review_required == true
+			if needs_copy then
 				local row = table.clone(q)
-				row.age = CloudMachine.age_words(now - q.at)
+				if q.at and now - q.at > CloudMachine.LONG_WAIT then
+					row.age = CloudMachine.age_words(now - q.at)
+				end
+				if q.review_required == true and q.proposal_id then
+					row.waiting = locale.s("multiplayer.proposals.queue_needs_review")
+				end
 				table.insert(out, row)
 			else
 				table.insert(out, q)
@@ -584,10 +590,13 @@ local function Composer(): Node
 		end
 		local reason = machine.hold_reason()
 		for _, h in Held.of(session_id:get()) do
+			local blocked_prop = h.refused == true and h.staged_review ~= nil and h.staged_review.proposal_id ~= nil
 			table.insert(out, {
 				id = Held.PREFIX .. h.id,
 				text = h.text,
-				waiting = if h.refused and not reason then nil else CloudMachine.held_label(reason),
+				review_required = if blocked_prop then true else nil,
+				proposal_id = if blocked_prop and h.staged_review then h.staged_review.proposal_id else nil,
+				waiting = if blocked_prop then locale.s("multiplayer.proposals.queue_needs_review") elseif h.refused and not reason then nil else CloudMachine.held_label(reason),
 			})
 		end
 		for _, row in CloudMachine.outbox_rows(outbox:get(), can_remove_held()) do
@@ -603,27 +612,55 @@ local function Composer(): Node
 		return "chat.composer.didnt_send"
 	end
 	local function release(chat: string, id: string)
-		local e = Held.remove(chat, id)
-		if not e then
+		local e = Held.peek_entry(chat, id)
+		if not e or not Held.belongs_to_current_identity(e, false) then
 			return
 		end
-		store.send(e.req :: any):after(function(res: any)
-			MentionAccess.sent(chat, e.mention_access)
-			if e.staged_review then
-				local fallback = if type(e.req) == "table" then (e.req :: any).message_id else nil
+		if e.staged_review and e.staged_review.proposal_id and not (type(e.req) == "table" and (e.req :: any).human_only == true) then
+			local guard = Comments.check_staged_proposal_send(chat, store.messages, e.staged_review, false)
+			if not guard.ok then
+				Held.mark_refused(chat, id, guard.message)
+				own_notice:set { tone = "danger", text = guard.message or locale.s("multiplayer.proposals.error_stale_proposal"), dismissable = true }
+				return
+			end
+		end
+		local taken = Held.remove(chat, id)
+		if not taken then
+			return
+		end
+		local send_identity = shared.current_identity()
+		local req_out = if type(taken.req) == "table" then table.clone(taken.req) else taken.req
+		if type(req_out) == "table" and taken.staged_review and taken.staged_review.proposal_id and not (req_out :: any).human_only then
+			(req_out :: any).proposal_apply = Comments.proposal_apply_binding(taken.staged_review)
+		end
+		store.send(req_out :: any):after(function(res: any)
+			if shared.current_identity().key ~= send_identity.key then
+				return
+			end
+			MentionAccess.sent(chat, taken.mention_access)
+			if taken.staged_review then
+				local fallback = if type(req_out) == "table" then (req_out :: any).message_id else nil
 				local sent_id, is_queued = Comments.extract_send_id(res, fallback)
 				if sent_id and sent_id ~= "" then
-					Comments.on_review_sent(chat, e.staged_review.comment_id, sent_id, {
+					Comments.on_review_sent(chat, taken.staged_review.comment_id, sent_id, {
 						queued = is_queued,
-						base_request_message_id = e.staged_review.base_request_message_id,
+						base_request_message_id = taken.staged_review.base_request_message_id,
+						proposal_id = taken.staged_review.proposal_id,
+						acknowledge_stale = true,
+						expected_rev_seq = taken.staged_review.expected_rev_seq,
+						reviewed_room_head_seq = taken.staged_review.reviewed_room_head_seq,
+						reviewed_conflict_files = taken.staged_review.reviewed_conflict_files,
+						reviewed_conflict_proposal_ids = taken.staged_review.reviewed_conflict_proposal_ids,
 					})
 				end
 			end
 		end, function(err: any)
-			local back = table.clone(e)
+			local back = table.clone(taken)
 			back.refused = true
 			Held.add(chat, back)
-			own_notice:set { tone = "danger", key = send_error_key(err), dismissable = true }
+			if shared.current_identity().key == send_identity.key then
+				own_notice:set { tone = "danger", key = send_error_key(err), dismissable = true }
+			end
 		end)
 	end
 	ui.effect(function()
@@ -820,10 +857,18 @@ local function Composer(): Node
 		end
 		local running_mode = prefs.send_while_running:peek()
 		local kept_quotes = shared.quotes:peek()
+		local preview_draft = if shared.text:peek() ~= "" then shared.text:peek() else text
+		local preview_info = SendDestination.classify_mentions(preview_draft, ComposerAtoms.live(shared.atoms), kept_quotes)
 		if sid and running:peek() and running_mode == "wait" then
-			local preview_info = SendDestination.classify_mentions(shared.text:peek(), ComposerAtoms.live(shared.atoms), kept_quotes)
 			if not preview_info.human_only then
-				return
+				return false
+			end
+		end
+		if sid and not preview_info.human_only then
+			local guard = Comments.check_staged_proposal_send(sid, store.messages, nil, false)
+			if not guard.ok then
+				own_notice:set { tone = "danger", text = guard.message or locale.s("multiplayer.proposals.error_stale_proposal"), dismissable = true }
+				return false
 			end
 		end
 		local intent = access_plan:peek()
@@ -860,11 +905,18 @@ local function Composer(): Node
 					end
 				end
 			end
+			local send_identity = shared.current_identity()
 			local staged_review: Comments.StagedReview? = nil
 			local function deliver(message_id: string?)
 				local queued = message_id == nil
 				req.message_id = message_id
+				if queued and staged_review and staged_review.proposal_id and not mention_info.human_only then
+					req.proposal_apply = Comments.proposal_apply_binding(staged_review)
+				end
 				store.send(req :: any):after(function(res: any)
+					if shared.current_identity().key ~= send_identity.key then
+						return
+					end
 					MentionAccess.sent(id, invitation)
 					if staged_review and not mention_info.human_only then
 						local sent_id, is_queued = Comments.extract_send_id(res, message_id)
@@ -872,6 +924,12 @@ local function Composer(): Node
 							Comments.on_review_sent(id, staged_review.comment_id, sent_id, {
 								queued = queued or is_queued,
 								base_request_message_id = staged_review.base_request_message_id,
+								proposal_id = staged_review.proposal_id,
+								acknowledge_stale = true,
+								expected_rev_seq = staged_review.expected_rev_seq,
+								reviewed_room_head_seq = staged_review.reviewed_room_head_seq,
+								reviewed_conflict_files = staged_review.reviewed_conflict_files,
+								reviewed_conflict_proposal_ids = staged_review.reviewed_conflict_proposal_ids,
 							})
 						end
 					end
@@ -883,6 +941,9 @@ local function Composer(): Node
 						end
 					end
 				end, function(e: any)
+					if shared.current_identity().key ~= send_identity.key then
+						return
+					end
 					own_notice:set { tone = "danger", key = send_error_key(e), dismissable = true }
 					if shared.text:peek() == "" then
 						ComposerAtoms.apply(shared.text, shared.atoms, if #raw_atoms > 0 then raw_draft else text_out, raw_atoms)
@@ -895,7 +956,18 @@ local function Composer(): Node
 			end
 			if machine.hold_reason() then
 				staged_review = if not mention_info.human_only then Comments.take_staged_review(id) else nil
-				Held.add(id, { id = store.new_id(), at = os.time(), text = words, req = req, mention_access = invitation, staged_review = staged_review })
+				Held.add(id, {
+					id = store.new_id(),
+					at = os.time(),
+					text = words,
+					req = req,
+					mention_access = invitation,
+					staged_review = staged_review,
+					cargo = carried,
+					atoms = raw_atoms,
+					org_id = send_identity.org_id,
+					user_id = send_identity.user_id,
+				})
 				return
 			end
 			if not mention_info.human_only and running:peek() then
@@ -1397,6 +1469,13 @@ local function Composer(): Node
 					release(chat, held)
 				end
 			end,
+			on_queue_review = function(_row: string, proposal_id: string)
+				local chat = session_id:peek()
+				local proposals_mod: any = require("@app/screens/shell/boundary").load("@app/screens/chat/proposals")
+				if proposals_mod and proposals_mod.open_proposals_tab then
+					proposals_mod.open_proposals_tab(chat, proposal_id)
+				end
+			end,
 			on_queue_edit = function(row: string)
 				local held, chat = Held.id_of(row), session_id:peek()
 				if CloudMachine.outbox_id(row) then
@@ -1405,10 +1484,21 @@ local function Composer(): Node
 					edits.on_queue_edit(row)
 					return
 				end
+				local peeked = if chat then Held.peek_entry(chat, held) else nil
+				if not peeked or not Held.belongs_to_current_identity(peeked, false) then
+					return
+				end
 				local e = if chat then Held.remove(chat, held) else nil
 				if e then
 					local words, draft = e.req.text or e.text, shared.text:peek()
-					shared.text:set(if draft == "" then words else `{draft}\n\n{words}`)
+					if draft == "" and type(e.atoms) == "table" and #e.atoms > 0 then
+						ComposerAtoms.apply(shared.text, shared.atoms, words, e.atoms)
+					else
+						shared.text:set(if draft == "" then words else `{draft}\n\n{words}`)
+					end
+					if chat and e.cargo and #e.cargo > 0 then
+						shared.restore_cargo_of(chat, e.cargo)
+					end
 					if chat and e.staged_review then
 						Comments.restore_staged_review(chat, e.staged_review)
 					end
@@ -1419,7 +1509,7 @@ local function Composer(): Node
 			on_queue_remove = function(row: string)
 				local held, chat = Held.id_of(row), session_id:peek()
 				if held then
-					if chat then
+					if chat and Held.belongs_to_current_identity(Held.peek_entry(chat, held), false) then
 						Held.remove(chat, held)
 					end
 					return
@@ -1498,17 +1588,7 @@ local function Composer(): Node
 			notice = notice,
 			destination = destination,
 			review_link = function(): ds.ComposerReviewLink?
-				local id = session_id:get()
-				local staged = Comments.staged_review_for(id)
-				if not staged then
-					return nil
-				end
-				return {
-					label = locale.s("multiplayer.notes.reviewing_note", { name = staged.author }),
-					on_clear = function()
-						Comments.clear_staged_review(id)
-					end,
-				}
+				return Comments.staged_review_link(session_id:get(), store.messages)
 			end,
 			on_dismiss_notice = function()
 				own_notice:set(nil)

@@ -50,8 +50,11 @@ import {
   type PresencePointer,
   type PresenceState,
   type PresenceViewport,
+  type ProposalChange,
+  type ProposalStatus,
   type ResolvedChatAccess,
   type SessionComment,
+  type SessionProposal,
   type ShareMemberRole,
   type ShareRole
 } from "./share-types";
@@ -102,6 +105,16 @@ const MAX_STAGED_UPLOADS = 8;
 const ACL_STATE_META = "aclState";
 const COMMENT_REV_SEQ_META = "commentRevSeq";
 const REACTION_REV_SEQ_META = "reactionRevSeq";
+const PROPOSAL_REV_SEQ_META = "proposalRevSeq";
+const MAX_PROPOSAL_BODY_BYTES = 96 * 1024;
+const MAX_PROPOSAL_TITLE_CHARS = 200;
+const MAX_PROPOSAL_RATIONALE_CHARS = 4000;
+const MAX_PROPOSAL_EVIDENCE_CHARS = 8000;
+const MAX_PROPOSAL_DECISION_NOTE_CHARS = 1000;
+const MAX_PROPOSAL_CHANGES = 20;
+const MAX_PROPOSAL_DIFF_CHARS = 16000;
+const MAX_PROPOSAL_NOTE_CHARS = 4000;
+const PROPOSAL_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 
 interface CachedAclState {
   orgId: string;
@@ -162,6 +175,32 @@ interface CommandAuthorRow {
   author_user_id: string;
   role: string;
   created_at: number;
+}
+
+interface ProposalRow {
+  seq: number;
+  rev_seq: number;
+  id: string;
+  client_request_id: string | null;
+  chat_id: string;
+  author_user_id: string;
+  title: string;
+  rationale: string;
+  test_evidence: string | null;
+  base_message_id: string | null;
+  base_head_seq: number | null;
+  base_branch: string | null;
+  changes_json: string;
+  status: string;
+  created_at: number;
+  updated_at: number;
+  decided_at: number | null;
+  decided_by_user_id: string | null;
+  decision_note: string | null;
+  applied_request_message_id: string | null;
+  applied_result_message_id: string | null;
+  applied_by_user_id: string | null;
+  applied_at: number | null;
 }
 
 interface SocketState {
@@ -370,6 +409,16 @@ export class ChatRoom implements DurableObject {
       if (request.method === "DELETE") {
         return this.handleMutateReactionHttp(request, access, requestChatId, "remove");
       }
+    }
+
+    if (url.pathname === "/proposals") {
+      if (request.method === "GET") return this.handleGetProposalsHttp(url, access);
+      if (request.method === "POST") return this.handlePostProposalHttp(request, access, requestChatId);
+    }
+
+    const proposalMatch = url.pathname.match(/^\/proposals\/([A-Za-z0-9_-]{1,128})$/);
+    if (proposalMatch && request.method === "PATCH") {
+      return this.handlePatchProposalHttp(request, proposalMatch[1]!, access, driverFeatureBlocked);
     }
 
     if (url.pathname === "/command-authors" && request.method === "POST") {
@@ -838,6 +887,9 @@ export class ChatRoom implements DurableObject {
         return;
       case FRAME.reactionsSync:
         this.handleReactionsSyncWs(ws, state, frame.header);
+        return;
+      case FRAME.proposalsSync:
+        this.handleProposalsSyncWs(ws, state, frame.header);
         return;
       case FRAME.driverCmd:
         await this.handleDriverCmdWs(ws, state, frame.header, frame.payload);
@@ -3106,6 +3158,659 @@ export class ChatRoom implements DurableObject {
     );
   }
 
+  private proposalsAfter(afterSeq: number): {
+    proposals: SessionProposal[];
+    headSeq: number;
+    currentRoomHeadSeq: number;
+  } {
+    const sql = this.ctx.storage.sql;
+    const rows = sql
+      .exec(
+        "SELECT * FROM proposals WHERE COALESCE(NULLIF(rev_seq, 0), seq) > ? ORDER BY seq ASC",
+        afterSeq
+      )
+      .toArray() as unknown as ProposalRow[];
+    const headRow = sql
+      .exec("SELECT COALESCE(MAX(COALESCE(NULLIF(rev_seq, 0), seq)), 0) AS head FROM proposals")
+      .toArray()[0] as { head: number } | undefined;
+    return {
+      proposals: rows.map(toSessionProposal),
+      headSeq: headRow?.head ?? 0,
+      currentRoomHeadSeq: headSeq(sql)
+    };
+  }
+
+  private broadcastProposalEvent(
+    op: "created" | "updated",
+    proposal: SessionProposal,
+    currentRoomHeadSeq: number
+  ): void {
+    const payload = textEncoder.encode(JSON.stringify({ op, proposal, currentRoomHeadSeq }));
+    const header: Record<string, unknown> = {
+      op,
+      seq: proposal.seq,
+      revSeq: proposal.revSeq,
+      id: proposal.id,
+      status: proposal.status,
+      currentRoomHeadSeq
+    };
+    for (const socket of this.ctx.getWebSockets()) {
+      const peer = socket.deserializeAttachment() as SocketState | null;
+      if (!peer?.ready) continue;
+      send(socket, FRAME.proposalEvent, header, payload);
+    }
+  }
+
+  private handleProposalsSyncWs(
+    ws: WebSocket,
+    state: SocketState,
+    header: Record<string, unknown>
+  ): void {
+    if (!state.ready) {
+      send(ws, FRAME.error, { code: "hello_first", message: "proposalsSync before hello" });
+      return;
+    }
+    const afterRaw = header.afterSeq ?? header.after ?? 0;
+    const afterSeq =
+      typeof afterRaw === "number" && Number.isInteger(afterRaw) && afterRaw >= 0 ? afterRaw : 0;
+    const result = this.proposalsAfter(afterSeq);
+    send(
+      ws,
+      FRAME.proposalsSync,
+      {
+        headSeq: result.headSeq,
+        currentRoomHeadSeq: result.currentRoomHeadSeq,
+        afterSeq,
+        count: result.proposals.length
+      },
+      textEncoder.encode(JSON.stringify(result))
+    );
+  }
+
+  private handleGetProposalsHttp(url: URL, access: CallerAccess): Response {
+    const afterRaw = url.searchParams.get("afterSeq");
+    let afterSeq = 0;
+    if (afterRaw !== null) {
+      if (!/^\d{1,15}$/.test(afterRaw)) return json({ error: "bad_after_seq" }, 400);
+      afterSeq = Number(afterRaw);
+    }
+    const result = this.proposalsAfter(afterSeq);
+    return json({
+      ...result,
+      role: access.role,
+      frozen: access.frozen
+    });
+  }
+
+  private async handlePostProposalHttp(
+    request: Request,
+    access: CallerAccess,
+    chatId: string
+  ): Promise<Response> {
+    if (access.frozen) {
+      return json({ error: "frozen", message: "Shared session is frozen (read-only)." }, 409);
+    }
+    const rawText = await request.text();
+    if (rawText.length > MAX_PROPOSAL_BODY_BYTES) return json({ error: "too_large" }, 413);
+    let raw: unknown;
+    try {
+      raw = JSON.parse(rawText);
+    } catch {
+      return json({ error: "invalid", message: "Malformed JSON payload." }, 400);
+    }
+    if (!isPlainObject(raw)) return json({ error: "invalid", message: "Expected JSON object." }, 400);
+    const parsed = parseProposalCreateInput(raw);
+    if (!parsed.ok) {
+      return json({ error: "invalid_proposal", message: parsed.message }, 400);
+    }
+
+    const callerUserId = request.headers.get(AUTH_USER_HEADER)!;
+    const sql = this.ctx.storage.sql;
+    const resolvedChatId = chatId || getMeta(sql, "chatId") || "";
+    const now = Date.now();
+    const roomHead = headSeq(sql);
+
+    type CreateOutcome =
+      | { ok: true; proposal: SessionProposal; duplicate: boolean }
+      | { ok: false; status: number; body: Record<string, unknown> };
+
+    const outcome: CreateOutcome = this.ctx.storage.transactionSync(() => {
+      if (parsed.clientRequestId) {
+        const byReq = sql
+          .exec(
+            "SELECT * FROM proposals WHERE author_user_id = ? AND client_request_id = ?",
+            callerUserId,
+            parsed.clientRequestId
+          )
+          .toArray()[0] as unknown as ProposalRow | undefined;
+        if (byReq) {
+          const existing = toSessionProposal(byReq);
+          if (proposalCreateMatchesExisting(existing, parsed)) {
+            return { ok: true as const, proposal: existing, duplicate: true as const };
+          }
+          return {
+            ok: false as const,
+            status: 409,
+            body: {
+              error: "proposal_request_conflict",
+              message: "A different proposal was already posted with this request ID.",
+              proposal: existing,
+              currentRoomHeadSeq: roomHead
+            }
+          };
+        }
+      }
+      if (parsed.id) {
+        const byId = sql
+          .exec("SELECT * FROM proposals WHERE id = ?", parsed.id)
+          .toArray()[0] as unknown as ProposalRow | undefined;
+        if (byId) {
+          if (byId.author_user_id === callerUserId) {
+            const existing = toSessionProposal(byId);
+            if (proposalCreateMatchesExisting(existing, parsed)) {
+              return { ok: true as const, proposal: existing, duplicate: true as const };
+            }
+            return {
+              ok: false as const,
+              status: 409,
+              body: {
+                error: "proposal_request_conflict",
+                message: "A different proposal already exists with this ID.",
+                proposal: existing,
+                currentRoomHeadSeq: roomHead
+              }
+            };
+          }
+          return {
+            ok: false as const,
+            status: 409,
+            body: { error: "conflict", message: "Proposal ID already belongs to another participant." }
+          };
+        }
+      }
+      const id = parsed.id ?? `prop_${crypto.randomUUID().replaceAll("-", "").slice(0, 16)}`;
+      const revSeq = nextProposalRevSeq(sql);
+      const inserted = sql
+        .exec(
+          `INSERT INTO proposals (
+            rev_seq, id, client_request_id, chat_id, author_user_id,
+            title, rationale, test_evidence, base_message_id, base_head_seq, base_branch,
+            changes_json, status, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?)
+          RETURNING *`,
+          revSeq,
+          id,
+          parsed.clientRequestId,
+          resolvedChatId,
+          callerUserId,
+          parsed.title,
+          parsed.rationale,
+          parsed.testEvidence,
+          parsed.baseMessageId,
+          parsed.baseHeadSeq,
+          parsed.baseBranch,
+          JSON.stringify(parsed.changes),
+          now,
+          now
+        )
+        .toArray()[0] as unknown as ProposalRow;
+      return { ok: true as const, proposal: toSessionProposal(inserted), duplicate: false as const };
+    });
+
+    if (!outcome.ok) {
+      return json(outcome.body, outcome.status);
+    }
+
+    if (!outcome.duplicate) {
+      this.broadcastProposalEvent("created", outcome.proposal, roomHead);
+      const orgId = access.orgId ?? getMeta(sql, "orgId") ?? undefined;
+      if (access.isShared && orgId && this.env.ORG_ROOMS && resolvedChatId) {
+        await callOrgRoom(
+          this.env,
+          orgId,
+          (room) =>
+            room.recordReviewRequestNotifications({
+              chatId: resolvedChatId,
+              commentId: outcome.proposal.id,
+              proposalId: outcome.proposal.id,
+              proposalTitle: outcome.proposal.title,
+              actorUserId: callerUserId,
+              bodyPreview: `${outcome.proposal.title}: ${outcome.proposal.rationale}`.slice(0, 200),
+              replyToMessageId: outcome.proposal.baseMessageId,
+              anchorKind: "proposal",
+              anchorLabel: outcome.proposal.title
+            }),
+          { safeToRetry: false }
+        ).catch(() => 0);
+      }
+    }
+
+    return json(
+      { proposal: outcome.proposal, duplicate: outcome.duplicate, currentRoomHeadSeq: roomHead },
+      outcome.duplicate ? 200 : 201
+    );
+  }
+
+  private async handlePatchProposalHttp(
+    request: Request,
+    proposalId: string,
+    access: CallerAccess,
+    driverFeatureBlocked: boolean
+  ): Promise<Response> {
+    if (!PROPOSAL_ID_RE.test(proposalId)) return json({ error: "not_found" }, 404);
+    if (access.frozen) {
+      return json({ error: "frozen", message: "Shared session is frozen (read-only)." }, 409);
+    }
+    const rawText = await request.text();
+    if (rawText.length > 16 * 1024) return json({ error: "too_large" }, 413);
+    let raw: unknown;
+    try {
+      raw = JSON.parse(rawText);
+    } catch {
+      return json({ error: "invalid" }, 400);
+    }
+    if (!isPlainObject(raw)) return json({ error: "invalid" }, 400);
+
+    const action = raw.action;
+    if (action !== "accept" && action !== "decline" && action !== "reopen" && action !== "link_apply") {
+      return json({ error: "invalid", message: "Unsupported proposal action." }, 400);
+    }
+
+    let expectedRevSeq: number | null = null;
+    if (raw.expectedRevSeq !== undefined && raw.expectedRevSeq !== null) {
+      if (
+        typeof raw.expectedRevSeq !== "number" ||
+        !Number.isSafeInteger(raw.expectedRevSeq) ||
+        raw.expectedRevSeq < 0
+      ) {
+        return json({ error: "invalid", message: "expectedRevSeq must be a non-negative integer." }, 400);
+      }
+      expectedRevSeq = raw.expectedRevSeq;
+    }
+
+    const acknowledgeStale = raw.acknowledgeStale === true;
+    let acknowledgedRoomHeadSeq: number | null = null;
+    if (raw.acknowledgedRoomHeadSeq !== undefined && raw.acknowledgedRoomHeadSeq !== null) {
+      if (
+        typeof raw.acknowledgedRoomHeadSeq !== "number" ||
+        !Number.isSafeInteger(raw.acknowledgedRoomHeadSeq) ||
+        raw.acknowledgedRoomHeadSeq < 0
+      ) {
+        return json({ error: "invalid", message: "acknowledgedRoomHeadSeq must be a non-negative integer." }, 400);
+      }
+      acknowledgedRoomHeadSeq = raw.acknowledgedRoomHeadSeq;
+    }
+    let acknowledgedConflictFiles: ReadonlySet<string> | null = null;
+    if (raw.acknowledgedConflictFiles !== undefined && raw.acknowledgedConflictFiles !== null) {
+      if (!Array.isArray(raw.acknowledgedConflictFiles) || raw.acknowledgedConflictFiles.length > 100) {
+        return json({ error: "invalid", message: "Invalid acknowledgedConflictFiles." }, 400);
+      }
+      const files = new Set<string>();
+      for (const f of raw.acknowledgedConflictFiles) {
+        if (typeof f !== "string" || f.length > 512) {
+          return json({ error: "invalid", message: "Invalid acknowledgedConflictFiles entry." }, 400);
+        }
+        files.add(f);
+      }
+      acknowledgedConflictFiles = files;
+    }
+    let acknowledgedConflictProposalIds: ReadonlySet<string> | null = null;
+    if (raw.acknowledgedConflictProposalIds !== undefined && raw.acknowledgedConflictProposalIds !== null) {
+      if (!Array.isArray(raw.acknowledgedConflictProposalIds) || raw.acknowledgedConflictProposalIds.length > 100) {
+        return json({ error: "invalid", message: "Invalid acknowledgedConflictProposalIds." }, 400);
+      }
+      const pids = new Set<string>();
+      for (const pid of raw.acknowledgedConflictProposalIds) {
+        if (typeof pid !== "string" || !PROPOSAL_ID_RE.test(pid)) {
+          return json({ error: "invalid", message: "Invalid acknowledgedConflictProposalIds entry." }, 400);
+        }
+        pids.add(pid);
+      }
+      acknowledgedConflictProposalIds = pids;
+    }
+    const noteRes = parseOptionalMultilineText(raw.decisionNote, "decisionNote", MAX_PROPOSAL_DECISION_NOTE_CHARS);
+    if (!noteRes.ok) return json({ error: "invalid", message: noteRes.message }, 400);
+
+    let appliedRequestMessageId: string | null = null;
+    let appliedResultMessageId: string | null = null;
+    if (action === "link_apply") {
+      if (typeof raw.appliedRequestMessageId !== "string" || !MESSAGE_ID_RE.test(raw.appliedRequestMessageId)) {
+        return json({ error: "invalid", message: "appliedRequestMessageId is required for link_apply." }, 400);
+      }
+      appliedRequestMessageId = raw.appliedRequestMessageId;
+      if (raw.appliedResultMessageId !== undefined && raw.appliedResultMessageId !== null) {
+        if (typeof raw.appliedResultMessageId !== "string" || !MESSAGE_ID_RE.test(raw.appliedResultMessageId)) {
+          return json({ error: "invalid", message: "Invalid appliedResultMessageId." }, 400);
+        }
+        appliedResultMessageId = raw.appliedResultMessageId;
+      }
+    }
+
+    const callerUserId = request.headers.get(AUTH_USER_HEADER)!;
+    const canReview = access.role === "owner" || access.role === "driver";
+    if ((action === "accept" || action === "reopen" || action === "link_apply") && !canReview) {
+      return json(
+        { error: "forbidden", message: "Only the session owner or an invited Driver can decide or apply proposals." },
+        403
+      );
+    }
+    if (action === "link_apply" && driverFeatureBlocked) {
+      return featureDisabledResponse("driving");
+    }
+
+    const sql = this.ctx.storage.sql;
+    const now = Date.now();
+    const roomHead = headSeq(sql);
+
+    type PatchOutcome =
+      | { ok: true; proposal: SessionProposal; changed: boolean; idempotent: boolean }
+      | { ok: false; status: number; body: Record<string, unknown> };
+
+    const outcome: PatchOutcome = this.ctx.storage.transactionSync(() => {
+      const existingRow = sql
+        .exec("SELECT * FROM proposals WHERE id = ?", proposalId)
+        .toArray()[0] as unknown as ProposalRow | undefined;
+      if (!existingRow) {
+        return { ok: false, status: 404, body: { error: "not_found" } };
+      }
+      const existing = toSessionProposal(existingRow);
+
+      if (action === "decline" && !canReview) {
+        // A viewer may withdraw their own open proposal, or idempotently repeat if already declined by them.
+        const isOwn = existing.authorUserId === callerUserId;
+        if (!isOwn || (existing.status !== "open" && existing.status !== "declined")) {
+          return {
+            ok: false,
+            status: 403,
+            body: { error: "forbidden", message: "Only reviewers or the author of an open proposal can decline it." }
+          };
+        }
+      }
+
+      // Idempotent checks before stale-rev rejection so duplicate requests across devices converge cleanly.
+      if (action === "accept" && existing.status === "accepted") {
+        return { ok: true, proposal: existing, changed: false, idempotent: true };
+      }
+      if (action === "decline" && existing.status === "declined") {
+        return { ok: true, proposal: existing, changed: false, idempotent: true };
+      }
+      if (action === "reopen" && existing.status === "open") {
+        return { ok: true, proposal: existing, changed: false, idempotent: true };
+      }
+      if (action === "link_apply" && existing.status === "applied") {
+        if (existing.appliedRequestMessageId !== appliedRequestMessageId) {
+          return {
+            ok: false,
+            status: 409,
+            body: {
+              error: "stale_proposal_apply",
+              message: "Proposal was already applied by another request.",
+              proposal: existing,
+              currentRoomHeadSeq: roomHead
+            }
+          };
+        }
+        if (
+          appliedResultMessageId !== null &&
+          existing.appliedResultMessageId !== null &&
+          existing.appliedResultMessageId !== appliedResultMessageId
+        ) {
+          return {
+            ok: false,
+            status: 409,
+            body: {
+              error: "stale_proposal_apply",
+              message: "Proposal already linked a different result message.",
+              proposal: existing,
+              currentRoomHeadSeq: roomHead
+            }
+          };
+        }
+        if (
+          appliedResultMessageId &&
+          existing.appliedResultMessageId === null
+        ) {
+          const revSeq = nextProposalRevSeq(sql);
+          const updated = sql
+            .exec(
+              `UPDATE proposals
+                 SET rev_seq = ?, updated_at = ?, applied_result_message_id = ?
+               WHERE id = ?
+               RETURNING *`,
+              revSeq,
+              now,
+              appliedResultMessageId,
+              proposalId
+            )
+            .toArray()[0] as unknown as ProposalRow;
+          return { ok: true, proposal: toSessionProposal(updated), changed: true, idempotent: false };
+        }
+        return { ok: true, proposal: existing, changed: false, idempotent: true };
+      }
+
+      // Applied proposals cannot be reopened or silently reverted to accepted/declined.
+      if (existing.status === "applied") {
+        return {
+          ok: false,
+          status: 409,
+          body: {
+            error: "already_applied",
+            message: "Applied proposals cannot be changed.",
+            proposal: existing,
+            currentRoomHeadSeq: roomHead
+          }
+        };
+      }
+
+      // Optimistic concurrency guard for competing transitions across devices.
+      if (expectedRevSeq !== null && expectedRevSeq !== existing.revSeq) {
+        return {
+          ok: false,
+          status: 409,
+          body: {
+            error: "stale_proposal",
+            message: "Proposal was updated on another device. Refresh and review the latest state.",
+            proposal: existing,
+            currentRoomHeadSeq: roomHead
+          }
+        };
+      }
+
+      // Declined proposals must be reopened explicitly before accepting or applying.
+      if (existing.status === "declined" && (action === "accept" || action === "link_apply")) {
+        return {
+          ok: false,
+          status: 409,
+          body: {
+            error: "proposal_declined",
+            message: "Declined proposals must be reopened before accepting or applying.",
+            proposal: existing,
+            currentRoomHeadSeq: roomHead
+          }
+        };
+      }
+
+      // Server-enforced stale-base and file-conflict detection on accept / initial apply,
+      // binding acknowledgment to the exact reviewed head and conflict set when provided.
+      if (action === "accept" || action === "link_apply") {
+        const myFiles = new Set<string>();
+        for (const ch of existing.changes) {
+          if (ch.kind === "diff") myFiles.add(ch.filePath);
+        }
+        const conflictingFiles = new Set<string>();
+        const conflictingProposalIds: string[] = [];
+        if (myFiles.size > 0) {
+          const others = sql
+            .exec(
+              "SELECT id, changes_json FROM proposals WHERE id != ? AND status IN ('accepted', 'applied')",
+              proposalId
+            )
+            .toArray() as Array<{ id: string; changes_json: string }>;
+          for (const other of others) {
+            let hit = false;
+            try {
+              const otherChanges = JSON.parse(other.changes_json) as ProposalChange[];
+              for (const oc of otherChanges) {
+                if (oc.kind === "diff" && myFiles.has(oc.filePath)) {
+                  conflictingFiles.add(oc.filePath);
+                  hit = true;
+                }
+              }
+            } catch {
+            }
+            if (hit) conflictingProposalIds.push(other.id);
+          }
+        }
+        const sortedConflictFiles = [...conflictingFiles].sort();
+        const sortedConflictIds = [...conflictingProposalIds].sort();
+        const baseStale = existing.baseHeadSeq !== null && roomHead > existing.baseHeadSeq;
+
+        if (sortedConflictFiles.length > 0) {
+          const filesCovered =
+            acknowledgedConflictFiles === null ||
+            sortedConflictFiles.every((f) => acknowledgedConflictFiles.has(f));
+          const idsCovered =
+            acknowledgedConflictProposalIds === null ||
+            sortedConflictIds.every((pid) => acknowledgedConflictProposalIds.has(pid));
+          if (!acknowledgeStale || !filesCovered || !idsCovered) {
+            return {
+              ok: false,
+              status: 409,
+              body: {
+                error: "proposal_conflict",
+                message: "Another accepted or applied proposal already modifies overlapping files.",
+                baseHeadSeq: existing.baseHeadSeq,
+                currentRoomHeadSeq: roomHead,
+                conflictingFiles: sortedConflictFiles,
+                conflictingProposalIds: sortedConflictIds,
+                proposal: existing
+              }
+            };
+          }
+        }
+        if (baseStale) {
+          // On accept, a racing source-room update beyond the reviewed head invalidates the old acknowledgment.
+          // On link_apply, sending the apply prompt itself legitimately advances roomHead, so head advancement is allowed
+          // while conflict-set and expectedRevSeq guards above still protect against competing proposals/decisions.
+          const headCovered =
+            action === "link_apply" ||
+            acknowledgedRoomHeadSeq === null ||
+            roomHead <= acknowledgedRoomHeadSeq;
+          if (!acknowledgeStale || !headCovered) {
+            return {
+              ok: false,
+              status: 409,
+              body: {
+                error: "stale_base",
+                message: "Source thread has advanced since this proposal was forked.",
+                baseHeadSeq: existing.baseHeadSeq,
+                currentRoomHeadSeq: roomHead,
+                conflictingFiles: sortedConflictFiles,
+                conflictingProposalIds: sortedConflictIds,
+                proposal: existing
+              }
+            };
+          }
+        }
+      }
+
+      const revSeq = nextProposalRevSeq(sql);
+      if (action === "accept") {
+        const updated = sql
+          .exec(
+            `UPDATE proposals
+               SET rev_seq = ?, status = 'accepted', updated_at = ?,
+                   decided_at = ?, decided_by_user_id = ?, decision_note = ?
+             WHERE id = ?
+             RETURNING *`,
+            revSeq,
+            now,
+            now,
+            callerUserId,
+            noteRes.value,
+            proposalId
+          )
+          .toArray()[0] as unknown as ProposalRow;
+        return { ok: true, proposal: toSessionProposal(updated), changed: true, idempotent: false };
+      }
+      if (action === "decline") {
+        const updated = sql
+          .exec(
+            `UPDATE proposals
+               SET rev_seq = ?, status = 'declined', updated_at = ?,
+                   decided_at = ?, decided_by_user_id = ?, decision_note = ?
+             WHERE id = ?
+             RETURNING *`,
+            revSeq,
+            now,
+            now,
+            callerUserId,
+            noteRes.value,
+            proposalId
+          )
+          .toArray()[0] as unknown as ProposalRow;
+        return { ok: true, proposal: toSessionProposal(updated), changed: true, idempotent: false };
+      }
+      if (action === "reopen") {
+        const updated = sql
+          .exec(
+            `UPDATE proposals
+               SET rev_seq = ?, status = 'open', updated_at = ?,
+                   decided_at = ?, decided_by_user_id = ?, decision_note = ?
+             WHERE id = ?
+             RETURNING *`,
+            revSeq,
+            now,
+            now,
+            callerUserId,
+            noteRes.value,
+            proposalId
+          )
+          .toArray()[0] as unknown as ProposalRow;
+        return { ok: true, proposal: toSessionProposal(updated), changed: true, idempotent: false };
+      }
+
+      // action === "link_apply"
+      const updated = sql
+        .exec(
+          `UPDATE proposals
+             SET rev_seq = ?, status = 'applied', updated_at = ?,
+                 decided_at = COALESCE(decided_at, ?),
+                 decided_by_user_id = COALESCE(decided_by_user_id, ?),
+                 applied_request_message_id = ?,
+                 applied_result_message_id = ?,
+                 applied_by_user_id = ?,
+                 applied_at = ?
+           WHERE id = ?
+           RETURNING *`,
+          revSeq,
+          now,
+          now,
+          callerUserId,
+          appliedRequestMessageId,
+          appliedResultMessageId,
+          callerUserId,
+          now,
+          proposalId
+        )
+        .toArray()[0] as unknown as ProposalRow;
+      return { ok: true, proposal: toSessionProposal(updated), changed: true, idempotent: false };
+    });
+
+    if (!outcome.ok) {
+      return json(outcome.body, outcome.status);
+    }
+    if (outcome.changed) {
+      this.broadcastProposalEvent("updated", outcome.proposal, roomHead);
+    }
+    return json({
+      proposal: outcome.proposal,
+      changed: outcome.changed,
+      idempotent: outcome.idempotent,
+      currentRoomHeadSeq: roomHead
+    });
+  }
+
   private recordCommandAuthor(
     commandId: string,
     authorUserId: string,
@@ -3839,6 +4544,46 @@ const ensureChatMultiplayer = (sql: SqlStorage): void => {
       created_at INTEGER NOT NULL
     )`
   );
+  sql.exec(
+    `CREATE TABLE IF NOT EXISTS proposals (
+      seq INTEGER PRIMARY KEY AUTOINCREMENT,
+      rev_seq INTEGER NOT NULL DEFAULT 0,
+      id TEXT UNIQUE NOT NULL,
+      client_request_id TEXT,
+      chat_id TEXT NOT NULL,
+      author_user_id TEXT NOT NULL,
+      title TEXT NOT NULL,
+      rationale TEXT NOT NULL,
+      test_evidence TEXT,
+      base_message_id TEXT,
+      base_head_seq INTEGER,
+      base_branch TEXT,
+      changes_json TEXT NOT NULL,
+      status TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      decided_at INTEGER,
+      decided_by_user_id TEXT,
+      decision_note TEXT,
+      applied_request_message_id TEXT,
+      applied_result_message_id TEXT,
+      applied_by_user_id TEXT,
+      applied_at INTEGER
+    )`
+  );
+  sql.exec("CREATE INDEX IF NOT EXISTS idx_proposals_rev ON proposals(rev_seq)");
+  sql.exec(
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_proposals_author_client_req ON proposals(author_user_id, client_request_id) WHERE client_request_id IS NOT NULL"
+  );
+  if (getMeta(sql, PROPOSAL_REV_SEQ_META) === undefined) {
+    const row = sql
+      .exec("SELECT COALESCE(MAX(seq), 0) AS max_seq, COALESCE(MAX(rev_seq), 0) AS max_rev_seq FROM proposals")
+      .toArray()[0] as { max_seq: number; max_rev_seq: number } | undefined;
+    const baseline = Math.max(row?.max_seq ?? 0, row?.max_rev_seq ?? 0);
+    if (baseline > 0) {
+      setMeta(sql, PROPOSAL_REV_SEQ_META, String(baseline));
+    }
+  }
 };
 
 const nextCommentRevSeq = (sql: SqlStorage): number => {
@@ -3869,6 +4614,208 @@ const nextReactionRevSeq = (sql: SqlStorage): number => {
   const next = Math.max(stored, maxSeq, maxRevSeq) + 1;
   setMeta(sql, REACTION_REV_SEQ_META, String(next));
   return next;
+};
+
+const nextProposalRevSeq = (sql: SqlStorage): number => {
+  const row = sql
+    .exec("SELECT COALESCE(MAX(seq), 0) AS max_seq, COALESCE(MAX(rev_seq), 0) AS max_rev_seq FROM proposals")
+    .toArray()[0] as { max_seq: number; max_rev_seq: number } | undefined;
+  const storedRaw = Number(getMeta(sql, PROPOSAL_REV_SEQ_META) ?? "0");
+  const stored = Number.isFinite(storedRaw) && storedRaw > 0 ? storedRaw : 0;
+  const maxSeq = row?.max_seq ?? 0;
+  const maxRevSeq = row?.max_rev_seq ?? 0;
+  const next = Math.max(stored, maxSeq, maxRevSeq) + 1;
+  setMeta(sql, PROPOSAL_REV_SEQ_META, String(next));
+  return next;
+};
+
+const parseOptionalMultilineText = (
+  raw: unknown,
+  field: string,
+  maxLen: number
+): { ok: true; value: string | null } | { ok: false; message: string } => {
+  if (raw === undefined || raw === null) return { ok: true, value: null };
+  if (typeof raw !== "string") return { ok: false, message: `${field} must be a string.` };
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) return { ok: true, value: null };
+  if (trimmed.length > maxLen) return { ok: false, message: `${field} exceeds ${maxLen} characters.` };
+  if (CONTROL_CHAR_RE.test(trimmed)) return { ok: false, message: `${field} contains invalid control characters.` };
+  return { ok: true, value: trimmed };
+};
+
+const parseProposalCreateInput = (
+  raw: Record<string, unknown>
+):
+  | {
+      ok: true;
+      id: string | null;
+      clientRequestId: string | null;
+      title: string;
+      rationale: string;
+      testEvidence: string | null;
+      baseMessageId: string | null;
+      baseHeadSeq: number | null;
+      baseBranch: string | null;
+      changes: ProposalChange[];
+    }
+  | { ok: false; message: string } => {
+  let id: string | null = null;
+  if (raw.id !== undefined && raw.id !== null) {
+    if (typeof raw.id !== "string" || !PROPOSAL_ID_RE.test(raw.id)) {
+      return { ok: false, message: "Invalid proposal id." };
+    }
+    id = raw.id;
+  }
+  let clientRequestId: string | null = null;
+  if (raw.clientRequestId !== undefined && raw.clientRequestId !== null) {
+    if (typeof raw.clientRequestId !== "string" || !PROPOSAL_ID_RE.test(raw.clientRequestId)) {
+      return { ok: false, message: "Invalid clientRequestId." };
+    }
+    clientRequestId = raw.clientRequestId;
+  }
+  const titleRes = parseOptionalSingleLineText(raw.title, "title", MAX_PROPOSAL_TITLE_CHARS);
+  if (!titleRes.ok || !titleRes.value) {
+    return { ok: false, message: titleRes.ok ? "Proposal title is required." : titleRes.message };
+  }
+  const rationaleRes = parseOptionalMultilineText(raw.rationale, "rationale", MAX_PROPOSAL_RATIONALE_CHARS);
+  if (!rationaleRes.ok || !rationaleRes.value) {
+    return { ok: false, message: rationaleRes.ok ? "Proposal rationale is required." : rationaleRes.message };
+  }
+  const evidenceRes = parseOptionalMultilineText(raw.testEvidence, "testEvidence", MAX_PROPOSAL_EVIDENCE_CHARS);
+  if (!evidenceRes.ok) return evidenceRes;
+
+  let baseMessageId: string | null = null;
+  if (raw.baseMessageId !== undefined && raw.baseMessageId !== null) {
+    if (typeof raw.baseMessageId !== "string" || !MESSAGE_ID_RE.test(raw.baseMessageId)) {
+      return { ok: false, message: "Invalid baseMessageId." };
+    }
+    baseMessageId = raw.baseMessageId;
+  }
+  let baseHeadSeq: number | null = null;
+  if (raw.baseHeadSeq !== undefined && raw.baseHeadSeq !== null) {
+    if (typeof raw.baseHeadSeq !== "number" || !Number.isSafeInteger(raw.baseHeadSeq) || raw.baseHeadSeq < 0) {
+      return { ok: false, message: "baseHeadSeq must be a non-negative integer." };
+    }
+    baseHeadSeq = raw.baseHeadSeq;
+  }
+  const branchRes = parseOptionalSingleLineText(raw.baseBranch, "baseBranch", 128);
+  if (!branchRes.ok) return branchRes;
+  if (branchRes.value && PRIVATE_PATH_OR_URL_RE.test(branchRes.value)) {
+    return { ok: false, message: "Invalid baseBranch." };
+  }
+
+  if (!Array.isArray(raw.changes) || raw.changes.length === 0 || raw.changes.length > MAX_PROPOSAL_CHANGES) {
+    return { ok: false, message: `Proposal requires 1 to ${MAX_PROPOSAL_CHANGES} explicit changes.` };
+  }
+  const changes: ProposalChange[] = [];
+  for (let i = 0; i < raw.changes.length; i += 1) {
+    const item = raw.changes[i];
+    if (!isPlainObject(item) || (item.kind !== "diff" && item.kind !== "note")) {
+      return { ok: false, message: `changes[${i}] must have kind 'diff' or 'note'.` };
+    }
+    const chId =
+      typeof item.id === "string" && PROPOSAL_ID_RE.test(item.id) ? item.id : `chg_${i + 1}`;
+    if (item.kind === "diff") {
+      if (typeof item.filePath !== "string" || !isSafeWorkspaceRelativePath(item.filePath)) {
+        return { ok: false, message: `changes[${i}].filePath must be a safe workspace-relative path.` };
+      }
+      const hunkRes = parseOptionalSingleLineText(item.hunkHeader, `changes[${i}].hunkHeader`, MAX_ANCHOR_HUNK_CHARS);
+      if (!hunkRes.ok) return hunkRes;
+      const diffRes = parseOptionalMultilineText(item.diffText, `changes[${i}].diffText`, MAX_PROPOSAL_DIFF_CHARS);
+      if (!diffRes.ok || !diffRes.value) {
+        return { ok: false, message: diffRes.ok ? `changes[${i}].diffText is required.` : diffRes.message };
+      }
+      const added =
+        typeof item.added === "number" && Number.isSafeInteger(item.added) && item.added >= 0
+          ? item.added
+          : undefined;
+      const removed =
+        typeof item.removed === "number" && Number.isSafeInteger(item.removed) && item.removed >= 0
+          ? item.removed
+          : undefined;
+      changes.push({
+        id: chId,
+        kind: "diff",
+        filePath: item.filePath,
+        ...(hunkRes.value !== null ? { hunkHeader: hunkRes.value } : {}),
+        diffText: diffRes.value,
+        ...(added !== undefined ? { added } : {}),
+        ...(removed !== undefined ? { removed } : {})
+      });
+    } else {
+      const noteTitle = parseOptionalSingleLineText(item.title, `changes[${i}].title`, 160);
+      if (!noteTitle.ok) return noteTitle;
+      const contentRes = parseOptionalMultilineText(item.content, `changes[${i}].content`, MAX_PROPOSAL_NOTE_CHARS);
+      if (!contentRes.ok || !contentRes.value) {
+        return { ok: false, message: contentRes.ok ? `changes[${i}].content is required.` : contentRes.message };
+      }
+      changes.push({
+        id: chId,
+        kind: "note",
+        ...(noteTitle.value !== null ? { title: noteTitle.value } : {}),
+        content: contentRes.value
+      });
+    }
+  }
+  return {
+    ok: true,
+    id,
+    clientRequestId,
+    title: titleRes.value,
+    rationale: rationaleRes.value,
+    testEvidence: evidenceRes.value,
+    baseMessageId,
+    baseHeadSeq,
+    baseBranch: branchRes.value,
+    changes
+  };
+};
+
+const proposalCreateMatchesExisting = (
+  existing: SessionProposal,
+  parsed: Extract<ReturnType<typeof parseProposalCreateInput>, { ok: true }>
+): boolean =>
+  existing.title === parsed.title &&
+  existing.rationale === parsed.rationale &&
+  (existing.testEvidence ?? null) === parsed.testEvidence &&
+  (existing.baseMessageId ?? null) === parsed.baseMessageId &&
+  (existing.baseHeadSeq ?? null) === parsed.baseHeadSeq &&
+  (existing.baseBranch ?? null) === parsed.baseBranch &&
+  JSON.stringify(existing.changes) === JSON.stringify(parsed.changes);
+
+const toSessionProposal = (row: ProposalRow): SessionProposal => {
+  let changes: ProposalChange[] = [];
+  try {
+    const parsed = JSON.parse(row.changes_json);
+    if (Array.isArray(parsed)) changes = parsed as ProposalChange[];
+  } catch {
+  }
+  const status: ProposalStatus =
+    row.status === "accepted" || row.status === "declined" || row.status === "applied" ? row.status : "open";
+  return {
+    seq: row.seq,
+    revSeq: row.rev_seq && row.rev_seq > 0 ? row.rev_seq : row.seq,
+    id: row.id,
+    chatId: row.chat_id,
+    authorUserId: row.author_user_id,
+    title: row.title,
+    rationale: row.rationale,
+    testEvidence: row.test_evidence ?? null,
+    baseMessageId: row.base_message_id ?? null,
+    baseHeadSeq: row.base_head_seq ?? null,
+    baseBranch: row.base_branch ?? null,
+    changes,
+    status,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    decidedAt: row.decided_at ?? null,
+    decidedByUserId: row.decided_by_user_id ?? null,
+    decisionNote: row.decision_note ?? null,
+    appliedRequestMessageId: row.applied_request_message_id ?? null,
+    appliedResultMessageId: row.applied_result_message_id ?? null,
+    appliedByUserId: row.applied_by_user_id ?? null,
+    appliedAt: row.applied_at ?? null
+  };
 };
 
 const isPlainObject = (value: unknown): value is Record<string, unknown> =>

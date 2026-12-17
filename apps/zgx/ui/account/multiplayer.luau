@@ -154,6 +154,54 @@ export type ReactionsFeed = {
 	error: string?,
 }
 
+export type ProposalStatus = "open" | "accepted" | "declined" | "applied"
+
+export type ProposalChange = {
+	id: string,
+	kind: "diff" | "note",
+	file_path: string?,
+	hunk_header: string?,
+	diff_text: string?,
+	added: number?,
+	removed: number?,
+	title: string?,
+	content: string?,
+}
+
+export type SessionProposal = {
+	seq: number,
+	rev_seq: number?,
+	id: string,
+	chat_id: string,
+	author_user_id: string,
+	title: string,
+	rationale: string,
+	test_evidence: string?,
+	base_message_id: string?,
+	base_head_seq: number?,
+	base_branch: string?,
+	changes: { ProposalChange },
+	status: ProposalStatus,
+	created_at: any?,
+	updated_at: any?,
+	decided_at: any?,
+	decided_by_user_id: string?,
+	decision_note: string?,
+	applied_request_message_id: string?,
+	applied_result_message_id: string?,
+	applied_by_user_id: string?,
+	applied_at: any?,
+}
+
+export type ProposalsFeed = {
+	org_id: string?,
+	chat_id: string?,
+	proposals: { SessionProposal },
+	current_room_head_seq: number,
+	state: string,
+	error: string?,
+}
+
 export type OrgNotification = {
 	id: string,
 	recipient_user_id: string,
@@ -274,9 +322,17 @@ export type ForkChatParams = {
 
 export type ForkOrigin = {
 	sourceChatId: string?,
+	source_chat_id: string?,
 	atMessageId: string?,
+	at_message_id: string?,
 	forkedAtMs: number?,
+	forked_at_ms: number?,
 	forkedByUserId: string?,
+	forked_by_user_id: string?,
+	baseHeadSeq: number?,
+	base_head_seq: number?,
+	baseBranch: string?,
+	base_branch: string?,
 }
 
 export type ForkChatResult = {
@@ -335,6 +391,15 @@ M.reactions_now = ui.shared("multiplayer.reactions", {
 	state = "idle",
 	error = nil,
 } :: ReactionsFeed)
+
+M.proposals_now = ui.shared("multiplayer.proposals", {
+	org_id = nil,
+	chat_id = nil,
+	proposals = {} :: { SessionProposal },
+	current_room_head_seq = 0,
+	state = "idle",
+	error = nil,
+} :: ProposalsFeed)
 
 M.inbox_now = ui.shared("multiplayer.inbox", {
 	org_id = nil,
@@ -445,6 +510,23 @@ end)
 
 M.reactions_error = ui.computed(function(): string?
 	return M.reactions_now:get().error
+end)
+
+M.proposals = ui.computed(function(): { SessionProposal }
+	local feed = M.proposals_now:get()
+	local active_org = auth_org_get()
+	if active_org and feed.org_id and feed.org_id ~= active_org then
+		return {}
+	end
+	return feed.proposals or {}
+end)
+
+M.proposals_state = ui.computed(function(): string
+	return normalize_state(M.proposals_now:get().state)
+end)
+
+M.proposals_error = ui.computed(function(): string?
+	return M.proposals_now:get().error
 end)
 
 M.inbox_state = ui.computed(function(): string
@@ -656,6 +738,80 @@ function M.reactions_for(chat_id: string?): { MessageReaction }
 	return active
 end
 
+function M.proposals_for(chat_id: string?): { SessionProposal }
+	if not chat_id or chat_id == "" then
+		return {}
+	end
+	local feed = M.proposals_now:get()
+	local active_org = auth_org_get()
+	if active_org and feed.org_id and feed.org_id ~= active_org then
+		return {}
+	end
+	if feed.chat_id ~= chat_id then
+		return {}
+	end
+	return feed.proposals or {}
+end
+
+function M.peek_proposals_for(chat_id: string?): { SessionProposal }
+	if not chat_id or chat_id == "" then
+		return {}
+	end
+	local feed = M.proposals_now:peek()
+	local active_org = auth_org_peek()
+	if active_org and feed and feed.org_id and feed.org_id ~= active_org then
+		return {}
+	end
+	if not feed or feed.chat_id ~= chat_id then
+		return {}
+	end
+	return feed.proposals or {}
+end
+
+function M.peek_proposals_feed(): ProposalsFeed
+	return M.proposals_now:peek()
+end
+
+function M.proposals_room_head_seq(chat_id: string?): number
+	if not chat_id or chat_id == "" then
+		return 0
+	end
+	local feed = M.proposals_now:get()
+	local active_org = auth_org_get()
+	if active_org and feed.org_id and feed.org_id ~= active_org then
+		return 0
+	end
+	if feed.chat_id ~= chat_id then
+		return 0
+	end
+	return tonumber(feed.current_room_head_seq) or 0
+end
+
+function M.peek_proposals_room_head_seq(chat_id: string?): number
+	if not chat_id or chat_id == "" then
+		return 0
+	end
+	local feed = M.proposals_now:peek()
+	local active_org = auth_org_peek()
+	if active_org and feed and feed.org_id and feed.org_id ~= active_org then
+		return 0
+	end
+	if not feed or feed.chat_id ~= chat_id then
+		return 0
+	end
+	return tonumber(feed.current_room_head_seq) or 0
+end
+
+function M.open_proposals_count(chat_id: string?): number
+	local count = 0
+	for _, p in M.proposals_for(chat_id) do
+		if p.status == "open" then
+			count += 1
+		end
+	end
+	return count
+end
+
 function M.reactions_for_message(chat_id: string?, message_id: string?): { GroupedReaction }
 	if not chat_id or chat_id == "" or not message_id or message_id == "" then
 		return {}
@@ -724,7 +880,7 @@ function M.resolve_member(user_id: string?, members: { any }?, me_override: any?
 	if members then
 		for _, member in members do
 			local resolved_id = M.member_user_id(member, my_id)
-			if resolved_id == uid or (member.you == true and my_id == uid) then
+			if resolved_id == uid or (resolved_id == nil and member.you == true and my_id == uid) then
 				local display = if type(member.name) == "string" and member.name ~= ""
 					then member.name
 					elseif type(member.username) == "string" and member.username ~= "" then member.username
@@ -1000,6 +1156,95 @@ end
 
 function M.fork_chat(params: ForkChatParams): any
 	return ui.call("multiplayer.fork_chat", params)
+end
+
+function M.list_proposals(chat_id: string, after_seq: number?): any
+	local payload: { [string]: any } = { chat_id = chat_id }
+	if after_seq ~= nil then
+		payload.after_seq = after_seq
+	end
+	return ui.call("multiplayer.list_proposals", payload)
+end
+
+function M.create_proposal(chat_id: string, params: {
+	id: string?,
+	client_request_id: string?,
+	title: string,
+	rationale: string,
+	test_evidence: string?,
+	base_message_id: string?,
+	base_head_seq: number?,
+	base_branch: string?,
+	changes: { ProposalChange },
+}): any
+	local payload: { [string]: any } = {
+		chat_id = chat_id,
+		title = params.title,
+		rationale = params.rationale,
+		changes = params.changes,
+	}
+	if params.id and params.id ~= "" then
+		payload.id = params.id
+	end
+	if params.client_request_id and params.client_request_id ~= "" then
+		payload.client_request_id = params.client_request_id
+	end
+	if params.test_evidence and params.test_evidence ~= "" then
+		payload.test_evidence = params.test_evidence
+	end
+	if params.base_message_id and params.base_message_id ~= "" then
+		payload.base_message_id = params.base_message_id
+	end
+	if params.base_head_seq ~= nil then
+		payload.base_head_seq = params.base_head_seq
+	end
+	if params.base_branch and params.base_branch ~= "" then
+		payload.base_branch = params.base_branch
+	end
+	return ui.call("multiplayer.create_proposal", payload)
+end
+
+function M.update_proposal(chat_id: string, proposal_id: string, params: {
+	action: "accept" | "decline" | "reopen" | "link_apply",
+	expected_rev_seq: number?,
+	acknowledge_stale: boolean?,
+	acknowledged_room_head_seq: number?,
+	acknowledged_conflict_files: { string }?,
+	acknowledged_conflict_proposal_ids: { string }?,
+	decision_note: string?,
+	applied_request_message_id: string?,
+	applied_result_message_id: string?,
+}): any
+	local payload: { [string]: any } = {
+		chat_id = chat_id,
+		proposal_id = proposal_id,
+		action = params.action,
+	}
+	if params.expected_rev_seq ~= nil then
+		payload.expected_rev_seq = params.expected_rev_seq
+	end
+	if params.acknowledge_stale == true then
+		payload.acknowledge_stale = true
+	end
+	if params.acknowledged_room_head_seq ~= nil then
+		payload.acknowledged_room_head_seq = params.acknowledged_room_head_seq
+	end
+	if params.acknowledged_conflict_files ~= nil then
+		payload.acknowledged_conflict_files = params.acknowledged_conflict_files
+	end
+	if params.acknowledged_conflict_proposal_ids ~= nil then
+		payload.acknowledged_conflict_proposal_ids = params.acknowledged_conflict_proposal_ids
+	end
+	if params.decision_note and params.decision_note ~= "" then
+		payload.decision_note = params.decision_note
+	end
+	if params.applied_request_message_id and params.applied_request_message_id ~= "" then
+		payload.applied_request_message_id = params.applied_request_message_id
+	end
+	if params.applied_result_message_id and params.applied_result_message_id ~= "" then
+		payload.applied_result_message_id = params.applied_result_message_id
+	end
+	return ui.call("multiplayer.update_proposal", payload)
 end
 
 function M.retry_shares(): any

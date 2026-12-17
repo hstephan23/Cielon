@@ -1,6 +1,6 @@
 use loro::ToJson;
 use serde::{Deserialize, Serialize};
-use zeron_proto::ChatConfig;
+use zeron_proto::{ChatConfig, QueuedProposalApply};
 
 use crate::schema::{DocError, SessionDoc};
 
@@ -21,6 +21,8 @@ pub struct QueuedMessage {
     pub delivery_gate: Option<QueueDeliveryGate>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub config: Option<ChatConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proposal_apply: Option<QueuedProposalApply>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -66,6 +68,7 @@ impl QueuedMessage {
             edited_at: None,
             delivery_gate: None,
             config: None,
+            proposal_apply: None,
         }
     }
 }
@@ -314,6 +317,12 @@ fn write_queued_map(map: &loro::LoroMap, item: &QueuedMessage) -> Result<(), Doc
             crate::schema::loro_value_from_json(&serde_json::to_value(config)?),
         )?;
     }
+    if let Some(proposal_apply) = &item.proposal_apply {
+        map.insert(
+            "proposalApply",
+            crate::schema::loro_value_from_json(&serde_json::to_value(proposal_apply)?),
+        )?;
+    }
     Ok(())
 }
 
@@ -359,6 +368,10 @@ fn queued_from_json(v: serde_json::Value) -> Option<QueuedMessage> {
             .get("config")
             .filter(|c| !c.is_null())
             .and_then(|c| serde_json::from_value(c.clone()).ok()),
+        proposal_apply: v
+            .get("proposalApply")
+            .filter(|p| !p.is_null())
+            .and_then(|p| serde_json::from_value(p.clone()).ok()),
     })
 }
 
@@ -410,7 +423,29 @@ mod tests {
             edited_at: None,
             delivery_gate: None,
             config: None,
+            proposal_apply: None,
         }
+    }
+
+    #[test]
+    fn proposal_apply_binding_round_trips_and_defaults_to_none() {
+        let doc = doc();
+        let mut bound = item("q_prop", "Apply proposal");
+        bound.proposal_apply = Some(QueuedProposalApply {
+            proposal_id: "prop_1".into(),
+            expected_rev_seq: 3,
+            reviewed_room_head_seq: Some(12),
+            reviewed_conflict_files: vec!["src/jwt.rs".into()],
+            reviewed_conflict_proposal_ids: vec!["prop_other".into()],
+            acknowledge_stale: true,
+        });
+        doc.push_queued(&bound).unwrap();
+        doc.push_queued(&item("q_plain", "Ordinary queue item")).unwrap();
+
+        let rows = doc.read_queue().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].proposal_apply, bound.proposal_apply);
+        assert_eq!(rows[1].proposal_apply, None);
     }
 
     fn texts(doc: &SessionDoc) -> Vec<String> {
