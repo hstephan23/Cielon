@@ -33,6 +33,16 @@ The generated files `motion.js` and `marks.css` are included. To rebuild after c
 
 The portable files `cielon-preview.html` and `cielon-404.html` can be opened directly from disk. Keep them together for the return link. The builder includes the Three.js and font licenses in the standalone HTML.
 
+## Mac team releases
+
+The homepage reads the public update manifest from the `cielon-install` Worker
+through the `TEAM_INSTALLER` service binding. It verifies the Ed25519 signature
+and checks that the app and engine versions match. Publishing a signed team
+release updates the version in **Get Cielon** without another site deployment.
+The version is omitted in static previews or when the manifest is unavailable
+or invalid. The installer link and changelog still work. Community releases
+follow the separate [Community release steps](../../community/README.md#maintainer-release-process).
+
 ## Automatic changelog
 
 The [Cielon changelog workflow](../../.github/workflows/cielon-changelog.yml) runs after a push to `main`. It reads merged pull requests targeting `main`, sorts them by merge time and publishes the four newest eligible notes. Each one links to its pull request. Dates use Mountain time in Boise. Direct commits, open PRs and closed requests that did not merge get no entry. A merge describes project progress and does not imply a binary release.

@@ -2,6 +2,29 @@ import { endpoint, feedKey, render, valid } from './changelog/entries.mjs'
 
 const encode = value => new TextEncoder().encode(value)
 
+// This is the public verification key shipped with the team Mac app.
+const teamKey = '6bd89ec746996f8e01f61f6134e4415cd70ea6f8e66c44e2c61a9c53ccb8aafb'
+const hexBytes = hex => Uint8Array.from(hex.match(/../g), pair => parseInt(pair, 16))
+
+export async function teamVersion(installer) {
+  if (!installer) return null
+  try {
+    // Never forward the visitor's headers, cookies or query to the installer.
+    const res = await installer.fetch('https://cielon-install.harrison-b86.workers.dev/updates/manifest.json',
+      { redirect: 'manual', signal: AbortSignal.timeout(1500) })
+    if (res.status !== 200) return null
+    const { payload, signature } = await res.json()
+    if (typeof payload !== 'string' || payload.length > 4096 || !/^[a-f0-9]{128}$/.test(signature)) return null
+    const key = await crypto.subtle.importKey('raw', hexBytes(teamKey), 'Ed25519', false, ['verify'])
+    if (!await crypto.subtle.verify('Ed25519', key, hexBytes(signature), encode(payload))) return null
+    const { version, engineVersion } = JSON.parse(payload)
+    return typeof version === 'string' && /^\d{1,5}\.\d{1,5}\.\d{1,5}$/.test(version) && version === engineVersion
+      ? version : null
+  } catch {
+    return null
+  }
+}
+
 async function publish(request, env) {
   if (request.method !== 'PUT') return new Response(null, { status: 405, headers: { Allow: 'PUT' } })
   const timestamp = request.headers.get('X-Cielon-Timestamp') || ''
@@ -14,7 +37,7 @@ async function publish(request, env) {
   const body = await request.text()
   const key = await crypto.subtle.importKey('raw', encode(env.CIELON_CHANGELOG_KEY),
     { name: 'HMAC', hash: 'SHA-256' }, false, ['verify'])
-  const bytes = Uint8Array.from(signature.match(/../g), pair => parseInt(pair, 16))
+  const bytes = hexBytes(signature)
   if (!await crypto.subtle.verify('HMAC', key, bytes, encode(timestamp + '.' + body))) return reject()
   let entries
   try { entries = JSON.parse(body) } catch { return new Response(null, { status: 400 }) }
@@ -31,20 +54,27 @@ export default {
     if (path === endpoint) return publish(request, env)
     if (path !== '/' || !['GET', 'HEAD'].includes(request.method)) return env.ASSETS.fetch(request)
 
-    // The asset's ETag describes the static HTML, not the latest set of PRs.
+    // The asset's ETag only describes the static HTML.
     const headers = new Headers(request.headers)
     for (const name of ['if-none-match', 'if-modified-since', 'range', 'if-range']) headers.delete(name)
-    const [page, entries] = await Promise.all([
+    const [page, entries, version] = await Promise.all([
       env.ASSETS.fetch(new Request(request, { headers })),
       env.CHANGELOG.get(feedKey, 'json').catch(() => null),
+      teamVersion(env.TEAM_INSTALLER),
     ])
-    if (!page.ok || !valid(entries)) return page
+    const hasEntries = valid(entries)
+    if (!page.ok || (!hasEntries && !version)) return page
     const response = new Response(page.body, page)
     for (const name of ['etag', 'last-modified', 'content-length']) response.headers.delete(name)
     response.headers.set('Cache-Control', 'public, max-age=0, must-revalidate, no-transform')
     if (request.method === 'HEAD') return response
-    return new HTMLRewriter().on('#changelog ol', {
+    const rewrite = new HTMLRewriter()
+    if (hasEntries) rewrite.on('#changelog ol', {
       element(list) { list.setInnerContent('\n' + render(entries) + '\n      ', { html: true }) },
-    }).transform(response)
+    })
+    if (version) rewrite.on('[data-team-version]', {
+      element(span) { span.setInnerContent(' v' + version) },
+    })
+    return rewrite.transform(response)
   },
 }

@@ -3,6 +3,12 @@ import { valid, limit } from './entries.mjs'
 // The first PRs predate a consistent format. Keep their public wording stable.
 // Merge dates and links still come from GitHub. Future PRs need no entry here.
 const highlights = new Map([
+  [8, ['Improvements', 'Separate apps and profiles',
+    'The standard Cielon app now has its own install location, profile and links. You can keep your other installations alongside it.']],
+  [6, ['Improvements', 'Local workspaces by default',
+    'The open-source build starts locally. You choose which service to connect for sign-in and updates.']],
+  [5, ['Improvements', 'Your Git settings stay yours',
+    'Cielon leaves your Git hooks and commit credits alone. The sidebar and About window now take you to the Cielon project.']],
   [4, ['Features', 'Cielon Community for Mac',
     'The Apple silicon preview lets you start a local workspace without a team account. You can keep your team app installed alongside it.']],
   [3, ['Improvements', 'Glass you can tune',
@@ -61,6 +67,7 @@ function firstSentence(body, explicit = false) {
       .join('\n').replace(/^\s*[-+]\s+/, '').split(/\n\s*[-+]\s+/)[0])
       .replace(/^this (?:pull request|pr|change) /i, 'Cielon now ')
     if (!text || (!explicit && text.length < 12)) continue
+    if (!explicit && /^(?:stacked on\b|(?:first|second|third|fourth|last) in (?:the|this) series\b)/i.test(text)) continue
     if (/^(?:(?:fixes|closes|resolves)\s*$|related to|co-authored-by|signed-off-by)/i.test(text)) continue
     return text.split(/(?<=[.!?])\s+/)[0]
   }

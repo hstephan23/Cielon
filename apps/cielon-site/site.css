@@ -312,7 +312,9 @@ body .mast .button.small { border-radius:9px; }
 .letter .letter-sky::before, .closing::before, .demo .lab::before { filter:var(--spectra); }
 .closing { color:white; background:var(--hero-base); }
 .closing p { margin-inline:auto; }
-.closing::after { background:linear-gradient(var(--night),#0b123992 37%,#060b267a 64%,#0a0f2452); }
+.closing .team-update { max-width:38em; margin-top:24px; font-size:15px; line-height:1.55; text-wrap:balance; }
+.closing [data-team-version] { font-variant-numeric:tabular-nums; }
+.closing::after { background:linear-gradient(var(--night),#0b123992 37%,#060b267a 64%,#0a0f248c 82%,#0a0f2452); }
 [data-theme=daylight] .closing { color:var(--ink); }
 [data-theme=daylight] .closing::after { background:linear-gradient(var(--night),#ddecffff 37%,#dbedffad 64%,#e2f4ff26); }
 [data-theme=daylight] .closing p { color:var(--ink); }

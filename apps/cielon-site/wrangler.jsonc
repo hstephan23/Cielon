@@ -12,6 +12,9 @@
     "run_worker_first": ["/", "/api/changelog"],
     "not_found_handling": "404-page"
   },
+  "services": [
+    { "binding": "TEAM_INSTALLER", "service": "cielon-install" }
+  ],
   "kv_namespaces": [
     { "binding": "CHANGELOG", "id": "6e2d0d9ddc414c62be187d3ed83c890d" }
   ]
