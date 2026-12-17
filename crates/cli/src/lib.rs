@@ -8,9 +8,9 @@ pub unsafe fn init_community() {
     unsafe {
         for key in ["CIELON_EDGE_TOKEN", "CIELON_EDGE_URL", "CIELON_WORKOS_CLIENT_ID", "CIELON_RELEASES_URL",
                     "CIELON_ORG_ID", "CIELON_USER_ID", "CIELON_WORKOS_API_BASE", "CIELON_CALLBACK_PORT",
-                    "CIELON_SERVICE_UNIT", "CIELON_WORKTREES_DIR", "CIELON_ADAPTERS_DIR",
+                    "CIELON_AUTH_MODE", "CIELON_SERVICE_UNIT", "CIELON_WORKTREES_DIR", "CIELON_ADAPTERS_DIR",
                     "ZERON_EDGE_TOKEN", "ZERON_ORG_ID", "ZERON_USER_ID", "ZERON_CALLBACK_PORT",
-                    "ZERON_WORKOS_API_BASE", "ZERON_WORKOS_CLIENT_ID", "CIELON_ZGX_ENGINE_DATA",
+                    "ZERON_WORKOS_API_BASE", "ZERON_WORKOS_CLIENT_ID", "ZERON_AUTH_MODE", "CIELON_ZGX_ENGINE_DATA",
                     "CIELON_ZGX_ENGINE_PORT", "ZERON_ZGX_EDGE", "ZERON_ZGX_WORKOS_CLIENT",
                     "CIELON_ZGX_ENGINE_BIN", "CIELON_IPC_TOKEN_FILE", "CIELON_IPC_TOKEN",
                     "CIELON_INSTALLED_AT", "ZERON_RELEASE_BASE", "ZERON_ZGX_STEP"] {
@@ -32,8 +32,8 @@ pub mod update_cli;
 use clap::{CommandFactory as _, FromArgMatches as _, Parser, Subcommand};
 
 pub use env::{
-    DEFAULT_EDGE_URL, DEFAULT_IPC_PORT, DEFAULT_WORKOS_CLIENT_ID, edge_url_from_env, ipc_port_from,
-    ipc_port_from_env, workos_client_id_from_env,
+    DEFAULT_EDGE_URL, DEFAULT_IPC_PORT, DEFAULT_WORKOS_CLIENT_ID, auth_mode_from_env,
+    edge_url_from_env, ipc_port_from, ipc_port_from_env, workos_client_id_from_env,
 };
 pub use logging::{
     ErrorLogRecord, RotatingLog, init_logging, long_running_setup, open_log_file,
@@ -118,6 +118,21 @@ enum Command {
     Login,
     #[command(about = "Remove the saved session and return to local-only on the next start.")]
     Logout,
+    #[command(about = "Create, join, and manage accountless teams and shareable invite links.")]
+    Team {
+        #[command(subcommand)]
+        command: TeamCommand,
+    },
+    #[command(about = "Inspect and manage your local cryptographic Cielon identity, recovery key, and devices.")]
+    Identity {
+        #[command(subcommand)]
+        command: IdentityCommand,
+    },
+    #[command(about = "Pair another device with your Cielon identity (E2EE) or sync encrypted team bookmarks.")]
+    Pair {
+        #[command(subcommand)]
+        command: PairCommand,
+    },
     #[command(about = "Show workspace mode, optional auth, and engine status.")]
     Status,
     #[command(
@@ -185,6 +200,178 @@ enum Command {
     DiscoverModels {
         #[arg(help = "The agent (`antigravity`, `grok`, …).")]
         harness: String,
+    },
+}
+
+#[derive(Subcommand, Debug, PartialEq)]
+pub enum TeamCommand {
+    #[command(about = "List teams saved in your local workspace registry.")]
+    List {
+        #[arg(long, help = "Print as JSON.")]
+        json: bool,
+    },
+    #[command(about = "Create a new accountless team on the default or a custom self-hosted Edge.")]
+    Create {
+        #[arg(value_parser = non_empty, help = "The team's display name.")]
+        name: String,
+        #[arg(long, value_parser = remote_url, help = "Custom Edge server URL (defaults to Cielon Edge).")]
+        edge: Option<String>,
+        #[arg(long, value_name = "SECRET", help = "Server join secret for private self-hosted Edges.")]
+        server_secret: Option<String>,
+        #[arg(long, help = "Print as JSON.")]
+        json: bool,
+    },
+    #[command(about = "Join a team using an invite code (`CLN-...`) or invite link (`cielon://join?...`).")]
+    Join {
+        #[arg(value_parser = non_empty, help = "Invite code or invite URL.")]
+        invite: String,
+        #[arg(long, value_parser = remote_url, help = "Custom Edge server URL if joining by bare code.")]
+        edge: Option<String>,
+        #[arg(long, value_parser = non_empty, help = "Display name to show teammates.")]
+        name: Option<String>,
+        #[arg(long, help = "Only preview the team invite without joining.")]
+        preview: bool,
+        #[arg(long, help = "Print as JSON.")]
+        json: bool,
+    },
+    #[command(about = "Create a shareable invite link and code for a team.")]
+    Invite {
+        #[arg(value_parser = non_empty, help = "Team organization ID (`org_...`).")]
+        org_id: String,
+        #[arg(long, value_parser = remote_url, help = "Override Edge URL for this team.")]
+        edge: Option<String>,
+        #[arg(long, default_value = "member", help = "Role granted by this invite (`member` or `admin`).")]
+        role: String,
+        #[arg(long, help = "Maximum number of uses (omit for unlimited).")]
+        max_uses: Option<u32>,
+        #[arg(long, help = "Expiration in hours (omit for server default 7 days).")]
+        expires_hours: Option<f64>,
+        #[arg(long, conflicts_with = "expires_hours", help = "Create an invite link that never expires.")]
+        never_expires: bool,
+        #[arg(long, help = "Require an admin to approve join requests from this invite.")]
+        require_approval: bool,
+        #[arg(long, help = "Print as JSON.")]
+        json: bool,
+    },
+    #[command(about = "List shareable invite links for a team.")]
+    Invites {
+        #[arg(value_parser = non_empty, help = "Team organization ID (`org_...`).")]
+        org_id: String,
+        #[arg(long, value_parser = remote_url, help = "Override Edge URL for this team.")]
+        edge: Option<String>,
+        #[arg(long, help = "Print as JSON.")]
+        json: bool,
+    },
+    #[command(name = "revoke-invite", about = "Revoke an existing invite link.")]
+    RevokeInvite {
+        #[arg(value_parser = non_empty, help = "Team organization ID (`org_...`).")]
+        org_id: String,
+        #[arg(value_parser = non_empty, help = "Invite ID to revoke.")]
+        invite_id: String,
+        #[arg(long, value_parser = remote_url, help = "Override Edge URL for this team.")]
+        edge: Option<String>,
+    },
+    #[command(about = "List pending join requests for an approval-gated team.")]
+    Requests {
+        #[arg(value_parser = non_empty, help = "Team organization ID (`org_...`).")]
+        org_id: String,
+        #[arg(long, value_parser = remote_url, help = "Override Edge URL for this team.")]
+        edge: Option<String>,
+        #[arg(long, help = "Print as JSON.")]
+        json: bool,
+    },
+    #[command(about = "Approve a pending team join request.")]
+    Approve {
+        #[arg(value_parser = non_empty, help = "Team organization ID (`org_...`).")]
+        org_id: String,
+        #[arg(value_parser = non_empty, help = "Join request ID to approve.")]
+        request_id: String,
+        #[arg(long, value_parser = remote_url, help = "Override Edge URL for this team.")]
+        edge: Option<String>,
+    },
+    #[command(about = "Deny a pending team join request.")]
+    Deny {
+        #[arg(value_parser = non_empty, help = "Team organization ID (`org_...`).")]
+        org_id: String,
+        #[arg(value_parser = non_empty, help = "Join request ID to deny.")]
+        request_id: String,
+        #[arg(long, value_parser = remote_url, help = "Override Edge URL for this team.")]
+        edge: Option<String>,
+    },
+    #[command(about = "Remove a team bookmark from this device's local registry.")]
+    Remove {
+        #[arg(value_parser = non_empty, help = "Team organization ID (`org_...`).")]
+        org_id: String,
+    },
+}
+
+#[derive(Subcommand, Debug, PartialEq, Eq)]
+pub enum IdentityCommand {
+    #[command(about = "Show your local Cielon identity ID, device ID, key tier, and display name.")]
+    Show {
+        #[arg(long, help = "Print as JSON.")]
+        json: bool,
+    },
+    #[command(name = "set-name", about = "Set the display name (and optional title) teammates see.")]
+    SetName {
+        #[arg(value_parser = non_empty, help = "Display name.")]
+        name: String,
+        #[arg(long, help = "Optional role or title (e.g., \"Staff Engineer\").")]
+        title: Option<String>,
+    },
+    #[command(name = "recovery-key", about = "Export your root Recovery Key (`CLN-REC-...`) for safe backup.")]
+    RecoveryKey,
+    #[command(about = "Restore your root Cielon identity from a Recovery Key (`CLN-REC-...`).")]
+    Restore {
+        #[arg(value_parser = non_empty, help = "Recovery Key (`CLN-REC-...`).")]
+        recovery_key: String,
+    },
+    #[command(about = "List devices authorized under your identity on an Edge server.")]
+    Devices {
+        #[arg(long, value_parser = remote_url, help = "Edge server URL (defaults to Cielon Edge).")]
+        edge: Option<String>,
+        #[arg(long, help = "Print as JSON.")]
+        json: bool,
+    },
+    #[command(name = "revoke-device", about = "Revoke a lost or old device using your root identity key.")]
+    RevokeDevice {
+        #[arg(value_parser = non_empty, help = "Device ID to revoke.")]
+        device_id: String,
+        #[arg(long, value_parser = remote_url, help = "Edge server URL (defaults to Cielon Edge).")]
+        edge: Option<String>,
+    },
+}
+
+#[derive(Subcommand, Debug, PartialEq, Eq)]
+pub enum PairCommand {
+    #[command(about = "Start a pairing session on this primary device to link a new device.")]
+    Start {
+        #[arg(long, value_parser = remote_url, help = "Edge server URL used for the E2EE pairing rendezvous (defaults to Cielon Edge).")]
+        edge: Option<String>,
+        #[arg(long, help = "Grant full root-key tier to the new device (allows it to revoke devices and pair others).")]
+        full: bool,
+        #[arg(long, help = "Automatically approve without prompting once the other device connects.")]
+        yes: bool,
+        #[arg(long, help = "Print status events as JSON.")]
+        json: bool,
+    },
+    #[command(about = "Join this device to an existing Cielon identity using a short code (`XXXX-XXXX`) or `cielon://pair?...` link.")]
+    Join {
+        #[arg(value_parser = non_empty, help = "Pairing short code or `cielon://pair?...` URL.")]
+        code: String,
+        #[arg(long, value_parser = remote_url, help = "Custom Edge server URL if joining by bare short code.")]
+        edge: Option<String>,
+        #[arg(long, value_parser = non_empty, help = "Friendly name for this device (defaults to hostname).")]
+        name: Option<String>,
+        #[arg(long, help = "Print as JSON.")]
+        json: bool,
+    },
+    #[command(name = "sync-teams", about = "Sync your E2EE team bookmarks across primary devices holding your root key.")]
+    SyncTeams {
+        #[arg(long, value_parser = remote_url, help = "Edge server URL (defaults to Cielon Edge).")]
+        edge: Option<String>,
+        #[arg(long, help = "Print as JSON.")]
+        json: bool,
     },
 }
 
@@ -457,6 +644,9 @@ pub enum EngineCommand {
     Engine,
     Login,
     Logout,
+    Team(TeamCommand),
+    Identity(IdentityCommand),
+    Pair(PairCommand),
     Status,
     Sync,
     Quiesce,
@@ -491,6 +681,9 @@ pub fn command(version: &'static str) -> clap::Command {
         .mut_arg("org", |arg| arg.hide(true))
         .mut_subcommand("login", |cmd| cmd.hide(true))
         .mut_subcommand("logout", |cmd| cmd.hide(true))
+        .mut_subcommand("team", |cmd| cmd.hide(true))
+        .mut_subcommand("identity", |cmd| cmd.hide(true))
+        .mut_subcommand("pair", |cmd| cmd.hide(true))
         .mut_subcommand("sync", |cmd| cmd.hide(true))
         .mut_subcommand("headless", |cmd| cmd.about("Run the local engine without a window."))
         .mut_subcommand("status", |cmd| cmd.about("Show this Mac's local workspace and engine status."));
@@ -508,7 +701,19 @@ pub fn run(version: &'static str, engines: Engines) -> Launch {
         Err(error) => error.exit(),
     };
     #[cfg(feature = "community")]
-    if cli.org.is_some() || matches!(&cli.command, Some(Command::Login | Command::Logout | Command::Sync)) {
+    if cli.org.is_some()
+        || matches!(
+            &cli.command,
+            Some(
+                Command::Login
+                    | Command::Logout
+                    | Command::Sync
+                    | Command::Team { .. }
+                    | Command::Identity { .. }
+                    | Command::Pair { .. }
+            )
+        )
+    {
         return Launch::Done(Err(anyhow::anyhow!("Cielon Community runs locally. Organization sign-in is unavailable.")));
     }
     let _ = SELECTED_ORG.set(cli.org);
@@ -552,6 +757,9 @@ pub fn run(version: &'static str, engines: Engines) -> Launch {
                         | Command::Tool { .. }
                         | Command::Plugin { .. }
                         | Command::Template { .. }
+                        | Command::Team { .. }
+                        | Command::Identity { .. }
+                        | Command::Pair { .. }
                         | Command::DiscoverModels { .. }
                 )
             ),
@@ -570,6 +778,9 @@ pub fn run(version: &'static str, engines: Engines) -> Launch {
         Some(Command::Engine) => engine(EngineCommand::Engine),
         Some(Command::Login) => engine(EngineCommand::Login),
         Some(Command::Logout) => engine(EngineCommand::Logout),
+        Some(Command::Team { command }) => engine(EngineCommand::Team(command)),
+        Some(Command::Identity { command }) => engine(EngineCommand::Identity(command)),
+        Some(Command::Pair { command }) => engine(EngineCommand::Pair(command)),
         Some(Command::Status) => engine(EngineCommand::Status),
         Some(Command::Sync) => engine(EngineCommand::Sync),
         Some(Command::Quiesce) => engine(EngineCommand::Quiesce),
@@ -629,6 +840,9 @@ impl Command {
             | Self::Engine
             | Self::Login
             | Self::Logout
+            | Self::Team { .. }
+            | Self::Identity { .. }
+            | Self::Pair { .. }
             | Self::Status
             | Self::Sync
             | Self::Quiesce

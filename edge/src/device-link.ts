@@ -38,7 +38,8 @@ export const callerDevice = async (
   const directory = userDirectoryStub(env);
   if (!directory) return undefined;
   try {
-    return (await directory.pluginKeyDevice(key, auth.userId)) === device ? device : undefined;
+    if ((await directory.pluginKeyDevice(key, auth.userId)) === device) return device;
+    return (await directory.nativeDeviceByKey(key, auth.userId)) === device ? device : undefined;
   } catch (e) {
     console.warn("device link: key check failed", e instanceof Error ? e.name : "error");
     return undefined;

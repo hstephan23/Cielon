@@ -1,7 +1,10 @@
-import { bearerFromRequest, verifyToken } from "./auth";
+import { bearerFromRequest, verifyToken, type Verified } from "./auth";
 import { forgetCard } from "./card-cache";
+import { constantTimeEqual } from "./cloud/crypto";
 import type { Env } from "./env";
 import { orgFeatures } from "./org-features";
+import { isOpenTeamCreationAllowed } from "./native-auth";
+import { handleNativeAndInviteAuthRoute } from "./native-auth-routes";
 import {
   captureWorkerError,
   CloudflareInternalDurableObjectError,
@@ -60,6 +63,12 @@ const json = (value: unknown, status = 200): Response =>
 
 const notConfigured = (): Response => json({ error: "workos not configured" }, 501);
 
+const useNativeDirectory = (env: Env, caller: Verified): boolean =>
+  env.AUTH_MODE === "native" ||
+  caller.authMethod === "native" ||
+  caller.userId.startsWith("cid_") ||
+  (env.AUTH_MODE === "hybrid" && !env.WORKOS_API_KEY);
+
 const orgLimit = (limit: number): Response => json({ error: "org_limit", limit }, 409);
 
 const authFailed = (e: unknown): Response =>
@@ -94,10 +103,14 @@ export const handleAuthRoute = async (
 ): Promise<Response | undefined> => {
   const parts = url.pathname.split("/").filter(Boolean);
   if (parts[0] !== "auth") return undefined;
+
+  const nativeOrInvite = await handleNativeAndInviteAuthRoute(request, env, url, parts);
+  if (nativeOrInvite) return nativeOrInvite;
+
   const apiKey = env.WORKOS_API_KEY;
 
   if (parts[1] === "exchange" && parts.length === 2 && request.method === "POST") {
-    if (!apiKey) return notConfigured();
+    if (env.AUTH_MODE === "native" || !apiKey || !env.WORKOS_CLIENT_ID?.trim()) return notConfigured();
     const body = await bodyJson<{ code?: string }>(request);
     if (typeof body?.code !== "string") return json({ error: "missing code" }, 400);
     let exchanged: Awaited<ReturnType<typeof exchange>>;
@@ -111,7 +124,7 @@ export const handleAuthRoute = async (
   }
 
   if (parts[1] === "refresh" && parts.length === 2 && request.method === "POST") {
-    if (!apiKey) return notConfigured();
+    if (env.AUTH_MODE === "native" || !apiKey || !env.WORKOS_CLIENT_ID?.trim()) return notConfigured();
     const body = await bodyJson<{ refreshToken?: string; organizationId?: string }>(request);
     if (typeof body?.refreshToken !== "string") return json({ error: "missing refreshToken" }, 400);
     if (body.organizationId !== undefined && typeof body.organizationId !== "string") {
@@ -131,14 +144,22 @@ export const handleAuthRoute = async (
   }
 
   if (parts[1] === "orgs" && parts.length === 2) {
-    if (!apiKey) return notConfigured();
     const token = bearerFromRequest(request);
     const caller = token ? await verifyToken(env, token) : undefined;
-    if (!caller) return json({ error: "invalid or missing bearer token" }, 401);
+    if (!caller) {
+      if (!apiKey && env.AUTH_MODE !== "native" && env.AUTH_MODE !== "hybrid") return notConfigured();
+      return json({ error: "invalid or missing bearer token" }, 401);
+    }
     if (caller.kind === "runner") return json({ error: "forbidden" }, 403);
+    const native = useNativeDirectory(env, caller);
+    if (!native && !apiKey) return notConfigured();
+    if (native && !env.USER_DIRECTORY) return unavailable();
+
     if (request.method === "GET") {
       try {
-        const orgs = await listOrgs(apiKey, caller.userId);
+        const orgs = native
+          ? await callUserDirectory(env, (d) => d.listUserOrgs(caller.userId), { safeToRetry: true })
+          : await listOrgs(apiKey!, caller.userId);
         return json({
           orgs: orgs.map((org) => ({
             ...org,
@@ -151,8 +172,17 @@ export const handleAuthRoute = async (
       }
     }
     if (request.method === "POST") {
-      const body = await bodyJson<{ name?: string }>(request);
+      const body = await bodyJson<{ name?: string; serverSecret?: unknown }>(request);
       if (typeof body?.name !== "string") return json({ error: "missing name" }, 400);
+      if (!isOpenTeamCreationAllowed(env)) {
+        const expected = env.SERVER_JOIN_SECRET?.trim();
+        const provided =
+          request.headers.get("x-cielon-server-secret")?.trim() ??
+          (typeof body.serverSecret === "string" ? body.serverSecret.trim() : "");
+        if (!expected || !provided || !constantTimeEqual(provided, expected)) {
+          return json({ error: "team_creation_restricted", message: "Team creation requires a server secret on this Edge." }, 403);
+        }
+      }
       const trimmed = body.name.trim();
       if (trimmed.length === 0 || trimmed.length > 80) {
         return json({ error: "name must be 1-80 characters" }, 400);
@@ -177,7 +207,10 @@ export const handleAuthRoute = async (
       };
       let adminCount = 0;
       try {
-        adminCount = (await listOrgs(apiKey, caller.userId)).filter((m) => m.role === "admin").length;
+        const existingOrgs = native
+          ? await callUserDirectory(env, (d) => d.listUserOrgs(caller.userId), { safeToRetry: true })
+          : await listOrgs(apiKey!, caller.userId);
+        adminCount = existingOrgs.filter((m) => m.role === "admin").length;
       } catch (e) {
         await release().catch((re: unknown) =>
           console.warn("auth/orgs: releasing creation claim after listOrgs failed", String(re))
@@ -188,9 +221,11 @@ export const handleAuthRoute = async (
         await release();
         return orgLimit(MAX_CREATED_ORGS_PER_USER);
       }
-      let created: { organizationId: string };
+      let created: { organizationId: string; name?: string };
       try {
-        created = await createOrg(apiKey, caller.userId, trimmed);
+        created = native
+          ? await callUserDirectory(env, (d) => d.createNativeOrg(caller.userId, trimmed), { safeToRetry: false })
+          : await createOrg(apiKey!, caller.userId, trimmed);
       } catch (e) {
         await release().catch((re: unknown) =>
           console.warn("auth/orgs: releasing creation claim after createOrg failed", String(re))
@@ -202,14 +237,18 @@ export const handleAuthRoute = async (
           safeToRetry: false
         }).catch((e: unknown) => console.error("auth/orgs: recording a creation failed", String(e)));
       }
-      return json(created);
+      return json({ organizationId: created.organizationId, ...(created.name ? { name: created.name } : {}) });
     }
   }
 
   if (parts[1] === "invitations" && parts.length === 2 && request.method === "GET") {
-    if (!apiKey) return notConfigured();
     const caller = await settingsCaller(request, env);
-    if (caller instanceof Response) return caller;
+    if (caller instanceof Response) {
+      if (!apiKey && env.AUTH_MODE !== "native" && env.AUTH_MODE !== "hybrid") return notConfigured();
+      return caller;
+    }
+    if (useNativeDirectory(env, caller)) return json({ invitations: [] });
+    if (!apiKey) return notConfigured();
     return listUserInvitations(env, apiKey, caller.userId);
   }
 
@@ -235,21 +274,39 @@ export const handleAuthRoute = async (
   }
 
   if (parts[1] === "me" && parts.length === 2 && ["GET", "PATCH", "DELETE"].includes(request.method)) {
-    if (!apiKey) return notConfigured();
     const caller = await settingsCaller(request, env);
-    if (caller instanceof Response) return caller;
-    if (request.method === "GET") return getMe(env, url, apiKey, caller.userId);
-    if (request.method === "PATCH") return patchMe(request, env, url, apiKey, caller.userId);
-    return deleteMe(request, env, apiKey, caller.userId);
+    if (caller instanceof Response) {
+      if (!apiKey && env.AUTH_MODE !== "native" && env.AUTH_MODE !== "hybrid") return notConfigured();
+      return caller;
+    }
+    const native = useNativeDirectory(env, caller);
+    if (!native && !apiKey) return notConfigured();
+    if (native) {
+      if (request.method === "GET") return getNativeMe(env, url, caller.userId);
+      if (request.method === "PATCH") return patchNativeMe(request, env, url, caller.userId);
+      return deleteNativeMe(request, env, caller.userId);
+    }
+    if (request.method === "GET") return getMe(env, url, apiKey!, caller.userId);
+    if (request.method === "PATCH") return patchMe(request, env, url, apiKey!, caller.userId);
+    return deleteMe(request, env, apiKey!, caller.userId);
   }
 
   if (parts[1] === "me" && parts.length === 3 && parts[2] === "photo" && (request.method === "PUT" || request.method === "DELETE")) {
-    if (!apiKey) return notConfigured();
     const caller = await settingsCaller(request, env);
-    if (caller instanceof Response) return caller;
+    if (caller instanceof Response) {
+      if (!apiKey && env.AUTH_MODE !== "native" && env.AUTH_MODE !== "hybrid") return notConfigured();
+      return caller;
+    }
+    const native = useNativeDirectory(env, caller);
+    if (!native && !apiKey) return notConfigured();
+    if (native) {
+      return request.method === "PUT"
+        ? putNativePhoto(request, env, url, caller.userId)
+        : setNativePhoto(env, url, caller.userId, null);
+    }
     return request.method === "PUT"
-      ? putPhoto(request, env, url, apiKey, caller.userId)
-      : setPhoto(env, url, apiKey, caller.userId, null);
+      ? putPhoto(request, env, url, apiKey!, caller.userId)
+      : setPhoto(env, url, apiKey!, caller.userId, null);
   }
 
   if (parts[1] === "me" && parts[2] === "images" && ((parts.length === 3 && request.method === "PUT") || (parts.length === 4 && request.method === "DELETE"))) {
@@ -260,10 +317,15 @@ export const handleAuthRoute = async (
 
   const orgRoute = parts[1] === "orgs" ? orgSettingsRoute(parts, request.method) : undefined;
   if (orgRoute) {
-    if (!apiKey) return notConfigured();
     const caller = await settingsCaller(request, env);
-    if (caller instanceof Response) return caller;
-    return orgRoute({ request, env, apiKey, userId: caller.userId, orgId: parts[2]!, itemId: parts[4], url });
+    if (caller instanceof Response) {
+      if (!apiKey && env.AUTH_MODE !== "native" && env.AUTH_MODE !== "hybrid") return notConfigured();
+      return caller;
+    }
+    const native = useNativeDirectory(env, caller);
+    if (!native && !apiKey) return notConfigured();
+    if (native && !env.USER_DIRECTORY) return unavailable();
+    return orgRoute({ request, env, apiKey, native, userId: caller.userId, orgId: parts[2]!, itemId: parts[4], url });
   }
 
   if (parts[1] === "cli" && parts[2] === "callback" && request.method === "GET") {
@@ -768,10 +830,187 @@ const patchMe = async (request: Request, env: Env, url: URL, apiKey: string, use
   return json(me(user, await ownProfile(env, userId), url));
 };
 
+const nativeMeBody = (
+  p: {
+    readonly id: string;
+    readonly email: string | null;
+    readonly firstName: string | null;
+    readonly lastName: string | null;
+    readonly profilePictureUrl: string | null;
+    readonly title: string | null;
+    readonly photoKey: string | null;
+  },
+  url: URL
+) => ({
+  id: p.id,
+  firstName: p.firstName,
+  lastName: p.lastName,
+  email: p.email,
+  name: fullName(p.firstName, p.lastName),
+  title: p.title,
+  avatar: p.photoKey ? photoUrl(url, p.photoKey) : p.profilePictureUrl
+});
+
+const getNativeMe = async (env: Env, url: URL, userId: string): Promise<Response> => {
+  if (!env.USER_DIRECTORY) return unavailable();
+  const profile = await callUserDirectory(env, (d) => d.getNativeUser(userId), { safeToRetry: true });
+  if (!profile) return notFound();
+  return json(nativeMeBody(profile, url));
+};
+
+const patchNativeMe = async (request: Request, env: Env, url: URL, userId: string): Promise<Response> => {
+  if (!env.USER_DIRECTORY) return unavailable();
+  const body = await bodyJson<Record<string, unknown>>(request);
+  const hasName = !!body && typeof body === "object" && "name" in body;
+  const hasTitle = !!body && typeof body === "object" && "title" in body;
+  if (!hasName && !hasTitle) return invalid();
+  const name = hasName ? nameFrom(body) : undefined;
+  if (hasName && !name) return invalid();
+  const problem = name ? nameProblem(name) : undefined;
+  if (problem) return invalidName(problem);
+  const title = hasTitle ? titleFrom(body!.title) : undefined;
+  if (hasTitle && title === undefined) return invalid();
+
+  let profile = await callUserDirectory(env, (d) => d.getNativeUser(userId), { safeToRetry: true });
+  if (!profile) return notFound();
+  if (name) {
+    const { firstName, lastName } = splitName(name);
+    const updated = await callUserDirectory(env, (d) => d.updateNativeUserName(userId, firstName, lastName), {
+      safeToRetry: false
+    });
+    if (!updated) return notFound();
+    profile = updated;
+    if (profile.username) await forgetCard(profile.username);
+  }
+  if (hasTitle) {
+    const ok = await callUserDirectory(env, (d) => d.setTitle(userId, title ?? null), { safeToRetry: false });
+    if (!ok) return notFound();
+    const refreshed = await callUserDirectory(env, (d) => d.getNativeUser(userId), { safeToRetry: true });
+    if (refreshed) profile = refreshed;
+  }
+  return json(nativeMeBody(profile, url));
+};
+
+const putNativePhoto = async (request: Request, env: Env, url: URL, userId: string): Promise<Response> => {
+  const body = await imageBody(request);
+  if (body instanceof Response) return body;
+  const [type, bytes] = body;
+  const key = newPhotoKey();
+  await env.BLOBS.put(photoObject(key), bytes, { httpMetadata: { contentType: type, cacheControl: PHOTO_CACHE } });
+  const answer = await setNativePhoto(env, url, userId, key);
+  if (answer.status !== 200) await env.BLOBS.delete(photoObject(key));
+  return answer;
+};
+
+const setNativePhoto = async (env: Env, url: URL, userId: string, key: string | null): Promise<Response> => {
+  if (!env.USER_DIRECTORY) return unavailable();
+  const set = await callUserDirectory(env, (d) => d.setPhoto(userId, key), { safeToRetry: false });
+  if (!set) return notFound();
+  if (set.replaced && set.replaced !== key) await env.BLOBS.delete(photoObject(set.replaced));
+  const profile = await callUserDirectory(env, (d) => d.getNativeUser(userId), { safeToRetry: true });
+  if (!profile) return notFound();
+  return json(nativeMeBody(profile, url));
+};
+
+const deleteNativeMe = async (request: Request, env: Env, userId: string): Promise<Response> => {
+  if (!env.USER_DIRECTORY) return unavailable();
+  const body = await bodyJson<{ confirm?: unknown; stepUp?: unknown }>(request);
+  const confirm = body?.confirm;
+  if (typeof confirm !== "string" || confirm.trim() === "") return invalid();
+  const profile = await callUserDirectory(env, (d) => d.getNativeUser(userId), { safeToRetry: true });
+  if (!profile) return notFound();
+  const expectedConfirm = profile.email ?? profile.id;
+  if (!confirms(confirm, expectedConfirm)) return invalid();
+
+  const stepUp = await stepUpHash(body?.stepUp);
+  if (!(await callUserDirectory(env, (d) => d.hasStepUp(userId, stepUp), { safeToRetry: true }))) {
+    return stepUpRequired();
+  }
+  const orgs = await callUserDirectory(env, (d) => d.listUserOrgs(userId), { safeToRetry: true });
+  const locked = await lockOrgs(env, orgs.filter((o) => o.role === "admin").map((o) => o.organizationId));
+  if (!locked) return busy();
+  try {
+    const alone: string[] = [];
+    for (const org of orgs) {
+      const others = (await callUserDirectory(env, (d) => d.listNativeOrgMembers(org.organizationId), { safeToRetry: true })).filter(
+        (m) => m.userId !== userId
+      );
+      if (others.length === 0) {
+        alone.push(org.organizationId);
+      } else if (org.role === "admin" && !others.some((m) => m.role === "admin")) {
+        return json({ error: "last_admin", organization: org.name }, 409);
+      }
+    }
+    const photoKey = profile.photoKey;
+    const deletedAt = new Date().toISOString();
+    const aloneSet = new Set(alone);
+    for (const organizationId of alone) {
+      await callUserDirectory(
+        env,
+        (d) =>
+          d.removeOrganization(
+            {
+              id: organizationId,
+              name: "",
+              external_id: null,
+              domains: [],
+              created_at: deletedAt,
+              updated_at: deletedAt
+            },
+            deletedAt
+          ),
+        { safeToRetry: false }
+      ).catch(() => undefined);
+      if (env.ORG_ROOMS) {
+        await callOrgRoom(env, organizationId, (r) => r.purgeOrg(), { safeToRetry: false }).catch(() => undefined);
+      }
+      if (env.ORG_PURGE) {
+        await env.ORG_PURGE.create({
+          id: `orgdel_${crypto.randomUUID().replace(/-/g, "")}`,
+          params: { orgId: organizationId, memberUserIds: [userId], requestedBy: userId }
+        }).catch((e: unknown) => console.warn("auth/me: starting ORG_PURGE failed", String(e)));
+      }
+    }
+    await callUserDirectory(env, (d) => d.markUserMembershipsDeleted(userId, deletedAt), {
+      safeToRetry: false
+    }).catch(() => undefined);
+    for (const org of orgs) {
+      if (aloneSet.has(org.organizationId) || !env.ORG_ROOMS) continue;
+      await callOrgRoom(env, org.organizationId, (r) => r.onMemberRevoked(userId), { safeToRetry: false }).catch(
+        (e: unknown) => console.warn("auth/me: org room revocation failed", String(e))
+      );
+    }
+    await tombstone(
+      env,
+      {
+        id: userId,
+        email: profile.email ?? "",
+        first_name: profile.firstName,
+        last_name: profile.lastName,
+        profile_picture_url: profile.profilePictureUrl,
+        created_at: profile.createdAt,
+        updated_at: deletedAt
+      },
+      photoKey
+    );
+    await ensureAccountPurge(env, {
+      userId,
+      orgIds: orgs.map((o) => o.organizationId),
+      source: "self",
+      requestedBy: "self",
+      ...(profile.email ? { email: profile.email } : {})
+    }).catch((e) => console.warn("auth/me: starting the account purge failed", e instanceof Error ? e.message : "error"));
+    return json({ ok: true });
+  } finally {
+    await locked.release();
+  }
+};
+
 interface OrgContext {
   readonly request: Request;
   readonly env: Env;
-  readonly apiKey: string;
+  readonly apiKey: string | undefined;
+  readonly native: boolean;
   readonly userId: string;
   readonly orgId: string;
   readonly itemId: string | undefined;
@@ -798,9 +1037,19 @@ const orgSettingsRoute = (parts: readonly string[], method: string): OrgHandler 
   return undefined;
 };
 
+const ctxListUserOrgs = async (ctx: OrgContext): Promise<OrgMembership[]> =>
+  ctx.native
+    ? callUserDirectory(ctx.env, (d) => d.listUserOrgs(ctx.userId), { safeToRetry: true })
+    : listOrgs(ctx.apiKey!, ctx.userId);
+
+const ctxListOrgMembers = async (ctx: OrgContext): Promise<OrgMember[]> =>
+  ctx.native
+    ? callUserDirectory(ctx.env, (d) => d.listNativeOrgMembers(ctx.orgId), { safeToRetry: true })
+    : listOrgMembers(ctx.apiKey!, ctx.orgId);
+
 const gate = async (ctx: OrgContext, admin: boolean): Promise<Response | undefined> => {
   try {
-    const membership = (await listOrgs(ctx.apiKey, ctx.userId)).find((m) => m.organizationId === ctx.orgId);
+    const membership = (await ctxListUserOrgs(ctx)).find((m) => m.organizationId === ctx.orgId);
     if (!membership || (admin && membership.role !== "admin")) return forbidden();
     return undefined;
   } catch (e) {
@@ -815,8 +1064,14 @@ const patchOrg: OrgHandler = async (ctx) => {
   if (problem) return invalidName(problem);
   const refused = await gate(ctx, true);
   if (refused) return refused;
+  if (ctx.native) {
+    const renamed = await callUserDirectory(ctx.env, (d) => d.renameNativeOrg(ctx.orgId, name), {
+      safeToRetry: false
+    });
+    return renamed ? json(renamed) : notFound();
+  }
   try {
-    return json(await renameOrg(ctx.apiKey, ctx.orgId, name));
+    return json(await renameOrg(ctx.apiKey!, ctx.orgId, name));
   } catch (e) {
     return upstream(e, "orgs");
   }
@@ -825,13 +1080,32 @@ const patchOrg: OrgHandler = async (ctx) => {
 const listMembers: OrgHandler = async (ctx) => {
   const refused = await gate(ctx, false);
   if (refused) return refused;
+  const multiplayer = orgFeatures(ctx.env, { userId: ctx.userId, orgId: ctx.orgId }).multiplayer;
+  if (ctx.native) {
+    const nativeMembers = await callUserDirectory(ctx.env, (d) => d.listNativeOrgMembers(ctx.orgId), {
+      safeToRetry: true
+    });
+    return json({
+      members: nativeMembers.map((m) => ({
+        id: m.membershipId,
+        userId: m.userId,
+        name: fullName(m.firstName, m.lastName) || null,
+        email: m.email,
+        role: m.role,
+        you: m.userId === ctx.userId,
+        avatar: m.photoKey ? photoUrl(ctx.url, m.photoKey) : m.profilePictureUrl,
+        title: m.title,
+        username: m.username,
+        joinedAt: m.createdAt
+      }))
+    });
+  }
   let members: OrgMember[];
   try {
-    members = await listOrgMembers(ctx.apiKey, ctx.orgId);
+    members = await listOrgMembers(ctx.apiKey!, ctx.orgId);
   } catch (e) {
     return upstream(e, "members");
   }
-  const multiplayer = orgFeatures(ctx.env, { userId: ctx.userId, orgId: ctx.orgId }).multiplayer;
   const directory = userDirectoryStub(ctx.env);
   let known: Record<string, MemberProfile> = {};
   if (directory) {
@@ -842,7 +1116,7 @@ const listMembers: OrgHandler = async (ctx) => {
     }
   }
   const missing = [...new Set(members.map((m) => m.userId).filter((id) => !known[id]))];
-  const fetched = await Promise.allSettled(missing.map((id) => getUser(ctx.apiKey, id)));
+  const fetched = await Promise.allSettled(missing.map((id) => getUser(ctx.apiKey!, id)));
   const fromWorkOs = new Map<string, MemberProfile>();
   fetched.forEach((result, i) => {
     if (result.status === "fulfilled") {
@@ -882,7 +1156,9 @@ const listMembers: OrgHandler = async (ctx) => {
 const otherMembership = async (ctx: OrgContext): Promise<MembershipRef | Response> => {
   let membership: MembershipRef | undefined;
   try {
-    membership = await getMembership(ctx.apiKey, ctx.itemId!);
+    membership = ctx.native
+      ? await callUserDirectory(ctx.env, (d) => d.getNativeMembership(ctx.itemId!), { safeToRetry: true })
+      : await getMembership(ctx.apiKey!, ctx.itemId!);
   } catch (e) {
     return upstream(e, "members");
   }
@@ -944,7 +1220,7 @@ const adminChange = async (
     if (demotes) {
       let members: OrgMember[];
       try {
-        members = await listOrgMembers(ctx.apiKey, ctx.orgId);
+        members = await ctxListOrgMembers(ctx);
       } catch (e) {
         return upstream(e, "members");
       }
@@ -965,7 +1241,18 @@ const adminChange = async (
 
 const removeMember: OrgHandler = (ctx) =>
   adminChange(ctx, true, async (membership) => {
-    await removeMembership(ctx.apiKey, ctx.itemId!);
+    if (ctx.native) {
+      await callUserDirectory(ctx.env, (d) => d.removeNativeMembership(ctx.itemId!, new Date().toISOString()), {
+        safeToRetry: false
+      });
+      if (ctx.env.ORG_ROOMS) {
+        await callOrgRoom(ctx.env, membership.organizationId, (r) => r.onMemberRevoked(membership.userId), {
+          safeToRetry: false
+        }).catch((e: unknown) => console.warn("auth/orgs: org room revocation failed", String(e)));
+      }
+      return;
+    }
+    await removeMembership(ctx.apiKey!, ctx.itemId!);
     await tombstoneMembership(ctx.env, membership);
   });
 
@@ -974,7 +1261,13 @@ const ROLES = new Set(["admin", "member"]);
 const patchMember: OrgHandler = async (ctx) => {
   const role = (await bodyJson<{ role?: unknown }>(ctx.request))?.role;
   if (typeof role !== "string" || !ROLES.has(role)) return invalid();
-  return adminChange(ctx, role !== "admin", () => setMembershipRole(ctx.apiKey, ctx.itemId!, role));
+  return adminChange(ctx, role !== "admin", async () => {
+    if (ctx.native) {
+      await callUserDirectory(ctx.env, (d) => d.setNativeMembershipRole(ctx.itemId!, role), { safeToRetry: false });
+      return;
+    }
+    await setMembershipRole(ctx.apiKey!, ctx.itemId!, role);
+  });
 };
 
 const leaveOrg: OrgHandler = async (ctx) => {
@@ -985,7 +1278,7 @@ const leaveOrg: OrgHandler = async (ctx) => {
     if (refused) return refused;
     let members: OrgMember[];
     try {
-      members = await listOrgMembers(ctx.apiKey, ctx.orgId);
+      members = await ctxListOrgMembers(ctx);
     } catch (e) {
       return upstream(e, "members");
     }
@@ -996,8 +1289,19 @@ const leaveOrg: OrgHandler = async (ctx) => {
     if (self.role === "admin" && !others.some((m) => m.role === "admin")) {
       return json({ error: "last_admin" }, 409);
     }
+    if (ctx.native) {
+      await callUserDirectory(ctx.env, (d) => d.removeNativeMembership(self.membershipId, new Date().toISOString()), {
+        safeToRetry: false
+      });
+      if (ctx.env.ORG_ROOMS) {
+        await callOrgRoom(ctx.env, ctx.orgId, (r) => r.onMemberRevoked(ctx.userId), { safeToRetry: false }).catch(
+          (e: unknown) => console.warn("auth/orgs: org room revocation failed", String(e))
+        );
+      }
+      return json({ ok: true });
+    }
     try {
-      await removeMembership(ctx.apiKey, self.membershipId);
+      await removeMembership(ctx.apiKey!, self.membershipId);
     } catch (e) {
       return upstream(e, "leave");
     }
@@ -1019,7 +1323,7 @@ const deleteOrgRoute: OrgHandler = async (ctx) => {
   const body = await bodyJson<{ confirm?: unknown; stepUp?: unknown }>(ctx.request);
   let membership: OrgMembership | undefined;
   try {
-    membership = (await listOrgs(ctx.apiKey, ctx.userId)).find((m) => m.organizationId === ctx.orgId);
+    membership = (await ctxListUserOrgs(ctx)).find((m) => m.organizationId === ctx.orgId);
   } catch (e) {
     return authFailed(e);
   }
@@ -1027,7 +1331,9 @@ const deleteOrgRoute: OrgHandler = async (ctx) => {
 
   let orgName = membership.name;
   try {
-    const org = await getOrganization(ctx.apiKey, ctx.orgId);
+    const org = ctx.native
+      ? await callUserDirectory(ctx.env, (d) => d.getNativeOrg(ctx.orgId), { safeToRetry: true })
+      : await getOrganization(ctx.apiKey!, ctx.orgId);
     if (org?.name) orgName = org.name;
   } catch (e) {
     return upstream(e, "orgs");
@@ -1049,14 +1355,16 @@ const deleteOrgRoute: OrgHandler = async (ctx) => {
     if (refused) return refused;
     let memberUserIds: string[] = [ctx.userId];
     try {
-      const members = await listOrgMembers(ctx.apiKey, ctx.orgId);
+      const members = await ctxListOrgMembers(ctx);
       memberUserIds = [...new Set([ctx.userId, ...members.map((m) => m.userId)])];
     } catch {
     }
-    try {
-      await deleteOrg(ctx.apiKey, ctx.orgId);
-    } catch (e) {
-      return upstream(e, "orgs");
+    if (!ctx.native) {
+      try {
+        await deleteOrg(ctx.apiKey!, ctx.orgId);
+      } catch (e) {
+        return upstream(e, "orgs");
+      }
     }
     await callUserDirectory(ctx.env, (d) => d.useStepUp(ctx.userId, stepUp), { safeToRetry: false }).catch(() => undefined);
     const now = new Date().toISOString();
@@ -1234,9 +1542,10 @@ const declineUserInvitation = async (apiKey: string, userId: string, invitationI
 const listOrgInvitations: OrgHandler = async (ctx) => {
   const refused = await gate(ctx, true);
   if (refused) return refused;
+  if (ctx.native) return json({ invitations: [] });
   let all: WireInvitation[];
   try {
-    all = await listInvitations(ctx.apiKey, ctx.orgId);
+    all = await listInvitations(ctx.apiKey!, ctx.orgId);
   } catch (e) {
     return upstream(e, "invitations");
   }
@@ -1253,8 +1562,9 @@ const listOrgInvitations: OrgHandler = async (ctx) => {
 };
 
 const orgInvitation = async (ctx: OrgContext): Promise<WireInvitation | Response> => {
+  if (ctx.native) return notFound();
   try {
-    const invitation = await getInvitation(ctx.apiKey, ctx.itemId!);
+    const invitation = await getInvitation(ctx.apiKey!, ctx.itemId!);
     return invitation && invitation.organization_id === ctx.orgId ? invitation : notFound();
   } catch (e) {
     return upstream(e, "invitations");
@@ -1264,11 +1574,12 @@ const orgInvitation = async (ctx: OrgContext): Promise<WireInvitation | Response
 const revokeOrgInvitation: OrgHandler = async (ctx) => {
   const refused = await gate(ctx, true);
   if (refused) return refused;
+  if (ctx.native) return notFound();
   const invitation = await orgInvitation(ctx);
   if (invitation instanceof Response) return invitation;
   if (invitation.state === "pending" || invitation.state === "expired") {
     try {
-      await revokeInvitation(ctx.apiKey, invitation.id);
+      await revokeInvitation(ctx.apiKey!, invitation.id);
     } catch (e) {
       return upstream(e, "invitations");
     }
@@ -1279,6 +1590,7 @@ const revokeOrgInvitation: OrgHandler = async (ctx) => {
 const resendOrgInvitation: OrgHandler = async (ctx) => {
   const refused = await gate(ctx, true);
   if (refused) return refused;
+  if (ctx.native) return notFound();
   const invitation = await orgInvitation(ctx);
   if (invitation instanceof Response) return invitation;
   if (invitation.state !== "pending" && invitation.state !== "expired") return json({ error: "not_pending" }, 409);
@@ -1289,12 +1601,12 @@ const resendOrgInvitation: OrgHandler = async (ctx) => {
     return json({ error: "rate_limited" }, 429);
   }
   try {
-    if ((await resendInvitation(ctx.apiKey, invitation.id)) === "sent") return json({ ok: true });
-    if (invitation.state === "pending") await revokeInvitation(ctx.apiKey, invitation.id);
+    if ((await resendInvitation(ctx.apiKey!, invitation.id)) === "sent") return json({ ok: true });
+    if (invitation.state === "pending") await revokeInvitation(ctx.apiKey!, invitation.id);
   } catch (e) {
     return upstream(e, "invitations");
   }
-  const outcome = await sendInvitation(ctx.apiKey, {
+  const outcome = await sendInvitation(ctx.apiKey!, {
     email: invitation.email,
     organizationId: ctx.orgId,
     inviterUserId: ctx.userId

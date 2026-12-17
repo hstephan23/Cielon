@@ -32,7 +32,9 @@ export type Member = {
 	joined_at: string?,
 }
 export type Invitation = { id: string, email: string, state: string?, expires_at: string?, created_at: string? }
-export type Org = { organization_id: string, name: string, role: string? }
+export type Org = { organization_id: string, name: string, role: string?, edge_url: string? }
+export type TeamInviteLink = api.TeamInviteLink
+export type TeamJoinRequest = api.TeamJoinRequest
 export type PendingInvitation = api.PendingInvitation
 export type OrgPolicies = api.OrgPolicies
 export type OrgFeatures = api.OrgFeatures
@@ -65,6 +67,8 @@ M.org = ui.state("settings_org", nil :: Org?)
 M.orgs = ui.state("settings_orgs", {} :: { Org })
 M.members = ui.state("settings_members", {} :: { Member })
 M.invitations = ui.state("settings_invitations", {} :: { Invitation })
+M.invite_links = ui.state("settings_invite_links", {} :: { TeamInviteLink })
+M.join_requests = ui.state("settings_join_requests", {} :: { TeamJoinRequest })
 M.pending_invitations = ui.state("settings_pending_invitations", {} :: { PendingInvitation })
 M.policies = ui.state("settings_org_policies", nil :: OrgPolicies?)
 M.features = ui.state("settings_org_features", default_features() :: OrgFeatures)
@@ -102,10 +106,16 @@ end
 local function current_org_from_list(orgs: { api.Org }, id: string?): ({ Org }, Org?)
 	local list: { Org } = {}
 	local found: Org? = nil
+	local native = auth.is_native:peek()
 	for _, o in orgs do
-		local entry: Org = { organization_id = o.organization_id, name = o.name, role = o.role }
+		local entry: Org = {
+			organization_id = o.organization_id,
+			name = o.name,
+			role = o.role,
+			edge_url = o.edge_url,
+		}
 		table.insert(list, entry)
-		if entry.organization_id == id or (id == nil and found == nil) then
+		if entry.organization_id == id or (id == nil and not native and found == nil) then
 			found = entry
 		end
 	end
@@ -340,8 +350,12 @@ function M.load_org(force: boolean?)
 			M.load_members()
 			if existing.role == "admin" then
 				M.load_invitations()
+				M.load_invite_links()
+				M.load_join_requests()
 			else
 				M.invitations:set({})
+				M.invite_links:set({})
+				M.join_requests:set({})
 				set_status("invitations", "ready")
 			end
 		end
@@ -366,8 +380,12 @@ function M.load_org(force: boolean?)
 			M.load_members()
 			if found.role == "admin" then
 				M.load_invitations()
+				M.load_invite_links()
+				M.load_join_requests()
 			else
 				M.invitations:set({})
+				M.invite_links:set({})
+				M.join_requests:set({})
 				set_status("invitations", "ready")
 			end
 		end
@@ -413,6 +431,143 @@ function M.load_invitations()
 	end, function()
 		if current() then
 			set_status("invitations", "failed")
+		end
+	end)
+end
+
+function M.load_invite_links()
+	local o = M.org:peek()
+	if not o then
+		M.invite_links:set({})
+		return
+	end
+	local current = ask("invite_links")
+	local ok, call = pcall(api.list_invite_links, o.organization_id)
+	if not ok or not call then
+		M.invite_links:set({})
+		return
+	end
+	call:after(function(list: any)
+		if current() then
+			M.invite_links:set(if type(list) == "table" then list else {})
+		end
+	end, function()
+		if current() then
+			M.invite_links:set({})
+		end
+	end)
+end
+
+function M.create_invite_link(
+	opts: { role: string?, max_uses: number?, expires_in_hours: number?, never_expires: boolean?, require_approval: boolean? }?,
+	done: (created: api.CreatedInviteLink?, word: string?) -> ()
+)
+	local o = M.org:peek()
+	if not o then
+		done(nil, "failed")
+		return
+	end
+	local target_org = o.organization_id
+	local still_in_scope = in_org_scope(target_org)
+	api.create_invite_link(target_org, opts):after(function(created: api.CreatedInviteLink)
+		if not still_in_scope() then
+			return
+		end
+		M.load_invite_links()
+		done(created, nil)
+	end, function(err: any)
+		if not still_in_scope() then
+			return
+		end
+		done(nil, said(err))
+	end)
+end
+
+function M.revoke_invite_link(id: string)
+	local o = M.org:peek()
+	if not o then
+		return
+	end
+	local target_org = o.organization_id
+	local still_in_scope = in_org_scope(target_org)
+	local prev = M.invite_links:peek()
+	local kept: { TeamInviteLink } = {}
+	for _, inv in prev do
+		if inv.id ~= id then
+			table.insert(kept, inv)
+		end
+	end
+	M.invite_links:set(kept)
+	api.revoke_invite_link(target_org, id):after(function()
+		if still_in_scope() then
+			M.load_invite_links()
+		end
+	end, function(err: any)
+		if still_in_scope() then
+			M.invite_links:set(prev)
+			failed(ui.t("settings.store.couldnt_revoke"), err)
+		end
+	end)
+end
+
+function M.load_join_requests()
+	local o = M.org:peek()
+	if not o then
+		M.join_requests:set({})
+		return
+	end
+	local current = ask("join_requests")
+	local ok, call = pcall(api.list_join_requests, o.organization_id)
+	if not ok or not call then
+		M.join_requests:set({})
+		return
+	end
+	call:after(function(list: any)
+		if current() then
+			M.join_requests:set(if type(list) == "table" then list else {})
+		end
+	end, function()
+		if current() then
+			M.join_requests:set({})
+		end
+	end)
+end
+
+function M.resolve_join_request(id: string, approve: boolean, done: ((ok: boolean) -> ())?)
+	local o = M.org:peek()
+	if not o then
+		if done then
+			done(false)
+		end
+		return
+	end
+	local target_org = o.organization_id
+	local still_in_scope = in_org_scope(target_org)
+	local prev = M.join_requests:peek()
+	local kept: { TeamJoinRequest } = {}
+	for _, req in prev do
+		if req.id ~= id then
+			table.insert(kept, req)
+		end
+	end
+	M.join_requests:set(kept)
+	api.resolve_join_request(target_org, id, approve):after(function()
+		if not still_in_scope() then
+			return
+		end
+		if approve then
+			M.load_members()
+		end
+		if done then
+			done(true)
+		end
+	end, function(err: any)
+		if still_in_scope() then
+			M.join_requests:set(prev)
+			failed(ui.t("settings.store.couldnt_change_role"), err)
+			if done then
+				done(false)
+			end
 		end
 	end)
 end
@@ -673,6 +828,8 @@ local function clear_org_scope()
 	bump_latest("org")
 	bump_latest("members")
 	bump_latest("invitations")
+	bump_latest("invite_links")
+	bump_latest("join_requests")
 	bump_latest("policies")
 	org_cloud.clear()
 	org_vault.clear()
@@ -681,6 +838,8 @@ local function clear_org_scope()
 	ui.batch(function()
 		M.members:set({})
 		M.invitations:set({})
+		M.invite_links:set({})
+		M.join_requests:set({})
 		M.policies:set(nil)
 		M.features:set(default_features())
 		set_status("members", "loading")
@@ -720,8 +879,35 @@ function M.switch_org(id: string, done: ((ok: boolean, word: string?) -> ())?)
 	end)
 end
 
-function M.create_org(name: string, done: ((ok: boolean, word: string?) -> ())?)
-	api.create_org(name):after(function(created: any)
+function M.switch_local(done: ((ok: boolean, word: string?) -> ())?)
+	local current = ask("switch_org")
+	api.switch_local():after(function()
+		if not current() then
+			return
+		end
+		clear_org_scope()
+		M.org:set(nil)
+		if done then
+			done(true, nil)
+		end
+	end, function(err: any)
+		if not current() then
+			return
+		end
+		local word = said(err)
+		failed(ui.t("settings.store.couldnt_switch_org"), err)
+		if done then
+			done(false, word)
+		end
+	end)
+end
+
+function M.create_org(
+	name: string,
+	done: ((ok: boolean, word: string?) -> ())?,
+	opts: { edge_url: string?, server_secret: string? }?
+)
+	api.create_org(name, opts):after(function(created: any)
 		local new_id = if type(created) == "table" then created.organization_id else nil
 		if type(new_id) == "string" and new_id ~= "" then
 			M.switch_org(new_id, function(ok: boolean, word: string?)
@@ -743,6 +929,44 @@ function M.create_org(name: string, done: ((ok: boolean, word: string?) -> ())?)
 		else
 			failed(ui.t("settings.store.couldnt_create_org"), err)
 		end
+	end)
+end
+
+function M.preview_team_invite(
+	input: string,
+	done: (preview: api.TeamInvitePreview?, err_msg: string?) -> (),
+	edge_url: string?
+)
+	api.preview_team_invite(input, edge_url):after(function(preview: api.TeamInvitePreview)
+		done(preview, nil)
+	end, function(err: any)
+		done(nil, said(err))
+	end)
+end
+
+function M.redeem_team_invite(
+	input: string,
+	done: (result: any?, err_msg: string?) -> (),
+	edge_url: string?,
+	display_name: string?
+)
+	api.redeem_team_invite(input, edge_url, display_name):after(function(res: any)
+		if type(res) == "table" and (res.status == "joined" or res.status == "already_member") then
+			local org_id_joined = res.organizationId or res.organization_id
+			M.load_orgs(function()
+				if type(org_id_joined) == "string" and org_id_joined ~= "" then
+					M.switch_org(org_id_joined, function(ok: boolean, word: string?)
+						done(res, if ok then nil else word)
+					end)
+				else
+					done(res, nil)
+				end
+			end)
+		else
+			done(res, nil)
+		end
+	end, function(err: any)
+		done(nil, said(err))
 	end)
 end
 
@@ -906,7 +1130,7 @@ end
 
 function M.forget()
 	org_gen += 1
-	for _, key in { "me", "card", "orgs", "org", "members", "invitations", "pending_invitations", "policies", "switch_org" } do
+	for _, key in { "me", "card", "orgs", "org", "members", "invitations", "invite_links", "join_requests", "pending_invitations", "policies", "switch_org" } do
 		bump_latest(key)
 	end
 	org_cloud.clear()
@@ -921,6 +1145,8 @@ function M.forget()
 		M.orgs:set({})
 		M.members:set({})
 		M.invitations:set({})
+		M.invite_links:set({})
+		M.join_requests:set({})
 		M.pending_invitations:set({})
 		M.policies:set(nil)
 		M.features:set(default_features())

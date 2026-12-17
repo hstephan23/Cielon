@@ -35,5 +35,9 @@ declare module "cloudflare:test" {
     WORKOS_API_KEY?: string;
     RUNNER_JWT_PUBLIC_KEY: string;
     RUNNER_JWT_PRIVATE_KEY: string;
+    USER_JWT_PUBLIC_KEY: string;
+    USER_JWT_PRIVATE_KEY: string;
+    ALLOW_OPEN_TEAM_CREATION?: string;
+    SERVER_JOIN_SECRET?: string;
   }
 }

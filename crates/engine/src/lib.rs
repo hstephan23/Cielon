@@ -51,6 +51,7 @@ mod git_tree;
 pub mod harness_updates;
 pub(crate) mod home_index;
 mod http_error;
+pub mod identity;
 pub mod instance_lock;
 pub mod local_import;
 pub mod keep_running;
@@ -60,8 +61,10 @@ pub mod mcp_servers;
 mod hosted_models;
 mod model_catalogs;
 pub mod model_publish;
+pub mod native_client;
 pub mod org_catalog;
 pub mod org_sync;
+pub mod pairing;
 mod plugin_agents;
 pub mod plugins;
 pub mod profile;
@@ -94,7 +97,8 @@ mod worktree_storage;
 
 pub use agent_accounts::{AgentAccounts, AgentAccountsConfig};
 pub use auth::{
-    Auth, AuthConfig, AuthState, AuthUser, OrgMembership, ScreenHint, SignInOptions,
+    Auth, AuthConfig, AuthMode, AuthState, AuthUser, NativeIdentitySnapshot, OrgMembership,
+    ScreenHint, SignInOptions,
 };
 pub use change_requests::{ChangeRequestCacheKey, CheckoutChangeRequests};
 pub use diff_sync::{
@@ -168,6 +172,7 @@ pub struct EngineConfig {
     pub default_harness: HarnessId,
     pub org_id: Option<String>,
     pub workos_client_id: Option<String>,
+    pub auth_mode: Option<AuthMode>,
     pub idle_exit_secs: Option<u64>,
 }
 
@@ -881,14 +886,33 @@ impl Engine {
             Ok(None) => {}
             Err(err) => tracing::error!(error = %err, "runner identity unusable; ignoring it"),
         }
-        let mut auth_config = AuthConfig::new(config.edge_url.clone(), config.data_dir.clone());
-        auth_config.workos_client_id = config.workos_client_id.clone();
-        auth_config.pinned_org_id = config
+        let env_auth_mode = std::env::var("CIELON_AUTH_MODE")
+            .ok()
+            .or_else(|| std::env::var("ZERON_AUTH_MODE").ok())
+            .and_then(|raw| AuthMode::parse(&raw));
+        let effective_auth_mode = config.auth_mode.or(env_auth_mode);
+        let pinned_org_id = config
             .org_id
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_owned);
+        let mut effective_edge_url = config.edge_url.clone();
+        if effective_auth_mode == Some(AuthMode::Native)
+            && let Some(ref org_id) = pinned_org_id
+        {
+            let registry =
+                identity::load_team_registry(&config.data_dir, Some(&config.edge_url));
+            if let Some(team) = registry.teams.iter().find(|t| t.org_id == *org_id)
+                && !team.edge_url.trim().is_empty()
+            {
+                effective_edge_url = team.edge_url.clone();
+            }
+        }
+        let mut auth_config = AuthConfig::new(effective_edge_url, config.data_dir.clone());
+        auth_config.workos_client_id = config.workos_client_id.clone();
+        auth_config.pinned_org_id = pinned_org_id;
+        auth_config.auth_mode = effective_auth_mode;
         if let Ok(base) = std::env::var("CIELON_WORKOS_API_BASE")
             && !base.trim().is_empty()
         {
@@ -911,6 +935,12 @@ impl Engine {
             WorkspaceScope::Local
         } else if auth.is_runner() {
             WorkspaceScope::Synced
+        } else if auth.is_native() {
+            if auth.pinned_org_id().is_some() {
+                WorkspaceScope::Synced
+            } else {
+                WorkspaceScope::Local
+            }
         } else if !auth.workos_enabled() {
             WorkspaceScope::Development
         } else if auth.loaded_workos_session() && !auth.keeps_chats_local() {
@@ -1050,8 +1080,9 @@ impl Engine {
             }
         };
         let device_id = load_or_create_device_id(profile.device_root())?;
+        let active_edge_url = auth.edge_url().to_string();
         let edge = edge_enabled.then(|| {
-            EdgeConfig::new(config.edge_url.clone(), Arc::new(auth.clone()))
+            EdgeConfig::new(active_edge_url.clone(), Arc::new(auth.clone()))
                 .with_device(device_id)
                 .with_org(device_room_org.clone())
         });
@@ -1207,7 +1238,7 @@ impl Engine {
             });
         }
         let preview_signaling = edge_enabled.then(|| zeron_preview::signaling::Config {
-            edge_url: config.edge_url.clone(),
+            edge_url: active_edge_url.clone(),
             org_id: preview_org,
             tokens: Arc::new(auth.clone()),
         });
@@ -1297,8 +1328,24 @@ impl Engine {
             link_config.liveness = Some(Arc::new(move |device_id: &str| {
                 workspace_for_liveness.peer_liveness(device_id)
             }));
-            let (proof_dir, proof_device) = (config.data_dir.clone(), core.device_id.clone());
+            let (proof_dir, proof_device, proof_auth) = (
+                config.data_dir.clone(),
+                core.device_id.clone(),
+                auth.clone(),
+            );
             link_config.caller_proof = Some(Arc::new(move |target: &str, conn_id: &str, ts: i64| {
+                if proof_auth.is_native()
+                    && let Ok(native) = proof_auth.ensure_native_identity()
+                {
+                    let message = zeron_rpc::caller_proof_message(target, conn_id, ts);
+                    if let Ok(signature) = native.sign_device_link(message.as_bytes()) {
+                        return Some(zeron_rpc::CallerProof {
+                            device: native.device_id().to_string(),
+                            key: native.device_pub_key().to_string(),
+                            signature,
+                        });
+                    }
+                }
                 let (key, signature) =
                     plugins::signing::device_link_proof(&proof_dir, target, conn_id, ts)?;
                 Some(zeron_rpc::CallerProof { device: proof_device.clone(), key, signature })
@@ -1749,7 +1796,7 @@ async fn run_org_onboarding(auth: Auth) {
     }
 }
 
-fn local_device_name(device_id: &str) -> String {
+pub(crate) fn local_device_name(device_id: &str) -> String {
     select_local_device_name(
         [
             std::env::var("ZERON_DEVICE_NAME").ok(),
@@ -1923,7 +1970,7 @@ fn env_or(key: &str, default: &str) -> String {
         .unwrap_or_else(|| default.to_string())
 }
 
-fn load_or_create_device_id(data_dir: &Path) -> Result<String, EngineError> {
+pub(crate) fn load_or_create_device_id(data_dir: &Path) -> Result<String, EngineError> {
     std::fs::create_dir_all(data_dir)?;
     let _identity_lock = DeviceIdentityLock::acquire(data_dir)?;
     let path = data_dir.join("device-id");

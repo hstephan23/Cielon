@@ -27,7 +27,12 @@ fn account_status(scope: WorkspaceScope, auth: &AuthState) -> AccountStatus {
             },
             AuthState::SignedIn { user, .. } => AccountStatus {
                 mode: "local only",
-                auth: format!("signed in as {}; sync is ready after restart", user.email),
+                auth: if user.email.is_empty() {
+                    let label = user.name.as_deref().unwrap_or(&user.id);
+                    format!("native identity {label} ({}) — local-first, no account required", user.id)
+                } else {
+                    format!("signed in as {}; sync is ready after restart", user.email)
+                },
                 healthy: true,
             },
         },
@@ -39,14 +44,23 @@ fn account_status(scope: WorkspaceScope, auth: &AuthState) -> AccountStatus {
         WorkspaceScope::Synced => match auth {
             AuthState::SignedIn { user, org_id } => AccountStatus {
                 mode: "synced",
-                auth: format!(
-                    "signed in as {}{}",
-                    user.email,
-                    org_id
-                        .as_ref()
-                        .map(|org| format!(" (workspace {org})"))
-                        .unwrap_or_default()
-                ),
+                auth: {
+                    let who = if user.email.is_empty() {
+                        match user.name.as_deref() {
+                            Some(name) if !name.trim().is_empty() => format!("{name} ({})", user.id),
+                            _ => user.id.clone(),
+                        }
+                    } else {
+                        user.email.clone()
+                    };
+                    format!(
+                        "signed in as {who}{}",
+                        org_id
+                            .as_ref()
+                            .map(|org| format!(" (workspace {org})"))
+                            .unwrap_or_default()
+                    )
+                },
                 healthy: true,
             },
             AuthState::NeedsOrganization { user } => AccountStatus {
@@ -75,6 +89,12 @@ pub async fn login(config: EngineConfig) -> anyhow::Result<()> {
             "This is a Cloud device ({}) — it authenticates with its enrolled key; there is nothing to sign in to.",
             runner.device_id()
         );
+        return Ok(());
+    }
+    if auth.is_native() {
+        let user_id = auth.user_id().unwrap_or_default();
+        println!("Cielon uses a local cryptographic identity ({user_id}) — no account login required.");
+        println!("Use `cielon identity show`, `cielon team create <NAME>`, or `cielon team join <CODE>` to get started.");
         return Ok(());
     }
     if !auth.workos_enabled() {
@@ -124,6 +144,12 @@ pub async fn logout(config: EngineConfig) -> anyhow::Result<()> {
             "This is a Cloud device ({}) — it has no session to sign out of. Delete it from Settings → Cloud on another device instead.",
             runner.device_id()
         );
+        return Ok(());
+    }
+    if auth.is_native() {
+        let user_id = auth.user_id().unwrap_or_default();
+        println!("Cielon uses a local cryptographic identity ({user_id}) — no account login required.");
+        println!("Use `cielon identity show`, `cielon team create <NAME>`, or `cielon team join <CODE>` to get started.");
         return Ok(());
     }
     if !auth.workos_enabled() {
@@ -299,6 +325,7 @@ mod tests {
             default_harness: HarnessId::Mock,
             org_id: None,
             workos_client_id: Some("client_test".into()),
+            auth_mode: None,
             idle_exit_secs: None,
         }
     }

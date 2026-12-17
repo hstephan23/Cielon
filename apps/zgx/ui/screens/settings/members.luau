@@ -41,6 +41,14 @@ local cap_user_name = ui.state("settings_members_cap_user_name", "")
 local cap_draft = ui.state("settings_members_cap_draft", "")
 local cap_busy = ui.state("settings_members_cap_busy", false)
 
+local link_dialog_open = ui.state("settings_members_link_dialog_open", false)
+local link_role = ui.state("settings_members_link_role", "member")
+local link_max_uses = ui.state("settings_members_link_max_uses", "")
+local link_require_approval = ui.state("settings_members_link_require_approval", false)
+local link_busy = ui.state("settings_members_link_busy", false)
+local link_created = ui.state("settings_members_link_created", nil :: api.CreatedInviteLink?)
+local link_error = ui.state("settings_members_link_error", nil :: string?)
+
 local function ROLES(): { any }
 	return {
 		{ value = "admin", label = ui.t("settings.members.admin"):get() },
@@ -224,6 +232,81 @@ local function invitation_row(_i: store.Invitation, _n: number, inv: State<store
 				size = "sm",
 				on_click = function()
 					store.revoke(id)
+				end,
+			},
+		},
+	}
+end
+
+local function invite_link_row(_i: store.TeamInviteLink, _n: number, inv: State<store.TeamInviteLink>): Node
+	local id = inv:peek().id
+	return ds.Settings.Row {
+		label = function()
+			return inv:get().codeHint
+		end,
+		description = function()
+			local cur = inv:get()
+			local uses = if cur.maxUses ~= nil
+				then ui.t("settings.members.uses_limited", { used = tostring(cur.useCount or 0), max = tostring(cur.maxUses) }):get()
+				else ui.t("settings.members.uses_unlimited", { used = tostring(cur.useCount or 0) }):get()
+			return `{role_label(cur.role)} · {uses}`
+		end,
+		badge = ui.row {
+			gap = "$space.1",
+			items = "center",
+			ui.show(function()
+				return inv:get().requireApproval == true
+			end, ds.Badge { ui.t("settings.members.approval_badge"), tone = "neutral" }),
+			ui.show(function()
+				local st = inv:get().state
+				return st == "expired" or st == "revoked" or st == "exhausted"
+			end, ds.Badge {
+				function()
+					return inv:get().state
+				end,
+				tone = "warning",
+			}),
+		},
+		control = ui.show(function()
+			return inv:get().state == "active"
+		end, ds.Button {
+			ui.t("settings.members.revoke"),
+			tone = "ghost",
+			size = "sm",
+			on_click = function()
+				store.revoke_invite_link(id)
+			end,
+		}),
+	}
+end
+
+local function join_request_row(_r: store.TeamJoinRequest, _n: number, req: State<store.TeamJoinRequest>): Node
+	local id = req:peek().id
+	return ds.Settings.Row {
+		label = function()
+			local cur = req:get()
+			return if cur.displayName and cur.displayName ~= "" then cur.displayName else cur.userId
+		end,
+		description = function()
+			local cur = req:get()
+			return `{cur.userId} · {role_label(cur.role)}`
+		end,
+		control = ui.row {
+			gap = "$space.1",
+			ds.Button {
+				ui.t("settings.members.approve"),
+				tone = "secondary",
+				size = "sm",
+				on_click = function()
+					store.resolve_join_request(id, true)
+				end,
+			},
+			ds.Button {
+				ui.t("settings.members.deny"),
+				tone = "ghost",
+				size = "sm",
+				on_click = function()
+					store.resolve_join_request(id, false)
 				end,
 			},
 		},
@@ -425,6 +508,121 @@ local function dialogs(): Node
 				autofocus = true,
 			},
 		},
+		ds.Dialog {
+			open = link_dialog_open,
+			title = ui.t("settings.members.create_invite_link_title"),
+			body = ui.t("settings.members.create_invite_link_body"),
+			size = "md",
+			confirm = {
+				label = function(): string
+					return if link_created:get()
+						then ui.t("settings.members.copy_link"):get()
+						else ui.t("settings.members.create_invite_link_confirm"):get()
+				end :: any,
+				keep_open = true,
+				busy = function(): boolean
+					return link_busy:get()
+				end,
+				on_click = function()
+					local existing = link_created:peek()
+					if existing then
+						ui.clipboard.set(existing.inviteUrl)
+						require("@ds/toast").show { title = ui.t("settings.members.link_copied"):get(), tone = "success" }
+						link_dialog_open:set(false)
+						return
+					end
+					if link_busy:peek() then
+						return
+					end
+					local raw_max = string.match(link_max_uses:peek(), "^%s*(.-)%s*$") or ""
+					local parsed_max = if raw_max ~= "" then tonumber(raw_max) else nil
+					link_busy:set(true)
+					link_error:set(nil)
+					store.create_invite_link({
+						role = link_role:peek(),
+						max_uses = if parsed_max and parsed_max >= 1 then math.floor(parsed_max) else nil,
+						require_approval = link_require_approval:peek(),
+					}, function(created: api.CreatedInviteLink?, err_msg: string?)
+						link_busy:set(false)
+						if created then
+							link_created:set(created)
+						else
+							link_error:set(err_msg or store.says("failed"))
+						end
+					end)
+				end,
+			},
+			ui.column {
+				w_full = true,
+				gap = "$space.3",
+				ui.show(function()
+					return link_created:get() == nil
+				end, ui.column {
+					w_full = true,
+					gap = "$space.2",
+					ds.Select {
+						value = link_role,
+						name = ui.t("settings.members.role_label"),
+						options = ROLES,
+						w_full = true,
+					},
+					ds.TextField {
+						value = link_max_uses,
+						label = ui.t("settings.members.max_uses_label"),
+						placeholder = ui.t("settings.members.max_uses_placeholder"),
+						w_full = true,
+					},
+					ds.Settings.Row {
+						label = ui.t("settings.members.require_approval_label") :: any,
+						control = ds.Switch {
+							value = link_require_approval,
+							label = ui.t("settings.members.require_approval_label"),
+						},
+					},
+					ui.show(function()
+						return link_error:get() ~= nil
+					end, ui.text {
+						function()
+							return link_error:get() or ""
+						end,
+						text_size = "$font.size.sm",
+						color = "$zeron.tone.danger.ink",
+					}),
+				}),
+				ui.show(function()
+					return link_created:get() ~= nil
+				end, ui.column {
+					w_full = true,
+					gap = "$space.2",
+					ds.Callout {
+						tone = "success",
+						title = function()
+							local c = link_created:get()
+							return if c then c.code else ""
+						end :: any,
+						body = function()
+							local c = link_created:get()
+							return if c then c.inviteUrl else ""
+						end :: any,
+					},
+					ui.row {
+						gap = "$space.2",
+						ds.Button {
+							ui.t("settings.members.copy_code"),
+							tone = "secondary",
+							size = "sm",
+							on_click = function()
+								local c = link_created:peek()
+								if c then
+									ui.clipboard.set(c.code)
+									require("@ds/toast").show { title = ui.t("settings.members.code_copied"):get(), tone = "success" }
+								end
+							end,
+						},
+					},
+				}),
+			},
+		},
 	}
 end
 
@@ -495,6 +693,41 @@ local function page_body(key: string): Node
 			"people",
 			ds.Settings.Section {
 				ui.presence(list_kind, list_body, { w_full = true, enter = { opacity = { 0, 1 }, duration = 120 }, exit = { opacity = 0, duration = 60 }, mode = "wait" }),
+			}
+		),
+		ui.show(
+			function()
+				return store.admin:get() and #store.join_requests:get() > 0
+			end,
+			ds.Settings.Section {
+				title = ui.t("settings.members.join_requests_title") :: any,
+				description = ui.t("settings.members.join_requests_desc") :: any,
+				ds.Settings.Each(store.join_requests, join_request_row, { key = by_id }),
+			}
+		),
+		ui.show(
+			function()
+				return store.admin:get()
+			end,
+			ds.Settings.Section {
+				title = ui.t("settings.members.invite_links_title") :: any,
+				description = ui.t("settings.members.invite_links_desc") :: any,
+				trail = ds.Button {
+					ui.t("settings.members.create_invite_link"),
+					tone = "secondary",
+					size = "sm",
+					on_click = function()
+						link_created:set(nil)
+						link_error:set(nil)
+						link_max_uses:set("")
+						link_require_approval:set(false)
+						link_role:set("member")
+						link_dialog_open:set(true)
+					end,
+				},
+				ui.show(function()
+					return #store.invite_links:get() > 0
+				end, ds.Settings.Each(store.invite_links, invite_link_row, { key = by_id })),
 			}
 		),
 		ui.show(

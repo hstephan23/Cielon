@@ -3,7 +3,16 @@ local M = {}
 export type State = "restoring" | "signed_out" | "waiting" | "signed_in"
 export type Failure = "cancelled" | "denied" | "timed_out" | "offline" | "expired" | "failed"
 export type User = { id: string, email: string, first_name: string? }
-export type Account = { state: State, user: User?, failure: Failure?, env: string, organization_id: string?, organization_name: string? }
+export type Account = {
+	state: State,
+	user: User?,
+	failure: Failure?,
+	env: string,
+	is_native: boolean?,
+	active_edge: string?,
+	organization_id: string?,
+	organization_name: string?,
+}
 
 M.account = ui.shared("account", { state = "signed_out", env = "none" } :: Account)
 M.shared_org_name = ui.shared("account.org_name", nil :: string?)
@@ -22,6 +31,20 @@ M.signed_in = ui.computed(function(): boolean
 end)
 M.env = ui.computed(function(): string
 	return (M.account:get() :: Account).env
+end)
+M.is_native = ui.computed(function(): boolean
+	local a = M.account:get() :: any
+	if type(a) ~= "table" then
+		return false
+	end
+	if a.is_native == true then
+		return true
+	end
+	return type(a.user) == "table" and type(a.user.id) == "string" and string.sub(a.user.id, 1, 4) == "cid_"
+end)
+M.active_edge = ui.computed(function(): string?
+	local a = M.account:get() :: any
+	return if type(a) == "table" and type(a.active_edge) == "string" then a.active_edge else nil
 end)
 
 function M.org_id(): string?

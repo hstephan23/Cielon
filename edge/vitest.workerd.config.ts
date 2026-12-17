@@ -25,6 +25,7 @@ import { createWorkOsFake } from "./test/workerd/workos-fake.ts";
 // binding pointed at a recording stub entrypoint in the fixture, and a
 // throwaway ES256 pair so runner JWTs are real.
 const runnerKeys = generateKeyPairSync("ec", { namedCurve: "P-256" });
+const userKeys = generateKeyPairSync("ec", { namedCurve: "P-256" });
 
 /** Boat, Stripe, WorkOS, and Admin PR Review (GitHub/OpenAI) fakes behind Miniflare's one outbound service. */
 const outbound = () => {
@@ -106,7 +107,9 @@ export default defineConfig({
           ADMIN_TOKEN: "test-admin-token",
           WORKOS_WEBHOOK_SECRET: "workos_whsec_test",
           RUNNER_JWT_PRIVATE_KEY: JSON.stringify(runnerKeys.privateKey.export({ format: "jwk" })),
-          RUNNER_JWT_PUBLIC_KEY: JSON.stringify(runnerKeys.publicKey.export({ format: "jwk" }))
+          RUNNER_JWT_PUBLIC_KEY: JSON.stringify(runnerKeys.publicKey.export({ format: "jwk" })),
+          USER_JWT_PRIVATE_KEY: JSON.stringify(userKeys.privateKey.export({ format: "jwk" })),
+          USER_JWT_PUBLIC_KEY: JSON.stringify(userKeys.publicKey.export({ format: "jwk" }))
         },
         outboundService: outbound()
       }

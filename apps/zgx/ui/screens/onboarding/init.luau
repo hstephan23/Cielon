@@ -93,6 +93,9 @@ return function(): Node
 		if skipped or auth.state:get() ~= "signed_in" or not arrived:get() then
 			return
 		end
+		if auth.is_native:get() and not auth.org_id() then
+			return
+		end
 		skipped = true
 		ui.after(0, function()
 			if state.step:peek() ~= "signin" then

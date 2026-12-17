@@ -58,10 +58,17 @@ import uniffi.zeron_core.SubscriptionState
 import uniffi.zeron_core.TranscriptScale
 import uniffi.zeron_core.WorkspaceSnapshot
 import uniffi.zeron_core.WorktreeSpec
+import uniffi.zeron_core.NativeTeamInfo
 import uniffi.zeron_core.authExchangeCode
 import uniffi.zeron_core.authListOrgs
 import uniffi.zeron_core.authProductionEdgeUrl
 import uniffi.zeron_core.authRefresh
+import uniffi.zeron_core.nativeIdentityLoadOrCreate
+import uniffi.zeron_core.nativePairComplete
+import uniffi.zeron_core.nativePairRequest
+import uniffi.zeron_core.nativeTeamCreate
+import uniffi.zeron_core.nativeTeamRedeemInvite
+import uniffi.zeron_core.nativeTeamsList
 import uniffi.zeron_core.parseAuthCallback
 import uniffi.zeron_core.workosAuthorizeUrl
 import java.io.File
@@ -127,6 +134,8 @@ class AppModel(private val app: Application) {
 
     val orgChoice = MutableStateFlow<Pair<List<AuthOrg>, CompletableDeferred<AuthOrg?>>?>(null)
     val signInError = MutableStateFlow<String?>(null)
+    val pairingSas = MutableStateFlow<String?>(null)
+    val authBusy = MutableStateFlow(false)
 
     val toasts = MutableSharedFlow<Toast>(extraBufferCapacity = 8)
 
@@ -257,9 +266,12 @@ class AppModel(private val app: Application) {
     )
 
     private val coreDir get() = File(app.filesDir, "core")
+    private val identityDir: File
+        get() = File(app.filesDir, "identity").apply { mkdirs() }
 
     private fun claimCoreDir(credentials: Credentials) {
         val owner = when (credentials) {
+            is Credentials.Native -> "${credentials.userId}/${credentials.orgId}"
             is Credentials.WorkOs -> "${credentials.userId}/${credentials.orgId}"
             is Credentials.Dev -> "${credentials.userId}/${credentials.orgId}"
             is Credentials.Demo -> return
@@ -270,13 +282,23 @@ class AppModel(private val app: Application) {
         marker.writeText(owner)
     }
 
-    private fun start(credentials: Credentials): Boolean {
+    private fun start(credentials: Credentials, edgeOverride: String? = null): Boolean {
         val demo = credentials is Credentials.Demo
         val dir = if (demo) File(app.filesDir, "demo") else coreDir
         if (!demo) claimCoreDir(credentials)
         dir.mkdirs()
+        val resolvedEdge = edgeOverride
+            ?: if (credentials is Credentials.Native) {
+                nativeTeamsList(credentials.identityDir)
+                    .firstOrNull { it.orgId == credentials.orgId }
+                    ?.edgeUrl
+                    ?.takeIf { it.isNotBlank() }
+                    ?: edgeUrl
+            } else {
+                edgeUrl
+            }
         val config = CoreConfig(
-            edgeUrl = edgeUrl,
+            edgeUrl = resolvedEdge,
             dataDir = dir.path,
             deviceId = deviceId,
             deviceName = deviceName(),
@@ -286,7 +308,9 @@ class AppModel(private val app: Application) {
         )
         return try {
             val client = CoreClient(config, credentials, listener)
-            if (credentials is Credentials.WorkOs) this.credentials.store(credentials)
+            if (credentials is Credentials.WorkOs || credentials is Credentials.Native) {
+                this.credentials.store(credentials)
+            }
             _client.value = client
             client.setNetworkOnline(networkPath.online)
             refreshWorkspace()
@@ -364,6 +388,130 @@ class AppModel(private val app: Application) {
         } catch (e: Exception) {
             signInError.value = e.message ?: "Sign-in failed"
         }
+    }
+
+    fun nativeTeams(): List<NativeTeamInfo> = nativeTeamsList(identityDir.path)
+
+    fun createNativeTeam(name: String, edgeUrlOverride: String? = null, serverSecret: String? = null) {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return
+        scope.launch {
+            authBusy.value = true
+            signInError.value = null
+            try {
+                val idPath = identityDir.path
+                val identity = nativeIdentityLoadOrCreate(idPath, deviceId, deviceName(), "android")
+                val team = nativeTeamCreate(
+                    idPath,
+                    deviceId,
+                    deviceName(),
+                    "android",
+                    trimmed,
+                    edgeUrlOverride?.trim()?.ifEmpty { null },
+                    serverSecret?.trim()?.ifEmpty { null },
+                )
+                credentials.profile = CredentialStore.Profile(identity.displayName, null, team.name)
+                if (!start(Credentials.Native(identity.userId, team.orgId, idPath), edgeOverride = team.edgeUrl)) {
+                    signInError.value = "Couldn't open the new team workspace."
+                }
+            } catch (e: Exception) {
+                signInError.value = e.message ?: "Could not create team"
+            } finally {
+                authBusy.value = false
+            }
+        }
+    }
+
+    fun joinNativeTeam(input: String, displayName: String? = null) {
+        val trimmed = input.trim()
+        if (trimmed.isEmpty()) return
+        scope.launch {
+            authBusy.value = true
+            signInError.value = null
+            try {
+                val idPath = identityDir.path
+                val identity = nativeIdentityLoadOrCreate(idPath, deviceId, deviceName(), "android")
+                val res = nativeTeamRedeemInvite(
+                    idPath,
+                    deviceId,
+                    deviceName(),
+                    "android",
+                    trimmed,
+                    null,
+                    displayName?.trim()?.ifEmpty { null },
+                )
+                if (res.status == "joined") {
+                    credentials.profile = CredentialStore.Profile(displayName?.trim()?.ifEmpty { null } ?: identity.displayName, null, res.name)
+                    if (!start(Credentials.Native(identity.userId, res.orgId, idPath), edgeOverride = res.edgeUrl)) {
+                        signInError.value = "Couldn't open the team workspace."
+                    }
+                } else {
+                    signInError.value = "Join request submitted for ${res.name}. Waiting for admin approval."
+                }
+            } catch (e: Exception) {
+                signInError.value = e.message ?: "Could not join team"
+            } finally {
+                authBusy.value = false
+            }
+        }
+    }
+
+    fun pairWithDevice(input: String) {
+        val trimmed = input.trim()
+        if (trimmed.isEmpty()) return
+        scope.launch {
+            authBusy.value = true
+            signInError.value = null
+            pairingSas.value = null
+            try {
+                val idPath = identityDir.path
+                val pending = nativePairRequest(idPath, deviceId, deviceName(), "android", trimmed, null)
+                pairingSas.value = pending.sas
+                while (true) {
+                    delay(2000)
+                    val res = nativePairComplete(idPath, pending.sessionId)
+                    when (res.status) {
+                        "pending" -> continue
+                        "completed" -> {
+                            pairingSas.value = null
+                            val uid = res.userId
+                            val firstTeam = nativeTeamsList(idPath).firstOrNull()
+                            if (uid != null && firstTeam != null) {
+                                credentials.profile = CredentialStore.Profile(null, null, firstTeam.name)
+                                start(Credentials.Native(uid, firstTeam.orgId, idPath), edgeOverride = firstTeam.edgeUrl)
+                            } else {
+                                toast("Device paired! Join or create a team to start syncing.")
+                            }
+                            return@launch
+                        }
+                        "denied" -> {
+                            pairingSas.value = null
+                            signInError.value = "Pairing was denied on your existing device."
+                            return@launch
+                        }
+                        else -> {
+                            pairingSas.value = null
+                            signInError.value = "Pairing session expired."
+                            return@launch
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                pairingSas.value = null
+                signInError.value = e.message ?: "Device pairing failed"
+            } finally {
+                authBusy.value = false
+            }
+        }
+    }
+
+    fun switchToNativeTeam(team: NativeTeamInfo) {
+        val idPath = identityDir.path
+        val identity = runCatching { nativeIdentityLoadOrCreate(idPath, deviceId, deviceName(), "android") }.getOrNull() ?: return
+        _client.value?.shutdown()
+        _client.value = null
+        credentials.profile = CredentialStore.Profile(identity.displayName, null, team.name)
+        start(Credentials.Native(identity.userId, team.orgId, idPath), edgeOverride = team.edgeUrl)
     }
 
     private fun backfillProfile() {

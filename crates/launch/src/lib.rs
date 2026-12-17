@@ -72,6 +72,7 @@ pub struct LaunchConfig {
     pub ipc_port: u16,
     pub edge_url: String,
     pub workos_client_id: Option<String>,
+    pub auth_mode: Option<String>,
     pub edge_token: Option<String>,
     pub org_id: Option<String>,
     pub idle_exit_secs: Option<u64>,
@@ -92,6 +93,18 @@ pub fn launch(config: &LaunchConfig, app_exe: &Path) -> std::io::Result<Child> {
             "CIELON_WORKOS_CLIENT_ID",
             config.workos_client_id.as_deref().unwrap_or(""),
         );
+    match &config.auth_mode {
+        Some(mode) if !mode.trim().is_empty() => {
+            command
+                .env("CIELON_AUTH_MODE", mode)
+                .env("ZERON_AUTH_MODE", mode);
+        }
+        _ => {
+            command
+                .env_remove("CIELON_AUTH_MODE")
+                .env_remove("ZERON_AUTH_MODE");
+        }
+    }
     match &config.edge_token {
         Some(token) => command.env("CIELON_EDGE_TOKEN", token),
         None => command.env_remove("CIELON_EDGE_TOKEN"),

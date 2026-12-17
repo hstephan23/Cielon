@@ -31,7 +31,47 @@ function M.card(name: string): any
 	return ui.call("account.card", name)
 end
 
-export type Org = { id: string, organization_id: string, name: string, role: string? }
+export type Org = { id: string, organization_id: string, name: string, role: string?, edge_url: string? }
+export type TeamInviteLink = {
+	id: string,
+	orgId: string,
+	codeHint: string,
+	role: string,
+	createdBy: string,
+	createdAt: number,
+	expiresAt: number?,
+	maxUses: number?,
+	useCount: number,
+	requireApproval: boolean,
+	revokedAt: number?,
+	state: string,
+}
+export type CreatedInviteLink = {
+	invite: TeamInviteLink,
+	code: string,
+	inviteUrl: string,
+}
+export type TeamInvitePreview = {
+	edgeUrl: string,
+	isCustomEdge: boolean,
+	code: string,
+	orgId: string,
+	orgName: string,
+	memberCount: number,
+	role: string,
+	requireApproval: boolean,
+	expiresAt: number?,
+}
+export type TeamJoinRequest = {
+	id: string,
+	orgId: string,
+	inviteId: string,
+	userId: string,
+	displayName: string?,
+	role: string,
+	status: string,
+	createdAt: number,
+}
 export type PendingInvitation = {
 	id: string,
 	organization_id: string,
@@ -62,8 +102,136 @@ function M.orgs(): any
 	return ui.call("account.orgs")
 end
 
-function M.create_org(name: string): any
+function M.create_org(name: string, opts: { edge_url: string?, server_secret: string? }?): any
+	if opts and (opts.edge_url or opts.server_secret) then
+		return ui.call("account.create_org", {
+			name = name,
+			edge_url = opts.edge_url,
+			server_secret = opts.server_secret,
+		})
+	end
 	return ui.call("account.create_org", name)
+end
+
+function M.switch_local(): any
+	return ui.call("account.switch_local")
+end
+
+function M.native_identity(): any
+	return ui.call("account.native_identity")
+end
+
+function M.update_local_profile(display_name: string?, title: string?): any
+	return ui.call("account.update_local_profile", {
+		display_name = display_name,
+		title = title,
+	})
+end
+
+function M.preview_team_invite(input: string, edge_url: string?): any
+	return ui.call("account.preview_team_invite", { input = input, edge_url = edge_url })
+end
+
+function M.redeem_team_invite(input: string, edge_url: string?, display_name: string?): any
+	return ui.call("account.redeem_team_invite", {
+		input = input,
+		edge_url = edge_url,
+		display_name = display_name,
+	})
+end
+
+function M.create_invite_link(
+	organization_id: string,
+	opts: { role: string?, max_uses: number?, expires_in_hours: number?, never_expires: boolean?, require_approval: boolean? }?
+): any
+	local payload: { [string]: any } = { organization_id = organization_id }
+	if opts then
+		payload.role = opts.role
+		payload.max_uses = opts.max_uses
+		payload.expires_in_hours = opts.expires_in_hours
+		payload.never_expires = opts.never_expires
+		payload.require_approval = opts.require_approval
+	end
+	return ui.call("account.create_invite_link", payload)
+end
+
+function M.list_invite_links(organization_id: string): any
+	return ui.call("account.list_invite_links", { organization_id = organization_id })
+end
+
+function M.revoke_invite_link(organization_id: string, id: string): any
+	return ui.call("account.revoke_invite_link", { organization_id = organization_id, id = id })
+end
+
+function M.list_join_requests(organization_id: string): any
+	return ui.call("account.list_join_requests", { organization_id = organization_id })
+end
+
+function M.resolve_join_request(organization_id: string, id: string, approve: boolean): any
+	return ui.call("account.resolve_join_request", {
+		organization_id = organization_id,
+		id = id,
+		approve = approve,
+	})
+end
+
+function M.list_native_devices(edge_url: string?): any
+	return ui.call("account.list_native_devices", { edge_url = edge_url })
+end
+
+function M.revoke_native_device(device_id: string, edge_url: string?): any
+	return ui.call("account.revoke_native_device", { device_id = device_id, edge_url = edge_url })
+end
+
+function M.export_recovery_key(): any
+	return ui.call("account.export_recovery_key")
+end
+
+function M.restore_recovery_key(recovery_key: string): any
+	return ui.call("account.restore_recovery_key", { recovery_key = recovery_key })
+end
+
+function M.promote_local_chat(chat_id: string, organization_id: string, fork: boolean?): any
+	return ui.call("account.promote_local_chat", {
+		chat_id = chat_id,
+		organization_id = organization_id,
+		fork = fork == true,
+	})
+end
+
+function M.start_device_pairing(edge_url: string?): any
+	return ui.call("account.start_device_pairing", { edge_url = edge_url })
+end
+
+function M.poll_device_pairing(session_id: string): any
+	return ui.call("account.poll_device_pairing", { session_id = session_id })
+end
+
+function M.approve_device_pairing(session_id: string, grant_full_tier: boolean?): any
+	return ui.call("account.approve_device_pairing", {
+		session_id = session_id,
+		grant_full_tier = grant_full_tier == true,
+	})
+end
+
+function M.deny_device_pairing(session_id: string): any
+	return ui.call("account.deny_device_pairing", { session_id = session_id })
+end
+
+function M.request_device_pairing(input: string, edge_url: string?, device_name: string?): any
+	return ui.call("account.request_device_pairing", {
+		input = input,
+		edge_url = edge_url,
+		device_name = device_name,
+	})
+end
+
+function M.complete_device_pairing(session_id: string): any
+	return ui.call("account.complete_device_pairing", { session_id = session_id })
+end
+
+function M.sync_team_bookmarks(edge_url: string?): any
+	return ui.call("account.sync_team_bookmarks", { edge_url = edge_url })
 end
 
 function M.choose_org(organization_id: string): any

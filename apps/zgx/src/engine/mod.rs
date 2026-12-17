@@ -566,6 +566,64 @@ impl Engine {
         self.commit_org_switch(prepared)
     }
 
+    /// Connect to or spawn the primary Personal (Local) daemon without stopping running
+    /// per-team daemons, retargeting all ZGX subscriptions back to Local.
+    pub async fn switch_local(self: &Rc<Self>) -> Result<(), String> {
+        let config = self.config.as_ref().map_err(|_| "offline".to_string())?.clone();
+        let local_root = descriptor::local_profile_root(&config.data_dir);
+
+        if self.target.borrow().is_none()
+            && self.scope.borrow().as_deref() == Some("local")
+            && self.rpc.borrow().as_ref().is_some_and(|r| !r.is_closed())
+        {
+            return Ok(());
+        }
+
+        let switch_id = self.target_gen.get().wrapping_add(1);
+        self.target_gen.set(switch_id);
+
+        let connect_local = || async {
+            if let Some((rpc, _, _)) = try_connect_profile(&config, &local_root).await {
+                return Some(rpc);
+            }
+            let tok = rpc::read_token(&config.data_dir);
+            rpc::connect(config.port, tok).await.ok()
+        };
+
+        let rpc = if let Some(rpc) = connect_local().await {
+            rpc
+        } else {
+            if !descriptor::profile_held(&local_root)
+                && !descriptor::primary_profile_held(&config.data_dir, config.port)
+            {
+                manager::spawn_local(&config)?;
+            }
+            let deadline = Instant::now() + SWITCH_WAIT;
+            loop {
+                if self.target_gen.get() != switch_id {
+                    return Err("cancelled".into());
+                }
+                if let Some(rpc) = connect_local().await {
+                    break rpc;
+                }
+                if Instant::now() >= deadline {
+                    return Err("timed out".into());
+                }
+                zgx::timer::sleep(Duration::from_millis(100)).await;
+            }
+        };
+
+        if self.target_gen.get() != switch_id {
+            rpc.close();
+            return Err("cancelled".into());
+        }
+
+        *self.target.borrow_mut() = None;
+        *self.observed_org.borrow_mut() = None;
+        self.attach_rpc(rpc);
+        Ok(())
+    }
+
     async fn connect_or_spawn_org(
         &self,
         config: &Config,

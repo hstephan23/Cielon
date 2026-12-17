@@ -1,5 +1,6 @@
 import { createRemoteJWKSet, jwtVerify } from "jose";
 import type { Env } from "./env";
+import { claimsNativeUserIssuer, verifyNativeUserJwt } from "./native-auth";
 import { claimsRunnerIssuer, parseDevRunnerBearer, verifyRunnerJwt } from "./runner-token";
 
 export interface Verified {
@@ -7,7 +8,9 @@ export interface Verified {
   readonly sessionId?: string;
   readonly orgId?: string;
   readonly kind: "user" | "runner";
+  readonly authMethod?: "workos" | "native" | "dev" | "runner";
   readonly deviceId?: string;
+  readonly nativeDeviceId?: string;
   readonly accountDeviceId?: string;
 }
 
@@ -35,6 +38,14 @@ export const verifyToken = async (env: Env, token: string): Promise<Verified | u
     const runner = await verifyRunnerJwt(env.RUNNER_JWT_PUBLIC_KEY, token);
     return runner && { ...runner, kind: "runner" };
   }
+  if (
+    env.USER_JWT_PUBLIC_KEY &&
+    (env.AUTH_MODE === "native" || env.AUTH_MODE === "hybrid" || env.AUTH_MODE === "dev") &&
+    claimsNativeUserIssuer(token)
+  ) {
+    const native = await verifyNativeUserJwt(env.USER_JWT_PUBLIC_KEY, token);
+    return native && { ...native, kind: "user", authMethod: "native" };
+  }
   if (env.AUTH_MODE === "dev") {
     if (token.startsWith("runner:")) {
       const runner = parseDevRunnerBearer(token);
@@ -43,6 +54,12 @@ export const verifyToken = async (env: Env, token: string): Promise<Verified | u
     const at = token.indexOf("@");
     if (at > 0) return { userId: token.slice(0, at), orgId: token.slice(at + 1), kind: "user" };
     return { userId: token, kind: "user" };
+  }
+  if (env.AUTH_MODE === "native") {
+    return undefined;
+  }
+  if (!env.WORKOS_CLIENT_ID && !env.WORKOS_JWKS_URL) {
+    return undefined;
   }
   const issuer =
     env.WORKOS_ISSUER ?? `https://api.workos.com/user_management/${env.WORKOS_CLIENT_ID}`;

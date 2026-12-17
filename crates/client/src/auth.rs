@@ -13,7 +13,7 @@ pub const EARLY_REFRESH_SECS: i64 = 60;
 
 pub const PRODUCTION_EDGE_URL: &str = match option_env!("CIELON_DEFAULT_EDGE_URL") {
     Some(url) if !url.is_empty() => url,
-    _ => "https://local.invalid",
+    _ => "https://edge.cielon.dev",
 };
 pub const WORKOS_CLIENT_ID: &str = match option_env!("CIELON_DEFAULT_WORKOS_CLIENT_ID") {
     Some(id) => id,
@@ -275,6 +275,13 @@ enum Mode {
     Dev {
         bearer: String,
     },
+    Native {
+        edge_url: String,
+        org_id: String,
+        identity_dir: std::path::PathBuf,
+        access_token: Arc<Mutex<Option<String>>>,
+        refresh_gate: Arc<tokio::sync::Mutex<()>>,
+    },
     WorkOs {
         edge_url: String,
         org_id: String,
@@ -305,6 +312,17 @@ impl TokenProvider {
                 } else {
                     format!("{user_id}@{org_id}")
                 },
+            },
+            Credentials::Native {
+                org_id,
+                identity_dir,
+                ..
+            } => Mode::Native {
+                edge_url: edge_url.to_owned(),
+                org_id: org_id.clone(),
+                identity_dir: identity_dir.clone(),
+                access_token: Arc::new(Mutex::new(None)),
+                refresh_gate: Arc::new(tokio::sync::Mutex::new(())),
             },
             Credentials::WorkOs { org_id, tokens, .. } => Mode::WorkOs {
                 edge_url: edge_url.to_owned(),
@@ -340,6 +358,32 @@ impl TokenProvider {
                 "demo mode has no edge credentials".into(),
             )),
             Mode::Dev { .. } => Ok(()),
+            Mode::Native {
+                edge_url,
+                org_id,
+                identity_dir,
+                access_token,
+                refresh_gate,
+            } => {
+                if self.expired.load(Ordering::Acquire) {
+                    return Err(ClientError::Auth("device revoked or session expired".into()));
+                }
+                let task = refresh_native_task(
+                    edge_url.clone(),
+                    org_id.clone(),
+                    identity_dir.clone(),
+                    access_token.clone(),
+                    refresh_gate.clone(),
+                    self.events.clone(),
+                    self.expired.clone(),
+                    self.token_changes.clone(),
+                    true,
+                );
+                match crate::runtime::shared().spawn(task).await {
+                    Ok(result) => result.map(|_| ()),
+                    Err(err) => Err(ClientError::Auth(format!("native token refresh aborted: {err}"))),
+                }
+            }
             Mode::WorkOs {
                 edge_url,
                 org_id,
@@ -373,6 +417,38 @@ impl TokenProvider {
                 "demo mode has no edge credentials".into(),
             )),
             Mode::Dev { bearer } => Ok(bearer.clone()),
+            Mode::Native {
+                edge_url,
+                org_id,
+                identity_dir,
+                access_token,
+                refresh_gate,
+            } => {
+                let now = chrono::Utc::now().timestamp();
+                if let Some(current) = lock(access_token).clone()
+                    && !jwt_expired(&current, now)
+                {
+                    return Ok(current);
+                }
+                if self.expired.load(Ordering::Acquire) {
+                    return Err(ClientError::Auth("device revoked or session expired".into()));
+                }
+                let task = refresh_native_task(
+                    edge_url.clone(),
+                    org_id.clone(),
+                    identity_dir.clone(),
+                    access_token.clone(),
+                    refresh_gate.clone(),
+                    self.events.clone(),
+                    self.expired.clone(),
+                    self.token_changes.clone(),
+                    false,
+                );
+                match crate::runtime::shared().spawn(task).await {
+                    Ok(result) => result,
+                    Err(err) => Err(ClientError::Auth(format!("native token refresh aborted: {err}"))),
+                }
+            }
             Mode::WorkOs {
                 edge_url,
                 org_id,
@@ -401,6 +477,57 @@ impl TokenProvider {
                     Ok(result) => result,
                     Err(err) => Err(ClientError::Auth(format!("token refresh aborted: {err}"))),
                 }
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn refresh_native_task(
+    edge_url: String,
+    org_id: String,
+    identity_dir: std::path::PathBuf,
+    cached: Arc<Mutex<Option<String>>>,
+    gate: Arc<tokio::sync::Mutex<()>>,
+    events: Arc<EventPump>,
+    expired: Arc<AtomicBool>,
+    token_changes: tokio::sync::watch::Sender<u64>,
+    force: bool,
+) -> Result<String> {
+    let _gate = gate.lock_owned().await;
+    if !force
+        && let Some(current) = lock(&cached).clone()
+        && !jwt_expired(&current, chrono::Utc::now().timestamp())
+    {
+        return Ok(current);
+    }
+    if expired.load(Ordering::Acquire) {
+        return Err(ClientError::Auth("device revoked or session expired".into()));
+    }
+    let identity = crate::native::NativeIdentity::load_existing(&identity_dir)?
+        .ok_or_else(|| ClientError::Auth("native identity missing on device".into()))?;
+    let profile = crate::native::load_local_profile(&identity_dir);
+    let org = (!org_id.trim().is_empty()).then_some(org_id.as_str());
+    match crate::native::mint_native_token(&identity, &profile, &edge_url, org).await {
+        Ok(next) => {
+            *lock(&cached) = Some(next.access_token.clone());
+            token_changes.send_modify(|n| *n = n.wrapping_add(1));
+            Ok(next.access_token)
+        }
+        Err(ClientError::Auth(reason)) => {
+            if !expired.swap(true, Ordering::AcqRel) {
+                events.ordered(ClientEvent::AuthExpired {
+                    reason: reason.clone(),
+                });
+            }
+            Err(ClientError::Auth(reason))
+        }
+        Err(err) => {
+            if let Some(stale) = lock(&cached).clone() {
+                tracing::warn!(error = %err, "native token refresh failed; using stale token");
+                Ok(stale)
+            } else {
+                Err(err)
             }
         }
     }
@@ -597,5 +724,76 @@ mod tests {
         assert!(jwt_expired(jwt, 1000 - EARLY_REFRESH_SECS + 1));
         assert!(!jwt_expired(jwt, 900));
         assert!(!jwt_expired("not-a-jwt", i64::MAX));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn native_token_provider_mints_and_caches_ed25519_jwt() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let edge = format!("http://{}", listener.local_addr().unwrap());
+        let token_hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let hits_bg = token_hits.clone();
+        let jwt = format!(
+            "eyJhbGciOiJFUzI1NiJ9.{}.c2ln",
+            base64::Engine::encode(
+                &base64::engine::general_purpose::URL_SAFE_NO_PAD,
+                serde_json::json!({ "exp": chrono::Utc::now().timestamp() + 900 }).to_string(),
+            )
+        );
+        let jwt_bg = jwt.clone();
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    return;
+                };
+                let hits = hits_bg.clone();
+                let jwt = jwt_bg.clone();
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 8192];
+                    let n = socket.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let body = if req.contains("POST /auth/native/challenge") {
+                        r#"{"nonce":"n_mobile_1","expiresAt":9999999999999}"#.to_string()
+                    } else if req.contains("POST /auth/native/token") {
+                        hits.fetch_add(1, Ordering::SeqCst);
+                        serde_json::json!({
+                            "accessToken": jwt,
+                            "expiresAt": chrono::Utc::now().timestamp_millis() + 900_000,
+                            "orgId": "org_mob",
+                        })
+                        .to_string()
+                    } else {
+                        r#"{"error":"not_found"}"#.to_string()
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = socket.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let id = crate::native::NativeIdentity::load_or_create(
+            dir.path(),
+            "ios-test-1",
+            "Test iPhone",
+            "ios",
+        )
+        .unwrap();
+        let events = EventPump::new(Arc::new(crate::events::NullListener));
+        let creds = crate::config::Credentials::Native {
+            user_id: id.user_id().to_owned(),
+            org_id: "org_mob".into(),
+            identity_dir: dir.path().to_path_buf(),
+        };
+        let provider = TokenProvider::new(&creds, &edge, events);
+        let tok1 = provider.bearer().await.unwrap();
+        let tok2 = provider.bearer().await.unwrap();
+        assert_eq!(tok1, jwt);
+        assert_eq!(tok2, jwt);
+        assert_eq!(token_hits.load(Ordering::SeqCst), 1, "cached until near expiry");
+        server.abort();
     }
 }

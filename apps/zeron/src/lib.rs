@@ -7,11 +7,12 @@ pub mod engine_commands;
 pub mod ipc_cli;
 pub mod mcp_cli;
 pub mod plugin_cli;
+pub mod team_cli;
 
 pub use engine_commands::run_engine_command;
 pub use zeron_cli::{
-    DEFAULT_EDGE_URL, DEFAULT_WORKOS_CLIENT_ID, edge_url_from_env, init_logging,
-    long_running_setup, open_log_file, paths, workos_client_id_from_env,
+    DEFAULT_EDGE_URL, DEFAULT_WORKOS_CLIENT_ID, auth_mode_from_env, edge_url_from_env,
+    init_logging, long_running_setup, open_log_file, paths, workos_client_id_from_env,
 };
 
 #[cfg(target_os = "macos")]
@@ -33,6 +34,9 @@ pub fn engine_config_from_env() -> zeron_engine::EngineConfig {
     let idle_exit_secs = std::env::var("ZERON_IDLE_EXIT_SECS")
         .ok()
         .and_then(|s| s.trim().parse::<u64>().ok());
+    let auth_mode = auth_mode_from_env(&edge_token)
+        .as_deref()
+        .and_then(zeron_engine::AuthMode::parse);
     zeron_engine::EngineConfig {
         data_dir: paths::data_dir(),
         edge_url: edge_url_from_env(),
@@ -40,6 +44,7 @@ pub fn engine_config_from_env() -> zeron_engine::EngineConfig {
         default_harness: harness_from_env(),
         org_id: if cfg!(feature = "community") { None } else { org_id },
         workos_client_id: workos_client_id_from_env(&edge_token),
+        auth_mode,
         edge_token,
         idle_exit_secs,
     }

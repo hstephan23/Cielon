@@ -1206,6 +1206,7 @@ impl Client {
             _ => Backend::Live(Box::new({
                 crate::crash::install_panic_hook(&inner.config.data_dir, &inner.config.device_id);
                 let initial_bearer = match &credentials {
+                    Credentials::Native { .. } => None,
                     Credentials::WorkOs { tokens, .. } => Some(tokens.access_token.clone()),
                     Credentials::Dev { user_id, org_id } => Some(if org_id.is_empty() {
                         user_id.clone()

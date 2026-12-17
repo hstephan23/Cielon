@@ -1,6 +1,6 @@
 use zeron_cli::EngineCommand;
 
-use crate::{auth_cli, engine_config_from_env, ipc_cli, mcp_cli, plugin_cli};
+use crate::{auth_cli, engine_config_from_env, ipc_cli, mcp_cli, plugin_cli, team_cli};
 
 pub fn run_engine_command(command: EngineCommand) -> anyhow::Result<()> {
     match command {
@@ -24,6 +24,18 @@ pub fn run_engine_command(command: EngineCommand) -> anyhow::Result<()> {
         EngineCommand::Logout => {
             let runtime = tokio::runtime::Runtime::new()?;
             runtime.block_on(auth_cli::logout(engine_config_from_env()))
+        }
+        EngineCommand::Team(command) => {
+            let runtime = tokio::runtime::Runtime::new()?;
+            runtime.block_on(team_cli::run_team(command, engine_config_from_env()))
+        }
+        EngineCommand::Identity(command) => {
+            let runtime = tokio::runtime::Runtime::new()?;
+            runtime.block_on(team_cli::run_identity(command, engine_config_from_env()))
+        }
+        EngineCommand::Pair(command) => {
+            let runtime = tokio::runtime::Runtime::new()?;
+            runtime.block_on(team_cli::run_pair(command, engine_config_from_env()))
         }
         EngineCommand::Status => {
             let runtime = tokio::runtime::Runtime::new()?;

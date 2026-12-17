@@ -5267,6 +5267,29 @@ impl AuthRpc {
                 | methods::LIST_ORGS
                 | methods::CREATE_ORG
                 | methods::SELECT_ORG
+                | methods::NATIVE_IDENTITY
+                | methods::UPDATE_LOCAL_PROFILE
+                | methods::CREATE_NATIVE_TEAM
+                | methods::REMOVE_LOCAL_TEAM
+                | methods::SET_ACTIVE_WORKSPACE
+                | methods::PREVIEW_TEAM_INVITE
+                | methods::REDEEM_TEAM_INVITE
+                | methods::CREATE_INVITE_LINK
+                | methods::LIST_INVITE_LINKS
+                | methods::REVOKE_INVITE_LINK
+                | methods::LIST_JOIN_REQUESTS
+                | methods::RESOLVE_JOIN_REQUEST
+                | methods::LIST_NATIVE_DEVICES
+                | methods::REVOKE_NATIVE_DEVICE
+                | methods::EXPORT_RECOVERY_KEY
+                | methods::RESTORE_RECOVERY_KEY
+                | methods::START_DEVICE_PAIRING
+                | methods::POLL_DEVICE_PAIRING
+                | methods::APPROVE_DEVICE_PAIRING
+                | methods::DENY_DEVICE_PAIRING
+                | methods::REQUEST_DEVICE_PAIRING
+                | methods::COMPLETE_DEVICE_PAIRING
+                | methods::SYNC_TEAM_BOOKMARKS
         )
     }
 }
@@ -5395,6 +5418,478 @@ impl RpcService for AuthRpc {
                     .await
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&serde_json::json!({ "ok": true }))
+            }
+            methods::NATIVE_IDENTITY => {
+                if !zeron_rpc::caller().is_local() {
+                    return Err(RpcError::PermissionDenied("local caller required".into()));
+                }
+                let snapshot = self
+                    .auth
+                    .native_identity_snapshot()
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&snapshot)
+            }
+            methods::UPDATE_LOCAL_PROFILE => {
+                if !zeron_rpc::caller().is_local() {
+                    return Err(RpcError::PermissionDenied("local caller required".into()));
+                }
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct P {
+                    #[serde(default)]
+                    display_name: Option<String>,
+                    #[serde(default)]
+                    title: Option<String>,
+                }
+                let p: P = parse_params(params)?;
+                let profile = self
+                    .auth
+                    .update_local_profile(p.display_name, p.title)
+                    .await
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&profile)
+            }
+            methods::CREATE_NATIVE_TEAM => {
+                if !zeron_rpc::caller().is_local() {
+                    return Err(RpcError::PermissionDenied("local caller required".into()));
+                }
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct P {
+                    name: String,
+                    #[serde(default)]
+                    edge_url: Option<String>,
+                    #[serde(default)]
+                    server_secret: Option<String>,
+                }
+                let p: P = parse_params(params)?;
+                let team = self
+                    .auth
+                    .create_native_team(
+                        &p.name,
+                        p.edge_url.as_deref(),
+                        p.server_secret.as_deref(),
+                    )
+                    .await
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                let reg = self.auth.team_registry();
+                RpcReply::value(&serde_json::json!({
+                    "team": team,
+                    "teams": reg.teams,
+                    "activeWorkspace": reg.active_workspace,
+                }))
+            }
+            methods::REMOVE_LOCAL_TEAM => {
+                if !zeron_rpc::caller().is_local() {
+                    return Err(RpcError::PermissionDenied("local caller required".into()));
+                }
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct P {
+                    org_id: String,
+                }
+                let p: P = parse_params(params)?;
+                let reg = self
+                    .auth
+                    .remove_local_team(&p.org_id)
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&reg)
+            }
+            methods::SET_ACTIVE_WORKSPACE => {
+                if !zeron_rpc::caller().is_local() {
+                    return Err(RpcError::PermissionDenied("local caller required".into()));
+                }
+                let workspace: crate::identity::ActiveWorkspace = parse_params(params)?;
+                let reg = self
+                    .auth
+                    .set_active_workspace(workspace)
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&reg)
+            }
+            methods::PREVIEW_TEAM_INVITE => {
+                if !zeron_rpc::caller().is_local() {
+                    return Err(RpcError::PermissionDenied("local caller required".into()));
+                }
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct P {
+                    input: String,
+                    #[serde(default)]
+                    edge_url: Option<String>,
+                }
+                let p: P = parse_params(params)?;
+                let preview = self
+                    .auth
+                    .preview_team_invite(&p.input, p.edge_url.as_deref())
+                    .await
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&preview)
+            }
+            methods::REDEEM_TEAM_INVITE => {
+                if !zeron_rpc::caller().is_local() {
+                    return Err(RpcError::PermissionDenied("local caller required".into()));
+                }
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct P {
+                    input: String,
+                    #[serde(default)]
+                    edge_url: Option<String>,
+                    #[serde(default)]
+                    display_name: Option<String>,
+                }
+                let p: P = parse_params(params)?;
+                let result = self
+                    .auth
+                    .redeem_team_invite(&p.input, p.edge_url.as_deref(), p.display_name.as_deref())
+                    .await
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&result)
+            }
+            methods::CREATE_INVITE_LINK => {
+                if !zeron_rpc::caller().is_local() {
+                    return Err(RpcError::PermissionDenied("local caller required".into()));
+                }
+                let org_id = params
+                    .get("orgId")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| RpcError::BadParams("missing orgId".into()))?
+                    .to_string();
+                let edge_url = params
+                    .get("edgeUrl")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_owned);
+                let role = params
+                    .get("role")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_owned);
+                let expires_in_hours = match params.get("expiresInHours") {
+                    None => None,
+                    Some(serde_json::Value::Null) => Some(None),
+                    Some(v) => Some(Some(
+                        v.as_f64()
+                            .ok_or_else(|| RpcError::BadParams("expiresInHours must be a number or null".into()))?,
+                    )),
+                };
+                let max_uses = match params.get("maxUses") {
+                    None => None,
+                    Some(serde_json::Value::Null) => Some(None),
+                    Some(v) => Some(Some(
+                        v.as_u64()
+                            .and_then(|n| u32::try_from(n).ok())
+                            .ok_or_else(|| RpcError::BadParams("maxUses must be a positive integer or null".into()))?,
+                    )),
+                };
+                let require_approval = params
+                    .get("requireApproval")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let created = self
+                    .auth
+                    .create_invite_link(
+                        &org_id,
+                        edge_url.as_deref(),
+                        crate::native_client::CreateInviteLinkParams {
+                            role,
+                            expires_in_hours,
+                            max_uses,
+                            require_approval,
+                        },
+                    )
+                    .await
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&created)
+            }
+            methods::LIST_INVITE_LINKS => {
+                if !zeron_rpc::caller().is_local() {
+                    return Err(RpcError::PermissionDenied("local caller required".into()));
+                }
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct P {
+                    org_id: String,
+                    #[serde(default)]
+                    edge_url: Option<String>,
+                }
+                let p: P = parse_params(params)?;
+                let invites = self
+                    .auth
+                    .list_invite_links(&p.org_id, p.edge_url.as_deref())
+                    .await
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&serde_json::json!({ "invites": invites }))
+            }
+            methods::REVOKE_INVITE_LINK => {
+                if !zeron_rpc::caller().is_local() {
+                    return Err(RpcError::PermissionDenied("local caller required".into()));
+                }
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct P {
+                    org_id: String,
+                    invite_id: String,
+                    #[serde(default)]
+                    edge_url: Option<String>,
+                }
+                let p: P = parse_params(params)?;
+                self.auth
+                    .revoke_invite_link(&p.org_id, &p.invite_id, p.edge_url.as_deref())
+                    .await
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&serde_json::json!({ "ok": true }))
+            }
+            methods::LIST_JOIN_REQUESTS => {
+                if !zeron_rpc::caller().is_local() {
+                    return Err(RpcError::PermissionDenied("local caller required".into()));
+                }
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct P {
+                    org_id: String,
+                    #[serde(default)]
+                    edge_url: Option<String>,
+                }
+                let p: P = parse_params(params)?;
+                let requests = self
+                    .auth
+                    .list_join_requests(&p.org_id, p.edge_url.as_deref())
+                    .await
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&serde_json::json!({ "requests": requests }))
+            }
+            methods::RESOLVE_JOIN_REQUEST => {
+                if !zeron_rpc::caller().is_local() {
+                    return Err(RpcError::PermissionDenied("local caller required".into()));
+                }
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct P {
+                    org_id: String,
+                    request_id: String,
+                    approve: bool,
+                    #[serde(default)]
+                    edge_url: Option<String>,
+                }
+                let p: P = parse_params(params)?;
+                let result = self
+                    .auth
+                    .resolve_join_request(
+                        &p.org_id,
+                        &p.request_id,
+                        p.approve,
+                        p.edge_url.as_deref(),
+                    )
+                    .await
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&result)
+            }
+            methods::LIST_NATIVE_DEVICES => {
+                if !zeron_rpc::caller().is_local() {
+                    return Err(RpcError::PermissionDenied("local caller required".into()));
+                }
+                #[derive(Deserialize, Default)]
+                #[serde(rename_all = "camelCase")]
+                struct P {
+                    #[serde(default)]
+                    edge_url: Option<String>,
+                }
+                let p: P = if params.is_null() {
+                    P::default()
+                } else {
+                    parse_params(params)?
+                };
+                let devices = self
+                    .auth
+                    .list_native_devices(p.edge_url.as_deref())
+                    .await
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&devices)
+            }
+            methods::REVOKE_NATIVE_DEVICE => {
+                if !zeron_rpc::caller().is_local() {
+                    return Err(RpcError::PermissionDenied("local caller required".into()));
+                }
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct P {
+                    device_id: String,
+                    #[serde(default)]
+                    edge_url: Option<String>,
+                }
+                let p: P = parse_params(params)?;
+                let status = self
+                    .auth
+                    .revoke_native_device(&p.device_id, p.edge_url.as_deref())
+                    .await
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&serde_json::json!({
+                    "ok": true,
+                    "status": status,
+                    "deviceId": p.device_id,
+                }))
+            }
+            methods::EXPORT_RECOVERY_KEY => {
+                if !zeron_rpc::caller().is_local() {
+                    return Err(RpcError::PermissionDenied("local caller required".into()));
+                }
+                let recovery_key = self
+                    .auth
+                    .export_recovery_key()
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&serde_json::json!({ "recoveryKey": recovery_key }))
+            }
+            methods::RESTORE_RECOVERY_KEY => {
+                if !zeron_rpc::caller().is_local() {
+                    return Err(RpcError::PermissionDenied("local caller required".into()));
+                }
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct P {
+                    recovery_key: String,
+                }
+                let p: P = parse_params(params)?;
+                let snapshot = self
+                    .auth
+                    .restore_recovery_key(&p.recovery_key)
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&snapshot)
+            }
+            methods::START_DEVICE_PAIRING => {
+                if !zeron_rpc::caller().is_local() {
+                    return Err(RpcError::PermissionDenied("local caller required".into()));
+                }
+                #[derive(Deserialize, Default)]
+                #[serde(rename_all = "camelCase")]
+                struct P {
+                    #[serde(default)]
+                    edge_url: Option<String>,
+                }
+                let p: P = if params.is_null() {
+                    P::default()
+                } else {
+                    parse_params(params)?
+                };
+                let started = self
+                    .auth
+                    .start_device_pairing(p.edge_url.as_deref())
+                    .await
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&started)
+            }
+            methods::POLL_DEVICE_PAIRING => {
+                if !zeron_rpc::caller().is_local() {
+                    return Err(RpcError::PermissionDenied("local caller required".into()));
+                }
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct P {
+                    session_id: String,
+                }
+                let p: P = parse_params(params)?;
+                let status = self
+                    .auth
+                    .poll_device_pairing(&p.session_id)
+                    .await
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&status)
+            }
+            methods::APPROVE_DEVICE_PAIRING => {
+                if !zeron_rpc::caller().is_local() {
+                    return Err(RpcError::PermissionDenied("local caller required".into()));
+                }
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct P {
+                    session_id: String,
+                    #[serde(default)]
+                    grant_full_tier: bool,
+                }
+                let p: P = parse_params(params)?;
+                self.auth
+                    .approve_device_pairing(&p.session_id, p.grant_full_tier)
+                    .await
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&serde_json::json!({ "ok": true }))
+            }
+            methods::DENY_DEVICE_PAIRING => {
+                if !zeron_rpc::caller().is_local() {
+                    return Err(RpcError::PermissionDenied("local caller required".into()));
+                }
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct P {
+                    session_id: String,
+                }
+                let p: P = parse_params(params)?;
+                self.auth
+                    .deny_device_pairing(&p.session_id)
+                    .await
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&serde_json::json!({ "ok": true }))
+            }
+            methods::REQUEST_DEVICE_PAIRING => {
+                if !zeron_rpc::caller().is_local() {
+                    return Err(RpcError::PermissionDenied("local caller required".into()));
+                }
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct P {
+                    input: String,
+                    #[serde(default)]
+                    edge_url: Option<String>,
+                    #[serde(default)]
+                    device_name: Option<String>,
+                }
+                let p: P = parse_params(params)?;
+                let pending = self
+                    .auth
+                    .request_device_pairing(
+                        &p.input,
+                        p.edge_url.as_deref(),
+                        p.device_name.as_deref(),
+                    )
+                    .await
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&pending)
+            }
+            methods::COMPLETE_DEVICE_PAIRING => {
+                if !zeron_rpc::caller().is_local() {
+                    return Err(RpcError::PermissionDenied("local caller required".into()));
+                }
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct P {
+                    session_id: String,
+                }
+                let p: P = parse_params(params)?;
+                let result = self
+                    .auth
+                    .complete_device_pairing(&p.session_id)
+                    .await
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&result)
+            }
+            methods::SYNC_TEAM_BOOKMARKS => {
+                if !zeron_rpc::caller().is_local() {
+                    return Err(RpcError::PermissionDenied("local caller required".into()));
+                }
+                #[derive(Deserialize, Default)]
+                #[serde(rename_all = "camelCase")]
+                struct P {
+                    #[serde(default)]
+                    edge_url: Option<String>,
+                }
+                let p: P = if params.is_null() {
+                    P::default()
+                } else {
+                    parse_params(params)?
+                };
+                let result = self
+                    .auth
+                    .sync_team_bookmarks(p.edge_url.as_deref())
+                    .await
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&result)
             }
             _ => Err(RpcError::UnknownMethod(method.to_string())),
         }
@@ -6744,6 +7239,28 @@ impl RpcService for EngineRpc {
                     .map_err(|e| RpcError::Failed(e.to_string()))?
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&status)
+            }
+            methods::PROMOTE_LOCAL_CHAT => {
+                if !zeron_rpc::caller().is_local() {
+                    return Err(RpcError::PermissionDenied("local caller required".into()));
+                }
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct P {
+                    chat_id: String,
+                    #[serde(default)]
+                    fork: bool,
+                }
+                let p: P = parse_params(params)?;
+                let importer = self.local_importer()?.clone();
+                let promoted = tokio::task::spawn_blocking(move || {
+                    importer.import_single_chat(&p.chat_id, p.fork)
+                })
+                .await
+                .map_err(|e| RpcError::Failed(e.to_string()))?
+                .map_err(|e| RpcError::Failed(e.to_string()))?;
+                let _ = self.doc_host.enqueue_wakeup(&promoted.chat_id);
+                RpcReply::value(&promoted)
             }
             methods::IMPORT_LOCAL_WORKSPACE => {
                 let importer = self.local_importer()?.clone();

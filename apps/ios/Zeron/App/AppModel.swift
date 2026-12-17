@@ -191,10 +191,16 @@ final class AppModel {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("core", isDirectory: true)
     }
 
+    static var identityDir: URL {
+        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("identity", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
     private static func claimCoreDir(for credentials: Credentials) {
         let owner: String
         switch credentials {
-        case let .workOs(userId, orgId, _), let .dev(userId, orgId): owner = "\(userId)/\(orgId)"
+        case let .native(userId, orgId, _), let .workOs(userId, orgId, _), let .dev(userId, orgId): owner = "\(userId)/\(orgId)"
         case .demo: return
         }
         let marker = coreDir.appendingPathComponent(".owner")
@@ -206,7 +212,7 @@ final class AppModel {
     }
 
     @discardableResult
-    private func start(_ credentials: Credentials) -> Bool {
+    private func start(_ credentials: Credentials, edgeOverride: String? = nil) -> Bool {
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         let dir = credentials.isDemo ? support.appendingPathComponent("demo", isDirectory: true) : Self.coreDir
         if !credentials.isDemo { Self.claimCoreDir(for: credentials) }
@@ -214,8 +220,14 @@ final class AppModel {
             try? FileManager.default.removeItem(at: dir)
         }
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        var resolvedEdge = edgeOverride ?? Self.edgeURL
+        if edgeOverride == nil, case let .native(_, orgId, idDir) = credentials {
+            if let team = nativeTeamsList(identityDir: idDir).first(where: { $0.orgId == orgId }), !team.edgeUrl.isEmpty {
+                resolvedEdge = team.edgeUrl
+            }
+        }
         let config = CoreConfig(
-            edgeUrl: Self.edgeURL,
+            edgeUrl: resolvedEdge,
             dataDir: dir.path,
             deviceId: Self.deviceId,
             deviceName: UIDevice.current.name,
@@ -225,7 +237,10 @@ final class AppModel {
         )
         do {
             client = try CoreClient(config: config, credentials: credentials, listener: bridge)
-            if case .workOs = credentials { Credentials.store(credentials) }
+            switch credentials {
+            case .workOs, .native: Credentials.store(credentials)
+            default: break
+            }
             refreshWorkspace()
             client?.preloadSessions()
             backfillProfile()
@@ -273,6 +288,111 @@ final class AppModel {
         let started = await MainActor.run { start(.workOs(userId: exchange.user.id, orgId: org.organizationId, tokens: tokens)) }
         guard started else { throw CoreError.Auth(message: "Couldn't open your workspace. Try signing in again.") }
         await MainActor.run { onSignedIn?() }
+    }
+
+    func nativeIdentity() throws -> NativeIdentityInfo {
+        try nativeIdentityLoadOrCreate(
+            identityDir: Self.identityDir.path,
+            deviceId: Self.deviceId,
+            deviceName: UIDevice.current.name,
+            platform: "ios"
+        )
+    }
+
+    func nativeTeams() -> [NativeTeamInfo] {
+        nativeTeamsList(identityDir: Self.identityDir.path)
+    }
+
+    func createNativeTeam(name: String, edgeUrl: String? = nil, serverSecret: String? = nil) async throws -> NativeTeamInfo {
+        let idPath = Self.identityDir.path
+        let devId = Self.deviceId
+        let devName = await MainActor.run { UIDevice.current.name }
+        let identity = try nativeIdentityLoadOrCreate(identityDir: idPath, deviceId: devId, deviceName: devName, platform: "ios")
+        let team = try await nativeTeamCreate(
+            identityDir: idPath,
+            deviceId: devId,
+            deviceName: devName,
+            platform: "ios",
+            name: name,
+            edgeUrl: edgeUrl?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty,
+            serverSecret: serverSecret?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
+        )
+        AccountProfile(name: identity.displayName, email: nil, orgName: team.name).save()
+        let started = await MainActor.run {
+            start(.native(userId: identity.userId, orgId: team.orgId, identityDir: idPath), edgeOverride: team.edgeUrl)
+        }
+        guard started else { throw CoreError.Auth(message: "Couldn't open the new team workspace.") }
+        await MainActor.run { onSignedIn?() }
+        return team
+    }
+
+    func joinNativeTeam(input: String, edgeUrl: String? = nil, displayName: String? = nil) async throws -> NativeRedeemInfo {
+        let idPath = Self.identityDir.path
+        let devId = Self.deviceId
+        let devName = await MainActor.run { UIDevice.current.name }
+        let identity = try nativeIdentityLoadOrCreate(identityDir: idPath, deviceId: devId, deviceName: devName, platform: "ios")
+        let result = try await nativeTeamRedeemInvite(
+            identityDir: idPath,
+            deviceId: devId,
+            deviceName: devName,
+            platform: "ios",
+            input: input,
+            edgeUrl: edgeUrl?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty,
+            displayName: displayName?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
+        )
+        if result.status == "joined" {
+            AccountProfile(name: displayName?.nonEmpty ?? identity.displayName, email: nil, orgName: result.name).save()
+            let started = await MainActor.run {
+                start(.native(userId: identity.userId, orgId: result.orgId, identityDir: idPath), edgeOverride: result.edgeUrl)
+            }
+            guard started else { throw CoreError.Auth(message: "Couldn't open the team workspace.") }
+            await MainActor.run { onSignedIn?() }
+        }
+        return result
+    }
+
+    func pairWithDevice(input: String, edgeUrl: String? = nil, onSas: @MainActor @escaping (String) -> Void) async throws -> NativePairResultInfo {
+        let idPath = Self.identityDir.path
+        let devId = Self.deviceId
+        let devName = await MainActor.run { UIDevice.current.name }
+        let pending = try await nativePairRequest(
+            identityDir: idPath,
+            deviceId: devId,
+            deviceName: devName,
+            platform: "ios",
+            input: input,
+            edgeUrl: edgeUrl?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
+        )
+        await onSas(pending.sas)
+        while true {
+            try await Task.sleep(nanoseconds: 2_000_000_000)
+            let res = try await nativePairComplete(identityDir: idPath, sessionId: pending.sessionId)
+            if res.status == "pending" { continue }
+            if res.status == "completed", let uid = res.userId {
+                let teams = nativeTeamsList(identityDir: idPath)
+                if let first = teams.first {
+                    AccountProfile(name: nil, email: nil, orgName: first.name).save()
+                    let started = await MainActor.run {
+                        start(.native(userId: uid, orgId: first.orgId, identityDir: idPath), edgeOverride: first.edgeUrl)
+                    }
+                    if started { await MainActor.run { onSignedIn?() } }
+                }
+                return res
+            }
+            throw CoreError.Auth(message: res.status == "denied" ? "Pairing was denied on your existing device." : "Pairing session expired.")
+        }
+    }
+
+    @MainActor @discardableResult
+    func switchToNativeTeam(_ team: NativeTeamInfo) -> Bool {
+        let idPath = Self.identityDir.path
+        guard let identity = try? nativeIdentity() else { return false }
+        client?.shutdown()
+        client = nil
+        AccountProfile(name: identity.displayName, email: nil, orgName: team.name).save()
+        let ok = start(.native(userId: identity.userId, orgId: team.orgId, identityDir: idPath), edgeOverride: team.edgeUrl)
+        if ok { onSignedIn?() }
+        return ok
     }
 
     @MainActor func signOut() {
@@ -1011,6 +1131,9 @@ extension Credentials {
               let dict = try? JSONSerialization.jsonObject(with: data) as? [String: String]
         else { return nil }
         switch dict["kind"] {
+        case "native":
+            guard let u = dict["userId"], let o = dict["orgId"], let dir = dict["identityDir"] else { return nil }
+            return .native(userId: u, orgId: o, identityDir: dir)
         case "workos":
             guard let u = dict["userId"], let o = dict["orgId"], let a = dict["access"], let r = dict["refresh"] else { return nil }
             return .workOs(userId: u, orgId: o, tokens: AuthTokens(accessToken: a, refreshToken: r))
@@ -1025,6 +1148,8 @@ extension Credentials {
     static func store(_ c: Credentials) {
         var dict: [String: String] = [:]
         switch c {
+        case let .native(userId, orgId, identityDir):
+            dict = ["kind": "native", "userId": userId, "orgId": orgId, "identityDir": identityDir]
         case let .workOs(userId, orgId, tokens):
             dict = ["kind": "workos", "userId": userId, "orgId": orgId, "access": tokens.accessToken, "refresh": tokens.refreshToken]
         case let .dev(userId, orgId):

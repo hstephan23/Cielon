@@ -1,7 +1,8 @@
 import { DurableObject } from "cloudflare:workers";
 import { CARD_SCENES, HOLOS, cardFirstName, deriveCard, type CardFace, type Holo } from "./card";
 import { forgetCard } from "./card-cache";
-import { pluginKeyFingerprint } from "./cloud/crypto";
+import { b64urlEncode, pluginKeyFingerprint } from "./cloud/crypto";
+import type { NativeChallengePurpose, NativeDeviceTier } from "./native-auth";
 import { EARNED_BADGES, V3_BETA, earnsV3Beta, isEarnedBadge } from "./earned-badges";
 import type { Env } from "./env";
 import { CloudflareInternalDurableObjectError, TransientDurableObjectError } from "./errors";
@@ -33,6 +34,9 @@ export const ORG_LOCK_MS = 30_000;
 
 const USERNAME_ATTEMPTS_PER_MINUTE = 60;
 const MAX_TRACKED_ATTEMPTS = 10_000;
+const MAX_LIVE_CHALLENGES = 10_000;
+const MAX_ACTIVE_TEAM_INVITES = 50;
+const TEAM_INVITE_RETENTION_MS = 30 * 86_400_000;
 
 export interface WorkOsUser {
   readonly id: string;
@@ -211,6 +215,162 @@ export interface AccountDeletion {
   readonly error: string | null;
 }
 
+export interface NativeChallenge {
+  readonly nonce: string;
+  readonly expiresAt: number;
+}
+
+export interface NativeDeviceRecord {
+  readonly deviceId: string;
+  readonly devicePubKey: string;
+  readonly deviceName: string | null;
+  readonly platform: string | null;
+  readonly tier: NativeDeviceTier;
+  readonly issuedAt: number;
+  readonly firstSeenAt: number;
+  readonly lastSeenAt: number;
+  readonly revokedAt: number | null;
+}
+
+export interface NativeUserProfile {
+  readonly id: string;
+  readonly email: string | null;
+  readonly firstName: string | null;
+  readonly lastName: string | null;
+  readonly profilePictureUrl: string | null;
+  readonly title: string | null;
+  readonly photoKey: string | null;
+  readonly username: string | null;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export type NativeIdentityUpsertResult =
+  | { readonly ok: true; readonly profile: NativeUserProfile }
+  | { readonly ok: false; readonly error: "deleted_user" | "key_conflict" | "device_revoked" };
+
+export interface NativeOrgMembershipRow {
+  readonly id: string;
+  readonly organizationId: string;
+  readonly name: string;
+  readonly role: string | null;
+}
+
+export interface NativeOrgMember {
+  readonly membershipId: string;
+  readonly userId: string;
+  readonly role: string | null;
+  readonly status: string;
+  readonly createdAt: string;
+  readonly email: string | null;
+  readonly firstName: string | null;
+  readonly lastName: string | null;
+  readonly profilePictureUrl: string | null;
+  readonly title: string | null;
+  readonly photoKey: string | null;
+  readonly username: string | null;
+}
+
+export interface NativeMembershipRef {
+  readonly membershipId: string;
+  readonly organizationId: string;
+  readonly userId: string;
+  readonly role: string | null;
+  readonly status: string;
+  readonly createdAt: string;
+}
+
+export interface TeamInviteRecord {
+  readonly id: string;
+  readonly orgId: string;
+  readonly codeHint: string;
+  readonly role: "admin" | "member";
+  readonly createdBy: string;
+  readonly createdAt: number;
+  readonly expiresAt: number | null;
+  readonly maxUses: number | null;
+  readonly useCount: number;
+  readonly requireApproval: boolean;
+  readonly revokedAt: number | null;
+  readonly state: "active" | "expired" | "exhausted" | "revoked";
+}
+
+export type TeamInviteCreateResult =
+  | { readonly ok: true; readonly invite: TeamInviteRecord }
+  | { readonly ok: false; readonly error: "org_not_found" | "too_many_invites" };
+
+export type TeamInvitePreviewResult =
+  | {
+      readonly ok: true;
+      readonly orgId: string;
+      readonly orgName: string;
+      readonly memberCount: number;
+      readonly role: "admin" | "member";
+      readonly requireApproval: boolean;
+      readonly expiresAt: number | null;
+    }
+  | { readonly ok: false; readonly error: "not_found" | "revoked" | "expired" | "exhausted" | "org_deleted" };
+
+export type TeamInviteRedeemResult =
+  | {
+      readonly status: "joined" | "already_member";
+      readonly organizationId: string;
+      readonly name: string;
+      readonly role: string;
+      readonly membershipId?: string;
+    }
+  | {
+      readonly status: "pending";
+      readonly requestId: string;
+      readonly organizationId: string;
+      readonly name: string;
+      readonly role: "admin" | "member";
+    }
+  | {
+      readonly status: "error";
+      readonly error: "not_found" | "revoked" | "expired" | "exhausted" | "org_deleted" | "deleted_user";
+    };
+
+export interface TeamJoinRequestRecord {
+  readonly id: string;
+  readonly orgId: string;
+  readonly inviteId: string;
+  readonly userId: string;
+  readonly displayName: string | null;
+  readonly role: "admin" | "member";
+  readonly status: "pending" | "approved" | "denied";
+  readonly createdAt: number;
+  readonly resolvedBy: string | null;
+  readonly resolvedAt: number | null;
+}
+
+export type ResolveJoinRequestResult =
+  | { readonly ok: true; readonly status: "approved" | "denied"; readonly userId: string; readonly role: "admin" | "member" }
+  | { readonly ok: false; readonly error: "not_found" | "not_pending" | "org_deleted" | "deleted_user" | "exhausted" };
+
+export interface NativePairingSessionRecord {
+  readonly sessionId: string;
+  readonly shortCode: string;
+  readonly initiatorUserId: string;
+  readonly initiatorDeviceId: string;
+  readonly initiatorEphemeralPub: string;
+  readonly requesterDeviceId: string | null;
+  readonly requesterPubKey: string | null;
+  readonly requesterEphemeralPub: string | null;
+  readonly requesterName: string | null;
+  readonly requesterPlatform: string | null;
+  readonly status: "open" | "requested" | "approved" | "denied" | "completed" | "expired";
+  readonly createdAt: number;
+  readonly expiresAt: number;
+}
+
+export interface NativeBookmarksRecord {
+  readonly ciphertext: string;
+  readonly nonce: string;
+  readonly version: number;
+  readonly updatedAt: number;
+}
+
 export class UserDirectory extends DurableObject<Env> {
   private readonly usernameAttempts = new Map<string, { windowStart: number; count: number }>();
 
@@ -304,6 +464,58 @@ export class UserDirectory extends DurableObject<Env> {
       id TEXT PRIMARY KEY, user_id TEXT NOT NULL, source TEXT NOT NULL, requested_by TEXT NOT NULL,
       requested_at INTEGER NOT NULL, status TEXT NOT NULL, finished_at INTEGER, report TEXT, error TEXT)`);
     this.ctx.storage.sql.exec("CREATE INDEX IF NOT EXISTS account_deletions_user ON account_deletions(user_id)");
+    this.ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS native_identities (
+      user_id TEXT PRIMARY KEY, root_pub_key TEXT UNIQUE NOT NULL,
+      created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)`);
+    this.ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS native_devices (
+      user_id TEXT NOT NULL, device_id TEXT NOT NULL, device_pub_key TEXT NOT NULL,
+      device_name TEXT, platform TEXT, tier TEXT NOT NULL DEFAULT 'delegate',
+      issued_at INTEGER NOT NULL, first_seen_at INTEGER NOT NULL, last_seen_at INTEGER NOT NULL,
+      revoked_at INTEGER, PRIMARY KEY (user_id, device_id))`);
+    this.ctx.storage.sql.exec("CREATE INDEX IF NOT EXISTS native_devices_pub_key ON native_devices(device_pub_key)");
+    this.ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS native_challenges (
+      nonce TEXT PRIMARY KEY, purpose TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL)`);
+    this.ctx.storage.sql.exec("CREATE INDEX IF NOT EXISTS native_challenges_expires ON native_challenges(expires_at)");
+    this.ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS team_invites (
+      invite_id TEXT PRIMARY KEY, org_id TEXT NOT NULL, code_hash TEXT UNIQUE NOT NULL, code_hint TEXT NOT NULL,
+      role TEXT NOT NULL DEFAULT 'member', created_by TEXT NOT NULL, created_at INTEGER NOT NULL,
+      expires_at INTEGER, max_uses INTEGER, use_count INTEGER NOT NULL DEFAULT 0,
+      require_approval INTEGER NOT NULL DEFAULT 0, revoked_at INTEGER)`);
+    this.ctx.storage.sql.exec("CREATE INDEX IF NOT EXISTS team_invites_org ON team_invites(org_id, created_at DESC)");
+    this.ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS team_join_requests (
+      request_id TEXT PRIMARY KEY, org_id TEXT NOT NULL, invite_id TEXT NOT NULL, user_id TEXT NOT NULL,
+      display_name TEXT, role TEXT NOT NULL DEFAULT 'member', status TEXT NOT NULL DEFAULT 'pending',
+      created_at INTEGER NOT NULL, resolved_by TEXT, resolved_at INTEGER)`);
+    this.ctx.storage.sql.exec(
+      "CREATE INDEX IF NOT EXISTS team_join_requests_org ON team_join_requests(org_id, status, created_at DESC)"
+    );
+    this.ctx.storage.sql.exec(
+      "CREATE UNIQUE INDEX IF NOT EXISTS team_join_requests_pending_unique ON team_join_requests(org_id, user_id) WHERE status = 'pending'"
+    );
+    this.ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS native_pairing_sessions (
+      session_id TEXT PRIMARY KEY,
+      short_code TEXT UNIQUE NOT NULL,
+      initiator_user_id TEXT NOT NULL,
+      initiator_device_id TEXT NOT NULL,
+      initiator_ephemeral_pub TEXT NOT NULL,
+      requester_device_id TEXT,
+      requester_pub_key TEXT,
+      requester_ephemeral_pub TEXT,
+      requester_name TEXT,
+      requester_platform TEXT,
+      encrypted_payload TEXT,
+      status TEXT NOT NULL DEFAULT 'open',
+      created_at INTEGER NOT NULL,
+      expires_at INTEGER NOT NULL)`);
+    this.ctx.storage.sql.exec(
+      "CREATE INDEX IF NOT EXISTS native_pairing_expires ON native_pairing_sessions(expires_at)"
+    );
+    this.ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS native_team_bookmarks (
+      user_id TEXT PRIMARY KEY,
+      ciphertext TEXT NOT NULL,
+      nonce TEXT NOT NULL,
+      version INTEGER NOT NULL DEFAULT 1,
+      updated_at INTEGER NOT NULL)`);
     this.backfillEarnedBadges();
   }
 
@@ -558,7 +770,15 @@ export class UserDirectory extends DurableObject<Env> {
     this.ctx.storage.sql.exec("DELETE FROM earned_badge_waivers WHERE user_id = ?", user.id);
     this.ctx.storage.sql.exec("DELETE FROM onboarding_done WHERE user_id = ?", user.id);
     this.ctx.storage.sql.exec("UPDATE plugin_keys SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL", Date.now(), user.id);
+    this.ctx.storage.sql.exec("UPDATE native_devices SET revoked_at = COALESCE(revoked_at, ?) WHERE user_id = ?", Date.now(), user.id);
+    this.ctx.storage.sql.exec(
+      "UPDATE team_join_requests SET status = 'denied', resolved_at = ? WHERE user_id = ? AND status = 'pending'",
+      Date.now(),
+      user.id
+    );
     this.ctx.storage.sql.exec("DELETE FROM step_ups WHERE user_id = ?", user.id);
+    this.ctx.storage.sql.exec("DELETE FROM native_pairing_sessions WHERE initiator_user_id = ?", user.id);
+    this.ctx.storage.sql.exec("DELETE FROM native_team_bookmarks WHERE user_id = ?", user.id);
     this.ctx.storage.sql.exec(
       "UPDATE organization_memberships SET status = 'inactive', deleted_at = COALESCE(deleted_at, ?) WHERE user_id = ? AND deleted_at IS NULL",
       deletedAt,
@@ -1138,18 +1358,36 @@ export class UserDirectory extends DurableObject<Env> {
   }
 
   removeOrganization(org: WorkOsOrganization, deletedAt: string): void {
-    this.ctx.storage.sql.exec(
-      `INSERT INTO organizations (org_id, created_at, updated_at, deleted_at, recorded_at)
-       VALUES (?, ?, ?, ?, ?)
-       ON CONFLICT (org_id) DO UPDATE SET
-         name = NULL, external_id = NULL, domains = '[]',
-         deleted_at = excluded.deleted_at, recorded_at = excluded.recorded_at`,
-      org.id,
-      org.created_at,
-      org.updated_at,
-      deletedAt,
-      Date.now()
-    );
+    const now = Date.now();
+    this.ctx.storage.transactionSync(() => {
+      this.ctx.storage.sql.exec(
+        `INSERT INTO organizations (org_id, created_at, updated_at, deleted_at, recorded_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT (org_id) DO UPDATE SET
+           name = NULL, external_id = NULL, domains = '[]',
+           deleted_at = excluded.deleted_at, recorded_at = excluded.recorded_at`,
+        org.id,
+        org.created_at,
+        org.updated_at,
+        deletedAt,
+        now
+      );
+      this.ctx.storage.sql.exec(
+        "UPDATE organization_memberships SET status = 'inactive', deleted_at = COALESCE(deleted_at, ?) WHERE org_id = ? AND deleted_at IS NULL",
+        deletedAt,
+        org.id
+      );
+      this.ctx.storage.sql.exec(
+        "UPDATE team_invites SET revoked_at = COALESCE(revoked_at, ?) WHERE org_id = ?",
+        now,
+        org.id
+      );
+      this.ctx.storage.sql.exec(
+        "UPDATE team_join_requests SET status = 'denied', resolved_at = ? WHERE org_id = ? AND status = 'pending'",
+        now,
+        org.id
+      );
+    });
   }
 
   upsertMembership(membership: WorkOsMembership): boolean {
@@ -1313,6 +1551,1018 @@ export class UserDirectory extends DurableObject<Env> {
       userId
     );
   }
+
+  // ── Native accountless identity, devices, orgs & shareable team invites ──
+
+  issueNativeChallenge(purpose: NativeChallengePurpose, ttlMs = 60_000): NativeChallenge {
+    const now = Date.now();
+    const expiresAt = now + ttlMs;
+    const nonce = b64urlEncode(crypto.getRandomValues(new Uint8Array(32)));
+    this.ctx.storage.transactionSync(() => {
+      this.ctx.storage.sql.exec("DELETE FROM native_challenges WHERE expires_at <= ?", now);
+      const count = this.ctx.storage.sql.exec("SELECT COUNT(*) AS n FROM native_challenges").one().n as number;
+      if (count >= MAX_LIVE_CHALLENGES) {
+        this.ctx.storage.sql.exec(
+          `DELETE FROM native_challenges WHERE nonce IN
+             (SELECT nonce FROM native_challenges ORDER BY created_at ASC LIMIT ?)`,
+          count - MAX_LIVE_CHALLENGES + 1
+        );
+      }
+      this.ctx.storage.sql.exec(
+        "INSERT INTO native_challenges (nonce, purpose, created_at, expires_at) VALUES (?, ?, ?, ?)",
+        nonce,
+        purpose,
+        now,
+        expiresAt
+      );
+    });
+    return { nonce, expiresAt };
+  }
+
+  consumeNativeChallenge(nonce: string, purpose: NativeChallengePurpose): boolean {
+    const now = Date.now();
+    return (
+      this.ctx.storage.sql
+        .exec(
+          "DELETE FROM native_challenges WHERE nonce = ? AND purpose = ? AND expires_at > ? RETURNING nonce",
+          nonce,
+          purpose,
+          now
+        )
+        .toArray().length > 0
+    );
+  }
+
+  private readNativeProfile(userId: string): NativeUserProfile | undefined {
+    const [row] = this.ctx.storage.sql
+      .exec(
+        `SELECT u.user_id, u.email, u.first_name, u.last_name, u.profile_picture_url,
+                u.title, u.photo_key, u.created_at, u.updated_at, n.username
+         FROM users u
+         LEFT JOIN usernames n ON n.user_id = u.user_id AND n.retired_at IS NULL
+         WHERE u.user_id = ? AND u.deleted_at IS NULL`,
+        userId
+      )
+      .toArray();
+    if (!row) return undefined;
+    return {
+      id: row.user_id as string,
+      email: (row.email as string | null) ?? null,
+      firstName: (row.first_name as string | null) ?? null,
+      lastName: (row.last_name as string | null) ?? null,
+      profilePictureUrl: (row.profile_picture_url as string | null) ?? null,
+      title: (row.title as string | null) ?? null,
+      photoKey: (row.photo_key as string | null) ?? null,
+      username: (row.username as string | null) ?? null,
+      createdAt: row.created_at as string,
+      updatedAt: row.updated_at as string
+    };
+  }
+
+  upsertNativeIdentityAndDevice(input: {
+    readonly userId: string;
+    readonly rootPubKey: string;
+    readonly deviceId: string;
+    readonly devicePubKey: string;
+    readonly deviceName: string | null;
+    readonly platform: string | null;
+    readonly tier: NativeDeviceTier;
+    readonly issuedAt: number;
+    readonly firstName: string | null;
+    readonly lastName: string | null;
+    readonly title: string | null;
+  }): NativeIdentityUpsertResult {
+    return this.ctx.storage.transactionSync((): NativeIdentityUpsertResult => {
+      if (this.userRefusal(input.userId) === "deleted_user") {
+        return { ok: false, error: "deleted_user" };
+      }
+      const [existingIdentity] = this.ctx.storage.sql
+        .exec("SELECT root_pub_key FROM native_identities WHERE user_id = ?", input.userId)
+        .toArray();
+      if (existingIdentity && existingIdentity.root_pub_key !== input.rootPubKey) {
+        return { ok: false, error: "key_conflict" };
+      }
+      const [keyOwner] = this.ctx.storage.sql
+        .exec("SELECT user_id FROM native_identities WHERE root_pub_key = ?", input.rootPubKey)
+        .toArray();
+      if (keyOwner && keyOwner.user_id !== input.userId) {
+        return { ok: false, error: "key_conflict" };
+      }
+      const [foreignDeviceKey] = this.ctx.storage.sql
+        .exec("SELECT user_id FROM native_devices WHERE device_pub_key = ? AND user_id != ? LIMIT 1", input.devicePubKey, input.userId)
+        .toArray();
+      if (foreignDeviceKey) {
+        return { ok: false, error: "key_conflict" };
+      }
+      const [existingDevice] = this.ctx.storage.sql
+        .exec(
+          "SELECT device_pub_key, revoked_at FROM native_devices WHERE user_id = ? AND device_id = ?",
+          input.userId,
+          input.deviceId
+        )
+        .toArray();
+      if (existingDevice) {
+        if (existingDevice.revoked_at !== null) {
+          return { ok: false, error: "device_revoked" };
+        }
+        if (existingDevice.device_pub_key !== input.devicePubKey) {
+          return { ok: false, error: "key_conflict" };
+        }
+      }
+      const [revokedKey] = this.ctx.storage.sql
+        .exec(
+          "SELECT 1 FROM native_devices WHERE user_id = ? AND device_pub_key = ? AND revoked_at IS NOT NULL LIMIT 1",
+          input.userId,
+          input.devicePubKey
+        )
+        .toArray();
+      if (revokedKey) {
+        return { ok: false, error: "device_revoked" };
+      }
+
+      const now = Date.now();
+      const iso = new Date(now).toISOString();
+      this.ctx.storage.sql.exec(
+        `INSERT INTO users (user_id, email, first_name, last_name, profile_picture_url, created_at, updated_at, recorded_at, user_number, title)
+         VALUES (?, NULL, ?, ?, NULL, ?, ?, ?, ${NEXT_USER_NUMBER}, ?)
+         ON CONFLICT (user_id) DO UPDATE SET
+           first_name = COALESCE(users.first_name, excluded.first_name),
+           last_name = CASE WHEN users.first_name IS NULL THEN excluded.last_name ELSE users.last_name END,
+           title = COALESCE(users.title, excluded.title),
+           updated_at = excluded.updated_at,
+           recorded_at = excluded.recorded_at
+         WHERE users.deleted_at IS NULL`,
+        input.userId,
+        input.firstName,
+        input.lastName,
+        iso,
+        iso,
+        now,
+        input.title
+      );
+      this.ctx.storage.sql.exec(
+        `INSERT INTO native_identities (user_id, root_pub_key, created_at, updated_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT (user_id) DO UPDATE SET updated_at = excluded.updated_at`,
+        input.userId,
+        input.rootPubKey,
+        now,
+        now
+      );
+      this.ctx.storage.sql.exec(
+        `INSERT INTO native_devices (user_id, device_id, device_pub_key, device_name, platform, tier, issued_at, first_seen_at, last_seen_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (user_id, device_id) DO UPDATE SET
+           device_name = COALESCE(excluded.device_name, native_devices.device_name),
+           platform = COALESCE(excluded.platform, native_devices.platform),
+           tier = excluded.tier,
+           last_seen_at = excluded.last_seen_at`,
+        input.userId,
+        input.deviceId,
+        input.devicePubKey,
+        input.deviceName,
+        input.platform,
+        input.tier,
+        input.issuedAt,
+        now,
+        now
+      );
+      const profile = this.readNativeProfile(input.userId)!;
+      return { ok: true, profile };
+    });
+  }
+
+  nativeRootPubKey(userId: string): string | null {
+    const [row] = this.ctx.storage.sql
+      .exec(
+        `SELECT i.root_pub_key FROM native_identities i
+         JOIN users u ON u.user_id = i.user_id
+         WHERE i.user_id = ? AND u.deleted_at IS NULL`,
+        userId
+      )
+      .toArray();
+    return (row?.root_pub_key as string | undefined) ?? null;
+  }
+
+  listNativeDevices(userId: string): NativeDeviceRecord[] {
+    return [
+      ...this.ctx.storage.sql.exec(
+        `SELECT device_id, device_pub_key, device_name, platform, tier, issued_at, first_seen_at, last_seen_at, revoked_at
+         FROM native_devices WHERE user_id = ? ORDER BY first_seen_at ASC, device_id ASC`,
+        userId
+      )
+    ].map((row) => ({
+      deviceId: row.device_id as string,
+      devicePubKey: row.device_pub_key as string,
+      deviceName: (row.device_name as string | null) ?? null,
+      platform: (row.platform as string | null) ?? null,
+      tier: (row.tier === "full" ? "full" : "delegate") as NativeDeviceTier,
+      issuedAt: row.issued_at as number,
+      firstSeenAt: row.first_seen_at as number,
+      lastSeenAt: row.last_seen_at as number,
+      revokedAt: (row.revoked_at as number | null) ?? null
+    }));
+  }
+
+  revokeNativeDevice(userId: string, deviceId: string): "revoked" | "already_revoked" | "not_found" {
+    return this.ctx.storage.transactionSync(() => {
+      const [row] = this.ctx.storage.sql
+        .exec("SELECT revoked_at FROM native_devices WHERE user_id = ? AND device_id = ?", userId, deviceId)
+        .toArray();
+      if (!row) return "not_found";
+      if (row.revoked_at !== null) return "already_revoked";
+      this.ctx.storage.sql.exec(
+        "UPDATE native_devices SET revoked_at = ? WHERE user_id = ? AND device_id = ?",
+        Date.now(),
+        userId,
+        deviceId
+      );
+      return "revoked";
+    });
+  }
+
+  isNativeDeviceRevoked(userId: string, deviceId: string): boolean {
+    const [row] = this.ctx.storage.sql
+      .exec("SELECT revoked_at FROM native_devices WHERE user_id = ? AND device_id = ?", userId, deviceId)
+      .toArray();
+    return row !== undefined && row.revoked_at !== null;
+  }
+
+  nativeDeviceByKey(devicePubKey: string, userId: string): string | null {
+    const [row] = this.ctx.storage.sql
+      .exec(
+        "SELECT device_id FROM native_devices WHERE device_pub_key = ? AND user_id = ? AND revoked_at IS NULL",
+        devicePubKey,
+        userId
+      )
+      .toArray();
+    return (row?.device_id as string | undefined) ?? null;
+  }
+
+  getNativeUser(userId: string): NativeUserProfile | undefined {
+    return this.readNativeProfile(userId);
+  }
+
+  updateNativeUserName(userId: string, firstName: string, lastName: string): NativeUserProfile | undefined {
+    const now = Date.now();
+    const iso = new Date(now).toISOString();
+    const updated = this.ctx.storage.sql
+      .exec(
+        `UPDATE users SET first_name = ?, last_name = ?, updated_at = ?, recorded_at = ?
+         WHERE user_id = ? AND deleted_at IS NULL RETURNING user_id`,
+        firstName,
+        lastName || null,
+        iso,
+        now,
+        userId
+      )
+      .toArray();
+    return updated.length > 0 ? this.readNativeProfile(userId) : undefined;
+  }
+
+  listUserOrgs(userId: string): NativeOrgMembershipRow[] {
+    return [
+      ...this.ctx.storage.sql.exec(
+        `SELECT m.membership_id, m.org_id, o.name, m.role
+         FROM organization_memberships m
+         JOIN organizations o ON o.org_id = m.org_id
+         WHERE m.user_id = ? AND m.status = 'active' AND m.deleted_at IS NULL AND o.deleted_at IS NULL
+         ORDER BY m.created_at ASC, m.membership_id ASC`,
+        userId
+      )
+    ].map((row) => ({
+      id: row.membership_id as string,
+      organizationId: row.org_id as string,
+      name: (row.name as string | null) ?? (row.org_id as string),
+      role: (row.role as string | null) ?? null
+    }));
+  }
+
+  createNativeOrg(userId: string, name: string): { readonly organizationId: string; readonly membershipId: string; readonly name: string } {
+    const now = Date.now();
+    const iso = new Date(now).toISOString();
+    const organizationId = `org_${crypto.randomUUID().replace(/-/g, "")}`;
+    const membershipId = `om_${crypto.randomUUID().replace(/-/g, "")}`;
+    this.ctx.storage.transactionSync(() => {
+      this.ctx.storage.sql.exec(
+        `INSERT INTO organizations (org_id, name, external_id, domains, created_at, updated_at, recorded_at)
+         VALUES (?, ?, NULL, '[]', ?, ?, ?)`,
+        organizationId,
+        name,
+        iso,
+        iso,
+        now
+      );
+      this.ctx.storage.sql.exec(
+        `INSERT INTO organization_memberships (membership_id, org_id, user_id, role, status, created_at, updated_at, recorded_at)
+         VALUES (?, ?, ?, 'admin', 'active', ?, ?, ?)`,
+        membershipId,
+        organizationId,
+        userId,
+        iso,
+        iso,
+        now
+      );
+    });
+    return { organizationId, membershipId, name };
+  }
+
+  getNativeOrg(orgId: string): { readonly id: string; readonly name: string } | undefined {
+    const [row] = this.ctx.storage.sql
+      .exec("SELECT org_id, name FROM organizations WHERE org_id = ? AND deleted_at IS NULL", orgId)
+      .toArray();
+    if (!row) return undefined;
+    return { id: row.org_id as string, name: (row.name as string | null) ?? (row.org_id as string) };
+  }
+
+  renameNativeOrg(orgId: string, name: string): { readonly organizationId: string; readonly name: string } | undefined {
+    const now = Date.now();
+    const iso = new Date(now).toISOString();
+    const rows = this.ctx.storage.sql
+      .exec(
+        `UPDATE organizations SET name = ?, updated_at = ?, recorded_at = ?
+         WHERE org_id = ? AND deleted_at IS NULL RETURNING org_id`,
+        name,
+        iso,
+        now,
+        orgId
+      )
+      .toArray();
+    return rows.length > 0 ? { organizationId: orgId, name } : undefined;
+  }
+
+  listNativeOrgMembers(orgId: string): NativeOrgMember[] {
+    return [
+      ...this.ctx.storage.sql.exec(
+        `SELECT m.membership_id, m.user_id, m.role, m.status, m.created_at,
+                u.email, u.first_name, u.last_name, u.profile_picture_url, u.title, u.photo_key, n.username
+         FROM organization_memberships m
+         LEFT JOIN users u ON u.user_id = m.user_id
+         LEFT JOIN usernames n ON n.user_id = m.user_id AND n.retired_at IS NULL
+         WHERE m.org_id = ? AND m.status = 'active' AND m.deleted_at IS NULL
+           AND (u.user_id IS NULL OR u.deleted_at IS NULL)
+         ORDER BY m.created_at ASC, m.membership_id ASC`,
+        orgId
+      )
+    ].map((row) => ({
+      membershipId: row.membership_id as string,
+      userId: row.user_id as string,
+      role: (row.role as string | null) ?? null,
+      status: row.status as string,
+      createdAt: row.created_at as string,
+      email: (row.email as string | null) ?? null,
+      firstName: (row.first_name as string | null) ?? null,
+      lastName: (row.last_name as string | null) ?? null,
+      profilePictureUrl: (row.profile_picture_url as string | null) ?? null,
+      title: (row.title as string | null) ?? null,
+      photoKey: (row.photo_key as string | null) ?? null,
+      username: (row.username as string | null) ?? null
+    }));
+  }
+
+  getNativeMembership(membershipId: string): NativeMembershipRef | undefined {
+    const [row] = this.ctx.storage.sql
+      .exec(
+        `SELECT membership_id, org_id, user_id, role, status, created_at
+         FROM organization_memberships
+         WHERE membership_id = ? AND deleted_at IS NULL AND status = 'active'`,
+        membershipId
+      )
+      .toArray();
+    if (!row) return undefined;
+    return {
+      membershipId: row.membership_id as string,
+      organizationId: row.org_id as string,
+      userId: row.user_id as string,
+      role: (row.role as string | null) ?? null,
+      status: row.status as string,
+      createdAt: row.created_at as string
+    };
+  }
+
+  setNativeMembershipRole(membershipId: string, role: string): boolean {
+    const now = Date.now();
+    const iso = new Date(now).toISOString();
+    return (
+      this.ctx.storage.sql
+        .exec(
+          `UPDATE organization_memberships SET role = ?, updated_at = ?, recorded_at = ?
+           WHERE membership_id = ? AND deleted_at IS NULL AND status = 'active' RETURNING membership_id`,
+          role,
+          iso,
+          now,
+          membershipId
+        )
+        .toArray().length > 0
+    );
+  }
+
+  removeNativeMembership(membershipId: string, deletedAt: string): NativeMembershipRef | undefined {
+    return this.ctx.storage.transactionSync(() => {
+      const ref = this.getNativeMembership(membershipId);
+      if (!ref) return undefined;
+      const now = Date.now();
+      this.ctx.storage.sql.exec(
+        `UPDATE organization_memberships SET status = 'inactive', deleted_at = ?, updated_at = ?, recorded_at = ?
+         WHERE membership_id = ? AND deleted_at IS NULL`,
+        deletedAt,
+        deletedAt,
+        now,
+        membershipId
+      );
+      return ref;
+    });
+  }
+
+  private toTeamInviteRecord(row: Record<string, SqlStorageValue>, now: number): TeamInviteRecord {
+    const revokedAt = (row.revoked_at as number | null) ?? null;
+    const expiresAt = (row.expires_at as number | null) ?? null;
+    const maxUses = (row.max_uses as number | null) ?? null;
+    const useCount = row.use_count as number;
+    const state: TeamInviteRecord["state"] =
+      revokedAt !== null
+        ? "revoked"
+        : expiresAt !== null && expiresAt <= now
+          ? "expired"
+          : maxUses !== null && useCount >= maxUses
+            ? "exhausted"
+            : "active";
+    return {
+      id: row.invite_id as string,
+      orgId: row.org_id as string,
+      codeHint: row.code_hint as string,
+      role: row.role === "admin" ? "admin" : "member",
+      createdBy: row.created_by as string,
+      createdAt: row.created_at as number,
+      expiresAt,
+      maxUses,
+      useCount,
+      requireApproval: (row.require_approval as number) !== 0,
+      revokedAt,
+      state
+    };
+  }
+
+  createTeamInvite(input: {
+    readonly orgId: string;
+    readonly codeHash: string;
+    readonly codeHint: string;
+    readonly role: "admin" | "member";
+    readonly createdBy: string;
+    readonly expiresAt: number | null;
+    readonly maxUses: number | null;
+    readonly requireApproval: boolean;
+  }): TeamInviteCreateResult {
+    return this.ctx.storage.transactionSync((): TeamInviteCreateResult => {
+      const org = this.getNativeOrg(input.orgId);
+      if (!org) return { ok: false, error: "org_not_found" };
+      const now = Date.now();
+      const activeCount = this.ctx.storage.sql
+        .exec(
+          `SELECT COUNT(*) AS n FROM team_invites
+           WHERE org_id = ? AND revoked_at IS NULL
+             AND (expires_at IS NULL OR expires_at > ?)
+             AND (max_uses IS NULL OR use_count < max_uses)`,
+          input.orgId,
+          now
+        )
+        .one().n as number;
+      if (activeCount >= MAX_ACTIVE_TEAM_INVITES) {
+        return { ok: false, error: "too_many_invites" };
+      }
+      const inviteId = `inv_${crypto.randomUUID().replace(/-/g, "")}`;
+      this.ctx.storage.sql.exec(
+        `INSERT INTO team_invites (invite_id, org_id, code_hash, code_hint, role, created_by, created_at, expires_at, max_uses, use_count, require_approval)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
+        inviteId,
+        input.orgId,
+        input.codeHash,
+        input.codeHint,
+        input.role,
+        input.createdBy,
+        now,
+        input.expiresAt,
+        input.maxUses,
+        input.requireApproval ? 1 : 0
+      );
+      const [row] = this.ctx.storage.sql.exec("SELECT * FROM team_invites WHERE invite_id = ?", inviteId).toArray();
+      return { ok: true, invite: this.toTeamInviteRecord(row!, now) };
+    });
+  }
+
+  listTeamInvites(orgId: string): TeamInviteRecord[] {
+    const now = Date.now();
+    const cutoff = now - TEAM_INVITE_RETENTION_MS;
+    return [
+      ...this.ctx.storage.sql.exec(
+        `SELECT * FROM team_invites
+         WHERE org_id = ? AND (revoked_at IS NULL OR revoked_at >= ?)
+         ORDER BY created_at DESC`,
+        orgId,
+        cutoff
+      )
+    ]
+      .map((row) => this.toTeamInviteRecord(row, now))
+      .filter((inv) => inv.state === "active" || inv.createdAt >= cutoff);
+  }
+
+  revokeTeamInvite(orgId: string, inviteId: string): boolean {
+    const now = Date.now();
+    return (
+      this.ctx.storage.sql
+        .exec(
+          "UPDATE team_invites SET revoked_at = COALESCE(revoked_at, ?) WHERE invite_id = ? AND org_id = ? RETURNING invite_id",
+          now,
+          inviteId,
+          orgId
+        )
+        .toArray().length > 0
+    );
+  }
+
+  previewTeamInvite(codeHash: string): TeamInvitePreviewResult {
+    const now = Date.now();
+    const [row] = this.ctx.storage.sql.exec("SELECT * FROM team_invites WHERE code_hash = ?", codeHash).toArray();
+    if (!row) return { ok: false, error: "not_found" };
+    const invite = this.toTeamInviteRecord(row, now);
+    if (invite.state === "revoked") return { ok: false, error: "revoked" };
+    if (invite.state === "expired") return { ok: false, error: "expired" };
+    if (invite.state === "exhausted") return { ok: false, error: "exhausted" };
+    const org = this.getNativeOrg(invite.orgId);
+    if (!org) return { ok: false, error: "org_deleted" };
+    const memberCount = this.activeOrgMembers(invite.orgId).length;
+    return {
+      ok: true,
+      orgId: org.id,
+      orgName: org.name,
+      memberCount,
+      role: invite.role,
+      requireApproval: invite.requireApproval,
+      expiresAt: invite.expiresAt
+    };
+  }
+
+  redeemTeamInvite(codeHash: string, userId: string, displayName: string | null): TeamInviteRedeemResult {
+    return this.ctx.storage.transactionSync((): TeamInviteRedeemResult => {
+      if (this.userRefusal(userId) === "deleted_user") {
+        return { status: "error", error: "deleted_user" };
+      }
+      const now = Date.now();
+      const [row] = this.ctx.storage.sql.exec("SELECT * FROM team_invites WHERE code_hash = ?", codeHash).toArray();
+      if (!row) return { status: "error", error: "not_found" };
+      const invite = this.toTeamInviteRecord(row, now);
+      if (invite.state === "revoked") return { status: "error", error: "revoked" };
+      if (invite.state === "expired") return { status: "error", error: "expired" };
+      if (invite.state === "exhausted") return { status: "error", error: "exhausted" };
+      const org = this.getNativeOrg(invite.orgId);
+      if (!org) return { status: "error", error: "org_deleted" };
+
+      const [existing] = this.ctx.storage.sql
+        .exec(
+          `SELECT membership_id, role FROM organization_memberships
+           WHERE org_id = ? AND user_id = ? AND status = 'active' AND deleted_at IS NULL LIMIT 1`,
+          org.id,
+          userId
+        )
+        .toArray();
+      if (existing) {
+        return {
+          status: "already_member",
+          organizationId: org.id,
+          name: org.name,
+          role: (existing.role as string | null) ?? "member",
+          membershipId: existing.membership_id as string
+        };
+      }
+
+      if (invite.requireApproval) {
+        const [pending] = this.ctx.storage.sql
+          .exec(
+            `SELECT request_id, role FROM team_join_requests
+             WHERE org_id = ? AND user_id = ? AND status = 'pending' LIMIT 1`,
+            org.id,
+            userId
+          )
+          .toArray();
+        if (pending) {
+          return {
+            status: "pending",
+            requestId: pending.request_id as string,
+            organizationId: org.id,
+            name: org.name,
+            role: pending.role === "admin" ? "admin" : "member"
+          };
+        }
+        const requestId = `jr_${crypto.randomUUID().replace(/-/g, "")}`;
+        const profile = this.readNativeProfile(userId);
+        const resolvedName =
+          displayName ?? fullName(profile?.firstName ?? null, profile?.lastName ?? null) ?? profile?.username ?? null;
+        this.ctx.storage.sql.exec(
+          `INSERT INTO team_join_requests (request_id, org_id, invite_id, user_id, display_name, role, status, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)`,
+          requestId,
+          org.id,
+          invite.id,
+          userId,
+          resolvedName,
+          invite.role,
+          now
+        );
+        return {
+          status: "pending",
+          requestId,
+          organizationId: org.id,
+          name: org.name,
+          role: invite.role
+        };
+      }
+
+      const iso = new Date(now).toISOString();
+      const membershipId = `om_${crypto.randomUUID().replace(/-/g, "")}`;
+      this.ctx.storage.sql.exec(
+        "UPDATE team_invites SET use_count = use_count + 1 WHERE invite_id = ?",
+        invite.id
+      );
+      this.ctx.storage.sql.exec(
+        `INSERT INTO organization_memberships (membership_id, org_id, user_id, role, status, created_at, updated_at, recorded_at)
+         VALUES (?, ?, ?, ?, 'active', ?, ?, ?)`,
+        membershipId,
+        org.id,
+        userId,
+        invite.role,
+        iso,
+        iso,
+        now
+      );
+      return {
+        status: "joined",
+        organizationId: org.id,
+        name: org.name,
+        role: invite.role,
+        membershipId
+      };
+    });
+  }
+
+  listJoinRequests(orgId: string): TeamJoinRequestRecord[] {
+    return [
+      ...this.ctx.storage.sql.exec(
+        `SELECT * FROM team_join_requests WHERE org_id = ? AND status = 'pending' ORDER BY created_at ASC`,
+        orgId
+      )
+    ].map((row) => ({
+      id: row.request_id as string,
+      orgId: row.org_id as string,
+      inviteId: row.invite_id as string,
+      userId: row.user_id as string,
+      displayName: (row.display_name as string | null) ?? null,
+      role: row.role === "admin" ? "admin" : "member",
+      status: row.status as TeamJoinRequestRecord["status"],
+      createdAt: row.created_at as number,
+      resolvedBy: (row.resolved_by as string | null) ?? null,
+      resolvedAt: (row.resolved_at as number | null) ?? null
+    }));
+  }
+
+  resolveJoinRequest(
+    orgId: string,
+    requestId: string,
+    adminUserId: string,
+    approve: boolean
+  ): ResolveJoinRequestResult {
+    return this.ctx.storage.transactionSync((): ResolveJoinRequestResult => {
+      const org = this.getNativeOrg(orgId);
+      if (!org) return { ok: false, error: "org_deleted" };
+      const [req] = this.ctx.storage.sql
+        .exec("SELECT * FROM team_join_requests WHERE request_id = ? AND org_id = ?", requestId, orgId)
+        .toArray();
+      if (!req) return { ok: false, error: "not_found" };
+      if (req.status !== "pending") return { ok: false, error: "not_pending" };
+      const userId = req.user_id as string;
+      const role: "admin" | "member" = req.role === "admin" ? "admin" : "member";
+      const now = Date.now();
+      if (!approve) {
+        this.ctx.storage.sql.exec(
+          "UPDATE team_join_requests SET status = 'denied', resolved_by = ?, resolved_at = ? WHERE request_id = ?",
+          adminUserId,
+          now,
+          requestId
+        );
+        return { ok: true, status: "denied", userId, role };
+      }
+      if (this.userRefusal(userId) === "deleted_user") {
+        return { ok: false, error: "deleted_user" };
+      }
+      const [invRow] = this.ctx.storage.sql
+        .exec("SELECT max_uses, use_count FROM team_invites WHERE invite_id = ?", req.invite_id)
+        .toArray();
+      if (invRow && invRow.max_uses !== null && (invRow.use_count as number) >= (invRow.max_uses as number)) {
+        return { ok: false, error: "exhausted" };
+      }
+      if (invRow) {
+        this.ctx.storage.sql.exec("UPDATE team_invites SET use_count = use_count + 1 WHERE invite_id = ?", req.invite_id);
+      }
+      const [existing] = this.ctx.storage.sql
+        .exec(
+          `SELECT membership_id FROM organization_memberships
+           WHERE org_id = ? AND user_id = ? AND status = 'active' AND deleted_at IS NULL LIMIT 1`,
+          orgId,
+          userId
+        )
+        .toArray();
+      if (!existing) {
+        const iso = new Date(now).toISOString();
+        const membershipId = `om_${crypto.randomUUID().replace(/-/g, "")}`;
+        this.ctx.storage.sql.exec(
+          `INSERT INTO organization_memberships (membership_id, org_id, user_id, role, status, created_at, updated_at, recorded_at)
+           VALUES (?, ?, ?, ?, 'active', ?, ?, ?)`,
+          membershipId,
+          orgId,
+          userId,
+          role,
+          iso,
+          iso,
+          now
+        );
+      }
+      this.ctx.storage.sql.exec(
+        "UPDATE team_join_requests SET status = 'approved', resolved_by = ?, resolved_at = ? WHERE request_id = ?",
+        adminUserId,
+        now,
+        requestId
+      );
+      return { ok: true, status: "approved", userId, role };
+    });
+  }
+
+  private toPairingRecord(row: Record<string, SqlStorageValue>, now: number): NativePairingSessionRecord {
+    const expiresAt = row.expires_at as number;
+    const rawStatus = row.status as NativePairingSessionRecord["status"];
+    const status =
+      rawStatus === "open" || rawStatus === "requested" || rawStatus === "approved"
+        ? expiresAt <= now
+          ? "expired"
+          : rawStatus
+        : rawStatus;
+    return {
+      sessionId: row.session_id as string,
+      shortCode: row.short_code as string,
+      initiatorUserId: row.initiator_user_id as string,
+      initiatorDeviceId: row.initiator_device_id as string,
+      initiatorEphemeralPub: row.initiator_ephemeral_pub as string,
+      requesterDeviceId: (row.requester_device_id as string | null) ?? null,
+      requesterPubKey: (row.requester_pub_key as string | null) ?? null,
+      requesterEphemeralPub: (row.requester_ephemeral_pub as string | null) ?? null,
+      requesterName: (row.requester_name as string | null) ?? null,
+      requesterPlatform: (row.requester_platform as string | null) ?? null,
+      status,
+      createdAt: row.created_at as number,
+      expiresAt
+    };
+  }
+
+  startNativePairing(input: {
+    readonly sessionId: string;
+    readonly shortCode: string;
+    readonly initiatorUserId: string;
+    readonly initiatorDeviceId: string;
+    readonly initiatorEphemeralPub: string;
+    readonly ttlMs: number;
+  }): NativePairingSessionRecord {
+    return this.ctx.storage.transactionSync(() => {
+      const now = Date.now();
+      this.ctx.storage.sql.exec("DELETE FROM native_pairing_sessions WHERE expires_at <= ?", now - 60_000);
+      const expiresAt = now + input.ttlMs;
+      this.ctx.storage.sql.exec(
+        `INSERT INTO native_pairing_sessions
+           (session_id, short_code, initiator_user_id, initiator_device_id, initiator_ephemeral_pub, status, created_at, expires_at)
+         VALUES (?, ?, ?, ?, ?, 'open', ?, ?)`,
+        input.sessionId,
+        input.shortCode,
+        input.initiatorUserId,
+        input.initiatorDeviceId,
+        input.initiatorEphemeralPub,
+        now,
+        expiresAt
+      );
+      return {
+        sessionId: input.sessionId,
+        shortCode: input.shortCode,
+        initiatorUserId: input.initiatorUserId,
+        initiatorDeviceId: input.initiatorDeviceId,
+        initiatorEphemeralPub: input.initiatorEphemeralPub,
+        requesterDeviceId: null,
+        requesterPubKey: null,
+        requesterEphemeralPub: null,
+        requesterName: null,
+        requesterPlatform: null,
+        status: "open",
+        createdAt: now,
+        expiresAt
+      };
+    });
+  }
+
+  lookupNativePairing(query: { readonly sessionId?: string; readonly shortCode?: string }): {
+    readonly sessionId: string;
+    readonly shortCode: string;
+    readonly initiatorEphemeralPub: string;
+    readonly status: NativePairingSessionRecord["status"];
+    readonly expiresAt: number;
+  } | null {
+    const now = Date.now();
+    const [row] = query.sessionId
+      ? this.ctx.storage.sql
+          .exec("SELECT * FROM native_pairing_sessions WHERE session_id = ?", query.sessionId)
+          .toArray()
+      : query.shortCode
+        ? this.ctx.storage.sql
+            .exec("SELECT * FROM native_pairing_sessions WHERE short_code = ?", query.shortCode)
+            .toArray()
+        : [];
+    if (!row) return null;
+    const rec = this.toPairingRecord(row, now);
+    return {
+      sessionId: rec.sessionId,
+      shortCode: rec.shortCode,
+      initiatorEphemeralPub: rec.initiatorEphemeralPub,
+      status: rec.status,
+      expiresAt: rec.expiresAt
+    };
+  }
+
+  requestNativePairing(input: {
+    readonly sessionId: string;
+    readonly requesterDeviceId: string;
+    readonly requesterPubKey: string;
+    readonly requesterEphemeralPub: string;
+    readonly requesterName: string | null;
+    readonly requesterPlatform: string | null;
+  }): { readonly ok: true; readonly session: NativePairingSessionRecord } | { readonly ok: false; readonly error: "not_found" | "expired" | "already_requested" } {
+    return this.ctx.storage.transactionSync(() => {
+      const now = Date.now();
+      const [row] = this.ctx.storage.sql
+        .exec("SELECT * FROM native_pairing_sessions WHERE session_id = ?", input.sessionId)
+        .toArray();
+      if (!row) return { ok: false, error: "not_found" };
+      const rec = this.toPairingRecord(row, now);
+      if (rec.status === "expired") return { ok: false, error: "expired" };
+      if (rec.status !== "open") return { ok: false, error: "already_requested" };
+      this.ctx.storage.sql.exec(
+        `UPDATE native_pairing_sessions
+         SET requester_device_id = ?, requester_pub_key = ?, requester_ephemeral_pub = ?,
+             requester_name = ?, requester_platform = ?, status = 'requested'
+         WHERE session_id = ?`,
+        input.requesterDeviceId,
+        input.requesterPubKey,
+        input.requesterEphemeralPub,
+        input.requesterName,
+        input.requesterPlatform,
+        input.sessionId
+      );
+      const [updated] = this.ctx.storage.sql
+        .exec("SELECT * FROM native_pairing_sessions WHERE session_id = ?", input.sessionId)
+        .toArray();
+      return { ok: true, session: this.toPairingRecord(updated!, now) };
+    });
+  }
+
+  getNativePairingStatus(sessionId: string, initiatorUserId: string): NativePairingSessionRecord | null {
+    const now = Date.now();
+    const [row] = this.ctx.storage.sql
+      .exec(
+        "SELECT * FROM native_pairing_sessions WHERE session_id = ? AND initiator_user_id = ?",
+        sessionId,
+        initiatorUserId
+      )
+      .toArray();
+    return row ? this.toPairingRecord(row, now) : null;
+  }
+
+  approveNativePairing(
+    sessionId: string,
+    initiatorUserId: string,
+    encryptedPayload: string
+  ): { readonly ok: true } | { readonly ok: false; readonly error: "not_found" | "expired" | "invalid_state" } {
+    return this.ctx.storage.transactionSync(() => {
+      const now = Date.now();
+      const [row] = this.ctx.storage.sql
+        .exec(
+          "SELECT * FROM native_pairing_sessions WHERE session_id = ? AND initiator_user_id = ?",
+          sessionId,
+          initiatorUserId
+        )
+        .toArray();
+      if (!row) return { ok: false, error: "not_found" };
+      const rec = this.toPairingRecord(row, now);
+      if (rec.status === "expired") return { ok: false, error: "expired" };
+      if (rec.status !== "requested") return { ok: false, error: "invalid_state" };
+      this.ctx.storage.sql.exec(
+        "UPDATE native_pairing_sessions SET encrypted_payload = ?, status = 'approved' WHERE session_id = ?",
+        encryptedPayload,
+        sessionId
+      );
+      return { ok: true };
+    });
+  }
+
+  denyNativePairing(sessionId: string, initiatorUserId: string): boolean {
+    return (
+      this.ctx.storage.sql
+        .exec(
+          `UPDATE native_pairing_sessions SET status = 'denied', encrypted_payload = NULL
+           WHERE session_id = ? AND initiator_user_id = ? AND status IN ('open', 'requested') RETURNING session_id`,
+          sessionId,
+          initiatorUserId
+        )
+        .toArray().length > 0
+    );
+  }
+
+  consumeNativePairingResult(
+    sessionId: string,
+    requesterPubKey: string
+  ): {
+    readonly status: NativePairingSessionRecord["status"] | "not_found";
+    readonly encryptedPayload: string | null;
+  } {
+    return this.ctx.storage.transactionSync(() => {
+      const now = Date.now();
+      const [row] = this.ctx.storage.sql
+        .exec(
+          "SELECT * FROM native_pairing_sessions WHERE session_id = ? AND requester_pub_key = ?",
+          sessionId,
+          requesterPubKey
+        )
+        .toArray();
+      if (!row) return { status: "not_found", encryptedPayload: null };
+      const rec = this.toPairingRecord(row, now);
+      if (rec.status === "approved") {
+        const payload = (row.encrypted_payload as string | null) ?? null;
+        this.ctx.storage.sql.exec(
+          "UPDATE native_pairing_sessions SET status = 'completed', encrypted_payload = NULL WHERE session_id = ?",
+          sessionId
+        );
+        return { status: "approved", encryptedPayload: payload };
+      }
+      return { status: rec.status, encryptedPayload: null };
+    });
+  }
+
+  getNativeBookmarks(userId: string): NativeBookmarksRecord | null {
+    const [row] = this.ctx.storage.sql
+      .exec("SELECT ciphertext, nonce, version, updated_at FROM native_team_bookmarks WHERE user_id = ?", userId)
+      .toArray();
+    if (!row) return null;
+    return {
+      ciphertext: row.ciphertext as string,
+      nonce: row.nonce as string,
+      version: row.version as number,
+      updatedAt: row.updated_at as number
+    };
+  }
+
+  putNativeBookmarks(input: {
+    readonly userId: string;
+    readonly ciphertext: string;
+    readonly nonce: string;
+    readonly expectedVersion?: number;
+  }): { readonly ok: true; readonly record: NativeBookmarksRecord } | { readonly ok: false; readonly error: "version_conflict"; readonly currentVersion: number } {
+    return this.ctx.storage.transactionSync(() => {
+      const now = Date.now();
+      const [existing] = this.ctx.storage.sql
+        .exec("SELECT version FROM native_team_bookmarks WHERE user_id = ?", input.userId)
+        .toArray();
+      const currentVersion = (existing?.version as number | undefined) ?? 0;
+      if (input.expectedVersion !== undefined && input.expectedVersion !== currentVersion) {
+        return { ok: false, error: "version_conflict", currentVersion };
+      }
+      const nextVersion = currentVersion + 1;
+      this.ctx.storage.sql.exec(
+        `INSERT INTO native_team_bookmarks (user_id, ciphertext, nonce, version, updated_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT (user_id) DO UPDATE SET
+           ciphertext = excluded.ciphertext,
+           nonce = excluded.nonce,
+           version = excluded.version,
+           updated_at = excluded.updated_at`,
+        input.userId,
+        input.ciphertext,
+        input.nonce,
+        nextVersion,
+        now
+      );
+      return {
+        ok: true,
+        record: {
+          ciphertext: input.ciphertext,
+          nonce: input.nonce,
+          version: nextVersion,
+          updatedAt: now
+        }
+      };
+    });
+  }
 }
 
 export const userDirectoryStub = (env: Pick<Env, "USER_DIRECTORY">) =>
@@ -1451,7 +2701,7 @@ const csvResponse = (filename: string, header: string, rows: readonly (readonly 
   });
 
 const BADGE_ID_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
-const USER_ID_RE = /^user_[A-Za-z0-9]{1,64}$/;
+const USER_ID_RE = /^(?:user_|cid_)[A-Za-z0-9]{1,64}$/;
 const MAX_BADGE_USERS = 5000;
 
 const readJson = async (request: Request): Promise<Record<string, unknown> | undefined> => {

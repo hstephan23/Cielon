@@ -52,6 +52,11 @@ class CredentialStore(context: Context) {
     fun stored(): Credentials? {
         val json = storedJson()?.let { runCatching { JSONObject(it) }.getOrNull() } ?: return null
         return when (json.optString("kind")) {
+            "native" -> Credentials.Native(
+                json.getString("userId"),
+                json.getString("orgId"),
+                json.getString("identityDir"),
+            )
             "workos" -> Credentials.WorkOs(
                 json.getString("userId"),
                 json.getString("orgId"),
@@ -64,6 +69,11 @@ class CredentialStore(context: Context) {
 
     fun store(credentials: Credentials) {
         val json = when (credentials) {
+            is Credentials.Native -> JSONObject()
+                .put("kind", "native")
+                .put("userId", credentials.userId)
+                .put("orgId", credentials.orgId)
+                .put("identityDir", credentials.identityDir)
             is Credentials.WorkOs -> JSONObject()
                 .put("kind", "workos")
                 .put("userId", credentials.userId)

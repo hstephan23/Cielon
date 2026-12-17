@@ -7,7 +7,7 @@ enum Endpoints {
            let url = URL(string: value), url.scheme == "https", url.host != nil {
             return url
         }
-        return URL(string: "https://local.invalid")!
+        return URL(string: authProductionEdgeUrl())!
     }()
     static var workosClientId: String {
         #if DEBUG

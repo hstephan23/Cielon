@@ -14,6 +14,13 @@ const PRODUCTION: Env = Env {
     name: if cfg!(feature = "community") { "community" } else { "production" },
     edge: zeron_cli::DEFAULT_EDGE_URL,
     client: zeron_cli::DEFAULT_WORKOS_CLIENT_ID,
+    auth_mode: if cfg!(feature = "community") {
+        None
+    } else if !zeron_cli::DEFAULT_WORKOS_CLIENT_ID.is_empty() {
+        Some("workos")
+    } else {
+        Some("native")
+    },
     port: if cfg!(feature = "community") { 0 } else { 27661 },
 };
 
@@ -28,6 +35,7 @@ struct Env {
     name: &'static str,
     edge: &'static str,
     client: &'static str,
+    auth_mode: Option<&'static str>,
     port: u16,
 }
 
@@ -35,6 +43,7 @@ pub struct Endpoint {
     pub name: &'static str,
     pub edge: String,
     pub client: String,
+    pub auth_mode: Option<String>,
     pub port: u16,
 }
 
@@ -43,17 +52,52 @@ pub fn endpoint() -> Endpoint {
 }
 
 #[cfg(feature = "beta")]
-fn endpoint_with(_var: impl Fn(&str) -> Option<String>) -> Endpoint {
-    production()
+fn endpoint_with(var: impl Fn(&str) -> Option<String>) -> Endpoint {
+    if cfg!(feature = "community") {
+        return production();
+    }
+    let mut ep = production();
+    if let Some(edge) = var("CIELON_EDGE_URL") {
+        let trimmed = edge.trim().trim_end_matches('/');
+        if trimmed.starts_with("https://")
+            || trimmed.starts_with("http://127.0.0.1")
+            || trimmed.starts_with("http://localhost")
+        {
+            ep.edge = trimmed.to_string();
+        }
+    }
+    if let Some(mode) = var("CIELON_AUTH_MODE") {
+        ep.auth_mode = Some(mode.trim().to_ascii_lowercase());
+    }
+    if let Some(client) = var("CIELON_WORKOS_CLIENT_ID") {
+        ep.client = client;
+        if ep.auth_mode.as_deref() != Some("native") {
+            ep.auth_mode = Some("workos".into());
+        }
+    }
+    ep
 }
 
 #[cfg(not(feature = "beta"))]
 fn endpoint_with(var: impl Fn(&str) -> Option<String>) -> Endpoint {
+    if cfg!(feature = "community") {
+        return production();
+    }
     let mut result = production();
     result.name = "development";
     if let Some(edge) = var("CIELON_EDGE_URL") {
         result.edge = edge.trim_end_matches('/').into();
-        result.client = var("CIELON_WORKOS_CLIENT_ID").unwrap_or_default();
+        result.name = "custom";
+    }
+    if let Some(client) = var("CIELON_WORKOS_CLIENT_ID") {
+        result.client = client;
+        if result.auth_mode.as_deref() != Some("native") || var("CIELON_AUTH_MODE").is_none() {
+            result.auth_mode = Some("workos".into());
+        }
+        result.name = "custom";
+    }
+    if let Some(mode) = var("CIELON_AUTH_MODE") {
+        result.auth_mode = Some(mode.trim().to_ascii_lowercase());
         result.name = "custom";
     }
     result.port = var("CIELON_CALLBACK_PORT").and_then(|p| p.parse().ok()).unwrap_or(27662);
@@ -62,7 +106,9 @@ fn endpoint_with(var: impl Fn(&str) -> Option<String>) -> Endpoint {
 
 impl Endpoint {
     pub fn local_only(&self) -> bool {
-        self.client.is_empty() || self.edge == "https://local.invalid" || cfg!(feature = "community")
+        cfg!(feature = "community")
+            || self.edge == "https://local.invalid"
+            || (self.client.is_empty() && self.auth_mode.as_deref() != Some("native"))
     }
 }
 
@@ -71,6 +117,7 @@ pub fn production() -> Endpoint {
         name: PRODUCTION.name,
         edge: PRODUCTION.edge.into(),
         client: PRODUCTION.client.into(),
+        auth_mode: PRODUCTION.auth_mode.map(str::to_owned),
         port: PRODUCTION.port,
     }
 }
@@ -88,8 +135,11 @@ mod endpoint_tests {
             _ => None,
         });
         assert_eq!((&inherited.edge, &inherited.client), (&clean.edge, &clean.client));
-        if option_env!("CIELON_DEFAULT_WORKOS_CLIENT_ID").is_none() {
+        if cfg!(feature = "community") {
             assert!(clean.local_only());
+        } else if option_env!("CIELON_DEFAULT_WORKOS_CLIENT_ID").is_none() {
+            assert!(clean.client.is_empty());
+            assert_eq!(clean.auth_mode.as_deref(), Some("native"));
         }
     }
 
@@ -103,8 +153,6 @@ mod endpoint_tests {
         if cfg!(feature = "community") {
             assert_eq!((at.edge.as_str(), at.client.as_str(), at.port), ("https://community.invalid", "", 0));
             assert!(!session_exists());
-        } else if cfg!(feature = "beta") {
-            assert_eq!(at.edge, production().edge);
         } else {
             assert_eq!((at.edge.as_str(), at.client.as_str()), ("https://edge.example", "client_test"));
             assert!(!at.local_only());
@@ -133,6 +181,7 @@ struct Access {
 
 struct Auth {
     endpoint: Endpoint,
+    active_edge: RefCell<String>,
     accounts: RefCell<Vec<Shared>>,
     session: RefCell<Session>,
     waiting: Cell<bool>,
@@ -143,6 +192,7 @@ struct Auth {
     signed_out_here: Cell<bool>,
     watch: RefCell<Option<Watch>>,
     started: Cell<bool>,
+    restored_workspace: Cell<bool>,
     set_up_waiters: RefCell<Vec<zgx::task::LatestSender<()>>>,
 }
 
@@ -257,9 +307,23 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         { let allowed = crate::plugins::preview::refuse("account.orgs"); async move { allowed?; a.orgs().await.map_err(String::from) } }
     });
     let a = auth.clone();
-    host.async_action("account.create_org", move |name| {
+    host.async_action("account.create_org", move |args| {
         let a = a.clone();
-        { let allowed = crate::plugins::preview::refuse("account.create_org"); async move { allowed?; a.create_org(text(&name)).await.map_err(String::from) } }
+        let (name, edge_url, server_secret) = match &args {
+            Value::Str(_) | Value::Text(_) => (text(&args), None, None),
+            _ => (
+                args.field("name").map(text).unwrap_or_default(),
+                args.field("edge_url")
+                    .or_else(|| args.field("edgeUrl"))
+                    .map(text)
+                    .filter(|s| !s.trim().is_empty()),
+                args.field("server_secret")
+                    .or_else(|| args.field("serverSecret"))
+                    .map(text)
+                    .filter(|s| !s.trim().is_empty()),
+            ),
+        };
+        { let allowed = crate::plugins::preview::refuse("account.create_org"); async move { allowed?; a.create_org(name, edge_url, server_secret).await.map_err(String::from) } }
     });
     let a = auth.clone();
     host.async_action("account.choose_org", move |id| {
@@ -342,7 +406,7 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         };
         { let allowed = crate::plugins::preview::refuse("account.onboarded"); async move { allowed?; a.onboarded(ids).await.map_err(String::from) } }
     });
-    let a = auth;
+    let a = auth.clone();
     host.async_action("account.invite", move |args| {
         let a = a.clone();
         let id = args.field("organization_id").map(text).unwrap_or_default();
@@ -351,6 +415,409 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
             _ => Vec::new(),
         };
         { let allowed = crate::plugins::preview::refuse("account.invite"); async move { allowed?; a.invite(id, emails).await.map_err(String::from) } }
+    });
+    let a = auth.clone();
+    host.async_action("account.switch_local", move |_| {
+        let a = a.clone();
+        { let allowed = crate::plugins::preview::refuse("account.switch_local"); async move { allowed?; a.switch_local().await.map_err(String::from) } }
+    });
+    host.async_action("account.native_identity", move |_| {
+        let allowed = crate::plugins::preview::refuse("account.native_identity");
+        async move {
+            allowed?;
+            let answer = engine::get()
+                .call("NativeIdentity", json!({}))
+                .await
+                .map_err(|e| engine::outcome(&e).to_string())?;
+            Ok(crate::plugins::json_value(&answer))
+        }
+    });
+    host.async_action("account.update_local_profile", move |args| {
+        let display_name = args.field("display_name").or_else(|| args.field("displayName")).map(text);
+        let title = args.field("title").map(text);
+        let allowed = crate::plugins::preview::refuse("account.update_local_profile");
+        async move {
+            allowed?;
+            let mut body = serde_json::Map::new();
+            if let Some(name) = display_name {
+                body.insert("displayName".into(), Json::String(name));
+            }
+            if let Some(title) = title {
+                body.insert("title".into(), Json::String(title));
+            }
+            let answer = engine::get()
+                .call("UpdateLocalProfile", Json::Object(body))
+                .await
+                .map_err(|e| engine::outcome(&e).to_string())?;
+            Ok(crate::plugins::json_value(&answer))
+        }
+    });
+    host.async_action("account.preview_team_invite", move |args| {
+        let input = args
+            .field("input")
+            .map(text)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| text(&args));
+        let edge_url = args
+            .field("edge_url")
+            .or_else(|| args.field("edgeUrl"))
+            .map(text)
+            .filter(|s| !s.trim().is_empty());
+        let allowed = crate::plugins::preview::refuse("account.preview_team_invite");
+        async move {
+            allowed?;
+            let mut body = json!({ "input": input });
+            if let Some(edge) = edge_url {
+                body["edgeUrl"] = Json::String(edge);
+            }
+            let answer = engine::get()
+                .call("PreviewTeamInvite", body)
+                .await?;
+            Ok(crate::plugins::json_value(&answer))
+        }
+    });
+    host.async_action("account.redeem_team_invite", move |args| {
+        let input = args
+            .field("input")
+            .map(text)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| text(&args));
+        let edge_url = args
+            .field("edge_url")
+            .or_else(|| args.field("edgeUrl"))
+            .map(text)
+            .filter(|s| !s.trim().is_empty());
+        let display_name = args
+            .field("display_name")
+            .or_else(|| args.field("displayName"))
+            .map(text)
+            .filter(|s| !s.trim().is_empty());
+        let allowed = crate::plugins::preview::refuse("account.redeem_team_invite");
+        async move {
+            allowed?;
+            let mut body = json!({ "input": input });
+            if let Some(edge) = edge_url {
+                body["edgeUrl"] = Json::String(edge);
+            }
+            if let Some(name) = display_name {
+                body["displayName"] = Json::String(name);
+            }
+            let answer = engine::get()
+                .call("RedeemTeamInvite", body)
+                .await?;
+            Ok(crate::plugins::json_value(&answer))
+        }
+    });
+    host.async_action("account.create_invite_link", move |args| {
+        let org_id = org_arg(&args);
+        let role = args.field("role").map(text).filter(|s| !s.is_empty());
+        let max_uses = args.field("max_uses").or_else(|| args.field("maxUses")).and_then(Value::as_f64).map(|n| n as u64);
+        let expires_in_hours = args.field("expires_in_hours").or_else(|| args.field("expiresInHours")).and_then(Value::as_f64);
+        let never_expires = matches!(args.field("never_expires").or_else(|| args.field("neverExpires")), Some(Value::Bool(true)));
+        let require_approval = matches!(args.field("require_approval").or_else(|| args.field("requireApproval")), Some(Value::Bool(true)));
+        let allowed = crate::plugins::preview::refuse("account.create_invite_link");
+        async move {
+            allowed?;
+            let mut body = json!({ "orgId": org_id, "requireApproval": require_approval });
+            if let Some(role) = role {
+                body["role"] = Json::String(role);
+            }
+            if let Some(max) = max_uses {
+                body["maxUses"] = json!(max);
+            }
+            if never_expires {
+                body["expiresInHours"] = Json::Null;
+            } else if let Some(hours) = expires_in_hours {
+                body["expiresInHours"] = json!(hours);
+            }
+            let answer = engine::get()
+                .call("CreateInviteLink", body)
+                .await?;
+            Ok(crate::plugins::json_value(&answer))
+        }
+    });
+    host.async_action("account.list_invite_links", move |args| {
+        let org_id = org_arg(&args);
+        let allowed = crate::plugins::preview::refuse("account.list_invite_links");
+        async move {
+            allowed?;
+            let answer = engine::get()
+                .call("ListInviteLinks", json!({ "orgId": org_id }))
+                .await?;
+            Ok(crate::plugins::json_value(&answer["invites"]))
+        }
+    });
+    host.async_action("account.revoke_invite_link", move |args| {
+        let org_id = org_arg(&args);
+        let invite_id = id_arg(&args);
+        let allowed = crate::plugins::preview::refuse("account.revoke_invite_link");
+        async move {
+            allowed?;
+            engine::get()
+                .call("RevokeInviteLink", json!({ "orgId": org_id, "inviteId": invite_id }))
+                .await?;
+            Ok(Value::Bool(true))
+        }
+    });
+    host.async_action("account.list_join_requests", move |args| {
+        let org_id = org_arg(&args);
+        let allowed = crate::plugins::preview::refuse("account.list_join_requests");
+        async move {
+            allowed?;
+            let answer = engine::get()
+                .call("ListJoinRequests", json!({ "orgId": org_id }))
+                .await?;
+            Ok(crate::plugins::json_value(&answer["requests"]))
+        }
+    });
+    host.async_action("account.resolve_join_request", move |args| {
+        let org_id = org_arg(&args);
+        let request_id = id_arg(&args);
+        let approve = matches!(args.field("approve"), Some(Value::Bool(true)));
+        let allowed = crate::plugins::preview::refuse("account.resolve_join_request");
+        async move {
+            allowed?;
+            let answer = engine::get()
+                .call(
+                    "ResolveJoinRequest",
+                    json!({ "orgId": org_id, "requestId": request_id, "approve": approve }),
+                )
+                .await?;
+            Ok(crate::plugins::json_value(&answer))
+        }
+    });
+    host.async_action("account.list_native_devices", move |args| {
+        let edge_url = args
+            .field("edge_url")
+            .or_else(|| args.field("edgeUrl"))
+            .map(text)
+            .filter(|s| !s.trim().is_empty());
+        let allowed = crate::plugins::preview::refuse("account.list_native_devices");
+        async move {
+            allowed?;
+            let mut body = json!({});
+            if let Some(edge) = edge_url {
+                body["edgeUrl"] = Json::String(edge);
+            }
+            let answer = engine::get().call("ListNativeDevices", body).await?;
+            Ok(crate::plugins::json_value(&answer))
+        }
+    });
+    host.async_action("account.revoke_native_device", move |args| {
+        let device_id = args
+            .field("device_id")
+            .or_else(|| args.field("deviceId"))
+            .map(text)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| text(&args));
+        let edge_url = args
+            .field("edge_url")
+            .or_else(|| args.field("edgeUrl"))
+            .map(text)
+            .filter(|s| !s.trim().is_empty());
+        let allowed = crate::plugins::preview::refuse("account.revoke_native_device");
+        async move {
+            allowed?;
+            let mut body = json!({ "deviceId": device_id });
+            if let Some(edge) = edge_url {
+                body["edgeUrl"] = Json::String(edge);
+            }
+            let answer = engine::get().call("RevokeNativeDevice", body).await?;
+            Ok(crate::plugins::json_value(&answer))
+        }
+    });
+    host.async_action("account.export_recovery_key", move |_| {
+        let allowed = crate::plugins::preview::refuse("account.export_recovery_key");
+        async move {
+            allowed?;
+            let answer = engine::get().call("ExportRecoveryKey", json!({})).await?;
+            Ok(answer["recoveryKey"].as_str().map_or(Value::Nil, Value::from))
+        }
+    });
+    let a = auth;
+    host.async_action("account.promote_local_chat", move |args| {
+        let a = a.clone();
+        let chat_id = args
+            .field("chat_id")
+            .or_else(|| args.field("chatId"))
+            .map(text)
+            .unwrap_or_default();
+        let org_id = org_arg(&args);
+        let fork = matches!(args.field("fork"), Some(Value::Bool(true)));
+        let allowed = crate::plugins::preview::refuse("account.promote_local_chat");
+        async move {
+            allowed?;
+            if chat_id.trim().is_empty() || org_id.trim().is_empty() {
+                return Err("invalid".to_string());
+            }
+            a.switch_org(org_id).await.map_err(String::from)?;
+            let answer = engine::get()
+                .call("PromoteLocalChat", json!({ "chatId": chat_id, "fork": fork }))
+                .await?;
+            Ok(crate::plugins::json_value(&answer))
+        }
+    });
+    host.async_action("account.restore_recovery_key", move |args| {
+        let recovery_key = args
+            .field("recovery_key")
+            .or_else(|| args.field("recoveryKey"))
+            .map(text)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| text(&args));
+        let allowed = crate::plugins::preview::refuse("account.restore_recovery_key");
+        async move {
+            allowed?;
+            let answer = engine::get()
+                .call("RestoreRecoveryKey", json!({ "recoveryKey": recovery_key }))
+                .await?;
+            Ok(crate::plugins::json_value(&answer))
+        }
+    });
+    host.async_action("account.remove_local_team", move |args| {
+        let org_id = org_arg(&args);
+        let allowed = crate::plugins::preview::refuse("account.remove_local_team");
+        async move {
+            allowed?;
+            let answer = engine::get()
+                .call("RemoveLocalTeam", json!({ "orgId": org_id }))
+                .await?;
+            Ok(crate::plugins::json_value(&answer))
+        }
+    });
+    host.async_action("account.start_device_pairing", move |args| {
+        let edge_url = args
+            .field("edge_url")
+            .or_else(|| args.field("edgeUrl"))
+            .map(text)
+            .filter(|s| !s.trim().is_empty());
+        let allowed = crate::plugins::preview::refuse("account.start_device_pairing");
+        async move {
+            allowed?;
+            let mut body = json!({});
+            if let Some(edge) = edge_url {
+                body["edgeUrl"] = Json::String(edge);
+            }
+            let answer = engine::get().call("StartDevicePairing", body).await?;
+            Ok(crate::plugins::json_value(&answer))
+        }
+    });
+    host.async_action("account.poll_device_pairing", move |args| {
+        let session_id = args
+            .field("session_id")
+            .or_else(|| args.field("sessionId"))
+            .map(text)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| text(&args));
+        let allowed = crate::plugins::preview::refuse("account.poll_device_pairing");
+        async move {
+            allowed?;
+            let answer = engine::get()
+                .call("PollDevicePairing", json!({ "sessionId": session_id }))
+                .await?;
+            Ok(crate::plugins::json_value(&answer))
+        }
+    });
+    host.async_action("account.approve_device_pairing", move |args| {
+        let session_id = args
+            .field("session_id")
+            .or_else(|| args.field("sessionId"))
+            .map(text)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| text(&args));
+        let grant_full_tier = matches!(
+            args.field("grant_full_tier").or_else(|| args.field("grantFullTier")),
+            Some(Value::Bool(true))
+        );
+        let allowed = crate::plugins::preview::refuse("account.approve_device_pairing");
+        async move {
+            allowed?;
+            let answer = engine::get()
+                .call(
+                    "ApproveDevicePairing",
+                    json!({ "sessionId": session_id, "grantFullTier": grant_full_tier }),
+                )
+                .await?;
+            Ok(crate::plugins::json_value(&answer))
+        }
+    });
+    host.async_action("account.deny_device_pairing", move |args| {
+        let session_id = args
+            .field("session_id")
+            .or_else(|| args.field("sessionId"))
+            .map(text)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| text(&args));
+        let allowed = crate::plugins::preview::refuse("account.deny_device_pairing");
+        async move {
+            allowed?;
+            let answer = engine::get()
+                .call("DenyDevicePairing", json!({ "sessionId": session_id }))
+                .await?;
+            Ok(crate::plugins::json_value(&answer))
+        }
+    });
+    host.async_action("account.request_device_pairing", move |args| {
+        let input = args
+            .field("input")
+            .map(text)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| text(&args));
+        let edge_url = args
+            .field("edge_url")
+            .or_else(|| args.field("edgeUrl"))
+            .map(text)
+            .filter(|s| !s.trim().is_empty());
+        let device_name = args
+            .field("device_name")
+            .or_else(|| args.field("deviceName"))
+            .map(text)
+            .filter(|s| !s.trim().is_empty());
+        let allowed = crate::plugins::preview::refuse("account.request_device_pairing");
+        async move {
+            allowed?;
+            let mut body = json!({ "input": input });
+            if let Some(edge) = edge_url {
+                body["edgeUrl"] = Json::String(edge);
+            }
+            if let Some(name) = device_name {
+                body["deviceName"] = Json::String(name);
+            }
+            let answer = engine::get().call("RequestDevicePairing", body).await?;
+            Ok(crate::plugins::json_value(&answer))
+        }
+    });
+    host.async_action("account.complete_device_pairing", move |args| {
+        let session_id = args
+            .field("session_id")
+            .or_else(|| args.field("sessionId"))
+            .map(text)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| text(&args));
+        let allowed = crate::plugins::preview::refuse("account.complete_device_pairing");
+        async move {
+            allowed?;
+            let answer = engine::get()
+                .call("CompleteDevicePairing", json!({ "sessionId": session_id }))
+                .await?;
+            Ok(crate::plugins::json_value(&answer))
+        }
+    });
+    host.async_action("account.sync_team_bookmarks", move |args| {
+        let edge_url = args
+            .field("edge_url")
+            .or_else(|| args.field("edgeUrl"))
+            .map(text)
+            .filter(|s| !s.trim().is_empty());
+        let allowed = crate::plugins::preview::refuse("account.sync_team_bookmarks");
+        async move {
+            allowed?;
+            let mut body = json!({});
+            if let Some(edge) = edge_url {
+                body["edgeUrl"] = Json::String(edge);
+            }
+            let answer = engine::get().call("SyncTeamBookmarks", body).await?;
+            Ok(crate::plugins::json_value(&answer))
+        }
     });
 }
 
@@ -388,6 +855,14 @@ pub(crate) fn set_test_session(access: OrgAccess, gave_up: bool) {
     });
 }
 
+pub(crate) fn is_native_local() -> bool {
+    AUTH.with(|a| matches!(&*a.session.borrow(), Session::SignedIn { user, org: None } if user.id.starts_with("cid_")))
+}
+
+pub(crate) fn is_native_user() -> bool {
+    AUTH.with(|a| matches!(&*a.session.borrow(), Session::SignedIn { user, .. } if user.id.starts_with("cid_")))
+}
+
 pub(crate) fn signed_in() -> Option<(String, Option<String>)> {
     AUTH.with(|a| match &*a.session.borrow() {
         Session::SignedIn { user, org } => Some((user.id.clone(), org.clone())),
@@ -423,13 +898,15 @@ fn gives_up_on_session(session_kept: bool) -> bool {
 impl Auth {
     fn new() -> Self {
         let endpoint = endpoint();
+        let active_edge = endpoint.edge.clone();
         eprintln!(
-            "zeron-zgx: account: {} ({}, callback port {}), kept by the engine",
-            endpoint.name, endpoint.edge, endpoint.port
+            "zeron-zgx: account: {} ({}, mode {:?}, callback port {}), kept by the engine",
+            endpoint.name, endpoint.edge, endpoint.auth_mode, endpoint.port
         );
         let local_only = endpoint.local_only();
         Self {
             endpoint,
+            active_edge: RefCell::new(active_edge),
             accounts: RefCell::default(),
             session: RefCell::new(Session::Unknown),
             waiting: Cell::new(false),
@@ -440,7 +917,34 @@ impl Auth {
             signed_out_here: Cell::new(false),
             watch: RefCell::default(),
             started: Cell::new(false),
+            restored_workspace: Cell::new(false),
             set_up_waiters: RefCell::default(),
+        }
+    }
+
+    fn active_edge_url(&self) -> String {
+        self.active_edge.borrow().clone()
+    }
+
+    fn refresh_active_edge(&self, org_id: Option<&str>) {
+        let resolved = org_id
+            .and_then(|org| {
+                engine::data_dir()
+                    .and_then(|dir| engine::manager::team_edge_url(&dir, org))
+            })
+            .unwrap_or_else(|| self.endpoint.edge.clone());
+        *self.active_edge.borrow_mut() = resolved;
+    }
+
+    fn is_native(&self) -> bool {
+        matches!(&*self.session.borrow(), Session::SignedIn { user, .. } if user.id.starts_with("cid_"))
+            || self.endpoint.auth_mode.as_deref() == Some("native")
+    }
+
+    fn has_remote_session(&self) -> bool {
+        match &*self.session.borrow() {
+            Session::SignedIn { user, org } => !user.id.starts_with("cid_") || org.is_some(),
+            _ => false,
         }
     }
 
@@ -452,6 +956,10 @@ impl Auth {
             Session::Unknown if !self.gave_up.get() => "restoring",
             _ => "signed_out",
         };
+        let is_native = match &*session {
+            Session::SignedIn { user, .. } => user.id.starts_with("cid_"),
+            _ => self.endpoint.auth_mode.as_deref() == Some("native"),
+        };
         let user = match &*session {
             Session::SignedIn { user, .. } => Value::record([
                 ("id", Value::from(user.id.as_str())),
@@ -460,11 +968,14 @@ impl Auth {
             ]),
             _ => Value::Nil,
         };
+        let active_edge = self.active_edge.borrow().clone();
         Value::record([
             ("state", Value::from(state)),
             ("user", user),
             ("failure", self.failure.get().map_or(Value::Nil, Value::from)),
             ("env", Value::from(self.endpoint.name)),
+            ("is_native", Value::Bool(is_native)),
+            ("active_edge", Value::from(active_edge.as_str())),
             (
                 "organization_id",
                 match &*session {
@@ -493,13 +1004,36 @@ impl Auth {
             let heard = Rc::downgrade(&auth);
             let watch = rpc.watch("AuthStatus", json!({}), move |item| {
                 if let Some(auth) = heard.upgrade() {
-                    let was_signed_in = auth.signed_in();
+                    let was_remote = auth.has_remote_session();
                     auth.heard(session_from(&item));
-                    if auth.signed_in() && (!was_signed_in || auth.access.borrow().is_none()) {
+                    if auth.has_remote_session() && (!was_remote || auth.access.borrow().is_none()) {
                         let warm = auth.clone();
                         engine::get().spawn(async move {
                             let _ = warm.bearer().await;
                         });
+                    }
+                    // On cold start in Native mode, if the user previously selected a Team workspace,
+                    // auto-switch to that Team's detached daemon once.
+                    if !auth.restored_workspace.get() {
+                        let is_native_local = matches!(
+                            &*auth.session.borrow(),
+                            Session::SignedIn { user, org: None } if user.id.starts_with("cid_")
+                        );
+                        if is_native_local {
+                            auth.restored_workspace.set(true);
+                            let restore_auth = auth.clone();
+                            engine::get().spawn(async move {
+                                if let Ok(snap) = engine::get().call("NativeIdentity", json!({})).await
+                                    && snap["activeWorkspace"]["kind"].as_str() == Some("team")
+                                    && let Some(org_id) = snap["activeWorkspace"]["orgId"].as_str()
+                                    && !org_id.is_empty()
+                                {
+                                    let _ = restore_auth.switch_org(org_id.to_string()).await;
+                                }
+                            });
+                        } else if matches!(&*auth.session.borrow(), Session::SignedIn { .. }) {
+                            auth.restored_workspace.set(true);
+                        }
                     }
                 }
             });
@@ -515,11 +1049,16 @@ impl Auth {
             crate::errors::set_bearer(None);
         }
         let now_signed_in = matches!(session, Session::SignedIn { .. });
+        let now_remote_session = match &session {
+            Session::SignedIn { user, org } => !user.id.starts_with("cid_") || org.is_some(),
+            _ => false,
+        };
         let now_set_up = matches!(session, Session::SignedIn { org: Some(_), .. });
         let observed_org = match &session {
             Session::SignedIn { org, .. } => org.clone(),
             _ => None,
         };
+        self.refresh_active_edge(observed_org.as_deref());
         *self.session.borrow_mut() = session;
         if now_set_up {
             for waiter in std::mem::take(&mut *self.set_up_waiters.borrow_mut()) {
@@ -533,7 +1072,7 @@ impl Auth {
             self.failure.set(Some("expired"));
         }
         engine::get().set_observed_org(observed_org);
-        engine::get().session(now_signed_in);
+        engine::get().session(now_remote_session);
         if was_signed_in && !now_signed_in {
             crate::multiplayer::clear_for_sign_out();
         }
@@ -678,7 +1217,7 @@ impl Auth {
         path: String,
         body: Option<Json>,
     ) -> Result<(u16, Json), Outcome> {
-        let url = format!("{}{path}", self.endpoint.edge);
+        let url = format!("{}{path}", self.active_edge_url());
         for attempt in 0..2 {
             let bearer = self.bearer().await?;
             let (url, body) = (url.clone(), body.clone());
@@ -705,7 +1244,7 @@ impl Auth {
         bytes: Vec<u8>,
         content_type: &'static str,
     ) -> Result<(u16, Json), Outcome> {
-        let url = format!("{}{path}", self.endpoint.edge);
+        let url = format!("{}{path}", self.active_edge_url());
         let bytes = std::sync::Arc::new(bytes);
         for attempt in 0..2 {
             let bearer = self.bearer().await?;
@@ -778,6 +1317,78 @@ impl Auth {
     }
 
     async fn orgs(&self) -> Result<Value, Outcome> {
+        if self.is_native() {
+            let snap = engine::get()
+                .call("NativeIdentity", json!({}))
+                .await
+                .map_err(|error| engine::outcome(&error))?;
+            let mut by_id: std::collections::BTreeMap<String, Json> = std::collections::BTreeMap::new();
+            let mut order: Vec<String> = Vec::new();
+            if let Some(teams) = snap["teams"].as_array() {
+                for team in teams {
+                    if let Some(id) = team["orgId"].as_str() {
+                        order.push(id.to_string());
+                        by_id.insert(
+                            id.to_string(),
+                            json!({
+                                "id": id,
+                                "organizationId": id,
+                                "name": team["name"],
+                                "role": team["role"],
+                                "edgeUrl": team["edgeUrl"],
+                            }),
+                        );
+                    }
+                }
+            }
+            // Refresh names/roles from the active Edge if currently inside a synced team.
+            if self.has_remote_session()
+                && let Ok((200, body)) = self.authed("GET", "/auth/orgs".into(), None).await
+                && let Some(remote) = body["orgs"].as_array()
+            {
+                let edge_url = self.active_edge_url();
+                for o in remote {
+                    if let Some(id) = o["organizationId"].as_str() {
+                        let role = o["role"].as_str().or_else(|| o["role"]["slug"].as_str());
+                        if let Some(existing) = by_id.get_mut(id) {
+                            if let Some(name) = o["name"].as_str() {
+                                existing["name"] = Json::String(name.to_string());
+                            }
+                            if let Some(role) = role {
+                                existing["role"] = Json::String(role.to_string());
+                            }
+                        } else {
+                            order.push(id.to_string());
+                            by_id.insert(
+                                id.to_string(),
+                                json!({
+                                    "id": o["id"].as_str().unwrap_or(id),
+                                    "organizationId": id,
+                                    "name": o["name"],
+                                    "role": role,
+                                    "edgeUrl": edge_url,
+                                }),
+                            );
+                        }
+                    }
+                }
+            }
+            let orgs: Vec<Value> = order
+                .into_iter()
+                .filter_map(|id| by_id.remove(&id))
+                .map(|o| {
+                    let s = |key: &str| o[key].as_str().map_or(Value::Nil, Value::from);
+                    Value::record([
+                        ("id", s("id")),
+                        ("organization_id", s("organizationId")),
+                        ("name", s("name")),
+                        ("role", s("role")),
+                        ("edge_url", s("edgeUrl")),
+                    ])
+                })
+                .collect();
+            return Ok(Value::List(orgs.into()));
+        }
         match self.authed("GET", "/auth/orgs".into(), None).await? {
             (200, body) => {
                 let orgs: Vec<Value> = body["orgs"]
@@ -803,7 +1414,43 @@ impl Auth {
         }
     }
 
-    async fn create_org(&self, name: String) -> Result<Value, Outcome> {
+    async fn create_org(
+        &self,
+        name: String,
+        edge_url: Option<String>,
+        server_secret: Option<String>,
+    ) -> Result<Value, Outcome> {
+        if self.is_native() {
+            let mut body = json!({ "name": name });
+            if let Some(edge) = edge_url {
+                body["edgeUrl"] = Json::String(edge);
+            }
+            if let Some(secret) = server_secret {
+                body["serverSecret"] = Json::String(secret);
+            }
+            let answer = engine::get()
+                .call("CreateNativeTeam", body)
+                .await
+                .map_err(|error| {
+                    let lower = error.to_ascii_lowercase();
+                    if lower.contains("invalid") || lower.contains("reserved") {
+                        "invalid"
+                    } else if lower.contains("limit") {
+                        "org_limit"
+                    } else if lower.contains("forbidden") || lower.contains("secret") || lower.contains("disabled") {
+                        "refused"
+                    } else {
+                        engine::outcome(&error)
+                    }
+                })?;
+            let team = &answer["team"];
+            return Ok(Value::record([
+                ("organization_id", team["orgId"].as_str().map_or(Value::Nil, Value::from)),
+                ("name", team["name"].as_str().map_or(Value::Nil, Value::from)),
+                ("edge_url", team["edgeUrl"].as_str().map_or(Value::Nil, Value::from)),
+                ("role", team["role"].as_str().map_or(Value::Nil, Value::from)),
+            ]));
+        }
         let body = json!({ "name": name });
         match self.authed("POST", "/auth/orgs".into(), Some(body)).await? {
             (200, body) => Ok(Value::record([(
@@ -852,6 +1499,7 @@ impl Auth {
         let previous_session = self.session.borrow().clone();
         self.access.borrow_mut().take();
         crate::errors::set_bearer(None);
+        self.refresh_active_edge(Some(&id));
         *self.session.borrow_mut() = Session::SignedIn {
             user,
             org: Some(id.clone()),
@@ -859,10 +1507,39 @@ impl Auth {
         self.publish();
         if let Err(error) = engine::get().commit_org_switch(prepared) {
             *self.session.borrow_mut() = previous_session;
+            self.refresh_active_edge(None);
             self.publish();
             return Err(switch_org_error(&error));
         }
+        if self.is_native() {
+            let _ = engine::get()
+                .call("SetActiveWorkspace", json!({ "kind": "team", "orgId": id }))
+                .await;
+        }
         Ok(Value::record([("organization_id", Value::from(id.as_str()))]))
+    }
+
+    async fn switch_local(&self) -> Result<Value, Outcome> {
+        let user = match &*self.session.borrow() {
+            Session::SignedIn { user, .. } => user.clone(),
+            _ => return Err("signed_out"),
+        };
+        engine::get()
+            .switch_local()
+            .await
+            .map_err(|error| switch_org_error(&error))?;
+        self.access.borrow_mut().take();
+        crate::errors::set_bearer(None);
+        self.refresh_active_edge(None);
+        *self.session.borrow_mut() = Session::SignedIn { user, org: None };
+        engine::get().session(false);
+        self.publish();
+        if self.is_native() {
+            let _ = engine::get()
+                .call("SetActiveWorkspace", json!({ "kind": "local" }))
+                .await;
+        }
+        Ok(Value::Bool(true))
     }
 
     async fn leave_org(&self, id: String) -> Result<Value, Outcome> {
@@ -873,10 +1550,18 @@ impl Auth {
             .authed("POST", format!("/auth/orgs/{}/leave", encode(&id)), None)
             .await?;
         leave_org_outcome(status, &body)?;
+        if self.is_native() {
+            let _ = engine::get()
+                .call("RemoveLocalTeam", json!({ "orgId": id }))
+                .await;
+        }
         Ok(Value::Bool(true))
     }
 
     async fn pending_invitations(&self) -> Result<Value, Outcome> {
+        if !self.has_remote_session() {
+            return Ok(Value::List(Vec::new().into()));
+        }
         let (status, body) = self.authed("GET", "/auth/invitations".into(), None).await?;
         match status {
             200..=299 => Ok(pending_invitations_value(&body)),

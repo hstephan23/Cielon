@@ -277,7 +277,7 @@ const matchesAccessList = (raw: string | undefined, authMode: string, identity: 
   const orgs = new Set(identity.orgIds ?? []);
   for (const entry of entries) {
     if (entry === "*") return true;
-    if (entry.startsWith("user_") && entry === identity.userId) return true;
+    if ((entry.startsWith("user_") || entry.startsWith("cid_")) && entry === identity.userId) return true;
     if (entry.startsWith("org_") && orgs.has(entry)) return true;
     if (
       emailVerified &&

@@ -38,6 +38,11 @@ pub struct AuthTokens {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Credentials {
+    Native {
+        user_id: String,
+        org_id: String,
+        identity_dir: PathBuf,
+    },
     WorkOs {
         user_id: String,
         org_id: String,
@@ -54,14 +59,18 @@ impl Credentials {
 
     pub fn org_id(&self) -> &str {
         match self {
-            Credentials::WorkOs { org_id, .. } | Credentials::Dev { org_id, .. } => org_id,
+            Credentials::Native { org_id, .. }
+            | Credentials::WorkOs { org_id, .. }
+            | Credentials::Dev { org_id, .. } => org_id,
             Credentials::Demo(_) => "demo",
         }
     }
 
     pub fn user_id(&self) -> &str {
         match self {
-            Credentials::WorkOs { user_id, .. } | Credentials::Dev { user_id, .. } => user_id,
+            Credentials::Native { user_id, .. }
+            | Credentials::WorkOs { user_id, .. }
+            | Credentials::Dev { user_id, .. } => user_id,
             Credentials::Demo(_) => "demo",
         }
     }

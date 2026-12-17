@@ -30,6 +30,7 @@ search.index(M.ID, ui.t("settings.profile.title"), ui.t("settings.profile.terms"
 
 local toast = require("@ds/toast")
 local signing_keys = require("@app/screens/settings/signing_keys")
+local native_identity = require("@app/screens/settings/native_identity")
 local function toast_failed(title: string, body: string)
 	toast.show { title = title, body = body, tone = "danger" }
 end
@@ -616,7 +617,11 @@ local width = ui.state("settings_profile_w", 720)
 function M.view(): Node
 	visits.once("profile", function()
 		store.load_me()
-		store.load_card()
+		if auth.is_native:peek() then
+			native_identity.load()
+		else
+			store.load_card()
+		end
 		if auth.signed_in:peek() then
 			signing_keys.load(true)
 		end
@@ -654,7 +659,9 @@ function M.view(): Node
 						then ui.t("settings.profile.description_org", { org = o.name }):get()
 						else ui.t("settings.profile.description_team"):get()
 				end,
-				aside = aside(),
+				aside = ui.show(function(): boolean
+					return not auth.is_native:get()
+				end, aside()),
 				aside_w = CARD_W,
 				aside_top = narrow,
 				ds.Settings.Section {
@@ -751,7 +758,10 @@ function M.view(): Node
 						},
 					},
 				},
-				search.anchor(
+				native_identity.sections(),
+				ui.show(function(): boolean
+					return not auth.is_native:get()
+				end, search.anchor(
 					"email",
 					ds.Settings.Section {
 						title = ui.t("settings.profile.email.label"),
@@ -777,7 +787,7 @@ function M.view(): Node
 							},
 						},
 					}
-				),
+				)),
 				search.anchor(
 					"devices",
 					ds.Settings.Section {
@@ -802,7 +812,9 @@ function M.view(): Node
 					}
 				),
 				search.anchor("signing_keys", signing_keys.section()),
-				ui.column {
+				ui.show(function(): boolean
+					return not auth.is_native:get()
+				end, ui.column {
 					hook = false,
 					w_full = true,
 					search.anchor(
@@ -847,7 +859,7 @@ function M.view(): Node
 							},
 						}
 					),
-				},
+				}),
 			}),
 		claim_dialog(),
 		ds.Dialog {

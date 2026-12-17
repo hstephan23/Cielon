@@ -26,6 +26,7 @@ thiserror.workspace = true
 tracing.workspace = true
 reqwest.workspace = true
 sha2.workspace = true
+ring = "0.17"
 base64 = "0.22"
 async-trait.workspace = true
 

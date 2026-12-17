@@ -11,6 +11,15 @@ use tokio::sync::watch;
 
 use crate::EngineError;
 use crate::http_error::describe_http_error;
+use crate::identity::{
+    ActiveWorkspace, LocalProfile, NativeIdentity, TeamEntry, TeamRegistry, load_local_profile,
+    load_team_registry, remove_team, save_local_profile, set_active_workspace, upsert_team,
+    validate_edge_url,
+};
+use crate::native_client::{
+    self, CreateInviteLinkParams, CreatedInviteLink, NativeDevicesResponse, RedeemTeamInviteResult,
+    TeamInviteInfo, TeamInvitePreview, TeamJoinRequestInfo,
+};
 use zeron_rpc::TokenError;
 
 const SIGN_IN_TTL: Duration = Duration::from_secs(15 * 60);
@@ -154,6 +163,33 @@ impl SignInOptions {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AuthMode {
+    WorkOs,
+    Native,
+    Dev,
+}
+
+impl AuthMode {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "native" => Some(Self::Native),
+            "workos" => Some(Self::WorkOs),
+            "dev" => Some(Self::Dev),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::WorkOs => "workos",
+            Self::Native => "native",
+            Self::Dev => "dev",
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct AuthConfig {
     pub edge_url: String,
@@ -163,6 +199,7 @@ pub struct AuthConfig {
     pub dev_user_id: String,
     pub callback_port: Option<u16>,
     pub pinned_org_id: Option<String>,
+    pub auth_mode: Option<AuthMode>,
 }
 
 impl AuthConfig {
@@ -175,8 +212,27 @@ impl AuthConfig {
             dev_user_id: "dev-user".into(),
             callback_port: None,
             pinned_org_id: None,
+            auth_mode: None,
         }
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeIdentitySnapshot {
+    pub user_id: String,
+    pub device_id: String,
+    pub root_pub_key: String,
+    pub device_pub_key: String,
+    pub tier: String,
+    pub has_root_key: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    pub default_edge_url: String,
+    pub teams: Vec<TeamEntry>,
+    pub active_workspace: ActiveWorkspace,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -250,6 +306,9 @@ struct AuthInner {
     retry_tx: watch::Sender<u64>,
     loopback: tokio::sync::Mutex<Option<u16>>,
     runner: Option<Arc<crate::runner::RunnerIdentity>>,
+    native: Mutex<Option<NativeIdentity>>,
+    active_initiator_pairing: Mutex<Option<crate::pairing::ActiveInitiatorPairing>>,
+    active_requester_pairing: Mutex<Option<crate::pairing::ActiveRequesterPairing>>,
     runner_rejected: std::sync::atomic::AtomicBool,
     step_up: Mutex<Option<(String, Instant)>>,
     step_up_states: Mutex<std::collections::HashSet<String>>,
@@ -353,20 +412,55 @@ pub struct Auth {
 impl Auth {
     /// Unlike a development engine, a local edition never creates an implicit user.
     pub(crate) fn local_workspace(config: AuthConfig) -> Self {
-        Self::assemble(config, None, None, false, None, AuthState::SignedOut, None)
+        Self::assemble(config, None, None, false, None, AuthState::SignedOut, None, None)
     }
 
     pub fn new(config: AuthConfig) -> Self {
-        let workos = config
-            .workos_client_id
-            .clone()
-            .filter(|s| !s.trim().is_empty());
         let pinned_org_id = config
             .pinned_org_id
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_owned);
+        if config.auth_mode == Some(AuthMode::Native) {
+            let native = match NativeIdentity::load_or_create(&config.data_dir) {
+                Ok(id) => Some(id),
+                Err(err) => {
+                    tracing::error!(error = %err, "auth: failed to initialize native identity");
+                    None
+                }
+            };
+            let profile = load_local_profile(&config.data_dir);
+            let initial = match &native {
+                Some(id) => AuthState::SignedIn {
+                    user: AuthUser {
+                        id: id.user_id().to_string(),
+                        email: String::new(),
+                        name: profile.display_name,
+                    },
+                    org_id: pinned_org_id.clone(),
+                },
+                None => AuthState::SignedOut,
+            };
+            return Self::assemble(
+                config,
+                None,
+                pinned_org_id,
+                false,
+                None,
+                initial,
+                None,
+                native,
+            );
+        }
+        let workos = if config.auth_mode == Some(AuthMode::Dev) {
+            None
+        } else {
+            config
+                .workos_client_id
+                .clone()
+                .filter(|s| !s.trim().is_empty())
+        };
         let session_file = config.data_dir.join("session.json");
         let stored: Option<StoredSession> = if workos.is_some() {
             std::fs::read_to_string(&session_file)
@@ -399,6 +493,7 @@ impl Auth {
             stored,
             initial,
             None,
+            None,
         )
     }
 
@@ -411,9 +506,10 @@ impl Auth {
             },
             org_id: Some(identity.org_id().to_string()),
         };
-        Self::assemble(config, None, None, false, None, initial, Some(identity))
+        Self::assemble(config, None, None, false, None, initial, Some(identity), None)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn assemble(
         config: AuthConfig,
         workos: Option<String>,
@@ -422,6 +518,7 @@ impl Auth {
         stored: Option<StoredSession>,
         initial: AuthState,
         runner: Option<Arc<crate::runner::RunnerIdentity>>,
+        native: Option<NativeIdentity>,
     ) -> Self {
         let (state_tx, _) = watch::channel(initial);
         let (token_tx, _) = watch::channel(0);
@@ -451,6 +548,9 @@ impl Auth {
                 retry_tx,
                 loopback: tokio::sync::Mutex::new(None),
                 runner,
+                native: Mutex::new(native),
+                active_initiator_pairing: Mutex::new(None),
+                active_requester_pairing: Mutex::new(None),
                 runner_rejected: std::sync::atomic::AtomicBool::new(false),
                 step_up: Mutex::new(None),
                 step_up_states: Mutex::new(std::collections::HashSet::new()),
@@ -461,6 +561,25 @@ impl Auth {
 
     pub fn is_runner(&self) -> bool {
         self.inner.runner.is_some()
+    }
+
+    pub fn is_native(&self) -> bool {
+        lock(&self.inner.native).is_some()
+    }
+
+    pub fn pinned_org_id(&self) -> Option<String> {
+        self.inner.pinned_org_id.clone()
+    }
+
+    pub fn data_dir(&self) -> &Path {
+        &self.inner.config.data_dir
+    }
+
+    pub fn ensure_native_identity(&self) -> Result<NativeIdentity, EngineError> {
+        if let Some(existing) = lock(&self.inner.native).clone() {
+            return Ok(existing);
+        }
+        NativeIdentity::load_or_create(&self.inner.config.data_dir)
     }
 
     /// Lock this process's runtime token refreshes to the already-opened
@@ -484,7 +603,7 @@ impl Auth {
     }
 
     pub async fn detect(mut config: AuthConfig) -> Self {
-        if config.workos_client_id.is_some() {
+        if config.auth_mode.is_none() && config.workos_client_id.is_some() {
             #[derive(Deserialize)]
             struct Health {
                 auth: Option<String>,
@@ -501,11 +620,27 @@ impl Auth {
                     .await
                     .ok()
             };
-            if let Some(health) = probe.await
-                && health.auth.as_deref() == Some("dev")
-            {
-                tracing::info!("auth: edge is in dev mode — using dev bearer");
-                config.workos_client_id = None;
+            if let Some(health) = probe.await {
+                match health.auth.as_deref() {
+                    Some("dev") => {
+                        tracing::info!("auth: edge is in dev mode — using dev bearer");
+                        config.workos_client_id = None;
+                        config.auth_mode = Some(AuthMode::Dev);
+                    }
+                    Some("native") => {
+                        tracing::info!("auth: edge is in native accountless mode");
+                        config.workos_client_id = None;
+                        config.auth_mode = Some(AuthMode::Native);
+                    }
+                    Some("hybrid") if !config.data_dir.join("session.json").is_file() => {
+                        tracing::info!(
+                            "auth: edge is in hybrid mode without WorkOS session — using native mode"
+                        );
+                        config.workos_client_id = None;
+                        config.auth_mode = Some(AuthMode::Native);
+                    }
+                    _ => {}
+                }
             }
         }
         Self::new(config)
@@ -539,6 +674,9 @@ impl Auth {
         if let Some(runner) = &self.inner.runner {
             return Some(runner.user_id().to_string());
         }
+        if let Some(native) = lock(&self.inner.native).as_ref() {
+            return Some(native.user_id().to_string());
+        }
         if self.inner.workos.is_none() {
             let dev = &self.inner.config.dev_user_id;
             return Some(dev.split('@').next().unwrap_or(dev).to_string());
@@ -547,7 +685,7 @@ impl Auth {
     }
 
     pub(crate) async fn force_refresh_access_token(&self) -> Result<String, TokenError> {
-        if self.inner.workos.is_some() || self.inner.runner.is_some() {
+        if self.inner.workos.is_some() || self.inner.runner.is_some() || self.is_native() {
             *lock(&self.inner.access) = None;
         }
         self.access_token().await
@@ -556,6 +694,9 @@ impl Auth {
     pub async fn access_token(&self) -> Result<String, TokenError> {
         if self.inner.runner.is_some() {
             return self.runner_access_token().await;
+        }
+        if self.is_native() {
+            return self.native_access_token().await;
         }
         if self.inner.workos.is_none() {
             return Ok(self.inner.config.dev_user_id.clone());
@@ -582,6 +723,23 @@ impl Auth {
             })
     }
 
+    async fn native_access_token(&self) -> Result<String, TokenError> {
+        if let Some(entry) = &*lock(&self.inner.access)
+            && entry.remaining() > TOKEN_SLACK
+        {
+            return Ok(entry.token.clone());
+        }
+        let result = self.refresh(None).await;
+        if let Some(entry) = &*lock(&self.inner.access)
+            && entry.remaining() > TOKEN_SLACK
+        {
+            return Ok(entry.token.clone());
+        }
+        result
+            .map_err(|e| TokenError::TemporarilyUnavailable(e.to_string()))?
+            .ok_or(TokenError::SignedOut)
+    }
+
     pub fn retry_refresh(&self) {
         let mut retry = lock(&self.inner.refresh_retry);
         retry.generation = retry.generation.wrapping_add(1);
@@ -593,7 +751,7 @@ impl Auth {
     pub fn spawn_refresh_loop(&self) -> tokio::task::JoinHandle<()> {
         let auth = self.clone();
         tokio::spawn(async move {
-            if auth.inner.workos.is_none() && auth.inner.runner.is_none() {
+            if auth.inner.workos.is_none() && auth.inner.runner.is_none() && !auth.is_native() {
                 return;
             }
             let mut state_rx = auth.watch_state();
@@ -601,7 +759,15 @@ impl Auth {
             let mut online = zeron_sync::wake::subscribe_online();
             let mut retry_rx = auth.inner.retry_tx.subscribe();
             loop {
-                if !state_rx.borrow().is_signed_in() {
+                let should_refresh = if auth.is_native() {
+                    let has_org = state_rx.borrow().org_id().is_some()
+                        || auth.inner.pinned_org_id.is_some()
+                        || lock(&auth.inner.runtime_org).is_some();
+                    state_rx.borrow().is_signed_in() && has_org
+                } else {
+                    state_rx.borrow().is_signed_in()
+                };
+                if !should_refresh {
                     if state_rx.changed().await.is_err() {
                         return;
                     }
@@ -717,6 +883,10 @@ impl Auth {
     }
 
     pub async fn start_step_up(&self) -> Result<String, EngineError> {
+        if self.is_native() {
+            self.mint_native_step_up_cached().await?;
+            return Ok(String::new());
+        }
         if self.inner.workos.is_none() || self.user_id().is_none() {
             return Err(EngineError::Other("Sign in first".into()));
         }
@@ -729,6 +899,29 @@ impl Auth {
             lock(&self.inner.step_up_states).insert(state.to_owned());
         }
         Ok(url)
+    }
+
+    async fn mint_native_step_up_cached(&self) -> Result<String, EngineError> {
+        let id = self.ensure_native_identity()?;
+        let bearer = self
+            .access_token()
+            .await
+            .map_err(|e| EngineError::Other(e.to_string()))?;
+        let res = native_client::mint_native_step_up(
+            &self.inner.http,
+            &id,
+            &self.inner.config.edge_url,
+            &bearer,
+        )
+        .await?;
+        let left_ms = res.expires_at - crate::now_ms();
+        let ttl = if res.expires_at > 0 {
+            Duration::from_millis(left_ms.max(0) as u64)
+        } else {
+            STEP_UP_TTL
+        };
+        self.keep_step_up(Some((res.token.clone(), ttl)));
+        Ok(res.token)
     }
 
     pub async fn delete_account(&self, confirm: &str) -> Result<(), DeleteAccountError> {
@@ -783,8 +976,16 @@ impl Auth {
                 code: "invalid".into(),
             });
         }
-        let Some(ticket) = self.step_up() else {
-            return Err(DeleteOrgError::StepUpRequired);
+        let ticket = match self.step_up() {
+            Some(ticket) => ticket,
+            None if self.is_native() => self
+                .mint_native_step_up_cached()
+                .await
+                .map_err(|err| match err {
+                    EngineError::PermissionDenied(_) => DeleteOrgError::StepUpRequired,
+                    other => DeleteOrgError::Offline(other.to_string()),
+                })?,
+            None => return Err(DeleteOrgError::StepUpRequired),
         };
         let path = format!("/auth/orgs/{}", url_encode(org_id));
         let res = self
@@ -798,6 +999,13 @@ impl Auth {
         let status = res.status().as_u16();
         if (200..300).contains(&status) {
             *lock(&self.inner.step_up) = None;
+            if self.is_native() {
+                let _ = remove_team(
+                    &self.inner.config.data_dir,
+                    org_id,
+                    Some(&self.inner.config.edge_url),
+                );
+            }
             return Ok(());
         }
         let body: serde_json::Value = res.json().await.unwrap_or_default();
@@ -876,7 +1084,7 @@ impl Auth {
     }
 
     pub async fn list_orgs(&self) -> Result<Vec<OrgMembership>, EngineError> {
-        if self.inner.workos.is_none() {
+        if self.inner.workos.is_none() && !self.is_native() {
             return Ok(Vec::new());
         }
         #[derive(Deserialize)]
@@ -891,13 +1099,15 @@ impl Auth {
     }
 
     pub async fn create_org(&self, name: &str) -> Result<(), EngineError> {
-        if self.inner.workos.is_none() {
+        if self.inner.workos.is_none() && !self.is_native() {
             return Ok(());
         }
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct Created {
             organization_id: Option<String>,
+            #[serde(default)]
+            name: Option<String>,
         }
         let res = self
             .authed_send(
@@ -917,7 +1127,22 @@ impl Auth {
             EngineError::Other(format!("malformed response: {}", describe_http_error(e)))
         })?;
         match created.organization_id {
-            Some(organization_id) => self.select_org(&organization_id).await,
+            Some(organization_id) => {
+                if self.is_native() {
+                    let _ = upsert_team(
+                        &self.inner.config.data_dir,
+                        TeamEntry {
+                            org_id: organization_id.clone(),
+                            name: created.name.unwrap_or_else(|| name.trim().to_string()),
+                            edge_url: self.inner.config.edge_url.trim_end_matches('/').to_string(),
+                            role: Some("admin".to_string()),
+                            joined_at_ms: crate::now_ms(),
+                        },
+                        Some(&self.inner.config.edge_url),
+                    );
+                }
+                self.select_org(&organization_id).await
+            }
             None if conflict => Err(EngineError::Other(
                 "your workspace is still being created — try again in a moment".into(),
             )),
@@ -928,7 +1153,7 @@ impl Auth {
     }
 
     pub async fn select_org(&self, organization_id: &str) -> Result<(), EngineError> {
-        if self.inner.workos.is_none() {
+        if self.inner.workos.is_none() && !self.is_native() {
             return Ok(());
         }
         let token = self.refresh(Some(organization_id)).await?;
@@ -943,6 +1168,534 @@ impl Auth {
             ));
         }
         Ok(())
+    }
+
+    // ── Multi-Edge Accountless Native Identity & Team Operations ────────────
+
+    pub fn native_identity_snapshot(&self) -> Result<NativeIdentitySnapshot, EngineError> {
+        let id = self.ensure_native_identity()?;
+        let profile = load_local_profile(&self.inner.config.data_dir);
+        let reg = load_team_registry(
+            &self.inner.config.data_dir,
+            Some(&self.inner.config.edge_url),
+        );
+        Ok(NativeIdentitySnapshot {
+            user_id: id.user_id().to_string(),
+            device_id: id.device_id().to_string(),
+            root_pub_key: id.root_pub_key().to_string(),
+            device_pub_key: id.device_pub_key().to_string(),
+            tier: id.tier().as_str().to_string(),
+            has_root_key: id.has_root_key(),
+            display_name: profile.display_name,
+            title: profile.title,
+            default_edge_url: reg.default_edge_url,
+            teams: reg.teams,
+            active_workspace: reg.active_workspace,
+        })
+    }
+
+    pub async fn update_local_profile(
+        &self,
+        display_name: Option<String>,
+        title: Option<String>,
+    ) -> Result<LocalProfile, EngineError> {
+        let mut profile = load_local_profile(&self.inner.config.data_dir);
+        if let Some(name) = display_name {
+            let trimmed = name.trim();
+            profile.display_name = (!trimmed.is_empty()).then(|| trimmed.to_string());
+        }
+        if let Some(t) = title {
+            let trimmed = t.trim();
+            profile.title = (!trimmed.is_empty()).then(|| trimmed.to_string());
+        }
+        save_local_profile(&self.inner.config.data_dir, &profile)?;
+        let native = lock(&self.inner.native).clone();
+        if let Some(id) = native {
+            let org_id = self.state().org_id().map(str::to_owned);
+            self.inner.state_tx.send_replace(AuthState::SignedIn {
+                user: AuthUser {
+                    id: id.user_id().to_string(),
+                    email: String::new(),
+                    name: profile.display_name.clone(),
+                },
+                org_id,
+            });
+            // Best-effort sync to this engine's Edge if currently connected to a team.
+            if self.state().org_id().is_some() {
+                let mut patch = serde_json::Map::new();
+                if let Some(name) = &profile.display_name {
+                    patch.insert("name".into(), serde_json::json!(name));
+                }
+                patch.insert("title".into(), serde_json::json!(profile.title));
+                if !patch.is_empty() {
+                    let _ = self
+                        .authed_send(
+                            reqwest::Method::PATCH,
+                            "/auth/me",
+                            Some(serde_json::Value::Object(patch)),
+                        )
+                        .await;
+                }
+            }
+        }
+        Ok(profile)
+    }
+
+    pub fn export_recovery_key(&self) -> Result<String, EngineError> {
+        self.ensure_native_identity()?.export_recovery_key()
+    }
+
+    pub fn restore_recovery_key(&self, recovery_key: &str) -> Result<NativeIdentitySnapshot, EngineError> {
+        let restored = NativeIdentity::restore_from_recovery_key(
+            &self.inner.config.data_dir,
+            recovery_key,
+        )?;
+        let profile = load_local_profile(&self.inner.config.data_dir);
+        if self.is_native() {
+            *lock(&self.inner.native) = Some(restored.clone());
+            *lock(&self.inner.access) = None;
+            *lock(&self.inner.step_up) = None;
+            let org_id = self.state().org_id().map(str::to_owned);
+            self.inner.state_tx.send_replace(AuthState::SignedIn {
+                user: AuthUser {
+                    id: restored.user_id().to_string(),
+                    email: String::new(),
+                    name: profile.display_name.clone(),
+                },
+                org_id,
+            });
+            self.inner
+                .token_tx
+                .send_modify(|epoch| *epoch = epoch.wrapping_add(1));
+        }
+        self.native_identity_snapshot()
+    }
+
+    pub fn team_registry(&self) -> TeamRegistry {
+        load_team_registry(
+            &self.inner.config.data_dir,
+            Some(&self.inner.config.edge_url),
+        )
+    }
+
+    pub fn remove_local_team(&self, org_id: &str) -> Result<TeamRegistry, EngineError> {
+        remove_team(
+            &self.inner.config.data_dir,
+            org_id,
+            Some(&self.inner.config.edge_url),
+        )
+    }
+
+    pub fn set_active_workspace(&self, workspace: ActiveWorkspace) -> Result<TeamRegistry, EngineError> {
+        set_active_workspace(
+            &self.inner.config.data_dir,
+            workspace,
+            Some(&self.inner.config.edge_url),
+        )
+    }
+
+    fn resolve_team_edge_url(&self, org_id: Option<&str>, explicit: Option<&str>) -> Result<String, EngineError> {
+        if let Some(edge) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
+            return validate_edge_url(edge);
+        }
+        if let Some(org) = org_id
+            && let Some(team) = crate::identity::find_team(&self.inner.config.data_dir, org)
+        {
+            return validate_edge_url(&team.edge_url);
+        }
+        let reg = load_team_registry(
+            &self.inner.config.data_dir,
+            Some(&self.inner.config.edge_url),
+        );
+        validate_edge_url(&reg.default_edge_url)
+    }
+
+    pub async fn native_token_for(
+        &self,
+        edge_url: &str,
+        org_id: Option<&str>,
+    ) -> Result<String, EngineError> {
+        let id = self.ensure_native_identity()?;
+        let profile = load_local_profile(&self.inner.config.data_dir);
+        let res =
+            native_client::mint_native_token(&self.inner.http, &id, &profile, edge_url, org_id)
+                .await?;
+        Ok(res.access_token)
+    }
+
+    pub async fn create_native_team(
+        &self,
+        name: &str,
+        edge_url: Option<&str>,
+        server_secret: Option<&str>,
+    ) -> Result<TeamEntry, EngineError> {
+        let id = self.ensure_native_identity()?;
+        native_client::create_native_team(
+            &self.inner.http,
+            &self.inner.config.data_dir,
+            &id,
+            name,
+            edge_url,
+            server_secret,
+            &self.inner.config.edge_url,
+        )
+        .await
+    }
+
+    pub async fn preview_team_invite(
+        &self,
+        input: &str,
+        edge_url: Option<&str>,
+    ) -> Result<TeamInvitePreview, EngineError> {
+        let id = self.ensure_native_identity()?;
+        native_client::preview_team_invite(
+            &self.inner.http,
+            &self.inner.config.data_dir,
+            &id,
+            input,
+            edge_url,
+            &self.inner.config.edge_url,
+        )
+        .await
+    }
+
+    pub async fn redeem_team_invite(
+        &self,
+        input: &str,
+        edge_url: Option<&str>,
+        display_name: Option<&str>,
+    ) -> Result<RedeemTeamInviteResult, EngineError> {
+        let id = self.ensure_native_identity()?;
+        native_client::redeem_team_invite(
+            &self.inner.http,
+            &self.inner.config.data_dir,
+            &id,
+            input,
+            edge_url,
+            display_name,
+            &self.inner.config.edge_url,
+        )
+        .await
+    }
+
+    pub async fn create_invite_link(
+        &self,
+        org_id: &str,
+        edge_url: Option<&str>,
+        params: CreateInviteLinkParams,
+    ) -> Result<CreatedInviteLink, EngineError> {
+        let edge = self.resolve_team_edge_url(Some(org_id), edge_url)?;
+        let token = self.native_token_for(&edge, Some(org_id)).await?;
+        native_client::create_invite_link(&self.inner.http, &edge, &token, org_id, params).await
+    }
+
+    pub async fn list_invite_links(
+        &self,
+        org_id: &str,
+        edge_url: Option<&str>,
+    ) -> Result<Vec<TeamInviteInfo>, EngineError> {
+        let edge = self.resolve_team_edge_url(Some(org_id), edge_url)?;
+        let token = self.native_token_for(&edge, Some(org_id)).await?;
+        native_client::list_invite_links(&self.inner.http, &edge, &token, org_id).await
+    }
+
+    pub async fn revoke_invite_link(
+        &self,
+        org_id: &str,
+        invite_id: &str,
+        edge_url: Option<&str>,
+    ) -> Result<(), EngineError> {
+        let edge = self.resolve_team_edge_url(Some(org_id), edge_url)?;
+        let token = self.native_token_for(&edge, Some(org_id)).await?;
+        native_client::revoke_invite_link(&self.inner.http, &edge, &token, org_id, invite_id).await
+    }
+
+    pub async fn list_join_requests(
+        &self,
+        org_id: &str,
+        edge_url: Option<&str>,
+    ) -> Result<Vec<TeamJoinRequestInfo>, EngineError> {
+        let edge = self.resolve_team_edge_url(Some(org_id), edge_url)?;
+        let token = self.native_token_for(&edge, Some(org_id)).await?;
+        native_client::list_join_requests(&self.inner.http, &edge, &token, org_id).await
+    }
+
+    pub async fn resolve_join_request(
+        &self,
+        org_id: &str,
+        request_id: &str,
+        approve: bool,
+        edge_url: Option<&str>,
+    ) -> Result<serde_json::Value, EngineError> {
+        let edge = self.resolve_team_edge_url(Some(org_id), edge_url)?;
+        let token = self.native_token_for(&edge, Some(org_id)).await?;
+        native_client::resolve_join_request(
+            &self.inner.http,
+            &edge,
+            &token,
+            org_id,
+            request_id,
+            approve,
+        )
+        .await
+    }
+
+    pub async fn list_native_devices(
+        &self,
+        edge_url: Option<&str>,
+    ) -> Result<NativeDevicesResponse, EngineError> {
+        let edge = self.resolve_team_edge_url(self.state().org_id(), edge_url)?;
+        let token = self.native_token_for(&edge, None).await?;
+        native_client::list_native_devices(&self.inner.http, &edge, &token).await
+    }
+
+    pub async fn revoke_native_device(
+        &self,
+        target_device_id: &str,
+        edge_url: Option<&str>,
+    ) -> Result<String, EngineError> {
+        let id = self.ensure_native_identity()?;
+        let edge = self.resolve_team_edge_url(self.state().org_id(), edge_url)?;
+        let token = self.native_token_for(&edge, None).await?;
+        native_client::revoke_native_device(&self.inner.http, &id, &edge, &token, target_device_id)
+            .await
+    }
+
+    pub async fn start_device_pairing(
+        &self,
+        edge_url: Option<&str>,
+    ) -> Result<crate::pairing::StartedPairing, EngineError> {
+        let id = self.ensure_native_identity()?;
+        if !id.has_root_key() {
+            return Err(EngineError::PermissionDenied(
+                "only a primary device holding the root key can pair new devices".into(),
+            ));
+        }
+        let edge = self.resolve_team_edge_url(None, edge_url)?;
+        let token = self.native_token_for(&edge, None).await?;
+        let (started, active) =
+            crate::pairing::start_pairing(&self.inner.http, &edge, &token).await?;
+        *lock(&self.inner.active_initiator_pairing) = Some(active);
+        Ok(started)
+    }
+
+    pub async fn poll_device_pairing(
+        &self,
+        session_id: &str,
+    ) -> Result<crate::pairing::PairingStatusView, EngineError> {
+        let (edge_url, init_eph_pub) = {
+            let guard = lock(&self.inner.active_initiator_pairing);
+            match guard.as_ref() {
+                Some(active) if active.session_id == session_id => {
+                    (active.edge_url.clone(), active.ephemeral_pub.clone())
+                }
+                _ => {
+                    return Err(EngineError::Other(
+                        "no active pairing session matches that ID".into(),
+                    ));
+                }
+            }
+        };
+        let token = self.native_token_for(&edge_url, None).await?;
+        let wire =
+            crate::pairing::fetch_pairing_status(&self.inner.http, &edge_url, &token, session_id)
+                .await?;
+        let sas = wire
+            .requester_ephemeral_pub
+            .as_deref()
+            .map(|req_pub| crate::pairing::compute_sas(&wire.session_id, &init_eph_pub, req_pub));
+        Ok(crate::pairing::PairingStatusView {
+            session_id: wire.session_id,
+            short_code: wire.short_code,
+            status: wire.status,
+            requester_device_id: wire.requester_device_id,
+            requester_name: wire.requester_name,
+            requester_platform: wire.requester_platform,
+            sas,
+            expires_at: wire.expires_at,
+        })
+    }
+
+    pub async fn approve_device_pairing(
+        &self,
+        session_id: &str,
+        grant_full_tier: bool,
+    ) -> Result<(), EngineError> {
+        let id = self.ensure_native_identity()?;
+        if !id.has_root_key() {
+            return Err(EngineError::PermissionDenied(
+                "only a primary device holding the root key can approve device pairing".into(),
+            ));
+        }
+        let edge_url = {
+            let guard = lock(&self.inner.active_initiator_pairing);
+            match guard.as_ref() {
+                Some(active) if active.session_id == session_id => active.edge_url.clone(),
+                _ => {
+                    return Err(EngineError::Other(
+                        "no active pairing session matches that ID".into(),
+                    ));
+                }
+            }
+        };
+        let token = self.native_token_for(&edge_url, None).await?;
+        let wire =
+            crate::pairing::fetch_pairing_status(&self.inner.http, &edge_url, &token, session_id)
+                .await?;
+        if wire.requester_device_id.is_none() || wire.requester_ephemeral_pub.is_none() {
+            return Err(EngineError::Other(
+                "no device has requested pairing for this session yet".into(),
+            ));
+        }
+        let eph_priv = {
+            let mut guard = lock(&self.inner.active_initiator_pairing);
+            match guard.as_mut() {
+                Some(active) if active.session_id == session_id => active
+                    .ephemeral_private
+                    .take()
+                    .ok_or_else(|| EngineError::Other("pairing session already consumed".into()))?,
+                _ => {
+                    return Err(EngineError::Other(
+                        "pairing session is no longer active".into(),
+                    ));
+                }
+            }
+        };
+        crate::pairing::approve_pairing_on_edge(
+            &self.inner.http,
+            &self.inner.config.data_dir,
+            &id,
+            &edge_url,
+            &token,
+            session_id,
+            eph_priv,
+            &wire,
+            grant_full_tier,
+        )
+        .await?;
+        let mut guard = lock(&self.inner.active_initiator_pairing);
+        if guard.as_ref().is_some_and(|a| a.session_id == session_id) {
+            *guard = None;
+        }
+        Ok(())
+    }
+
+    pub async fn deny_device_pairing(&self, session_id: &str) -> Result<(), EngineError> {
+        let edge_url = {
+            let guard = lock(&self.inner.active_initiator_pairing);
+            guard
+                .as_ref()
+                .filter(|a| a.session_id == session_id)
+                .map(|a| a.edge_url.clone())
+        };
+        let edge = match edge_url {
+            Some(url) => url,
+            None => self.resolve_team_edge_url(None, None)?,
+        };
+        let token = self.native_token_for(&edge, None).await?;
+        crate::pairing::deny_pairing_on_edge(&self.inner.http, &edge, &token, session_id).await?;
+        let mut guard = lock(&self.inner.active_initiator_pairing);
+        if guard.as_ref().is_some_and(|a| a.session_id == session_id) {
+            *guard = None;
+        }
+        Ok(())
+    }
+
+    pub async fn request_device_pairing(
+        &self,
+        input: &str,
+        edge_url: Option<&str>,
+        device_name: Option<&str>,
+    ) -> Result<crate::pairing::PendingPairRequestView, EngineError> {
+        let (view, active) = crate::pairing::submit_pairing_request(
+            &self.inner.http,
+            &self.inner.config.data_dir,
+            input,
+            edge_url,
+            device_name,
+            &self.inner.config.edge_url,
+        )
+        .await?;
+        *lock(&self.inner.active_requester_pairing) = Some(active);
+        Ok(view)
+    }
+
+    pub async fn complete_device_pairing(
+        &self,
+        session_id: &str,
+    ) -> Result<crate::pairing::PairingCompletionView, EngineError> {
+        let mut active = {
+            let mut guard = lock(&self.inner.active_requester_pairing);
+            match guard.take() {
+                Some(active) if active.session_id == session_id => active,
+                other => {
+                    *guard = other;
+                    return Err(EngineError::Other(
+                        "no active pairing request matches that session ID".into(),
+                    ));
+                }
+            }
+        };
+        let res = crate::pairing::poll_and_install_pairing_result(
+            &self.inner.http,
+            &self.inner.config.data_dir,
+            &mut active,
+            &self.inner.config.edge_url,
+        )
+        .await;
+        match res {
+            Err(err) => {
+                if active.ephemeral_private.is_some() {
+                    *lock(&self.inner.active_requester_pairing) = Some(active);
+                }
+                Err(err)
+            }
+            Ok((view, None)) => {
+                if view.status == "pending" && active.ephemeral_private.is_some() {
+                    *lock(&self.inner.active_requester_pairing) = Some(active);
+                }
+                Ok(view)
+            }
+            Ok((view, Some(installed))) => {
+                let profile = load_local_profile(&self.inner.config.data_dir);
+                if self.is_native() {
+                    *lock(&self.inner.native) = Some(installed.clone());
+                    *lock(&self.inner.access) = None;
+                    *lock(&self.inner.step_up) = None;
+                    let org_id = self.state().org_id().map(str::to_owned);
+                    self.inner.state_tx.send_replace(AuthState::SignedIn {
+                        user: AuthUser {
+                            id: installed.user_id().to_string(),
+                            email: String::new(),
+                            name: profile.display_name.clone(),
+                        },
+                        org_id,
+                    });
+                    self.inner
+                        .token_tx
+                        .send_modify(|epoch| *epoch = epoch.wrapping_add(1));
+                }
+                Ok(view)
+            }
+        }
+    }
+
+    pub async fn sync_team_bookmarks(
+        &self,
+        edge_url: Option<&str>,
+    ) -> Result<crate::pairing::BookmarksSyncResult, EngineError> {
+        let id = self.ensure_native_identity()?;
+        let edge = self.resolve_team_edge_url(None, edge_url)?;
+        let token = self.native_token_for(&edge, None).await?;
+        crate::pairing::sync_encrypted_bookmarks(
+            &self.inner.http,
+            &self.inner.config.data_dir,
+            &id,
+            &edge,
+            &token,
+            &self.inner.config.edge_url,
+        )
+        .await
     }
 
     fn begin_sign_in(&self, redirect_uri: &str, options: SignInOptions) -> String {
@@ -1207,6 +1960,10 @@ impl Auth {
         if let Some(runner) = self.inner.runner.clone() {
             return self.refresh_runner_locked(&runner).await;
         }
+        let native = lock(&self.inner.native).clone();
+        if let Some(native) = native {
+            return self.refresh_native_locked(&native, organization_id).await;
+        }
         if lock(&self.inner.stored).is_none() {
             return Ok(None);
         }
@@ -1364,6 +2121,54 @@ impl Auth {
             .token_tx
             .send_modify(|epoch| *epoch = epoch.wrapping_add(1));
         Ok(Some(tokens.access_token))
+    }
+
+    async fn refresh_native_locked(
+        &self,
+        identity: &NativeIdentity,
+        organization_id: Option<&str>,
+    ) -> Result<Option<String>, EngineError> {
+        let runtime_pin = lock(&self.inner.runtime_org).clone();
+        let active_pin = self.inner.pinned_org_id.clone().or(runtime_pin);
+        let state_org = self.state().org_id().map(str::to_owned);
+        let effective_org = organization_id
+            .or(active_pin.as_deref())
+            .or(state_org.as_deref());
+        let profile = load_local_profile(&self.inner.config.data_dir);
+        let minted = native_client::mint_native_token(
+            &self.inner.http,
+            identity,
+            &profile,
+            &self.inner.config.edge_url,
+            effective_org,
+        )
+        .await?;
+        let jwt_org = jwt_claims(&minted.access_token)
+            .and_then(|c| c.org_id)
+            .or(minted.org_id);
+        let entry = AccessEntry::fresh(minted.access_token.clone());
+        tracing::info!(
+            ttl_s = entry.ttl.as_secs(),
+            org = jwt_org.as_deref().unwrap_or("<none>"),
+            "auth: native access token refreshed"
+        );
+        *lock(&self.inner.access) = Some(entry);
+        let next_org = jwt_org.or_else(|| effective_org.map(str::to_owned));
+        let prev_org = self.state().org_id().map(str::to_owned);
+        if organization_id.is_some() || prev_org != next_org {
+            self.inner.state_tx.send_replace(AuthState::SignedIn {
+                user: AuthUser {
+                    id: identity.user_id().to_string(),
+                    email: String::new(),
+                    name: profile.display_name,
+                },
+                org_id: next_org,
+            });
+        }
+        self.inner
+            .token_tx
+            .send_modify(|epoch| *epoch = epoch.wrapping_add(1));
+        Ok(Some(minted.access_token))
     }
 
     async fn runner_access_token(&self) -> Result<String, TokenError> {

@@ -1,6 +1,7 @@
 --!strict
 
 local auth = require("@account/auth")
+local api = require("@account/api")
 local multiplayer = require("@account/multiplayer")
 local sessions = require("@account/sessions")
 local chat_store = require("@app/screens/chat/store")
@@ -150,9 +151,16 @@ function M.View(): Node
 	local busy = ui.use_state(false)
 	local notice = ui.use_state(nil :: any)
 	local pending_driver = ui.use_state(nil :: { name: string, user_id: string?, chat: string, org: string?, version: number }?)
+	local promote_team_name = ui.use_state("")
+	local promote_busy = ui.use_state(false)
+	local promote_error = ui.use_state(nil :: string?)
+
+	local is_personal_local = ui.computed(function(): boolean
+		return auth.is_native:get() and auth_org_get() == nil
+	end)
 
 	ui.effect(function()
-		if auth.signed_in:get() then
+		if auth.signed_in:get() and auth_org_get() ~= nil then
 			if #settings_store.members:peek() == 0 then
 				settings_store.load_members()
 			end
@@ -958,12 +966,171 @@ function M.View(): Node
 		})
 	end
 
+	local function promote_to_team(target_org_id: string, target_org_name: string)
+		local id = chat_id:peek()
+		if not id or id == "" or promote_busy:peek() then
+			return
+		end
+		local sess = chat_store.session:peek()
+		local is_working = sess ~= nil and sess.id == id and (sess :: any).working == true
+		promote_busy:set(true)
+		promote_error:set(nil)
+		api.promote_local_chat(id, target_org_id, is_working):after(function(promoted: any)
+			promote_busy:set(false)
+			popover_open:set(false)
+			local next_chat_id = if type(promoted) == "table" and type(promoted.chatId) == "string" then promoted.chatId else id
+			local was_forked = type(promoted) == "table" and promoted.forked == true
+			require("@ds/toast").show {
+				title = ui.t(
+					if was_forked then "multiplayer.share.promote_forked_success" else "multiplayer.share.promote_success",
+					{ org = target_org_name }
+				):get(),
+				tone = "success",
+			}
+			settings_store.load_org(true)
+			settings_store.load_policies(target_org_id)
+			if route.open_session then
+				route.open_session(next_chat_id)
+			end
+		end, function(err: any)
+			promote_busy:set(false)
+			local msg = if type(err) == "table" and type(err.message) == "string" then err.message else tostring(err or "failed")
+			promote_error:set(msg)
+		end)
+	end
+
+	local function create_team_and_promote()
+		local name = string.match(promote_team_name:peek(), "^%s*(.-)%s*$") or ""
+		if name == "" or promote_busy:peek() then
+			return
+		end
+		promote_busy:set(true)
+		promote_error:set(nil)
+		api.create_org(name):after(function(created: any)
+			promote_busy:set(false)
+			local new_id = if type(created) == "table" then created.organization_id else nil
+			if type(new_id) == "string" and new_id ~= "" then
+				promote_team_name:set("")
+				promote_to_team(new_id, name)
+			else
+				promote_error:set(settings_store.says("failed"))
+			end
+		end, function(err: any)
+			promote_busy:set(false)
+			local msg = if type(err) == "table" and type(err.message) == "string" then err.message else tostring(err or "failed")
+			promote_error:set(settings_store.says(msg))
+		end)
+	end
+
+	local function local_promote_popover(anchor_node: Node): Node
+		return ui.menu(Menu.panel {
+			open = popover_open,
+			anchor = anchor_node,
+			placement = { side = "bottom", align = "end", offset = 6 },
+			w = POPOVER_W,
+			ui.column {
+				w_full = true,
+				p = "$space.3",
+				gap = "$space.3",
+				ui.column {
+					w_full = true,
+					gap = "$space.1",
+					ui.text {
+						locale.t("multiplayer.share.promote_title"),
+						text_size = "$font.size.sm",
+						weight = "$font.weight.medium",
+						color = "$text.primary",
+					},
+					ui.text {
+						locale.t("multiplayer.share.promote_desc"),
+						text_size = "$font.size.xs",
+						color = "$text.secondary",
+						wrap = true,
+					},
+				},
+				ui.show(function(): boolean
+					local id = chat_id:get()
+					local sess = chat_store.session:get()
+					return id ~= nil and sess ~= nil and sess.id == id and (sess :: any).working == true
+				end, ds.Callout {
+					tone = "info",
+					body = ui.t("multiplayer.share.promote_active_note") :: any,
+				}),
+				ui.show(function(): boolean
+					return #settings_store.orgs:get() > 0
+				end, Menu.Group {
+					heading = locale.s("multiplayer.share.promote_choose_team"),
+					ui.each(settings_store.orgs, function(_o: settings_store.Org, _i: number, o: State<settings_store.Org>): Node
+						return Menu.Row {
+							icon = "users-group-rounded",
+							label = function()
+								return o:get().name
+							end,
+							disabled = function()
+								return promote_busy:get()
+							end,
+							on_click = function()
+								local cur = o:peek()
+								promote_to_team(cur.organization_id, cur.name)
+							end,
+						}
+					end, {
+						key = function(o: settings_store.Org): string
+							return o.organization_id
+						end,
+					}),
+				}),
+				ui.column {
+					w_full = true,
+					gap = "$space.2",
+					ui.text {
+						locale.t("multiplayer.share.promote_or_create"),
+						text_size = "$font.size.xs",
+						weight = "$font.weight.medium",
+						color = "$text.secondary",
+					},
+					ui.row {
+						w_full = true,
+						gap = "$space.2",
+						items = "center",
+						ds.TextField {
+							value = promote_team_name,
+							placeholder = ui.t("multiplayer.share.promote_create_placeholder"),
+							grow = 1,
+							on_commit = create_team_and_promote,
+						},
+						ds.Button {
+							ui.t("multiplayer.share.promote_create_button"),
+							size = "sm",
+							tone = "secondary",
+							disabled = function(): boolean
+								local n = string.match(promote_team_name:get(), "^%s*(.-)%s*$") or ""
+								return promote_busy:get() or n == ""
+							end,
+							on_click = create_team_and_promote,
+						},
+					},
+				},
+				ui.show(function(): boolean
+					return promote_error:get() ~= nil
+				end, ui.text {
+					function(): string
+						return promote_error:get() or ""
+					end,
+					text_size = "$font.size.xs",
+					color = "$zeron.tone.danger.ink",
+					wrap = true,
+				}),
+			},
+		})
+	end
+
 	return ui.row {
 		id = "titlebar-share-controls",
 		items = "center",
 		gap = "$space.1",
 		ui.show(function(): boolean
-			return #presence_people:get() > 0
+			return not is_personal_local:get() and #presence_people:get() > 0
 		end, function(): Node
 			local avatar_trigger = ui.button {
 				id = "presence-follow-trigger",
@@ -1011,7 +1178,9 @@ function M.View(): Node
 				}),
 			}
 		end),
-		ds.Button {
+		ui.show(function(): boolean
+			return not is_personal_local:get()
+		end, ds.Button {
 			id = "share-team-notes-btn",
 			label = locale.t("multiplayer.notes.button"),
 			tooltip = locale.s("multiplayer.notes.button"),
@@ -1037,7 +1206,7 @@ function M.View(): Node
 					tone = "accent",
 				}),
 			},
-		},
+		}),
 		ui.show(function(): boolean
 			local id = chat_id:get()
 			if not id or id == "" then
@@ -1226,7 +1395,12 @@ function M.View(): Node
 					local next_open = not popover_open:peek()
 					popover_open:set(next_open)
 					if next_open then
-						ensure_org_data()
+						if is_personal_local:peek() then
+							promote_error:set(nil)
+							settings_store.load_orgs()
+						else
+							ensure_org_data()
+						end
 					end
 				end,
 				ui.row {
@@ -1258,7 +1432,7 @@ function M.View(): Node
 					},
 				},
 			}
-			return share_popover(trigger)
+			return if is_personal_local:get() then local_promote_popover(trigger) else share_popover(trigger)
 		end),
 		ui.div {
 			w = 1,

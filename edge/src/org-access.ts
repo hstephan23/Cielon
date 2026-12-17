@@ -49,7 +49,7 @@ export type OrgAccessResult =
  * without seeded rows working for reads while always verifying admin on writes
  * and respecting `OrgRoom` revocations and deletions. */
 export const verifyOrgAccess = async (
-  env: Pick<Env, "USER_DIRECTORY" | "WORKOS_API_KEY">,
+  env: Pick<Env, "USER_DIRECTORY" | "WORKOS_API_KEY"> & Partial<Pick<Env, "AUTH_MODE">>,
   auth: Verified,
   orgId: string,
   requireAdmin: boolean,
@@ -65,7 +65,11 @@ export const verifyOrgAccess = async (
     if (status.orgDeleted) return { denied: orgGone() };
   }
 
-  const apiKey = env.WORKOS_API_KEY;
+  const nativeCaller =
+    env.AUTH_MODE === "native" ||
+    auth.authMethod === "native" ||
+    auth.userId.startsWith("cid_");
+  const apiKey = nativeCaller ? undefined : env.WORKOS_API_KEY;
   if (apiKey) {
     let memberships: Awaited<ReturnType<typeof listOrgs>>;
     try {
@@ -80,6 +84,16 @@ export const verifyOrgAccess = async (
     if (!found) return { denied: json({ error: "forbidden" }, 403) };
     if (requireAdmin && found.role !== "admin") return { denied: json({ error: "forbidden" }, 403) };
     return { isAdmin: found.role === "admin" };
+  }
+
+  if (nativeCaller) {
+    if (!status || status.memberDeleted || status.memberStatus !== "active") {
+      return { denied: json({ error: "forbidden" }, 403) };
+    }
+    if (requireAdmin && status.memberRole !== "admin") {
+      return { denied: json({ error: "forbidden" }, 403) };
+    }
+    return { isAdmin: status.memberRole === "admin" };
   }
 
   if (status?.anyMembersRecorded) {
@@ -103,7 +117,7 @@ export type OrgMemberAccessResult =
 
 /** Verify org membership/admin role via `verifyOrgAccess` plus `OrgRoom` revocation, deletion, and policy state. */
 export const verifyOrgMemberAccess = async (
-  env: Pick<Env, "USER_DIRECTORY" | "WORKOS_API_KEY"> & Partial<Pick<Env, "ORG_ROOMS">>,
+  env: Pick<Env, "USER_DIRECTORY" | "WORKOS_API_KEY"> & Partial<Pick<Env, "ORG_ROOMS" | "AUTH_MODE">>,
   auth: Verified,
   orgId: string,
   requireAdmin: boolean,

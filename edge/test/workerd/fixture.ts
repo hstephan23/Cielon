@@ -20,7 +20,7 @@ import { releaseRoute } from "../../src/releases";
 import { modelListRoute } from "../../src/model-list";
 import { runnerRefusal } from "../../src/runner-policy";
 import { handleVaultRoute } from "../../src/vault-routes";
-import { handleUserDirectoryRoute } from "../../src/user-directory";
+import { callUserDirectory, handleUserDirectoryRoute } from "../../src/user-directory";
 import { handleOnboardingRoute } from "../../src/onboarding-routes";
 import { handlePluginKeyRoute } from "../../src/plugin-keys";
 import { handleAdminDashboard, isAdminHost } from "../../src/admin-ui";
@@ -454,6 +454,13 @@ export default {
 
 const routeFixture = async (request: Request, env: Env, ctx: ExecutionContext, url: URL): Promise<Response> => {
     if (isAdminHost(url)) return handleAdminDashboard(request, env, url);
+    if (url.pathname === "/health") {
+      const mode =
+        env.AUTH_MODE === "dev" || env.AUTH_MODE === "native" || env.AUTH_MODE === "hybrid"
+          ? env.AUTH_MODE
+          : "workos";
+      return json({ ok: true, auth: mode });
+    }
     const release = await releaseRoute(request, env, url);
     if (release) return release;
     const modelList = await modelListRoute(request, env, url);
@@ -474,6 +481,19 @@ const routeFixture = async (request: Request, env: Env, ctx: ExecutionContext, u
     if (card) return card;
     const auth = await authenticate(env, request);
     if (!auth) return new Response("Unauthorized", { status: 401 });
+    if (
+      auth.authMethod === "native" &&
+      auth.nativeDeviceId &&
+      env.USER_DIRECTORY &&
+      request.headers.get("upgrade")?.toLowerCase() === "websocket"
+    ) {
+      const revoked = await callUserDirectory(
+        env,
+        (d) => d.isNativeDeviceRevoked(auth.userId, auth.nativeDeviceId!),
+        { safeToRetry: true }
+      );
+      if (revoked) return json({ error: "device_revoked", message: "This device has been revoked." }, 401);
+    }
     const refused = runnerRefusal(auth, request.method, url);
     if (refused) return json({ error: "forbidden", message: refused }, 403);
     const username = await handleUsernameRoute(request, env, auth, url);

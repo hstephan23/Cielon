@@ -292,25 +292,25 @@ final class OnboardingViewController: UIViewController {
     }
 
     private func syncPage() -> UIView {
-        let header = heading("Sync your work", "Log in to keep your chats, projects and settings in step everywhere you use Cielon.")
-        let rows = [
-            ("iphone.and.arrow.forward", "On every device", "Pick up a chat on your phone or another computer, right where you left it."),
-            ("laptopcomputer", "Run agents anywhere", "Start work on any of your machines from whichever one you're at."),
-            ("cloud", "Cielon Cloud", "Hand chats to cloud machines that keep going while your computer sleeps."),
-        ].map { symbol, title, detail in
-            CloudRow(tile: CloudUI.tile(image: CloudUI.symbol(symbol, 17)), title: title, detail: detail)
-        }
+        let header = heading("Connect your teams", "Pair with your computer, join a team with an invite code, or create a new team — no account required.")
+        let pairRow = CloudRow(tile: CloudUI.tile(image: CloudUI.symbol("qrcode.viewfinder", 17)), title: "Pair with existing device", detail: "Link end-to-end encrypted using an 8-character code")
+        pairRow.setAccessory(CloudRow.rowButton("Pair") { [weak self] in self?.promptPairDevice() })
+        let joinRow = CloudRow(tile: CloudUI.tile(image: CloudUI.symbol("link", 17)), title: "Join a team", detail: "Enter a CLN-... invite code or cielon://join link")
+        joinRow.setAccessory(CloudRow.rowButton("Join") { [weak self] in self?.promptJoinTeam() })
+        let createRow = CloudRow(tile: CloudUI.tile(image: CloudUI.symbol("person.2.badge.plus", 17)), title: "Create a team", detail: "Start a shared workspace on Cielon or your own Edge")
+        createRow.setAccessory(CloudRow.rowButton("Create") { [weak self] in self?.promptCreateTeam() })
         let status = UILabel()
         status.font = Fonts.ui(.sans, 14)
         status.numberOfLines = 0
         if app.isSignedIn {
-            status.text = AccountProfile.load().email.map { "Signed in as \($0)" } ?? "You're signed in"
+            let profile = AccountProfile.load()
+            status.text = profile.orgName.map { "Connected to \($0)" } ?? profile.email.map { "Signed in as \($0)" } ?? "You're connected"
             status.textColor = Palette.secondary
         } else if let loginError {
             status.text = loginError
             status.textColor = Palette.danger
         }
-        return stack([header, CloudCard(rows: rows), status])
+        return stack([header, CloudCard(rows: [pairRow, joinRow, createRow]), status])
     }
 
     private func githubPage() -> UIView {
@@ -590,6 +590,96 @@ final class OnboardingViewController: UIViewController {
             self.loginError = error
             if self.view.window != nil { self.render(animated: false) }
         }
+    }
+
+    private func promptPairDevice() {
+        let alert = UIAlertController(title: "Pair with existing device", message: "Enter the 8-character pairing code or cielon://pair link shown on your primary device.", preferredStyle: .alert)
+        alert.addTextField { $0.placeholder = "XXXX-XXXX or cielon://pair?..." }
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        alert.addAction(UIAlertAction(title: "Connect", style: .default) { [weak self, weak alert] _ in
+            guard let self, let input = alert?.textFields?.first?.text, !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+            self.loggingIn = true
+            self.loginError = nil
+            self.renderFooter()
+            var sasAlert: UIAlertController?
+            Task { @MainActor in
+                do {
+                    _ = try await self.app.pairWithDevice(input: input) { sas in
+                        let waiting = UIAlertController(
+                            title: "Confirm code: \(sas)",
+                            message: "Verify this exact 6-digit code matches on your existing device and tap Approve there.",
+                            preferredStyle: .alert
+                        )
+                        sasAlert = waiting
+                        self.present(waiting, animated: true)
+                    }
+                    sasAlert?.dismiss(animated: true)
+                    self.loggingIn = false
+                    if self.view.window != nil { self.render(animated: false) }
+                } catch {
+                    sasAlert?.dismiss(animated: true)
+                    self.loggingIn = false
+                    self.loginError = error.localizedDescription
+                    if self.view.window != nil { self.render(animated: false) }
+                }
+            }
+        })
+        present(alert, animated: true)
+    }
+
+    private func promptJoinTeam() {
+        let alert = UIAlertController(title: "Join a team", message: "Paste a CLN-... invite code or cielon://join link.", preferredStyle: .alert)
+        alert.addTextField { $0.placeholder = "CLN-... or cielon://join?..." }
+        alert.addTextField { $0.placeholder = "Display name (optional)" }
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        alert.addAction(UIAlertAction(title: "Join", style: .default) { [weak self, weak alert] _ in
+            guard let self, let input = alert?.textFields?[0].text, !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+            let name = alert?.textFields?[1].text
+            self.loggingIn = true
+            self.loginError = nil
+            self.renderFooter()
+            Task { @MainActor in
+                do {
+                    let res = try await self.app.joinNativeTeam(input: input, displayName: name)
+                    self.loggingIn = false
+                    if res.status == "pending_approval" {
+                        self.loginError = "Join request submitted for \(res.name). Waiting for admin approval."
+                    }
+                    if self.view.window != nil { self.render(animated: false) }
+                } catch {
+                    self.loggingIn = false
+                    self.loginError = error.localizedDescription
+                    if self.view.window != nil { self.render(animated: false) }
+                }
+            }
+        })
+        present(alert, animated: true)
+    }
+
+    private func promptCreateTeam() {
+        let alert = UIAlertController(title: "Create a team", message: "Create an accountless shared team workspace.", preferredStyle: .alert)
+        alert.addTextField { $0.placeholder = "Team name" }
+        alert.addTextField { $0.placeholder = "Custom Edge URL (optional)" }
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        alert.addAction(UIAlertAction(title: "Create", style: .default) { [weak self, weak alert] _ in
+            guard let self, let name = alert?.textFields?[0].text, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+            let edge = alert?.textFields?[1].text
+            self.loggingIn = true
+            self.loginError = nil
+            self.renderFooter()
+            Task { @MainActor in
+                do {
+                    _ = try await self.app.createNativeTeam(name: name, edgeUrl: edge)
+                    self.loggingIn = false
+                    if self.view.window != nil { self.render(animated: false) }
+                } catch {
+                    self.loggingIn = false
+                    self.loginError = error.localizedDescription
+                    if self.view.window != nil { self.render(animated: false) }
+                }
+            }
+        })
+        present(alert, animated: true)
     }
 
     private func connectGitHub() {

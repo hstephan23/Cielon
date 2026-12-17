@@ -22,6 +22,7 @@ pub fn launch(config: &EngineConfig, app_exe: &Path) -> std::io::Result<Child> {
             ipc_port: config.ipc_port,
             edge_url: config.edge_url.clone(),
             workos_client_id: config.workos_client_id.clone(),
+            auth_mode: config.auth_mode.map(|mode| mode.as_str().to_string()),
             edge_token: config.edge_token.clone(),
             org_id: config.org_id.clone(),
             idle_exit_secs: config.idle_exit_secs,

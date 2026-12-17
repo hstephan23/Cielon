@@ -7,6 +7,7 @@ local toast = require("@ds/toast")
 local locale = require("@ds/locale")
 local auth = require("@account/auth")
 local store = require("@app/screens/settings/store")
+local native_identity = require("@app/screens/settings/native_identity")
 
 local M = {}
 
@@ -14,11 +15,35 @@ local open = ui.state("shell_org_switcher_open", false)
 local switching = ui.state("shell_org_switching", nil :: string?)
 local creating = ui.state("shell_org_create_open", false)
 local create_name = ui.state("shell_org_create_name", "")
+local create_edge = ui.state("shell_org_create_edge", "")
+local create_secret = ui.state("shell_org_create_secret", "")
 local create_error = ui.state("shell_org_create_error", nil :: string?)
 local creating_busy = ui.state("shell_org_create_busy", false)
+
+local joining = ui.state("shell_org_join_open", false)
+local join_input = ui.state("shell_org_join_input", "")
+local join_name = ui.state("shell_org_join_name", "")
+local join_preview = ui.state("shell_org_join_preview", nil :: any)
+local join_error = ui.state("shell_org_join_error", nil :: string?)
+local join_busy = ui.state("shell_org_join_busy", false)
+local app_link = ui.shared("app.link", { seq = 0 })
+local last_join_seq = 0
+local last_pair_seq = 0
+
 local loaded_user = ""
 local loaded_org: string? = nil
 local load_gen = 0
+
+local function host_of(url: string?): string?
+	if type(url) ~= "string" or url == "" then
+		return nil
+	end
+	local h = string.match(url, "^https?://([^/%?]+)")
+	if h and h ~= "edge.cielon.dev" and h ~= "edge.zeron.sh" then
+		return h
+	end
+	return nil
+end
 
 local function role_label(role: string?): string
 	return if role == "admin" then ui.t("settings.members.admin"):get() else ui.t("settings.members.member"):get()
@@ -75,6 +100,15 @@ local function submit_create()
 		create_error:set(ui.t("shell.org_switcher.name_too_long"):get())
 		return
 	end
+	local edge_trimmed = string.match(create_edge:peek(), "^%s*(.-)%s*$") or ""
+	local secret_trimmed = string.match(create_secret:peek(), "^%s*(.-)%s*$") or ""
+	local opts: { edge_url: string?, server_secret: string? }? = nil
+	if edge_trimmed ~= "" or secret_trimmed ~= "" then
+		opts = {
+			edge_url = if edge_trimmed ~= "" then edge_trimmed else nil,
+			server_secret = if secret_trimmed ~= "" then secret_trimmed else nil,
+		}
+	end
 	creating_busy:set(true)
 	create_error:set(nil)
 	store.create_org(trimmed, function(ok: boolean, word: string?)
@@ -82,10 +116,95 @@ local function submit_create()
 		if ok then
 			creating:set(false)
 			create_name:set("")
+			create_edge:set("")
+			create_secret:set("")
 			create_error:set(nil)
 		else
 			create_error:set(store.says(word))
 		end
+	end, opts)
+end
+
+local function preview_join()
+	if join_busy:peek() then
+		return
+	end
+	local raw = string.match(join_input:peek(), "^%s*(.-)%s*$") or ""
+	if raw == "" then
+		join_error:set(ui.t("shell.org_switcher.join_input_label"):get())
+		return
+	end
+	join_busy:set(true)
+	join_error:set(nil)
+	join_preview:set(nil)
+	store.preview_team_invite(raw, function(preview: any?, err_msg: string?)
+		join_busy:set(false)
+		if preview then
+			join_preview:set(preview)
+		else
+			join_error:set(err_msg or store.says("failed"))
+		end
+	end)
+end
+
+local function confirm_join()
+	if join_busy:peek() then
+		return
+	end
+	local raw = string.match(join_input:peek(), "^%s*(.-)%s*$") or ""
+	if raw == "" then
+		return
+	end
+	if not join_preview:peek() then
+		preview_join()
+		return
+	end
+	local name_trimmed = string.match(join_name:peek(), "^%s*(.-)%s*$") or ""
+	join_busy:set(true)
+	join_error:set(nil)
+	store.redeem_team_invite(raw, function(res: any?, err_msg: string?)
+		join_busy:set(false)
+		if err_msg then
+			join_error:set(err_msg)
+			return
+		end
+		joining:set(false)
+		join_input:set("")
+		join_name:set("")
+		join_preview:set(nil)
+		if type(res) == "table" and res.status == "pending_approval" then
+			toast.show { title = ui.t("shell.org_switcher.join_pending_approval"):get(), tone = "info" }
+		else
+			toast.show { title = ui.t("shell.org_switcher.joined"):get(), tone = "success" }
+		end
+	end, nil, if name_trimmed ~= "" then name_trimmed else nil)
+end
+
+ui.effect(function()
+	local link: any = app_link:get()
+	if type(link) == "table" and type(link.seq) == "number" and link.seq > last_join_seq and type(link.join) == "string" and link.join ~= "" then
+		last_join_seq = link.seq
+		join_input:set(link.join)
+		join_error:set(nil)
+		join_preview:set(nil)
+		joining:set(true)
+		ui.after(0, preview_join)
+	end
+	if type(link) == "table" and type(link.seq) == "number" and link.seq > last_pair_seq and type(link.pair) == "string" and link.pair ~= "" then
+		last_pair_seq = link.seq
+		native_identity.open_pair_join(link.pair)
+	end
+end)
+
+local function switch_to_local()
+	if store.org:peek() == nil or switching:peek() ~= nil then
+		open:set(false)
+		return
+	end
+	switching:set("__local__")
+	open:set(false)
+	store.switch_local(function()
+		switching:set(nil)
 	end)
 end
 
@@ -112,6 +231,9 @@ local function org_row(_o: store.Org, _i: number, o: State<store.Org>): Node
 		icon = "users-group-rounded",
 		label = function()
 			return o:get().name
+		end,
+		description = function(): string?
+			return host_of(o:get().edge_url)
 		end,
 		-- Active row uses a background wash without a check glyph per UI design rules.
 		bg = function(): Color
@@ -199,6 +321,9 @@ function M.View(): Node
 		if o and o.name ~= "" then
 			return o.name
 		end
+		if auth.is_native:get() then
+			return ui.t("shell.org_switcher.personal_local"):get()
+		end
 		return ui.t("shell.org_switcher.no_org"):get()
 	end
 	local function toggle()
@@ -250,6 +375,13 @@ function M.View(): Node
 			color = "$text.primary",
 		},
 		ui.show(function(): boolean
+			return store.org:get() == nil and auth.is_native:get()
+		end, ds.Badge {
+			ui.t("shell.org_switcher.local_badge"),
+			size = "sm",
+			tone = "neutral",
+		}),
+		ui.show(function(): boolean
 			local o = store.org:get()
 			return o ~= nil and o.role ~= nil
 		end, ds.Badge {
@@ -285,6 +417,21 @@ function M.View(): Node
 		w = 272,
 		Menu.Group {
 			heading = locale.s("shell.org_switcher.organizations"),
+			ui.show(auth.is_native, Menu.Row {
+				icon = "laptop",
+				label = locale.s("shell.org_switcher.personal_local"),
+				bg = function(): Color
+					return if store.org:get() == nil then "$zeron.menu.selected" else "#00000000"
+				end,
+				trail = {
+					ds.Badge {
+						ui.t("shell.org_switcher.local_badge"),
+						size = "sm",
+						tone = "neutral",
+					},
+				},
+				on_click = switch_to_local,
+			}),
 			ui.each(store.orgs, org_row, { key = org_key }),
 		},
 		ui.show(function(): boolean
@@ -305,10 +452,24 @@ function M.View(): Node
 				on_click = function()
 					open:set(false)
 					create_name:set("")
+					create_edge:set("")
+					create_secret:set("")
 					create_error:set(nil)
 					creating:set(true)
 				end,
 			},
+			ui.show(auth.is_native, Menu.Row {
+				icon = "link-round",
+				label = locale.s("shell.org_switcher.join_team"),
+				on_click = function()
+					open:set(false)
+					join_input:set("")
+					join_name:set("")
+					join_preview:set(nil)
+					join_error:set(nil)
+					joining:set(true)
+				end,
+			}),
 		},
 	})
 
@@ -325,16 +486,108 @@ function M.View(): Node
 			end,
 			on_click = submit_create,
 		},
-		ds.TextField {
-			value = create_name,
-			name = ui.t("shell.org_switcher.create_name_label"),
-			placeholder = ui.t("shell.org_switcher.create_placeholder"),
+		ui.column {
 			w_full = true,
-			autofocus = true,
-			error = function(): string?
-				return create_error:get()
+			gap = "$space.3",
+			ds.TextField {
+				value = create_name,
+				name = ui.t("shell.org_switcher.create_name_label"),
+				placeholder = ui.t("shell.org_switcher.create_placeholder"),
+				w_full = true,
+				autofocus = true,
+				error = function(): string?
+					return create_error:get()
+				end,
+				on_commit = submit_create,
+			},
+			ui.show(auth.is_native, ui.column {
+				w_full = true,
+				gap = "$space.2",
+				ds.TextField {
+					value = create_edge,
+					label = ui.t("shell.org_switcher.custom_edge_label"),
+					placeholder = ui.t("shell.org_switcher.custom_edge_placeholder"),
+					w_full = true,
+				},
+				ui.show(function(): boolean
+					return (string.match(create_edge:get(), "^%s*(.-)%s*$") or "") ~= ""
+				end, ds.TextField {
+					value = create_secret,
+					label = ui.t("shell.org_switcher.server_secret_label"),
+					placeholder = ui.t("shell.org_switcher.server_secret_placeholder"),
+					w_full = true,
+				}),
+			}),
+		},
+	}
+
+	local join_dialog = ds.Dialog {
+		open = joining,
+		title = ui.t("shell.org_switcher.join_title"),
+		body = ui.t("shell.org_switcher.join_body"),
+		size = "sm",
+		confirm = {
+			label = function(): string
+				return if join_preview:get()
+					then ui.t("shell.org_switcher.join_confirm"):get()
+					else ui.t("shell.org_switcher.join_preview"):get()
+			end :: any,
+			keep_open = true,
+			busy = function(): boolean
+				return join_busy:get()
 			end,
-			on_commit = submit_create,
+			on_click = confirm_join,
+		},
+		ui.column {
+			w_full = true,
+			gap = "$space.3",
+			ds.TextField {
+				value = join_input,
+				name = ui.t("shell.org_switcher.join_input_label"),
+				placeholder = ui.t("shell.org_switcher.join_input_placeholder"),
+				w_full = true,
+				autofocus = true,
+				error = function(): string?
+					return join_error:get()
+				end,
+				on_commit = confirm_join,
+			},
+			ui.show(function(): boolean
+				return join_preview:get() ~= nil
+			end, ui.column {
+				w_full = true,
+				gap = "$space.2",
+				ds.Callout {
+					tone = function(): string
+						local p = join_preview:get()
+						return if p and p.isCustomEdge then "warning" else "info"
+					end :: any,
+					title = function(): string
+						local p = join_preview:get()
+						if not p then
+							return ""
+						end
+						return ui.t("shell.org_switcher.join_preview_summary", {
+							org = p.orgName or p.orgId or "",
+							members = tostring(p.memberCount or 1),
+							role = role_label(p.role),
+						}):get()
+					end :: any,
+					body = function(): string
+						local p = join_preview:get()
+						if p and p.isCustomEdge then
+							return ui.t("shell.org_switcher.join_custom_edge_warning", { edge = p.edgeUrl or "" }):get()
+						end
+						return ""
+					end :: any,
+				},
+				ds.TextField {
+					value = join_name,
+					label = ui.t("shell.org_switcher.join_name_label"),
+					placeholder = ui.t("shell.org_switcher.join_name_placeholder"),
+					w_full = true,
+				},
+			}),
 		},
 	}
 
@@ -345,6 +598,8 @@ function M.View(): Node
 			shrink = 0,
 			menu,
 			dialog,
+			join_dialog,
+			native_identity.pair_join_dialog(),
 		}
 	)
 end

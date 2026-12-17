@@ -11,9 +11,25 @@ pub enum Target {
         org: Option<String>,
     },
     Settings(&'static str),
+    JoinTeam {
+        input: String,
+    },
+    PairDevice {
+        input: String,
+    },
 }
 
 pub fn parse(url: &str) -> Option<(Target, Option<String>)> {
+    let trimmed = url.trim();
+    if trimmed.starts_with("cielon://join")
+        || trimmed.starts_with("zeron://join")
+        || trimmed.starts_with("https://cielon.dev/join")
+    {
+        return Some((Target::JoinTeam { input: trimmed.to_string() }, None));
+    }
+    if trimmed.starts_with("cielon://pair") || trimmed.starts_with("zeron://pair") {
+        return Some((Target::PairDevice { input: trimmed.to_string() }, None));
+    }
     if let Some(target) = zeron_notify::link_target(url) {
         if target == zeron_notify::AGENT_UPDATES_TARGET {
             return Some((Target::Settings("providers"), None));
@@ -145,6 +161,8 @@ fn tell(target: Target) {
             }
         }
         Target::Settings(page) => fields.push(("settings", Value::from(page))),
+        Target::JoinTeam { input } => fields.push(("join", Value::from(input.as_str()))),
+        Target::PairDevice { input } => fields.push(("pair", Value::from(input.as_str()))),
     }
     let value = Value::record(fields);
     LAST.with(|l| *l.borrow_mut() = value.clone());
@@ -381,5 +399,23 @@ mod tests {
         assert_eq!(parse("https://example.com"), None);
         assert_eq!(parse("zeron://open/chat/id"), None);
         assert_eq!(parse("cielon://notification/chat-1?org="), None);
+        assert_eq!(
+            parse("cielon://join?edge=https%3A%2F%2Fedge.acme.internal&code=CLN-ABCD-EFGH-JKLM-NPQR-STUV-WXYZ"),
+            Some((
+                Target::JoinTeam {
+                    input: "cielon://join?edge=https%3A%2F%2Fedge.acme.internal&code=CLN-ABCD-EFGH-JKLM-NPQR-STUV-WXYZ".into(),
+                },
+                None
+            ))
+        );
+        assert_eq!(
+            parse("cielon://pair?edge=https%3A%2F%2Fedge.cielon.dev&session=ps_123&pub=abc"),
+            Some((
+                Target::PairDevice {
+                    input: "cielon://pair?edge=https%3A%2F%2Fedge.cielon.dev&session=ps_123&pub=abc".into(),
+                },
+                None
+            ))
+        );
     }
 }

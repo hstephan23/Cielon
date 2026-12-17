@@ -28,9 +28,18 @@ export interface Env {
   /** The hosted model list this deployment serves at /models/v1.json
    * (src/model-list.ts): "staging", or unset for none (404). */
   MODEL_LIST?: string;
-  WORKOS_CLIENT_ID: string;
-  /** "workos" (verify AuthKit JWTs) or "dev" (bearer == userId, never prod). */
+  WORKOS_CLIENT_ID?: string;
+  /** "workos" (verify AuthKit JWTs), "native" (accountless Ed25519/ES256),
+   * "hybrid" (both native and WorkOS), or "dev" (bearer == userId, never prod). */
   AUTH_MODE: string;
+  /** ES256 JWK (JSON) pair for native accountless user JWTs (secrets). */
+  USER_JWT_PRIVATE_KEY?: string;
+  USER_JWT_PUBLIC_KEY?: string;
+  /** Optional self-hosted toggle: set "false"/"0"/"off" to require SERVER_JOIN_SECRET
+   * when creating new teams on a private self-hosted Edge. Unset ⇒ open creation. */
+  ALLOW_OPEN_TEAM_CREATION?: string;
+  /** Optional operator secret required for POST /auth/orgs when ALLOW_OPEN_TEAM_CREATION is disabled. */
+  SERVER_JOIN_SECRET?: string;
   /** "1": ChatRoom also stores its head on every push. Set this and wait out
    * one bookkeeping flush (5 min) before rolling back past the release that
    * derives the head from the rows: older code reads the stored copy, and a

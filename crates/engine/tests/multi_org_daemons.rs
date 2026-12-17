@@ -261,6 +261,7 @@ async fn two_concurrent_org_daemons_isolate_locks_ports_tokens_and_device_room()
         default_harness: HarnessId::Mock,
         org_id: Some("org_a".into()),
         workos_client_id: Some("client_test".into()),
+        auth_mode: None,
         idle_exit_secs: None,
     };
     let cfg_b = EngineConfig {
@@ -405,6 +406,7 @@ async fn idle_exit_waits_for_connected_ipc_clients_and_exits_after_disconnect() 
         default_harness: HarnessId::Mock,
         org_id: None,
         workos_client_id: Some("client_test".into()),
+        auth_mode: None,
         idle_exit_secs: Some(1),
     };
 
@@ -458,6 +460,7 @@ async fn idle_exit_waits_for_connected_ipc_clients_and_exits_after_disconnect() 
         default_harness: HarnessId::Mock,
         org_id: None,
         workos_client_id: Some("client_test".into()),
+        auth_mode: None,
         idle_exit_secs: Some(1),
     };
     let task2 = tokio::spawn(async move { Engine::new(cfg2).run().await });

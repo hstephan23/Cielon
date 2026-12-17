@@ -532,6 +532,54 @@ fn outcome(status: u16, body: &Json) -> Outcome {
 }
 
 async fn me(method: &'static str, body: Option<Json>) -> Result<Value, String> {
+    if crate::auth::is_native_local() {
+        if method == "PATCH"
+            && let Some(patch) = body
+        {
+            let mut params = serde_json::Map::new();
+            if let Some(name) = patch.get("name").and_then(|v| v.as_str()) {
+                params.insert("displayName".into(), Json::String(name.to_string()));
+            }
+            if let Some(title) = patch.get("title").and_then(|v| v.as_str()) {
+                params.insert("title".into(), Json::String(title.to_string()));
+            }
+            let _ = engine::get()
+                .call("UpdateLocalProfile", Json::Object(params))
+                .await
+                .map_err(|e| engine::outcome(&e).to_string())?;
+        }
+        let snap = engine::get()
+            .call("NativeIdentity", json!({}))
+            .await
+            .map_err(|e| engine::outcome(&e).to_string())?;
+        let display_name = snap["displayName"].as_str().unwrap_or("");
+        let (first, last) = match display_name.trim().split_once(char::is_whitespace) {
+            Some((f, l)) => (f, l.trim()),
+            None => (display_name.trim(), ""),
+        };
+        return Ok(me_value(&json!({
+            "firstName": if first.is_empty() { Json::Null } else { Json::String(first.to_string()) },
+            "lastName": if last.is_empty() { Json::Null } else { Json::String(last.to_string()) },
+            "name": if display_name.trim().is_empty() { Json::Null } else { Json::String(display_name.trim().to_string()) },
+            "email": "",
+            "title": snap["title"],
+            "avatar": Json::Null,
+        })));
+    }
+    if crate::auth::is_native_user() && method == "PATCH"
+        && let Some(ref patch) = body
+    {
+        let mut params = serde_json::Map::new();
+        if let Some(name) = patch.get("name").and_then(|v| v.as_str()) {
+            params.insert("displayName".into(), Json::String(name.to_string()));
+        }
+        if let Some(title) = patch.get("title").and_then(|v| v.as_str()) {
+            params.insert("title".into(), Json::String(title.to_string()));
+        }
+        let _ = engine::get()
+            .call("UpdateLocalProfile", Json::Object(params))
+            .await;
+    }
     match edge(method, "/auth/me".into(), body).await? {
         (200, me) => Ok(me_value(&me)),
         (status, body) => Err(outcome(status, &body).into()),

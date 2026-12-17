@@ -31,6 +31,7 @@ pub struct Config {
     spawn: bool,
     edge: String,
     client: String,
+    auth_mode: Option<String>,
     callback_port: u16,
     managed: bool,
 }
@@ -54,6 +55,7 @@ impl Config {
             spawn: false,
             edge: String::new(),
             client: String::new(),
+            auth_mode: None,
             callback_port: 0,
             managed: false,
         }
@@ -86,9 +88,11 @@ impl Config {
         let var = |key: &str| std::env::var(key).ok().filter(|v: &String| !v.trim().is_empty());
         let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
         let exe = std::env::current_exe().ok();
-        Self::from_vars(var, &home, exe.as_deref(), edge, client, callback_port)
+        let auth_mode = crate::auth::endpoint().auth_mode;
+        Self::from_vars_with_mode(var, &home, exe.as_deref(), edge, client, auth_mode, callback_port)
     }
 
+    #[cfg(test)]
     fn from_vars(
         var: impl Fn(&str) -> Option<String>,
         home: &Path,
@@ -97,10 +101,29 @@ impl Config {
         client: &str,
         callback_port: u16,
     ) -> Result<Self, Refusal> {
-        if BETA {
-            Self::cielon_app(var, home, exe, edge, client, callback_port)
+        let auth_mode = if cfg!(feature = "community") {
+            None
+        } else if !client.trim().is_empty() {
+            Some("workos".into())
         } else {
-            Self::staging(var, home, edge, client, callback_port)
+            Some("native".into())
+        };
+        Self::from_vars_with_mode(var, home, exe, edge, client, auth_mode, callback_port)
+    }
+
+    fn from_vars_with_mode(
+        var: impl Fn(&str) -> Option<String>,
+        home: &Path,
+        exe: Option<&Path>,
+        edge: &str,
+        client: &str,
+        auth_mode: Option<String>,
+        callback_port: u16,
+    ) -> Result<Self, Refusal> {
+        if BETA {
+            Self::cielon_app(var, home, exe, edge, client, auth_mode, callback_port)
+        } else {
+            Self::staging(var, home, edge, client, auth_mode, callback_port)
         }
     }
 
@@ -110,10 +133,18 @@ impl Config {
         exe: Option<&Path>,
         edge: &str,
         client: &str,
+        auth_mode: Option<String>,
         callback_port: u16,
     ) -> Result<Self, Refusal> {
         let production = crate::auth::production();
-        if (edge, client, callback_port) != (production.edge.as_str(), production.client.as_str(), production.port) {
+        let is_native_custom = auth_mode.as_deref() == Some("native")
+            && (edge.starts_with("https://")
+                || edge.starts_with("http://127.0.0.1")
+                || edge.starts_with("http://localhost"));
+        if !is_native_custom
+            && (edge, client, callback_port)
+                != (production.edge.as_str(), production.client.as_str(), production.port)
+        {
             return Err(format!("{edge} isn't production's edge and sign-in"));
         }
         let port = zeron_cli::ipc_port_from(var("CIELON_IPC_PORT").as_deref());
@@ -135,6 +166,7 @@ impl Config {
             spawn: true,
             edge: edge.into(),
             client: client.into(),
+            auth_mode,
             callback_port,
             managed: true,
         })
@@ -145,6 +177,7 @@ impl Config {
         home: &Path,
         edge: &str,
         client: &str,
+        auth_mode: Option<String>,
         callback_port: u16,
     ) -> Result<Self, Refusal> {
         let port = match var("CIELON_ZGX_ENGINE_PORT") {
@@ -180,6 +213,7 @@ impl Config {
             spawn: var("CIELON_ZGX_ENGINE_SPAWN").as_deref() != Some("0"),
             edge: edge.into(),
             client: client.into(),
+            auth_mode,
             callback_port,
             managed: false,
         })
@@ -280,6 +314,26 @@ impl Spawner {
     }
 }
 
+pub fn team_edge_url(data_dir: &Path, org_id: &str) -> Option<String> {
+    let raw = std::fs::read_to_string(data_dir.join("teams.json")).ok()?;
+    let parsed: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    let teams = parsed.get("teams")?.as_array()?;
+    teams.iter().find_map(|entry| {
+        if entry.get("orgId").and_then(|v| v.as_str()) != Some(org_id) {
+            return None;
+        }
+        let url = entry.get("edgeUrl").and_then(|v| v.as_str())?.trim().trim_end_matches('/');
+        if url.starts_with("https://")
+            || url.starts_with("http://127.0.0.1")
+            || url.starts_with("http://localhost")
+        {
+            Some(url.to_string())
+        } else {
+            None
+        }
+    })
+}
+
 fn launch_detached(
     config: &Config,
     port: u16,
@@ -287,12 +341,16 @@ fn launch_detached(
     idle_exit_secs: Option<u64>,
 ) -> std::io::Result<()> {
     let exe = std::env::current_exe()?;
+    let effective_edge = org_id
+        .and_then(|org| team_edge_url(&config.data_dir, org))
+        .unwrap_or_else(|| config.edge.clone());
     let child = zeron_launch::launch(
         &zeron_launch::LaunchConfig {
             data_dir: config.data_dir.clone(),
             ipc_port: port,
-            edge_url: config.edge.clone(),
+            edge_url: effective_edge,
             workos_client_id: (!config.client.is_empty()).then(|| config.client.clone()),
+            auth_mode: config.auth_mode.clone(),
             edge_token: None,
             org_id: org_id.map(str::to_owned),
             idle_exit_secs,
@@ -311,6 +369,9 @@ fn dev_engine_command(
     idle_exit_secs: Option<u64>,
 ) -> std::io::Result<std::process::Command> {
     std::fs::create_dir_all(&config.data_dir)?;
+    let effective_edge = org_id
+        .and_then(|org| team_edge_url(&config.data_dir, org))
+        .unwrap_or_else(|| config.edge.clone());
     let mut command = std::process::Command::new(bin);
     command
         .env("CIELON_DATA_DIR", &config.data_dir)
@@ -318,7 +379,8 @@ fn dev_engine_command(
         .env_remove("ZERON_EDGE_URL")
         .env_remove("ZERON_WORKOS_CLIENT_ID")
         .env_remove("ZERON_EDGE_TOKEN")
-        .env("CIELON_EDGE_URL", &config.edge)
+        .env_remove("ZERON_AUTH_MODE")
+        .env("CIELON_EDGE_URL", &effective_edge)
         .env("CIELON_WORKOS_CLIENT_ID", &config.client)
         .env("CIELON_CALLBACK_PORT", config.callback_port.to_string())
         .env_remove("CIELON_APP")
@@ -327,6 +389,14 @@ fn dev_engine_command(
         .env_remove("CIELON_EDGE_TOKEN")
         .env_remove("CIELON_IPC_TOKEN")
         .env_remove("CIELON_IPC_TOKEN_FILE");
+    match &config.auth_mode {
+        Some(mode) if !mode.trim().is_empty() => {
+            command.env("CIELON_AUTH_MODE", mode);
+        }
+        _ => {
+            command.env_remove("CIELON_AUTH_MODE");
+        }
+    }
     match org_id {
         Some(org) => command.env("CIELON_ORG_ID", org),
         None => command.env_remove("CIELON_ORG_ID"),
@@ -379,6 +449,27 @@ fn spawn(config: &Config, bin: &Path) -> std::io::Result<()> {
         let _ = child.wait();
     });
     Ok(())
+}
+
+pub fn spawn_local(config: &Config) -> Result<(), String> {
+    let Some(bin) = config.startable() else {
+        return Err("offline".into());
+    };
+    let res = if config.managed {
+        launch(config)
+    } else {
+        spawn(config, bin)
+    };
+    match res {
+        Ok(()) => {
+            eprintln!("zeron-zgx: engine: started local primary daemon");
+            Ok(())
+        }
+        Err(error) => {
+            eprintln!("zeron-zgx: engine: failed to start local daemon: {error}");
+            Err("failed".into())
+        }
+    }
 }
 
 pub fn spawn_org(config: &Config, org_id: &str, idle_exit_secs: u64) -> Result<(), String> {
@@ -541,6 +632,7 @@ mod tests {
             spawn: true,
             edge: String::new(),
             client: String::new(),
+            auth_mode: None,
             callback_port: 0,
             managed: false,
         };
@@ -564,6 +656,7 @@ mod tests {
             spawn: true,
             edge: String::new(),
             client: String::new(),
+            auth_mode: None,
             callback_port: 0,
             managed: false,
         };
@@ -623,6 +716,7 @@ mod tests {
             spawn: true,
             edge: "https://staging.zeron.sh".into(),
             client: "client_1".into(),
+            auth_mode: None,
             callback_port: 27872,
             managed: false,
         };
@@ -635,5 +729,38 @@ mod tests {
         assert_eq!(envs.get("CIELON_ORG_ID").and_then(|v| v.as_deref()), Some("org_01B"));
         assert_eq!(envs.get("ZERON_IDLE_EXIT_SECS").and_then(|v| v.as_deref()), Some("900"));
         assert_eq!(envs.get("CIELON_DATA_DIR").and_then(|v| v.as_deref()), Some(config.data_dir.to_string_lossy().as_ref()));
+    }
+
+    #[test]
+    fn org_daemon_command_routes_to_custom_team_edge_from_teams_json() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::write(
+            data_dir.join("teams.json"),
+            r#"{"defaultEdgeUrl":"https://edge.cielon.dev","teams":[{"orgId":"org_custom","name":"Acme","edgeUrl":"https://edge.acme.internal/"}]}"#,
+        )
+        .unwrap();
+        let bin = dir.path().join("cielon-engine");
+        let config = Config {
+            port: 27871,
+            data_dir: data_dir.clone(),
+            bin: Some(bin.clone()),
+            home: None,
+            spawn: true,
+            edge: "https://edge.cielon.dev".into(),
+            client: String::new(),
+            auth_mode: Some("native".into()),
+            callback_port: 27872,
+            managed: false,
+        };
+        let cmd = dev_engine_command(&config, &bin, 0, Some("org_custom"), Some(SECONDARY_IDLE_EXIT_SECS)).unwrap();
+        let envs: std::collections::HashMap<_, _> = cmd
+            .get_envs()
+            .filter_map(|(k, v)| Some((k.to_str()?.to_string(), v.and_then(|s| s.to_str()).map(str::to_string))))
+            .collect();
+        assert_eq!(envs.get("ZERON_EDGE_URL").and_then(|v| v.as_deref()), None);
+        assert_eq!(envs.get("CIELON_EDGE_URL").and_then(|v| v.as_deref()), Some("https://edge.acme.internal"));
+        assert_eq!(envs.get("CIELON_AUTH_MODE").and_then(|v| v.as_deref()), Some("native"));
     }
 }

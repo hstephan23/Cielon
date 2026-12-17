@@ -37,7 +37,7 @@ import { runnerRefusal } from "./runner-policy";
 import { handleOnboardingRoute } from "./onboarding-routes";
 import { handlePluginKeyRoute } from "./plugin-keys";
 import { handleVaultRoute } from "./vault-routes";
-import { handleUserDirectoryRoute, UserDirectory } from "./user-directory";
+import { callUserDirectory, handleUserDirectoryRoute, UserDirectory } from "./user-directory";
 import { handleAdminDashboard, isAdminHost } from "./admin-ui";
 import { handlePublicPagesHost, isPublicPagesHost } from "./public-pages";
 import { PrReviewer } from "./pr-reviewer-do";
@@ -88,7 +88,11 @@ const routeFetch = async (request: Request, env: Env, ctx: ExecutionContext, url
     const parts = url.pathname.split("/").filter(Boolean);
 
     if (url.pathname === "/health") {
-      return json({ ok: true, auth: env.AUTH_MODE === "dev" ? "dev" : "workos" });
+      const mode =
+        env.AUTH_MODE === "dev" || env.AUTH_MODE === "native" || env.AUTH_MODE === "hybrid"
+          ? env.AUTH_MODE
+          : "workos";
+      return json({ ok: true, auth: mode });
     }
 
     if (url.pathname === "/install.sh" && (request.method === "GET" || request.method === "HEAD")) {
@@ -123,6 +127,20 @@ const routeFetch = async (request: Request, env: Env, ctx: ExecutionContext, url
 
     const auth = await authenticate(env, request);
     if (!auth) return json({ error: "unauthenticated" }, 401);
+
+    if (
+      auth.authMethod === "native" &&
+      auth.nativeDeviceId &&
+      env.USER_DIRECTORY &&
+      request.headers.get("upgrade")?.toLowerCase() === "websocket"
+    ) {
+      const revoked = await callUserDirectory(
+        env,
+        (d) => d.isNativeDeviceRevoked(auth.userId, auth.nativeDeviceId!),
+        { safeToRetry: true }
+      );
+      if (revoked) return json({ error: "device_revoked", message: "This device has been revoked." }, 401);
+    }
 
     const refused = runnerRefusal(auth, request.method, url);
     if (refused) return json({ error: "forbidden", message: refused }, 403);

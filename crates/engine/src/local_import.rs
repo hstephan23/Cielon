@@ -43,6 +43,17 @@ pub struct LocalImportStatus {
     pub imported_before: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PromotedChat {
+    pub source_chat_id: String,
+    pub chat_id: String,
+    pub org_id: String,
+    pub forked: bool,
+    pub already_present: bool,
+    pub space_imported: bool,
+}
+
 #[derive(Debug, Serialize)]
 #[serde(
     rename_all = "camelCase",
@@ -322,17 +333,100 @@ impl LocalImporter {
         Ok(())
     }
 
+    pub fn import_single_chat(
+        &self,
+        source_chat_id: &str,
+        fork: bool,
+    ) -> Result<PromotedChat, EngineError> {
+        let source_id = source_chat_id.trim();
+        if source_id.is_empty() {
+            return Err(EngineError::Other("chatId cannot be empty".into()));
+        }
+        let Some((source_store, registry)) = self.open_source()? else {
+            return Err(EngineError::Other("local workspace has no chats to promote".into()));
+        };
+        let chat = registry
+            .read_chats()?
+            .into_iter()
+            .find(|c| c.id == source_id)
+            .ok_or_else(|| EngineError::Other(format!("local chat '{source_id}' not found")))?;
+
+        let target_chat_id = if fork {
+            crate::new_id()
+        } else {
+            source_id.to_string()
+        };
+
+        if !fork && matches!(self.inner.workspace.chat(&target_chat_id), Ok(Some(_))) {
+            if self.source_uploads().is_dir() {
+                self.inner
+                    .uploads
+                    .add_read_only_root(&self.source_uploads());
+            }
+            return Ok(PromotedChat {
+                source_chat_id: source_id.to_string(),
+                chat_id: target_chat_id,
+                org_id: self.inner.org_id.clone(),
+                forked: false,
+                already_present: true,
+                space_imported: false,
+            });
+        }
+
+        let mut space_imported = false;
+        if let Some(space_id) = chat.space_id.as_deref()
+            && !matches!(self.inner.workspace.space(space_id), Ok(Some(_)))
+            && let Some(space) = registry
+                .read_spaces()?
+                .into_iter()
+                .find(|s| s.id == space_id)
+        {
+            self.inner.workspace.import_space_row(&space)?;
+            space_imported = true;
+        }
+
+        let source_journals = self.source_root().join("journals");
+        self.import_chat_as(&source_store, &chat, &target_chat_id, &source_journals, fork)?;
+
+        if self.source_uploads().is_dir() {
+            self.inner
+                .uploads
+                .add_read_only_root(&self.source_uploads());
+        }
+        let _ = self.record_import(1, usize::from(space_imported));
+
+        Ok(PromotedChat {
+            source_chat_id: source_id.to_string(),
+            chat_id: target_chat_id,
+            org_id: self.inner.org_id.clone(),
+            forked: fork,
+            already_present: false,
+            space_imported,
+        })
+    }
+
     fn import_chat(
         &self,
         source_store: &DocsStore,
         chat: &zeron_proto::Chat,
         source_journals: &Path,
     ) -> Result<bool, EngineError> {
+        self.import_chat_as(source_store, chat, &chat.id, source_journals, false)
+    }
+
+    fn import_chat_as(
+        &self,
+        source_store: &DocsStore,
+        chat: &zeron_proto::Chat,
+        target_chat_id: &str,
+        source_journals: &Path,
+        forked: bool,
+    ) -> Result<bool, EngineError> {
         if let Some(bytes) = source_store.load_snapshot(&chat.id)?
-            && !self.inner.target_store.has_snapshot(&chat.id)?
+            && !self.inner.target_store.has_snapshot(target_chat_id)?
         {
             self.inner.target_store.save_snapshot_with_cursor(
-                &chat.id,
+                target_chat_id,
                 &bytes,
                 0,
                 CHAT2_DOC_EPOCH,
@@ -340,12 +434,16 @@ impl LocalImporter {
         }
 
         let src_files = journal_paths(source_journals, &chat.id)?;
-        let dst_files = journal_paths(&self.inner.target_journals, &chat.id)?;
+        let dst_files = journal_paths(&self.inner.target_journals, target_chat_id)?;
         let copied = copy_file_atomically(&src_files.events, &dst_files.events)?;
         copy_file_atomically(&src_files.resume, &dst_files.resume)?;
         copy_file_atomically(&src_files.tool_policy, &dst_files.tool_policy)?;
 
         let mut row = chat.clone();
+        row.id = target_chat_id.to_string();
+        if forked {
+            row.title = row.title.map(|t| format!("{t} (Shared)"));
+        }
         row.room_gen = Some(CHAT2_DOC_EPOCH);
         self.inner.workspace.import_chat_row(&row)?;
         Ok(copied)
