@@ -1301,7 +1301,7 @@ function M.View(): Node
 			ui.row {
 				items = "center",
 				gap = "$space.1",
-				ds.Icon { name = "list", size = 14 },
+				ds.Icon { name = "clock-circle", size = 14 },
 				ui.show(show_labels, ui.text {
 					locale.t("multiplayer.catch_up.button"),
 					text_size = "$font.size.xs",

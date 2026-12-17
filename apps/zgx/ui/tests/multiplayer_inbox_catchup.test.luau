@@ -583,6 +583,7 @@ test("multiplayer-catch-up: builds local source-backed Decisions, Work done, and
 		{ id = "m6", role = "assistant", text = "Added null guard per Grace's review" },
 	})
 	expect(app:has("#catch-up-empty")).to_be(true)
+	expect(app:has("#catch-up-mark-seen-btn")).to_be(false)
 	expect(app:has("#shared-inbox-badge")).to_be(true)
 	expect(#stub_sent(app)).to_be(0)
 	expect(app:error()).to_be(nil)

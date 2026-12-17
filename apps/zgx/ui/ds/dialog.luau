@@ -9,7 +9,15 @@ local material = require("@self/material")
 
 local M = {}
 
-export type Action = { label: string | Message | () -> string, on_click: (() -> ())?, keep_open: boolean?, busy: (() -> boolean)?, disabled: (() -> boolean)? }
+export type Action = {
+	id: string?,
+	label: string | Message | () -> string,
+	on_click: (() -> ())?,
+	keep_open: boolean?,
+	busy: (() -> boolean)?,
+	disabled: (() -> boolean)?,
+	visible: (() -> boolean)?,
+}
 export type DialogProps = {
 	open: State<boolean>,
 	title: string | Message | () -> string,
@@ -17,6 +25,10 @@ export type DialogProps = {
 	tone: ("default" | "danger")?,
 	icon: Icon.Name?,
 	size: ("sm" | "md" | "lg")?,
+	framed: boolean?,
+	close_button: boolean?,
+	title_trail: Node?,
+	foot_aside: Node?,
 	confirm: Action?,
 	cancel: (string | Message | false)?,
 	aside: Action?,
@@ -113,9 +125,21 @@ end
 local DialogBody = ui.component(function(args: { props: DialogProps, close: () -> (), phase: State<number> }): Node
 	local props, close, phase = args.props, args.close, args.phase
 	local danger = props.tone == "danger"
+	local framed = props.framed == true
+	local show_close = (props.close_button == true or (props.close_button == nil and framed)) and props.dismissable ~= false
 	local typed = ui.use_state("")
+	local function confirm_visible(): boolean
+		local confirm = props.confirm
+		if not confirm then
+			return false
+		end
+		return confirm.visible == nil or confirm.visible() == true
+	end
 	local function ready(): boolean
 		local confirm = props.confirm
+		if not confirm_visible() then
+			return false
+		end
 		if confirm and confirm.disabled and confirm.disabled() then
 			return false
 		end
@@ -162,41 +186,140 @@ local DialogBody = ui.component(function(args: { props: DialogProps, close: () -
 		local h = content_h:get()
 		return if h > 0 then math.min(h, room()) else nil
 	end
-	return ui.column(panel {
-		w_full = true,
-		min_h = 0,
-		p = "$space.5",
-		gap = "$space.5",
-		opacity = function()
-			return phase:get()
-		end,
-		scale = function()
-			return 0.98 + 0.02 * phase:get()
-		end,
-		y = function()
-			return 4 * (1 - phase:get())
-		end,
-		on_key = function(e)
-			if e.key == "Enter" and not danger and props.confirm then
-				go()
-				return true
-			end
-			return false
-		end,
-		ui.column {
-			on_resize = measured(head_h),
-			gap = "$zeron.space.tight",
+	local foot_size: Button.Size? = if framed then "sm" else nil
+	local function make_confirm_button(): Node
+		local confirm = props.confirm :: Action
+		return Button {
+			id = confirm.id,
+			confirm.label,
+			size = foot_size,
+			tone = if danger then "danger" else "primary",
+			busy = confirm.busy,
+			disabled = function()
+				return not ready()
+			end,
+			on_mount = if has_field or danger
+				then nil
+				else function(el: Element)
+					ui.after(0, function()
+						el:focus()
+					end)
+				end,
+			on_click = go,
+		}
+	end
+	local confirm_node: Node? = nil
+	if props.confirm then
+		if props.confirm.visible then
+			confirm_node = ui.show(props.confirm.visible, make_confirm_button)
+		else
+			confirm_node = make_confirm_button()
+		end
+	end
+	local close_btn: Node? = if show_close
+		then ui.div {
 			shrink = 0,
-			if props.icon
-				then ui.div { pb = "$zeron.space.tight", color = "$text.secondary", Icon { name = props.icon, size = 20 } }
-				else nil,
+			mt = ui.raw(-2, "centres the × on the title's line"),
+			mr = ui.raw(-4, "the ×'s glyph on the header's padding edge"),
+			IconButton {
+				icon = "close",
+				label = locale.t("common.dismiss"),
+				tooltip = false,
+				disabled = function(): boolean
+					return props.hold ~= nil and props.hold()
+				end,
+				on_click = function()
+					if props.hold and props.hold() then
+						return
+					end
+					close()
+				end,
+			},
+		}
+		else nil
+	local title_node = if props.title_trail
+		then ui.row {
+			w_full = true,
+			items = "center",
+			gap = "$space.2",
 			ui.text { props.title, literal = true, heading = 2, text_size = "$font.size.lg", line_height = "$font.line.lg", weight = "$font.weight.semibold", color = "$text.primary", wrap = true },
-			if props.body
-				then ui.text { props.body, literal = true, text_size = "$font.size.md", line_height = 20, color = "$text.secondary", wrap = true }
+			props.title_trail,
+		}
+		else ui.text { props.title, literal = true, heading = 2, text_size = "$font.size.lg", line_height = "$font.line.lg", weight = "$font.weight.semibold", color = "$text.primary", wrap = true }
+	local header_node: Node
+	if framed then
+		header_node = ui.row {
+			on_resize = measured(head_h),
+			w_full = true,
+			px = "$space.5",
+			py = "$space.4",
+			gap = "$space.3",
+			items = "start",
+			shrink = 0,
+			border_sides = { 0, 0, 1, 0 },
+			border_color = "$border.subtle",
+			if props.icon
+				then ui.row {
+					w = 36,
+					h = 36,
+					mt = ui.raw(1, "centers the 36 tile beside the title and subtitle"),
+					shrink = 0,
+					aria_hidden = true,
+					items = "center",
+					justify = "center",
+					rounded = "$radius.lg",
+					bg = "$zeron.secondary.bg",
+					border = 1,
+					border_color = "$border.subtle",
+					color = "$text.secondary",
+					Icon { name = props.icon, size = 16 },
+				}
 				else nil,
-		},
-		if #children > 0
-			then ui.scroll {
+			ui.column {
+				grow = 1,
+				min_w = 0,
+				gap = "$zeron.space.hair",
+				title_node,
+				if props.body
+					then ui.text { props.body, literal = true, text_size = "$font.size.sm", line_height = "$font.line.sm", color = "$text.secondary", wrap = true }
+					else nil,
+			},
+			close_btn,
+		}
+	else
+		header_node = ui.row {
+			on_resize = measured(head_h),
+			w_full = true,
+			gap = "$space.3",
+			items = "start",
+			shrink = 0,
+			ui.column {
+				grow = 1,
+				min_w = 0,
+				gap = "$zeron.space.tight",
+				if props.icon
+					then ui.div { pb = "$zeron.space.tight", color = "$text.secondary", Icon { name = props.icon, size = 20 } }
+					else nil,
+				title_node,
+				if props.body
+					then ui.text { props.body, literal = true, text_size = "$font.size.md", line_height = 20, color = "$text.secondary", wrap = true }
+					else nil,
+			},
+			close_btn,
+		}
+	end
+	local body_node: Node? = nil
+	if #children > 0 then
+		if framed then
+			body_node = ui.column {
+				w_full = true,
+				px = "$space.5",
+				py = "$space.4",
+				gap = "$space.3",
+				table.unpack(children),
+			}
+		else
+			body_node = ui.scroll {
 				w_full = true,
 				h = content_height,
 				m = ui.raw(-RING, "a focus ring's reach, given back"),
@@ -210,9 +333,90 @@ local DialogBody = ui.component(function(args: { props: DialogProps, close: () -
 					table.unpack(children),
 				},
 			}
-			else nil,
+		end
+	end
+	local cancel_node: Node? = if props.cancel ~= false
+		then Button {
+			(props.cancel or locale.t("common.cancel")) :: any,
+			size = foot_size,
+			tone = "secondary",
+			disabled = function(): boolean
+				return props.hold ~= nil and props.hold()
+			end,
+			on_click = close,
+		}
+		else nil
+	local foot_left: Node? = if props.foot_aside
+		then ui.div { grow = 1, min_w = 0, props.foot_aside }
+		elseif props.aside then ui.div {
+			grow = 1,
+			min_w = 0,
+			Button {
+				id = props.aside.id,
+				props.aside.label,
+				size = foot_size,
+				tone = "ghost",
+				on_click = function()
+					close()
+					local run = (props.aside :: Action).on_click
+					if run then
+						run()
+					end
+				end,
+			},
+		}
+		else nil
+	local footer_node = ui.row {
+		on_resize = measured(foot_h),
+		w_full = true,
+		px = if framed then "$space.5" else nil,
+		py = if framed then "$space.3" else nil,
+		border_sides = if framed then { 1, 0, 0, 0 } else nil,
+		border_color = if framed then "$border.subtle" else nil,
+		gap = if framed then "$space.3" else "$space.2",
+		justify = "end",
+		items = "center",
+		shrink = 0,
+		foot_left,
+		if framed
+			then ui.row {
+				shrink = 0,
+				gap = "$space.2",
+				items = "center",
+				cancel_node,
+				confirm_node,
+			}
+			else cancel_node,
+		if not framed then confirm_node else nil,
+	}
+	return ui.column(panel {
+		w_full = true,
+		min_h = 0,
+		p = if framed then 0 else "$space.5",
+		gap = if framed then 0 else "$space.5",
+		overflow = if framed then "hidden" else nil,
+		opacity = function()
+			return phase:get()
+		end,
+		scale = function()
+			return 0.98 + 0.02 * phase:get()
+		end,
+		y = function()
+			return 4 * (1 - phase:get())
+		end,
+		on_key = function(e)
+			if e.key == "Enter" and not danger and confirm_visible() then
+				go()
+				return true
+			end
+			return false
+		end,
+		header_node,
+		body_node,
 		if props.confirm_text
 			then ui.column {
+				px = if framed then "$space.5" else nil,
+				pb = if framed then "$space.4" else nil,
 				gap = "$space.2",
 				ui.rich {
 					text_size = "$font.size.md",
@@ -237,58 +441,7 @@ local DialogBody = ui.component(function(args: { props: DialogProps, close: () -
 				},
 			}
 			else nil,
-		ui.row {
-			on_resize = measured(foot_h),
-			gap = "$space.2",
-			justify = "end",
-			items = "center",
-			shrink = 0,
-			if props.aside
-				then ui.div {
-					grow = 1,
-					min_w = 0,
-					Button {
-						props.aside.label,
-						tone = "ghost",
-						on_click = function()
-							close()
-							local run = (props.aside :: Action).on_click
-							if run then
-								run()
-							end
-						end,
-					},
-				}
-				else nil,
-			if props.cancel ~= false
-				then Button {
-					(props.cancel or locale.t("common.cancel")) :: any,
-					tone = "secondary",
-					disabled = function(): boolean
-						return props.hold ~= nil and props.hold()
-					end,
-					on_click = close,
-				}
-				else nil,
-			if props.confirm
-				then Button {
-					props.confirm.label,
-					tone = if danger then "danger" else "primary",
-					busy = props.confirm.busy,
-					disabled = function()
-						return not ready()
-					end,
-					on_mount = if has_field or danger
-						then nil
-						else function(el: Element)
-							ui.after(0, function()
-								el:focus()
-							end)
-						end,
-					on_click = go,
-				}
-				else nil,
-		},
+		footer_node,
 	})
 end)
 

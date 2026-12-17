@@ -17,7 +17,12 @@ export type CatchUpItem = {
 	section: "decisions" | "work" | "questions",
 	kind: string,
 	headline: string,
+	body: string?,
+	actor_id: string?,
+	actor_name: string?,
+	actor_avatar: string?,
 	detail: string?,
+	detail_mono: boolean?,
 	comment_id: string?,
 	proposal_id: string?,
 	message_id: string?,
@@ -439,11 +444,13 @@ function M.compute_summary(opts: {
 
 	-- 3. Decisions: live pending approval + resolved/reopened notes.
 	if opts.ask and opts.ask.kind == "approval" then
+		local preview = ask_preview(opts.ask)
 		table.insert(decisions, {
 			id = `ask-{opts.ask.request}`,
 			section = "decisions",
 			kind = "pending_approval",
-			headline = locale.s("multiplayer.catch_up.pending_approval", { text = ask_preview(opts.ask) }),
+			headline = locale.s("multiplayer.catch_up.pending_approval", { text = preview }),
+			body = preview,
 			detail = nil,
 			comment_id = nil,
 			message_id = nil,
@@ -469,7 +476,12 @@ function M.compute_summary(opts: {
 					section = "decisions",
 					kind = "resolved",
 					headline = locale.s("multiplayer.catch_up.resolved_item", { name = actor.name, text = excerpt }),
+					body = excerpt,
+					actor_id = actor.user_id,
+					actor_name = actor.name,
+					actor_avatar = actor.avatar,
 					detail = if c.anchor then Comments.anchor_headline(c.anchor) else nil,
+					detail_mono = c.anchor ~= nil,
 					comment_id = c.id,
 					message_id = c.reply_to_message_id,
 					result_message_id = nil,
@@ -490,7 +502,12 @@ function M.compute_summary(opts: {
 					section = "decisions",
 					kind = "reopened",
 					headline = locale.s("multiplayer.catch_up.reopened_item", { name = actor.name, text = excerpt }),
+					body = excerpt,
+					actor_id = actor.user_id,
+					actor_name = actor.name,
+					actor_avatar = actor.avatar,
 					detail = if c.anchor then Comments.anchor_headline(c.anchor) else nil,
+					detail_mono = c.anchor ~= nil,
 					comment_id = c.id,
 					message_id = c.reply_to_message_id,
 					result_message_id = nil,
@@ -519,12 +536,20 @@ function M.compute_summary(opts: {
 			if result_is_new then
 				covered_results[res_id] = true
 				local excerpt = Comments.normalize_excerpt(c.body)
+				local reviewer = if type(c.reviewed_by_user_id) == "string" and c.reviewed_by_user_id ~= ""
+					then multiplayer.resolve_member(c.reviewed_by_user_id, members, me)
+					else nil
 				table.insert(work, {
 					id = `review_result-{c.id}`,
 					section = "work",
 					kind = "reviewed_result",
 					headline = locale.s("multiplayer.catch_up.reviewed_result_item", { text = excerpt }),
+					body = excerpt,
+					actor_id = if reviewer then reviewer.user_id else nil,
+					actor_name = if reviewer then reviewer.name else nil,
+					actor_avatar = if reviewer then reviewer.avatar else nil,
 					detail = if c.anchor then Comments.anchor_headline(c.anchor) else nil,
+					detail_mono = c.anchor ~= nil,
 					comment_id = c.id,
 					message_id = c.reviewed_request_message_id or c.reply_to_message_id,
 					result_message_id = res_id,
@@ -545,12 +570,20 @@ function M.compute_summary(opts: {
 		then
 			covered_results[c.reviewed_result_message_id] = true
 			local excerpt = Comments.normalize_excerpt(c.body)
+			local reviewer = if type(c.reviewed_by_user_id) == "string" and c.reviewed_by_user_id ~= ""
+				then multiplayer.resolve_member(c.reviewed_by_user_id, members, me)
+				else nil
 			table.insert(work, {
 				id = `review_result-{c.id}`,
 				section = "work",
 				kind = "reviewed_result",
 				headline = locale.s("multiplayer.catch_up.reviewed_result_item", { text = excerpt }),
+				body = excerpt,
+				actor_id = if reviewer then reviewer.user_id else nil,
+				actor_name = if reviewer then reviewer.name else nil,
+				actor_avatar = if reviewer then reviewer.avatar else nil,
 				detail = if c.anchor then Comments.anchor_headline(c.anchor) else nil,
+				detail_mono = c.anchor ~= nil,
 				comment_id = c.id,
 				message_id = c.reviewed_request_message_id or c.reply_to_message_id,
 				result_message_id = c.reviewed_result_message_id,
@@ -574,6 +607,7 @@ function M.compute_summary(opts: {
 					section = "work",
 					kind = "assistant_reply",
 					headline = locale.s("multiplayer.catch_up.assistant_update", { text = excerpt }),
+					body = excerpt,
 					detail = nil,
 					comment_id = nil,
 					message_id = m.id,
@@ -585,11 +619,13 @@ function M.compute_summary(opts: {
 
 	-- 5. Questions still open: live pending question + unresolved Team Notes + inline human questions.
 	if opts.ask and opts.ask.kind == "question" then
+		local preview = ask_preview(opts.ask)
 		table.insert(questions, {
 			id = `ask-{opts.ask.request}`,
 			section = "questions",
 			kind = "pending_question",
-			headline = locale.s("multiplayer.catch_up.pending_question", { text = ask_preview(opts.ask) }),
+			headline = locale.s("multiplayer.catch_up.pending_question", { text = preview }),
+			body = preview,
 			detail = nil,
 			comment_id = nil,
 			message_id = nil,
@@ -606,7 +642,12 @@ function M.compute_summary(opts: {
 				section = "questions",
 				kind = "open_note",
 				headline = locale.s("multiplayer.catch_up.open_note_item", { name = author.name, text = excerpt }),
+				body = excerpt,
+				actor_id = author.user_id,
+				actor_name = author.name,
+				actor_avatar = author.avatar,
 				detail = if c.anchor then Comments.anchor_headline(c.anchor) else nil,
+				detail_mono = c.anchor ~= nil,
 				comment_id = c.id,
 				message_id = c.reply_to_message_id,
 				result_message_id = nil,
@@ -621,14 +662,18 @@ function M.compute_summary(opts: {
 				local who = if type(m.author_name) == "string" and m.author_name ~= ""
 					then m.author_name
 					else locale.s("ds.transcript.you")
+				local excerpt = Comments.normalize_excerpt(txt)
 				table.insert(questions, {
 					id = `human_q-{m.id}`,
 					section = "questions",
 					kind = "open_thread_question",
 					headline = locale.s("multiplayer.catch_up.open_thread_question", {
 						name = who,
-						text = Comments.normalize_excerpt(txt),
+						text = excerpt,
 					}),
+					body = excerpt,
+					actor_id = if type(m.author_user_id) == "string" and m.author_user_id ~= "" then m.author_user_id else nil,
+					actor_name = who,
 					detail = nil,
 					comment_id = nil,
 					proposal_id = nil,
@@ -652,7 +697,12 @@ function M.compute_summary(opts: {
 						section = "work",
 						kind = "proposal_applied",
 						headline = locale.s("multiplayer.catch_up.proposal_applied", { title = p.title }),
+						body = p.title,
+						actor_id = author.user_id,
+						actor_name = author.name,
+						actor_avatar = author.avatar,
 						detail = Comments.normalize_excerpt(p.rationale),
+						detail_mono = false,
 						comment_id = nil,
 						proposal_id = p.id,
 						message_id = p.applied_request_message_id,
@@ -668,7 +718,12 @@ function M.compute_summary(opts: {
 							if p.status == "accepted" then "multiplayer.catch_up.proposal_accepted" else "multiplayer.catch_up.proposal_declined",
 							{ name = decider.name, title = p.title }
 						),
+						body = p.title,
+						actor_id = decider.user_id,
+						actor_name = decider.name,
+						actor_avatar = decider.avatar,
 						detail = Comments.normalize_excerpt(p.rationale),
+						detail_mono = false,
 						comment_id = nil,
 						proposal_id = p.id,
 						message_id = p.base_message_id,
@@ -680,7 +735,12 @@ function M.compute_summary(opts: {
 						section = "questions",
 						kind = "proposal_open",
 						headline = locale.s("multiplayer.catch_up.proposal_open", { name = author.name, title = p.title }),
+						body = p.title,
+						actor_id = author.user_id,
+						actor_name = author.name,
+						actor_avatar = author.avatar,
 						detail = Comments.normalize_excerpt(p.rationale),
+						detail_mono = false,
 						comment_id = nil,
 						proposal_id = p.id,
 						message_id = p.base_message_id,
@@ -994,210 +1054,529 @@ local function jump_to_source(chat_id: string, item: CatchUpItem, prefer_result:
 	end
 end
 
-function M.Modal(): Node
-	local function render_section(section_id: string, title_key: string, section_items: { CatchUpItem }, cid: string): Node?
-		if #section_items == 0 then
-			return nil
-		end
-		local rows: { any } = {
-			id = `catch-up-section-{section_id}`,
-			w_full = true,
-			gap = "$space.2",
-			ui.text {
-				locale.t(title_key),
-				text_size = "$font.size.xs",
-				weight = "$font.weight.semibold",
-				color = "$text.tertiary",
-			},
-		}
-		for _, item in section_items do
-			local has_note = item.comment_id ~= nil and item.comment_id ~= ""
-			local has_proposal = item.proposal_id ~= nil and item.proposal_id ~= ""
-			local has_msg = item.message_id ~= nil and item.message_id ~= ""
-			local has_res = item.result_message_id ~= nil and item.result_message_id ~= ""
-			table.insert(rows, ui.row {
-				id = `catch-up-item-{item.id}`,
-				w_full = true,
-				items = "center",
-				gap = "$space.2",
-				p = "$space.2",
-				rounded = "$radius.md",
-				bg = "$surface.raised",
-				border = 1,
-				border_color = "$border.subtle",
-				ui.column {
-					grow = 1,
-					min_w = 0,
-					gap = "$zeron.space.hair",
-					ui.text {
-						item.headline,
-						literal = true,
-						wrap = true,
-						text_size = "$font.size.sm",
-						color = "$text.primary",
-					},
-					if item.detail and item.detail ~= ""
-						then ui.text {
-							item.detail,
-							literal = true,
-							truncate = true,
-							text_size = "$font.size.xs",
-							color = "$text.tertiary",
-						}
-						else nil,
-				},
-				if has_note or has_proposal or has_msg
-					then ds.Button {
-						id = `catch-up-jump-{item.id}`,
-						size = "xs",
-						tone = "ghost",
-						on_click = function()
-							jump_to_source(cid, item, false)
-						end,
-						locale.t(
-							if has_proposal then "multiplayer.catch_up.jump_to_proposal"
-							elseif has_note then "multiplayer.catch_up.jump_to_note"
-							else "multiplayer.catch_up.jump_to_source"
-						),
-					}
-					else nil,
-				if has_res
-					then ds.Button {
-						id = `catch-up-jump-result-{item.id}`,
-						size = "xs",
-						tone = "secondary",
-						on_click = function()
-							jump_to_source(cid, item, true)
-						end,
-						locale.t("multiplayer.catch_up.jump_to_result"),
-					}
-					else nil,
-			})
-		end
-		return ui.column(rows)
-	end
+type KindStyle = {
+	label_key: string,
+	icon: any,
+	tone: "neutral" | "accent" | "info" | "success" | "warning" | "danger",
+	wash: boolean,
+	avatar: boolean?,
+}
 
+local KIND_STYLE: { [string]: KindStyle } = {
+	pending_approval = { label_key = "multiplayer.catch_up.kind_approval", icon = "status-approval", tone = "warning", wash = true },
+	resolved = { label_key = "multiplayer.catch_up.kind_resolved", icon = "check-circle", tone = "success", wash = false },
+	reopened = { label_key = "multiplayer.catch_up.kind_reopened", icon = "restart", tone = "warning", wash = false },
+	reviewed_result = { label_key = "multiplayer.catch_up.kind_reviewed", icon = "shield-check", tone = "accent", wash = false },
+	assistant_reply = { label_key = "multiplayer.catch_up.kind_agent", icon = "bot", tone = "neutral", wash = false },
+	pending_question = { label_key = "multiplayer.catch_up.kind_input", icon = "status-input", tone = "accent", wash = true },
+	open_note = { label_key = "multiplayer.catch_up.kind_note", icon = "chat-round-line", tone = "neutral", wash = false, avatar = true },
+	open_thread_question = { label_key = "multiplayer.catch_up.kind_question", icon = "chat-round-line", tone = "info", wash = false },
+	proposal_open = { label_key = "multiplayer.catch_up.kind_proposal_open", icon = "git-branch", tone = "accent", wash = false },
+	proposal_accepted = { label_key = "multiplayer.catch_up.kind_proposal_accepted", icon = "check-circle", tone = "success", wash = false },
+	proposal_declined = { label_key = "multiplayer.catch_up.kind_proposal_declined", icon = "close-circle", tone = "danger", wash = false },
+	proposal_applied = { label_key = "multiplayer.catch_up.kind_proposal_applied", icon = "git-merge", tone = "accent", wash = false },
+}
+
+local DEFAULT_KIND_STYLE: KindStyle = {
+	label_key = "multiplayer.catch_up.kind_agent",
+	icon = "info-circle",
+	tone = "neutral",
+	wash = false,
+}
+
+local MAX_SECTIONS_H = 380
+
+local SummaryScroll = ui.component(function(props: { build: () -> Node }): Node
+	local content_h = ui.use_state(0)
+	local function measure(size: { w: number, h: number })
+		if math.abs(content_h:peek() - size.h) > 0.5 then
+			content_h:set(size.h)
+		end
+	end
+	return ui.scroll {
+		id = "catch-up-sections",
+		w_full = true,
+		h = function(): number?
+			local h = content_h:get()
+			return if h > 0 then math.min(h, MAX_SECTIONS_H) else nil
+		end,
+		fade = { 12, 12 },
+		fade_overflow = true,
+		ui.column {
+			w_full = true,
+			gap = "$space.4",
+			on_resize = measure,
+			props.build(),
+		},
+	}
+end)
+
+function M.Modal(): Node
 	local ready_state = ui.computed(function(): boolean
 		local cid = modal_chat_id:get()
 		local t = tracker_state:get()
 		return cid ~= "" and t.chat_id == cid and t.ready == true
 	end)
 
-	local summary_sig = ui.computed(function(): string?
+	local summary_state = ui.computed(function(): CatchUpSummary?
 		if not ready_state:get() then
 			return nil
 		end
 		local cid = modal_chat_id:get()
-		local t = tracker_state:get()
 		local summary = (M.current_summary(cid))
-		if not summary then
+		return summary
+	end)
+
+	local decisions_list = ui.computed(function(): { CatchUpItem }
+		local s = summary_state:get()
+		return if s then s.decisions else {}
+	end)
+
+	local work_list = ui.computed(function(): { CatchUpItem }
+		local s = summary_state:get()
+		return if s then s.work else {}
+	end)
+
+	local questions_list = ui.computed(function(): { CatchUpItem }
+		local s = summary_state:get()
+		return if s then s.questions else {}
+	end)
+
+	local total_count = ui.computed(function(): number
+		local s = summary_state:get()
+		return if s then s.total else 0
+	end)
+
+	local view_mode = ui.computed(function(): string?
+		if not ready_state:get() then
 			return nil
 		end
-		local parts: { string } = {
-			cid,
-			if t.baseline then `{tostring(t.baseline.last_visited_at)}:{t.baseline.last_message_id or ""}:{tostring(t.baseline.last_comment_seq)}` else "first",
-			tostring(summary.total),
-		}
-		for _, item in summary.decisions do
-			table.insert(parts, item.id .. ":" .. item.headline)
-		end
-		for _, item in summary.work do
-			table.insert(parts, item.id .. ":" .. item.headline)
-		end
-		for _, item in summary.questions do
-			table.insert(parts, item.id .. ":" .. item.headline)
-		end
-		return table.concat(parts, "|")
+		return if total_count:get() == 0 then "empty" else "summary"
 	end)
+
+	local function render_item(item: CatchUpItem, _idx: number, item_state: State<CatchUpItem>, section_items: Readable<{ CatchUpItem }>): Node
+		local style = KIND_STYLE[item.kind] or DEFAULT_KIND_STYLE
+		local is_wash = style.wash
+		local use_avatar = style.avatar == true and item.actor_id ~= nil and item.actor_id ~= ""
+
+		local leading: Node
+		if use_avatar then
+			leading = ui.div {
+				shrink = 0,
+				pt = "$zeron.space.hair",
+				ds.Avatar {
+					seed = item.actor_id :: string,
+					size = 24,
+					src = item.actor_avatar,
+					label = item.actor_name or "",
+				},
+			}
+		else
+			local tone = style.tone
+			leading = ui.row {
+				w = 24,
+				h = 24,
+				shrink = 0,
+				mt = "$zeron.space.hair",
+				aria_hidden = true,
+				items = "center",
+				justify = "center",
+				rounded = "$radius.md",
+				bg = if tone == "neutral" then "$zeron.secondary.bg" else `$zeron.tone.{tone}.wash`,
+				border = if is_wash then 1 else nil,
+				border_color = if is_wash then `$zeron.tone.{tone}.edge` else nil,
+				color = if tone == "neutral" then "$text.secondary" else `$zeron.tone.{tone}.ink`,
+				ds.Icon { name = style.icon, size = 13 },
+			}
+		end
+
+		local has_note = item.comment_id ~= nil and item.comment_id ~= ""
+		local has_proposal = item.proposal_id ~= nil and item.proposal_id ~= ""
+		local has_msg = item.message_id ~= nil and item.message_id ~= ""
+		local has_res = item.result_message_id ~= nil and item.result_message_id ~= ""
+		local jump_key = if has_proposal
+			then "multiplayer.catch_up.jump_to_proposal"
+			elseif has_note then "multiplayer.catch_up.jump_to_note"
+			else "multiplayer.catch_up.jump_to_source"
+
+		return ui.column {
+			w_full = true,
+			ui.show(function(): boolean
+				local list = section_items:get()
+				return list[1] ~= nil and list[1].id ~= item.id
+			end, function(): Node
+				return ui.div { h = 1, w_full = true, bg = "$border.subtle", aria_hidden = true }
+			end),
+			ui.row {
+				id = `catch-up-item-{item.id}`,
+				w_full = true,
+				items = "start",
+				gap = "$space.3",
+				px = "$space.3",
+				py = "$zeron.space.snug",
+				bg = if is_wash then `$zeron.tone.{style.tone}.wash` else "#00000000",
+				hover = if is_wash then nil else { bg = "$hover" },
+				leading,
+				ui.column {
+					grow = 1,
+					min_w = 0,
+					gap = "$space.1",
+					ui.row {
+						w_full = true,
+						items = "center",
+						gap = "$zeron.space.tight",
+						flex_wrap = true,
+						ds.Badge {
+							locale.t(style.label_key),
+							tone = style.tone,
+							look = "soft",
+							size = "sm",
+						},
+						ui.show(function(): boolean
+							local who = item_state:get().actor_name
+							return who ~= nil and who ~= ""
+						end, function(): Node
+							local cur = item_state:peek()
+							local show_mini_avatar = not use_avatar and cur.actor_id ~= nil and cur.actor_id ~= ""
+							return ui.row {
+								items = "center",
+								gap = "$space.1",
+								if show_mini_avatar
+									then ds.Avatar {
+										seed = cur.actor_id :: string,
+										size = 14,
+										src = cur.actor_avatar,
+										label = cur.actor_name or "",
+									}
+									else nil,
+								ui.text {
+									function(): string
+										return item_state:get().actor_name or ""
+									end,
+									literal = true,
+									text_size = "$font.size.xs",
+									weight = "$font.weight.medium",
+									color = "$text.secondary",
+								},
+							}
+						end),
+					},
+					ui.text {
+						function(): string
+							local cur = item_state:get()
+							return cur.body or cur.headline
+						end,
+						literal = true,
+						wrap = true,
+						text_size = "$font.size.sm",
+						line_height = "$font.line.md",
+						weight = if is_wash then "$font.weight.medium" else nil,
+						color = "$text.primary",
+					},
+					ui.show(function(): boolean
+						local d = item_state:get().detail
+						return d ~= nil and d ~= ""
+					end, function(): Node
+						local mono = item_state:peek().detail_mono == true
+						return ui.row {
+							w_full = true,
+							min_w = 0,
+							items = "center",
+							gap = "$space.1",
+							if mono
+								then ui.div {
+									shrink = 0,
+									color = "$text.tertiary",
+									aria_hidden = true,
+									ds.Icon { name = "file-code", size = 12 },
+								}
+								else nil,
+							ui.text {
+								function(): string
+									return item_state:get().detail or ""
+								end,
+								literal = true,
+								truncate = true,
+								font = if mono then "$font.mono" else nil,
+								text_size = "$font.size.xs",
+								color = "$text.tertiary",
+							},
+						}
+					end),
+				},
+				if has_note or has_proposal or has_msg or has_res
+					then ui.row {
+						shrink = 0,
+						self = "center",
+						items = "center",
+						gap = "$space.1",
+						if has_note or has_proposal or has_msg
+							then ds.Button {
+								id = `catch-up-jump-{item.id}`,
+								size = "xs",
+								tone = "ghost",
+								on_click = function()
+									jump_to_source(modal_chat_id:peek(), item_state:peek(), false)
+								end,
+								ui.row {
+									items = "center",
+									gap = "$space.1",
+									ui.text {
+										locale.t(jump_key),
+										text_size = "$font.size.xs",
+										weight = "$font.weight.medium",
+									},
+									ds.Icon { name = "arrow-up-right", size = 11 },
+								},
+							}
+							else nil,
+						if has_res
+							then ds.Button {
+								id = `catch-up-jump-result-{item.id}`,
+								size = "xs",
+								tone = "secondary",
+								on_click = function()
+									jump_to_source(modal_chat_id:peek(), item_state:peek(), true)
+								end,
+								ui.row {
+									items = "center",
+									gap = "$space.1",
+									ui.text {
+										locale.t("multiplayer.catch_up.jump_to_result"),
+										text_size = "$font.size.xs",
+										weight = "$font.weight.medium",
+									},
+									ds.Icon { name = "arrow-up-right", size = 11 },
+								},
+							}
+							else nil,
+					}
+					else nil,
+			},
+		}
+	end
+
+	local function render_section(
+		section_id: string,
+		title_key: string,
+		section_icon: any,
+		count_tone: "neutral" | "accent" | "warning",
+		section_items: Readable<{ CatchUpItem }>
+	): Node
+		return ui.show(function(): boolean
+			return #section_items:get() > 0
+		end, function(): Node
+			return ui.column {
+				id = `catch-up-section-{section_id}`,
+				w_full = true,
+				gap = "$space.2",
+				ui.row {
+					w_full = true,
+					items = "center",
+					gap = "$space.2",
+					px = "$space.1",
+					ui.div {
+						shrink = 0,
+						color = "$text.tertiary",
+						aria_hidden = true,
+						ds.Icon { name = section_icon, size = 13 },
+					},
+					ui.text {
+						locale.t(title_key),
+						text_size = "$font.size.xs",
+						weight = "$font.weight.semibold",
+						color = "$text.secondary",
+					},
+					ds.Count {
+						n = function(): number
+							return #section_items:get()
+						end,
+						tone = count_tone,
+					},
+				},
+				ui.column {
+					w_full = true,
+					rounded = "$radius.xl",
+					bg = "$surface.base",
+					border = 1,
+					border_color = "$border.subtle",
+					overflow = "hidden",
+					ui.each(section_items, function(item: CatchUpItem, idx: number, item_state: State<CatchUpItem>): Node
+						return render_item(item, idx, item_state, section_items)
+					end, {
+						key = function(item: CatchUpItem): string
+							return item.id
+						end,
+					}),
+				},
+			}
+		end)
+	end
+
+	local function is_busy(): boolean
+		return busy:get()
+	end
 
 	return ds.Dialog {
 		open = open,
+		framed = true,
 		title = locale.t("multiplayer.catch_up.title"),
+		title_trail = ui.show(function(): boolean
+			return ready_state:get() and total_count:get() > 0
+		end, function(): Node
+			return ds.Badge {
+				function(): string
+					return locale.s("multiplayer.catch_up.new_count", { n = total_count:get() })
+				end,
+				tone = "accent",
+				look = "soft",
+				size = "sm",
+				shape = "pill",
+				tabular = true,
+			}
+		end),
 		body = function(): string
 			local t = tracker_state:get()
 			if t.baseline ~= nil then
+				local visited_ms = t.baseline.last_visited_at
+				if type(visited_ms) == "number" and visited_ms > 0 then
+					local ago = locale.ago(math.max(0, os.time() - math.floor(visited_ms / 1000)))
+					return locale.s("multiplayer.catch_up.subtitle_since_ago", { ago = ago })
+				end
 				return locale.s("multiplayer.catch_up.subtitle_since")
 			end
 			return locale.s("multiplayer.catch_up.subtitle_first_visit")
 		end,
-		icon = "list",
+		icon = "clock-circle",
 		size = "lg",
+		hold = is_busy,
 		cancel = locale.t("common.close"),
+		foot_aside = ui.row {
+			id = "catch-up-local-note",
+			w_full = true,
+			min_w = 0,
+			items = "start",
+			gap = "$zeron.space.tight",
+			ui.div {
+				shrink = 0,
+				pt = "$zeron.space.hair",
+				color = "$text.tertiary",
+				aria_hidden = true,
+				ds.Icon { name = "shield-check", size = 12 },
+			},
+			ui.text {
+				locale.t("multiplayer.catch_up.local_only_note"),
+				grow = 1,
+				min_w = 0,
+				wrap = true,
+				text_size = "$font.size.xs",
+				line_height = "$font.line.xs",
+				color = "$text.tertiary",
+			},
+		},
+		confirm = {
+			id = "catch-up-mark-seen-btn",
+			label = locale.t("multiplayer.catch_up.mark_caught_up"),
+			keep_open = true,
+			busy = is_busy,
+			visible = function(): boolean
+				return (not ready_state:get()) or total_count:get() > 0
+			end,
+			disabled = function(): boolean
+				return busy:get() or not ready_state:get()
+			end,
+			on_click = M.mark_caught_up,
+		},
 		ui.column {
 			id = "catch-up-modal-body",
 			w_full = true,
 			gap = "$space.3",
-			ui.text {
-				id = "catch-up-local-note",
-				locale.t("multiplayer.catch_up.local_only_note"),
-				wrap = true,
-				text_size = "$font.size.xs",
-				color = "$text.tertiary",
-			},
 			ui.show(function(): boolean
 				return not ready_state:get()
-			end, ui.div {
-				id = "catch-up-partial-notice",
-				w_full = true,
-				ds.Callout {
-					tone = "warning",
-					title = locale.t("multiplayer.catch_up.partial_load_title"),
-					body = locale.t("multiplayer.catch_up.partial_load_body"),
-				},
-			}),
+			end, function(): Node
+				return ui.div {
+					id = "catch-up-partial-notice",
+					w_full = true,
+					ds.Callout {
+						tone = "warning",
+						title = locale.t("multiplayer.catch_up.partial_load_title"),
+						body = locale.t("multiplayer.catch_up.partial_load_body"),
+					},
+				}
+			end),
 			ui.show(function(): boolean
 				return error_msg:get() ~= nil
-			end, ui.text {
-				id = "catch-up-error",
-				function(): string
-					return error_msg:get() or ""
-				end,
-				literal = true,
-				text_size = "$font.size.xs",
-				color = "$zeron.destructive.ink",
-			}),
-			ui.presence(summary_sig, function(): Node
-				local cid = modal_chat_id:peek()
-				local summary = (M.current_summary(cid))
-				if not summary or summary.total == 0 then
-					return ui.div {
+			end, function(): Node
+				return ui.div {
+					id = "catch-up-error",
+					w_full = true,
+					ds.Callout {
+						tone = "danger",
+						title = function(): string
+							return error_msg:get() or ""
+						end,
+					},
+				}
+			end),
+			ui.presence(view_mode, function(mode: string): Node
+				if mode == "empty" then
+					return ui.column {
 						id = "catch-up-empty",
 						w_full = true,
-						py = "$space.3",
-						ds.EmptyState {
-							icon = "check",
-							title = locale.t("multiplayer.catch_up.empty_title"),
-							body = locale.t("multiplayer.catch_up.empty_body"),
+						items = "center",
+						justify = "center",
+						gap = "$space.3",
+						py = "$space.5",
+						ui.row {
+							w = 40,
+							h = 40,
+							shrink = 0,
+							aria_hidden = true,
+							items = "center",
+							justify = "center",
+							rounded = "$radius.full",
+							bg = "$zeron.tone.success.wash",
+							border = 1,
+							border_color = "$zeron.tone.success.edge",
+							color = "$zeron.tone.success.ink",
+							ds.Icon { name = "check", size = 18 },
+						},
+						ui.column {
+							items = "center",
+							gap = "$space.1",
+							max_w = 380,
+							ui.text {
+								locale.t("multiplayer.catch_up.empty_title"),
+								align = "center",
+								text_size = "$font.size.lg",
+								line_height = "$font.line.lg",
+								weight = "$font.weight.medium",
+								color = "$text.primary",
+								wrap = true,
+							},
+							ui.text {
+								locale.t("multiplayer.catch_up.empty_body"),
+								align = "center",
+								text_size = "$font.size.sm",
+								line_height = "$font.line.md",
+								color = "$text.secondary",
+								wrap = true,
+							},
 						},
 					}
 				end
-				return ui.scroll {
-					id = "catch-up-sections",
-					w_full = true,
-					max_h = 340,
-					ui.column {
-						w_full = true,
-						gap = "$space.3",
-						render_section("decisions", "multiplayer.catch_up.section_decisions", summary.decisions, cid),
-						render_section("work", "multiplayer.catch_up.section_work", summary.work, cid),
-						render_section("questions", "multiplayer.catch_up.section_questions", summary.questions, cid),
-					},
+				return SummaryScroll {
+					build = function(): Node
+						return ui.column {
+							w_full = true,
+							gap = "$space.4",
+							render_section("decisions", "multiplayer.catch_up.section_decisions", "flag", "warning", decisions_list),
+							render_section("work", "multiplayer.catch_up.section_work", "checklist", "neutral", work_list),
+							render_section("questions", "multiplayer.catch_up.section_questions", "chat-round-line", "accent", questions_list),
+						}
+					end,
 				}
 			end, { w_full = true }),
-			ui.row {
-				w_full = true,
-				justify = "end",
-				ds.Button {
-					id = "catch-up-mark-seen-btn",
-					size = "sm",
-					tone = "primary",
-					disabled = function(): boolean
-						return busy:get() or not ready_state:get()
-					end,
-					on_click = M.mark_caught_up,
-					locale.t("multiplayer.catch_up.mark_caught_up"),
-				},
-			},
 		},
 	}
 end
