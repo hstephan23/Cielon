@@ -329,6 +329,51 @@ describe("Hermes, Antigravity and Muse sign-ins", () => {
     expect(value(await vault().accounts(ctx.caller, "antigravity"))[0]!.status).toBe("connected");
   });
 
+  it("refreshes a unified CLI antigravity-oauth-token upload via Worker OAuth client secrets", async () => {
+    const ctx = await setup();
+    await put(ctx, "antigravity", {
+      antigravityToken: {
+        token: {
+          access_token: "ya29.initial",
+          token_type: "Bearer",
+          refresh_token: "1//unified-rt",
+          expiry: new Date(Date.now() - 60_000).toISOString()
+        },
+        auth_method: "consumer"
+      }
+    });
+    const upstream = mockUpstream({
+      "https://oauth2.googleapis.com/token": () => json({ access_token: "ya29.refreshed", expires_in: 3599 }),
+      [ANTIGRAVITY_TIER_URL]: () => json({ cloudaicompanionProject: "proj-unified" }),
+      [ANTIGRAVITY_USAGE_URL]: () => json({ groups: [] })
+    });
+    const grant = value(await vault().grant(ctx.caller, await signedGrant(ctx.device, ctx.userId, "antigravity")));
+    expect(grant.accessToken).toBe("ya29.refreshed");
+    expect(JSON.stringify(grant)).not.toMatch(/unified-rt|GOCSPX/);
+    const tokenCall = upstream.calls.find((c) => c.url === "https://oauth2.googleapis.com/token")!;
+    expect(Object.fromEntries(new URLSearchParams(tokenCall.body))).toEqual({
+      grant_type: "refresh_token",
+      client_id: "1071006060591-test.apps.googleusercontent.com",
+      client_secret: "GOCSPX-test-worker",
+      refresh_token: "1//unified-rt"
+    });
+    const slot = value(await vault().accounts(ctx.caller, "antigravity"))[0]!.slot;
+    const usage = value(await vault().accountUsage(ctx.caller, "antigravity", slot));
+    expect(usage.body).toEqual({ groups: [] });
+
+    const missingClientSecret = await vault().putCredential(ctx.caller, "antigravity", {
+      material: {
+        antigravityToken: {
+          client_id: "1071006060591-other.apps.googleusercontent.com",
+          client_secret: "",
+          refresh_token: "1//other-rt"
+        }
+      },
+      authorizedDevices: [ctx.device.deviceId]
+    });
+    expect(missingClientSecret).toMatchObject({ ok: false, error: "unavailable", status: 503 });
+  });
+
   it("binds forceRefresh to the device signature and rate-limits rapid retries", async () => {
     const ctx = await setup();
     await put(ctx, "grok", grokMaterial("xai-initial", "xai-rt", Date.now() + 2 * HOUR));

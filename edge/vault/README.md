@@ -61,6 +61,8 @@ npx wrangler secret put GITHUB_APP_CLIENT_ID      # GitHub App (device flow + re
 npx wrangler secret put GITHUB_APP_CLIENT_SECRET
 npx wrangler secret put GITHUB_APP_PRIVATE_KEY < zeron.private-key.pem   # installation tokens
 npx wrangler secret put GITHUB_APP_SLUG           # e.g. zeron, for the install link
+npx wrangler secret put ANTIGRAVITY_OAUTH_CLIENT_ID     # Google OAuth client for unified Antigravity CLI refreshes
+npx wrangler secret put ANTIGRAVITY_OAUTH_CLIENT_SECRET
 npx wrangler secret put CANARY_USER_ID            # optional, see Canary
 ```
 

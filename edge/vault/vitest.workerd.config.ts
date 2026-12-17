@@ -40,6 +40,8 @@ export default defineConfig(async () => {
             GITHUB_APP_CLIENT_SECRET: "test-client-secret",
             GITHUB_APP_PRIVATE_KEY: appKey.privateKey,
             GITHUB_APP_SLUG: "zeron-test",
+            ANTIGRAVITY_OAUTH_CLIENT_ID: "1071006060591-test.apps.googleusercontent.com",
+            ANTIGRAVITY_OAUTH_CLIENT_SECRET: "GOCSPX-test-worker",
             TEST_GITHUB_APP_PUBLIC_KEY: appKey.publicKey
           }
         }

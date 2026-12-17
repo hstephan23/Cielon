@@ -1,6 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
 import { fakeJwt } from "../../test/support";
-import { antigravityAdapter, GOOGLE_TOKEN_URL, parseAntigravityUpload, refreshAntigravity } from "./antigravity";
+import {
+  antigravityAdapter,
+  GOOGLE_TOKEN_URL,
+  parseAntigravityUpload,
+  refreshAntigravity,
+  resolveAntigravityClient
+} from "./antigravity";
 import { museAdapter, parseMuseUpload, withoutRefreshTokens } from "./muse";
 import { nousAdapter, parseNousUpload, refreshNous } from "./nous";
 import { classifyTokenReply, httpsUrlOn, refreshDueAhead } from "./oauth";
@@ -177,6 +183,57 @@ describe("antigravity", () => {
     const grant = antigravityAdapter.grant(done.secret, NOW);
     expect(grant.accessToken).toBe("ya29.b");
     expect(JSON.stringify(grant)).not.toMatch(/cli-rt|GOCSPX/);
+  });
+
+  it("trims Worker OAuth client secrets, rejects mismatched/invalid clients, and ignores 'expired' placeholder access tokens", async () => {
+    const migrated = parseAntigravityUpload({
+      antigravityToken: {
+        token: {
+          access_token: "expired",
+          token_type: "Bearer",
+          refresh_token: "1//migrated-rt",
+          expiry: new Date(NOW + 60 * 60_000).toISOString()
+        },
+        auth_method: "consumer"
+      }
+    });
+    if (!migrated.ok) throw new Error(migrated.message);
+    expect(migrated.secret.accessToken).toBeUndefined();
+    expect(migrated.secret.expiresAt).toBe(0);
+    expect(antigravityAdapter.refreshDue(migrated.secret, NOW)).toBe(true);
+
+    const fetchFn = vi.fn<FetchFn>(async () => json(200, { access_token: "ya29.trimmed", expires_in: 3599 }));
+    const done = await refreshAntigravity(migrated.secret, {
+      fetch: fetchFn,
+      now: NOW,
+      antigravityClientId: " 1071006060591-cli.apps.googleusercontent.com\n",
+      antigravityClientSecret: " GOCSPX-worker\n"
+    });
+    expect(done.kind).toBe("ok");
+    expect(form(fetchFn.mock.calls[0]![1])).toMatchObject({
+      client_id: "1071006060591-cli.apps.googleusercontent.com",
+      client_secret: "GOCSPX-worker"
+    });
+
+    expect(
+      resolveAntigravityClient(
+        { clientId: "1071006060591-legacy.apps.googleusercontent.com", clientSecret: "" },
+        {
+          antigravityClientId: "1071006060591-cli.apps.googleusercontent.com",
+          antigravityClientSecret: "GOCSPX-worker"
+        }
+      )
+    ).toEqual({ ok: false, reason: "antigravity OAuth client is not configured" });
+
+    expect(
+      resolveAntigravityClient(
+        {},
+        {
+          antigravityClientId: "not-a-google-client",
+          antigravityClientSecret: "GOCSPX-worker"
+        }
+      )
+    ).toEqual({ ok: false, reason: "antigravity OAuth client_id is invalid" });
   });
 });
 

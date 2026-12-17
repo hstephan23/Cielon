@@ -23,7 +23,8 @@ export const parseAntigravityUpload = (material: unknown): ParseResult<Antigravi
 
   const nested = isObject(token.token) ? token.token : undefined;
   if (nested && nonEmptyString(nested.refresh_token)) {
-    const accessToken = nonEmptyString(nested.access_token) ? nested.access_token : undefined;
+    const rawAccess = nonEmptyString(nested.access_token) ? nested.access_token : undefined;
+    const accessToken = rawAccess && rawAccess !== "expired" ? rawAccess : undefined;
     const parsedExpiry = typeof nested.expiry === "string" ? Date.parse(nested.expiry) : Number.NaN;
     const expiresAt = accessToken && Number.isFinite(parsedExpiry) ? parsedExpiry : 0;
     return {
@@ -56,22 +57,42 @@ export const parseAntigravityUpload = (material: unknown): ParseResult<Antigravi
   };
 };
 
+export type AntigravityClientResolution =
+  | { readonly ok: true; readonly clientId: string; readonly clientSecret: string }
+  | { readonly ok: false; readonly reason: string };
+
+export const resolveAntigravityClient = (
+  secret: Pick<AntigravitySecret, "clientId" | "clientSecret">,
+  config: { readonly antigravityClientId?: string; readonly antigravityClientSecret?: string }
+): AntigravityClientResolution => {
+  const secretClientId = secret.clientId?.trim() || "";
+  const secretClientSecret = secret.clientSecret?.trim() || "";
+  const envClientId = config.antigravityClientId?.trim() || "";
+  const envClientSecret = config.antigravityClientSecret?.trim() || "";
+
+  const clientId = secretClientId || envClientId;
+  const clientSecret = secretClientSecret || (!secretClientId || secretClientId === envClientId ? envClientSecret : "");
+  if (!clientId || !clientSecret) {
+    return { ok: false, reason: "antigravity OAuth client is not configured" };
+  }
+  if (!CLIENT_RE.test(clientId)) {
+    return { ok: false, reason: "antigravity OAuth client_id is invalid" };
+  }
+  return { ok: true, clientId, clientSecret };
+};
+
 export const refreshAntigravity = async (
   secret: AntigravitySecret,
   context: RefreshContext
 ): Promise<RefreshOutcome<AntigravitySecret>> => {
-  const clientId = secret.clientId || context.antigravityClientId;
-  const clientSecret = secret.clientSecret || context.antigravityClientSecret;
-  if (!clientId || !clientSecret) {
-    return { kind: "transient", reason: "antigravity OAuth client is not configured" };
-  }
-  if (!CLIENT_RE.test(clientId)) {
-    return { kind: "transient", reason: "antigravity OAuth client_id is invalid" };
+  const resolved = resolveAntigravityClient(secret, context);
+  if (!resolved.ok) {
+    return { kind: "transient", reason: resolved.reason };
   }
   const done = await postTokenForm(context.fetch, GOOGLE_TOKEN_URL, {
     grant_type: "refresh_token",
-    client_id: clientId,
-    client_secret: clientSecret,
+    client_id: resolved.clientId,
+    client_secret: resolved.clientSecret,
     refresh_token: secret.refreshToken
   });
   if (done.kind !== "ok") return done;

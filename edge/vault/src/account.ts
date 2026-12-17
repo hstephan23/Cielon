@@ -24,6 +24,7 @@ import type { Env } from "./env";
 import { devicesStub } from "./names";
 import { adapterFor } from "./providers";
 import { isPurged, purgedFailure, wipe } from "./purge";
+import { resolveAntigravityClient, type AntigravitySecret } from "./providers/antigravity";
 import { codexEmail } from "./providers/codex";
 import { fetchGithubLogin, parseGithubToken, pollDeviceFlow, startDeviceFlow } from "./providers/github";
 import {
@@ -445,6 +446,13 @@ export class VaultAccount extends DurableObject<Env> {
       if (!adapter.parseUpload) return fail("bad_request", `${provider} cannot be uploaded; use the device flow`);
       const parsed = adapter.parseUpload(material, Date.now());
       if (!parsed.ok) return fail("bad_request", parsed.message);
+      if (provider === "antigravity") {
+        const client = resolveAntigravityClient(parsed.secret as AntigravitySecret, {
+          antigravityClientId: this.env.ANTIGRAVITY_OAUTH_CLIENT_ID,
+          antigravityClientSecret: this.env.ANTIGRAVITY_OAUTH_CLIENT_SECRET
+        });
+        if (!client.ok) return fail("unavailable", client.reason);
+      }
       const cleaned = cleanProfile(profile);
       const refused = isKeyProvider(provider) ? keyNameRefusal(cleaned.displayName, parsed.secret) : undefined;
       if (refused) return fail("bad_request", refused);

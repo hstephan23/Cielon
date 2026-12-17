@@ -649,7 +649,7 @@ secret later without touching records' format.
 | `grok` | The xAI OIDC token set `grok login --device-auth` writes to `auth.json` (`{grokAuth: entry, scope: "{issuer}::{client_id}"}`) | `POST {oidc_issuer}/oauth2/token` (form, `grant_type=refresh_token`, the entry's own `oidc_client_id`); the issuer must be an `https` `x.ai` host |
 | `xai-oauth` | Hermes' `providers["xai-oauth"]` record (`{xaiOauth}`: an xAI OAuth token set with Hermes' API scopes) | `POST {token_endpoint}` (default `https://auth.x.ai/oauth2/token`, an `x.ai` host only; Hermes' public client); kept ≥ 2 h (or half its life) from expiry, since Hermes refreshes an hour ahead itself |
 | `nous` | Hermes' `providers.nous` record (`{nousAuth}`) | `POST {portal}/api/oauth/token` (form `grant_type=refresh_token`, `client_id=hermes-cli`; refresh token in the `x-nous-refresh-token` header); portal an `https` `nousresearch.com` host. Single-use refresh tokens: reuse revokes the session |
-| `antigravity` | Antigravity's `acp_token.json` (`{antigravityToken}`: `client_id`, `client_secret`, `refresh_token`, `scopes`, `project_id`; no access token) | `POST https://oauth2.googleapis.com/token`; Google refresh tokens don't rotate; refreshed once < 50 min remain |
+| `antigravity` | Antigravity's unified `antigravity-oauth-token` (`{antigravityToken: {token: {access_token, refresh_token, expiry}}}`) or legacy `acp_token.json` (`client_id`, `client_secret`, `refresh_token`, `scopes`, `project_id`) | `POST https://oauth2.googleapis.com/token` (using `ANTIGRAVITY_OAUTH_CLIENT_ID/SECRET` vault secrets for unified uploads); Google refresh tokens don't rotate; refreshed once < 50 min remain |
 | `muse` | Muse's whole `auth.json` (`{museAuth}`), its `providers.meta` login | none: Muse mints its model keys from the access token, which lasts until `expires_at`; then `needs_reconnect` |
 | `copilot` | `{copilotToken, login}`: the GitHub token of Copilot's editor app (device flow), which agents exchange for Copilot sessions themselves | none (does not expire; revoked on GitHub) |
 | `devin` | `{devinCredentials}`: Devin's `credentials.toml` as a table (`windsurf_api_key` and its server urls), written by Devin's own browser sign-in | none (long-lived) |
@@ -1045,6 +1045,7 @@ provider for orphan sandboxes (logged as `{"event":"cloud.orphan", provider, san
 | `GITHUB_APP_CLIENT_ID` / `GITHUB_APP_CLIENT_SECRET` | vault | GitHub App user tokens (device flow enabled on the app); the client id is also the App JWT's `iss` |
 | `GITHUB_APP_PRIVATE_KEY` | vault | the App's private key (PEM as downloaded): signs App JWTs that mint installation tokens |
 | `GITHUB_APP_SLUG` | vault | `github.com/apps/{slug}` — the install link in Settings and the project picker |
+| `ANTIGRAVITY_OAUTH_CLIENT_ID` / `ANTIGRAVITY_OAUTH_CLIENT_SECRET` | vault | Google OAuth client credentials matching the unified Antigravity CLI, used to refresh `antigravity-oauth-token` uploads at `oauth2.googleapis.com/token` |
 | `CANARY_USER_ID` | vault | the dedicated account whose connections the daily canary refreshes |
 | `VAULT_DISABLED` | vault | `1` = global kill switch |
 
