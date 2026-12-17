@@ -411,6 +411,16 @@ export class OrgRoom extends DurableObject<Env> {
       "CREATE INDEX IF NOT EXISTS org_chat_visits_user ON org_chat_visits (user_id, updated_at DESC)"
     );
     ctx.storage.sql.exec(
+      `CREATE TABLE IF NOT EXISTS org_pending_decisions (
+        chat_id TEXT NOT NULL,
+        decision_id TEXT NOT NULL,
+        decision_kind TEXT NOT NULL,
+        resolved_at INTEGER,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (chat_id, decision_id)
+      )`
+    );
+    ctx.storage.sql.exec(
       `CREATE TABLE IF NOT EXISTS org_signing_keys (
         key TEXT PRIMARY KEY,
         fingerprint TEXT NOT NULL,
@@ -1662,6 +1672,25 @@ export class OrgRoom extends DurableObject<Env> {
     }
 
     const now = Date.now();
+    const existingDecision = this.ctx.storage.sql
+      .exec(
+        "SELECT decision_kind, resolved_at FROM org_pending_decisions WHERE chat_id = ? AND decision_id = ?",
+        input.chatId,
+        input.decisionId
+      )
+      .toArray()[0] as { decision_kind: string; resolved_at: number | null } | undefined;
+    if (existingDecision && existingDecision.resolved_at !== null) {
+      return 0;
+    }
+    this.ctx.storage.sql.exec(
+      `INSERT OR IGNORE INTO org_pending_decisions (chat_id, decision_id, decision_kind, resolved_at, updated_at)
+       VALUES (?, ?, ?, NULL, ?)`,
+      input.chatId,
+      input.decisionId,
+      input.decisionKind,
+      now
+    );
+
     const created: OrgNotification[] = [];
     for (const recipient of recipients) {
       const access = await this.resolveChatAccess(input.chatId, recipient);
@@ -1724,7 +1753,11 @@ export class OrgRoom extends DurableObject<Env> {
     return created.length;
   }
 
-  private clearPendingDecisionNotifications(chatId: string, decisionId: string): number {
+  private clearPendingDecisionNotifications(
+    chatId: string,
+    decisionId: string,
+    decisionKind: PendingDecisionKind = "approval"
+  ): number {
     const rows = this.ctx.storage.sql
       .exec(
         `SELECT id, recipient_user_id, payload_json FROM org_notifications
@@ -1734,7 +1767,20 @@ export class OrgRoom extends DurableObject<Env> {
       .toArray() as Array<{ id: string; recipient_user_id: string; payload_json: string }>;
     const clearedByUser = new Map<string, string[]>();
     let removed = 0;
+    const now = Date.now();
     this.ctx.storage.transactionSync(() => {
+      this.ctx.storage.sql.exec(
+        `INSERT INTO org_pending_decisions (chat_id, decision_id, decision_kind, resolved_at, updated_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT (chat_id, decision_id) DO UPDATE SET
+           resolved_at = COALESCE(resolved_at, excluded.resolved_at),
+           updated_at = excluded.updated_at`,
+        chatId,
+        decisionId,
+        decisionKind,
+        now,
+        now
+      );
       for (const row of rows) {
         let matches = false;
         try {
@@ -3183,6 +3229,9 @@ export class OrgRoom extends DurableObject<Env> {
         chatId
       );
       this.ctx.storage.sql.exec("DELETE FROM share_members WHERE chat_id = ?", chatId);
+      for (const cid of [chatId, ...this.listChildIdsForRoot(chatId)]) {
+        this.ctx.storage.sql.exec("DELETE FROM org_pending_decisions WHERE chat_id = ?", cid);
+      }
       const updatedRow = this.readShareRow(chatId)!;
       return this.purgeInaccessibleDataForChat(chatId, updatedRow, []);
     });
@@ -3714,13 +3763,56 @@ export class OrgRoom extends DurableObject<Env> {
     if (this.checkPurged()) return json({ error: "gone" }, 410);
     const live = this.resolveLiveShareForChat(chatId);
     if (!live) return json({ error: "not_found" }, 404);
+
+    // Determine decisionKind from persisted decision state or active notification payloads;
+    // default conservatively to "approval" so owner-only protections fail closed.
+    let decisionKind: PendingDecisionKind = "approval";
+    const tracked = this.ctx.storage.sql
+      .exec(
+        "SELECT decision_kind FROM org_pending_decisions WHERE chat_id = ? AND decision_id = ?",
+        chatId,
+        decisionId
+      )
+      .toArray()[0] as { decision_kind: string } | undefined;
+    if (tracked?.decision_kind === "question") {
+      decisionKind = "question";
+    } else if (!tracked) {
+      const existingRows = this.ctx.storage.sql
+        .exec(
+          "SELECT payload_json FROM org_notifications WHERE chat_id = ? AND kind = 'pending_decision'",
+          chatId
+        )
+        .toArray() as Array<{ payload_json: string }>;
+      for (const r of existingRows) {
+        try {
+          const p = JSON.parse(r.payload_json) as Record<string, unknown>;
+          if (p.decisionId === decisionId && p.decisionKind === "question") {
+            decisionKind = "question";
+            break;
+          }
+        } catch {
+        }
+      }
+    }
+
+    const ownerOnly =
+      decisionKind === "approval" &&
+      (live.share.host_kind === "local" || live.share.owner_only_approvals !== 0);
+
     if (!isRunner) {
       const access = await this.resolveChatAccess(chatId, userId);
-      if (!access || (access.role !== "owner" && access.role !== "driver")) {
+      if (!access) {
+        return json({ error: "forbidden" }, 403);
+      }
+      if (ownerOnly) {
+        if (access.role !== "owner") {
+          return json({ error: "forbidden", message: "Only the owner can clear owner-only approval alerts." }, 403);
+        }
+      } else if (access.role !== "owner" && access.role !== "driver") {
         return json({ error: "forbidden" }, 403);
       }
     }
-    const cleared = this.clearPendingDecisionNotifications(chatId, decisionId);
+    const cleared = this.clearPendingDecisionNotifications(chatId, decisionId, decisionKind);
     return json({ ok: true, cleared });
   }
 
@@ -3783,6 +3875,8 @@ export class OrgRoom extends DurableObject<Env> {
       lastReactionSeq = raw.lastReactionSeq;
     }
 
+    const hasExplicitCommentSeq = raw.lastCommentSeq !== undefined;
+    const hasExplicitReactionSeq = raw.lastReactionSeq !== undefined;
     const saved = this.ctx.storage.transactionSync(() => {
       const existing = this.ctx.storage.sql
         .exec("SELECT * FROM org_chat_visits WHERE chat_id = ? AND user_id = ?", chatId, userId)
@@ -3792,8 +3886,22 @@ export class OrgRoom extends DurableObject<Env> {
       const mergedReactionSeq = existing ? Math.max(existing.last_reaction_seq, lastReactionSeq) : lastReactionSeq;
       let mergedMessageId: string | null = existing?.last_message_id ?? null;
       if (lastMessageId !== undefined && lastMessageId !== null) {
-        if (!existing || visitedAt >= existing.last_visited_at) {
+        if (!existing) {
           mergedMessageId = lastMessageId;
+        } else {
+          const regressedWatermarks =
+            (hasExplicitCommentSeq && lastCommentSeq < existing.last_comment_seq) ||
+            (hasExplicitReactionSeq && lastReactionSeq < existing.last_reaction_seq);
+          const strictlyAdvancedWatermarks =
+            (hasExplicitCommentSeq && lastCommentSeq > existing.last_comment_seq) ||
+            (hasExplicitReactionSeq && lastReactionSeq > existing.last_reaction_seq);
+          if (visitedAt > existing.last_visited_at && !regressedWatermarks) {
+            mergedMessageId = lastMessageId;
+          } else if (visitedAt === existing.last_visited_at && !regressedWatermarks) {
+            if (strictlyAdvancedWatermarks || existing.last_message_id === null) {
+              mergedMessageId = lastMessageId;
+            }
+          }
         }
       }
       const row = this.ctx.storage.sql

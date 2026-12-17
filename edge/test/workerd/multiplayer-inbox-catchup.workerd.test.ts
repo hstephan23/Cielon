@@ -513,12 +513,34 @@ describe("Multiplayer Personal Inbox & Catch-Up Visits (Milestone 3)", () => {
     expect(driverDecs.notifications.map((n) => n.payload.decisionId)).toEqual(["dec_question"]);
     expect(viewerDecs.notifications.length).toBe(0);
 
-    // 5) Clearing a resolved decision removes it from recipients' inboxes
+    // 5) Driver CANNOT clear an owner-only approval alert; only Owner (or host runner) may clear it,
+    //    and a delayed duplicate POST after clear NEVER reopens the resolved decision!
+    const driverClearRes = await api(
+      "DELETE",
+      `/org/${orgId}/shares/${chatId}/pending-decision/dec_local_approve`,
+      driverTok
+    );
+    expect(driverClearRes.status).toBe(403);
+    await driverClearRes.body?.cancel();
+    const stillPending = (await (await api("GET", `/org/${orgId}/notifications?kind=pending_decision`, ownerTok)).json()) as NotifPageResponse;
+    expect(stillPending.notifications.map((n) => n.payload.decisionId)).toContain("dec_local_approve");
+
     const clearRes = await api("DELETE", `/org/${orgId}/shares/${chatId}/pending-decision/dec_local_approve`, ownerTok);
     expect(clearRes.status).toBe(200);
     expect(((await clearRes.json()) as { cleared: number }).cleared).toBe(1);
     const ownerDecsAfterClear = (await (await api("GET", `/org/${orgId}/notifications?kind=pending_decision`, ownerTok)).json()) as NotifPageResponse;
     expect(ownerDecsAfterClear.notifications.map((n) => n.payload.decisionId)).toEqual(["dec_question"]);
+
+    const lateDup = await api("POST", `/org/${orgId}/shares/${chatId}/pending-decision`, ownerTok, {
+      decisionId: "dec_local_approve",
+      decisionKind: "approval",
+      toolName: "shell",
+      promptPreview: "Run cargo test"
+    });
+    expect(lateDup.status).toBe(200);
+    expect(((await lateDup.json()) as { notified: number }).notified).toBe(0);
+    const ownerDecsAfterLateDup = (await (await api("GET", `/org/${orgId}/notifications?kind=pending_decision`, ownerTok)).json()) as NotifPageResponse;
+    expect(ownerDecsAfterLateDup.notifications.map((n) => n.payload.decisionId)).toEqual(["dec_question"]);
 
     // 6) Demoting Driver -> Viewer purges Driver's review_request AND pending_decision notifications immediately!
     expect(
@@ -598,7 +620,7 @@ describe("Multiplayer Personal Inbox & Catch-Up Visits (Milestone 3)", () => {
     const wsUpdate = await wsViewer.nextMatching((m) => m.type === "visit_update");
     expect((wsUpdate.visit as ChatVisitCursor).lastMessageId).toBe("m_2");
 
-    // Monotonicity: attempting to rewind visit cursor with older timestamp/seq must NOT regress!
+    // Monotonicity: attempting to rewind visit cursor with older timestamp OR equal timestamp + lower watermarks must NOT regress!
     const rewindRes = await api("PUT", `/org/${orgId}/visits/${chatId}`, viewerTok, {
       visitedAt: t1,
       lastMessageId: "m_1",
@@ -611,6 +633,28 @@ describe("Multiplayer Personal Inbox & Catch-Up Visits (Milestone 3)", () => {
     expect(vAfterRewind.lastMessageId).toBe("m_2");
     expect(vAfterRewind.lastCommentSeq).toBe(5);
     expect(vAfterRewind.lastReactionSeq).toBe(2);
+
+    const sameMsOlder = await api("PUT", `/org/${orgId}/visits/${chatId}`, viewerTok, {
+      visitedAt: t2,
+      lastMessageId: "m_earlier",
+      lastCommentSeq: 3,
+      lastReactionSeq: 1
+    });
+    expect(sameMsOlder.status).toBe(200);
+    const { visit: vAfterTie } = (await sameMsOlder.json()) as { visit: ChatVisitCursor };
+    expect(vAfterTie.lastMessageId).toBe("m_2");
+    expect(vAfterTie.lastCommentSeq).toBe(5);
+    expect(vAfterTie.lastReactionSeq).toBe(2);
+
+    const sameMsExactTie = await api("PUT", `/org/${orgId}/visits/${chatId}`, viewerTok, {
+      visitedAt: t2,
+      lastMessageId: "m_other",
+      lastCommentSeq: 5,
+      lastReactionSeq: 2
+    });
+    expect(sameMsExactTie.status).toBe(200);
+    const { visit: vAfterExactTie } = (await sameMsExactTie.json()) as { visit: ChatVisitCursor };
+    expect(vAfterExactTie.lastMessageId).toBe("m_2");
 
     // Viewer's unread notifications are STILL unread (visit cursor never alters notification readAt)
     const viewerNotifs = (await (await api("GET", `/org/${orgId}/notifications`, viewerTok)).json()) as NotifPageResponse;
