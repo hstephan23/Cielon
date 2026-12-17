@@ -242,7 +242,7 @@
 .letter p { font-size:clamp(17px,1.39vw,21px); line-height:1.64; max-width:32em; margin-block:22px; }
 .letter article p a { text-decoration:underline; text-underline-offset:.18em; color:var(--ink); }
 .journal .text-link { margin-top:23px; }
-.journal ol { padding:0; list-style:none; margin:0; }
+.journal ol { min-width:0; overflow-wrap:anywhere; padding:0; list-style:none; margin:0; }
 .journal li { position:relative; padding:0 0 33px 36px; border-left:1px solid var(--hairline); }
 .journal li:last-child { padding-bottom:0; }
 .journal li::before { content:""; position:absolute; top:6px; left:-4px; width:7px; aspect-ratio:1; background:var(--sky); border-radius:50%; box-shadow:0 0 0 6px var(--night); }
@@ -252,7 +252,7 @@
 .journal li h3 { margin:10px 0 6px; font-size:clamp(21px,1.7vw,26px); }
 .journal li h3 a { display:inline-flex; align-items:center; gap:12px; }
 .journal li h3 a:hover { color:var(--sky); }
-.journal h3 svg { width:17px; opacity:.7; }
+.journal h3 svg { flex:none; width:17px; opacity:.7; }
 .journal p { max-width:37em; }
 @media (max-width:960px) {
   .agent-list { grid-template-columns:repeat(4,1fr); }
