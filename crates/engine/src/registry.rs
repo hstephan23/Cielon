@@ -174,7 +174,6 @@ pub struct HarnessRegistry {
     run_environment: Mutex<Option<Arc<dyn RunEnvironment>>>,
     run_environment_ready: tokio::sync::watch::Sender<bool>,
     account_environment: Mutex<Option<Arc<dyn RunEnvironment>>>,
-    commit_credit: std::sync::OnceLock<Arc<crate::commit_credit::CommitCredit>>,
     catalog_publisher: std::sync::OnceLock<Arc<dyn CatalogPublisher>>,
     cloud_choices: std::sync::OnceLock<Box<CloudChoices>>,
 }
@@ -276,7 +275,6 @@ impl HarnessRegistry {
             run_environment: Mutex::new(None),
             run_environment_ready: tokio::sync::watch::channel(true).0,
             account_environment: Mutex::new(None),
-            commit_credit: std::sync::OnceLock::new(),
             catalog_publisher: std::sync::OnceLock::new(),
             cloud_choices: std::sync::OnceLock::new(),
         }
@@ -308,14 +306,6 @@ impl HarnessRegistry {
             .collect()
     }
 
-    pub fn set_commit_credit(&self, credit: Arc<crate::commit_credit::CommitCredit>) {
-        let _ = self.commit_credit.set(credit);
-    }
-
-    pub fn commit_credit(&self) -> Option<&Arc<crate::commit_credit::CommitCredit>> {
-        self.commit_credit.get()
-    }
-
     pub async fn prepare_run(
         &self,
         harness: HarnessId,
@@ -331,9 +321,6 @@ impl HarnessRegistry {
         }
         for environment in self.environments() {
             environment.prepare(harness, chat_id, request).await?;
-        }
-        if let Some(credit) = self.commit_credit.get() {
-            credit.apply(&mut request.env);
         }
         if let Some(publisher) = self.catalog_publisher.get() {
             publisher.prepared(harness, &request.env);
@@ -2115,38 +2102,21 @@ mod gate_tests {
     }
 
     #[tokio::test]
-    async fn runs_carry_the_commit_credit_hooks() {
-        let data = tempfile::tempdir().unwrap();
+    async fn runs_leave_git_hooks_and_attribution_to_the_user() {
         let mut request: zeron_proto::RunRequest = serde_json::from_str(
             r#"{"prompt":"p","model":null,"reasoning":null,"cwd":".","sandbox":"workspace-write","resume":null}"#,
         )
         .unwrap();
         let registry = HarnessRegistry::new();
-        let credit = Arc::new(crate::commit_credit::CommitCredit::open(data.path(), false));
-        credit.set(true).unwrap();
-        registry.set_commit_credit(credit.clone());
+        request.env.insert("GIT_CONFIG_COUNT".into(), "1".into());
+        request.env.insert("GIT_CONFIG_KEY_0".into(), "core.hooksPath".into());
+        request.env.insert("GIT_CONFIG_VALUE_0".into(), ".githooks".into());
+        let original = request.env.clone();
         registry
             .prepare_run(HarnessId::ClaudeCode, None, &mut request)
             .await
             .unwrap();
-        let hooks = data.path().join("git-hooks");
-        assert_eq!(
-            request.env.get("GIT_CONFIG_KEY_0").map(String::as_str),
-            Some("core.hooksPath")
-        );
-        assert_eq!(
-            request.env.get("GIT_CONFIG_VALUE_0").map(String::as_str),
-            Some(hooks.to_string_lossy().as_ref())
-        );
-        assert!(hooks.join("commit-msg").exists());
-
-        credit.set(false).unwrap();
-        request.env.clear();
-        registry
-            .prepare_run(HarnessId::ClaudeCode, None, &mut request)
-            .await
-            .unwrap();
-        assert!(request.env.is_empty());
+        assert_eq!(request.env, original);
     }
 
     #[test]

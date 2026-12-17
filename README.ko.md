@@ -10,6 +10,8 @@ Cielon은 [Zeron](https://github.com/zeronsh/zeron)을 포크해 독립적으로
 
 *[English](README.md) | [简体中文](README.zh-CN.md) | 한국어 | [日本語](README.ja.md) | [Español](README.es.md)*
 
+[cielon.dev](https://cielon.dev) · [Mac용 Cielon Community 빌드](community/README.md#build-a-local-preview)
+
 ## 세션을 공유하고 협업하는 방법
 
 조직에서 세션 공유를 허용하면 팀원을 **Viewer**로 초대할 수 있습니다. Viewer는 대화 전체를 읽고 댓글을 달 수 있습니다. 댓글은 에이전트에게 자동으로 전달되지 않습니다.
@@ -24,10 +26,10 @@ Cielon은 [Zeron](https://github.com/zeronsh/zeron)을 포크해 독립적으로
 
 ## 소스에서 Cielon 실행하기
 
-[개발 환경 설정 안내](CONTRIBUTORS.md#setup)에 따라 운영체제에 필요한 도구를 설치한 뒤 엔진을 빌드하고 데스크톱 앱을 실행하세요. 저장소와 Cargo 패키지의 이름은 여전히 `zeron`입니다.
+[개발 환경 설정 안내](CONTRIBUTORS.md#setup)에 따라 운영체제에 필요한 도구를 설치한 뒤 엔진을 빌드하고 데스크톱 앱을 실행하세요. 엔진의 내부 Cargo 패키지 이름은 여전히 `zeron`입니다.
 
 ```sh
-git clone https://github.com/hstephan23/zeron.git cielon
+git clone https://github.com/hstephan23/Cielon.git cielon
 cd cielon
 cargo build -p zeron --bin cielon-engine
 cd apps/zgx

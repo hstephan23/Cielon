@@ -766,7 +766,7 @@ The standard GitHub App model: sessions act as the App, never as the user.
   `needs_reconnect`. A 401/403 on minting is our App's credentials, never the user's:
   `unavailable`, the connection stays connected.
 - Commits are the session's login's (its name and GitHub noreply address, in the run's
-  environment), co-authored by `zeronsh[bot]`; pushes and pull requests show as the App. The
+  environment). Cielon leaves Git hooks and co-authors untouched. Pushes and pull requests use the installed GitHub App. The
   daily canary also checks the App credentials (`GET /app`).
 
 #### Several logins

@@ -1,10 +1,14 @@
-/.github/ @SinaKhalili @wingleeio
-/edge/vault/ @SinaKhalili @wingleeio
+# Cielon maintainers review publishing, credentials and installers.
+/.github/ @hstephan23
+/edge/vault/ @hstephan23
 
-/scripts/ci/ @SinaKhalili @wingleeio
+/scripts/ci/ @hstephan23
 
-/scripts/package-linux.sh @SinaKhalili @wingleeio
-/scripts/package-windows.ps1 @SinaKhalili @wingleeio
-/scripts/ios/ @SinaKhalili @wingleeio
+/scripts/package-linux.sh @hstephan23
+/scripts/package-windows.ps1 @hstephan23
+/scripts/ios/ @hstephan23
 
-/apps/android/app/build.gradle.kts @SinaKhalili @wingleeio
+/apps/android/app/build.gradle.kts @hstephan23
+
+/community/ @hstephan23
+/apps/cielon-site/ @hstephan23

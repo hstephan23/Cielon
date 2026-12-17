@@ -121,7 +121,6 @@ local features = {
 }
 local pending_invitations: { any } = {}
 local engine: { [string]: any } = {
-	GetCommitCredit = { enabled = false, cloud = false },
 	WorktreeStorage = {
 		settings = { enabled = false, hibernate = false, idleHours = 48, archiveDays = 7, budgetGb = 40, compilerCache = false },
 		supported = true,
@@ -333,9 +332,7 @@ local answers: { [string]: (arg: any) -> any } = {
 			if m == "SetZeronMcpOnly" or m == "SetCodeMode" or m == "SetNativeSubagents" then
 				log(`settings.engine:{m}:{arg.params.harness}:{arg.params.targetDeviceId or ""}`)
 			end
-			if m == "SetCommitCredit" then
-				engine[get] = { enabled = arg.params.enabled, cloud = false }
-			elseif m == "SetWorktreeSettings" then
+			if m == "SetWorktreeSettings" then
 				local w = table.clone(engine[get])
 				w.settings = arg.params
 				engine[get] = w

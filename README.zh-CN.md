@@ -10,6 +10,8 @@ Cielon 是 [Zeron](https://github.com/zeronsh/zeron) 的独立分支。感谢 Wi
 
 *[English](README.md) | 简体中文 | [한국어](README.ko.md) | [日本語](README.ja.md) | [Español](README.es.md)*
 
+[cielon.dev](https://cielon.dev) · [构建 Mac 版 Cielon Community](community/README.md#build-a-local-preview)
+
 ## 如何在会话中协作
 
 如果组织允许共享会话，你可以邀请同事以**查看者**身份加入。查看者可以阅读完整的对话记录并发表评论，评论不会自动发送给智能体。
@@ -24,10 +26,10 @@ Cielon 是 [Zeron](https://github.com/zeronsh/zeron) 的独立分支。感谢 Wi
 
 ## 从源码运行 Cielon
 
-先按[开发环境配置指南](CONTRIBUTORS.md#setup)安装当前平台所需的依赖，再编译引擎并启动桌面应用。仓库和 Cargo 包仍沿用 `zeron` 这个名称。
+先按[开发环境配置指南](CONTRIBUTORS.md#setup)安装当前平台所需的依赖，再编译引擎并启动桌面应用。引擎的内部 Cargo 包仍名为 `zeron`。
 
 ```sh
-git clone https://github.com/hstephan23/zeron.git cielon
+git clone https://github.com/hstephan23/Cielon.git cielon
 cd cielon
 cargo build -p zeron --bin cielon-engine
 cd apps/zgx

@@ -10,6 +10,8 @@ Cielon es un proyecto independiente derivado de [Zeron](https://github.com/zeron
 
 *[English](README.md) | [简体中文](README.zh-CN.md) | [한국어](README.ko.md) | [日本語](README.ja.md) | Español*
 
+[cielon.dev](https://cielon.dev) · [Compilar Cielon Community para Mac](community/README.md#build-a-local-preview)
+
 ## Cómo funciona una sesión compartida
 
 Si tu organización permite compartir sesiones, puedes invitar a alguien de tu equipo como **Viewer**. Podrá leer todo el hilo y dejar comentarios sin enviar nada al agente.
@@ -24,10 +26,10 @@ Si concedes el rol de **Driver** en una sesión local, esa persona podrá enviar
 
 ## Ejecutar Cielon desde el código fuente
 
-Instala los [requisitos de tu plataforma](CONTRIBUTORS.md#setup), compila el motor e inicia la aplicación de escritorio. El repositorio y el paquete de Cargo conservan el nombre `zeron`.
+Instala los [requisitos de tu plataforma](CONTRIBUTORS.md#setup), compila el motor e inicia la aplicación de escritorio. El paquete interno de Cargo del motor se sigue llamando `zeron`.
 
 ```sh
-git clone https://github.com/hstephan23/zeron.git cielon
+git clone https://github.com/hstephan23/Cielon.git cielon
 cd cielon
 cargo build -p zeron --bin cielon-engine
 cd apps/zgx

@@ -1,4 +1,4 @@
--- Settings → About & updates: which Zeron this is, and its updates, as the shipping app has them (its About panel and "Check for Updates…", crates/ui app_menus.rs
+-- Settings → About & updates: which Cielon this is, and its updates, as the shipping app has them (its About panel and "Check for Updates…", crates/ui app_menus.rs
 
 local ds = require("@ds")
 local host = require("@app/screens/settings/host")
@@ -10,8 +10,8 @@ local M = {}
 M.ID = "about"
 M.TITLE = "About & updates"
 
-M.RELEASES = "https://github.com/zeronsh/comet/releases"
-M.WEBSITE = "https://zeron.sh"
+M.RELEASES = "https://cielon.dev/#changelog"
+M.WEBSITE = "https://cielon.dev"
 
 search.index(M.ID, ui.t("settings.about.title"), ui.t("settings.about.terms"), {
 	{ key = "version", title = ui.t("settings.about.version.label"), terms = ui.t("settings.about.version.terms") },
@@ -359,17 +359,13 @@ function M.view(): Node
 					label = ui.t("settings.about.release_notes.label"),
 					description = ui.t("settings.about.release_notes.description"),
 					on_click = function()
-						local v = M.now:peek().latest or M.now:peek().engine_version
-						host.invoke("open_url", if v then `{M.RELEASES}/tag/v{v}` else M.RELEASES)
+						host.invoke("open_url", M.RELEASES)
 					end,
-					href = function(): string
-						local v = M.now:peek().latest or M.now:peek().engine_version
-						return if v then `{M.RELEASES}/tag/v{v}` else M.RELEASES
-					end,
+					href = M.RELEASES,
 				}),
 				row("website", {
 					label = ui.t("settings.about.website.label"),
-					description = "zeron.sh",
+					description = "cielon.dev",
 					on_click = function()
 						host.invoke("open_url", M.WEBSITE)
 					end,

@@ -1262,12 +1262,6 @@
         "folder_hint": "按 Enter 使用此位置。",
         "folder_name": "工作树文件夹"
       },
-      "commit_credit": {
-        "label": "在提交中注明 Cielon",
-        "terms": "共同作者 署名 机器人 提交消息 co-author coauthor attribution bot commit message",
-        "cloud": "Cloud 始终启用",
-        "on": "智能体的提交会将 zeronsh[bot] 添加为共同作者"
-      },
       "keep_running": {
         "label": "退出后让 Cielon 继续运行",
         "on": "对话会继续进行，其他设备也能访问它们。",
@@ -2169,11 +2163,11 @@
       "release_notes": {
         "label": "版本说明",
         "terms": "更新日志 新功能 更改 changelog what's new changes",
-        "description": "每个版本的更改内容。"
+        "description": "查看 Cielon 的最新动态。"
       },
       "website": {
         "label": "网站",
-        "terms": "网站 主页 cielon zeron.sh home page"
+        "terms": "网站 主页 cielon cielon.dev home page"
       },
       "copy_version": {
         "label": "拷贝版本信息",

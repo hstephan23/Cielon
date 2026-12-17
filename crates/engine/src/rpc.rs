@@ -5113,26 +5113,13 @@ impl RpcService for EngineRpc {
                 RpcReply::value(&serde_json::json!({}))
             }
             methods::GET_TITLE_SETTINGS => RpcReply::value(&self.registry.title_settings()),
-            methods::GET_COMMIT_CREDIT => match self.registry.commit_credit() {
-                Some(credit) => RpcReply::value(&credit.status()),
-                None => Err(RpcError::Failed(
-                    "Commit credit isn't available on this engine.".into(),
-                )),
-            },
-            methods::SET_COMMIT_CREDIT => {
-                #[derive(serde::Deserialize)]
-                struct Params {
-                    enabled: bool,
-                }
-                let p: Params = parse_params(params)?;
-                let credit = self.registry.commit_credit().ok_or_else(|| {
-                    RpcError::Failed("Commit credit isn't available on this engine.".into())
-                })?;
-                let status = credit
-                    .set(p.enabled)
-                    .map_err(|e| RpcError::Failed(e.to_string()))?;
-                RpcReply::value(&status)
+            // Older clients still ask for this setting. Cielon never injects a Git hook.
+            methods::GET_COMMIT_CREDIT => {
+                RpcReply::value(&serde_json::json!({ "enabled": false, "cloud": false }))
             }
+            methods::SET_COMMIT_CREDIT => Err(RpcError::Failed(
+                "Automatic commit attribution is unavailable in Cielon.".into(),
+            )),
             methods::SET_TITLE_SETTINGS => {
                 let p: crate::registry::TitleSettings = parse_params(params)?;
                 self.registry

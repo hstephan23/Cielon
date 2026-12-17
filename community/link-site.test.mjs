@@ -23,6 +23,6 @@ test('Only a matching public installer can enable the download', () => {
   const html = linkDownload(preview, release, hash)
   assert.equal(html.split(url).length, 2)
   assert.match(html, /Download for Mac/)
-  assert.match(html, /TCD team installer/)
+  assert.match(html, /Mac team installer/)
   assert.equal(linkDownload(html, release, hash), html)
 })

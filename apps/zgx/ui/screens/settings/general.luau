@@ -31,10 +31,8 @@ search.index(M.ID, ui.t("settings.general.title"), ui.t("settings.general.terms"
 	{ key = "new_chat_worktree", title = ui.t("settings.general.new_chat_worktree.label"), section = ui.t("settings.general.git"), terms = ui.t("settings.general.new_chat_worktree.terms") },
 	{ key = "worktree_storage", title = ui.t("settings.storage.enable"), section = ui.t("settings.storage.title"), terms = ui.t("settings.storage.terms") },
 	{ key = "worktrees", title = ui.t("settings.general.worktrees.label"), section = ui.t("settings.general.git"), terms = ui.t("settings.general.worktrees.terms") },
-	{ key = "commit_credit", title = ui.t("settings.general.commit_credit.label"), section = ui.t("settings.general.git"), terms = ui.t("settings.general.commit_credit.terms") },
 })
 
-type Credit = { enabled: boolean, cloud: boolean? }
 type Worktrees = {
 	settings: { useCustomDirectory: boolean?, customDirectory: string? },
 	defaultDirectory: string?,
@@ -42,7 +40,6 @@ type Worktrees = {
 	environmentOverride: string?,
 }
 type Titles = { harness: string?, model: string? }
-local credit = ui.state("settings_commit_credit", nil :: Credit?)
 local worktrees = ui.state("settings_worktrees", nil :: Worktrees?)
 local titles = ui.state("settings_titles", nil :: Titles?)
 type Background = { keepRunningAfterQuit: boolean }
@@ -106,7 +103,6 @@ local function load_all()
 			error_reporting:set({ enabled = v.enabled == true, envDisabled = v.envDisabled == true })
 		end
 	end, function() end)
-	load("credit", "GetCommitCredit", credit)
 	storage.load()
 	load("worktrees", "GetWorktreeSettings", worktrees)
 	load("titles", "GetTitleSettings", titles)
@@ -422,31 +418,6 @@ function M.view(): Node
 					},
 				},
 				}) },
-				row("commit_credit", {
-					label = ui.t("settings.general.commit_credit.label"),
-					description = function()
-						if failed:get().credit then
-							return says(failed:get().credit):get()
-						end
-						local c = credit:get()
-						if not c then
-							return ui.t("common.loading"):get()
-						end
-						return if c.cloud
-							then ui.t("settings.general.commit_credit.cloud"):get()
-							else ui.t("settings.general.commit_credit.on"):get()
-					end,
-					control = engine_switch(ui.t("settings.general.commit_credit.label"), function()
-						local c = credit:get()
-						return if c then c.enabled else nil
-					end, function(on: boolean)
-						local c = credit:peek()
-						change("credit", credit, { enabled = on, cloud = if c then c.cloud else false }, "SetCommitCredit", { enabled = on })
-					end, function()
-						local c = credit:get()
-						return c == nil or c.cloud == true
-					end),
-				}),
 			},
 		},
 		storage.view(),
