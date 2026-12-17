@@ -34,11 +34,13 @@ import {
   type OrgFeatures
 } from "./org-features";
 import {
+  isCommandAuthorKind,
   isHostKind,
   isOrgShareRole,
   isPresenceState,
   isShareMemberRole,
   type AclSyncPayload,
+  type CommandAuthorKind,
   type CommandAuthorRecord,
   type CommentAnchor,
   type CommentDiffSide,
@@ -180,6 +182,7 @@ interface CommandAuthorRow {
   author_user_id: string;
   role: string;
   created_at: number;
+  command_kind?: string | null;
 }
 
 interface ProposalRow {
@@ -3871,22 +3874,46 @@ export class ChatRoom implements DurableObject {
     });
   }
 
+  private readCommandAuthor(commandId: string): CommandAuthorRecord | undefined {
+    const row = this.ctx.storage.sql
+      .exec(
+        "SELECT command_id, author_user_id, role, created_at, command_kind FROM command_authors WHERE command_id = ?",
+        commandId
+      )
+      .toArray()[0] as unknown as CommandAuthorRow | undefined;
+    if (!row) return undefined;
+    return {
+      commandId: row.command_id,
+      authorUserId: row.author_user_id,
+      role: row.role === "driver" ? "driver" : "owner",
+      createdAt: row.created_at,
+      ...(isCommandAuthorKind(row.command_kind) ? { commandKind: row.command_kind } : {})
+    };
+  }
+
   private recordCommandAuthor(
     commandId: string,
     authorUserId: string,
-    role: "owner" | "driver"
-  ): { ok: true; inserted: boolean; record: CommandAuthorRecord } | { ok: false; conflict: true } {
+    role: "owner" | "driver",
+    commandKind?: CommandAuthorKind
+  ):
+    | { ok: true; inserted: boolean; record: CommandAuthorRecord }
+    | { ok: false; conflict: "author" | "kind" } {
     const sql = this.ctx.storage.sql;
     return this.ctx.storage.transactionSync(() => {
       const existing = sql
         .exec(
-          "SELECT command_id, author_user_id, role, created_at FROM command_authors WHERE command_id = ?",
+          "SELECT command_id, author_user_id, role, created_at, command_kind FROM command_authors WHERE command_id = ?",
           commandId
         )
         .toArray()[0] as unknown as CommandAuthorRow | undefined;
       if (existing) {
         if (existing.author_user_id !== authorUserId) {
-          return { ok: false as const, conflict: true as const };
+          return { ok: false as const, conflict: "author" as const };
+        }
+        const existingKind = isCommandAuthorKind(existing.command_kind) ? existing.command_kind : undefined;
+        if (existingKind && commandKind && existingKind !== commandKind) {
+          return { ok: false as const, conflict: "kind" as const };
         }
         return {
           ok: true as const,
@@ -3895,22 +3922,30 @@ export class ChatRoom implements DurableObject {
             commandId: existing.command_id,
             authorUserId: existing.author_user_id,
             role: existing.role === "driver" ? "driver" : "owner",
-            createdAt: existing.created_at
+            createdAt: existing.created_at,
+            ...(existingKind ? { commandKind: existingKind } : {})
           }
         };
       }
       const createdAt = Date.now();
       sql.exec(
-        "INSERT INTO command_authors (command_id, author_user_id, role, created_at) VALUES (?, ?, ?, ?)",
+        "INSERT INTO command_authors (command_id, author_user_id, role, created_at, command_kind) VALUES (?, ?, ?, ?, ?)",
         commandId,
         authorUserId,
         role,
-        createdAt
+        createdAt,
+        commandKind ?? null
       );
       return {
         ok: true as const,
         inserted: true,
-        record: { commandId, authorUserId, role, createdAt }
+        record: {
+          commandId,
+          authorUserId,
+          role,
+          createdAt,
+          ...(commandKind ? { commandKind } : {})
+        }
       };
     });
   }
@@ -3921,7 +3956,8 @@ export class ChatRoom implements DurableObject {
       commandId: record.commandId,
       authorUserId: record.authorUserId,
       role: record.role,
-      createdAt: record.createdAt
+      createdAt: record.createdAt,
+      ...(record.commandKind ? { commandKind: record.commandKind } : {})
     };
     for (const socket of this.ctx.getWebSockets()) {
       const peer = socket.deserializeAttachment() as SocketState | null;
@@ -3960,8 +3996,38 @@ export class ChatRoom implements DurableObject {
       send(ws, FRAME.error, { code: "bad_command", message: "Invalid commandId." });
       return;
     }
+    let commandKind: CommandAuthorKind = "run";
+    if (merged.commandKind !== undefined) {
+      if (!isCommandAuthorKind(merged.commandKind)) {
+        send(ws, FRAME.error, { code: "bad_command", message: "Invalid commandKind.", commandId });
+        return;
+      }
+      commandKind = merged.commandKind;
+    }
+    const preExisting = this.readCommandAuthor(commandId);
+    if (preExisting) {
+      if (preExisting.authorUserId !== state.userId) {
+        send(ws, FRAME.error, {
+          code: "forbidden",
+          message: "commandId already claimed by another user.",
+          commandId
+        });
+        return;
+      }
+      if (preExisting.commandKind && preExisting.commandKind !== commandKind) {
+        send(ws, FRAME.error, {
+          code: "command_kind_conflict",
+          message: "commandId already claimed with a different commandKind.",
+          commandId
+        });
+        return;
+      }
+    }
     const role: "owner" | "driver" = state.role === "driver" ? "driver" : "owner";
     let recordedRole: "owner" | "driver" = role;
+    let reservedTurn = false;
+    let reservedOrgId: string | undefined;
+    let reservedChatId: string | undefined;
     if (state.role === "viewer") {
       const orgId = state.orgId ?? this.readAclState()?.orgId;
       const chatId = state.chatId || getMeta(this.ctx.storage.sql, "chatId") || "";
@@ -3969,6 +4035,7 @@ export class ChatRoom implements DurableObject {
         send(ws, FRAME.error, { code: "forbidden", message: "No active control grant.", commandId });
         return;
       }
+      const phase: "reserve" | "check" = commandKind === "run" || commandKind === "steer" ? "reserve" : "check";
       const auth = await callOrgRoom(
         this.env,
         orgId,
@@ -3978,7 +4045,8 @@ export class ChatRoom implements DurableObject {
             orgId,
             userId: state.userId,
             commandId,
-            phase: "reserve",
+            phase,
+            commandKind,
             drivingFeatureEnabled: this.isDrivingEnabledForSocket(state)
           }),
         { safeToRetry: false }
@@ -3992,12 +4060,28 @@ export class ChatRoom implements DurableObject {
         return;
       }
       recordedRole = "driver";
+      if (phase === "reserve" && !auth.idempotent) {
+        reservedTurn = true;
+        reservedOrgId = orgId;
+        reservedChatId = chatId;
+      }
     }
-    const result = this.recordCommandAuthor(commandId, state.userId, recordedRole);
+    const result = this.recordCommandAuthor(commandId, state.userId, recordedRole, commandKind);
     if (!result.ok) {
+      if (reservedTurn && reservedOrgId && reservedChatId && this.env.ORG_ROOMS) {
+        await callOrgRoom(
+          this.env,
+          reservedOrgId,
+          (room) => room.releaseCommandReservation({ chatId: reservedChatId!, userId: state.userId, commandId }),
+          { safeToRetry: true }
+        ).catch(() => {});
+      }
       send(ws, FRAME.error, {
-        code: "forbidden",
-        message: "commandId already claimed by another user.",
+        code: result.conflict === "kind" ? "command_kind_conflict" : "forbidden",
+        message:
+          result.conflict === "kind"
+            ? "commandId already claimed with a different commandKind."
+            : "commandId already claimed by another user.",
         commandId
       });
       return;
@@ -4031,8 +4115,29 @@ export class ChatRoom implements DurableObject {
     if (!isPlainObject(raw) || typeof raw.commandId !== "string" || !COMMAND_ID_RE.test(raw.commandId)) {
       return json({ error: "invalid", message: "Invalid commandId." }, 400);
     }
+    let commandKind: CommandAuthorKind = "run";
+    if (raw.commandKind !== undefined) {
+      if (!isCommandAuthorKind(raw.commandKind)) {
+        return json({ error: "invalid", message: "Invalid commandKind." }, 400);
+      }
+      commandKind = raw.commandKind;
+    }
     const callerUserId = request.headers.get(AUTH_USER_HEADER)!;
+    const preExisting = this.readCommandAuthor(raw.commandId);
+    if (preExisting) {
+      if (preExisting.authorUserId !== callerUserId) {
+        return json({ error: "conflict", message: "commandId already claimed by another user." }, 409);
+      }
+      if (preExisting.commandKind && preExisting.commandKind !== commandKind) {
+        return json(
+          { error: "command_kind_conflict", message: "commandId already claimed with a different commandKind." },
+          409
+        );
+      }
+    }
     let role: "owner" | "driver" = access.role === "driver" ? "driver" : "owner";
+    let reservedTurn = false;
+    let reservedOrgId: string | undefined;
     if (access.role === "viewer") {
       if (!access.supportsControlGrants) {
         return json({ error: "forbidden", message: "Viewers have read-only access." }, 403);
@@ -4041,6 +4146,7 @@ export class ChatRoom implements DurableObject {
       if (!orgId || !chatId || !this.env.ORG_ROOMS) {
         return json({ error: "forbidden", message: "Viewers have read-only access." }, 403);
       }
+      const phase: "reserve" | "check" = commandKind === "run" || commandKind === "steer" ? "reserve" : "check";
       const auth = await callOrgRoom(
         this.env,
         orgId,
@@ -4050,7 +4156,8 @@ export class ChatRoom implements DurableObject {
             orgId,
             userId: callerUserId,
             commandId: raw.commandId as string,
-            phase: "reserve",
+            phase,
+            commandKind,
             drivingFeatureEnabled
           }),
         { safeToRetry: false }
@@ -4066,12 +4173,38 @@ export class ChatRoom implements DurableObject {
         );
       }
       role = "driver";
+      if (phase === "reserve" && !auth.idempotent) {
+        reservedTurn = true;
+        reservedOrgId = orgId;
+      }
     } else if (this.isAccessReadOnly(access)) {
       return json({ error: "forbidden", message: "Viewers have read-only access." }, 403);
     }
-    const result = this.recordCommandAuthor(raw.commandId, callerUserId, role);
+    const result = this.recordCommandAuthor(raw.commandId, callerUserId, role, commandKind);
     if (!result.ok) {
-      return json({ error: "conflict", message: "commandId already claimed by another user." }, 409);
+      if (reservedTurn && reservedOrgId && this.env.ORG_ROOMS) {
+        await callOrgRoom(
+          this.env,
+          reservedOrgId,
+          (room) =>
+            room.releaseCommandReservation({
+              chatId,
+              userId: callerUserId,
+              commandId: raw.commandId as string
+            }),
+          { safeToRetry: true }
+        ).catch(() => {});
+      }
+      return json(
+        {
+          error: result.conflict === "kind" ? "command_kind_conflict" : "conflict",
+          message:
+            result.conflict === "kind"
+              ? "commandId already claimed with a different commandKind."
+              : "commandId already claimed by another user."
+        },
+        409
+      );
     }
     if (result.inserted) {
       this.broadcastDriverCmd(result.record);
@@ -4356,9 +4489,23 @@ export class ChatRoom implements DurableObject {
     if (!isPlainObject(raw) || typeof raw.commandId !== "string" || !COMMAND_ID_RE.test(raw.commandId)) {
       return json({ error: "invalid", message: "Invalid commandId." }, 400);
     }
-    const phase = raw.phase === "reserve" ? "reserve" : raw.phase === "dispatch" ? "dispatch" : null;
+    const phase =
+      raw.phase === "reserve"
+        ? "reserve"
+        : raw.phase === "dispatch"
+          ? "dispatch"
+          : raw.phase === "check"
+            ? "check"
+            : null;
     if (!phase) {
-      return json({ error: "invalid", message: "phase must be reserve or dispatch." }, 400);
+      return json({ error: "invalid", message: "phase must be reserve, dispatch, or check." }, 400);
+    }
+    let commandKind: CommandAuthorKind = "run";
+    if (raw.commandKind !== undefined) {
+      if (!isCommandAuthorKind(raw.commandKind)) {
+        return json({ error: "invalid", message: "Invalid commandKind." }, 400);
+      }
+      commandKind = raw.commandKind;
     }
     const targetUserId =
       typeof raw.userId === "string" && raw.userId.length > 0 ? raw.userId : callerUserId;
@@ -4371,11 +4518,84 @@ export class ChatRoom implements DurableObject {
           403
         );
       }
+    } else if (phase === "check") {
+      if (access.role !== "owner" && !isRunner && targetUserId !== callerUserId) {
+        return json(
+          { error: "forbidden", message: "Cannot check control grant on behalf of another user." },
+          403
+        );
+      }
     } else if (targetUserId !== callerUserId) {
       return json(
         { error: "forbidden", message: "Cannot reserve a command on behalf of another user." },
         403
       );
+    }
+    const preExisting = this.readCommandAuthor(raw.commandId);
+    if (preExisting) {
+      if (preExisting.authorUserId !== targetUserId) {
+        return json(
+          {
+            allowed: false,
+            statusCode: 409,
+            role: null,
+            grantId: null,
+            grantScope: null,
+            consumed: false,
+            idempotent: false,
+            ownerOnlyApprovals: true,
+            allowFileWrite: false,
+            allowTerminal: false,
+            reason: "command_id_conflict",
+            message: "Command ID was already claimed by another participant."
+          },
+          409
+        );
+      }
+      if (preExisting.commandKind) {
+        if (
+          (commandKind === "run" || commandKind === "steer") &&
+          preExisting.commandKind !== "run" &&
+          preExisting.commandKind !== "steer"
+        ) {
+          return json(
+            {
+              allowed: false,
+              statusCode: 403,
+              role: null,
+              grantId: null,
+              grantScope: null,
+              consumed: false,
+              idempotent: false,
+              ownerOnlyApprovals: true,
+              allowFileWrite: false,
+              allowTerminal: false,
+              reason: "command_kind_mismatch",
+              message: "Command was not reserved for running or steering a turn."
+            },
+            403
+          );
+        }
+        if (phase === "reserve" && preExisting.commandKind !== commandKind) {
+          return json(
+            {
+              allowed: false,
+              statusCode: 409,
+              role: null,
+              grantId: null,
+              grantScope: null,
+              consumed: false,
+              idempotent: false,
+              ownerOnlyApprovals: true,
+              allowFileWrite: false,
+              allowTerminal: false,
+              reason: "command_kind_conflict",
+              message: "Command ID was already claimed with a different commandKind."
+            },
+            409
+          );
+        }
+      }
     }
     const result = await callOrgRoom(
       this.env,
@@ -4387,6 +4607,7 @@ export class ChatRoom implements DurableObject {
           userId: targetUserId,
           commandId: raw.commandId as string,
           phase,
+          commandKind,
           drivingFeatureEnabled
         }),
       { safeToRetry: false }
@@ -4395,8 +4616,43 @@ export class ChatRoom implements DurableObject {
       return json(result, result.statusCode);
     }
     if (phase === "reserve" && result.role) {
-      const rec = this.recordCommandAuthor(raw.commandId, targetUserId, result.role);
-      if (rec.ok && rec.inserted) {
+      const rec = this.recordCommandAuthor(raw.commandId, targetUserId, result.role, commandKind);
+      if (!rec.ok) {
+        if (!result.idempotent && (commandKind === "run" || commandKind === "steer")) {
+          await callOrgRoom(
+            this.env,
+            orgId,
+            (room) =>
+              room.releaseCommandReservation({
+                chatId,
+                userId: targetUserId,
+                commandId: raw.commandId as string
+              }),
+            { safeToRetry: true }
+          ).catch(() => {});
+        }
+        return json(
+          {
+            allowed: false,
+            statusCode: 409,
+            role: null,
+            grantId: null,
+            grantScope: null,
+            consumed: false,
+            idempotent: false,
+            ownerOnlyApprovals: true,
+            allowFileWrite: false,
+            allowTerminal: false,
+            reason: rec.conflict === "kind" ? "command_kind_conflict" : "command_id_conflict",
+            message:
+              rec.conflict === "kind"
+                ? "Command ID was already claimed with a different commandKind."
+                : "Command ID was already claimed by another participant."
+          },
+          409
+        );
+      }
+      if (rec.inserted) {
         this.broadcastDriverCmd(rec.record);
       }
     }
@@ -4454,19 +4710,8 @@ export class ChatRoom implements DurableObject {
 
   private handleGetCommandAuthorHttp(commandId: string): Response {
     if (!COMMAND_ID_RE.test(commandId)) return json({ error: "not_found" }, 404);
-    const row = this.ctx.storage.sql
-      .exec(
-        "SELECT command_id, author_user_id, role, created_at FROM command_authors WHERE command_id = ?",
-        commandId
-      )
-      .toArray()[0] as unknown as CommandAuthorRow | undefined;
-    if (!row) return json({ error: "not_found" }, 404);
-    const record: CommandAuthorRecord = {
-      commandId: row.command_id,
-      authorUserId: row.author_user_id,
-      role: row.role === "driver" ? "driver" : "owner",
-      createdAt: row.created_at
-    };
+    const record = this.readCommandAuthor(commandId);
+    if (!record) return json({ error: "not_found" }, 404);
     return json(record);
   }
 
@@ -4998,9 +5243,14 @@ const ensureChatMultiplayer = (sql: SqlStorage): void => {
       command_id TEXT PRIMARY KEY,
       author_user_id TEXT NOT NULL,
       role TEXT NOT NULL,
-      created_at INTEGER NOT NULL
+      created_at INTEGER NOT NULL,
+      command_kind TEXT
     )`
   );
+  try {
+    sql.exec("ALTER TABLE command_authors ADD COLUMN command_kind TEXT");
+  } catch {
+  }
   sql.exec(
     `CREATE TABLE IF NOT EXISTS proposals (
       seq INTEGER PRIMARY KEY AUTOINCREMENT,

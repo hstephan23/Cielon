@@ -1,11 +1,14 @@
 import { env, runInDurableObject, SELF } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { decodeFrame, encodeFrame, FRAME, type Frame } from "../../src/chat-frames";
+import { decodeDeviceFrame, encodeDeviceFrame, type DeviceFrameHeader } from "../../src/device-room";
 import { orgRoomName } from "../../src/org-policies";
 import type { ControlGrant } from "../../src/share-types";
 import { signWorkOsPayload } from "../../src/user-directory";
+import { seedDriverHost } from "./cloud-helpers";
 
 const SECRET = "workos_whsec_test";
+const enc = new TextEncoder();
 const dec = new TextDecoder();
 
 const newId = (prefix: string) => `${prefix}_${crypto.randomUUID().replaceAll("-", "").slice(0, 12)}`;
@@ -828,5 +831,340 @@ describe("Multiplayer M6: consented request control", () => {
     });
     expect(afterDemote.status).toBe(403);
     expect((await afterDemote.json<{ reason: string }>()).reason).toBe("grant_revoked");
+  });
+
+  it("expires consent and capability on host replacement while preserving same-host metadata updates", async () => {
+    const orgId = newId("org");
+    const ownerId = newUserId("owner");
+    const viewerId = newUserId("viewer");
+    const chatId = newId("chat_host_swap");
+    await seedOrg(orgId, [
+      { userId: ownerId, role: "admin" },
+      { userId: viewerId, role: "member" }
+    ]);
+    const { ownerTok, viewerTok } = await setupLocalShare(orgId, ownerId, viewerId, chatId, {
+      supportsControlGrants: true,
+      allowLocalHostDrivers: true
+    });
+
+    // Metadata-only update on the SAME host preserves supportsControlGrants.
+    const metaOnly = await api("PUT", `/org/${orgId}/shares/${chatId}`, ownerTok, {
+      hostDeviceId: "host-mac",
+      hostKind: "local",
+      title: "Updated title same host"
+    });
+    expect(metaOnly.status).toBe(200);
+    expect((await metaOnly.json<{ share: { supportsControlGrants?: boolean } }>()).share.supportsControlGrants).toBe(
+      true
+    );
+
+    // Approve session grant and reserve a command on host-mac.
+    const req1 = await (
+      await api("POST", `/chat2/${chatId}/control-grants`, viewerTok, { scope: "session" })
+    ).json<{ grant: ControlGrant }>();
+    expect(
+      (
+        await api("PATCH", `/chat2/${chatId}/control-grants/${req1.grant.id}`, ownerTok, {
+          action: "approve",
+          confirmLocalDriver: true
+        })
+      ).status
+    ).toBe(200);
+    expect((await api("POST", `/chat2/${chatId}/command-authors`, viewerTok, { commandId: "cmd_h1" })).status).toBe(
+      200
+    );
+
+    // Replace host without supportsControlGrants -> drops capability and terminates prior grant!
+    const movedWithoutCap = await api("PUT", `/org/${orgId}/shares/${chatId}`, ownerTok, {
+      hostDeviceId: "host-two",
+      hostKind: "local"
+    });
+    expect(movedWithoutCap.status).toBe(200);
+    expect(
+      (await movedWithoutCap.json<{ share: { supportsControlGrants?: boolean } }>()).share.supportsControlGrants
+    ).toBe(false);
+    const dispatchAfterMove = await api("POST", `/chat2/${chatId}/control-grants/authorize-command`, ownerTok, {
+      commandId: "cmd_h1",
+      userId: viewerId,
+      phase: "dispatch"
+    });
+    expect([403, 409]).toContain(dispatchAfterMove.status);
+
+    // Enable capability on host-two, approve a new one_turn grant, then swap to host-three WITH supportsControlGrants: true.
+    expect(
+      (
+        await api("PUT", `/org/${orgId}/shares/${chatId}`, ownerTok, {
+          hostDeviceId: "host-two",
+          hostKind: "local",
+          supportsControlGrants: true
+        })
+      ).status
+    ).toBe(200);
+    const req2 = await (
+      await api("POST", `/chat2/${chatId}/control-grants`, viewerTok, { scope: "one_turn" })
+    ).json<{ grant: ControlGrant }>();
+    expect(
+      (
+        await api("PATCH", `/chat2/${chatId}/control-grants/${req2.grant.id}`, ownerTok, {
+          action: "approve",
+          confirmLocalDriver: true
+        })
+      ).status
+    ).toBe(200);
+    const movedWithCap = await api("PUT", `/org/${orgId}/shares/${chatId}`, ownerTok, {
+      hostDeviceId: "host-three",
+      hostKind: "local",
+      supportsControlGrants: true
+    });
+    expect(movedWithCap.status).toBe(200);
+    const reserveAfterSwap = await api("POST", `/chat2/${chatId}/command-authors`, viewerTok, {
+      commandId: "cmd_h3"
+    });
+    expect([403, 409]).toContain(reserveAfterSwap.status);
+  });
+
+  it("preserves viewer one_turn across owner commandId collision, human_only discussion, and prohibited commandKind", async () => {
+    const orgId = newId("org");
+    const ownerId = newUserId("owner");
+    const viewerId = newUserId("viewer");
+    const chatId = newId("chat_cmd_kinds");
+    await seedOrg(orgId, [
+      { userId: ownerId, role: "admin" },
+      { userId: viewerId, role: "member" }
+    ]);
+    const { ownerTok, viewerTok } = await setupLocalShare(orgId, ownerId, viewerId, chatId, {
+      supportsControlGrants: true,
+      allowLocalHostDrivers: true
+    });
+
+    const req = await (
+      await api("POST", `/chat2/${chatId}/control-grants`, viewerTok, { scope: "one_turn" })
+    ).json<{ grant: ControlGrant }>();
+    expect(
+      (
+        await api("PATCH", `/chat2/${chatId}/control-grants/${req.grant.id}`, ownerTok, {
+          action: "approve",
+          confirmLocalDriver: true
+        })
+      ).status
+    ).toBe(200);
+
+    // Owner claims cmd_owner_claimed; viewer colliding over HTTP and WS gets conflict WITHOUT burning their single turn!
+    expect(
+      (await api("POST", `/chat2/${chatId}/command-authors`, ownerTok, { commandId: "cmd_owner_claimed" })).status
+    ).toBe(200);
+    expect(
+      (await api("POST", `/chat2/${chatId}/command-authors`, viewerTok, { commandId: "cmd_owner_claimed" })).status
+    ).toBe(409);
+
+    const viewerWs = await connectChatWs(chatId, viewerTok, "viewer-dev");
+    try {
+      viewerWs.sendFrame(FRAME.driverCmd, { commandId: "cmd_owner_claimed", commandKind: "run" });
+      const errFrame = await viewerWs.waitFor(
+        (f) => f.type === FRAME.error && f.header.commandId === "cmd_owner_claimed"
+      );
+      expect(errFrame.header.code).toBe("forbidden");
+
+      // Viewer posts a human_only discussion command -> succeeds WITHOUT consuming the single turn.
+      const humanRes = await api("POST", `/chat2/${chatId}/command-authors`, viewerTok, {
+        commandId: "cmd_human_1",
+        commandKind: "human_only"
+      });
+      expect(humanRes.status).toBe(200);
+      expect((await humanRes.json<{ commandKind?: string }>()).commandKind).toBe("human_only");
+
+      // Non-consuming host check for human_only succeeds without consuming.
+      const humanCheck = await api("POST", `/chat2/${chatId}/control-grants/authorize-command`, ownerTok, {
+        commandId: "cmd_human_1",
+        userId: viewerId,
+        phase: "check",
+        commandKind: "human_only"
+      });
+      expect(humanCheck.status).toBe(200);
+      expect((await humanCheck.json<{ consumed: boolean }>()).consumed).toBe(false);
+
+      // Trying to dispatch the human_only commandId as a run MUST fail closed with command_kind_mismatch!
+      const spoofRun = await api("POST", `/chat2/${chatId}/control-grants/authorize-command`, ownerTok, {
+        commandId: "cmd_human_1",
+        userId: viewerId,
+        phase: "dispatch",
+        commandKind: "run"
+      });
+      expect(spoofRun.status).toBe(403);
+      expect((await spoofRun.json<{ reason: string }>()).reason).toBe("command_kind_mismatch");
+
+      // Prohibited `other` action on one_turn is rejected WITHOUT consuming the turn.
+      const otherDeny = await api("POST", `/chat2/${chatId}/command-authors`, viewerTok, {
+        commandId: "cmd_other_1",
+        commandKind: "other"
+      });
+      expect(otherDeny.status).toBe(403);
+
+      // Viewer's real single-turn agent prompt still succeeds and consumes the turn!
+      const realReserve = await api("POST", `/chat2/${chatId}/command-authors`, viewerTok, {
+        commandId: "cmd_real_turn",
+        commandKind: "run"
+      });
+      expect(realReserve.status).toBe(200);
+      const realDispatch = await api("POST", `/chat2/${chatId}/control-grants/authorize-command`, ownerTok, {
+        commandId: "cmd_real_turn",
+        userId: viewerId,
+        phase: "dispatch",
+        commandKind: "run"
+      });
+      expect(realDispatch.status).toBe(200);
+      expect((await realDispatch.json<{ consumed: boolean }>()).consumed).toBe(true);
+    } finally {
+      viewerWs.close();
+    }
+  });
+
+  it("retires established personal_cloud and org_cloud temporary peer sockets on expiry and supersede without disturbing permanent drivers", async () => {
+    const dialDevice = async (path: string, token: string) => {
+      const res = await SELF.fetch(`https://edge.test${path}`, {
+        headers: {
+          authorization: token.startsWith("Bearer ") ? token : `Bearer ${token}`,
+          upgrade: "websocket"
+        }
+      });
+      if (res.status !== 101) {
+        await res.body?.cancel();
+        return {
+          status: res.status,
+          ws: undefined as WebSocket | undefined,
+          frames: [] as Array<{ header: DeviceFrameHeader; payload: Uint8Array }>,
+          getClosed: () => undefined as { code: number; reason: string } | undefined
+        };
+      }
+      const ws = res.webSocket!;
+      ws.accept();
+      ws.binaryType = "arraybuffer";
+      const frames: Array<{ header: DeviceFrameHeader; payload: Uint8Array }> = [];
+      let closed: { code: number; reason: string } | undefined;
+      ws.addEventListener("message", (event) => {
+        if (event.data instanceof ArrayBuffer) {
+          frames.push(decodeDeviceFrame(new Uint8Array(event.data)));
+        }
+      });
+      ws.addEventListener("close", (event) => {
+        closed = { code: event.code, reason: event.reason };
+      });
+      return { status: 101, ws, frames, getClosed: () => closed };
+    };
+
+    for (const hostKind of ["personal_cloud", "org_cloud"] as const) {
+      const orgId = newId("org");
+      const ownerId = newUserId("owner");
+      const viewerId = newUserId("viewer");
+      const permDriverId = newUserId("driver");
+      const chatId = newId(`chat_${hostKind}`);
+      const device = hostKind === "org_cloud" ? `org-cloud-${newId("runner")}` : `cloud-${newId("mac")}`;
+      await seedOrg(orgId, [
+        { userId: ownerId, role: "admin" },
+        { userId: viewerId, role: "member" },
+        { userId: permDriverId, role: "member" }
+      ]);
+      const ownerTok = bearerOf(ownerId, orgId);
+      const viewerTok = bearerOf(viewerId, orgId);
+      const driverTok = bearerOf(permDriverId, orgId);
+      await seedDriverHost(orgId, ownerId, chatId, device);
+
+      // Share as viewer first, then promote permDriverId to permanent Driver.
+      expect(
+        (
+          await api("PUT", `/org/${orgId}/shares/${chatId}`, ownerTok, {
+            hostKind,
+            hostDeviceId: device,
+            spaceId: "test",
+            supportsControlGrants: true,
+            localWriteOptIn: false,
+            localTerminalOptIn: false,
+            ownerOnlyApprovals: true,
+            members: [
+              { userId: viewerId, role: "viewer" },
+              { userId: permDriverId, role: "viewer" }
+            ]
+          })
+        ).status
+      ).toBe(200);
+      expect(
+        (
+          await api("POST", `/org/${orgId}/shares/${chatId}/members`, ownerTok, {
+            userId: permDriverId,
+            role: "driver"
+          })
+        ).status
+      ).toBe(200);
+
+      const grant1 = (
+        await (await api("POST", `/chat2/${chatId}/control-grants`, viewerTok, { scope: "fifteen_minutes" })).json<{
+          grant: ControlGrant;
+        }>()
+      ).grant;
+      expect(
+        (await api("PATCH", `/chat2/${chatId}/control-grants/${grant1.id}`, ownerTok, { action: "approve" })).status
+      ).toBe(200);
+
+      const wsBase = `/org/${orgId}/device/${device}/ws?role=`;
+      const host = await dialDevice(`${wsBase}host`, ownerTok);
+      const tempPeer = await dialDevice(`${wsBase}client&chatId=${chatId}`, viewerTok);
+      const permPeer = await dialDevice(`${wsBase}client&chatId=${chatId}`, driverTok);
+      expect(host.status).toBe(101);
+      expect(tempPeer.status).toBe(101);
+      expect(permPeer.status).toBe(101);
+
+      try {
+        // Expire grant1 directly in OrgRoom SQL WITHOUT making any new client connect request!
+        const stub = env.ORG_ROOMS.get(env.ORG_ROOMS.idFromName(orgRoomName(orgId)));
+        await runInDurableObject(stub, (_instance, state) => {
+          state.storage.sql.exec("UPDATE control_grants SET expires_at = ? WHERE id = ?", Date.now() - 1000, grant1.id);
+        });
+
+        // Direct relay attempt on established tempPeer MUST close and NEVER reach host!
+        tempPeer.ws!.send(encodeDeviceFrame({ s: "expired-direct-echo", k: "echo" }, enc.encode("no")));
+        await expect.poll(() => Boolean(tempPeer.getClosed()), { timeout: 1500 }).toBe(true);
+        expect(host.frames.some((f) => f.header.s === "expired-direct-echo")).toBe(false);
+
+        // Permanent Driver connection MUST stay open and continue relaying frames!
+        permPeer.ws!.send(encodeDeviceFrame({ s: "perm-driver-echo", k: "echo" }, enc.encode("ok")));
+        await expect
+          .poll(() => host.frames.some((f) => f.header.s === "perm-driver-echo"), { timeout: 1500 })
+          .toBe(true);
+        expect(permPeer.getClosed()).toBeUndefined();
+
+        // Grant another 15m window, connect, then supersede with one_turn -> established socket retires immediately!
+        const grant2 = (
+          await (await api("POST", `/chat2/${chatId}/control-grants`, viewerTok, { scope: "fifteen_minutes" })).json<{
+            grant: ControlGrant;
+          }>()
+        ).grant;
+        expect(
+          (await api("PATCH", `/chat2/${chatId}/control-grants/${grant2.id}`, ownerTok, { action: "approve" })).status
+        ).toBe(200);
+        const tempPeer2 = await dialDevice(`${wsBase}client&chatId=${chatId}`, viewerTok);
+        expect(tempPeer2.status).toBe(101);
+        try {
+          const grant3 = (
+            await (await api("POST", `/chat2/${chatId}/control-grants`, viewerTok, { scope: "one_turn" })).json<{
+              grant: ControlGrant;
+            }>()
+          ).grant;
+          expect(
+            (await api("PATCH", `/chat2/${chatId}/control-grants/${grant3.id}`, ownerTok, { action: "approve" })).status
+          ).toBe(200);
+          if (!tempPeer2.getClosed()) {
+            tempPeer2.ws!.send(encodeDeviceFrame({ s: "superseded-echo", k: "echo" }, enc.encode("no")));
+          }
+          await expect.poll(() => Boolean(tempPeer2.getClosed()), { timeout: 1500 }).toBe(true);
+          expect(host.frames.some((f) => f.header.s === "superseded-echo")).toBe(false);
+        } finally {
+          tempPeer2.ws?.close();
+        }
+      } finally {
+        tempPeer.ws?.close();
+        permPeer.ws?.close();
+        host.ws?.close();
+      }
+    }
   });
 });

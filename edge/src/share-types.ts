@@ -322,13 +322,24 @@ export interface SharedPeerGrant {
   readonly allowFileWrite: boolean;
   readonly allowTerminal: boolean;
   readonly ownerOnlyApprovals: boolean;
+  readonly controlGrantId?: string;
+  readonly expiresAt?: number;
+  readonly hostDeviceId?: string;
 }
+
+export type CommandAuthorKind = "run" | "steer" | "human_only" | "other";
+
+export const COMMAND_AUTHOR_KINDS = new Set<CommandAuthorKind>(["run", "steer", "human_only", "other"]);
+
+export const isCommandAuthorKind = (value: unknown): value is CommandAuthorKind =>
+  typeof value === "string" && COMMAND_AUTHOR_KINDS.has(value as CommandAuthorKind);
 
 export interface CommandAuthorRecord {
   readonly commandId: string;
   readonly authorUserId: string;
   readonly role: "owner" | "driver";
   readonly createdAt: number;
+  readonly commandKind?: CommandAuthorKind;
 }
 
 export interface ChatAccessDetail {
@@ -419,6 +430,9 @@ export const isSharedPeerGrant = (value: unknown): value is SharedPeerGrant => {
     isHostKind(v.hostKind) &&
     typeof v.allowFileWrite === "boolean" &&
     typeof v.allowTerminal === "boolean" &&
-    typeof v.ownerOnlyApprovals === "boolean"
+    typeof v.ownerOnlyApprovals === "boolean" &&
+    (v.controlGrantId === undefined || (typeof v.controlGrantId === "string" && v.controlGrantId.length > 0)) &&
+    (v.expiresAt === undefined || (typeof v.expiresAt === "number" && Number.isFinite(v.expiresAt))) &&
+    (v.hostDeviceId === undefined || (typeof v.hostDeviceId === "string" && v.hostDeviceId.length > 0))
   );
 };

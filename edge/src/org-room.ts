@@ -39,12 +39,14 @@ import {
 } from "./org-policies";
 import { isPurged, PURGE_PATH, purgedResponse, wipeRoom } from "./room-purge";
 import {
+  isCommandAuthorKind,
   isHostKind,
   isOrgShareRole,
   isShareMemberRole,
   type AclSyncPayload,
   type ChatAccessDetail,
   type ChatVisitCursor,
+  type CommandAuthorKind,
   type ControlCommandAuthResult,
   type ControlGrant,
   type ControlGrantExpireReason,
@@ -158,6 +160,8 @@ interface ControlGrantRow {
   revoked_at: number | null;
   revoked_by_user_id: string | null;
   expire_reason: ControlGrantExpireReason | null;
+  host_device_id?: string | null;
+  host_kind?: HostKind | null;
 }
 
 interface ControlCommandConsumptionRow {
@@ -166,6 +170,7 @@ interface ControlCommandConsumptionRow {
   user_id: string;
   grant_id: string | null;
   grant_scope: ControlGrantScope | null;
+  command_kind?: string | null;
   reserved_at: number;
   dispatched_at: number | null;
 }
@@ -457,9 +462,19 @@ export class OrgRoom extends DurableObject<Env> {
         consumed_command_id TEXT,
         revoked_at INTEGER,
         revoked_by_user_id TEXT,
-        expire_reason TEXT
+        expire_reason TEXT,
+        host_device_id TEXT,
+        host_kind TEXT
       )`
     );
+    try {
+      ctx.storage.sql.exec("ALTER TABLE control_grants ADD COLUMN host_device_id TEXT");
+    } catch {
+    }
+    try {
+      ctx.storage.sql.exec("ALTER TABLE control_grants ADD COLUMN host_kind TEXT");
+    } catch {
+    }
     ctx.storage.sql.exec(
       "CREATE INDEX IF NOT EXISTS idx_control_grants_chat_rev ON control_grants (chat_id, rev_seq)"
     );
@@ -476,11 +491,16 @@ export class OrgRoom extends DurableObject<Env> {
         user_id TEXT NOT NULL,
         grant_id TEXT,
         grant_scope TEXT,
+        command_kind TEXT,
         reserved_at INTEGER NOT NULL,
         dispatched_at INTEGER,
         PRIMARY KEY (chat_id, command_id)
       )`
     );
+    try {
+      ctx.storage.sql.exec("ALTER TABLE control_command_consumptions ADD COLUMN command_kind TEXT");
+    } catch {
+    }
     ctx.storage.sql.exec(
       `CREATE TABLE IF NOT EXISTS share_members (
         chat_id TEXT NOT NULL,
@@ -1113,24 +1133,83 @@ export class OrgRoom extends DurableObject<Env> {
       .toArray()[0] as unknown as ControlGrantRow | undefined;
   }
 
+  private grantMatchesShareHost(
+    grant: Pick<ControlGrantRow, "host_device_id" | "host_kind">,
+    share: Pick<ShareRow, "host_device_id" | "host_kind">
+  ): boolean {
+    if (grant.host_device_id && grant.host_device_id !== share.host_device_id) {
+      return false;
+    }
+    if (grant.host_kind && grant.host_kind !== share.host_kind) {
+      return false;
+    }
+    return true;
+  }
+
   private readActiveControlGrantForUser(
     chatId: string,
     userId: string,
-    now = Date.now()
+    now = Date.now(),
+    shareHost?: Pick<ShareRow, "host_device_id" | "host_kind">
   ): ControlGrant | null {
-    const row = this.ctx.storage.sql
+    const share = shareHost ?? this.readShareRow(chatId);
+    const rows = this.ctx.storage.sql
       .exec(
         `SELECT * FROM control_grants
          WHERE chat_id = ? AND requester_user_id = ? AND status = 'approved'
            AND (expires_at IS NULL OR expires_at > ?)
            AND (max_turns IS NULL OR used_turns < max_turns)
-         ORDER BY rev_seq DESC LIMIT 1`,
+         ORDER BY rev_seq DESC LIMIT 4`,
         chatId,
         userId,
         now
       )
-      .toArray()[0] as unknown as ControlGrantRow | undefined;
-    return row ? toControlGrant(row) : null;
+      .toArray() as unknown as ControlGrantRow[];
+    for (const row of rows) {
+      if (share && !this.grantMatchesShareHost(row, share)) continue;
+      return toControlGrant(row);
+    }
+    return null;
+  }
+
+  private async revokeExpiredControlGrantPeers(
+    share: Pick<ShareRow, "chat_id" | "root_chat_id" | "owner_user_id" | "host_device_id" | "org_role" | "deleted_at">,
+    orgId: string,
+    grants: readonly ControlGrant[],
+    reason = "control_grant_expired"
+  ): Promise<void> {
+    if (!share.host_device_id || grants.length === 0) return;
+    const members = this.readShareMembers(share.chat_id);
+    const targets: Array<{
+      readonly deviceId: string;
+      readonly ownerUserId: string;
+      readonly body: {
+        readonly userId: string;
+        readonly chatId: string;
+        readonly grantId: string;
+        readonly onlyTemporary: boolean;
+        readonly reason: string;
+      };
+    }> = [];
+    for (const g of grants) {
+      if (g.status !== "expired" && g.status !== "revoked") continue;
+      const baseRole = this.resolveRoleForShareRow(share as ShareRow, members, g.requesterUserId);
+      if (baseRole === "owner" || baseRole === "driver") continue;
+      targets.push({
+        deviceId: share.host_device_id,
+        ownerUserId: share.owner_user_id,
+        body: {
+          userId: g.requesterUserId,
+          chatId: share.root_chat_id,
+          grantId: g.id,
+          onlyTemporary: true,
+          reason
+        }
+      });
+    }
+    if (targets.length > 0) {
+      await this.revokePeerSockets(targets, orgId);
+    }
   }
 
   private hasActiveControlGrants(chatId: string, now = Date.now()): boolean {
@@ -1633,6 +1712,9 @@ export class OrgRoom extends DurableObject<Env> {
         readonly userId?: string;
         readonly chatId?: string;
         readonly excludeUserIds?: readonly string[];
+        readonly grantId?: string;
+        readonly excludeGrantId?: string;
+        readonly onlyTemporary?: boolean;
         readonly reason?: string;
         readonly allForUser?: boolean;
       };
@@ -1775,6 +1857,7 @@ export class OrgRoom extends DurableObject<Env> {
     if (expiredGrants.length > 0) {
       await this.pushControlGrantSync(share.chat_id, orgId, share.owner_user_id, expiredGrants);
       if (!this.hasDirectDrivers(share.chat_id)) this.isolated.delete(share.chat_id);
+      await this.revokeExpiredControlGrantPeers(share, orgId, expiredGrants);
     }
     const supportsControlGrants = (share.supports_control_grants ?? 0) !== 0;
     const policies = this.readPolicies();
@@ -1783,7 +1866,7 @@ export class OrgRoom extends DurableObject<Env> {
       (policies.allowWholeOrgShare || members.some((m) => m.userId === userId));
     let activeControlGrant: ControlGrant | null =
       role === "viewer" && !share.frozen && supportsControlGrants && policyPermitsGrant
-        ? this.readActiveControlGrantForUser(share.chat_id, userId, now)
+        ? this.readActiveControlGrantForUser(share.chat_id, userId, now, share)
         : null;
     // Existing cloud grants must pass the same isolation check on first use.
     if (
@@ -1869,8 +1952,81 @@ export class OrgRoom extends DurableObject<Env> {
       hostKind: access.hostKind,
       allowFileWrite: isOwner || isOrgCloud ? true : access.localWriteOptIn,
       allowTerminal: isOwner || isOrgCloud ? true : access.localTerminalOptIn,
-      ownerOnlyApprovals: access.ownerOnlyApprovals
+      ownerOnlyApprovals: access.ownerOnlyApprovals,
+      ...(grantedCloudDriver && grant
+        ? {
+            controlGrantId: grant.id,
+            ...(grant.expiresAt !== null ? { expiresAt: grant.expiresAt } : {}),
+            hostDeviceId: access.hostDeviceId
+          }
+        : {})
     };
+  }
+
+  async checkPeerControlGrantActive(input: {
+    readonly chatId: string;
+    readonly userId: string;
+    readonly grantId: string;
+    readonly hostDeviceId: string;
+  }): Promise<{ readonly active: boolean; readonly reason?: string; readonly expiresAt?: number | null }> {
+    if (this.checkPurged()) return { active: false, reason: "org_deleted" };
+    if (!input.chatId || !input.userId || !input.grantId) {
+      return { active: false, reason: "invalid_grant" };
+    }
+    if (this.isRevoked(input.userId)) return { active: false, reason: "membership_revoked" };
+    const orgId = this.getMeta(ORG_ID_META_KEY) ?? "";
+    const membership = await this.resolveIsAdmin(orgId, input.userId);
+    if (membership.deletedOrg || !membership.active) {
+      return { active: false, reason: "membership_revoked" };
+    }
+    const share = this.resolveRootShareForChat(input.chatId);
+    if (!share || share.deleted_at !== null) return { active: false, reason: "share_deleted" };
+    if (share.frozen !== 0) return { active: false, reason: "session_frozen" };
+    if (share.host_kind === "local") return { active: false, reason: "policy_denied" };
+    if ((share.supports_control_grants ?? 0) === 0) return { active: false, reason: "incompatible_host" };
+    if (input.hostDeviceId && share.host_device_id !== input.hostDeviceId) {
+      return { active: false, reason: "host_changed" };
+    }
+    const members = this.readShareMembers(share.chat_id);
+    const role = this.resolveRoleForShareRow(share, members, input.userId);
+    if (role === null) return { active: false, reason: "access_revoked" };
+    if (!orgFeatures(this.env, { userId: input.userId, orgId }).driving) {
+      return { active: false, reason: "feature_disabled" };
+    }
+    const policies = this.readPolicies();
+    if (!policies.allowWholeOrgShare && role !== "owner" && !members.some((m) => m.userId === input.userId)) {
+      return { active: false, reason: "policy_denied" };
+    }
+
+    const now = Date.now();
+    const expired = this.ctx.storage.transactionSync(() =>
+      this.expireElapsedControlGrantsInTx(share.chat_id, now)
+    );
+    if (expired.length > 0) {
+      await this.pushControlGrantSync(share.chat_id, orgId, share.owner_user_id, expired);
+      if (!this.hasDirectDrivers(share.chat_id)) this.isolated.delete(share.chat_id);
+    }
+
+    const row = this.readControlGrantRow(input.grantId);
+    if (!row || row.chat_id !== share.chat_id || row.requester_user_id !== input.userId) {
+      return { active: false, reason: "control_grant_missing" };
+    }
+    if (row.status !== "approved") {
+      return {
+        active: false,
+        reason: row.status === "revoked" ? "control_grant_revoked" : "control_grant_expired"
+      };
+    }
+    if (row.scope === "one_turn") {
+      return { active: false, reason: "control_grant_superseded" };
+    }
+    if (!this.grantMatchesShareHost(row, share)) {
+      return { active: false, reason: "host_changed" };
+    }
+    if (row.expires_at !== null && row.expires_at <= now) {
+      return { active: false, reason: "control_grant_expired" };
+    }
+    return { active: true, expiresAt: row.expires_at ?? null };
   }
 
   async listControlGrants(
@@ -1904,6 +2060,10 @@ export class OrgRoom extends DurableObject<Env> {
     if (expired.length > 0) {
       await this.pushControlGrantSync(rootChatId, detail.access.orgId, detail.access.ownerUserId, expired);
       if (!this.hasDirectDrivers(rootChatId)) this.isolated.delete(rootChatId);
+      const shareRow = this.readShareRow(rootChatId);
+      if (shareRow) {
+        await this.revokeExpiredControlGrantPeers(shareRow, detail.access.orgId, expired);
+      }
     }
     const cursor = Number.isInteger(afterSeq) && afterSeq > 0 ? afterSeq : 0;
     const rows = this.ctx.storage.sql
@@ -1918,7 +2078,10 @@ export class OrgRoom extends DurableObject<Env> {
       .toArray()[0] as { head: number } | undefined;
     const activeGrant =
       detail.access.role === "viewer" && !detail.access.frozen && detail.access.supportsControlGrants
-        ? this.readActiveControlGrantForUser(rootChatId, userId, now)
+        ? this.readActiveControlGrantForUser(rootChatId, userId, now, {
+            host_device_id: detail.access.hostDeviceId,
+            host_kind: detail.access.hostKind
+          })
         : null;
     return {
       ok: true,
@@ -2044,8 +2207,8 @@ export class OrgRoom extends DurableObject<Env> {
       this.ctx.storage.sql.exec(
         `INSERT INTO control_grants (
            rev_seq, id, chat_id, requester_user_id, scope, status, reason, client_request_id,
-           created_at, updated_at, used_turns
-         ) VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, 0)`,
+           created_at, updated_at, used_turns, host_device_id, host_kind
+         ) VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, 0, ?, ?)`,
         revSeq,
         id,
         access.chatId,
@@ -2054,7 +2217,9 @@ export class OrgRoom extends DurableObject<Env> {
         normalizedReason,
         clientRequestId,
         now,
-        now
+        now,
+        access.hostDeviceId,
+        access.hostKind
       );
       const inserted = this.readControlGrantRow(id)!;
       return { kind: "created" as const, grant: toControlGrant(inserted), expired };
@@ -2063,6 +2228,8 @@ export class OrgRoom extends DurableObject<Env> {
     if (tx.kind === "request_conflict") {
       if (tx.expired.length > 0) {
         await this.pushControlGrantSync(access.chatId, orgId, access.ownerUserId, tx.expired);
+        const shareRow = this.readShareRow(access.chatId);
+        if (shareRow) await this.revokeExpiredControlGrantPeers(shareRow, orgId, tx.expired);
       }
       return {
         ok: false,
@@ -2075,6 +2242,8 @@ export class OrgRoom extends DurableObject<Env> {
     if (tx.kind === "pending_exists") {
       if (tx.expired.length > 0) {
         await this.pushControlGrantSync(access.chatId, orgId, access.ownerUserId, tx.expired);
+        const shareRow = this.readShareRow(access.chatId);
+        if (shareRow) await this.revokeExpiredControlGrantPeers(shareRow, orgId, tx.expired);
       }
       return {
         ok: false,
@@ -2087,6 +2256,8 @@ export class OrgRoom extends DurableObject<Env> {
     if (tx.kind === "idempotent") {
       if (tx.expired.length > 0) {
         await this.pushControlGrantSync(access.chatId, orgId, access.ownerUserId, tx.expired);
+        const shareRow = this.readShareRow(access.chatId);
+        if (shareRow) await this.revokeExpiredControlGrantPeers(shareRow, orgId, tx.expired);
       }
       return { ok: true, status: 200, grant: tx.grant, idempotent: true };
     }
@@ -2176,12 +2347,12 @@ export class OrgRoom extends DurableObject<Env> {
       if (share.frozen !== 0) {
         return { ok: false, status: 403, error: "session_frozen", message: "Session is frozen (read-only)." };
       }
-      if ((share.supports_control_grants ?? 0) === 0) {
+      if ((share.supports_control_grants ?? 0) === 0 || !this.grantMatchesShareHost(initialGrant, share)) {
         return {
           ok: false,
           status: 409,
           error: "incompatible_host",
-          message: "The host for this shared thread does not support temporary control grants."
+          message: "The host for this shared thread does not support this control request."
         };
       }
       const drivingEnabled =
@@ -2249,7 +2420,15 @@ export class OrgRoom extends DurableObject<Env> {
       }
       if (input.action === "approve") {
         if (current.status === "approved") {
-          return { kind: "done" as const, grant: toControlGrant(current), changed: false, idempotent: true, synced: expired };
+          return {
+            kind: "done" as const,
+            grant: toControlGrant(current),
+            changed: false,
+            idempotent: true,
+            synced: expired,
+            expired,
+            superseded: [] as ControlGrant[]
+          };
         }
         if (current.status !== "pending") {
           return {
@@ -2265,12 +2444,21 @@ export class OrgRoom extends DurableObject<Env> {
           currentShare.acl_version !== share.acl_version ||
           currentShare.frozen !== 0 ||
           (currentShare.supports_control_grants ?? 0) === 0 ||
+          currentShare.host_device_id !== share.host_device_id ||
+          currentShare.host_kind !== share.host_kind ||
+          !this.grantMatchesShareHost(current, currentShare) ||
           this.isRevoked(current.requester_user_id)
         ) {
           return {
             kind: "error" as const,
             status: 409,
-            error: (currentShare.supports_control_grants ?? 0) === 0 ? "incompatible_host" : "conflict",
+            error:
+              (currentShare.supports_control_grants ?? 0) === 0 ||
+              currentShare.host_device_id !== share.host_device_id ||
+              currentShare.host_kind !== share.host_kind ||
+              !this.grantMatchesShareHost(current, currentShare)
+                ? "incompatible_host"
+                : "conflict",
             message: "Thread state changed before approval completed.",
             expired
           };
@@ -2280,6 +2468,7 @@ export class OrgRoom extends DurableObject<Env> {
           return { kind: "error" as const, status: 403, error: "policy_denied", expired };
         }
         const synced: ControlGrant[] = [...expired];
+        const superseded: ControlGrant[] = [];
         // Supersede any previously active approved grant for this requester on this thread.
         const priorActive = this.ctx.storage.sql
           .exec(
@@ -2301,7 +2490,11 @@ export class OrgRoom extends DurableObject<Env> {
             prior.id
           );
           const freshPrior = this.readControlGrantRow(prior.id);
-          if (freshPrior) synced.push(toControlGrant(freshPrior));
+          if (freshPrior) {
+            const g = toControlGrant(freshPrior);
+            synced.push(g);
+            superseded.push(g);
+          }
         }
         const nextRev = this.nextControlGrantRevSeq();
         const expiresAt = current.scope === "fifteen_minutes" ? now + CONTROL_GRANT_15M_MS : null;
@@ -2310,24 +2503,34 @@ export class OrgRoom extends DurableObject<Env> {
           `UPDATE control_grants
            SET status = 'approved', decided_at = ?, decided_by_user_id = ?, decision_note = ?,
                expires_at = ?, max_turns = ?, used_turns = 0, consumed_command_id = NULL,
-               updated_at = ?, rev_seq = ?
+               host_device_id = ?, host_kind = ?, updated_at = ?, rev_seq = ?
            WHERE id = ?`,
           now,
           input.actorUserId,
           decisionNote,
           expiresAt,
           maxTurns,
+          currentShare.host_device_id,
+          currentShare.host_kind,
           now,
           nextRev,
           current.id
         );
         const saved = toControlGrant(this.readControlGrantRow(current.id)!);
         synced.push(saved);
-        return { kind: "done" as const, grant: saved, changed: true, idempotent: false, synced };
+        return { kind: "done" as const, grant: saved, changed: true, idempotent: false, synced, expired, superseded };
       }
       if (input.action === "decline") {
         if (current.status === "declined") {
-          return { kind: "done" as const, grant: toControlGrant(current), changed: false, idempotent: true, synced: expired };
+          return {
+            kind: "done" as const,
+            grant: toControlGrant(current),
+            changed: false,
+            idempotent: true,
+            synced: expired,
+            expired,
+            superseded: [] as ControlGrant[]
+          };
         }
         if (current.status !== "pending") {
           return {
@@ -2353,11 +2556,27 @@ export class OrgRoom extends DurableObject<Env> {
           current.id
         );
         const saved = toControlGrant(this.readControlGrantRow(current.id)!);
-        return { kind: "done" as const, grant: saved, changed: true, idempotent: false, synced: [...expired, saved] };
+        return {
+          kind: "done" as const,
+          grant: saved,
+          changed: true,
+          idempotent: false,
+          synced: [...expired, saved],
+          expired,
+          superseded: [] as ControlGrant[]
+        };
       }
       // action === "revoke"
       if (current.status === "revoked") {
-        return { kind: "done" as const, grant: toControlGrant(current), changed: false, idempotent: true, synced: expired };
+        return {
+          kind: "done" as const,
+          grant: toControlGrant(current),
+          changed: false,
+          idempotent: true,
+          synced: expired,
+          expired,
+          superseded: [] as ControlGrant[]
+        };
       }
       if (current.status !== "pending" && current.status !== "approved") {
         return {
@@ -2383,12 +2602,21 @@ export class OrgRoom extends DurableObject<Env> {
         current.id
       );
       const saved = toControlGrant(this.readControlGrantRow(current.id)!);
-      return { kind: "done" as const, grant: saved, changed: true, idempotent: false, synced: [...expired, saved] };
+      return {
+        kind: "done" as const,
+        grant: saved,
+        changed: true,
+        idempotent: false,
+        synced: [...expired, saved],
+        expired,
+        superseded: [] as ControlGrant[]
+      };
     });
 
     if (tx.kind === "error") {
       if (tx.expired.length > 0) {
         await this.pushControlGrantSync(share.chat_id, orgId, share.owner_user_id, tx.expired);
+        await this.revokeExpiredControlGrantPeers(share, orgId, tx.expired);
       }
       return {
         ok: false,
@@ -2408,6 +2636,31 @@ export class OrgRoom extends DurableObject<Env> {
     if (tx.synced.length > 0) {
       await this.pushControlGrantSync(share.chat_id, orgId, share.owner_user_id, tx.synced);
     }
+    if (tx.expired.length > 0) {
+      await this.revokeExpiredControlGrantPeers(share, orgId, tx.expired);
+    }
+    if (input.action === "approve" && tx.changed && share.host_device_id && (tx.superseded.length > 0 || tx.grant.scope === "one_turn")) {
+      const members = this.readShareMembers(share.chat_id);
+      const baseRole = this.resolveRoleForShareRow(share, members, tx.grant.requesterUserId);
+      if (baseRole !== "owner" && baseRole !== "driver") {
+        await this.revokePeerSockets(
+          [
+            {
+              deviceId: share.host_device_id,
+              ownerUserId: share.owner_user_id,
+              body: {
+                userId: tx.grant.requesterUserId,
+                chatId: share.root_chat_id,
+                ...(tx.grant.scope !== "one_turn" ? { excludeGrantId: tx.grant.id } : {}),
+                onlyTemporary: true,
+                reason: "control_grant_superseded"
+              }
+            }
+          ],
+          orgId
+        );
+      }
+    }
     if (input.action === "revoke" && tx.changed && share.host_device_id) {
       const members = this.readShareMembers(share.chat_id);
       const baseRole = this.resolveRoleForShareRow(share, members, tx.grant.requesterUserId);
@@ -2420,6 +2673,7 @@ export class OrgRoom extends DurableObject<Env> {
               body: {
                 userId: tx.grant.requesterUserId,
                 chatId: share.root_chat_id,
+                onlyTemporary: true,
                 reason: "control_grant_revoked"
               }
             }
@@ -2437,12 +2691,53 @@ export class OrgRoom extends DurableObject<Env> {
     };
   }
 
+  async releaseCommandReservation(input: {
+    readonly chatId: string;
+    readonly userId: string;
+    readonly commandId: string;
+  }): Promise<{ readonly released: boolean }> {
+    if (this.checkPurged()) return { released: false };
+    const share = this.resolveRootShareForChat(input.chatId);
+    if (!share) return { released: false };
+    const released = this.ctx.storage.transactionSync(() => {
+      const existing = this.ctx.storage.sql
+        .exec(
+          "SELECT * FROM control_command_consumptions WHERE chat_id = ? AND command_id = ?",
+          share.chat_id,
+          input.commandId
+        )
+        .toArray()[0] as unknown as ControlCommandConsumptionRow | undefined;
+      if (!existing || existing.user_id !== input.userId || existing.dispatched_at !== null) {
+        return false;
+      }
+      this.ctx.storage.sql.exec(
+        "DELETE FROM control_command_consumptions WHERE chat_id = ? AND command_id = ? AND user_id = ? AND dispatched_at IS NULL",
+        share.chat_id,
+        input.commandId,
+        input.userId
+      );
+      if (existing.grant_id) {
+        this.ctx.storage.sql.exec(
+          `UPDATE control_grants
+           SET consumed_command_id = NULL, updated_at = ?
+           WHERE id = ? AND consumed_command_id = ? AND used_turns = 0 AND status = 'approved'`,
+          Date.now(),
+          existing.grant_id,
+          input.commandId
+        );
+      }
+      return true;
+    });
+    return { released };
+  }
+
   async authorizeCommandDispatch(input: {
     readonly chatId: string;
     readonly orgId: string;
     readonly userId: string;
     readonly commandId: string;
-    readonly phase: "reserve" | "dispatch";
+    readonly phase: "reserve" | "dispatch" | "check";
+    readonly commandKind?: CommandAuthorKind;
     readonly drivingFeatureEnabled?: boolean;
   }): Promise<ControlCommandAuthResult> {
     const deny = (
@@ -2495,6 +2790,9 @@ export class OrgRoom extends DurableObject<Env> {
     const allowFileWrite = isOwner || isOrgCloud ? true : share.local_write_opt_in !== 0;
     const allowTerminal = isOwner || isOrgCloud ? true : share.local_terminal_opt_in !== 0;
 
+    const commandKind: CommandAuthorKind = isCommandAuthorKind(input.commandKind) ? input.commandKind : "run";
+    const nonConsuming = input.phase === "check" || commandKind === "human_only" || commandKind === "other";
+
     // Permanent Owner or permanent Driver path (still enforces driving flag, local policy, cloud isolation, and duplicate commandId ownership!).
     if (baseRole === "owner" || baseRole === "driver") {
       if (baseRole === "driver") {
@@ -2517,6 +2815,20 @@ export class OrgRoom extends DurableObject<Env> {
             return deny(isolatedErr.status, "isolation_failed", "Cloud session isolation could not be verified.");
           }
         }
+      }
+      if (nonConsuming) {
+        return {
+          allowed: true,
+          statusCode: 200,
+          role: baseRole,
+          grantId: null,
+          grantScope: null,
+          consumed: false,
+          idempotent: false,
+          ownerOnlyApprovals,
+          allowFileWrite,
+          allowTerminal
+        };
       }
       const now = Date.now();
       const tx = this.ctx.storage.transactionSync(() => {
@@ -2543,11 +2855,12 @@ export class OrgRoom extends DurableObject<Env> {
         }
         this.ctx.storage.sql.exec(
           `INSERT INTO control_command_consumptions
-             (chat_id, command_id, user_id, grant_id, grant_scope, reserved_at, dispatched_at)
-           VALUES (?, ?, ?, NULL, NULL, ?, ?)`,
+             (chat_id, command_id, user_id, grant_id, grant_scope, command_kind, reserved_at, dispatched_at)
+           VALUES (?, ?, ?, NULL, NULL, ?, ?, ?)`,
           share.chat_id,
           input.commandId,
           input.userId,
+          commandKind,
           now,
           input.phase === "dispatch" ? now : null
         );
@@ -2620,6 +2933,117 @@ export class OrgRoom extends DurableObject<Env> {
         return { kind: "deny" as const, status: 403, reason: "policy_denied", message: "Local Driver policy disabled.", synced };
       }
 
+      if (nonConsuming) {
+        const candidate = this.ctx.storage.sql
+          .exec(
+            `SELECT * FROM control_grants
+             WHERE chat_id = ? AND requester_user_id = ? AND status = 'approved'
+             ORDER BY rev_seq DESC LIMIT 1`,
+            share.chat_id,
+            input.userId
+          )
+          .toArray()[0] as unknown as ControlGrantRow | undefined;
+        if (!candidate) {
+          const latest = this.ctx.storage.sql
+            .exec(
+              `SELECT * FROM control_grants
+               WHERE chat_id = ? AND requester_user_id = ?
+               ORDER BY rev_seq DESC LIMIT 1`,
+              share.chat_id,
+              input.userId
+            )
+            .toArray()[0] as unknown as ControlGrantRow | undefined;
+          const reason =
+            latest?.status === "revoked"
+              ? "grant_revoked"
+              : latest?.status === "expired"
+                ? latest.expire_reason === "turn_consumed"
+                  ? "turn_already_used"
+                  : "grant_expired"
+                : "no_control_grant";
+          return {
+            kind: "deny" as const,
+            status: reason === "turn_already_used" ? 409 : 403,
+            reason,
+            message:
+              reason === "turn_already_used"
+                ? "Single-turn control grant has already been used."
+                : reason === "grant_expired"
+                  ? "Control grant has expired."
+                  : reason === "grant_revoked"
+                    ? "Control grant was revoked."
+                    : "No active control grant for this participant.",
+            grant: latest ? toControlGrant(latest) : null,
+            synced
+          };
+        }
+        if (!this.grantMatchesShareHost(candidate, liveShare)) {
+          const expRev = this.nextControlGrantRevSeq();
+          this.ctx.storage.sql.exec(
+            "UPDATE control_grants SET status = 'expired', expire_reason = 'host_incompatible', updated_at = ?, rev_seq = ? WHERE id = ?",
+            now,
+            expRev,
+            candidate.id
+          );
+          const fresh = toControlGrant(this.readControlGrantRow(candidate.id)!);
+          synced.push(fresh);
+          return {
+            kind: "deny" as const,
+            status: 409,
+            reason: "incompatible_host",
+            message: "Control grant belonged to a previous host.",
+            grant: fresh,
+            synced
+          };
+        }
+        if (candidate.expires_at !== null && candidate.expires_at <= now) {
+          const expRev = this.nextControlGrantRevSeq();
+          this.ctx.storage.sql.exec(
+            "UPDATE control_grants SET status = 'expired', expire_reason = 'time_elapsed', updated_at = ?, rev_seq = ? WHERE id = ?",
+            now,
+            expRev,
+            candidate.id
+          );
+          const fresh = toControlGrant(this.readControlGrantRow(candidate.id)!);
+          synced.push(fresh);
+          return {
+            kind: "deny" as const,
+            status: 403,
+            reason: "grant_expired",
+            message: "Control grant has expired.",
+            grant: fresh,
+            synced
+          };
+        }
+        if (candidate.scope === "one_turn" && candidate.used_turns >= (candidate.max_turns ?? 1)) {
+          return {
+            kind: "deny" as const,
+            status: 409,
+            reason: "turn_already_used",
+            message: "Single-turn control grant has already been used.",
+            grant: toControlGrant(candidate),
+            synced
+          };
+        }
+        if (commandKind === "other" && candidate.scope === "one_turn") {
+          return {
+            kind: "deny" as const,
+            status: 403,
+            reason: "forbidden",
+            message: "Single-turn control grant only permits running or steering a turn.",
+            grant: toControlGrant(candidate),
+            synced
+          };
+        }
+        return {
+          kind: "allow" as const,
+          grant: toControlGrant(candidate),
+          consumed: false,
+          idempotent: false,
+          synced
+        };
+      }
+
       const existing = this.ctx.storage.sql
         .exec(
           "SELECT * FROM control_command_consumptions WHERE chat_id = ? AND command_id = ?",
@@ -2635,6 +3059,15 @@ export class OrgRoom extends DurableObject<Env> {
             status: 409,
             reason: "command_id_conflict",
             message: "Command ID was already claimed by another participant.",
+            synced
+          };
+        }
+        if (existing.command_kind && existing.command_kind !== "run" && existing.command_kind !== "steer") {
+          return {
+            kind: "deny" as const,
+            status: 403,
+            reason: "command_kind_mismatch",
+            message: "Command was not reserved for running or steering a turn.",
             synced
           };
         }
@@ -2658,6 +3091,25 @@ export class OrgRoom extends DurableObject<Env> {
             reason: errCode,
             message: "Control grant is no longer active.",
             grant: boundGrant ? toControlGrant(boundGrant) : null,
+            synced
+          };
+        }
+        if (!this.grantMatchesShareHost(boundGrant, liveShare)) {
+          const expRev = this.nextControlGrantRevSeq();
+          this.ctx.storage.sql.exec(
+            "UPDATE control_grants SET status = 'expired', expire_reason = 'host_incompatible', updated_at = ?, rev_seq = ? WHERE id = ?",
+            now,
+            expRev,
+            boundGrant.id
+          );
+          const fresh = toControlGrant(this.readControlGrantRow(boundGrant.id)!);
+          synced.push(fresh);
+          return {
+            kind: "deny" as const,
+            status: 409,
+            reason: "incompatible_host",
+            message: "Control grant belonged to a previous host.",
+            grant: fresh,
             synced
           };
         }
@@ -2786,6 +3238,25 @@ export class OrgRoom extends DurableObject<Env> {
           synced
         };
       }
+      if (!this.grantMatchesShareHost(candidate, liveShare)) {
+        const expRev = this.nextControlGrantRevSeq();
+        this.ctx.storage.sql.exec(
+          "UPDATE control_grants SET status = 'expired', expire_reason = 'host_incompatible', updated_at = ?, rev_seq = ? WHERE id = ?",
+          now,
+          expRev,
+          candidate.id
+        );
+        const fresh = toControlGrant(this.readControlGrantRow(candidate.id)!);
+        synced.push(fresh);
+        return {
+          kind: "deny" as const,
+          status: 409,
+          reason: "incompatible_host",
+          message: "Control grant belonged to a previous host.",
+          grant: fresh,
+          synced
+        };
+      }
       if (candidate.expires_at !== null && candidate.expires_at <= now) {
         const expRev = this.nextControlGrantRevSeq();
         this.ctx.storage.sql.exec(
@@ -2823,13 +3294,14 @@ export class OrgRoom extends DurableObject<Env> {
 
       this.ctx.storage.sql.exec(
         `INSERT INTO control_command_consumptions
-           (chat_id, command_id, user_id, grant_id, grant_scope, reserved_at, dispatched_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+           (chat_id, command_id, user_id, grant_id, grant_scope, command_kind, reserved_at, dispatched_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
         share.chat_id,
         input.commandId,
         input.userId,
         candidate.id,
         candidate.scope,
+        commandKind,
         now,
         input.phase === "dispatch" ? now : null
       );
@@ -2886,18 +3358,7 @@ export class OrgRoom extends DurableObject<Env> {
     if (tx.synced.length > 0) {
       if (!this.hasDirectDrivers(share.chat_id)) this.isolated.delete(share.chat_id);
       await this.pushControlGrantSync(share.chat_id, orgId, share.owner_user_id, tx.synced);
-      if (share.host_device_id && tx.synced.some((g) => g.status === "expired" && g.requesterUserId === input.userId)) {
-        await this.revokePeerSockets(
-          [
-            {
-              deviceId: share.host_device_id,
-              ownerUserId: share.owner_user_id,
-              body: { userId: input.userId, chatId: share.root_chat_id, reason: "control_grant_expired" }
-            }
-          ],
-          orgId
-        );
-      }
+      await this.revokeExpiredControlGrantPeers(share, orgId, tx.synced);
     }
 
     if (tx.kind === "deny") {
@@ -4405,12 +4866,18 @@ export class OrgRoom extends DurableObject<Env> {
       ((raw.ownerOnlyApprovals as boolean | undefined) ?? (activeExisting ? activeExisting.owner_only_approvals !== 0 : false));
     const frozen =
       (raw.frozen as boolean | undefined) ?? (activeExisting ? activeExisting.frozen !== 0 : false);
+    const hostChanged = Boolean(
+      activeExisting &&
+        (activeExisting.host_device_id !== hostDeviceId || activeExisting.host_kind !== hostKind)
+    );
     const supportsControlGrants =
       typeof raw.supportsControlGrants === "boolean"
         ? raw.supportsControlGrants
-        : activeExisting
-          ? (activeExisting.supports_control_grants ?? 0) !== 0
-          : false;
+        : hostChanged
+          ? false
+          : activeExisting
+            ? (activeExisting.supports_control_grants ?? 0) !== 0
+            : false;
 
     const ownerUserId = activeExisting?.owner_user_id ?? userId;
 
@@ -4618,7 +5085,7 @@ export class OrgRoom extends DurableObject<Env> {
         });
         grantUpdates.push(...res.updated);
         for (const u of res.clearedUsers) grantClearedUsers.add(u);
-      } else if ((saved.supports_control_grants ?? 0) === 0) {
+      } else if (hostChanged || (saved.supports_control_grants ?? 0) === 0) {
         const res = this.terminateControlGrantsInTx({
           chatId,
           status: "expired",
@@ -4697,6 +5164,8 @@ export class OrgRoom extends DurableObject<Env> {
           readonly userId?: string;
           readonly chatId?: string;
           readonly excludeUserIds?: readonly string[];
+          readonly onlyTemporary?: boolean;
+          readonly reason?: string;
         };
       }> = [];
       const becameFrozen = activeExisting.frozen === 0 && saved.frozen !== 0;
@@ -4726,7 +5195,18 @@ export class OrgRoom extends DurableObject<Env> {
           revocations.push({
             deviceId: activeExisting.host_device_id,
             ownerUserId: saved.owner_user_id,
-            body: { chatId: saved.root_chat_id }
+            body: { chatId: saved.root_chat_id, reason: "host_changed" }
+          });
+        }
+        if ((hostChanged || (saved.supports_control_grants ?? 0) === 0) && saved.host_device_id) {
+          revocations.push({
+            deviceId: saved.host_device_id,
+            ownerUserId: saved.owner_user_id,
+            body: {
+              chatId: saved.root_chat_id,
+              onlyTemporary: true,
+              reason: hostChanged ? "host_changed" : "incompatible_host"
+            }
           });
         }
         if (activeExisting.org_role !== "none" && saved.org_role === "none") {
