@@ -1952,7 +1952,48 @@ impl OrgSync {
             .http_send(reqwest::Method::POST, &path, Some(body))
             .await?;
         if !res.status().is_success() {
-            return Err(http_status_to_engine_error(res).await);
+            let status = res.status();
+            let text = res.text().await.unwrap_or_default();
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&text) {
+                let room_head = val
+                    .get("currentRoomHeadSeq")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0);
+                if self.active_org_id() == expected_org
+                    && self.current_user_id() == expected_user
+                    && let Some(p_val) = val.get("proposal")
+                    && let Ok(proposal) =
+                        serde_json::from_value::<zeron_proto::SessionProposal>(p_val.clone())
+                {
+                    let _ = self.inner.proposal_updates.send((
+                        chat_id.to_string(),
+                        proposal,
+                        room_head,
+                    ));
+                }
+                let parsed_err = val
+                    .get("error")
+                    .or_else(|| val.get("message"))
+                    .and_then(|m| m.as_str())
+                    .map(ToOwned::to_owned);
+                if status == reqwest::StatusCode::FORBIDDEN {
+                    return Err(EngineError::PermissionDenied(
+                        parsed_err.unwrap_or_else(|| "forbidden".to_string()),
+                    ));
+                }
+                if let Some(err) = parsed_err {
+                    return Err(EngineError::Other(err));
+                }
+            }
+            if status == reqwest::StatusCode::FORBIDDEN {
+                return Err(EngineError::PermissionDenied("forbidden".to_string()));
+            }
+            let detail = if text.trim().is_empty() {
+                format!("HTTP {}", status.as_u16())
+            } else {
+                text
+            };
+            return Err(EngineError::Other(detail));
         }
         let (proposal, duplicate, current_room_head_seq) =
             decode_proposal_create_response(res).await?;

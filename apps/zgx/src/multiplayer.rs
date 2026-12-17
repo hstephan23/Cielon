@@ -1264,6 +1264,10 @@ fn map_rpc_error(error: &str) -> String {
         "stale_review_request".to_string()
     } else if lower.contains("stale_proposal_apply") {
         "stale_proposal_apply".to_string()
+    } else if lower.contains("proposal_request_conflict") {
+        "proposal_request_conflict".to_string()
+    } else if lower.contains("proposal_declined") {
+        "proposal_declined".to_string()
     } else if lower.contains("stale_proposal") {
         "stale_proposal".to_string()
     } else if lower.contains("proposal_conflict") {
@@ -1274,6 +1278,8 @@ fn map_rpc_error(error: &str) -> String {
         "already_applied".to_string()
     } else if lower.contains("invalid_proposal") {
         "invalid_proposal".to_string()
+    } else if lower.contains("too_large") {
+        "too_large".to_string()
     } else if lower.contains("frozen") {
         "frozen".to_string()
     } else if lower.contains("policy") {
@@ -5252,8 +5258,11 @@ return ui.row {{
         assert_eq!(map_rpc_error("HTTP 409 Conflict: {\"error\":\"proposal_conflict\"}"), "proposal_conflict");
         assert_eq!(map_rpc_error("HTTP 409 Conflict: {\"error\":\"stale_proposal\"}"), "stale_proposal");
         assert_eq!(map_rpc_error("HTTP 409 Conflict: {\"error\":\"stale_proposal_apply\"}"), "stale_proposal_apply");
+        assert_eq!(map_rpc_error("HTTP 409 Conflict: {\"error\":\"proposal_declined\"}"), "proposal_declined");
+        assert_eq!(map_rpc_error("HTTP 409 Conflict: {\"error\":\"proposal_request_conflict\"}"), "proposal_request_conflict");
         assert_eq!(map_rpc_error("HTTP 409 Conflict: {\"error\":\"already_applied\"}"), "already_applied");
         assert_eq!(map_rpc_error("HTTP 400 Bad Request: {\"error\":\"invalid_proposal\"}"), "invalid_proposal");
+        assert_eq!(map_rpc_error("HTTP 413 Payload Too Large: {\"error\":\"too_large\"}"), "too_large");
 
         // Sign out clears proposals cleanly.
         mp.clear_for_sign_out();

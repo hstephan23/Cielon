@@ -531,4 +531,135 @@ describe("Multiplayer Fork & Propose (Milestone 5)", () => {
     });
     expect(frozenPatch.status).toBe(409);
   });
+
+  it("enforces declined-to-reopen transitions, payload-checked idempotency, conflicting result rejection, and post-dispatch link_apply after head bump", async () => {
+    const orgId = newId("org");
+    const ownerId = newUserId("owner");
+    const viewerId = newUserId("viewer");
+    await seedOrg(orgId, [
+      { userId: ownerId, role: "admin" },
+      { userId: viewerId, role: "member" }
+    ]);
+    const ownerTok = bearerOf(ownerId, orgId);
+    const viewerTok = bearerOf(viewerId, orgId);
+    const chatId = newId("chat_transitions");
+
+    expect(
+      (
+        await api("PUT", `/org/${orgId}/shares/${chatId}`, ownerTok, {
+          hostDeviceId: "dev-owner",
+          hostKind: "local",
+          title: "Transition checks",
+          orgRole: "none",
+          members: [{ userId: viewerId, role: "viewer" }]
+        })
+      ).status
+    ).toBe(200);
+
+    const path = `/chat2/${chatId}/proposals`;
+    const reqBody = {
+      clientRequestId: `prop_${crypto.randomUUID()}`,
+      title: "Tighten retry jitter",
+      rationale: "Avoid synchronized bursts",
+      baseHeadSeq: 0,
+      changes: [{ id: "chg_1", kind: "note", title: "Summary", content: "Add +/-15% jitter" }]
+    };
+
+    const created = await api("POST", path, viewerTok, reqBody);
+    expect(created.status).toBe(201);
+    const { proposal } = (await created.json()) as { proposal: { id: string; revSeq: number } };
+
+    // Exact same clientRequestId + identical payload is an idempotent 200 duplicate.
+    const dup = await api("POST", path, viewerTok, reqBody);
+    expect(dup.status).toBe(200);
+    expect(((await dup.json()) as { duplicate: boolean }).duplicate).toBe(true);
+
+    // Same clientRequestId with a different payload MUST return 409 proposal_request_conflict.
+    const conflictReq = await api("POST", path, viewerTok, {
+      ...reqBody,
+      changes: [{ id: "chg_1", kind: "note", title: "Summary", content: "Different change from another device" }]
+    });
+    expect(conflictReq.status).toBe(409);
+    const conflictReqBody = (await conflictReq.json()) as { error: string; proposal: { id: string } };
+    expect(conflictReqBody.error).toBe("proposal_request_conflict");
+    expect(conflictReqBody.proposal.id).toBe(proposal.id);
+
+    // Declined proposal rejects accept and link_apply with 409 proposal_declined until reopened.
+    const declinedRes = await api("PATCH", `${path}/${proposal.id}`, ownerTok, {
+      action: "decline",
+      expectedRevSeq: proposal.revSeq
+    });
+    expect(declinedRes.status).toBe(200);
+    const declined = ((await declinedRes.json()) as { proposal: { revSeq: number; status: string } }).proposal;
+    expect(declined.status).toBe("declined");
+
+    const applyDeclined = await api("PATCH", `${path}/${proposal.id}`, ownerTok, {
+      action: "link_apply",
+      appliedRequestMessageId: "m_apply_req_1",
+      expectedRevSeq: declined.revSeq,
+      acknowledgeStale: true
+    });
+    expect(applyDeclined.status).toBe(409);
+    expect(((await applyDeclined.json()) as { error: string }).error).toBe("proposal_declined");
+
+    const acceptDeclined = await api("PATCH", `${path}/${proposal.id}`, ownerTok, {
+      action: "accept",
+      expectedRevSeq: declined.revSeq,
+      acknowledgeStale: true
+    });
+    expect(acceptDeclined.status).toBe(409);
+    expect(((await acceptDeclined.json()) as { error: string }).error).toBe("proposal_declined");
+
+    // Reopen first, then owner dispatches the apply turn (which itself advances roomHead 0 -> 1).
+    const reopenedRes = await api("PATCH", `${path}/${proposal.id}`, ownerTok, {
+      action: "reopen",
+      expectedRevSeq: declined.revSeq
+    });
+    expect(reopenedRes.status).toBe(200);
+    const reopened = ((await reopenedRes.json()) as { proposal: { revSeq: number; status: string } }).proposal;
+    expect(reopened.status).toBe("open");
+
+    const ownerWs = await connectChatWs(chatId, ownerTok, "dev-owner");
+    ownerWs.sendFrame(FRAME.push, { batchId: "apply-send-1" }, enc.encode("Apply proposal prompt"));
+    await ownerWs.nextOf(FRAME.ack);
+    ownerWs.socket.close();
+
+    // Post-dispatch link_apply with acknowledgeStale: true succeeds even though the send bumped roomHead.
+    const linkedReq = await api("PATCH", `${path}/${proposal.id}`, ownerTok, {
+      action: "link_apply",
+      appliedRequestMessageId: "m_apply_req_1",
+      expectedRevSeq: reopened.revSeq,
+      acknowledgeStale: true
+    });
+    expect(linkedReq.status).toBe(200);
+
+    // Attach result once -> 200; repeat exact same result -> 200 idempotent; conflicting result -> 409 stale_proposal_apply!
+    const linkedResA = await api("PATCH", `${path}/${proposal.id}`, ownerTok, {
+      action: "link_apply",
+      appliedRequestMessageId: "m_apply_req_1",
+      appliedResultMessageId: "m_apply_res_a"
+    });
+    expect(linkedResA.status).toBe(200);
+
+    const linkedResADup = await api("PATCH", `${path}/${proposal.id}`, ownerTok, {
+      action: "link_apply",
+      appliedRequestMessageId: "m_apply_req_1",
+      appliedResultMessageId: "m_apply_res_a"
+    });
+    expect(linkedResADup.status).toBe(200);
+    expect(((await linkedResADup.json()) as { idempotent: boolean }).idempotent).toBe(true);
+
+    const linkedResConflict = await api("PATCH", `${path}/${proposal.id}`, ownerTok, {
+      action: "link_apply",
+      appliedRequestMessageId: "m_apply_req_1",
+      appliedResultMessageId: "m_apply_res_b"
+    });
+    expect(linkedResConflict.status).toBe(409);
+    const linkedConflictBody = (await linkedResConflict.json()) as {
+      error: string;
+      proposal: { appliedResultMessageId: string };
+    };
+    expect(linkedConflictBody.error).toBe("stale_proposal_apply");
+    expect(linkedConflictBody.proposal.appliedResultMessageId).toBe("m_apply_res_a");
+  });
 });

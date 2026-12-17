@@ -3270,7 +3270,11 @@ export class ChatRoom implements DurableObject {
     const now = Date.now();
     const roomHead = headSeq(sql);
 
-    const outcome = this.ctx.storage.transactionSync(() => {
+    type CreateOutcome =
+      | { ok: true; proposal: SessionProposal; duplicate: boolean }
+      | { ok: false; status: number; body: Record<string, unknown> };
+
+    const outcome: CreateOutcome = this.ctx.storage.transactionSync(() => {
       if (parsed.clientRequestId) {
         const byReq = sql
           .exec(
@@ -3280,7 +3284,20 @@ export class ChatRoom implements DurableObject {
           )
           .toArray()[0] as unknown as ProposalRow | undefined;
         if (byReq) {
-          return { ok: true as const, proposal: toSessionProposal(byReq), duplicate: true as const };
+          const existing = toSessionProposal(byReq);
+          if (proposalCreateMatchesExisting(existing, parsed)) {
+            return { ok: true as const, proposal: existing, duplicate: true as const };
+          }
+          return {
+            ok: false as const,
+            status: 409,
+            body: {
+              error: "proposal_request_conflict",
+              message: "A different proposal was already posted with this request ID.",
+              proposal: existing,
+              currentRoomHeadSeq: roomHead
+            }
+          };
         }
       }
       if (parsed.id) {
@@ -3289,9 +3306,26 @@ export class ChatRoom implements DurableObject {
           .toArray()[0] as unknown as ProposalRow | undefined;
         if (byId) {
           if (byId.author_user_id === callerUserId) {
-            return { ok: true as const, proposal: toSessionProposal(byId), duplicate: true as const };
+            const existing = toSessionProposal(byId);
+            if (proposalCreateMatchesExisting(existing, parsed)) {
+              return { ok: true as const, proposal: existing, duplicate: true as const };
+            }
+            return {
+              ok: false as const,
+              status: 409,
+              body: {
+                error: "proposal_request_conflict",
+                message: "A different proposal already exists with this ID.",
+                proposal: existing,
+                currentRoomHeadSeq: roomHead
+              }
+            };
           }
-          return { ok: false as const, conflict: true as const };
+          return {
+            ok: false as const,
+            status: 409,
+            body: { error: "conflict", message: "Proposal ID already belongs to another participant." }
+          };
         }
       }
       const id = parsed.id ?? `prop_${crypto.randomUUID().replaceAll("-", "").slice(0, 16)}`;
@@ -3324,7 +3358,7 @@ export class ChatRoom implements DurableObject {
     });
 
     if (!outcome.ok) {
-      return json({ error: "conflict", message: "Proposal ID already belongs to another participant." }, 409);
+      return json(outcome.body, outcome.status);
     }
 
     if (!outcome.duplicate) {
@@ -3478,6 +3512,22 @@ export class ChatRoom implements DurableObject {
           };
         }
         if (
+          appliedResultMessageId !== null &&
+          existing.appliedResultMessageId !== null &&
+          existing.appliedResultMessageId !== appliedResultMessageId
+        ) {
+          return {
+            ok: false,
+            status: 409,
+            body: {
+              error: "stale_proposal_apply",
+              message: "Proposal already linked a different result message.",
+              proposal: existing,
+              currentRoomHeadSeq: roomHead
+            }
+          };
+        }
+        if (
           appliedResultMessageId &&
           existing.appliedResultMessageId === null
         ) {
@@ -3521,6 +3571,20 @@ export class ChatRoom implements DurableObject {
           body: {
             error: "stale_proposal",
             message: "Proposal was updated on another device. Refresh and review the latest state.",
+            proposal: existing,
+            currentRoomHeadSeq: roomHead
+          }
+        };
+      }
+
+      // Declined proposals must be reopened explicitly before accepting or applying.
+      if (existing.status === "declined" && (action === "accept" || action === "link_apply")) {
+        return {
+          ok: false,
+          status: 409,
+          body: {
+            error: "proposal_declined",
+            message: "Declined proposals must be reopened before accepting or applying.",
             proposal: existing,
             currentRoomHeadSeq: roomHead
           }
@@ -4646,6 +4710,18 @@ const parseProposalCreateInput = (
     changes
   };
 };
+
+const proposalCreateMatchesExisting = (
+  existing: SessionProposal,
+  parsed: Extract<ReturnType<typeof parseProposalCreateInput>, { ok: true }>
+): boolean =>
+  existing.title === parsed.title &&
+  existing.rationale === parsed.rationale &&
+  (existing.testEvidence ?? null) === parsed.testEvidence &&
+  (existing.baseMessageId ?? null) === parsed.baseMessageId &&
+  (existing.baseHeadSeq ?? null) === parsed.baseHeadSeq &&
+  (existing.baseBranch ?? null) === parsed.baseBranch &&
+  JSON.stringify(existing.changes) === JSON.stringify(parsed.changes);
 
 const toSessionProposal = (row: ProposalRow): SessionProposal => {
   let changes: ProposalChange[] = [];
