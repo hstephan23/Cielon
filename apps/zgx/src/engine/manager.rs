@@ -299,7 +299,7 @@ fn launch_detached(
             data_dir: config.data_dir.clone(),
             ipc_port: port,
             edge_url: config.edge.clone(),
-            workos_client_id: Some(config.client.clone()),
+            workos_client_id: (!config.client.is_empty()).then(|| config.client.clone()),
             edge_token: None,
             org_id: org_id.map(str::to_owned),
             idle_exit_secs,
@@ -479,7 +479,21 @@ mod tests {
         assert!(!staging.follows_bundle());
     }
 
-    #[cfg(feature = "beta")]
+    #[cfg(feature = "community")]
+    #[test]
+    fn community_does_not_attach_to_a_team_engine() {
+        let home = Path::new("/Users/someone");
+        let config = config_of(
+            &[("ZERON_DATA_DIR", "/tmp/team"), ("ZERON_IPC_PORT", "27664")],
+            home,
+            None,
+            &crate::auth::production().edge,
+        ).unwrap();
+        assert_eq!((config.port, config.data_dir), (27674, home.join(".cielon-community")));
+        assert_eq!((config.client.as_str(), config.callback_port), ("", 0));
+    }
+
+    #[cfg(all(feature = "beta", not(feature = "community")))]
     #[test]
     fn a_beta_build_manages_zeron_app_s_engine() {
         let dir = std::env::temp_dir().join(format!("zgx-beta-engine-{}", std::process::id()));

@@ -21,7 +21,7 @@ static ALLOC: allocator::Allocator = allocator::Allocator;
 pub fn engine_config_from_env() -> zeron_engine::EngineConfig {
     #[cfg(target_os = "macos")]
     zeron_engine::heap::set_trim(allocator::trim);
-    let edge_token = std::env::var("ZERON_EDGE_TOKEN").ok();
+    let edge_token = if cfg!(feature = "community") { None } else { std::env::var("ZERON_EDGE_TOKEN").ok() };
     let org_id = zeron_cli::selected_org()
         .map(str::to_owned)
         .or_else(|| {
@@ -38,7 +38,7 @@ pub fn engine_config_from_env() -> zeron_engine::EngineConfig {
         edge_url: edge_url_from_env(),
         ipc_port: zeron_cli::ipc_port_from_env(),
         default_harness: harness_from_env(),
-        org_id,
+        org_id: if cfg!(feature = "community") { None } else { org_id },
         workos_client_id: workos_client_id_from_env(&edge_token),
         edge_token,
         idle_exit_secs,

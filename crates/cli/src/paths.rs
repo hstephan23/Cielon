@@ -6,6 +6,11 @@ pub fn data_dir() -> PathBuf {
 }
 
 pub fn resolve_data_dir(mut env: impl FnMut(&str) -> Option<OsString>) -> PathBuf {
+    // Do not inherit an enclosing agent session's private profile or migrate it.
+    if cfg!(feature = "community") {
+        let root = env("HOME").filter(|h| !h.is_empty()).expect("HOME not set");
+        return PathBuf::from(root).join(".cielon-community");
+    }
     if let Some(dir) = env("ZERON_DATA_DIR") {
         return PathBuf::from(dir);
     }
@@ -48,6 +53,18 @@ mod tests {
         })
     }
 
+    #[cfg(feature = "community")]
+    #[test]
+    fn community_ignores_inherited_paths_and_ports() {
+        let dir = resolve(&[("HOME", "/example"), ("ZERON_DATA_DIR", "/example/.cielon")]);
+        assert_eq!(dir, PathBuf::from("/example/.cielon-community"));
+        for other in ["27664", "27654", "27871"] {
+            assert_eq!(crate::ipc_port_from(Some(other)), 27674);
+        }
+        assert!(crate::workos_client_id_from_env(&None).is_none());
+    }
+
+    #[cfg(not(feature = "community"))]
     #[test]
     fn explicit_data_dir_needs_no_home() {
         assert_eq!(

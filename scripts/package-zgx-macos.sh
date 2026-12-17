@@ -8,18 +8,40 @@ die() { echo "$*" >&2; exit 1; }
 
 WORKSPACE="$(grep -m1 '^version' "$ROOT/Cargo.toml" | sed 's/.*"\(.*\)".*/\1/')"
 VERSION="${ZGX_VERSION:-}"
+ARCH="$(uname -m)"
+COMMUNITY="${CIELON_COMMUNITY:-0}"
+APP_NAME=Cielon
+STEM=cielon
+BUNDLE_ID=sh.zeron.app
+OUT_DIR="$ROOT/target/package-zgx"
+FEATURES=beta
+read -r -a CARGO_EXTRA <<<"${CARGO_FLAGS:-}"
+if [[ "$COMMUNITY" == 1 ]]; then
+  [[ "$ARCH" == arm64 && "$(uname -s)" == Darwin ]] || die "Community requires an Apple silicon Mac"
+  VERSION="$(cat "$ROOT/community/VERSION")"
+  [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "Expected a stable Community version"
+  APP_NAME="Cielon Community"
+  STEM=cielon-community
+  BUNDLE_ID=dev.cielon.community
+  OUT_DIR="$ROOT/target/package-community"
+  FEATURES=community
+  CARGO_EXTRA+=(--locked)
+  # Build both from this checkout. Never repackage a team engine or desktop.
+  unset ZGX_BIN ZGX_TARGET_DIR
+  export ZERON_ENGINE_VERSION="$VERSION"
+  (cd "$ROOT" && LUAU_CXXFLAGS=-DNDEBUG cargo build --release "${CARGO_EXTRA[@]}" \
+    -p zeron --bin cielon-engine --features community --target-dir "$ROOT/target")
+  ZGX_ENGINE="$ROOT/target/release/cielon-engine"
+fi
 [[ "$VERSION" =~ ^([0-9]+\.[0-9]+\.[0-9]+)(-beta\.([0-9]+))?$ ]] ||
   die "ZGX_VERSION must be <x.y.z> or <x.y.z>-beta.<n>, not '$VERSION'"
 CORE="${BASH_REMATCH[1]}"
 NUMBER="${BASH_REMATCH[3]}"
-[[ "$CORE" == "$WORKSPACE" ]] || die "ZGX_VERSION $VERSION isn't the workspace's $WORKSPACE or a beta of it"
-ARCH="$(uname -m)"
-OUT_DIR="$ROOT/target/package-zgx"
-APP="$OUT_DIR/Cielon.app"
-DMG="$OUT_DIR/cielon-$VERSION-macos-$ARCH.dmg"
-APP_TARBALL="$OUT_DIR/cielon-$VERSION-macos-$ARCH-app.tar.gz"
+[[ "$COMMUNITY" == 1 || "$CORE" == "$WORKSPACE" ]] || die "ZGX_VERSION $VERSION isn't the workspace's $WORKSPACE or a beta of it"
+APP="$OUT_DIR/$APP_NAME.app"
+DMG="$OUT_DIR/$STEM-$VERSION-macos-$ARCH.dmg"
+APP_TARBALL="$OUT_DIR/$STEM-$VERSION-macos-$ARCH-app.tar.gz"
 ENTITLEMENTS="$ROOT/dist/macos/Cielon.entitlements"
-read -r -a CARGO_EXTRA <<<"${CARGO_FLAGS:-}"
 mkdir -p "$OUT_DIR"
 
 ENGINE_SRC="${ZGX_ENGINE:-}"
@@ -38,8 +60,13 @@ fi
 [[ -x "$ENGINE_BIN" ]] || die "no engine at $ENGINE_BIN"
 ENGINE_VERSION="$("$ENGINE_BIN" --version | sed -n 's/^cielon-engine //p')"
 [[ "$ENGINE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-beta\.[0-9]+)?$ ]] || die "$ENGINE_BIN didn't say its version"
-LC_ALL=C grep -aq "Multi-device controller for coding agents" "$ENGINE_BIN" ||
+CLI_MARK="Multi-device controller for coding agents"
+if [[ "$COMMUNITY" == 1 ]]; then
+  CLI_MARK="Cielon Community — local coding agents on this Mac"
+fi
+LC_ALL=C grep -aq "$CLI_MARK" "$ENGINE_BIN" ||
   die "the $ENGINE_VERSION engine predates the shared command line"
+[[ "$COMMUNITY" != 1 || "$ENGINE_VERSION" == "$VERSION" ]] || die "Unexpected Community engine version"
 ENGINE_BUILTINS_DIGEST=""
 if LC_ALL=C grep -aq -- "--builtin-plugins-digest" "$ENGINE_BIN" ||
    LC_ALL=C grep -aq "zeron-builtins-v1" "$ENGINE_BIN"; then
@@ -55,7 +82,7 @@ if [[ -z "$ZGX_BIN" ]]; then
   target_dir="${ZGX_TARGET_DIR:-$ROOT/apps/zgx/target}"
   [[ "$target_dir" == /* ]] || target_dir="$PWD/$target_dir"
   (cd "$ROOT/apps/zgx" && ZERON_BETA_VERSION="$VERSION" cargo build --release ${CARGO_EXTRA[@]+"${CARGO_EXTRA[@]}"} \
-    --features beta --target-dir "$target_dir")
+    --features "$FEATURES" --target-dir "$target_dir")
   ZGX_BIN="$target_dir/release/zeron-zgx"
 fi
 [[ "$("$ZGX_BIN" --version)" == "cielon $VERSION" ]] ||
@@ -64,6 +91,9 @@ fi
   die "$ZGX_BIN was built with Luau's asserts: LUAU_CXXFLAGS=-DNDEBUG (apps/zgx/.cargo/config.toml) didn't reach it"
 STAGING_MARKS='staging\.zeron\.sh|zeron-edge-staging|client_01KWD0E9SYPV2WE4QN9TP9DP0W'
 for bin in "$ZGX_BIN" "$ENGINE_BIN"; do
+  if [[ "$COMMUNITY" == 1 ]]; then
+    LC_ALL=C grep -aq "$CLI_MARK" "$bin" || die "Expected a Community binary at $bin"
+  fi
   if LC_ALL=C grep -aqE "$STAGING_MARKS" "$bin"; then
     echo "$bin carries staging's edge or sign-in client:" >&2
     LC_ALL=C grep -aoE "$STAGING_MARKS" "$bin" | sort -u >&2
@@ -85,6 +115,12 @@ plutil -replace CFBundleVersion -string "$CORE.${NUMBER:-$STABLE_BUILD}" "$PLIST
 plutil -replace ZeronEngineVersion -string "$ENGINE_VERSION" "$PLIST"
 plutil -replace ZeronVersion -string "$VERSION" "$PLIST"
 plutil -replace LSMinimumSystemVersion -string "13.0" "$PLIST"
+if [[ "$COMMUNITY" == 1 ]]; then
+  plutil -replace CFBundleIdentifier -string "$BUNDLE_ID" "$PLIST"
+  plutil -replace CFBundleName -string "$APP_NAME" "$PLIST"
+  plutil -replace CFBundleDisplayName -string "$APP_NAME" "$PLIST"
+  plutil -remove CFBundleURLTypes "$PLIST"
+fi
 plutil -convert xml1 "$PLIST"
 plutil -lint "$PLIST" >/dev/null
 
@@ -188,12 +224,15 @@ cp "$ROOT/THIRD_PARTY_NOTICES.md" "$ROOT/LICENSE" "$APP/Contents/Resources/licen
 cp "$ROOT/crates/voice/NOTICE.md" "$APP/Contents/Resources/licenses/speech-models.txt"
 
 "$ROOT/scripts/macos-app-icon.sh" "$APP/Contents/Resources"
+if [[ "$COMMUNITY" == 1 && ! -f "$APP/Contents/Resources/Assets.car" ]]; then
+  plutil -remove CFBundleIconName "$PLIST"
+fi
 
 if [[ -n "${CODESIGN_IDENTITY:-}" ]]; then
-  codesign --entitlements "$ENTITLEMENTS" --force --options runtime --timestamp --sign "$CODESIGN_IDENTITY" --identifier sh.zeron.app.engine "$APP/Contents/MacOS/Cielon Engine"
+  codesign --entitlements "$ENTITLEMENTS" --force --options runtime --timestamp --sign "$CODESIGN_IDENTITY" --identifier "$BUNDLE_ID.engine" "$APP/Contents/MacOS/Cielon Engine"
   codesign --entitlements "$ENTITLEMENTS" --force --options runtime --timestamp --sign "$CODESIGN_IDENTITY" "$APP"
 else
-  codesign --force --entitlements "$ENTITLEMENTS" --sign - --identifier sh.zeron.app.engine "$APP/Contents/MacOS/Cielon Engine"
+  codesign --force --entitlements "$ENTITLEMENTS" --sign - --identifier "$BUNDLE_ID.engine" "$APP/Contents/MacOS/Cielon Engine"
   codesign --force --entitlements "$ENTITLEMENTS" --sign - "$APP"
 fi
 codesign --verify --strict --verbose=2 "$APP"
@@ -214,7 +253,10 @@ if $NOTARIZE; then
   xcrun stapler staple "$APP"
 fi
 
-tar -czf "$APP_TARBALL" -C "$OUT_DIR" Cielon.app
+if [[ "$COMMUNITY" == 1 ]]; then
+  "$APP/Contents/MacOS/cielon" --verify-package
+fi
+tar -czf "$APP_TARBALL" -C "$OUT_DIR" "$APP_NAME.app"
 echo "packaged: $APP_TARBALL"
 echo "size: $(du -sh "$APP" | cut -f1) ($(du -sk "$APP" | cut -f1) KB) · interface $(du -h "$APP/Contents/MacOS/cielon" | cut -f1) · engine $(du -h "$APP/Contents/MacOS/Cielon Engine" | cut -f1)"
 
@@ -230,7 +272,7 @@ BG_TIFF="$OUT_DIR/dmg-background.tiff"
 tiffutil -cathidpicheck "$ROOT/dist/macos/dmg-background.png" \
   "$ROOT/dist/macos/dmg-background@2x.png" -out "$BG_TIFF" >/dev/null 2>&1
 
-VOLUME="Cielon${NUMBER:+ Beta}" APP="$APP" DMG="$DMG" BG_TIFF="$BG_TIFF" python3 - <<'PY'
+VOLUME="$APP_NAME${NUMBER:+ Beta}" APP="$APP" DMG="$DMG" BG_TIFF="$BG_TIFF" python3 - <<'PY'
 import os
 import dmgbuild
 
@@ -254,13 +296,19 @@ dmgbuild.build_dmg(
         "window_rect": ((200, 120), (660, 400)),
         "icon_size": 104,
         "text_size": 12,
-        "icon_locations": {"Cielon.app": (165, 195), "Applications": (495, 195)},
+        "icon_locations": {os.path.basename(app): (165, 195), "Applications": (495, 195)},
     },
 )
 PY
 rm -f "$BG_TIFF"
+if [[ "$COMMUNITY" == 1 && -n "${CODESIGN_IDENTITY:-}" ]]; then
+  codesign --force --timestamp --sign "$CODESIGN_IDENTITY" "$DMG"
+fi
 if $NOTARIZE; then
   notarize "$DMG"
   xcrun stapler staple "$DMG"
 fi
 echo "packaged: $DMG"
+if [[ "$COMMUNITY" == 1 ]]; then
+  (cd "$OUT_DIR" && shasum -a 256 "$(basename "$DMG")" "$(basename "$APP_TARBALL")" > SHA256SUMS)
+fi

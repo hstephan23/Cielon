@@ -16,6 +16,8 @@ pub mod windows;
 
 pub mod channel;
 pub mod desktop;
+#[cfg(all(feature = "community", target_os = "macos"))]
+mod community;
 pub mod transaction;
 pub use channel::Channel;
 pub use transaction::{UpdateReport, UpdateState};
@@ -123,6 +125,9 @@ pub fn managed_dir(version: &str) -> String {
 }
 
 pub fn mac_app_artifact(version: &str) -> String {
+    if cfg!(feature = "community") {
+        return format!("cielon-community-{version}-macos-arm64-app.tar.gz");
+    }
     let (_, arch) = platform_key();
     format!("cielon-{version}-macos-{arch}-app.tar.gz")
 }
@@ -267,6 +272,13 @@ pub async fn fetch_latest(edge_url: &str) -> anyhow::Result<Manifest> {
     fetch_latest_on(edge_url, channel::selected()).await
 }
 
+// Community apps and their engines only follow the signed stable feed.
+#[cfg(all(feature = "community", target_os = "macos"))]
+pub async fn fetch_latest_on(_edge_url: &str, _channel: Channel) -> anyhow::Result<Manifest> {
+    community::latest().await
+}
+
+#[cfg(not(all(feature = "community", target_os = "macos")))]
 pub async fn fetch_latest_on(edge_url: &str, channel: Channel) -> anyhow::Result<Manifest> {
     let mut manifest = fetch_latest_from(&channel.base(&release_base(edge_url)?)).await?;
     manifest.channel = channel;
@@ -416,8 +428,14 @@ fn validate_release_override(value: &str) -> anyhow::Result<String> {
     Ok(url.as_str().trim_end_matches('/').to_owned())
 }
 
+#[cfg(feature = "community")]
+pub const RELEASES_PAGE: &str = "https://github.com/hstephan23/Cielon/releases";
+#[cfg(not(feature = "community"))]
 pub const RELEASES_PAGE: &str = "https://github.com/zeronsh/zeron/releases";
 
+#[cfg(feature = "community")]
+pub const LATEST_RELEASE_PAGE: &str = "https://github.com/hstephan23/Cielon/releases/latest";
+#[cfg(not(feature = "community"))]
 pub const LATEST_RELEASE_PAGE: &str = "https://github.com/zeronsh/zeron/releases/latest";
 
 fn release_base(edge_url: &str) -> anyhow::Result<String> {
@@ -477,6 +495,9 @@ impl InstallKind {
     }
 
     pub fn follows_channels(&self) -> bool {
+        if cfg!(feature = "community") {
+            return false;
+        }
         match self {
             Self::MacApp { .. } => true,
             Self::Unmanaged => false,
@@ -712,6 +733,11 @@ impl UpdateAbility {
 
     pub fn current() -> Self {
         let kind = detect_install();
+        // A local Community app replaces itself through the desktop only.
+        // A remote engine must never be asked to swap its app bundle.
+        if cfg!(feature = "community") && matches!(kind, InstallKind::MacApp { .. }) {
+            return Self::refused(InstallMethod::MacApp, "Update from Cielon Community on this Mac.", None);
+        }
         Self::decide(
             &kind,
             std::env::consts::OS,
@@ -1923,7 +1949,7 @@ fn detect_install_from_for_os(exe: &Path, home: Option<&Path>, os: &str) -> Inst
     if !managed_updates_supported(os) {
         return InstallKind::Unmanaged;
     }
-    if let Some(home) = home {
+    if !cfg!(feature = "community") && let Some(home) = home {
         let app_root = home.join(".zeron").join("app");
         if exe.starts_with(&app_root) {
             return InstallKind::Managed { app_root };
@@ -2015,14 +2041,25 @@ pub(crate) async fn download_release_file_from(
             "no checksum in release metadata; skipping verification"
         );
     }
+    save_download(http_client()?.get(&url), dest, expected, None).await
+        .with_context(|| format!("downloading {url}"))
+}
+
+async fn save_download(
+    request: reqwest::RequestBuilder,
+    dest: &Path,
+    expected: Option<&str>,
+    size: Option<u64>,
+) -> anyhow::Result<()> {
     let partial = dest.with_extension("partial");
-    let resp = http_client()?
-        .get(&url)
-        .send()
-        .await
-        .with_context(|| format!("downloading {url}"))?
-        .error_for_status()
-        .with_context(|| format!("downloading {url}"))?;
+    let resp = request.send().await?.error_for_status()?;
+    if let Some(size) = size {
+        anyhow::ensure!(resp.status() == reqwest::StatusCode::OK, "update download refused");
+        if let Some(length) = resp.content_length() {
+            anyhow::ensure!(length == size, "incorrect update length");
+        }
+    }
+    let mut received = 0_u64;
     let mut out = tokio::fs::File::create(&partial)
         .await
         .with_context(|| format!("creating {}", partial.display()))?;
@@ -2030,16 +2067,19 @@ pub(crate) async fn download_release_file_from(
     let mut stream = resp.bytes_stream();
     while let Some(chunk) = stream.next().await {
         let chunk = chunk.context("reading download stream")?;
+        received += chunk.len() as u64;
+        anyhow::ensure!(size.is_none_or(|limit| received <= limit), "oversized update");
         hasher.update(&chunk);
         out.write_all(&chunk).await.context("writing download")?;
     }
     out.flush().await.context("flushing download")?;
     drop(out);
+    anyhow::ensure!(size.is_none_or(|limit| received == limit), "incomplete update");
     if let Some(expected) = expected {
         let actual = format!("{:x}", hasher.finalize());
         if !actual.eq_ignore_ascii_case(expected.trim()) {
             tokio::fs::remove_file(&partial).await.ok();
-            bail!("checksum mismatch for {file}: expected {expected}, got {actual}");
+            bail!("checksum mismatch for {}: expected {expected}, got {actual}", dest.display());
         }
     }
     tokio::fs::rename(&partial, dest)
@@ -2585,6 +2625,12 @@ pub async fn stage_mac_app(
     data_dir: &Path,
 ) -> anyhow::Result<PathBuf> {
     require_mac_app_update_platform()?;
+    #[cfg(all(feature = "community", target_os = "macos"))]
+    if cfg!(feature = "community") {
+        let (version, app) = community::stage_offer(data_dir, &detect_install()).await?;
+        anyhow::ensure!(manifest.version == version, "Community release changed during update");
+        return Ok(app);
+    }
     let version = &manifest.version;
     anyhow::ensure!(
         parse_version(version).is_some(),
@@ -2773,6 +2819,11 @@ pub fn apply_mac_app(staged: &Path, bundle: &Path) -> anyhow::Result<()> {
         "ditto",
         &[&staged.to_string_lossy(), &fresh.to_string_lossy()],
     ) {
+        let _ = std::fs::remove_dir_all(&fresh);
+        return Err(err);
+    }
+    #[cfg(all(feature = "community", target_os = "macos"))]
+    if let Err(err) = community::verify_swap(staged, &fresh, bundle) {
         let _ = std::fs::remove_dir_all(&fresh);
         return Err(err);
     }

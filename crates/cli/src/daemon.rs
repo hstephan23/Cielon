@@ -3,7 +3,7 @@ use std::process::Command;
 
 use anyhow::{Context, bail};
 
-const LAUNCHD_LABEL: &str = "sh.zeron.app";
+const LAUNCHD_LABEL: &str = if cfg!(feature = "community") { "dev.cielon.community" } else { "sh.zeron.app" };
 const SYSTEMD_UNIT: &str = "zeron.service";
 
 const CAPTURED_ENV: &[&str] = &[
@@ -398,6 +398,9 @@ mod tests {
             &[("ZERON_EDGE_URL".into(), "https://e?a=1&b=2".into())],
             Path::new("/Users/x/.zeron/daemon.log"),
         );
+        #[cfg(feature = "community")]
+        assert!(plist.contains("<key>Label</key><string>dev.cielon.community</string>"));
+        #[cfg(not(feature = "community"))]
         assert!(plist.contains("<key>Label</key><string>sh.zeron.app</string>"));
         assert!(plist.contains("<string>/Users/x/zeron &amp; co/zeron</string>"));
         assert!(plist.contains("<string>https://e?a=1&amp;b=2</string>"));

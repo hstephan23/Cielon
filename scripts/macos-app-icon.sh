@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 RESOURCES="$1"
 
-if ! xcrun --find actool >/dev/null 2>&1; then
+if ! xcrun --find actool >/dev/null 2>&1 && [[ -d /Applications/Xcode.app/Contents/Developer ]]; then
   export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 fi
 
@@ -19,6 +19,11 @@ for size in 16 32 128 256 512; do
   sips -z "$retina" "$retina" "$ROOT/dist/macos/icon-1024.png" --out "$ICONSET/icon_${size}x${size}@2x.png" >/dev/null
 done
 iconutil -c icns "$ICONSET" -o "$RESOURCES/cielon.icns"
+
+if [[ "${CIELON_COMMUNITY:-0}" == 1 ]] && ! xcrun --find actool >/dev/null 2>&1; then
+  # The local preview also builds on a Mac with Command Line Tools only.
+  exit 0
+fi
 
 mkdir "$WORK/car"
 xcrun actool "$ROOT/dist/macos/Cielon.icon" \

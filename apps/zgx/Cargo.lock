@@ -6698,8 +6698,10 @@ version = "0.3.32"
 dependencies = [
  "anyhow",
  "futures",
+ "hex",
  "libc",
  "reqwest",
+ "ring",
  "serde",
  "serde_json",
  "sha2",

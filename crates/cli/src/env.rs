@@ -1,8 +1,16 @@
+#[cfg(feature = "community")]
+pub const DEFAULT_EDGE_URL: &str = "https://community.invalid";
+#[cfg(feature = "community")]
+pub const DEFAULT_WORKOS_CLIENT_ID: &str = "";
+
+#[cfg(not(feature = "community"))]
 pub const DEFAULT_EDGE_URL: &str = "https://edge.zeron.sh";
 
+#[cfg(not(feature = "community"))]
 pub const DEFAULT_WORKOS_CLIENT_ID: &str = "client_01KWD0EAKZKD50YCQJNYSRE4BY";
 
 pub fn edge_url_from_env() -> String {
+    if cfg!(feature = "community") { return DEFAULT_EDGE_URL.into(); }
     std::env::var("ZERON_EDGE_URL")
         .ok()
         .filter(|s| !s.trim().is_empty())
@@ -10,6 +18,7 @@ pub fn edge_url_from_env() -> String {
 }
 
 pub fn workos_client_id_from_env(edge_token: &Option<String>) -> Option<String> {
+    if cfg!(feature = "community") { return None; }
     match std::env::var("ZERON_WORKOS_CLIENT_ID") {
         Ok(v) if v.trim().is_empty() => None,
         Ok(v) => Some(v),
@@ -23,7 +32,8 @@ pub fn ipc_port_from_env() -> u16 {
 }
 
 pub fn ipc_port_from(value: Option<&str>) -> u16 {
+    if cfg!(feature = "community") { return DEFAULT_IPC_PORT; }
     value.and_then(|p| p.parse().ok()).unwrap_or(DEFAULT_IPC_PORT)
 }
 
-pub const DEFAULT_IPC_PORT: u16 = 27654;
+pub const DEFAULT_IPC_PORT: u16 = if cfg!(feature = "community") { 27674 } else { 27654 };
