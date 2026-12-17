@@ -1157,15 +1157,17 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 			Comments.bind_review_results(function(): string?
 				return chat
 			end, messages)
-			ui.effect(function()
-				local anc = anchor:get()
-				if anc and type(anc.id) == "string" and anc.id ~= "" then
-					Follow.publish_viewport(chat, {
-						kind = "message",
-						message_id = anc.id,
-					})
-				end
-			end)
+			Follow.bind_leader_viewport(
+				function(): string?
+					return chat
+				end,
+				messages,
+				anchor,
+				function(): any
+					return view.session:get()
+				end,
+				if split then focused_now else nil
+			)
 		end
 		return T.Transcript {
 		name = `lane.{slot}`,
@@ -1261,6 +1263,15 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 					end,
 					overlay_id = `live-pointer-overlay-diff-{tid}`,
 				}
+			end,
+		diff_follow_target = if tab.kind == "subagent"
+			then nil
+			else function(): T.DiffFollowTarget?
+				local target = Follow.diff_follow_target:get()
+				if target and target.chat_id == chat then
+					return target
+				end
+				return nil
 			end,
 		on_user_scroll = if tab.kind == "subagent"
 			then nil

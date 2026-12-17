@@ -33,6 +33,16 @@ export type DiffOverlayContext = {
 	tool_id: string?,
 	file_path: string,
 }
+
+export type DiffFollowTarget = {
+	seq: number,
+	message_id: string?,
+	artifact_id: string?,
+	file_path: string?,
+	hunk_header: string?,
+	line: number?,
+	revision: string?,
+}
 export type Output = { kind: "output", lines: { string }, more: number? }
 export type Stat = { path: string, added: number, removed: number }
 export type Tool = {
@@ -1232,7 +1242,10 @@ local function diff_view(
 	fallback_path: string?,
 	tool_id: string?,
 	on_point_diff: ((target: DiffPointTarget) -> ())?,
-	diff_pointer_overlay: ((ctx: DiffOverlayContext) -> Node?)?
+	diff_pointer_overlay: ((ctx: DiffOverlayContext) -> Node?)?,
+	diff_follow_target: (() -> DiffFollowTarget?)?,
+	on_user_scroll: (() -> ())?,
+	diff_scroll_offset: State<number>?
 ): Node
 	local path = safe_relative_diff_path(d.path, fallback_path) or ""
 	local hunks, has_explicit_hunks = split_diff_hunks(d)
@@ -1273,9 +1286,9 @@ local function diff_view(
 			return nil
 		end
 		local btn_id = if hunk_index == 1 then "tool-diff-point" else `tool-diff-point-{hunk_index}`
-		local rect_y = math.clamp((start_row - 1) / total_rows, 0, 0.95)
-		local rect_h = math.clamp(math.max(1, span_rows) / total_rows, 0.06, math.max(0.06, 1 - rect_y))
-		local norm_y = math.clamp(rect_y + rect_h / 2, 0.04, 0.96)
+		local rect_y = math.clamp((start_row - 1) / total_rows, 0, 0.98)
+		local rect_h = math.clamp(math.max(1, span_rows) / total_rows, 0.02, math.max(0.02, 1 - rect_y))
+		local norm_y = math.clamp(rect_y + rect_h / 2, 0.02, 0.98)
 		local line_label = if target.start_line then `L{target.start_line}` else nil
 		return ui.show(
 			can_point,
@@ -1363,6 +1376,8 @@ local function diff_view(
 	end
 
 	local rows: { Node } = {}
+	local row_by_header: { [string]: number } = {}
+	local row_by_line: { [number]: number } = {}
 	if has_explicit_hunks then
 		local commentable_idx = 0
 		local row_cursor = 1
@@ -1371,6 +1386,9 @@ local function diff_view(
 			local pbtn: Node? = nil
 			local hunk_start = row_cursor
 			local hunk_span = 1 + #hunk.lines
+			if hunk.header and hunk.header ~= "" and row_by_header[hunk.header] == nil then
+				row_by_header[hunk.header] = hunk_start
+			end
 			if #hunk.lines > 0 then
 				commentable_idx += 1
 				btn = comment_button_for(commentable_idx, hunk)
@@ -1398,17 +1416,72 @@ local function diff_view(
 				pbtn,
 				btn,
 			})
-			for _, l in hunk.lines do
+			for line_i, l in hunk.lines do
+				local r_idx = hunk_start + line_i
+				if type(l.new) == "number" and row_by_line[l.new] == nil then
+					row_by_line[l.new] = r_idx
+				end
+				if type(l.old) == "number" and row_by_line[l.old] == nil then
+					row_by_line[l.old] = r_idx
+				end
 				table.insert(rows, diff_line(l))
 			end
 			row_cursor += hunk_span
 		end
 	else
+		local r_idx = 0
 		for _, hunk in hunks do
 			for _, l in hunk.lines do
+				r_idx += 1
+				if type(l.new) == "number" and row_by_line[l.new] == nil then
+					row_by_line[l.new] = r_idx
+				end
+				if type(l.old) == "number" and row_by_line[l.old] == nil then
+					row_by_line[l.old] = r_idx
+				end
 				table.insert(rows, diff_line(l))
 			end
 		end
+	end
+
+	local last_follow_seq = 0
+	local diff_wheeled_at = -math.huge
+	if diff_follow_target and diff_scroll_offset and #rows > 16 and path ~= "" then
+		local scroll_state = diff_scroll_offset
+		ui.effect(function()
+			local target = diff_follow_target()
+			if not target or target.seq == last_follow_seq then
+				return
+			end
+			local id_ok = not target.artifact_id or target.artifact_id == "" or target.artifact_id == tool_id
+			local path_ok = not target.file_path or target.file_path == "" or target.file_path == path
+			if not id_ok or not path_ok then
+				return
+			end
+			local target_row: number? = nil
+			if type(target.line) == "number" and row_by_line[target.line] ~= nil then
+				target_row = row_by_line[target.line]
+			elseif type(target.hunk_header) == "string" and row_by_header[target.hunk_header] ~= nil then
+				target_row = row_by_header[target.hunk_header]
+			end
+			if target_row then
+				local seq_now = target.seq
+				last_follow_seq = seq_now
+				local jumped_at = ui.now()
+				local max_off = math.max(0, total_rows * LINE + 16 - MAX_DIFF_HEIGHT)
+				local wanted = math.clamp((target_row - 1) * LINE - math.floor(MAX_DIFF_HEIGHT / 2), 0, max_off)
+				local function apply_scroll()
+					if last_follow_seq ~= seq_now or diff_wheeled_at >= jumped_at then
+						return
+					end
+					scroll_state:set(wanted)
+				end
+				apply_scroll()
+				ui.after(0, apply_scroll)
+				ui.after(32, apply_scroll)
+				ui.after(96, apply_scroll)
+			end
+		end)
 	end
 
 	local header_comment_btn = if not has_explicit_hunks and #hunks > 0
@@ -1480,10 +1553,18 @@ local function diff_view(
 			)
 			else nil,
 		ui.column {
-			relative = true,
 			w_full = true,
 			if #rows > 16
 				then ui.scroll {
+					id = if type(tool_id) == "string" and tool_id ~= "" then `tool-diff-scroll-{tool_id}` else nil,
+					offset = diff_scroll_offset,
+					on_wheel = function(): boolean?
+						diff_wheeled_at = ui.now()
+						if on_user_scroll then
+							on_user_scroll()
+						end
+						return nil
+					end,
 					w_full = true,
 					h = ui.raw(MAX_DIFF_HEIGHT, "bounded scrollable diff well"),
 					fade = { 14, 14 },
@@ -1492,16 +1573,33 @@ local function diff_view(
 						w_full = true,
 						fade_x = { 16, 32 },
 						fade_overflow = true,
-						ui.column { w_full = true, py = "$space.2", table.unpack(rows) },
+						ui.column {
+							w_full = true,
+							py = "$space.2",
+							ui.column {
+								relative = true,
+								w_full = true,
+								ui.column { w_full = true, table.unpack(rows) },
+								overlay_node,
+							},
+						},
 					},
 				}
 				else ui.scroll_x {
 					w_full = true,
 					fade_x = { 16, 32 },
 					fade_overflow = true,
-					ui.column { w_full = true, py = "$space.2", table.unpack(rows) },
+					ui.column {
+						w_full = true,
+						py = "$space.2",
+						ui.column {
+							relative = true,
+							w_full = true,
+							ui.column { w_full = true, table.unpack(rows) },
+							overlay_node,
+						},
+					},
 				},
-			overlay_node,
 		},
 		more_line(d.more),
 	}
@@ -1570,8 +1668,11 @@ M.ToolDetail = ui.component(function(props: {
 	can_comment_diff: (() -> boolean)?,
 	on_point_diff: ((target: DiffPointTarget) -> ())?,
 	diff_pointer_overlay: ((ctx: DiffOverlayContext) -> Node?)?,
+	diff_follow_target: (() -> DiffFollowTarget?)?,
+	on_user_scroll: (() -> ())?,
 }): Node
 	local embedded = props.embedded == true
+	local diff_scroll_offset = ui.use_state(0)
 	local function now(): Tool
 		return props.tool()
 	end
@@ -1741,7 +1842,10 @@ M.ToolDetail = ui.component(function(props: {
 				tnow.target,
 				tnow.id,
 				props.on_point_diff,
-				props.diff_pointer_overlay
+				props.diff_pointer_overlay,
+				props.diff_follow_target,
+				props.on_user_scroll,
+				diff_scroll_offset
 			)
 			if key == "diff" then
 				return ui.column {

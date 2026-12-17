@@ -611,7 +611,9 @@ mp.set_presence = function(
 		pointer: (multiplayer.PresencePointer | boolean)?,
 	}?
 ): any
-	log(`multiplayer.set_presence:{chat_id}:{state}`)
+	if opts == nil or (opts.viewport == nil and opts.pointer == nil) then
+		log(`multiplayer.set_presence:{chat_id}:{state}`)
+	end
 	presence_sent:push({
 		chat_id = chat_id,
 		state = state,

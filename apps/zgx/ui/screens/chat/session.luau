@@ -108,16 +108,9 @@ local function Session(id: Id?): Node
 	CatchUp.bind_tracker(which, store.messages, function(): any
 		return store.session:get()
 	end)
-	-- Publish stable visible message ID on presence when scrolling a shared thread (suppressed while following).
-	ui.effect(function()
-		local cid = which()
-		local anc = shared.anchor:get()
-		if cid and cid ~= "" and anc and type(anc.id) == "string" and anc.id ~= "" then
-			Follow.publish_viewport(cid, {
-				kind = "message",
-				message_id = anc.id,
-			})
-		end
+	-- Publish room-isolated durable visible message ID (including live end and Jump to latest).
+	Follow.bind_leader_viewport(which, store.messages, shared.anchor, function(): any
+		return store.session:get()
 	end)
 	ui.on_cleanup(function()
 		ui.after(0, function()
@@ -432,6 +425,14 @@ local function Session(id: Id?): Node
 								end,
 								overlay_id = `live-pointer-overlay-diff-{tid}`,
 							}
+						end,
+						diff_follow_target = function(): T.DiffFollowTarget?
+							local cid = which()
+							local target = Follow.diff_follow_target:get()
+							if target and cid and target.chat_id == cid then
+								return target
+							end
+							return nil
 						end,
 						on_user_scroll = function()
 							Follow.on_local_scroll(which())

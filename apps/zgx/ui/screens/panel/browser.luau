@@ -76,6 +76,38 @@ local function current_org_get(): string?
 	return if type(a) == "table" then a.organization_id else nil
 end
 
+local function normalize_safe_path(path_part: string): string?
+	if path_part == "" then
+		return "/"
+	end
+	if string.sub(path_part, 1, 1) ~= "/" then
+		path_part = "/" .. path_part
+	end
+	if #path_part > 256 or string.sub(path_part, 1, 2) == "//" or string.find(path_part, "//", 1, true) ~= nil then
+		return nil
+	end
+	if string.find(path_part, "[%c%s\\?#]") ~= nil or string.find(path_part, "://", 1, true) ~= nil then
+		return nil
+	end
+	local lower = string.lower(path_part)
+	if
+		string.find(lower, "%2e", 1, true) ~= nil
+		or string.find(lower, "%2f", 1, true) ~= nil
+		or string.find(lower, "%5c", 1, true) ~= nil
+		or string.find(lower, "%00", 1, true) ~= nil
+	then
+		return nil
+	end
+	local segs: { string } = {}
+	for seg in string.gmatch(path_part, "[^/]+") do
+		if seg == "." or seg == ".." then
+			return nil
+		end
+		table.insert(segs, seg)
+	end
+	return if #segs == 0 then "/" else "/" .. table.concat(segs, "/")
+end
+
 local function parse_origin_and_path(raw: string?): (string?, string?)
 	if type(raw) ~= "string" or raw == "" then
 		return nil, nil
@@ -103,15 +135,68 @@ local function parse_origin_and_path(raw: string?): (string?, string?)
 		return nil, nil
 	end
 	local path_part = string.match(rest or "", "^([^%?#]*)") or ""
-	if path_part == "" then
-		path_part = "/"
-	elseif string.sub(path_part, 1, 1) ~= "/" then
-		path_part = "/" .. path_part
-	end
-	if string.find(path_part, "[%c%s]") then
+	local norm_path = normalize_safe_path(path_part)
+	if not norm_path then
 		return nil, nil
 	end
-	return `{low_scheme}://{norm_auth}`, path_part
+	return `{low_scheme}://{norm_auth}`, norm_path
+end
+
+-- Normalizes pick rect & viewport from BOTH annotate_script array form ({x,y,w,h}/{w,h})
+-- and keyed form ({x/left,y/top,w/width,h/height}/{w/width,h/height}).
+local function extract_pick_geometry(lp: { [string]: any }?): (number?, number?, { x: number, y: number, w: number, h: number }?)
+	if type(lp) ~= "table" or type(lp.rect) ~= "table" or type(lp.viewport) ~= "table" then
+		return nil, nil, nil
+	end
+	local vp = lp.viewport
+	local rc = lp.rect
+	local vw = if type(vp.w) == "number"
+		then vp.w
+		elseif type(vp.width) == "number" then vp.width
+		elseif type(vp[1]) == "number" then vp[1]
+		else nil
+	local vh = if type(vp.h) == "number"
+		then vp.h
+		elseif type(vp.height) == "number" then vp.height
+		elseif type(vp[2]) == "number" then vp[2]
+		else nil
+	local rx = if type(rc.x) == "number"
+		then rc.x
+		elseif type(rc.left) == "number" then rc.left
+		elseif type(rc[1]) == "number" then rc[1]
+		else nil
+	local ry = if type(rc.y) == "number"
+		then rc.y
+		elseif type(rc.top) == "number" then rc.top
+		elseif type(rc[2]) == "number" then rc[2]
+		else nil
+	local rw = if type(rc.w) == "number"
+		then rc.w
+		elseif type(rc.width) == "number" then rc.width
+		elseif type(rc[3]) == "number" then rc[3]
+		else 0
+	local rh = if type(rc.h) == "number"
+		then rc.h
+		elseif type(rc.height) == "number" then rc.height
+		elseif type(rc[4]) == "number" then rc[4]
+		else 0
+	if type(vw) ~= "number" or vw <= 0 or type(vh) ~= "number" or vh <= 0 or type(rx) ~= "number" or type(ry) ~= "number" then
+		return nil, nil, nil
+	end
+	local norm_x = math.clamp((rx + rw / 2) / vw, 0, 1)
+	local norm_y = math.clamp((ry + rh / 2) / vh, 0, 1)
+	local norm_rect: { x: number, y: number, w: number, h: number }? = nil
+	if rw > 0 and rh > 0 then
+		local nx = math.clamp(rx / vw, 0, 1)
+		local ny = math.clamp(ry / vh, 0, 1)
+		norm_rect = {
+			x = nx,
+			y = ny,
+			w = math.clamp(rw / vw, 0.01, math.max(0.01, 1 - nx)),
+			h = math.clamp(rh / vh, 0.01, math.max(0.01, 1 - ny)),
+		}
+	end
+	return norm_x, norm_y, norm_rect
 end
 
 type MatchedPreview = {
@@ -595,9 +680,18 @@ Page = ui.component(function(props: Props): Node
 		local cid = chat_id:get()
 		local org = current_org_get()
 		local cur_origin, cur_path = parse_origin_and_path(web.url)
+		local matched = active_shared_preview(cid, web.url)
 		local lp = last_picks:peek()[id]
 		if type(lp) == "table" then
-			if lp.chat_id ~= cid or lp.org_id ~= org or lp.origin ~= cur_origin or lp.pathname ~= cur_path then
+			local svc_mismatch = (lp.preview_id ~= nil or lp.revision ~= nil)
+				and (not matched or lp.preview_id ~= matched.preview_id or lp.revision ~= matched.revision)
+			if
+				lp.chat_id ~= cid
+				or lp.org_id ~= org
+				or lp.origin ~= cur_origin
+				or lp.pathname ~= cur_path
+				or svc_mismatch
+			then
 				last_picks:set_key(id, nil)
 			end
 		end
@@ -694,7 +788,9 @@ Page = ui.component(function(props: Props): Node
 		end
 		local chip_id = shared.attach_annotation(pick, { tab = id, marker = marker })
 		last_chips:set_key(id, chip_id)
-		local pick_origin, pick_path = parse_origin_and_path(if type(pick.url) == "string" and pick.url ~= "" then pick.url else web.url)
+		local pick_url = if type(pick.url) == "string" and pick.url ~= "" then pick.url else web.url
+		local pick_origin, pick_path = parse_origin_and_path(pick_url)
+		local matched_on_pick = active_shared_preview(chat_id:peek(), pick_url)
 		if pick_origin and pick_path then
 			last_picks:set_key(id, {
 				pick = pick,
@@ -702,6 +798,8 @@ Page = ui.component(function(props: Props): Node
 				org_id = current_org_peek(),
 				origin = pick_origin,
 				pathname = pick_path,
+				preview_id = if matched_on_pick then matched_on_pick.preview_id else nil,
+				revision = if matched_on_pick then matched_on_pick.revision else nil,
 			})
 		else
 			last_picks:set_key(id, nil)
@@ -1124,6 +1222,8 @@ Page = ui.component(function(props: Props): Node
 						and stored.org_id == current_org_peek()
 						and stored.origin == matched.origin
 						and stored.pathname == matched.pathname
+						and (stored.preview_id == nil or stored.preview_id == matched.preview_id)
+						and (stored.revision == nil or stored.revision == matched.revision)
 					then
 						local candidate = stored.pick
 						local ok_pick = true
@@ -1140,18 +1240,7 @@ Page = ui.component(function(props: Props): Node
 						then lp.text
 						elseif lp and type(lp.label) == "string" and lp.label ~= "" then lp.label
 						else nil
-					local norm_x: number? = nil
-					local norm_y: number? = nil
-					if lp and type(lp.rect) == "table" and type(lp.viewport) == "table" then
-						local vw, vh = lp.viewport.w or lp.viewport.width, lp.viewport.h or lp.viewport.height
-						local rx, ry = lp.rect.x or lp.rect.left, lp.rect.y or lp.rect.top
-						if type(vw) == "number" and vw > 0 and type(vh) == "number" and vh > 0 and type(rx) == "number" and type(ry) == "number" then
-							local rw = if type(lp.rect.w or lp.rect.width) == "number" then (lp.rect.w or lp.rect.width) else 0
-							local rh = if type(lp.rect.h or lp.rect.height) == "number" then (lp.rect.h or lp.rect.height) else 0
-							norm_x = math.clamp((rx + rw / 2) / vw, 0, 1)
-							norm_y = math.clamp((ry + rh / 2) / vh, 0, 1)
-						end
-					end
+					local norm_x, norm_y = extract_pick_geometry(lp)
 					Comments.select_anchor(cid, {
 						kind = "preview",
 						preview_id = matched.preview_id,
@@ -1203,34 +1292,30 @@ Page = ui.component(function(props: Props): Node
 						and stored.org_id == current_org_peek()
 						and stored.origin == matched.origin
 						and stored.pathname == matched.pathname
+						and (stored.preview_id == nil or stored.preview_id == matched.preview_id)
+						and (stored.revision == nil or stored.revision == matched.revision)
 					then
-						lp = stored.pick
+						local candidate = stored.pick
+						local ok_pick = true
+						if type(candidate.url) == "string" and candidate.url ~= "" then
+							local po, pp = parse_origin_and_path(candidate.url)
+							ok_pick = po == matched.origin and pp == matched.pathname
+						end
+						if ok_pick then
+							lp = candidate
+						end
 					end
 					local norm_x, norm_y = 0.5, 0.5
 					local norm_rect: { x: number, y: number, w: number, h: number }? = nil
 					local ptr_label: string? = matched.label
-					if lp and type(lp.rect) == "table" and type(lp.viewport) == "table" then
-						local vw, vh = lp.viewport.w or lp.viewport.width, lp.viewport.h or lp.viewport.height
-						local rx, ry = lp.rect.x or lp.rect.left, lp.rect.y or lp.rect.top
-						if type(vw) == "number" and vw > 0 and type(vh) == "number" and vh > 0 and type(rx) == "number" and type(ry) == "number" then
-							local rw = if type(lp.rect.w or lp.rect.width) == "number" then (lp.rect.w or lp.rect.width) else 0
-							local rh = if type(lp.rect.h or lp.rect.height) == "number" then (lp.rect.h or lp.rect.height) else 0
-							norm_x = math.clamp((rx + rw / 2) / vw, 0, 1)
-							norm_y = math.clamp((ry + rh / 2) / vh, 0, 1)
-							if rw > 0 and rh > 0 then
-								local nx = math.clamp(rx / vw, 0, 1)
-								local ny = math.clamp(ry / vh, 0, 1)
-								norm_rect = {
-									x = nx,
-									y = ny,
-									w = math.clamp(rw / vw, 0.01, math.max(0.01, 1 - nx)),
-									h = math.clamp(rh / vh, 0.01, math.max(0.01, 1 - ny)),
-								}
-							end
-						end
+					local px, py, prect = extract_pick_geometry(lp)
+					if px and py then
+						norm_x, norm_y, norm_rect = px, py, prect
 					end
 					if lp and type(lp.label) == "string" and lp.label ~= "" then
 						ptr_label = lp.label
+					elseif lp and type(lp.text) == "string" and lp.text ~= "" then
+						ptr_label = lp.text
 					end
 					-- Never publish private web.url, query strings, or fragments: only safe preview_id, pathname, revision.
 					Follow.publish_viewport(cid, {

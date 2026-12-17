@@ -58,6 +58,7 @@ export type CommentTarget = {
 export type DiffCommentTarget = Activity.DiffCommentTarget
 export type DiffPointTarget = Activity.DiffPointTarget
 export type DiffOverlayContext = Activity.DiffOverlayContext
+export type DiffFollowTarget = Activity.DiffFollowTarget
 
 export type Props = {
 	messages: State<{ Message }>,
@@ -72,6 +73,7 @@ export type Props = {
 	on_comment_diff: ((target: DiffCommentTarget) -> ())?,
 	on_point_diff: ((target: DiffPointTarget) -> ())?,
 	diff_pointer_overlay: ((ctx: DiffOverlayContext) -> Node?)?,
+	diff_follow_target: (() -> DiffFollowTarget?)?,
 	on_user_scroll: (() -> ())?,
 	can_comment: (() -> boolean)?,
 	on_react: ((message_id: string) -> ())?,
@@ -766,6 +768,8 @@ type View = {
 	on_comment_diff: ((target: DiffCommentTarget) -> ())?,
 	on_point_diff: ((target: DiffPointTarget) -> ())?,
 	diff_pointer_overlay: ((ctx: DiffOverlayContext) -> Node?)?,
+	diff_follow_target: (() -> DiffFollowTarget?)?,
+	on_user_scroll: (() -> ())?,
 	can_comment: (() -> boolean)?,
 	on_react: ((message_id: string) -> ())?,
 	can_react: (() -> boolean)?,
@@ -900,6 +904,16 @@ local function blocks_of(list: () -> { Block }, m: Message, now: () -> Message, 
 					return ov(with_msg)
 				end
 				else nil
+			local df = if view then view.diff_follow_target else nil
+			local diff_follow_cb = if df
+				then function(): DiffFollowTarget?
+					local target = df()
+					if target and (not target.message_id or target.message_id == m.id) then
+						return target
+					end
+					return nil
+				end
+				else nil
 			return Activity {
 				key = `{m.id}:{b.id}`,
 				open_subagent = if view then view.open_subagent else nil,
@@ -908,6 +922,8 @@ local function blocks_of(list: () -> { Block }, m: Message, now: () -> Message, 
 				can_comment_diff = if view then view.can_comment else nil,
 				on_point_diff = point_cb,
 				diff_pointer_overlay = overlay_cb,
+				diff_follow_target = diff_follow_cb,
+				on_user_scroll = if view then view.on_user_scroll else nil,
 				window = if view
 					then { key = `{m.id}:{b.id}`, view = view.view, offset = view.offset, at_end = view.at_end, row = view.row }
 					else nil,
@@ -1413,6 +1429,17 @@ local function reply(
 						return nil
 					end
 					else nil,
+				diff_follow_target = if view and view.diff_follow_target
+					then function(): DiffFollowTarget?
+						local df = view.diff_follow_target
+						local target = if df then df() else nil
+						if target and (not target.message_id or target.message_id == m.id) then
+							return target
+						end
+						return nil
+					end
+					else nil,
+				on_user_scroll = if view then view.on_user_scroll else nil,
 				thought = thought_of(m, now, draft),
 				tools = function()
 					return now().tools or {}
@@ -2706,7 +2733,7 @@ local function Transcript(props: Props): Node
 						strip(m, state, hovered, props.on_comment, props.can_comment, props.on_react, props.can_react),
 						waiting_line(state, props.on_retry, props.turn_state),
 					}
-					else reply(m, state, props.draft, hovered, props.compact, { turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, shown_pictures = props.sent_pictures, open = props.open_link, link_menu = props.link_menu, link_chip = props.link_chip, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, find = find_for, on_comment = props.on_comment, on_comment_diff = props.on_comment_diff, on_point_diff = props.on_point_diff, diff_pointer_overlay = props.diff_pointer_overlay, can_comment = props.can_comment, on_react = props.on_react, can_react = props.can_react, highlighted = is_highlighted }),
+					else reply(m, state, props.draft, hovered, props.compact, { turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, shown_pictures = props.sent_pictures, open = props.open_link, link_menu = props.link_menu, link_chip = props.link_chip, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, find = find_for, on_comment = props.on_comment, on_comment_diff = props.on_comment_diff, on_point_diff = props.on_point_diff, diff_pointer_overlay = props.diff_pointer_overlay, diff_follow_target = props.diff_follow_target, on_user_scroll = props.on_user_scroll, can_comment = props.can_comment, on_react = props.on_react, can_react = props.can_react, highlighted = is_highlighted }),
 				if props.reactions_bar and m.role ~= "switch" and m.role ~= "wake" then props.reactions_bar(m.id, mine) else nil,
 				if props.after_message then props.after_message(m.id) else nil,
 			},

@@ -676,6 +676,7 @@ test("multiplayer-pointers: renders diff pointers on safe relative paths, omits 
 	expect(app:has("#tool-diff-point")).to_be(true)
 	local before = #presence_sent(app)
 	app:click("#tool-diff-point")
+	app:wait("#never-shown", { timeout_ms = 140 })
 	wait(app, 6)
 	local sent = presence_sent(app)
 	local found_ptr: any = nil
@@ -820,5 +821,518 @@ test("multiplayer-follow-split: split lane displays Follow banner, follows teamm
 	app:wheel(`#lane-split-{cid} >> ~"Message m_06"`, { dy = -120 })
 	wait(app, 5)
 	expect(app:has("#follow-active-banner")).to_be(false)
+	expect(app:error()).to_be(nil)
+end)
+
+local function settle_timers(app: any)
+	app:wait("#never-shown", { timeout_ms = 260 })
+	app:frames(10)
+end
+
+local function last_sent_viewport(app: any, chat_id: string): any
+	local sent = presence_sent(app)
+	for i = #sent, 1, -1 do
+		if sent[i].chat_id == chat_id and type(sent[i].viewport) == "table" then
+			return sent[i].viewport
+		end
+	end
+	return nil
+end
+
+local function last_sent_pointer(app: any, chat_id: string): any
+	local sent = presence_sent(app)
+	for i = #sent, 1, -1 do
+		if sent[i].chat_id == chat_id and type(sent[i].pointer) == "table" then
+			return sent[i].pointer
+		end
+	end
+	return nil
+end
+
+test("multiplayer-follow: isolates rooms on chat switch, publishes live-end viewport on open, Jump to latest, new messages, and split leader", function()
+	local app = boot(1200, 620)
+	local cid = "sh_org_cloud_driver"
+	local second = "sh_direct_viewer"
+	local sess = {
+		id = cid,
+		state = "ready",
+		title = "Org auth refactor",
+		project = "atlas",
+		cloud = true,
+		device = "cloud-org-1",
+		role = "driver",
+		shared = true,
+		frozen = false,
+		owner_user_id = "user_grace",
+		host_kind = "org_cloud",
+	}
+	local msgs = long_messages(30)
+	seed_chat(app, cid, sess, msgs)
+	seed_chat(app, second, {
+		id = second,
+		state = "ready",
+		title = "Direct chat",
+		project = "atlas",
+		cloud = true,
+		device = "cloud-org-1",
+		role = "viewer",
+		shared = true,
+		frozen = false,
+		owner_user_id = "user_grace",
+		host_kind = "org_cloud",
+	}, {
+		{ id = "other_1", role = "user", text = "Only message in new chat", created_at = 1760000000000, at = "10:00 AM" },
+	})
+
+	-- Opening at live end publishes m_30 immediately.
+	app:click("#shared-row-sh_org_cloud_driver")
+	wait(app, 10)
+	settle_timers(app)
+	expect_visible_in(app, "#transcript", '#transcript >> ~"Message m_30"')
+	local vp1 = last_sent_viewport(app, cid)
+	expect(vp1 ~= nil and vp1.message_id).to_be("m_30")
+
+	-- New durable message arriving at live end updates leader viewport cleanly.
+	local next_msgs = table.clone(msgs)
+	table.insert(next_msgs, {
+		id = "m_31",
+		role = "assistant",
+		model = "Claude",
+		text = "Message m_31 freshly completed at live end",
+		copy = "Message m_31 freshly completed at live end",
+		created_at = 1760000031000,
+		at = "10:01 AM",
+	})
+	seed_chat(app, cid, sess, next_msgs)
+	settle_timers(app)
+	local vp_new = last_sent_viewport(app, cid)
+	expect(vp_new ~= nil and vp_new.message_id).to_be("m_31")
+
+	-- Scrolling up updates leader viewport to an earlier row; Jump to latest returns leader viewport to m_31.
+	app:wheel("#transcript", { dy = -1600 })
+	settle_timers(app)
+	expect(app:wait('role:button ~"Jump to latest"', { timeout_ms = 1800 })).to_be(true)
+	local vp_up = last_sent_viewport(app, cid)
+	expect(vp_up ~= nil and vp_up.message_id ~= "m_31").to_be(true)
+	local scrolled_id = vp_up.message_id
+
+	app:click('role:button ~"Jump to latest"')
+	settle_timers(app)
+	settle_timers(app)
+	expect_visible_in(app, "#transcript", '#transcript >> ~"Message m_31"')
+	local vp_back = last_sent_viewport(app, cid)
+	expect(vp_back ~= nil and vp_back.message_id).to_be("m_31")
+
+	-- Scroll up again, then switch to sh_direct_viewer -> previous chat's anchor NEVER leaks into sh_direct_viewer!
+	app:wheel("#transcript", { dy = -1600 })
+	settle_timers(app)
+	local vp_before_switch = last_sent_viewport(app, cid)
+	local prev_id = if vp_before_switch then vp_before_switch.message_id else scrolled_id
+	local before_n = #presence_sent(app)
+	app:click("#shared-row-sh_direct_viewer")
+	settle_timers(app)
+	local sent = presence_sent(app)
+	for i = before_n + 1, #sent do
+		if sent[i].chat_id == second and type(sent[i].viewport) == "table" then
+			expect(sent[i].viewport.message_id == prev_id).to_be(false)
+		end
+	end
+	expect(last_sent_viewport(app, second).message_id).to_be("other_1")
+	expect(app:error()).to_be(nil)
+end)
+
+test("multiplayer-follow: split leader publishes its live-end message cleanly without echo", function()
+	local app = boot(1440, 620)
+	local cid = "sh_org_cloud_driver"
+	local second = "sh_direct_viewer"
+	seed_chat(app, cid, {
+		id = cid,
+		state = "ready",
+		title = "Org auth refactor",
+		project = "atlas",
+		cloud = true,
+		device = "cloud-org-1",
+		role = "driver",
+		shared = true,
+		frozen = false,
+		owner_user_id = "user_grace",
+		host_kind = "org_cloud",
+	}, long_messages(30))
+	app:set_state("inset_split_trees", {
+		{ kind = "row", children = { { kind = "leaf", id = cid }, { kind = "leaf", id = second } } },
+	})
+	app:click("#shared-row-sh_org_cloud_driver")
+	wait(app, 12)
+	settle_timers(app)
+	expect(app:has("#lane-split-sh_org_cloud_driver")).to_be(true)
+	expect(last_sent_viewport(app, cid).message_id).to_be("m_30")
+	expect(app:error()).to_be(nil)
+end)
+
+test("multiplayer-pointers: normalizes array picks for pointers and M2 comments, invalidates on restart, and rejects unscoped, non-expiring, or out-of-scope preview routes", function()
+	local app = boot(1280, 820)
+	local cid = "sh_org_cloud_driver"
+	seed_chat(app, cid, {
+		id = cid,
+		state = "ready",
+		title = "Org auth refactor",
+		project = "atlas",
+		cloud = true,
+		device = "cloud-org-1",
+		role = "driver",
+		shared = true,
+		frozen = false,
+		owner_user_id = "user_grace",
+		host_kind = "org_cloud",
+	}, long_messages(12))
+	app:click("#shared-row-sh_org_cloud_driver")
+	wait(app, 8)
+
+	-- Service scoped to /checkout: out-of-scope /admin preview follow NEVER navigates even to base page!
+	app:set_state("previews", {
+		chat = cid,
+		ready = true,
+		services = {
+			{ id = "web-3000", name = "Checkout Preview", url = "https://preview.local/checkout", started = 1760000100 },
+		},
+	})
+	wait(app, 5)
+	set_presence(app, cid, {
+		{
+			user_id = "user_grace",
+			device_id = "dev-laptop",
+			state = "viewing",
+			role = "owner",
+			updated_at = os.time() * 1000,
+			viewport = { kind = "preview", preview_id = "web-3000", preview_path = "/admin", revision = "1760000100", seq = 2 },
+		},
+	})
+	app:click("#presence-follow-trigger")
+	wait(app, 4)
+	app:click("#presence-follow-btn-user_grace-dev-laptop")
+	wait(app, 6)
+	expect(app:has("#panel-browser-point-preview")).to_be(false)
+	expect(app:has("#follow-status-note")).to_be(true)
+	app:click("#follow-stop-btn")
+	wait(app, 4)
+
+	-- Open /checkout on active service and deliver annotate_script array-form rect/viewport.
+	app:set_state("fixture_web_url_cmd", "https://preview.local/checkout?session_token=secret#pay")
+	app:command("fixture.open_browser_url")
+	wait(app, 6)
+	expect(app:has("#panel-browser-point-preview")).to_be(true)
+	app:click('role:checkbox "Annotate"')
+	wait(app, 4)
+	app:set_state("fixture_web_msg", {
+		kind = "zeron.annotation",
+		nonce = app:state("fixture_web_nonce"),
+		event = "pick",
+		pick = {
+			url = "https://preview.local/checkout",
+			element = "button",
+			selector = "button.pay-now",
+			text = "Pay",
+			rect = { 100, 200, 80, 40 },
+			viewport = { 1000, 800 },
+		},
+	})
+	app:command("fixture.web_message")
+	wait(app, 5)
+
+	-- Array pick supplies exact normalized coords for BOTH M4 pointer and M2 preview comment!
+	app:click("#panel-browser-point-preview")
+	settle_timers(app)
+	local p = last_sent_pointer(app, cid)
+	expect(p ~= nil).to_be(true)
+	expect(p.x).to_be(0.14)
+	expect(p.y).to_be(0.275)
+	expect(p.rect ~= nil and p.rect.w).to_be(0.08)
+
+	-- Preview restart on the SAME route invalidates the previous pick!
+	app:set_state("previews", {
+		chat = cid,
+		ready = true,
+		services = {
+			{ id = "web-3000", name = "Checkout Preview", url = "https://preview.local/checkout", started = 1760000200 },
+		},
+	})
+	wait(app, 5)
+	app:click("#panel-browser-point-preview")
+	settle_timers(app)
+	local p_after = last_sent_pointer(app, cid)
+	expect(p_after ~= nil and p_after.revision).to_be("1760000200")
+	expect(p_after.rect).to_be(nil)
+
+	-- Re-pick with array geometry on the restarted service -> M2 preview comment ALSO gets exact 0.14 / 0.275!
+	app:click('role:checkbox "Annotate"')
+	wait(app, 4)
+	app:set_state("fixture_web_msg", {
+		kind = "zeron.annotation",
+		nonce = app:state("fixture_web_nonce"),
+		event = "pick",
+		pick = {
+			url = "https://preview.local/checkout",
+			element = "button",
+			selector = "button.pay-now",
+			text = "Pay",
+			rect = { 100, 200, 80, 40 },
+			viewport = { 1000, 800 },
+		},
+	})
+	app:command("fixture.web_message")
+	wait(app, 5)
+	app:click("#panel-browser-comment-preview")
+	wait(app, 6)
+	local t = app:state("multiplayer_comment_reply_target") :: any
+	expect(t ~= nil and t.anchor ~= nil).to_be(true)
+	expect(t.anchor.selector).to_be("button.pay-now")
+	expect(t.anchor.x).to_be(0.14)
+	expect(t.anchor.y).to_be(0.275)
+
+	-- Return to browser tab for pointer suppression checks.
+	app:set_state("fixture_web_url_cmd", "https://preview.local/checkout")
+	app:command("fixture.open_browser_url")
+	wait(app, 6)
+
+	-- Unscoped pointer (missing subtarget/revision) and non-expiring pointer (missing expires_at) NEVER display!
+	set_presence(app, cid, {
+		{
+			user_id = "user_grace",
+			device_id = "dev-laptop",
+			state = "viewing",
+			role = "owner",
+			updated_at = os.time() * 1000,
+			pointer = { kind = "preview", target_id = "web-3000", x = 0.5, y = 0.45, seq = 2, expires_at = (os.time() + 10) * 1000 },
+		},
+	})
+	expect(app:has("#live-pointer-preview-user_grace_dev-laptop")).to_be(false)
+	set_presence(app, cid, {
+		{
+			user_id = "user_grace",
+			device_id = "dev-laptop",
+			state = "viewing",
+			role = "owner",
+			updated_at = os.time() * 1000,
+			pointer = { kind = "preview", target_id = "web-3000", subtarget = "/checkout", revision = "1760000200", x = 0.5, y = 0.45, seq = 3 },
+		},
+	})
+	expect(app:has("#live-pointer-preview-user_grace_dev-laptop")).to_be(false)
+
+	-- Pointer high-water mark persists across explicit clear so delayed seq=2 cannot resurrect!
+	set_presence(app, cid, {
+		{
+			user_id = "user_grace",
+			device_id = "dev-laptop",
+			state = "viewing",
+			role = "owner",
+			updated_at = os.time() * 1000,
+			pointer = { kind = "preview", target_id = "web-3000", subtarget = "/checkout", revision = "1760000200", x = 0.5, y = 0.45, seq = 9, expires_at = (os.time() + 10) * 1000 },
+		},
+	})
+	expect(app:has("#live-pointer-preview-user_grace_dev-laptop")).to_be(true)
+	set_presence(app, cid, {
+		{
+			user_id = "user_grace",
+			device_id = "dev-laptop",
+			state = "viewing",
+			role = "owner",
+			updated_at = os.time() * 1000,
+		},
+	})
+	expect(app:has("#live-pointer-preview-user_grace_dev-laptop")).to_be(false)
+	set_presence(app, cid, {
+		{
+			user_id = "user_grace",
+			device_id = "dev-laptop",
+			state = "viewing",
+			role = "owner",
+			updated_at = os.time() * 1000,
+			pointer = { kind = "preview", target_id = "web-3000", subtarget = "/checkout", revision = "1760000200", x = 0.2, y = 0.2, seq = 7, expires_at = (os.time() + 10) * 1000 },
+		},
+	})
+	expect(app:has("#live-pointer-preview-user_grace_dev-laptop")).to_be(false)
+	expect(app:error()).to_be(nil)
+end)
+
+test("multiplayer-follow: older delayed viewport cannot override a newer unloaded leader viewport", function()
+	local app = boot(1200, 620)
+	local cid = "sh_org_cloud_driver"
+	seed_chat(app, cid, {
+		id = cid,
+		state = "ready",
+		title = "Org auth refactor",
+		project = "atlas",
+		cloud = true,
+		device = "cloud-org-1",
+		role = "driver",
+		shared = true,
+		frozen = false,
+		owner_user_id = "user_grace",
+		host_kind = "org_cloud",
+	}, long_messages(30))
+	app:click("#shared-row-sh_org_cloud_driver")
+	wait(app, 8)
+
+	set_presence(app, cid, {
+		{
+			user_id = "user_grace",
+			device_id = "dev-laptop",
+			state = "viewing",
+			role = "owner",
+			updated_at = os.time() * 1000,
+			viewport = { kind = "message", message_id = "m_01", seq = 2 },
+		},
+	})
+	app:click("#presence-follow-trigger")
+	wait(app, 4)
+	app:click("#presence-follow-btn-user_grace-dev-laptop")
+	wait(app, 8)
+	expect(app:has("#follow-active-banner")).to_be(true)
+
+	-- Newer seq=6 points to unloaded m_85 -> status note shown.
+	set_presence(app, cid, {
+		{
+			user_id = "user_grace",
+			device_id = "dev-laptop",
+			state = "viewing",
+			role = "owner",
+			updated_at = os.time() * 1000,
+			viewport = { kind = "message", message_id = "m_85", seq = 6 },
+		},
+	})
+	expect(app:has("#follow-status-note")).to_be(true)
+
+	-- Delayed older seq=4 (m_15) must NOT override seq=6 or clear status note!
+	set_presence(app, cid, {
+		{
+			user_id = "user_grace",
+			device_id = "dev-laptop",
+			state = "viewing",
+			role = "owner",
+			updated_at = os.time() * 1000,
+			viewport = { kind = "message", message_id = "m_15", seq = 4 },
+		},
+	})
+	expect(app:has("#follow-status-note")).to_be(true)
+	expect(app:error()).to_be(nil)
+end)
+
+test("multiplayer-pointers: long diff highlight aligns with scrollable hunk across scroll/resize and follower reaches indicated hunk", function()
+	local lines: { any } = { { kind = "hunk", text = "@@ -1,1 +1,50 @@" } }
+	for i = 1, 50 do
+		table.insert(lines, { kind = "+", new = i, text = `added row {i}` })
+	end
+	table.insert(lines, { kind = "hunk", text = "@@ -81,1 +130,1 @@" })
+	table.insert(lines, { kind = "+", new = 130, text = "offscreen target content" })
+	local tool = {
+		id = "tool_long_1",
+		kind = "edit",
+		verb = "Edited",
+		target = "src/auth.rs",
+		added = 51,
+		removed = 0,
+		diff = { kind = "diff", path = "src/auth.rs", added = 51, removed = 0, lines = lines },
+	}
+	local app = boot(1400, 960)
+	local cid = "sh_org_cloud_driver"
+	seed_chat(app, cid, {
+		id = cid,
+		state = "ready",
+		title = "Org auth refactor",
+		project = "atlas",
+		cloud = true,
+		device = "cloud-org-1",
+		role = "driver",
+		shared = true,
+		frozen = false,
+		owner_user_id = "user_grace",
+		host_kind = "org_cloud",
+	}, {
+		{
+			id = "m_04",
+			role = "assistant",
+			model = "Claude",
+			text = "Updates",
+			copy = "Updates",
+			at = "10:01 AM",
+			tools = {
+				tool,
+				{ id = "tool_b", kind = "edit", verb = "Edited", target = "src/other.rs", added = 1, removed = 1 },
+			},
+		},
+	})
+	app:click("#shared-row-sh_org_cloud_driver")
+	wait(app, 8)
+
+	-- Follower starts with diff collapsed -> Follow Grace's diff viewport on hunk 2 (L130) auto-opens & scrolls inner diff to hunk 2!
+	set_presence(app, cid, {
+		{
+			user_id = "user_grace",
+			device_id = "dev-laptop",
+			state = "viewing",
+			role = "owner",
+			updated_at = os.time() * 1000,
+			viewport = {
+				kind = "diff",
+				message_id = "m_04",
+				artifact_id = "tool_long_1",
+				file_path = "src/auth.rs",
+				hunk_header = "@@ -81,1 +130,1 @@",
+				line = 130,
+				revision = "m_04",
+				seq = 2,
+			},
+			pointer = {
+				kind = "diff",
+				target_id = "tool_long_1",
+				subtarget = "src/auth.rs",
+				revision = "m_04",
+				x = 0.5,
+				y = 0.96,
+				rect = { x = 0.02, y = 0.95, w = 0.96, h = 0.05 },
+				label = "L130",
+				seq = 2,
+				expires_at = (os.time() + 10) * 1000,
+			},
+		},
+	})
+	app:click("#presence-follow-trigger")
+	wait(app, 4)
+	app:click("#presence-follow-btn-user_grace-dev-laptop")
+	settle_timers(app)
+	wait(app, 12)
+
+	-- Diff automatically expanded and scrolled inner well so both hunk 2 and aligned highlight rect are visible in #tool-diff-scroll-tool_long_1!
+	expect(app:has("#tool-diff-scroll-tool_long_1")).to_be(true)
+	expect(app:has("#tool-diff-point-2")).to_be(true)
+	expect_visible_in(app, "#tool-diff-scroll-tool_long_1", '~"offscreen target content"')
+	local rect_sel = "#live-pointer-rect-diff-user_grace_dev-laptop"
+	expect_visible_in(app, "#tool-diff-scroll-tool_long_1", rect_sel)
+	local _, ry1, _, rh1 = rect_of(app, rect_sel)
+	local _, ty1, _, th1 = rect_of(app, '~"offscreen target content"')
+	expect(ry1 ~= nil and ty1 ~= nil and rh1 ~= nil and th1 ~= nil).to_be(true)
+	if ry1 and ty1 and rh1 and th1 then
+		expect(math.abs(ty1 - ry1) <= math.max(rh1, th1) + 45).to_be(true)
+	end
+
+	-- Resizing window preserves alignment between target row and highlight rect!
+	app:resize(1120, 840)
+	wait(app, 8)
+	local _, ry2, _, rh2 = rect_of(app, rect_sel)
+	local _, ty2, _, th2 = rect_of(app, '~"offscreen target content"')
+	expect(ry2 ~= nil and ty2 ~= nil and rh2 ~= nil and th2 ~= nil).to_be(true)
+	if ry2 and ty2 and rh2 and th2 then
+		expect(math.abs(ty2 - ry2) <= math.max(rh2, th2) + 45).to_be(true)
+	end
+
+	-- Inner diff wheel immediately breaks away from Follow and keeps highlight locked to hunk content!
+	app:wheel("#tool-diff-scroll-tool_long_1", { dy = -200 })
+	wait(app, 6)
+	expect(app:has("#follow-active-banner")).to_be(false)
+	local _, ry3, _, rh3 = rect_of(app, rect_sel)
+	local _, ty3, _, th3 = rect_of(app, '~"offscreen target content"')
+	if ry3 and ty3 and rh3 and th3 then
+		expect(math.abs(ty3 - ry3) <= math.max(rh3, th3) + 45).to_be(true)
+	end
 	expect(app:error()).to_be(nil)
 end)

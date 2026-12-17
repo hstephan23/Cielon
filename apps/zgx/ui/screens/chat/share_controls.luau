@@ -215,6 +215,9 @@ function M.View(): Node
 		local active = presence_tracker.active
 		if active and (not signed or active.org_id ~= org or active.chat_id ~= id or not s) then
 			presence_tracker.active = nil
+			if Follow and Follow.on_leave_chat then
+				Follow.on_leave_chat(active.chat_id)
+			end
 			if signed and active.org_id == org and multiplayer.peek_share_for(active.chat_id) then
 				pcall(multiplayer.set_presence, active.chat_id, "left")
 			end
@@ -225,6 +228,9 @@ function M.View(): Node
 			local same_target = cur ~= nil and cur.org_id == org and cur.chat_id == id
 			if not same_target or became_ready then
 				presence_tracker.active = { org_id = org, chat_id = id }
+				if became_ready and Follow and Follow.on_presence_ready then
+					Follow.on_presence_ready(id)
+				end
 				pcall(multiplayer.set_presence, id, "viewing")
 			end
 		end
@@ -232,6 +238,9 @@ function M.View(): Node
 
 	ui.on_cleanup(function()
 		local active = presence_tracker.active
+		if active and Follow and Follow.on_leave_chat then
+			Follow.on_leave_chat(active.chat_id)
+		end
 		if active and auth_org_peek() == active.org_id and multiplayer.peek_share_for(active.chat_id) then
 			pcall(multiplayer.set_presence, active.chat_id, "left")
 		end
