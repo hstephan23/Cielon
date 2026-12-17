@@ -6686,6 +6686,22 @@ impl RpcService for EngineRpc {
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&serde_json::json!({ "branch": branch }))
             }
+            methods::WORKTREE_STORAGE => {
+                if !zeron_rpc::caller().is_local() {
+                    return Err(RpcError::Failed(
+                        "Manage storage on the owning device".into(),
+                    ));
+                }
+                let request = parse_params(params)?;
+                let root = self.repos.worktree_settings().effective_directory.into();
+                let result = self
+                    .repos
+                    .storage()
+                    .request(root, request)
+                    .await
+                    .map_err(engine_rpc_error)?;
+                RpcReply::value(&result)
+            }
             methods::GET_WORKTREE_SETTINGS => RpcReply::value(&self.repos.worktree_settings()),
             methods::SET_WORKTREE_SETTINGS => {
                 let settings: zeron_proto::WorktreeSettings = parse_params(params)?;
@@ -7021,6 +7037,12 @@ impl RpcService for EngineRpc {
                     .cwd
                     .map(std::path::PathBuf::from)
                     .ok_or_else(|| RpcError::Failed("Project chat has no checkout".into()))?;
+                let _access = self
+                    .repos
+                    .storage()
+                    .for_path(&cwd, false)
+                    .await
+                    .map_err(engine_rpc_error)?;
                 let checkout = self
                     .repos
                     .workspace_checkout(std::path::Path::new(&space.path), &cwd)

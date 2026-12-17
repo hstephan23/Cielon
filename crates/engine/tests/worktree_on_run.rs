@@ -18,6 +18,7 @@ use zeron_proto::{
 const CHAT: &str = "chat-worktree-run";
 
 struct RecordingHarness {
+    managed: bool,
     cwds: Arc<Mutex<Vec<String>>>,
 }
 
@@ -46,6 +47,13 @@ impl Harness for RecordingHarness {
         request: RunRequest,
         _controls: RunControls,
     ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
+        if self.managed {
+            let dir = PathBuf::from(&request.env["CARGO_BUILD_BUILD_DIR"]);
+            assert!(dir.ends_with("{workspace-path-hash}"));
+            let output = dir.parent().unwrap();
+            assert!(!output.starts_with(&request.cwd));
+            std::fs::write(output.join("intermediate"), "object").unwrap();
+        }
         self.cwds.lock().unwrap().push(request.cwd.clone());
         let events: Vec<Result<AgentEvent, HarnessError>> = vec![
             Ok(AgentEvent::SessionStarted {
@@ -187,7 +195,11 @@ async fn check_worktree_setup_and_reuse(use_project_symlink: bool, test_setup: b
 
     let cwds: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
     let registry = HarnessRegistry::new();
-    registry.register(Arc::new(RecordingHarness { cwds: cwds.clone() }));
+    let managed = cfg!(unix) && !test_setup;
+    registry.register(Arc::new(RecordingHarness {
+        managed,
+        cwds: cwds.clone(),
+    }));
     let core = EngineCore::assemble(
         &tmp_path.join("data"),
         Arc::new(registry),
@@ -215,6 +227,12 @@ async fn check_worktree_setup_and_reuse(use_project_symlink: bool, test_setup: b
         )
         .await
         .expect("choose initial worktree directory");
+    if managed {
+        client.call(zeron_rpc::methods::WORKTREE_STORAGE, serde_json::json!({
+            "action": "configure",
+            "settings":{"enabled":true, "budgetGb":40, "idleHours":48, "hibernate":false, "archiveDays":7}
+        })).await.expect("enable managed storage");
+    }
     if test_setup {
         client
         .call(
@@ -307,6 +325,30 @@ async fn check_worktree_setup_and_reuse(use_project_symlink: bool, test_setup: b
         branch.starts_with("cielon/"),
         "stamped branch is the worktree's own: {branch}"
     );
+
+    if managed {
+        let preview = client
+            .call(
+                zeron_rpc::methods::WORKTREE_STORAGE,
+                serde_json::json!({"action":"preview"}),
+            )
+            .await
+            .unwrap();
+        let task = &preview["rows"][0];
+        assert_eq!(task["path"], first_cwd);
+        assert_eq!(task["branch"], branch);
+        assert!(task["bytes"].as_u64().unwrap() > 0);
+        assert_eq!(task["chats"][0], CHAT);
+        client
+            .call(
+                zeron_rpc::methods::WORKTREE_STORAGE,
+                serde_json::json!({
+                    "action":"pin", "id":task["id"], "pinned":true
+                }),
+            )
+            .await
+            .unwrap();
+    }
 
     let next_root = tmp_path.join("new-worktree-location");
     client
@@ -423,6 +465,87 @@ async fn check_worktree_setup_and_reuse(use_project_symlink: bool, test_setup: b
     assert_eq!(core.repos.current_branch(&repo_dir).await.unwrap(), "main");
     assert_eq!(core.workspace.read_spaces().unwrap().len(), 1);
 
+    if managed {
+        use serde_json::json;
+        use zeron_rpc::methods::WORKTREE_STORAGE;
+        let manage = |params| client.call(WORKTREE_STORAGE, params);
+        let preview = manage(json!({"action":"preview"})).await.unwrap();
+        let task = preview["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["path"] == first_cwd)
+            .unwrap();
+        assert!(task["pinned"].as_bool().unwrap());
+        assert!(task["token"].is_null());
+        let id = task["id"].as_str().unwrap();
+        manage(json!({"action":"pin","id":id,"pinned":false}))
+            .await
+            .unwrap();
+        manage(json!({"action":"configure","settings":{
+            "enabled":true, "budgetGb":40, "idleHours":48, "hibernate":true, "archiveDays":7
+        }}))
+        .await
+        .unwrap();
+        core.workspace.set_chat_archived(CHAT, true).unwrap();
+
+        // Advance only the disposable host's persisted clocks. No test-only
+        // bypass of the engine's archive, status, lease or ancestry checks.
+        let dir = tmp_path.join("data/worktree-storage");
+        let db = rusqlite::Connection::open(dir.join("registry.sqlite")).unwrap();
+        db.execute(
+            "UPDATE tasks SET data=json_set(data,'$.created',1,'$.archived',1) WHERE id=?",
+            [id],
+        )
+        .unwrap();
+        std::fs::File::open(dir.join(format!("{id}.lease")))
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH)
+            .unwrap();
+        for action in ["Clear", "Stage", "Remove"] {
+            if action == "Remove" {
+                db.execute(
+                    "UPDATE tasks SET data=json_set(data,'$.staged',1) WHERE id=?",
+                    [id],
+                )
+                .unwrap();
+            }
+            let preview = manage(json!({"action":"preview"})).await.unwrap();
+            let task = preview["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|t| t["id"] == id)
+                .unwrap();
+            assert_eq!(task["action"], action, "{task}");
+            manage(json!({"action":"apply","token":task["token"]}))
+                .await
+                .unwrap();
+        }
+        assert!(!first.exists());
+        core.workspace.set_chat_archived(CHAT, false).unwrap();
+        let mut follow_up = run_payload("wake-archived", &first_cwd, None);
+        if let SessionCommandPayload::Run { request, .. } = &mut follow_up {
+            request.worktree = None;
+        }
+        core.doc_host.queue_command(CHAT, follow_up).unwrap();
+        wait_for(
+            || complete_assistant_count(&core) == 3,
+            "restored follow-up without a worktree spec",
+        )
+        .await;
+        assert_eq!(cwds.lock().unwrap().last().unwrap(), &first_cwd);
+        assert_eq!(core.repos.current_branch(&first).await.unwrap(), branch);
+        let identity = core.repos.checkout_identity(&first).await.unwrap();
+        assert_eq!(
+            core.workspace.chat(CHAT).unwrap().unwrap().checkout_id,
+            Some(identity.id)
+        );
+        assert_eq!(
+            std::fs::read_to_string(first.join("README.md")).unwrap(),
+            "hello\n"
+        );
+    }
     core.shutdown().await;
 }
 

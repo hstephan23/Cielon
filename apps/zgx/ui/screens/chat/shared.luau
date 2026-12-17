@@ -984,6 +984,13 @@ function M.chosen_of(key: string): { [string]: boolean }
 	return if d and type(d.chosen) == "table" then d.chosen else {}
 end
 
+function M.has_new_draft(): boolean
+	if here:peek() == "" then
+		return M.text:peek() ~= "" or #M.cargo:peek() > 0
+	end
+	return kept:peek()[""] ~= nil
+end
+
 function M.draft_size_of(key: string): number
 	if here:peek() == key then
 		return Draft.size(M.text)

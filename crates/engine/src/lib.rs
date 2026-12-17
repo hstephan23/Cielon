@@ -91,6 +91,7 @@ pub mod workspace_files;
 pub mod workspace_host;
 pub mod workspace_search;
 mod worktree_settings;
+mod worktree_storage;
 
 pub use agent_accounts::{AgentAccounts, AgentAccountsConfig};
 pub use auth::{
@@ -352,6 +353,8 @@ impl EngineCore {
         let repos = Repos::new(data_dir, &device_id);
         sessions.set_scratch_root(repos.scratch_root());
         doc_host.set_repos(repos.clone());
+        doc_host.track_worktrees(repos.storage(), profile.store_root());
+        sessions.set_storage(repos.storage().clone());
         let change_requests = CheckoutChangeRequests::start(repos.clone(), &device_id);
         let workspace_files = WorkspaceFiles::with_cloud_checkout(
             repos.clone(),
@@ -365,6 +368,7 @@ impl EngineCore {
             }),
         );
         let terminals = Terminals::new();
+        terminals.set_storage(repos.storage().clone());
         sessions.track_terminal_activity(terminals.clone(), workspace.clone());
         delegation::Supervisor {
             tasks: sessions.delegations(),
@@ -374,6 +378,7 @@ impl EngineCore {
         }
         .spawn();
         let commands = commands::Commands::default();
+        commands.set_storage(repos.storage().clone());
         commands.follow_chats(workspace.watch_chats());
         let project_actions = ProjectActionsStore::open(profile.store_root())?;
         doc_host.set_project_action_runtime(project_actions.clone(), terminals.clone());

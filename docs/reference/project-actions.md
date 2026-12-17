@@ -52,7 +52,9 @@ The main title-bar segment remembers the last successfully started Action for th
 
 ## Worktree setup
 
-Only creation of a new worktree can start the setup Action. Reusing an existing worktree and using the main checkout do not run setup again.
+New desktop chats use **Local checkout** by default. Chats in the same checkout share files and build outputs. To isolate one chat on a separate branch, choose **Branch → Checkout → Worktree** before sending the first message. An unfinished draft keeps that choice. To make isolation the default on this computer, turn on **Settings → General → Git → Create a worktree for each new chat**. Each worktree can accumulate its own build outputs and dependencies.
+
+With [worktree storage](worktree-storage.md) enabled, an Action can wake a hibernated checkout. Only creation of a new worktree can start the setup Action. Reusing an existing worktree and using the main checkout do not run setup again.
 
 For desktop sends, the worktree directive rides the durable queued `Run` command. The owning engine creates the worktree and starts setup while draining that command, before dispatching the first agent turn. Setup runs with the new worktree as its cwd and always receives both `ZERON_PROJECT_ROOT` and `ZERON_WORKTREE_PATH`.
 

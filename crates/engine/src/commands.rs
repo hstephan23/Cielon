@@ -34,6 +34,7 @@ pub struct Commands {
 }
 
 struct Inner {
+    storage: std::sync::OnceLock<crate::worktree_storage::Storage>,
     shell: String,
     kind: ShellKind,
     running: Semaphore,
@@ -157,9 +158,14 @@ impl Background {
 }
 
 impl Commands {
+    pub(crate) fn set_storage(&self, storage: crate::worktree_storage::Storage) {
+        let _ = self.inner.storage.set(storage);
+    }
+
     pub(crate) fn with_shell(shell: String) -> Self {
         Self {
             inner: Arc::new(Inner {
+                storage: Default::default(),
                 kind: ShellKind::of(&shell),
                 shell,
                 running: Semaphore::new(MAX_RUNNING),
@@ -168,6 +174,16 @@ impl Commands {
                 followers: Mutex::new(HashMap::new()),
             }),
         }
+    }
+
+    fn launch(&self, cwd: &str) -> Result<crate::worktree_storage::Launch, String> {
+        self.inner
+            .storage
+            .get()
+            .map(|s| s.launch(cwd, true))
+            .transpose()
+            .map(Option::unwrap_or_default)
+            .map_err(|e| e.to_string())
     }
 
     pub fn running(&self) -> usize {
@@ -205,7 +221,9 @@ impl Commands {
             })
             .flatten();
         let script = self.inner.kind.script(command, ended_in.is_some());
+        let storage = self.launch(cwd)?;
         let mut child = spawn(
+            &storage,
             &self.inner.shell,
             self.inner.kind,
             cwd,
@@ -266,6 +284,7 @@ impl Commands {
         if command.trim().is_empty() {
             return Err("The command is empty".into());
         }
+        let storage = self.launch(cwd)?;
         let mut commands = lock(&self.inner.background);
         forget_ended(&mut commands);
         if commands.values().filter(|c| c.ended().is_none()).count() >= MAX_BACKGROUND {
@@ -274,7 +293,14 @@ impl Commands {
             ));
         }
         let script = self.inner.kind.script(command, false);
-        let mut child = spawn(&self.inner.shell, self.inner.kind, cwd, &script, None)?;
+        let mut child = spawn(
+            &storage,
+            &self.inner.shell,
+            self.inner.kind,
+            cwd,
+            &script,
+            None,
+        )?;
         let id = format!("cmd-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
         let background = Arc::new(Background {
             id: id.clone(),
@@ -291,6 +317,7 @@ impl Commands {
         let this = background.clone();
         let inner = Arc::downgrade(&self.inner);
         tokio::spawn(async move {
+            let _lease = storage.lease;
             let mut stopped = false;
             let status = loop {
                 tokio::select! {
@@ -583,6 +610,7 @@ impl ShellKind {
 const FOLDER_FILE_ENV: &str = "ZERON_COMMAND_FOLDER_FILE";
 
 fn spawn(
+    storage: &crate::worktree_storage::Launch,
     shell: &str,
     kind: ShellKind,
     cwd: &str,
@@ -594,6 +622,9 @@ fn spawn(
     }
     let mut cmd = Command::new(shell);
     cmd.args(kind.args(script)?);
+    for (key, value) in &storage.env {
+        cmd.env(key, value);
+    }
     for (key, _) in std::env::vars_os() {
         if key.to_string_lossy().starts_with("ZERON_") {
             cmd.env_remove(key);

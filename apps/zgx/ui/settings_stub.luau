@@ -122,6 +122,11 @@ local features = {
 local pending_invitations: { any } = {}
 local engine: { [string]: any } = {
 	GetCommitCredit = { enabled = false, cloud = false },
+	WorktreeStorage = {
+		settings = { enabled = false, hibernate = false, idleHours = 48, archiveDays = 7, budgetGb = 40, compilerCache = false },
+		supported = true,
+		compilerAvailable = false,
+	},
 	GetWorktreeSettings = {
 		settings = { useCustomDirectory = false },
 		defaultDirectory = "~/.zeron/worktrees",
@@ -297,6 +302,28 @@ local answers: { [string]: (arg: any) -> any } = {
 	end,
 	["settings.engine"] = function(arg: any)
 		local m = arg.method
+		if m == "WorktreeStorage" then
+			local p = arg.params
+			local value = table.clone(engine[m])
+			log(`settings.engine:WorktreeStorage:{p.action}`)
+			if p.action == "configure" then
+				local result = change(nil)
+				if result.error then
+					return result
+				end
+				value.settings = p.settings
+				engine[m] = value
+			elseif p.action == "preview" then
+				value.bytes = 2000000000
+				value.shared = 0
+				value.projectedBytes = 0
+				value.rows = {
+					{ id = "t1", path = "/work/repo/task", branch = "cielon/app", phase = "Ready", reason = "Idle cache expired", chats = { "abc" }, checkoutBytes = 40000000, bytes = 2000000000, pinned = false, action = "Clear", token = "plan" },
+					{ path = "/work/repo/older", phase = "Unmanaged", reason = "Existing checkout · report only", checkoutBytes = 30000000 },
+				}
+			end
+			return settled(value)
+		end
 		if string.sub(m, 1, 3) == "Set" then
 			local r = change(nil)
 			if r.error then

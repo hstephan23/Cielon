@@ -2165,6 +2165,86 @@ impl DocHost {
         Box::new(move || weak.upgrade().is_none())
     }
 
+    pub(crate) fn track_worktrees(
+        &self,
+        storage: &crate::worktree_storage::Storage,
+        profile: &std::path::Path,
+    ) {
+        let observer = Arc::downgrade(&self.inner);
+        let updater = observer.clone();
+        storage.attach(
+            profile,
+            Box::new(move |path, probe| {
+                let inner = observer
+                    .upgrade()
+                    .ok_or_else(|| anyhow::anyhow!("Host stopped"))?;
+                let host = DocHost { inner };
+                let workspace = host
+                    .workspace()
+                    .ok_or_else(|| anyhow::anyhow!("Workspace unavailable"))?;
+                let mut state = crate::worktree_storage::Activity {
+                    archived: true,
+                    ..Default::default()
+                };
+                for chat in workspace.read_chats()? {
+                    if chat.device_id != host.device_id() {
+                        continue;
+                    }
+                    let Some(cwd) = chat.cwd.as_deref() else {
+                        continue;
+                    };
+                    let Ok(relative) = std::path::Path::new(cwd).strip_prefix(path) else {
+                        continue;
+                    };
+                    state.archived &= chat.archived;
+                    state.busy |= matches!(
+                        chat.sleep_state(chrono::Utc::now()),
+                        zeron_proto::SleepState::Asleep { .. }
+                    );
+                    if let Some(sessions) = lock(&host.inner.sessions).as_ref() {
+                        state.busy |= sessions.turn_in_flight(&chat.id)
+                            || sessions.holds_background_work(&chat.id);
+                    }
+                    if probe {
+                        let handle = host.open_local(&chat.id)?;
+                        state.busy |= !handle.doc.read_queue()?.is_empty()
+                            || handle.doc.read_commands()?.iter().any(|cmd| {
+                                cmd.status == SessionCommandStatus::Pending
+                                    && !host.inner.store.is_processed(&cmd.id).unwrap_or(false)
+                            });
+                    }
+                    if let Some(title) = chat.title {
+                        state.titles.push(title);
+                    }
+                    state.bindings.insert(chat.id, relative.to_owned());
+                }
+                Ok(state)
+            }),
+            Box::new(move |path, checkout| {
+                let inner = updater
+                    .upgrade()
+                    .ok_or_else(|| anyhow::anyhow!("Host stopped"))?;
+                let host = DocHost { inner };
+                let workspace = host
+                    .workspace()
+                    .ok_or_else(|| anyhow::anyhow!("Workspace unavailable"))?;
+                for chat in workspace.read_chats()? {
+                    if chat.device_id == host.device_id()
+                        && chat
+                            .cwd
+                            .as_deref()
+                            .is_some_and(|cwd| std::path::Path::new(cwd).starts_with(path))
+                        && chat.checkout_id.as_deref() != Some(checkout)
+                    {
+                        workspace.set_chat_checkout(&chat.id, checkout)?;
+                    }
+                }
+                Ok(())
+            }),
+        );
+        storage.start(self.inner.shutdown.clone());
+    }
+
     pub fn set_repos(&self, repos: crate::repos::Repos) {
         let _ = self.inner.repos.set(repos);
     }
@@ -7771,21 +7851,26 @@ impl DocHost {
         chat_id: &str,
         spec: &zeron_proto::WorktreeSpec,
     ) -> Result<(String, Option<zeron_proto::Worktree>), EngineError> {
-        if let Some(ws) = self.workspace()
-            && let Ok(Some(chat)) = ws.chat(chat_id)
-            && let Some(cwd) = chat.cwd
-            && crate::workspace_host::linked_worktree_root(std::path::Path::new(&cwd)).is_some_and(
-                |root| same_file::is_same_file(&root, &spec.repo_path).unwrap_or(false),
-            )
-        {
-            tracing::info!(chat = %chat_id, cwd = %cwd, "worktree spec: reusing the chat's existing worktree");
-            return Ok((cwd, None));
-        }
         let repos = self
             .inner
             .repos
             .get()
             .ok_or_else(|| EngineError::Other("repos engine not wired".into()))?;
+        if let Some(ws) = self.workspace()
+            && let Ok(Some(chat)) = ws.chat(chat_id)
+            && let Some(cwd) = chat.cwd
+        {
+            let _access = repos
+                .storage()
+                .for_path(std::path::Path::new(&cwd), false)
+                .await?;
+            if crate::workspace_host::linked_worktree_root(std::path::Path::new(&cwd)).is_some_and(
+                |root| same_file::is_same_file(&root, &spec.repo_path).unwrap_or(false),
+            ) {
+                tracing::info!(chat = %chat_id, cwd = %cwd, "worktree spec: reusing the chat's existing worktree");
+                return Ok((cwd, None));
+            }
+        }
         let worktree = repos
             .create_worktree(std::path::Path::new(&spec.repo_path), &spec.base)
             .await?;

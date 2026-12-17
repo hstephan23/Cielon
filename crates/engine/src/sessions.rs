@@ -382,6 +382,7 @@ struct Inner {
     legacy_mcp_notice_sent: Mutex<std::collections::HashSet<String>>,
     titles: OnceLock<crate::titles::TitleGenerator>,
     generated_images: OnceLock<(crate::uploads::Uploads, std::path::PathBuf)>,
+    storage: OnceLock<crate::worktree_storage::Storage>,
     scratch_root: OnceLock<std::path::PathBuf>,
     turn_listener: OnceLock<TurnListener>,
     plugins: OnceLock<crate::plugins::Plugins>,
@@ -576,6 +577,7 @@ impl SessionsEngine {
                 legacy_mcp_notice_sent: Mutex::new(std::collections::HashSet::new()),
                 titles: OnceLock::new(),
                 generated_images: OnceLock::new(),
+                storage: OnceLock::new(),
                 scratch_root: OnceLock::new(),
                 turn_listener: OnceLock::new(),
                 plugins: OnceLock::new(),
@@ -790,6 +792,10 @@ impl SessionsEngine {
     pub fn clear_doc_host(&self) {
         lock(&self.inner.doc_host).take();
         lock(&self.inner.mcp_endpoint).take();
+    }
+
+    pub(crate) fn set_storage(&self, storage: crate::worktree_storage::Storage) {
+        let _ = self.inner.storage.set(storage);
     }
 
     pub(crate) fn set_scratch_root(&self, root: std::path::PathBuf) {
@@ -1374,6 +1380,17 @@ impl SessionsEngine {
         request.disable_native_subagents = false;
         request.code_mode = false;
         request.zeron_mcp_only = false;
+        // A restricted harness may only write inside its checkout. Never
+        // widen its sandbox or direct Cargo to an inaccessible directory.
+        let allow_builds =
+            request.auto_approve || request.access == zeron_proto::AccessMode::FullAccess;
+        let storage = match self.inner.storage.get() {
+            Some(s) => {
+                s.for_path(std::path::Path::new(&request.cwd), allow_builds)
+                    .await?
+            }
+            None => Default::default(),
+        };
         let routed = lock(&self.inner.runs).get(chat_id).map(|h| {
             (
                 h.run_id.clone(),
@@ -1767,6 +1784,7 @@ impl SessionsEngine {
             });
 
         tokio::spawn(drive_run(
+            storage,
             self.inner.clone(),
             chat_id.to_string(),
             run_id.clone(),
@@ -5953,6 +5971,7 @@ async fn next_wake(
 }
 
 async fn drive_run(
+    storage: crate::worktree_storage::Launch,
     inner: Arc<Inner>,
     chat_id: String,
     run_id: String,
@@ -6335,6 +6354,10 @@ async fn drive_run(
                     listener(&chat_id, &request.cwd);
                 }
                 let mut wire_request = request;
+                // Device-local build paths must not be synced in chat requests.
+                for (name, value) in storage.env {
+                    wire_request.env.entry(name).or_insert(value);
+                }
                 if !matches!(harness_id, HarnessId::Cursor | HarnessId::Opencode) {
                     wire_request.prompt =
                         zeron_proto::invocation::harness_prompt(&wire_request.prompt, harness_id);
