@@ -17,6 +17,12 @@ local reactions_map = ui.state("multiplayer_stub_reactions", {} :: { [string]: {
 local inbox_store = ui.state("multiplayer_stub_inbox_notifications", {} :: { multiplayer.OrgNotification })
 local inbox_state_val = ui.state("multiplayer_stub_inbox_state", "ready")
 local inbox_error_val = ui.state("multiplayer_stub_inbox_error", nil :: string?)
+local inbox_live_override = ui.state("multiplayer_stub_inbox_live_override", nil :: any)
+local inbox_sync_seq = 0
+local last_inbox_scope = ""
+local last_inbox_by_id: { [string]: multiplayer.OrgNotification } = {}
+local last_inbox_count = 0
+local pending_inbox_last_sync: multiplayer.InboxLastSync? = nil
 local visits_store = ui.state("multiplayer_stub_visits", {} :: { [string]: multiplayer.ChatVisitCursor })
 local visits_state_val = ui.state("multiplayer_stub_visits_state", nil :: string?)
 local record_visit_calls = ui.state("multiplayer_stub_record_visit_calls", {} :: { any })
@@ -197,16 +203,70 @@ local function sync()
 	local i_state = inbox_state_val:peek() or "ready"
 	local v_state = visits_state_val:peek() or i_state
 	local vis_notifs, unread_count = visible_inbox_for(org, uid)
+	local live_override: any = inbox_live_override:peek()
+	if type(live_override) == "table" then
+		if type(live_override.notifications) == "table" then
+			vis_notifs = table.clone(live_override.notifications)
+		end
+		if type(live_override.unread_count) == "number" then
+			unread_count = live_override.unread_count
+		end
+	end
 	if not auth.signed_in:peek() or not org then
 		vis_notifs = {}
 		unread_count = 0
 		i_state = "idle"
 		v_state = "idle"
 	end
+	local scope_key = `{tostring(auth.signed_in:peek())}:{org or ""}:{uid}`
+	local cur_by_id: { [string]: multiplayer.OrgNotification } = {}
+	for _, n in vis_notifs do
+		cur_by_id[n.id] = n
+	end
+	local derived_sync: multiplayer.InboxLastSync? = pending_inbox_last_sync
+	pending_inbox_last_sync = nil
+	if type(live_override) == "table" and live_override.last_sync ~= nil then
+		derived_sync = if live_override.last_sync == false then nil else live_override.last_sync
+	end
+	if scope_key ~= last_inbox_scope then
+		inbox_sync_seq += 1
+		derived_sync = nil
+	else
+		local cleared_ids: { string } = {}
+		local read_ids: { string } = {}
+		local read_at_val: any = nil
+		if derived_sync == nil and not (type(live_override) == "table" and live_override.unread_only_hello == true) then
+			for id, prev_n in last_inbox_by_id do
+				local cur_n = cur_by_id[id]
+				if not cur_n then
+					table.insert(cleared_ids, id)
+				elseif not is_read_notif(prev_n) and is_read_notif(cur_n) then
+					table.insert(read_ids, id)
+					read_at_val = cur_n.read_at
+				end
+			end
+			if #cleared_ids > 0 or #read_ids > 0 then
+				derived_sync = {
+					unread_count = unread_count,
+					cleared_ids = if #cleared_ids > 0 then cleared_ids else nil,
+					read_ids = if #read_ids > 0 then read_ids else nil,
+					read_at = read_at_val,
+				}
+			end
+		end
+		if derived_sync ~= nil or #vis_notifs ~= last_inbox_count or type(live_override) == "table" then
+			inbox_sync_seq += 1
+		end
+	end
+	last_inbox_scope = scope_key
+	last_inbox_by_id = cur_by_id
+	last_inbox_count = #vis_notifs
 	multiplayer.inbox_now:set({
 		org_id = org,
 		notifications = vis_notifs,
 		unread_count = unread_count,
+		sync_seq = inbox_sync_seq,
+		last_sync = derived_sync,
 		state = i_state,
 		error = inbox_error_val:peek(),
 	})
@@ -300,6 +360,7 @@ ui.effect(function()
 	inbox_store:get()
 	inbox_state_val:get()
 	inbox_error_val:get()
+	inbox_live_override:get()
 	visits_store:get()
 	visits_state_val:get()
 	presence_state_val:get()
@@ -454,6 +515,11 @@ mp.unshare = function(chat_id: string): any
 			end
 		end
 		visits_store:set(next_visits)
+		local _, next_unread = visible_inbox_for(auth_org_id(), my_user_id())
+		pending_inbox_last_sync = {
+			unread_count = next_unread,
+			cleared_chat_id = chat_id,
+		}
 		sync()
 		return { ok = true }
 	end)
@@ -720,6 +786,11 @@ mp.mark_notification_read = function(id: string): any
 		end
 		inbox_store:set(next_list)
 		local _, unread_count = visible_inbox_for(org, uid)
+		pending_inbox_last_sync = {
+			unread_count = unread_count,
+			read_ids = { id },
+			read_at = now_ms,
+		}
 		sync()
 		return { ok = true, id = id, read_at = now_ms, unread_count = unread_count }
 	end)
@@ -756,6 +827,14 @@ mp.mark_all_notifications_read = function(opts: {
 		end
 		inbox_store:set(next_list)
 		local _, unread_count = visible_inbox_for(org, uid)
+		pending_inbox_last_sync = {
+			unread_count = unread_count,
+			read_all = chat_id == nil and kind == nil and up_to == nil,
+			read_at = now_ms,
+			chat_id = chat_id,
+			kind = kind,
+			up_to_created_at = up_to,
+		}
 		sync()
 		return { ok = true, marked_count = marked, read_at = now_ms, unread_count = unread_count }
 	end)

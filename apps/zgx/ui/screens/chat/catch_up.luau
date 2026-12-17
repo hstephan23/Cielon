@@ -41,6 +41,9 @@ type ActiveScope = {
 	fully_loaded: boolean,
 	clean: boolean,
 	recorded: boolean,
+	can_advance: boolean,
+	has_streaming: boolean,
+	earliest_streaming_ms: number?,
 	last_message_id: string?,
 	last_comment_seq: number,
 	last_reaction_seq: number,
@@ -99,6 +102,132 @@ local function parse_ms(val: any): number
 	end
 	local secs = multiplayer.parse_timestamp(val)
 	return if secs then secs * 1000 else 0
+end
+
+local function message_time_ms(m: any): number
+	if type(m) ~= "table" then
+		return 0
+	end
+	if type(m.created_at) == "number" and m.created_at > 0 then
+		return parse_ms(m.created_at)
+	end
+	if type(m.started) == "number" and m.started > 0 then
+		return parse_ms(m.started)
+	end
+	if m.timestamp ~= nil then
+		local t = parse_ms(m.timestamp)
+		if t > 0 then
+			return t
+		end
+	end
+	return parse_ms(m.created_at or m.at)
+end
+
+local function is_durable_transcript_row(m: any): boolean
+	if type(m) ~= "table" then
+		return false
+	end
+	if type(m.id) ~= "string" or m.id == "" then
+		return false
+	end
+	if m.role ~= "user" and m.role ~= "assistant" then
+		return false
+	end
+	if m.held == true or m.here == true then
+		return false
+	end
+	if type(m.waiting) == "string" and m.waiting ~= "" then
+		return false
+	end
+	return true
+end
+
+local function is_completed_durable_message(m: any): boolean
+	return is_durable_transcript_row(m) and m.streaming ~= true
+end
+
+local function is_incomplete_session(sess: any): boolean
+	if type(sess) ~= "table" then
+		return true
+	end
+	return sess.partial == true
+		or sess.truncated == true
+		or sess.incomplete == true
+		or sess.has_more_history == true
+end
+
+local function compute_seen_cursor(
+	msgs: { any },
+	baseline: multiplayer.ChatVisitCursor?
+): (string?, boolean, boolean, number?)
+	local base_id = if baseline and type(baseline.last_message_id) == "string" and baseline.last_message_id ~= ""
+		then baseline.last_message_id
+		else nil
+	local base_idx: number? = nil
+	local has_streaming = false
+	local earliest_streaming_ms: number? = nil
+	local last_completed: any = nil
+	local last_completed_idx: number? = nil
+	local any_completed_timestamped = false
+
+	for i, m in msgs do
+		if type(m) == "table" then
+			if base_id and m.id == base_id then
+				base_idx = i
+			end
+			if m.streaming == true then
+				has_streaming = true
+				local ts = message_time_ms(m)
+				if ts > 0 and (earliest_streaming_ms == nil or ts < earliest_streaming_ms) then
+					earliest_streaming_ms = ts
+				end
+			elseif is_completed_durable_message(m) then
+				last_completed = m
+				last_completed_idx = i
+				if message_time_ms(m) > 0 then
+					any_completed_timestamped = true
+				end
+			end
+		end
+	end
+
+	if not baseline or not base_id then
+		local id = if last_completed then last_completed.id else nil
+		return id, true, has_streaming, earliest_streaming_ms
+	end
+
+	if base_idx ~= nil then
+		if last_completed and last_completed_idx ~= nil and last_completed_idx > base_idx then
+			return last_completed.id, true, has_streaming, earliest_streaming_ms
+		end
+		return base_id, true, has_streaming, earliest_streaming_ms
+	end
+
+	-- Baseline message is outside the loaded window: only advance when loaded completed rows
+	-- provide explicit timestamp evidence at or past the previous visit timestamp.
+	if last_completed and any_completed_timestamped then
+		local last_ts = message_time_ms(last_completed)
+		if last_ts > 0 and last_ts >= baseline.last_visited_at then
+			return last_completed.id, true, has_streaming, earliest_streaming_ms
+		end
+	end
+	return base_id, false, has_streaming, earliest_streaming_ms
+end
+
+local function effective_visit_timestamp(scope: ActiveScope): number
+	local now_ms = os.time() * 1000
+	if not scope.has_streaming then
+		return now_ms
+	end
+	local floor_ms = if scope.baseline then scope.baseline.last_visited_at else 0
+	local ceil_ms = if scope.earliest_streaming_ms and scope.earliest_streaming_ms > 0
+		then scope.earliest_streaming_ms - 1
+		else (now_ms - 1)
+	local clamped = math.min(now_ms, ceil_ms)
+	if clamped < floor_ms then
+		return floor_ms
+	end
+	return clamped
 end
 
 local function message_text(m: any): string
@@ -191,10 +320,25 @@ local function maybe_record_departure(prev: ActiveScope?)
 	if multiplayer.peek_share_for(prev.chat_id) == nil then
 		return
 	end
+	local base = prev.baseline
+	local msg_advanced = if base
+		then (prev.last_message_id ~= nil and prev.last_message_id ~= base.last_message_id)
+		else (prev.last_message_id ~= nil)
+	local comments_advanced = prev.last_comment_seq > (if base then base.last_comment_seq else 0)
+	local reactions_advanced = prev.last_reaction_seq > (if base then base.last_reaction_seq else 0)
+	if not prev.can_advance and not comments_advanced and not reactions_advanced then
+		return
+	end
+	if base and prev.has_streaming and not msg_advanced and not comments_advanced and not reactions_advanced then
+		return
+	end
+	if not base and prev.has_streaming and not msg_advanced and not comments_advanced and not reactions_advanced then
+		return
+	end
 	prev.recorded = true
 	multiplayer
 		.record_visit(prev.chat_id, {
-			visited_at = os.time() * 1000,
+			visited_at = effective_visit_timestamp(prev),
 			last_message_id = prev.last_message_id,
 			last_comment_seq = prev.last_comment_seq,
 			last_reaction_seq = prev.last_reaction_seq,
@@ -221,6 +365,7 @@ function M.compute_summary(opts: {
 	-- 1. Identify transcript messages strictly after baseline.
 	local new_messages: { any } = {}
 	local new_msg_ids: { [string]: boolean } = {}
+	local seen_old_msg_ids: { [string]: boolean } = {}
 	local msgs = opts.messages or {}
 	local base_idx: number? = nil
 	if baseline and baseline.last_message_id and baseline.last_message_id ~= "" then
@@ -232,7 +377,7 @@ function M.compute_summary(opts: {
 		end
 	end
 	for i, m in msgs do
-		if m then
+		if m and is_durable_transcript_row(m) then
 			local include = false
 			if first_visit then
 				include = true
@@ -240,7 +385,7 @@ function M.compute_summary(opts: {
 				include = i > base_idx
 			else
 				local base = baseline :: multiplayer.ChatVisitCursor
-				local ts = parse_ms(m.created_at or m.at or m.timestamp)
+				local ts = message_time_ms(m)
 				if not base.last_message_id or base.last_message_id == "" then
 					include = ts == 0 or ts > base.last_visited_at
 				else
@@ -252,6 +397,8 @@ function M.compute_summary(opts: {
 				if type(m.id) == "string" and m.id ~= "" then
 					new_msg_ids[m.id] = true
 				end
+			elseif type(m.id) == "string" and m.id ~= "" then
+				seen_old_msg_ids[m.id] = true
 			end
 		end
 	end
@@ -304,30 +451,49 @@ function M.compute_summary(opts: {
 
 	for _, c in new_comments do
 		local excerpt = Comments.normalize_excerpt(c.body)
+		local wm = c.rev_seq or c.seq or 0
 		if Comments.is_resolved(c) then
-			local actor = multiplayer.resolve_member(c.resolved_by_user_id or c.author_user_id, members, me)
-			table.insert(decisions, {
-				id = `resolved-{c.id}`,
-				section = "decisions",
-				kind = "resolved",
-				headline = locale.s("multiplayer.catch_up.resolved_item", { name = actor.name, text = excerpt }),
-				detail = if c.anchor then Comments.anchor_headline(c.anchor) else nil,
-				comment_id = c.id,
-				message_id = c.reply_to_message_id,
-				result_message_id = nil,
-			})
+			local resolved_ms = parse_ms(c.resolved_at)
+			local resolution_is_new = first_visit
+				or (
+					if resolved_ms > 0
+						then resolved_ms > (baseline :: multiplayer.ChatVisitCursor).last_visited_at
+						else wm > (baseline :: multiplayer.ChatVisitCursor).last_comment_seq
+				)
+			if resolution_is_new then
+				local actor = multiplayer.resolve_member(c.resolved_by_user_id or c.author_user_id, members, me)
+				table.insert(decisions, {
+					id = `resolved-{c.id}`,
+					section = "decisions",
+					kind = "resolved",
+					headline = locale.s("multiplayer.catch_up.resolved_item", { name = actor.name, text = excerpt }),
+					detail = if c.anchor then Comments.anchor_headline(c.anchor) else nil,
+					comment_id = c.id,
+					message_id = c.reply_to_message_id,
+					result_message_id = nil,
+				})
+			end
 		elseif has_timestamp(c.reopened_at) then
-			local actor = multiplayer.resolve_member(c.reopened_by_user_id or c.author_user_id, members, me)
-			table.insert(decisions, {
-				id = `reopened-{c.id}`,
-				section = "decisions",
-				kind = "reopened",
-				headline = locale.s("multiplayer.catch_up.reopened_item", { name = actor.name, text = excerpt }),
-				detail = if c.anchor then Comments.anchor_headline(c.anchor) else nil,
-				comment_id = c.id,
-				message_id = c.reply_to_message_id,
-				result_message_id = nil,
-			})
+			local reopened_ms = parse_ms(c.reopened_at)
+			local reopen_is_new = first_visit
+				or (
+					if reopened_ms > 0
+						then reopened_ms > (baseline :: multiplayer.ChatVisitCursor).last_visited_at
+						else wm > (baseline :: multiplayer.ChatVisitCursor).last_comment_seq
+				)
+			if reopen_is_new then
+				local actor = multiplayer.resolve_member(c.reopened_by_user_id or c.author_user_id, members, me)
+				table.insert(decisions, {
+					id = `reopened-{c.id}`,
+					section = "decisions",
+					kind = "reopened",
+					headline = locale.s("multiplayer.catch_up.reopened_item", { name = actor.name, text = excerpt }),
+					detail = if c.anchor then Comments.anchor_headline(c.anchor) else nil,
+					comment_id = c.id,
+					message_id = c.reply_to_message_id,
+					result_message_id = nil,
+				})
+			end
 		end
 	end
 
@@ -335,18 +501,33 @@ function M.compute_summary(opts: {
 	local covered_results: { [string]: boolean } = {}
 	for _, c in new_comments do
 		if type(c.reviewed_result_message_id) == "string" and c.reviewed_result_message_id ~= "" then
-			covered_results[c.reviewed_result_message_id] = true
-			local excerpt = Comments.normalize_excerpt(c.body)
-			table.insert(work, {
-				id = `review_result-{c.id}`,
-				section = "work",
-				kind = "reviewed_result",
-				headline = locale.s("multiplayer.catch_up.reviewed_result_item", { text = excerpt }),
-				detail = if c.anchor then Comments.anchor_headline(c.anchor) else nil,
-				comment_id = c.id,
-				message_id = c.reviewed_request_message_id or c.reply_to_message_id,
-				result_message_id = c.reviewed_result_message_id,
-			})
+			local res_id = c.reviewed_result_message_id
+			local reviewed_ms = parse_ms(c.reviewed_at)
+			local wm = c.rev_seq or c.seq or 0
+			local result_is_new = first_visit
+				or new_msg_ids[res_id] == true
+				or (
+					not seen_old_msg_ids[res_id]
+					and (
+						if reviewed_ms > 0
+							then reviewed_ms > (baseline :: multiplayer.ChatVisitCursor).last_visited_at
+							else wm > (baseline :: multiplayer.ChatVisitCursor).last_comment_seq
+					)
+				)
+			if result_is_new then
+				covered_results[res_id] = true
+				local excerpt = Comments.normalize_excerpt(c.body)
+				table.insert(work, {
+					id = `review_result-{c.id}`,
+					section = "work",
+					kind = "reviewed_result",
+					headline = locale.s("multiplayer.catch_up.reviewed_result_item", { text = excerpt }),
+					detail = if c.anchor then Comments.anchor_headline(c.anchor) else nil,
+					comment_id = c.id,
+					message_id = c.reviewed_request_message_id or c.reply_to_message_id,
+					result_message_id = res_id,
+				})
+			end
 		end
 	end
 
@@ -517,6 +698,9 @@ function M.bind_tracker(which: () -> string?, messages: any, session_getter: () 
 				fully_loaded = false,
 				clean = true,
 				recorded = false,
+				can_advance = false,
+				has_streaming = false,
+				earliest_streaming_ms = nil,
 				last_message_id = nil,
 				last_comment_seq = 0,
 				last_reaction_seq = 0,
@@ -539,21 +723,24 @@ function M.bind_tracker(which: () -> string?, messages: any, session_getter: () 
 		local transcript_ready = sess ~= nil
 			and sess.id == cur.chat_id
 			and sess.state == "ready"
-			and (sess :: any).partial ~= true
+			and not is_incomplete_session(sess)
 		local comments_ready = comments_feed.chat_id == cur.chat_id and comments_state == "ready"
 		local reactions_ok = reactions_feed.chat_id ~= cur.chat_id
 			or (reactions_state ~= "loading" and reactions_state ~= "disconnected" and reactions_state ~= "failed")
 		local ready_now = visits_ready and cur.baseline_captured and transcript_ready and comments_ready and reactions_ok
 
-		if ready_now then
-			local last_msg_id: string? = nil
-			for i = msg_len, 1, -1 do
-				local m = messages:at(i)
-				if m and type(m.id) == "string" and m.id ~= "" then
-					last_msg_id = m.id
-					break
-				end
+		-- Read message items reactively so streaming -> completed transitions always refresh watermarks.
+		local loaded_msgs: { any } = {}
+		for i = 1, msg_len do
+			local m = messages:at(i)
+			if m then
+				table.insert(loaded_msgs, m)
 			end
+		end
+
+		if ready_now then
+			local last_msg_id, can_advance, has_streaming, earliest_streaming_ms =
+				compute_seen_cursor(loaded_msgs, cur.baseline)
 			local max_c_seq = 0
 			for _, c in comments_feed.comments or {} do
 				local wm = c.rev_seq or c.seq or 0
@@ -571,6 +758,9 @@ function M.bind_tracker(which: () -> string?, messages: any, session_getter: () 
 				end
 			end
 			cur.last_message_id = last_msg_id
+			cur.can_advance = can_advance
+			cur.has_streaming = has_streaming
+			cur.earliest_streaming_ms = earliest_streaming_ms
 			cur.last_comment_seq = math.max(cur.last_comment_seq, max_c_seq)
 			cur.last_reaction_seq = math.max(cur.last_reaction_seq, max_r_seq)
 			cur.fully_loaded = true
@@ -580,7 +770,7 @@ function M.bind_tracker(which: () -> string?, messages: any, session_getter: () 
 			or comments_state == "failed"
 			or visits_state == "disconnected"
 			or visits_state == "failed"
-			or (sess ~= nil and sess.id == cur.chat_id and (sess.state == "offline" or sess.state == "missing" or (sess :: any).partial == true))
+			or (sess ~= nil and sess.id == cur.chat_id and (sess.state == "offline" or sess.state == "missing" or is_incomplete_session(sess)))
 		then
 			cur.clean = false
 		end
@@ -681,7 +871,7 @@ function M.mark_caught_up()
 	error_msg:set(nil)
 	multiplayer
 		.record_visit(cur.chat_id, {
-			visited_at = os.time() * 1000,
+			visited_at = effective_visit_timestamp(cur),
 			last_message_id = cur.last_message_id,
 			last_comment_seq = cur.last_comment_seq,
 			last_reaction_seq = cur.last_reaction_seq,

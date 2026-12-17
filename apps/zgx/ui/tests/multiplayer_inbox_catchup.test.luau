@@ -717,3 +717,489 @@ test("multiplayer-catch-up: failed, loading, disconnected, or partial loads neve
 	expect(app:has("#catch-up-jump-open_note-c2")).to_be(true)
 	expect(app:error()).to_be(nil)
 end)
+
+test("multiplayer-inbox: defers jump read ack until session ready, cancels on failed open or navigation away, and allows explicit mark read", function()
+	local app = boot()
+	local cid = "sh_org_cloud_driver"
+	local pending_item = {
+		id = "live_req_missing",
+		recipient_user_id = "user_ada",
+		actor_user_id = "user_grace",
+		kind = "pending_decision",
+		chat_id = cid,
+		payload = {
+			orgId = "org_1",
+			decisionId = "dec_missing_1",
+			decisionKind = "question",
+			replyToMessageId = "m2",
+			bodyPreview = "Choose a color",
+		},
+		created_at = 1760000111000,
+	}
+
+	-- Case 1: Target chat opens in "missing" state -> must stay unread.
+	seed_chat(app, cid, {
+		id = cid,
+		state = "missing",
+		title = "Org auth refactor",
+		shared = true,
+		role = "driver",
+		owner_user_id = "user_grace",
+		host_kind = "org_cloud",
+	}, {})
+	set_inbox(app, { pending_item })
+	app:click("#shared-inbox-btn")
+	wait(app, 6)
+	expect(app:has("#inbox-item-live_req_missing")).to_be(true)
+	app:click("#inbox-item-live_req_missing")
+	wait_modal_close(app)
+	local stored1: any = app:state("multiplayer_stub_inbox_notifications")
+	expect(stored1[1].read_at).to_be(nil)
+	expect(app:has("#shared-inbox-badge")).to_be(true)
+
+	-- Case 2: Target chat stays "loading" and user navigates away -> cancels deferred ack, stays unread.
+	seed_chat(app, cid, {
+		id = cid,
+		state = "loading",
+		title = "Org auth refactor",
+		shared = true,
+		role = "driver",
+		owner_user_id = "user_grace",
+		host_kind = "org_cloud",
+	}, {})
+	app:click("#shared-inbox-btn")
+	wait(app, 6)
+	app:click("#inbox-item-live_req_missing")
+	wait_modal_close(app)
+	app:click("#shared-row-sh_direct_viewer")
+	wait(app, 6)
+	seed_chat(app, cid, {
+		id = cid,
+		state = "ready",
+		title = "Org auth refactor",
+		shared = true,
+		role = "driver",
+		owner_user_id = "user_grace",
+		host_kind = "org_cloud",
+	}, {
+		{ id = "m1", role = "user", text = "Hello" },
+	})
+	local stored2: any = app:state("multiplayer_stub_inbox_notifications")
+	expect(stored2[1].read_at).to_be(nil)
+	expect(app:has("#shared-inbox-badge")).to_be(true)
+
+	-- Case 3: Explicit Mark read still works directly without requiring target session open.
+	app:click("#shared-inbox-btn")
+	wait(app, 6)
+	expect(app:has("#inbox-mark-read-live_req_missing")).to_be(true)
+	app:click("#inbox-mark-read-live_req_missing")
+	wait(app, 5)
+	local stored3: any = app:state("multiplayer_stub_inbox_notifications")
+	expect(stored3[1].read_at ~= nil).to_be(true)
+	expect(app:has("#shared-inbox-badge")).to_be(false)
+
+	-- Case 4: Delayed loading -> ready under same scope confirms deferred read ack.
+	local ready_item = {
+		id = "live_req_delayed",
+		recipient_user_id = "user_ada",
+		actor_user_id = "user_grace",
+		kind = "mention",
+		chat_id = cid,
+		payload = { orgId = "org_1", bodyPreview = "Ready check" },
+		created_at = 1760000120000,
+	}
+	seed_chat(app, cid, {
+		id = cid,
+		state = "loading",
+		title = "Org auth refactor",
+		shared = true,
+		role = "driver",
+		owner_user_id = "user_grace",
+		host_kind = "org_cloud",
+	}, {})
+	set_inbox(app, { ready_item })
+	app:click("#inbox-item-live_req_delayed")
+	wait_modal_close(app)
+	local stored4a: any = app:state("multiplayer_stub_inbox_notifications")
+	expect(stored4a[1].read_at).to_be(nil)
+	seed_chat(app, cid, {
+		id = cid,
+		state = "ready",
+		title = "Org auth refactor",
+		shared = true,
+		role = "driver",
+		owner_user_id = "user_grace",
+		host_kind = "org_cloud",
+	}, {
+		{ id = "m1", role = "user", text = "Loaded" },
+	})
+	local stored4b: any = app:state("multiplayer_stub_inbox_notifications")
+	expect(stored4b[1].read_at ~= nil).to_be(true)
+	expect(app:error()).to_be(nil)
+end)
+
+test("multiplayer-inbox: reconciles server clears, demotion, older pages, unread-only snapshots, and late HTTP page vs WS/auth races", function()
+	local app = boot()
+	local cid = "sh_org_cloud_driver"
+
+	-- Build 55 items so page 2 exists:
+	-- #1 (newest): live pending_decision
+	-- #2: already-read mention (must survive unread-only hello snapshot!)
+	-- #3..#54: older read mentions
+	-- #55 (page 2): unread mention on page 2 + unread review_request on page 2
+	local list: { any } = {
+		{
+			id = "live_dec",
+			recipient_user_id = "user_ada",
+			actor_user_id = "user_grace",
+			kind = "pending_decision",
+			chat_id = cid,
+			payload = { orgId = "org_1", decisionId = "d_live", decisionKind = "question", bodyPreview = "Pick strategy" },
+			created_at = 1760000500000,
+		},
+		{
+			id = "read_hist_top",
+			recipient_user_id = "user_ada",
+			actor_user_id = "user_grace",
+			kind = "mention",
+			chat_id = cid,
+			payload = { orgId = "org_1", bodyPreview = "Historical read note" },
+			created_at = 1760000499000,
+			read_at = 1760000499500,
+		},
+	}
+	for i = 3, 53 do
+		table.insert(list, {
+			id = string.format("hist_%03d", i),
+			recipient_user_id = "user_ada",
+			actor_user_id = "user_grace",
+			kind = "mention",
+			chat_id = cid,
+			payload = { orgId = "org_1", bodyPreview = `Old note {i}` },
+			created_at = 1760000499000 - i * 1000,
+			read_at = 1760000499500,
+		})
+	end
+	table.insert(list, {
+		id = "p2_review_req",
+		recipient_user_id = "user_ada",
+		actor_user_id = "user_grace",
+		kind = "review_request",
+		chat_id = cid,
+		payload = { orgId = "org_1", bodyPreview = "Page 2 review request" },
+		created_at = 1760000400000,
+	})
+	table.insert(list, {
+		id = "p2_unread_mention",
+		recipient_user_id = "user_ada",
+		actor_user_id = "user_grace",
+		kind = "mention",
+		chat_id = cid,
+		payload = { orgId = "org_1", bodyPreview = "Page 2 remote read target" },
+		created_at = 1760000399000,
+	})
+
+	set_inbox(app, list)
+	app:click("#shared-inbox-btn")
+	wait(app, 6)
+	expect(app:has("#inbox-item-live_dec")).to_be(true)
+	expect(app:has("#inbox-item-read_hist_top")).to_be(true)
+	expect(app:has("#inbox-load-more-btn")).to_be(true)
+
+	-- Load page 2.
+	app:click("#inbox-load-more-btn")
+	wait(app, 6)
+	expect(app:has("#inbox-item-p2_review_req")).to_be(true)
+	expect(app:has("#inbox-item-p2_unread_mention")).to_be(true)
+
+	-- 1. Unread-only WS hello snapshot (containing ONLY unread items, omitting read_hist_top!)
+	--    after server clears live_dec -> live_dec disappears while read_hist_top STAYS intact!
+	app:set_state("multiplayer_stub_inbox_live_override", {
+		unread_only_hello = true,
+		unread_count = 2,
+		notifications = {
+			list[54], -- p2_review_req
+			list[55], -- p2_unread_mention
+		},
+	})
+	wait(app, 6)
+	expect(app:has("#inbox-item-live_dec")).to_be(false)
+	expect(app:has("#inbox-item-read_hist_top")).to_be(true)
+
+	-- 2. Remote read of older page 2 item via WS sync updates page 2 row without losing read history.
+	app:set_state("multiplayer_stub_inbox_live_override", {
+		unread_count = 1,
+		notifications = { list[54] },
+		last_sync = {
+			unread_count = 1,
+			read_ids = { "p2_unread_mention" },
+			read_at = 1760000510000,
+		},
+	})
+	wait(app, 6)
+	expect(app:has("#inbox-item-p2_unread_mention")).to_be(true)
+	expect(app:has("#inbox-mark-read-p2_unread_mention")).to_be(false)
+	expect(app:has("#inbox-item-read_hist_top")).to_be(true)
+
+	-- 3. Demoting Ada from driver to viewer on cid immediately removes page 2 review_request from open Inbox!
+	local shares = table.clone((app:state("multiplayer_stub_shares") :: any) or {})
+	local demoted = table.clone(shares[cid])
+	demoted.role = "viewer"
+	shares[cid] = demoted
+	app:set_state("multiplayer_stub_shares", shares)
+	app:command("multiplayer_stub.sync_inbox")
+	wait(app, 6)
+	expect(app:has("#inbox-item-p2_review_req")).to_be(false)
+	expect(app:has("#inbox-item-read_hist_top")).to_be(true)
+
+	-- Restore driver role and clear live override for HTTP vs WS race check.
+	demoted.role = "driver"
+	shares[cid] = demoted
+	app:set_state("multiplayer_stub_shares", shares)
+	app:set_state("multiplayer_stub_inbox_live_override", nil)
+	app:key("Escape")
+	wait_modal_close(app)
+
+	-- 4. Late HTTP list_notifications page must not resurrect a decision cleared by WS while in flight.
+	local fresh_dec = {
+		id = "race_dec",
+		recipient_user_id = "user_ada",
+		actor_user_id = "user_grace",
+		kind = "pending_decision",
+		chat_id = cid,
+		payload = { orgId = "org_1", decisionId = "d_race", decisionKind = "question", bodyPreview = "Stale HTTP row" },
+		created_at = 1760000600000,
+	}
+	set_inbox(app, { fresh_dec })
+	app:command("multiplayer_stub.hold_next_op")
+	app:click("#shared-inbox-btn")
+	wait(app, 4)
+	-- While HTTP list_notifications is held with fresh_dec, WS clears fresh_dec on server!
+	set_inbox(app, {})
+	-- Now the stale HTTP page finishes -> fresh_dec must NOT resurrect!
+	app:command("multiplayer_stub.finish_held_ops")
+	wait(app, 6)
+	expect(app:has("#inbox-item-race_dec")).to_be(false)
+	expect(app:has("#shared-inbox-badge")).to_be(false)
+
+	-- 5. Auth/org change while HTTP list_notifications is in flight discards the stale org's page.
+	app:key("Escape")
+	wait_modal_close(app)
+	set_inbox(app, { fresh_dec })
+	app:command("multiplayer_stub.hold_next_op")
+	app:click("#shared-inbox-btn")
+	wait(app, 4)
+	set_active_org(app, "org_2")
+	app:command("multiplayer_stub.finish_held_ops")
+	wait(app, 6)
+	expect(app:has("#inbox-item-race_dec")).to_be(false)
+	expect(app:error()).to_be(nil)
+end)
+
+test("multiplayer-catch-up: uses numeric timestamps on missing baseline, guards un-timestamped windows, and excludes prose edits of older resolutions/results", function()
+	local app = boot()
+	local cid = "sh_org_cloud_driver"
+	local sess = {
+		id = cid,
+		state = "ready",
+		title = "Org auth refactor",
+		project = "atlas",
+		cloud = true,
+		device = "cloud-org-1",
+		role = "driver",
+		shared = true,
+		frozen = false,
+		owner_user_id = "user_grace",
+		host_kind = "org_cloud",
+	}
+
+	-- Case 1: Baseline message is unloaded; desktop assistant rows carry numeric started (seconds)
+	-- and desktop user rows carry numeric created_at (ms) alongside localized `at`.
+	seed_chat(app, cid, sess, {
+		{ id = "u_old", role = "user", created_at = 1760000000500, at = "Oct 9, 9:33 AM", text = "Old question?" },
+		{ id = "a_old", role = "assistant", started = 1760000001, at = "Oct 9, 9:33 AM", text = "Old reply" },
+		{ id = "u_new", role = "user", human_only = true, author_name = "Grace Hopper", created_at = 1760000090000, at = "Oct 9, 9:34 AM", text = "@ada check this?" },
+		{ id = "a_new", role = "assistant", started = 1760000100, at = "Oct 9, 9:35 AM", text = "New reply", copy = "New reply", streaming = false },
+	})
+	set_stub_comments(app, cid, {})
+	set_visits(app, {
+		["org_1:user_ada:sh_org_cloud_driver"] = {
+			chat_id = cid,
+			user_id = "user_ada",
+			last_visited_at = 1760000050000,
+			last_message_id = "unloaded_prev",
+			last_comment_seq = 3,
+			last_reaction_seq = 0,
+			updated_at = 1760000050000,
+		},
+	})
+	app:click("#shared-row-sh_org_cloud_driver")
+	wait(app, 6)
+	app:click("#share-catch-up-btn")
+	wait(app, 5)
+	expect(app:has("#catch-up-item-work_msg-a_old")).to_be(false)
+	expect(app:has("#catch-up-item-work_msg-a_new")).to_be(true)
+	expect(app:has("#catch-up-item-human_q-u_new")).to_be(true)
+	app:key("Escape")
+	wait_modal_close(app)
+
+	-- Case 2: Un-timestamped window with missing baseline must NOT advance cursor on departure.
+	app:click("#shared-row-sh_direct_viewer")
+	wait(app, 5)
+	local before_un_ts = #stub_record_visits(app, cid)
+	set_visits(app, {
+		["org_1:user_ada:sh_org_cloud_driver"] = {
+			chat_id = cid,
+			user_id = "user_ada",
+			last_visited_at = 1760000050000,
+			last_message_id = "unloaded_missing",
+			last_comment_seq = 3,
+			last_reaction_seq = 0,
+			updated_at = 1760000050000,
+		},
+	})
+	seed_chat(app, cid, sess, {
+		{ id = "m_loc_only", role = "assistant", at = "Oct 9, 9:35 AM", text = "No numeric timestamp" },
+	})
+	app:click("#shared-row-sh_org_cloud_driver")
+	wait(app, 6)
+	app:click("#shared-row-sh_direct_viewer")
+	wait(app, 6)
+	expect(#stub_record_visits(app, cid)).to_be(before_un_ts)
+
+	-- Case 3: Body prose edit of previously resolved/reviewed note does not re-report old resolution or result.
+	set_visits(app, {
+		["org_1:user_ada:sh_org_cloud_driver"] = {
+			chat_id = cid,
+			user_id = "user_ada",
+			last_visited_at = 1760000050000,
+			last_message_id = "m2",
+			last_comment_seq = 3,
+			last_reaction_seq = 0,
+			updated_at = 1760000050000,
+		},
+	})
+	seed_chat(app, cid, sess, {
+		{ id = "m1", role = "user", created_at = 1760000000000, text = "Prompt" },
+		{ id = "m2", role = "assistant", created_at = 1760000010000, text = "Already seen result" },
+	})
+	set_stub_comments(app, cid, {
+		{
+			id = "old_note",
+			seq = 1,
+			rev_seq = 4,
+			chat_id = cid,
+			body = "Updated spelling only",
+			author_user_id = "user_ada",
+			created_at = 1760000000,
+			edited_at = 1760000105,
+			resolved_at = 1760000020,
+			resolved_by_user_id = "user_grace",
+			reviewed_at = 1760000010,
+			reviewed_result_message_id = "m2",
+			reviewed_request_message_id = "m1",
+		},
+	})
+	app:click("#shared-row-sh_org_cloud_driver")
+	wait(app, 6)
+	app:click("#share-catch-up-btn")
+	wait(app, 5)
+	expect(app:has("#catch-up-item-resolved-old_note")).to_be(false)
+	expect(app:has("#catch-up-item-review_result-old_note")).to_be(false)
+	expect(app:error()).to_be(nil)
+end)
+
+test("multiplayer-catch-up: preserves completed boundary across streaming replies, synthetic rows, leaving, completion while away, and returning", function()
+	local app = boot()
+	local cid = "sh_org_cloud_driver"
+	local sess = {
+		id = cid,
+		state = "ready",
+		title = "Org auth refactor",
+		project = "atlas",
+		cloud = true,
+		device = "cloud-org-1",
+		role = "driver",
+		shared = true,
+		frozen = false,
+		owner_user_id = "user_grace",
+		host_kind = "org_cloud",
+	}
+	local m1 = { id = "m1", role = "user", created_at = 1760000040000, text = "Choose the color" }
+	local sw = { id = "sw_1", role = "switch", text = "" }
+	local optimistic = { id = "pending_u", role = "user", here = true, held = true, text = "Unsent local draft" }
+	local m2_streaming = {
+		id = "m2",
+		role = "assistant",
+		text = "Partial reply...",
+		started = 1760000100,
+		created_at = 1760000100000,
+		streaming = true,
+	}
+
+	set_visits(app, {
+		["org_1:user_ada:sh_org_cloud_driver"] = {
+			chat_id = cid,
+			user_id = "user_ada",
+			last_visited_at = 1760000050000,
+			last_message_id = "m1",
+			last_comment_seq = 1,
+			last_reaction_seq = 0,
+			updated_at = 1760000050000,
+		},
+	})
+	set_stub_comments(app, cid, {
+		{
+			id = "c_live",
+			seq = 2,
+			rev_seq = 2,
+			chat_id = cid,
+			author_user_id = "user_grace",
+			body = "Note added while streaming",
+			created_at = 1760000090,
+		},
+	})
+	seed_chat(app, cid, sess, { m1, sw, optimistic, m2_streaming })
+
+	-- Open while m2 is still streaming, press Mark caught up, then leave.
+	app:click("#shared-row-sh_org_cloud_driver")
+	wait(app, 6)
+	app:click("#share-catch-up-btn")
+	wait(app, 5)
+	app:click("#catch-up-mark-seen-btn")
+	wait(app, 6)
+	app:key("Escape")
+	wait_modal_close(app)
+	app:click("#shared-row-sh_direct_viewer")
+	wait(app, 6)
+
+	-- Neither Mark caught up nor departure may record m2 (streaming), sw_1 (synthetic), or pending_u (transient)!
+	local calls_recorded = stub_record_visits(app, cid)
+	expect(#calls_recorded >= 1).to_be(true)
+	for _, call in calls_recorded do
+		expect(call.last_message_id).to_be("m1")
+		expect(call.visited_at < 1760000100000).to_be(true)
+	end
+
+	-- While Ada is away on sh_direct_viewer, m2 finishes streaming!
+	local m2_done = {
+		id = "m2",
+		role = "assistant",
+		text = "Finished choosing blue!",
+		copy = "Finished choosing blue!",
+		started = 1760000100,
+		created_at = 1760000100000,
+		at = "Oct 9, 9:35 AM",
+		streaming = false,
+	}
+	seed_chat(app, cid, sess, { m1, sw, m2_done })
+
+	-- Returning to the thread MUST surface the newly completed m2 in Catch me up -> Work done!
+	app:click("#shared-row-sh_org_cloud_driver")
+	wait(app, 6)
+	expect(app:has("#share-catch-up-badge")).to_be(true)
+	app:click("#share-catch-up-btn")
+	wait(app, 5)
+	expect(app:has("#catch-up-item-work_msg-m2")).to_be(true)
+	expect(app:error()).to_be(nil)
+end)

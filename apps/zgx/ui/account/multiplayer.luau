@@ -126,10 +126,24 @@ export type OrgNotification = {
 	read_at: any?,
 }
 
+export type InboxLastSync = {
+	unread_count: number?,
+	read_ids: { string }?,
+	read_all: boolean?,
+	read_at: any?,
+	chat_id: string?,
+	kind: string?,
+	up_to_created_at: number?,
+	cleared_ids: { string }?,
+	cleared_chat_id: string?,
+}
+
 export type InboxFeed = {
 	org_id: string?,
 	notifications: { OrgNotification },
 	unread_count: number,
+	sync_seq: number?,
+	last_sync: InboxLastSync?,
 	state: string,
 	error: string?,
 }
