@@ -352,6 +352,20 @@ async fn archive_requires_no_live_chat_or_queue_and_a_clean_merged_branch() {
     assert!(f.tree.is_dir());
 }
 
+#[test]
+fn open_paths_are_detected_with_and_without_lsof_descriptor_fields() {
+    let paths = &[Path::new("/cache/build")];
+    for output in [
+        &b"p1\0\nn/tmp\0\nn/cache/build/object\0\n"[..],
+        &b"p1\0\nfcwd\0n/tmp\0\nf4\0n/cache/build/object\0\n"[..],
+        &b"p1\0\nn/tmp\0\nn/cache/build/line\nbreak\0\n"[..],
+        &b"p1\0\nf4\0\n"[..],
+    ] {
+        assert!(policy::check_open_paths(output, paths).is_err());
+    }
+    assert!(policy::check_open_paths(b"p1\0\nn/cache/build-other/object\0\n", paths).is_ok());
+}
+
 #[tokio::test]
 async fn symlink_replacement_and_open_files_block_clear() {
     let f = Fixture::new();

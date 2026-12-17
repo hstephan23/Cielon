@@ -103,35 +103,47 @@ fn tally(root: &Path, strict: bool) -> Result<u64> {
 pub(super) fn unused(paths: &[&Path]) -> Result<()> {
     #[cfg(unix)]
     {
-        use std::os::unix::ffi::OsStrExt;
         let tool = ["/usr/sbin/lsof", "/usr/bin/lsof", "/bin/lsof"]
             .into_iter()
             .find(|p| Path::new(p).is_file())
             .context("Process activity unavailable")?;
         let uid = unsafe { libc::geteuid() }.to_string();
         let result = std::process::Command::new(tool)
-            .args(["-nP", "-F0n", "-u", &uid])
+            // Newer lsof builds omit the descriptor field unless requested.
+            .args(["-nP", "-F0fn", "-u", &uid])
             .output()?;
         ensure!(
             result.status.success() && result.stderr.is_empty() && !result.stdout.is_empty(),
             "Process activity unknown"
         );
-        for field in result.stdout.split(|&b| b == 0) {
-            if let Some(raw) = field.strip_prefix(b"n") {
-                let file = Path::new(std::ffi::OsStr::from_bytes(raw));
-                ensure!(
-                    !paths.iter().any(|p| file.starts_with(p)),
-                    "Open in another process"
-                );
-            }
-        }
-        Ok(())
+        check_open_paths(&result.stdout, paths)
     }
     #[cfg(not(unix))]
     {
         let _ = paths;
         bail!("External activity unavailable")
     }
+}
+
+#[cfg(unix)]
+pub(super) fn check_open_paths(output: &[u8], paths: &[&Path]) -> Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let mut saw_name = false;
+    for field in output.split(|&b| b == 0) {
+        // Even with NUL field delimiters, lsof ends each file set with LF.
+        // A name may be the first field. Newlines inside names are data.
+        let field = field.strip_prefix(b"\n").unwrap_or(field);
+        if let Some(raw) = field.strip_prefix(b"n") {
+            let file = Path::new(std::ffi::OsStr::from_bytes(raw));
+            saw_name |= file.is_absolute();
+            ensure!(
+                !paths.iter().any(|p| file.starts_with(p)),
+                "Open in another process"
+            );
+        }
+    }
+    ensure!(saw_name, "Process activity unknown");
+    Ok(())
 }
 
 impl Storage {
