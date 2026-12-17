@@ -5,6 +5,7 @@ local locale = require("@ds/locale")
 local multiplayer = require("@account/multiplayer")
 local T = require("@ds/transcript")
 local Comments = require("@app/screens/chat/thread_comments")
+local CatchUp = require("@app/screens/chat/catch_up")
 local Reactions = require("@app/screens/chat/message_reactions")
 local store = require("@app/screens/chat/store")
 local route = require("@app/screens/shell/route")
@@ -102,6 +103,9 @@ local function Session(id: Id?): Node
 		store.open(which())
 	end)
 	Comments.bind_review_results(which, store.messages)
+	CatchUp.bind_tracker(which, store.messages, function(): any
+		return store.session:get()
+	end)
 	ui.on_cleanup(function()
 		ui.after(0, function()
 			if route.current:peek().name ~= "session" then

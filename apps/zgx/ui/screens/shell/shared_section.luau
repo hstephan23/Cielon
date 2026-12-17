@@ -7,6 +7,7 @@ local route = require("@app/screens/shell/route")
 local sidebar_status = require("@app/screens/shell/sidebar_status")
 local chat_store = require("@app/screens/chat/store")
 local settings_store = require("@app/screens/settings/store")
+local boundary = require("@app/screens/shell/boundary")
 local ds = require("@ds")
 local badge = require("@ds/badge")
 local SessionRow = require("@ds/session_row")
@@ -288,13 +289,77 @@ function M.View(): Node
 		}
 	end
 
-	return ui.show(function(): boolean
+	local function has_org(): boolean
+		if not auth.signed_in:get() then
+			return false
+		end
+		local acc: any = auth.account:get()
+		return type(acc) == "table" and type(acc.organization_id) == "string" and acc.organization_id ~= ""
+	end
+
+	local function has_shared_section(): boolean
 		local st = multiplayer.state:get()
 		return #multiplayer.sidebar_shares:get() > 0 or st == "loading" or st == "disconnected" or st == "failed"
+	end
+
+	return ui.show(function(): boolean
+		return has_org() or has_shared_section()
 	end, ui.column {
-		id = "shared-section",
 		w_full = true,
 		gap = "$zeron.space.hair",
+		ui.show(has_org, function(): Node
+			return ui.button {
+				id = "shared-inbox-btn",
+				w_full = true,
+				h = ui.raw(SessionRow.TITLE, "matches sidebar row height"),
+				px = "$space.2",
+				rounded = "$radius.md",
+				cursor = "pointer",
+				bg = "#00000000",
+				border = 0,
+				hover = { bg = "$hover" },
+				active = { bg = "$pressed" },
+				focus = { outline = 0, border = 0 },
+				label = locale.t("multiplayer.inbox.button"),
+				on_click = function()
+					local inbox: any = boundary.load("@app/screens/shell/inbox")
+					if inbox and inbox.open then
+						inbox.open()
+					end
+				end,
+				ui.row {
+					w_full = true,
+					items = "center",
+					gap = "$space.2",
+					ds.Icon { name = "inbox", size = 13, color = "$text.secondary" },
+					ui.text {
+						locale.t("multiplayer.inbox.button"),
+						text_size = "$font.size.xs",
+						weight = "$font.weight.medium",
+						color = "$text.secondary",
+					},
+					ui.div { grow = 1 },
+					ui.show(function(): boolean
+						return multiplayer.unread_count:get() > 0
+					end, ui.div {
+						id = "shared-inbox-badge",
+						ds.Badge {
+							function(): string
+								local n = multiplayer.unread_count:get()
+								return if n > 999 then "999+" else tostring(n)
+							end,
+							tone = "accent",
+							look = "soft",
+							size = "sm",
+						},
+					}),
+				},
+			}
+		end),
+		ui.show(has_shared_section, ui.column {
+			id = "shared-section",
+			w_full = true,
+			gap = "$zeron.space.hair",
 		ui.button {
 			id = "shared-section-toggle",
 			w_full = true,
@@ -422,6 +487,7 @@ function M.View(): Node
 			mb = "$space.1",
 			aria_hidden = true,
 		},
+	}),
 	})
 end
 

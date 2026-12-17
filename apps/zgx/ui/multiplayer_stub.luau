@@ -14,6 +14,12 @@ local share_order = ui.state("multiplayer_stub_order", {} :: { string })
 local presence_map = ui.state("multiplayer_stub_presence", {} :: { [string]: { multiplayer.PresenceMember } })
 local comments_map = ui.state("multiplayer_stub_comments", {} :: { [string]: { multiplayer.ChatComment } })
 local reactions_map = ui.state("multiplayer_stub_reactions", {} :: { [string]: { multiplayer.MessageReaction } })
+local inbox_store = ui.state("multiplayer_stub_inbox_notifications", {} :: { multiplayer.OrgNotification })
+local inbox_state_val = ui.state("multiplayer_stub_inbox_state", "ready")
+local inbox_error_val = ui.state("multiplayer_stub_inbox_error", nil :: string?)
+local visits_store = ui.state("multiplayer_stub_visits", {} :: { [string]: multiplayer.ChatVisitCursor })
+local visits_state_val = ui.state("multiplayer_stub_visits_state", nil :: string?)
+local record_visit_calls = ui.state("multiplayer_stub_record_visit_calls", {} :: { any })
 local forks_log = ui.state("multiplayer_stub_forks", {} :: { any })
 local active_chat = ui.state("multiplayer_stub_active_chat", nil :: string?)
 local shares_state_val = ui.state("multiplayer_stub_shares_state", "ready")
@@ -27,6 +33,7 @@ local reactions_error_val = ui.state("multiplayer_stub_reactions_error", nil :: 
 local fixture_chats = ui.shared("fixture.chats", {} :: { [string]: any })
 local next_seq = 100
 local next_reaction_seq = 100
+local next_notif_seq = 1000
 local next_fork = 0
 local fork_fail_next: string? = nil
 local fork_hold = false
@@ -80,8 +87,98 @@ local function my_user_id(): string
 	return "user_ada"
 end
 
+local function is_read_notif(n: multiplayer.OrgNotification): boolean
+	return n.read_at ~= nil and n.read_at ~= "" and n.read_at ~= false
+end
+
+local function notif_org_id(n: multiplayer.OrgNotification): string?
+	local p = n.payload
+	if type(p) == "table" then
+		local v = p.orgId or p.org_id
+		if type(v) == "string" and v ~= "" then
+			return v
+		end
+	end
+	return nil
+end
+
+local function notif_created_ms(n: multiplayer.OrgNotification): number
+	if type(n.created_at) == "number" then
+		return n.created_at
+	end
+	return multiplayer.parse_timestamp(n.created_at) or 0
+end
+
+local function visit_key(org_id: string?, user_id: string, chat_id: string): string
+	return `{org_id or ""}:{user_id}:{chat_id}`
+end
+
+local function can_read_notif(n: multiplayer.OrgNotification, org: string?, uid: string, shares: { [string]: multiplayer.ShareSummary }): boolean
+	if not org or org == "" then
+		return false
+	end
+	if n.recipient_user_id ~= "" and n.recipient_user_id ~= uid then
+		return false
+	end
+	local norg = notif_org_id(n)
+	if norg and norg ~= org then
+		return false
+	end
+	if n.chat_id and n.chat_id ~= "" then
+		local share = shares[n.chat_id]
+		if not share then
+			return false
+		end
+		if share.org_id and share.org_id ~= "" and share.org_id ~= org then
+			return false
+		end
+	end
+	return true
+end
+
+local function visible_inbox_for(org: string?, uid: string): ({ multiplayer.OrgNotification }, number)
+	local shares = shares_map:peek()
+	local visible: { multiplayer.OrgNotification } = {}
+	local unread = 0
+	for _, n in inbox_store:peek() do
+		if can_read_notif(n, org, uid, shares) then
+			table.insert(visible, table.clone(n))
+			if not is_read_notif(n) then
+				unread += 1
+			end
+		end
+	end
+	table.sort(visible, function(a, b)
+		local ta, tb = notif_created_ms(a), notif_created_ms(b)
+		if ta ~= tb then
+			return ta > tb
+		end
+		return a.id > b.id
+	end)
+	return visible, unread
+end
+
+local function visible_visits_for(org: string?, uid: string): { multiplayer.ChatVisitCursor }
+	local shares = shares_map:peek()
+	local out: { multiplayer.ChatVisitCursor } = {}
+	if not org or org == "" then
+		return out
+	end
+	local prefix = `{org}:{uid}:`
+	for k, v in visits_store:peek() do
+		if string.sub(k, 1, #prefix) == prefix then
+			local share = shares[v.chat_id]
+			if share and (not share.org_id or share.org_id == "" or share.org_id == org) then
+				table.insert(out, table.clone(v))
+			end
+		end
+	end
+	return out
+end
+
 local function sync()
 	local org = auth_org_id()
+	local uid = my_user_id()
 	local map = shares_map:peek()
 	local order = share_order:peek()
 	local list: { multiplayer.ShareSummary } = {}
@@ -95,6 +192,29 @@ local function sync()
 		shares = list,
 		state = shares_state_val:peek() or "ready",
 		error = shares_error_val:peek(),
+	})
+
+	local i_state = inbox_state_val:peek() or "ready"
+	local v_state = visits_state_val:peek() or i_state
+	local vis_notifs, unread_count = visible_inbox_for(org, uid)
+	if not auth.signed_in:peek() or not org then
+		vis_notifs = {}
+		unread_count = 0
+		i_state = "idle"
+		v_state = "idle"
+	end
+	multiplayer.inbox_now:set({
+		org_id = org,
+		notifications = vis_notifs,
+		unread_count = unread_count,
+		state = i_state,
+		error = inbox_error_val:peek(),
+	})
+	multiplayer.visits_now:set({
+		org_id = org,
+		visits = if auth.signed_in:peek() and org then visible_visits_for(org, uid) else {},
+		state = v_state,
+		error = inbox_error_val:peek(),
 	})
 
 	local chat_id = active_chat:peek()
@@ -161,11 +281,15 @@ ui.effect(function()
 end)
 
 local last_stub_org: string? = nil
+local last_stub_uid: string? = nil
 ui.effect(function()
 	local acc: any = auth.account:get()
+	local me: any = auth.user:get()
 	local org = if type(acc) == "table" then acc.organization_id else nil
-	if last_stub_org ~= org then
+	local uid = if type(me) == "table" and type(me.id) == "string" then me.id else nil
+	if last_stub_org ~= org or last_stub_uid ~= uid then
 		last_stub_org = org
+		last_stub_uid = uid
 		sync()
 	end
 end)
@@ -173,6 +297,11 @@ end)
 ui.effect(function()
 	shares_state_val:get()
 	shares_error_val:get()
+	inbox_store:get()
+	inbox_state_val:get()
+	inbox_error_val:get()
+	visits_store:get()
+	visits_state_val:get()
 	presence_state_val:get()
 	presence_error_val:get()
 	comments_state_val:get()
@@ -311,6 +440,20 @@ mp.unshare = function(chat_id: string): any
 		end
 		shares_map:set(map)
 		share_order:set(order)
+		local kept_notifs: { multiplayer.OrgNotification } = {}
+		for _, n in inbox_store:peek() do
+			if n.chat_id ~= chat_id then
+				table.insert(kept_notifs, n)
+			end
+		end
+		inbox_store:set(kept_notifs)
+		local next_visits = table.clone(visits_store:peek())
+		for k, v in next_visits do
+			if v.chat_id == chat_id then
+				next_visits[k] = nil
+			end
+		end
+		visits_store:set(next_visits)
 		sync()
 		return { ok = true }
 	end)
@@ -392,7 +535,13 @@ end
 mp.post_comment = function(
 	chat_id: string,
 	body: string,
-	opts: { reply_to_message_id: string?, mentions: { string }?, anchor: multiplayer.CommentAnchor? }?
+	opts: {
+		reply_to_message_id: string?,
+		mentions: { string }?,
+		anchor: multiplayer.CommentAnchor?,
+		request_review: boolean?,
+		reviewers: { string }?,
+	}?
 ): any
 	local mentions = if opts and opts.mentions then opts.mentions else {}
 	log(`multiplayer.post_comment:{chat_id}:{table.concat(mentions, ",")}:{body}`)
@@ -424,9 +573,279 @@ mp.post_comment = function(
 		table.insert(list, comment)
 		all[chat_id] = list
 		comments_map:set(all)
+		if opts and opts.request_review == true then
+			log(`multiplayer.post_comment.request_review:{chat_id}:{comment.id}`)
+		end
 		sync()
 		return { comment = comment }
 	end)
+end
+
+mp.request_comment_review = function(chat_id: string, comment_id: string, reviewers: { string }?): any
+	log(`multiplayer.request_comment_review:{chat_id}:{comment_id}`)
+	local share = shares_map:peek()[chat_id]
+	if not share then
+		return maybe_hold(function() return nil end, "not_found")
+	end
+	if share.frozen then
+		return maybe_hold(function() return nil end, "frozen")
+	end
+	return maybe_hold(function()
+		local me = my_user_id()
+		local org = auth_org_id() or share.org_id or "org_1"
+		local recipients: { string } = {}
+		if reviewers and #reviewers > 0 then
+			for _, r in reviewers do
+				if r ~= me and not table.find(recipients, r) then
+					table.insert(recipients, r)
+				end
+			end
+		else
+			if share.owner_user_id ~= "" and share.owner_user_id ~= me then
+				table.insert(recipients, share.owner_user_id)
+			end
+			for _, m in share.members or {} do
+				if m.user_id ~= me and not table.find(recipients, m.user_id) then
+					table.insert(recipients, m.user_id)
+				end
+			end
+		end
+		local next_inbox = table.clone(inbox_store:peek())
+		local now_ms = os.time() * 1000
+		for _, uid in recipients do
+			next_notif_seq += 1
+			table.insert(next_inbox, {
+				id = `rev_{next_notif_seq}`,
+				recipient_user_id = uid,
+				actor_user_id = me,
+				kind = "review_request",
+				chat_id = chat_id,
+				payload = {
+					orgId = org,
+					commentId = comment_id,
+					bodyPreview = "Review requested",
+				},
+				created_at = now_ms + next_notif_seq,
+				read_at = nil,
+			})
+		end
+		inbox_store:set(next_inbox)
+		sync()
+		return { ok = true, notified = #recipients }
+	end)
+end
+
+mp.list_notifications = function(opts: {
+	limit: number?,
+	before_created_at: number?,
+	before_id: string?,
+	unread_only: boolean?,
+	kind: string?,
+}?): any
+	local limit = math.clamp(if opts and opts.limit then math.floor(opts.limit) else 50, 1, 100)
+	local unread_only = opts ~= nil and opts.unread_only == true
+	local kind = if opts and opts.kind and opts.kind ~= "" then opts.kind else nil
+	local before_ts = if opts then opts.before_created_at else nil
+	local before_id = if opts and opts.before_id and opts.before_id ~= "" then opts.before_id else nil
+	log(`multiplayer.list_notifications:{kind or "all"}:{tostring(unread_only)}:{tostring(before_id or "")}`)
+	if inbox_state_val:peek() == "disconnected" then
+		return settled(nil, "offline")
+	elseif inbox_state_val:peek() == "failed" then
+		return settled(nil, inbox_error_val:peek() or "failed")
+	end
+	local org = auth_org_id()
+	local uid = my_user_id()
+	local all, unread_count = visible_inbox_for(org, uid)
+	local matched: { multiplayer.OrgNotification } = {}
+	for _, n in all do
+		local ok = true
+		if unread_only and is_read_notif(n) then
+			ok = false
+		end
+		if ok and kind and n.kind ~= kind then
+			ok = false
+		end
+		if ok and before_ts ~= nil then
+			local ts = notif_created_ms(n)
+			if before_id then
+				if not (ts < before_ts or (ts == before_ts and n.id < before_id)) then
+					ok = false
+				end
+			elseif not (ts < before_ts) then
+				ok = false
+			end
+		end
+		if ok then
+			table.insert(matched, n)
+		end
+	end
+	local has_more = #matched > limit
+	local page_items: { multiplayer.OrgNotification } = {}
+	for i = 1, math.min(limit, #matched) do
+		table.insert(page_items, matched[i])
+	end
+	local next_cursor: multiplayer.NotificationCursor? = nil
+	if has_more and #page_items > 0 then
+		local last = page_items[#page_items]
+		next_cursor = {
+			before_created_at = notif_created_ms(last),
+			before_id = last.id,
+		}
+	end
+	return maybe_hold(function()
+		return {
+			notifications = page_items,
+			unread_count = unread_count,
+			has_more = has_more,
+			next_cursor = next_cursor,
+		}
+	end)
+end
+
+mp.mark_notification_read = function(id: string): any
+	log(`multiplayer.mark_notification_read:{id}`)
+	return maybe_hold(function()
+		local org = auth_org_id()
+		local uid = my_user_id()
+		local now_ms = os.time() * 1000
+		local next_list = table.clone(inbox_store:peek())
+		for i, n in next_list do
+			if n.id == id and (n.recipient_user_id == "" or n.recipient_user_id == uid) then
+				local copy = table.clone(n)
+				if not is_read_notif(copy) then
+					copy.read_at = now_ms
+				end
+				next_list[i] = copy
+			end
+		end
+		inbox_store:set(next_list)
+		local _, unread_count = visible_inbox_for(org, uid)
+		sync()
+		return { ok = true, id = id, read_at = now_ms, unread_count = unread_count }
+	end)
+end
+
+mp.mark_all_notifications_read = function(opts: {
+	chat_id: string?,
+	kind: string?,
+	up_to_created_at: number?,
+}?): any
+	local chat_id = if opts and opts.chat_id and opts.chat_id ~= "" then opts.chat_id else nil
+	local kind = if opts and opts.kind and opts.kind ~= "" then opts.kind else nil
+	local up_to = if opts then opts.up_to_created_at else nil
+	log(`multiplayer.mark_all_notifications_read:{chat_id or ""}:{kind or ""}`)
+	return maybe_hold(function()
+		local org = auth_org_id()
+		local uid = my_user_id()
+		local shares = shares_map:peek()
+		local now_ms = os.time() * 1000
+		local marked = 0
+		local next_list = table.clone(inbox_store:peek())
+		for i, n in next_list do
+			if can_read_notif(n, org, uid, shares) and not is_read_notif(n) then
+				local match = (chat_id == nil or n.chat_id == chat_id)
+					and (kind == nil or n.kind == kind)
+					and (up_to == nil or notif_created_ms(n) <= up_to)
+				if match then
+					local copy = table.clone(n)
+					copy.read_at = now_ms
+					next_list[i] = copy
+					marked += 1
+				end
+			end
+		end
+		inbox_store:set(next_list)
+		local _, unread_count = visible_inbox_for(org, uid)
+		sync()
+		return { ok = true, marked_count = marked, read_at = now_ms, unread_count = unread_count }
+	end)
+end
+
+mp.list_visits = function(): any
+	log("multiplayer.list_visits")
+	return maybe_hold(function()
+		local org = auth_org_id()
+		local uid = my_user_id()
+		local list = visible_visits_for(org, uid)
+		sync()
+		return { visits = list }
+	end)
+end
+
+mp.record_visit = function(chat_id: string, opts: {
+	visited_at: number?,
+	last_message_id: string?,
+	last_comment_seq: number?,
+	last_reaction_seq: number?,
+}?): any
+	local visited_at = if opts and type(opts.visited_at) == "number" then math.floor(opts.visited_at) else os.time() * 1000
+	local last_message_id = if opts and type(opts.last_message_id) == "string" and opts.last_message_id ~= "" then opts.last_message_id else nil
+	local last_comment_seq = if opts and type(opts.last_comment_seq) == "number" then math.max(0, math.floor(opts.last_comment_seq)) else 0
+	local last_reaction_seq = if opts and type(opts.last_reaction_seq) == "number" then math.max(0, math.floor(opts.last_reaction_seq)) else 0
+	log(`multiplayer.record_visit:{chat_id}:{last_message_id or ""}:{tostring(last_comment_seq)}`)
+	record_visit_calls:push({
+		chat_id = chat_id,
+		user_id = my_user_id(),
+		org_id = auth_org_id(),
+		visited_at = visited_at,
+		last_message_id = last_message_id,
+		last_comment_seq = last_comment_seq,
+		last_reaction_seq = last_reaction_seq,
+	})
+	local share = shares_map:peek()[chat_id]
+	if not share then
+		return maybe_hold(function() return nil end, "forbidden")
+	end
+	return maybe_hold(function()
+		local org = auth_org_id() or share.org_id or "org_1"
+		local uid = my_user_id()
+		local k = visit_key(org, uid, chat_id)
+		local map = table.clone(visits_store:peek())
+		local existing = map[k]
+		local merged: multiplayer.ChatVisitCursor
+		if existing then
+			local regressed = last_comment_seq < existing.last_comment_seq or last_reaction_seq < existing.last_reaction_seq
+			local strictly_newer = visited_at > existing.last_visited_at
+				or (visited_at == existing.last_visited_at
+					and (last_comment_seq > existing.last_comment_seq or last_reaction_seq > existing.last_reaction_seq))
+			local next_msg = existing.last_message_id
+			if last_message_id ~= nil and not regressed and (strictly_newer or existing.last_message_id == nil) then
+				next_msg = last_message_id
+			end
+			merged = {
+				chat_id = chat_id,
+				user_id = uid,
+				last_visited_at = math.max(existing.last_visited_at, visited_at),
+				last_message_id = next_msg,
+				last_comment_seq = math.max(existing.last_comment_seq, last_comment_seq),
+				last_reaction_seq = math.max(existing.last_reaction_seq, last_reaction_seq),
+				updated_at = math.max(existing.updated_at, os.time() * 1000),
+			}
+		else
+			merged = {
+				chat_id = chat_id,
+				user_id = uid,
+				last_visited_at = visited_at,
+				last_message_id = last_message_id,
+				last_comment_seq = last_comment_seq,
+				last_reaction_seq = last_reaction_seq,
+				updated_at = os.time() * 1000,
+			}
+		end
+		map[k] = merged
+		visits_store:set(map)
+		sync()
+		return { visit = table.clone(merged) }
+	end)
+end
+
+mp.retry_inbox = function(): any
+	log("multiplayer.retry_inbox")
+	inbox_error_val:set(nil)
+	inbox_state_val:set("ready")
+	visits_state_val:set("ready")
+	sync()
+	return settled({ ok = true })
 end
 
 mp.resolve_comment = function(chat_id: string, comment_id: string, resolved: boolean): any
@@ -1255,6 +1674,14 @@ ui.command {
 				item.bad({ message = "failed" })
 			end
 		end
+	end,
+}
+
+ui.command {
+	id = "multiplayer_stub.sync_inbox",
+	title = "Force sync of inbox and visits feeds",
+	run = function()
+		sync()
 	end,
 }
 

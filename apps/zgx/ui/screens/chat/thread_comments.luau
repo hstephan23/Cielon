@@ -1159,17 +1159,24 @@ end
 
 function M.card_footer(comment: multiplayer.ChatComment, members: { any }, me: any?, prefix: string): Node?
 	local resolved = M.is_resolved(comment)
+	local reopened = not resolved
+		and comment.reopened_at ~= nil
+		and comment.reopened_at ~= ""
+		and comment.reopened_at ~= false
 	local req_id = if type(comment.reviewed_request_message_id) == "string" and comment.reviewed_request_message_id ~= ""
 		then comment.reviewed_request_message_id
 		else nil
 	local res_id = if type(comment.reviewed_result_message_id) == "string" and comment.reviewed_result_message_id ~= ""
 		then comment.reviewed_result_message_id
 		else nil
-	if not resolved and not req_id and not res_id then
+	if not resolved and not reopened and not req_id and not res_id then
 		return nil
 	end
 	local resolver_name = if resolved and type(comment.resolved_by_user_id) == "string" and comment.resolved_by_user_id ~= ""
 		then multiplayer.resolve_member(comment.resolved_by_user_id, members, me).name
+		else nil
+	local reopener_name = if reopened and type(comment.reopened_by_user_id) == "string" and comment.reopened_by_user_id ~= ""
+		then multiplayer.resolve_member(comment.reopened_by_user_id, members, me).name
 		else nil
 	return ui.row {
 		w_full = true,
@@ -1195,6 +1202,23 @@ function M.card_footer(comment: multiplayer.ChatComment, members: { any }, me: a
 					literal = true,
 					text_size = "$font.size.xs",
 					color = "$zeron.tone.success.ink",
+				},
+			}
+			elseif reopened and reopener_name then ui.row {
+				id = `{prefix}-reopened-{comment.id}`,
+				class = "comment-reopened-badge",
+				px = "$space.2",
+				py = "$space.0_5",
+				gap = "$space.1",
+				items = "center",
+				rounded = "$radius.full",
+				bg = "$zeron.secondary.bg",
+				ds.Icon { name = "refresh", size = 11, color = "$text.secondary" },
+				ui.text {
+					locale.s("multiplayer.notes.reopened_by", { name = reopener_name }),
+					literal = true,
+					text_size = "$font.size.xs",
+					color = "$text.secondary",
 				},
 			}
 			else nil,

@@ -283,6 +283,7 @@ function M.Tab(props: { session: any, key: string?, tab: any?, inline: boolean?,
 	local busy = ui.use_state(false)
 	local error_msg = ui.use_state(nil :: any)
 	local filter_mode = ui.use_state("all" :: "all" | "open" | "resolved")
+	local request_review_on_post = ui.use_state(false)
 	local input_ref = ui.ref()
 	local stream_ref = ui.ref()
 	local stream_offset = ui.use_state(0)
@@ -636,16 +637,23 @@ function M.Tab(props: { session: any, key: string?, tab: any?, inline: boolean?,
 		local me: any = auth.user:peek()
 		local my_id = if me and type(me.id) == "string" then me.id else nil
 		local mentions = collect_mentions(body, still_picked(), settings_store.members:peek(), my_id)
+		local want_review = request_review_on_post:peek() == true
 		busy:set(true)
 		error_msg:set(nil)
 		multiplayer
-			.post_comment(id, body, { mentions = mentions, reply_to_message_id = reply_to_id, anchor = anchor_payload })
+			.post_comment(id, body, {
+				mentions = mentions,
+				reply_to_message_id = reply_to_id,
+				anchor = anchor_payload,
+				request_review = want_review,
+			})
 			:after(function()
 				MentionAccess.sent(req_chat, invitation)
 				if not same_scope(req_chat, req_org) then
 					return
 				end
 				busy:set(false)
+				request_review_on_post:set(false)
 				if picked_target then
 					Comments.clear_target(req_chat)
 				end
@@ -690,7 +698,7 @@ function M.Tab(props: { session: any, key: string?, tab: any?, inline: boolean?,
 				end
 				anchor_key = `{comment.anchor.kind}:{comment.anchor.file_path or comment.anchor.url or comment.anchor.selector or ""}:{tostring(comment.anchor.start_line)}:{tostring(comment.anchor.end_line)}:{comment.anchor.revision or ""}:{live_prev}:{live_code}`
 			end
-			return `{if share then share.role else ""}:{tostring(share and share.frozen)}:{comment.id}:{tostring(comment.rev_seq)}:{tostring(editing_id:get() == comment.id)}:{tostring(comment.edited_at)}:{tostring(comment.resolved_at)}:{tostring(comment.resolved_by_user_id)}:{tostring(comment.reviewed_request_message_id)}:{tostring(comment.reviewed_result_message_id)}:{comment.body}:{anchor_key}`
+			return `{if share then share.role else ""}:{tostring(share and share.frozen)}:{comment.id}:{tostring(comment.rev_seq)}:{tostring(editing_id:get() == comment.id)}:{tostring(comment.edited_at)}:{tostring(comment.resolved_at)}:{tostring(comment.resolved_by_user_id)}:{tostring(comment.reopened_at)}:{tostring(comment.reopened_by_user_id)}:{tostring(comment.reviewed_request_message_id)}:{tostring(comment.reviewed_result_message_id)}:{comment.body}:{anchor_key}`
 		end, function(): Node
 			local members = settings_store.members:get()
 			local me: any = auth.user:get()
@@ -790,6 +798,37 @@ function M.Tab(props: { session: any, key: string?, tab: any?, inline: boolean?,
 									return
 								end
 								busy:set(false)
+							end, function(err: any)
+								if not same_scope(req_chat, req_org) then
+									return
+								end
+								busy:set(false)
+								error_msg:set(note_error_message(err))
+							end)
+					end,
+				})
+			end
+			if not resolved and share and not share.frozen then
+				local req_chat = comment.chat_id
+				local req_org = current_org_id()
+				table.insert(actions, {
+					id = `team-note-request-review-{comment.id}`,
+					icon = "bell",
+					label = locale.t("multiplayer.notes.request_review"),
+					on_click = function()
+						if busy:peek() then
+							return
+						end
+						busy:set(true)
+						error_msg:set(nil)
+						multiplayer
+							.request_comment_review(req_chat, comment.id)
+							:after(function()
+								if not same_scope(req_chat, req_org) then
+									return
+								end
+								busy:set(false)
+								ds.toast.show { title = locale.s("multiplayer.notes.request_review_sent"), tone = "success", min_bottom = 120 }
 							end, function(err: any)
 								if not same_scope(req_chat, req_org) then
 									return
@@ -1257,6 +1296,19 @@ function M.Tab(props: { session: any, key: string?, tab: any?, inline: boolean?,
 					end,
 					locale.t("multiplayer.notes.mention_btn"),
 				},
+				if not inline
+					then ds.Button {
+						id = "team-notes-request-review-toggle",
+						size = "xs",
+						tone = function(): any
+							return if request_review_on_post:get() then "secondary" else "ghost"
+						end,
+						on_click = function()
+							request_review_on_post:toggle()
+						end,
+						locale.t("multiplayer.notes.request_review_toggle"),
+					}
+					else nil,
 				ui.div { grow = 1 },
 				ds.Button {
 					id = if inline then "inline-comment-post-btn" else "team-notes-post-btn",
