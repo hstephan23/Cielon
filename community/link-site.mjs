@@ -30,7 +30,7 @@ export function linkDownload(html, release, sha256) {
           <a class="button primary" href="${url}">${label} <svg class="icon" aria-hidden="true"><use href="#down"/></svg></a>
           <a class="button glass" href="https://github.com/${repo}/tree/main/community"><img alt="" width="19" height="19" src="assets/marks/github.svg">Build from source</a>
         </div>
-        <a class="text-link" href="https://cielon-install.harrison-b86.workers.dev/">TCD team installer <svg class="icon" aria-hidden="true"><use href="#external"/></svg></a>
+        <a class="text-link" href="https://cielon-install.harrison-b86.workers.dev/">Mac team installer <svg class="icon" aria-hidden="true"><use href="#external"/></svg></a>
         <!-- /community-download -->`)
 }
 
