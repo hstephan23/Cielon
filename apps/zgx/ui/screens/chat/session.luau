@@ -6,6 +6,8 @@ local multiplayer = require("@account/multiplayer")
 local T = require("@ds/transcript")
 local Comments = require("@app/screens/chat/thread_comments")
 local CatchUp = require("@app/screens/chat/catch_up")
+local Follow = require("@app/screens/chat/follow")
+local PointerOverlay = require("@app/screens/chat/pointer_overlay")
 local Reactions = require("@app/screens/chat/message_reactions")
 local store = require("@app/screens/chat/store")
 local route = require("@app/screens/shell/route")
@@ -106,6 +108,17 @@ local function Session(id: Id?): Node
 	CatchUp.bind_tracker(which, store.messages, function(): any
 		return store.session:get()
 	end)
+	-- Publish stable visible message ID on presence when scrolling a shared thread (suppressed while following).
+	ui.effect(function()
+		local cid = which()
+		local anc = shared.anchor:get()
+		if cid and cid ~= "" and anc and type(anc.id) == "string" and anc.id ~= "" then
+			Follow.publish_viewport(cid, {
+				kind = "message",
+				message_id = anc.id,
+			})
+		end
+	end)
 	ui.on_cleanup(function()
 		ui.after(0, function()
 			if route.current:peek().name ~= "session" then
@@ -181,6 +194,9 @@ local function Session(id: Id?): Node
 		min_h = 0,
 		on_key = function(e): boolean
 			if e.key == "Escape" and not e.shift and not e.cmd and not e.alt then
+				if Follow.on_escape() then
+					return true
+				end
 				return store.escape()
 			end
 			return false
@@ -224,6 +240,7 @@ local function Session(id: Id?): Node
 				h_full = true,
 				min_h = 0,
 				pb = Dock.page_pad(),
+				Follow.Banner(which),
 				ui.presence(function(): string?
 					local share = multiplayer.share_for(which())
 					if share and share.role == "driver" and not multiplayer.is_read_only(share.chat_id) then
@@ -367,6 +384,58 @@ local function Session(id: Id?): Node
 								revision = target.message_id,
 							}, nil, store.session:peek())
 						end,
+						on_point_diff = function(target: T.DiffPointTarget)
+							local cid = which()
+							if not cid or cid == "" then
+								return
+							end
+							local tid = target.tool_id or target.message_id or ""
+							if tid == "" then
+								return
+							end
+							Follow.publish_viewport(cid, {
+								kind = "diff",
+								message_id = target.message_id,
+								artifact_id = tid,
+								file_path = target.file_path,
+								hunk_header = target.hunk_header,
+								line = target.line,
+								revision = target.message_id,
+							})
+							Follow.publish_pointer(cid, {
+								kind = "diff",
+								target_id = tid,
+								subtarget = target.file_path,
+								revision = target.message_id,
+								x = target.x,
+								y = target.y,
+								rect = target.rect,
+								label = target.label,
+							})
+						end,
+						diff_pointer_overlay = function(ctx: T.DiffOverlayContext): Node?
+							local tid = ctx.tool_id or ctx.message_id
+							if not tid or tid == "" then
+								return nil
+							end
+							return PointerOverlay.View {
+								chat_id = which,
+								kind = "diff",
+								target_id = function(): string?
+									return tid
+								end,
+								revision = function(): string?
+									return ctx.message_id
+								end,
+								subtarget = function(): string?
+									return ctx.file_path
+								end,
+								overlay_id = `live-pointer-overlay-diff-{tid}`,
+							}
+						end,
+						on_user_scroll = function()
+							Follow.on_local_scroll(which())
+						end,
 						can_comment = function(): boolean
 							return Comments.can_comment(which(), store.session:get())
 						end,
@@ -379,9 +448,13 @@ local function Session(id: Id?): Node
 						reactions_bar = Reactions.bar(which, function(): any
 							return store.session:get()
 						end),
-						scroll_to = Comments.bind_jump(which, store.messages, function(): any
-							return store.session:get()
-						end),
+						scroll_to = Follow.bind_scroll(
+							which,
+							store.messages,
+							Comments.bind_jump(which, store.messages, function(): any
+								return store.session:get()
+							end)
+						),
 						comment_rect = function(comment_id: string): { y: number?, height: number? }?
 							return Comments.comment_rect(which(), comment_id)
 						end,

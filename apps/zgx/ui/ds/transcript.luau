@@ -56,6 +56,8 @@ export type CommentTarget = {
 	selection: string?,
 }
 export type DiffCommentTarget = Activity.DiffCommentTarget
+export type DiffPointTarget = Activity.DiffPointTarget
+export type DiffOverlayContext = Activity.DiffOverlayContext
 
 export type Props = {
 	messages: State<{ Message }>,
@@ -68,6 +70,9 @@ export type Props = {
 	on_attach: ((q: Quote.Quote) -> ())?,
 	on_comment: ((target: CommentTarget) -> ())?,
 	on_comment_diff: ((target: DiffCommentTarget) -> ())?,
+	on_point_diff: ((target: DiffPointTarget) -> ())?,
+	diff_pointer_overlay: ((ctx: DiffOverlayContext) -> Node?)?,
+	on_user_scroll: (() -> ())?,
 	can_comment: (() -> boolean)?,
 	on_react: ((message_id: string) -> ())?,
 	can_react: (() -> boolean)?,
@@ -759,6 +764,8 @@ type View = {
 	find: ((key: string) -> any)?,
 	on_comment: ((target: CommentTarget) -> ())?,
 	on_comment_diff: ((target: DiffCommentTarget) -> ())?,
+	on_point_diff: ((target: DiffPointTarget) -> ())?,
+	diff_pointer_overlay: ((ctx: DiffOverlayContext) -> Node?)?,
 	can_comment: (() -> boolean)?,
 	on_react: ((message_id: string) -> ())?,
 	can_react: (() -> boolean)?,
@@ -877,12 +884,30 @@ local function blocks_of(list: () -> { Block }, m: Message, now: () -> Message, 
 					cb(with_msg)
 				end
 				else nil
+			local pcb = if view then view.on_point_diff else nil
+			local point_cb = if pcb
+				then function(target: DiffPointTarget)
+					local with_msg = table.clone(target)
+					with_msg.message_id = m.id
+					pcb(with_msg)
+				end
+				else nil
+			local ov = if view then view.diff_pointer_overlay else nil
+			local overlay_cb = if ov
+				then function(ctx: DiffOverlayContext): Node?
+					local with_msg = table.clone(ctx)
+					with_msg.message_id = m.id
+					return ov(with_msg)
+				end
+				else nil
 			return Activity {
 				key = `{m.id}:{b.id}`,
 				open_subagent = if view then view.open_subagent else nil,
 				pictures = if view then view.shown_pictures else nil,
 				on_comment_diff = diff_cb,
 				can_comment_diff = if view then view.can_comment else nil,
+				on_point_diff = point_cb,
+				diff_pointer_overlay = overlay_cb,
 				window = if view
 					then { key = `{m.id}:{b.id}`, view = view.view, offset = view.offset, at_end = view.at_end, row = view.row }
 					else nil,
@@ -1367,6 +1392,27 @@ local function reply(
 					end
 					else nil,
 				can_comment_diff = if view then view.can_comment else nil,
+				on_point_diff = if view and view.on_point_diff
+					then function(target: DiffPointTarget)
+						local cb = view.on_point_diff
+						if cb then
+							local with_msg = table.clone(target)
+							with_msg.message_id = m.id
+							cb(with_msg)
+						end
+					end
+					else nil,
+				diff_pointer_overlay = if view and view.diff_pointer_overlay
+					then function(ctx: DiffOverlayContext): Node?
+						local ov = view.diff_pointer_overlay
+						if ov then
+							local with_msg = table.clone(ctx)
+							with_msg.message_id = m.id
+							return ov(with_msg)
+						end
+						return nil
+					end
+					else nil,
 				thought = thought_of(m, now, draft),
 				tools = function()
 					return now().tools or {}
@@ -2129,6 +2175,9 @@ local function Transcript(props: Props): Node
 	local function wheeled(): boolean?
 		wheeled_at = ui.now()
 		waiting = nil
+		if props.on_user_scroll then
+			props.on_user_scroll()
+		end
 		if gliding:peek() then
 			glides += 1
 			freeze_at = nil
@@ -2657,7 +2706,7 @@ local function Transcript(props: Props): Node
 						strip(m, state, hovered, props.on_comment, props.can_comment, props.on_react, props.can_react),
 						waiting_line(state, props.on_retry, props.turn_state),
 					}
-					else reply(m, state, props.draft, hovered, props.compact, { turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, shown_pictures = props.sent_pictures, open = props.open_link, link_menu = props.link_menu, link_chip = props.link_chip, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, find = find_for, on_comment = props.on_comment, on_comment_diff = props.on_comment_diff, can_comment = props.can_comment, on_react = props.on_react, can_react = props.can_react, highlighted = is_highlighted }),
+					else reply(m, state, props.draft, hovered, props.compact, { turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, shown_pictures = props.sent_pictures, open = props.open_link, link_menu = props.link_menu, link_chip = props.link_chip, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, find = find_for, on_comment = props.on_comment, on_comment_diff = props.on_comment_diff, on_point_diff = props.on_point_diff, diff_pointer_overlay = props.diff_pointer_overlay, can_comment = props.can_comment, on_react = props.on_react, can_react = props.can_react, highlighted = is_highlighted }),
 				if props.reactions_bar and m.role ~= "switch" and m.role ~= "wake" then props.reactions_bar(m.id, mine) else nil,
 				if props.after_message then props.after_message(m.id) else nil,
 			},
@@ -2942,6 +2991,9 @@ local function Transcript(props: Props): Node
 					end
 				end
 				pill.on_click = function()
+					if props.on_user_scroll then
+						props.on_user_scroll()
+					end
 					if props.on_jump then
 						local el = pill_ref:peek()
 						if el then

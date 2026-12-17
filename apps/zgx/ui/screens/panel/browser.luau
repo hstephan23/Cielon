@@ -17,6 +17,8 @@ local SCRIPT = require("@app/screens/panel/annotate_script")
 local FIND_SCRIPT = require("@app/screens/panel/find_script")
 local shared: any = nil
 local Comments: any = nil
+local Follow: any = nil
+local PointerOverlay: any = nil
 local chat_store: any = nil
 local auth_mod: any = nil
 do
@@ -31,6 +33,18 @@ do
 	end)
 	if ok_c then
 		Comments = found_c
+	end
+	local ok_f, found_f = pcall(function(): any
+		return (require :: any)("@app/screens/chat/follow")
+	end)
+	if ok_f then
+		Follow = found_f
+	end
+	local ok_p, found_p = pcall(function(): any
+		return (require :: any)("@app/screens/chat/pointer_overlay")
+	end)
+	if ok_p then
+		PointerOverlay = found_p
 	end
 	local ok_s, found_s = pcall(function(): any
 		return (require :: any)("@app/screens/chat/store")
@@ -1152,6 +1166,92 @@ Page = ui.component(function(props: Props): Node
 				end,
 			})
 			else nil,
+		if Follow and Comments
+			then ui.show(function(): boolean
+				local cid = chat_id:get()
+				if not cid or cid == "" then
+					return false
+				end
+				if not Comments.can_comment(cid, if chat_store then chat_store.session:get() else nil) then
+					return false
+				end
+				return active_shared_preview(cid, web.url) ~= nil
+			end, IconButton {
+				id = "panel-browser-point-preview",
+				icon = "cursor",
+				tone = "quiet",
+				label = ui.t("multiplayer.pointer.button"),
+				-- zgx-lint: allow(untracked-get)
+				tooltip = ui.t("multiplayer.pointer.preview_hint"):get(),
+				tooltip_side = "bottom",
+				disabled = function(): boolean
+					return not can_leave() or failed()
+				end,
+				on_click = function()
+					local cid = chat_id:peek()
+					local u = web.url
+					local matched = active_shared_preview(cid, u)
+					if not cid or cid == "" or not matched then
+						return
+					end
+					local stored = last_picks:peek()[id]
+					local lp: { [string]: any }? = nil
+					if
+						type(stored) == "table"
+						and type(stored.pick) == "table"
+						and stored.chat_id == cid
+						and stored.org_id == current_org_peek()
+						and stored.origin == matched.origin
+						and stored.pathname == matched.pathname
+					then
+						lp = stored.pick
+					end
+					local norm_x, norm_y = 0.5, 0.5
+					local norm_rect: { x: number, y: number, w: number, h: number }? = nil
+					local ptr_label: string? = matched.label
+					if lp and type(lp.rect) == "table" and type(lp.viewport) == "table" then
+						local vw, vh = lp.viewport.w or lp.viewport.width, lp.viewport.h or lp.viewport.height
+						local rx, ry = lp.rect.x or lp.rect.left, lp.rect.y or lp.rect.top
+						if type(vw) == "number" and vw > 0 and type(vh) == "number" and vh > 0 and type(rx) == "number" and type(ry) == "number" then
+							local rw = if type(lp.rect.w or lp.rect.width) == "number" then (lp.rect.w or lp.rect.width) else 0
+							local rh = if type(lp.rect.h or lp.rect.height) == "number" then (lp.rect.h or lp.rect.height) else 0
+							norm_x = math.clamp((rx + rw / 2) / vw, 0, 1)
+							norm_y = math.clamp((ry + rh / 2) / vh, 0, 1)
+							if rw > 0 and rh > 0 then
+								local nx = math.clamp(rx / vw, 0, 1)
+								local ny = math.clamp(ry / vh, 0, 1)
+								norm_rect = {
+									x = nx,
+									y = ny,
+									w = math.clamp(rw / vw, 0.01, math.max(0.01, 1 - nx)),
+									h = math.clamp(rh / vh, 0.01, math.max(0.01, 1 - ny)),
+								}
+							end
+						end
+					end
+					if lp and type(lp.label) == "string" and lp.label ~= "" then
+						ptr_label = lp.label
+					end
+					-- Never publish private web.url, query strings, or fragments: only safe preview_id, pathname, revision.
+					Follow.publish_viewport(cid, {
+						kind = "preview",
+						preview_id = matched.preview_id,
+						preview_path = matched.pathname,
+						revision = matched.revision,
+					})
+					Follow.publish_pointer(cid, {
+						kind = "preview",
+						target_id = matched.preview_id,
+						subtarget = matched.pathname,
+						revision = matched.revision,
+						x = norm_x,
+						y = norm_y,
+						rect = norm_rect,
+						label = ptr_label,
+					})
+				end,
+			})
+			else nil,
 		more_menu,
 		},
 	}
@@ -1686,6 +1786,50 @@ Page = ui.component(function(props: Props): Node
 		end, { w_full = true, grow = 1, min_h = 0 }),
 	})
 
+	if Follow and Comments then
+		ui.effect(function()
+			local cid = chat_id:get()
+			if not cid or cid == "" then
+				return
+			end
+			if not Comments.can_comment(cid, if chat_store then chat_store.session:get() else nil) then
+				return
+			end
+			local matched = active_shared_preview(cid, web.url)
+			if not matched then
+				return
+			end
+			Follow.publish_viewport(cid, {
+				kind = "preview",
+				preview_id = matched.preview_id,
+				preview_path = matched.pathname,
+				revision = matched.revision,
+			})
+		end)
+	end
+
+	local preview_pointer_overlay = if PointerOverlay
+		then PointerOverlay.View {
+			chat_id = function(): string?
+				return chat_id:get()
+			end,
+			kind = "preview",
+			target_id = function(): string?
+				local matched = active_shared_preview(chat_id:get(), web.url)
+				return if matched then matched.preview_id else nil
+			end,
+			revision = function(): string?
+				local matched = active_shared_preview(chat_id:get(), web.url)
+				return if matched then matched.revision else nil
+			end,
+			subtarget = function(): string?
+				local matched = active_shared_preview(chat_id:get(), web.url)
+				return if matched then matched.pathname else nil
+			end,
+			overlay_id = `live-pointer-overlay-preview-{id}`,
+		}
+		else nil
+
 	return ui.column {
 		id = `panel-browser-{id}`,
 		ref = root_ref,
@@ -1694,8 +1838,13 @@ Page = ui.component(function(props: Props): Node
 		grow = 1,
 		min_h = 0,
 		on_key = function(e: any): boolean?
-			if e.key == "Escape" and not (e.shift or e.cmd or e.alt or e.ctrl) and dismiss() then
-				return true
+			if e.key == "Escape" and not (e.shift or e.cmd or e.alt or e.ctrl) then
+				if dismiss() then
+					return true
+				end
+				if Follow and Follow.on_escape() then
+					return true
+				end
 			end
 			return nil
 		end,
@@ -1709,6 +1858,7 @@ Page = ui.component(function(props: Props): Node
 			grow = 1,
 			min_h = 0,
 			content,
+			preview_pointer_overlay,
 			trouble,
 		},
 		suggestions.list(field_box, root_ref, FIELD_CORNER),

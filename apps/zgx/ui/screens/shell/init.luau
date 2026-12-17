@@ -373,6 +373,10 @@ return function(): Node
 				sidebar.key_pressed(string.match(e.key, "^[1-9]$") ~= nil and not (e.shift or e.alt or (e.ctrl and e.meta)))
 			end
 			if e.key == "Escape" and not (e.shift or e.cmd or e.alt or e.ctrl) then
+				local follow: any = boundary.load("@app/screens/chat/follow")
+				if follow and follow.on_escape and (follow.on_escape :: any)() == true then
+					return true
+				end
 				local store: any = boundary.load("@app/screens/chat/store")
 				return store ~= nil and store.escape ~= nil and (store.escape :: any)() == true
 			end

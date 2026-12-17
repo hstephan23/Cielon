@@ -17,6 +17,22 @@ export type DiffCommentTarget = {
 	hunk_header: string?,
 	excerpt: string?,
 }
+export type DiffPointTarget = {
+	message_id: string?,
+	tool_id: string?,
+	file_path: string,
+	hunk_header: string?,
+	line: number?,
+	x: number,
+	y: number,
+	rect: { x: number, y: number, w: number, h: number }?,
+	label: string?,
+}
+export type DiffOverlayContext = {
+	message_id: string?,
+	tool_id: string?,
+	file_path: string,
+}
 export type Output = { kind: "output", lines: { string }, more: number? }
 export type Stat = { path: string, added: number, removed: number }
 export type Tool = {
@@ -1213,10 +1229,23 @@ local function diff_view(
 	hide_header: boolean,
 	on_comment_diff: ((target: DiffCommentTarget) -> ())?,
 	can_comment_diff: (() -> boolean)?,
-	fallback_path: string?
+	fallback_path: string?,
+	tool_id: string?,
+	on_point_diff: ((target: DiffPointTarget) -> ())?,
+	diff_pointer_overlay: ((ctx: DiffOverlayContext) -> Node?)?
 ): Node
 	local path = safe_relative_diff_path(d.path, fallback_path) or ""
 	local hunks, has_explicit_hunks = split_diff_hunks(d)
+	local total_rows = 0
+	for _, h in hunks do
+		if has_explicit_hunks then
+			total_rows += 1
+		end
+		total_rows += #h.lines
+	end
+	if total_rows < 1 then
+		total_rows = 1
+	end
 	local function can_comment(): boolean
 		if not on_comment_diff or path == "" then
 			return false
@@ -1225,6 +1254,70 @@ local function diff_view(
 			return false
 		end
 		return true
+	end
+	local function can_point(): boolean
+		if not on_point_diff or path == "" then
+			return false
+		end
+		if can_comment_diff and not can_comment_diff() then
+			return false
+		end
+		return true
+	end
+	local function point_button_for(hunk_index: number, hunk: DiffHunk, start_row: number, span_rows: number): Node?
+		if not on_point_diff or path == "" or #hunk.lines == 0 then
+			return nil
+		end
+		local target = extract_hunk_target(path, hunk.lines, hunk.header)
+		if not target then
+			return nil
+		end
+		local btn_id = if hunk_index == 1 then "tool-diff-point" else `tool-diff-point-{hunk_index}`
+		local rect_y = math.clamp((start_row - 1) / total_rows, 0, 0.95)
+		local rect_h = math.clamp(math.max(1, span_rows) / total_rows, 0.06, math.max(0.06, 1 - rect_y))
+		local norm_y = math.clamp(rect_y + rect_h / 2, 0.04, 0.96)
+		local line_label = if target.start_line then `L{target.start_line}` else nil
+		return ui.show(
+			can_point,
+			ui.button {
+				id = btn_id,
+				class = "tool-diff-point",
+				label = locale.t("ds.tool_detail.point_diff"),
+				tooltip = locale.s("ds.tool_detail.point_diff"),
+				h = 20,
+				px = "$space.2",
+				gap = "$space.1",
+				shrink = 0,
+				items = "center",
+				rounded = "$radius.sm",
+				bg = "#00000000",
+				color = "$text.secondary",
+				hover = { bg = "$hover", color = "$text.primary" },
+				active = { bg = "$pressed" },
+				focus = control.ring,
+				cursor = "pointer",
+				on_click = function()
+					if on_point_diff then
+						on_point_diff({
+							tool_id = tool_id,
+							file_path = path,
+							hunk_header = target.hunk_header,
+							line = target.start_line,
+							x = 0.5,
+							y = norm_y,
+							rect = { x = 0.02, y = rect_y, w = 0.96, h = rect_h },
+							label = line_label,
+						})
+					end
+				end,
+				Icon { name = "cursor", size = 12 },
+				ui.text {
+					locale.t("ds.tool_detail.point_diff"),
+					text_size = "$font.size.xs",
+					weight = "$font.weight.medium",
+				},
+			}
+		)
 	end
 	local function comment_button_for(hunk_index: number, hunk: DiffHunk): Node?
 		if not on_comment_diff or path == "" or #hunk.lines == 0 then
@@ -1272,11 +1365,16 @@ local function diff_view(
 	local rows: { Node } = {}
 	if has_explicit_hunks then
 		local commentable_idx = 0
+		local row_cursor = 1
 		for _, hunk in hunks do
 			local btn: Node? = nil
+			local pbtn: Node? = nil
+			local hunk_start = row_cursor
+			local hunk_span = 1 + #hunk.lines
 			if #hunk.lines > 0 then
 				commentable_idx += 1
 				btn = comment_button_for(commentable_idx, hunk)
+				pbtn = point_button_for(commentable_idx, hunk, hunk_start, hunk_span)
 				if not btn then
 					commentable_idx -= 1
 				end
@@ -1297,11 +1395,13 @@ local function diff_view(
 					text_size = "$font.size.xs",
 					color = "$text.tertiary",
 				},
+				pbtn,
 				btn,
 			})
 			for _, l in hunk.lines do
 				table.insert(rows, diff_line(l))
 			end
+			row_cursor += hunk_span
 		end
 	else
 		for _, hunk in hunks do
@@ -1313,6 +1413,12 @@ local function diff_view(
 
 	local header_comment_btn = if not has_explicit_hunks and #hunks > 0
 		then comment_button_for(1, hunks[1])
+		else nil
+	local header_point_btn = if not has_explicit_hunks and #hunks > 0
+		then point_button_for(1, hunks[1], 1, #hunks[1].lines)
+		else nil
+	local overlay_node = if diff_pointer_overlay and path ~= ""
+		then diff_pointer_overlay({ tool_id = tool_id, file_path = path })
 		else nil
 	local has_head = not hide_header and type(d.path) == "string" and d.path ~= ""
 	return ui.column {
@@ -1347,12 +1453,15 @@ local function diff_view(
 					if type(d.removed) == "number" and d.removed > 0
 						then ui.text { `−{d.removed}`, shrink = 0, tabular = true, font = "$font.mono", text_size = "$font.size.xs", color = "$zeron.diff.removed" }
 						else nil,
+					header_point_btn,
 					header_comment_btn,
 				},
 				divider(),
 			}
-			elseif header_comment_btn then ui.show(
-				can_comment,
+			elseif header_comment_btn or header_point_btn then ui.show(
+				function(): boolean
+					return can_comment() or can_point()
+				end,
 				ui.column {
 					w_full = true,
 					ui.row {
@@ -1363,31 +1472,37 @@ local function diff_view(
 						items = "center",
 						justify = "end",
 						selectable = false,
+						header_point_btn,
 						header_comment_btn,
 					},
 					divider(),
 				}
 			)
 			else nil,
-		if #rows > 16
-			then ui.scroll {
-				w_full = true,
-				h = ui.raw(MAX_DIFF_HEIGHT, "bounded scrollable diff well"),
-				fade = { 14, 14 },
-				fade_overflow = true,
-				ui.scroll_x {
+		ui.column {
+			relative = true,
+			w_full = true,
+			if #rows > 16
+				then ui.scroll {
+					w_full = true,
+					h = ui.raw(MAX_DIFF_HEIGHT, "bounded scrollable diff well"),
+					fade = { 14, 14 },
+					fade_overflow = true,
+					ui.scroll_x {
+						w_full = true,
+						fade_x = { 16, 32 },
+						fade_overflow = true,
+						ui.column { w_full = true, py = "$space.2", table.unpack(rows) },
+					},
+				}
+				else ui.scroll_x {
 					w_full = true,
 					fade_x = { 16, 32 },
 					fade_overflow = true,
 					ui.column { w_full = true, py = "$space.2", table.unpack(rows) },
 				},
-			}
-			else ui.scroll_x {
-				w_full = true,
-				fade_x = { 16, 32 },
-				fade_overflow = true,
-				ui.column { w_full = true, py = "$space.2", table.unpack(rows) },
-			},
+			overlay_node,
+		},
 		more_line(d.more),
 	}
 end
@@ -1453,6 +1568,8 @@ M.ToolDetail = ui.component(function(props: {
 	embedded: boolean?,
 	on_comment_diff: ((target: DiffCommentTarget) -> ())?,
 	can_comment_diff: (() -> boolean)?,
+	on_point_diff: ((target: DiffPointTarget) -> ())?,
+	diff_pointer_overlay: ((ctx: DiffOverlayContext) -> Node?)?,
 }): Node
 	local embedded = props.embedded == true
 	local function now(): Tool
@@ -1616,7 +1733,16 @@ M.ToolDetail = ui.component(function(props: {
 				return ui.div {}
 			end
 			local tnow = now()
-			local view = diff_view(v, embedded and same_path(v.path, tnow.target), props.on_comment_diff, props.can_comment_diff, tnow.target)
+			local view = diff_view(
+				v,
+				embedded and same_path(v.path, tnow.target),
+				props.on_comment_diff,
+				props.can_comment_diff,
+				tnow.target,
+				tnow.id,
+				props.on_point_diff,
+				props.diff_pointer_overlay
+			)
 			if key == "diff" then
 				return ui.column {
 					w_full = true,

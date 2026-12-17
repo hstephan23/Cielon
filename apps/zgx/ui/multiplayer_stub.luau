@@ -26,6 +26,7 @@ local pending_inbox_last_sync: multiplayer.InboxLastSync? = nil
 local visits_store = ui.state("multiplayer_stub_visits", {} :: { [string]: multiplayer.ChatVisitCursor })
 local visits_state_val = ui.state("multiplayer_stub_visits_state", nil :: string?)
 local record_visit_calls = ui.state("multiplayer_stub_record_visit_calls", {} :: { any })
+local presence_sent = ui.state("multiplayer_stub_presence_sent", {} :: { any })
 local forks_log = ui.state("multiplayer_stub_forks", {} :: { any })
 local active_chat = ui.state("multiplayer_stub_active_chat", nil :: string?)
 local shares_state_val = ui.state("multiplayer_stub_shares_state", "ready")
@@ -180,6 +181,30 @@ local function visible_visits_for(org: string?, uid: string): { multiplayer.Chat
 		end
 	end
 	return out
+end
+
+local function sync_presence_only()
+	local org = auth_org_id()
+	local chat_id = active_chat:peek()
+	if chat_id and chat_id ~= "" then
+		local p_state = presence_state_val:peek() or "ready"
+		local p = if p_state == "ready" then (presence_map:peek()[chat_id] or {}) else {}
+		multiplayer.presence_now:set({
+			org_id = org,
+			chat_id = chat_id,
+			members = table.clone(p),
+			state = p_state,
+			error = presence_error_val:peek(),
+		})
+	else
+		multiplayer.presence_now:set({
+			org_id = org,
+			chat_id = nil,
+			members = {},
+			state = "idle",
+			error = nil,
+		})
+	end
 end
 
 local function sync()
@@ -578,23 +603,55 @@ mp.remove_member = function(chat_id: string, user_id: string): any
 	end)
 end
 
-mp.set_presence = function(chat_id: string, state: multiplayer.PresenceState): any
+mp.set_presence = function(
+	chat_id: string,
+	state: multiplayer.PresenceState,
+	opts: {
+		viewport: (multiplayer.PresenceViewport | boolean)?,
+		pointer: (multiplayer.PresencePointer | boolean)?,
+	}?
+): any
 	log(`multiplayer.set_presence:{chat_id}:{state}`)
+	presence_sent:push({
+		chat_id = chat_id,
+		state = state,
+		viewport = if opts then opts.viewport else nil,
+		pointer = if opts then opts.pointer else nil,
+	})
 	local all = table.clone(presence_map:peek())
 	local list = table.clone(all[chat_id] or {})
 	local uid = my_user_id()
+	local prev_mine: multiplayer.PresenceMember? = nil
 	local filtered: { multiplayer.PresenceMember } = {}
 	for _, entry in list do
-		if entry.user_id ~= uid then
+		if entry.user_id == uid and (entry.device_id == nil or entry.device_id == "dev-local") then
+			prev_mine = entry
+		else
 			table.insert(filtered, entry)
 		end
 	end
 	if state ~= "left" then
-		table.insert(filtered, { user_id = uid, state = state, updated_at = os.time() })
+		local vp: multiplayer.PresenceViewport? = if opts and opts.viewport == false
+			then nil
+			elseif opts and type(opts.viewport) == "table" then table.clone(opts.viewport :: any)
+			elseif prev_mine then prev_mine.viewport
+			else nil
+		local ptr: multiplayer.PresencePointer? = if opts and opts.pointer == false
+			then nil
+			elseif opts and type(opts.pointer) == "table" then table.clone(opts.pointer :: any)
+			else nil
+		table.insert(filtered, {
+			user_id = uid,
+			device_id = "dev-local",
+			state = state,
+			updated_at = os.time() * 1000,
+			viewport = vp,
+			pointer = ptr,
+		})
 	end
 	all[chat_id] = filtered
 	presence_map:set(all)
-	sync()
+	sync_presence_only()
 	return settled({ ok = true })
 end
 
@@ -1761,6 +1818,14 @@ ui.command {
 	title = "Force sync of inbox and visits feeds",
 	run = function()
 		sync()
+	end,
+}
+
+ui.command {
+	id = "multiplayer_stub.sync_presence",
+	title = "Force sync of live presence feed only",
+	run = function()
+		sync_presence_only()
 	end,
 }
 

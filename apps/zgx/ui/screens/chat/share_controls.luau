@@ -5,6 +5,7 @@ local multiplayer = require("@account/multiplayer")
 local sessions = require("@account/sessions")
 local chat_store = require("@app/screens/chat/store")
 local CatchUp = require("@app/screens/chat/catch_up")
+local Follow = require("@app/screens/chat/follow")
 local boundary = require("@app/screens/shell/boundary")
 local route = require("@app/screens/shell/route")
 local fit = require("@app/screens/shell/fit")
@@ -116,6 +117,7 @@ end
 
 function M.View(): Node
 	local popover_open = ui.use_state(false)
+	local follow_popover_open = ui.use_state(false)
 	local busy = ui.use_state(false)
 	local notice = ui.use_state(nil :: any)
 	local pending_driver = ui.use_state(nil :: { name: string, user_id: string?, chat: string, org: string?, version: number }?)
@@ -244,6 +246,7 @@ function M.View(): Node
 			busy:set(false)
 			notice:set(nil)
 			popover_open:set(false)
+			follow_popover_open:set(false)
 		end
 		prev_view_scope = scope
 	end)
@@ -815,6 +818,108 @@ function M.View(): Node
 		return fit.viewport:get() >= 1000
 	end
 
+	local followable_teammates = ui.computed(function(): { Follow.TeammateDevice }
+		return Follow.teammates(chat_id:get())
+	end)
+
+	local function follow_popover(anchor_node: Node): Node
+		return ui.popover(Menu.panel {
+			id = "presence-follow-menu",
+			open = follow_popover_open,
+			anchor = anchor_node,
+			placement = { side = "bottom", align = "end", offset = 6 },
+			w = ui.raw(280, "follow teammate popover width"),
+			ui.column {
+				w_full = true,
+				gap = "$space.2",
+				p = "$space.2",
+				ui.text {
+					locale.t("multiplayer.follow.menu_title"),
+					text_size = "$font.size.xs",
+					weight = "$font.weight.semibold",
+					color = "$text.secondary",
+				},
+				ui.show(function(): boolean
+					return #followable_teammates:get() == 0
+				end, ui.text {
+					id = "presence-follow-empty",
+					locale.t("multiplayer.follow.menu_empty"),
+					text_size = "$font.size.xs",
+					color = "$text.tertiary",
+					wrap = true,
+				}),
+				ui.show(function(): boolean
+					return #followable_teammates:get() > 0
+				end, function(): Node
+					local rows: { Node } = {}
+					local cid = chat_id:get()
+					for _, tm in followable_teammates:get() do
+						local safe_dev = string.gsub(tm.device_id, "[^A-Za-z0-9_%-]", "_")
+						local btn_id = if tm.device_id ~= ""
+							then `presence-follow-btn-{tm.user_id}-{safe_dev}`
+							else `presence-follow-btn-{tm.user_id}`
+						local is_active = Follow.is_following_target(cid, tm.user_id, tm.device_id)
+						table.insert(rows, ui.row {
+							id = `presence-follow-row-{tm.user_id}-{safe_dev}`,
+							w_full = true,
+							items = "center",
+							gap = "$space.2",
+							px = "$space.1",
+							py = "$space.1",
+							rounded = "$radius.md",
+							bg = if is_active then "$zeron.tone.accent.wash" else "#00000000",
+							ds.Avatar {
+								seed = tm.user_id,
+								size = 20,
+								src = tm.avatar_url,
+								label = tm.name,
+							},
+							ui.column {
+								grow = 1,
+								min_w = 0,
+								ds.FadeText {
+									tm.name,
+									literal = true,
+									text_size = "$font.size.sm",
+									weight = "$font.weight.medium",
+									color = "$text.primary",
+								},
+								if tm.multi_device and tm.device_id ~= ""
+									then ui.text {
+										locale.s("multiplayer.follow.device_label", { device = tm.device_id }),
+										literal = true,
+										text_size = "$font.size.xs",
+										color = "$text.tertiary",
+										truncate = true,
+									}
+									else nil,
+							},
+							ds.Button {
+								id = btn_id,
+								size = "xs",
+								tone = if is_active then "secondary" else "primary",
+								on_click = function()
+									if is_active then
+										Follow.stop("menu")
+									else
+										Follow.follow(chat_id:peek(), tm)
+									end
+									follow_popover_open:set(false)
+								end,
+								if is_active then locale.t("multiplayer.follow.stop") else locale.t("multiplayer.follow.button"),
+							},
+						})
+					end
+					return ui.column {
+						w_full = true,
+						gap = "$space.1",
+						table.unpack(rows),
+					}
+				end),
+			},
+		})
+	end
+
 	return ui.row {
 		id = "titlebar-share-controls",
 		items = "center",
@@ -822,17 +927,32 @@ function M.View(): Node
 		ui.show(function(): boolean
 			return #presence_people:get() > 0
 		end, function(): Node
-			return ui.row {
-				id = "presence-stack",
-				items = "center",
-				gap = "$space.1",
-				mr = "$space.1",
+			local avatar_trigger = ui.button {
+				id = "presence-follow-trigger",
+				label = locale.s("multiplayer.presence.stack_label"),
+				cursor = "pointer",
+				bg = "#00000000",
+				border = 0,
+				p = 0,
+				rounded = "$radius.full",
+				hover = { bg = "$hover" },
+				active = { bg = "$pressed" },
+				on_click = function()
+					follow_popover_open:set(not follow_popover_open:peek())
+				end,
 				ds.AvatarStack {
 					people = presence_people:get(),
 					size = 20,
 					max = 4,
 					label = locale.s("multiplayer.presence.stack_label"),
 				},
+			}
+			return ui.row {
+				id = "presence-stack",
+				items = "center",
+				gap = "$space.1",
+				mr = "$space.1",
+				follow_popover(avatar_trigger),
 				ui.show(function(): boolean
 					return active_status_text:get() ~= ""
 				end, ui.row {

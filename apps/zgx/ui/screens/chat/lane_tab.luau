@@ -6,6 +6,8 @@ local MentionAccess = require("@app/screens/chat/mention_access")
 local SendDestination = require("@app/screens/chat/send_destination")
 local TeamNotes = require("@app/screens/panel/team_notes")
 local Comments = require("@app/screens/chat/thread_comments")
+local Follow = require("@app/screens/chat/follow")
+local PointerOverlay = require("@app/screens/chat/pointer_overlay")
 local Reactions = require("@app/screens/chat/message_reactions")
 local Dictation = require("@app/screens/chat/dictation")
 local T = require("@ds/transcript")
@@ -1155,6 +1157,15 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 			Comments.bind_review_results(function(): string?
 				return chat
 			end, messages)
+			ui.effect(function()
+				local anc = anchor:get()
+				if anc and type(anc.id) == "string" and anc.id ~= "" then
+					Follow.publish_viewport(chat, {
+						kind = "message",
+						message_id = anc.id,
+					})
+				end
+			end)
 		end
 		return T.Transcript {
 		name = `lane.{slot}`,
@@ -1200,6 +1211,62 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 					revision = target.message_id,
 				}, nil, view.session:peek())
 			end,
+		on_point_diff = if tab.kind == "subagent"
+			then nil
+			else function(target: T.DiffPointTarget)
+				local tid = target.tool_id or target.message_id or ""
+				if tid == "" then
+					return
+				end
+				Follow.publish_viewport(chat, {
+					kind = "diff",
+					message_id = target.message_id,
+					artifact_id = tid,
+					file_path = target.file_path,
+					hunk_header = target.hunk_header,
+					line = target.line,
+					revision = target.message_id,
+				})
+				Follow.publish_pointer(chat, {
+					kind = "diff",
+					target_id = tid,
+					subtarget = target.file_path,
+					revision = target.message_id,
+					x = target.x,
+					y = target.y,
+					rect = target.rect,
+					label = target.label,
+				})
+			end,
+		diff_pointer_overlay = if tab.kind == "subagent"
+			then nil
+			else function(ctx: T.DiffOverlayContext): Node?
+				local tid = ctx.tool_id or ctx.message_id
+				if not tid or tid == "" then
+					return nil
+				end
+				return PointerOverlay.View {
+					chat_id = function(): string?
+						return chat
+					end,
+					kind = "diff",
+					target_id = function(): string?
+						return tid
+					end,
+					revision = function(): string?
+						return ctx.message_id
+					end,
+					subtarget = function(): string?
+						return ctx.file_path
+					end,
+					overlay_id = `live-pointer-overlay-diff-{tid}`,
+				}
+			end,
+		on_user_scroll = if tab.kind == "subagent"
+			then nil
+			else function()
+				Follow.on_local_scroll(chat)
+			end,
 		can_comment = if tab.kind == "subagent"
 			then nil
 			else function(): boolean
@@ -1224,11 +1291,17 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 			end),
 		scroll_to = if tab.kind == "subagent"
 			then nil
-			else Comments.bind_jump(function(): string?
-				return chat
-			end, messages, function(): any
-				return view.session:get()
-			end),
+			else Follow.bind_scroll(
+				function(): string?
+					return chat
+				end,
+				messages,
+				Comments.bind_jump(function(): string?
+					return chat
+				end, messages, function(): any
+					return view.session:get()
+				end)
+			),
 		comment_rect = if tab.kind == "subagent"
 			then nil
 			else function(comment_id: string): { y: number?, height: number? }?
@@ -1324,6 +1397,9 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 					h_full = true,
 					min_h = 0,
 					pb = Dock.page_pad(),
+					Follow.Banner(function(): string?
+						return chat
+					end),
 					ui.column { w_full = true, grow = 1, min_h = 0, relative = true, transcript, if split then nil else find.Bar() },
 				},
 				ui.div {
@@ -1362,6 +1438,9 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 				table.insert(body, DropOverlay { shown = carrying_session, id = `lane-drop-mention-{slot}`, label = ui.t("chat.composer.drop_to_mention") :: any })
 				body.on_key = function(e: any): boolean
 					if e.key == "Escape" and not e.shift and not e.cmd and not e.alt then
+						if Follow.on_escape() then
+							return true
+						end
 						local s = view.session:peek()
 						return store.escape_chat(chat, s ~= nil and s.running == true)
 					end

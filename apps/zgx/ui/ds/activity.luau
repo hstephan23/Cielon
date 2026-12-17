@@ -39,6 +39,8 @@ export type Tool = {
 
 export type Writing = { words: (id: string) -> string?, seeded: () -> boolean }
 export type DiffCommentTarget = ToolDetail.DiffCommentTarget
+export type DiffPointTarget = ToolDetail.DiffPointTarget
+export type DiffOverlayContext = ToolDetail.DiffOverlayContext
 
 export type Props = {
 	tools: () -> { Tool },
@@ -53,6 +55,8 @@ export type Props = {
 	window: Window?,
 	on_comment_diff: ((target: DiffCommentTarget) -> ())?,
 	can_comment_diff: (() -> boolean)?,
+	on_point_diff: ((target: DiffPointTarget) -> ())?,
+	diff_pointer_overlay: ((ctx: DiffOverlayContext) -> Node?)?,
 }
 
 export type Window = { key: string, view: Ref, offset: State<number>, at_end: State<boolean>?, row: Ref? }
@@ -154,6 +158,8 @@ local Opened = ui.component(function(props: {
 	pictures: ReplyPicture.Pictures?,
 	on_comment_diff: ((target: DiffCommentTarget) -> ())?,
 	can_comment_diff: (() -> boolean)?,
+	on_point_diff: ((target: DiffPointTarget) -> ())?,
+	diff_pointer_overlay: ((ctx: DiffOverlayContext) -> Node?)?,
 }): Node
 	local now = props.now
 	local pictures = props.pictures
@@ -185,6 +191,8 @@ local Opened = ui.component(function(props: {
 					embedded = true,
 					on_comment_diff = props.on_comment_diff,
 					can_comment_diff = props.can_comment_diff,
+					on_point_diff = props.on_point_diff,
+					diff_pointer_overlay = props.diff_pointer_overlay,
 				}
 			end
 		),
@@ -531,7 +539,9 @@ local function row(
 	settled: boolean?,
 	pictures: ReplyPicture.Pictures?,
 	on_comment_diff: ((target: DiffCommentTarget) -> ())?,
-	can_comment_diff: (() -> boolean)?
+	can_comment_diff: (() -> boolean)?,
+	on_point_diff: ((target: DiffPointTarget) -> ())?,
+	diff_pointer_overlay: ((ctx: DiffOverlayContext) -> Node?)?
 ): Node
 	local t = now()
 	if t.kind == "thought" then
@@ -903,6 +913,8 @@ local function row(
 						pictures = pictures,
 						on_comment_diff = on_comment_diff,
 						can_comment_diff = can_comment_diff,
+						on_point_diff = on_point_diff,
+						diff_pointer_overlay = diff_pointer_overlay,
 					}
 				end),
 			},
@@ -1224,7 +1236,7 @@ return ui.component(function(props: Props): Node
 					return place() < last_branch:get()
 				end, function(): boolean
 					return live() and place() == count:get()
-				end, props.open_subagent, props.thought, props.key, resized, place() < count:peek(), props.pictures, props.on_comment_diff, props.can_comment_diff)
+				end, props.open_subagent, props.thought, props.key, resized, place() < count:peek(), props.pictures, props.on_comment_diff, props.can_comment_diff, props.on_point_diff, props.diff_pointer_overlay)
 			end
 			if arriving[id] then
 				arriving[id] = nil
