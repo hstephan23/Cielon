@@ -3402,6 +3402,38 @@ export class OrgRoom extends DurableObject<Env> {
     return rows.some((r) => r.owner_user_id !== userId);
   }
 
+  async touchShareActivity(chatId: string, at?: number): Promise<boolean> {
+    if (this.checkPurged() || !chatId) return false;
+    const live = this.resolveLiveShareForChat(chatId);
+    if (!live || live.share.deleted_at !== null) return false;
+    const candidate =
+      typeof at === "number" && Number.isFinite(at) && at > 0 ? Math.floor(at) : Date.now();
+    if (candidate <= live.share.updated_at) return false;
+    this.ctx.storage.sql.exec(
+      "UPDATE shares SET updated_at = ? WHERE chat_id = ? AND deleted_at IS NULL AND updated_at < ?",
+      candidate,
+      live.share.chat_id,
+      candidate
+    );
+    const updated = this.readShareRow(live.share.chat_id);
+    if (!updated || updated.deleted_at !== null) return false;
+    const orgId = this.getMeta(ORG_ID_META_KEY) ?? "";
+    const members = this.readShareMembers(updated.chat_id);
+    for (const ws of this.ctx.getWebSockets()) {
+      if (ws.readyState !== WebSocket.OPEN) continue;
+      const state = ws.deserializeAttachment() as OrgSocketState | null;
+      if (!state || this.isRevoked(state.userId)) continue;
+      const role = this.resolveRoleForShareRow(updated, members, state.userId);
+      if (role !== null) {
+        try {
+          ws.send(JSON.stringify({ type: "share_upsert", share: toShareRecord(updated, orgId, members, role) }));
+        } catch {
+        }
+      }
+    }
+    return true;
+  }
+
   async recordMentionNotifications(input: MentionNotificationInput): Promise<number> {
     if (this.checkPurged()) return 0;
     const orgId = this.getMeta(ORG_ID_META_KEY) ?? "";

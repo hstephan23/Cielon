@@ -271,6 +271,7 @@ export class ChatRoom implements DurableObject {
   private hostWokenAt = 0;
   private relayDirtyMarked = false;
   private staleQueueChecked = false;
+  private sharedActivityTouchedAt = 0;
 
   constructor(ctx: DurableObjectState, env: Env) {
     this.ctx = ctx;
@@ -306,6 +307,7 @@ export class ChatRoom implements DurableObject {
       this.relayQueueReady = false;
       this.relayDirtyMarked = false;
       this.staleQueueChecked = false;
+      this.sharedActivityTouchedAt = 0;
       this.unflushedOutcomes.clear();
       this.presence.clear();
       this.presenceMembers.clear();
@@ -804,6 +806,7 @@ export class ChatRoom implements DurableObject {
       this.relayQueueReady = false;
       this.relayDirtyMarked = false;
       this.staleQueueChecked = false;
+      this.sharedActivityTouchedAt = 0;
       this.unflushedOutcomes.clear();
       this.presence.clear();
       this.presenceMembers.clear();
@@ -1351,7 +1354,10 @@ export class ChatRoom implements DurableObject {
       return;
     }
     if (!this.admitRelay(state.device, payload.byteLength)) return;
-    if (type === FRAME.relay) this.markRelayDirty();
+    if (type === FRAME.relay) {
+      this.markRelayDirty();
+      this.noteSharedActivity(state.orgId, state.chatId, state.isShared);
+    }
     const { to, ...rest } = header;
     const forwarded = { ...rest, device: state.device };
     if (type === FRAME.syncReq || type === FRAME.syncData) {
@@ -1436,6 +1442,7 @@ export class ChatRoom implements DurableObject {
     if (host && host !== state.device) this.ctx.waitUntil(this.flushWake());
     this.recordPush(state.device, true);
     if (!outcome.dup) {
+      this.noteSharedActivity(state.orgId, state.chatId, state.isShared);
       if (!early) {
         for (const peer of this.relaySockets(ws)) {
           send(peer.socket, FRAME.relay, { device: state.device, queued: true, batchId }, payload);
@@ -1554,6 +1561,7 @@ export class ChatRoom implements DurableObject {
     }
     this.recordPush(state.device, true);
     if (!outcome.dup) {
+      this.noteSharedActivity(state.orgId, state.chatId, state.isShared);
       for (const socket of this.ctx.getWebSockets()) {
         if (socket === ws) continue;
         const socketState = socket.deserializeAttachment() as SocketState | null;
@@ -2500,6 +2508,7 @@ export class ChatRoom implements DurableObject {
     const comment = toSessionComment(inserted);
 
     this.broadcastCommentEvent("add", comment, input.clientId);
+    this.noteSharedActivity(orgId, chatId);
 
     if (input.mentions.length > 0 && orgId && this.env.ORG_ROOMS) {
       try {
@@ -4086,6 +4095,9 @@ export class ChatRoom implements DurableObject {
       });
       return;
     }
+    if (result.inserted) {
+      this.noteSharedActivity(state.orgId, state.chatId, state.isShared);
+    }
     this.broadcastDriverCmd(result.record);
   }
 
@@ -4208,6 +4220,7 @@ export class ChatRoom implements DurableObject {
     }
     if (result.inserted) {
       this.broadcastDriverCmd(result.record);
+      this.noteSharedActivity(access.orgId, chatId, access.isShared);
     }
     return json(result.record);
   }
@@ -4659,6 +4672,29 @@ export class ChatRoom implements DurableObject {
     return json(result, 200);
   }
 
+  private noteSharedActivity(orgIdHint?: string | null, chatIdHint?: string | null, isSharedHint?: boolean): void {
+    if (!this.env.ORG_ROOMS) return;
+    const acl = this.readAclState();
+    const isKnownShared = isSharedHint === true || (acl !== undefined && !acl.deleted && Boolean(acl.orgId));
+    if (!isKnownShared) return;
+    const orgId = (acl && !acl.deleted ? acl.orgId : undefined) || orgIdHint || undefined;
+    const chatId =
+      (acl && !acl.deleted ? acl.rootChatId : undefined) ||
+      chatIdHint ||
+      getMeta(this.ctx.storage.sql, "chatId") ||
+      undefined;
+    if (!orgId || !chatId) return;
+    const now = Date.now();
+    if (now - this.sharedActivityTouchedAt < 15_000) return;
+    this.sharedActivityTouchedAt = now;
+    this.ctx.waitUntil(
+      callOrgRoom(this.env, orgId, (room) => room.touchShareActivity(chatId, now), {
+        safeToRetry: true
+      }).catch((err) => {
+        console.warn("chat2 share activity touch failed", String(err));
+      })
+    );
+  }
   private async handlePostMentionsHttp(
     request: Request,
     access: CallerAccess,

@@ -1472,25 +1472,48 @@ function M.mention_handle(member: any, you_user_id: string?): string
 	return M.member_user_id(member, you_user_id) or "member"
 end
 
+local function utc_epoch(y: number, mo: number, d: number, h: number, mi: number, sec: number): number
+	local adj_y = if mo <= 2 then y - 1 else y
+	local era = math.floor(adj_y / 400)
+	local yoe = adj_y - era * 400
+	local doy = math.floor((153 * (mo + if mo > 2 then -3 else 9) + 2) / 5) + d - 1
+	local doe = yoe * 365 + math.floor(yoe / 4) - math.floor(yoe / 100) + doy
+	local days = era * 146097 + doe - 719468
+	return days * 86400 + h * 3600 + mi * 60 + sec
+end
+
 function M.parse_timestamp(raw: any): number?
 	if type(raw) == "number" then
-		return if raw > 1e12 then math.floor(raw / 1000) else math.floor(raw)
+		if raw ~= raw or raw == math.huge or raw == -math.huge or raw < 0 then
+			return nil
+		end
+		return if raw >= 1e11 then math.floor(raw / 1000) else math.floor(raw)
 	end
 	if type(raw) ~= "string" or raw == "" then
 		return nil
 	end
-	local y, mo, d, h, mi, sec = string.match(raw, "^(%d%d%d%d)-(%d%d)-(%d%d)[T ](%d%d):(%d%d):(%d%d)")
+	local y, mo, d, h, mi, sec, tail = string.match(raw, "^(%d%d%d%d)-(%d%d)-(%d%d)[T ](%d%d):(%d%d):(%d%d)(.*)$")
 	if not y then
+		local numeric = tonumber(raw)
+		if numeric then
+			return M.parse_timestamp(numeric)
+		end
 		return nil
 	end
-	return os.time({
-		year = tonumber(y) :: number,
-		month = tonumber(mo) :: number,
-		day = tonumber(d) :: number,
-		hour = tonumber(h) :: number,
-		min = tonumber(mi) :: number,
-		sec = tonumber(sec) :: number,
-	})
+	local epoch = utc_epoch(
+		tonumber(y) :: number,
+		tonumber(mo) :: number,
+		tonumber(d) :: number,
+		tonumber(h) :: number,
+		tonumber(mi) :: number,
+		tonumber(sec) :: number
+	)
+	local sign, oh, om = string.match(tail or "", "([+-])(%d%d):?(%d%d)$")
+	if sign and oh and om then
+		local offset = (tonumber(oh) :: number) * 3600 + (tonumber(om) :: number) * 60
+		epoch = if sign == "-" then epoch + offset else epoch - offset
+	end
+	return epoch
 end
 
 function M.get_share(chat_id: string): any

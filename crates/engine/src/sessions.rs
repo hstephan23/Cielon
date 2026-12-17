@@ -3974,7 +3974,7 @@ impl Inner {
     }
 
     fn note_message(&self, chat_id: &str, text: &str) {
-        if text.is_empty() || zeron_proto::delegation::wake_notice(text).is_some() {
+        if zeron_proto::delegation::wake_notice(text).is_some() {
             return;
         }
         if let Some(ws) = self.workspace() {

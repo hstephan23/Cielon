@@ -897,3 +897,25 @@ fn multiplayer_m5_luau_suite_passes() {
     assert!(!report.outcomes.is_empty(), "no test matched multiplayer-m5:");
     assert_eq!(report.failed(), 0, "multiplayer-m5: {report:?}");
 }
+
+#[test]
+fn sidebar_time_ago_and_shared_activity_luau_suites_pass() {
+    let ui = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui");
+    for filter in [
+        "a row's time moves on as the clock does",
+        "the clock moves as a corner would read otherwise",
+        "corners hours old don't move the clock",
+        "a timer firing in the same wall-clock second still re-arms due",
+        "system.wake refreshes a stale clock",
+        "shared activity:",
+    ] {
+        let report = zgx_script::test_runner::run(&ui, Some(filter), |outcome| {
+            if let Some(failure) = &outcome.failure {
+                eprintln!("{}: {failure}", outcome.name);
+            }
+        })
+        .expect("luau tests run");
+        assert!(!report.outcomes.is_empty(), "no test matched {filter:?}");
+        assert_eq!(report.failed(), 0, "{filter}: {report:?}");
+    }
+}
