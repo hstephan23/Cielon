@@ -16,6 +16,7 @@ pub unsafe fn init_community() {
         std::env::set_var("ZERON_DATA_DIR", profile);
         std::env::set_var("ZERON_IPC_PORT", DEFAULT_IPC_PORT.to_string());
         std::env::set_var("ZERON_EDGE_URL", DEFAULT_EDGE_URL);
+        std::env::set_var("ZERON_DISABLE_ERROR_REPORTING", "1");
     }
 }
 

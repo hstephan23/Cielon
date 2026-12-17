@@ -4381,8 +4381,12 @@ mod tests {
                 Some(Path::new("/home/u")),
                 "linux",
             ),
-            InstallKind::Managed {
-                app_root: PathBuf::from("/home/u/.zeron/app")
+            if cfg!(feature = "community") {
+                InstallKind::Unmanaged
+            } else {
+                InstallKind::Managed {
+                    app_root: PathBuf::from("/home/u/.zeron/app"),
+                }
             }
         );
         assert_eq!(
@@ -5130,6 +5134,9 @@ mod tests {
         (base, server)
     }
 
+    // Only the original updater follows an unsigned manifest from an edge.
+    // Community tests the signed response path in community.rs.
+    #[cfg(not(all(feature = "community", target_os = "macos")))]
     #[tokio::test]
     async fn desktop_checker_reports_a_newer_release_on_demand() {
         let (base, server) = serve_forever(br#"{"version":"999.0.0","files":{}}"#.to_vec()).await;

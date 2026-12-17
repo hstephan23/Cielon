@@ -84,6 +84,13 @@ async fn fetch(client: &reqwest::Client) -> anyhow::Result<Option<(Release, Vec<
         &format!("{BASE}/latest/download/cielon-community-macos-arm64.json"),
     )
     .await?;
+    decode_feed(response, KEY)
+}
+
+fn decode_feed(
+    response: ReleaseMetadataResponse,
+    key: &str,
+) -> anyhow::Result<Option<(Release, Vec<u8>)>> {
     // The first prerelease has no "latest" (stable) asset yet.
     if response.status == reqwest::StatusCode::NOT_FOUND {
         return Ok(None);
@@ -93,7 +100,7 @@ async fn fetch(client: &reqwest::Client) -> anyhow::Result<Option<(Release, Vec<
         "Cielon update check failed ({})",
         response.status
     );
-    Ok(Some((verify(&response.body, KEY)?, response.body)))
+    Ok(Some((verify(&response.body, key)?, response.body)))
 }
 
 pub(super) async fn latest() -> anyhow::Result<Manifest> {
@@ -266,6 +273,43 @@ mod tests {
     fn valid() -> serde_json::Value {
         json!({"edition":"community-macos-arm64","version":"0.3.34","engineVersion":"0.3.34","minimumMacOS":"13.0",
             "bytes":5,"sha256": "a1".repeat(32), "cdhash":"ff".repeat(20)})
+    }
+
+    #[test]
+    fn only_a_signed_stable_release_is_offered() {
+        use reqwest::StatusCode;
+        let (body, key) = signed(valid());
+        let response = |status, body| ReleaseMetadataResponse { status, body };
+        let absent = response(StatusCode::NOT_FOUND, Vec::new());
+        assert!(decode_feed(absent, &key).unwrap().is_none());
+        let unavailable = response(StatusCode::FORBIDDEN, body.clone());
+        assert!(decode_feed(unavailable, &key).is_err());
+        let unsigned = response(StatusCode::OK, valid().to_string().into_bytes());
+        assert!(decode_feed(unsigned, &key).is_err());
+        let (release, _) = decode_feed(response(StatusCode::OK, body), &key)
+            .unwrap()
+            .unwrap();
+        assert_eq!(release.manifest.channel, Channel::Stable);
+        assert!(matches!(
+            offer(
+                &release.manifest,
+                "0.1.0",
+                Channel::Stable,
+                None,
+                Some("13.0")
+            ),
+            Offer::Newer
+        ));
+        assert!(matches!(
+            offer(
+                &release.manifest,
+                "0.4.0",
+                Channel::Stable,
+                None,
+                Some("13.0")
+            ),
+            Offer::Current
+        ));
     }
 
     #[test]
