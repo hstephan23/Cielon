@@ -98,6 +98,8 @@ export type Props = {
 	on_card: ((card: { id: string, x: number, y: number, w: number, h: number }?) -> ())?,
 	narrowed: (() -> boolean)?,
 	notice: Node?,
+	session_badge: ((id: string) -> Node)?,
+	hide_empty: (() -> boolean)?,
 	tip: Node?,
 	menu: ((id: string) -> { ContextMenu.Entry }?)?,
 	marked: State<{ [string]: boolean }>?,
@@ -1269,6 +1271,7 @@ return ui.component(function(props: Props): Node
 				end, { shrink = 0, y = OPTICAL })
 			end),
 			title,
+			if props.session_badge then props.session_badge(s.id) else nil,
 		}
 		title = ui.row {
 			class = "session-title",
@@ -2410,6 +2413,7 @@ return ui.component(function(props: Props): Node
 			return { items = items, at = at, counts = counts }
 		end
 
+		if props.hide_empty and props.hide_empty() then return finish() end
 		local pins = sessions_of(p.pinned)
 		local function zoned(chain: { Fold }, for_drag: boolean): { Fold }
 			if for_drag and dnd.zone then
@@ -4439,6 +4443,7 @@ fn layer(input:LayerInput)->vec4<f32> {
 				local grouped = SessionRow.levels(organize:get())[1] == "project" and #ix.projects > 0
 				local loading = props.loading ~= nil and props.loading()
 				return not is_island and not loading and not grouped and #ix.everything == 0 and #ix.pinned_ids == 0
+					and not (props.hide_empty and props.hide_empty())
 			end, ui.text {
 				locale.t("ds.sidebar.empty"),
 				id = "sidebar-empty",

@@ -1,56 +1,57 @@
 # Cielon
 
-Control your coding agents (Claude Code, Codex, Cursor, OpenCode, Devin, Grok, Hermes, Pi, Oh My Pi, Antigravity, Muse Code, fx) locally by default, with optional multi-device sync.
+<img src="dist/icon/cielon-macos-tile.png" alt="" width="96" height="96" align="right">
+
+**Build together. With any agent. From anywhere.**
+
+Cielon is a free, open-source desktop app for working with AI coding agents. Start a session on your computer, invite a teammate to review it, and switch agents without starting a new thread.
+
+Cielon is an independent fork of [Zeron](https://github.com/zeronsh/zeron). Thank you to Wing and the Zeron contributors for making this project possible.
 
 *English | [简体中文](README.zh-CN.md) | [한국어](README.ko.md) | [日本語](README.ja.md) | [Español](README.es.md)*
 
-![Cielon desktop app](docs/media/readme/app-screenshot.jpg)
+## How a shared session works
 
-## Desktop app
+If your organization allows sharing, invite a teammate as a **Viewer**. They can read the full thread and leave comments without sending anything to the agent.
 
-Download the latest release for your platform from [GitHub Releases](https://github.com/zeronsh/zeron/releases/latest):
+While Claude Code is adding retries to a checkout flow, a teammate spots a risk.
 
-- **macOS** (Apple silicon, macOS 13+) — `cielon-<version>-macos-arm64.dmg`
-- **Windows** — `cielon-<version>-windows-x86_64-setup.exe`
-- **Linux** — `cielon-<version>-linux-<arch>.tar.gz`, then run its `install.sh`
+> What if the payment went through and only the response got lost? Could a retry charge the customer twice?
 
-No account or network connection is needed; sessions stay on your device. The desktop app is built on [zgx](https://zgx.zeron.sh) (native Rust with a hot-reloading Luau UI supporting plugins, templates, and themes) and updates itself.
+Choose **Review in composer** to copy the comment into a draft. You could turn it into a test request like *“Simulate a lost response and verify that retrying charges the customer only once.”* Send it to Claude Code or switch to Codex in the same thread.
 
-## Headless (CLI)
+If you grant someone **Driver** access to a local session, they can send prompts using your AI account. The agent can run commands and change files on your computer. Only you can respond to approval requests.
 
-For servers and other machines without a display, such as a VPS that keeps agents running after you close your laptop. Linux only:
+## Run Cielon from source
 
-```bash
-curl -fsSL https://zeron.sh/install.sh | sh
-cielon status
+Install the [prerequisites for your platform](CONTRIBUTORS.md#setup), then build the engine and launch the desktop app. The repository and Cargo package still use the name `zeron`.
+
+```sh
+git clone https://github.com/hstephan23/zeron.git cielon
+cd cielon
+cargo build -p zeron --bin cielon-engine
+cd apps/zgx
+cargo run --release
 ```
 
-The installer starts the engine as a background service that survives reboots.
+To try a simulated agent, set `ZERON_ZGX_MOCK=1` before launching the app. See the [desktop guide](apps/zgx/README.md#running-it) for more options.
 
-```bash
-cielon status      # local/synced mode and engine status
-cielon update      # update to the latest release
-cielon daemon start|stop|restart|status
+### Headless mode on Linux
+
+From the repository root, start the engine without a window. This example uses a separate data directory and port so it can run alongside an installed copy.
+
+```sh
+ZERON_DATA_DIR="$HOME/.cielon-dev" ZERON_IPC_PORT=27700 cargo run -p zeron --bin cielon -- headless
 ```
 
-## Multi-device sync (optional)
+## Local use and optional sync
 
-Sign in to start an agent on one device and follow or drive it from another:
+You can work locally without a Cielon account. Your agent may require its own account and internet access. Supported agents include Claude Code, Codex, Cursor, OpenCode, Devin, Grok, Hermes, Pi, Oh My Pi, Antigravity, Muse Code and fx.
 
-```bash
-cielon daemon stop
-cielon login        # or: cielon logout to return to local-only
-cielon daemon start
-```
+With sync enabled, you can follow a session from another device. Only sign in on devices you trust. Devices on the same account can read and write each other's workspace files. Desktop development builds use Zeron's staging service for sign-in by default.
 
-Devices signed in to the same account can read and write each other's workspace files, so only sign in devices you trust. Existing local sessions are never uploaded.
+## Contributing
 
-## Sponsors
+Have an idea for a better way to work together? See the [contributing guide](CONTRIBUTORS.md) and [architecture overview](ARCHITECTURE.md).
 
-Thank you to [The Context Company](https://www.thecontextcompany.com/) for sponsoring Cielon. You can help fund Cielon's development too by [becoming a sponsor on GitHub](https://github.com/sponsors/zeronsh).
-
----
-
-Developing or curious how it works? [Ask DeepWiki](https://deepwiki.com/zeronsh/zeron), read [ARCHITECTURE.md](ARCHITECTURE.md), or see [CONTRIBUTORS.md](CONTRIBUTORS.md) and [apps/zgx/README.md](apps/zgx/README.md).
-
-Licensed under the [MIT License](LICENSE).
+[MIT License](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md)

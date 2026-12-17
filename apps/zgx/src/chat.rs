@@ -2,7 +2,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
     rc::{Rc, Weak},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use serde_json::{Value as Json, json};
@@ -17,7 +17,13 @@ use crate::engine::{
 
 type Outcome = &'static str;
 
+struct SendOutcome {
+    message_id: Option<String>,
+    queued: bool,
+}
+
 const STALE_SECONDS: i64 = 45;
+const STREAM_PUBLISH_GAP: Duration = Duration::from_secs(5);
 const CHUNK: usize = 680_000;
 
 thread_local! {
@@ -36,6 +42,8 @@ struct Chats {
     chats: RefCell<HashMap<String, Json>>,
     chats_heard: Cell<bool>,
     sessions: RefCell<HashMap<String, Json>>,
+    sessions_heard: Cell<bool>,
+    session_heard: RefCell<HashMap<String, Instant>>,
     here: RefCell<Option<String>>,
     harnesses: RefCell<Vec<Json>>,
     models: RefCell<HashMap<String, Vec<Json>>>,
@@ -894,6 +902,21 @@ impl Open {
         self.entries.get(self.last_turn_index()?)
     }
 
+    fn streaming_reply_id(&self) -> Option<&str> {
+        let last = self.last_turn_entry()?;
+        if last["role"].as_str() == Some("assistant") && last["status"].as_str() == Some("streaming") {
+            Some(&last.id)
+        } else {
+            None
+        }
+    }
+
+    fn has_fresh_stream_activity(&self) -> Option<i64> {
+        let (at, unix) = self.stream_activity?;
+        let _ = self.streaming_reply_id()?;
+        (at.elapsed().as_secs() <= STALE_SECONDS as u64).then_some(unix)
+    }
+
     fn whole_from(&self) -> usize {
         let start = self.entries.len().saturating_sub(WHOLE_TAIL);
         // Keep a live reply patchable even after a long team discussion.
@@ -924,6 +947,10 @@ struct Open {
     queue: Vec<Json>,
     waiting: Vec<Json>,
     session_seen: Json,
+    session_running_seen: bool,
+    stream_activity: Option<(Instant, i64)>,
+    stream_activity_published: Option<Instant>,
+    published_live: bool,
     answers: Vec<(String, Vec<String>)>,
     answering: Option<String>,
     editing: Option<Lease>,
@@ -1110,7 +1137,16 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
                     }
                 }
             }
-            sent.map(|_| Value::Nil).map_err(String::from)
+            sent.map(|outcome| {
+                Value::record([
+                    (
+                        "message_id",
+                        outcome.message_id.as_deref().map_or(Value::Nil, Value::from),
+                    ),
+                    ("queued", Value::from(outcome.queued)),
+                ])
+            })
+            .map_err(String::from)
         } }
     });
     host.async_action("chat.interrupt", move |id| async move {
@@ -1247,26 +1283,87 @@ fn refs_value(found: &Json) -> Value {
 }
 
 impl Chats {
+    fn apply_sessions_frame(&self, frame: &engine::lists::Frame<'_>) {
+        let was_heard = self.sessions_heard.replace(true);
+        let mut sessions = self.sessions.borrow_mut();
+        let mut heard = self.session_heard.borrow_mut();
+        let now = Instant::now();
+        if let Some(changes) = frame.changes {
+            for removed in &changes.removed {
+                heard.remove(removed);
+            }
+            for row in &changes.changed {
+                let Some(id) = row["chatId"].as_str() else { continue };
+                if is_expiring_session(row) {
+                    let progressed = sessions.get(id).is_none_or(|old| {
+                        old["status"] != row["status"]
+                            || old["updatedAt"] != row["updatedAt"]
+                            || old["waiting"] != row["waiting"]
+                    });
+                    if progressed {
+                        heard.insert(id.to_owned(), now);
+                    }
+                } else {
+                    heard.remove(id);
+                }
+            }
+        } else if was_heard {
+            let mut expiring_ids = std::collections::HashSet::new();
+            for row in frame.list.as_array().into_iter().flatten() {
+                let Some(id) = row["chatId"].as_str() else { continue };
+                if is_expiring_session(row) {
+                    expiring_ids.insert(id.to_owned());
+                    let progressed = sessions.get(id).is_none_or(|old| {
+                        old["status"] != row["status"]
+                            || old["updatedAt"] != row["updatedAt"]
+                            || old["waiting"] != row["waiting"]
+                    });
+                    if progressed {
+                        heard.insert(id.to_owned(), now);
+                    }
+                }
+            }
+            heard.retain(|id, _| expiring_ids.contains(id));
+        } else {
+            heard.clear();
+        }
+        frame.apply_to_map(&mut sessions);
+    }
+
     fn connected(self: &Rc<Self>, rpc: &Rpc) {
         let mut listening = Vec::new();
+        self.sessions_heard.set(false);
+        self.session_heard.borrow_mut().clear();
         let weak = Rc::downgrade(self);
         listening.push(engine::lists::listen(rpc, "WatchSessions", move |frame| {
             let Some(me) = weak.upgrade() else { return };
-            frame.apply_to_map(&mut me.sessions.borrow_mut());
+            me.apply_sessions_frame(frame);
             me.follow_asks();
-            me.publish_views();
             for view in me.views() {
-                let changed = {
+                let (changed, now_running) = {
                     let mut slot = view.open.borrow_mut();
                     let Some(open) = slot.as_mut() else { continue };
                     let now = me.sessions.borrow().get(&open.id).cloned().unwrap_or(Json::Null);
+                    let now_running = me.running(&open.id);
+                    if explicit_turn_stop(&now) {
+                        open.stream_activity = None;
+                        open.stream_activity_published = None;
+                    }
                     let changed = now["status"] != open.session_seen["status"]
-                        || now["startedAt"] != open.session_seen["startedAt"];
+                        || now["startedAt"] != open.session_seen["startedAt"]
+                        || now_running != open.session_running_seen;
                     open.session_seen = now;
-                    changed
+                    open.session_running_seen = now_running;
+                    (changed, now_running)
                 };
-                if changed {
+                if changed && !now_running {
                     view.publish_messages();
+                    view.publish_session();
+                } else {
+                    view.publish_session();
+                    if changed {
+                        view.publish_messages();
+                    }
                 }
             }
         }));
@@ -2785,11 +2882,20 @@ impl Chats {
         }
     }
 
+    fn session_heard_fresh(&self, id: &str) -> bool {
+        self.session_heard
+            .borrow()
+            .get(id)
+            .is_some_and(|at| at.elapsed().as_secs() <= STALE_SECONDS as u64)
+    }
+
     fn running(&self, id: &str) -> bool {
         let sessions = self.sessions.borrow();
         let Some(s) = sessions.get(id) else { return false };
-        let live = matches!(s["status"].as_str(), Some("working" | "awaitingInput"));
-        live && !stale(&s["updatedAt"])
+        if !is_active_session_status(s) {
+            return false;
+        }
+        !stale(&s["updatedAt"]) || self.session_heard_fresh(id)
     }
 
     fn label_of(&self, harness: &str, model: Option<&str>) -> Option<String> {
@@ -3505,7 +3611,8 @@ impl View {
                 }
             }
             let before = frame.get("reset").map(|_| std::mem::take(&mut open.entries));
-            if before.is_some() {
+            let is_reset = before.is_some();
+            if is_reset {
                 open.folding = None;
             }
             let mut result = apply_counted(&mut open.entries, &mut frame, !waiting);
@@ -3539,12 +3646,30 @@ impl View {
             if result.is_ok() {
                 open.heard = true;
                 self.drop_arrived_prompts(open);
+                if open.streaming_reply_id().is_none() {
+                    open.stream_activity = None;
+                    open.stream_activity_published = None;
+                } else if !is_reset && !waiting && delta_touches_streaming(&frame, open.streaming_reply_id()) {
+                    open.stream_activity = Some((Instant::now(), now_seconds()));
+                }
             }
             result
         };
         match applied {
             Ok(Change::Quiet) => {}
-            Ok(Change::Words) => self.publish_draft(),
+            Ok(Change::Words) => {
+                self.publish_draft();
+                let should_publish_session = self.open.borrow().as_ref().is_some_and(|open| {
+                    open.stream_activity.is_some()
+                        && (!open.published_live
+                            || open
+                                .stream_activity_published
+                                .is_none_or(|t| t.elapsed() >= STREAM_PUBLISH_GAP))
+                });
+                if should_publish_session {
+                    self.publish_session();
+                }
+            }
             Ok(Change::Rows) => {
                 if self.long_to_build(&frame) {
                     self.build_in_steps();
@@ -3812,21 +3937,43 @@ impl View {
         }
     }
 
+    fn is_running(&self, chats: &Chats, id: &str) -> bool {
+        if chats.running(id) {
+            return true;
+        }
+        if chats.chat(id).is_some() {
+            return false;
+        }
+        if !crate::multiplayer::share_for(id).is_some_and(|s| !s.frozen) {
+            return false;
+        }
+        self.open
+            .borrow()
+            .as_ref()
+            .is_some_and(|open| open.id == id && open.streaming_reply_id().is_some())
+    }
+
     fn publish_session(&self) {
         let chats = CHATS.with(Rc::clone);
         let value = {
-            let open = self.open.borrow();
+            let mut open = self.open.borrow_mut();
             let no_connection = self.rpc.borrow().as_ref().is_none_or(Rpc::is_closed);
             let offline = chat_offline(no_connection, engine::get().unreachable());
-            match open.as_ref() {
+            match open.as_mut() {
                 None => Value::Nil,
-                Some(open) => session_value(&chats, open, offline),
+                Some(open) => {
+                    let value = session_value(&chats, open, offline);
+                    open.published_live = value.field("running").is_some_and(Value::truthy)
+                        || value.field("stream_heard").is_some();
+                    open.stream_activity_published = open.stream_activity.map(|(at, _)| at);
+                    value
+                }
             }
         };
         self.session.set(value);
     }
 
-    async fn send(self: &Rc<Self>, req: Value) -> Result<(), Outcome> {
+    async fn send(self: &Rc<Self>, req: Value) -> Result<SendOutcome, Outcome> {
         let chats = CHATS.with(Rc::clone);
         let id = req.field("session").map(text).filter(|s| !s.is_empty()).ok_or("missing")?;
         let fresh = req.field("fresh").is_some_and(Value::truthy);
@@ -3874,7 +4021,7 @@ impl View {
             transfers: Vec::new(),
         });
         drop(pending);
-        if !human_only && !fresh && !chats.running(&id) {
+        if !human_only && !fresh && !self.is_running(&chats, &id) {
             let to_h = req
                 .field("harness")
                 .map(text)
@@ -3913,7 +4060,7 @@ impl View {
         self.publish_messages();
         if !fresh && chats.creating.borrow().contains_key(&id) {
             chats.after_create.borrow_mut().entry(id).or_default().push(req);
-            return Ok(());
+            return Ok(SendOutcome { message_id: Some(message_id), queued: false });
         }
         let field = |key: &str| req.field(key).map(text).filter(|s| !s.is_empty());
         let cwd = field("cwd")
@@ -3994,7 +4141,7 @@ impl View {
         let prompt = with_attachments(&words, &paths, images);
         let config = merged_config(&chat["config"], &req);
         let running_mode = field("running_mode").unwrap_or_else(|| "queue".into());
-        if !human_only && !fresh && chats.running(&id) {
+        if !human_only && !fresh && self.is_running(&chats, &id) {
             let harness = chat["config"]["harness"].as_str().unwrap_or_default();
             let reconfigures =
                 !config["harness"].is_null() && runs_otherwise(&chat["config"], &config);
@@ -4018,7 +4165,7 @@ impl View {
                         self.mark_failed(&id, &message_id, Some(steer));
                     }
                     self.publish_messages();
-                    return sent;
+                    return sent.map(|_| SendOutcome { message_id: Some(message_id), queued: false });
                 }
                 RunningSendPlan::Queue
                 | RunningSendPlan::QueueAndSteerNow
@@ -4049,13 +4196,17 @@ impl View {
                         .call("QueueMessage", params)
                         .await
                         .map_err(|e| engine::outcome(&e))?;
+                    let queued_id = queued["id"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned);
                     let now_method = match plan {
                         RunningSendPlan::QueueAndSteerNow => Some("SteerQueuedMessageNow"),
                         RunningSendPlan::QueueAndInterruptNow => Some("SendQueuedMessageNow"),
                         _ => None,
                     };
                     if let Some(method) = now_method
-                        && let Some(item_id) = queued["id"].as_str().filter(|s| !s.is_empty())
+                        && let Some(item_id) = queued_id.as_deref()
                     {
                         let mut now_params = json!({ "chatId": id, "id": item_id });
                         if let Some(t) = &target {
@@ -4067,7 +4218,7 @@ impl View {
                             );
                         }
                     }
-                    return Ok(());
+                    return Ok(SendOutcome { message_id: queued_id, queued: true });
                 }
             }
         }
@@ -4112,7 +4263,7 @@ impl View {
                 self.mark_failed(&id, &message_id, Some(post));
             }
             self.publish_messages();
-            return sent;
+            return sent.map(|_| SendOutcome { message_id: Some(message_id), queued: false });
         }
         let set_config = fresh.then(|| json!({ "op": "setChatConfig", "chatId": id, "config": config }));
         let switching = fresh && changes_agent(&chat["config"], &config);
@@ -4166,7 +4317,7 @@ impl View {
             }
         }
         self.publish_messages();
-        sent
+        sent.map(|_| SendOutcome { message_id: Some(message_id), queued: false })
     }
 
     fn follow_held(&self, held: &[Json]) {
@@ -4572,7 +4723,7 @@ impl View {
                     .and_then(|o| o.queue.iter().find(|q| q["id"].as_str() == Some(item.as_str())))
                     .is_some_and(|q| !q["config"].is_null() && runs_otherwise(&chat["config"], &q["config"]));
                 let harness = chat["config"]["harness"].as_str().unwrap_or_default();
-                let method = if chats.running(&id) && chats.steers(harness) && !row_reconfigures {
+                let method = if self.is_running(&chats, &id) && chats.steers(harness) && !row_reconfigures {
                     "SteerQueuedMessageNow"
                 } else {
                     "SendQueuedMessageNow"
@@ -5631,6 +5782,7 @@ fn live_row_value(
     started: f64,
     model: Option<&str>,
 ) -> Value {
+    let created_ms = entry["createdAt"].as_f64().unwrap_or(started * 1000.);
     let mut fields = vec![
         ("id", Value::from(entry["id"].as_str().unwrap_or_default())),
         ("role", Value::from("assistant")),
@@ -5639,6 +5791,7 @@ fn live_row_value(
         ("blocks", Value::List(blocks.into())),
         ("streaming", Value::Bool(true)),
         ("started", Value::Num(started)),
+        ("created_at", Value::Num(created_ms)),
     ];
     if let Some(model) = model {
         fields.push(("model", Value::from(model)));
@@ -6251,7 +6404,8 @@ pub(crate) fn message(entry: &Json, model: Option<&str>) -> Option<Value> {
                     paths.push(path.to_owned());
                 }
             }
-            let created = entry["createdAt"].as_f64().unwrap_or(0.) / 1000.;
+            let created_ms = entry["createdAt"].as_f64().unwrap_or(0.);
+            let created = created_ms / 1000.;
             let opt_str = |key: &str| {
                 entry[key]
                     .as_str()
@@ -6263,6 +6417,7 @@ pub(crate) fn message(entry: &Json, model: Option<&str>) -> Option<Value> {
                 ("role", Value::from("user")),
                 ("text", Value::from(words.as_str())),
                 ("attachments", crate::appshots::tag_attachments(carried_value(&paths, &quotes, &picks, &comments, &chats), &shots)),
+                ("created_at", Value::Num(created_ms)),
                 ("at", stamp(created as i64).map_or(Value::Nil, |at| Value::from(at.as_str()))),
                 ("copy", copy_value(&words)),
                 ("sender", sender),
@@ -6273,7 +6428,8 @@ pub(crate) fn message(entry: &Json, model: Option<&str>) -> Option<Value> {
         }
         "assistant" => {
             let streaming = entry["status"].as_str() == Some("streaming");
-            let created = entry["createdAt"].as_f64().unwrap_or(0.) / 1000.;
+            let created_ms = entry["createdAt"].as_f64().unwrap_or(0.);
+            let created = created_ms / 1000.;
             let tools: Vec<Value> = entry["parts"]
                 .as_array()
                 .into_iter()
@@ -6293,6 +6449,7 @@ pub(crate) fn message(entry: &Json, model: Option<&str>) -> Option<Value> {
                 ("blocks", shown),
                 ("streaming", Value::Bool(streaming)),
                 ("started", Value::Num(created)),
+                ("created_at", Value::Num(created_ms)),
             ];
             if let Some(model) = model {
                 fields.push(("model", Value::from(model)));
@@ -7367,8 +7524,42 @@ fn chat_or_share(chats: &Chats, id: &str) -> Option<Json> {
     })
 }
 
+fn is_active_session_status(session: &Json) -> bool {
+    matches!(session["status"].as_str(), Some("working" | "awaitingInput"))
+}
+
+fn is_expiring_session(session: &Json) -> bool {
+    is_active_session_status(session) || !session["waiting"].is_null()
+}
+
+fn explicit_turn_stop(session: &Json) -> bool {
+    session["status"].as_str() == Some("errored")
+        || (session["status"].as_str() == Some("idle")
+            && session["lastTurnOutcome"]["status"].as_str() == Some("interrupted")
+            && session["lastTurnOutcome"]["resumes"].as_bool() != Some(true))
+}
+
+fn delta_touches_streaming(frame: &Json, streaming_id: Option<&str>) -> bool {
+    let Some(target) = streaming_id else { return false };
+    let in_upserts = frame["upsert"].as_array().into_iter().flatten().any(|item| {
+        item["entry"]["id"].as_str() == Some(target)
+            && item["entry"]["status"].as_str() == Some("streaming")
+    });
+    if in_upserts {
+        return true;
+    }
+    ["append", "parts"].into_iter().any(|key| {
+        frame[key]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|item| item["entry"].as_str() == Some(target))
+    })
+}
+
 fn session_value(chats: &Chats, open: &Open, offline: bool) -> Value {
     let chat = chats.chat(&open.id);
+    let owned = chat.is_some();
     let share = crate::multiplayer::share_for(&open.id);
     let state = if open.heard && (chat.is_some() || share.is_some() || !open.entries.is_empty() || !chats.chats_heard.get()) {
         "ready"
@@ -7412,7 +7603,16 @@ fn session_value(chats: &Chats, open: &Open, offline: bool) -> Value {
     let answered = if open.answering.is_some() { open.answers.len() } else { 0 };
     let ask = asked(open.entries.iter().rev().filter_map(|e| e.json.as_ref())).and_then(|p| ask_value(p, answered)).unwrap_or(Value::Nil);
     let session = chats.sessions.borrow().get(&open.id).cloned().unwrap_or(Json::Null);
-    let live = chats.running(&open.id);
+    let guest_streaming =
+        !owned && share.as_ref().is_some_and(|s| !s.frozen) && open.streaming_reply_id().is_some();
+    let live = chats.running(&open.id) || guest_streaming;
+    let stream_heard = (!explicit_turn_stop(&session))
+        .then(|| open.has_fresh_stream_activity())
+        .flatten();
+    let turn_waiting = session["status"].as_str() == Some("idle")
+        && !session["waiting"].is_null()
+        && (!stale(&session["updatedAt"]) || chats.session_heard_fresh(&open.id));
+    let resuming = session["lastTurnOutcome"]["resumes"].as_bool() == Some(true);
     let tasks = background_tasks(&session);
     let queue: Vec<Value> = open
         .queue
@@ -7456,10 +7656,12 @@ fn session_value(chats: &Chats, open: &Open, offline: bool) -> Value {
         ("access", Value::from(access)),
         ("plan", Value::Bool(config["plan"].as_bool() == Some(true))),
         ("running", Value::Bool(live)),
+        ("sessions_ready", Value::Bool(chats.sessions_heard.get())),
         ("steers", Value::Bool(chats.steers(harness))),
         ("context", open.context.map(Value::Num).unwrap_or(Value::Nil)),
         ("context_tokens", open.context_usage.0.map(Value::Num).unwrap_or(Value::Nil)),
         ("context_window", open.context_usage.1.map(Value::Num).unwrap_or(Value::Nil)),
+        ("api_usage", crate::api_usage::chat(&chat["apiUsage"])),
         ("ask", ask),
         ("queue", Value::List(queue.into())),
         ("waiting", waiting_value(&open.waiting)),
@@ -7470,6 +7672,18 @@ fn session_value(chats: &Chats, open: &Open, offline: bool) -> Value {
         ("todos", todos(open)),
         ("tasks", Value::List(tasks.into())),
     ];
+    if let Some(at) = stream_heard {
+        fields.push(("stream_heard", Value::Num(at as f64)));
+    }
+    if let Some(done) = session["lastCompletedTurn"].as_str().filter(|s| !s.is_empty()) {
+        fields.push(("last_completed_turn", Value::from(done)));
+    }
+    if turn_waiting {
+        fields.push(("turn_waiting", Value::Bool(true)));
+    }
+    if resuming {
+        fields.push(("resuming", Value::Bool(true)));
+    }
     if let Some(owner_user_id) = share.as_ref().map(|s| s.owner_user_id.as_str()).filter(|s| !s.is_empty()) {
         fields.push(("owner_user_id", Value::from(owner_user_id)));
     }
@@ -11119,6 +11333,474 @@ mod send_while_running_tests {
         app.frames(15);
         let calls = state_str(&app, "calls");
         assert!(calls.contains("interrupt:s1"), "Stop button must still interrupt in Wait mode: {calls}");
+        assert!(app.find("#script-error").is_none(), "unexpected script error:\n{}", app.tree());
+        assert!(app.error().is_none(), "unexpected host error: {:?}", app.error());
+    }
+}
+
+#[cfg(test)]
+mod turn_liveness_tests {
+    use super::{CHATS, Chats, Entry, Json, Open, View, draft_value, now_seconds, session_value, text};
+    use serde_json::json;
+    use std::cell::{Cell, RefCell};
+    use std::path::PathBuf;
+    use std::rc::Rc;
+    use zgx_script::{ScriptHost, Value, testing::TestApp};
+
+    fn ui_path(name: &str) -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui").join(name)
+    }
+
+    fn state_str(app: &TestApp, name: &str) -> String {
+        app.host
+            .states()
+            .into_iter()
+            .find(|(k, _)| k == name || k.ends_with(&format!("::{name}")))
+            .map_or(String::new(), |(_, v)| match v {
+                Value::Str(s) => s.to_string(),
+                Value::Text(s) => s.to_string(),
+                _ => String::new(),
+            })
+    }
+
+    fn view_for(host: &ScriptHost) -> Rc<View> {
+        Rc::new(View {
+            session: host.shared("chat.session", Value::Nil),
+            messages: host.shared("chat.messages", Value::List(Rc::from([]))),
+            subagents: host.shared("chat.subagents", Value::List(Rc::from([]))),
+            draft: host.shared("chat.draft", draft_value("", "")),
+            rpc: RefCell::default(),
+            open: RefCell::default(),
+            pending: RefCell::default(),
+            generation: Cell::new(0),
+            snapshot: Cell::new(false),
+        })
+    }
+
+    #[test]
+    fn guest_shared_chat_is_running_while_streaming_and_stops_when_complete_or_frozen() {
+
+        let id = "shared-live-test";
+        let seed = |role: &str, host_kind: &str, frozen: bool| {
+            let share: crate::multiplayer::ShareSummary = serde_json::from_value(json!({
+                "chatId": id,
+                "orgId": "org_1",
+                "ownerUserId": "u_owner",
+                "hostDeviceId": "owner-mac",
+                "hostKind": host_kind,
+                "role": role,
+                "frozen": frozen,
+            }))
+            .unwrap();
+            crate::multiplayer::set_share_for_test(share);
+        };
+        let running_of = |chats: &Chats, open: &Open| {
+            session_value(chats, open, false).field("running").is_some_and(Value::truthy)
+        };
+
+        let chats = Chats::default();
+        chats.sessions_heard.set(true);
+        let mut open = Open { id: id.into(), heard: true, ..Open::default() };
+        open.entries = vec![
+            Entry::new(json!({ "id": "u1", "role": "user", "createdAt": 1_000, "parts": [{ "kind": "text", "id": "t1", "text": "go" }] })),
+            Entry::new(json!({ "id": "a1", "role": "assistant", "status": "streaming", "createdAt": 2_000, "parts": [{ "kind": "text", "id": "t2", "text": "working" }] })),
+            Entry::new(json!({ "id": "h1", "role": "user", "humanOnly": true, "createdAt": 3_000, "parts": [{ "kind": "text", "id": "t3", "text": "@owner nice" }] })),
+        ];
+
+        for (role, host_kind) in [("viewer", "local"), ("driver", "org_cloud"), ("viewer", "personal_cloud")] {
+            seed(role, host_kind, false);
+            assert!(
+                running_of(&chats, &open),
+                "guest {role} on {host_kind} must read running while reply streams through teammate messages"
+            );
+        }
+
+        // Frozen shares do not infer live running state from a leftover streaming entry.
+        seed("viewer", "local", true);
+        assert!(!running_of(&chats, &open), "frozen share must not read as running");
+
+        // Completing the reply turns running back off even for an active guest share.
+        seed("driver", "org_cloud", false);
+        open.entries[1] = Entry::new(json!({ "id": "a1", "role": "assistant", "status": "complete", "createdAt": 2_000, "parts": [{ "kind": "text", "id": "t2", "text": "done" }] }));
+        assert!(!running_of(&chats, &open), "completed shared reply must not read as running");
+
+        // Owned shares still follow WatchSessions, not guest fallback.
+        open.entries[1] = Entry::new(json!({ "id": "a1", "role": "assistant", "status": "streaming", "createdAt": 2_000, "parts": [{ "kind": "text", "id": "t2", "text": "stale" }] }));
+        chats.chats.borrow_mut().insert(id.into(), json!({ "id": id, "deviceId": "here" }));
+        assert!(!running_of(&chats, &open), "owned chat without live WatchSessions must not take guest fallback");
+
+        crate::multiplayer::remove_share_for_test(id);
+    }
+
+    #[test]
+    fn watch_sessions_heartbeat_survives_clock_skew_while_initial_stale_snapshot_stays_dead() {
+        use crate::engine::lists::{Changes, Frame};
+
+        let chats = Chats::default();
+        let open = Open { id: "c-skew".into(), heard: true, ..Open::default() };
+        assert_eq!(
+            session_value(&chats, &open, false).field("sessions_ready"),
+            Some(&Value::Bool(false)),
+            "before WatchSessions arrives, sessions_ready is false"
+        );
+
+        // Initial snapshot with a 2-minute-old updatedAt must stay stale/not-running.
+        let old_ms = (now_seconds() - 120) * 1000;
+        let initial = json!([{ "chatId": "c-skew", "status": "working", "updatedAt": old_ms }]);
+        chats.apply_sessions_frame(&Frame::for_tests(&initial, None, "chatId"));
+        assert_eq!(session_value(&chats, &open, false).field("sessions_ready"), Some(&Value::Bool(true)));
+        assert!(!chats.running("c-skew"), "initial stale WatchSessions row must not be running");
+
+        // A live incremental heartbeat whose host clock is 90s behind still advances updatedAt
+        // and keeps the session running because the heartbeat just arrived.
+        let skewed_ms = (now_seconds() - 90) * 1000;
+        let changes = Changes {
+            changed: vec![json!({ "chatId": "c-skew", "status": "working", "updatedAt": skewed_ms })],
+            removed: Vec::new(),
+            reordered: false,
+        };
+        chats.apply_sessions_frame(&Frame::for_tests(&Json::Null, Some(&changes), "chatId"));
+        assert!(chats.running("c-skew"), "fresh WatchSessions heartbeat must survive remote clock skew");
+
+        // Transitioning to idle with completion metadata turns running off and surfaces last_completed_turn.
+        let done_changes = Changes {
+            changed: vec![json!({
+                "chatId": "c-skew",
+                "status": "idle",
+                "updatedAt": now_seconds() * 1000,
+                "lastCompletedTurn": "a-done",
+                "waiting": { "since": now_seconds() * 1000, "on": [] },
+                "lastTurnOutcome": { "status": "interrupted", "resumes": true },
+            })],
+            removed: Vec::new(),
+            reordered: false,
+        };
+        chats.apply_sessions_frame(&Frame::for_tests(&Json::Null, Some(&done_changes), "chatId"));
+        assert!(!chats.running("c-skew"));
+        let val = session_value(&chats, &open, false);
+        assert_eq!(val.field("last_completed_turn").map(text).as_deref(), Some("a-done"));
+        assert_eq!(val.field("turn_waiting"), Some(&Value::Bool(true)));
+        assert_eq!(val.field("resuming"), Some(&Value::Bool(true)));
+    }
+
+    #[test]
+    fn live_streaming_deltas_set_stream_heard_while_resets_and_teammate_messages_do_not() {
+        let mut app = TestApp::new(|runtime| {
+            let dir = std::env::temp_dir().join(format!("zgx-stream-heard-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let entry = dir.join("app.luau");
+            std::fs::write(&entry, "return ui.div {}").unwrap();
+            ScriptHost::new(runtime, entry)
+        });
+        let view = view_for(&app.host);
+        *view.open.borrow_mut() = Some(Open { id: "c-live".into(), ..Open::default() });
+        CHATS.with(|c| {
+            c.chats.borrow_mut().insert("c-live".into(), json!({ "id": "c-live", "deviceId": "here" }));
+            c.sessions.borrow_mut().remove("c-live");
+            c.sessions_heard.set(true);
+        });
+
+        // 1. A reset snapshot containing an old streaming entry must NOT set stream_heard.
+        view.heard_frame(json!({
+            "reset": [
+                { "id": "a1", "role": "assistant", "status": "streaming", "createdAt": 1_000, "parts": [{ "kind": "text", "id": "t1", "text": "old" }] }
+            ]
+        }));
+        assert!(view.session.get().field("stream_heard").is_none(), "reset snapshot must not set stream_heard");
+
+        // 2. A teammate humanOnly upsert while the old reply sits streaming must NOT set stream_heard.
+        view.heard_frame(json!({
+            "upsert": [{
+                "after": "a1",
+                "entry": { "id": "h1", "role": "user", "humanOnly": true, "createdAt": 2_000, "parts": [{ "kind": "text", "id": "t2", "text": "@bob ping" }] }
+            }]
+        }));
+        assert!(view.session.get().field("stream_heard").is_none(), "teammate message must not set stream_heard");
+
+        // 3. A live append delta on the streaming reply DOES set stream_heard.
+        view.heard_frame(json!({
+            "append": [{ "entry": "a1", "part": "t1", "text": " more", "len": 8 }]
+        }));
+        assert!(
+            matches!(view.session.get().field("stream_heard"), Some(Value::Num(n)) if *n > 0.),
+            "live streaming append must set stream_heard"
+        );
+
+        // 4. An explicit non-resuming stop suppresses stream_heard.
+        CHATS.with(|c| {
+            c.sessions.borrow_mut().insert(
+                "c-live".into(),
+                json!({ "chatId": "c-live", "status": "idle", "updatedAt": now_seconds() * 1000, "lastTurnOutcome": { "status": "interrupted", "resumes": false } }),
+            );
+            let open = view.open.borrow();
+            let val = session_value(c, open.as_ref().unwrap(), false);
+            assert!(val.field("stream_heard").is_none(), "explicit stop must suppress stream_heard");
+            c.sessions.borrow_mut().remove("c-live");
+        });
+
+        // 5. Completing the reply clears stream_heard.
+        view.heard_frame(json!({
+            "upsert": [{
+                "after": null,
+                "entry": { "id": "a1", "role": "assistant", "status": "complete", "createdAt": 1_000, "parts": [{ "kind": "text", "id": "t1", "text": "old more" }] }
+            }]
+        }));
+        assert!(view.session.get().field("stream_heard").is_none(), "completed reply must clear stream_heard");
+        let _ = &mut app;
+    }
+
+    #[test]
+    fn multiplayer_guest_and_active_stream_do_not_show_interrupted_in_chat_window() {
+        let path = ui_path("chat_fixture.luau");
+        let mut app = TestApp::new(|runtime| ScriptHost::new(runtime, path));
+        app.ui.scene.borrow_mut().resize(1100., 760.);
+        app.frames(25);
+        assert!(app.error().is_none(), "chat_fixture errored: {:?}", app.error());
+        app.host.run_command("go_s2");
+        app.frames(25);
+
+        let now = now_seconds() as f64;
+        let streaming_msg = |started: f64| {
+            Value::List(Rc::from([Value::record([
+                ("id", Value::from("reply-1")),
+                ("role", Value::from("assistant")),
+                ("text", Value::from("Working through the files…")),
+                ("streaming", Value::Bool(true)),
+                ("started", Value::Num(started)),
+            ])]))
+        };
+        let transcript_says_interrupted = |app: &mut TestApp| {
+            app.find("#transcript").is_some() && app.tree().contains("Interrupted")
+        };
+
+        // 1. Multiplayer guest (viewer & driver) with a reply streaming > 15s and no WatchSessions row.
+        for role in ["viewer", "driver"] {
+            app.host.set_state("chat.messages", streaming_msg(now - 120.)).unwrap();
+            app.host
+                .set_state(
+                    "chat.session",
+                    Value::record([
+                        ("id", Value::from("s2")),
+                        ("state", Value::from("ready")),
+                        ("running", Value::Bool(false)),
+                        ("shared", Value::Bool(true)),
+                        ("role", Value::from(role)),
+                        ("frozen", Value::Bool(false)),
+                    ]),
+                )
+                .unwrap();
+            app.frames(20);
+            assert!(
+                !transcript_says_interrupted(&mut app),
+                "shared {role} streaming reply must not show Interrupted:\n{}",
+                app.tree()
+            );
+        }
+
+        // 2. Owned chat with WatchSessions stale/false but fresh live stream_heard.
+        app.host.set_state("chat.messages", streaming_msg(now - 120.)).unwrap();
+        app.host
+            .set_state(
+                "chat.session",
+                Value::record([
+                    ("id", Value::from("s2")),
+                    ("state", Value::from("ready")),
+                    ("running", Value::Bool(false)),
+                    ("sessions_ready", Value::Bool(true)),
+                    ("stream_heard", Value::Num(now - 5.)),
+                ]),
+            )
+            .unwrap();
+        app.frames(20);
+        assert!(
+            !transcript_says_interrupted(&mut app),
+            "active stream_heard must not show Interrupted:\n{}",
+            app.tree()
+        );
+
+        // 3. End-of-turn race: WatchSessions idle + last_completed_turn matches streaming message id.
+        app.host
+            .set_state(
+                "chat.session",
+                Value::record([
+                    ("id", Value::from("s2")),
+                    ("state", Value::from("ready")),
+                    ("running", Value::Bool(false)),
+                    ("sessions_ready", Value::Bool(true)),
+                    ("last_completed_turn", Value::from("reply-1")),
+                ]),
+            )
+            .unwrap();
+        app.frames(20);
+        assert!(
+            !transcript_says_interrupted(&mut app),
+            "completed turn awaiting final transcript frame must not flash Interrupted:\n{}",
+            app.tree()
+        );
+
+        // 4. Parked waiting on subagents (turn_waiting = true) must not flash Interrupted.
+        app.host
+            .set_state(
+                "chat.session",
+                Value::record([
+                    ("id", Value::from("s2")),
+                    ("state", Value::from("ready")),
+                    ("running", Value::Bool(false)),
+                    ("sessions_ready", Value::Bool(true)),
+                    ("turn_waiting", Value::Bool(true)),
+                ]),
+            )
+            .unwrap();
+        app.frames(20);
+        assert!(
+            !transcript_says_interrupted(&mut app),
+            "turn_waiting must not flash Interrupted:\n{}",
+            app.tree()
+        );
+
+        // 5. Before first WatchSessions snapshot (sessions_ready = false) must not flash Interrupted.
+        app.host
+            .set_state(
+                "chat.session",
+                Value::record([
+                    ("id", Value::from("s2")),
+                    ("state", Value::from("ready")),
+                    ("running", Value::Bool(false)),
+                    ("sessions_ready", Value::Bool(false)),
+                ]),
+            )
+            .unwrap();
+        app.frames(20);
+        assert!(
+            !transcript_says_interrupted(&mut app),
+            "sessions_ready=false must not flash Interrupted:\n{}",
+            app.tree()
+        );
+
+        // 6. Stale Cloud "sleeping" cache older than live stream_heard must not show Interrupted.
+        app.host
+            .set_state(
+                "account_cloud_sessions",
+                Value::List(Rc::from([Value::record([
+                    ("chat", Value::from("s2")),
+                    ("device", Value::from("cloud-s2")),
+                    ("state", Value::from("sleeping")),
+                ])])),
+            )
+            .unwrap();
+        app.host
+            .set_state("account_cloud_sessions_fetched_at", Value::Num(now - 30.))
+            .unwrap();
+        app.host
+            .set_state(
+                "chat.session",
+                Value::record([
+                    ("id", Value::from("s2")),
+                    ("state", Value::from("ready")),
+                    ("device", Value::from("cloud-s2")),
+                    ("cloud", Value::Bool(true)),
+                    ("running", Value::Bool(false)),
+                    ("sessions_ready", Value::Bool(true)),
+                    ("stream_heard", Value::Num(now - 2.)),
+                ]),
+            )
+            .unwrap();
+        app.frames(20);
+        assert!(
+            !transcript_says_interrupted(&mut app),
+            "stale sleeping Cloud cache older than live stream_heard must not show Interrupted:\n{}",
+            app.tree()
+        );
+
+        // 7. Genuinely stalled owned chat (no stream_heard, no last_completed_turn, sessions_ready = true) STILL shows Interrupted.
+        app.host.set_state("account_cloud_sessions", Value::List(Rc::from([]))).unwrap();
+        app.host
+            .set_state(
+                "chat.session",
+                Value::record([
+                    ("id", Value::from("s2")),
+                    ("state", Value::from("ready")),
+                    ("running", Value::Bool(false)),
+                    ("sessions_ready", Value::Bool(true)),
+                ]),
+            )
+            .unwrap();
+        app.frames(20);
+        assert!(
+            transcript_says_interrupted(&mut app),
+            "genuinely stalled owned chat must still show Interrupted:\n{}",
+            app.tree()
+        );
+
+        // 8. Escape on a viewer shared chat with running=true must NOT call interrupt.
+        app.host
+            .set_state(
+                "chat.session",
+                Value::record([
+                    ("id", Value::from("s2")),
+                    ("state", Value::from("ready")),
+                    ("running", Value::Bool(true)),
+                    ("shared", Value::Bool(true)),
+                    ("role", Value::from("viewer")),
+                    ("frozen", Value::Bool(false)),
+                ]),
+            )
+            .unwrap();
+        app.frames(10);
+        app.keys("Escape");
+        app.frames(10);
+        let calls = state_str(&app, "calls");
+        assert!(
+            !calls.contains("interrupt:s2"),
+            "Escape on a viewer shared chat must not interrupt: {calls}"
+        );
+
+        assert!(app.find("#script-error").is_none(), "unexpected script error:\n{}", app.tree());
+        assert!(app.error().is_none(), "unexpected host error: {:?}", app.error());
+    }
+
+    #[test]
+    fn shared_viewer_and_org_cloud_driver_do_not_show_interrupted_in_shell_chat_window() {
+        let path = ui_path("shell_fixture.luau");
+        let mut app = TestApp::new(|runtime| ScriptHost::new(runtime, path));
+        app.ui.scene.borrow_mut().resize(1200., 900.);
+        app.frames(30);
+        app.host.run_command("settings_stub.sign_in");
+        app.frames(20);
+        app.host.run_command("multiplayer_stub.seed_default");
+        app.frames(20);
+
+        let now = now_seconds() as f64;
+        for row in ["#shared-row-sh_direct_viewer", "#shared-row-sh_org_cloud_driver"] {
+            app.click(row);
+            app.frames(20);
+            app.host
+                .set_state(
+                    "chat.messages",
+                    Value::List(Rc::from([
+                        Value::record([
+                            ("id", Value::from("a1")),
+                            ("role", Value::from("assistant")),
+                            ("streaming", Value::Bool(true)),
+                            ("started", Value::Num(now - 120.)),
+                            ("text", Value::from("In progress")),
+                        ]),
+                        Value::record([
+                            ("id", Value::from("h1")),
+                            ("role", Value::from("user")),
+                            ("human_only", Value::Bool(true)),
+                            ("text", Value::from("@teammate hi")),
+                        ]),
+                    ])),
+                )
+                .unwrap();
+            app.frames(20);
+            let tree = app.tree();
+            assert!(
+                !tree.contains("Interrupted"),
+                "{row} must not show Interrupted while agent is streaming:\n{tree}"
+            );
+        }
         assert!(app.find("#script-error").is_none(), "unexpected script error:\n{}", app.tree());
         assert!(app.error().is_none(), "unexpected host error: {:?}", app.error());
     }

@@ -1,56 +1,57 @@
 # Cielon
 
-コーディングエージェント（Claude Code、Codex、Cursor、OpenCode、Devin、Grok、Hermes、Pi、Oh My Pi、Antigravity、Muse Code、fx）をデフォルトではローカルで管理し、必要に応じて複数デバイス間で同期することもできます。
+<img src="dist/icon/cielon-macos-tile.png" alt="" width="96" height="96" align="right">
+
+**チームで開発を。好きなエージェントと、どこからでも。**
+
+Cielon は、AI コーディングエージェントと一緒に開発するための無料のオープンソースデスクトップアプリです。手元のパソコンでセッションを始め、チームメイトをレビューに招待できます。エージェントを切り替えても、同じスレッドで作業を続けられます。
+
+Cielon は [Zeron](https://github.com/zeronsh/zeron) から派生し、独立して開発を続けているプロジェクトです。土台を築いてくださった Wing さんと Zeron のコントリビューターの皆さんに感謝します。
 
 *[English](README.md) | [简体中文](README.zh-CN.md) | [한국어](README.ko.md) | 日本語 | [Español](README.es.md)*
 
-![Cielon デスクトップアプリ](docs/media/readme/app-screenshot.jpg)
+## セッションを共有して作業する
 
-## デスクトップアプリ
+組織で共有が許可されていれば、チームメイトを **Viewer** として招待できます。Viewer はスレッドの全履歴を読み、コメントを残せます。コメントが自動でエージェントに送られることはありません。
 
-[GitHub Releases](https://github.com/zeronsh/zeron/releases/latest) から、お使いのプラットフォーム向けの最新版をダウンロードしてください。
+たとえば、Claude Code が決済処理にリトライ機能を追加しているとき、チームメイトからこんな質問が届いたとします。
 
-- **macOS**（Apple Silicon、macOS 13 以降）— `cielon-<version>-macos-arm64.dmg`
-- **Windows** — `cielon-<version>-windows-x86_64-setup.exe`
-- **Linux** — `cielon-<version>-linux-<arch>.tar.gz` を展開し、中の `install.sh` を実行
+> 決済自体は成功していて、応答だけが失われた場合、リトライすると二重に請求してしまいませんか？
 
-アカウントもネットワーク接続も不要で、セッションはお使いのデバイスに保存されます。デスクトップアプリは [zgx](https://zgx.zeron.sh)（プラグイン・テンプレート・テーマに対応したネイティブ Rust ＋ ホットリロード対応 Luau UI）で構築されており、自動でアップデートされます。
+**Review in composer** を選ぶと、コメントが入力欄に下書きとしてコピーされます。「応答が失われた状況を再現して、リトライしても請求が一度だけで済むことを確認して」と書き換えて、Claude Code に送りましょう。同じスレッドで Codex に切り替えて依頼することもできます。
 
-## ヘッドレス実行（CLI）
+ローカルセッションで **Driver** 権限を付与された人は、あなたの AI アカウントで指示を送れます。エージェントはあなたのパソコンでコマンドを実行したり、ファイルを変更したりできます。承認リクエストに応答できるのはあなただけです。
 
-サーバーなど、ディスプレイのないマシン向けです。たとえば、ノートパソコンを閉じたあともエージェントを動かし続ける VPS に使えます。Linux のみ対応しています。
+## ソースから Cielon を起動する
 
-```bash
-curl -fsSL https://zeron.sh/install.sh | sh
-cielon status
+[開発環境のセットアップ手順](CONTRIBUTORS.md#setup)に従って必要なツールをインストールし、エンジンをビルドしてデスクトップアプリを起動します。リポジトリ名と Cargo パッケージ名には引き続き `zeron` を使っています。
+
+```sh
+git clone https://github.com/hstephan23/zeron.git cielon
+cd cielon
+cargo build -p zeron --bin cielon-engine
+cd apps/zgx
+cargo run --release
 ```
 
-インストーラーはエンジンをバックグラウンドサービスとして起動し、再起動後も自動的に立ち上がります。
+模擬エージェントを試すには、アプリの起動前に `ZERON_ZGX_MOCK=1` を設定します。その他のオプションは[デスクトップアプリのガイド](apps/zgx/README.md#running-it)をご覧ください。
 
-```bash
-cielon status      # ローカル/同期モードとエンジンの状態を確認
-cielon update      # 最新版にアップデート
-cielon daemon start|stop|restart|status
+### Linux でのヘッドレス実行
+
+リポジトリのルートで次のコマンドを実行すると、画面を開かずにエンジンを起動できます。インストール済みのアプリと同時に使えるよう、データディレクトリとポートを分けています。
+
+```sh
+ZERON_DATA_DIR="$HOME/.cielon-dev" ZERON_IPC_PORT=27700 cargo run -p zeron --bin cielon -- headless
 ```
 
-## 複数デバイス間の同期（任意）
+## ローカルでの利用と任意のデバイス間同期
 
-サインインすると、あるデバイスで起動したエージェントを別のデバイスから確認したり操作したりできます。
+ローカルで作業する場合、Cielon のアカウントは不要です。エージェントによっては、別途アカウントやインターネット接続が必要です。Claude Code、Codex、Cursor、OpenCode、Devin、Grok、Hermes、Pi、Oh My Pi、Antigravity、Muse Code、fx などに対応しています。
 
-```bash
-cielon daemon stop
-cielon login        # ローカル専用モードに戻すには cielon logout
-cielon daemon start
-```
+同期を有効にすると、別のデバイスからセッションの進捗を確認できます。同じアカウントでサインインしたデバイスは互いのワークスペースのファイルを読み書きできるため、信頼できるデバイスでのみサインインしてください。デスクトップアプリの開発用ビルドでは、サインイン先はデフォルトで Zeron のステージング環境です。
 
-同じアカウントにサインインしたデバイスは、互いのワークスペースのファイルを読み書きできます。信頼できるデバイスでのみサインインしてください。既存のローカルセッションがアップロードされることはありません。
+## 開発に参加する
 
-## スポンサー
+チームでの作業をもっと便利にするアイデアがあれば、[コントリビューションガイド](CONTRIBUTORS.md)と[アーキテクチャの概要](ARCHITECTURE.md)をご覧ください。
 
-Cielon をスポンサーしてくださっている [The Context Company](https://www.thecontextcompany.com/) に感謝します。[GitHub でスポンサーになって](https://github.com/sponsors/zeronsh) Cielon の開発を支援することもできます。
-
----
-
-開発に参加したい方や仕組みが気になる方は、[Ask DeepWiki](https://deepwiki.com/zeronsh/zeron)、[ARCHITECTURE.md](ARCHITECTURE.md)、[CONTRIBUTORS.md](CONTRIBUTORS.md)、[apps/zgx/README.md](apps/zgx/README.md) をご覧ください。
-
-[MIT License](LICENSE) のもとで公開されています。
+[MIT ライセンス](LICENSE) · [サードパーティに関する表記](THIRD_PARTY_NOTICES.md)

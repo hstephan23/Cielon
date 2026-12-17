@@ -1,5 +1,6 @@
 pub mod agent;
 pub mod agent_messages;
+pub mod api_usage;
 pub mod attachment_mentions;
 pub mod chat_mentions;
 pub mod delegation;
@@ -26,6 +27,7 @@ pub mod voice;
 pub mod workspace;
 
 pub use agent::*;
+pub use api_usage::{ApiUsage, ChatUsage};
 pub use cloud::*;
 pub use delegation::{
     CohortDisposition, CompletionWake, DelegatedInput, DelegatedStatus, DelegatedTask, DelegatedTaskView,

@@ -86,16 +86,33 @@ struct CheckoutWatch {
 }
 
 pub struct WorkspaceFileSubscription {
+    _lease: Option<Arc<crate::worktree_storage::Lease>>,
     receiver: broadcast::Receiver<WorkspaceFileChanges>,
     watch: Arc<CheckoutWatch>,
     owner: Weak<WorkspaceFilesInner>,
     initial: Option<WorkspaceFileChanges>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone)]
 pub(crate) struct ResolvedWorkspace {
+    lease: Option<Arc<crate::worktree_storage::Lease>>,
     pub checkout_id: String,
     pub root: PathBuf,
+}
+
+impl PartialEq for ResolvedWorkspace {
+    fn eq(&self, other: &Self) -> bool {
+        self.checkout_id == other.checkout_id && self.root == other.root
+    }
+}
+impl Eq for ResolvedWorkspace {}
+impl std::fmt::Debug for ResolvedWorkspace {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ResolvedWorkspace")
+            .field("checkout_id", &self.checkout_id)
+            .field("root", &self.root)
+            .finish()
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -286,6 +303,16 @@ impl WorkspaceFiles {
         &self,
         target: &WorkspaceTarget,
     ) -> Result<ResolvedWorkspace, WorkspaceFilesError> {
+        let acquire = |path: PathBuf| async move {
+            self.inner
+                .repos
+                .storage()
+                .for_path(&path, false)
+                .await
+                .map(|access| access.lease)
+                .map_err(|error| WorkspaceFilesError::Io(error.to_string()))
+        };
+        let lease;
         let (root, identity) = match (&target.chat_id, &target.space_id) {
             (Some(_), Some(_)) | (None, None) => {
                 return Err(WorkspaceFilesError::BadParams(
@@ -322,6 +349,7 @@ impl WorkspaceFiles {
                             "chat folder must be absolute".into(),
                         ));
                     }
+                    lease = acquire(cwd.clone()).await?;
                     let root = std::fs::canonicalize(&cwd).map_err(|error| {
                         WorkspaceFilesError::Io(format!("chat folder is unavailable: {error}"))
                     })?;
@@ -331,6 +359,7 @@ impl WorkspaceFiles {
                         ));
                     }
                     return Ok(ResolvedWorkspace {
+                        lease,
                         checkout_id: plain_folder_identity(&self.inner.device_id, &root),
                         root,
                     });
@@ -351,6 +380,7 @@ impl WorkspaceFiles {
                         "chat space belongs to another device".into(),
                     )
                 })?;
+                lease = acquire(cwd.clone()).await?;
                 let (checkout, identity) = tokio::join!(
                     self.inner.repos.workspace_checkout(&space_path, &cwd),
                     self.inner.repos.checkout_identity(&cwd),
@@ -376,6 +406,7 @@ impl WorkspaceFiles {
                     .checkout_path
                     .as_deref()
                     .map_or_else(|| space_path.clone(), PathBuf::from);
+                lease = acquire(requested.clone()).await?;
                 let root = self
                     .inner
                     .repos
@@ -393,10 +424,12 @@ impl WorkspaceFiles {
 
         match identity {
             Ok(identity) => Ok(ResolvedWorkspace {
+                lease,
                 checkout_id: identity.id,
                 root: identity.root,
             }),
             Err(_) => Ok(ResolvedWorkspace {
+                lease,
                 checkout_id: plain_folder_identity(&self.inner.device_id, &root),
                 root,
             }),
@@ -624,7 +657,9 @@ impl WorkspaceFiles {
             let mut watches = lock(&self.inner.watches);
             if let Some(existing) = watches.get(&workspace.checkout_id).cloned() {
                 if !existing.cancel.is_cancelled() {
-                    return Ok(existing.subscribe(Arc::downgrade(&self.inner)));
+                    let mut sub = existing.subscribe(Arc::downgrade(&self.inner));
+                    sub._lease = workspace.lease;
+                    return Ok(sub);
                 }
                 watches.remove(&workspace.checkout_id);
             }
@@ -642,7 +677,7 @@ impl WorkspaceFiles {
             over_budget,
             self.inner.cancel.child_token(),
         );
-        let subscription = {
+        let mut subscription = {
             let mut watches = lock(&self.inner.watches);
             if let Some(existing) = watches.get(&workspace.checkout_id) {
                 candidate.cancel.cancel();
@@ -653,6 +688,7 @@ impl WorkspaceFiles {
                 candidate.subscribe(Arc::downgrade(&self.inner))
             }
         };
+        subscription._lease = workspace.lease;
         Ok(subscription)
     }
 
@@ -750,6 +786,7 @@ impl CheckoutWatch {
         self.subscribers.fetch_add(1, Ordering::AcqRel);
         let (receiver, initial) = self.subscribe_with_baseline();
         WorkspaceFileSubscription {
+            _lease: None,
             receiver,
             watch: self.clone(),
             owner,
@@ -2926,6 +2963,7 @@ mod tests {
     #[cfg(unix)]
     fn resolved_workspace(root: &Path) -> ResolvedWorkspace {
         ResolvedWorkspace {
+            lease: None,
             checkout_id: "checkout-test".into(),
             root: root.to_path_buf(),
         }

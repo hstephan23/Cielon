@@ -547,6 +547,21 @@ local function today(): string
 	return api.since(string.format("%04d-%02d-%02d", d.year, d.month, d.day))
 end
 local function signed_out(narrow: () -> boolean): Node
+	if ui.shared("cielon.community", false):get() then
+		return ds.Settings.Page {
+			title = "Cielon Community",
+			description = "Your workspace lives on this Mac. You can manage individual coding agents in Providers.",
+			ds.Settings.Section {
+				ds.Settings.Group {
+					ds.Settings.Row {
+						icon = "user-rounded",
+						label = "Local workspace",
+						description = "No Cielon sign-in is needed. Team sharing and device sync are unavailable in this edition.",
+					},
+				},
+			},
+		}
+	end
 	local function gives(icon: string, label: Message, description: Message): Node
 		return ds.Settings.Row { icon = icon :: any, label = label, description = description }
 	end

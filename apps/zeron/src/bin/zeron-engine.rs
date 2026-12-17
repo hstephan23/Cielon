@@ -3,6 +3,9 @@
 use zeron_cli::{Engines, Launch};
 
 fn main() -> anyhow::Result<()> {
+    // SAFETY: first operation in main, before spawning any workers.
+    #[cfg(feature = "community")]
+    unsafe { zeron_cli::init_community(); }
     #[cfg(target_os = "macos")]
     if std::env::args().nth(1).as_deref() == Some("--keychain-update-helper") {
         std::process::exit(zeron_engine::agent_accounts::run_keychain_update_helper());

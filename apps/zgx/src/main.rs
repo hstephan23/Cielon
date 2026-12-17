@@ -5,6 +5,7 @@ mod about;
 mod windows_install;
 mod acp_registry;
 mod agents;
+mod api_usage;
 mod appshots;
 mod auth;
 mod carried_settings;
@@ -133,7 +134,7 @@ use zgx_desktop::{
 };
 use zgx_script::{ScriptHost, Shared, Value};
 
-const APP_ID: &str = if cfg!(feature = "beta") { "zeron" } else { "zeron-zgx" };
+const APP_ID: &str = if cfg!(feature = "community") { "cielon-community" } else if cfg!(feature = "beta") { "zeron" } else { "zeron-zgx" };
 
 const ONBOARDING_SIZE: (f64, f64) = (680., 500.);
 
@@ -162,6 +163,9 @@ fn raise_open_files() {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // SAFETY: first operation in main, before spawning any workers.
+    #[cfg(feature = "community")]
+    unsafe { zeron_cli::init_community(); }
     #[cfg(unix)]
     raise_open_files();
     let argv: Vec<String> = std::env::args().collect();
@@ -279,7 +283,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     if cfg!(feature = "beta") {
         application = application
-            .application_id("sh.zeron.app")?
+            .application_id(if cfg!(feature = "community") { "dev.cielon.community" } else { "sh.zeron.app" })?
             .on_application_event(|event, _| {
                 if let zgx_desktop::ApplicationEvent::OpenUrls(urls) = event {
                     for url in urls {
@@ -487,7 +491,7 @@ fn onboarded_marker() -> Option<PathBuf> {
 }
 
 fn onboarded() -> bool {
-    onboarded_marker().is_some_and(|path| path.is_file()) || (cfg!(feature = "beta") && finished_in_zeron_app())
+    onboarded_marker().is_some_and(|path| path.is_file()) || (cfg!(feature = "beta") && !cfg!(feature = "community") && finished_in_zeron_app())
 }
 
 static WELCOME: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -580,6 +584,7 @@ fn script_host_at(cx: &mut WindowContext, path: PathBuf, entry: &str) -> ScriptH
         });
     }
     host.shared("platform", std::env::consts::OS);
+    host.shared("cielon.community", cfg!(feature = "community"));
     if let Ok(step) = std::env::var("ZERON_ZGX_STEP") {
         host.shared("onboarding.start", step.as_str());
     }
@@ -1004,7 +1009,7 @@ fn run_menu_command(host: &ScriptHost, id: &str) {
 
 fn intro_window() -> WindowOptions {
     WindowOptions {
-        title: "Cielon".into(),
+        title: if cfg!(feature = "community") { "Cielon Community" } else { "Cielon" }.into(),
         transparent: true,
         decorations: false,
         resizable: false,
@@ -1021,7 +1026,7 @@ fn zeron_glass() -> Glass {
 
 fn zeron_window(width: f64, height: f64) -> WindowOptions {
     WindowOptions {
-        title: "Cielon".into(),
+        title: if cfg!(feature = "community") { "Cielon Community" } else { "Cielon" }.into(),
         width,
         height,
         decorations: cfg!(target_os = "macos"),
@@ -1042,7 +1047,7 @@ fn onboarding_window() -> WindowOptions {
 fn main_window() -> WindowOptions {
     placed(WindowOptions {
         min_size: Some((760., 500.)),
-        frame_autosave: Some("zeron-zgx-main".into()),
+        frame_autosave: Some(if cfg!(feature = "community") { "cielon-community-main" } else { "zeron-zgx-main" }.into()),
         ..zeron_window(1240., 820.)
     })
 }

@@ -2893,6 +2893,78 @@ async fn parked_steer_restamps_started_at_and_idle_clears_it() {
 }
 
 #[tokio::test]
+async fn api_usage_reaches_the_chat_list_without_reopening_a_completed_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = assemble(
+        dir.path(),
+        Arc::new(ScriptedHarness {
+            script: vec![
+                AgentEvent::TextDelta {
+                    text: "Done".into(),
+                },
+                AgentEvent::ApiUsage {
+                    model: "a".into(),
+                    usage: zeron_proto::ApiUsage {
+                        input: 10,
+                        cost_nanos: 400,
+                        ..Default::default()
+                    },
+                },
+                done(DoneStatus::Completed),
+                AgentEvent::ApiUsage {
+                    model: "b".into(),
+                    usage: zeron_proto::ApiUsage {
+                        output: 2,
+                        cost_nanos: 500,
+                        ..Default::default()
+                    },
+                },
+            ],
+            step_delay: Duration::from_millis(10),
+            hang_until_interrupt: false,
+        }),
+    );
+    core.workspace
+        .create_chat(CHAT, None, Some(&core.device_id), None, None)
+        .unwrap();
+    let chats = core.workspace.watch_chats();
+    let handle = core.doc_host.open(CHAT).unwrap();
+    queue_as_viewer(
+        handle.doc(),
+        "usage-run",
+        SessionCommandPayload::Run {
+            request: run_request("measure costs"),
+            message_id: "usage-user".into(),
+        },
+    );
+    wait_for(
+        || {
+            chats
+                .borrow()
+                .iter()
+                .any(|c| c.id == CHAT && c.api_usage.as_ref().is_some_and(|u| u.models.len() == 2))
+        },
+        "chat usage published",
+    )
+    .await;
+    let usage = core
+        .workspace
+        .chat(CHAT)
+        .unwrap()
+        .unwrap()
+        .api_usage
+        .unwrap();
+    assert_eq!(
+        usage.months.values().map(|u| u.cost_nanos).sum::<u64>(),
+        900
+    );
+    assert_eq!(
+        core.sessions.session_status(CHAT).unwrap().status,
+        SessionStatus::Idle
+    );
+}
+
+#[tokio::test]
 async fn context_usage_settles_after_done_without_reopening_the_turn() {
     let dir = tempfile::tempdir().unwrap();
     let core = assemble(

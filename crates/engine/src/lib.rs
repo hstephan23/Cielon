@@ -91,6 +91,7 @@ pub mod workspace_files;
 pub mod workspace_host;
 pub mod workspace_search;
 mod worktree_settings;
+mod worktree_storage;
 
 pub use agent_accounts::{AgentAccounts, AgentAccountsConfig};
 pub use auth::{
@@ -352,6 +353,8 @@ impl EngineCore {
         let repos = Repos::new(data_dir, &device_id);
         sessions.set_scratch_root(repos.scratch_root());
         doc_host.set_repos(repos.clone());
+        doc_host.track_worktrees(repos.storage(), profile.store_root());
+        sessions.set_storage(repos.storage().clone());
         let change_requests = CheckoutChangeRequests::start(repos.clone(), &device_id);
         let workspace_files = WorkspaceFiles::with_cloud_checkout(
             repos.clone(),
@@ -365,6 +368,7 @@ impl EngineCore {
             }),
         );
         let terminals = Terminals::new();
+        terminals.set_storage(repos.storage().clone());
         sessions.track_terminal_activity(terminals.clone(), workspace.clone());
         delegation::Supervisor {
             tasks: sessions.delegations(),
@@ -374,6 +378,7 @@ impl EngineCore {
         }
         .spawn();
         let commands = commands::Commands::default();
+        commands.set_storage(repos.storage().clone());
         commands.follow_chats(workspace.watch_chats());
         let project_actions = ProjectActionsStore::open(profile.store_root())?;
         doc_host.set_project_action_runtime(project_actions.clone(), terminals.clone());
@@ -866,6 +871,10 @@ impl Engine {
     }
 
     pub async fn build_auth(config: &EngineConfig) -> Auth {
+        #[cfg(feature = "community")]
+        if cfg!(feature = "community") {
+            return Auth::community(AuthConfig::new(config.edge_url.clone(), config.data_dir.clone()));
+        }
         match runner::RunnerIdentity::load(&config.data_dir) {
             Ok(Some(identity)) => {
                 let auth_config = AuthConfig::new(identity.edge_url(), config.data_dir.clone());
@@ -900,7 +909,9 @@ impl Engine {
     }
 
     pub fn initial_workspace_scope(auth: &Auth) -> WorkspaceScope {
-        if auth.is_runner() {
+        if cfg!(feature = "community") {
+            WorkspaceScope::Local
+        } else if auth.is_runner() {
             WorkspaceScope::Synced
         } else if !auth.workos_enabled() {
             WorkspaceScope::Development
@@ -1245,10 +1256,12 @@ impl Engine {
             }
         }
         let quiescent = core.update_quiescence(runner::is_cloud_platform());
-        core.harness_updates.set_compatibility_feed(format!(
-            "{}/releases/harness-compatibility.json",
-            config.edge_url.trim_end_matches('/')
-        ));
+        if !cfg!(feature = "community") {
+            core.harness_updates.set_compatibility_feed(format!(
+                "{}/releases/harness-compatibility.json",
+                config.edge_url.trim_end_matches('/')
+            ));
+        }
         zeron_update::channel::set_data_dir(&config.data_dir);
         let updater = zeron_update::Updater::spawn(config.edge_url.clone(), Some(quiescent));
         updater.follow_wakes(zeron_sync::wake::subscribe());
@@ -1323,7 +1336,7 @@ impl Engine {
 
         std::fs::create_dir_all(&config.data_dir)?;
         update_trial::boot(&config.data_dir)?;
-        if let Some(identity) = runner::bootstrap(&config.data_dir, &config.edge_url).await? {
+        if !cfg!(feature = "community") && let Some(identity) = runner::bootstrap(&config.data_dir, &config.edge_url).await? {
             wake_trace::enable(&config.data_dir);
             if identity.edge_url() != config.edge_url.trim_end_matches('/') {
                 tracing::info!(edge = %identity.edge_url(), "runner: using the edge this device enrolled with");

@@ -1,0 +1,3 @@
+# Keep the homepage as published, without automatically injected analytics.
+/
+  Cache-Control: public, max-age=0, must-revalidate, no-transform

@@ -613,7 +613,7 @@ pub struct ChatDocHandle {
     retired: AtomicBool,
     chat2: Mutex<Option<zeron_sync::ChatClient>>,
     chat2_attached: Arc<tokio::sync::Notify>,
-    desired_presence: Mutex<Option<zeron_proto::PresenceState>>,
+    desired_presence: Mutex<Option<(zeron_proto::PresenceState, Option<zeron_proto::PresenceViewport>)>>,
     sync_started: AtomicBool,
     sync_requested: AtomicBool,
     sync_background: AtomicBool,
@@ -802,9 +802,29 @@ impl ChatDocHandle {
     }
 
     pub fn chat2_send_presence_state(&self, state: zeron_proto::PresenceState) {
-        *lock(&self.desired_presence) = Some(state);
+        self.chat2_send_presence_update(state, None, None);
+    }
+
+    pub fn chat2_send_presence_update(
+        &self,
+        state: zeron_proto::PresenceState,
+        viewport: Option<Option<zeron_proto::PresenceViewport>>,
+        pointer: Option<Option<zeron_proto::PresencePointer>>,
+    ) {
+        {
+            let mut desired = lock(&self.desired_presence);
+            if state == zeron_proto::PresenceState::Left {
+                *desired = None;
+            } else {
+                let next_vp = match viewport.clone() {
+                    Some(vp) => vp,
+                    None => desired.as_ref().and_then(|(_, vp)| vp.clone()),
+                };
+                *desired = Some((state, next_vp));
+            }
+        }
         if let Some(client) = lock(&self.chat2).as_ref() {
-            client.send_presence_state(state);
+            client.send_presence_update(state, viewport, pointer);
         }
     }
 
@@ -845,6 +865,42 @@ impl ChatDocHandle {
     pub fn chat2_request_comments(&self, after_seq: u64) {
         if let Some(client) = lock(&self.chat2).as_ref() {
             let _ = client.request_comments(after_seq);
+        }
+    }
+
+    pub fn chat2_reactions_snapshot(&self) -> (u64, Vec<zeron_proto::MessageReaction>) {
+        lock(&self.chat2)
+            .as_ref()
+            .map(zeron_sync::ChatClient::reactions_snapshot)
+            .unwrap_or((0, Vec::new()))
+    }
+
+    pub fn chat2_reactions_reconciled_seq(&self) -> u64 {
+        lock(&self.chat2)
+            .as_ref()
+            .map(zeron_sync::ChatClient::reactions_reconciled_seq)
+            .unwrap_or(0)
+    }
+
+    pub fn chat2_merge_reactions(&self, head_seq: u64, reactions: Vec<zeron_proto::MessageReaction>) {
+        if let Some(client) = lock(&self.chat2).as_ref() {
+            client.merge_reactions(head_seq, reactions);
+        }
+    }
+
+    pub fn chat2_merge_reconciled_reactions(
+        &self,
+        head_seq: u64,
+        reactions: Vec<zeron_proto::MessageReaction>,
+    ) {
+        if let Some(client) = lock(&self.chat2).as_ref() {
+            client.merge_reconciled_reactions(head_seq, reactions);
+        }
+    }
+
+    pub fn chat2_request_reactions(&self, after_seq: u64) {
+        if let Some(client) = lock(&self.chat2).as_ref() {
+            let _ = client.request_reactions(after_seq);
         }
     }
 
@@ -2165,6 +2221,86 @@ impl DocHost {
         Box::new(move || weak.upgrade().is_none())
     }
 
+    pub(crate) fn track_worktrees(
+        &self,
+        storage: &crate::worktree_storage::Storage,
+        profile: &std::path::Path,
+    ) {
+        let observer = Arc::downgrade(&self.inner);
+        let updater = observer.clone();
+        storage.attach(
+            profile,
+            Box::new(move |path, probe| {
+                let inner = observer
+                    .upgrade()
+                    .ok_or_else(|| anyhow::anyhow!("Host stopped"))?;
+                let host = DocHost { inner };
+                let workspace = host
+                    .workspace()
+                    .ok_or_else(|| anyhow::anyhow!("Workspace unavailable"))?;
+                let mut state = crate::worktree_storage::Activity {
+                    archived: true,
+                    ..Default::default()
+                };
+                for chat in workspace.read_chats()? {
+                    if chat.device_id != host.device_id() {
+                        continue;
+                    }
+                    let Some(cwd) = chat.cwd.as_deref() else {
+                        continue;
+                    };
+                    let Ok(relative) = std::path::Path::new(cwd).strip_prefix(path) else {
+                        continue;
+                    };
+                    state.archived &= chat.archived;
+                    state.busy |= matches!(
+                        chat.sleep_state(chrono::Utc::now()),
+                        zeron_proto::SleepState::Asleep { .. }
+                    );
+                    if let Some(sessions) = lock(&host.inner.sessions).as_ref() {
+                        state.busy |= sessions.turn_in_flight(&chat.id)
+                            || sessions.holds_background_work(&chat.id);
+                    }
+                    if probe {
+                        let handle = host.open_local(&chat.id)?;
+                        state.busy |= !handle.doc.read_queue()?.is_empty()
+                            || handle.doc.read_commands()?.iter().any(|cmd| {
+                                cmd.status == SessionCommandStatus::Pending
+                                    && !host.inner.store.is_processed(&cmd.id).unwrap_or(false)
+                            });
+                    }
+                    if let Some(title) = chat.title {
+                        state.titles.push(title);
+                    }
+                    state.bindings.insert(chat.id, relative.to_owned());
+                }
+                Ok(state)
+            }),
+            Box::new(move |path, checkout| {
+                let inner = updater
+                    .upgrade()
+                    .ok_or_else(|| anyhow::anyhow!("Host stopped"))?;
+                let host = DocHost { inner };
+                let workspace = host
+                    .workspace()
+                    .ok_or_else(|| anyhow::anyhow!("Workspace unavailable"))?;
+                for chat in workspace.read_chats()? {
+                    if chat.device_id == host.device_id()
+                        && chat
+                            .cwd
+                            .as_deref()
+                            .is_some_and(|cwd| std::path::Path::new(cwd).starts_with(path))
+                        && chat.checkout_id.as_deref() != Some(checkout)
+                    {
+                        workspace.set_chat_checkout(&chat.id, checkout)?;
+                    }
+                }
+                Ok(())
+            }),
+        );
+        storage.start(self.inner.shutdown.clone());
+    }
+
     pub fn set_repos(&self, repos: crate::repos::Repos) {
         let _ = self.inner.repos.set(repos);
     }
@@ -2272,6 +2408,12 @@ impl DocHost {
     pub fn merge_comment_if_open(&self, chat_id: &str, comment: zeron_proto::SessionComment) {
         if let Some(handle) = lock(&self.inner.handles).get(chat_id).cloned() {
             handle.chat2_merge_comments(comment.watermark(), vec![comment]);
+        }
+    }
+
+    pub fn merge_reaction_if_open(&self, chat_id: &str, reaction: zeron_proto::MessageReaction) {
+        if let Some(handle) = lock(&self.inner.handles).get(chat_id).cloned() {
+            handle.chat2_merge_reactions(reaction.watermark(), vec![reaction]);
         }
     }
 
@@ -3493,8 +3635,12 @@ impl DocHost {
                         let initial_client_read_only = {
                             let mut client_slot = lock(&handle.chat2);
                             if host.inner.edge_disconnected.load(Ordering::Acquire) || cancel.is_cancelled() { return; }
-                            if let Some(desired) = *lock(&handle.desired_presence) {
-                                client.send_presence_state(desired);
+                            if let Some((desired_state, desired_vp)) = lock(&handle.desired_presence).clone() {
+                                client.send_presence_update(
+                                    desired_state,
+                                    desired_vp.map(Some),
+                                    None,
+                                );
                             }
                             let ro = client.is_read_only();
                             *client_slot = Some(client);
@@ -7771,21 +7917,26 @@ impl DocHost {
         chat_id: &str,
         spec: &zeron_proto::WorktreeSpec,
     ) -> Result<(String, Option<zeron_proto::Worktree>), EngineError> {
-        if let Some(ws) = self.workspace()
-            && let Ok(Some(chat)) = ws.chat(chat_id)
-            && let Some(cwd) = chat.cwd
-            && crate::workspace_host::linked_worktree_root(std::path::Path::new(&cwd)).is_some_and(
-                |root| same_file::is_same_file(&root, &spec.repo_path).unwrap_or(false),
-            )
-        {
-            tracing::info!(chat = %chat_id, cwd = %cwd, "worktree spec: reusing the chat's existing worktree");
-            return Ok((cwd, None));
-        }
         let repos = self
             .inner
             .repos
             .get()
             .ok_or_else(|| EngineError::Other("repos engine not wired".into()))?;
+        if let Some(ws) = self.workspace()
+            && let Ok(Some(chat)) = ws.chat(chat_id)
+            && let Some(cwd) = chat.cwd
+        {
+            let _access = repos
+                .storage()
+                .for_path(std::path::Path::new(&cwd), false)
+                .await?;
+            if crate::workspace_host::linked_worktree_root(std::path::Path::new(&cwd)).is_some_and(
+                |root| same_file::is_same_file(&root, &spec.repo_path).unwrap_or(false),
+            ) {
+                tracing::info!(chat = %chat_id, cwd = %cwd, "worktree spec: reusing the chat's existing worktree");
+                return Ok((cwd, None));
+            }
+        }
         let worktree = repos
             .create_worktree(std::path::Path::new(&spec.repo_path), &spec.base)
             .await?;

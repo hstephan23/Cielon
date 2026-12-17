@@ -96,13 +96,15 @@ end
 -- The desktop sits outside the backing texture. Bound contrast against its
 -- brightest (dark mode) or darkest (light mode) possible color. The sky veil
 -- narrows that range. No screen capture or extra backdrop filter is required.
-local function readable(tint: string, ink: string, backdrop: string, requested: number): string
+local function readable(tint: string, ink: string, backdrop: string, requested: number): (string, number)
 	local opacity = math.clamp(requested, 0, 100)
 	if M.adaptive:get() then
 		local lo, hi = opacity, 100
 		while lo < hi do
 			local mid = math.floor((lo + hi) / 2)
-			if colors.contrast(ink, colors.mix(backdrop, tint, mid / 100)) >= 4.5 then
+			-- Test the same eight-bit alpha that the theme will actually render.
+			local alpha = math.round(mid * 255 / 100) / 255
+			if colors.contrast(ink, colors.mix(backdrop, tint, alpha)) >= 4.5 then
 				hi = mid
 			else
 				lo = mid + 1
@@ -111,13 +113,22 @@ local function readable(tint: string, ink: string, backdrop: string, requested: 
 		local clarity = glass_tint.clarity(material.blur:get())
 		opacity = 100 - (100 - lo) * clarity
 	end
-	return colors.alpha(tint, opacity / 100)
+	local alpha = math.round(opacity * 255 / 100) / 255
+	return colors.alpha(tint, alpha), math.round(alpha * 100)
 end
 
-function M.theme(base: { [string]: any }?): { [string]: any }?
-	if not M.available() then return base end
+-- Interpolate each surface independently, including custom slider values.
+-- At the contrast floor Crystal still has a clear tint and a brighter edge.
+local function finish(normal: string, clear: string, smoked: string, value: number, index: number): string
+	local middle = presets.frosted[index]
+	local lighter = value < middle
+	local target = if lighter then presets.crystal[index] else presets.smoked[index]
+	return colors.mix(normal, if lighter then clear else smoked, (value - middle) / (target - middle))
+end
+
+-- The settings readout and rendered tokens share one contrast calculation.
+local resolved = ui.computed(function()
 	local light = ui.theme.kind() == "light"
-	local t = base or {}
 	local tint = if light then "#eaf0ff4d" else "#04081733"
 	local clarity = glass_tint.clarity(material.blur:get())
 	local palette: { [string]: any } = {
@@ -150,8 +161,8 @@ function M.theme(base: { [string]: any }?): { [string]: any }?
 		["zeron.prose.bubble.radius"] = 20,
 		["zeron.bar.ink"] = if light then "#161a3a" else "#f3f6ff",
 		["zeron.title"] = if light then "#161d34" else "#f5f7ff",
-		["text.primary"] = if light then "#111832" else "#fafbff",
-		["text.secondary"] = if light then "#25304c" else "#edf1ffed",
+		["text.primary"] = if light then "#0b1024" else "#ffffff",
+		["text.secondary"] = if light then "#202641" else "#eff3ff",
 		["text.tertiary"] = if light then "#374160" else "#e1e9ffcf",
 		["text.disabled"] = if light then "#25305292" else "#e8f1ff85",
 		["border"] = if light then "#161c4228" else "#e7efff33",
@@ -177,46 +188,64 @@ function M.theme(base: { [string]: any }?): { [string]: any }?
 	if M.with_sky() then
 		behind = colors.mix(behind, palette["zeron.liquid.veil"], dim_opacity())
 	end
-	local function pane(key: string, requested: number, backdrop: string)
-		local tint = colors.alpha(palette[key], 1)
-		palette[key] = readable(tint, palette["text.secondary"], backdrop, requested)
+	local clear = if light then "#ffffff" else "#00030c"
+	local smoked = if light then "#d8e0eb" else "#202735"
+	local function pane(key: string, index: number, requested: number, backdrop: string): number
+		local tint = finish(colors.alpha(palette[key], 1), clear, smoked, requested, index)
+		local color, applied = readable(tint, palette["text.secondary"], backdrop, requested)
+		palette[key] = color
+		return applied
 	end
-	pane("zeron.sidebar.tint", M.sidebar:get(), behind)
-	pane("zeron.inset.bg", M.chat:get(), behind)
-	pane("zeron.inset.active", M.chat:get(), behind)
-	pane("zeron.inset.inactive", M.chat:get(), behind)
+	local applied: { [string]: number } = {}
+	applied.sidebar = pane("zeron.sidebar.tint", 1, M.sidebar:get(), behind)
+	applied.chat = pane("zeron.inset.bg", 2, M.chat:get(), behind)
+	pane("zeron.inset.active", 2, M.chat:get(), behind)
+	pane("zeron.inset.inactive", 2, M.chat:get(), behind)
 	-- A custom new-chat image can cover the sky.
-	pane("zeron.composer.tint", M.input:get(), if light then "#000000" else "#ffffff")
+	applied.input = pane("zeron.composer.tint", 3, M.input:get(), if light then "#000000" else "#ffffff")
+	local bright, soft = if light then "#ffffff" else "#deeeff94", if light then "#243e5b26" else "#d2def525"
+	palette["zeron.inset.edge"] = finish(palette["zeron.inset.edge"], bright, soft, M.chat:get(), 2)
+	palette["zeron.composer.edge"] = finish(palette["zeron.composer.edge"], bright, soft, M.input:get(), 3)
 	if M.preset() == "solid" then
 		palette["zeron.island.tint"] = palette["zeron.sidebar.tint"]
 		palette["zeron.menu.tint"] = palette["zeron.inset.bg"]
 		palette["zeron.menu.blur"] = 0
 	end
-	for k, v in palette do t[k] = v end
+	return { palette = palette, applied = applied }
+end)
+
+function M.effective(key: string): number?
+	return resolved:get().applied[key]
+end
+
+function M.theme(base: { [string]: any }?): { [string]: any }?
+	if not M.available() then return base end
+	local t = base or {}
+	for k, v in resolved:get().palette do t[k] = v end
 	return t
 end
 
-local function sky_layer(): Node
+local function sky_layer(prefix: string): Node
 	return ui.div {
-		id = "liquid-sky",
+		id = `{prefix}-sky`,
 		absolute = true, left = 0, right = 0, top = 0, bottom = 0,
 		pointer_events = "none", aria_hidden = true,
 		ui.image {
-			id = "liquid-art", opacity = sky_opacity,
+			id = `{prefix}-art`, opacity = sky_opacity,
 			src = "assets/art/glass-sky.webp", fit = "cover", object_position = { 0.50, 0.50 },
 			w_full = true, h_full = true, aria_hidden = true,
 		},
 		ui.div {
 			absolute = true, left = 0, right = 0, top = 0, bottom = 0,
-			id = "liquid-dim", bg = "$zeron.liquid.veil", opacity = dim_opacity,
+			id = `{prefix}-dim`, bg = "$zeron.liquid.veil", opacity = dim_opacity,
 		},
 	}
 end
 
-function M.sky(): Node
-	return ui.presence(function(): string?
-		return if M.with_sky() then "sky" else nil
-	end, sky_layer)
+function M.sky(prefix: string?): Node
+	return ui.show(M.with_sky, function(): Node
+		return sky_layer(prefix or "liquid")
+	end)
 end
 
 -- Distance to the glass boundary and its outward normal, in local points.

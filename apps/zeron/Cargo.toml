@@ -17,6 +17,9 @@ path = "src/main.rs"
 name = "cielon-engine"
 path = "src/bin/zeron-engine.rs"
 
+[features]
+community = ["zeron-cli/community", "zeron-engine/community"]
+
 [dependencies]
 zeron-engine.workspace = true
 zeron-rpc.workspace = true

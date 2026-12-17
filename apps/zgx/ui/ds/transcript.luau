@@ -49,6 +49,17 @@ export type Message = {
 	human_only: boolean?,
 }
 
+export type CommentTarget = {
+	message_id: string,
+	who: string,
+	text: string,
+	selection: string?,
+}
+export type DiffCommentTarget = Activity.DiffCommentTarget
+export type DiffPointTarget = Activity.DiffPointTarget
+export type DiffOverlayContext = Activity.DiffOverlayContext
+export type DiffFollowTarget = Activity.DiffFollowTarget
+
 export type Props = {
 	messages: State<{ Message }>,
 	after_message: ((id: string) -> Node)?,
@@ -58,6 +69,19 @@ export type Props = {
 	draft: State<Draft>?,
 	on_mention: ((q: Quote.Quote) -> ())?,
 	on_attach: ((q: Quote.Quote) -> ())?,
+	on_comment: ((target: CommentTarget) -> ())?,
+	on_comment_diff: ((target: DiffCommentTarget) -> ())?,
+	on_point_diff: ((target: DiffPointTarget) -> ())?,
+	diff_pointer_overlay: ((ctx: DiffOverlayContext) -> Node?)?,
+	diff_follow_target: (() -> DiffFollowTarget?)?,
+	on_user_scroll: (() -> ())?,
+	can_comment: (() -> boolean)?,
+	on_react: ((message_id: string) -> ())?,
+	can_react: (() -> boolean)?,
+	reactions_bar: ((id: string, mine: boolean) -> Node)?,
+	scroll_to: State<{ seq: number, id: string, comment_id: string? }?>?,
+	comment_rect: ((comment_id: string) -> { y: number?, height: number? }?)?,
+	highlighted: (() -> string?)?,
 	on_retry: ((id: string) -> ())?,
 	turn_state: ((m: Message, sending: boolean) -> TurnLine?)?,
 	on_jump: (() -> ())?,
@@ -161,7 +185,46 @@ local LANE_TOP = 8
 
 local COPIED = ui.state("transcript_copied", {} :: { [string]: boolean })
 
-local function strip(m: Message, row: State<Message>, hovered: () -> boolean): Node
+local function message_author(m: Message): string
+	if m.author_name and m.author_name ~= "" then
+		return m.author_name
+	end
+	if m.role == "user" then
+		return locale.s("ds.transcript.you")
+	end
+	return m.model or locale.s("ds.transcript.agent")
+end
+
+local function message_excerpt(m: Message): string
+	if m.copy and m.copy ~= "" then
+		return m.copy
+	end
+	if m.text and m.text ~= "" then
+		return m.text
+	end
+	if m.blocks then
+		local parts: { string } = {}
+		for _, b in m.blocks do
+			if b.kind == "text" and b.text and b.text ~= "" then
+				table.insert(parts, b.text)
+			end
+		end
+		if #parts > 0 then
+			return table.concat(parts, "\n")
+		end
+	end
+	return ""
+end
+
+local function strip(
+	m: Message,
+	row: State<Message>,
+	hovered: () -> boolean,
+	on_comment: ((target: CommentTarget) -> ())?,
+	can_comment: (() -> boolean)?,
+	on_react: ((message_id: string) -> ())?,
+	can_react: (() -> boolean)?
+): Node
 	local mine = m.role == "user"
 	local function set_copied(on: boolean)
 		local all = table.clone(COPIED:peek())
@@ -170,6 +233,26 @@ local function strip(m: Message, row: State<Message>, hovered: () -> boolean): N
 	end
 	local function is_copied(): boolean
 		return COPIED:get()[m.id] == true
+	end
+	local function commentable(): boolean
+		if not on_comment then
+			return false
+		end
+		if can_comment and not can_comment() then
+			return false
+		end
+		local now = row:get()
+		return type(now.id) == "string" and #now.id > 0 and #now.id <= 128 and not now.streaming
+	end
+	local function reactable(): boolean
+		if not on_react then
+			return false
+		end
+		if can_react and not can_react() then
+			return false
+		end
+		local now = row:get()
+		return type(now.id) == "string" and #now.id > 0 and #now.id <= 128 and not now.streaming
 	end
 	local stop: (() -> ())? = nil
 	local function copy()
@@ -196,7 +279,9 @@ local function strip(m: Message, row: State<Message>, hovered: () -> boolean): N
 		selectable = false,
 		ui.presence(function(): string?
 			local now = row:get()
-			return if hovered() and (now.at or now.copy) and not now.streaming then "shown" else nil
+			local can_c = commentable()
+			local can_r = reactable()
+			return if hovered() and (now.at or now.copy or can_c or can_r) and not now.streaming then "shown" else nil
 		end, function(): Node
 			return ui.row {
 				class = "message-actions",
@@ -236,6 +321,64 @@ local function strip(m: Message, row: State<Message>, hovered: () -> boolean): N
 							end,
 							size = 14,
 						},
+					}
+				),
+				ui.show(
+					commentable,
+					ui.button {
+						id = `message-comment-{m.id}`,
+						label = locale.t("ds.transcript.comment_message"),
+						tooltip = locale.s("ds.transcript.comment_message"),
+						w = 24,
+						h = 24,
+						p = 0,
+						items = "center",
+						justify = "center",
+						rounded = "$radius.md",
+						bg = "#00000000",
+						color = "$text.secondary",
+						hover = { bg = "$zeron.secondary.bg" },
+						active = { bg = "$zeron.secondary.hover" },
+						focus = control.ring,
+						cursor = "pointer",
+						on_click = function()
+							if not on_comment then
+								return
+							end
+							local now = row:peek()
+							on_comment({
+								message_id = now.id,
+								who = message_author(now),
+								text = message_excerpt(now),
+							})
+						end,
+						Icon { name = "chat-round-line", size = 14 },
+					}
+				),
+				ui.show(
+					reactable,
+					ui.button {
+						id = `message-react-{m.id}`,
+						label = locale.t("ds.transcript.add_reaction"),
+						tooltip = locale.s("ds.transcript.add_reaction"),
+						w = 24,
+						h = 24,
+						p = 0,
+						items = "center",
+						justify = "center",
+						rounded = "$radius.md",
+						bg = "#00000000",
+						color = "$text.secondary",
+						hover = { bg = "$zeron.secondary.bg" },
+						active = { bg = "$zeron.secondary.hover" },
+						focus = control.ring,
+						cursor = "pointer",
+						on_click = function()
+							if on_react then
+								on_react(row:peek().id)
+							end
+						end,
+						Icon { name = "emoji-funny-circle", size = 14 },
 					}
 				),
 				ui.row { hook = "chat.message.actions", gap = "$space.2", items = "center" },
@@ -621,6 +764,16 @@ type View = {
 	chat_of: ((id: string) -> { title: string, mark: Mark.Name?, status: string?, detail: string? }?)?,
 	open_chat: ((chat: string, title: string) -> ())?,
 	find: ((key: string) -> any)?,
+	on_comment: ((target: CommentTarget) -> ())?,
+	on_comment_diff: ((target: DiffCommentTarget) -> ())?,
+	on_point_diff: ((target: DiffPointTarget) -> ())?,
+	diff_pointer_overlay: ((ctx: DiffOverlayContext) -> Node?)?,
+	diff_follow_target: (() -> DiffFollowTarget?)?,
+	on_user_scroll: (() -> ())?,
+	can_comment: (() -> boolean)?,
+	on_react: ((message_id: string) -> ())?,
+	can_react: (() -> boolean)?,
+	highlighted: (() -> boolean)?,
 }
 
 local function thought_of(m: Message, now: () -> Message, draft: State<Draft>?): Activity.Writing
@@ -727,10 +880,50 @@ end
 local function blocks_of(list: () -> { Block }, m: Message, now: () -> Message, draft: State<Draft>?, view: View?, aside: boolean?, sub_key: string?): Node
 	local function block(b: Block, brow: State<Block>): Node
 		if b.kind == "tools" or b.kind == "work" then
+			local cb = if view then view.on_comment_diff else nil
+			local diff_cb = if cb
+				then function(target: DiffCommentTarget)
+					local with_msg = table.clone(target)
+					with_msg.message_id = m.id
+					cb(with_msg)
+				end
+				else nil
+			local pcb = if view then view.on_point_diff else nil
+			local point_cb = if pcb
+				then function(target: DiffPointTarget)
+					local with_msg = table.clone(target)
+					with_msg.message_id = m.id
+					pcb(with_msg)
+				end
+				else nil
+			local ov = if view then view.diff_pointer_overlay else nil
+			local overlay_cb = if ov
+				then function(ctx: DiffOverlayContext): Node?
+					local with_msg = table.clone(ctx)
+					with_msg.message_id = m.id
+					return ov(with_msg)
+				end
+				else nil
+			local df = if view then view.diff_follow_target else nil
+			local diff_follow_cb = if df
+				then function(): DiffFollowTarget?
+					local target = df()
+					if target and (not target.message_id or target.message_id == m.id) then
+						return target
+					end
+					return nil
+				end
+				else nil
 			return Activity {
 				key = `{m.id}:{b.id}`,
 				open_subagent = if view then view.open_subagent else nil,
 				pictures = if view then view.shown_pictures else nil,
+				on_comment_diff = diff_cb,
+				can_comment_diff = if view then view.can_comment else nil,
+				on_point_diff = point_cb,
+				diff_pointer_overlay = overlay_cb,
+				diff_follow_target = diff_follow_cb,
+				on_user_scroll = if view then view.on_user_scroll else nil,
 				window = if view
 					then { key = `{m.id}:{b.id}`, view = view.view, offset = view.offset, at_end = view.at_end, row = view.row }
 					else nil,
@@ -1142,6 +1335,7 @@ local function reply(
 		end
 		return n.text
 	end
+	local is_highlighted = if view and view.highlighted then view.highlighted else nil
 	return ui.column {
 		role = "article",
 		label = locale.t("ds.transcript.reply"),
@@ -1149,7 +1343,27 @@ local function reply(
 		class = "message message-assistant",
 		provide = { message = m.id },
 		w_full = true,
+		relative = true,
+		rounded = "$radius.lg",
+		bg = function(): string
+			return if is_highlighted and is_highlighted() then "$zeron.tone.accent.wash" else "#00000000"
+		end,
 		gap = "$space.3",
+		if is_highlighted
+			then ui.show(is_highlighted, ui.div {
+				id = `message-highlight-{m.id}`,
+				class = "message-highlight",
+				absolute = true,
+				left = 0,
+				right = 0,
+				top = 0,
+				bottom = 0,
+				rounded = "$radius.lg",
+				border = 1,
+				border_color = "$zeron.tone.accent.edge",
+				pointer_events = "none",
+			})
+			else nil,
 		if m.runs ~= nil or (m.blocks ~= nil and m.streaming)
 			then ui.presence(function(): string
 				local n = now()
@@ -1183,6 +1397,49 @@ local function reply(
 				key = m.id,
 				open_subagent = if view then view.open_subagent else nil,
 				pictures = if view then view.shown_pictures else nil,
+				on_comment_diff = if view and view.on_comment_diff
+					then function(target: DiffCommentTarget)
+						local cb = view.on_comment_diff
+						if cb then
+							local with_msg = table.clone(target)
+							with_msg.message_id = m.id
+							cb(with_msg)
+						end
+					end
+					else nil,
+				can_comment_diff = if view then view.can_comment else nil,
+				on_point_diff = if view and view.on_point_diff
+					then function(target: DiffPointTarget)
+						local cb = view.on_point_diff
+						if cb then
+							local with_msg = table.clone(target)
+							with_msg.message_id = m.id
+							cb(with_msg)
+						end
+					end
+					else nil,
+				diff_pointer_overlay = if view and view.diff_pointer_overlay
+					then function(ctx: DiffOverlayContext): Node?
+						local ov = view.diff_pointer_overlay
+						if ov then
+							local with_msg = table.clone(ctx)
+							with_msg.message_id = m.id
+							return ov(with_msg)
+						end
+						return nil
+					end
+					else nil,
+				diff_follow_target = if view and view.diff_follow_target
+					then function(): DiffFollowTarget?
+						local df = view.diff_follow_target
+						local target = if df then df() else nil
+						if target and (not target.message_id or target.message_id == m.id) then
+							return target
+						end
+						return nil
+					end
+					else nil,
+				on_user_scroll = if view then view.on_user_scroll else nil,
 				thought = thought_of(m, now, draft),
 				tools = function()
 					return now().tools or {}
@@ -1238,7 +1495,7 @@ local function reply(
 					},
 				}
 			end, { exit = { opacity = 0, duration = 160 } }),
-			strip(m, row, hovered),
+			strip(m, row, hovered, view and view.on_comment, view and view.can_comment, view and view.on_react, view and view.can_react),
 		},
 	}
 end
@@ -1794,6 +2051,105 @@ local function Transcript(props: Props): Node
 			end)
 		end
 	end)
+	local last_jump_seq = 0
+	local pending_jump: { seq: number, id: string, comment_id: string? }? = nil
+	local function jump_to(target: { seq: number, id: string, comment_id: string? }): boolean
+		local index = messages:index_of("id", target.id)
+		local el = list:peek()
+		if not index or not el or not el.height or el.height <= 0 then
+			pending_jump = target
+			return false
+		end
+		pending_jump = nil
+		waiting = nil
+		returning = nil
+		end_held = false
+		if glide then
+			glides += 1
+			glide:pause()
+			glide = nil
+		end
+		ui.batch(function()
+			at_end:set(false)
+			placing:set(false)
+			gliding:set(false)
+		end)
+		local my_seq = target.seq
+		local my_turn = shown_turn
+		local jumped_at = ui.now()
+		local align: "center" | "end" = if target.comment_id then "end" else "center"
+		el:scroll_to_row(index, { align = align })
+		local function settle_jump()
+			if shown_turn ~= my_turn or last_jump_seq ~= my_seq or wheeled_at >= jumped_at then
+				return
+			end
+			local list_el = list:peek()
+			local idx = messages:index_of("id", target.id)
+			if not list_el or not idx or not list_el.y or not list_el.height then
+				return
+			end
+			local view_top = (list_el.y :: number) + 24
+			local view_bottom = (list_el.y :: number) + (list_el.height :: number) - math.max(24, foot_target())
+			local view_h = math.max(40, view_bottom - view_top)
+			if target.comment_id and props.comment_rect then
+				local rect = props.comment_rect(target.comment_id)
+				if rect and rect.y ~= nil and rect.height ~= nil then
+					local cy = rect.y :: number
+					local ch = rect.height :: number
+					local visible_h = math.min(ch, view_h)
+					if cy < view_top or (cy + visible_h) > view_bottom then
+						local cur_off = offset:peek()
+						if cur_off < PAST_END / 2 then
+							local delta = (cy - view_top) - math.max(0, (view_h - visible_h) / 2)
+							offset:set(math.max(0, cur_off + delta))
+						else
+							list_el:scroll_to_row(idx, { align = "end" })
+						end
+					end
+					return
+				end
+				list_el:scroll_to_row(idx, { align = "end" })
+				return
+			end
+			local r = rows[target.id]
+			local row_el = r and r.outer:peek()
+			local in_view = row_el ~= nil
+				and row_el.y ~= nil
+				and row_el.height ~= nil
+				and (row_el.y :: number) >= view_top
+				and (row_el.y :: number) + math.min(row_el.height :: number, view_h) <= view_bottom
+			if not in_view then
+				if row_el and row_el.y ~= nil and row_el.height ~= nil and offset:peek() < PAST_END / 2 then
+					local ry = row_el.y :: number
+					local rh = row_el.height :: number
+					local visible_h = math.min(rh, view_h)
+					local delta = (ry - view_top) - math.max(0, (view_h - visible_h) / 2)
+					offset:set(math.max(0, offset:peek() + delta))
+				else
+					list_el:scroll_to_row(idx, { align = align })
+				end
+			end
+		end
+		ui.after(16, settle_jump)
+		ui.after(48, settle_jump)
+		ui.after(96, settle_jump)
+		ui.after(160, settle_jump)
+		return true
+	end
+	if props.scroll_to then
+		local scroll_state = props.scroll_to
+		ui.effect(function()
+			local req = scroll_state:get()
+			if req and req.seq ~= last_jump_seq then
+				local _n = count:get()
+				last_jump_seq = req.seq
+				jump_to(req)
+			elseif pending_jump then
+				local _n = count:get()
+				jump_to(pending_jump)
+			end
+		end)
+	end
 	local hover = ui.state(`transcript_hover{kept}`, "")
 	local function set_hover(id: string)
 		if hover:peek() ~= id then
@@ -1846,6 +2202,9 @@ local function Transcript(props: Props): Node
 	local function wheeled(): boolean?
 		wheeled_at = ui.now()
 		waiting = nil
+		if props.on_user_scroll then
+			props.on_user_scroll()
+		end
 		if gliding:peek() then
 			glides += 1
 			freeze_at = nil
@@ -1977,6 +2336,10 @@ local function Transcript(props: Props): Node
 		local first = if s.top then row_at(s.top.y + s.top.h / 2) else nil
 		local final = if s.bottom then row_at(s.bottom.y + s.bottom.h / 2) else nil
 		local function name(r: any): string
+			local now = r.state:peek()
+			if now and now.author_name and now.author_name ~= "" then
+				return now.author_name
+			end
 			return if r.m.role == "user" then locale.s("ds.transcript.you") else r.m.model or locale.s("ds.transcript.agent")
 		end
 		if not first or not final then
@@ -2011,20 +2374,22 @@ local function Transcript(props: Props): Node
 		end
 		return { y = floor, right = b.x + b.w - el.x }
 	end
-	local function quote_of(s: any): Quote.Quote
+	local function quote_of(s: any): (Quote.Quote, string?, string?)
 		local first = if s.top then row_at(s.top.y + s.top.h / 2) else nil
 		local said: Message? = if first then first.state:peek() else nil
 		local lead = if said then Quote.lead(s.text, said.text) else ""
 		local final = if s.bottom then row_at(s.bottom.y + s.bottom.h / 2) else nil
 		local from = if said and first == final then said.at else nil
-		return { text = lead .. s.text, who = who(s), from = from }
+		local message_id = if said and type(said.id) == "string" and #said.id > 0 and #said.id <= 128 then said.id else nil
+		local full_text = if said then message_excerpt(said) else nil
+		return { text = lead .. s.text, who = who(s), from = from }, message_id, full_text
 	end
 	local function settle()
 		local s = read()
 		local at = if s then place(s) else nil
 		if at then
-			local q = quote_of(s)
-			at.text, at.who, at.from, at.offset = q.text, q.who, q.from, offset:peek()
+			local q, message_id, full_text = quote_of(s)
+			at.text, at.who, at.from, at.message_id, at.full_text, at.offset = q.text, q.who, q.from, message_id, full_text, offset:peek()
 		end
 		spot:set(at)
 	end
@@ -2035,9 +2400,19 @@ local function Transcript(props: Props): Node
 			act(q)
 		end
 	end
+	local function comment_enabled(): boolean
+		return props.on_comment ~= nil and (props.can_comment == nil or props.can_comment())
+	end
+	local function take_comment(target: CommentTarget?)
+		spot:set(nil)
+		SelectionMenu.clear()
+		if target and props.on_comment then
+			props.on_comment(target)
+		end
+	end
 	local function offers(s: any): { any }
 		spot:set(nil)
-		local q = quote_of(s)
+		local q, message_id, full_text = quote_of(s)
 		local out: { any } = {}
 		if props.on_mention then
 			table.insert(out, {
@@ -2054,6 +2429,20 @@ local function Transcript(props: Props): Node
 				icon = "paperclip",
 				on_select = function()
 					take(props.on_attach, q)
+				end,
+			})
+		end
+		if message_id and comment_enabled() then
+			table.insert(out, {
+				label = locale.s("ds.transcript.comment"),
+				icon = "chat-round-line",
+				on_select = function()
+					take_comment({
+						message_id = message_id,
+						who = q.who,
+						text = if full_text and full_text ~= "" then full_text else q.text,
+						selection = q.text,
+					})
 				end,
 			})
 		end
@@ -2122,6 +2511,35 @@ local function Transcript(props: Props): Node
 			selectable = false,
 			word(locale.t("ds.transcript.mention"), locale.t("ds.transcript.mention_hint"), props.on_mention),
 			word(locale.t("ds.transcript.attach"), locale.t("ds.transcript.attach_hint"), props.on_attach),
+			ui.show(function(): boolean
+				local at = standing()
+				return at ~= nil and at.message_id ~= nil and comment_enabled()
+			end, ui.button {
+				id = "selection-comment-btn",
+				label = locale.t("ds.transcript.comment_hint"),
+				h = WORD,
+				px = "$zeron.space.snug",
+				rounded = "$radius.full",
+				bg = "#00000000",
+				color = "$text.primary",
+				text_size = "$font.size.sm",
+				weight = "$font.weight.medium",
+				cursor = "pointer",
+				hover = { bg = "$hover" },
+				active = { bg = "$pressed" },
+				on_click = function()
+					local at = spot:peek()
+					if at and at.message_id then
+						take_comment({
+							message_id = at.message_id,
+							who = at.who,
+							text = if at.full_text and at.full_text ~= "" then at.full_text else at.text,
+							selection = at.text,
+						})
+					end
+				end,
+				locale.t("ds.transcript.comment"),
+			}),
 		}
 		control.contain(glass.style(bar, "menu"), { radius = "$radius.full", inset = "$zeron.space.hair", border = 1 })
 		return ui.row(bar)
@@ -2196,6 +2614,9 @@ local function Transcript(props: Props): Node
 		end
 		local function hovered(): boolean
 			return hover:get() == m.id
+		end
+		local function is_highlighted(): boolean
+			return props.highlighted ~= nil and props.highlighted() == m.id
 		end
 		if mine or m.role == "switch" then
 			tops[m.id] = outer
@@ -2277,6 +2698,24 @@ local function Transcript(props: Props): Node
 						class = "message message-user",
 						provide = { message = m.id },
 						w_full = true,
+						relative = true,
+						rounded = "$radius.lg",
+						bg = function(): string
+							return if is_highlighted() then "$zeron.tone.accent.wash" else "#00000000"
+						end,
+						ui.show(is_highlighted, ui.div {
+							id = `message-highlight-{m.id}`,
+							class = "message-highlight",
+							absolute = true,
+							left = 0,
+							right = 0,
+							top = 0,
+							bottom = 0,
+							rounded = "$radius.lg",
+							border = 1,
+							border_color = "$zeron.tone.accent.edge",
+							pointer_events = "none",
+						}),
 						if m.sender then sender_line(m, props) else author_line(state),
 						UserMessage {
 							id = m.id,
@@ -2291,10 +2730,11 @@ local function Transcript(props: Props): Node
 							pictures = props.sent_pictures,
 							find = if find_for then find_for(`{m.id}:u`) else nil,
 						},
-						strip(m, state, hovered),
+						strip(m, state, hovered, props.on_comment, props.can_comment, props.on_react, props.can_react),
 						waiting_line(state, props.on_retry, props.turn_state),
 					}
-					else reply(m, state, props.draft, hovered, props.compact, { turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, shown_pictures = props.sent_pictures, open = props.open_link, link_menu = props.link_menu, link_chip = props.link_chip, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, find = find_for }),
+					else reply(m, state, props.draft, hovered, props.compact, { turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, shown_pictures = props.sent_pictures, open = props.open_link, link_menu = props.link_menu, link_chip = props.link_chip, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, find = find_for, on_comment = props.on_comment, on_comment_diff = props.on_comment_diff, on_point_diff = props.on_point_diff, diff_pointer_overlay = props.diff_pointer_overlay, diff_follow_target = props.diff_follow_target, on_user_scroll = props.on_user_scroll, can_comment = props.can_comment, on_react = props.on_react, can_react = props.can_react, highlighted = is_highlighted }),
+				if props.reactions_bar and m.role ~= "switch" and m.role ~= "wake" then props.reactions_bar(m.id, mine) else nil,
 				if props.after_message then props.after_message(m.id) else nil,
 			},
 		}
@@ -2314,6 +2754,22 @@ local function Transcript(props: Props): Node
 			end,
 			offset = offset,
 			on_mount = function(_el)
+				if props.scroll_to then
+					local req = props.scroll_to:peek()
+					if req and req.seq ~= last_jump_seq then
+						last_jump_seq = req.seq
+						pending_jump = req
+					end
+				end
+				if pending_jump then
+					if jump_to(pending_jump) then
+						return
+					end
+					end_held = false
+					at_end:set(false)
+					placing:set(false)
+					return
+				end
 				local at = if keep and not was_at_end then keep:peek() else nil
 				if at and go_back(at) then
 					return
@@ -2326,6 +2782,9 @@ local function Transcript(props: Props): Node
 			end,
 			measured = true,
 			on_resize = function(size: { w: number, h: number })
+				if pending_jump and size.h > 0 then
+					jump_to(pending_jump)
+				end
 				local held = waiting
 				if held and size.h > 0 and messages:index_of("id", held.id) then
 					waiting = nil
@@ -2422,6 +2881,8 @@ local function Transcript(props: Props): Node
 			glide = nil
 		end
 		here, waiting, returning, reading = nil, nil, nil, nil
+		pending_jump = nil
+		last_jump_seq = 0
 		sizes, known, seen_n = {}, 0, 0
 		last_w, last_h = nil, nil
 		end_held = not restoring
@@ -2461,7 +2922,7 @@ local function Transcript(props: Props): Node
 				w_full = true,
 				h_full = true,
 				more = offers,
-				on_release = if props.on_mention or props.on_attach
+				on_release = if props.on_mention or props.on_attach or props.on_comment
 					then function()
 						ui.after(0, settle)
 					end
@@ -2557,6 +3018,9 @@ local function Transcript(props: Props): Node
 					end
 				end
 				pill.on_click = function()
+					if props.on_user_scroll then
+						props.on_user_scroll()
+					end
 					if props.on_jump then
 						local el = pill_ref:peek()
 						if el then

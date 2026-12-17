@@ -7,6 +7,8 @@ local locale = require("@ds/locale")
 local route = require("@app/screens/shell/route")
 local cloud_projects = require("@app/screens/shell/cloud_projects")
 local store = require("@app/screens/chat/store")
+local shared = require("@app/screens/chat/shared")
+local prefs = require("@app/screens/settings/prefs")
 local settings_store = require("@app/screens/settings/store")
 
 local M = {}
@@ -383,6 +385,26 @@ function M.bind(c: Choices)
 		M.remembered:set { device = d, projects = next }
 	end)
 
+	-- The composer remembers the last checkout, including the old automatic
+	-- worktree default. Keep it for an unfinished draft only. Side chats
+	-- inherit their parent's checkout and have their own picker.
+	if not c.slot then
+		ui.effect(function()
+			if not c.active() then
+				return
+			end
+			local isolated = prefs.new_chat_worktree:get()
+			if shared.has_new_draft() then
+				return
+			end
+			if not isolated and c.checkout:peek() == "worktree" and not is_cloud_choice(c.device:peek()) then
+				-- A worktree's base ref may point at a different checkout.
+				c.branch:set(nil)
+			end
+			c.checkout:set(if isolated then "worktree" else "local")
+		end)
+	end
+
 	local refs = ui.state(if c.slot then `chat_where_refs.{c.slot}` else "chat_where_refs", { key = "", state = "idle", list = {} } :: Refs)
 	local project_was: string? = c.project:peek()
 	local asked: string? = nil
@@ -462,7 +484,7 @@ function M.bind(c: Choices)
 		if not c.active() or r.state ~= "ready" or #r.list == 0 then
 			return
 		end
-		local chosen = c.branch:peek()
+		local chosen = c.branch:get()
 		for _, ref in r.list do
 			if ref.name == chosen then
 				return

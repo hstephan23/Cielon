@@ -926,6 +926,7 @@ impl WorkspaceHost {
                 last_seen_at: None,
                 child_kind: child_kind.filter(|_| parent.is_some()),
                 parent_chat_id: parent,
+                api_usage: None,
                 sleep: None,
             })
         })?;
@@ -1134,6 +1135,15 @@ impl WorkspaceHost {
 
     pub fn rename_chat(&self, chat_id: &str, title: &str) -> Result<bool, EngineError> {
         Ok(self.mutate(|doc| doc.rename_chat(chat_id, title))?)
+    }
+
+    pub(crate) fn record_api_usage(
+        &self,
+        chat_id: &str,
+        model: &str,
+        delta: zeron_proto::ApiUsage,
+    ) -> Result<bool, EngineError> {
+        Ok(self.mutate(|doc| doc.record_api_usage(chat_id, model, delta, Utc::now()))?)
     }
 
     pub fn set_chat_activity(

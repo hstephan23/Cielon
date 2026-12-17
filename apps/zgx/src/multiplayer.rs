@@ -97,9 +97,13 @@ pub(crate) struct PresenceMember {
     pub role: Option<String>,
     #[serde(default)]
     pub updated_at: Json,
+    #[serde(default)]
+    pub viewport: Option<Json>,
+    #[serde(default)]
+    pub pointer: Option<Json>,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ChatComment {
     #[serde(default)]
@@ -124,6 +128,198 @@ pub(crate) struct ChatComment {
     pub edited_at: Json,
     #[serde(default)]
     pub deleted_at: Json,
+    #[serde(default)]
+    pub anchor: Option<Json>,
+    #[serde(default)]
+    pub resolved_at: Json,
+    #[serde(default)]
+    pub resolved_by_user_id: Option<String>,
+    #[serde(default)]
+    pub reopened_at: Json,
+    #[serde(default)]
+    pub reopened_by_user_id: Option<String>,
+    #[serde(default)]
+    pub reviewed_request_message_id: Option<String>,
+    #[serde(default)]
+    pub reviewed_result_message_id: Option<String>,
+    #[serde(default)]
+    pub reviewed_by_user_id: Option<String>,
+    #[serde(default)]
+    pub reviewed_at: Json,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ChatReaction {
+    #[serde(default)]
+    pub seq: i64,
+    #[serde(default)]
+    pub rev_seq: Option<i64>,
+    #[serde(default)]
+    pub chat_id: String,
+    #[serde(default)]
+    pub message_id: String,
+    #[serde(default)]
+    pub user_id: String,
+    #[serde(default)]
+    pub emoji: String,
+    #[serde(default)]
+    pub created_at: Json,
+    #[serde(default)]
+    pub removed_at: Json,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct OrgNotificationItem {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub recipient_user_id: String,
+    #[serde(default)]
+    pub actor_user_id: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub chat_id: Option<String>,
+    #[serde(default)]
+    pub payload: Json,
+    #[serde(default)]
+    pub created_at: Json,
+    #[serde(default)]
+    pub read_at: Json,
+}
+
+impl OrgNotificationItem {
+    fn is_read(&self) -> bool {
+        match &self.read_at {
+            Json::Null => false,
+            Json::Bool(b) => *b,
+            Json::String(s) => !s.is_empty(),
+            _ => true,
+        }
+    }
+
+    fn created_at_ms(&self) -> i64 {
+        self.created_at.as_i64().unwrap_or(0)
+    }
+
+    fn payload_org_id(&self) -> Option<&str> {
+        self.payload
+            .get("orgId")
+            .or_else(|| self.payload.get("org_id"))
+            .and_then(Json::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ChatVisitItem {
+    #[serde(default)]
+    pub chat_id: String,
+    #[serde(default)]
+    pub user_id: String,
+    #[serde(default)]
+    pub last_visited_at: i64,
+    #[serde(default)]
+    pub last_message_id: Option<String>,
+    #[serde(default)]
+    pub last_comment_seq: u64,
+    #[serde(default)]
+    pub last_reaction_seq: u64,
+    #[serde(default)]
+    pub updated_at: i64,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct InboxCursor {
+    #[serde(default)]
+    before_created_at: i64,
+    #[serde(default)]
+    before_id: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+struct InboxPage {
+    #[serde(default)]
+    notifications: Vec<OrgNotificationItem>,
+    #[serde(default)]
+    unread_count: u64,
+    #[serde(default)]
+    has_more: bool,
+    #[serde(default)]
+    next_cursor: Option<InboxCursor>,
+}
+
+fn merge_chat_visit(existing: &mut ChatVisitItem, incoming: ChatVisitItem) {
+    let regressed = incoming.last_comment_seq < existing.last_comment_seq
+        || incoming.last_reaction_seq < existing.last_reaction_seq;
+    let strictly_newer = incoming.last_visited_at > existing.last_visited_at
+        || (incoming.last_visited_at == existing.last_visited_at
+            && (incoming.last_comment_seq > existing.last_comment_seq
+                || incoming.last_reaction_seq > existing.last_reaction_seq));
+    existing.last_visited_at = existing.last_visited_at.max(incoming.last_visited_at);
+    existing.last_comment_seq = existing.last_comment_seq.max(incoming.last_comment_seq);
+    existing.last_reaction_seq = existing.last_reaction_seq.max(incoming.last_reaction_seq);
+    existing.updated_at = existing.updated_at.max(incoming.updated_at);
+    if existing.user_id.is_empty() && !incoming.user_id.is_empty() {
+        existing.user_id = incoming.user_id;
+    }
+    if incoming.last_message_id.is_some()
+        && !regressed
+        && (strictly_newer || existing.last_message_id.is_none())
+    {
+        existing.last_message_id = incoming.last_message_id;
+    }
+}
+
+impl ChatReaction {
+    fn watermark(&self) -> i64 {
+        self.rev_seq.unwrap_or(self.seq)
+    }
+
+    fn key(&self) -> (String, String, String) {
+        (
+            self.message_id.clone(),
+            self.user_id.clone(),
+            self.emoji.clone(),
+        )
+    }
+
+    fn is_removed(&self) -> bool {
+        match &self.removed_at {
+            Json::Null => false,
+            Json::Bool(b) => *b,
+            Json::String(s) => !s.is_empty(),
+            _ => true,
+        }
+    }
+}
+
+fn merge_chat_reaction(
+    existing: Option<&ChatReaction>,
+    incoming: ChatReaction,
+) -> Option<ChatReaction> {
+    if let Some(existing) = existing {
+        let incoming_wm = incoming.watermark();
+        let existing_wm = existing.watermark();
+        if incoming_wm < existing_wm {
+            return None;
+        }
+        if incoming_wm == existing_wm {
+            if existing.is_removed() && !incoming.is_removed() {
+                return None;
+            }
+            if existing == &incoming {
+                return None;
+            }
+        }
+    }
+    Some(incoming)
 }
 
 impl ChatComment {
@@ -185,12 +381,28 @@ struct Multiplayer {
     comments: RefCell<Vec<ChatComment>>,
     comments_state: RefCell<&'static str>,
     comments_error: RefCell<Option<String>>,
+    reactions: RefCell<Vec<ChatReaction>>,
+    reactions_state: RefCell<&'static str>,
+    reactions_error: RefCell<Option<String>>,
+    inbox_notifications: RefCell<Vec<OrgNotificationItem>>,
+    inbox_unread_count: Cell<u64>,
+    inbox_visits: RefCell<Vec<ChatVisitItem>>,
+    inbox_sync_seq: Cell<u64>,
+    inbox_last_sync: RefCell<Option<Json>>,
+    inbox_state: RefCell<&'static str>,
+    inbox_error: RefCell<Option<String>>,
+    inbox_retries: Cell<u32>,
     shares_watch: RefCell<Option<Watch>>,
+    inbox_watch: RefCell<Option<Watch>>,
     presence_watch: RefCell<Option<Watch>>,
     comments_watch: RefCell<Option<Watch>>,
+    reactions_watch: RefCell<Option<Watch>>,
     shares_shared: RefCell<Vec<(u64, Shared)>>,
+    inbox_shared: RefCell<Vec<(u64, Shared)>>,
+    visits_shared: RefCell<Vec<(u64, Shared)>>,
     presence_shared: RefCell<Vec<(u64, Shared)>>,
     comments_shared: RefCell<Vec<(u64, Shared)>>,
+    reactions_shared: RefCell<Vec<(u64, Shared)>>,
     next_window: Cell<u64>,
 }
 
@@ -215,12 +427,28 @@ impl Default for Multiplayer {
             comments: RefCell::new(Vec::new()),
             comments_state: RefCell::new("idle"),
             comments_error: RefCell::new(None),
+            reactions: RefCell::new(Vec::new()),
+            reactions_state: RefCell::new("idle"),
+            reactions_error: RefCell::new(None),
+            inbox_notifications: RefCell::new(Vec::new()),
+            inbox_unread_count: Cell::new(0),
+            inbox_visits: RefCell::new(Vec::new()),
+            inbox_sync_seq: Cell::new(0),
+            inbox_last_sync: RefCell::new(None),
+            inbox_state: RefCell::new("idle"),
+            inbox_error: RefCell::new(None),
+            inbox_retries: Cell::new(0),
             shares_watch: RefCell::new(None),
+            inbox_watch: RefCell::new(None),
             presence_watch: RefCell::new(None),
             comments_watch: RefCell::new(None),
+            reactions_watch: RefCell::new(None),
             shares_shared: RefCell::new(Vec::new()),
+            inbox_shared: RefCell::new(Vec::new()),
+            visits_shared: RefCell::new(Vec::new()),
             presence_shared: RefCell::new(Vec::new()),
             comments_shared: RefCell::new(Vec::new()),
+            reactions_shared: RefCell::new(Vec::new()),
             next_window: Cell::new(0),
         }
     }
@@ -261,6 +489,15 @@ fn str_field(args: &Value, snake: &str, camel: &str) -> Option<String> {
         .or_else(|| args.field(camel))
         .map(text)
         .filter(|s| !s.trim().is_empty())
+}
+
+fn raw_str_field(args: &Value, snake: &str, camel: &str) -> Option<String> {
+    args.field(snake)
+        .or_else(|| args.field(camel))
+        .and_then(|v| match v {
+            Value::Str(s) => Some(s.trim().to_string()),
+            _ => None,
+        })
 }
 
 fn bool_field(args: &Value, snake: &str, camel: &str) -> Option<bool> {
@@ -323,6 +560,203 @@ pub(crate) fn share_value(share: &ShareSummary) -> Value {
     ])
 }
 
+fn presence_viewport_value(val: Option<&Json>) -> Value {
+    let Some(obj) = val.and_then(Json::as_object) else {
+        return Value::Nil;
+    };
+    let get_str = |a: &str, b: &str| {
+        obj.get(a)
+            .or_else(|| obj.get(b))
+            .and_then(Json::as_str)
+            .filter(|s| !s.is_empty())
+            .map_or(Value::Nil, Value::from)
+    };
+    let get_num = |a: &str, b: &str| {
+        obj.get(a)
+            .or_else(|| obj.get(b))
+            .and_then(Json::as_f64)
+            .filter(|n| n.is_finite())
+            .map_or(Value::Nil, Value::from)
+    };
+    let kind = obj.get("kind").and_then(Json::as_str).unwrap_or_default();
+    if kind.is_empty() {
+        return Value::Nil;
+    }
+    Value::record([
+        ("kind", Value::from(kind)),
+        ("message_id", get_str("messageId", "message_id")),
+        ("artifact_id", get_str("artifactId", "artifact_id")),
+        ("file_path", get_str("filePath", "file_path")),
+        ("preview_id", get_str("previewId", "preview_id")),
+        ("preview_path", get_str("previewPath", "preview_path")),
+        ("hunk_header", get_str("hunkHeader", "hunk_header")),
+        ("line", get_num("line", "line")),
+        ("revision", get_str("revision", "revision")),
+        ("seq", get_num("seq", "seq")),
+        ("updated_at", get_num("updatedAt", "updated_at")),
+    ])
+}
+
+fn presence_pointer_value(val: Option<&Json>) -> Value {
+    let Some(obj) = val.and_then(Json::as_object) else {
+        return Value::Nil;
+    };
+    let kind = obj.get("kind").and_then(Json::as_str).unwrap_or_default();
+    let target_id = obj
+        .get("targetId")
+        .or_else(|| obj.get("target_id"))
+        .and_then(Json::as_str)
+        .unwrap_or_default();
+    let (Some(x), Some(y)) = (
+        obj.get("x").and_then(Json::as_f64).filter(|n| n.is_finite()),
+        obj.get("y").and_then(Json::as_f64).filter(|n| n.is_finite()),
+    ) else {
+        return Value::Nil;
+    };
+    if kind.is_empty() || target_id.is_empty() {
+        return Value::Nil;
+    }
+    let expires_at = obj
+        .get("expiresAt")
+        .or_else(|| obj.get("expires_at"))
+        .and_then(Json::as_f64)
+        .filter(|n| n.is_finite())
+        .unwrap_or(0.0);
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as f64)
+        .unwrap_or(0.0);
+    if expires_at <= 0.0 || expires_at <= now_ms {
+        return Value::Nil;
+    }
+    let get_str = |a: &str, b: &str| {
+        obj.get(a)
+            .or_else(|| obj.get(b))
+            .and_then(Json::as_str)
+            .filter(|s| !s.is_empty())
+            .map_or(Value::Nil, Value::from)
+    };
+    let rect = obj
+        .get("rect")
+        .and_then(Json::as_object)
+        .and_then(|r| {
+            let rx = r.get("x").and_then(Json::as_f64).filter(|n| n.is_finite())?;
+            let ry = r.get("y").and_then(Json::as_f64).filter(|n| n.is_finite())?;
+            let rw = r.get("w").and_then(Json::as_f64).filter(|n| n.is_finite())?;
+            let rh = r.get("h").and_then(Json::as_f64).filter(|n| n.is_finite())?;
+            Some(Value::record([
+                ("x", Value::from(rx)),
+                ("y", Value::from(ry)),
+                ("w", Value::from(rw)),
+                ("h", Value::from(rh)),
+            ]))
+        })
+        .unwrap_or(Value::Nil);
+    let seq = obj
+        .get("seq")
+        .and_then(Json::as_f64)
+        .filter(|n| n.is_finite())
+        .unwrap_or(0.0);
+    Value::record([
+        ("kind", Value::from(kind)),
+        ("target_id", Value::from(target_id)),
+        ("subtarget", get_str("subtarget", "subtarget")),
+        ("revision", get_str("revision", "revision")),
+        ("x", Value::from(x)),
+        ("y", Value::from(y)),
+        ("rect", rect),
+        ("label", get_str("label", "label")),
+        ("seq", Value::from(seq)),
+        ("expires_at", Value::from(expires_at)),
+    ])
+}
+
+fn viewport_to_json(val: &Value) -> Option<Json> {
+    if matches!(val, Value::Bool(false)) {
+        return Some(Json::Null);
+    }
+    let kind = str_field(val, "kind", "kind")?;
+    let mut obj = serde_json::Map::new();
+    obj.insert("kind".into(), Json::String(kind));
+    for (snake, camel) in [
+        ("message_id", "messageId"),
+        ("artifact_id", "artifactId"),
+        ("file_path", "filePath"),
+        ("preview_id", "previewId"),
+        ("preview_path", "previewPath"),
+        ("hunk_header", "hunkHeader"),
+        ("revision", "revision"),
+    ] {
+        if let Some(s) = str_field(val, snake, camel) {
+            obj.insert(camel.into(), Json::String(s));
+        }
+    }
+    if let Some(line) = num_field(val, "line", "line")
+        && line >= 1.0
+    {
+        obj.insert("line".into(), json!(line as u64));
+    }
+    if let Some(seq) = num_field(val, "seq", "seq")
+        && seq >= 0.0
+    {
+        obj.insert("seq".into(), json!(seq as u64));
+    }
+    if let Some(updated_at) = num_field(val, "updated_at", "updatedAt") {
+        obj.insert("updatedAt".into(), json!(updated_at as i64));
+    }
+    Some(Json::Object(obj))
+}
+
+fn pointer_to_json(val: &Value) -> Option<Json> {
+    if matches!(val, Value::Bool(false)) {
+        return Some(Json::Null);
+    }
+    let kind = str_field(val, "kind", "kind")?;
+    let target_id = str_field(val, "target_id", "targetId")?;
+    let x = num_field(val, "x", "x")?;
+    let y = num_field(val, "y", "y")?;
+    let mut obj = serde_json::Map::new();
+    obj.insert("kind".into(), Json::String(kind));
+    obj.insert("targetId".into(), Json::String(target_id));
+    obj.insert("x".into(), json!(x));
+    obj.insert("y".into(), json!(y));
+    for (snake, camel) in [
+        ("subtarget", "subtarget"),
+        ("revision", "revision"),
+        ("label", "label"),
+    ] {
+        if let Some(s) = str_field(val, snake, camel) {
+            obj.insert(camel.into(), Json::String(s));
+        }
+    }
+    if let Some(rect) = val.field("rect")
+        && let (Some(rx), Some(ry), Some(rw), Some(rh)) = (
+            num_field(rect, "x", "x"),
+            num_field(rect, "y", "y"),
+            num_field(rect, "w", "w"),
+            num_field(rect, "h", "h"),
+        )
+    {
+        obj.insert("rect".into(), json!({ "x": rx, "y": ry, "w": rw, "h": rh }));
+    }
+    if let Some(seq) = num_field(val, "seq", "seq")
+        && seq >= 0.0
+    {
+        obj.insert("seq".into(), json!(seq as u64));
+    }
+    if let Some(ttl_ms) = num_field(val, "ttl_ms", "ttlMs")
+        && ttl_ms > 0.0
+    {
+        obj.insert("ttlMs".into(), json!(ttl_ms as i64));
+    }
+    if let Some(exp) = num_field(val, "expires_at", "expiresAt")
+        && exp > 0.0
+    {
+        obj.insert("expiresAt".into(), json!(exp as i64));
+    }
+    Some(Json::Object(obj))
+}
+
 fn presence_value(member: &PresenceMember) -> Value {
     Value::record([
         ("user_id", Value::from(member.user_id.as_str())),
@@ -330,6 +764,128 @@ fn presence_value(member: &PresenceMember) -> Value {
         ("state", Value::from(member.state.as_str())),
         ("role", opt_str(&member.role)),
         ("updated_at", json_scalar(&member.updated_at)),
+        ("viewport", presence_viewport_value(member.viewport.as_ref())),
+        ("pointer", presence_pointer_value(member.pointer.as_ref())),
+    ])
+}
+
+fn num_field(args: &Value, snake: &str, camel: &str) -> Option<f64> {
+    args.field(snake)
+        .or_else(|| args.field(camel))
+        .and_then(|v| match v {
+            Value::Num(n) if n.is_finite() => Some(*n),
+            _ => None,
+        })
+}
+
+fn anchor_to_json(val: &Value) -> Option<Json> {
+    let kind = str_field(val, "kind", "kind")?;
+    let mut obj = serde_json::Map::new();
+    obj.insert("kind".into(), Json::String(kind.clone()));
+    let opt_str_fields: &[(&str, &str)] = match kind.as_str() {
+        "message" => &[
+            ("message_id", "messageId"),
+            ("excerpt", "excerpt"),
+            ("revision", "revision"),
+        ],
+        "code" => &[
+            ("file_path", "filePath"),
+            ("revision", "revision"),
+            ("excerpt", "excerpt"),
+        ],
+        "diff" => &[
+            ("file_path", "filePath"),
+            ("side", "side"),
+            ("hunk_header", "hunkHeader"),
+            ("revision", "revision"),
+            ("excerpt", "excerpt"),
+        ],
+        "preview" => &[
+            ("preview_id", "previewId"),
+            ("url", "url"),
+            ("selector", "selector"),
+            ("label", "label"),
+            ("excerpt", "excerpt"),
+            ("revision", "revision"),
+        ],
+        _ => return None,
+    };
+    for &(snake, camel) in opt_str_fields {
+        if let Some(s) = str_field(val, snake, camel) {
+            obj.insert(camel.into(), Json::String(s));
+        }
+    }
+    match kind.as_str() {
+        "message" => {
+            if let Some(n) = num_field(val, "start_offset", "startOffset") {
+                obj.insert("startOffset".into(), json!(n.max(0.0) as u64));
+            }
+            if let Some(n) = num_field(val, "end_offset", "endOffset") {
+                obj.insert("endOffset".into(), json!(n.max(0.0) as u64));
+            }
+        }
+        "code" | "diff" => {
+            if let Some(n) = num_field(val, "start_line", "startLine") {
+                obj.insert("startLine".into(), json!(n.max(1.0) as u64));
+            }
+            if let Some(n) = num_field(val, "end_line", "endLine") {
+                obj.insert("endLine".into(), json!(n.max(1.0) as u64));
+            }
+        }
+        "preview" => {
+            if let Some(x) = num_field(val, "x", "x") {
+                obj.insert("x".into(), json!(x));
+            }
+            if let Some(y) = num_field(val, "y", "y") {
+                obj.insert("y".into(), json!(y));
+            }
+        }
+        _ => {}
+    }
+    Some(Json::Object(obj))
+}
+
+fn anchor_value(anchor: &Option<Json>) -> Value {
+    let Some(Json::Object(map)) = anchor else {
+        return Value::Nil;
+    };
+    let get_str = |camel: &str, snake: &str| {
+        map.get(camel)
+            .or_else(|| map.get(snake))
+            .and_then(Json::as_str)
+            .filter(|s| !s.is_empty())
+            .map(Value::from)
+            .unwrap_or(Value::Nil)
+    };
+    let get_num = |camel: &str, snake: &str| {
+        map.get(camel)
+            .or_else(|| map.get(snake))
+            .and_then(Json::as_f64)
+            .map(Value::from)
+            .unwrap_or(Value::Nil)
+    };
+    let kind = get_str("kind", "kind");
+    if matches!(kind, Value::Nil) {
+        return Value::Nil;
+    }
+    Value::record([
+        ("kind", kind),
+        ("message_id", get_str("messageId", "message_id")),
+        ("file_path", get_str("filePath", "file_path")),
+        ("start_line", get_num("startLine", "start_line")),
+        ("end_line", get_num("endLine", "end_line")),
+        ("side", get_str("side", "side")),
+        ("hunk_header", get_str("hunkHeader", "hunk_header")),
+        ("preview_id", get_str("previewId", "preview_id")),
+        ("url", get_str("url", "url")),
+        ("selector", get_str("selector", "selector")),
+        ("label", get_str("label", "label")),
+        ("excerpt", get_str("excerpt", "excerpt")),
+        ("start_offset", get_num("startOffset", "start_offset")),
+        ("end_offset", get_num("endOffset", "end_offset")),
+        ("x", get_num("x", "x")),
+        ("y", get_num("y", "y")),
+        ("revision", get_str("revision", "revision")),
     ])
 }
 
@@ -337,6 +893,7 @@ fn comment_value(comment: &ChatComment) -> Value {
     let mentions: Vec<Value> = comment.mentions.iter().map(|m| Value::from(m.as_str())).collect();
     Value::record([
         ("seq", Value::from(comment.seq as f64)),
+        ("rev_seq", comment.rev_seq.map_or(Value::Nil, |r| Value::from(r as f64))),
         ("id", Value::from(comment.id.as_str())),
         ("chat_id", Value::from(comment.chat_id.as_str())),
         ("author_user_id", Value::from(comment.author_user_id.as_str())),
@@ -346,6 +903,138 @@ fn comment_value(comment: &ChatComment) -> Value {
         ("created_at", json_scalar(&comment.created_at)),
         ("edited_at", json_scalar(&comment.edited_at)),
         ("deleted_at", json_scalar(&comment.deleted_at)),
+        ("anchor", anchor_value(&comment.anchor)),
+        ("resolved_at", json_scalar(&comment.resolved_at)),
+        ("resolved_by_user_id", opt_str(&comment.resolved_by_user_id)),
+        ("reopened_at", json_scalar(&comment.reopened_at)),
+        ("reopened_by_user_id", opt_str(&comment.reopened_by_user_id)),
+        ("reviewed_request_message_id", opt_str(&comment.reviewed_request_message_id)),
+        ("reviewed_result_message_id", opt_str(&comment.reviewed_result_message_id)),
+        ("reviewed_by_user_id", opt_str(&comment.reviewed_by_user_id)),
+        ("reviewed_at", json_scalar(&comment.reviewed_at)),
+    ])
+}
+
+fn reaction_value(reaction: &ChatReaction) -> Value {
+    Value::record([
+        ("seq", Value::from(reaction.seq as f64)),
+        ("rev_seq", reaction.rev_seq.map_or(Value::Nil, |r| Value::from(r as f64))),
+        ("chat_id", Value::from(reaction.chat_id.as_str())),
+        ("message_id", Value::from(reaction.message_id.as_str())),
+        ("user_id", Value::from(reaction.user_id.as_str())),
+        ("emoji", Value::from(reaction.emoji.as_str())),
+        ("created_at", json_scalar(&reaction.created_at)),
+        ("removed_at", json_scalar(&reaction.removed_at)),
+    ])
+}
+
+fn notification_value(notif: &OrgNotificationItem) -> Value {
+    Value::record([
+        ("id", Value::from(notif.id.as_str())),
+        ("recipient_user_id", Value::from(notif.recipient_user_id.as_str())),
+        ("actor_user_id", Value::from(notif.actor_user_id.as_str())),
+        ("kind", Value::from(notif.kind.as_str())),
+        ("chat_id", opt_str(&notif.chat_id)),
+        ("payload", crate::plugins::json_value(&notif.payload)),
+        ("created_at", json_scalar(&notif.created_at)),
+        ("read_at", json_scalar(&notif.read_at)),
+    ])
+}
+
+fn visit_value(visit: &ChatVisitItem) -> Value {
+    Value::record([
+        ("chat_id", Value::from(visit.chat_id.as_str())),
+        ("user_id", Value::from(visit.user_id.as_str())),
+        ("last_visited_at", Value::from(visit.last_visited_at as f64)),
+        ("last_message_id", opt_str(&visit.last_message_id)),
+        ("last_comment_seq", Value::from(visit.last_comment_seq as f64)),
+        ("last_reaction_seq", Value::from(visit.last_reaction_seq as f64)),
+        ("updated_at", Value::from(visit.updated_at as f64)),
+    ])
+}
+
+fn json_string_list(val: Option<&Json>) -> Value {
+    let items: Vec<Value> = val
+        .and_then(Json::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Json::as_str)
+        .filter(|s| !s.is_empty())
+        .map(Value::from)
+        .collect();
+    Value::List(items.into())
+}
+
+fn inbox_last_sync_value(sync: Option<&Json>) -> Value {
+    let Some(obj) = sync.and_then(Json::as_object) else {
+        return Value::Nil;
+    };
+    let get = |a: &str, b: &str| obj.get(a).or_else(|| obj.get(b));
+    Value::record([
+        (
+            "unread_count",
+            get("unreadCount", "unread_count")
+                .and_then(Json::as_u64)
+                .map_or(Value::Nil, |c| Value::from(c as f64)),
+        ),
+        ("read_ids", json_string_list(get("readIds", "read_ids"))),
+        (
+            "read_all",
+            Value::Bool(
+                get("readAll", "read_all")
+                    .and_then(Json::as_bool)
+                    .unwrap_or(false),
+            ),
+        ),
+        (
+            "read_at",
+            get("readAt", "read_at").map_or(Value::Nil, json_scalar),
+        ),
+        (
+            "chat_id",
+            get("chatId", "chat_id")
+                .and_then(Json::as_str)
+                .filter(|s| !s.is_empty())
+                .map_or(Value::Nil, Value::from),
+        ),
+        (
+            "kind",
+            get("kind", "kind")
+                .and_then(Json::as_str)
+                .filter(|s| !s.is_empty())
+                .map_or(Value::Nil, Value::from),
+        ),
+        (
+            "up_to_created_at",
+            get("upToCreatedAt", "up_to_created_at")
+                .and_then(Json::as_i64)
+                .map_or(Value::Nil, |ts| Value::from(ts as f64)),
+        ),
+        ("cleared_ids", json_string_list(get("clearedIds", "cleared_ids"))),
+        (
+            "cleared_chat_id",
+            get("clearedChatId", "cleared_chat_id")
+                .and_then(Json::as_str)
+                .filter(|s| !s.is_empty())
+                .map_or(Value::Nil, Value::from),
+        ),
+    ])
+}
+
+fn inbox_page_value(page: &InboxPage) -> Value {
+    let items: Vec<Value> = page.notifications.iter().map(notification_value).collect();
+    let next_cursor = match &page.next_cursor {
+        Some(cursor) if !cursor.before_id.is_empty() => Value::record([
+            ("before_created_at", Value::from(cursor.before_created_at as f64)),
+            ("before_id", Value::from(cursor.before_id.as_str())),
+        ]),
+        _ => Value::Nil,
+    };
+    Value::record([
+        ("notifications", Value::List(items.into())),
+        ("unread_count", Value::from(page.unread_count as f64)),
+        ("has_more", Value::Bool(page.has_more)),
+        ("next_cursor", next_cursor),
     ])
 }
 
@@ -365,6 +1054,8 @@ fn map_rpc_error(error: &str) -> String {
         "local_vault_leases_disabled".to_string()
     } else if lower.contains("membership_revoked") {
         "membership_revoked".to_string()
+    } else if lower.contains("stale_review_request") {
+        "stale_review_request".to_string()
     } else if lower.contains("frozen") {
         "frozen".to_string()
     } else if lower.contains("policy") {
@@ -497,6 +1188,18 @@ fn parse_comment_answer(answer: &Json) -> Option<ChatComment> {
     Some(comment)
 }
 
+fn parse_reaction_answer(answer: &Json) -> Option<ChatReaction> {
+    let candidate = answer.get("reaction").unwrap_or(answer);
+    if candidate.is_null() || !candidate.is_object() {
+        return None;
+    }
+    let reaction: ChatReaction = serde_json::from_value(candidate.clone()).ok()?;
+    if reaction.message_id.is_empty() || reaction.emoji.is_empty() {
+        return None;
+    }
+    Some(reaction)
+}
+
 impl Multiplayer {
     fn bump_epoch(&self) -> u64 {
         let next = self.epoch.get().wrapping_add(1);
@@ -545,9 +1248,68 @@ impl Multiplayer {
         ])
     }
 
+    fn reactions_value(&self) -> Value {
+        let active = self.active_chat.borrow();
+        let items: Vec<Value> = self.reactions.borrow().iter().map(reaction_value).collect();
+        Value::record([
+            ("org_id", opt_str(&self.org_id.borrow())),
+            ("chat_id", active.as_deref().map_or(Value::Nil, Value::from)),
+            ("reactions", Value::List(items.into())),
+            ("state", Value::from(*self.reactions_state.borrow())),
+            ("error", opt_str(&self.reactions_error.borrow())),
+        ])
+    }
+
+    fn inbox_value(&self) -> Value {
+        let items: Vec<Value> = self
+            .inbox_notifications
+            .borrow()
+            .iter()
+            .map(notification_value)
+            .collect();
+        Value::record([
+            ("org_id", opt_str(&self.org_id.borrow())),
+            ("notifications", Value::List(items.into())),
+            ("unread_count", Value::from(self.inbox_unread_count.get() as f64)),
+            ("sync_seq", Value::from(self.inbox_sync_seq.get() as f64)),
+            ("last_sync", inbox_last_sync_value(self.inbox_last_sync.borrow().as_ref())),
+            ("state", Value::from(*self.inbox_state.borrow())),
+            ("error", opt_str(&self.inbox_error.borrow())),
+        ])
+    }
+
+    fn visits_value(&self) -> Value {
+        let items: Vec<Value> = self
+            .inbox_visits
+            .borrow()
+            .iter()
+            .map(visit_value)
+            .collect();
+        Value::record([
+            ("org_id", opt_str(&self.org_id.borrow())),
+            ("visits", Value::List(items.into())),
+            ("state", Value::from(*self.inbox_state.borrow())),
+            ("error", opt_str(&self.inbox_error.borrow())),
+        ])
+    }
+
     fn publish_shares(&self) {
         let value = self.shares_value();
         for (_, shared) in self.shares_shared.borrow().iter() {
+            shared.set(value.clone());
+        }
+    }
+
+    fn publish_inbox(&self) {
+        let value = self.inbox_value();
+        for (_, shared) in self.inbox_shared.borrow().iter() {
+            shared.set(value.clone());
+        }
+    }
+
+    fn publish_visits(&self) {
+        let value = self.visits_value();
+        for (_, shared) in self.visits_shared.borrow().iter() {
             shared.set(value.clone());
         }
     }
@@ -566,18 +1328,30 @@ impl Multiplayer {
         }
     }
 
+    fn publish_reactions(&self) {
+        let value = self.reactions_value();
+        for (_, shared) in self.reactions_shared.borrow().iter() {
+            shared.set(value.clone());
+        }
+    }
+
     fn clear_active_watches(&self) {
         *self.presence_watch.borrow_mut() = None;
         *self.comments_watch.borrow_mut() = None;
+        *self.reactions_watch.borrow_mut() = None;
         *self.watching_chat.borrow_mut() = None;
         self.presence.borrow_mut().clear();
         self.comments.borrow_mut().clear();
+        self.reactions.borrow_mut().clear();
         *self.presence_error.borrow_mut() = None;
         *self.comments_error.borrow_mut() = None;
+        *self.reactions_error.borrow_mut() = None;
         *self.presence_state.borrow_mut() = "idle";
         *self.comments_state.borrow_mut() = "idle";
+        *self.reactions_state.borrow_mut() = "idle";
         self.publish_presence();
         self.publish_comments();
+        self.publish_reactions();
     }
 
     fn reset_for_connection(&self) -> u64 {
@@ -587,10 +1361,13 @@ impl Multiplayer {
     fn reset_for_connection_with_org(&self, org_id: Option<String>) -> u64 {
         let epoch = self.bump_epoch();
         *self.shares_watch.borrow_mut() = None;
+        *self.inbox_watch.borrow_mut() = None;
         *self.presence_watch.borrow_mut() = None;
         *self.comments_watch.borrow_mut() = None;
+        *self.reactions_watch.borrow_mut() = None;
         *self.watching_chat.borrow_mut() = None;
         self.shares_retries.set(0);
+        self.inbox_retries.set(0);
         self.active_retries.set(0);
         *self.org_id.borrow_mut() = org_id;
         self.shares.borrow_mut().clear();
@@ -598,15 +1375,28 @@ impl Multiplayer {
         self.shares_order.borrow_mut().clear();
         *self.shares_error.borrow_mut() = None;
         *self.shares_state.borrow_mut() = "loading";
+        self.inbox_notifications.borrow_mut().clear();
+        self.inbox_unread_count.set(0);
+        self.inbox_visits.borrow_mut().clear();
+        self.inbox_sync_seq.set(self.inbox_sync_seq.get().saturating_add(1));
+        *self.inbox_last_sync.borrow_mut() = None;
+        *self.inbox_error.borrow_mut() = None;
+        *self.inbox_state.borrow_mut() = "loading";
         self.presence.borrow_mut().clear();
         self.comments.borrow_mut().clear();
+        self.reactions.borrow_mut().clear();
         *self.presence_error.borrow_mut() = None;
         *self.comments_error.borrow_mut() = None;
+        *self.reactions_error.borrow_mut() = None;
         *self.presence_state.borrow_mut() = if self.active_chat.borrow().is_some() { "loading" } else { "idle" };
         *self.comments_state.borrow_mut() = if self.active_chat.borrow().is_some() { "loading" } else { "idle" };
+        *self.reactions_state.borrow_mut() = if self.active_chat.borrow().is_some() { "loading" } else { "idle" };
         self.publish_shares();
+        self.publish_inbox();
+        self.publish_visits();
         self.publish_presence();
         self.publish_comments();
+        self.publish_reactions();
         crate::chat::refresh_sessions();
         epoch
     }
@@ -614,8 +1404,10 @@ impl Multiplayer {
     fn clear_on_unreachable(&self) {
         self.bump_epoch();
         *self.shares_watch.borrow_mut() = None;
+        *self.inbox_watch.borrow_mut() = None;
         *self.presence_watch.borrow_mut() = None;
         *self.comments_watch.borrow_mut() = None;
+        *self.reactions_watch.borrow_mut() = None;
         *self.watching_chat.borrow_mut() = None;
         if *self.shares_state.borrow() != "ready" {
             self.shares.borrow_mut().clear();
@@ -624,6 +1416,13 @@ impl Multiplayer {
         }
         *self.shares_error.borrow_mut() = None;
         *self.shares_state.borrow_mut() = "disconnected";
+        if *self.inbox_state.borrow() != "ready" {
+            self.inbox_notifications.borrow_mut().clear();
+            self.inbox_unread_count.set(0);
+            self.inbox_visits.borrow_mut().clear();
+        }
+        *self.inbox_error.borrow_mut() = None;
+        *self.inbox_state.borrow_mut() = "disconnected";
         self.presence.borrow_mut().clear();
         *self.presence_error.borrow_mut() = None;
         *self.presence_state.borrow_mut() = if self.active_chat.borrow().is_some() { "disconnected" } else { "idle" };
@@ -632,19 +1431,30 @@ impl Multiplayer {
         }
         *self.comments_error.borrow_mut() = None;
         *self.comments_state.borrow_mut() = if self.active_chat.borrow().is_some() { "disconnected" } else { "idle" };
+        if *self.reactions_state.borrow() != "ready" {
+            self.reactions.borrow_mut().clear();
+        }
+        *self.reactions_error.borrow_mut() = None;
+        *self.reactions_state.borrow_mut() = if self.active_chat.borrow().is_some() { "disconnected" } else { "idle" };
         self.publish_shares();
+        self.publish_inbox();
+        self.publish_visits();
         self.publish_presence();
         self.publish_comments();
+        self.publish_reactions();
         crate::chat::refresh_sessions();
     }
 
     fn clear_for_sign_out(&self) {
         self.bump_epoch();
         *self.shares_watch.borrow_mut() = None;
+        *self.inbox_watch.borrow_mut() = None;
         *self.presence_watch.borrow_mut() = None;
         *self.comments_watch.borrow_mut() = None;
+        *self.reactions_watch.borrow_mut() = None;
         *self.watching_chat.borrow_mut() = None;
         self.shares_retries.set(0);
+        self.inbox_retries.set(0);
         self.active_retries.set(0);
         *self.org_id.borrow_mut() = None;
         self.shares.borrow_mut().clear();
@@ -652,15 +1462,28 @@ impl Multiplayer {
         self.shares_order.borrow_mut().clear();
         *self.shares_error.borrow_mut() = None;
         *self.shares_state.borrow_mut() = "idle";
+        self.inbox_notifications.borrow_mut().clear();
+        self.inbox_unread_count.set(0);
+        self.inbox_visits.borrow_mut().clear();
+        self.inbox_sync_seq.set(self.inbox_sync_seq.get().saturating_add(1));
+        *self.inbox_last_sync.borrow_mut() = None;
+        *self.inbox_error.borrow_mut() = None;
+        *self.inbox_state.borrow_mut() = "idle";
         self.presence.borrow_mut().clear();
         self.comments.borrow_mut().clear();
+        self.reactions.borrow_mut().clear();
         *self.presence_error.borrow_mut() = None;
         *self.comments_error.borrow_mut() = None;
+        *self.reactions_error.borrow_mut() = None;
         *self.presence_state.borrow_mut() = "idle";
         *self.comments_state.borrow_mut() = "idle";
+        *self.reactions_state.borrow_mut() = "idle";
         self.publish_shares();
+        self.publish_inbox();
+        self.publish_visits();
         self.publish_presence();
         self.publish_comments();
+        self.publish_reactions();
         crate::chat::refresh_sessions();
     }
 
@@ -690,6 +1513,11 @@ impl Multiplayer {
                 self.shares.borrow_mut().clear();
                 self.share_versions.borrow_mut().clear();
                 self.shares_order.borrow_mut().clear();
+                self.inbox_notifications.borrow_mut().clear();
+                self.inbox_unread_count.set(0);
+                self.inbox_visits.borrow_mut().clear();
+                self.inbox_sync_seq.set(self.inbox_sync_seq.get().saturating_add(1));
+                *self.inbox_last_sync.borrow_mut() = None;
             }
             *self.org_id.borrow_mut() = Some(active.to_string());
         }
@@ -870,6 +1698,219 @@ impl Multiplayer {
             self.publish_shares();
             crate::chat::refresh_sessions();
         }
+        self.purge_inbox_chat(chat_id);
+    }
+
+    fn purge_inbox_chat(&self, chat_id: &str) {
+        let mut notifications = self.inbox_notifications.borrow_mut();
+        let before_n = notifications.len();
+        let removed_unread = notifications
+            .iter()
+            .filter(|n| n.chat_id.as_deref() == Some(chat_id) && !n.is_read())
+            .count() as u64;
+        notifications.retain(|n| n.chat_id.as_deref() != Some(chat_id));
+        let changed_n = notifications.len() != before_n;
+        drop(notifications);
+
+        let mut visits = self.inbox_visits.borrow_mut();
+        let before_v = visits.len();
+        visits.retain(|v| v.chat_id != chat_id);
+        let changed_v = visits.len() != before_v;
+        drop(visits);
+
+        let next_unread = self.inbox_unread_count.get().saturating_sub(removed_unread);
+        if changed_n {
+            self.inbox_unread_count.set(next_unread);
+        }
+        self.inbox_sync_seq.set(self.inbox_sync_seq.get().saturating_add(1));
+        *self.inbox_last_sync.borrow_mut() = Some(json!({
+            "unreadCount": next_unread,
+            "clearedChatId": chat_id,
+        }));
+        self.publish_inbox();
+        if changed_v {
+            self.publish_visits();
+        }
+    }
+
+    fn upsert_visit(&self, visit: ChatVisitItem) {
+        if visit.chat_id.is_empty() {
+            return;
+        }
+        let mut visits = self.inbox_visits.borrow_mut();
+        if let Some(existing) = visits.iter_mut().find(|v| v.chat_id == visit.chat_id) {
+            merge_chat_visit(existing, visit);
+        } else {
+            visits.push(visit);
+        }
+        drop(visits);
+        self.publish_visits();
+    }
+
+    fn apply_notifications_read(
+        &self,
+        read_ids: &[String],
+        read_all: bool,
+        chat_id: Option<&str>,
+        kind: Option<&str>,
+        up_to_created_at: Option<i64>,
+        read_at: Option<Json>,
+        unread_count: Option<u64>,
+    ) {
+        let stamp = read_at.unwrap_or_else(|| json!(1));
+        {
+            let mut notifications = self.inbox_notifications.borrow_mut();
+            for notif in notifications.iter_mut() {
+                if notif.is_read() {
+                    continue;
+                }
+                let matched_id = !read_ids.is_empty() && read_ids.iter().any(|id| id == &notif.id);
+                let matched_bulk = (read_all
+                    || chat_id.is_some()
+                    || kind.is_some()
+                    || up_to_created_at.is_some())
+                    && chat_id.is_none_or(|cid| notif.chat_id.as_deref() == Some(cid))
+                    && kind.is_none_or(|k| notif.kind == k)
+                    && up_to_created_at.is_none_or(|ts| notif.created_at_ms() <= ts);
+                if matched_id || matched_bulk {
+                    notif.read_at = stamp.clone();
+                }
+            }
+        }
+        if let Some(count) = unread_count {
+            self.inbox_unread_count.set(count);
+        }
+        self.inbox_sync_seq.set(self.inbox_sync_seq.get().saturating_add(1));
+        let mut sync_obj = serde_json::Map::new();
+        sync_obj.insert("unreadCount".into(), json!(self.inbox_unread_count.get()));
+        if !read_ids.is_empty() {
+            sync_obj.insert("readIds".into(), json!(read_ids));
+        }
+        if read_all {
+            sync_obj.insert("readAll".into(), json!(true));
+        }
+        sync_obj.insert("readAt".into(), stamp);
+        if let Some(cid) = chat_id {
+            sync_obj.insert("chatId".into(), json!(cid));
+        }
+        if let Some(k) = kind {
+            sync_obj.insert("kind".into(), json!(k));
+        }
+        if let Some(ts) = up_to_created_at {
+            sync_obj.insert("upToCreatedAt".into(), json!(ts));
+        }
+        *self.inbox_last_sync.borrow_mut() = Some(Json::Object(sync_obj));
+        self.publish_inbox();
+    }
+
+    fn handle_inbox_frame(&self, item: &Json, active_org: Option<&str>) {
+        if !item.is_object() {
+            return;
+        }
+        let has_payload = item.get("notifications").is_some() || item.get("visits").is_some();
+        let Some(state) = normalize_envelope_state(item.get("state").and_then(Json::as_str), has_payload) else {
+            return;
+        };
+        let env_org = item
+            .get("orgId")
+            .or_else(|| item.get("org_id"))
+            .and_then(Json::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let error = item
+            .get("error")
+            .and_then(Json::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let Some(expected_org) = self.resolve_and_check_org(active_org, env_org) else {
+            return;
+        };
+        match state {
+            "ready" => {
+                if let Some(arr) = item.get("notifications").and_then(Json::as_array) {
+                    let mut parsed: Vec<OrgNotificationItem> = arr
+                        .iter()
+                        .filter_map(|v| serde_json::from_value::<OrgNotificationItem>(v.clone()).ok())
+                        .filter(|n| {
+                            !n.id.is_empty()
+                                && expected_org
+                                    .as_deref()
+                                    .is_none_or(|org| n.payload_org_id().is_none_or(|porg| porg == org))
+                        })
+                        .collect();
+                    parsed.sort_by(|a, b| {
+                        b.created_at_ms()
+                            .cmp(&a.created_at_ms())
+                            .then_with(|| b.id.cmp(&a.id))
+                    });
+                    *self.inbox_notifications.borrow_mut() = parsed;
+                }
+                if let Some(count) = item
+                    .get("unreadCount")
+                    .or_else(|| item.get("unread_count"))
+                    .and_then(Json::as_u64)
+                {
+                    self.inbox_unread_count.set(count);
+                }
+                if let Some(arr) = item.get("visits").and_then(Json::as_array) {
+                    let parsed: Vec<ChatVisitItem> = arr
+                        .iter()
+                        .filter_map(|v| serde_json::from_value::<ChatVisitItem>(v.clone()).ok())
+                        .filter(|v| !v.chat_id.is_empty())
+                        .collect();
+                    *self.inbox_visits.borrow_mut() = parsed;
+                }
+                if let Some(seq) = item
+                    .get("syncSeq")
+                    .or_else(|| item.get("sync_seq"))
+                    .and_then(Json::as_u64)
+                {
+                    let next = self.inbox_sync_seq.get().max(seq);
+                    self.inbox_sync_seq.set(next);
+                } else {
+                    self.inbox_sync_seq
+                        .set(self.inbox_sync_seq.get().saturating_add(1));
+                }
+                *self.inbox_last_sync.borrow_mut() = item
+                    .get("lastSync")
+                    .or_else(|| item.get("last_sync"))
+                    .filter(|v| v.is_object())
+                    .cloned();
+                *self.inbox_error.borrow_mut() = None;
+                *self.inbox_state.borrow_mut() = "ready";
+                self.inbox_retries.set(0);
+                self.publish_inbox();
+                self.publish_visits();
+            }
+            "loading" => {
+                *self.inbox_error.borrow_mut() = None;
+                *self.inbox_state.borrow_mut() = "loading";
+                self.publish_inbox();
+                self.publish_visits();
+            }
+            "disconnected" => {
+                *self.inbox_error.borrow_mut() = error.map(str::to_string);
+                *self.inbox_state.borrow_mut() = "disconnected";
+                self.publish_inbox();
+                self.publish_visits();
+            }
+            other => {
+                let revoked = other == "idle"
+                    || error.is_some_and(|e| {
+                        let lower = e.to_ascii_lowercase();
+                        lower.contains("revoked") || lower.contains("forbidden")
+                    });
+                if revoked {
+                    self.inbox_notifications.borrow_mut().clear();
+                    self.inbox_unread_count.set(0);
+                    self.inbox_visits.borrow_mut().clear();
+                }
+                *self.inbox_error.borrow_mut() = error.map(str::to_string);
+                *self.inbox_state.borrow_mut() = other;
+                self.publish_inbox();
+                self.publish_visits();
+            }
+        }
     }
 
     fn upsert_comment(&self, comment: ChatComment) {
@@ -920,6 +1961,80 @@ impl Multiplayer {
         *self.comments_state.borrow_mut() = "ready";
         self.active_retries.set(0);
         self.publish_comments();
+    }
+
+    fn upsert_reaction(&self, reaction: ChatReaction) {
+        if reaction.message_id.is_empty()
+            || reaction.emoji.is_empty()
+            || (!reaction.chat_id.is_empty()
+                && self.active_chat.borrow().as_deref() != Some(reaction.chat_id.as_str()))
+        {
+            return;
+        }
+        let mut reactions = self.reactions.borrow_mut();
+        let key = reaction.key();
+        let existing = reactions.iter().find(|r| r.key() == key);
+        let Some(merged) = merge_chat_reaction(existing, reaction) else {
+            return;
+        };
+        if let Some(slot) = reactions.iter_mut().find(|r| r.key() == key) {
+            *slot = merged;
+        } else {
+            reactions.push(merged);
+        }
+        reactions.sort_by(|a, b| {
+            a.seq
+                .cmp(&b.seq)
+                .then_with(|| a.message_id.cmp(&b.message_id))
+                .then_with(|| a.user_id.cmp(&b.user_id))
+                .then_with(|| a.emoji.cmp(&b.emoji))
+        });
+        drop(reactions);
+        self.publish_reactions();
+    }
+
+    fn apply_reactions_list(&self, chat_id: &str, list: Vec<ChatReaction>) {
+        if self.active_chat.borrow().as_deref() != Some(chat_id) {
+            return;
+        }
+        let mut merged_map: HashMap<(String, String, String), ChatReaction> = {
+            let existing = self.reactions.borrow();
+            let mut map = HashMap::with_capacity(existing.len().max(list.len()));
+            for reaction in existing.iter() {
+                if !reaction.message_id.is_empty()
+                    && !reaction.emoji.is_empty()
+                    && (reaction.chat_id.is_empty() || reaction.chat_id == chat_id)
+                {
+                    map.insert(reaction.key(), reaction.clone());
+                }
+            }
+            map
+        };
+        for reaction in list {
+            if reaction.message_id.is_empty()
+                || reaction.emoji.is_empty()
+                || (!reaction.chat_id.is_empty() && reaction.chat_id != chat_id)
+            {
+                continue;
+            }
+            let key = reaction.key();
+            if let Some(merged) = merge_chat_reaction(merged_map.get(&key), reaction) {
+                merged_map.insert(key, merged);
+            }
+        }
+        let mut merged: Vec<ChatReaction> = merged_map.into_values().collect();
+        merged.sort_by(|a, b| {
+            a.seq
+                .cmp(&b.seq)
+                .then_with(|| a.message_id.cmp(&b.message_id))
+                .then_with(|| a.user_id.cmp(&b.user_id))
+                .then_with(|| a.emoji.cmp(&b.emoji))
+        });
+        *self.reactions.borrow_mut() = merged;
+        *self.reactions_error.borrow_mut() = None;
+        *self.reactions_state.borrow_mut() = "ready";
+        self.active_retries.set(0);
+        self.publish_reactions();
     }
 
     fn handle_shares_frame(&self, item: &Json, active_org: Option<&str>) {
@@ -1083,6 +2198,60 @@ impl Multiplayer {
         }
     }
 
+    fn handle_reactions_frame(&self, chat_id: &str, item: &Json, active_org: Option<&str>) {
+        if self.active_chat.borrow().as_deref() != Some(chat_id) {
+            return;
+        }
+        let Some(env) = parse_envelope(item, &["reactions", "items"]) else {
+            return;
+        };
+        if env.chat_id.is_some_and(|id| id != chat_id) {
+            return;
+        }
+        if self.resolve_and_check_org(active_org, env.org_id).is_none() {
+            return;
+        }
+        match env.state {
+            "ready" => {
+                if let Some(arr) = env.items {
+                    let parsed: Vec<ChatReaction> = arr
+                        .iter()
+                        .filter_map(|v| serde_json::from_value::<ChatReaction>(v.clone()).ok())
+                        .filter(|r| {
+                            !r.message_id.is_empty()
+                                && !r.emoji.is_empty()
+                                && (r.chat_id.is_empty() || r.chat_id == chat_id)
+                        })
+                        .collect();
+                    self.apply_reactions_list(chat_id, parsed);
+                } else {
+                    *self.reactions_error.borrow_mut() = None;
+                    *self.reactions_state.borrow_mut() = "ready";
+                    self.active_retries.set(0);
+                    self.publish_reactions();
+                }
+            }
+            "loading" => {
+                *self.reactions_error.borrow_mut() = None;
+                *self.reactions_state.borrow_mut() = "loading";
+                self.publish_reactions();
+            }
+            "disconnected" => {
+                *self.reactions_error.borrow_mut() = env.error.map(str::to_string);
+                *self.reactions_state.borrow_mut() = "disconnected";
+                self.publish_reactions();
+            }
+            other => {
+                if other == "idle" {
+                    self.reactions.borrow_mut().clear();
+                }
+                *self.reactions_error.borrow_mut() = env.error.map(str::to_string);
+                *self.reactions_state.borrow_mut() = other;
+                self.publish_reactions();
+            }
+        }
+    }
+
     fn check_scope(
         &self,
         req_epoch: u64,
@@ -1142,6 +2311,23 @@ impl Multiplayer {
         }
     }
 
+    fn apply_reaction_answer(
+        &self,
+        answer: &Json,
+        req_epoch: u64,
+        req_org: &Option<String>,
+        current_org: Option<&str>,
+    ) -> Result<Value, String> {
+        self.check_scope(req_epoch, req_org, current_org, None)?;
+        if let Some(reaction) = parse_reaction_answer(answer) {
+            let value = reaction_value(&reaction);
+            self.upsert_reaction(reaction);
+            Ok(Value::record([("ok", Value::Bool(true)), ("reaction", value)]))
+        } else {
+            Ok(Value::record([("ok", Value::Bool(true)), ("reaction", Value::Nil)]))
+        }
+    }
+
     fn watch_shares(self: &Rc<Self>, rpc: &Rpc, epoch: u64) {
         if self.epoch.get() != epoch || rpc.is_closed() {
             return;
@@ -1193,6 +2379,81 @@ impl Multiplayer {
         *self.shares_watch.borrow_mut() = Some(watch);
     }
 
+    fn watch_inbox(self: &Rc<Self>, rpc: &Rpc, epoch: u64) {
+        if self.epoch.get() != epoch || rpc.is_closed() {
+            return;
+        }
+        *self.inbox_error.borrow_mut() = None;
+        *self.inbox_state.borrow_mut() = "loading";
+        self.publish_inbox();
+        self.publish_visits();
+
+        let weak = Rc::downgrade(self);
+        let ended = weak.clone();
+        let watch = rpc.watch_ending(
+            "WatchOrgInbox",
+            json!({}),
+            move |item| {
+                let Some(me) = weak.upgrade() else { return };
+                if me.epoch.get() != epoch {
+                    return;
+                }
+                me.handle_inbox_frame(&item, engine::get().active_org().as_deref());
+            },
+            move |why| {
+                let Some(me) = ended.upgrade() else { return };
+                if me.epoch.get() != epoch {
+                    return;
+                }
+                *me.inbox_watch.borrow_mut() = None;
+                if setup_incomplete(&why) && me.inbox_retries.get() < MAX_SETUP_RETRIES {
+                    me.inbox_retries.set(me.inbox_retries.get() + 1);
+                    let retry = Rc::downgrade(&me);
+                    engine::get().spawn(async move {
+                        set_up().await;
+                        let Some(me) = retry.upgrade() else { return };
+                        if me.epoch.get() == epoch {
+                            if let Some(rpc) = engine::get().current() {
+                                me.watch_inbox(&rpc, epoch);
+                            }
+                        }
+                    });
+                    return;
+                }
+                let next_state = end_state(&why);
+                if next_state == "idle" {
+                    me.inbox_notifications.borrow_mut().clear();
+                    me.inbox_unread_count.set(0);
+                    me.inbox_visits.borrow_mut().clear();
+                }
+                *me.inbox_error.borrow_mut() = matches!(next_state, "failed" | "disconnected")
+                    .then(|| why.clone())
+                    .filter(|s| !s.is_empty());
+                *me.inbox_state.borrow_mut() = next_state;
+                me.publish_inbox();
+                me.publish_visits();
+            },
+        );
+        *self.inbox_watch.borrow_mut() = Some(watch);
+    }
+
+    fn retry_inbox(self: &Rc<Self>) {
+        *self.inbox_watch.borrow_mut() = None;
+        self.inbox_retries.set(0);
+        *self.inbox_error.borrow_mut() = None;
+        if let Some(rpc) = engine::get().current().filter(|r| !r.is_closed()) {
+            self.watch_inbox(&rpc, self.epoch.get());
+        } else {
+            *self.inbox_state.borrow_mut() = if engine::get().unreachable() {
+                "disconnected"
+            } else {
+                "loading"
+            };
+            self.publish_inbox();
+            self.publish_visits();
+        }
+    }
+
     fn watch_active(self: &Rc<Self>, rpc: &Rpc, chat_id: &str, epoch: u64) {
         if self.epoch.get() != epoch || rpc.is_closed() || self.active_chat.borrow().as_deref() != Some(chat_id) {
             return;
@@ -1200,10 +2461,13 @@ impl Multiplayer {
         *self.watching_chat.borrow_mut() = Some(chat_id.to_string());
         *self.presence_error.borrow_mut() = None;
         *self.comments_error.borrow_mut() = None;
+        *self.reactions_error.borrow_mut() = None;
         *self.presence_state.borrow_mut() = "loading";
         *self.comments_state.borrow_mut() = "loading";
+        *self.reactions_state.borrow_mut() = "loading";
         self.publish_presence();
         self.publish_comments();
+        self.publish_reactions();
 
         let chat = chat_id.to_string();
         let weak_p = Rc::downgrade(self);
@@ -1276,8 +2540,45 @@ impl Multiplayer {
             },
         );
 
+        let weak_r = Rc::downgrade(self);
+        let ended_r = weak_r.clone();
+        let chat_r = chat.clone();
+        let chat_re = chat.clone();
+        let reactions_watch = rpc.watch_ending(
+            "WatchChatReactions",
+            json!({ "chatId": chat_id }),
+            move |item| {
+                let Some(me) = weak_r.upgrade() else { return };
+                if me.epoch.get() != epoch {
+                    return;
+                }
+                me.handle_reactions_frame(&chat_r, &item, engine::get().active_org().as_deref());
+            },
+            move |why| {
+                let Some(me) = ended_r.upgrade() else { return };
+                if me.epoch.get() != epoch || me.active_chat.borrow().as_deref() != Some(chat_re.as_str()) {
+                    return;
+                }
+                *me.reactions_watch.borrow_mut() = None;
+                if setup_incomplete(&why) && me.active_retries.get() < MAX_SETUP_RETRIES {
+                    me.schedule_active_retry(&chat_re, epoch);
+                    return;
+                }
+                let next_state = end_state(&why);
+                if next_state == "idle" {
+                    me.reactions.borrow_mut().clear();
+                }
+                *me.reactions_error.borrow_mut() = matches!(next_state, "failed" | "disconnected")
+                    .then(|| why.clone())
+                    .filter(|s| !s.is_empty());
+                *me.reactions_state.borrow_mut() = next_state;
+                me.publish_reactions();
+            },
+        );
+
         *self.presence_watch.borrow_mut() = Some(presence_watch);
         *self.comments_watch.borrow_mut() = Some(comments_watch);
+        *self.reactions_watch.borrow_mut() = Some(reactions_watch);
     }
 
     fn retry_shares(self: &Rc<Self>) {
@@ -1286,6 +2587,9 @@ impl Multiplayer {
         *self.shares_error.borrow_mut() = None;
         if let Some(rpc) = engine::get().current().filter(|r| !r.is_closed()) {
             self.watch_shares(&rpc, self.epoch.get());
+            if self.inbox_watch.borrow().is_none() {
+                self.watch_inbox(&rpc, self.epoch.get());
+            }
         } else {
             *self.shares_state.borrow_mut() = if engine::get().unreachable() {
                 "disconnected"
@@ -1299,10 +2603,12 @@ impl Multiplayer {
     fn retry_active(self: &Rc<Self>) {
         *self.presence_watch.borrow_mut() = None;
         *self.comments_watch.borrow_mut() = None;
+        *self.reactions_watch.borrow_mut() = None;
         *self.watching_chat.borrow_mut() = None;
         self.active_retries.set(0);
         *self.presence_error.borrow_mut() = None;
         *self.comments_error.borrow_mut() = None;
+        *self.reactions_error.borrow_mut() = None;
         let active = self.active_chat.borrow().clone();
         if let Some(chat_id) = active {
             if let Some(rpc) = engine::get().current().filter(|r| !r.is_closed()) {
@@ -1315,14 +2621,18 @@ impl Multiplayer {
                 };
                 *self.presence_state.borrow_mut() = state;
                 *self.comments_state.borrow_mut() = state;
+                *self.reactions_state.borrow_mut() = state;
                 self.publish_presence();
                 self.publish_comments();
+                self.publish_reactions();
             }
         } else {
             *self.presence_state.borrow_mut() = "idle";
             *self.comments_state.borrow_mut() = "idle";
+            *self.reactions_state.borrow_mut() = "idle";
             self.publish_presence();
             self.publish_comments();
+            self.publish_reactions();
         }
     }
 
@@ -1339,6 +2649,7 @@ impl Multiplayer {
             if me.watching_chat.borrow().as_deref() == Some(target.as_str())
                 && me.presence_watch.borrow().is_some()
                 && me.comments_watch.borrow().is_some()
+                && me.reactions_watch.borrow().is_some()
             {
                 return;
             }
@@ -1352,7 +2663,10 @@ impl Multiplayer {
         let next = chat_id.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
         if *self.active_chat.borrow() == next {
             if let Some(id) = next.as_deref() {
-                if self.presence_watch.borrow().is_none() && self.comments_watch.borrow().is_none() {
+                if self.presence_watch.borrow().is_none()
+                    && self.comments_watch.borrow().is_none()
+                    && self.reactions_watch.borrow().is_none()
+                {
                     if let Some(rpc) = engine::get().current() {
                         self.watch_active(&rpc, id, self.epoch.get());
                     }
@@ -1373,6 +2687,20 @@ impl Multiplayer {
 
 pub(crate) fn share_for(chat_id: &str) -> Option<ShareSummary> {
     MULTIPLAYER.with(|m| m.shares.borrow().get(chat_id).cloned())
+}
+
+#[cfg(test)]
+pub(crate) fn set_share_for_test(share: ShareSummary) {
+    MULTIPLAYER.with(|m| {
+        m.shares.borrow_mut().insert(share.chat_id.clone(), share);
+    });
+}
+
+#[cfg(test)]
+pub(crate) fn remove_share_for_test(chat_id: &str) {
+    MULTIPLAYER.with(|m| {
+        m.shares.borrow_mut().remove(chat_id);
+    });
 }
 
 pub(crate) fn on_chat_open(chat_id: Option<&str>) {
@@ -1521,17 +2849,26 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     mp.next_window.set(window_id);
 
     let shares_shared = host.shared("multiplayer.shares", mp.shares_value());
+    let inbox_shared = host.shared("multiplayer.inbox", mp.inbox_value());
+    let visits_shared = host.shared("multiplayer.visits", mp.visits_value());
     let presence_shared = host.shared("multiplayer.presence", mp.presence_value());
     let comments_shared = host.shared("multiplayer.comments", mp.comments_value());
+    let reactions_shared = host.shared("multiplayer.reactions", mp.reactions_value());
     mp.shares_shared.borrow_mut().push((window_id, shares_shared));
+    mp.inbox_shared.borrow_mut().push((window_id, inbox_shared));
+    mp.visits_shared.borrow_mut().push((window_id, visits_shared));
     mp.presence_shared.borrow_mut().push((window_id, presence_shared));
     mp.comments_shared.borrow_mut().push((window_id, comments_shared));
+    mp.reactions_shared.borrow_mut().push((window_id, reactions_shared));
 
     let cleanup = mp.clone();
     cx.on_closed(move || {
         cleanup.shares_shared.borrow_mut().retain(|(id, _)| *id != window_id);
+        cleanup.inbox_shared.borrow_mut().retain(|(id, _)| *id != window_id);
+        cleanup.visits_shared.borrow_mut().retain(|(id, _)| *id != window_id);
         cleanup.presence_shared.borrow_mut().retain(|(id, _)| *id != window_id);
         cleanup.comments_shared.borrow_mut().retain(|(id, _)| *id != window_id);
+        cleanup.reactions_shared.borrow_mut().retain(|(id, _)| *id != window_id);
     });
 
     if !mp.installed.replace(true) {
@@ -1544,6 +2881,7 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
             }
             let epoch = me.reset_for_connection();
             me.watch_shares(rpc, epoch);
+            me.watch_inbox(rpc, epoch);
             let active = me.active_chat.borrow().clone();
             if let Some(chat_id) = active {
                 me.watch_active(rpc, &chat_id, epoch);
@@ -1676,13 +3014,24 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         let allowed = crate::plugins::preview::refuse("multiplayer.set_presence");
         let chat_id = str_field(&args, "chat_id", "chatId");
         let state = str_field(&args, "state", "state");
+        let viewport = args.field("viewport").and_then(viewport_to_json);
+        let pointer = args.field("pointer").and_then(pointer_to_json);
         async move {
             allowed?;
             let (Some(chat_id), Some(state)) = (chat_id, state) else {
                 return Err("invalid".to_string());
             };
+            let mut params = serde_json::Map::new();
+            params.insert("chatId".into(), Json::String(chat_id));
+            params.insert("state".into(), Json::String(state));
+            if let Some(vp) = viewport {
+                params.insert("viewport".into(), vp);
+            }
+            if let Some(ptr) = pointer {
+                params.insert("pointer".into(), ptr);
+            }
             engine::get()
-                .call("SetChatPresence", json!({ "chatId": chat_id, "state": state }))
+                .call("SetChatPresence", Json::Object(params))
                 .await
                 .map_err(|e| map_rpc_error(&e))?;
             Ok(Value::record([("ok", Value::Bool(true))]))
@@ -1697,6 +3046,9 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         let body = str_field(&args, "body", "body");
         let reply_to = str_field(&args, "reply_to_message_id", "replyToMessageId");
         let mentions = string_list_field(&args, "mentions", "mentions");
+        let anchor = args.field("anchor").and_then(anchor_to_json);
+        let request_review = bool_field(&args, "request_review", "requestReview").unwrap_or(false);
+        let reviewers = string_list_field(&args, "reviewers", "reviewers");
         let req_epoch = m.epoch.get();
         let req_org = engine::get().active_org();
         async move {
@@ -1713,11 +3065,157 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
             if let Some(mentions) = mentions {
                 params.insert("mentions".into(), Json::Array(mentions.into_iter().map(Json::String).collect()));
             }
+            if let Some(anchor) = anchor {
+                params.insert("anchor".into(), anchor);
+            }
+            if request_review {
+                params.insert("requestReview".into(), Json::Bool(true));
+            }
+            if let Some(reviewers) = reviewers {
+                params.insert("reviewers".into(), Json::Array(reviewers.into_iter().map(Json::String).collect()));
+            }
             let answer = engine::get().call("PostChatComment", Json::Object(params)).await;
             let current_org = engine::get().active_org();
             m.check_scope(req_epoch, &req_org, current_org.as_deref(), None)?;
             let answer = answer.map_err(|e| map_rpc_error(&e))?;
             m.apply_comment_answer(&answer, req_epoch, &req_org, current_org.as_deref(), false)
+        }
+    });
+
+    let m = mp.clone();
+    host.async_action("multiplayer.resolve_comment", move |args| {
+        let m = m.clone();
+        let allowed = crate::plugins::preview::refuse("multiplayer.resolve_comment");
+        let chat_id = str_field(&args, "chat_id", "chatId");
+        let comment_id = str_field(&args, "comment_id", "commentId");
+        let resolved = bool_field(&args, "resolved", "resolved");
+        let req_epoch = m.epoch.get();
+        let req_org = engine::get().active_org();
+        async move {
+            allowed?;
+            let (Some(chat_id), Some(comment_id), Some(resolved)) = (chat_id, comment_id, resolved) else {
+                return Err("invalid".to_string());
+            };
+            let answer = engine::get()
+                .call(
+                    "ResolveChatComment",
+                    json!({ "chatId": chat_id, "commentId": comment_id, "resolved": resolved }),
+                )
+                .await;
+            let current_org = engine::get().active_org();
+            m.check_scope(req_epoch, &req_org, current_org.as_deref(), None)?;
+            let answer = answer.map_err(|e| map_rpc_error(&e))?;
+            m.apply_comment_answer(&answer, req_epoch, &req_org, current_org.as_deref(), false)
+        }
+    });
+
+    let m = mp.clone();
+    host.async_action("multiplayer.link_comment_review", move |args| {
+        let m = m.clone();
+        let allowed = crate::plugins::preview::refuse("multiplayer.link_comment_review");
+        let chat_id = str_field(&args, "chat_id", "chatId");
+        let comment_id = str_field(&args, "comment_id", "commentId");
+        let request_message_id = str_field(&args, "request_message_id", "requestMessageId");
+        let result_message_id = str_field(&args, "result_message_id", "resultMessageId");
+        let expected_request_message_id =
+            str_field(&args, "expected_request_message_id", "expectedRequestMessageId");
+        let previous_request_message_id = raw_str_field(
+            &args,
+            "previous_request_message_id",
+            "previousRequestMessageId",
+        );
+        let req_epoch = m.epoch.get();
+        let req_org = engine::get().active_org();
+        async move {
+            allowed?;
+            let (Some(chat_id), Some(comment_id)) = (chat_id, comment_id) else {
+                return Err("invalid".to_string());
+            };
+            if request_message_id.is_none() && result_message_id.is_none() {
+                return Err("invalid".to_string());
+            }
+            let mut params = serde_json::Map::new();
+            params.insert("chatId".into(), Json::String(chat_id));
+            params.insert("commentId".into(), Json::String(comment_id));
+            if let Some(req_id) = request_message_id {
+                params.insert("requestMessageId".into(), Json::String(req_id));
+            }
+            if let Some(res_id) = result_message_id {
+                params.insert("resultMessageId".into(), Json::String(res_id));
+            }
+            if let Some(expected_req_id) = expected_request_message_id {
+                params.insert(
+                    "expectedRequestMessageId".into(),
+                    Json::String(expected_req_id),
+                );
+            }
+            if let Some(prev_req_id) = previous_request_message_id {
+                params.insert(
+                    "previousRequestMessageId".into(),
+                    Json::String(prev_req_id),
+                );
+            }
+            let answer = engine::get()
+                .call("LinkChatCommentReview", Json::Object(params))
+                .await;
+            let current_org = engine::get().active_org();
+            m.check_scope(req_epoch, &req_org, current_org.as_deref(), None)?;
+            let answer = answer.map_err(|e| map_rpc_error(&e))?;
+            m.apply_comment_answer(&answer, req_epoch, &req_org, current_org.as_deref(), false)
+        }
+    });
+
+    let m = mp.clone();
+    host.async_action("multiplayer.add_reaction", move |args| {
+        let m = m.clone();
+        let allowed = crate::plugins::preview::refuse("multiplayer.add_reaction");
+        let chat_id = str_field(&args, "chat_id", "chatId");
+        let message_id = str_field(&args, "message_id", "messageId");
+        let emoji = str_field(&args, "emoji", "emoji");
+        let req_epoch = m.epoch.get();
+        let req_org = engine::get().active_org();
+        async move {
+            allowed?;
+            let (Some(chat_id), Some(message_id), Some(emoji)) = (chat_id, message_id, emoji) else {
+                return Err("invalid".to_string());
+            };
+            let answer = engine::get()
+                .call(
+                    "AddChatReaction",
+                    json!({ "chatId": chat_id, "messageId": message_id, "emoji": emoji }),
+                )
+                .await;
+            let current_org = engine::get().active_org();
+            m.check_scope(req_epoch, &req_org, current_org.as_deref(), None)?;
+            let answer = answer.map_err(|e| map_rpc_error(&e))?;
+            m.apply_reaction_answer(&answer, req_epoch, &req_org, current_org.as_deref())
+        }
+    });
+
+    let m = mp.clone();
+    host.async_action("multiplayer.remove_reaction", move |args| {
+        let m = m.clone();
+        let allowed = crate::plugins::preview::refuse("multiplayer.remove_reaction");
+        let chat_id = str_field(&args, "chat_id", "chatId");
+        let message_id = str_field(&args, "message_id", "messageId");
+        let emoji = str_field(&args, "emoji", "emoji");
+        let req_epoch = m.epoch.get();
+        let req_org = engine::get().active_org();
+        async move {
+            allowed?;
+            let (Some(chat_id), Some(message_id), Some(emoji)) = (chat_id, message_id, emoji) else {
+                return Err("invalid".to_string());
+            };
+            let answer = engine::get()
+                .call(
+                    "RemoveChatReaction",
+                    json!({ "chatId": chat_id, "messageId": message_id, "emoji": emoji }),
+                )
+                .await;
+            let current_org = engine::get().active_org();
+            m.check_scope(req_epoch, &req_org, current_org.as_deref(), None)?;
+            let answer = answer.map_err(|e| map_rpc_error(&e))?;
+            m.apply_reaction_answer(&answer, req_epoch, &req_org, current_org.as_deref())
         }
     });
 
@@ -1783,6 +3281,279 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
             m.check_scope(req_epoch, &req_org, current_org.as_deref(), None)?;
             let answer = answer.map_err(|e| map_fork_error(&e))?;
             fork_result_value(&answer)
+        }
+    });
+
+    let m = mp.clone();
+    host.async_action("multiplayer.request_comment_review", move |args| {
+        let m = m.clone();
+        let allowed = crate::plugins::preview::refuse("multiplayer.request_comment_review");
+        let chat_id = str_field(&args, "chat_id", "chatId");
+        let comment_id = str_field(&args, "comment_id", "commentId");
+        let reviewers = string_list_field(&args, "reviewers", "reviewers");
+        let req_epoch = m.epoch.get();
+        let req_org = engine::get().active_org();
+        async move {
+            allowed?;
+            let (Some(chat_id), Some(comment_id)) = (chat_id, comment_id) else {
+                return Err("invalid".to_string());
+            };
+            let mut params = serde_json::Map::new();
+            params.insert("chatId".into(), Json::String(chat_id));
+            params.insert("commentId".into(), Json::String(comment_id));
+            if let Some(reviewers) = reviewers {
+                params.insert(
+                    "reviewers".into(),
+                    Json::Array(reviewers.into_iter().map(Json::String).collect()),
+                );
+            }
+            let answer = engine::get()
+                .call("RequestChatCommentReview", Json::Object(params))
+                .await;
+            let current_org = engine::get().active_org();
+            m.check_scope(req_epoch, &req_org, current_org.as_deref(), None)?;
+            let answer = answer.map_err(|e| map_rpc_error(&e))?;
+            let notified = answer
+                .get("notified")
+                .and_then(Json::as_u64)
+                .unwrap_or(0) as f64;
+            Ok(Value::record([
+                ("ok", Value::Bool(true)),
+                ("notified", Value::from(notified)),
+            ]))
+        }
+    });
+
+    let m = mp.clone();
+    host.async_action("multiplayer.list_notifications", move |args| {
+        let m = m.clone();
+        let limit = num_field(&args, "limit", "limit").map(|n| n.clamp(1.0, 100.0) as u32);
+        let before_created_at =
+            num_field(&args, "before_created_at", "beforeCreatedAt").map(|n| n as i64);
+        let before_id = str_field(&args, "before_id", "beforeId");
+        let unread_only = bool_field(&args, "unread_only", "unreadOnly").unwrap_or(false);
+        let kind = str_field(&args, "kind", "kind");
+        let req_epoch = m.epoch.get();
+        let req_org = engine::get().active_org();
+        async move {
+            let mut params = serde_json::Map::new();
+            if let Some(limit) = limit {
+                params.insert("limit".into(), json!(limit));
+            }
+            if let Some(ts) = before_created_at {
+                params.insert("beforeCreatedAt".into(), json!(ts));
+            }
+            if let Some(id) = before_id {
+                params.insert("beforeId".into(), Json::String(id));
+            }
+            if unread_only {
+                params.insert("unreadOnly".into(), Json::Bool(true));
+            }
+            if let Some(kind) = kind {
+                params.insert("kind".into(), Json::String(kind));
+            }
+            let answer = engine::get()
+                .call("ListOrgNotifications", Json::Object(params))
+                .await;
+            let current_org = engine::get().active_org();
+            m.check_scope(req_epoch, &req_org, current_org.as_deref(), None)?;
+            let answer = answer.map_err(|e| map_rpc_error(&e))?;
+            let mut page: InboxPage =
+                serde_json::from_value(answer).map_err(|_| "invalid".to_string())?;
+            if let Some(org) = current_org.as_deref() {
+                page.notifications
+                    .retain(|n| n.payload_org_id().is_none_or(|porg| porg == org));
+            }
+            m.inbox_unread_count.set(page.unread_count);
+            m.publish_inbox();
+            Ok(inbox_page_value(&page))
+        }
+    });
+
+    let m = mp.clone();
+    host.async_action("multiplayer.mark_notification_read", move |args| {
+        let m = m.clone();
+        let allowed = crate::plugins::preview::refuse("multiplayer.mark_notification_read");
+        let id = str_field(&args, "id", "id");
+        let req_epoch = m.epoch.get();
+        let req_org = engine::get().active_org();
+        async move {
+            allowed?;
+            let Some(id) = id else {
+                return Err("invalid".to_string());
+            };
+            let answer = engine::get()
+                .call("MarkOrgNotificationRead", json!({ "id": id }))
+                .await;
+            let current_org = engine::get().active_org();
+            m.check_scope(req_epoch, &req_org, current_org.as_deref(), None)?;
+            let answer = answer.map_err(|e| map_rpc_error(&e))?;
+            let read_at = answer.get("readAt").or_else(|| answer.get("read_at")).cloned();
+            let unread_count = answer
+                .get("unreadCount")
+                .or_else(|| answer.get("unread_count"))
+                .and_then(Json::as_u64);
+            m.apply_notifications_read(
+                &[id.clone()],
+                false,
+                None,
+                None,
+                None,
+                read_at.clone(),
+                unread_count,
+            );
+            Ok(Value::record([
+                ("ok", Value::Bool(true)),
+                ("id", Value::from(id.as_str())),
+                ("read_at", read_at.as_ref().map_or(Value::Nil, json_scalar)),
+                (
+                    "unread_count",
+                    unread_count.map_or(Value::Nil, |c| Value::from(c as f64)),
+                ),
+            ]))
+        }
+    });
+
+    let m = mp.clone();
+    host.async_action("multiplayer.mark_all_notifications_read", move |args| {
+        let m = m.clone();
+        let allowed = crate::plugins::preview::refuse("multiplayer.mark_all_notifications_read");
+        let chat_id = str_field(&args, "chat_id", "chatId");
+        let kind = str_field(&args, "kind", "kind");
+        let up_to_created_at =
+            num_field(&args, "up_to_created_at", "upToCreatedAt").map(|n| n as i64);
+        let req_epoch = m.epoch.get();
+        let req_org = engine::get().active_org();
+        async move {
+            allowed?;
+            let mut params = serde_json::Map::new();
+            if let Some(ref cid) = chat_id {
+                params.insert("chatId".into(), Json::String(cid.clone()));
+            }
+            if let Some(ref k) = kind {
+                params.insert("kind".into(), Json::String(k.clone()));
+            }
+            if let Some(ts) = up_to_created_at {
+                params.insert("upToCreatedAt".into(), json!(ts));
+            }
+            let answer = engine::get()
+                .call("MarkAllOrgNotificationsRead", Json::Object(params))
+                .await;
+            let current_org = engine::get().active_org();
+            m.check_scope(req_epoch, &req_org, current_org.as_deref(), None)?;
+            let answer = answer.map_err(|e| map_rpc_error(&e))?;
+            let read_at = answer.get("readAt").or_else(|| answer.get("read_at")).cloned();
+            let unread_count = answer
+                .get("unreadCount")
+                .or_else(|| answer.get("unread_count"))
+                .and_then(Json::as_u64);
+            let marked_count = answer
+                .get("markedCount")
+                .or_else(|| answer.get("marked_count"))
+                .and_then(Json::as_u64)
+                .unwrap_or(0) as f64;
+            m.apply_notifications_read(
+                &[],
+                chat_id.is_none() && kind.is_none() && up_to_created_at.is_none(),
+                chat_id.as_deref(),
+                kind.as_deref(),
+                up_to_created_at,
+                read_at.clone(),
+                unread_count,
+            );
+            Ok(Value::record([
+                ("ok", Value::Bool(true)),
+                ("marked_count", Value::from(marked_count)),
+                ("read_at", read_at.as_ref().map_or(Value::Nil, json_scalar)),
+                (
+                    "unread_count",
+                    unread_count.map_or(Value::Nil, |c| Value::from(c as f64)),
+                ),
+            ]))
+        }
+    });
+
+    let m = mp.clone();
+    host.async_action("multiplayer.list_visits", move |_| {
+        let m = m.clone();
+        let req_epoch = m.epoch.get();
+        let req_org = engine::get().active_org();
+        async move {
+            let answer = engine::get().call("ListChatVisits", json!({})).await;
+            let current_org = engine::get().active_org();
+            m.check_scope(req_epoch, &req_org, current_org.as_deref(), None)?;
+            let answer = answer.map_err(|e| map_rpc_error(&e))?;
+            let visits: Vec<ChatVisitItem> = extract_array(&answer, &["visits", "items"])
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| serde_json::from_value::<ChatVisitItem>(v.clone()).ok())
+                        .filter(|v| !v.chat_id.is_empty())
+                        .collect()
+                })
+                .unwrap_or_default();
+            let values: Vec<Value> = visits.iter().map(visit_value).collect();
+            for visit in visits {
+                let mut existing_visits = m.inbox_visits.borrow_mut();
+                if let Some(existing) = existing_visits.iter_mut().find(|v| v.chat_id == visit.chat_id) {
+                    merge_chat_visit(existing, visit);
+                } else {
+                    existing_visits.push(visit);
+                }
+            }
+            m.publish_visits();
+            Ok(Value::record([("visits", Value::List(values.into()))]))
+        }
+    });
+
+    let m = mp.clone();
+    host.async_action("multiplayer.record_visit", move |args| {
+        let m = m.clone();
+        let allowed = crate::plugins::preview::refuse("multiplayer.record_visit");
+        let chat_id = chat_id_arg(&args);
+        let visited_at = num_field(&args, "visited_at", "visitedAt").map(|n| n as i64);
+        let last_message_id = str_field(&args, "last_message_id", "lastMessageId");
+        let last_comment_seq = num_field(&args, "last_comment_seq", "lastCommentSeq")
+            .map(|n| n.max(0.0) as u64)
+            .unwrap_or(0);
+        let last_reaction_seq = num_field(&args, "last_reaction_seq", "lastReactionSeq")
+            .map(|n| n.max(0.0) as u64)
+            .unwrap_or(0);
+        let req_epoch = m.epoch.get();
+        let req_org = engine::get().active_org();
+        async move {
+            allowed?;
+            let chat_id = chat_id?;
+            let mut params = serde_json::Map::new();
+            params.insert("chatId".into(), Json::String(chat_id));
+            if let Some(ts) = visited_at {
+                params.insert("visitedAt".into(), json!(ts));
+            }
+            if let Some(mid) = last_message_id {
+                params.insert("lastMessageId".into(), Json::String(mid));
+            }
+            params.insert("lastCommentSeq".into(), json!(last_comment_seq));
+            params.insert("lastReactionSeq".into(), json!(last_reaction_seq));
+            let answer = engine::get()
+                .call("RecordChatVisit", Json::Object(params))
+                .await;
+            let current_org = engine::get().active_org();
+            m.check_scope(req_epoch, &req_org, current_org.as_deref(), None)?;
+            let answer = answer.map_err(|e| map_rpc_error(&e))?;
+            let candidate = answer.get("visit").unwrap_or(&answer);
+            let visit: ChatVisitItem =
+                serde_json::from_value(candidate.clone()).map_err(|_| "invalid".to_string())?;
+            let value = visit_value(&visit);
+            m.upsert_visit(visit);
+            Ok(Value::record([("visit", value)]))
+        }
+    });
+
+    let m = mp.clone();
+    host.async_action("multiplayer.retry_inbox", move |_| {
+        let m = m.clone();
+        async move {
+            m.retry_inbox();
+            Ok(Value::record([("ok", Value::Bool(true))]))
         }
     });
 
@@ -2185,6 +3956,7 @@ mod tests {
             created_at: Json::String("2026-04-01T12:01:00Z".into()),
             edited_at: Json::Null,
             deleted_at: Json::Null,
+            ..Default::default()
         });
         mp.upsert_comment(ChatComment {
             seq: 1,
@@ -2198,6 +3970,7 @@ mod tests {
             created_at: Json::String("2026-04-01T12:00:00Z".into()),
             edited_at: Json::Null,
             deleted_at: Json::Null,
+            ..Default::default()
         });
         let comments = mp.comments.borrow();
         assert_eq!(comments.len(), 2);
@@ -2224,6 +3997,7 @@ mod tests {
             created_at: json!(1_760_000_000),
             edited_at: Json::Null,
             deleted_at: Json::Null,
+            ..Default::default()
         };
         mp.upsert_comment(base.clone());
         assert_eq!(*mp.comments_state.borrow(), "loading", "upsert_comment must preserve loading state");
@@ -2294,6 +4068,7 @@ mod tests {
             created_at: json!(1_760_000_030),
             edited_at: Json::Null,
             deleted_at: Json::Null,
+            ..Default::default()
         };
         mp.upsert_comment(local_new);
         mp.apply_comments_list("c_1", vec![deleted]);
@@ -2658,5 +4433,355 @@ return ui.row {{
         assert_eq!(map_fork_error("member_spend_cap_exceeded: over monthly cap"), "member_spend_cap_exceeded");
         assert_eq!(map_fork_error("org_cloud_disabled"), "org_cloud_disabled");
         assert_eq!(map_fork_error("membership_revoked"), "membership_revoked");
+    }
+
+    #[test]
+    fn m2_comment_anchors_review_and_reactions_round_trip() {
+        let code_anchor = anchor_to_json(&Value::record([
+            ("kind", Value::from("code")),
+            ("file_path", Value::from("src/auth.rs")),
+            ("start_line", Value::from(12.0)),
+            ("end_line", Value::from(18.0)),
+            ("revision", Value::from("rev-1")),
+            ("excerpt", Value::from("fn verify()")),
+        ]))
+        .expect("code anchor json");
+        assert_eq!(code_anchor["kind"], "code");
+        assert_eq!(code_anchor["filePath"], "src/auth.rs");
+        assert_eq!(code_anchor["startLine"], 12);
+        assert_eq!(code_anchor["endLine"], 18);
+
+        let comment = ChatComment {
+            seq: 4,
+            rev_seq: Some(6),
+            id: "cmt_4".into(),
+            chat_id: "c_1".into(),
+            author_user_id: "u_viewer".into(),
+            body: "Check null case".into(),
+            reply_to_message_id: None,
+            mentions: vec![],
+            created_at: json!(1_760_000_000),
+            edited_at: Json::Null,
+            deleted_at: Json::Null,
+            anchor: Some(code_anchor),
+            resolved_at: json!(1_760_000_050),
+            resolved_by_user_id: Some("u_owner".into()),
+            reopened_at: json!(1_760_000_060),
+            reopened_by_user_id: Some("u_driver".into()),
+            reviewed_request_message_id: Some("m_req".into()),
+            reviewed_result_message_id: Some("m_res".into()),
+            reviewed_by_user_id: Some("u_driver".into()),
+            reviewed_at: json!(1_760_000_020),
+        };
+        let cv = comment_value(&comment);
+        let av = cv.field("anchor").expect("anchor value");
+        assert_eq!(av.field("kind").map(text).as_deref(), Some("code"));
+        assert_eq!(av.field("file_path").map(text).as_deref(), Some("src/auth.rs"));
+        assert_eq!(cv.field("resolved_by_user_id").map(text).as_deref(), Some("u_owner"));
+        assert_eq!(cv.field("reviewed_request_message_id").map(text).as_deref(), Some("m_req"));
+        assert_eq!(cv.field("reviewed_result_message_id").map(text).as_deref(), Some("m_res"));
+
+        // Reactions frame + monotonic merge + org switch cleanup.
+        let mp = Rc::new(Multiplayer::default());
+        mp.reset_for_connection_with_org(Some("org_1".into()));
+        *mp.active_chat.borrow_mut() = Some("c_1".into());
+        mp.handle_reactions_frame(
+            "c_1",
+            &json!({
+                "state": "ready",
+                "orgId": "org_1",
+                "chatId": "c_1",
+                "reactions": [
+                    { "seq": 1, "revSeq": 1, "chatId": "c_1", "messageId": "m_1", "userId": "u_1", "emoji": "👍", "createdAt": 100 }
+                ]
+            }),
+            Some("org_1"),
+        );
+        assert_eq!(*mp.reactions_state.borrow(), "ready");
+        assert_eq!(mp.reactions.borrow().len(), 1);
+
+        // Remove at revSeq 2, then reject stale add at revSeq 1.
+        mp.upsert_reaction(ChatReaction {
+            seq: 1,
+            rev_seq: Some(2),
+            chat_id: "c_1".into(),
+            message_id: "m_1".into(),
+            user_id: "u_1".into(),
+            emoji: "👍".into(),
+            created_at: json!(100),
+            removed_at: json!(200),
+        });
+        assert!(mp.reactions.borrow()[0].is_removed());
+        assert_eq!(
+            map_rpc_error("HTTP 409 Conflict: {\"error\":\"stale_review_request\"}"),
+            "stale_review_request"
+        );
+        mp.upsert_reaction(ChatReaction {
+            seq: 1,
+            rev_seq: Some(1),
+            chat_id: "c_1".into(),
+            message_id: "m_1".into(),
+            user_id: "u_1".into(),
+            emoji: "👍".into(),
+            created_at: json!(100),
+            removed_at: Json::Null,
+        });
+        assert!(mp.reactions.borrow()[0].is_removed());
+        assert_eq!(
+            map_rpc_error("HTTP 409 Conflict: {\"error\":\"stale_review_request\"}"),
+            "stale_review_request"
+        );
+
+        // Sign out clears reactions cleanly.
+        mp.clear_for_sign_out();
+        assert!(mp.reactions.borrow().is_empty());
+        assert_eq!(*mp.reactions_state.borrow(), "idle");
+    }
+
+    #[test]
+    fn m3_inbox_visits_cross_org_filtering_monotonic_merge_and_revocation_purge() {
+        let mp = Rc::new(Multiplayer::default());
+        mp.reset_for_connection_with_org(Some("org_1".into()));
+
+        // Cross-org inbox frame is ignored completely.
+        mp.handle_inbox_frame(
+            &json!({
+                "state": "ready",
+                "orgId": "org_2",
+                "unreadCount": 9,
+                "notifications": [{
+                    "id": "n_other",
+                    "recipientUserId": "u_me",
+                    "actorUserId": "u_bob",
+                    "kind": "mention",
+                    "chatId": "c_other",
+                    "payload": { "orgId": "org_2" },
+                    "createdAt": 100
+                }],
+                "visits": [{
+                    "chatId": "c_other",
+                    "userId": "u_me",
+                    "lastVisitedAt": 100
+                }]
+            }),
+            Some("org_1"),
+        );
+        assert!(mp.inbox_notifications.borrow().is_empty());
+        assert_eq!(mp.inbox_unread_count.get(), 0);
+        assert!(mp.inbox_visits.borrow().is_empty());
+
+        // Valid org_1 frame filters embedded cross-org payload items and publishes both inbox & visits.
+        mp.handle_inbox_frame(
+            &json!({
+                "state": "ready",
+                "orgId": "org_1",
+                "unreadCount": 2,
+                "notifications": [
+                    {
+                        "id": "n_1",
+                        "recipientUserId": "u_me",
+                        "actorUserId": "u_ada",
+                        "kind": "review_request",
+                        "chatId": "c_1",
+                        "payload": { "orgId": "org_1", "commentId": "cmt_1" },
+                        "createdAt": 1000
+                    },
+                    {
+                        "id": "n_2",
+                        "recipientUserId": "u_me",
+                        "actorUserId": "u_ada",
+                        "kind": "pending_decision",
+                        "chatId": "c_2",
+                        "payload": { "orgId": "org_1", "decisionKind": "approval" },
+                        "createdAt": 2000
+                    },
+                    {
+                        "id": "n_leak",
+                        "recipientUserId": "u_me",
+                        "actorUserId": "u_bob",
+                        "kind": "mention",
+                        "chatId": "c_leak",
+                        "payload": { "orgId": "org_2" },
+                        "createdAt": 3000
+                    }
+                ],
+                "visits": [{
+                    "chatId": "c_1",
+                    "userId": "u_me",
+                    "lastVisitedAt": 1500,
+                    "lastMessageId": "m_5",
+                    "lastCommentSeq": 4,
+                    "lastReactionSeq": 2,
+                    "updatedAt": 1500
+                }]
+            }),
+            Some("org_1"),
+        );
+        assert_eq!(*mp.inbox_state.borrow(), "ready");
+        assert_eq!(mp.inbox_unread_count.get(), 2);
+        assert_eq!(mp.inbox_notifications.borrow().len(), 2);
+        assert_eq!(mp.inbox_notifications.borrow()[0].id, "n_2");
+        assert_eq!(mp.inbox_visits.borrow().len(), 1);
+
+        // Stale tie visit replay with lower watermarks does not overwrite last_message_id.
+        mp.upsert_visit(ChatVisitItem {
+            chat_id: "c_1".into(),
+            user_id: "u_me".into(),
+            last_visited_at: 1500,
+            last_message_id: Some("m_old".into()),
+            last_comment_seq: 1,
+            last_reaction_seq: 1,
+            updated_at: 1500,
+        });
+        assert_eq!(
+            mp.inbox_visits.borrow()[0].last_message_id.as_deref(),
+            Some("m_5")
+        );
+
+        // Mark n_1 read updates cached notification and authoritative unread_count.
+        mp.apply_notifications_read(
+            &["n_1".into()],
+            false,
+            None,
+            None,
+            None,
+            Some(json!(2500)),
+            Some(1),
+        );
+        assert_eq!(mp.inbox_unread_count.get(), 1);
+        assert!(
+            mp.inbox_notifications
+                .borrow()
+                .iter()
+                .find(|n| n.id == "n_1")
+                .unwrap()
+                .is_read()
+        );
+
+        // Removing share c_2 purges its inbox notifications, records cleared_chat_id, and decrements unread_count.
+        mp.remove_share("c_2", Some(2));
+        assert_eq!(mp.inbox_unread_count.get(), 0);
+        assert!(
+            mp.inbox_notifications
+                .borrow()
+                .iter()
+                .all(|n| n.chat_id.as_deref() != Some("c_2"))
+        );
+        let after_remove = mp.inbox_value();
+        let last_sync = after_remove.field("last_sync").expect("last_sync present");
+        assert_eq!(
+            last_sync.field("cleared_chat_id"),
+            Some(&Value::from("c_2"))
+        );
+
+        // Ready inbox frames forward syncSeq + lastSync (e.g., clearedIds from server clear).
+        mp.handle_inbox_frame(
+            &json!({
+                "state": "ready",
+                "orgId": "org_1",
+                "notifications": [],
+                "unreadCount": 0,
+                "syncSeq": 42,
+                "lastSync": { "unreadCount": 0, "clearedIds": ["dec_notif_1"] },
+                "visits": []
+            }),
+            Some("org_1"),
+        );
+        let synced_val = mp.inbox_value();
+        assert_eq!(synced_val.field("sync_seq"), Some(&Value::from(42.0)));
+        assert_eq!(
+            synced_val
+                .field("last_sync")
+                .and_then(|v| v.field("cleared_ids")),
+            Some(&Value::List(vec![Value::from("dec_notif_1")].into()))
+        );
+
+        // Switching org clears inbox & visits immediately.
+        mp.reset_for_org_switch(Some("org_2".into()));
+        assert!(mp.inbox_notifications.borrow().is_empty());
+        assert_eq!(mp.inbox_unread_count.get(), 0);
+        assert!(mp.inbox_visits.borrow().is_empty());
+
+        // Sign out resets to idle.
+        mp.clear_for_sign_out();
+        assert_eq!(*mp.inbox_state.borrow(), "idle");
+    }
+
+    #[test]
+    fn m4_presence_viewport_and_pointer_serialization_and_expiry_filter() {
+        let future_exp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64
+            + 60_000;
+        let past_exp = 1_000_i64;
+
+        let active = PresenceMember {
+            user_id: "u_grace".into(),
+            device_id: Some("dev_laptop".into()),
+            state: "viewing".into(),
+            role: Some("owner".into()),
+            updated_at: json!(1760000100000_i64),
+            viewport: Some(json!({
+                "kind": "preview",
+                "previewId": "svc_web",
+                "previewPath": "/billing",
+                "revision": "started:1760000000",
+                "seq": 3,
+                "updatedAt": 1760000100000_i64
+            })),
+            pointer: Some(json!({
+                "kind": "preview",
+                "targetId": "svc_web",
+                "subtarget": "/billing",
+                "revision": "started:1760000000",
+                "x": 0.4,
+                "y": 0.5,
+                "rect": { "x": 0.3, "y": 0.4, "w": 0.2, "h": 0.1 },
+                "label": "Pay",
+                "seq": 5,
+                "expiresAt": future_exp
+            })),
+        };
+        let v = presence_value(&active);
+        let vp = v.field("viewport").expect("viewport present");
+        assert_eq!(vp.field("kind"), Some(&Value::from("preview")));
+        assert_eq!(vp.field("preview_id"), Some(&Value::from("svc_web")));
+        assert_eq!(vp.field("preview_path"), Some(&Value::from("/billing")));
+        let ptr = v.field("pointer").expect("active pointer present");
+        assert_eq!(ptr.field("target_id"), Some(&Value::from("svc_web")));
+        assert_eq!(ptr.field("label"), Some(&Value::from("Pay")));
+
+        let expired = PresenceMember {
+            pointer: Some(json!({
+                "kind": "preview",
+                "targetId": "svc_web",
+                "x": 0.4,
+                "y": 0.5,
+                "seq": 5,
+                "expiresAt": past_exp
+            })),
+            ..active.clone()
+        };
+        let v_exp = presence_value(&expired);
+        assert_eq!(v_exp.field("pointer"), Some(&Value::Nil));
+
+        let no_expiry = PresenceMember {
+            pointer: Some(json!({
+                "kind": "preview",
+                "targetId": "svc_web",
+                "x": 0.4,
+                "y": 0.5,
+                "seq": 6,
+                "expiresAt": 0
+            })),
+            ..active
+        };
+        let v_no_exp = presence_value(&no_expiry);
+        assert_eq!(v_no_exp.field("pointer"), Some(&Value::Nil));
+
+        // Explicit false encodes JSON null for clearing viewport / pointer over SetChatPresence.
+        assert_eq!(viewport_to_json(&Value::Bool(false)), Some(Json::Null));
+        assert_eq!(pointer_to_json(&Value::Bool(false)), Some(Json::Null));
     }
 }

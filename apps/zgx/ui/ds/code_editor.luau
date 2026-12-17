@@ -35,7 +35,7 @@ export type Props = {
 	folding: boolean?,
 	blocks: (State<{ Block }> | (() -> { Block }))?,
 	block_view: BlockView?,
-	on_add_block: ((line: number) -> ())?,
+	on_add_block: ((line: number, end_line: number?, selected_text: string?) -> ())?,
 	on_block_moved: ((key: string, line: number) -> ())?,
 	dirty: State<boolean>?,
 	saved: State<string>?,
@@ -2656,7 +2656,19 @@ return ui.component(function(props: Props): Node
 					local row = add_row or over_row:peek()
 					local r = win and win.rows[row - win.first_row + 1]
 					if r then
-						add(r.line)
+						local a, f = selection()
+						local lo, hi = math.min(a, f), math.max(a, f)
+						if lo < hi then
+							local sl = view:line_of(lo)
+							local hi_line = view:line_of(hi)
+							local el_byte = if hi > lo and hi == view:line_start(hi_line) then hi - 1 else hi
+							local el = view:line_of(el_byte)
+							if r.line >= sl and r.line <= el then
+								add(sl, if el > sl then el else nil, string.sub(view.text, lo + 1, hi))
+								return
+							end
+						end
+						add(r.line, nil, nil)
 					end
 				end,
 			},
@@ -3033,7 +3045,16 @@ return ui.component(function(props: Props): Node
 			table.insert(entries, {
 				label = locale.s("ds.code_editor.add_comment"),
 				on_select = function()
-					add(view:line_of(f))
+					local lo, hi = math.min(a, f), math.max(a, f)
+					if lo < hi then
+						local sl = view:line_of(lo)
+						local hi_line = view:line_of(hi)
+						local el_byte = if hi > lo and hi == view:line_start(hi_line) then hi - 1 else hi
+						local el = view:line_of(el_byte)
+						add(sl, if el > sl then el else nil, string.sub(view.text, lo + 1, hi))
+					else
+						add(view:line_of(f), nil, nil)
+					end
 				end,
 			})
 		end

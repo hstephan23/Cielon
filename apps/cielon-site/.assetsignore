@@ -1,0 +1,13 @@
+# Publish only the website and its assets.
+/*
+!/index.html
+!/site.css
+!/404.html
+!/sharing.css
+!/marks.css
+!/experience.css
+!/appearance.js
+!/motion.js
+!/site.js
+!/assets/
+.DS_Store

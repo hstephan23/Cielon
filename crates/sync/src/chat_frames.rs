@@ -27,6 +27,8 @@ pub mod frame_type {
     pub const COMMENTS_SYNC: u8 = 0x18;
     pub const DRIVER_CMD: u8 = 0x19;
     pub const DRIVER_CMD_BROADCAST: u8 = 0x1a;
+    pub const REACTION_EVENT: u8 = 0x1b;
+    pub const REACTIONS_SYNC: u8 = 0x1c;
 }
 
 pub fn is_relay_frame(kind: u8) -> bool {
@@ -176,7 +178,7 @@ pub struct CommentPostHeader {
     pub op: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct CommentPostPayload {
     pub body: String,
@@ -184,6 +186,8 @@ pub struct CommentPostPayload {
     pub reply_to_message_id: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mentions: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub anchor: Option<zeron_proto::CommentAnchor>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -198,7 +202,7 @@ pub struct CommentEventHeader {
     pub client_id: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CommentEventPayload {
     #[serde(default)]
@@ -222,11 +226,60 @@ pub struct CommentsSyncHeader {
     pub count: Option<u64>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct CommentsSyncPayload {
     #[serde(default)]
     pub comments: Vec<zeron_proto::SessionComment>,
+    #[serde(default)]
+    pub head_seq: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ReactionEventHeader {
+    pub op: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub seq: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rev_seq: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub emoji: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReactionEventPayload {
+    #[serde(default)]
+    pub op: String,
+    pub reaction: zeron_proto::MessageReaction,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReactionsSyncReqHeader {
+    pub after_seq: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ReactionsSyncHeader {
+    pub head_seq: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub after_seq: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub count: Option<u64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ReactionsSyncPayload {
+    #[serde(default)]
+    pub reactions: Vec<zeron_proto::MessageReaction>,
     #[serde(default)]
     pub head_seq: u64,
 }
@@ -339,6 +392,72 @@ pub fn parse_comments_sync(frame: &WireFrame) -> Option<CommentsSyncPayload> {
     })
 }
 
+pub fn parse_reaction_event(frame: &WireFrame) -> Option<ReactionEventPayload> {
+    let header_op = frame
+        .header
+        .get("op")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_string();
+    if !frame.payload.is_empty() {
+        if let Ok(mut parsed) = serde_json::from_slice::<ReactionEventPayload>(&frame.payload) {
+            if parsed.op.is_empty() {
+                parsed.op = header_op;
+            }
+            return Some(parsed);
+        }
+        if let Ok(reaction) = serde_json::from_slice::<zeron_proto::MessageReaction>(&frame.payload)
+        {
+            return Some(ReactionEventPayload {
+                op: header_op,
+                reaction,
+            });
+        }
+    }
+    if frame.header.get("reaction").is_some()
+        && let Ok(mut parsed) = serde_json::from_value::<ReactionEventPayload>(frame.header.clone())
+    {
+        if parsed.op.is_empty() {
+            parsed.op = header_op;
+        }
+        return Some(parsed);
+    }
+    None
+}
+
+pub fn parse_reactions_sync(frame: &WireFrame) -> Option<ReactionsSyncPayload> {
+    let header = serde_json::from_value::<ReactionsSyncHeader>(frame.header.clone()).ok();
+    let header_head_seq = header.as_ref().map(|h| h.head_seq).unwrap_or(0);
+    if !frame.payload.is_empty() {
+        if let Ok(mut parsed) = serde_json::from_slice::<ReactionsSyncPayload>(&frame.payload) {
+            if parsed.head_seq == 0 {
+                parsed.head_seq = header_head_seq;
+            }
+            return Some(parsed);
+        }
+        if let Ok(reactions) =
+            serde_json::from_slice::<Vec<zeron_proto::MessageReaction>>(&frame.payload)
+        {
+            return Some(ReactionsSyncPayload {
+                reactions,
+                head_seq: header_head_seq,
+            });
+        }
+    }
+    if frame.header.get("reactions").is_some()
+        && let Ok(mut parsed) = serde_json::from_value::<ReactionsSyncPayload>(frame.header.clone())
+    {
+        if parsed.head_seq == 0 {
+            parsed.head_seq = header_head_seq;
+        }
+        return Some(parsed);
+    }
+    header.map(|h| ReactionsSyncPayload {
+        reactions: Vec::new(),
+        head_seq: h.head_seq,
+    })
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProbeOkHeader {
@@ -447,6 +566,7 @@ mod tests {
             created_at: 1000,
             edited_at: None,
             deleted_at: None,
+            ..Default::default()
         };
         let event_payload = serde_json::to_vec(&serde_json::json!({
             "op": "add",
@@ -534,5 +654,59 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(parse_driver_cmd_broadcast(&b_payload), Some(author));
+    }
+
+    #[test]
+    fn reaction_frames_parse_header_and_payload() {
+        let reaction = zeron_proto::MessageReaction {
+            seq: 2,
+            rev_seq: Some(5),
+            chat_id: "chat-1".into(),
+            message_id: "m-1".into(),
+            user_id: "u-2".into(),
+            emoji: "👍".into(),
+            created_at: 1_700_000_000_000,
+            removed_at: None,
+        };
+        let event_payload = serde_json::to_vec(&serde_json::json!({
+            "op": "add",
+            "reaction": reaction,
+        }))
+        .unwrap();
+        let event_frame = decode(&encode(
+            frame_type::REACTION_EVENT,
+            &ReactionEventHeader {
+                op: "add".into(),
+                seq: Some(2),
+                rev_seq: Some(5),
+                message_id: Some("m-1".into()),
+                user_id: Some("u-2".into()),
+                emoji: Some("👍".into()),
+            },
+            &event_payload,
+        ))
+        .unwrap();
+        let parsed_event = parse_reaction_event(&event_frame).unwrap();
+        assert_eq!(parsed_event.op, "add");
+        assert_eq!(parsed_event.reaction, reaction);
+
+        let sync_payload = serde_json::to_vec(&ReactionsSyncPayload {
+            reactions: vec![reaction.clone()],
+            head_seq: 5,
+        })
+        .unwrap();
+        let sync_frame = decode(&encode(
+            frame_type::REACTIONS_SYNC,
+            &ReactionsSyncHeader {
+                head_seq: 5,
+                after_seq: Some(0),
+                count: Some(1),
+            },
+            &sync_payload,
+        ))
+        .unwrap();
+        let parsed_sync = parse_reactions_sync(&sync_frame).unwrap();
+        assert_eq!(parsed_sync.head_seq, 5);
+        assert_eq!(parsed_sync.reactions, vec![reaction]);
     }
 }

@@ -182,6 +182,7 @@ async fn org_sync_shared_chats_policies_presence_comments_and_viewer_guard() {
             created_at: 1000,
             edited_at: None,
             deleted_at: None,
+            ..Default::default()
         }],
     );
     edge.inject_chat_presence(
@@ -387,6 +388,7 @@ impl zeron_rpc::RpcService for ForkHostService {
             room_gen: Some(2),
             parent_chat_id: None,
             child_kind: None,
+            api_usage: None,
             sleep: None,
         };
         let res = ForkChatResult {
@@ -460,6 +462,7 @@ async fn live_fork_chat_relays_fork_rpc_and_registers_personal_chat() {
             room_gen: Some(2),
             parent_chat_id: None,
             child_kind: None,
+            api_usage: None,
             sleep: None,
         })
         .unwrap();
@@ -592,6 +595,7 @@ async fn stale_comment_snapshot_cannot_rewind_edits_or_deletions() {
         created_at: 1_000,
         edited_at: None,
         deleted_at: None,
+        ..Default::default()
     };
     edge.inject_chat_comments(CHAT_SHARED, vec![initial.clone()]);
 
@@ -642,6 +646,7 @@ async fn stale_comment_snapshot_cannot_rewind_edits_or_deletions() {
         created_at: 2_000,
         edited_at: None,
         deleted_at: None,
+        ..Default::default()
     };
     edge.inject_chat_comments(CHAT_SHARED, vec![flush_live]);
     tokio::task::spawn_blocking({
@@ -691,6 +696,7 @@ async fn stale_comment_snapshot_cannot_rewind_edits_or_deletions() {
         created_at: 1_000,
         edited_at: Some(2_500),
         deleted_at: None,
+        ..Default::default()
     };
     edge.inject_stale_chat_comments_sync(CHAT_SHARED, 1, vec![initial, stale_equal_wm_live]);
     let flush_live_2 = zeron_proto::SessionComment {
@@ -705,6 +711,7 @@ async fn stale_comment_snapshot_cannot_rewind_edits_or_deletions() {
         created_at: 3_000,
         edited_at: None,
         deleted_at: None,
+        ..Default::default()
     };
     edge.inject_chat_comments(CHAT_SHARED, vec![flush_live_2]);
     tokio::task::spawn_blocking({

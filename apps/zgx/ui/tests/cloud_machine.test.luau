@@ -301,6 +301,12 @@ test("a reply its host stopped reporting reads as interrupted, not working", fun
 	expect(turn({ cloud = session({ state = "ready" }) })).to_be("Interrupted")
 	expect(turn({ started = NOW - 5 })).to_be(nil)
 	expect(turn({ started = NOW - TurnState.GRACE - 1 })).to_be("Interrupted")
+	expect(turn({ untracked = true })).to_be(nil)
+	expect(turn({ untracked = true, cloud = session({ state = "sleeping" }) })).to_be("Interrupted — its Cloud machine went to sleep")
+	expect(turn({ stream_heard = NOW - 10 })).to_be(nil)
+	expect(turn({ stream_heard = NOW - TurnState.STREAM_FRESH - 1 })).to_be("Interrupted")
+	expect(turn({ sessions_ready = false })).to_be(nil)
+	expect(turn({ settled = true })).to_be(nil)
 end)
 
 test("a Cloud machine's state is said in the working word's place, even while it reads live", function()

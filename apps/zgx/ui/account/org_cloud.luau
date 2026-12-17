@@ -116,6 +116,7 @@ end
 
 M.now = ui.state("account_org_cloud", initial_now())
 M.sessions = ui.state("account_org_cloud_sessions", {} :: { Session })
+M.sessions_fetched_at = ui.state("account_org_cloud_sessions_fetched_at", 0)
 
 do
 	local was = M.now:peek()
@@ -467,17 +468,76 @@ function M.load_repos(done: (() -> ())?)
 	end)
 end
 
-function M.load_sessions()
+local function same(a: any, b: any): boolean
+	if type(a) ~= "table" or type(b) ~= "table" then
+		return a == b
+	end
+	for k, v in a do
+		if not same(v, b[k]) then
+			return false
+		end
+	end
+	for k in b do
+		if a[k] == nil then
+			return false
+		end
+	end
+	return true
+end
+
+local READ_GAP_MS = 1500
+local SETTLING = { provisioning = true, starting = true, stopping = true, deleting = true }
+local SETTLING_EVERY, RESTING_EVERY = 3000, 60000
+local sessions_reading = false
+local sessions_read_at = -READ_GAP_MS
+
+local function holds(s: Session): boolean
+	return SETTLING[s.state] == true or s.stage == "updating" or s.stage == "slow"
+end
+
+function M.load_sessions(force: boolean?)
+	if sessions_reading or (not force and ui.now() - sessions_read_at < READ_GAP_MS) then
+		return
+	end
 	local req_org, req_gen, req_seq = capture("sessions")
 	if not req_org then
 		return
 	end
+	sessions_reading, sessions_read_at = true, ui.now()
 	ui.call("cloud.org_sessions", nil):after(function(list: any)
+		sessions_reading = false
 		if not same_scope("sessions", req_org, req_gen, req_seq) then
 			return
 		end
-		M.sessions:set(list or {})
-	end, function() end)
+		local next_list = list or {}
+		M.sessions_fetched_at:set(os.time())
+		if not same(M.sessions:peek(), next_list) then
+			M.sessions:set(next_list)
+		end
+	end, function()
+		sessions_reading = false
+	end)
+end
+
+function M.follow(on: () -> boolean)
+	local settling = ui.computed(function(): boolean
+		for _, s in M.sessions:get() do
+			if holds(s) then
+				return true
+			end
+		end
+		return false
+	end)
+	ui.effect(function()
+		if not on() or not M.active_org() then
+			return
+		end
+		M.load_sessions()
+		local close = settling:get()
+		ui.every(if close then SETTLING_EVERY else RESTING_EVERY, function()
+			M.load_sessions()
+		end)
+	end)
 end
 
 function M.set_machine(id: string)
@@ -665,8 +725,11 @@ function M.clear()
 	for k in seqs do
 		seqs[k] += 1
 	end
+	sessions_reading = false
+	sessions_read_at = -READ_GAP_MS
 	M.now:set(initial_now())
 	M.sessions:set({})
+	M.sessions_fetched_at:set(0)
 end
 
 return M

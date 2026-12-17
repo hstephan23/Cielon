@@ -22,6 +22,54 @@ do
 		menus = found
 	end
 end
+local Comments: any = nil
+local chat_store: any = nil
+do
+	local ok1, c = pcall(function()
+		return (require :: any)("@app/screens/chat/thread_comments")
+	end)
+	if ok1 then
+		Comments = c
+	end
+	local ok2, cs = pcall(function()
+		return (require :: any)("@app/screens/chat/store")
+	end)
+	if ok2 then
+		chat_store = cs
+	end
+end
+
+local function lines_excerpt(text: string?, start_line: number, end_line: number?, selected_text: string?): string?
+	if type(selected_text) == "string" then
+		local trimmed_sel = string.match(selected_text, "^%s*(.-)%s*$") or ""
+		if trimmed_sel ~= "" then
+			return trimmed_sel
+		end
+	end
+	if type(text) ~= "string" or text == "" or start_line < 1 then
+		return nil
+	end
+	local stop_line = math.min(math.max(end_line or start_line, start_line), start_line + 3)
+	local out: { string } = {}
+	local cur = 1
+	local idx = 1
+	while cur <= #text do
+		local nl = string.find(text, "\n", cur, true)
+		local seg = if nl then string.sub(text, cur, nl - 1) else string.sub(text, cur)
+		if idx >= start_line and idx <= stop_line then
+			local trimmed = string.match(seg, "^%s*(.-)%s*$") or ""
+			if trimmed ~= "" then
+				table.insert(out, trimmed)
+			end
+		end
+		if idx >= stop_line or not nl then
+			break
+		end
+		cur = nl + 1
+		idx += 1
+	end
+	return if #out > 0 then table.concat(out, "\n") else nil
+end
 
 export type Props = {
 	project: any?,
@@ -166,7 +214,7 @@ local function notice(w: Workspace): Node
 end
 
 local function folder(w: Workspace, v: View, props: Props, here: () -> Where?): Node
-	local draft = ui.state(`files_comment:{v.id}`, nil :: { path: string, line: number, editing: string? }?)
+	local draft = ui.state(`files_comment:{v.id}`, nil :: { path: string, line: number, end_line: number?, selected_text: string?, editing: string? }?)
 	local draft_text = ui.state(`files_comment_text:{v.id}`, "")
 	local reveal_line = ui.state(`files_reveal:{v.id}`, nil :: any)
 	ui.effect(function()
@@ -337,7 +385,7 @@ local function folder(w: Workspace, v: View, props: Props, here: () -> Where?): 
 					end
 				end
 				if writing and writing.path == d.path then
-					table.insert(out, { key = "draft", line = writing.line, kind = "draft" })
+					table.insert(out, { key = "draft", line = writing.line, end_line = writing.end_line, kind = "draft" })
 				end
 				return out
 			end,
@@ -345,14 +393,69 @@ local function folder(w: Workspace, v: View, props: Props, here: () -> Where?): 
 				local d = v.doc:peek()
 				local path = if d then d.path else ""
 				if b.kind == "draft" then
+					local chat_id = w.target.chat
+					local sess = if chat_store then chat_store.session:peek() else nil
+					local rel_path = Workspace.safe_relative_path(path, w.target.root)
+					local writing_now = draft:peek()
+					local end_line = if b.end_line and b.end_line > b.line
+						then b.end_line
+						elseif writing_now and writing_now.path == path and writing_now.end_line and writing_now.end_line > b.line then writing_now.end_line
+						else nil
+					local can_team_note = not (writing_now and writing_now.editing)
+						and rel_path ~= nil
+						and Comments ~= nil
+						and type(chat_id) == "string"
+						and chat_id ~= ""
+						and Comments.can_comment_peek(chat_id, sess)
+					local loc = if end_line then `{rel_path or path}:{b.line}-{end_line}` else `{rel_path or path}:{b.line}`
 					return ds.InlineComposer {
 						inset = c.inset,
 						joined = c.joined,
 						reveal = c.reveal,
-						location = `{path}:{b.line}`,
+						location = loc,
 						value = draft_text,
 						placeholder = ui.t("files.comment.placeholder") :: any,
 						submit = ui.t("files.comment.submit") :: any,
+						extra_action = if can_team_note
+							then {
+								id = "files-team-note-anchor-btn",
+								label = ui.t("multiplayer.notes.comment_code"),
+								on_click = function()
+									local cur_doc = v.doc:peek()
+									local cur_sess = if chat_store then chat_store.session:peek() else nil
+									local cur_writing = draft:peek()
+									local cur_path = if cur_doc then cur_doc.path else path
+									local safe_rel = Workspace.safe_relative_path(cur_path, w.target.root)
+									if not safe_rel then
+										return
+									end
+									local sline = if cur_writing and cur_writing.path == cur_path then cur_writing.line else b.line
+									local eline = if cur_writing and cur_writing.path == cur_path and cur_writing.end_line and cur_writing.end_line >= sline
+										then cur_writing.end_line
+										else sline
+									local sel_text = if cur_writing and cur_writing.path == cur_path then cur_writing.selected_text else nil
+									local rev = Workspace.content_revision(w, cur_path, cur_doc)
+									local cur_draft = draft_text:peek()
+									local dirty_draft = w.drafts:peek()[cur_path]
+									local source_text = if dirty_draft and type(dirty_draft.text) == "string"
+										then dirty_draft.text
+										elseif cur_doc then cur_doc.text
+										else nil
+									local transferred = Comments.select_anchor(chat_id, {
+										kind = "code",
+										file_path = safe_rel,
+										start_line = sline,
+										end_line = eline,
+										revision = rev,
+										excerpt = lines_excerpt(source_text, sline, eline, sel_text),
+									}, nil, cur_sess, { draft_body = cur_draft })
+									if transferred then
+										draft:set(nil)
+										draft_text:set("")
+									end
+								end,
+							}
+							else nil,
 						on_cancel = function()
 							draft:set(nil)
 							draft_text:set("")
@@ -392,11 +495,16 @@ local function folder(w: Workspace, v: View, props: Props, here: () -> Where?): 
 				}
 			end,
 			on_add_block = if comments.available()
-				then function(line: number)
+				then function(line: number, end_line: number?, selected_text: string?)
 					local d = v.doc:peek()
 					if d then
 						draft_text:set("")
-						draft:set({ path = d.path, line = line })
+						draft:set({
+							path = d.path,
+							line = line,
+							end_line = if end_line and end_line > line then end_line else nil,
+							selected_text = if type(selected_text) == "string" and selected_text ~= "" then selected_text else nil,
+						})
 					end
 				end
 				else nil,
@@ -404,7 +512,11 @@ local function folder(w: Workspace, v: View, props: Props, here: () -> Where?): 
 				local writing = draft:peek()
 				if key == "draft" and writing then
 					local moved = table.clone(writing)
+					local delta = line - writing.line
 					moved.line = line
+					if moved.end_line then
+						moved.end_line = math.max(line, moved.end_line + delta)
+					end
 					draft:set(moved)
 				else
 					comments.move(key, line)
@@ -551,6 +663,8 @@ M.Tab = Folder
 M.tab_file = Workspace.view_file
 M.show_in_tab = Workspace.show_in_view
 M.show_line = Workspace.show_line
+M.check_file = Workspace.check_file
+M.safe_relative_path = Workspace.safe_relative_path
 
 function M.close_tab(id: string)
 	Workspace.release(id)

@@ -111,7 +111,7 @@ pub fn install_panic_hook() {
         let already_in = IN_PANIC_HOOK.with(|flag| flag.replace(true));
         if !already_in {
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                if !reporting_enabled_for(&data_dir) {
+                if cfg!(feature = "community") || !reporting_enabled_for(&data_dir) {
                     return;
                 }
                 let message = panic_payload_message(info.payload());

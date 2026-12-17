@@ -1,3 +1,25 @@
+/// Pin the environment inherited by subprocesses including the MCP fast path.
+/// # Safety
+/// Call before any threads are started, at the beginning of main.
+#[cfg(feature = "community")]
+pub unsafe fn init_community() {
+    let profile = paths::data_dir();
+    assert!(profile.is_absolute() && !profile.is_symlink(), "Community needs its own local profile");
+    unsafe {
+        for key in ["ZERON_EDGE_TOKEN", "ZERON_ORG_ID", "ZERON_USER_ID", "ZERON_CALLBACK_PORT",
+                    "ZERON_WORKOS_API_BASE", "ZERON_WORKOS_CLIENT_ID", "ZERON_ZGX_ENGINE_DATA",
+                    "ZERON_ZGX_ENGINE_PORT", "ZERON_ZGX_EDGE", "ZERON_ZGX_WORKOS_CLIENT",
+                    "ZERON_ZGX_ENGINE_BIN", "ZERON_IPC_TOKEN_FILE", "ZERON_IPC_TOKEN",
+                    "ZERON_INSTALLED_AT", "ZERON_RELEASE_BASE", "ZERON_ZGX_STEP"] {
+            std::env::remove_var(key);
+        }
+        std::env::set_var("ZERON_DATA_DIR", profile);
+        std::env::set_var("ZERON_IPC_PORT", DEFAULT_IPC_PORT.to_string());
+        std::env::set_var("ZERON_EDGE_URL", DEFAULT_EDGE_URL);
+        std::env::set_var("ZERON_DISABLE_ERROR_REPORTING", "1");
+    }
+}
+
 pub mod daemon;
 mod env;
 pub mod logging;
@@ -459,7 +481,17 @@ pub enum Launch {
 }
 
 pub fn command(version: &'static str) -> clap::Command {
-    Cli::command().version(version)
+    let command = Cli::command().version(version);
+    #[cfg(feature = "community")]
+    let command = command
+        .about("Cielon Community — local coding agents on this Mac")
+        .mut_arg("org", |arg| arg.hide(true))
+        .mut_subcommand("login", |cmd| cmd.hide(true))
+        .mut_subcommand("logout", |cmd| cmd.hide(true))
+        .mut_subcommand("sync", |cmd| cmd.hide(true))
+        .mut_subcommand("headless", |cmd| cmd.about("Run the local engine without a window."))
+        .mut_subcommand("status", |cmd| cmd.about("Show this Mac's local workspace and engine status."));
+    command
 }
 
 pub fn run(version: &'static str, engines: Engines) -> Launch {
@@ -472,6 +504,10 @@ pub fn run(version: &'static str, engines: Engines) -> Launch {
         Ok(cli) => cli,
         Err(error) => error.exit(),
     };
+    #[cfg(feature = "community")]
+    if cli.org.is_some() || matches!(&cli.command, Some(Command::Login | Command::Logout | Command::Sync)) {
+        return Launch::Done(Err(anyhow::anyhow!("Cielon Community runs locally. Organization sign-in is unavailable.")));
+    }
     let _ = SELECTED_ORG.set(cli.org);
     if engines == Engines::Helper && cli.command.as_ref().is_some_and(Command::runs_engine) {
         #[cfg(windows)]

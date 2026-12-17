@@ -17,6 +17,14 @@ const STAGING: Env = Env {
     client: "client_01KWD0E9SYPV2WE4QN9TP9DP0W",
     port: 27642,
 };
+#[cfg(feature = "community")]
+const PRODUCTION: Env = Env {
+    name: "community",
+    edge: zeron_cli::DEFAULT_EDGE_URL,
+    client: "",
+    port: 0,
+};
+#[cfg(not(feature = "community"))]
 const PRODUCTION: Env = Env {
     name: "production",
     edge: "https://edge.zeron.sh",
@@ -95,7 +103,15 @@ mod endpoint_tests {
         }
     }
 
-    #[cfg(feature = "beta")]
+    #[cfg(feature = "community")]
+    #[test]
+    fn community_has_no_remote_account() {
+        let at = endpoint_with(staging_vars);
+        assert_eq!((at.name, at.edge.as_str(), at.client.as_str(), at.port), ("community","https://community.invalid","",0));
+        assert!(!session_exists());
+    }
+
+    #[cfg(all(feature = "beta", not(feature = "community")))]
     #[test]
     fn a_beta_build_is_production_only() {
         for vars in [staging_vars as fn(&str) -> Option<String>, |_: &str| None] {
@@ -208,7 +224,7 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     auth.accounts
         .borrow_mut()
         .push(host.shared("account", auth.value()));
-    if !auth.started.get() {
+    if !cfg!(feature = "community") && !auth.started.get() {
         auth.started.set(true);
         auth.clone().follow();
         cx.tasks.spawn(auth.clone().restore_deadline());
@@ -361,6 +377,40 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     });
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum OrgAccess {
+    Restoring,
+    SignedOut,
+    SignedIn(Option<String>),
+}
+
+pub(crate) fn org_access() -> OrgAccess {
+    AUTH.with(|a| match &*a.session.borrow() {
+        Session::SignedIn { org, .. } => OrgAccess::SignedIn(org.clone()),
+        Session::Unknown if !a.gave_up.get() => OrgAccess::Restoring,
+        _ => OrgAccess::SignedOut,
+    })
+}
+
+#[cfg(test)]
+pub(crate) fn set_test_session(access: OrgAccess, gave_up: bool) {
+    AUTH.with(|a| {
+        a.gave_up.set(gave_up);
+        *a.session.borrow_mut() = match access {
+            OrgAccess::Restoring => Session::Unknown,
+            OrgAccess::SignedOut => Session::SignedOut,
+            OrgAccess::SignedIn(org) => Session::SignedIn {
+                user: User {
+                    id: "u_test".into(),
+                    email: "test@example.com".into(),
+                    first_name: Some("Test".into()),
+                },
+                org,
+            },
+        };
+    });
+}
+
 pub(crate) fn signed_in() -> Option<(String, Option<String>)> {
     AUTH.with(|a| match &*a.session.borrow() {
         Session::SignedIn { user, org } => Some((user.id.clone(), org.clone())),
@@ -383,6 +433,7 @@ pub(crate) fn encode_path(value: &str) -> String {
 }
 
 pub fn session_exists() -> bool {
+    if cfg!(feature = "community") { return false; }
     let account = endpoint();
     engine::manager::Config::from_env(&account.edge, &account.client, account.port)
         .is_ok_and(|config| config.data_dir.join("session.json").is_file())
@@ -405,7 +456,7 @@ impl Auth {
             session: RefCell::new(Session::Unknown),
             waiting: Cell::new(false),
             failure: Cell::new(None),
-            gave_up: Cell::new(false),
+            gave_up: Cell::new(cfg!(feature = "community")),
             access: RefCell::default(),
             generation: Cell::new(0),
             signed_out_here: Cell::new(false),
@@ -530,6 +581,7 @@ impl Auth {
     }
 
     async fn sign_in(self: Rc<Self>, create: bool) -> Result<Value, Outcome> {
+        if cfg!(feature = "community") { return Err("Community uses a local workspace."); }
         if self.signed_in() {
             return Ok(self.value());
         }

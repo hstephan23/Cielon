@@ -47,6 +47,11 @@ export function chatRoute(
       return new Response("not found", { status: 404 });
     }
     targetPath = `/comments/${parts[3]}`;
+  } else if (parts.length === 5 && route === "comments" && id.test(parts[3]!) && parts[4] === "request-review") {
+    if (request.method !== "POST") {
+      return new Response("not found", { status: 404 });
+    }
+    targetPath = `/comments/${parts[3]}/request-review`;
   } else if (parts.length === 4 && route === "command-authors") {
     const commandId = safeDecode(parts[3]!);
     if (request.method !== "GET" || !commandId || !COMMAND_ID_RE.test(commandId)) {
@@ -72,6 +77,7 @@ export function chatRoute(
         "checkpoint-upload-commit": ["POST"],
         rows: ["GET", "POST"],
         comments: ["GET", "POST"],
+        reactions: ["GET", "POST", "DELETE"],
         "command-authors": ["POST"],
         mentions: ["POST"],
         tail: ["GET", "PUT"], diff: ["GET", "PUT"], stats: ["GET"], reset: ["POST"]

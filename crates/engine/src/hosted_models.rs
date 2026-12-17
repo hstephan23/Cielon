@@ -340,6 +340,7 @@ pub struct HostedModels {
 
 impl HostedModels {
     pub fn for_engine(data_dir: &Path) -> Arc<Self> {
+        if cfg!(feature = "community") { return Self::new(data_dir, None, false); }
         let edge = std::env::var("ZERON_EDGE_URL")
             .ok()
             .filter(|v| !v.trim().is_empty())
