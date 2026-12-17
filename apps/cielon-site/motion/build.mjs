@@ -56,6 +56,7 @@ for (const [source, output] of [
 ]) {
   const html = read(source)
     .replaceAll('href="/"', 'href="cielon-preview.html"')
+    .replaceAll('href="/community"', 'href="https://cielon.dev/community"')
     .replace(/(src|href)="\/?(assets\/[^"]+)"/g, (_, a, n) => a + '="' + data(n) + '"')
     .replace(
       /<link rel="stylesheet" href="\/?([^"]+)">/g,

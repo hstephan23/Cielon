@@ -37,7 +37,9 @@ if [[ "$SELFHOST" == 1 ]]; then
 fi
 if [[ "$COMMUNITY" == 1 ]]; then
   [[ "$ARCH" == arm64 && "$(uname -s)" == Darwin ]] || die "Community requires an Apple silicon Mac"
-  VERSION="$(cat "$ROOT/community/VERSION")"
+  if [[ -z "$VERSION" ]]; then
+    VERSION="$(cat "$ROOT/community/VERSION")"
+  fi
   [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "Expected a stable Community version"
   APP_NAME="Cielon Community"
   STEM=cielon-community

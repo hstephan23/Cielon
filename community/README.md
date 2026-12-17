@@ -24,21 +24,31 @@ cargo test --locked -p zeron-update --features community --lib community::
 (cd apps/zgx && cargo test --locked --features community --bin zeron-zgx community_)
 (cd apps/zgx && zgx test ui "Community starts local")
 node --test community/link-site.test.mjs
+ruby community/install_test.rb
 ```
 
 ## Maintainer release process
 
-1. Set `VERSION` to a stable `x.y.z`. Build with `CIELON_COMMUNITY=1` as above, using the Developer ID Application identity in `CODESIGN_IDENTITY`. Supply `NOTARY_KEY_PATH`, `NOTARY_KEY_ID` and `NOTARY_ISSUER_ID` to notarize and staple the application and disk image. Keep these credentials out of Git.
-2. Run `node community/sign.mjs` with Node.js 22 or newer. This checks code signing, stapling and the packaged archive before signing the update manifest. It writes `target/package-community/cielon-community-macos-arm64.json`. The private Ed25519 key belongs at `~/.config/cielon-community/release-ed25519.pem` with mode `0600`. Keep an encrypted backup. Only the public key in `crates/update/src/community.pub` is distributed. `init-key.mjs` is a one-time bootstrap for a new fork. Changing the key breaks compatibility with existing installations.
-3. Exercise the actual update with the test below. It uses a temporary application, runs a local HTTP server and checks for mismatched edition, rollback and tampering. For an ad hoc build on the maintainer's Mac, use a disposable fixture instead of production metadata.
+### Publishing via GitHub Actions
+
+Use [.github/workflows/mac-community-release.yml](../.github/workflows/mac-community-release.yml) by either:
+- Pushing a stable release tag (`git tag community-v0.1.1 && git push origin community-v0.1.1`), or
+- Running **Actions → Mac Community Release → Run workflow** (leave `version` blank to auto-bump the patch version from the latest published release).
+
+Required GitHub Actions secrets (`community-release` environment):
+- `CIELON_COMMUNITY_ED25519_PEM` — Ed25519 private signing key (PEM) matching `crates/update/src/community.pub`.
+- `CIELON_CHANGELOG_KEY` — Shared HMAC key already configured for `cielon.dev`, used to publish the verified Community manifest to `PUT https://cielon.dev/api/community-release` so `cielon.dev/community` updates automatically.
+- Optional Apple signing secrets (`MACOS_CERT_P12`, `MACOS_CERT_PASSWORD`, `AC_API_KEY_P8`, `AC_API_KEY_ID`, `AC_API_ISSUER_ID`). When omitted, releases build and sign ad hoc (`notarized: false`) and `cielon.dev/community` serves a SHA-256 pinned Terminal installer that avoids macOS browser quarantine.
+
+### Releasing locally from a Mac
+
+1. Set `VERSION` (or `CIELON_COMMUNITY_VERSION`) to a stable `x.y.z`. Build with `CIELON_COMMUNITY=1 ./scripts/package-zgx-macos.sh`. For notarized builds, also set `CODESIGN_IDENTITY`, `NOTARY_KEY_PATH`, `NOTARY_KEY_ID` and `NOTARY_ISSUER_ID`. Keep credentials out of Git.
+2. Run `node community/sign.mjs` (or `node community/sign.mjs --ad-hoc` for ad hoc builds) with Node.js 22 or newer. This checks code signing, DMG integrity and the packaged archive before signing `target/package-community/cielon-community-macos-arm64.json` (including `dmgBytes`, `dmgSha256` and `notarized`). The private Ed25519 key belongs at `~/.config/cielon-community/release-ed25519.pem` with mode `0600`. Keep an encrypted backup. Only the public key in `crates/update/src/community.pub` is distributed. `init-key.mjs` is a one-time bootstrap for a new fork. Changing the key breaks compatibility with existing installations.
+3. Exercise the real Ruby installer and automatic upgrade test:
 
 ```sh
-receipt_dir="$(mktemp -d)"
-node community/sign.mjs --test-receipt "$receipt_dir/test.json"
-CIELON_TEST_RECEIPT="$receipt_dir/test.json" cargo test --locked -p zeron-update --features community --lib community::tests::packaged_upgrade -- --ignored
-rm "$receipt_dir/test.json"
-rmdir "$receipt_dir"
+node community/release.mjs prepare
 ```
 
-4. After release approval, use a GitHub Release tagged `community-v<VERSION>` in `hstephan23/Cielon`. Attach the notarized DMG, the matching `-app.tar.gz`, the signed `cielon-community-macos-arm64.json` and `SHA256SUMS`. Never distribute test receipts or private keys. Mark previews as prereleases. The automatic updater checks GitHub's latest stable release and downloads the versioned archive from the matching tag. It verifies the signed metadata, archive length, digest, bundle identity, version, code directory hash and package contents before installing.
-5. Once the installer is public, run `node community/link-site.mjs`. This checks the release tag, asset URL and digest against the signed and stapled DMG before updating the source for [cielon.dev](../apps/cielon-site/README.md). Review the change before deploying the site. These scripts do not create a GitHub release or deploy anything.
+4. Publish a GitHub Release tagged `community-v<VERSION>` in `hstephan23/Cielon` (or run `node community/release.mjs publish`). Attach the DMG, the matching `-app.tar.gz`, the signed `cielon-community-macos-arm64.json` and `SHA256SUMS`. Never distribute test receipts or private keys. Mark previews as prereleases. The automatic updater checks GitHub's latest stable release and downloads the versioned archive from the matching tag. It verifies the signed metadata, archive length, digest, bundle identity, version, code directory hash and package contents before installing.
+5. Once the release is public, run `node community/link-site.mjs` (or `node community/link-site.mjs --ad-hoc`) to update `apps/cielon-site/index.html` and the bundled signed fallback in `apps/cielon-site/community/bundled-release.mjs` before deploying [cielon.dev](../apps/cielon-site/README.md). Subsequent CI releases update `cielon.dev/community` live via `PUT /api/community-release` without needing another site deploy.

@@ -1,0 +1,155 @@
+name: Mac Community Release
+
+on:
+  push:
+    tags:
+      - 'community-v[0-9]*.[0-9]*.[0-9]*'
+      - '!community-v*-*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Stable version x.y.z (leave blank to auto-bump patch from live release or use community/VERSION)'
+        type: string
+        required: false
+        default: ''
+      prerelease:
+        description: 'Mark GitHub Release as a prerelease (does not update cielon.dev/community)'
+        type: boolean
+        required: false
+        default: false
+      dry_run:
+        description: 'Build, sign, and test installer + upgrade without publishing'
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: mac-community-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: >-
+      github.repository == 'hstephan23/Cielon' &&
+      (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/community-v'))
+    runs-on: macos-15
+    environment: community-release
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Verify Apple Silicon runner
+        run: |
+          test "$(uname -m)" = "arm64"
+
+      - name: Rust toolchain (rust-toolchain.toml)
+        run: rustup show active-toolchain || rustup toolchain install
+
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: 0.16.0
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+
+      - name: Ensure dmgbuild is available
+        run: |
+          python3 -c 'import dmgbuild' 2>/dev/null ||
+            python3 -m pip install --quiet --user --break-system-packages dmgbuild ||
+            python3 -m pip install --quiet --user dmgbuild
+          python3 -c 'import dmgbuild; print("dmgbuild:", dmgbuild.__file__)'
+
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/Library/Caches/zgx-ghostty
+          key: zgx-ghostty-${{ hashFiles('apps/zgx/Cargo.lock') }}
+          restore-keys: zgx-ghostty-
+
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          key: mac-community
+          cache-on-failure: true
+          workspaces: |
+            . -> target
+            apps/zgx -> target
+
+      - name: Import optional Developer ID certificate
+        env:
+          MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+        run: |
+          if [ -z "${MACOS_CERT_P12:-}" ]; then
+            echo "No MACOS_CERT_P12 secret configured; using ad hoc signing."
+            exit 0
+          fi
+          keychain="$RUNNER_TEMP/release.keychain-db"
+          pass="$(openssl rand -hex 16)"
+          security create-keychain -p "$pass" "$keychain"
+          security set-keychain-settings -lut 3600 "$keychain"
+          security unlock-keychain -p "$pass" "$keychain"
+          printf '%s' "$MACOS_CERT_P12" | base64 -d >"$RUNNER_TEMP/cert.p12"
+          security import "$RUNNER_TEMP/cert.p12" -k "$keychain" \
+            -P "$MACOS_CERT_PASSWORD" -T /usr/bin/codesign
+          rm -f "$RUNNER_TEMP/cert.p12"
+          security set-key-partition-list -S apple-tool:,apple: \
+            -s -k "$pass" "$keychain" >/dev/null
+          security list-keychains -d user -s "$keychain" login.keychain-db
+          identity="$(security find-identity -v -p codesigning "$keychain" \
+            | sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p' | head -1)"
+          [ -n "$identity" ] || { echo "p12 contains no Developer ID Application identity"; exit 1; }
+          echo "CODESIGN_IDENTITY=$identity" >>"$GITHUB_ENV"
+
+      - name: Configure optional Apple notarization credentials
+        env:
+          AC_API_KEY_P8: ${{ secrets.AC_API_KEY_P8 }}
+          AC_API_KEY_ID: ${{ secrets.AC_API_KEY_ID }}
+          AC_API_ISSUER_ID: ${{ secrets.AC_API_ISSUER_ID }}
+        run: |
+          if [ -z "${AC_API_KEY_P8:-}" ]; then
+            echo "No AC_API_KEY_P8 secret configured; skipping notarization."
+            exit 0
+          fi
+          umask 077
+          printf '%s\n' "$AC_API_KEY_P8" >"$RUNNER_TEMP/ac_api_key.p8"
+          {
+            echo "NOTARY_KEY_PATH=$RUNNER_TEMP/ac_api_key.p8"
+            echo "NOTARY_KEY_ID=$AC_API_KEY_ID"
+            echo "NOTARY_ISSUER_ID=$AC_API_ISSUER_ID"
+          } >>"$GITHUB_ENV"
+
+      - name: Stage Community Ed25519 release signing key
+        env:
+          CIELON_COMMUNITY_ED25519_PEM: ${{ secrets.CIELON_COMMUNITY_ED25519_PEM }}
+        run: |
+          test -n "$CIELON_COMMUNITY_ED25519_PEM" || { echo "Missing CIELON_COMMUNITY_ED25519_PEM secret"; exit 1; }
+          umask 077
+          printf '%s\n' "$CIELON_COMMUNITY_ED25519_PEM" >"$RUNNER_TEMP/community-ed25519.pem"
+          chmod 600 "$RUNNER_TEMP/community-ed25519.pem"
+
+      - name: Build, verify, sign, test, and publish Community release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CIELON_COMMUNITY_KEY_FILE: ${{ runner.temp }}/community-ed25519.pem
+          CIELON_CHANGELOG_KEY: ${{ secrets.CIELON_CHANGELOG_KEY }}
+          CIELON_COMMUNITY_VERSION: ${{ startsWith(github.ref, 'refs/tags/community-v') && github.ref_name || inputs.version }}
+          CIELON_AUTO_BUMP: ${{ github.event_name == 'workflow_dispatch' && inputs.version == '' && '1' || '0' }}
+          CIELON_COMMUNITY_PRERELEASE: ${{ inputs.prerelease && '1' || '0' }}
+          CIELON_DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
+          CIELON_RELEASE_TARGET: ${{ github.sha }}
+        run: |
+          mode="publish"
+          if [ "$CIELON_DRY_RUN" = "1" ]; then
+            mode="prepare"
+          fi
+          node community/release.mjs "$mode"
+
+      - name: Clean up sensitive temporary files
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/community-ed25519.pem" "$RUNNER_TEMP/ac_api_key.p8" "$RUNNER_TEMP/cert.p12" "$RUNNER_TEMP/release.keychain-db"

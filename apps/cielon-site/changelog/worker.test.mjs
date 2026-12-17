@@ -1,21 +1,51 @@
-import { createHmac } from 'node:crypto'
+import { createHash, createHmac, generateKeyPairSync, sign } from 'node:crypto'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import worker, { teamVersion } from '../worker.mjs'
 import { endpoint, feedKey } from './entries.mjs'
+import { renderCommunityInstaller } from '../community/install.mjs'
+import { renderCommunityPage } from '../community/page.mjs'
+import {
+  communityEndpoint,
+  communityKeyName,
+  compareVersions,
+  resolveCommunityRelease,
+  verifyCommunityRelease,
+} from '../community/release.mjs'
 
 const records = [{ number: 12, title: 'New chat themes', summary: 'Choose a theme in Settings.',
   merged: '2026-12-15T14:00:00Z', category: 'Features' }]
 const origin = 'https://cielon.dev'
 const secret = 'test-only'
 
-function request(data, { key = secret, time = Date.now(), message } = {}) {
-  const body = JSON.stringify(data)
+function request(data, { key = secret, time = Date.now(), message, path = endpoint } = {}) {
+  const body = typeof data === 'string' ? data : JSON.stringify(data)
   const signature = createHmac('sha256', key).update(time + '.' + (message || body)).digest('hex')
-  return new Request(origin + endpoint, { method: 'PUT', body, headers: {
+  return new Request(origin + path, { method: 'PUT', body, headers: {
     'Content-Length': String(Buffer.byteLength(body)), 'X-Cielon-Timestamp': String(time),
     'X-Cielon-Signature': signature,
   } })
+}
+
+function makeSignedCommunity(overrides = {}) {
+  const { privateKey, publicKey } = generateKeyPairSync('ed25519')
+  const pubHex = Buffer.from(publicKey.export({ format: 'jwk' }).x, 'base64url').toString('hex')
+  const version = overrides.version || '0.1.0'
+  const payload = JSON.stringify({
+    edition: 'community-macos-arm64',
+    version,
+    engineVersion: version,
+    minimumMacOS: '13.0',
+    bytes: 90464920,
+    sha256: 'a1'.repeat(32),
+    cdhash: 'b2'.repeat(20),
+    dmgBytes: 88123456,
+    dmgSha256: 'c3'.repeat(32),
+    notarized: false,
+    ...overrides,
+  })
+  const signature = sign(null, Buffer.from(payload), privateKey).toString('hex')
+  return { envelope: { payload, signature }, pubHex, privateKey }
 }
 
 test('rejects unsigned, stale, malformed and altered requests and avoids redundant writes', async () => {
@@ -73,4 +103,88 @@ test('omits the team version on a changed signature, altered version, or install
     () => new Response('not JSON'),
     () => { throw Error('offline') },
   ]) assert.equal(await teamVersion({ fetch }), null)
+})
+
+test('verifies signed Community release envelopes and picks the newer verified version', async () => {
+  const { envelope: v1, pubHex, privateKey } = makeSignedCommunity({ version: '0.1.0', notarized: false })
+  const payload2 = JSON.stringify({
+    edition: 'community-macos-arm64',
+    version: '0.2.0',
+    engineVersion: '0.2.0',
+    minimumMacOS: '13.0',
+    bytes: 91464920,
+    sha256: 'd4'.repeat(32),
+    cdhash: 'e5'.repeat(20),
+    dmgBytes: 89123456,
+    dmgSha256: 'f6'.repeat(32),
+    notarized: true,
+  })
+  const v2 = { payload: payload2, signature: sign(null, Buffer.from(payload2), privateKey).toString('hex') }
+
+  const verified = await verifyCommunityRelease(v1, pubHex)
+  assert.equal(verified.version, '0.1.0')
+  assert.equal(verified.notarized, false)
+  assert.equal(verified.dmgUrl, 'https://github.com/hstephan23/Cielon/releases/download/community-v0.1.0/cielon-community-0.1.0-macos-arm64.dmg')
+  assert.equal(await verifyCommunityRelease(v1), null) // Wrong public key
+  assert.equal(await verifyCommunityRelease({ ...v1, signature: '0'.repeat(128) }, pubHex), null)
+  assert.equal(await verifyCommunityRelease({ ...v1, payload: v1.payload.replace('0.1.0', '9.9.9') }, pubHex), null)
+  assert.equal(compareVersions('0.2.0', '0.1.0') > 0, true)
+
+  const resolved = await resolveCommunityRelease(v2, v1, pubHex)
+  assert.equal(resolved.version, '0.2.0')
+  const neverDowngrades = await resolveCommunityRelease(v1, v2, pubHex)
+  assert.equal(neverDowngrades.version, '0.2.0')
+})
+
+test('renders Community installer and pins its exact SHA-256 on the install page', async () => {
+  const { envelope, pubHex } = makeSignedCommunity({ version: '0.1.0', notarized: false })
+  const release = await verifyCommunityRelease(envelope, pubHex)
+  const script = renderCommunityInstaller(release)
+  assert.match(script, /BUNDLE_ID = 'dev\.cielon\.community'/)
+  assert.match(script, /VERSION = '0\.1\.0'/)
+  assert.match(script, new RegExp(`SHA = '${release.dmgSha256}'`))
+  assert.match(script, new RegExp(`CDHASH = '${release.cdhash}'`))
+  assert.match(script, /NOTARIZED = false/)
+  const expectedSha = createHash('sha256').update(script).digest('hex')
+
+  const response = await renderCommunityPage(release, script)
+  assert.equal(response.status, 200)
+  assert.equal(response.headers.get('cache-control'), 'no-store')
+  assert.match(response.headers.get('content-security-policy'), /script-src 'nonce-/)
+  const html = await response.text()
+  assert.match(html, new RegExp(expectedSha))
+  assert.match(html, /https:\/\/cielon\.dev\/community\/install\.rb/)
+  assert.match(html, /Ad hoc signed build/)
+  assert.match(html, new RegExp(release.dmgUrl.replaceAll('.', '\\.')))
+})
+
+test('routes /community, /community/, /community/install.rb and rejects unauthorized /api/community-release writes', async () => {
+  const kv = new Map()
+  const env = {
+    CIELON_CHANGELOG_KEY: secret,
+    CHANGELOG: {
+      get: async (key, type) => {
+        const val = kv.get(key) ?? null
+        return type === 'json' && val ? JSON.parse(val) : val
+      },
+      put: async (key, value) => kv.set(key, value),
+    },
+  }
+
+  const slash = await worker.fetch(new Request(origin + '/community/'), env)
+  assert.equal(slash.status, 301)
+  assert.equal(slash.headers.get('location'), origin + '/community')
+
+  const pageRes = await worker.fetch(new Request(origin + '/community'), env)
+  assert.equal(pageRes.status, 200)
+  assert.match(await pageRes.text(), /Cielon Community/)
+
+  const badMethod = await worker.fetch(new Request(origin + communityEndpoint, { method: 'GET' }), env)
+  assert.equal(badMethod.status, 405)
+
+  const { envelope: fakeEnv } = makeSignedCommunity({ version: '9.9.9' })
+  assert.equal((await worker.fetch(request(fakeEnv, { path: communityEndpoint, key: 'wrong' }), env)).status, 403)
+  // Valid HMAC but wrong Ed25519 signing key must be rejected with 422.
+  assert.equal((await worker.fetch(request(fakeEnv, { path: communityEndpoint }), env)).status, 422)
+  assert.equal(kv.has(communityKeyName), false)
 })

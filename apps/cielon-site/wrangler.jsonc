@@ -9,7 +9,7 @@
   "assets": {
     "directory": ".",
     "binding": "ASSETS",
-    "run_worker_first": ["/", "/api/changelog"],
+    "run_worker_first": ["/", "/community", "/community/", "/community/install.rb", "/api/changelog", "/api/community-release"],
     "not_found_handling": "404-page"
   },
   "services": [

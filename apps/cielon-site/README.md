@@ -33,15 +33,25 @@ The generated files `motion.js` and `marks.css` are included. To rebuild after c
 
 The portable files `cielon-preview.html` and `cielon-404.html` can be opened directly from disk. Keep them together for the return link. The builder includes the Three.js and font licenses in the standalone HTML.
 
-## Mac team releases
+## Mac Community and Team releases
 
-The homepage reads the public update manifest from the `cielon-install` Worker
-through the `TEAM_INSTALLER` service binding. It verifies the Ed25519 signature
-and checks that the app and engine versions match. Publishing a signed team
-release updates the version in **Get Cielon** without another site deployment.
-The version is omitted in static previews or when the manifest is unavailable
-or invalid. The installer link and changelog still work. Community releases
-follow the separate [Community release steps](../../community/README.md#maintainer-release-process).
+The homepage reads the signed Team manifest from the `cielon-install` Worker
+through the `TEAM_INSTALLER` service binding, and the signed Community manifest
+from Workers KV (`community-release:v1`, with a verified bundled fallback in
+`community/bundled-release.mjs`). Both verify Ed25519 signatures and matching
+app/engine versions.
+
+- `/community` serves the verified Community install page with a SHA-256 pinned
+  Terminal command (avoiding macOS browser quarantine for ad hoc builds) plus a
+  direct GitHub Release DMG link.
+- `/community/install.rb` serves the matching Ruby installer generated from the
+  verified Ed25519 manifest.
+- `PUT /api/community-release` accepts HMAC-authenticated (`CIELON_CHANGELOG_KEY`),
+  Ed25519-signed Community manifests with monotonic version checks so publishing
+  a new Community release updates `cielon.dev` without another site deployment.
+
+See [Community release steps](../../community/README.md#maintainer-release-process)
+for releasing Community builds.
 
 ## Automatic changelog
 
