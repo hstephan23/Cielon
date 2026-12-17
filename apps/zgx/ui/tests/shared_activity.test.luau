@@ -54,13 +54,14 @@ test("shared activity: a viewer sees an open remote reply through a teammate mes
 	app:frames(20)
 	local function reply(streaming: boolean)
 		app:set_state("chat.messages", {
-			{ id = "a", role = "assistant", streaming = streaming, text = "In progress" },
+			{ id = "a", role = "assistant", streaming = streaming, started = os.time() - 120, text = "In progress" },
 			{ id = "h", role = "user", human_only = true, text = "@teammate hi" },
 		})
 		app:frames(10)
 	end
 	reply(true)
 	expect(app:tree(row)).to_contain("Working")
+	expect(app:has('#transcript >> ~"Interrupted"')).to_be(false)
 	expect(app:tree("#shared-row-sh_org_cloud_driver")).never.to_contain("Working")
 	reply(false)
 	expect(app:tree(row)).never.to_contain("Working")

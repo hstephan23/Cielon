@@ -1375,6 +1375,20 @@ pub(crate) fn share_for(chat_id: &str) -> Option<ShareSummary> {
     MULTIPLAYER.with(|m| m.shares.borrow().get(chat_id).cloned())
 }
 
+#[cfg(test)]
+pub(crate) fn set_share_for_test(share: ShareSummary) {
+    MULTIPLAYER.with(|m| {
+        m.shares.borrow_mut().insert(share.chat_id.clone(), share);
+    });
+}
+
+#[cfg(test)]
+pub(crate) fn remove_share_for_test(chat_id: &str) {
+    MULTIPLAYER.with(|m| {
+        m.shares.borrow_mut().remove(chat_id);
+    });
+}
+
 pub(crate) fn on_chat_open(chat_id: Option<&str>) {
     MULTIPLAYER.with(|m| m.set_active_chat(chat_id));
 }

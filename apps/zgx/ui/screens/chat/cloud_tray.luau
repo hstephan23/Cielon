@@ -1,6 +1,7 @@
 -- A chat's Cloud machine, on its composer's deck: tracked reads and the actions, nothing drawn.
 
 local cloud = require("@account/cloud")
+local org_cloud = require("@account/org_cloud")
 local logic = require("@app/screens/chat/cloud_machine")
 local route = require("@app/screens/shell/route")
 local Held = require("@app/screens/chat/held")
@@ -23,7 +24,10 @@ export type Bind = {
 function M.bind(c: Bind): any
 	local b: any = {}
 	cloud.follow(function(): boolean
-		return c.chat() ~= nil and cloud.on_device(c.device())
+		return c.chat() ~= nil and cloud.on_device(c.device()) and not cloud.is_org_device(c.device())
+	end)
+	org_cloud.follow(function(): boolean
+		return c.chat() ~= nil and cloud.is_org_device(c.device())
 	end)
 	ui.effect(function()
 		if not cloud.on_device(c.device()) then

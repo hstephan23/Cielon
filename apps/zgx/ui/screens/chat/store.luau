@@ -3,6 +3,7 @@
 local Transcript = require("@ds/transcript")
 local api_usage = require("@ds/api_usage")
 local ds = require("@ds")
+local multiplayer = require("@account/multiplayer")
 local shared = require("@app/screens/chat/shared")
 local prefs = require("@app/screens/settings/prefs")
 local route = require("@app/screens/shell/route")
@@ -41,6 +42,11 @@ export type Session = {
 	owner_user_id: string?,
 	host_kind: string?,
 	running: boolean?,
+	sessions_ready: boolean?,
+	stream_heard: number?,
+	last_completed_turn: string?,
+	turn_waiting: boolean?,
+	resuming: boolean?,
 	context: number?,
 	context_tokens: number?,
 	context_window: number?,
@@ -252,7 +258,8 @@ function M.escape_chat(id: string, running: boolean): boolean
 	if shared.let_go() then
 		return true
 	end
-	if not prefs.escape_stops:peek() or not running then
+	local share = multiplayer.peek_share_for(id)
+	if not prefs.escape_stops:peek() or not running or (share and (share.role == "viewer" or share.frozen)) then
 		return false
 	end
 	M.interrupt(id)
@@ -268,7 +275,11 @@ function M.escape(): boolean
 	end
 	local now = route.current:peek()
 	local s = M.session:peek()
-	if now.name ~= "session" or not s or s.id ~= now.session or not s.running then
+	if now.name ~= "session" or not s or s.id ~= now.session or not s.running or s.role == "viewer" or s.frozen then
+		return false
+	end
+	local share = multiplayer.peek_share_for(s.id)
+	if share and (share.role == "viewer" or share.frozen) then
 		return false
 	end
 	M.interrupt(s.id)

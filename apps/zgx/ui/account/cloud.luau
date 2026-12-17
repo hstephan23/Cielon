@@ -76,7 +76,9 @@ local function patch(fields: { [string]: any })
 end
 
 M.sessions = ui.state("account_cloud_sessions", {} :: { Session })
+M.sessions_fetched_at = ui.state("account_cloud_sessions_fetched_at", 0)
 local org_sessions = ui.state("account_org_cloud_sessions", {} :: { Session })
+local org_sessions_fetched_at = ui.state("account_org_cloud_sessions_fetched_at", 0)
 M.wakes = ui.state("account_cloud_wakes", {} :: { [string]: { busy: boolean?, failure: string? } })
 do
 	local was = M.wakes:peek()
@@ -250,6 +252,10 @@ function M.session_for(chat: string?, device: string?): Session?
 	return find_in_sessions(M.sessions:get(), chat, device) or find_in_sessions(org_sessions:get(), chat, device)
 end
 
+function M.sessions_fetched_at_for(device: string?): number
+	return if M.is_org_device(device) then org_sessions_fetched_at:get() else M.sessions_fetched_at:get()
+end
+
 local function scope_for_chat(chat: string): string?
 	local s = find_in_sessions(org_sessions:peek(), chat, nil)
 	if s then
@@ -312,6 +318,7 @@ function M.load_sessions(force: boolean?)
 		reading = false
 		local next_list = list or {}
 		note_holding(next_list)
+		M.sessions_fetched_at:set(os.time())
 		if not same(M.sessions:peek(), next_list) then
 			M.sessions:set(next_list)
 		end
@@ -324,6 +331,8 @@ local function take_session(s: Session)
 	note_holding({ s })
 	local is_org = M.is_org_device(s.device) or (s :: any).scope == "org" or find_in_sessions(org_sessions:peek(), s.chat, nil) ~= nil
 	local target_state = if is_org then org_sessions else M.sessions
+	local fetched_state = if is_org then org_sessions_fetched_at else M.sessions_fetched_at
+	fetched_state:set(os.time())
 	local list = table.clone(target_state:peek())
 	for i, was in list do
 		if was.chat == s.chat then
@@ -535,6 +544,7 @@ function M.forget()
 	repos_seq += 1
 	M.now:set { phase = "unknown", repos_loading = false }
 	M.sessions:set({})
+	M.sessions_fetched_at:set(0)
 	M.wakes:set({})
 end
 
