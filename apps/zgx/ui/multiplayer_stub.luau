@@ -1431,13 +1431,49 @@ mp.create_proposal = function(chat_id: string, params: { [string]: any }): any
 		local rh = proposals_room_head_map:peek()[chat_id] or 0
 		local all = table.clone(proposals_map:peek())
 		local list = table.clone(all[chat_id] or {})
+		local function same_proposal_payload(existing: multiplayer.SessionProposal): boolean
+			local exp_evidence = if type(params.test_evidence) == "string" and params.test_evidence ~= "" then params.test_evidence else nil
+			local exp_base_msg = if type(params.base_message_id) == "string" and params.base_message_id ~= "" then params.base_message_id else nil
+			local exp_base_seq = if type(params.base_head_seq) == "number" then params.base_head_seq else nil
+			local exp_base_br = if type(params.base_branch) == "string" and params.base_branch ~= "" then params.base_branch else nil
+			if existing.title ~= title
+				or existing.rationale ~= rationale
+				or existing.test_evidence ~= exp_evidence
+				or existing.base_message_id ~= exp_base_msg
+				or existing.base_head_seq ~= exp_base_seq
+				or existing.base_branch ~= exp_base_br
+			then
+				return false
+			end
+			local ex_changes = existing.changes or {}
+			if #ex_changes ~= #sanitized then
+				return false
+			end
+			for i = 1, #sanitized do
+				local a, b = ex_changes[i], sanitized[i]
+				if a.id ~= b.id
+					or a.kind ~= b.kind
+					or a.file_path ~= b.file_path
+					or a.hunk_header ~= b.hunk_header
+					or a.diff_text ~= b.diff_text
+					or a.title ~= b.title
+					or a.content ~= b.content
+				then
+					return false
+				end
+			end
+			return true
+		end
 		local req_id = if type(params.client_request_id) == "string" and params.client_request_id ~= "" then params.client_request_id else nil
 		if req_id then
 			local existing_id = proposals_client_reqs[`{chat_id}:{me}:{req_id}`]
 			if existing_id then
 				for _, p in list do
 					if p.id == existing_id then
-						return { ok = true, proposal = table.clone(p), duplicate = true, changed = false, idempotent = true, current_room_head_seq = rh }
+						if same_proposal_payload(p) then
+							return { ok = true, proposal = table.clone(p), duplicate = true, changed = false, idempotent = true, current_room_head_seq = rh }
+						end
+						return { __err = "proposal_request_conflict" }
 					end
 				end
 			end
@@ -1445,7 +1481,10 @@ mp.create_proposal = function(chat_id: string, params: { [string]: any }): any
 		if type(params.id) == "string" and params.id ~= "" then
 			for _, p in list do
 				if p.id == params.id and p.author_user_id == me then
-					return { ok = true, proposal = table.clone(p), duplicate = true, changed = false, idempotent = true, current_room_head_seq = rh }
+					if same_proposal_payload(p) then
+						return { ok = true, proposal = table.clone(p), duplicate = true, changed = false, idempotent = true, current_room_head_seq = rh }
+					end
+					return { __err = "proposal_request_conflict" }
 				end
 			end
 		end
@@ -1576,6 +1615,9 @@ mp.update_proposal = function(chat_id: string, proposal_id: string, params: { [s
 			return maybe_hold(function() return nil end, "stale_proposal_apply")
 		end
 		local res_id = params.applied_result_message_id
+		if type(res_id) == "string" and res_id ~= "" and cur0.applied_result_message_id ~= nil and cur0.applied_result_message_id ~= res_id then
+			return maybe_hold(function() return nil end, "stale_proposal_apply")
+		end
 		if type(res_id) == "string" and res_id ~= "" and cur0.applied_result_message_id == nil then
 			return maybe_hold(function()
 				local all = table.clone(proposals_map:peek())
@@ -1603,6 +1645,9 @@ mp.update_proposal = function(chat_id: string, proposal_id: string, params: { [s
 	if type(params.expected_rev_seq) == "number" and params.expected_rev_seq ~= cur_rev then
 		sync()
 		return maybe_hold(function() return nil end, "stale_proposal")
+	end
+	if cur0.status == "declined" and (action == "accept" or action == "link_apply") then
+		return maybe_hold(function() return nil end, "proposal_declined")
 	end
 	if (action == "accept" or action == "link_apply") and params.acknowledge_stale ~= true then
 		local my_files: { [string]: boolean } = {}

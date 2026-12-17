@@ -64,6 +64,10 @@ export type Destination = {
 export type ReviewLink = {
 	label: string,
 	on_clear: () -> (),
+	warning: string?,
+	action_label: string?,
+	on_action: (() -> ())?,
+	clear_label: string?,
 }
 export type Answer = { values: { string }, text: string }
 export type Fixed = {
@@ -1004,7 +1008,9 @@ return ui.component(function(props: Props): Node
 			return
 		end
 		if props.on_send then
-			props.on_send(text)
+			if (props.on_send(text) :: any) == false then
+				return
+			end
 		end
 		value:set("")
 	end
@@ -2450,6 +2456,68 @@ return ui.component(function(props: Props): Node
 						end,
 					},
 				},
+				ui.show(function(): boolean
+					local r = get_review()
+					return r ~= nil and type(r.warning) == "string" and r.warning ~= ""
+				end, ui.row {
+					id = "composer-review-link-warning",
+					w_full = true,
+					shrink = 0,
+					px = "$space.3",
+					pb = "$zeron.space.tight",
+					gap = "$space.2",
+					items = "center",
+					Icon { name = "danger-triangle", size = 12, color = "$zeron.destructive.ink" },
+					ui.text {
+						id = "composer-review-link-warning-text",
+						function(): string
+							local r = get_review()
+							return if r and r.warning then r.warning else ""
+						end,
+						literal = true,
+						grow = 1,
+						min_w = 0,
+						wrap = true,
+						text_size = "$font.size.xs",
+						color = "$zeron.destructive.ink",
+					},
+					ui.show(function(): boolean
+						local r = get_review()
+						return r ~= nil and r.on_action ~= nil and type(r.action_label) == "string" and r.action_label ~= ""
+					end, Button {
+						id = "composer-review-link-action",
+						size = "xs",
+						tone = "secondary",
+						on_click = function()
+							local r = get_review()
+							if r and r.on_action then
+								r.on_action()
+							end
+						end,
+						function(): string
+							local r = get_review()
+							return if r and r.action_label then r.action_label else ""
+						end,
+					}),
+					ui.show(function(): boolean
+						local r = get_review()
+						return r ~= nil and type(r.clear_label) == "string" and r.clear_label ~= ""
+					end, Button {
+						id = "composer-review-link-unlink",
+						size = "xs",
+						tone = "ghost",
+						on_click = function()
+							local r = get_review()
+							if r then
+								r.on_clear()
+							end
+						end,
+						function(): string
+							local r = get_review()
+							return if r and r.clear_label then r.clear_label else ""
+						end,
+					}),
+				}),
 				ui.div { h = 1, w_full = true, shrink = 0, bg = "$border.subtle", aria_hidden = true },
 			})
 		end)()

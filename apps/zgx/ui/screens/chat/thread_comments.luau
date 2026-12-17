@@ -35,7 +35,12 @@ export type StagedReview = {
 	proposal_title: string?,
 	acknowledge_stale: boolean?,
 	expected_rev_seq: number?,
+	reviewed_room_head_seq: number?,
+	reviewed_intervening_messages: number?,
+	reviewed_conflict_files: { string }?,
+	reviewed_conflict_proposal_ids: { string }?,
 	org_id: string?,
+	user_id: string?,
 }
 
 export type PendingReviewResult = {
@@ -52,6 +57,15 @@ export type PendingReviewResult = {
 	result_linking: boolean?,
 	result_failed: boolean?,
 	org_id: string?,
+	user_id: string?,
+}
+
+export type StagedProposalCheck = {
+	ok: boolean,
+	reason: string?,
+	message: string?,
+	can_rereview: boolean?,
+	acknowledge_stale: boolean?,
 }
 
 export type FocusRequest = {
@@ -82,6 +96,7 @@ M.reply_target = ui.state("multiplayer_comment_reply_target", nil :: ReplyTarget
 M.focus_input = ui.state("multiplayer_comment_focus_input", nil :: FocusRequest?)
 M.staged_review = ui.state("multiplayer_comment_staged_review", {} :: { [string]: StagedReview })
 M.pending_review_results = ui.state("multiplayer_comment_pending_review_results", {} :: { [string]: { PendingReviewResult } })
+M.proposal_link_errors = ui.state("multiplayer_proposal_link_errors", {} :: { [string]: string })
 M.jump_request = route.link_target
 M.highlight = ui.state("multiplayer_comment_highlight", { seq = 0 } :: {
 	seq: number,
@@ -117,21 +132,40 @@ local function auth_org_peek(): string?
 	return if type(a) == "table" then a.organization_id else nil
 end
 
+local function auth_user_get(): string?
+	local a = auth.account:get() :: any
+	local u = if type(a) == "table" then a.user else nil
+	return if type(u) == "table" and type(u.id) == "string" and u.id ~= "" then u.id else nil
+end
+
+local function auth_user_peek(): string?
+	local a = auth.account:peek() :: any
+	local u = if type(a) == "table" then a.user else nil
+	return if type(u) == "table" and type(u.id) == "string" and u.id ~= "" then u.id else nil
+end
+
 local last_org: string? = nil
+local last_user: string? = nil
 local last_signed_in = false
 ui.effect(function()
 	local signed_in = auth.signed_in:get()
 	local org = auth_org_get()
-	if (last_signed_in and not signed_in) or (last_org ~= nil and org ~= last_org) then
+	local uid = auth_user_get()
+	if (last_signed_in and not signed_in)
+		or (last_org ~= nil and org ~= last_org)
+		or (last_user ~= nil and uid ~= last_user)
+	then
 		M.reply_target:set(nil)
 		M.staged_review:set({})
 		M.pending_review_results:set({})
+		M.proposal_link_errors:set({})
 		route.clear_link_target()
 		highlight_gen += 1
 		M.highlight:set({ seq = 0 })
 	end
 	last_signed_in = signed_in
 	last_org = org
+	last_user = uid
 end)
 
 local last_route_chat: string? = nil
@@ -527,7 +561,10 @@ function M.staged_review_for(chat_id: string?): StagedReview?
 		return nil
 	end
 	local cur_org = auth_org_get()
-	if entry.org_id ~= nil and entry.org_id ~= cur_org then
+	local cur_user = auth_user_get()
+	if (entry.org_id ~= nil and entry.org_id ~= cur_org)
+		or (entry.user_id ~= nil and entry.user_id ~= cur_user)
+	then
 		return nil
 	end
 	return entry
@@ -555,10 +592,13 @@ function M.take_staged_review(chat_id: string?): StagedReview?
 		return nil
 	end
 	local cur_org = auth_org_peek()
+	local cur_user = auth_user_peek()
 	local next_all = table.clone(all)
 	next_all[chat_id] = nil
 	M.staged_review:set(next_all)
-	if entry.org_id ~= nil and entry.org_id ~= cur_org then
+	if (entry.org_id ~= nil and entry.org_id ~= cur_org)
+		or (entry.user_id ~= nil and entry.user_id ~= cur_user)
+	then
 		return nil
 	end
 	return entry
@@ -569,12 +609,247 @@ function M.restore_staged_review(chat_id: string?, entry: StagedReview?)
 		return
 	end
 	local cur_org = auth_org_peek()
-	if entry.org_id ~= nil and entry.org_id ~= cur_org then
+	local cur_user = auth_user_peek()
+	if (entry.org_id ~= nil and entry.org_id ~= cur_org)
+		or (entry.user_id ~= nil and entry.user_id ~= cur_user)
+	then
 		return
 	end
 	local next_all = table.clone(M.staged_review:peek())
 	next_all[chat_id] = entry
 	M.staged_review:set(next_all)
+end
+
+local proposal_helpers: {
+	analyze: ((proposal: multiplayer.SessionProposal, all: { multiplayer.SessionProposal }, room_head: number, messages: any) -> any)?,
+	open_tab: ((chat_id: string, proposal_id: string) -> ())?,
+	error_message: ((err: any) -> string)?,
+} = {}
+
+function M.register_proposal_helpers(helpers: {
+	analyze: ((proposal: multiplayer.SessionProposal, all: { multiplayer.SessionProposal }, room_head: number, messages: any) -> any)?,
+	open_tab: ((chat_id: string, proposal_id: string) -> ())?,
+	error_message: ((err: any) -> string)?,
+})
+	proposal_helpers = helpers
+end
+
+local function set_proposal_link_error(proposal_id: string?, msg: string?)
+	if not proposal_id or proposal_id == "" then
+		return
+	end
+	local next_errs = table.clone(M.proposal_link_errors:peek())
+	next_errs[proposal_id] = msg
+	M.proposal_link_errors:set(next_errs)
+end
+
+function M.clear_proposal_link_error(proposal_id: string?)
+	set_proposal_link_error(proposal_id, nil)
+end
+
+local function sorted_key(list: { string }?): string
+	if not list or #list == 0 then
+		return ""
+	end
+	local copy = table.clone(list)
+	table.sort(copy)
+	return table.concat(copy, ",")
+end
+
+function M.check_staged_proposal_send(
+	chat_id: string?,
+	messages: any,
+	override_staged: StagedReview?,
+	reactive: boolean?
+): StagedProposalCheck
+	if not chat_id or chat_id == "" then
+		return { ok = true }
+	end
+	local staged = override_staged
+		or (if reactive then M.staged_review_for(chat_id) else M.staged_review:peek()[chat_id])
+	if not staged or not staged.proposal_id or staged.proposal_id == "" then
+		return { ok = true }
+	end
+	local cur_org = if reactive then auth_org_get() else auth_org_peek()
+	local cur_user = if reactive then auth_user_get() else auth_user_peek()
+	if (staged.org_id ~= nil and staged.org_id ~= cur_org)
+		or (staged.user_id ~= nil and staged.user_id ~= cur_user)
+	then
+		return {
+			ok = false,
+			reason = "scope_changed",
+			message = locale.s("multiplayer.proposals.staged_blocked_permission"),
+			can_rereview = false,
+		}
+	end
+	local share = if reactive then multiplayer.share_for(chat_id) else multiplayer.peek_share_for(chat_id)
+	if not M.can_review(share) then
+		return {
+			ok = false,
+			reason = "permission_changed",
+			message = locale.s("multiplayer.proposals.staged_blocked_permission"),
+			can_rereview = share ~= nil,
+		}
+	end
+	local pstate = if reactive then multiplayer.proposals_state:get() else multiplayer.proposals_state:peek()
+	if pstate == "disconnected" or pstate == "error" then
+		return {
+			ok = false,
+			reason = "proposals_unavailable",
+			message = locale.s("multiplayer.proposals.staged_blocked_unavailable"),
+			can_rereview = true,
+		}
+	end
+	local all_proposals = if reactive then multiplayer.proposals_for(chat_id) else multiplayer.peek_proposals_for(chat_id)
+	local live: multiplayer.SessionProposal? = nil
+	for _, p in all_proposals do
+		if p.id == staged.proposal_id then
+			live = p
+			break
+		end
+	end
+	if not live then
+		return {
+			ok = false,
+			reason = "not_found",
+			message = locale.s("multiplayer.proposals.staged_blocked_rev"),
+			can_rereview = true,
+		}
+	end
+	if live.status == "declined" then
+		return {
+			ok = false,
+			reason = "declined",
+			message = locale.s("multiplayer.proposals.staged_blocked_declined"),
+			can_rereview = true,
+		}
+	end
+	if live.status == "applied" then
+		return {
+			ok = false,
+			reason = "applied",
+			message = locale.s("multiplayer.proposals.staged_blocked_applied"),
+			can_rereview = true,
+		}
+	end
+	local live_rev = live.rev_seq or live.seq
+	if staged.expected_rev_seq ~= nil and live_rev ~= staged.expected_rev_seq then
+		return {
+			ok = false,
+			reason = "rev_changed",
+			message = locale.s("multiplayer.proposals.staged_blocked_rev"),
+			can_rereview = true,
+		}
+	end
+	local live_head = if reactive
+		then multiplayer.proposals_room_head_seq(chat_id)
+		else multiplayer.peek_proposals_room_head_seq(chat_id)
+	if reactive and messages ~= nil then
+		pcall(function()
+			if type(messages.len) == "function" then
+				local _ = messages:len()
+			end
+		end)
+	end
+	local stale_info: any = if proposal_helpers.analyze
+		then proposal_helpers.analyze(live, all_proposals, live_head, messages)
+		else {
+			stale_base = type(live.base_head_seq) == "number" and live_head > live.base_head_seq,
+			current_room_head_seq = live_head,
+			intervening_messages = 0,
+			conflicting_files = {},
+			conflicting_proposal_ids = {},
+			has_conflict = false,
+			needs_ack = type(live.base_head_seq) == "number" and live_head > live.base_head_seq,
+		}
+	if staged.reviewed_conflict_files ~= nil then
+		if sorted_key(stale_info.conflicting_files) ~= sorted_key(staged.reviewed_conflict_files) then
+			return {
+				ok = false,
+				reason = "conflicts_changed",
+				message = locale.s("multiplayer.proposals.staged_blocked_conflict"),
+				can_rereview = true,
+			}
+		end
+	end
+	if staged.reviewed_conflict_proposal_ids ~= nil then
+		if sorted_key(stale_info.conflicting_proposal_ids) ~= sorted_key(staged.reviewed_conflict_proposal_ids) then
+			return {
+				ok = false,
+				reason = "conflicts_changed",
+				message = locale.s("multiplayer.proposals.staged_blocked_conflict"),
+				can_rereview = true,
+			}
+		end
+	end
+	if staged.reviewed_room_head_seq ~= nil and live_head ~= staged.reviewed_room_head_seq then
+		return {
+			ok = false,
+			reason = "source_moved",
+			message = locale.s("multiplayer.proposals.staged_blocked_moved"),
+			can_rereview = true,
+		}
+	end
+	if staged.reviewed_intervening_messages ~= nil and stale_info.intervening_messages ~= staged.reviewed_intervening_messages then
+		return {
+			ok = false,
+			reason = "source_moved",
+			message = locale.s("multiplayer.proposals.staged_blocked_moved"),
+			can_rereview = true,
+		}
+	end
+	if stale_info.needs_ack and not staged.acknowledge_stale then
+		return {
+			ok = false,
+			reason = if stale_info.has_conflict then "conflicts_changed" else "source_moved",
+			message = if stale_info.has_conflict
+				then locale.s("multiplayer.proposals.staged_blocked_conflict")
+				else locale.s("multiplayer.proposals.staged_blocked_moved"),
+			can_rereview = true,
+		}
+	end
+	return { ok = true, acknowledge_stale = true }
+end
+
+function M.staged_review_link(chat_id: string?, messages: any): ds.ComposerReviewLink?
+	if not chat_id or chat_id == "" then
+		return nil
+	end
+	local staged = M.staged_review_for(chat_id)
+	if not staged then
+		return nil
+	end
+	local label = M.staged_review_label(staged)
+	local on_clear = function()
+		M.clear_staged_review(chat_id)
+	end
+	if staged.proposal_id and staged.proposal_id ~= "" then
+		local pid = staged.proposal_id
+		local check = M.check_staged_proposal_send(chat_id, messages, staged, true)
+		if not check.ok then
+			return {
+				label = label,
+				on_clear = on_clear,
+				warning = check.message,
+				action_label = if check.can_rereview then locale.s("multiplayer.proposals.rereview_btn") else nil,
+				on_action = if check.can_rereview then function()
+					if proposal_helpers.open_tab then
+						proposal_helpers.open_tab(chat_id, pid)
+					else
+						local proposals_mod: any = boundary.load("@app/screens/chat/proposals")
+						if proposals_mod and proposals_mod.open_proposals_tab then
+							proposals_mod.open_proposals_tab(chat_id, pid)
+						end
+					end
+				end else nil,
+				clear_label = locale.s("multiplayer.proposals.unlink_btn"),
+			}
+		end
+	end
+	return {
+		label = label,
+		on_clear = on_clear,
+	}
 end
 
 function M.staged_review_label(staged: StagedReview): string
@@ -593,6 +868,8 @@ local function is_permanent_review_link_error(err: any): boolean
 		or string.find(s, "frozen", 1, true) ~= nil
 		or string.find(s, "stale_review_request", 1, true) ~= nil
 		or string.find(s, "stale_proposal_apply", 1, true) ~= nil
+		or string.find(s, "proposal_declined", 1, true) ~= nil
+		or string.find(s, "proposal_request_conflict", 1, true) ~= nil
 		or string.find(s, "stale_proposal", 1, true) ~= nil
 		or string.find(s, "stale_base", 1, true) ~= nil
 		or string.find(s, "proposal_conflict", 1, true) ~= nil
@@ -641,6 +918,7 @@ local function dispatch_request_link(chat_id: string, entry: PendingReviewResult
 	local prev_req = entry.base_request_message_id
 	local proposal_id = entry.proposal_id
 	local expected_org = entry.org_id
+	local expected_user = entry.user_id
 	patch_pending_entry(chat_id, cid, req_id, function(it)
 		it.request_linking = true
 		it.request_failed = nil
@@ -651,7 +929,9 @@ local function dispatch_request_link(chat_id: string, entry: PendingReviewResult
 			then multiplayer.update_proposal(chat_id, proposal_id, {
 				action = "link_apply",
 				applied_request_message_id = req_id,
-				acknowledge_stale = entry.acknowledge_stale == true,
+				-- Pre-dispatch check already verified head/conflicts/acknowledgment right before send;
+				-- pass acknowledge_stale = true so the send itself advancing roomHead never causes a false 409 stale_base.
+				acknowledge_stale = true,
 				expected_rev_seq = entry.expected_rev_seq,
 			})
 			else multiplayer.link_comment_review(chat_id, cid, {
@@ -659,8 +939,13 @@ local function dispatch_request_link(chat_id: string, entry: PendingReviewResult
 				previous_request_message_id = prev_req,
 			})
 		call:after(function()
-			if expected_org ~= nil and auth_org_peek() ~= expected_org then
+			if (expected_org ~= nil and auth_org_peek() ~= expected_org)
+				or (expected_user ~= nil and auth_user_peek() ~= expected_user)
+			then
 				return
+			end
+			if proposal_id and proposal_id ~= "" then
+				set_proposal_link_error(proposal_id, nil)
 			end
 			patch_pending_entry(chat_id, cid, req_id, function(it)
 				it.request_linked = true
@@ -669,11 +954,19 @@ local function dispatch_request_link(chat_id: string, entry: PendingReviewResult
 				return it
 			end)
 		end, function(err: any)
-			if expected_org ~= nil and auth_org_peek() ~= expected_org then
+			if (expected_org ~= nil and auth_org_peek() ~= expected_org)
+				or (expected_user ~= nil and auth_user_peek() ~= expected_user)
+			then
 				return
 			end
 			patch_pending_entry(chat_id, cid, req_id, function(it)
 				if is_permanent_review_link_error(err) then
+					if proposal_id and proposal_id ~= "" then
+						local msg = if proposal_helpers.error_message
+							then proposal_helpers.error_message(err)
+							else locale.s("multiplayer.proposals.error_generic")
+						set_proposal_link_error(proposal_id, msg)
+					end
 					return nil
 				end
 				it.request_linking = nil
@@ -720,6 +1013,7 @@ function M.on_review_sent(
 		return
 	end
 	local org = auth_org_peek()
+	local uid = auth_user_peek()
 	local is_queued = opts ~= nil and opts.queued == true
 	local proposal_id = if opts and type(opts.proposal_id) == "string" and opts.proposal_id ~= ""
 		then opts.proposal_id
@@ -738,13 +1032,14 @@ function M.on_review_sent(
 		request_message_id = request_message_id,
 		base_request_message_id = base_req or "",
 		proposal_id = proposal_id,
-		acknowledge_stale = opts ~= nil and opts.acknowledge_stale == true,
+		acknowledge_stale = true,
 		expected_rev_seq = if opts then opts.expected_rev_seq else nil,
 		queued = is_queued,
 		request_linked = false,
 		request_linking = nil,
 		result_linking = nil,
 		org_id = org,
+		user_id = uid,
 	}
 	update_pending_review_list(chat_id, function(list)
 		local out: { PendingReviewResult } = {}
@@ -791,6 +1086,7 @@ function M.bind_review_results(which: () -> string?, messages: any)
 			return
 		end
 		local cur_org = auth_org_get()
+		local cur_user = auth_user_get()
 		local cstate = multiplayer.comments_state:get()
 		local pstate = multiplayer.proposals_state:get()
 		local comments_reconnected = cstate == "ready" and prev_cstate ~= nil and prev_cstate ~= "ready"
@@ -803,7 +1099,9 @@ function M.bind_review_results(which: () -> string?, messages: any)
 			local reconnected = if pending.proposal_id and pending.proposal_id ~= ""
 				then proposals_reconnected or comments_reconnected
 				else comments_reconnected
-			if pending.org_id ~= nil and pending.org_id ~= cur_org then
+			if (pending.org_id ~= nil and pending.org_id ~= cur_org)
+				or (pending.user_id ~= nil and pending.user_id ~= cur_user)
+			then
 				patch_pending_entry(id, pending.comment_id, pending.request_message_id, function()
 					return nil
 				end)
@@ -864,6 +1162,7 @@ function M.bind_review_results(which: () -> string?, messages: any)
 						local need_req = not pending.request_linked
 						local proposal_id = pending.proposal_id
 						local expected_org = pending.org_id
+						local expected_user = pending.user_id
 						patch_pending_entry(id, cid, req_id, function(it)
 							it.result_linking = true
 							it.result_failed = nil
@@ -875,7 +1174,7 @@ function M.bind_review_results(which: () -> string?, messages: any)
 									action = "link_apply",
 									applied_request_message_id = req_id,
 									applied_result_message_id = res_id,
-									acknowledge_stale = pending.acknowledge_stale == true,
+									acknowledge_stale = true,
 									expected_rev_seq = if need_req then pending.expected_rev_seq else nil,
 								})
 								else multiplayer.link_comment_review(id, cid, {
@@ -885,18 +1184,31 @@ function M.bind_review_results(which: () -> string?, messages: any)
 									result_message_id = res_id,
 								})
 							call:after(function()
-								if expected_org ~= nil and auth_org_peek() ~= expected_org then
+								if (expected_org ~= nil and auth_org_peek() ~= expected_org)
+									or (expected_user ~= nil and auth_user_peek() ~= expected_user)
+								then
 									return
+								end
+								if proposal_id and proposal_id ~= "" then
+									set_proposal_link_error(proposal_id, nil)
 								end
 								patch_pending_entry(id, cid, req_id, function()
 									return nil
 								end)
 							end, function(err: any)
-								if expected_org ~= nil and auth_org_peek() ~= expected_org then
+								if (expected_org ~= nil and auth_org_peek() ~= expected_org)
+									or (expected_user ~= nil and auth_user_peek() ~= expected_user)
+								then
 									return
 								end
 								patch_pending_entry(id, cid, req_id, function(it)
 									if is_permanent_review_link_error(err) then
+										if proposal_id and proposal_id ~= "" then
+											local msg = if proposal_helpers.error_message
+												then proposal_helpers.error_message(err)
+												else locale.s("multiplayer.proposals.error_generic")
+											set_proposal_link_error(proposal_id, msg)
+										end
 										return nil
 									end
 									it.result_linking = nil
@@ -937,6 +1249,7 @@ function M.review(comment: multiplayer.ChatComment, name: string)
 					then live.reviewed_request_message_id
 					else "",
 				org_id = auth_org_peek(),
+				user_id = auth_user_peek(),
 			}
 			M.staged_review:set(next_staged)
 			if shared.showing() == id then shared.focus:add(1) end
@@ -952,12 +1265,16 @@ function M.stage_proposal_review(
 	opts: {
 		prompt_text: string,
 		acknowledge_stale: boolean?,
+		reviewed_room_head_seq: number?,
+		reviewed_intervening_messages: number?,
+		reviewed_conflict_files: { string }?,
+		reviewed_conflict_proposal_ids: { string }?,
 	}
 )
 	if chat_id == "" or not M.can_review(multiplayer.peek_share_for(chat_id)) then
 		return
 	end
-	if proposal.status == "applied" then
+	if proposal.status == "applied" or proposal.status == "declined" then
 		return
 	end
 	local draft = shared.peek_text_of(chat_id)
@@ -971,7 +1288,12 @@ function M.stage_proposal_review(
 		proposal_title = proposal.title,
 		acknowledge_stale = opts.acknowledge_stale == true,
 		expected_rev_seq = proposal.rev_seq or proposal.seq,
+		reviewed_room_head_seq = opts.reviewed_room_head_seq,
+		reviewed_intervening_messages = opts.reviewed_intervening_messages,
+		reviewed_conflict_files = if opts.reviewed_conflict_files then table.clone(opts.reviewed_conflict_files) else {},
+		reviewed_conflict_proposal_ids = if opts.reviewed_conflict_proposal_ids then table.clone(opts.reviewed_conflict_proposal_ids) else {},
 		org_id = auth_org_peek(),
+		user_id = auth_user_peek(),
 	}
 	M.staged_review:set(next_staged)
 	if shared.showing() == chat_id then

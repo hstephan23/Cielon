@@ -706,3 +706,402 @@ test("multiplayer-fork-propose: Catch me up includes new proposal activity with 
 	expect(app:has("#proposals-panel")).to_be(true)
 	expect(app:has("#proposal-card-prop_catchup_1")).to_be(true)
 end)
+
+test("multiplayer-fork-propose: prose stays opt-in, full diff preview shows tail and branch, UTF-8 oversize blocks, and same-org user switch wipes private modal", function()
+	local app = boot()
+	seed_chat(app, "sh_direct_viewer", {
+		id = "sh_direct_viewer",
+		state = "ready",
+		title = "Direct viewer thread",
+		project = "atlas",
+		device = "mac",
+		branch = "main",
+		cloud = false,
+		shared = true,
+		role = "viewer",
+		frozen = false,
+		owner_user_id = "user_grace",
+		host_kind = "local",
+	}, {
+		{ id = "m_base", role = "assistant", model = "Claude", text = "Baseline", copy = "Baseline", at = "10:00 AM" },
+	})
+	set_proposals(app, "sh_direct_viewer", {}, 10)
+
+	local fork_sess = {
+		id = "fork_priv_optin",
+		state = "ready",
+		title = "Fork: Opt-in prose and tail preview",
+		project = "atlas",
+		device = "mac",
+		branch = "feat/tail",
+		cloud = false,
+		shared = false,
+		role = "owner",
+		forked_from = {
+			source_chat_id = "sh_direct_viewer",
+			at_message_id = "m_base",
+			forked_at_ms = 1760000000000,
+			forked_by_user_id = "user_ada",
+			base_head_seq = 10,
+			base_branch = "release/v2",
+		},
+	}
+
+	-- Case 1: Single assistant reply with NO diff MUST stay unchecked when posting a custom note.
+	local prose_only_msgs = make_private_fork_messages()
+	prose_only_msgs[4].tools = nil
+	seed_chat(app, "fork_priv_optin", fork_sess, prose_only_msgs)
+	open_chat(app, "fork_priv_optin")
+	app:click("#fork-propose-btn")
+	wait(app, 6)
+	expect(app:tree("#propose-preview")).to_contain("release/v2")
+	expect(string.find(app:tree("#propose-preview"), "INTERNAL_FORK_EXPLORATION_NOTE", 1, true)).to_be(nil)
+	app:fill("#propose-rationale-field >> role:textbox", "Share only the concise manual change.")
+	app:scroll("#propose-modal-scroll", 320)
+	wait(app, 3)
+	app:fill("#propose-custom-note-field >> role:textbox", "Manual summary only")
+	wait(app, 3)
+	app:click('role:button "Post proposal"')
+	wait(app, 5)
+	local posted = stub_proposals(app, "sh_direct_viewer")
+	expect(#posted).to_be(1)
+	expect(#posted[1].changes).to_be(1)
+	expect(posted[1].changes[1].content).to_be("Manual summary only")
+	expect(string.find(posted[1].changes[1].content, "INTERNAL_FORK_EXPLORATION_NOTE", 1, true)).to_be(nil)
+	app:key("Escape")
+	wait(app, 6)
+
+	-- Case 2: Long diff preview MUST display the full tail (>600 chars) and UTF-8 oversize note MUST disable Post with explicit validation.
+	local long_msgs = make_private_fork_messages()
+	local lines = long_msgs[4].tools[1].diff.lines
+	for i = 1, 24 do
+		table.insert(lines, { kind = "+", new = 11 + i, text = "let backoff_step_line = " .. tostring(i) .. ";" })
+	end
+	table.insert(lines, { kind = "+", new = 36, text = "EXACT_TAIL_SENTINEL_999" })
+	seed_chat(app, "fork_priv_optin", fork_sess, long_msgs)
+	app:click("#fork-propose-btn")
+	wait(app, 6)
+	local preview_diff_text = app:text("#propose-preview-change-diff_1 >> role:text[2]")
+	expect(preview_diff_text).to_contain("EXACT_TAIL_SENTINEL_999")
+	app:fill("#propose-rationale-field >> role:textbox", "Verify oversize validation")
+	app:scroll("#propose-modal-scroll", 420)
+	wait(app, 4)
+	-- 4005 multi-byte UTF-8 characters (> 4000 char limit)
+	local huge_utf8 = string.rep("中", 4005)
+	app:fill("#propose-custom-note-field >> role:textbox", huge_utf8)
+	wait(app, 4)
+	expect(app:has("#propose-validation-error")).to_be(true)
+	app:click('role:button "Post proposal"')
+	wait(app, 5)
+	-- Still only the 1 proposal from Case 1 (oversize post blocked).
+	expect(#stub_proposals(app, "sh_direct_viewer")).to_be(1)
+
+	-- Case 3: Switching to another user in the SAME org immediately closes & wipes the private modal!
+	set_user(app, "user_alan", "Alan Turing", "alan@acme.dev")
+	expect(app:has("#propose-modal-body")).to_be(false)
+	expect(tostring(app:state("chat_propose_rationale") or "")).to_be("")
+	expect(tostring(app:state("chat_propose_custom_note") or "")).to_be("")
+end)
+
+test("multiplayer-fork-propose: extracts tools from blocks without mirror, deduplicates mirrored tools, and refuses preselecting unproven fork windows", function()
+	local app = boot()
+	seed_chat(app, "sh_direct_viewer", {
+		id = "sh_direct_viewer",
+		state = "ready",
+		title = "Direct viewer thread",
+		project = "atlas",
+		device = "mac",
+		branch = "main",
+		cloud = false,
+		shared = true,
+		role = "viewer",
+		frozen = false,
+		owner_user_id = "user_grace",
+		host_kind = "local",
+	}, {
+		{ id = "m_base", role = "assistant", model = "Claude", text = "Baseline", copy = "Baseline", at = "10:00 AM" },
+	})
+	set_proposals(app, "sh_direct_viewer", {}, 10)
+
+	local fork_sess = {
+		id = "fork_priv_blocks",
+		state = "ready",
+		title = "Fork: Blocks and boundary",
+		project = "atlas",
+		device = "mac",
+		branch = "feat/blocks",
+		cloud = false,
+		shared = false,
+		role = "owner",
+		forked_from = {
+			source_chat_id = "sh_direct_viewer",
+			at_message_id = "m_base",
+			forked_at_ms = 1760000000000,
+			forked_by_user_id = "user_ada",
+			base_head_seq = 10,
+			base_branch = "main",
+		},
+	}
+
+	-- Part A: blocks[kind="tools"].tools without top-level m.tools -> safe diff selectable, unsafe path still excluded.
+	local block_only = make_private_fork_messages()
+	block_only[4].blocks = { { kind = "tools", id = "act", tools = block_only[4].tools } }
+	block_only[4].tools = nil
+	seed_chat(app, "fork_priv_blocks", fork_sess, block_only)
+	open_chat(app, "fork_priv_blocks")
+	app:click("#fork-propose-btn")
+	wait(app, 6)
+	expect(app:tree("#propose-candidates-section")).to_contain("src/retry.rs")
+	expect(string.find(app:tree("#propose-candidates-section"), "/Users/ada/.ssh/id_rsa", 1, true)).to_be(nil)
+	expect(app:has("#propose-skipped-unsafe-notice")).to_be(true)
+	app:key("Escape")
+	wait(app, 6)
+
+	-- Part B: BOTH blocks[kind="tools"].tools AND top-level m.tools present -> deduplicated to 1 diff candidate!
+	local mirrored = make_private_fork_messages()
+	mirrored[4].blocks = { { kind = "tools", id = "act", tools = mirrored[4].tools } }
+	seed_chat(app, "fork_priv_blocks", fork_sess, mirrored)
+	app:click("#fork-propose-btn")
+	wait(app, 6)
+	expect(app:has("#propose-candidate-row-diff_1")).to_be(true)
+	expect(app:has("#propose-candidate-row-diff_2")).to_be(false)
+	expect(app:state("chat_propose_skipped_unsafe")).to_be(1)
+	app:key("Escape")
+	wait(app, 6)
+
+	-- Part C: Unproven fork boundary (neither seam nor at_message_id in window) -> nothing preselected, manual note works!
+	local unproven = make_private_fork_messages()
+	seed_chat(app, "fork_priv_blocks", fork_sess, { unproven[3], unproven[4] })
+	app:click("#fork-propose-btn")
+	wait(app, 6)
+	expect(app:has("#propose-boundary-unproven-notice")).to_be(true)
+	expect(string.find(app:tree("#propose-preview"), "src/retry.rs", 1, true)).to_be(nil)
+	app:fill("#propose-rationale-field >> role:textbox", "Manual proposal from truncated window")
+	app:scroll("#propose-modal-scroll", 460)
+	wait(app, 4)
+	app:fill("#propose-custom-note-field >> role:textbox", "Explicit manual note for unproven window")
+	wait(app, 3)
+	app:click('role:button "Post proposal"')
+	wait(app, 5)
+	local posted = stub_proposals(app, "sh_direct_viewer")
+	expect(#posted).to_be(1)
+	expect(#posted[1].changes).to_be(1)
+	expect(posted[1].changes[1].content).to_be("Explicit manual note for unproven window")
+end)
+
+test("multiplayer-fork-propose: staged proposal blocks dispatch on decline, concurrent apply, head move, or conflict while preserving draft, human @person sends, and bound ack invalidation", function()
+	local app = boot()
+	set_user(app, "user_grace", "Grace Hopper", "grace@acme.dev")
+	set_share_role(app, "sh_org_cloud_driver", "owner", false)
+	local sess = {
+		id = "sh_org_cloud_driver",
+		state = "ready",
+		title = "Org auth refactor",
+		project = "atlas",
+		device = "cloud-org-1",
+		branch = "feat/multiplayer",
+		cloud = true,
+		shared = true,
+		role = "owner",
+		frozen = false,
+		owner_user_id = "user_grace",
+		host_kind = "org_cloud",
+	}
+	local msgs = {
+		{ id = "m1", role = "assistant", model = "Claude", text = "Baseline", copy = "Baseline", at = "10:00 AM" },
+	}
+	seed_chat(app, "sh_org_cloud_driver", sess, msgs)
+	local base_prop = {
+		seq = 1,
+		rev_seq = 2,
+		id = "prop_guard_1",
+		chat_id = "sh_org_cloud_driver",
+		author_user_id = "user_ada",
+		title = "Harden JWT exp leeway",
+		rationale = "Reject clock skew > 30s",
+		base_message_id = "m1",
+		base_head_seq = 10,
+		base_branch = "feat/multiplayer",
+		changes = {
+			{ id = "c1", kind = "diff", file_path = "src/jwt.rs", diff_text = "+const MAX_SKEW: u64 = 30;" },
+		},
+		status = "accepted",
+		created_at = 1760000100000,
+		updated_at = 1760000200000,
+		decided_at = 1760000200000,
+		decided_by_user_id = "user_grace",
+	}
+	set_proposals(app, "sh_org_cloud_driver", { base_prop }, 10)
+	open_chat(app, "sh_org_cloud_driver")
+	app:click("#share-proposals-btn")
+	wait(app, 6)
+
+	app:fill("#chat-composer >> role:textbox", "Owner draft preserved here.")
+	wait(app, 3)
+	app:click("#proposal-apply-composer-prop_guard_1")
+	wait(app, 6)
+
+	-- 1. Source head moves 10 -> 11 after staging -> agent send MUST be blocked, draft kept, actionable warning + buttons shown!
+	set_proposals(app, "sh_org_cloud_driver", { base_prop }, 11)
+	expect(app:has("#composer-review-link-warning")).to_be(true)
+	expect(app:has("#composer-review-link-action")).to_be(true)
+	expect(app:has("#composer-review-link-unlink")).to_be(true)
+	app:click('#chat-composer >> role:button "Send message"')
+	wait(app, 6)
+	expect(#stub_sent(app)).to_be(0)
+	expect(tostring(app:state("chat.composer.text") or "")).to_contain("Owner draft preserved here.")
+
+	-- 2. Another device declines proposal -> still blocked, draft kept!
+	local declined = table.clone(base_prop)
+	declined.status = "declined"
+	declined.rev_seq = 3
+	set_proposals(app, "sh_org_cloud_driver", { declined }, 10)
+	app:click('#chat-composer >> role:button "Send message"')
+	wait(app, 6)
+	expect(#stub_sent(app)).to_be(0)
+	expect(tostring(app:state("chat.composer.text") or "")).to_contain("Owner draft preserved here.")
+
+	-- 3. Another device applies proposal -> still blocked, draft kept!
+	local applied_other = table.clone(base_prop)
+	applied_other.status = "applied"
+	applied_other.rev_seq = 4
+	applied_other.applied_request_message_id = "m_other_dev_req"
+	set_proposals(app, "sh_org_cloud_driver", { applied_other }, 10)
+	app:click('#chat-composer >> role:button "Send message"')
+	wait(app, 6)
+	expect(#stub_sent(app)).to_be(0)
+	expect(tostring(app:state("chat.composer.text") or "")).to_contain("Owner draft preserved here.")
+
+	-- 4. Inline human @ada message STILL sends cleanly even while staged proposal is blocked!
+	app:fill("#chat-composer >> role:textbox", "@ada hold on, checking your decline first")
+	wait(app, 3)
+	app:click('#chat-composer >> role:button "Send message"')
+	wait(app, 6)
+	expect(#stub_sent(app)).to_be(1)
+	expect(stub_sent(app)[1].human_only).to_be(true)
+	-- Staged proposal link stays visible until explicitly unlinked.
+	expect(app:has("#composer-review-link")).to_be(true)
+
+	-- 5. Unlink clears staged link while preserving owner draft.
+	app:fill("#chat-composer >> role:textbox", "Owner draft after unlink.")
+	wait(app, 3)
+	app:click("#composer-review-link-unlink")
+	wait(app, 5)
+	expect(app:has("#composer-review-link")).to_be(false)
+	expect(tostring(app:state("chat.composer.text") or "")).to_be("Owner draft after unlink.")
+
+	-- 6. Acknowledgment is bound to (rev, head, conflicts): moving head 12 -> 13 invalidates prior ack!
+	local stale_prop = table.clone(base_prop)
+	stale_prop.status = "open"
+	stale_prop.rev_seq = 5
+	set_proposals(app, "sh_org_cloud_driver", { stale_prop }, 12)
+	expect(app:has("#proposal-ack-stale-prop_guard_1")).to_be(true)
+	app:click("#proposal-ack-stale-prop_guard_1")
+	wait(app, 4)
+	expect(app:tree("#proposal-ack-stale-prop_guard_1")).to_contain("acknowledged")
+
+	-- Advance head from 12 -> 13: prior acknowledgment MUST invalidate automatically!
+	set_proposals(app, "sh_org_cloud_driver", { stale_prop }, 13)
+	expect(app:tree("#proposal-ack-stale-prop_guard_1")).to_contain("Acknowledge stale base")
+
+	-- Re-acknowledge at head 13, stage, and send -> even if the send bumps room_head 13 -> 14, link_apply succeeds!
+	app:click("#proposal-ack-stale-prop_guard_1")
+	wait(app, 4)
+	app:click("#proposal-apply-composer-prop_guard_1")
+	wait(app, 5)
+	app:click('#chat-composer >> role:button "Send message"')
+	wait(app, 6)
+	local linked = stub_proposals(app, "sh_org_cloud_driver")[1]
+	expect(linked.status).to_be("applied")
+	expect(type(linked.applied_request_message_id)).to_be("string")
+end)
+
+test("multiplayer-fork-propose: unfocused split pane lane composer also blocks stale staged proposals and preserves draft", function()
+	local app = boot(1400, 860)
+	set_user(app, "user_grace", "Grace Hopper", "grace@acme.dev")
+	set_share_role(app, "sh_org_cloud_driver", "owner", false)
+	local sess_a = {
+		id = "sh_org_cloud_driver",
+		state = "ready",
+		title = "Org auth refactor",
+		project = "atlas",
+		device = "cloud-org-1",
+		branch = "feat/multiplayer",
+		cloud = true,
+		shared = true,
+		role = "owner",
+		frozen = false,
+		owner_user_id = "user_grace",
+		host_kind = "org_cloud",
+	}
+	local sess_b = {
+		id = "sh_direct_viewer",
+		state = "ready",
+		title = "Billing webhook audit",
+		project = "borealis",
+		device = "grace-mbp",
+		branch = "main",
+		cloud = false,
+		shared = true,
+		role = "viewer",
+		frozen = false,
+		owner_user_id = "user_grace",
+		host_kind = "local",
+	}
+	seed_chat(app, "sh_org_cloud_driver", sess_a, {
+		{ id = "sm1", role = "assistant", model = "Claude", text = "Baseline", copy = "Baseline", at = "10:00 AM" },
+	})
+	seed_chat(app, "sh_direct_viewer", sess_b, {
+		{ id = "sv1", role = "assistant", model = "Claude", text = "Other split pane", copy = "Other split pane", at = "10:00 AM" },
+	})
+	local prop = {
+		seq = 1,
+		rev_seq = 2,
+		id = "prop_split_1",
+		chat_id = "sh_org_cloud_driver",
+		author_user_id = "user_ada",
+		title = "Split pane guard check",
+		rationale = "Verify lane_tab pre-send validation",
+		base_message_id = "sm1",
+		base_head_seq = 10,
+		changes = {
+			{ id = "c1", kind = "diff", file_path = "src/auth.rs", diff_text = "+check_scope();" },
+		},
+		status = "accepted",
+		created_at = 1760000100000,
+		updated_at = 1760000200000,
+	}
+	set_proposals(app, "sh_org_cloud_driver", { prop }, 10)
+	open_chat(app, "sh_org_cloud_driver")
+	app:click("#share-proposals-btn")
+	wait(app, 6)
+	app:fill("#chat-composer >> role:textbox", "Split draft preserved.")
+	wait(app, 3)
+	app:click("#proposal-apply-composer-prop_split_1")
+	wait(app, 5)
+
+	-- Open split with sh_direct_viewer focused so sh_org_cloud_driver uses its unfocused lane_tab composer!
+	app:set_state("inset_split_trees", {
+		{
+			kind = "row",
+			children = {
+				{ kind = "leaf", id = "sh_org_cloud_driver" },
+				{ kind = "leaf", id = "sh_direct_viewer" },
+			},
+		},
+	})
+	open_chat(app, "sh_direct_viewer")
+	wait(app, 6)
+
+	-- Decline prop_split_1 from another device -> unfocused lane_tab MUST block Send and keep split draft!
+	local declined = table.clone(prop)
+	declined.status = "declined"
+	declined.rev_seq = 3
+	set_proposals(app, "sh_org_cloud_driver", { declined }, 10)
+
+	expect(app:has("#lane-split-sh_org_cloud_driver >> #composer-review-link-warning")).to_be(true)
+	app:click('#lane-split-sh_org_cloud_driver >> role:button "Send message"')
+	wait(app, 6)
+	expect(#stub_sent(app)).to_be(0)
+	expect(app:text("#lane-split-sh_org_cloud_driver >> role:textbox")).to_contain("Split draft preserved.")
+end)

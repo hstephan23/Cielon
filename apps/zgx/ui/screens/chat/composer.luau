@@ -621,6 +621,17 @@ local function Composer(): Node
 		if not e then
 			return
 		end
+		if e.staged_review and e.staged_review.proposal_id and not (type(e.req) == "table" and (e.req :: any).human_only == true) then
+			local guard = Comments.check_staged_proposal_send(chat, store.messages, e.staged_review, false)
+			if not guard.ok then
+				if shared.peek_text_of(chat) == "" and type(e.text) == "string" and e.text ~= "" then
+					shared.set_draft_of(chat, "text", e.text)
+				end
+				Comments.restore_staged_review(chat, e.staged_review)
+				own_notice:set { tone = "danger", text = guard.message or locale.s("multiplayer.proposals.error_stale_proposal"), dismissable = true }
+				return
+			end
+		end
 		store.send(e.req :: any):after(function(res: any)
 			MentionAccess.sent(chat, e.mention_access)
 			if e.staged_review then
@@ -631,7 +642,7 @@ local function Composer(): Node
 						queued = is_queued,
 						base_request_message_id = e.staged_review.base_request_message_id,
 						proposal_id = e.staged_review.proposal_id,
-						acknowledge_stale = e.staged_review.acknowledge_stale,
+						acknowledge_stale = true,
 						expected_rev_seq = e.staged_review.expected_rev_seq,
 					})
 				end
@@ -837,10 +848,18 @@ local function Composer(): Node
 		end
 		local running_mode = prefs.send_while_running:peek()
 		local kept_quotes = shared.quotes:peek()
+		local preview_draft = if shared.text:peek() ~= "" then shared.text:peek() else text
+		local preview_info = SendDestination.classify_mentions(preview_draft, ComposerAtoms.live(shared.atoms), kept_quotes)
 		if sid and running:peek() and running_mode == "wait" then
-			local preview_info = SendDestination.classify_mentions(shared.text:peek(), ComposerAtoms.live(shared.atoms), kept_quotes)
 			if not preview_info.human_only then
-				return
+				return false
+			end
+		end
+		if sid and not preview_info.human_only then
+			local guard = Comments.check_staged_proposal_send(sid, store.messages, nil, false)
+			if not guard.ok then
+				own_notice:set { tone = "danger", text = guard.message or locale.s("multiplayer.proposals.error_stale_proposal"), dismissable = true }
+				return false
 			end
 		end
 		local intent = access_plan:peek()
@@ -1521,17 +1540,7 @@ local function Composer(): Node
 			notice = notice,
 			destination = destination,
 			review_link = function(): ds.ComposerReviewLink?
-				local id = session_id:get()
-				local staged = Comments.staged_review_for(id)
-				if not staged then
-					return nil
-				end
-				return {
-					label = Comments.staged_review_label(staged),
-					on_clear = function()
-						Comments.clear_staged_review(id)
-					end,
-				}
+				return Comments.staged_review_link(session_id:get(), store.messages)
 			end,
 			on_dismiss_notice = function()
 				own_notice:set(nil)

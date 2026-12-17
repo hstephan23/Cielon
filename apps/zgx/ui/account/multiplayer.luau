@@ -783,6 +783,21 @@ function M.proposals_room_head_seq(chat_id: string?): number
 	return tonumber(feed.current_room_head_seq) or 0
 end
 
+function M.peek_proposals_room_head_seq(chat_id: string?): number
+	if not chat_id or chat_id == "" then
+		return 0
+	end
+	local feed = M.proposals_now:peek()
+	local active_org = auth_org_peek()
+	if active_org and feed and feed.org_id and feed.org_id ~= active_org then
+		return 0
+	end
+	if not feed or feed.chat_id ~= chat_id then
+		return 0
+	end
+	return tonumber(feed.current_room_head_seq) or 0
+end
+
 function M.open_proposals_count(chat_id: string?): number
 	local count = 0
 	for _, p in M.proposals_for(chat_id) do

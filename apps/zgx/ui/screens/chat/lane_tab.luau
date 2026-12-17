@@ -719,16 +719,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		end),
 		destination = destination,
 		review_link = function(): ds.ComposerReviewLink?
-			local staged = Comments.staged_review_for(chat)
-			if not staged then
-				return nil
-			end
-			return {
-				label = Comments.staged_review_label(staged),
-				on_clear = function()
-					Comments.clear_staged_review(chat)
-				end,
-			}
+			return Comments.staged_review_link(chat, view.messages)
 		end,
 		on_dismiss_notice = function()
 			notice:set(nil)
@@ -805,7 +796,14 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			local mention_info = SendDestination.classify_mentions(text, said_atoms, said_quotes)
 			if not is_unsent and running:peek() and running_mode == "wait" then
 				if not mention_info.human_only then
-					return
+					return false
+				end
+			end
+			if not is_unsent and not mention_info.human_only then
+				local guard = Comments.check_staged_proposal_send(chat, view.messages, nil, false)
+				if not guard.ok then
+					notice:set({ tone = "danger", text = guard.message or locale.s("multiplayer.proposals.error_stale_proposal"), dismissable = true })
+					return false
 				end
 			end
 			ui.batch(function()

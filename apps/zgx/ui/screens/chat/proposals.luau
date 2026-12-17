@@ -38,6 +38,7 @@ export type CandidateItem = {
 export type ExtractedCandidates = {
 	items: { CandidateItem },
 	skipped_unsafe_paths: number,
+	boundary_unproven: boolean,
 }
 
 export type ProposalStaleInfo = {
@@ -60,6 +61,7 @@ local base_head_seq_state = ui.state("chat_propose_base_head_seq", nil :: number
 local base_branch_state = ui.state("chat_propose_base_branch", nil :: string?)
 local candidates_state = ui.state("chat_propose_candidates", {} :: { CandidateItem })
 local skipped_unsafe_state = ui.state("chat_propose_skipped_unsafe", 0)
+local boundary_unproven_state = ui.state("chat_propose_boundary_unproven", false)
 local selected_ids_state = ui.state("chat_propose_selected_ids", {} :: { [string]: boolean })
 local title_draft = ui.state("chat_propose_title", "")
 local rationale_draft = ui.state("chat_propose_rationale", "")
@@ -79,11 +81,55 @@ M.highlight = ui.state("multiplayer_proposal_highlight", {
 M.active_panel_tab = ui.state("team_notes_active_subtab", "notes" :: "notes" | "proposals")
 
 local open_org: string? = nil
+local open_user_id: string? = nil
+local open_fork_chat_id: string? = nil
+local open_source_chat_id: string? = nil
 local open_signed_in = false
 local request_seq = 0
 local draft_client_req_id = ""
-local client_req_counter = 0
+local draft_payload_key = ""
 local highlight_seq = 0
+
+local MAX_PROPOSAL_TITLE_CHARS = 200
+local MAX_PROPOSAL_RATIONALE_CHARS = 4000
+local MAX_PROPOSAL_EVIDENCE_CHARS = 8000
+local MAX_PROPOSAL_CHANGES = 20
+local MAX_PROPOSAL_DIFF_CHARS = 16000
+local MAX_PROPOSAL_NOTE_CHARS = 4000
+local MAX_PROPOSAL_BODY_BYTES = 96 * 1024
+
+local function new_client_request_id(): string
+	local function hex(n: number): string
+		local out = {}
+		for _ = 1, n do
+			table.insert(out, string.format("%x", math.random(0, 15)))
+		end
+		return table.concat(out)
+	end
+	return `prop_{hex(8)}-{hex(4)}-4{hex(3)}-{string.format("%x", math.random(8, 11))}{hex(3)}-{hex(12)}`
+end
+
+local function utf8_char_len(s: string): number
+	local n = utf8.len(s)
+	return if n ~= nil then n else #s
+end
+
+local function utf8_truncate(s: string, max_chars: number): string
+	local n = utf8.len(s)
+	if n ~= nil then
+		if n <= max_chars then
+			return s
+		end
+		local cut = utf8.offset(s, max_chars + 1)
+		if cut then
+			return string.sub(s, 1, cut - 1) .. "…"
+		end
+	end
+	if #s <= max_chars then
+		return s
+	end
+	return string.sub(s, 1, max_chars) .. "…"
+end
 
 local function auth_org_peek(): string?
 	local a: any = auth.account:peek()
@@ -96,12 +142,14 @@ local function auth_org_get(): string?
 end
 
 local function my_user_id_get(): string?
-	local me: any = auth.user:get()
+	local a: any = auth.account:get()
+	local me: any = if type(a) == "table" then a.user else nil
 	return if type(me) == "table" and type(me.id) == "string" and me.id ~= "" then me.id else nil
 end
 
 local function my_user_id_peek(): string?
-	local me: any = auth.user:peek()
+	local a: any = auth.account:peek()
+	local me: any = if type(a) == "table" then a.user else nil
 	return if type(me) == "table" and type(me.id) == "string" and me.id ~= "" then me.id else nil
 end
 
@@ -113,10 +161,7 @@ local function trim(s: string?): string
 end
 
 local function truncate(s: string, max_len: number): string
-	if #s <= max_len then
-		return s
-	end
-	return string.sub(s, 1, max_len) .. "…"
+	return utf8_truncate(s, max_len)
 end
 
 function M.is_safe_relative_path(raw: any): boolean
@@ -291,6 +336,8 @@ local function extract_tool_diffs_from_message(m: any): { { file_path: string, h
 	if type(m) ~= "table" then
 		return out
 	end
+	local seen_tool_ids: { [string]: boolean } = {}
+	local seen_content: { [string]: boolean } = {}
 	local function visit_tool(tool: any)
 		if type(tool) ~= "table" then
 			return
@@ -310,6 +357,15 @@ local function extract_tool_diffs_from_message(m: any): { { file_path: string, h
 		if trim(diff_text) == "" then
 			return
 		end
+		local tid = if type(tool.id) == "string" and trim(tool.id) ~= "" then trim(tool.id) else nil
+		local content_key = `{fp}\0{hunk_header or ""}\0{diff_text}`
+		if (tid and seen_tool_ids[tid]) or seen_content[content_key] then
+			return
+		end
+		if tid then
+			seen_tool_ids[tid] = true
+		end
+		seen_content[content_key] = true
 		table.insert(out, {
 			file_path = fp,
 			hunk_header = hunk_header,
@@ -323,9 +379,16 @@ local function extract_tool_diffs_from_message(m: any): { { file_path: string, h
 			if type(b) == "table" then
 				if b.kind == "tool" then
 					visit_tool(b.tool or b)
-				elseif b.kind == "tools" and type(b.items) == "table" then
-					for _, t in b.items do
-						visit_tool(t)
+				elseif b.kind == "tools" then
+					if type(b.tools) == "table" then
+						for _, t in b.tools do
+							visit_tool(t)
+						end
+					end
+					if type(b.items) == "table" then
+						for _, t in b.items do
+							visit_tool(t)
+						end
 					end
 				elseif b.kind == "diff" then
 					visit_tool({ diff = b, target = b.path })
@@ -342,22 +405,28 @@ local function extract_tool_diffs_from_message(m: any): { { file_path: string, h
 end
 
 -- Extract ONLY post-fork candidates; skip unsafe host-absolute paths so private local paths never leak.
+-- When neither the fork seam nor origin.at_message_id is loaded in the current window, mark boundary_unproven
+-- so inherited diffs are never assumed post-fork or preselected.
 function M.extract_candidates(fork_chat_id: string, origin: NormalizedForkOrigin?, messages: any): ExtractedCandidates
 	local list = list_from_messages(messages)
 	local start_idx = 1
+	local boundary_found = false
 	for i, m in list do
 		if is_fork_seam_message(m) then
 			start_idx = i + 1
+			boundary_found = true
 		end
 	end
-	if start_idx == 1 and origin and origin.at_message_id then
+	if not boundary_found and origin and origin.at_message_id then
 		for i, m in list do
 			if type(m) == "table" and m.id == origin.at_message_id then
 				start_idx = i + 1
+				boundary_found = true
 				break
 			end
 		end
 	end
+	local boundary_unproven = not boundary_found and #list > 0
 
 	local items: { CandidateItem } = {}
 	local skipped_unsafe = 0
@@ -390,7 +459,7 @@ function M.extract_candidates(fork_chat_id: string, origin: NormalizedForkOrigin
 				})
 			end
 		end
-		-- Offer post-fork assistant text replies as opt-in notes (never user private scratchpad unless chosen).
+		-- Offer post-fork assistant text replies strictly as opt-in notes (never preselected, never silently truncated).
 		if m.role == "assistant" then
 			local txt = extract_message_plain_text(m)
 			if txt ~= "" then
@@ -400,7 +469,7 @@ function M.extract_candidates(fork_chat_id: string, origin: NormalizedForkOrigin
 					kind = "note",
 					label = truncate(txt, 72),
 					title = locale.s("multiplayer.propose.note_from_reply"),
-					content = truncate(txt, 2000),
+					content = txt,
 					message_id = mid,
 				})
 			end
@@ -410,6 +479,7 @@ function M.extract_candidates(fork_chat_id: string, origin: NormalizedForkOrigin
 	return {
 		items = items,
 		skipped_unsafe_paths = skipped_unsafe,
+		boundary_unproven = boundary_unproven,
 	}
 end
 
@@ -507,6 +577,13 @@ function M.analyze_proposal_state(
 	}
 end
 
+function M.review_snapshot_key(proposal: multiplayer.SessionProposal, stale_info: ProposalStaleInfo): string
+	local rev = proposal.rev_seq or proposal.seq or 0
+	local pids = table.clone(stale_info.conflicting_proposal_ids or {})
+	table.sort(pids)
+	return `{rev}|{stale_info.current_room_head_seq}|{stale_info.intervening_messages}|{table.concat(stale_info.conflicting_files or {}, ",")}|{table.concat(pids, ",")}`
+end
+
 local function proposal_error_message(err: any): string
 	local s = if type(err) == "table" and type(err.message) == "string"
 		then err.message
@@ -520,12 +597,18 @@ local function proposal_error_message(err: any): string
 		return locale.s("multiplayer.proposals.error_stale_base")
 	elseif s == "proposal_conflict" then
 		return locale.s("multiplayer.proposals.error_conflict")
+	elseif s == "proposal_declined" then
+		return locale.s("multiplayer.proposals.error_declined")
+	elseif s == "proposal_request_conflict" then
+		return locale.s("multiplayer.proposals.error_request_conflict")
 	elseif s == "stale_proposal" then
 		return locale.s("multiplayer.proposals.error_stale_proposal")
 	elseif s == "stale_proposal_apply" then
 		return locale.s("multiplayer.proposals.error_stale_apply")
 	elseif s == "already_applied" then
 		return locale.s("multiplayer.proposals.error_already_applied")
+	elseif s == "too_large" then
+		return locale.s("multiplayer.proposals.error_too_large")
 	elseif s == "invalid_proposal" or s == "invalid" then
 		return locale.s("multiplayer.proposals.error_invalid")
 	elseif s == "offline" then
@@ -551,6 +634,107 @@ function M.open_proposals_tab(chat_id: string?, proposal_id: string?)
 	end
 end
 
+local function wipe_private_modal_state()
+	request_seq += 1
+	open_org = nil
+	open_user_id = nil
+	open_fork_chat_id = nil
+	open_source_chat_id = nil
+	open_signed_in = false
+	draft_client_req_id = ""
+	draft_payload_key = ""
+	ui.batch(function()
+		fork_chat_id_state:set("")
+		source_chat_id_state:set("")
+		base_message_id_state:set(nil)
+		base_head_seq_state:set(nil)
+		base_branch_state:set(nil)
+		candidates_state:set({})
+		skipped_unsafe_state:set(0)
+		boundary_unproven_state:set(false)
+		selected_ids_state:set({})
+		title_draft:set("")
+		rationale_draft:set("")
+		evidence_draft:set("")
+		custom_note_draft:set("")
+		busy_state:set(false)
+		error_state:set(nil)
+		posted_state:set(nil)
+		open:set(false)
+		modal_used:set(false)
+	end)
+end
+
+local function compute_payload_fingerprint(
+	src: string,
+	title: string,
+	rationale: string,
+	evidence: string,
+	base_msg: string?,
+	base_seq: number?,
+	base_branch: string?,
+	changes: { multiplayer.ProposalChange }
+): string
+	local parts: { string } = {
+		src,
+		title,
+		rationale,
+		evidence,
+		tostring(base_msg or ""),
+		tostring(base_seq or ""),
+		tostring(base_branch or ""),
+	}
+	for _, ch in changes do
+		table.insert(parts, `{ch.id}\1{ch.kind}\1{ch.file_path or ""}\1{ch.hunk_header or ""}\1{ch.title or ""}\1{ch.diff_text or ch.content or ""}`)
+	end
+	return table.concat(parts, "\0")
+end
+
+local function validate_outgoing_payload(
+	title: string,
+	rationale: string,
+	evidence: string,
+	changes: { multiplayer.ProposalChange }
+): string?
+	if utf8_char_len(title) > MAX_PROPOSAL_TITLE_CHARS then
+		return locale.s("multiplayer.propose.validation_title_too_long", { max = MAX_PROPOSAL_TITLE_CHARS })
+	end
+	if utf8_char_len(rationale) > MAX_PROPOSAL_RATIONALE_CHARS then
+		return locale.s("multiplayer.propose.validation_rationale_too_long", { max = MAX_PROPOSAL_RATIONALE_CHARS })
+	end
+	if utf8_char_len(evidence) > MAX_PROPOSAL_EVIDENCE_CHARS then
+		return locale.s("multiplayer.propose.validation_evidence_too_long", { max = MAX_PROPOSAL_EVIDENCE_CHARS })
+	end
+	if #changes > MAX_PROPOSAL_CHANGES then
+		return locale.s("multiplayer.propose.validation_too_many_changes", { max = MAX_PROPOSAL_CHANGES })
+	end
+	local approx_bytes = #title + #rationale + #evidence + 512
+	for _, ch in changes do
+		if ch.kind == "diff" then
+			local dt = ch.diff_text or ""
+			if utf8_char_len(dt) > MAX_PROPOSAL_DIFF_CHARS then
+				return locale.s("multiplayer.propose.validation_diff_too_long", {
+					file = ch.file_path or ch.id,
+					max = MAX_PROPOSAL_DIFF_CHARS,
+				})
+			end
+			approx_bytes += #(ch.file_path or "") + #(ch.hunk_header or "") + #dt + 128
+		else
+			local ct = ch.content or ""
+			if utf8_char_len(ct) > MAX_PROPOSAL_NOTE_CHARS then
+				return locale.s("multiplayer.propose.validation_note_too_long", { max = MAX_PROPOSAL_NOTE_CHARS })
+			end
+			approx_bytes += #(ch.title or "") + #ct + 96
+		end
+	end
+	if approx_bytes > MAX_PROPOSAL_BODY_BYTES then
+		return locale.s("multiplayer.propose.validation_payload_too_large", {
+			max = math.floor(MAX_PROPOSAL_BODY_BYTES / 1024),
+		})
+	end
+	return nil
+end
+
 function M.open_propose_modal(fork_chat_id: string, session: any?, messages: any?)
 	if fork_chat_id == "" then
 		return
@@ -563,33 +747,33 @@ function M.open_propose_modal(fork_chat_id: string, session: any?, messages: any
 	local msgs = messages or chat_store.messages
 	local extracted = M.extract_candidates(fork_chat_id, origin, msgs)
 
-	-- Default selection: pre-select safe relative diff items only; leave text notes unchecked by default
-	-- so unrelated private fork discussion stays private unless explicitly picked.
+	-- Default selection: pre-select safe relative diff items ONLY when the fork boundary is proven.
+	-- Prose notes are ALWAYS opt-in so unrelated private fork discussion stays private.
 	local default_selected: { [string]: boolean } = {}
-	local has_diff = false
-	for _, item in extracted.items do
-		if item.kind == "diff" then
-			default_selected[item.id] = true
-			has_diff = true
+	if not extracted.boundary_unproven then
+		for _, item in extracted.items do
+			if item.kind == "diff" then
+				default_selected[item.id] = true
+			end
 		end
-	end
-	if not has_diff and #extracted.items == 1 then
-		default_selected[extracted.items[1].id] = true
 	end
 
 	local default_title = ""
 	if sess and type(sess.title) == "string" and trim(sess.title) ~= "" then
 		default_title = string.gsub(trim(sess.title), "^Fork:%s*", "")
 	end
-	if default_title == "" and #extracted.items > 0 and extracted.items[1].file_path then
+	if default_title == "" and not extracted.boundary_unproven and #extracted.items > 0 and extracted.items[1].file_path then
 		default_title = `Update {extracted.items[1].file_path}`
 	end
 
 	local acc: any = auth.account:peek()
 	request_seq += 1
-	client_req_counter += 1
-	draft_client_req_id = `prop_req_{os.time()}_{client_req_counter}`
+	draft_client_req_id = new_client_request_id()
+	draft_payload_key = ""
 	open_org = if type(acc) == "table" then acc.organization_id else nil
+	open_user_id = my_user_id_peek()
+	open_fork_chat_id = fork_chat_id
+	open_source_chat_id = origin.source_chat_id
 	open_signed_in = type(acc) == "table" and acc.state == "signed_in"
 
 	ui.batch(function()
@@ -600,6 +784,7 @@ function M.open_propose_modal(fork_chat_id: string, session: any?, messages: any
 		base_branch_state:set(origin.base_branch)
 		candidates_state:set(extracted.items)
 		skipped_unsafe_state:set(extracted.skipped_unsafe_paths)
+		boundary_unproven_state:set(extracted.boundary_unproven)
 		selected_ids_state:set(default_selected)
 		title_draft:set(default_title)
 		rationale_draft:set("")
@@ -688,21 +873,18 @@ local function build_selected_changes_peek(): { multiplayer.ProposalChange }
 end
 
 function M.Modal(): Node
-	-- Close modal cleanly on org switch or sign-out.
+	-- Scope private fork modal strictly to (org, user, signed_in) and wipe all private contents on identity change.
 	ui.effect(function()
 		local acc = auth.account:get() :: auth.Account
+		local cur_uid = my_user_id_get()
 		if not open:peek() then
 			return
 		end
-		if acc.organization_id ~= open_org or (open_signed_in and acc.state ~= "signed_in") then
-			request_seq += 1
-			open_org = nil
-			open_signed_in = false
-			ui.batch(function()
-				busy_state:set(false)
-				error_state:set(nil)
-				open:set(false)
-			end)
+		if acc.organization_id ~= open_org
+			or cur_uid ~= open_user_id
+			or (open_signed_in and acc.state ~= "signed_in")
+		then
+			wipe_private_modal_state()
 		end
 	end)
 
@@ -710,6 +892,9 @@ function M.Modal(): Node
 		if not open:get() then
 			request_seq += 1
 			open_org = nil
+			open_user_id = nil
+			open_fork_chat_id = nil
+			open_source_chat_id = nil
 			open_signed_in = false
 			if busy_state:peek() then
 				busy_state:set(false)
@@ -749,6 +934,15 @@ function M.Modal(): Node
 
 	local selected_changes = ui.computed(build_selected_changes)
 
+	local validation_error = ui.computed(function(): string?
+		return validate_outgoing_payload(
+			trim(title_draft:get()),
+			trim(rationale_draft:get()),
+			trim(evidence_draft:get()),
+			selected_changes:get()
+		)
+	end)
+
 	local function is_busy(): boolean
 		return busy_state:get()
 	end
@@ -758,6 +952,9 @@ function M.Modal(): Node
 			return false
 		end
 		if access_block_reason:get() ~= nil then
+			return false
+		end
+		if validation_error:get() ~= nil then
 			return false
 		end
 		if trim(title_draft:get()) == "" or trim(rationale_draft:get()) == "" then
@@ -771,6 +968,7 @@ function M.Modal(): Node
 			return
 		end
 		local src = source_chat_id_state:peek()
+		local fork_id = fork_chat_id_state:peek()
 		if src == "" then
 			return
 		end
@@ -786,15 +984,31 @@ function M.Modal(): Node
 		local title = trim(title_draft:peek())
 		local rationale = trim(rationale_draft:peek())
 		local evidence = trim(evidence_draft:peek())
+		local base_msg = base_message_id_state:peek()
+		local base_seq = base_head_seq_state:peek()
+		local base_br = base_branch_state:peek()
 		local changes = build_selected_changes_peek()
 		if title == "" or rationale == "" or #changes == 0 then
 			error_state:set(locale.s("multiplayer.proposals.error_invalid"))
 			return
 		end
+		local val_err = validate_outgoing_payload(title, rationale, evidence, changes)
+		if val_err ~= nil then
+			error_state:set(val_err)
+			return
+		end
+
+		-- Reuse exact client_request_id for identical retries; rotate to a fresh UUID v4 if the author edited the payload.
+		local payload_key = compute_payload_fingerprint(src, title, rationale, evidence, base_msg, base_seq, base_br, changes)
+		if draft_client_req_id == "" or (draft_payload_key ~= "" and draft_payload_key ~= payload_key) then
+			draft_client_req_id = new_client_request_id()
+		end
+		draft_payload_key = payload_key
 
 		local req_id = request_seq + 1
 		request_seq = req_id
 		local req_org = auth_org_peek()
+		local req_user = my_user_id_peek()
 		busy_state:set(true)
 		error_state:set(nil)
 		multiplayer
@@ -803,13 +1017,19 @@ function M.Modal(): Node
 				title = title,
 				rationale = rationale,
 				test_evidence = if evidence ~= "" then evidence else nil,
-				base_message_id = base_message_id_state:peek(),
-				base_head_seq = base_head_seq_state:peek(),
-				base_branch = base_branch_state:peek(),
+				base_message_id = base_msg,
+				base_head_seq = base_seq,
+				base_branch = base_br,
 				changes = changes,
 			})
 			:after(function(res: any)
-				if request_seq ~= req_id or not open:peek() or auth_org_peek() ~= req_org then
+				if request_seq ~= req_id
+					or not open:peek()
+					or auth_org_peek() ~= req_org
+					or my_user_id_peek() ~= req_user
+					or fork_chat_id_state:peek() ~= fork_id
+					or source_chat_id_state:peek() ~= src
+				then
 					return
 				end
 				busy_state:set(false)
@@ -821,11 +1041,26 @@ function M.Modal(): Node
 					title = title,
 				})
 			end, function(err: any)
-				if request_seq ~= req_id or not open:peek() or auth_org_peek() ~= req_org then
+				if request_seq ~= req_id
+					or not open:peek()
+					or auth_org_peek() ~= req_org
+					or my_user_id_peek() ~= req_user
+					or fork_chat_id_state:peek() ~= fork_id
+					or source_chat_id_state:peek() ~= src
+				then
 					return
 				end
 				busy_state:set(false)
-				-- Preserve draft intact so the author never loses work on access change or network error.
+				local code = if type(err) == "table" and type(err.message) == "string"
+					then err.message
+					elseif type(err) == "string" then err
+					else tostring(err or "")
+				if code == "proposal_request_conflict" then
+					-- Rotate request ID on conflict so the author can immediately retry without losing their draft.
+					draft_client_req_id = new_client_request_id()
+					draft_payload_key = ""
+				end
+				-- Preserve draft intact so the author never loses work on access change, conflict, or network error.
 				error_state:set(proposal_error_message(err))
 			end)
 	end
@@ -963,6 +1198,17 @@ function M.Modal(): Node
 						color = "$text.secondary",
 					},
 					ui.show(function(): boolean
+						return boundary_unproven_state:get()
+					end, ui.div {
+						id = "propose-boundary-unproven-notice",
+						w_full = true,
+						ds.Banner {
+							tone = "warning",
+							icon = "danger-triangle",
+							title = locale.t("multiplayer.propose.boundary_unproven"),
+						},
+					}),
+					ui.show(function(): boolean
 						return skipped_unsafe_state:get() > 0
 					end, ui.div {
 						id = "propose-skipped-unsafe-notice",
@@ -1061,10 +1307,18 @@ function M.Modal(): Node
 							function(): string
 								local base_m = base_message_id_state:get()
 								local base_s = base_head_seq_state:get()
+								local base_b = base_branch_state:get()
+								local parts: { string } = {}
 								if base_m and base_s then
-									return locale.s("multiplayer.propose.preview_base_full", { msg = base_m, seq = base_s })
+									table.insert(parts, locale.s("multiplayer.propose.preview_base_full", { msg = base_m, seq = base_s }))
 								elseif base_m then
-									return locale.s("multiplayer.propose.preview_base_msg", { msg = base_m })
+									table.insert(parts, locale.s("multiplayer.propose.preview_base_msg", { msg = base_m }))
+								end
+								if base_b and base_b ~= "" then
+									table.insert(parts, locale.s("multiplayer.propose.preview_base_branch", { branch = base_b }))
+								end
+								if #parts > 0 then
+									return table.concat(parts, " · ")
 								end
 								return locale.s("multiplayer.propose.preview_private_excluded")
 							end,
@@ -1127,11 +1381,16 @@ function M.Modal(): Node
 								weight = "$font.weight.medium",
 								color = "$text.primary",
 							},
-							ui.text {
-								if ch.kind == "diff" then truncate(ch.diff_text or "", 600) else truncate(ch.content or "", 600),
-								text_size = "$font.size.xs",
-								color = "$text.secondary",
-								wrap = true,
+							ui.scroll {
+								id = `propose-preview-change-scroll-{ch.id}`,
+								w_full = true,
+								max_h = 220,
+								ui.text {
+									if ch.kind == "diff" then (ch.diff_text or "") else (ch.content or ""),
+									text_size = "$font.size.xs",
+									color = "$text.secondary",
+									wrap = true,
+								},
 							},
 						}
 					end, {
@@ -1147,6 +1406,19 @@ function M.Modal(): Node
 						color = "$text.tertiary",
 					}),
 				},
+				ui.show(function(): boolean
+					return validation_error:get() ~= nil
+				end, ui.div {
+					id = "propose-validation-error",
+					w_full = true,
+					ds.Callout {
+						tone = "danger",
+						title = locale.t("multiplayer.propose.error_title"),
+						body = function(): any
+							return validation_error:get() or ""
+						end,
+					},
+				}),
 				ui.show(function(): boolean
 					return error_state:get() ~= nil
 				end, ui.div {
@@ -1200,7 +1472,7 @@ end
 -- Proposals tab rendered inside Team Notes panel on shared threads.
 M.Panel = ui.component(function(props: { session: string?, messages: any? }): Node
 	local filter_mode = ui.use_state("all" :: "all" | "open" | "decided")
-	local ack_map = ui.use_state({} :: { [string]: boolean })
+	local ack_map = ui.use_state({} :: { [string]: string })
 	local busy_id = ui.use_state(nil :: string?)
 	local card_errors = ui.use_state({} :: { [string]: string })
 
@@ -1267,8 +1539,10 @@ M.Panel = ui.component(function(props: { session: string?, messages: any? }): No
 			return
 		end
 		local req_org = auth_org_peek()
+		local req_user = my_user_id_peek()
 		busy_id:set(proposal.id)
 		set_card_error(proposal.id, nil)
+		Comments.clear_proposal_link_error(proposal.id)
 		multiplayer
 			.update_proposal(cid, proposal.id, {
 				action = action,
@@ -1276,12 +1550,12 @@ M.Panel = ui.component(function(props: { session: string?, messages: any? }): No
 				acknowledge_stale = ack_stale,
 			})
 			:after(function()
-				if auth_org_peek() ~= req_org then
+				if auth_org_peek() ~= req_org or my_user_id_peek() ~= req_user then
 					return
 				end
 				busy_id:set(nil)
 			end, function(err: any)
-				if auth_org_peek() ~= req_org then
+				if auth_org_peek() ~= req_org or my_user_id_peek() ~= req_user then
 					return
 				end
 				busy_id:set(nil)
@@ -1302,11 +1576,12 @@ M.Panel = ui.component(function(props: { session: string?, messages: any? }): No
 			local msg_len = if ok_mlen and type(mlen) == "number" then mlen else 0
 			local hl = M.highlight:get()
 			local is_hl = hl ~= nil and hl.seq > 0 and hl.chat_id == id and hl.proposal_id == proposal.id
-			local acked = ack_map:get()[proposal.id] == true
+			local ack_sig = ack_map:get()[proposal.id] or ""
 			local err_str = card_errors:get()[proposal.id] or ""
+			local link_err_str = Comments.proposal_link_errors:get()[proposal.id] or ""
 			local is_busy = busy_id:get() == proposal.id
 			local my_uid = my_user_id_get() or ""
-			return `{proposal.id}:{tostring(proposal.rev_seq)}:{proposal.status}:{tostring(proposal.applied_request_message_id)}:{tostring(proposal.applied_result_message_id)}:{tostring(proposal.decided_by_user_id)}:{if share then share.role else ""}:{tostring(share and share.frozen)}:{room_head}:{#all}:{msg_len}:{tostring(is_hl)}:{tostring(acked)}:{tostring(is_busy)}:{my_uid}:{err_str}`
+			return `{proposal.id}:{tostring(proposal.rev_seq)}:{proposal.status}:{tostring(proposal.applied_request_message_id)}:{tostring(proposal.applied_result_message_id)}:{tostring(proposal.decided_by_user_id)}:{if share then share.role else ""}:{tostring(share and share.frozen)}:{room_head}:{#all}:{msg_len}:{tostring(is_hl)}:{ack_sig}:{tostring(is_busy)}:{my_uid}:{err_str}:{link_err_str}`
 		end, function(): Node
 			local id = chat_id:get()
 			local share = multiplayer.share_for(id)
@@ -1326,13 +1601,14 @@ M.Panel = ui.component(function(props: { session: string?, messages: any? }): No
 			local room_head = multiplayer.proposals_room_head_seq(id)
 			local msgs = props.messages or chat_store.messages
 			local stale_info = M.analyze_proposal_state(proposal, all, room_head, msgs)
-			local acked = ack_map:get()[proposal.id] == true
+			local current_ack_sig = M.review_snapshot_key(proposal, stale_info)
+			local acked = ack_map:get()[proposal.id] == current_ack_sig
 			local needs_ack_now = stale_info.needs_ack and proposal.status ~= "applied" and proposal.status ~= "declined"
 			local blocked_by_ack = needs_ack_now and not acked
 
 			local hl = M.highlight:get()
 			local is_highlighted = hl ~= nil and hl.seq > 0 and hl.chat_id == id and hl.proposal_id == proposal.id
-			local err_msg = card_errors:get()[proposal.id]
+			local err_msg = card_errors:get()[proposal.id] or Comments.proposal_link_errors:get()[proposal.id]
 			local is_busy = busy_id:get() == proposal.id
 
 			local status_tone: any = if proposal.status == "applied"
@@ -1507,7 +1783,11 @@ M.Panel = ui.component(function(props: { session: string?, messages: any? }): No
 								tone = if acked then "secondary" else "ghost",
 								on_click = function()
 									local next_ack = table.clone(ack_map:peek())
-									next_ack[proposal.id] = not (next_ack[proposal.id] == true)
+									if next_ack[proposal.id] == current_ack_sig then
+										next_ack[proposal.id] = nil
+									else
+										next_ack[proposal.id] = current_ack_sig
+									end
 									ack_map:set(next_ack)
 								end,
 								if acked
@@ -1598,10 +1878,15 @@ M.Panel = ui.component(function(props: { session: string?, messages: any? }): No
 								tone = "secondary",
 								disabled = is_busy or blocked_by_ack,
 								on_click = function()
+									Comments.clear_proposal_link_error(proposal.id)
 									local prompt_text = build_apply_prompt(proposal, author.name, stale_info)
 									Comments.stage_proposal_review(id, proposal, author.name, {
 										prompt_text = prompt_text,
 										acknowledge_stale = acked,
+										reviewed_room_head_seq = stale_info.current_room_head_seq,
+										reviewed_intervening_messages = stale_info.intervening_messages,
+										reviewed_conflict_files = stale_info.conflicting_files,
+										reviewed_conflict_proposal_ids = stale_info.conflicting_proposal_ids,
 									})
 								end,
 								locale.t("multiplayer.proposals.apply_in_composer"),
@@ -1745,5 +2030,24 @@ M.Panel = ui.component(function(props: { session: string?, messages: any? }): No
 		},
 	}
 end)
+
+local last_identity_key: string? = nil
+ui.effect(function()
+	local acc = auth.account:get() :: auth.Account
+	local cur_org = if type(acc) == "table" then tostring(acc.organization_id or "") else ""
+	local cur_uid = my_user_id_get() or ""
+	local cur_state = if type(acc) == "table" then tostring(acc.state or "") else ""
+	local next_key = `{cur_org}|{cur_uid}|{cur_state}`
+	if last_identity_key ~= nil and next_key ~= last_identity_key then
+		wipe_private_modal_state()
+	end
+	last_identity_key = next_key
+end)
+
+Comments.register_proposal_helpers({
+	analyze = M.analyze_proposal_state,
+	open_tab = M.open_proposals_tab,
+	error_message = proposal_error_message,
+})
 
 return M
