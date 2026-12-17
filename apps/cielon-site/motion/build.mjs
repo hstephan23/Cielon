@@ -47,8 +47,8 @@ const licenses = [
   'LICENSE',
   'motion/three-LICENSE.txt',
   'assets/fonts/jetbrains-mono-LICENSE.txt',
-  'assets/fonts/manrope-LICENSE.txt',
-  'assets/fonts/InstrumentSerif-OFL.txt',
+  'assets/fonts/BricolageGrotesque-OFL.txt',
+  'assets/fonts/Newsreader-OFL.txt',
 ]
 for (const [source, output] of [
   ['index.html', 'cielon-preview.html'],

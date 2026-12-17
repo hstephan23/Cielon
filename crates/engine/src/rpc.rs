@@ -178,6 +178,8 @@ struct QueueMessageParams {
     transfers: Vec<crate::uploads::AttachmentTransfer>,
     #[serde(default)]
     config: Option<ChatConfig>,
+    #[serde(default)]
+    proposal_apply: Option<zeron_proto::QueuedProposalApply>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1766,11 +1768,18 @@ impl EngineRpc {
             sleep: None,
         };
 
+        let source_room_head = source_handle.chat2_room_head_seq();
+        let source_branch = source_chat
+            .as_ref()
+            .and_then(|c| c.branch.clone())
+            .or_else(|| source_share.as_ref().and_then(|s| s.branch.clone()));
         let origin = zeron_proto::ForkOrigin {
             source_chat_id: source_chat_id.to_string(),
             at_message_id: clean_at_message_id.clone(),
             forked_at_ms: now.timestamp_millis(),
             forked_by_user_id: self.org_sync.current_user_id(),
+            base_head_seq: (source_room_head > 0).then_some(source_room_head),
+            base_branch: source_branch,
         };
         let summary = build_fork_handoff_summary(
             &source_title,
@@ -3520,6 +3529,7 @@ fn is_stream_method(method: &str) -> bool {
             | methods::WATCH_CHAT_PRESENCE
             | methods::WATCH_CHAT_COMMENTS
             | methods::WATCH_CHAT_REACTIONS
+            | methods::WATCH_CHAT_PROPOSALS
     )
 }
 
@@ -4207,6 +4217,320 @@ fn chat_reactions_stream(
     .boxed()
 }
 
+fn chat_proposals_stream(
+    handle: std::sync::Arc<crate::ChatDocHandle>,
+    org_sync: crate::org_sync::OrgSync,
+    initial_head: u64,
+    initial_room_head: u64,
+    initial_proposals: Vec<zeron_proto::SessionProposal>,
+    initial_state: zeron_proto::SubscriptionState,
+    initial_error: Option<String>,
+    initial_synced: bool,
+) -> BoxStream<'static, serde_json::Value> {
+    use std::collections::HashMap;
+    use zeron_proto::{ProposalsFeedSnapshot, SessionProposal, SubscriptionState};
+    use zeron_sync::ChatEvent;
+
+    fn sorted_proposals(map: &HashMap<String, SessionProposal>) -> Vec<SessionProposal> {
+        let mut out: Vec<_> = map.values().cloned().collect();
+        out.sort_by(|a, b| a.seq.cmp(&b.seq).then_with(|| a.id.cmp(&b.id)));
+        out
+    }
+
+    fn merge_proposal_into(map: &mut HashMap<String, SessionProposal>, proposal: SessionProposal) {
+        let id = proposal.id.clone();
+        if let Some(merged) = zeron_proto::merge_session_proposal(map.get(&id), proposal) {
+            map.insert(id, merged);
+        }
+    }
+
+    struct State {
+        handle: std::sync::Arc<crate::ChatDocHandle>,
+        local_updates: tokio::sync::broadcast::Receiver<(String, SessionProposal, u64)>,
+        ws_events: Option<tokio::sync::broadcast::Receiver<ChatEvent>>,
+        proposals: HashMap<String, SessionProposal>,
+        head_seq: u64,
+        room_head_seq: u64,
+        reconciled_seq: u64,
+        state: SubscriptionState,
+        error: Option<String>,
+        synced: bool,
+        ws_connected: bool,
+        last_emitted: Option<ProposalsFeedSnapshot>,
+        emitted_init: bool,
+    }
+
+    let mut proposals = HashMap::new();
+    let mut head_seq = initial_head;
+    let mut room_head_seq = initial_room_head.max(handle.chat2_room_head_seq());
+    let mut reconciled_seq = if initial_synced { initial_head } else { 0 };
+    for proposal in initial_proposals {
+        let wm = proposal.watermark();
+        head_seq = head_seq.max(wm);
+        if initial_synced {
+            reconciled_seq = reconciled_seq.max(wm);
+        }
+        merge_proposal_into(&mut proposals, proposal);
+    }
+    let (client_head, client_room_head, client_proposals) = handle.chat2_proposals_snapshot();
+    let client_reconciled = handle.chat2_proposals_reconciled_seq();
+    head_seq = head_seq.max(client_head);
+    room_head_seq = room_head_seq.max(client_room_head);
+    reconciled_seq = reconciled_seq.max(client_reconciled);
+    for proposal in client_proposals {
+        head_seq = head_seq.max(proposal.watermark());
+        merge_proposal_into(&mut proposals, proposal);
+    }
+
+    let ws_events = handle.subscribe_chat2_events();
+    let (conn_state, conn_err) = handle.chat2_connection_state();
+    let ws_connected = ws_events.is_some() && conn_state == SubscriptionState::Ready;
+    let (mut state, mut error, mut synced) = (initial_state, initial_error, initial_synced);
+    if ws_events.is_some() && conn_state == SubscriptionState::Failed {
+        state = SubscriptionState::Failed;
+        error = conn_err;
+        synced = false;
+    }
+    let local_updates = org_sync.subscribe_proposal_updates();
+
+    futures::stream::unfold(
+        State {
+            handle,
+            local_updates,
+            ws_events,
+            proposals,
+            head_seq,
+            room_head_seq,
+            reconciled_seq,
+            state,
+            error,
+            synced,
+            ws_connected,
+            last_emitted: None,
+            emitted_init: false,
+        },
+        |mut st| async move {
+            loop {
+                if !st.emitted_init {
+                    st.emitted_init = true;
+                    st.room_head_seq = st.room_head_seq.max(st.handle.chat2_room_head_seq());
+                    let snapshot = ProposalsFeedSnapshot {
+                        state: st.state,
+                        chat_id: st.handle.chat_id().to_string(),
+                        proposals: sorted_proposals(&st.proposals),
+                        current_room_head_seq: st.room_head_seq,
+                        error: st.error.clone(),
+                    };
+                    st.last_emitted = Some(snapshot.clone());
+                    if st.ws_connected {
+                        st.handle.chat2_request_proposals(if st.synced {
+                            st.reconciled_seq
+                        } else {
+                            0
+                        });
+                    }
+                    let val = serde_json::to_value(&snapshot).ok()?;
+                    return Some((val, st));
+                }
+
+                enum Wake {
+                    Ws(Result<ChatEvent, tokio::sync::broadcast::error::RecvError>),
+                    Attached(tokio::sync::broadcast::Receiver<ChatEvent>),
+                    Local(
+                        Result<
+                            (String, SessionProposal, u64),
+                            tokio::sync::broadcast::error::RecvError,
+                        >,
+                    ),
+                }
+
+                let wake = match st.ws_events.as_mut() {
+                    Some(rx) => tokio::select! {
+                        ev = rx.recv() => Wake::Ws(ev),
+                        ev = st.local_updates.recv() => Wake::Local(ev),
+                    },
+                    None => tokio::select! {
+                        rx = st.handle.wait_chat2_events() => Wake::Attached(rx),
+                        ev = st.local_updates.recv() => Wake::Local(ev),
+                    },
+                };
+
+                match wake {
+                    Wake::Attached(rx) => {
+                        st.ws_events = Some(rx);
+                        if st.synced {
+                            let seed: Vec<_> = st.proposals.values().cloned().collect();
+                            st.handle.chat2_merge_reconciled_proposals(
+                                st.reconciled_seq,
+                                st.room_head_seq,
+                                seed,
+                            );
+                        }
+                        let (conn_state, conn_err) = st.handle.chat2_connection_state();
+                        if conn_state == SubscriptionState::Ready {
+                            st.ws_connected = true;
+                            st.handle.chat2_request_proposals(if st.synced {
+                                st.reconciled_seq
+                            } else {
+                                0
+                            });
+                        } else if conn_state == SubscriptionState::Failed {
+                            st.state = SubscriptionState::Failed;
+                            st.error = conn_err;
+                            st.synced = false;
+                        }
+                        let (ch, room_head, client_proposals) = st.handle.chat2_proposals_snapshot();
+                        st.head_seq = st.head_seq.max(ch);
+                        st.room_head_seq = st.room_head_seq.max(room_head);
+                        st.reconciled_seq =
+                            st.reconciled_seq.max(st.handle.chat2_proposals_reconciled_seq());
+                        for p in client_proposals {
+                            st.head_seq = st.head_seq.max(p.watermark());
+                            merge_proposal_into(&mut st.proposals, p);
+                        }
+                    }
+                    Wake::Ws(Ok(ChatEvent::ProposalEvent {
+                        proposal,
+                        current_room_head_seq,
+                        ..
+                    })) => {
+                        let wm = proposal.watermark();
+                        st.head_seq = st.head_seq.max(wm);
+                        st.room_head_seq = st.room_head_seq.max(current_room_head_seq);
+                        merge_proposal_into(&mut st.proposals, proposal);
+                        if st.synced {
+                            st.reconciled_seq = st.reconciled_seq.max(wm);
+                            st.state = SubscriptionState::Ready;
+                            st.error = None;
+                        }
+                    }
+                    Wake::Ws(Ok(ChatEvent::ProposalsSync {
+                        head_seq,
+                        current_room_head_seq,
+                        proposals,
+                    })) => {
+                        st.head_seq = st.head_seq.max(head_seq);
+                        st.reconciled_seq = st.reconciled_seq.max(head_seq);
+                        st.room_head_seq = st.room_head_seq.max(current_room_head_seq);
+                        for p in proposals {
+                            let wm = p.watermark();
+                            st.head_seq = st.head_seq.max(wm);
+                            st.reconciled_seq = st.reconciled_seq.max(wm);
+                            merge_proposal_into(&mut st.proposals, p);
+                        }
+                        st.synced = true;
+                        st.state = SubscriptionState::Ready;
+                        st.error = None;
+                    }
+                    Wake::Ws(Ok(ChatEvent::ProposalsCached {
+                        head_seq,
+                        current_room_head_seq,
+                        proposals,
+                    })) => {
+                        st.head_seq = st.head_seq.max(head_seq);
+                        st.room_head_seq = st.room_head_seq.max(current_room_head_seq);
+                        for p in proposals {
+                            st.head_seq = st.head_seq.max(p.watermark());
+                            merge_proposal_into(&mut st.proposals, p);
+                        }
+                    }
+                    Wake::Ws(Ok(ChatEvent::CaughtUp { head_seq })) => {
+                        st.room_head_seq = st.room_head_seq.max(head_seq);
+                    }
+                    Wake::Ws(Ok(ChatEvent::Applied)) => {
+                        st.room_head_seq = st.room_head_seq.max(st.handle.chat2_room_head_seq());
+                    }
+                    Wake::Ws(Ok(ChatEvent::Connected)) => {
+                        st.ws_connected = true;
+                        st.handle.chat2_request_proposals(if st.synced {
+                            st.reconciled_seq
+                        } else {
+                            0
+                        });
+                        continue;
+                    }
+                    Wake::Ws(Ok(ChatEvent::Disconnected)) => {
+                        if st.ws_connected {
+                            st.state = SubscriptionState::Disconnected;
+                            st.error = st
+                                .handle
+                                .chat2_connection_state()
+                                .1
+                                .or_else(|| Some("disconnected".into()));
+                        } else {
+                            continue;
+                        }
+                    }
+                    Wake::Ws(Ok(ChatEvent::StateChanged { state, error })) => match state {
+                        SubscriptionState::Failed => {
+                            st.state = SubscriptionState::Failed;
+                            st.error = error;
+                            st.synced = false;
+                        }
+                        SubscriptionState::Disconnected if st.ws_connected => {
+                            st.state = SubscriptionState::Disconnected;
+                            st.error = error.or_else(|| Some("disconnected".into()));
+                        }
+                        _ => continue,
+                    },
+                    Wake::Ws(Ok(_)) => continue,
+                    Wake::Ws(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => {
+                        let (ch, room_head, client_proposals) = st.handle.chat2_proposals_snapshot();
+                        st.head_seq = st.head_seq.max(ch);
+                        st.room_head_seq = st.room_head_seq.max(room_head);
+                        st.reconciled_seq =
+                            st.reconciled_seq.max(st.handle.chat2_proposals_reconciled_seq());
+                        for p in client_proposals {
+                            st.head_seq = st.head_seq.max(p.watermark());
+                            merge_proposal_into(&mut st.proposals, p);
+                        }
+                        if st.ws_connected {
+                            st.handle.chat2_request_proposals(if st.synced {
+                                st.reconciled_seq
+                            } else {
+                                0
+                            });
+                        }
+                    }
+                    Wake::Ws(Err(tokio::sync::broadcast::error::RecvError::Closed)) => {
+                        st.ws_events = None;
+                        continue;
+                    }
+                    Wake::Local(Ok((chat_id, proposal, room_head))) => {
+                        if chat_id != st.handle.chat_id() {
+                            continue;
+                        }
+                        st.head_seq = st.head_seq.max(proposal.watermark());
+                        st.room_head_seq = st.room_head_seq.max(room_head);
+                        merge_proposal_into(&mut st.proposals, proposal);
+                    }
+                    Wake::Local(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => {
+                        continue;
+                    }
+                    Wake::Local(Err(tokio::sync::broadcast::error::RecvError::Closed)) => {
+                        return None;
+                    }
+                }
+
+                st.room_head_seq = st.room_head_seq.max(st.handle.chat2_room_head_seq());
+                let snapshot = ProposalsFeedSnapshot {
+                    state: st.state,
+                    chat_id: st.handle.chat_id().to_string(),
+                    proposals: sorted_proposals(&st.proposals),
+                    current_room_head_seq: st.room_head_seq,
+                    error: st.error.clone(),
+                };
+                if st.last_emitted.as_ref() != Some(&snapshot) {
+                    st.last_emitted = Some(snapshot.clone());
+                    let val = serde_json::to_value(&snapshot).ok()?;
+                    return Some((val, st));
+                }
+            }
+        },
+    )
+    .boxed()
+}
+
 fn watch_stream<T>(rx: watch::Receiver<T>) -> BoxStream<'static, serde_json::Value>
 where
     T: serde::Serialize + Clone + Send + Sync + 'static,
@@ -4285,6 +4609,14 @@ fn keyed_frame(rows: Vec<serde_json::Value>, key: &str, last: Option<SentRows>) 
     (Some(frame), (keys, now_rows))
 }
 
+fn attach_forked_from(value: &mut serde_json::Value, doc: &zeron_doc::SessionDoc) {
+    if let Some(origin) = doc.forked_from()
+        && let Ok(v) = serde_json::to_value(&origin)
+    {
+        value["forkedFrom"] = v;
+    }
+}
+
 fn doc_messages_stream(
     rx: watch::Receiver<crate::doc_host::TranscriptSnapshot>,
     doc: std::sync::Arc<zeron_doc::SessionDoc>,
@@ -4346,12 +4678,13 @@ fn doc_messages_stream_from(
                     continue;
                 }
                 previous_usage = usage;
-                let value = serde_json::to_value(zeron_doc::TranscriptUpdate {
+                let mut value = serde_json::to_value(zeron_doc::TranscriptUpdate {
                     frame,
                     context_usage: usage,
                     replay_baseline,
                 })
                 .ok()?;
+                attach_forked_from(&mut value, &doc);
                 return Some((value, (rx, prev, doc, previous_usage, opening_baseline)));
             }
         },
@@ -4402,6 +4735,7 @@ async fn windowed_doc_messages_stream(
                 })
                 .ok()?;
                 value["window"] = serde_json::to_value(&info).ok()?;
+                attach_forked_from(&mut value, &doc);
                 prev_info = Some(info);
                 prev_usage = Some(usage);
                 return Some((value, (rx, doc, window, prev, prev_info, prev_usage)));
@@ -4437,6 +4771,7 @@ async fn since_doc_messages_stream(
         })
         .map_err(|e| crate::EngineError::Other(e.to_string()))?;
         preview["historyPending"] = serde_json::Value::Bool(true);
+        attach_forked_from(&mut preview, handle.doc());
         Ok::<_, crate::EngineError>(Ok((preview, handle, holds)))
     })
     .await
@@ -4491,6 +4826,7 @@ fn since_stream(
         first["orderSum"] = serde_json::json!(zeron_doc::order_sum(
             current.entries.iter().map(|e| e.id.as_str())
         ));
+        attach_forked_from(&mut first, handle.doc());
         (rx, handle.doc_arc(), first, (current, baseline))
     };
     Ok(futures::stream::once(async move { first })
@@ -4513,6 +4849,7 @@ async fn opening_doc_messages_stream(
         })
         .map_err(|e| crate::EngineError::Other(e.to_string()))?;
         preview["historyPending"] = serde_json::Value::Bool(true);
+        attach_forked_from(&mut preview, handle.doc());
         Ok::<_, crate::EngineError>((handle, preview))
     })
     .await
@@ -5608,13 +5945,14 @@ impl RpcService for EngineRpc {
                 }
                 let id = self
                     .doc_host
-                    .queue_message_with_config(
+                    .queue_message_with_config_and_proposal(
                         &p.chat_id,
                         &p.text,
                         p.attachments,
                         p.hold_for_turn_end,
                         p.transfers,
                         p.config,
+                        p.proposal_apply,
                     )
                     .map_err(engine_rpc_error)?;
                 RpcReply::value(&serde_json::json!({ "id": id }))
@@ -8447,6 +8785,215 @@ impl RpcService for EngineRpc {
                 }
                 RpcReply::value(&serde_json::json!({ "reaction": reaction }))
             }
+            methods::WATCH_CHAT_PROPOSALS => {
+                let p: ChatParams = parse_params(params)?;
+                let handle = self.doc_host.open(&p.chat_id).map_err(engine_rpc_error)?;
+                let org_sync = self.org_sync.clone();
+                let (
+                    initial_head,
+                    initial_room_head,
+                    initial_proposals,
+                    initial_state,
+                    initial_error,
+                    initial_synced,
+                ) = if !org_sync.has_edge() {
+                    (
+                        0,
+                        handle.chat2_room_head_seq(),
+                        Vec::new(),
+                        zeron_proto::SubscriptionState::Ready,
+                        None,
+                        true,
+                    )
+                } else {
+                    match org_sync.fetch_proposals(&p.chat_id, 0).await {
+                        Ok((head_seq, room_head_seq, proposals)) => {
+                            handle.chat2_merge_reconciled_proposals(
+                                head_seq,
+                                room_head_seq,
+                                proposals.clone(),
+                            );
+                            (
+                                head_seq,
+                                room_head_seq,
+                                proposals,
+                                zeron_proto::SubscriptionState::Ready,
+                                None,
+                                true,
+                            )
+                        }
+                        Err(err) => {
+                            let (state, msg) = classify_comments_fetch_error(&err);
+                            (0, handle.chat2_room_head_seq(), Vec::new(), state, Some(msg), false)
+                        }
+                    }
+                };
+                Ok(RpcReply::Stream(chat_proposals_stream(
+                    handle,
+                    org_sync,
+                    initial_head,
+                    initial_room_head,
+                    initial_proposals,
+                    initial_state,
+                    initial_error,
+                    initial_synced,
+                )))
+            }
+            methods::LIST_CHAT_PROPOSALS => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Params {
+                    chat_id: String,
+                    #[serde(default)]
+                    after_seq: u64,
+                }
+                let p: Params = parse_params(params)?;
+                let (head_seq, current_room_head_seq, proposals) = self
+                    .org_sync
+                    .fetch_proposals(&p.chat_id, p.after_seq)
+                    .await
+                    .map_err(engine_rpc_error)?;
+                if let Ok(handle) = self.doc_host.open(&p.chat_id) {
+                    handle.chat2_merge_reconciled_proposals(
+                        head_seq,
+                        current_room_head_seq,
+                        proposals.clone(),
+                    );
+                }
+                RpcReply::value(&serde_json::json!({
+                    "headSeq": head_seq,
+                    "currentRoomHeadSeq": current_room_head_seq,
+                    "proposals": proposals,
+                }))
+            }
+            methods::CREATE_CHAT_PROPOSAL => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Params {
+                    chat_id: String,
+                    #[serde(default)]
+                    id: Option<String>,
+                    #[serde(default)]
+                    client_request_id: Option<String>,
+                    title: String,
+                    rationale: String,
+                    #[serde(default)]
+                    test_evidence: Option<String>,
+                    #[serde(default)]
+                    base_message_id: Option<String>,
+                    #[serde(default)]
+                    base_head_seq: Option<u64>,
+                    #[serde(default)]
+                    base_branch: Option<String>,
+                    changes: Vec<zeron_proto::ProposalChange>,
+                }
+                let p: Params = parse_params(params)?;
+                let mut body = serde_json::json!({
+                    "title": p.title,
+                    "rationale": p.rationale,
+                    "changes": p.changes,
+                });
+                if let Some(id) = p.id {
+                    body["id"] = serde_json::Value::String(id);
+                }
+                if let Some(client_request_id) = p.client_request_id {
+                    body["clientRequestId"] = serde_json::Value::String(client_request_id);
+                }
+                if let Some(test_evidence) = p.test_evidence {
+                    body["testEvidence"] = serde_json::Value::String(test_evidence);
+                }
+                if let Some(base_message_id) = p.base_message_id {
+                    body["baseMessageId"] = serde_json::Value::String(base_message_id);
+                }
+                if let Some(base_head_seq) = p.base_head_seq {
+                    body["baseHeadSeq"] = serde_json::json!(base_head_seq);
+                }
+                if let Some(base_branch) = p.base_branch {
+                    body["baseBranch"] = serde_json::Value::String(base_branch);
+                }
+                let (proposal, duplicate, current_room_head_seq) = self
+                    .org_sync
+                    .create_proposal(&p.chat_id, body)
+                    .await
+                    .map_err(engine_rpc_error)?;
+                self.doc_host.merge_proposal_if_open(
+                    &p.chat_id,
+                    proposal.clone(),
+                    current_room_head_seq,
+                );
+                RpcReply::value(&serde_json::json!({
+                    "proposal": proposal,
+                    "duplicate": duplicate,
+                    "currentRoomHeadSeq": current_room_head_seq,
+                }))
+            }
+            methods::UPDATE_CHAT_PROPOSAL => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Params {
+                    chat_id: String,
+                    proposal_id: String,
+                    action: String,
+                    #[serde(default)]
+                    expected_rev_seq: Option<u64>,
+                    #[serde(default)]
+                    acknowledge_stale: Option<bool>,
+                    #[serde(default)]
+                    acknowledged_room_head_seq: Option<u64>,
+                    #[serde(default)]
+                    acknowledged_conflict_files: Option<Vec<String>>,
+                    #[serde(default)]
+                    acknowledged_conflict_proposal_ids: Option<Vec<String>>,
+                    #[serde(default)]
+                    decision_note: Option<String>,
+                    #[serde(default)]
+                    applied_request_message_id: Option<String>,
+                    #[serde(default)]
+                    applied_result_message_id: Option<String>,
+                }
+                let p: Params = parse_params(params)?;
+                let mut body = serde_json::json!({ "action": p.action });
+                if let Some(rev) = p.expected_rev_seq {
+                    body["expectedRevSeq"] = serde_json::json!(rev);
+                }
+                if let Some(ack) = p.acknowledge_stale {
+                    body["acknowledgeStale"] = serde_json::Value::Bool(ack);
+                }
+                if let Some(head) = p.acknowledged_room_head_seq {
+                    body["acknowledgedRoomHeadSeq"] = serde_json::json!(head);
+                }
+                if let Some(files) = p.acknowledged_conflict_files {
+                    body["acknowledgedConflictFiles"] = serde_json::json!(files);
+                }
+                if let Some(pids) = p.acknowledged_conflict_proposal_ids {
+                    body["acknowledgedConflictProposalIds"] = serde_json::json!(pids);
+                }
+                if let Some(note) = p.decision_note {
+                    body["decisionNote"] = serde_json::Value::String(note);
+                }
+                if let Some(req_id) = p.applied_request_message_id {
+                    body["appliedRequestMessageId"] = serde_json::Value::String(req_id);
+                }
+                if let Some(res_id) = p.applied_result_message_id {
+                    body["appliedResultMessageId"] = serde_json::Value::String(res_id);
+                }
+                let (proposal, changed, idempotent, current_room_head_seq) = self
+                    .org_sync
+                    .update_proposal(&p.chat_id, &p.proposal_id, body)
+                    .await
+                    .map_err(engine_rpc_error)?;
+                self.doc_host.merge_proposal_if_open(
+                    &p.chat_id,
+                    proposal.clone(),
+                    current_room_head_seq,
+                );
+                RpcReply::value(&serde_json::json!({
+                    "proposal": proposal,
+                    "changed": changed,
+                    "idempotent": idempotent,
+                    "currentRoomHeadSeq": current_room_head_seq,
+                }))
+            }
             other => Err(RpcError::UnknownMethod(other.to_string())),
         }
     }
@@ -10446,12 +10993,18 @@ mod cold_open_tests {
             Arc::new(std::sync::Mutex::new(Vec::new()));
         let reactions_db: Arc<std::sync::Mutex<Vec<zeron_proto::MessageReaction>>> =
             Arc::new(std::sync::Mutex::new(Vec::new()));
+        let proposals_db: Arc<std::sync::Mutex<Vec<zeron_proto::SessionProposal>>> =
+            Arc::new(std::sync::Mutex::new(Vec::new()));
+        let room_head_db: Arc<std::sync::atomic::AtomicU64> =
+            Arc::new(std::sync::atomic::AtomicU64::new(10));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
 
         let children_srv = recorded_children.clone();
         let comments_srv = comments_db.clone();
         let reactions_srv = reactions_db.clone();
+        let proposals_srv = proposals_db.clone();
+        let room_head_srv = room_head_db.clone();
         let server = tokio::spawn(async move {
             loop {
                 let Ok((mut socket, _)) = listener.accept().await else {
@@ -10460,6 +11013,8 @@ mod cold_open_tests {
                 let children = children_srv.clone();
                 let comments = comments_srv.clone();
                 let reactions = reactions_srv.clone();
+                let proposals = proposals_srv.clone();
+                let room_head = room_head_srv.clone();
                 tokio::spawn(async move {
                     let mut raw = Vec::new();
                     let mut buf = [0u8; 4096];
@@ -10620,6 +11175,101 @@ mod cold_open_tests {
                             ("200 OK", serde_json::json!({ "ok": true, "reaction": existing.clone() }))
                         } else {
                             ("200 OK", serde_json::json!({ "ok": true, "reaction": serde_json::Value::Null }))
+                        }
+                    } else if path == "/chat2/parent-chat/proposals" && method == "GET" {
+                        let list = proposals.lock().unwrap().clone();
+                        let head = list.iter().map(|p| p.watermark()).max().unwrap_or(0);
+                        let rh = room_head.load(std::sync::atomic::Ordering::Relaxed);
+                        (
+                            "200 OK",
+                            serde_json::json!({
+                                "proposals": list,
+                                "headSeq": head,
+                                "currentRoomHeadSeq": rh
+                            }),
+                        )
+                    } else if path == "/chat2/parent-chat/proposals" && method == "POST" {
+                        let mut list = proposals.lock().unwrap();
+                        let seq = (list.len() as u64) + 1;
+                        let rev = list.iter().map(|p| p.watermark()).max().unwrap_or(0) + 1;
+                        let changes: Vec<zeron_proto::ProposalChange> = body
+                            .get("changes")
+                            .and_then(|v| serde_json::from_value(v.clone()).ok())
+                            .unwrap_or_default();
+                        let prop = zeron_proto::SessionProposal {
+                            seq,
+                            rev_seq: Some(rev),
+                            id: format!("prop-{seq}"),
+                            chat_id: "parent-chat".into(),
+                            author_user_id: "u2".into(),
+                            title: body["title"].as_str().unwrap_or("").to_string(),
+                            rationale: body["rationale"].as_str().unwrap_or("").to_string(),
+                            test_evidence: body["testEvidence"].as_str().map(ToOwned::to_owned),
+                            base_message_id: body["baseMessageId"].as_str().map(ToOwned::to_owned),
+                            base_head_seq: body["baseHeadSeq"].as_u64(),
+                            base_branch: body["baseBranch"].as_str().map(ToOwned::to_owned),
+                            changes,
+                            status: zeron_proto::ProposalStatus::Open,
+                            created_at: 5000,
+                            updated_at: 5000,
+                            decided_at: None,
+                            decided_by_user_id: None,
+                            decision_note: None,
+                            applied_request_message_id: None,
+                            applied_result_message_id: None,
+                            applied_by_user_id: None,
+                            applied_at: None,
+                        };
+                        list.push(prop.clone());
+                        let rh = room_head.load(std::sync::atomic::Ordering::Relaxed);
+                        (
+                            "201 Created",
+                            serde_json::json!({
+                                "proposal": prop,
+                                "duplicate": false,
+                                "currentRoomHeadSeq": rh
+                            }),
+                        )
+                    } else if let Some(pid) = path.strip_prefix("/chat2/parent-chat/proposals/") && method == "PATCH" {
+                        let mut list = proposals.lock().unwrap();
+                        let rh = room_head.load(std::sync::atomic::Ordering::Relaxed);
+                        let next_rev = list.iter().map(|p| p.watermark()).max().unwrap_or(0) + 1;
+                        if let Some(item) = list.iter_mut().find(|p| p.id == pid) {
+                            let action = body["action"].as_str().unwrap_or("");
+                            let ack = body["acknowledgeStale"].as_bool() == Some(true);
+                            if action == "accept"
+                                && !ack
+                                && item.base_head_seq.is_some_and(|b| rh > b)
+                            {
+                                (
+                                    "409 Conflict",
+                                    serde_json::json!({
+                                        "error": "stale_base",
+                                        "baseHeadSeq": item.base_head_seq,
+                                        "currentRoomHeadSeq": rh,
+                                        "proposal": item.clone()
+                                    }),
+                                )
+                            } else if action == "accept" {
+                                item.rev_seq = Some(next_rev);
+                                item.status = zeron_proto::ProposalStatus::Accepted;
+                                item.decided_at = Some(5100);
+                                item.decided_by_user_id = Some("u1".into());
+                                item.updated_at = 5100;
+                                (
+                                    "200 OK",
+                                    serde_json::json!({
+                                        "proposal": item.clone(),
+                                        "changed": true,
+                                        "idempotent": false,
+                                        "currentRoomHeadSeq": rh
+                                    }),
+                                )
+                            } else {
+                                ("400 Bad Request", serde_json::json!({ "error": "invalid" }))
+                            }
+                        } else {
+                            ("404 Not Found", serde_json::json!({ "error": "not_found" }))
                         }
                     } else {
                         ("404 Not Found", serde_json::json!({ "error": "not_found" }))
@@ -10863,6 +11513,109 @@ mod cold_open_tests {
         .unwrap();
         assert_eq!(after_rm_r.reactions[0].removed_at, Some(4100));
         drop(reaction_stream);
+
+        // WatchChatProposals + CreateChatProposal + stale_base 409 convergence + acknowledged accept
+        let RpcReply::Stream(mut prop_stream) = rpc
+            .handle(
+                methods::WATCH_CHAT_PROPOSALS,
+                serde_json::json!({ "chatId": "parent-chat" }),
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("expected WatchChatProposals stream");
+        };
+        let init_p: zeron_proto::ProposalsFeedSnapshot =
+            serde_json::from_value(prop_stream.next().await.unwrap()).unwrap();
+        assert_eq!(init_p.state, zeron_proto::SubscriptionState::Ready);
+        assert_eq!(init_p.current_room_head_seq, 10);
+        assert!(init_p.proposals.is_empty());
+
+        let created_p = rpc
+            .handle(
+                methods::CREATE_CHAT_PROPOSAL,
+                serde_json::json!({
+                    "chatId": "parent-chat",
+                    "title": "Fix timeout",
+                    "rationale": "Prevent hang",
+                    "testEvidence": "cargo test: ok",
+                    "baseMessageId": "m-1",
+                    "baseHeadSeq": 10,
+                    "baseBranch": "main",
+                    "changes": [{
+                        "id": "c1",
+                        "kind": "diff",
+                        "filePath": "src/http.rs",
+                        "diffText": "+timeout(5)"
+                    }]
+                }),
+            )
+            .await
+            .unwrap();
+        let RpcReply::Value(created_p_val) = created_p else {
+            panic!("expected value");
+        };
+        let prop_id = created_p_val["proposal"]["id"].as_str().unwrap().to_string();
+        let after_create_p: zeron_proto::ProposalsFeedSnapshot = serde_json::from_value(
+            tokio::time::timeout(Duration::from_secs(2), prop_stream.next())
+                .await
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(after_create_p.proposals.len(), 1);
+        assert_eq!(after_create_p.proposals[0].id, prop_id);
+
+        // Advance room head seq -> accept without acknowledgeStale fails with stale_base AND pushes new room head to stream.
+        room_head_db.store(14, std::sync::atomic::Ordering::Relaxed);
+        let stale_err = match rpc
+            .handle(
+                methods::UPDATE_CHAT_PROPOSAL,
+                serde_json::json!({
+                    "chatId": "parent-chat",
+                    "proposalId": prop_id,
+                    "action": "accept"
+                }),
+            )
+            .await
+        {
+            Err(err) => err,
+            Ok(_) => panic!("expected stale_base error"),
+        };
+        assert!(stale_err.to_string().contains("stale_base"));
+        let after_stale_p: zeron_proto::ProposalsFeedSnapshot = serde_json::from_value(
+            tokio::time::timeout(Duration::from_secs(2), prop_stream.next())
+                .await
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(after_stale_p.current_room_head_seq, 14);
+
+        // Explicit acknowledgeStale succeeds and updates stream to accepted.
+        rpc.handle(
+            methods::UPDATE_CHAT_PROPOSAL,
+            serde_json::json!({
+                "chatId": "parent-chat",
+                "proposalId": prop_id,
+                "action": "accept",
+                "acknowledgeStale": true
+            }),
+        )
+        .await
+        .unwrap();
+        let after_accept_p: zeron_proto::ProposalsFeedSnapshot = serde_json::from_value(
+            tokio::time::timeout(Duration::from_secs(2), prop_stream.next())
+                .await
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            after_accept_p.proposals[0].status,
+            zeron_proto::ProposalStatus::Accepted
+        );
+        drop(prop_stream);
 
         // SetChatPresence + WatchChatPresence
         rpc.handle(
@@ -12214,6 +12967,22 @@ mod m3_tests {
             copied[2].parts.first(),
             Some(zeron_doc::MessagePart::Fork { source_chat_id, .. }) if source_chat_id == "src-chat"
         ));
+
+        // WatchDocMessages surfaces persisted forkedFrom provenance to desktop sessions.
+        let RpcReply::Stream(mut doc_stream) = rpc
+            .handle(
+                methods::WATCH_DOC_MESSAGES,
+                serde_json::json!({ "chatId": fork_res.chat_id }),
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("expected WatchDocMessages stream");
+        };
+        let first_frame = doc_stream.next().await.unwrap();
+        assert_eq!(first_frame["forkedFrom"]["sourceChatId"], "src-chat");
+        assert_eq!(first_frame["forkedFrom"]["atMessageId"], "m2");
+        drop(doc_stream);
 
         // 2. LocalSpace with create_worktree=true allocates an isolated worktree directory.
         let RpcReply::Value(wt_val) = rpc

@@ -109,6 +109,50 @@ export interface MessageReaction {
   readonly removedAt: number | null;
 }
 
+export type ProposalStatus = "open" | "accepted" | "declined" | "applied";
+
+export type ProposalChange =
+  | {
+      readonly id: string;
+      readonly kind: "diff";
+      readonly filePath: string;
+      readonly hunkHeader?: string | null;
+      readonly diffText: string;
+      readonly added?: number;
+      readonly removed?: number;
+    }
+  | {
+      readonly id: string;
+      readonly kind: "note";
+      readonly title?: string | null;
+      readonly content: string;
+    };
+
+export interface SessionProposal {
+  readonly seq: number;
+  readonly revSeq: number;
+  readonly id: string;
+  readonly chatId: string;
+  readonly authorUserId: string;
+  readonly title: string;
+  readonly rationale: string;
+  readonly testEvidence: string | null;
+  readonly baseMessageId: string | null;
+  readonly baseHeadSeq: number | null;
+  readonly baseBranch: string | null;
+  readonly changes: ProposalChange[];
+  readonly status: ProposalStatus;
+  readonly createdAt: number;
+  readonly updatedAt: number;
+  readonly decidedAt: number | null;
+  readonly decidedByUserId: string | null;
+  readonly decisionNote: string | null;
+  readonly appliedRequestMessageId: string | null;
+  readonly appliedResultMessageId: string | null;
+  readonly appliedByUserId: string | null;
+  readonly appliedAt: number | null;
+}
+
 export type PresenceViewportKind = "message" | "diff" | "preview" | "code";
 
 export interface PresenceViewport {
@@ -257,6 +301,8 @@ export interface MentionNotificationInput {
 export interface ReviewRequestNotificationInput {
   readonly chatId: string;
   readonly commentId: string;
+  readonly proposalId?: string | null;
+  readonly proposalTitle?: string | null;
   readonly actorUserId: string;
   readonly reviewers?: readonly string[];
   readonly bodyPreview?: string;

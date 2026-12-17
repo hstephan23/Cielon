@@ -1597,6 +1597,9 @@ export class OrgRoom extends DurableObject<Env> {
       const alreadyPending = existing.some((row) => {
         try {
           const p = JSON.parse(row.payload_json) as Record<string, unknown>;
+          if (input.proposalId) {
+            return p.proposalId === input.proposalId;
+          }
           return p.commentId === input.commentId;
         } catch {
           return false;
@@ -1607,6 +1610,8 @@ export class OrgRoom extends DurableObject<Env> {
       const id = `notif_${crypto.randomUUID().replaceAll("-", "")}`;
       const payload: Record<string, unknown> = {
         commentId: input.commentId,
+        ...(input.proposalId ? { proposalId: input.proposalId } : {}),
+        ...(input.proposalTitle ? { proposalTitle: input.proposalTitle } : {}),
         title: share.title,
         ...(input.bodyPreview !== undefined ? { bodyPreview: input.bodyPreview } : {}),
         ...(input.replyToMessageId !== undefined ? { replyToMessageId: input.replyToMessageId } : {}),

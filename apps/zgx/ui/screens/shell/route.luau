@@ -555,6 +555,7 @@ export type LinkTarget = {
 	cleared: number?,
 	chat_id: string?,
 	comment_id: string?,
+	proposal_id: string?,
 	message_id: string?,
 	org_id: string?,
 	at: number?,
@@ -565,6 +566,7 @@ local link_target_gen = 0
 function M.request_link_target(opts: {
 	chat_id: string,
 	comment_id: string?,
+	proposal_id: string?,
 	message_id: string?,
 	org_id: string?,
 })
@@ -577,6 +579,7 @@ function M.request_link_target(opts: {
 		cleared = M.link_target:peek().cleared or 0,
 		chat_id = opts.chat_id,
 		comment_id = opts.comment_id,
+		proposal_id = opts.proposal_id,
 		message_id = opts.message_id,
 		org_id = opts.org_id,
 		at = ui.now(),

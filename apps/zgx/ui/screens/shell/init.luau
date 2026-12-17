@@ -38,6 +38,7 @@ end
 
 local seen_told: string? = nil
 local fork_modal_used = ui.shared("chat.fork_modal_used", false)
+local propose_modal_used = ui.shared("chat.propose_modal_used", false)
 local inbox_modal_used = ui.shared("shell.inbox_modal_used", false)
 local catch_up_modal_used = ui.shared("chat.catch_up_modal_used", false)
 
@@ -578,6 +579,13 @@ return function(): Node
 			end, function(): Node
 				return boundary.screen(boundary.named("multiplayer.fork.modal_title"), "@app/screens/chat/fork_modal", function(ForkModal): Node
 					return ForkModal.Modal()
+				end)
+			end),
+			ui.presence(function(): string?
+				return if propose_modal_used:get() then "propose" else nil
+			end, function(): Node
+				return boundary.screen(boundary.named("multiplayer.propose.modal_title"), "@app/screens/chat/proposals", function(ProposalsModal): Node
+					return ProposalsModal.Modal()
 				end)
 			end),
 			ui.presence(function(): string?

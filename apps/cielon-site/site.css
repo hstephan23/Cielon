@@ -1,8 +1,8 @@
 @font-face {
-  font-family: Manrope;
-  src: url(assets/fonts/manrope.woff2) format("woff2");
+  font-family: "Bricolage Grotesque";
+  src: url(assets/fonts/bricolage-grotesque.woff2) format("woff2");
   font-style: normal;
-  font-weight: 200 800;
+  font-weight: 400 700;
   font-display: swap;
 }
 @font-face {
@@ -23,7 +23,8 @@
   --mono: "JetBrains Mono", ui-monospace, monospace;
   --space: clamp(82px, 10vw, 154px);
   --gutter: clamp(24px, 7.7vw, 130px);
-  font: 400 16px/1.6 Manrope, system-ui, sans-serif;
+  font: 400 16px/1.6 "Bricolage Grotesque", system-ui, sans-serif;
+  font-optical-sizing: auto;
   font-synthesis: none;
   color: var(--ink);
   background: var(--night);
@@ -257,10 +258,10 @@ footer a:last-child .icon { transform: rotate(180deg); }
   --ink:#f8f7fa; --muted:#bec0d0; --night:#0e0e15; --sheet:#181924;
   --hairline:#cad4ff29; --sky:#c7d4ff; --hero-base:#050e2d;
   --spectra:none; --dawn: #ffab935c; --nav-bg:#0b0b10ef;
-  --serif:'Instrument Serif', Georgia, serif;
+  --serif:'Newsreader', Georgia, serif;
   --shade:#050925cf; --glass:#10132ecc; --cloud-color:screen;
   --button:#e6eeff; --button-text:#12182a; --solar:.75;
-  --serif-size:clamp(46px,5.25vw,83px);
+  --serif-size:clamp(42px,4.75vw,74px);
 }
 :root[data-theme=midnight] {
   --ink:#edf7ff; --night:#060c21; --muted:#b6c5e5; --sky:#a2defd; --sheet:#101e3d;
@@ -283,7 +284,7 @@ body { overflow-wrap:break-word; }
 :focus-visible { outline-color:var(--sky); outline-offset:3px; }
 .sr { position:absolute; width:1px; height:1px; clip-path:inset(50%); overflow:hidden; white-space:nowrap; }
 
-h2, .closing h2 { font:400 var(--serif-size)/1.035 var(--serif); letter-spacing:-.018em; text-wrap:balance; }
+h2, .closing h2 { font:400 var(--serif-size)/1.06 var(--serif); font-variation-settings:"opsz" 72; letter-spacing:-.024em; text-wrap:balance; }
 h2+p { line-height:1.58; }
 h3 { color:var(--ink); }
 .wrap { width:min(1330px,100% - clamp(44px,12vw,170px)); }
