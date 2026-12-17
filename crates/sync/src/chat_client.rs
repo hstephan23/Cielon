@@ -1867,11 +1867,20 @@ impl ChatClient {
     }
 
     pub fn send_driver_cmd(&self, command_id: &str) -> Result<(), SyncError> {
+        self.send_driver_cmd_with_kind(command_id, None)
+    }
+
+    pub fn send_driver_cmd_with_kind(
+        &self,
+        command_id: &str,
+        command_kind: Option<zeron_proto::CommandAuthorKind>,
+    ) -> Result<(), SyncError> {
         if self.is_read_only() {
             return Err(SyncError::Refused("read-only".into()));
         }
         let header = wire::DriverCmdHeader {
             command_id: command_id.to_string(),
+            command_kind,
         };
         let payload =
             serde_json::to_vec(&header).map_err(|err| SyncError::Protocol(err.to_string()))?;

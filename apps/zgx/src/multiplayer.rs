@@ -564,6 +564,7 @@ fn merge_chat_comment(existing: Option<&ChatComment>, incoming: ChatComment) -> 
 struct ShareVersionState {
     max_acl_version: i64,
     removed: bool,
+    last_non_owner: bool,
 }
 
 struct Multiplayer {
@@ -2114,6 +2115,7 @@ impl Multiplayer {
                                 ShareVersionState {
                                     max_acl_version: share.acl_version,
                                     removed: false,
+                                    last_non_owner: share.role != "owner",
                                 },
                             );
                             order.push(chat_id.clone());
@@ -2126,6 +2128,7 @@ impl Multiplayer {
                             ShareVersionState {
                                 max_acl_version: share.acl_version,
                                 removed: false,
+                                last_non_owner: share.role != "owner",
                             },
                         );
                         order.push(chat_id.clone());
@@ -2136,14 +2139,16 @@ impl Multiplayer {
 
             for (chat_id, existing) in existing_shares.iter() {
                 if !map.contains_key(chat_id) {
-                    let max_acl_version = versions
-                        .get(chat_id)
-                        .map_or(existing.acl_version, |v| v.max_acl_version.max(existing.acl_version));
+                    let prev = versions.get(chat_id).copied();
+                    let max_acl_version =
+                        prev.map_or(existing.acl_version, |v| v.max_acl_version.max(existing.acl_version));
                     versions.insert(
                         chat_id.clone(),
                         ShareVersionState {
                             max_acl_version,
                             removed: true,
+                            last_non_owner: existing.role != "owner"
+                                || prev.is_some_and(|v| v.last_non_owner),
                         },
                     );
                 }
@@ -2183,6 +2188,7 @@ impl Multiplayer {
                 ShareVersionState {
                     max_acl_version: share.acl_version,
                     removed: false,
+                    last_non_owner: share.role != "owner",
                 },
             );
         }
@@ -2205,10 +2211,16 @@ impl Multiplayer {
         }
         {
             let mut versions = self.share_versions.borrow_mut();
-            let seen_version = versions
-                .get(chat_id)
+            let prev_version = versions.get(chat_id).copied();
+            let current_share = self.shares.borrow().get(chat_id).cloned();
+            let seen_version = prev_version
                 .map(|v| v.max_acl_version)
-                .or_else(|| self.shares.borrow().get(chat_id).map(|s| s.acl_version));
+                .or_else(|| current_share.as_ref().map(|s| s.acl_version));
+            let last_non_owner = current_share
+                .as_ref()
+                .map_or(prev_version.is_some_and(|v| v.last_non_owner), |s| {
+                    s.role != "owner"
+                });
             if let Some(version) = acl_version {
                 if seen_version.is_some_and(|seen| version < seen) {
                     return;
@@ -2218,6 +2230,7 @@ impl Multiplayer {
                     ShareVersionState {
                         max_acl_version: version,
                         removed: true,
+                        last_non_owner,
                     },
                 );
             } else {
@@ -2226,6 +2239,7 @@ impl Multiplayer {
                     ShareVersionState {
                         max_acl_version: seen_version.unwrap_or(0),
                         removed: true,
+                        last_non_owner,
                     },
                 );
             }
@@ -3712,6 +3726,18 @@ impl Multiplayer {
 
 pub(crate) fn share_for(chat_id: &str) -> Option<ShareSummary> {
     MULTIPLAYER.with(|m| m.shares.borrow().get(chat_id).cloned())
+}
+
+pub(crate) fn was_removed_non_owner_share(chat_id: &str) -> bool {
+    MULTIPLAYER.with(|m| {
+        if m.shares.borrow().contains_key(chat_id) {
+            return false;
+        }
+        m.share_versions
+            .borrow()
+            .get(chat_id)
+            .is_some_and(|v| v.removed && v.last_non_owner)
+    })
 }
 
 pub(crate) fn active_control_grant_scope(chat_id: &str) -> Option<String> {
@@ -6353,5 +6379,70 @@ return ui.row {{
         ] {
             assert_eq!(map_rpc_error(&format!("RPC failed: {code}")), code);
         }
+    }
+
+    #[test]
+    fn removed_non_owner_share_stays_read_only_while_unshared_owner_stays_writable() {
+        let mp = Rc::new(Multiplayer::default());
+        mp.reset_for_connection_with_org(Some("org_1".into()));
+        mp.upsert_share(ShareSummary {
+            chat_id: "c_viewer".into(),
+            root_chat_id: Some("c_viewer".into()),
+            org_id: "org_1".into(),
+            owner_user_id: "u_owner".into(),
+            host_device_id: Some("dev_owner".into()),
+            host_kind: "local".into(),
+            space_id: None,
+            repo_id: None,
+            github_repo: None,
+            branch: None,
+            title: Some("Viewer share".into()),
+            org_role: "none".into(),
+            local_terminal_opt_in: false,
+            local_write_opt_in: false,
+            owner_only_approvals: true,
+            frozen: false,
+            acl_version: 2,
+            updated_at: Json::from(100),
+            role: "viewer".into(),
+            members: vec![],
+            supports_control_grants: true,
+        });
+        mp.upsert_share(ShareSummary {
+            chat_id: "c_owner".into(),
+            root_chat_id: Some("c_owner".into()),
+            org_id: "org_1".into(),
+            owner_user_id: "u_me".into(),
+            host_device_id: Some("dev_me".into()),
+            host_kind: "local".into(),
+            space_id: None,
+            repo_id: None,
+            github_repo: None,
+            branch: None,
+            title: Some("Owner share".into()),
+            org_role: "none".into(),
+            local_terminal_opt_in: false,
+            local_write_opt_in: false,
+            owner_only_approvals: true,
+            frozen: false,
+            acl_version: 2,
+            updated_at: Json::from(100),
+            role: "owner".into(),
+            members: vec![],
+            supports_control_grants: true,
+        });
+
+        mp.remove_share("c_viewer", Some(3));
+        mp.remove_share("c_owner", Some(3));
+        assert!(mp
+            .share_versions
+            .borrow()
+            .get("c_viewer")
+            .is_some_and(|v| v.removed && v.last_non_owner));
+        assert!(mp
+            .share_versions
+            .borrow()
+            .get("c_owner")
+            .is_some_and(|v| v.removed && !v.last_non_owner));
     }
 }

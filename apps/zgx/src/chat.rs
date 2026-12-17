@@ -7448,16 +7448,19 @@ fn chat_offline(no_connection: bool, unreachable: bool) -> bool {
 }
 
 fn is_read_only_share(id: &str) -> bool {
-    crate::multiplayer::share_for(id).is_some_and(|s| {
-        if s.frozen {
-            return true;
+    match crate::multiplayer::share_for(id) {
+        Some(s) => {
+            if s.frozen {
+                return true;
+            }
+            if s.role == "viewer" {
+                return !(s.supports_control_grants
+                    && crate::multiplayer::has_active_control_grant(id));
+            }
+            false
         }
-        if s.role == "viewer" {
-            return !(s.supports_control_grants
-                && crate::multiplayer::has_active_control_grant(id));
-        }
-        false
-    })
+        None => crate::multiplayer::was_removed_non_owner_share(id),
+    }
 }
 
 fn is_one_turn_viewer_grant(id: &str) -> bool {

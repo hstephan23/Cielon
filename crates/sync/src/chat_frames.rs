@@ -347,6 +347,8 @@ pub struct ProposalsSyncPayload {
 #[serde(default, rename_all = "camelCase")]
 pub struct DriverCmdHeader {
     pub command_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command_kind: Option<zeron_proto::CommandAuthorKind>,
 }
 
 pub fn parse_driver_cmd(frame: &WireFrame) -> Option<DriverCmdHeader> {
@@ -847,6 +849,7 @@ mod tests {
             frame_type::DRIVER_CMD,
             &DriverCmdHeader {
                 command_id: "cmd-h".into(),
+                command_kind: Some(zeron_proto::CommandAuthorKind::HumanOnly),
             },
             &[],
         ))
@@ -855,6 +858,7 @@ mod tests {
             parse_driver_cmd(&header_frame),
             Some(DriverCmdHeader {
                 command_id: "cmd-h".into(),
+                command_kind: Some(zeron_proto::CommandAuthorKind::HumanOnly),
             })
         );
 
@@ -868,6 +872,7 @@ mod tests {
             parse_driver_cmd(&payload_frame),
             Some(DriverCmdHeader {
                 command_id: "cmd-p".into(),
+                command_kind: None,
             })
         );
 
@@ -876,6 +881,7 @@ mod tests {
             author_user_id: "user-2".into(),
             role: zeron_proto::ShareRole::Driver,
             created_at: 1_700_000_000_000,
+            command_kind: Some(zeron_proto::CommandAuthorKind::Run),
         };
         let b_header = decode(&encode(frame_type::DRIVER_CMD_BROADCAST, &author, &[])).unwrap();
         assert_eq!(parse_driver_cmd_broadcast(&b_header), Some(author.clone()));

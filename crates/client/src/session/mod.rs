@@ -827,12 +827,20 @@ impl SessionCore {
             verified_by_edge: None,
         };
         let id = entry.id.clone();
+        let command_kind = match &entry.payload {
+            SessionCommandPayload::Run { .. } => zeron_proto::CommandAuthorKind::Run,
+            SessionCommandPayload::Steer { .. } => zeron_proto::CommandAuthorKind::Steer,
+            SessionCommandPayload::PostMessage { .. } => zeron_proto::CommandAuthorKind::HumanOnly,
+            SessionCommandPayload::Interrupt {} | SessionCommandPayload::RespondInput { .. } => {
+                zeron_proto::CommandAuthorKind::Other
+            }
+        };
         self.write(|doc| doc.queue_command(&entry))?;
         if let Some(client) = client_ref
             && client.is_shared_chat(&self.chat_id)
             && let Some(room) = self.room()
         {
-            room.send_driver_cmd(&id);
+            room.send_driver_cmd(&id, Some(command_kind));
         }
         Ok(id)
     }

@@ -2837,6 +2837,26 @@ pub struct SharedPeerGrant {
     pub owner_only_approvals: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CommandAuthorKind {
+    Run,
+    Steer,
+    HumanOnly,
+    Other,
+}
+
+impl CommandAuthorKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Run => "run",
+            Self::Steer => "steer",
+            Self::HumanOnly => "human_only",
+            Self::Other => "other",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct CommandAuthor {
@@ -2844,6 +2864,8 @@ pub struct CommandAuthor {
     pub author_user_id: String,
     pub role: ShareRole,
     pub created_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command_kind: Option<CommandAuthorKind>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -3909,11 +3931,13 @@ mod org_policy_tests {
             author_user_id: "u-driver".into(),
             role: ShareRole::Driver,
             created_at: 1_700_000_004_000,
+            command_kind: Some(CommandAuthorKind::HumanOnly),
         };
         let author_json = serde_json::to_value(&author).unwrap();
         assert_eq!(author_json["commandId"], "cmd-1");
         assert_eq!(author_json["authorUserId"], "u-driver");
         assert_eq!(author_json["role"], "driver");
+        assert_eq!(author_json["commandKind"], "human_only");
         assert_eq!(serde_json::from_value::<CommandAuthor>(author_json).unwrap(), author);
 
         let origin = ForkOrigin {

@@ -1873,9 +1873,13 @@ impl Room {
         }
     }
 
-    pub(crate) fn send_driver_cmd(&self, command_id: &str) {
+    pub(crate) fn send_driver_cmd(
+        &self,
+        command_id: &str,
+        command_kind: Option<zeron_proto::CommandAuthorKind>,
+    ) {
         if let Some(client) = &lock(&self.slot).client {
-            let _ = client.send_driver_cmd(command_id);
+            let _ = client.send_driver_cmd_with_kind(command_id, command_kind);
         }
     }
 
