@@ -1,6 +1,14 @@
 @font-face {
-  font-family: 'Instrument Serif';
-  src: url(assets/fonts/InstrumentSerif-Regular.ttf) format('truetype');
+  font-family: 'Newsreader';
+  src: url(assets/fonts/newsreader.woff2) format('woff2');
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'Newsreader';
+  src: url(assets/fonts/newsreader-italic.woff2) format('woff2');
+  font-style: italic;
   font-weight: 400;
   font-display: swap;
 }
@@ -66,8 +74,9 @@
 #sharing h2 {
   margin: 0 auto calc(var(--space-xl) + .75rem);
   max-width: 800px;
-  font: 400 clamp(1.9375rem, 1.679924rem + 1.287879vw, 3rem)/1.1 'Instrument Serif', Georgia, serif;
-  letter-spacing: .01em;
+  font: 400 clamp(1.85rem, 1.58rem + 1.25vw, 2.85rem)/1.12 'Newsreader', Georgia, serif;
+  font-variation-settings: 'opsz' 72;
+  letter-spacing: -.018em;
   text-wrap: balance;
 }
 .permissions {

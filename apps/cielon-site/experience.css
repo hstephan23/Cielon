@@ -19,12 +19,12 @@
     linear-gradient(105deg,#edf6ffef 6%,#e2f1ffce 40%,#c8daff38 78%),linear-gradient(#abcaffba,transparent 87%);
 }
 .introduction { z-index:2; position:relative; width:55%; }
-.introduction h1 { font:500 clamp(48px,5.48vw,96px)/1.085 Manrope,sans-serif; letter-spacing:-.063em; }
+.introduction h1 { font:500 clamp(44px,5.15vw,88px)/1.075 "Bricolage Grotesque",sans-serif; letter-spacing:-.044em; font-optical-sizing:auto; }
 .introduction h1 span { display:block; white-space:nowrap; }
 .introduction h1 span:last-child {
-  font:400 1.18em/1.075 var(--serif); letter-spacing:-.018em;
+  font:italic 400 1.09em/1.08 var(--serif); font-variation-settings:"opsz" 72; letter-spacing:-.024em;
   background:linear-gradient(100deg,#f2f3ff 4%,#d5dcff 46%,#ffdfc7 89%); background-clip:text;
-  -webkit-background-clip:text; color:transparent; padding:0 0 .07em; margin-bottom:-.07em;
+  -webkit-background-clip:text; color:transparent; padding:0 .06em .08em 0; margin-bottom:-.08em;
 }
 [data-theme=daylight] .introduction h1 span:last-child { color:#374d80; }
 [data-theme=midnight] .introduction h1 span:last-child { color:#b5eeff; }
@@ -109,8 +109,8 @@
   .introduction .button { gap:6px; padding-inline:10px; font-size:13px; }
   .introduction p { font-size:15px; }
 }
-.introduction h1 { letter-spacing:-.054em; word-spacing:.052em; }
-.introduction h1 span:last-child { word-spacing:.018em; }
+.introduction h1 { letter-spacing:-.044em; word-spacing:.022em; }
+.introduction h1 span:last-child { word-spacing:.01em; }
 .clouds { mask-image:linear-gradient(transparent,black 18%,black 52%,transparent 87%); }
 .pane { background-color:#0a103aa6; }
 .pane .whisper { background:#1115334a; }
@@ -344,7 +344,7 @@ body:has(dialog[open]) { overflow:hidden; }
 [data-theme=daylight] .missing .horizon::after { background:#d9ebffca; }
 .missing .lost { width:min(355px,75vw); height:auto; margin-bottom:35px; filter:drop-shadow(0 16px 16px #0b0c3440); }
 .missing .lost+p { color:var(--ink); text-transform:uppercase; letter-spacing:.17em; font:500 14px var(--mono); }
-.missing h1 { font:400 clamp(72px,9vw,124px)/1.12 var(--serif); letter-spacing:-.02em; }
+.missing h1 { font:italic 400 clamp(64px,8.2vw,112px)/1.1 var(--serif); font-variation-settings:"opsz" 72; letter-spacing:-.024em; }
 .missing h1+p { max-width:23em; color:var(--ink); font-size:18px; margin:13px 0 28px; text-wrap:balance; }
 
 @media (prefers-reduced-motion:no-preference) {

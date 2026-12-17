@@ -23,7 +23,7 @@ For routing checks, run Wrangler from the repository root and open a missing nes
 - `site.css`, `sharing.css` and `experience.css` style the page, access section and interactive features.
 - `appearance.js` applies saved settings before paint. `site.js` handles the playground, palette, themes, logo surprise and mobile navigation.
 - `motion/` contains the editable scene, shaders, geometry and interaction code for the six access icons. The renderer stops between gestures and offscreen.
-- `assets/` contains Cielon artwork, agent marks and Manrope, Instrument Serif and JetBrains Mono with their licenses. The site uses the desktop app’s cloud layers from `apps/zgx/ui/assets/art/` in WebP format.
+- `assets/` contains Cielon artwork, agent marks and Bricolage Grotesque, Newsreader and JetBrains Mono with their licenses. The site uses the desktop app’s cloud layers from `apps/zgx/ui/assets/art/` in WebP format.
 
 The generated files `motion.js` and `marks.css` are included. To rebuild after changing the models or SVG marks, or regenerate the two portable HTML files after any edit, run these commands from the site directory with Node.js and npm.
 
