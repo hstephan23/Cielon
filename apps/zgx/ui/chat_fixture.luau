@@ -1239,6 +1239,15 @@ sessions_stub.archive = function(id: string)
 end
 
 ui.command {
+	id = "ready_s3",
+	title = "A ready destination chat s3",
+	run = function()
+		META.s3 = { title = "Third chat", project = "atlas", model = "sonnet", effort = "medium", access = "edits", plan = false }
+		TRANSCRIPTS.s3 = { { id = "z1", role = "user", text = "Ready destination" } }
+		seed()
+	end,
+}
+ui.command {
 	id = "model_less",
 	title = "A session with no model",
 	run = function()

@@ -540,14 +540,48 @@ M.org_id = ui.computed(function(): string?
 	return M.shares_now:get().org_id
 end)
 
+local seen_non_owner_shares: { [string]: boolean } = {}
+
+local function seen_share_key(org: string?, uid: string?, chat_id: string?): string?
+	if not chat_id or chat_id == "" then
+		return nil
+	end
+	local o = if type(org) == "string" and org ~= "" then org else "_"
+	local u = if type(uid) == "string" and uid ~= "" then uid else "_"
+	return `{o}|{u}|{chat_id}`
+end
+
+local function record_seen_shares(list: { ShareSummary }?, org: string?, uid: string?)
+	if not list then
+		return
+	end
+	for _, share in list do
+		local k = seen_share_key(org or share.org_id, uid, share.chat_id)
+		if k then
+			if share.role == "owner" then
+				seen_non_owner_shares[k] = nil
+			elseif share.role == "viewer" or share.role == "driver" then
+				seen_non_owner_shares[k] = true
+			end
+		end
+	end
+end
+
+function M._reset_seen_non_owner_shares()
+	table.clear(seen_non_owner_shares)
+end
+
 M.shares = ui.computed(function(): { ShareSummary }
 	local feed = M.shares_now:get()
 	local active_org = auth_org_get()
+	local me: any = auth.user:get()
+	local uid = if type(me) == "table" and type(me.id) == "string" and me.id ~= "" then me.id else nil
 	if active_org and feed.org_id and feed.org_id ~= active_org then
 		return {}
 	end
 	local list = feed.shares or {}
 	if not active_org then
+		record_seen_shares(list, feed.org_id, uid)
 		return list
 	end
 	local filtered: { ShareSummary } = {}
@@ -556,6 +590,7 @@ M.shares = ui.computed(function(): { ShareSummary }
 			table.insert(filtered, share)
 		end
 	end
+	record_seen_shares(filtered, active_org, uid)
 	return filtered
 end)
 
@@ -821,9 +856,15 @@ function M.peek_share_for(chat_id: string?): ShareSummary?
 	if active_org and feed and feed.org_id and feed.org_id ~= active_org then
 		return nil
 	end
-	local share = find_share(if feed then feed.shares else nil, chat_id)
+	local list = if feed then feed.shares else nil
+	local share = find_share(list, chat_id)
 	if share and active_org and share.org_id and share.org_id ~= "" and share.org_id ~= active_org then
 		return nil
+	end
+	if share then
+		local me: any = auth.user:peek()
+		local uid = if type(me) == "table" and type(me.id) == "string" and me.id ~= "" then me.id else nil
+		record_seen_shares({ share }, active_org or (if feed then feed.org_id else nil), uid)
 	end
 	return share
 end
@@ -1007,10 +1048,33 @@ function M.latest_control_grant_for_user(chat_id: string?, user_id: string?): Co
 	return latest
 end
 
+function M.is_former_non_owner_share(chat_id: string?): boolean
+	if not chat_id or chat_id == "" then
+		return false
+	end
+	if M.share_for(chat_id) ~= nil then
+		return false
+	end
+	local k = seen_share_key(auth_org_get() or M.org_id:get(), my_user_id_get(), chat_id)
+	return k ~= nil and seen_non_owner_shares[k] == true
+end
+
+function M.peek_is_former_non_owner_share(chat_id: string?): boolean
+	if not chat_id or chat_id == "" then
+		return false
+	end
+	if M.peek_share_for(chat_id) ~= nil then
+		return false
+	end
+	local feed = M.shares_now:peek()
+	local k = seen_share_key(auth_org_peek() or (if feed then feed.org_id else nil), my_user_id_peek(), chat_id)
+	return k ~= nil and seen_non_owner_shares[k] == true
+end
+
 function M.is_read_only(chat_id: string?): boolean
 	local share = M.share_for(chat_id)
 	if not share then
-		return false
+		return M.is_former_non_owner_share(chat_id)
 	end
 	if share.frozen == true then
 		return true
@@ -1024,7 +1088,7 @@ end
 function M.peek_is_read_only(chat_id: string?): boolean
 	local share = M.peek_share_for(chat_id)
 	if not share then
-		return false
+		return M.peek_is_former_non_owner_share(chat_id)
 	end
 	if share.frozen == true then
 		return true
@@ -1096,10 +1160,10 @@ function M.is_composer_blocked(chat_id: string?, session: any): boolean
 		end
 		return false
 	end
-	if M.state:get() == "ready" and M.org_id:get() ~= nil then
-		return false
+	if (current ~= nil and current.role == "viewer") or M.is_former_non_owner_share(chat_id) then
+		return true
 	end
-	return current ~= nil and current.role == "viewer"
+	return false
 end
 
 function M.peek_is_composer_blocked(chat_id: string?, session: any): boolean
@@ -1120,11 +1184,10 @@ function M.peek_is_composer_blocked(chat_id: string?, session: any): boolean
 		end
 		return false
 	end
-	local feed = M.shares_now:peek()
-	if feed and feed.state == "ready" and feed.org_id ~= nil then
-		return false
+	if (current ~= nil and current.role == "viewer") or M.peek_is_former_non_owner_share(chat_id) then
+		return true
 	end
-	return current ~= nil and current.role == "viewer"
+	return false
 end
 
 function M.presence_for(chat_id: string?): { PresenceMember }
