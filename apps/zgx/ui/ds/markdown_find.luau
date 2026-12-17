@@ -76,34 +76,46 @@ type Stream = {
 	together: { MarkdownBlock },
 	carry: { MarkdownBlock },
 	grouped: number,
+	seen: boolean,
 }
-local streams: { [string]: Stream } = {}
+local STREAM_MOST = 64
+local streams_now: { [string]: Stream } = {}
+local streams_old: { [string]: Stream } = {}
 local settled_of: { [any]: number } = setmetatable({}, { __mode = "k" }) :: any
 local stream_count = 0
 
 local function stream_of(key: string, breaks: boolean): Stream
-	local s = streams[key]
+	local s = streams_now[key]
 	if s and s.breaks == breaks then
 		return s
 	end
 	if not s then
-		stream_count += 1
-		if stream_count > 64 then
-			streams, stream_count = {}, 1
+		local prev = streams_old[key]
+		if prev and prev.breaks == breaks then
+			s = prev
 		end
 	end
-	local made: Stream = {
-		scan = Source.scan(),
-		breaks = breaks,
-		cut = 0,
-		head = {},
-		tried = 0,
-		together = {},
-		carry = {},
-		grouped = 0,
-	}
-	streams[key] = made
-	return made
+	if not s or s.breaks ~= breaks then
+		s = {
+			scan = Source.scan(),
+			breaks = breaks,
+			cut = 0,
+			head = {},
+			tried = 0,
+			together = {},
+			carry = {},
+			grouped = 0,
+			seen = false,
+		}
+	end
+	if streams_now[key] == nil then
+		if stream_count >= STREAM_MOST then
+			streams_now, streams_old, stream_count = {}, streams_now, 0
+		end
+		stream_count += 1
+	end
+	streams_now[key] = s :: Stream
+	return s :: Stream
 end
 
 local function streamed(text: string, o: MarkdownOptions): { MarkdownBlock }
@@ -116,11 +128,21 @@ local function streamed(text: string, o: MarkdownOptions): { MarkdownBlock }
 	local settled = #s.together
 	local first = (o :: any).first
 	local opts: MarkdownOptions = o
-	if first ~= nil and #s.head > 0 then
-		opts = table.clone(o) :: any
-		;(opts :: any).first = if first > #s.head then first - #s.head else nil
+	local strip_lazy = s.seen and (o :: any).lazy ~= nil
+	if strip_lazy or (first ~= nil and #s.head > 0) then
+		local cloned: any = table.clone(o)
+		if strip_lazy then
+			cloned.lazy = nil
+		end
+		if first ~= nil and #s.head > 0 then
+			cloned.first = if first > #s.head then first - #s.head else nil
+		end
+		opts = cloned
 	end
 	local blocks = ui.markdown(Source.since(sc, s.cut), opts)
+	if text ~= "" then
+		s.seen = true
+	end
 	if sc.cut > s.cut and sc.cut ~= s.tried then
 		local pending = false
 		for _, b in blocks do
@@ -131,7 +153,8 @@ local function streamed(text: string, o: MarkdownOptions): { MarkdownBlock }
 		end
 		if not pending then
 			s.tried = sc.cut
-			local rest = ui.markdown(Source.since(sc, sc.cut), { key = o.key, breaks = o.breaks })
+			local rest_src = Source.since(sc, sc.cut)
+			local rest = ui.markdown(rest_src, { breaks = o.breaks })
 			local k = #blocks - #rest
 			local fits = k >= 0
 			if fits then
@@ -145,9 +168,7 @@ local function streamed(text: string, o: MarkdownOptions): { MarkdownBlock }
 			if fits then
 				table.move(blocks, 1, k, #s.head + 1, s.head)
 				s.cut = sc.cut
-				blocks = rest
-			else
-				blocks = ui.markdown(Source.since(sc, s.cut), opts)
+				blocks = ui.markdown(rest_src, { key = o.key, breaks = o.breaks })
 			end
 		end
 	end

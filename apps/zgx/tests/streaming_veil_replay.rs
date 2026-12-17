@@ -477,3 +477,131 @@ fn probe_22_new_text_still_fades_in_and_settles() {
         "expected streamed text to settle to full opacity, got {final_alpha} in {settled:?}"
     );
 }
+
+#[test]
+fn probe_23_long_stream_rescan_never_blanks_previous_blocks() {
+    // 1. >= 4KB live stream followed by a new line that triggers whole-stream rescan
+    //    (HTML-like line `<tag>` or `[ref]:` link definition).
+    {
+        let mut app = setup_streaming_reply();
+        let mut long = String::new();
+        for i in 1..=35 {
+            long.push_str(&format!(
+                "Paragraph number {i} has plenty of words so the accumulated reply easily exceeds four kilobytes before the new line triggers a reparse of the stream.\n\n"
+            ));
+        }
+        assert!(long.len() > 4096);
+        push_draft(&mut app, &long);
+        settle(&mut app);
+
+        let visible_marker = "Paragraph number 34";
+        let before = pieces(&mut app, visible_marker);
+        let was = min_alpha(&before, visible_marker);
+        assert_eq!(was, 255);
+
+        let next = format!("{long}<div>\nNew line after html tag");
+        let words = Value::from(next.as_str());
+        app.host.shared("chat.draft", Value::Nil).set(Value::record([
+            ("id", Value::from("live")),
+            ("text", words.clone()),
+            ("part", Value::from("t")),
+            ("part_text", words),
+        ]));
+        app.frames(1);
+        assert_eq!(app.error(), None);
+        let node = app
+            .find(&format!("~\"{visible_marker}\""))
+            .expect("previous visible paragraph must not blank into pending placeholder on frame 1");
+        let after = pieces_under(&app, node);
+        check_no_replay(
+            "4KB+ stream previous paragraph when html-like newline triggers rescan",
+            &before,
+            &after,
+            visible_marker,
+        );
+    }
+
+    // 2. >= 4KB live stream where a backtick closes across blank lines (triggers over=true).
+    {
+        let mut app = setup_streaming_reply();
+        let mut long = String::new();
+        for i in 1..=45 {
+            long.push_str(&format!(
+                "LongLine{i} has enough words so that the entire accumulated streaming reply is well over four kilobytes in size.\n\n"
+            ));
+        }
+        assert!(long.len() > 4096);
+        let with_tick = format!("{long}Start `unclosed code\n\nStill open\n\n");
+        push_draft(&mut app, &with_tick);
+        settle(&mut app);
+
+        let visible_marker = "LongLine44";
+        let before = pieces(&mut app, visible_marker);
+        let was = min_alpha(&before, visible_marker);
+        assert_eq!(was, 255);
+
+        let closed = format!("{with_tick}now closed` here.");
+        let words = Value::from(closed.as_str());
+        app.host.shared("chat.draft", Value::Nil).set(Value::record([
+            ("id", Value::from("live")),
+            ("text", words.clone()),
+            ("part", Value::from("t")),
+            ("part_text", words),
+        ]));
+        app.frames(1);
+        assert_eq!(app.error(), None);
+        let node = app
+            .find(&format!("~\"{visible_marker}\""))
+            .expect("previous visible paragraph must not blank when backtick closes across paragraphs");
+        let after = pieces_under(&app, node);
+        check_no_replay(
+            "4KB+ stream previous paragraph when backtick closes across paragraphs",
+            &before,
+            &after,
+            visible_marker,
+        );
+    }
+}
+
+#[test]
+fn probe_24_table_header_does_not_disappear_when_separator_arrives() {
+    // 1. Settled raw header line turning into a GFM table on separator newline.
+    let mut app = setup_streaming_reply();
+    push_draft(&mut app, "| ColumnOne | ColumnTwo |");
+    settle(&mut app);
+    let before = pieces(&mut app, "ColumnOne");
+    assert_eq!(min_alpha(&before, "ColumnOne"), 255);
+
+    let mut header_alphas = Vec::new();
+    for step in [
+        "| ColumnOne | ColumnTwo |\n",
+        "| ColumnOne | ColumnTwo |\n|",
+        "| ColumnOne | ColumnTwo |\n|---|",
+        "| ColumnOne | ColumnTwo |\n|---|---|\n",
+        "| ColumnOne | ColumnTwo |\n|---|---|\n| a | b |",
+    ] {
+        push_draft(&mut app, step);
+        let h1 = pieces(&mut app, "ColumnOne");
+        let h2 = pieces(&mut app, "ColumnTwo");
+        header_alphas.push((step, min_alpha(&h1, "ColumnOne"), min_alpha(&h2, "ColumnTwo")));
+    }
+    settle(&mut app);
+    let settled_h1 = min_alpha(&pieces(&mut app, "ColumnOne"), "ColumnOne");
+    let settled_h2 = min_alpha(&pieces(&mut app, "ColumnTwo"), "ColumnTwo");
+    assert!(settled_h1 > 100 && settled_h2 > 100, "unexpected settled header alpha: {settled_h1}, {settled_h2}");
+    for (step, a1, a2) in header_alphas {
+        assert!(
+            a1 >= settled_h1 && a2 >= settled_h2,
+            "table header faded out on {step:?}: got ({a1}, {a2}), settled=({settled_h1}, {settled_h2})"
+        );
+    }
+
+    // 2. Table inside a blockquote transitioning from paragraph to table.
+    let mut app2 = setup_streaming_reply();
+    push_draft(&mut app2, "> | Metric | Value |");
+    settle(&mut app2);
+    let q_before = pieces(&mut app2, "Metric");
+    push_draft(&mut app2, "> | Metric | Value |\n> |---|---|\n> | Latency | 12ms |");
+    let q_after = pieces(&mut app2, "Metric");
+    check_no_replay("quoted table header when separator arrives", &q_before, &q_after, "Metric");
+}

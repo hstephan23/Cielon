@@ -835,8 +835,60 @@ local TABLE_WIDTHS_MAX = 256
 local table_widths: { [string]: number } = {}
 local table_widths_n = 0
 
+local function seed_table_headers(v: Veil, veil_id: string, heads: { { MarkdownRun } })
+	local prior = v.elems[veil_id]
+	if not prior or prior.text == "" then
+		return
+	end
+	local search = 1
+	for c, head in heads do
+		local cid = `{veil_id}.h{c}`
+		local htext = MarkdownFind.words(head)
+		if htext == "" then
+			continue
+		end
+		local s, e = string.find(prior.text, htext, search, true)
+		local shown = htext
+		if s and e then
+			search = e + 1
+		else
+			local tail = string.match(string.sub(prior.text, search), "[^|\n]*$") or ""
+			tail = string.match(tail, "^%s*(.-)%s*$") or ""
+			if tail ~= "" and string.sub(htext, 1, #tail) == tail then
+				s = string.find(prior.text, tail, search, true)
+				if s then
+					e = s + #tail - 1
+					shown = tail
+					search = e + 1
+				end
+			end
+		end
+		if v.elems[cid] == nil and s and e then
+			local offset = s - 1
+			local carried: { VeilChunk } = {}
+			for _, ch in prior.chunks do
+				local lo = utf8_floor(shown, math.max(ch.from - offset, 0))
+				local hi = utf8_floor(shown, math.min(ch.to - offset, #shown))
+				if lo < hi then
+					table.insert(carried, {
+						from = lo,
+						to = hi,
+						started = ch.started,
+						ms = ch.ms,
+						boost = ch.boost,
+					})
+				end
+			end
+			v.elems[cid] = { text = shown, chunks = carried, ema = prior.ema, last = prior.last }
+		end
+	end
+end
+
 local TableBlock = ui.component(function(props: { b: any, ctx: Ctx?, veil_id: string? }): Node
 	local b, ctx, veil_id = props.b, props.ctx, props.veil_id
+	if ctx and ctx.veil and veil_id then
+		seed_table_headers(ctx.veil, veil_id, b.head)
+	end
 	local count = #b.head
 	local tracks: { string } = {}
 	local aligns: { string } = {}
