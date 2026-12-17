@@ -661,6 +661,8 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 				local sh = multiplayer.peek_share_for(chat)
 				if sh and sh.role == "viewer" and not sh.frozen then
 					notice:set({ tone = "danger", text = ControlGrants.error_message("grant_expired"), dismissable = true })
+				elseif not sh and (multiplayer.peek_is_former_non_owner_share(chat) or (current and current.id == chat and current.role == "viewer")) then
+					notice:set({ tone = "danger", text = ControlGrants.error_message("forbidden"), dismissable = true })
 				end
 				return false
 			end

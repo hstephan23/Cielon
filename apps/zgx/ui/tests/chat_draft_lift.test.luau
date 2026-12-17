@@ -15,6 +15,7 @@ test("a draft taken in one chat is put back in another whole, chips and all", fu
 	expect(app:state("test_lifted")).to_be("Wrong chat prompt|1")
 	expect(app:has('#chat-composer >> role:button "Long chat"')).to_be(false)
 	expect(app:has('#chat-composer >> ~"Wrong chat prompt"')).to_be(false)
+	app:command("ready_s3")
 	open(app, "s3")
 	app:command("draft_lay")
 	app:frames(30)
@@ -22,6 +23,19 @@ test("a draft taken in one chat is put back in another whole, chips and all", fu
 	app:key("Enter")
 	app:frames(30)
 	expect(app:state("calls")).to_contain("send:s3:Wrong chat prompt\n\nChats attached:\n- [Long chat](zeron-chat:s1)")
+	expect(app:error()).to_be(nil)
+end)
+
+test("a genuinely missing destination session stays blocked from sending", function()
+	local app = mount("chat_fixture.luau")
+	app:resize(900, 700)
+	open(app, "s3")
+	if app:has('#chat-composer >> role:textbox') then
+		app:type('#chat-composer >> role:textbox', "Blocked on missing session")
+		app:key("Enter")
+		app:frames(20)
+	end
+	expect(app:state("calls")).never.to_contain("send:s3:")
 	expect(app:error()).to_be(nil)
 end)
 

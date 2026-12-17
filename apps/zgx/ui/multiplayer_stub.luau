@@ -22,6 +22,7 @@ local control_grants_state_val = ui.state("multiplayer_stub_control_grants_state
 local control_grants_error_val = ui.state("multiplayer_stub_control_grants_error", nil :: string?)
 local control_grants_client_reqs: { [string]: { grant_id: string, fingerprint: string } } = {}
 local control_grants_consumed_cmds: { [string]: { user_id: string, grant_id: string } } = {}
+local seen_non_owner_shares: { [string]: boolean } = {}
 local inbox_store = ui.state("multiplayer_stub_inbox_notifications", {} :: { multiplayer.OrgNotification })
 local inbox_state_val = ui.state("multiplayer_stub_inbox_state", "ready")
 local inbox_error_val = ui.state("multiplayer_stub_inbox_error", nil :: string?)
@@ -241,7 +242,14 @@ local function sync()
 	local list: { multiplayer.ShareSummary } = {}
 	for _, id in order do
 		if map[id] then
-			table.insert(list, table.clone(map[id]))
+			local copy = table.clone(map[id])
+			table.insert(list, copy)
+			local skey = `{org or ""}|{uid or ""}|{id}`
+			if copy.role == "owner" then
+				seen_non_owner_shares[skey] = nil
+			elseif copy.role == "viewer" or copy.role == "driver" then
+				seen_non_owner_shares[skey] = true
+			end
 		end
 	end
 	multiplayer.shares_now:set({
@@ -2095,15 +2103,17 @@ function M.authorize_send(req: any, command_id: string?): { ok: boolean, err: st
 	if type(req) ~= "table" then
 		return { ok = true }
 	end
-	if req.human_only == true then
-		return { ok = true }
-	end
 	local chat_id = req.session
 	if type(chat_id) ~= "string" or chat_id == "" then
 		return { ok = true }
 	end
+	local org = auth_org_id()
+	local uid = my_user_id()
 	local share = shares_map:peek()[chat_id]
 	if not share then
+		if seen_non_owner_shares[`{org or ""}|{uid or ""}|{chat_id}`] == true or multiplayer.peek_is_former_non_owner_share(chat_id) then
+			return { ok = false, err = "forbidden" }
+		end
 		return { ok = true }
 	end
 	if share.frozen == true then
@@ -2112,10 +2122,18 @@ function M.authorize_send(req: any, command_id: string?): { ok: boolean, err: st
 	if share.role == "owner" or share.role == "driver" then
 		return { ok = true }
 	end
+	if req.human_only == true then
+		if share.supports_control_grants ~= true then
+			return { ok = false, err = "incompatible_host" }
+		end
+		if multiplayer.peek_active_control_grant_for(chat_id) == nil then
+			return { ok = false, err = "forbidden" }
+		end
+		return { ok = true }
+	end
 	if share.supports_control_grants ~= true then
 		return { ok = false, err = "incompatible_host" }
 	end
-	local uid = my_user_id()
 	local cmd_id = if type(command_id) == "string" and command_id ~= "" then command_id else ""
 	if cmd_id ~= "" then
 		local prior = control_grants_consumed_cmds[`{chat_id}:{cmd_id}`]
@@ -2418,6 +2436,8 @@ local function reset_all()
 	control_grants_map:set({})
 	control_grants_client_reqs = {}
 	control_grants_consumed_cmds = {}
+	seen_non_owner_shares = {}
+	multiplayer._reset_seen_non_owner_shares()
 	multiplayer._set_clock_offset_ms(0)
 	forks_log:set({})
 	shares_state_val:set("ready")

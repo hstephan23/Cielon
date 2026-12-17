@@ -633,8 +633,11 @@ local function Composer(): Node
 			return
 		end
 		local is_human = type(e.req) == "table" and (e.req :: any).human_only == true
-		if not is_human and multiplayer.peek_is_composer_blocked(chat, store.session:peek()) then
-			local msg = ControlGrants.error_message("grant_expired")
+		local current_session = store.session:peek()
+		local removed_non_owner = multiplayer.peek_is_former_non_owner_share(chat)
+			or (multiplayer.peek_share_for(chat) == nil and current_session ~= nil and current_session.id == chat and current_session.role == "viewer")
+		if (not is_human and multiplayer.peek_is_composer_blocked(chat, current_session)) or removed_non_owner then
+			local msg = ControlGrants.error_message(if removed_non_owner then "forbidden" else "grant_expired")
 			Held.mark_refused(chat, id, msg)
 			own_notice:set { tone = "danger", text = msg, dismissable = true }
 			return
@@ -861,6 +864,8 @@ local function Composer(): Node
 				local sh = multiplayer.peek_share_for(sid)
 				if sh and sh.role == "viewer" and not sh.frozen then
 					own_notice:set { tone = "danger", text = ControlGrants.error_message("grant_expired"), dismissable = true }
+				elseif not sh and (multiplayer.peek_is_former_non_owner_share(sid) or (s and s.id == sid and s.role == "viewer")) then
+					own_notice:set { tone = "danger", text = ControlGrants.error_message("forbidden"), dismissable = true }
 				end
 				return false
 			end

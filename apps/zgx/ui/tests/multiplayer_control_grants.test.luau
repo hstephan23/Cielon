@@ -515,3 +515,168 @@ test("multiplayer-control-grants: split pane renders control status banner, unlo
 	expect(app:tree("#lane-split-sh_direct_viewer >> #control-viewer-banner")).to_contain("1-turn control used")
 	expect(app:error()).to_be_nil()
 end)
+
+test("multiplayer-control-grants: removing viewer share keeps stale session read-only in main and split composers while owner unshare stays writable", function()
+	local app = boot(1400, 900)
+	local chat = "sh_local_removed"
+	seed_local_viewer_chat(app, chat, true)
+	open_chat(app, chat)
+	local grants = table.clone((app:state("multiplayer_stub_control_grants") :: any) or {})
+	grants[chat] = {
+		{
+			seq = 1,
+			rev_seq = 2,
+			id = "cg_removed",
+			chat_id = chat,
+			requester_user_id = "user_ada",
+			scope = "session",
+			status = "approved",
+			used_turns = 0,
+			created_at = os.time() * 1000,
+			updated_at = os.time() * 1000,
+		},
+	}
+	app:set_state("multiplayer_stub_control_grants", grants)
+	app:command("multiplayer_stub.sync_control_grants")
+	wait(app, 6)
+	expect(app:tree("#control-viewer-banner")).to_contain("Temporary control active")
+	app:fill("#chat-composer >> role:textbox", "Prompt while typing before removal")
+	wait(app, 4)
+	expect(app:has('#chat-composer >> role:button "Send message"')).to_be(true)
+
+	-- Remove viewer share while old session row remains loaded -> composer MUST fail closed!
+	local shares = table.clone((app:state("multiplayer_stub_shares") :: any) or {})
+	shares[chat] = nil
+	app:set_state("multiplayer_stub_shares", shares)
+	app:command("multiplayer_stub.sync_control_grants")
+	wait(app, 6)
+	if app:has('#chat-composer >> role:button "Send message"') then
+		app:click('#chat-composer >> role:button "Send message"')
+		wait(app, 5)
+	end
+	expect(#stub_sent(app)).to_be(0)
+	expect(app:has("#chat-composer >> #composer-destination")).to_be(false)
+	expect(app:has("#chat-composer >> #inline-comment-destination")).to_be(false)
+
+	-- Same removed former-viewer share in split composer MUST also stay read-only!
+	seed_chat(app, "sh_owner_unshare", {
+		id = "sh_owner_unshare",
+		state = "ready",
+		title = "Owner thread",
+		project = "atlas",
+		device = "ada-mbp",
+		branch = "main",
+		model = "claude/sonnet",
+		role = "owner",
+		shared = true,
+	}, {
+		{ id = "o1", role = "assistant", text = "Owner reply" },
+	})
+	upsert_share(app, {
+		chat_id = "sh_owner_unshare",
+		org_id = "org_1",
+		owner_user_id = "user_ada",
+		host_device_id = "ada-mbp",
+		host_kind = "local",
+		space_id = "atlas",
+		branch = "main",
+		title = "Owner thread",
+		org_role = "none",
+		local_terminal_opt_in = false,
+		local_write_opt_in = false,
+		owner_only_approvals = true,
+		frozen = false,
+		acl_version = 1,
+		role = "owner",
+		members = {},
+		supports_control_grants = true,
+	})
+	-- Owner unshares their own thread -> remains writable!
+	local shares2 = table.clone((app:state("multiplayer_stub_shares") :: any) or {})
+	shares2.sh_owner_unshare = nil
+	app:set_state("multiplayer_stub_shares", shares2)
+	app:command("multiplayer_stub.sync_control_grants")
+	wait(app, 5)
+	open_chat(app, "sh_owner_unshare")
+	app:fill("#chat-composer >> role:textbox", "Owner private send after unshare")
+	wait(app, 4)
+	app:click('#chat-composer >> role:button "Send message"')
+	wait(app, 6)
+	expect(#stub_sent(app)).to_be(1)
+	expect(app:error()).to_be_nil()
+end)
+
+test("multiplayer-control-grants: disconnected feed, identity switch, and revocation while typing block sending", function()
+	local function setup_granted()
+		local app = boot()
+		local chat = "sh_local_guard"
+		seed_local_viewer_chat(app, chat, true)
+		open_chat(app, chat)
+		local grants = table.clone((app:state("multiplayer_stub_control_grants") :: any) or {})
+		grants[chat] = {
+			{
+				seq = 1,
+				rev_seq = 2,
+				id = "cg_guard",
+				chat_id = chat,
+				requester_user_id = "user_ada",
+				scope = "session",
+				status = "approved",
+				used_turns = 0,
+				created_at = os.time() * 1000,
+				updated_at = os.time() * 1000,
+			},
+		}
+		app:set_state("multiplayer_stub_control_grants", grants)
+		app:command("multiplayer_stub.sync_control_grants")
+		wait(app, 6)
+		app:fill("#chat-composer >> role:textbox", "Draft before state change")
+		wait(app, 4)
+		expect(app:has('#chat-composer >> role:button "Send message"')).to_be(true)
+		return app, chat
+	end
+
+	-- 1. Disconnected feed fails closed.
+	do
+		local app = setup_granted()
+		app:set_state("multiplayer_stub_control_grants_state", "disconnected")
+		app:command("multiplayer_stub.sync_control_grants")
+		wait(app, 6)
+		if app:has('#chat-composer >> role:button "Send message"') then
+			app:click('#chat-composer >> role:button "Send message"')
+			wait(app, 5)
+		end
+		expect(#stub_sent(app)).to_be(0)
+	end
+
+	-- 2. Another viewer identity does not inherit control.
+	do
+		local app = setup_granted()
+		set_user(app, "user_alan", "Alan", "alan@acme.dev")
+		wait(app, 6)
+		if app:has('#chat-composer >> role:button "Send message"') then
+			app:click('#chat-composer >> role:button "Send message"')
+			wait(app, 5)
+		end
+		expect(#stub_sent(app)).to_be(0)
+	end
+
+	-- 3. Revocation while typing blocks sending.
+	do
+		local app, chat = setup_granted()
+		local grants = table.clone((app:state("multiplayer_stub_control_grants") :: any) or {})
+		local g = table.clone(grants[chat][1])
+		g.rev_seq = 3
+		g.status = "revoked"
+		grants[chat] = { g }
+		app:set_state("multiplayer_stub_control_grants", grants)
+		app:command("multiplayer_stub.sync_control_grants")
+		wait(app, 6)
+		if app:has('#chat-composer >> role:button "Send message"') then
+			app:click('#chat-composer >> role:button "Send message"')
+			wait(app, 5)
+		end
+		expect(#stub_sent(app)).to_be(0)
+		expect(app:error()).to_be_nil()
+	end
+end)
