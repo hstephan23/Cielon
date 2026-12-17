@@ -32,6 +32,7 @@ export interface ShareRecord {
   readonly updatedAt: number;
   readonly role: ShareRole;
   readonly members: ShareMemberRecord[];
+  readonly supportsControlGrants?: boolean;
 }
 
 export type CommentDiffSide = "old" | "new" | "context";
@@ -202,7 +203,67 @@ export interface PresenceMember {
 }
 
 export type NotificationKind = "mention" | "share_invited" | "review_request" | "pending_decision";
-export type PendingDecisionKind = "approval" | "question";
+export type PendingDecisionKind = "approval" | "question" | "control_request";
+
+export type ControlGrantScope = "one_turn" | "fifteen_minutes" | "session";
+export type ControlGrantStatus = "pending" | "approved" | "declined" | "revoked" | "expired";
+export type ControlGrantExpireReason =
+  | "turn_consumed"
+  | "time_elapsed"
+  | "superseded"
+  | "share_frozen"
+  | "share_deleted"
+  | "role_changed"
+  | "membership_revoked"
+  | "policy_denied"
+  | "host_incompatible";
+
+export interface ControlGrant {
+  readonly seq: number;
+  readonly revSeq: number;
+  readonly id: string;
+  readonly chatId: string;
+  readonly requesterUserId: string;
+  readonly scope: ControlGrantScope;
+  readonly status: ControlGrantStatus;
+  readonly reason: string | null;
+  readonly createdAt: number;
+  readonly updatedAt: number;
+  readonly decidedAt: number | null;
+  readonly decidedByUserId: string | null;
+  readonly decisionNote: string | null;
+  readonly expiresAt: number | null;
+  readonly maxTurns: number | null;
+  readonly usedTurns: number;
+  readonly consumedCommandId: string | null;
+  readonly revokedAt: number | null;
+  readonly revokedByUserId: string | null;
+  readonly expireReason: ControlGrantExpireReason | null;
+}
+
+export interface ControlCommandAuthResult {
+  readonly allowed: boolean;
+  readonly statusCode: number;
+  readonly role: "owner" | "driver" | null;
+  readonly grantId: string | null;
+  readonly grantScope: ControlGrantScope | null;
+  readonly consumed: boolean;
+  readonly idempotent: boolean;
+  readonly ownerOnlyApprovals: boolean;
+  readonly allowFileWrite: boolean;
+  readonly allowTerminal: boolean;
+  readonly reason?: string;
+  readonly message?: string;
+  readonly grant?: ControlGrant | null;
+}
+
+export interface ControlGrantSyncPayload {
+  readonly chatId: string;
+  readonly orgId: string;
+  readonly ownerUserId: string;
+  readonly grants: readonly ControlGrant[];
+  readonly activeByUser?: Readonly<Record<string, ControlGrant | null>>;
+}
 
 export interface OrgNotification {
   readonly id: string;
@@ -246,6 +307,8 @@ export interface ResolvedChatAccess {
   readonly ownerOnlyApprovals: boolean;
   readonly aclVersion: number;
   readonly members: readonly ShareMemberRecord[];
+  readonly supportsControlGrants?: boolean;
+  readonly activeControlGrant?: ControlGrant | null;
 }
 
 export interface SharedPeerGrant {
@@ -259,13 +322,24 @@ export interface SharedPeerGrant {
   readonly allowFileWrite: boolean;
   readonly allowTerminal: boolean;
   readonly ownerOnlyApprovals: boolean;
+  readonly controlGrantId?: string;
+  readonly expiresAt?: number;
+  readonly hostDeviceId?: string;
 }
+
+export type CommandAuthorKind = "run" | "steer" | "human_only" | "other";
+
+export const COMMAND_AUTHOR_KINDS = new Set<CommandAuthorKind>(["run", "steer", "human_only", "other"]);
+
+export const isCommandAuthorKind = (value: unknown): value is CommandAuthorKind =>
+  typeof value === "string" && COMMAND_AUTHOR_KINDS.has(value as CommandAuthorKind);
 
 export interface CommandAuthorRecord {
   readonly commandId: string;
   readonly authorUserId: string;
   readonly role: "owner" | "driver";
   readonly createdAt: number;
+  readonly commandKind?: CommandAuthorKind;
 }
 
 export interface ChatAccessDetail {
@@ -287,6 +361,7 @@ export interface AclSyncPayload {
   readonly members: ReadonlyArray<{ readonly userId: string; readonly role: ShareMemberRole }>;
   readonly revokedUserId?: string;
   readonly revokedUserIds?: readonly string[];
+  readonly supportsControlGrants?: boolean;
 }
 
 export interface MentionNotificationInput {
@@ -355,6 +430,9 @@ export const isSharedPeerGrant = (value: unknown): value is SharedPeerGrant => {
     isHostKind(v.hostKind) &&
     typeof v.allowFileWrite === "boolean" &&
     typeof v.allowTerminal === "boolean" &&
-    typeof v.ownerOnlyApprovals === "boolean"
+    typeof v.ownerOnlyApprovals === "boolean" &&
+    (v.controlGrantId === undefined || (typeof v.controlGrantId === "string" && v.controlGrantId.length > 0)) &&
+    (v.expiresAt === undefined || (typeof v.expiresAt === "number" && Number.isFinite(v.expiresAt))) &&
+    (v.hostDeviceId === undefined || (typeof v.hostDeviceId === "string" && v.hostDeviceId.length > 0))
   );
 };

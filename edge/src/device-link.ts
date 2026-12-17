@@ -207,21 +207,27 @@ export const handleDeviceRoute = async (
       );
       if (detail.revoked) return json({ error: "membership_revoked" }, 403);
       if (detail.shareExists) {
-        if (!detail.access || detail.access.role === "viewer" || detail.access.frozen) {
+        const grant = detail.access?.activeControlGrant ?? null;
+        const viewerDeviceGrantEligible =
+          detail.access?.role === "viewer" &&
+          grant !== null &&
+          grant.status === "approved" &&
+          grant.scope !== "one_turn";
+        if (!detail.access || (detail.access.role === "viewer" && !viewerDeviceGrantEligible) || detail.access.frozen) {
           return json({ error: "forbidden" }, 403);
         }
-        if (detail.access.role === "driver" && !features.driving) {
+        if ((detail.access.role === "driver" || viewerDeviceGrantEligible) && !features.driving) {
           return featureDisabledResponse("driving");
         }
         if (detail.access.ownerUserId !== auth.userId) {
-          const grant = await callOrgRoom(
+          const peer = await callOrgRoom(
             env,
             orgIdForCheck,
             (room) => room.resolveDeviceAccess(deviceId!, auth.userId, chatIdParam),
             { safeToRetry: true }
           );
-          if (!grant) return json({ error: "forbidden" }, 403);
-          peerGrant = grant;
+          if (!peer) return json({ error: "forbidden" }, 403);
+          peerGrant = peer;
           peerHostOwnerUserId = detail.access.ownerUserId;
         } else if (blocked) {
           return json({ error: "forbidden" }, 403);
@@ -239,8 +245,14 @@ export const handleDeviceRoute = async (
         );
         if (detail.revoked) return json({ error: "membership_revoked" }, 403);
         if (detail.shareExists && !detail.access) return json({ error: "forbidden" }, 403);
-        if (detail.access?.role === "viewer") return json({ error: "forbidden" }, 403);
-        if (detail.access?.role === "driver" && !features.driving) {
+        const grant = detail.access?.activeControlGrant ?? null;
+        const viewerDeviceGrantEligible =
+          detail.access?.role === "viewer" &&
+          grant !== null &&
+          grant.status === "approved" &&
+          grant.scope !== "one_turn";
+        if (detail.access?.role === "viewer" && !viewerDeviceGrantEligible) return json({ error: "forbidden" }, 403);
+        if ((detail.access?.role === "driver" || viewerDeviceGrantEligible) && !features.driving) {
           return featureDisabledResponse("driving");
         }
       }

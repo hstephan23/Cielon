@@ -11,6 +11,9 @@ import {
 import { BytesReader, BytesWriter } from "loro-protocol";
 import { createBlobStore, getJsonBlob, putJsonBlob, type BlobStore } from "./blobs";
 import { AUTH_USER_HEADER, CALLER_DEVICE_HEADER, PEER_GRANT_HEADER, type Env } from "./env";
+import { callDurableObjectRpc } from "./forward";
+import { orgRoomName } from "./org-policies";
+import type { OrgRoom } from "./org-room";
 import { isPurged, PURGE_PATH, PURGED_CLOSE_CODE, purgedResponse, wipeRoom } from "./room-purge";
 import { RUNNER_DROP_PATH, admittedRunner, applyDrop, parseDrop, revoked, runnerDroppedKey, type RunnerDrop } from "./runner-revocation";
 import { isSharedPeerGrant, type SharedPeerGrant } from "./share-types";
@@ -103,9 +106,11 @@ export const nudgeRetryDelayMs = (retries: number): number => {
 
 export class DeviceRoom implements DurableObject {
   private readonly ctx: DurableObjectState;
+  private readonly env: Env;
   private readonly blobs: BlobStore;
   private readonly nudgeInflight = new Map<string, Map<string, InflightNudge>>();
   private readonly hostLastSeenAt = new Map<string, number>();
+  private readonly peerRelayChain = new Map<string, Promise<void>>();
   private currentHostSocketId?: string;
   private owner?: string | null;
   private purged?: boolean;
@@ -118,17 +123,25 @@ export class DeviceRoom implements DurableObject {
 
   constructor(ctx: DurableObjectState, env: Env) {
     this.ctx = ctx;
-    void env;
+    this.env = env;
     ctx.storage.sql.exec(
       "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
     );
     ensureNudges(ctx.storage.sql);
     this.blobs = createBlobStore(ctx.storage.sql);
-    // Recheck grants issued before cloud isolation, including passive streams.
+    // Recheck grants issued before cloud isolation, including passive streams,
+    // and immediately retire any expired temporary control-grant sockets on wake.
+    const now = Date.now();
     for (const ws of ctx.getWebSockets()) {
       const peer = ws.deserializeAttachment() as SocketState | null;
       if (peer?.peerGrant && (!peer.driverAccessChecked || peer.peerGrant.hostKind === "local")) {
         ws.close(4403, "Recheck Driver access");
+      } else if (
+        peer?.peerGrant?.controlGrantId &&
+        peer.peerGrant.expiresAt !== undefined &&
+        peer.peerGrant.expiresAt <= now
+      ) {
+        ws.close(4403, "control_grant_expired");
       }
     }
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
@@ -306,7 +319,51 @@ export class DeviceRoom implements DurableObject {
     return this.enqueueAlarmOp(target, { preserveEarlier: true, propagateError });
   }
 
+  private earliestTemporaryPeerExpiry(): number | undefined {
+    let earliest: number | undefined;
+    for (const ws of this.ctx.getWebSockets()) {
+      if (ws.readyState !== WebSocket.OPEN) continue;
+      const sock = ws.deserializeAttachment() as SocketState | null;
+      const exp = sock?.role === "client" && sock.peerGrant?.controlGrantId ? sock.peerGrant.expiresAt : undefined;
+      if (exp !== undefined && (earliest === undefined || exp < earliest)) {
+        earliest = exp;
+      }
+    }
+    return earliest;
+  }
+
+  private sweepExpiredTemporaryPeers(): void {
+    const now = Date.now();
+    for (const ws of this.ctx.getWebSockets()) {
+      const sock = ws.deserializeAttachment() as SocketState | null;
+      if (
+        sock?.role === "client" &&
+        sock.peerGrant?.controlGrantId &&
+        sock.peerGrant.expiresAt !== undefined &&
+        sock.peerGrant.expiresAt <= now
+      ) {
+        try {
+          ws.close(4403, "control_grant_expired");
+        } catch {
+        }
+      }
+    }
+  }
+
+  private ensurePeerExpiryAlarm(expiresAt: number): Promise<void> {
+    const target = Math.max(Date.now() + 100, expiresAt);
+    if (this.alarmAt !== undefined && this.alarmAt !== null && this.alarmAt <= target) {
+      return Promise.resolve();
+    }
+    return this.enqueueAlarmOp(target, { preserveEarlier: true });
+  }
+
   private clearNudgeAlarm(propagateError = false): Promise<void> {
+    const peerExpiry = this.earliestTemporaryPeerExpiry();
+    if (peerExpiry !== undefined) {
+      const target = Math.max(Date.now() + 100, peerExpiry);
+      return this.enqueueAlarmOp(target, { propagateError });
+    }
     if (this.alarmAt === null) return Promise.resolve();
     return this.enqueueAlarmOp(null, { propagateError });
   }
@@ -462,6 +519,9 @@ export class DeviceRoom implements DurableObject {
           if (!isSharedPeerGrant(parsed) || parsed.hostKind === "local" || parsed.userId !== userId) {
             return new Response("forbidden", { status: 403 });
           }
+          if (parsed.controlGrantId && parsed.expiresAt !== undefined && parsed.expiresAt <= Date.now()) {
+            return new Response("forbidden", { status: 403 });
+          }
           peerGrant = parsed;
         } catch {
           return new Response("forbidden", { status: 403 });
@@ -519,6 +579,8 @@ export class DeviceRoom implements DurableObject {
         this.currentHostSocketId = socketId;
         this.resetNudgeRetries();
         this.replayNudges(pair[1], state, replacedHost ? "always-clear" : "reconcile-if-pending");
+      } else if (peerGrant?.controlGrantId && peerGrant.expiresAt !== undefined) {
+        void this.ensurePeerExpiryAlarm(peerGrant.expiresAt);
       }
       const headers = callerDevice ? { [CALLER_DEVICE_HEADER]: callerDevice } : undefined;
       return new Response(null, { status: 101, webSocket: pair[0], headers });
@@ -529,12 +591,19 @@ export class DeviceRoom implements DurableObject {
         userId?: unknown;
         chatId?: unknown;
         excludeUserIds?: unknown;
+        grantId?: unknown;
+        excludeGrantId?: unknown;
+        onlyTemporary?: unknown;
         reason?: unknown;
         allForUser?: unknown;
       } | null;
       if (this.purgeFlight || this.checkPurged()) return purgedResponse();
       const targetUserId = typeof body?.userId === "string" && body.userId.length > 0 ? body.userId : undefined;
       const targetChatId = typeof body?.chatId === "string" && body.chatId.length > 0 ? body.chatId : undefined;
+      const targetGrantId = typeof body?.grantId === "string" && body.grantId.length > 0 ? body.grantId : undefined;
+      const excludeGrantId =
+        typeof body?.excludeGrantId === "string" && body.excludeGrantId.length > 0 ? body.excludeGrantId : undefined;
+      const onlyTemporary = body?.onlyTemporary === true;
       const reason =
         typeof body?.reason === "string" && body.reason.length > 0 ? body.reason : "peer_access_revoked";
       const allForUser = body?.allForUser === true || reason === "membership_revoked";
@@ -568,6 +637,7 @@ export class DeviceRoom implements DurableObject {
           }
         } else {
           if (sock.role !== "client" || !sock.peerGrant) return;
+          if (onlyTemporary && !sock.peerGrant.controlGrantId) return;
           if (targetUserId && sock.peerUserId !== targetUserId) return;
           if (
             targetChatId &&
@@ -576,6 +646,8 @@ export class DeviceRoom implements DurableObject {
           ) {
             return;
           }
+          if (targetGrantId && sock.peerGrant.controlGrantId !== targetGrantId) return;
+          if (excludeGrantId && sock.peerGrant.controlGrantId === excludeGrantId) return;
           if (sock.peerUserId && exclude.has(sock.peerUserId)) return;
         }
         try {
@@ -824,6 +896,7 @@ export class DeviceRoom implements DurableObject {
     const prevAlarmAt = this.alarmAt;
     this.alarmEpoch += 1;
     this.alarmAt = null;
+    this.sweepExpiredTemporaryPeers();
     const host = this.liveHost();
     if (!host) {
       this.nudgeInflight.clear();
@@ -841,6 +914,10 @@ export class DeviceRoom implements DurableObject {
           this.setNudgeRetries(this.getNudgeRetries() + 1);
           await this.ensureNudgeAlarm(true, true);
         }
+      }
+      const nextPeerExp = this.earliestTemporaryPeerExpiry();
+      if (nextPeerExp !== undefined) {
+        await this.ensurePeerExpiryAlarm(nextPeerExp);
       }
       return;
     }
@@ -865,9 +942,110 @@ export class DeviceRoom implements DurableObject {
       if (map.size === 0) this.nudgeInflight.delete(k);
     }
     await this.replayNudges(host, state, "known", Boolean(state.nudgeAck), true, expiredAny);
+    const nextPeerExp = this.earliestTemporaryPeerExpiry();
+    if (nextPeerExp !== undefined) {
+      await this.ensurePeerExpiryAlarm(nextPeerExp);
+    }
   }
 
-  webSocketMessage(ws: WebSocket, message: ArrayBuffer | string): void {
+  private relayClientFrame(
+    ws: WebSocket,
+    state: SocketState,
+    frame: { header: DeviceFrameHeader; payload: Uint8Array }
+  ): void {
+    if (state.peerGrant) {
+      const k = frame.header.k;
+      if (k !== "rpc" && k !== "rpc-chunk" && k !== "echo" && !state.peerGrant.allowTerminal) {
+        this.deliver(ws, { s: frame.header.s, k: RELAY_KIND }, encodeRelayError("forbidden"));
+        return;
+      }
+    }
+    const host = this.liveHost();
+    if (!host) {
+      this.deliver(ws, { s: frame.header.s, k: RELAY_KIND }, encodeRelayError("host_offline"));
+      return;
+    }
+    this.deliver(
+      host,
+      {
+        s: frame.header.s,
+        k: frame.header.k,
+        from: state.connId,
+        ...(state.callerDevice ? { fromDevice: state.callerDevice } : {}),
+        ...(state.peerGrant ? { peerUserId: state.peerUserId, peerGrant: state.peerGrant } : {})
+      },
+      frame.payload
+    );
+  }
+
+  private verifyTemporaryPeerAndRelay(
+    ws: WebSocket,
+    state: SocketState,
+    frame: { header: DeviceFrameHeader; payload: Uint8Array }
+  ): Promise<void> {
+    const key = socketKey(state);
+    const prev = this.peerRelayChain.get(key);
+    const run = async (): Promise<void> => {
+      if (this.purgeFlight || this.checkPurged() || ws.readyState !== WebSocket.OPEN) return;
+      const grant = state.peerGrant;
+      if (!grant?.controlGrantId) return;
+      if (grant.expiresAt !== undefined && Date.now() >= grant.expiresAt) {
+        try {
+          ws.close(4403, "control_grant_expired");
+        } catch {
+        }
+        return;
+      }
+      if (!this.env.ORG_ROOMS || !grant.orgId) {
+        try {
+          ws.close(4403, "control_grant_unavailable");
+        } catch {
+        }
+        return;
+      }
+      let check: { readonly active: boolean; readonly reason?: string; readonly expiresAt?: number | null };
+      try {
+        check = await callDurableObjectRpc(
+          () =>
+            this.env.ORG_ROOMS!.get(
+              this.env.ORG_ROOMS!.idFromName(orgRoomName(grant.orgId))
+            ) as unknown as DurableObjectStub<OrgRoom>,
+          (room) =>
+            room.checkPeerControlGrantActive({
+              chatId: grant.rootChatId,
+              userId: grant.userId,
+              grantId: grant.controlGrantId!,
+              hostDeviceId: grant.hostDeviceId ?? ""
+            }),
+          { safeToRetry: true }
+        );
+      } catch {
+        try {
+          ws.close(4403, "control_grant_check_failed");
+        } catch {
+        }
+        return;
+      }
+      if (!check.active) {
+        try {
+          ws.close(4403, check.reason ?? "control_grant_expired");
+        } catch {
+        }
+        return;
+      }
+      if (ws.readyState !== WebSocket.OPEN) return;
+      this.relayClientFrame(ws, state, frame);
+    };
+    const next = (prev ? prev.then(run, run) : run()).finally(() => {
+      if (this.peerRelayChain.get(key) === next) {
+        this.peerRelayChain.delete(key);
+      }
+    });
+    this.peerRelayChain.set(key, next);
+    return next;
+  }
+
+  webSocketMessage(ws: WebSocket, message: ArrayBuffer | string): void | Promise<void> {
     if (this.purgeFlight || this.checkPurged()) {
       ws.close(PURGED_CLOSE_CODE, "account deleted");
       return;
@@ -886,29 +1064,14 @@ export class DeviceRoom implements DurableObject {
         ws.close(4403, "Recheck Driver access");
         return;
       }
-      if (state.peerGrant) {
-        const k = frame.header.k;
-        if (k !== "rpc" && k !== "rpc-chunk" && k !== "echo" && !state.peerGrant.allowTerminal) {
-          this.deliver(ws, { s: frame.header.s, k: RELAY_KIND }, encodeRelayError("forbidden"));
+      if (state.peerGrant?.controlGrantId) {
+        if (state.peerGrant.expiresAt !== undefined && Date.now() >= state.peerGrant.expiresAt) {
+          ws.close(4403, "control_grant_expired");
           return;
         }
+        return this.verifyTemporaryPeerAndRelay(ws, state, frame);
       }
-      const host = this.liveHost();
-      if (!host) {
-        this.deliver(ws, { s: frame.header.s, k: RELAY_KIND }, encodeRelayError("host_offline"));
-        return;
-      }
-      this.deliver(
-        host,
-        {
-          s: frame.header.s,
-          k: frame.header.k,
-          from: state.connId,
-          ...(state.callerDevice ? { fromDevice: state.callerDevice } : {}),
-          ...(state.peerGrant ? { peerUserId: state.peerUserId, peerGrant: state.peerGrant } : {})
-        },
-        frame.payload
-      );
+      this.relayClientFrame(ws, state, frame);
       return;
     }
     const currentHost = this.isCurrentHost(ws, state);
@@ -998,6 +1161,19 @@ export class DeviceRoom implements DurableObject {
       this.deliver(ws, { s: frame.header.s, k: RELAY_KIND, to }, encodeRelayError("client_gone"));
       return;
     }
+    const targetState = target.deserializeAttachment() as SocketState | null;
+    if (
+      targetState?.peerGrant?.controlGrantId &&
+      targetState.peerGrant.expiresAt !== undefined &&
+      Date.now() >= targetState.peerGrant.expiresAt
+    ) {
+      try {
+        target.close(4403, "control_grant_expired");
+      } catch {
+      }
+      this.deliver(ws, { s: frame.header.s, k: RELAY_KIND, to }, encodeRelayError("client_gone"));
+      return;
+    }
     this.deliver(target, { s: frame.header.s, k: frame.header.k }, frame.payload);
   }
 
@@ -1008,6 +1184,8 @@ export class DeviceRoom implements DurableObject {
       const key = socketKey(state);
       this.nudgeInflight.delete(key);
       this.hostLastSeenAt.delete(key);
+    } else {
+      this.peerRelayChain.delete(socketKey(state));
     }
     if (this.purgeFlight || this.checkPurged()) return;
     if (state.role === "client") {

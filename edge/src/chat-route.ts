@@ -57,6 +57,16 @@ export function chatRoute(
       return new Response("not found", { status: 404 });
     }
     targetPath = `/proposals/${parts[3]}`;
+  } else if (parts.length === 4 && route === "control-grants" && parts[3] === "authorize-command") {
+    if (request.method !== "POST") {
+      return new Response("not found", { status: 404 });
+    }
+    targetPath = "/control-grants/authorize-command";
+  } else if (parts.length === 4 && route === "control-grants" && id.test(parts[3]!)) {
+    if (request.method !== "PATCH") {
+      return new Response("not found", { status: 404 });
+    }
+    targetPath = `/control-grants/${parts[3]}`;
   } else if (parts.length === 4 && route === "command-authors") {
     const commandId = safeDecode(parts[3]!);
     if (request.method !== "GET" || !commandId || !COMMAND_ID_RE.test(commandId)) {
@@ -84,6 +94,7 @@ export function chatRoute(
         comments: ["GET", "POST"],
         reactions: ["GET", "POST", "DELETE"],
         proposals: ["GET", "POST"],
+        "control-grants": ["GET", "POST"],
         "command-authors": ["POST"],
         mentions: ["POST"],
         tail: ["GET", "PUT"], diff: ["GET", "PUT"], stats: ["GET"], reset: ["POST"]

@@ -36,7 +36,10 @@ export const FRAME = {
   reactionsSync: 0x1c,
 
   proposalEvent: 0x1d,
-  proposalsSync: 0x1e
+  proposalsSync: 0x1e,
+
+  controlGrantEvent: 0x1f,
+  controlGrantsSync: 0x20
 } as const;
 
 export const RELAY_FRAME_TYPES: ReadonlySet<number> = new Set([
