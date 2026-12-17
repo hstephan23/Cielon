@@ -616,6 +616,9 @@ local function Composer(): Node
 					Comments.on_review_sent(chat, e.staged_review.comment_id, sent_id, {
 						queued = is_queued,
 						base_request_message_id = e.staged_review.base_request_message_id,
+						proposal_id = e.staged_review.proposal_id,
+						acknowledge_stale = e.staged_review.acknowledge_stale,
+						expected_rev_seq = e.staged_review.expected_rev_seq,
 					})
 				end
 			end
@@ -872,6 +875,9 @@ local function Composer(): Node
 							Comments.on_review_sent(id, staged_review.comment_id, sent_id, {
 								queued = queued or is_queued,
 								base_request_message_id = staged_review.base_request_message_id,
+								proposal_id = staged_review.proposal_id,
+								acknowledge_stale = staged_review.acknowledge_stale,
+								expected_rev_seq = staged_review.expected_rev_seq,
 							})
 						end
 					end
@@ -1504,7 +1510,7 @@ local function Composer(): Node
 					return nil
 				end
 				return {
-					label = locale.s("multiplayer.notes.reviewing_note", { name = staged.author }),
+					label = Comments.staged_review_label(staged),
 					on_clear = function()
 						Comments.clear_staged_review(id)
 					end,

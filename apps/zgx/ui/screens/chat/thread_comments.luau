@@ -11,6 +11,9 @@ local boundary = require("@app/screens/shell/boundary")
 
 local M = {}
 
+-- Centralized agent mention alias so generated prompts integrate cleanly across aliases.
+M.AGENT_MENTION = "@zeron"
+
 export type ReplyTarget = {
 	seq: number?,
 	chat_id: string,
@@ -28,6 +31,10 @@ export type StagedReview = {
 	comment_id: string,
 	author: string,
 	base_request_message_id: string?,
+	proposal_id: string?,
+	proposal_title: string?,
+	acknowledge_stale: boolean?,
+	expected_rev_seq: number?,
 	org_id: string?,
 }
 
@@ -35,6 +42,9 @@ export type PendingReviewResult = {
 	comment_id: string,
 	request_message_id: string,
 	base_request_message_id: string,
+	proposal_id: string?,
+	acknowledge_stale: boolean?,
+	expected_rev_seq: number?,
 	queued: boolean,
 	request_linked: boolean,
 	request_linking: boolean?,
@@ -567,12 +577,26 @@ function M.restore_staged_review(chat_id: string?, entry: StagedReview?)
 	M.staged_review:set(next_all)
 end
 
+function M.staged_review_label(staged: StagedReview): string
+	if staged.proposal_id and staged.proposal_id ~= "" then
+		return locale.s("multiplayer.proposals.applying_proposal", {
+			title = staged.proposal_title or staged.proposal_id,
+		})
+	end
+	return locale.s("multiplayer.notes.reviewing_note", { name = staged.author })
+end
+
 local function is_permanent_review_link_error(err: any): boolean
 	local s = string.lower(tostring(err or ""))
 	return string.find(s, "forbidden", 1, true) ~= nil
 		or string.find(s, "not_found", 1, true) ~= nil
 		or string.find(s, "frozen", 1, true) ~= nil
 		or string.find(s, "stale_review_request", 1, true) ~= nil
+		or string.find(s, "stale_proposal_apply", 1, true) ~= nil
+		or string.find(s, "stale_proposal", 1, true) ~= nil
+		or string.find(s, "stale_base", 1, true) ~= nil
+		or string.find(s, "proposal_conflict", 1, true) ~= nil
+		or string.find(s, "already_applied", 1, true) ~= nil
 		or string.find(s, "stale", 1, true) ~= nil
 end
 
@@ -615,6 +639,7 @@ local function dispatch_request_link(chat_id: string, entry: PendingReviewResult
 	local cid = entry.comment_id
 	local req_id = entry.request_message_id
 	local prev_req = entry.base_request_message_id
+	local proposal_id = entry.proposal_id
 	local expected_org = entry.org_id
 	patch_pending_entry(chat_id, cid, req_id, function(it)
 		it.request_linking = true
@@ -622,10 +647,18 @@ local function dispatch_request_link(chat_id: string, entry: PendingReviewResult
 		return it
 	end)
 	local ok = pcall(function()
-		multiplayer.link_comment_review(chat_id, cid, {
-			request_message_id = req_id,
-			previous_request_message_id = prev_req,
-		}):after(function()
+		local call = if proposal_id and proposal_id ~= ""
+			then multiplayer.update_proposal(chat_id, proposal_id, {
+				action = "link_apply",
+				applied_request_message_id = req_id,
+				acknowledge_stale = entry.acknowledge_stale == true,
+				expected_rev_seq = entry.expected_rev_seq,
+			})
+			else multiplayer.link_comment_review(chat_id, cid, {
+				request_message_id = req_id,
+				previous_request_message_id = prev_req,
+			})
+		call:after(function()
 			if expected_org ~= nil and auth_org_peek() ~= expected_org then
 				return
 			end
@@ -675,15 +708,24 @@ function M.on_review_sent(
 	chat_id: string,
 	comment_id: string,
 	request_message_id: string?,
-	opts: { queued: boolean?, base_request_message_id: string? }?
+	opts: {
+		queued: boolean?,
+		base_request_message_id: string?,
+		proposal_id: string?,
+		acknowledge_stale: boolean?,
+		expected_rev_seq: number?,
+	}?
 )
 	if chat_id == "" or comment_id == "" or type(request_message_id) ~= "string" or request_message_id == "" then
 		return
 	end
 	local org = auth_org_peek()
 	local is_queued = opts ~= nil and opts.queued == true
+	local proposal_id = if opts and type(opts.proposal_id) == "string" and opts.proposal_id ~= ""
+		then opts.proposal_id
+		else string.match(comment_id, "^proposal:(.+)$")
 	local base_req = if opts and type(opts.base_request_message_id) == "string" then opts.base_request_message_id else nil
-	if base_req == nil then
+	if base_req == nil and not proposal_id then
 		for _, live in multiplayer.comments_for(chat_id) do
 			if live.id == comment_id then
 				base_req = if type(live.reviewed_request_message_id) == "string" then live.reviewed_request_message_id else ""
@@ -695,6 +737,9 @@ function M.on_review_sent(
 		comment_id = comment_id,
 		request_message_id = request_message_id,
 		base_request_message_id = base_req or "",
+		proposal_id = proposal_id,
+		acknowledge_stale = opts ~= nil and opts.acknowledge_stale == true,
+		expected_rev_seq = if opts then opts.expected_rev_seq else nil,
 		queued = is_queued,
 		request_linked = false,
 		request_linking = nil,
@@ -735,6 +780,7 @@ end
 
 function M.bind_review_results(which: () -> string?, messages: any)
 	local prev_cstate: string? = nil
+	local prev_pstate: string? = nil
 	ui.effect(function()
 		local id = which()
 		if not id or id == "" then
@@ -746,11 +792,17 @@ function M.bind_review_results(which: () -> string?, messages: any)
 		end
 		local cur_org = auth_org_get()
 		local cstate = multiplayer.comments_state:get()
-		local reconnected = cstate == "ready" and prev_cstate ~= nil and prev_cstate ~= "ready"
+		local pstate = multiplayer.proposals_state:get()
+		local comments_reconnected = cstate == "ready" and prev_cstate ~= nil and prev_cstate ~= "ready"
+		local proposals_reconnected = pstate == "ready" and prev_pstate ~= nil and prev_pstate ~= "ready"
 		prev_cstate = cstate
+		prev_pstate = pstate
 		local n = messages:len()
 
 		for _, pending in table.clone(list) do
+			local reconnected = if pending.proposal_id and pending.proposal_id ~= ""
+				then proposals_reconnected or comments_reconnected
+				else comments_reconnected
 			if pending.org_id ~= nil and pending.org_id ~= cur_org then
 				patch_pending_entry(id, pending.comment_id, pending.request_message_id, function()
 					return nil
@@ -810,6 +862,7 @@ function M.bind_review_results(which: () -> string?, messages: any)
 						local req_id = pending.request_message_id
 						local res_id = m.id
 						local need_req = not pending.request_linked
+						local proposal_id = pending.proposal_id
 						local expected_org = pending.org_id
 						patch_pending_entry(id, cid, req_id, function(it)
 							it.result_linking = true
@@ -817,12 +870,21 @@ function M.bind_review_results(which: () -> string?, messages: any)
 							return it
 						end)
 						local ok = pcall(function()
-							multiplayer.link_comment_review(id, cid, {
-								request_message_id = if need_req then req_id else nil,
-								expected_request_message_id = req_id,
-								previous_request_message_id = if need_req then pending.base_request_message_id else nil,
-								result_message_id = res_id,
-							}):after(function()
+							local call = if proposal_id and proposal_id ~= ""
+								then multiplayer.update_proposal(id, proposal_id, {
+									action = "link_apply",
+									applied_request_message_id = req_id,
+									applied_result_message_id = res_id,
+									acknowledge_stale = pending.acknowledge_stale == true,
+									expected_rev_seq = if need_req then pending.expected_rev_seq else nil,
+								})
+								else multiplayer.link_comment_review(id, cid, {
+									request_message_id = if need_req then req_id else nil,
+									expected_request_message_id = req_id,
+									previous_request_message_id = if need_req then pending.base_request_message_id else nil,
+									result_message_id = res_id,
+								})
+							call:after(function()
 								if expected_org ~= nil and auth_org_peek() ~= expected_org then
 									return
 								end
@@ -866,7 +928,7 @@ function M.review(comment: multiplayer.ChatComment, name: string)
 			local draft = shared.peek_text_of(id)
 			local sep = if draft == "" then "" else "\n\n"
 			local title = locale.s("multiplayer.notes.suggestion", { name = name })
-			shared.set_draft_of(id, "text", draft .. sep .. "@zeron " .. title .. "\n" .. comment.body)
+			shared.set_draft_of(id, "text", draft .. sep .. M.AGENT_MENTION .. " " .. title .. "\n" .. comment.body)
 			local next_staged = table.clone(M.staged_review:peek())
 			next_staged[id] = {
 				comment_id = comment.id,
@@ -880,6 +942,40 @@ function M.review(comment: multiplayer.ChatComment, name: string)
 			if shared.showing() == id then shared.focus:add(1) end
 			return
 		end
+	end
+end
+
+function M.stage_proposal_review(
+	chat_id: string,
+	proposal: multiplayer.SessionProposal,
+	author_name: string,
+	opts: {
+		prompt_text: string,
+		acknowledge_stale: boolean?,
+	}
+)
+	if chat_id == "" or not M.can_review(multiplayer.peek_share_for(chat_id)) then
+		return
+	end
+	if proposal.status == "applied" then
+		return
+	end
+	local draft = shared.peek_text_of(chat_id)
+	local sep = if draft == "" then "" else "\n\n"
+	shared.set_draft_of(chat_id, "text", draft .. sep .. opts.prompt_text)
+	local next_staged = table.clone(M.staged_review:peek())
+	next_staged[chat_id] = {
+		comment_id = `proposal:{proposal.id}`,
+		author = author_name,
+		proposal_id = proposal.id,
+		proposal_title = proposal.title,
+		acknowledge_stale = opts.acknowledge_stale == true,
+		expected_rev_seq = proposal.rev_seq or proposal.seq,
+		org_id = auth_org_peek(),
+	}
+	M.staged_review:set(next_staged)
+	if shared.showing() == chat_id then
+		shared.focus:add(1)
 	end
 end
 

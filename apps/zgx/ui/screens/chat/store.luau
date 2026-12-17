@@ -39,6 +39,7 @@ export type Session = {
 	frozen: boolean?,
 	owner_user_id: string?,
 	host_kind: string?,
+	forked_from: any?,
 	running: boolean?,
 	context: number?,
 	context_tokens: number?,

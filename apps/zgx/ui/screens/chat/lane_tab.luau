@@ -724,7 +724,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 				return nil
 			end
 			return {
-				label = locale.s("multiplayer.notes.reviewing_note", { name = staged.author }),
+				label = Comments.staged_review_label(staged),
 				on_clear = function()
 					Comments.clear_staged_review(chat)
 				end,
@@ -859,6 +859,9 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 							Comments.on_review_sent(chat, staged_review.comment_id, sent_id, {
 								queued = true,
 								base_request_message_id = staged_review.base_request_message_id,
+								proposal_id = staged_review.proposal_id,
+								acknowledge_stale = staged_review.acknowledge_stale,
+								expected_rev_seq = staged_review.expected_rev_seq,
 							})
 						end
 					end
@@ -907,6 +910,9 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 						Comments.on_review_sent(chat, staged_review.comment_id, sent_id, {
 							queued = is_queued,
 							base_request_message_id = staged_review.base_request_message_id,
+							proposal_id = staged_review.proposal_id,
+							acknowledge_stale = staged_review.acknowledge_stale,
+							expected_rev_seq = staged_review.expected_rev_seq,
 						})
 					end
 				end

@@ -8,6 +8,7 @@ local settings_store = require("@app/screens/settings/store")
 local MentionAccess = require("@app/screens/chat/mention_access")
 local SendDestination = require("@app/screens/chat/send_destination")
 local Comments = require("@app/screens/chat/thread_comments")
+local Proposals = require("@app/screens/chat/proposals")
 local chat_store = require("@app/screens/chat/store")
 local Previews = require("@app/screens/panel/previews")
 local boundary = require("@app/screens/shell/boundary")
@@ -533,10 +534,45 @@ function M.Tab(props: { session: any, key: string?, tab: any?, inline: boolean?,
 			picker_forced:set(false)
 			last_commenting:set(false)
 			filter_mode:set("all")
+			local pending_link = route.link_target:peek()
+			local keep_proposals = pending_link ~= nil
+				and pending_link.seq > 0
+				and pending_link.chat_id == id
+				and pending_link.proposal_id ~= nil
+				and pending_link.proposal_id ~= ""
+			if not keep_proposals then
+				Proposals.active_panel_tab:set("notes")
+			end
 		end
 		prev_scope = scope
 		prev_chat = id
 		prev_org = org
+	end)
+
+	ui.effect(function()
+		if inline then
+			return
+		end
+		local req = route.link_target:get()
+		local id = chat_id:get()
+		local org = reactive_org_id:get()
+		if not req or req.seq == 0 or not id or req.chat_id ~= id then
+			return
+		end
+		if req.org_id and org and req.org_id ~= org then
+			return
+		end
+		if req.proposal_id and req.proposal_id ~= "" then
+			Proposals.active_panel_tab:set("proposals")
+			Proposals.highlight:set({
+				seq = req.seq,
+				chat_id = id,
+				proposal_id = req.proposal_id,
+				org_id = org,
+			})
+		elseif req.comment_id and req.comment_id ~= "" then
+			Proposals.active_panel_tab:set("notes")
+		end
 	end)
 
 	local function same_scope(req_chat: string, req_org: string?): boolean
@@ -1344,141 +1380,199 @@ function M.Tab(props: { session: any, key: string?, tab: any?, inline: boolean?,
 		min_h = 0,
 		gap = "$space.2",
 		p = "$space.3",
-		ui.div {
-			id = "team-notes-agent-notice",
-			w_full = true,
-			shrink = 0,
-			ds.Banner {
-				tone = "info",
-				icon = "eye-closed",
-				title = locale.t("multiplayer.notes.private_notice"),
-			},
-		},
 		ui.show(function(): boolean
-			return has_resolved:get() or filter_mode:get() ~= "all"
+			local id = chat_id:get()
+			return (id ~= nil and #multiplayer.proposals_for(id) > 0) or Proposals.active_panel_tab:get() == "proposals"
 		end, ui.row {
-			id = "team-notes-filter-bar",
+			id = "team-notes-subtabs",
 			w_full = true,
 			shrink = 0,
 			gap = "$space.1",
 			items = "center",
 			ds.Button {
-				id = "team-notes-filter-all",
+				id = "team-notes-tab-notes",
 				size = "xs",
 				tone = function(): any
-					return if filter_mode:get() == "all" then "secondary" else "ghost"
+					return if Proposals.active_panel_tab:get() ~= "proposals" then "secondary" else "ghost"
 				end,
-				on_click = function() filter_mode:set("all") end,
-				locale.t("multiplayer.notes.filter_all"),
+				on_click = function()
+					Proposals.active_panel_tab:set("notes")
+				end,
+				locale.t("multiplayer.notes.button"),
 			},
 			ds.Button {
-				id = "team-notes-filter-open",
+				id = "team-notes-tab-proposals",
 				size = "xs",
 				tone = function(): any
-					return if filter_mode:get() == "open" then "secondary" else "ghost"
+					return if Proposals.active_panel_tab:get() == "proposals" then "secondary" else "ghost"
 				end,
-				on_click = function() filter_mode:set("open") end,
-				locale.t("multiplayer.notes.filter_open"),
-			},
-			ds.Button {
-				id = "team-notes-filter-resolved",
-				size = "xs",
-				tone = function(): any
-					return if filter_mode:get() == "resolved" then "secondary" else "ghost"
+				on_click = function()
+					Proposals.active_panel_tab:set("proposals")
 				end,
-				on_click = function() filter_mode:set("resolved") end,
-				locale.t("multiplayer.notes.filter_resolved"),
-			},
-		}),
-		ui.show(function(): boolean
-			return comments_state:get() == "disconnected"
-		end, ui.div {
-			id = "team-notes-disconnected-banner",
-			w_full = true,
-			shrink = 0,
-			ds.Banner {
-				tone = "warning",
-				icon = "wifi-off",
-				title = locale.t("multiplayer.notes.disconnected_banner"),
-				action = {
-					label = locale.t("common.retry"),
-					on_click = function()
-						multiplayer.retry_active()
-					end,
-				},
-			},
-		}),
-		ui.show(function(): boolean
-			return comments_state:get() == "failed"
-		end, ui.div {
-			id = "team-notes-failed-callout",
-			w_full = true,
-			shrink = 0,
-			ds.Callout {
-				tone = "danger",
-				title = locale.t("multiplayer.notes.failed_title"),
-				body = locale.t("multiplayer.notes.failed_body"),
-				action = {
-					label = locale.t("common.retry"),
-					primary = true,
-					on_click = function()
-						multiplayer.retry_active()
-					end,
-				},
-			},
-		}),
-		ui.scroll {
-			id = "team-notes-stream",
-			ref = stream_ref,
-			offset = stream_offset,
-			on_wheel = function()
-				stream_wheeled_at = ui.now()
-			end,
-			grow = 1,
-			w_full = true,
-			min_h = 0,
-			overscroll = "contain",
-			ui.column {
-				w_full = true,
-				gap = "$space.2",
-				ui.show(function(): boolean
-					return comments_state:get() == "loading"
-				end, ui.row {
-					id = "team-notes-loading",
-					w_full = true,
+				ui.row {
 					items = "center",
-					justify = "center",
-					gap = "$space.2",
-					py = "$space.4",
-					ds.ProgressRing { size = 14, tone = "neutral", label = locale.t("multiplayer.notes.loading") },
+					gap = "$space.1",
 					ui.text {
-						locale.t("multiplayer.notes.loading"),
-						text_size = "$font.size.sm",
-						color = "$text.secondary",
+						locale.t("multiplayer.proposals.button"),
+						text_size = "$font.size.xs",
+						weight = "$font.weight.medium",
 					},
-				}),
-				ui.each(comments, comment_row, {
-					key = function(c: multiplayer.ChatComment): string
-						return `{c.id}:{c.seq}:{tostring(c.rev_seq)}:{tostring(c.edited_at)}:{tostring(c.resolved_at)}:{tostring(c.reviewed_request_message_id)}:{tostring(c.reviewed_result_message_id)}:{c.body}`
-					end,
-				}),
-				ui.show(function(): boolean
-					local st = comments_state:get()
-					return #comments:get() == 0 and st ~= "loading" and st ~= "disconnected" and st ~= "failed"
-				end, ui.div {
-					id = "team-notes-empty",
-					w_full = true,
-					py = "$space.6",
-					ds.EmptyState {
-						icon = "chat-round-line",
-						size = "sm",
-						title = locale.t("multiplayer.notes.empty_title") :: any,
-						body = locale.t("multiplayer.notes.empty_body") :: any,
-					},
-				}),
+					ui.show(function(): boolean
+						return multiplayer.open_proposals_count(chat_id:get()) > 0
+					end, ds.Count {
+						n = function(): number
+							return multiplayer.open_proposals_count(chat_id:get())
+						end,
+						tone = "accent",
+					}),
+				},
 			},
-		},
-		input,
+		}),
+		ui.show(function(): boolean
+			return Proposals.active_panel_tab:get() == "proposals"
+		end, function(): Node
+			return Proposals.Panel { session = chat_id:get(), messages = props.messages }
+		end, ui.column {
+			w_full = true,
+			grow = 1,
+			min_h = 0,
+			gap = "$space.2",
+			ui.div {
+				id = "team-notes-agent-notice",
+				w_full = true,
+				shrink = 0,
+				ds.Banner {
+					tone = "info",
+					icon = "eye-closed",
+					title = locale.t("multiplayer.notes.private_notice"),
+				},
+			},
+			ui.show(function(): boolean
+				return has_resolved:get() or filter_mode:get() ~= "all"
+			end, ui.row {
+				id = "team-notes-filter-bar",
+				w_full = true,
+				shrink = 0,
+				gap = "$space.1",
+				items = "center",
+				ds.Button {
+					id = "team-notes-filter-all",
+					size = "xs",
+					tone = function(): any
+						return if filter_mode:get() == "all" then "secondary" else "ghost"
+					end,
+					on_click = function() filter_mode:set("all") end,
+					locale.t("multiplayer.notes.filter_all"),
+				},
+				ds.Button {
+					id = "team-notes-filter-open",
+					size = "xs",
+					tone = function(): any
+						return if filter_mode:get() == "open" then "secondary" else "ghost"
+					end,
+					on_click = function() filter_mode:set("open") end,
+					locale.t("multiplayer.notes.filter_open"),
+				},
+				ds.Button {
+					id = "team-notes-filter-resolved",
+					size = "xs",
+					tone = function(): any
+						return if filter_mode:get() == "resolved" then "secondary" else "ghost"
+					end,
+					on_click = function() filter_mode:set("resolved") end,
+					locale.t("multiplayer.notes.filter_resolved"),
+				},
+			}),
+			ui.show(function(): boolean
+				return comments_state:get() == "disconnected"
+			end, ui.div {
+				id = "team-notes-disconnected-banner",
+				w_full = true,
+				shrink = 0,
+				ds.Banner {
+					tone = "warning",
+					icon = "wifi-off",
+					title = locale.t("multiplayer.notes.disconnected_banner"),
+					action = {
+						label = locale.t("common.retry"),
+						on_click = function()
+							multiplayer.retry_active()
+						end,
+					},
+				},
+			}),
+			ui.show(function(): boolean
+				return comments_state:get() == "failed"
+			end, ui.div {
+				id = "team-notes-failed-callout",
+				w_full = true,
+				shrink = 0,
+				ds.Callout {
+					tone = "danger",
+					title = locale.t("multiplayer.notes.failed_title"),
+					body = locale.t("multiplayer.notes.failed_body"),
+					action = {
+						label = locale.t("common.retry"),
+						primary = true,
+						on_click = function()
+							multiplayer.retry_active()
+						end,
+					},
+				},
+			}),
+			ui.scroll {
+				id = "team-notes-stream",
+				ref = stream_ref,
+				offset = stream_offset,
+				on_wheel = function()
+					stream_wheeled_at = ui.now()
+				end,
+				grow = 1,
+				w_full = true,
+				min_h = 0,
+				overscroll = "contain",
+				ui.column {
+					w_full = true,
+					gap = "$space.2",
+					ui.show(function(): boolean
+						return comments_state:get() == "loading"
+					end, ui.row {
+						id = "team-notes-loading",
+						w_full = true,
+						items = "center",
+						justify = "center",
+						gap = "$space.2",
+						py = "$space.4",
+						ds.ProgressRing { size = 14, tone = "neutral", label = locale.t("multiplayer.notes.loading") },
+						ui.text {
+							locale.t("multiplayer.notes.loading"),
+							text_size = "$font.size.sm",
+							color = "$text.secondary",
+						},
+					}),
+					ui.each(comments, comment_row, {
+						key = function(c: multiplayer.ChatComment): string
+							return `{c.id}:{c.seq}:{tostring(c.rev_seq)}:{tostring(c.edited_at)}:{tostring(c.resolved_at)}:{tostring(c.reviewed_request_message_id)}:{tostring(c.reviewed_result_message_id)}:{c.body}`
+						end,
+					}),
+					ui.show(function(): boolean
+						local st = comments_state:get()
+						return #comments:get() == 0 and st ~= "loading" and st ~= "disconnected" and st ~= "failed"
+					end, ui.div {
+						id = "team-notes-empty",
+						w_full = true,
+						py = "$space.6",
+						ds.EmptyState {
+							icon = "chat-round-line",
+							size = "sm",
+							title = locale.t("multiplayer.notes.empty_title") :: any,
+							body = locale.t("multiplayer.notes.empty_body") :: any,
+						},
+					}),
+				},
+			},
+			input,
+		}),
 	}
 end
 

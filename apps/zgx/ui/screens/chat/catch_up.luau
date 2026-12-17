@@ -19,6 +19,7 @@ export type CatchUpItem = {
 	headline: string,
 	detail: string?,
 	comment_id: string?,
+	proposal_id: string?,
 	message_id: string?,
 	result_message_id: string?,
 }
@@ -352,6 +353,7 @@ function M.compute_summary(opts: {
 	baseline: multiplayer.ChatVisitCursor?,
 	messages: { any },
 	comments: { multiplayer.ChatComment },
+	proposals: { multiplayer.SessionProposal }?,
 	ask: chat_store.Ask?,
 	members: { any }?,
 	me: any?,
@@ -629,9 +631,62 @@ function M.compute_summary(opts: {
 					}),
 					detail = nil,
 					comment_id = nil,
+					proposal_id = nil,
 					message_id = m.id,
 					result_message_id = nil,
 				})
+			end
+		end
+	end
+
+	-- 6. Fork & Propose activity strictly changed since baseline (local summary, never exposes private forks).
+	for _, p in opts.proposals or {} do
+		if p.chat_id == opts.chat_id then
+			local updated_ms = math.max(parse_ms(p.updated_at), parse_ms(p.created_at), parse_ms(p.decided_at), parse_ms(p.applied_at))
+			local include = first_visit or (baseline ~= nil and updated_ms > baseline.last_visited_at)
+			if include then
+				local author = multiplayer.resolve_member(p.author_user_id, members, me)
+				if p.status == "applied" then
+					table.insert(work, {
+						id = `proposal_applied-{p.id}`,
+						section = "work",
+						kind = "proposal_applied",
+						headline = locale.s("multiplayer.catch_up.proposal_applied", { title = p.title }),
+						detail = Comments.normalize_excerpt(p.rationale),
+						comment_id = nil,
+						proposal_id = p.id,
+						message_id = p.applied_request_message_id,
+						result_message_id = p.applied_result_message_id,
+					})
+				elseif p.status == "accepted" or p.status == "declined" then
+					local decider = multiplayer.resolve_member(p.decided_by_user_id or p.author_user_id, members, me)
+					table.insert(decisions, {
+						id = `proposal_decision-{p.id}`,
+						section = "decisions",
+						kind = `proposal_{p.status}`,
+						headline = locale.s(
+							if p.status == "accepted" then "multiplayer.catch_up.proposal_accepted" else "multiplayer.catch_up.proposal_declined",
+							{ name = decider.name, title = p.title }
+						),
+						detail = Comments.normalize_excerpt(p.rationale),
+						comment_id = nil,
+						proposal_id = p.id,
+						message_id = p.base_message_id,
+						result_message_id = nil,
+					})
+				else
+					table.insert(questions, {
+						id = `proposal_open-{p.id}`,
+						section = "questions",
+						kind = "proposal_open",
+						headline = locale.s("multiplayer.catch_up.proposal_open", { name = author.name, title = p.title }),
+						detail = Comments.normalize_excerpt(p.rationale),
+						comment_id = nil,
+						proposal_id = p.id,
+						message_id = p.base_message_id,
+						result_message_id = nil,
+					})
+				end
 			end
 		end
 	end
@@ -807,6 +862,7 @@ function M.current_summary(chat_id: string?): (CatchUpSummary?, boolean)
 		baseline = t.baseline,
 		messages = collect_messages(chat_store.messages),
 		comments = multiplayer.comments_for(chat_id),
+		proposals = multiplayer.proposals_for(chat_id),
 		ask = sess.ask,
 		members = settings_store.members:get(),
 		me = auth.user:get(),
@@ -904,6 +960,19 @@ local function jump_to_source(chat_id: string, item: CatchUpItem, prefer_result:
 		Comments.jump_to_message(chat_id, item.result_message_id)
 		return
 	end
+	if item.proposal_id and item.proposal_id ~= "" then
+		local proposals_mod: any = boundary.load("@app/screens/chat/proposals")
+		if proposals_mod and proposals_mod.open_proposals_tab then
+			proposals_mod.open_proposals_tab(chat_id, item.proposal_id)
+		end
+		route.request_link_target({
+			chat_id = chat_id,
+			proposal_id = item.proposal_id,
+			message_id = item.message_id,
+			org_id = org,
+		})
+		return
+	end
 	if item.comment_id and item.comment_id ~= "" then
 		local sess = chat_store.session:peek()
 		if not Comments.viewer(chat_id, sess) then
@@ -943,6 +1012,7 @@ function M.Modal(): Node
 		}
 		for _, item in section_items do
 			local has_note = item.comment_id ~= nil and item.comment_id ~= ""
+			local has_proposal = item.proposal_id ~= nil and item.proposal_id ~= ""
 			local has_msg = item.message_id ~= nil and item.message_id ~= ""
 			local has_res = item.result_message_id ~= nil and item.result_message_id ~= ""
 			table.insert(rows, ui.row {
@@ -976,7 +1046,7 @@ function M.Modal(): Node
 						}
 						else nil,
 				},
-				if has_note or has_msg
+				if has_note or has_proposal or has_msg
 					then ds.Button {
 						id = `catch-up-jump-{item.id}`,
 						size = "xs",
@@ -984,7 +1054,11 @@ function M.Modal(): Node
 						on_click = function()
 							jump_to_source(cid, item, false)
 						end,
-						locale.t(if has_note then "multiplayer.catch_up.jump_to_note" else "multiplayer.catch_up.jump_to_source"),
+						locale.t(
+							if has_proposal then "multiplayer.catch_up.jump_to_proposal"
+							elseif has_note then "multiplayer.catch_up.jump_to_note"
+							else "multiplayer.catch_up.jump_to_source"
+						),
 					}
 					else nil,
 				if has_res

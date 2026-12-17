@@ -14,6 +14,9 @@ local share_order = ui.state("multiplayer_stub_order", {} :: { string })
 local presence_map = ui.state("multiplayer_stub_presence", {} :: { [string]: { multiplayer.PresenceMember } })
 local comments_map = ui.state("multiplayer_stub_comments", {} :: { [string]: { multiplayer.ChatComment } })
 local reactions_map = ui.state("multiplayer_stub_reactions", {} :: { [string]: { multiplayer.MessageReaction } })
+local proposals_map = ui.state("multiplayer_stub_proposals", {} :: { [string]: { multiplayer.SessionProposal } })
+local proposals_room_head_map = ui.state("multiplayer_stub_proposals_room_head", {} :: { [string]: number })
+local proposals_client_reqs: { [string]: string } = {}
 local inbox_store = ui.state("multiplayer_stub_inbox_notifications", {} :: { multiplayer.OrgNotification })
 local inbox_state_val = ui.state("multiplayer_stub_inbox_state", "ready")
 local inbox_error_val = ui.state("multiplayer_stub_inbox_error", nil :: string?)
@@ -37,9 +40,12 @@ local comments_state_val = ui.state("multiplayer_stub_comments_state", nil :: st
 local comments_error_val = ui.state("multiplayer_stub_comments_error", nil :: string?)
 local reactions_state_val = ui.state("multiplayer_stub_reactions_state", nil :: string?)
 local reactions_error_val = ui.state("multiplayer_stub_reactions_error", nil :: string?)
+local proposals_state_val = ui.state("multiplayer_stub_proposals_state", nil :: string?)
+local proposals_error_val = ui.state("multiplayer_stub_proposals_error", nil :: string?)
 local fixture_chats = ui.shared("fixture.chats", {} :: { [string]: any })
 local next_seq = 100
 local next_reaction_seq = 100
+local next_proposal_seq = 100
 local next_notif_seq = 1000
 local next_fork = 0
 local fork_fail_next: string? = nil
@@ -67,6 +73,16 @@ local function settled(value: any, word: string?): any
 end
 
 local function maybe_hold(finish: () -> any, word: string?): any
+	local function run_finish(ok: ((any) -> ())?, bad: ((any) -> ())?)
+		local res = finish()
+		if type(res) == "table" and type(res.__err) == "string" then
+			if bad then
+				bad({ message = res.__err })
+			end
+		elseif ok then
+			ok(res)
+		end
+	end
 	if hold_next_op then
 		hold_next_op = false
 		local p: { [string]: any } = { done = false }
@@ -78,7 +94,11 @@ local function maybe_hold(finish: () -> any, word: string?): any
 	if word then
 		return settled(nil, word)
 	end
-	return settled(finish())
+	local p = { done = true }
+	function p.after(_self: any, ok: ((any) -> ())?, bad: ((any) -> ())?)
+		run_finish(ok, bad)
+	end
+	return p
 end
 
 local function auth_org_id(): string?
@@ -307,9 +327,12 @@ local function sync()
 		local p_state = presence_state_val:peek() or "ready"
 		local c_state = comments_state_val:peek() or "ready"
 		local r_state = reactions_state_val:peek() or "ready"
+		local pr_state = proposals_state_val:peek() or "ready"
 		local p = if p_state == "ready" then (presence_map:peek()[chat_id] or {}) else {}
 		local c = comments_map:peek()[chat_id] or {}
 		local r = reactions_map:peek()[chat_id] or {}
+		local pr = proposals_map:peek()[chat_id] or {}
+		local rh = proposals_room_head_map:peek()[chat_id] or 0
 		multiplayer.presence_now:set({
 			org_id = org,
 			chat_id = chat_id,
@@ -331,6 +354,14 @@ local function sync()
 			state = r_state,
 			error = reactions_error_val:peek(),
 		})
+		multiplayer.proposals_now:set({
+			org_id = org,
+			chat_id = chat_id,
+			proposals = table.clone(pr),
+			current_room_head_seq = rh,
+			state = pr_state,
+			error = proposals_error_val:peek(),
+		})
 	else
 		multiplayer.presence_now:set({
 			org_id = org,
@@ -350,6 +381,14 @@ local function sync()
 			org_id = org,
 			chat_id = nil,
 			reactions = {},
+			state = "idle",
+			error = nil,
+		})
+		multiplayer.proposals_now:set({
+			org_id = org,
+			chat_id = nil,
+			proposals = {},
+			current_room_head_seq = 0,
 			state = "idle",
 			error = nil,
 		})
@@ -1283,6 +1322,362 @@ mp.delete_comment = function(chat_id: string, comment_id: string): any
 	end)
 end
 
+local function is_safe_proposal_rel_path(path: any): boolean
+	if type(path) ~= "string" then
+		return false
+	end
+	local trimmed = string.match(path, "^%s*(.-)%s*$") or ""
+	if trimmed == "" or #trimmed > 512 then
+		return false
+	end
+	if string.sub(trimmed, 1, 1) == "/" or string.sub(trimmed, 1, 1) == "~" or string.find(trimmed, "\\", 1, true) then
+		return false
+	end
+	if string.match(trimmed, "^[A-Za-z]:") or string.find(trimmed, "[%c]") then
+		return false
+	end
+	for seg in string.gmatch(trimmed, "[^/]+") do
+		if seg == ".." or seg == "." then
+			return false
+		end
+	end
+	return true
+end
+
+local function stub_share_for_active_org(chat_id: string): multiplayer.ShareSummary?
+	local org = auth_org_id()
+	local share = shares_map:peek()[chat_id]
+	if not share then
+		return nil
+	end
+	if org and share.org_id and share.org_id ~= "" and share.org_id ~= org then
+		return nil
+	end
+	return share
+end
+
+mp.list_proposals = function(chat_id: string, _after_seq: number?): any
+	log(`multiplayer.list_proposals:{chat_id}`)
+	local share = stub_share_for_active_org(chat_id)
+	if not share then
+		return settled(nil, "forbidden")
+	end
+	local list = proposals_map:peek()[chat_id] or {}
+	local rh = proposals_room_head_map:peek()[chat_id] or 0
+	return settled({
+		ok = true,
+		proposals = table.clone(list),
+		current_room_head_seq = rh,
+	})
+end
+
+mp.create_proposal = function(chat_id: string, params: { [string]: any }): any
+	log(`multiplayer.create_proposal:{chat_id}`)
+	local share = stub_share_for_active_org(chat_id)
+	if not share then
+		return maybe_hold(function() return nil end, "forbidden")
+	end
+	if share.frozen then
+		return maybe_hold(function() return nil end, "frozen")
+	end
+	local title = if type(params.title) == "string" then (string.match(params.title, "^%s*(.-)%s*$") or "") else ""
+	local rationale = if type(params.rationale) == "string" then (string.match(params.rationale, "^%s*(.-)%s*$") or "") else ""
+	if title == "" or rationale == "" or type(params.changes) ~= "table" or #params.changes == 0 or #params.changes > 20 then
+		return maybe_hold(function() return nil end, "invalid_proposal")
+	end
+	local sanitized: { multiplayer.ProposalChange } = {}
+	for i, ch in params.changes do
+		if type(ch) ~= "table" then
+			return maybe_hold(function() return nil end, "invalid_proposal")
+		end
+		local cid = if type(ch.id) == "string" and ch.id ~= "" then ch.id else `chg-{i}`
+		if ch.kind == "diff" then
+			if not is_safe_proposal_rel_path(ch.file_path) or type(ch.diff_text) ~= "string" or ch.diff_text == "" then
+				return maybe_hold(function() return nil end, "invalid_proposal")
+			end
+			table.insert(sanitized, {
+				id = cid,
+				kind = "diff",
+				file_path = string.match(ch.file_path, "^%s*(.-)%s*$") or ch.file_path,
+				hunk_header = if type(ch.hunk_header) == "string" and ch.hunk_header ~= "" then ch.hunk_header else nil,
+				diff_text = ch.diff_text,
+				added = if type(ch.added) == "number" then ch.added else nil,
+				removed = if type(ch.removed) == "number" then ch.removed else nil,
+			})
+		elseif ch.kind == "note" then
+			local body = if type(ch.content) == "string" then (string.match(ch.content, "^%s*(.-)%s*$") or "") else ""
+			if body == "" then
+				return maybe_hold(function() return nil end, "invalid_proposal")
+			end
+			table.insert(sanitized, {
+				id = cid,
+				kind = "note",
+				title = if type(ch.title) == "string" and ch.title ~= "" then ch.title else nil,
+				content = body,
+			})
+		else
+			return maybe_hold(function() return nil end, "invalid_proposal")
+		end
+	end
+	return maybe_hold(function()
+		local live_share = stub_share_for_active_org(chat_id)
+		if not live_share then
+			return { __err = "forbidden" }
+		end
+		if live_share.frozen then
+			return { __err = "frozen" }
+		end
+		local me = my_user_id()
+		local rh = proposals_room_head_map:peek()[chat_id] or 0
+		local all = table.clone(proposals_map:peek())
+		local list = table.clone(all[chat_id] or {})
+		local req_id = if type(params.client_request_id) == "string" and params.client_request_id ~= "" then params.client_request_id else nil
+		if req_id then
+			local existing_id = proposals_client_reqs[`{chat_id}:{me}:{req_id}`]
+			if existing_id then
+				for _, p in list do
+					if p.id == existing_id then
+						return { ok = true, proposal = table.clone(p), duplicate = true, changed = false, idempotent = true, current_room_head_seq = rh }
+					end
+				end
+			end
+		end
+		if type(params.id) == "string" and params.id ~= "" then
+			for _, p in list do
+				if p.id == params.id and p.author_user_id == me then
+					return { ok = true, proposal = table.clone(p), duplicate = true, changed = false, idempotent = true, current_room_head_seq = rh }
+				end
+			end
+		end
+		next_proposal_seq += 1
+		local pid = if type(params.id) == "string" and params.id ~= "" then params.id else `prop_{next_proposal_seq}`
+		local now_ms = os.time() * 1000
+		local created: multiplayer.SessionProposal = {
+			seq = next_proposal_seq,
+			rev_seq = next_proposal_seq,
+			id = pid,
+			chat_id = chat_id,
+			author_user_id = me,
+			title = title,
+			rationale = rationale,
+			test_evidence = if type(params.test_evidence) == "string" and params.test_evidence ~= "" then params.test_evidence else nil,
+			base_message_id = if type(params.base_message_id) == "string" and params.base_message_id ~= "" then params.base_message_id else nil,
+			base_head_seq = if type(params.base_head_seq) == "number" then params.base_head_seq else nil,
+			base_branch = if type(params.base_branch) == "string" and params.base_branch ~= "" then params.base_branch else nil,
+			changes = sanitized,
+			status = "open",
+			created_at = now_ms,
+			updated_at = now_ms,
+			decided_at = nil,
+			decided_by_user_id = nil,
+			decision_note = nil,
+			applied_request_message_id = nil,
+			applied_result_message_id = nil,
+			applied_by_user_id = nil,
+			applied_at = nil,
+		}
+		table.insert(list, created)
+		all[chat_id] = list
+		proposals_map:set(all)
+		if req_id then
+			proposals_client_reqs[`{chat_id}:{me}:{req_id}`] = pid
+		end
+		-- Emit review_request notification to owner/drivers other than the author.
+		local recipients: { [string]: boolean } = {}
+		if live_share.owner_user_id and live_share.owner_user_id ~= "" and live_share.owner_user_id ~= me then
+			recipients[live_share.owner_user_id] = true
+		end
+		for _, m in live_share.members or {} do
+			if m.role == "driver" and m.user_id ~= me then
+				recipients[m.user_id] = true
+			end
+		end
+		local next_inbox = table.clone(inbox_store:peek())
+		for uid, _ in recipients do
+			next_notif_seq += 1
+			table.insert(next_inbox, 1, {
+				id = `notif_prop_{next_notif_seq}`,
+				recipient_user_id = uid,
+				actor_user_id = me,
+				kind = "review_request",
+				chat_id = chat_id,
+				payload = {
+					orgId = live_share.org_id,
+					commentId = pid,
+					proposalId = pid,
+					proposalTitle = title,
+					bodyPreview = `{title}: {rationale}`,
+					replyToMessageId = created.base_message_id,
+					anchorKind = "proposal",
+					anchorLabel = title,
+				},
+				created_at = now_ms,
+				read_at = nil,
+			})
+		end
+		inbox_store:set(next_inbox)
+		sync()
+		return { ok = true, proposal = created, duplicate = false, changed = true, idempotent = false, current_room_head_seq = rh }
+	end)
+end
+
+mp.update_proposal = function(chat_id: string, proposal_id: string, params: { [string]: any }): any
+	local action = tostring(params.action or "")
+	log(`multiplayer.update_proposal:{chat_id}:{proposal_id}:{action}`)
+	local share = stub_share_for_active_org(chat_id)
+	if not share then
+		return maybe_hold(function() return nil end, "forbidden")
+	end
+	if share.frozen then
+		return maybe_hold(function() return nil end, "frozen")
+	end
+	if action ~= "accept" and action ~= "decline" and action ~= "reopen" and action ~= "link_apply" then
+		return maybe_hold(function() return nil end, "invalid")
+	end
+	local me = my_user_id()
+	local can_review = share.role == "owner" or share.role == "driver"
+	if (action == "accept" or action == "reopen" or action == "link_apply") and not can_review then
+		return maybe_hold(function() return nil end, "forbidden")
+	end
+	local all0 = proposals_map:peek()
+	local list0 = all0[chat_id] or {}
+	local idx0: number? = nil
+	for i, p in list0 do
+		if p.id == proposal_id then
+			idx0 = i
+			break
+		end
+	end
+	if not idx0 then
+		return maybe_hold(function() return nil end, "not_found")
+	end
+	local cur0 = list0[idx0]
+	if action == "decline" and not can_review then
+		if cur0.author_user_id ~= me or (cur0.status ~= "open" and cur0.status ~= "declined") then
+			return maybe_hold(function() return nil end, "forbidden")
+		end
+	end
+	local rh = proposals_room_head_map:peek()[chat_id] or 0
+	-- Idempotent repeats before stale checks
+	if (action == "accept" and cur0.status == "accepted")
+		or (action == "decline" and cur0.status == "declined")
+		or (action == "reopen" and cur0.status == "open")
+	then
+		return maybe_hold(function()
+			return { ok = true, proposal = table.clone(cur0), changed = false, idempotent = true, current_room_head_seq = rh }
+		end)
+	end
+	if action == "link_apply" and cur0.status == "applied" then
+		local req_id = params.applied_request_message_id
+		if type(req_id) ~= "string" or req_id == "" then
+			return maybe_hold(function() return nil end, "invalid")
+		end
+		if cur0.applied_request_message_id ~= req_id then
+			return maybe_hold(function() return nil end, "stale_proposal_apply")
+		end
+		local res_id = params.applied_result_message_id
+		if type(res_id) == "string" and res_id ~= "" and cur0.applied_result_message_id == nil then
+			return maybe_hold(function()
+				local all = table.clone(proposals_map:peek())
+				local list = table.clone(all[chat_id] or {})
+				local copy = table.clone(list[idx0 :: number])
+				next_proposal_seq += 1
+				copy.rev_seq = next_proposal_seq
+				copy.updated_at = os.time() * 1000
+				copy.applied_result_message_id = res_id
+				list[idx0 :: number] = copy
+				all[chat_id] = list
+				proposals_map:set(all)
+				sync()
+				return { ok = true, proposal = copy, changed = true, idempotent = false, current_room_head_seq = rh }
+			end)
+		end
+		return maybe_hold(function()
+			return { ok = true, proposal = table.clone(cur0), changed = false, idempotent = true, current_room_head_seq = rh }
+		end)
+	end
+	if cur0.status == "applied" then
+		return maybe_hold(function() return nil end, "already_applied")
+	end
+	local cur_rev = cur0.rev_seq or cur0.seq
+	if type(params.expected_rev_seq) == "number" and params.expected_rev_seq ~= cur_rev then
+		sync()
+		return maybe_hold(function() return nil end, "stale_proposal")
+	end
+	if (action == "accept" or action == "link_apply") and params.acknowledge_stale ~= true then
+		local my_files: { [string]: boolean } = {}
+		for _, ch in cur0.changes or {} do
+			if ch.kind == "diff" and ch.file_path and ch.file_path ~= "" then
+				my_files[ch.file_path] = true
+			end
+		end
+		local has_conflict = false
+		for _, other in list0 do
+			if other.id ~= proposal_id and (other.status == "accepted" or other.status == "applied") then
+				for _, oc in other.changes or {} do
+					if oc.kind == "diff" and oc.file_path and my_files[oc.file_path] then
+						has_conflict = true
+						break
+					end
+				end
+			end
+			if has_conflict then
+				break
+			end
+		end
+		if has_conflict then
+			sync()
+			return maybe_hold(function() return nil end, "proposal_conflict")
+		end
+		if type(cur0.base_head_seq) == "number" and rh > cur0.base_head_seq then
+			sync()
+			return maybe_hold(function() return nil end, "stale_base")
+		end
+	end
+	return maybe_hold(function()
+		local all = table.clone(proposals_map:peek())
+		local list = table.clone(all[chat_id] or {})
+		local copy = table.clone(list[idx0 :: number])
+		next_proposal_seq += 1
+		local now_ms = os.time() * 1000
+		copy.rev_seq = next_proposal_seq
+		copy.updated_at = now_ms
+		local note = if type(params.decision_note) == "string" and params.decision_note ~= "" then params.decision_note else nil
+		if action == "accept" then
+			copy.status = "accepted"
+			copy.decided_at = now_ms
+			copy.decided_by_user_id = me
+			copy.decision_note = note
+		elseif action == "decline" then
+			copy.status = "declined"
+			copy.decided_at = now_ms
+			copy.decided_by_user_id = me
+			copy.decision_note = note
+		elseif action == "reopen" then
+			copy.status = "open"
+			copy.decided_at = nil
+			copy.decided_by_user_id = nil
+			copy.decision_note = note
+		elseif action == "link_apply" then
+			local req_id = params.applied_request_message_id
+			copy.status = "applied"
+			copy.applied_request_message_id = req_id
+			copy.applied_result_message_id = if type(params.applied_result_message_id) == "string" and params.applied_result_message_id ~= "" then params.applied_result_message_id else copy.applied_result_message_id
+			copy.applied_by_user_id = me
+			copy.applied_at = now_ms
+			if copy.decided_at == nil then
+				copy.decided_at = now_ms
+				copy.decided_by_user_id = me
+			end
+		end
+		list[idx0 :: number] = copy
+		all[chat_id] = list
+		proposals_map:set(all)
+		sync()
+		return { ok = true, proposal = copy, changed = true, idempotent = false, current_room_head_seq = rh }
+	end)
+end
+
 mp.fork_chat = function(params: multiplayer.ForkChatParams): any
 	local source_chat_id = tostring(params.source_chat_id or params.sourceChatId or "")
 	local target = params.target
@@ -1347,11 +1742,20 @@ mp.fork_chat = function(params: multiplayer.ForkChatParams): any
 			created = os.time(),
 			agent = "claude",
 		}
+		local base_head = proposals_room_head_map:peek()[source_chat_id]
 		local origin: multiplayer.ForkOrigin = {
 			sourceChatId = source_chat_id,
+			source_chat_id = source_chat_id,
 			atMessageId = at_message_id,
+			at_message_id = at_message_id,
 			forkedAtMs = os.time() * 1000,
+			forked_at_ms = os.time() * 1000,
 			forkedByUserId = my_user_id(),
+			forked_by_user_id = my_user_id(),
+			baseHeadSeq = if base_head and base_head > 0 then base_head else nil,
+			base_head_seq = if base_head and base_head > 0 then base_head else nil,
+			baseBranch = if prev_share and prev_share.branch then prev_share.branch else branch,
+			base_branch = if prev_share and prev_share.branch then prev_share.branch else branch,
 		}
 		local req_entry = {
 			chat_id = new_id,
@@ -1364,7 +1768,11 @@ mp.fork_chat = function(params: multiplayer.ForkChatParams): any
 		}
 		forks_log:push(req_entry)
 
+		-- Private fork stays unshared (never added to shares_map) and carries forked_from provenance.
 		local next_fixtures = table.clone(fixture_chats:peek())
+		local fork_messages = if source_fixture and type(source_fixture.messages) == "table"
+			then table.clone(source_fixture.messages)
+			else { { id = `{new_id}-m1`, role = "assistant", text = `Forked from {source_chat_id}` } }
 		next_fixtures[new_id] = {
 			session = {
 				id = new_id,
@@ -1376,10 +1784,9 @@ mp.fork_chat = function(params: multiplayer.ForkChatParams): any
 				cloud = is_cloud,
 				shared = false,
 				role = "owner",
+				forked_from = origin,
 			},
-			messages = if source_fixture and type(source_fixture.messages) == "table"
-				then table.clone(source_fixture.messages)
-				else { { id = `{new_id}-m1`, role = "assistant", text = `Forked from {source_chat_id}` } },
+			messages = fork_messages,
 		}
 		fixture_chats:set(next_fixtures)
 
@@ -1442,11 +1849,42 @@ function M.retry_active(): any
 	presence_error_val:set(nil)
 	comments_error_val:set(nil)
 	reactions_error_val:set(nil)
+	proposals_error_val:set(nil)
 	presence_state_val:set(nil)
 	comments_state_val:set(nil)
 	reactions_state_val:set(nil)
+	proposals_state_val:set(nil)
 	sync()
 	return settled({ ok = true })
+end
+
+function M.set_proposals_state(state: string, err: string?)
+	proposals_error_val:set(err)
+	proposals_state_val:set(state)
+	sync()
+end
+
+function M.set_proposals(chat_id: string, list: { multiplayer.SessionProposal }, room_head_seq: number?)
+	local all = table.clone(proposals_map:peek())
+	all[chat_id] = table.clone(list)
+	proposals_map:set(all)
+	if room_head_seq ~= nil then
+		local heads = table.clone(proposals_room_head_map:peek())
+		heads[chat_id] = room_head_seq
+		proposals_room_head_map:set(heads)
+	end
+	sync()
+end
+
+function M.set_room_head_seq(chat_id: string, room_head_seq: number)
+	local heads = table.clone(proposals_room_head_map:peek())
+	heads[chat_id] = room_head_seq
+	proposals_room_head_map:set(heads)
+	sync()
+end
+
+function M.proposals_of(chat_id: string): { multiplayer.SessionProposal }
+	return table.clone(proposals_map:peek()[chat_id] or {})
 end
 
 mp.retry_shares = M.retry_shares
@@ -1459,6 +1897,9 @@ local function reset_all()
 	presence_map:set({})
 	comments_map:set({})
 	reactions_map:set({})
+	proposals_map:set({})
+	proposals_room_head_map:set({})
+	proposals_client_reqs = {}
 	forks_log:set({})
 	shares_state_val:set("ready")
 	shares_error_val:set(nil)
@@ -1468,6 +1909,8 @@ local function reset_all()
 	comments_error_val:set(nil)
 	reactions_state_val:set(nil)
 	reactions_error_val:set(nil)
+	proposals_state_val:set(nil)
+	proposals_error_val:set(nil)
 	next_fork = 0
 	fork_fail_next = nil
 	fork_hold = false
@@ -1795,7 +2238,14 @@ ui.command {
 					item.bad({ message = item.err })
 				end
 			elseif item.ok then
-				item.ok(item.finish())
+				local res = item.finish()
+				if type(res) == "table" and type(res.__err) == "string" then
+					if item.bad then
+						item.bad({ message = res.__err })
+					end
+				else
+					item.ok(res)
+				end
 			end
 		end
 	end,
