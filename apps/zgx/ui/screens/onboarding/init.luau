@@ -114,16 +114,6 @@ return function(): Node
 		opaque = function()
 			return not arrived:get()
 		end,
-		steps = {
-			count = function(): number
-				local _, count = state.position(state.step:get())
-				return count
-			end,
-			current = function(): number?
-				local n = state.position(state.step:get())
-				return n
-			end,
-		},
 		ui.presence(state.step, function(s: state.Step)
 			local build = STEPS[s] or STEPS.signin
 			return build()

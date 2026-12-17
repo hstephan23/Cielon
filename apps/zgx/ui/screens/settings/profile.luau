@@ -49,8 +49,8 @@ local function sign_out()
 	end)
 end
 
-local ZOOM = 0.6
-local W, H = 300, 420
+local ZOOM = 0.44
+local W, H = 512, 314
 local CARD_W = W * ZOOM
 
 local draft = ui.state("settings_name_draft", "")

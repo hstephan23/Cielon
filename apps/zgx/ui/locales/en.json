@@ -3520,7 +3520,18 @@
       "failed": "Couldn't sign in. Nothing was changed.",
       "have_account": "I already have an account",
       "waiting_browser": "Waiting for the browser",
-      "create": "Create an account"
+      "create": "Create an account",
+      "confirm_body": "Your workspace is ready to finish setup.",
+      "confirm_title": "You're connected",
+      "header_browser": "Browser sign-in",
+      "header_continuing": "Continuing with",
+      "option_create_hint": "Sync chats and agents across all your machines",
+      "option_existing_hint": "Sign in to pick up where you left off",
+      "option_local": "Stay local on this computer",
+      "option_local_hint": "No account required; sign in any time later",
+      "phase_account": "Account",
+      "phase_setup": "Setup",
+      "phase_signed_in": "Signed in"
     },
     "appearance": {
       "sign_out": "Sign out",
@@ -3622,7 +3633,22 @@
       "agents": "agents,",
       "anywhere": "anywhere."
     },
-    "get_started": "Get started"
+    "get_started": "Get started",
+    "badges": {
+      "approvals": "Local approvals stay on your machine",
+      "draft": "Viewer comment copied to draft",
+      "switched": "Switched to Codex mid-thread",
+      "synced": "Workspace synced end-to-end"
+    },
+    "tabs": {
+      "agents_body": "Launch Claude Code, Codex, and Cursor together in one workspace.",
+      "agents_title": "Run any agent",
+      "review_body": "Share a live thread while approvals stay on your machine.",
+      "review_title": "Review together",
+      "sync_body": "Follow live sessions seamlessly across macOS, Windows, Linux, and mobile.",
+      "sync_title": "Sync everywhere"
+    },
+    "tagline": "Build together. With any agent. From anywhere."
   },
   "chat": {
     "init": {
@@ -3641,7 +3667,8 @@
     "home": {
       "title": "Add a project to get started",
       "body": "A project is a folder on one of your devices.",
-      "action": "Add a project"
+      "action": "Add a project",
+      "headline": "Start a session anywhere"
     },
     "link_notice": {
       "offline_intent": "Offline — messages will send when you're back online.",

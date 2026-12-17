@@ -23,7 +23,7 @@ export type Props = {
 	glint: (() -> boolean)?,
 }
 
-local W, H = 300, 420
+local W, H = 512, 314
 local GAP = 12
 
 local function reduced(): boolean

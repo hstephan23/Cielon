@@ -344,6 +344,7 @@ function M.member(card: Card): { [string]: any }
 	return {
 		number = card.number,
 		name = card.first_name,
+		username = card.username,
 		since = M.since(card.joined_on),
 		scene = card.scene,
 		holo = card.holo,
