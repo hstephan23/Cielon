@@ -657,7 +657,7 @@ local function foot_notes(): Node
 	}
 end
 
-local REPO = "https://github.com/zeronsh/comet"
+local REPO = "https://github.com/hstephan23/Cielon"
 local starred = ui.persist("shell_star_banner_dismissed", false)
 function star(): Node
 	local function away()

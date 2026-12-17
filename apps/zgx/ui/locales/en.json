@@ -1264,12 +1264,6 @@
         "folder_hint": "Press Enter to use it.",
         "folder_name": "Worktree folder"
       },
-      "commit_credit": {
-        "label": "Credit Cielon in commits",
-        "terms": "co-author coauthor attribution bot commit message",
-        "cloud": "Always on for Cloud",
-        "on": "Agents' commits add zeronsh[bot] as a co-author"
-      },
       "keep_running": {
         "label": "Keep Cielon running after you quit",
         "on": "Chats keep working, and other devices can reach them.",
@@ -2171,11 +2165,11 @@
       "release_notes": {
         "label": "Release notes",
         "terms": "changelog what's new changes",
-        "description": "What changed in each version."
+        "description": "See what’s new in Cielon."
       },
       "website": {
         "label": "Website",
-        "terms": "cielon zeron.sh home page"
+        "terms": "cielon cielon.dev home page"
       },
       "copy_version": {
         "label": "Copy version info",

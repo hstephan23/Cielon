@@ -39,7 +39,6 @@ mod cloud_accounts;
 pub mod cloud_client;
 pub mod cloud_disk;
 pub mod commands;
-pub mod commit_credit;
 pub mod delegation;
 pub mod credentials;
 pub mod deferred;
@@ -1081,11 +1080,6 @@ impl Engine {
         };
         core.set_device_room_org(device_room_org.clone());
         core.set_auth(auth.clone());
-        core.registry
-            .set_commit_credit(Arc::new(commit_credit::CommitCredit::open(
-                &config.data_dir,
-                runner::is_cloud_platform(),
-            )));
         if let Some(identity) = auth.runner_identity() {
             if runner::is_cloud_platform()
                 && let Some((dir, (major, minor, patch))) = zeron_harness::newest_node_dir()

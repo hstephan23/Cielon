@@ -12,7 +12,7 @@ Subsystem guides: [Composer](docs/composer.md) · [Plugins](docs/plugins.md) ·
 
 ## Running it
 
-**Dev builds talk to Cielon's staging servers, not production.** Signing in
+**Development builds use the upstream staging service.** Signing in
 uses staging's edge (`https://staging.zeron.sh`) and sign-in client, and
 the engine zgx starts keeps its data in `~/.zeron-staging`: your production
 account, chats and devices aren't there. `ZERON_ZGX_ENV=production` points a
@@ -22,7 +22,7 @@ the installed `~/.zeron` data dir and port `27654` (see `dist/README.md`).
 
 You need Rust 1.85 or newer (edition 2024). The app builds and ships on macOS
 (Apple silicon, macOS 13+), Linux (x86_64 and aarch64), and Windows (x86_64).
-It lives in `apps/zgx` in `zeronsh/zeron`.
+It lives in `apps/zgx` in [hstephan23/Cielon](https://github.com/hstephan23/Cielon).
 
 On macOS you also need Zig 0.16 (`brew install zig@0.16`): Ghostty draws the
 panel's terminals there (`zgx-desktop`'s `ghostty` feature), and zgx builds it

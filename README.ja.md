@@ -10,6 +10,8 @@ Cielon は [Zeron](https://github.com/zeronsh/zeron) から派生し、独立し
 
 *[English](README.md) | [简体中文](README.zh-CN.md) | [한국어](README.ko.md) | 日本語 | [Español](README.es.md)*
 
+[cielon.dev](https://cielon.dev) · [Mac 版 Cielon Community をビルド](community/README.md#build-a-local-preview)
+
 ## セッションを共有して作業する
 
 組織で共有が許可されていれば、チームメイトを **Viewer** として招待できます。Viewer はスレッドの全履歴を読み、コメントを残せます。コメントが自動でエージェントに送られることはありません。
@@ -24,10 +26,10 @@ Cielon は [Zeron](https://github.com/zeronsh/zeron) から派生し、独立し
 
 ## ソースから Cielon を起動する
 
-[開発環境のセットアップ手順](CONTRIBUTORS.md#setup)に従って必要なツールをインストールし、エンジンをビルドしてデスクトップアプリを起動します。リポジトリ名と Cargo パッケージ名には引き続き `zeron` を使っています。
+[開発環境のセットアップ手順](CONTRIBUTORS.md#setup)に従って必要なツールをインストールし、エンジンをビルドしてデスクトップアプリを起動します。エンジンの内部 Cargo パッケージ名は引き続き `zeron` です。
 
 ```sh
-git clone https://github.com/hstephan23/zeron.git cielon
+git clone https://github.com/hstephan23/Cielon.git cielon
 cd cielon
 cargo build -p zeron --bin cielon-engine
 cd apps/zgx

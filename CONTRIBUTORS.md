@@ -132,9 +132,10 @@ running an older engine. So:
   degrade when a peer lacks them; they don't fail.
 - Never rename or repurpose persisted keys, RPC method names, or document
   fields. Add new ones instead.
-- Some infrastructure (Cloudflare worker, R2 buckets) keeps its old `comet`
-  name on purpose, and internal `zeron` crate, data-directory, and
-  infrastructure names stay intact too. Don't rename them.
+- Keep the names of Cargo packages, plugin formats and persisted keys compatible.
+  Use Cielon names for new public commands, installations and services.
+  Change a profile or service identifier only alongside migration and coexistence tests.
+  Keep upstream attribution in the README, license and third-party notices.
 
 ### Agent harnesses
 
