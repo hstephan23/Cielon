@@ -132,6 +132,9 @@ local function role_allows_notification(n: multiplayer.OrgNotification, share: m
 			return false
 		end
 		local dec_kind = payload_str(n, { "decisionKind", "decision_kind" })
+		if dec_kind == "control_request" and share.role ~= "owner" then
+			return false
+		end
 		if dec_kind == "approval" and share.host_kind == "local" and share.role ~= "owner" then
 			return false
 		end
@@ -544,6 +547,9 @@ local function kind_badge(n: multiplayer.OrgNotification): (string, any)
 		return locale.s("multiplayer.inbox.kind_review"), "accent"
 	elseif n.kind == "pending_decision" then
 		local dec_kind = payload_str(n, { "decisionKind", "decision_kind" })
+		if dec_kind == "control_request" then
+			return locale.s("multiplayer.inbox.kind_control_request"), "warning"
+		end
 		if dec_kind == "approval" then
 			return locale.s("multiplayer.inbox.kind_approval"), "warning"
 		end
@@ -579,6 +585,9 @@ local function headline_for(n: multiplayer.OrgNotification, actor_name: string):
 		return locale.s("multiplayer.inbox.summary_review", { actor = actor_name })
 	elseif n.kind == "pending_decision" then
 		local dec_kind = payload_str(n, { "decisionKind", "decision_kind" })
+		if dec_kind == "control_request" then
+			return locale.s("multiplayer.inbox.summary_control_request", { actor = actor_name, title = title })
+		end
 		if dec_kind == "approval" then
 			return locale.s("multiplayer.inbox.summary_approval", { title = title })
 		end
@@ -591,6 +600,22 @@ local function detail_for(n: multiplayer.OrgNotification): string?
 	local preview = payload_str(n, { "bodyPreview", "body", "anchorLabel", "toolName" })
 	if preview then
 		return preview
+	end
+	if n.kind == "pending_decision" then
+		local dec_kind = payload_str(n, { "decisionKind", "decision_kind" })
+		if dec_kind == "control_request" then
+			local scope = payload_str(n, { "scope" })
+			local reason = payload_str(n, { "reason" })
+			local scope_text = if scope == "one_turn"
+				then locale.s("multiplayer.control.scope_one_turn")
+				elseif scope == "fifteen_minutes" then locale.s("multiplayer.control.scope_fifteen_minutes")
+				elseif scope == "session" then locale.s("multiplayer.control.scope_session")
+				else nil
+			if scope_text and reason then
+				return `{scope_text} · {reason}`
+			end
+			return reason or scope_text
+		end
 	end
 	if n.kind == "share_invited" then
 		local role = payload_str(n, { "role" })

@@ -6,6 +6,7 @@ local multiplayer = require("@account/multiplayer")
 local T = require("@ds/transcript")
 local Comments = require("@app/screens/chat/thread_comments")
 local CatchUp = require("@app/screens/chat/catch_up")
+local ControlGrants = require("@app/screens/chat/control_grants")
 local Follow = require("@app/screens/chat/follow")
 local PointerOverlay = require("@app/screens/chat/pointer_overlay")
 local Reactions = require("@app/screens/chat/message_reactions")
@@ -234,6 +235,7 @@ local function Session(id: Id?): Node
 				min_h = 0,
 				pb = Dock.page_pad(),
 				Follow.Banner(which),
+				ControlGrants.Banner(which),
 				ui.presence(function(): string?
 					local share = multiplayer.share_for(which())
 					if share and share.role == "driver" and not multiplayer.is_read_only(share.chat_id) then
@@ -263,16 +265,20 @@ local function Session(id: Id?): Node
 					end
 					local s = store.session:get()
 					local share = multiplayer.share_for(id)
-					local ro = multiplayer.is_read_only(id) or (s ~= nil and s.id == id and (s.role == "viewer" or s.frozen == true))
+					local ro = multiplayer.is_composer_blocked(id, s)
 					if not ro then
 						return nil
 					end
 					local is_frozen = (share ~= nil and share.frozen == true) or (s ~= nil and s.id == id and s.frozen == true)
 					local can_fork = settings_store.features:get().driving == true
-					return `{if is_frozen then "frozen" elseif share and share.host_kind == "local" then "local" else "viewer"}:{id}:{tostring(can_fork)}`
+					local can_request = not is_frozen and can_fork and share ~= nil and share.role == "viewer"
+					return `{if is_frozen then "frozen" elseif share and share.host_kind == "local" then "local" else "viewer"}:{id}:{tostring(can_fork)}:{tostring(can_request)}`
 				end, function(mode: string): Node
 					local is_frozen = string.sub(mode, 1, 6) == "frozen"
 					local can_fork = settings_store.features:peek().driving == true
+					local id_now = which()
+					local sh_now = if id_now then multiplayer.peek_share_for(id_now) else nil
+					local can_request = not is_frozen and can_fork and sh_now ~= nil and sh_now.role == "viewer"
 					local actions: { any } = {
 						{
 							label = locale.t("multiplayer.notes.button"),
@@ -284,6 +290,17 @@ local function Session(id: Id?): Node
 							end,
 						},
 					}
+					if can_request then
+						table.insert(actions, {
+							label = locale.t("multiplayer.control.request_button"),
+							on_click = function()
+								local open_id = which()
+								if open_id and open_id ~= "" then
+									ControlGrants.open_request_modal(open_id)
+								end
+							end,
+						})
+					end
 					if can_fork then
 						table.insert(actions, {
 							label = locale.t("multiplayer.fork.button"),

@@ -3,6 +3,7 @@ local multiplayer = require("@account/multiplayer")
 local MentionAccess = require("@app/screens/chat/mention_access")
 local SendDestination = require("@app/screens/chat/send_destination")
 local Comments = require("@app/screens/chat/thread_comments")
+local ControlGrants = require("@app/screens/chat/control_grants")
 local TeamNotes = require("@app/screens/panel/team_notes")
 local Draft = require("@ds/draft_text")
 local Dictation = require("@app/screens/chat/dictation")
@@ -604,19 +605,41 @@ local function Composer(): Node
 		end
 		return out
 	end)
-	local function send_error_key(e: any): string
+	local function send_error_notice(e: any): { [string]: any }
 		local word = if type(e) == "table" then e.message elseif type(e) == "string" then e else nil
 		if word == "too_large" then
-			return "chat.composer.file_too_large"
+			return { tone = "danger", key = "chat.composer.file_too_large", dismissable = true }
 		end
-		return "chat.composer.didnt_send"
+		if type(word) == "string" then
+			local lower = string.lower(word)
+			if
+				string.find(lower, "turn_already_used", 1, true)
+				or string.find(lower, "grant_expired", 1, true)
+				or string.find(lower, "grant_revoked", 1, true)
+				or string.find(lower, "incompatible_host", 1, true)
+				or string.find(lower, "command_already_dispatched", 1, true)
+				or string.find(lower, "policy_denied", 1, true)
+				or string.find(lower, "frozen", 1, true)
+				or string.find(lower, "forbidden", 1, true)
+			then
+				return { tone = "danger", text = ControlGrants.error_message(word), dismissable = true }
+			end
+		end
+		return { tone = "danger", key = "chat.composer.didnt_send", dismissable = true }
 	end
 	local function release(chat: string, id: string)
 		local e = Held.peek_entry(chat, id)
 		if not e or not Held.belongs_to_current_identity(e, false) then
 			return
 		end
-		if e.staged_review and e.staged_review.proposal_id and not (type(e.req) == "table" and (e.req :: any).human_only == true) then
+		local is_human = type(e.req) == "table" and (e.req :: any).human_only == true
+		if not is_human and multiplayer.peek_is_composer_blocked(chat, store.session:peek()) then
+			local msg = ControlGrants.error_message("grant_expired")
+			Held.mark_refused(chat, id, msg)
+			own_notice:set { tone = "danger", text = msg, dismissable = true }
+			return
+		end
+		if e.staged_review and e.staged_review.proposal_id and not is_human then
 			local guard = Comments.check_staged_proposal_send(chat, store.messages, e.staged_review, false)
 			if not guard.ok then
 				Held.mark_refused(chat, id, guard.message)
@@ -659,7 +682,7 @@ local function Composer(): Node
 			back.refused = true
 			Held.add(chat, back)
 			if shared.current_identity().key == send_identity.key then
-				own_notice:set { tone = "danger", key = send_error_key(err), dismissable = true }
+				own_notice:set(send_error_notice(err))
 			end
 		end)
 	end
@@ -833,13 +856,13 @@ local function Composer(): Node
 	local function send(text: string)
 		local sid = session_id:peek()
 		if sid then
-			local sh = multiplayer.peek_share_for(sid)
-			if sh and (sh.role == "viewer" or sh.frozen == true) then
-				return
-			end
 			local s = store.session:peek()
-			if s and s.id == sid and (s.role == "viewer" or s.frozen == true) then
-				return
+			if multiplayer.peek_is_composer_blocked(sid, s) then
+				local sh = multiplayer.peek_share_for(sid)
+				if sh and sh.role == "viewer" and not sh.frozen then
+					own_notice:set { tone = "danger", text = ControlGrants.error_message("grant_expired"), dismissable = true }
+				end
+				return false
 			end
 		end
 		if editing:peek() then
@@ -944,7 +967,7 @@ local function Composer(): Node
 					if shared.current_identity().key ~= send_identity.key then
 						return
 					end
-					own_notice:set { tone = "danger", key = send_error_key(e), dismissable = true }
+					own_notice:set(send_error_notice(e))
 					if shared.text:peek() == "" then
 						ComposerAtoms.apply(shared.text, shared.atoms, if #raw_atoms > 0 then raw_draft else text_out, raw_atoms)
 					end
@@ -1060,7 +1083,7 @@ local function Composer(): Node
 		end
 		local function first_send_failed(chat_id: string, e: any)
 			if session_id:peek() == chat_id then
-				own_notice:set { tone = "danger", key = send_error_key(e), dismissable = true }
+				own_notice:set(send_error_notice(e))
 				if shared.text:peek() == "" then
 					ComposerAtoms.apply(shared.text, shared.atoms, if #raw_atoms > 0 then raw_draft else text_out, raw_atoms)
 				end
@@ -1258,10 +1281,10 @@ local function Composer(): Node
 	local function is_disabled(): boolean
 		local s = store.session:get()
 		local id = session_id:get()
-		if id and multiplayer.is_read_only(id) then
-			return true
+		if not id then
+			return false
 		end
-		return id ~= nil and s ~= nil and s.id == id and (s.state == "missing" or s.state == "offline" or s.role == "viewer" or s.frozen == true)
+		return multiplayer.is_composer_blocked(id, s)
 	end
 	local destination = ui.computed(function(): ds.ComposerDestination?
 		local id = session_id:get()

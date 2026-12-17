@@ -36,6 +36,7 @@ export type ShareSummary = {
 	updated_at: any?,
 	role: ShareRole,
 	members: { ShareMember },
+	supports_control_grants: boolean?,
 }
 
 export type PresenceViewportKind = "message" | "diff" | "preview" | "code"
@@ -198,6 +199,53 @@ export type ProposalsFeed = {
 	chat_id: string?,
 	proposals: { SessionProposal },
 	current_room_head_seq: number,
+	state: string,
+	error: string?,
+}
+
+export type ControlGrantScope = "one_turn" | "fifteen_minutes" | "session"
+export type ControlGrantStatus = "pending" | "approved" | "declined" | "revoked" | "expired"
+export type ControlGrantExpireReason =
+	"turn_consumed"
+	| "time_elapsed"
+	| "superseded"
+	| "share_frozen"
+	| "share_deleted"
+	| "role_changed"
+	| "membership_revoked"
+	| "policy_denied"
+	| "host_incompatible"
+	| "unknown"
+
+export type ControlGrant = {
+	seq: number,
+	rev_seq: number?,
+	id: string,
+	chat_id: string,
+	requester_user_id: string,
+	scope: ControlGrantScope,
+	status: ControlGrantStatus,
+	reason: string?,
+	created_at: any?,
+	updated_at: any?,
+	decided_at: any?,
+	decided_by_user_id: string?,
+	decision_note: string?,
+	expires_at: any?,
+	max_turns: number?,
+	used_turns: number?,
+	consumed_command_id: string?,
+	revoked_at: any?,
+	revoked_by_user_id: string?,
+	expire_reason: ControlGrantExpireReason?,
+}
+
+export type ControlGrantsFeed = {
+	org_id: string?,
+	chat_id: string?,
+	grants: { ControlGrant },
+	active_grant: ControlGrant?,
+	supports_control_grants: boolean?,
 	state: string,
 	error: string?,
 }
@@ -401,6 +449,78 @@ M.proposals_now = ui.shared("multiplayer.proposals", {
 	error = nil,
 } :: ProposalsFeed)
 
+M.control_grants_now = ui.shared("multiplayer.control_grants", {
+	org_id = nil,
+	chat_id = nil,
+	grants = {} :: { ControlGrant },
+	active_grant = nil,
+	supports_control_grants = false,
+	state = "idle",
+	error = nil,
+} :: ControlGrantsFeed)
+
+local control_clock_offset_ms = ui.state("multiplayer_control_clock_offset_ms", 0)
+local control_clock_tick = ui.state("multiplayer_control_clock_tick", 0)
+local control_epoch_offset_ms = os.time() * 1000 - ui.now()
+local control_timer_gen = 0
+
+function M.now_ms(): number
+	local wall = os.time() * 1000
+	local derived = math.floor(control_epoch_offset_ms + ui.now())
+	if math.abs(derived - wall) > 1500 then
+		control_epoch_offset_ms = wall - ui.now()
+		derived = wall
+	end
+	return derived + (control_clock_offset_ms:peek() or 0)
+end
+
+function M._set_clock_offset_ms(delta_ms: number)
+	control_clock_offset_ms:set(delta_ms)
+	control_clock_tick:add(1)
+end
+
+function M._advance_clock_ms(delta_ms: number)
+	control_clock_offset_ms:set((control_clock_offset_ms:peek() or 0) + delta_ms)
+	control_clock_tick:add(1)
+end
+
+function M.parse_timestamp_ms(raw: any): number?
+	if type(raw) == "number" then
+		if raw <= 0 then
+			return nil
+		end
+		return if raw > 1e12 then math.floor(raw) else math.floor(raw * 1000)
+	end
+	if type(raw) == "string" and raw ~= "" then
+		local as_num = tonumber(raw)
+		if as_num and as_num > 0 then
+			return if as_num > 1e12 then math.floor(as_num) else math.floor(as_num * 1000)
+		end
+		local secs = M.parse_timestamp(raw)
+		if secs then
+			return secs * 1000
+		end
+	end
+	return nil
+end
+
+function M.is_control_grant_active(grant: ControlGrant?, now_override: number?): boolean
+	if type(grant) ~= "table" or grant.status ~= "approved" then
+		return false
+	end
+	local now = if type(now_override) == "number" then now_override else M.now_ms()
+	local exp_ms = M.parse_timestamp_ms(grant.expires_at)
+	if exp_ms ~= nil and exp_ms <= now then
+		return false
+	end
+	local max_turns = tonumber(grant.max_turns)
+	local used_turns = tonumber(grant.used_turns) or 0
+	if max_turns ~= nil and used_turns >= max_turns then
+		return false
+	end
+	return true
+end
+
 M.inbox_now = ui.shared("multiplayer.inbox", {
 	org_id = nil,
 	notifications = {} :: { OrgNotification },
@@ -527,6 +647,63 @@ end)
 
 M.proposals_error = ui.computed(function(): string?
 	return M.proposals_now:get().error
+end)
+
+M.control_grants = ui.computed(function(): { ControlGrant }
+	local feed = M.control_grants_now:get()
+	local active_org = auth_org_get()
+	if active_org and feed.org_id and feed.org_id ~= active_org then
+		return {}
+	end
+	return feed.grants or {}
+end)
+
+M.control_grants_state = ui.computed(function(): string
+	return normalize_state(M.control_grants_now:get().state)
+end)
+
+M.control_grants_error = ui.computed(function(): string?
+	return M.control_grants_now:get().error
+end)
+
+-- Lightweight UI display ticker: runs ONLY while an active timed grant exists so
+-- countdowns refresh and expiry transitions happen promptly; never extends grants
+-- because every check validates live wall-clock now_ms() directly against expires_at.
+ui.effect(function()
+	local feed = M.control_grants_now:get()
+	local _tick = control_clock_tick:get()
+	local _off = control_clock_offset_ms:get()
+	control_timer_gen += 1
+	local gen = control_timer_gen
+	if normalize_state(feed.state) ~= "ready" then
+		return
+	end
+	local now = M.now_ms()
+	local soonest_ms: number? = nil
+	local function consider(g: ControlGrant?)
+		if type(g) ~= "table" or g.status ~= "approved" then
+			return
+		end
+		local exp = M.parse_timestamp_ms(g.expires_at)
+		if exp and exp > now then
+			local rem = exp - now
+			if soonest_ms == nil or rem < soonest_ms then
+				soonest_ms = rem
+			end
+		end
+	end
+	consider(feed.active_grant)
+	for _, g in feed.grants or {} do
+		consider(g)
+	end
+	if soonest_ms ~= nil then
+		local delay = math.max(250, math.min(1000, soonest_ms + 25))
+		ui.after(delay, function()
+			if control_timer_gen == gen then
+				control_clock_tick:add(1)
+			end
+		end)
+	end
 end)
 
 M.inbox_state = ui.computed(function(): string
@@ -659,12 +836,295 @@ function M.role_for(chat_id: string?): ShareRole?
 	return share.role
 end
 
+local function my_user_id_get(): string?
+	local u: any = auth.user:get()
+	return if type(u) == "table" and type(u.id) == "string" and u.id ~= "" then u.id else nil
+end
+
+local function my_user_id_peek(): string?
+	local u: any = auth.user:peek()
+	return if type(u) == "table" and type(u.id) == "string" and u.id ~= "" then u.id else nil
+end
+
+local function grant_watermark(g: ControlGrant): number
+	return tonumber(g.rev_seq) or tonumber(g.seq) or 0
+end
+
+function M.control_grants_for(chat_id: string?): { ControlGrant }
+	if not chat_id or chat_id == "" then
+		return {}
+	end
+	local feed = M.control_grants_now:get()
+	local active_org = auth_org_get()
+	if active_org and feed.org_id and feed.org_id ~= active_org then
+		return {}
+	end
+	if feed.chat_id ~= chat_id then
+		return {}
+	end
+	return feed.grants or {}
+end
+
+function M.peek_control_grants_for(chat_id: string?): { ControlGrant }
+	if not chat_id or chat_id == "" then
+		return {}
+	end
+	local feed = M.control_grants_now:peek()
+	local active_org = auth_org_peek()
+	if active_org and feed and feed.org_id and feed.org_id ~= active_org then
+		return {}
+	end
+	if not feed or feed.chat_id ~= chat_id then
+		return {}
+	end
+	return feed.grants or {}
+end
+
+function M.supports_control_grants(chat_id: string?): boolean
+	if not chat_id or chat_id == "" then
+		return false
+	end
+	local share = M.share_for(chat_id)
+	if not share or share.supports_control_grants ~= true then
+		return false
+	end
+	local feed = M.control_grants_now:get()
+	if feed.chat_id == chat_id and normalize_state(feed.state) == "ready" and feed.supports_control_grants == false then
+		return false
+	end
+	return true
+end
+
+function M.peek_supports_control_grants(chat_id: string?): boolean
+	if not chat_id or chat_id == "" then
+		return false
+	end
+	local share = M.peek_share_for(chat_id)
+	if not share or share.supports_control_grants ~= true then
+		return false
+	end
+	local feed = M.control_grants_now:peek()
+	if feed and feed.chat_id == chat_id and normalize_state(feed.state) == "ready" and feed.supports_control_grants == false then
+		return false
+	end
+	return true
+end
+
+local function resolve_active_grant(
+	chat_id: string?,
+	share: ShareSummary?,
+	feed: ControlGrantsFeed?,
+	active_org: string?,
+	uid: string?
+): ControlGrant?
+	if not chat_id or chat_id == "" or not share or share.frozen == true or share.role ~= "viewer" then
+		return nil
+	end
+	if share.supports_control_grants ~= true then
+		return nil
+	end
+	if not feed or feed.chat_id ~= chat_id then
+		return nil
+	end
+	if active_org and feed.org_id and feed.org_id ~= active_org then
+		return nil
+	end
+	if normalize_state(feed.state) ~= "ready" or feed.supports_control_grants == false then
+		return nil
+	end
+	local now = M.now_ms()
+	local best: ControlGrant? = nil
+	for _, g in feed.grants or {} do
+		if (uid == nil or g.requester_user_id == uid) and M.is_control_grant_active(g, now) then
+			if best == nil or grant_watermark(g) >= grant_watermark(best) then
+				best = g
+			end
+		end
+	end
+	if best ~= nil then
+		return best
+	end
+	if feed.active_grant and (uid == nil or feed.active_grant.requester_user_id == uid) and M.is_control_grant_active(feed.active_grant, now) then
+		return feed.active_grant
+	end
+	return nil
+end
+
+function M.active_control_grant_for(chat_id: string?, user_id: string?): ControlGrant?
+	local _tick = control_clock_tick:get()
+	local _off = control_clock_offset_ms:get()
+	local share = M.share_for(chat_id)
+	local feed = M.control_grants_now:get()
+	local uid = user_id or my_user_id_get()
+	return resolve_active_grant(chat_id, share, feed, auth_org_get(), uid)
+end
+
+function M.peek_active_control_grant_for(chat_id: string?, user_id: string?): ControlGrant?
+	local share = M.peek_share_for(chat_id)
+	local feed = M.control_grants_now:peek()
+	local uid = user_id or my_user_id_peek()
+	return resolve_active_grant(chat_id, share, feed, auth_org_peek(), uid)
+end
+
+function M.pending_control_requests_for(chat_id: string?): { ControlGrant }
+	local out: { ControlGrant } = {}
+	for _, g in M.control_grants_for(chat_id) do
+		if g.status == "pending" then
+			table.insert(out, g)
+		end
+	end
+	return out
+end
+
+function M.active_control_grants_for(chat_id: string?): { ControlGrant }
+	local _tick = control_clock_tick:get()
+	local _off = control_clock_offset_ms:get()
+	local now = M.now_ms()
+	local out: { ControlGrant } = {}
+	for _, g in M.control_grants_for(chat_id) do
+		if M.is_control_grant_active(g, now) then
+			table.insert(out, g)
+		end
+	end
+	return out
+end
+
+function M.latest_control_grant_for_user(chat_id: string?, user_id: string?): ControlGrant?
+	local _tick = control_clock_tick:get()
+	local _off = control_clock_offset_ms:get()
+	local uid = user_id or my_user_id_get()
+	if not uid or uid == "" then
+		return nil
+	end
+	local latest: ControlGrant? = nil
+	for _, g in M.control_grants_for(chat_id) do
+		if g.requester_user_id == uid then
+			if latest == nil or grant_watermark(g) >= grant_watermark(latest) then
+				latest = g
+			end
+		end
+	end
+	return latest
+end
+
 function M.is_read_only(chat_id: string?): boolean
 	local share = M.share_for(chat_id)
 	if not share then
 		return false
 	end
-	return share.frozen == true or share.role == "viewer"
+	if share.frozen == true then
+		return true
+	end
+	if share.role == "viewer" then
+		return M.active_control_grant_for(chat_id) == nil
+	end
+	return false
+end
+
+function M.peek_is_read_only(chat_id: string?): boolean
+	local share = M.peek_share_for(chat_id)
+	if not share then
+		return false
+	end
+	if share.frozen == true then
+		return true
+	end
+	if share.role == "viewer" then
+		return M.peek_active_control_grant_for(chat_id) == nil
+	end
+	return false
+end
+
+function M.is_viewer_read_only(chat_id: string?, session: any): boolean
+	if not chat_id or chat_id == "" then
+		return false
+	end
+	local share = M.share_for(chat_id)
+	local current = if session and session.id == chat_id then session else nil
+	if share ~= nil then
+		if share.frozen == true or (current ~= nil and current.frozen == true) then
+			return false
+		end
+		if share.role ~= "viewer" then
+			return false
+		end
+		return M.active_control_grant_for(chat_id) == nil
+	end
+	if M.state:get() == "ready" and M.org_id:get() ~= nil then
+		return false
+	end
+	return current ~= nil and not current.frozen and current.role == "viewer"
+end
+
+function M.peek_is_viewer_read_only(chat_id: string?, session: any): boolean
+	if not chat_id or chat_id == "" then
+		return false
+	end
+	local share = M.peek_share_for(chat_id)
+	local current = if session and session.id == chat_id then session else nil
+	if share ~= nil then
+		if share.frozen == true or (current ~= nil and current.frozen == true) then
+			return false
+		end
+		if share.role ~= "viewer" then
+			return false
+		end
+		return M.peek_active_control_grant_for(chat_id) == nil
+	end
+	local feed = M.shares_now:peek()
+	if feed and feed.state == "ready" and feed.org_id ~= nil then
+		return false
+	end
+	return current ~= nil and not current.frozen and current.role == "viewer"
+end
+
+function M.is_composer_blocked(chat_id: string?, session: any): boolean
+	if not chat_id or chat_id == "" then
+		return false
+	end
+	local current = if session and session.id == chat_id then session else nil
+	if current ~= nil and (current.state == "missing" or current.state == "offline" or current.frozen == true) then
+		return true
+	end
+	local share = M.share_for(chat_id)
+	if share ~= nil then
+		if share.frozen == true then
+			return true
+		end
+		if share.role == "viewer" then
+			return M.active_control_grant_for(chat_id) == nil
+		end
+		return false
+	end
+	if M.state:get() == "ready" and M.org_id:get() ~= nil then
+		return false
+	end
+	return current ~= nil and current.role == "viewer"
+end
+
+function M.peek_is_composer_blocked(chat_id: string?, session: any): boolean
+	if not chat_id or chat_id == "" then
+		return false
+	end
+	local current = if session and session.id == chat_id then session else nil
+	if current ~= nil and (current.state == "missing" or current.state == "offline" or current.frozen == true) then
+		return true
+	end
+	local share = M.peek_share_for(chat_id)
+	if share ~= nil then
+		if share.frozen == true then
+			return true
+		end
+		if share.role == "viewer" then
+			return M.peek_active_control_grant_for(chat_id) == nil
+		end
+		return false
+	end
+	local feed = M.shares_now:peek()
+	if feed and feed.state == "ready" and feed.org_id ~= nil then
+		return false
+	end
+	return current ~= nil and current.role == "viewer"
 end
 
 function M.presence_for(chat_id: string?): { PresenceMember }
@@ -1245,6 +1705,55 @@ function M.update_proposal(chat_id: string, proposal_id: string, params: {
 		payload.applied_result_message_id = params.applied_result_message_id
 	end
 	return ui.call("multiplayer.update_proposal", payload)
+end
+
+function M.list_control_grants(chat_id: string, after_seq: number?): any
+	local payload: { [string]: any } = { chat_id = chat_id }
+	if after_seq ~= nil then
+		payload.after_seq = after_seq
+	end
+	return ui.call("multiplayer.list_control_grants", payload)
+end
+
+function M.request_control(chat_id: string, params: {
+	scope: ControlGrantScope,
+	reason: string?,
+	client_request_id: string?,
+}): any
+	local payload: { [string]: any } = {
+		chat_id = chat_id,
+		scope = params.scope,
+	}
+	if params.reason and params.reason ~= "" then
+		payload.reason = params.reason
+	end
+	if params.client_request_id and params.client_request_id ~= "" then
+		payload.client_request_id = params.client_request_id
+	end
+	return ui.call("multiplayer.request_control", payload)
+end
+
+function M.update_control_grant(chat_id: string, grant_id: string, params: {
+	action: "approve" | "decline" | "revoke",
+	expected_rev_seq: number?,
+	decision_note: string?,
+	confirm_local_driver: boolean?,
+}): any
+	local payload: { [string]: any } = {
+		chat_id = chat_id,
+		grant_id = grant_id,
+		action = params.action,
+	}
+	if params.expected_rev_seq ~= nil then
+		payload.expected_rev_seq = params.expected_rev_seq
+	end
+	if params.decision_note and params.decision_note ~= "" then
+		payload.decision_note = params.decision_note
+	end
+	if params.confirm_local_driver == true then
+		payload.confirm_local_driver = true
+	end
+	return ui.call("multiplayer.update_control_grant", payload)
 end
 
 function M.retry_shares(): any

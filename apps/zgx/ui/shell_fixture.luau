@@ -372,6 +372,22 @@ chat_store.send = function(req: any): any
 	local resolved_id = if type(req) == "table" and type(req.message_id) == "string" and req.message_id ~= ""
 		then req.message_id
 		else store.new_id()
+	local ok_mp, mp_stub: any = pcall(require, "./multiplayer_stub")
+	if ok_mp and type(mp_stub) == "table" and type(mp_stub.authorize_send) == "function" then
+		local auth_res = mp_stub.authorize_send(req, resolved_id)
+		if type(auth_res) == "table" and auth_res.ok == false then
+			local err_code = tostring(auth_res.err or "forbidden")
+			return {
+				after = function(_, _ok: any, bad: ((any) -> ())?)
+					ui.after(0, function()
+						if bad then
+							bad({ message = err_code })
+						end
+					end)
+				end,
+			}
+		end
+	end
 	local logged = if type(req) == "table" then table.clone(req) else req
 	if is_queued and type(logged) == "table" then
 		logged.queued_id = resolved_id
