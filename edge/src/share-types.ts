@@ -117,6 +117,9 @@ export interface PresenceMember {
   readonly updatedAt: number;
 }
 
+export type NotificationKind = "mention" | "share_invited" | "review_request" | "pending_decision";
+export type PendingDecisionKind = "approval" | "question";
+
 export interface OrgNotification {
   readonly id: string;
   readonly recipientUserId: string;
@@ -126,6 +129,21 @@ export interface OrgNotification {
   readonly payload: Record<string, unknown>;
   readonly createdAt: number;
   readonly readAt: number | null;
+}
+
+export interface NotificationCursor {
+  readonly beforeCreatedAt: number;
+  readonly beforeId: string;
+}
+
+export interface ChatVisitCursor {
+  readonly chatId: string;
+  readonly userId: string;
+  readonly lastVisitedAt: number;
+  readonly lastMessageId: string | null;
+  readonly lastCommentSeq: number;
+  readonly lastReactionSeq: number;
+  readonly updatedAt: number;
 }
 
 export interface ResolvedChatAccess {
@@ -194,6 +212,27 @@ export interface MentionNotificationInput {
   readonly mentions: readonly string[];
   readonly bodyPreview?: string;
   readonly replyToMessageId?: string | null;
+}
+
+export interface ReviewRequestNotificationInput {
+  readonly chatId: string;
+  readonly commentId: string;
+  readonly actorUserId: string;
+  readonly reviewers?: readonly string[];
+  readonly bodyPreview?: string;
+  readonly replyToMessageId?: string | null;
+  readonly anchorKind?: string | null;
+  readonly anchorLabel?: string | null;
+}
+
+export interface PendingDecisionNotificationInput {
+  readonly chatId: string;
+  readonly decisionId: string;
+  readonly decisionKind: PendingDecisionKind;
+  readonly actorUserId: string;
+  readonly promptPreview?: string;
+  readonly toolName?: string;
+  readonly messageId?: string | null;
 }
 
 export const HOST_KINDS = new Set<HostKind>(["local", "personal_cloud", "org_cloud"]);

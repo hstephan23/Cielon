@@ -64,7 +64,7 @@ export const parsePrefs = (raw: unknown): PushPrefs => {
   };
 };
 
-export type SharePushKind = "share_invited" | "mention";
+export type SharePushKind = "share_invited" | "mention" | "review_request" | "pending_decision";
 
 export const apnsPayload = (chatId: string, title: string, category: Category) => ({
   aps: {
@@ -87,13 +87,24 @@ export const apnsSharePayload = (
   }
 ) => {
   const chatTitle = opts?.title?.trim() || "Shared session";
-  const title = kind === "mention" ? `Mentioned in ${chatTitle}` : chatTitle;
+  const title =
+    kind === "mention"
+      ? `Mentioned in ${chatTitle}`
+      : kind === "review_request"
+        ? `Review requested in ${chatTitle}`
+        : kind === "pending_decision"
+          ? `Decision needed in ${chatTitle}`
+          : chatTitle;
   const body =
     kind === "mention"
       ? opts?.bodyPreview?.trim() || "Mentioned you in Team Notes"
-      : opts?.role
-        ? `Invited you as ${opts.role}`
-        : "Shared a session with you";
+      : kind === "review_request"
+        ? opts?.bodyPreview?.trim() || "Requested your review"
+        : kind === "pending_decision"
+          ? opts?.bodyPreview?.trim() || "Waiting on your decision"
+          : opts?.role
+            ? `Invited you as ${opts.role}`
+            : "Shared a session with you";
   return {
     aps: {
       alert: { title, body },

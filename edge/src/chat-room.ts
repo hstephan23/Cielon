@@ -348,6 +348,11 @@ export class ChatRoom implements DurableObject {
       if (request.method === "DELETE") return this.handleDeleteCommentHttp(request, commentId, access);
     }
 
+    const reviewReqMatch = url.pathname.match(/^\/comments\/([A-Za-z0-9_-]{1,128})\/request-review$/);
+    if (reviewReqMatch && request.method === "POST") {
+      return this.handleRequestCommentReviewHttp(request, reviewReqMatch[1]!, access, requestChatId);
+    }
+
     if (url.pathname === "/reactions") {
       if (request.method === "GET") return this.handleGetReactionsHttp(url);
       if (request.method === "POST") {
@@ -2015,6 +2020,8 @@ export class ChatRoom implements DurableObject {
         mentions: string[];
         anchor: CommentAnchor | null;
         clientId?: string;
+        requestReview?: boolean;
+        reviewers?: string[];
       }
     | { ok: false; message: string } {
     const body = raw.body;
@@ -2042,7 +2049,23 @@ export class ChatRoom implements DurableObject {
     const mentionsParsed = parseMentions(raw.mentions);
     if (!mentionsParsed.ok) return mentionsParsed;
     const clientId = typeof raw.clientId === "string" && raw.clientId.length <= 128 ? raw.clientId : undefined;
-    return { ok: true, body, replyToMessageId, mentions: mentionsParsed.mentions, anchor, clientId };
+    const requestReview = raw.requestReview === true;
+    let reviewers: string[] | undefined;
+    if (raw.reviewers !== undefined) {
+      const parsedReviewers = parseMentions(raw.reviewers);
+      if (!parsedReviewers.ok) return parsedReviewers;
+      reviewers = parsedReviewers.mentions;
+    }
+    return {
+      ok: true,
+      body,
+      replyToMessageId,
+      mentions: mentionsParsed.mentions,
+      anchor,
+      clientId,
+      requestReview,
+      reviewers
+    };
   }
 
   private async createAndBroadcastComment(
@@ -2055,6 +2078,8 @@ export class ChatRoom implements DurableObject {
       mentions: string[];
       anchor: CommentAnchor | null;
       clientId?: string;
+      requestReview?: boolean;
+      reviewers?: string[];
     }
   ): Promise<SessionComment> {
     const sql = this.ctx.storage.sql;
@@ -2102,6 +2127,34 @@ export class ChatRoom implements DurableObject {
         );
       } catch (err) {
         console.warn("chat2 mention notification failed", String(err));
+      }
+    }
+    if (input.requestReview && orgId && this.env.ORG_ROOMS) {
+      const anchorLabel =
+        comment.anchor?.kind === "code" || comment.anchor?.kind === "diff"
+          ? `${comment.anchor.filePath}:L${comment.anchor.startLine}`
+          : comment.anchor?.kind === "preview"
+            ? comment.anchor.label ?? comment.anchor.selector ?? comment.anchor.url ?? "preview"
+            : null;
+      try {
+        await callOrgRoom(
+          this.env,
+          orgId,
+          (room) =>
+            room.recordReviewRequestNotifications({
+              chatId,
+              commentId: comment.id,
+              actorUserId: authorUserId,
+              ...(input.reviewers !== undefined ? { reviewers: input.reviewers } : {}),
+              bodyPreview: comment.body.slice(0, 200),
+              replyToMessageId: comment.replyToMessageId,
+              anchorKind: comment.anchor?.kind ?? null,
+              anchorLabel
+            }),
+          { safeToRetry: false }
+        );
+      } catch (err) {
+        console.warn("chat2 review request notification failed", String(err));
       }
     }
     return comment;
@@ -2157,6 +2210,68 @@ export class ChatRoom implements DurableObject {
       parsed
     );
     return json({ comment });
+  }
+
+  private async handleRequestCommentReviewHttp(
+    request: Request,
+    commentId: string,
+    access: CallerAccess,
+    chatId: string
+  ): Promise<Response> {
+    if (!COMMENT_ID_RE.test(commentId)) return json({ error: "not_found" }, 404);
+    if (access.frozen) {
+      return json({ error: "frozen", message: "Shared session is frozen." }, 403);
+    }
+    let reviewers: string[] | undefined;
+    const rawText = await request.text();
+    if (rawText.trim().length > 0) {
+      if (rawText.length > 16 * 1024) return json({ error: "too_large" }, 413);
+      let raw: unknown;
+      try {
+        raw = JSON.parse(rawText);
+      } catch {
+        return json({ error: "invalid" }, 400);
+      }
+      if (!isPlainObject(raw)) return json({ error: "invalid" }, 400);
+      if (raw.reviewers !== undefined) {
+        const parsed = parseMentions(raw.reviewers);
+        if (!parsed.ok) return json({ error: "invalid", message: parsed.message }, 400);
+        reviewers = parsed.mentions;
+      }
+    }
+    const existing = this.ctx.storage.sql
+      .exec("SELECT * FROM comments WHERE id = ? AND deleted_at IS NULL", commentId)
+      .toArray()[0] as unknown as CommentRow | undefined;
+    if (!existing) return json({ error: "not_found" }, 404);
+    const comment = toSessionComment(existing);
+    const actorUserId = request.headers.get(AUTH_USER_HEADER)!;
+    const orgId = access.orgId ?? getMeta(this.ctx.storage.sql, "orgId") ?? undefined;
+    let notified = 0;
+    if (access.isShared && orgId && this.env.ORG_ROOMS) {
+      const anchorLabel =
+        comment.anchor?.kind === "code" || comment.anchor?.kind === "diff"
+          ? `${comment.anchor.filePath}:L${comment.anchor.startLine}`
+          : comment.anchor?.kind === "preview"
+            ? comment.anchor.label ?? comment.anchor.selector ?? comment.anchor.url ?? "preview"
+            : null;
+      notified = await callOrgRoom(
+        this.env,
+        orgId,
+        (room) =>
+          room.recordReviewRequestNotifications({
+            chatId,
+            commentId: comment.id,
+            actorUserId,
+            ...(reviewers !== undefined ? { reviewers } : {}),
+            bodyPreview: comment.body.slice(0, 200),
+            replyToMessageId: comment.replyToMessageId,
+            anchorKind: comment.anchor?.kind ?? null,
+            anchorLabel
+          }),
+        { safeToRetry: false }
+      );
+    }
+    return json({ ok: true, notified, comment });
   }
 
   private async handlePatchCommentHttp(

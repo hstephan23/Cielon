@@ -44,11 +44,16 @@ import {
   isShareMemberRole,
   type AclSyncPayload,
   type ChatAccessDetail,
+  type ChatVisitCursor,
   type HostKind,
   type MentionNotificationInput,
+  type NotificationCursor,
   type OrgNotification,
   type OrgShareRole,
+  type PendingDecisionKind,
+  type PendingDecisionNotificationInput,
   type ResolvedChatAccess,
+  type ReviewRequestNotificationInput,
   type SharedPeerGrant,
   type ShareMemberRecord,
   type ShareMemberRole,
@@ -62,12 +67,17 @@ export type { OrgCatalogItem, OrgCatalogKind, OrgSigningKey } from "./org-catalo
 export type {
   AclSyncPayload,
   ChatAccessDetail,
+  ChatVisitCursor,
   CommandAuthorRecord,
   HostKind,
   MentionNotificationInput,
+  NotificationCursor,
   OrgNotification,
   OrgShareRole,
+  PendingDecisionKind,
+  PendingDecisionNotificationInput,
   ResolvedChatAccess,
+  ReviewRequestNotificationInput,
   SharedPeerGrant,
   ShareMemberRecord,
   ShareMemberRole,
@@ -136,6 +146,16 @@ interface NotificationRow {
   payload_json: string;
   created_at: number;
   read_at: number | null;
+}
+
+interface ChatVisitRow {
+  chat_id: string;
+  user_id: string;
+  last_visited_at: number;
+  last_message_id: string | null;
+  last_comment_seq: number;
+  last_reaction_seq: number;
+  updated_at: number;
 }
 
 interface OrgSigningKeyRow {
@@ -235,6 +255,16 @@ const toNotification = (row: NotificationRow): OrgNotification => {
     readAt: row.read_at
   };
 };
+
+const toChatVisit = (row: ChatVisitRow): ChatVisitCursor => ({
+  chatId: row.chat_id,
+  userId: row.user_id,
+  lastVisitedAt: row.last_visited_at,
+  lastMessageId: row.last_message_id,
+  lastCommentSeq: row.last_comment_seq,
+  lastReactionSeq: row.last_reaction_seq,
+  updatedAt: row.updated_at
+});
 
 const toOrgSigningKey = (row: OrgSigningKeyRow): OrgSigningKey => ({
   key: row.key,
@@ -363,6 +393,24 @@ export class OrgRoom extends DurableObject<Env> {
       "CREATE INDEX IF NOT EXISTS org_notifications_recipient ON org_notifications (recipient_user_id, created_at DESC)"
     );
     ctx.storage.sql.exec(
+      "CREATE INDEX IF NOT EXISTS org_notifications_recipient_cursor ON org_notifications (recipient_user_id, created_at DESC, id DESC)"
+    );
+    ctx.storage.sql.exec(
+      `CREATE TABLE IF NOT EXISTS org_chat_visits (
+        chat_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        last_visited_at INTEGER NOT NULL,
+        last_message_id TEXT,
+        last_comment_seq INTEGER NOT NULL DEFAULT 0,
+        last_reaction_seq INTEGER NOT NULL DEFAULT 0,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (chat_id, user_id)
+      )`
+    );
+    ctx.storage.sql.exec(
+      "CREATE INDEX IF NOT EXISTS org_chat_visits_user ON org_chat_visits (user_id, updated_at DESC)"
+    );
+    ctx.storage.sql.exec(
       `CREATE TABLE IF NOT EXISTS org_signing_keys (
         key TEXT PRIMARY KEY,
         fingerprint TEXT NOT NULL,
@@ -471,15 +519,270 @@ export class OrgRoom extends DurableObject<Env> {
       .map((r) => r.user_id as string);
   }
 
+  private resolveLiveShareForChat(
+    chatId: string,
+    cache?: Map<string, { share: ShareRow; members: ShareMemberRecord[] } | null>
+  ): { share: ShareRow; members: ShareMemberRecord[] } | null {
+    if (cache?.has(chatId)) return cache.get(chatId) ?? null;
+    const gated = chatId.split("--sub--", 1)[0] || chatId;
+    let rootChatId: string | null = null;
+    const direct = this.readShareRow(chatId) ?? (gated !== chatId ? this.readShareRow(gated) : undefined);
+    if (direct) {
+      if (direct.deleted_at !== null) {
+        cache?.set(chatId, null);
+        return null;
+      }
+      rootChatId = direct.chat_id;
+    } else {
+      const childCheck = this.resolveRootFromChildren(chatId);
+      const resolved =
+        childCheck.root ??
+        (!childCheck.cycle && gated !== chatId ? this.resolveRootFromChildren(gated).root : null);
+      if (resolved) rootChatId = resolved;
+    }
+    if (!rootChatId) {
+      cache?.set(chatId, null);
+      return null;
+    }
+    const share = this.readShareRow(rootChatId);
+    if (!share || share.deleted_at !== null) {
+      cache?.set(chatId, null);
+      return null;
+    }
+    const entry = { share, members: this.readShareMembers(share.chat_id) };
+    cache?.set(chatId, entry);
+    return entry;
+  }
+
+  private canReadNotificationRowWithShare(
+    userId: string,
+    row: NotificationRow,
+    share: ShareRow | null,
+    members: readonly ShareMemberRecord[]
+  ): boolean {
+    if (this.checkPurged() || this.isRevoked(userId)) return false;
+    if (row.recipient_user_id !== userId) return false;
+    if (row.chat_id === null) return true;
+    if (!share || share.deleted_at !== null) return false;
+    const role = this.resolveRoleForShareRow(share, members, userId);
+    if (role === null) return false;
+    if (row.kind === "review_request") {
+      return role === "owner" || role === "driver";
+    }
+    if (row.kind === "pending_decision") {
+      if (share.frozen !== 0) return false;
+      let decisionKind = "approval";
+      try {
+        const parsed = JSON.parse(row.payload_json) as Record<string, unknown>;
+        if (parsed && typeof parsed.decisionKind === "string") {
+          decisionKind = parsed.decisionKind;
+        }
+      } catch {
+      }
+      if (decisionKind === "approval" && (share.host_kind === "local" || share.owner_only_approvals !== 0)) {
+        return role === "owner";
+      }
+      return role === "owner" || role === "driver";
+    }
+    return true;
+  }
+
+  private canReadNotificationRow(
+    userId: string,
+    row: NotificationRow,
+    cache?: Map<string, { share: ShareRow; members: ShareMemberRecord[] } | null>
+  ): boolean {
+    if (row.chat_id === null) {
+      return this.canReadNotificationRowWithShare(userId, row, null, []);
+    }
+    const live = this.resolveLiveShareForChat(row.chat_id, cache);
+    return this.canReadNotificationRowWithShare(userId, row, live?.share ?? null, live?.members ?? []);
+  }
+
+  private countUnreadNotifications(userId: string): number {
+    if (this.checkPurged() || this.isRevoked(userId)) return 0;
+    const shareCache = new Map<string, { share: ShareRow; members: ShareMemberRecord[] } | null>();
+    let count = 0;
+    let cursorCreatedAt: number | null = null;
+    let cursorId: string | null = null;
+    const BATCH = 200;
+    while (true) {
+      const rows = (
+        cursorCreatedAt === null
+          ? this.ctx.storage.sql
+              .exec(
+                "SELECT * FROM org_notifications WHERE recipient_user_id = ? AND read_at IS NULL ORDER BY created_at DESC, id DESC LIMIT ?",
+                userId,
+                BATCH
+              )
+              .toArray()
+          : this.ctx.storage.sql
+              .exec(
+                `SELECT * FROM org_notifications
+                 WHERE recipient_user_id = ? AND read_at IS NULL
+                   AND (created_at < ? OR (created_at = ? AND id < ?))
+                 ORDER BY created_at DESC, id DESC LIMIT ?`,
+                userId,
+                cursorCreatedAt,
+                cursorCreatedAt,
+                cursorId,
+                BATCH
+              )
+              .toArray()
+      ) as unknown as NotificationRow[];
+      if (rows.length === 0) break;
+      for (const row of rows) {
+        if (this.canReadNotificationRow(userId, row, shareCache)) count += 1;
+      }
+      if (rows.length < BATCH) break;
+      const last = rows[rows.length - 1]!;
+      cursorCreatedAt = last.created_at;
+      cursorId = last.id;
+    }
+    return count;
+  }
+
   private listUnreadNotifications(userId: string, limit = 50): OrgNotification[] {
+    if (this.checkPurged() || this.isRevoked(userId)) return [];
+    const page = this.listNotificationsPage(userId, { limit, unreadOnly: true });
+    return [...page.notifications].reverse();
+  }
+
+  private listNotificationsPage(
+    userId: string,
+    opts: {
+      readonly limit: number;
+      readonly beforeCreatedAt?: number;
+      readonly beforeId?: string;
+      readonly unreadOnly?: boolean;
+      readonly kinds?: ReadonlySet<string>;
+    }
+  ): {
+    readonly notifications: OrgNotification[];
+    readonly hasMore: boolean;
+    readonly nextCursor: NotificationCursor | null;
+  } {
+    if (this.checkPurged() || this.isRevoked(userId)) {
+      return { notifications: [], hasMore: false, nextCursor: null };
+    }
+    const shareCache = new Map<string, { share: ShareRow; members: ShareMemberRecord[] } | null>();
+    const collected: OrgNotification[] = [];
+    let cursorCreatedAt = opts.beforeCreatedAt;
+    let cursorId = opts.beforeId;
+    const target = opts.limit + 1;
+    const batchSize = Math.max(opts.limit * 2, 100);
+    while (collected.length < target) {
+      const unreadSql = opts.unreadOnly ? "AND read_at IS NULL" : "";
+      const rows = (
+        cursorCreatedAt !== undefined && cursorId !== undefined
+          ? this.ctx.storage.sql
+              .exec(
+                `SELECT * FROM org_notifications
+                 WHERE recipient_user_id = ? ${unreadSql}
+                   AND (created_at < ? OR (created_at = ? AND id < ?))
+                 ORDER BY created_at DESC, id DESC LIMIT ?`,
+                userId,
+                cursorCreatedAt,
+                cursorCreatedAt,
+                cursorId,
+                batchSize
+              )
+              .toArray()
+          : cursorCreatedAt !== undefined
+            ? this.ctx.storage.sql
+                .exec(
+                  `SELECT * FROM org_notifications
+                   WHERE recipient_user_id = ? ${unreadSql} AND created_at < ?
+                   ORDER BY created_at DESC, id DESC LIMIT ?`,
+                  userId,
+                  cursorCreatedAt,
+                  batchSize
+                )
+                .toArray()
+            : this.ctx.storage.sql
+                .exec(
+                  `SELECT * FROM org_notifications
+                   WHERE recipient_user_id = ? ${unreadSql}
+                   ORDER BY created_at DESC, id DESC LIMIT ?`,
+                  userId,
+                  batchSize
+                )
+                .toArray()
+      ) as unknown as NotificationRow[];
+      if (rows.length === 0) break;
+      for (const row of rows) {
+        if (opts.kinds && opts.kinds.size > 0 && !opts.kinds.has(row.kind)) continue;
+        if (!this.canReadNotificationRow(userId, row, shareCache)) continue;
+        collected.push(toNotification(row));
+        if (collected.length >= target) break;
+      }
+      if (rows.length < batchSize) break;
+      const last = rows[rows.length - 1]!;
+      cursorCreatedAt = last.created_at;
+      cursorId = last.id;
+    }
+    const hasMore = collected.length > opts.limit;
+    const notifications = hasMore ? collected.slice(0, opts.limit) : collected;
+    const lastVisible = notifications[notifications.length - 1];
+    const nextCursor: NotificationCursor | null =
+      hasMore && lastVisible
+        ? { beforeCreatedAt: lastVisible.createdAt, beforeId: lastVisible.id }
+        : null;
+    return { notifications, hasMore, nextCursor };
+  }
+
+  private listVisitsForUser(userId: string): ChatVisitCursor[] {
+    if (this.checkPurged() || this.isRevoked(userId)) return [];
     const rows = this.ctx.storage.sql
-      .exec(
-        "SELECT * FROM org_notifications WHERE recipient_user_id = ? AND read_at IS NULL ORDER BY created_at DESC, rowid DESC LIMIT ?",
-        userId,
-        limit
-      )
-      .toArray() as unknown as NotificationRow[];
-    return rows.reverse().map(toNotification);
+      .exec("SELECT * FROM org_chat_visits WHERE user_id = ? ORDER BY updated_at DESC", userId)
+      .toArray() as unknown as ChatVisitRow[];
+    const shareCache = new Map<string, { share: ShareRow; members: ShareMemberRecord[] } | null>();
+    const out: ChatVisitCursor[] = [];
+    for (const row of rows) {
+      const live = this.resolveLiveShareForChat(row.chat_id, shareCache);
+      if (!live) continue;
+      if (this.resolveRoleForShareRow(live.share, live.members, userId) === null) continue;
+      out.push(toChatVisit(row));
+    }
+    return out;
+  }
+
+  private purgeInaccessibleDataForChat(
+    rootChatId: string,
+    share: ShareRow | null,
+    members: readonly ShareMemberRecord[]
+  ): Set<string> {
+    const affectedUsers = new Set<string>();
+    const targetChats = [rootChatId, ...this.listChildIdsForRoot(rootChatId)];
+    for (const cid of targetChats) {
+      const noteRows = this.ctx.storage.sql
+        .exec("SELECT * FROM org_notifications WHERE chat_id = ?", cid)
+        .toArray() as unknown as NotificationRow[];
+      for (const row of noteRows) {
+        if (!this.canReadNotificationRowWithShare(row.recipient_user_id, row, share, members)) {
+          this.ctx.storage.sql.exec("DELETE FROM org_notifications WHERE id = ?", row.id);
+          affectedUsers.add(row.recipient_user_id);
+        }
+      }
+      const visitRows = this.ctx.storage.sql
+        .exec("SELECT user_id FROM org_chat_visits WHERE chat_id = ?", cid)
+        .toArray() as Array<{ user_id: string }>;
+      for (const vr of visitRows) {
+        const keep =
+          share !== null &&
+          share.deleted_at === null &&
+          this.resolveRoleForShareRow(share, members, vr.user_id) !== null;
+        if (!keep) {
+          this.ctx.storage.sql.exec(
+            "DELETE FROM org_chat_visits WHERE chat_id = ? AND user_id = ?",
+            cid,
+            vr.user_id
+          );
+          affectedUsers.add(vr.user_id);
+        }
+      }
+    }
+    return affectedUsers;
   }
 
   private listSigningKeys(): OrgSigningKey[] {
@@ -812,11 +1115,51 @@ export class OrgRoom extends DurableObject<Env> {
   }
 
   private sendNotificationToUser(notification: OrgNotification): void {
-    const encoded = JSON.stringify({ type: "notification", notification });
+    const unreadCount = this.countUnreadNotifications(notification.recipientUserId);
+    const encoded = JSON.stringify({ type: "notification", notification, unreadCount });
     for (const ws of this.ctx.getWebSockets()) {
       if (ws.readyState !== WebSocket.OPEN) continue;
       const state = ws.deserializeAttachment() as OrgSocketState | null;
       if (!state || state.userId !== notification.recipientUserId) continue;
+      try {
+        ws.send(encoded);
+      } catch {
+      }
+    }
+  }
+
+  private sendNotificationsSyncToUser(
+    userId: string,
+    payload: {
+      readonly unreadCount: number;
+      readonly readIds?: readonly string[];
+      readonly readAll?: boolean;
+      readonly readAt?: number;
+      readonly clearedChatId?: string;
+      readonly clearedIds?: readonly string[];
+      readonly chatId?: string;
+      readonly kind?: string;
+      readonly upToCreatedAt?: number;
+    }
+  ): void {
+    const encoded = JSON.stringify({ type: "notifications_sync", ...payload });
+    for (const ws of this.ctx.getWebSockets()) {
+      if (ws.readyState !== WebSocket.OPEN) continue;
+      const state = ws.deserializeAttachment() as OrgSocketState | null;
+      if (!state || state.userId !== userId) continue;
+      try {
+        ws.send(encoded);
+      } catch {
+      }
+    }
+  }
+
+  private sendVisitUpdateToUser(userId: string, visit: ChatVisitCursor): void {
+    const encoded = JSON.stringify({ type: "visit_update", visit });
+    for (const ws of this.ctx.getWebSockets()) {
+      if (ws.readyState !== WebSocket.OPEN) continue;
+      const state = ws.deserializeAttachment() as OrgSocketState | null;
+      if (!state || state.userId !== userId) continue;
       try {
         ws.send(encoded);
       } catch {
@@ -829,7 +1172,14 @@ export class OrgRoom extends DurableObject<Env> {
     if (!apnsConfig(this.env)) return;
     const tasks: Promise<unknown>[] = [];
     for (const note of notes) {
-      if (note.kind !== "share_invited" && note.kind !== "mention") continue;
+      if (
+        note.kind !== "share_invited" &&
+        note.kind !== "mention" &&
+        note.kind !== "review_request" &&
+        note.kind !== "pending_decision"
+      ) {
+        continue;
+      }
       const chatId = note.chatId ?? "";
       if (!chatId) continue;
       const shareTitle =
@@ -1151,6 +1501,7 @@ export class OrgRoom extends DurableObject<Env> {
       .filter((id) => typeof id === "string" && USER_ID_RE.test(id) && id !== input.actorUserId);
     if (recipients.length === 0) return 0;
 
+    const shareTitle = this.resolveLiveShareForChat(input.chatId)?.share.title;
     const now = Date.now();
     const created: OrgNotification[] = [];
     for (const recipient of recipients) {
@@ -1159,6 +1510,7 @@ export class OrgRoom extends DurableObject<Env> {
       const id = `notif_${crypto.randomUUID().replaceAll("-", "")}`;
       const payload: Record<string, unknown> = {
         commentId: input.commentId,
+        ...(shareTitle ? { title: shareTitle } : {}),
         ...(input.bodyPreview !== undefined ? { bodyPreview: input.bodyPreview } : {}),
         ...(input.replyToMessageId !== undefined ? { replyToMessageId: input.replyToMessageId } : {})
       };
@@ -1188,6 +1540,223 @@ export class OrgRoom extends DurableObject<Env> {
     }
     this.dispatchSharePushNotifications(orgId, created);
     return created.length;
+  }
+
+  async recordReviewRequestNotifications(input: ReviewRequestNotificationInput): Promise<number> {
+    if (this.checkPurged()) return 0;
+    const orgId = this.getMeta(ORG_ID_META_KEY) ?? "";
+    const live = this.resolveLiveShareForChat(input.chatId);
+    if (!live || live.share.frozen !== 0) return 0;
+    const { share, members } = live;
+    // Caller must still have live access to the chat.
+    if (!(await this.resolveChatAccess(input.chatId, input.actorUserId))) return 0;
+
+    const candidateSet = new Set<string>();
+    if (input.reviewers && input.reviewers.length > 0) {
+      for (const uid of input.reviewers) {
+        if (typeof uid === "string" && USER_ID_RE.test(uid) && uid !== input.actorUserId) {
+          candidateSet.add(uid);
+        }
+      }
+    } else {
+      if (share.owner_user_id !== input.actorUserId) {
+        candidateSet.add(share.owner_user_id);
+      }
+      for (const m of members) {
+        if (m.role === "driver" && m.userId !== input.actorUserId) {
+          candidateSet.add(m.userId);
+        }
+      }
+    }
+    if (candidateSet.size === 0) return 0;
+
+    const now = Date.now();
+    const created: OrgNotification[] = [];
+    for (const recipient of candidateSet) {
+      const access = await this.resolveChatAccess(input.chatId, recipient);
+      if (!access || (access.role !== "owner" && access.role !== "driver")) continue;
+      // Deduplicate active unread review request for the same comment and recipient.
+      const existing = this.ctx.storage.sql
+        .exec(
+          `SELECT id, payload_json FROM org_notifications
+           WHERE recipient_user_id = ? AND chat_id = ? AND kind = 'review_request' AND read_at IS NULL`,
+          recipient,
+          input.chatId
+        )
+        .toArray() as Array<{ id: string; payload_json: string }>;
+      const alreadyPending = existing.some((row) => {
+        try {
+          const p = JSON.parse(row.payload_json) as Record<string, unknown>;
+          return p.commentId === input.commentId;
+        } catch {
+          return false;
+        }
+      });
+      if (alreadyPending) continue;
+
+      const id = `notif_${crypto.randomUUID().replaceAll("-", "")}`;
+      const payload: Record<string, unknown> = {
+        commentId: input.commentId,
+        title: share.title,
+        ...(input.bodyPreview !== undefined ? { bodyPreview: input.bodyPreview } : {}),
+        ...(input.replyToMessageId !== undefined ? { replyToMessageId: input.replyToMessageId } : {}),
+        ...(input.anchorKind ? { anchorKind: input.anchorKind } : {}),
+        ...(input.anchorLabel ? { anchorLabel: input.anchorLabel } : {})
+      };
+      this.ctx.storage.sql.exec(
+        `INSERT INTO org_notifications (id, recipient_user_id, kind, chat_id, actor_user_id, payload_json, created_at, read_at)
+         VALUES (?, ?, 'review_request', ?, ?, ?, ?, NULL)`,
+        id,
+        recipient,
+        input.chatId,
+        input.actorUserId,
+        JSON.stringify(payload),
+        now
+      );
+      created.push({
+        id,
+        recipientUserId: recipient,
+        kind: "review_request",
+        chatId: input.chatId,
+        actorUserId: input.actorUserId,
+        payload,
+        createdAt: now,
+        readAt: null
+      });
+    }
+    for (const note of created) {
+      this.sendNotificationToUser(note);
+    }
+    this.dispatchSharePushNotifications(orgId, created);
+    return created.length;
+  }
+
+  async recordPendingDecisionNotifications(
+    input: PendingDecisionNotificationInput,
+    callerIsRunner = false
+  ): Promise<number> {
+    if (this.checkPurged()) return 0;
+    const orgId = this.getMeta(ORG_ID_META_KEY) ?? "";
+    const live = this.resolveLiveShareForChat(input.chatId);
+    if (!live || live.share.frozen !== 0) return 0;
+    const { share, members } = live;
+
+    if (!callerIsRunner) {
+      const callerAccess = await this.resolveChatAccess(input.chatId, input.actorUserId);
+      if (!callerAccess || (callerAccess.role !== "owner" && callerAccess.role !== "driver")) {
+        return 0;
+      }
+    }
+
+    const ownerOnly =
+      input.decisionKind === "approval" &&
+      (share.host_kind === "local" || share.owner_only_approvals !== 0);
+
+    const recipients = new Set<string>([share.owner_user_id]);
+    if (!ownerOnly) {
+      for (const m of members) {
+        if (m.role === "driver") {
+          recipients.add(m.userId);
+        }
+      }
+    }
+
+    const now = Date.now();
+    const created: OrgNotification[] = [];
+    for (const recipient of recipients) {
+      const access = await this.resolveChatAccess(input.chatId, recipient);
+      if (!access) continue;
+      if (ownerOnly && access.role !== "owner") continue;
+      if (!ownerOnly && access.role !== "owner" && access.role !== "driver") continue;
+
+      const existing = this.ctx.storage.sql
+        .exec(
+          `SELECT id, payload_json FROM org_notifications
+           WHERE recipient_user_id = ? AND chat_id = ? AND kind = 'pending_decision'`,
+          recipient,
+          input.chatId
+        )
+        .toArray() as Array<{ id: string; payload_json: string }>;
+      const alreadyRecorded = existing.some((row) => {
+        try {
+          const p = JSON.parse(row.payload_json) as Record<string, unknown>;
+          return p.decisionId === input.decisionId;
+        } catch {
+          return false;
+        }
+      });
+      if (alreadyRecorded) continue;
+
+      const id = `notif_${crypto.randomUUID().replaceAll("-", "")}`;
+      const payload: Record<string, unknown> = {
+        decisionId: input.decisionId,
+        decisionKind: input.decisionKind,
+        title: share.title,
+        ...(input.promptPreview !== undefined ? { bodyPreview: input.promptPreview } : {}),
+        ...(input.toolName !== undefined ? { toolName: input.toolName } : {}),
+        ...(input.messageId !== undefined && input.messageId !== null ? { replyToMessageId: input.messageId } : {})
+      };
+      this.ctx.storage.sql.exec(
+        `INSERT INTO org_notifications (id, recipient_user_id, kind, chat_id, actor_user_id, payload_json, created_at, read_at)
+         VALUES (?, ?, 'pending_decision', ?, ?, ?, ?, NULL)`,
+        id,
+        recipient,
+        input.chatId,
+        input.actorUserId,
+        JSON.stringify(payload),
+        now
+      );
+      created.push({
+        id,
+        recipientUserId: recipient,
+        kind: "pending_decision",
+        chatId: input.chatId,
+        actorUserId: input.actorUserId,
+        payload,
+        createdAt: now,
+        readAt: null
+      });
+    }
+    for (const note of created) {
+      this.sendNotificationToUser(note);
+    }
+    this.dispatchSharePushNotifications(orgId, created);
+    return created.length;
+  }
+
+  private clearPendingDecisionNotifications(chatId: string, decisionId: string): number {
+    const rows = this.ctx.storage.sql
+      .exec(
+        `SELECT id, recipient_user_id, payload_json FROM org_notifications
+         WHERE chat_id = ? AND kind = 'pending_decision'`,
+        chatId
+      )
+      .toArray() as Array<{ id: string; recipient_user_id: string; payload_json: string }>;
+    const clearedByUser = new Map<string, string[]>();
+    let removed = 0;
+    this.ctx.storage.transactionSync(() => {
+      for (const row of rows) {
+        let matches = false;
+        try {
+          const p = JSON.parse(row.payload_json) as Record<string, unknown>;
+          matches = p.decisionId === decisionId;
+        } catch {
+        }
+        if (!matches) continue;
+        this.ctx.storage.sql.exec("DELETE FROM org_notifications WHERE id = ?", row.id);
+        const list = clearedByUser.get(row.recipient_user_id) ?? [];
+        list.push(row.id);
+        clearedByUser.set(row.recipient_user_id, list);
+        removed += 1;
+      }
+    });
+    for (const [uid, clearedIds] of clearedByUser) {
+      this.sendNotificationsSyncToUser(uid, {
+        unreadCount: this.countUnreadNotifications(uid),
+        clearedIds
+      });
+    }
+    return removed;
   }
 
   isUserRevoked(userId: string): boolean {
@@ -1256,6 +1825,8 @@ export class OrgRoom extends DurableObject<Env> {
         .map((r) => r.chat_id as string);
 
       this.ctx.storage.sql.exec("DELETE FROM share_members WHERE user_id = ?", userId);
+      this.ctx.storage.sql.exec("DELETE FROM org_notifications WHERE recipient_user_id = ?", userId);
+      this.ctx.storage.sql.exec("DELETE FROM org_chat_visits WHERE user_id = ?", userId);
 
       const modified = new Set<string>(memberChats);
       for (const owned of ownedRows) {
@@ -1508,7 +2079,9 @@ export class OrgRoom extends DurableObject<Env> {
           features: this.effectiveFeatures(request, orgId, userId),
           revocationEpoch: this.getRevocationEpoch(),
           shares: this.listVisibleShares(userId, orgId),
-          unreadNotifications: this.listUnreadNotifications(userId),
+          unreadNotifications: this.listUnreadNotifications(userId, 50),
+          unreadCount: this.countUnreadNotifications(userId),
+          visits: this.listVisitsForUser(userId),
           ...(signingKeys.length > 0 ? { signingKeys } : {}),
           ...(catalogItems.length > 0 ? { catalogItems } : {})
         })
@@ -1557,6 +2130,15 @@ export class OrgRoom extends DurableObject<Env> {
             this.recordMaxAclVersion(s.chat_id, version);
             const saved = this.readShareRow(s.chat_id)!;
             const updated = this.readShareMembers(s.chat_id);
+            const purgedUsers = this.ctx.storage.transactionSync(() =>
+              this.purgeInaccessibleDataForChat(s.chat_id, saved, updated)
+            );
+            for (const uid of purgedUsers) {
+              this.sendNotificationsSyncToUser(uid, {
+                unreadCount: this.countUnreadNotifications(uid),
+                clearedChatId: s.chat_id
+              });
+            }
             this.broadcastShareDelta(s.chat_id, orgId, before, saved, updated);
             syncs.push(this.pushChatAclSync([s.chat_id, ...this.listChildIdsForRoot(s.chat_id)], orgId, this.syncPayloadForShare(saved, updated)));
           }
@@ -1633,6 +2215,23 @@ export class OrgRoom extends DurableObject<Env> {
       return this.handleAddShareMember(request, shareMembersMatch[1]!, userId, orgId);
     }
 
+    const pendingDecisionDeleteMatch = url.pathname.match(
+      /^\/shares\/([A-Za-z0-9_-]{1,128})\/pending-decision\/([A-Za-z0-9_.:-]{1,128})$/
+    );
+    if (pendingDecisionDeleteMatch && request.method === "DELETE") {
+      return this.handleDeletePendingDecisionHttp(
+        pendingDecisionDeleteMatch[1]!,
+        pendingDecisionDeleteMatch[2]!,
+        userId,
+        isRunner
+      );
+    }
+
+    const pendingDecisionMatch = url.pathname.match(/^\/shares\/([A-Za-z0-9_-]{1,128})\/pending-decision$/);
+    if (pendingDecisionMatch && request.method === "POST") {
+      return this.handlePostPendingDecisionHttp(request, pendingDecisionMatch[1]!, userId, isRunner);
+    }
+
     const shareMatch = url.pathname.match(/^\/shares\/([A-Za-z0-9_-]{1,128})$/);
     if (shareMatch) {
       const chatId = shareMatch[1]!;
@@ -1648,28 +2247,93 @@ export class OrgRoom extends DurableObject<Env> {
     }
 
     if (url.pathname === "/notifications" && request.method === "GET") {
-      const rows = this.ctx.storage.sql
-        .exec(
-          "SELECT * FROM org_notifications WHERE recipient_user_id = ? ORDER BY created_at DESC LIMIT 100",
-          userId
-        )
-        .toArray() as unknown as NotificationRow[];
-      return json({ notifications: rows.map(toNotification) });
+      const limitRaw = url.searchParams.get("limit");
+      let limit = 50;
+      if (limitRaw !== null) {
+        const parsedLimit = Number.parseInt(limitRaw, 10);
+        if (!Number.isFinite(parsedLimit) || parsedLimit < 1) {
+          return json({ error: "invalid", message: "Invalid limit." }, 400);
+        }
+        limit = Math.min(parsedLimit, 100);
+      }
+      const beforeCreatedRaw = url.searchParams.get("beforeCreatedAt");
+      let beforeCreatedAt: number | undefined;
+      if (beforeCreatedRaw !== null && beforeCreatedRaw !== "") {
+        const parsedBefore = Number.parseInt(beforeCreatedRaw, 10);
+        if (!Number.isFinite(parsedBefore) || parsedBefore < 0) {
+          return json({ error: "invalid", message: "Invalid beforeCreatedAt." }, 400);
+        }
+        beforeCreatedAt = parsedBefore;
+      }
+      const beforeIdRaw = url.searchParams.get("beforeId");
+      const beforeId =
+        beforeIdRaw && ID_RE.test(beforeIdRaw) ? beforeIdRaw : undefined;
+      const unreadOnly = url.searchParams.get("unreadOnly") === "1" || url.searchParams.get("unreadOnly") === "true";
+      const kindRaw = url.searchParams.get("kind");
+      let kinds: Set<string> | undefined;
+      if (kindRaw && kindRaw.trim().length > 0) {
+        kinds = new Set(
+          kindRaw
+            .split(",")
+            .map((k) => k.trim())
+            .filter((k) => k.length > 0)
+        );
+      }
+      const page = this.listNotificationsPage(userId, {
+        limit,
+        beforeCreatedAt,
+        beforeId,
+        unreadOnly,
+        kinds
+      });
+      const unreadCount = this.countUnreadNotifications(userId);
+      return json({
+        notifications: page.notifications,
+        unreadCount,
+        hasMore: page.hasMore,
+        nextCursor: page.nextCursor
+      });
+    }
+
+    if (url.pathname === "/notifications/read-all" && request.method === "POST") {
+      return this.handleMarkAllNotificationsReadHttp(request, userId);
     }
 
     const notifReadMatch = url.pathname.match(/^\/notifications\/([A-Za-z0-9_-]{1,128})\/read$/);
     if (notifReadMatch && request.method === "POST") {
       const id = notifReadMatch[1]!;
+      const existing = this.ctx.storage.sql
+        .exec("SELECT * FROM org_notifications WHERE id = ? AND recipient_user_id = ?", id, userId)
+        .toArray()[0] as unknown as NotificationRow | undefined;
+      if (!existing || !this.canReadNotificationRow(userId, existing)) {
+        return json({ error: "not_found" }, 404);
+      }
+      const now = Date.now();
       const updated = this.ctx.storage.sql
         .exec(
-          "UPDATE org_notifications SET read_at = COALESCE(read_at, ?) WHERE id = ? AND recipient_user_id = ? RETURNING id",
-          Date.now(),
+          "UPDATE org_notifications SET read_at = COALESCE(read_at, ?) WHERE id = ? AND recipient_user_id = ? RETURNING read_at",
+          now,
           id,
           userId
         )
-        .toArray();
-      if (updated.length === 0) return json({ error: "not_found" }, 404);
-      return json({ ok: true });
+        .toArray()[0] as { read_at: number } | undefined;
+      if (!updated) return json({ error: "not_found" }, 404);
+      const unreadCount = this.countUnreadNotifications(userId);
+      this.sendNotificationsSyncToUser(userId, {
+        unreadCount,
+        readIds: [id],
+        readAt: updated.read_at
+      });
+      return json({ ok: true, id, readAt: updated.read_at, unreadCount });
+    }
+
+    if (url.pathname === "/visits" && request.method === "GET") {
+      return json({ visits: this.listVisitsForUser(userId) });
+    }
+
+    const visitMatch = url.pathname.match(/^\/visits\/([A-Za-z0-9_-]{1,128})$/);
+    if (visitMatch && request.method === "PUT") {
+      return this.handlePutChatVisitHttp(request, visitMatch[1]!, userId);
     }
 
     if (url.pathname === "/signing-keys") {
@@ -2372,9 +3036,18 @@ export class OrgRoom extends DurableObject<Env> {
 
     const saved = this.readShareRow(chatId)!;
     const savedMembers = this.readShareMembers(chatId);
+    const purgedUsers = this.ctx.storage.transactionSync(() =>
+      this.purgeInaccessibleDataForChat(chatId, saved, savedMembers)
+    );
     if (!this.hasDirectDrivers(chatId)) this.isolated.delete(chatId);
 
     this.broadcastShareDelta(chatId, orgId, beforeRoles, saved, savedMembers);
+    for (const uid of purgedUsers) {
+      this.sendNotificationsSyncToUser(uid, {
+        unreadCount: this.countUnreadNotifications(uid),
+        clearedChatId: chatId
+      });
+    }
     for (const note of createdNotifications) {
       this.sendNotificationToUser(note);
     }
@@ -2500,7 +3173,7 @@ export class OrgRoom extends DurableObject<Env> {
     const now = Date.now();
     const nextAclVersion = this.nextAclVersionFor(chatId, share);
 
-    this.ctx.storage.transactionSync(() => {
+    const purgedUsers = this.ctx.storage.transactionSync(() => {
       this.recordMaxAclVersion(chatId, nextAclVersion);
       this.ctx.storage.sql.exec(
         "UPDATE shares SET deleted_at = ?, acl_version = ?, updated_at = ? WHERE chat_id = ?",
@@ -2510,12 +3183,20 @@ export class OrgRoom extends DurableObject<Env> {
         chatId
       );
       this.ctx.storage.sql.exec("DELETE FROM share_members WHERE chat_id = ?", chatId);
-      this.ctx.storage.sql.exec("DELETE FROM org_notifications WHERE chat_id = ? AND read_at IS NULL", chatId);
+      const updatedRow = this.readShareRow(chatId)!;
+      return this.purgeInaccessibleDataForChat(chatId, updatedRow, []);
     });
 
     const updated = this.readShareRow(chatId)!;
     this.isolated.delete(chatId);
     this.broadcastShareDelta(chatId, orgId, beforeRoles, updated, []);
+    const notifyUsers = new Set<string>([...purgedUsers, ...beforeRoles.keys()]);
+    for (const uid of notifyUsers) {
+      this.sendNotificationsSyncToUser(uid, {
+        unreadCount: this.countUnreadNotifications(uid),
+        clearedChatId: chatId
+      });
+    }
     const childIds = this.listChildIdsForRoot(chatId);
     const targets = [chatId, ...childIds];
     await this.pushChatAclSync(targets, orgId, this.syncPayloadForShare(updated, []));
@@ -2728,25 +3409,22 @@ export class OrgRoom extends DurableObject<Env> {
     const now = Date.now();
     const nextAclVersion = this.nextAclVersionFor(chatId, share);
 
-    this.ctx.storage.transactionSync(() => {
+    const purgedUsers = this.ctx.storage.transactionSync(() => {
       this.recordMaxAclVersion(chatId, nextAclVersion);
       this.ctx.storage.sql.exec(
         "DELETE FROM share_members WHERE chat_id = ? AND user_id = ?",
         chatId,
         memberUserId
       );
-      if (share.org_role === "none") {
-        this.ctx.storage.sql.exec(
-          "DELETE FROM org_notifications WHERE chat_id = ? AND recipient_user_id = ? AND read_at IS NULL",
-          chatId, memberUserId
-        );
-      }
       this.ctx.storage.sql.exec(
         "UPDATE shares SET acl_version = ?, updated_at = ? WHERE chat_id = ?",
         nextAclVersion,
         now,
         chatId
       );
+      const savedNow = this.readShareRow(chatId)!;
+      const savedMembersNow = this.readShareMembers(chatId);
+      return this.purgeInaccessibleDataForChat(chatId, savedNow, savedMembersNow);
     });
 
     const saved = this.readShareRow(chatId)!;
@@ -2754,6 +3432,12 @@ export class OrgRoom extends DurableObject<Env> {
     if (!this.hasDirectDrivers(chatId)) this.isolated.delete(chatId);
 
     this.broadcastShareDelta(chatId, orgId, beforeRoles, saved, savedMembers);
+    for (const uid of purgedUsers) {
+      this.sendNotificationsSyncToUser(uid, {
+        unreadCount: this.countUnreadNotifications(uid),
+        clearedChatId: chatId
+      });
+    }
 
     const childIds = this.listChildIdsForRoot(chatId);
     const targets = [chatId, ...childIds];
@@ -2890,6 +3574,254 @@ export class OrgRoom extends DurableObject<Env> {
     await this.pushChatAclSync([childChatId], orgId, this.syncPayloadForShare(rootShare, members));
 
     return json({ childChatId, parentChatId, rootChatId: resolvedRoot });
+  }
+
+  private async handleMarkAllNotificationsReadHttp(request: Request, userId: string): Promise<Response> {
+    if (this.checkPurged() || this.isRevoked(userId)) {
+      return json({ error: "forbidden" }, 403);
+    }
+    let chatId: string | undefined;
+    let kind: string | undefined;
+    let upToCreatedAt: number | undefined;
+    const rawText = await request.text();
+    if (rawText.trim().length > 0) {
+      if (rawText.length > 16 * 1024) return json({ error: "too_large" }, 413);
+      let raw: unknown;
+      try {
+        raw = JSON.parse(rawText);
+      } catch {
+        return json({ error: "invalid" }, 400);
+      }
+      if (!isPlainObject(raw)) return json({ error: "invalid" }, 400);
+      if (raw.chatId !== undefined && raw.chatId !== null) {
+        if (typeof raw.chatId !== "string" || !ID_RE.test(raw.chatId)) {
+          return json({ error: "invalid", message: "Invalid chatId." }, 400);
+        }
+        chatId = raw.chatId;
+      }
+      if (raw.kind !== undefined && raw.kind !== null) {
+        if (typeof raw.kind !== "string" || raw.kind.length === 0 || raw.kind.length > 64) {
+          return json({ error: "invalid", message: "Invalid kind." }, 400);
+        }
+        kind = raw.kind;
+      }
+      if (raw.upToCreatedAt !== undefined && raw.upToCreatedAt !== null) {
+        if (typeof raw.upToCreatedAt !== "number" || !Number.isFinite(raw.upToCreatedAt) || raw.upToCreatedAt < 0) {
+          return json({ error: "invalid", message: "Invalid upToCreatedAt." }, 400);
+        }
+        upToCreatedAt = Math.floor(raw.upToCreatedAt);
+      }
+    }
+
+    const now = Date.now();
+    const shareCache = new Map<string, { share: ShareRow; members: ShareMemberRecord[] } | null>();
+    const markedIds: string[] = [];
+    this.ctx.storage.transactionSync(() => {
+      const rows = this.ctx.storage.sql
+        .exec(
+          "SELECT * FROM org_notifications WHERE recipient_user_id = ? AND read_at IS NULL",
+          userId
+        )
+        .toArray() as unknown as NotificationRow[];
+      for (const row of rows) {
+        if (chatId !== undefined && row.chat_id !== chatId) continue;
+        if (kind !== undefined && row.kind !== kind) continue;
+        if (upToCreatedAt !== undefined && row.created_at > upToCreatedAt) continue;
+        if (!this.canReadNotificationRow(userId, row, shareCache)) continue;
+        this.ctx.storage.sql.exec(
+          "UPDATE org_notifications SET read_at = COALESCE(read_at, ?) WHERE id = ? AND recipient_user_id = ?",
+          now,
+          row.id,
+          userId
+        );
+        markedIds.push(row.id);
+      }
+    });
+    const unreadCount = this.countUnreadNotifications(userId);
+    this.sendNotificationsSyncToUser(userId, {
+      unreadCount,
+      readIds: markedIds,
+      readAll: chatId === undefined && kind === undefined && upToCreatedAt === undefined,
+      readAt: now,
+      ...(chatId !== undefined ? { chatId } : {}),
+      ...(kind !== undefined ? { kind } : {}),
+      ...(upToCreatedAt !== undefined ? { upToCreatedAt } : {})
+    });
+    return json({ ok: true, markedCount: markedIds.length, readAt: now, unreadCount });
+  }
+
+  private async handlePostPendingDecisionHttp(
+    request: Request,
+    chatId: string,
+    userId: string,
+    isRunner: boolean
+  ): Promise<Response> {
+    if (this.checkPurged()) return json({ error: "gone" }, 410);
+    const live = this.resolveLiveShareForChat(chatId);
+    if (!live) return json({ error: "not_found" }, 404);
+    if (live.share.frozen !== 0) {
+      return json({ error: "frozen", message: "Share is frozen." }, 403);
+    }
+    if (!isRunner) {
+      const access = await this.resolveChatAccess(chatId, userId);
+      if (!access || (access.role !== "owner" && access.role !== "driver")) {
+        return json({ error: "forbidden" }, 403);
+      }
+    }
+    const raw = await readJsonBody(request, 16 * 1024);
+    if (!isPlainObject(raw)) return json({ error: "invalid" }, 400);
+    const decisionId = typeof raw.decisionId === "string" ? raw.decisionId.trim() : "";
+    if (!decisionId || !USER_ID_RE.test(decisionId)) {
+      return json({ error: "invalid", message: "Invalid decisionId." }, 400);
+    }
+    const decisionKindRaw = raw.decisionKind;
+    if (decisionKindRaw !== "approval" && decisionKindRaw !== "question") {
+      return json({ error: "invalid", message: "Invalid decisionKind." }, 400);
+    }
+    const decisionKind: PendingDecisionKind = decisionKindRaw;
+    const promptPreview =
+      typeof raw.promptPreview === "string" ? raw.promptPreview.trim().slice(0, 200) : undefined;
+    const toolName =
+      typeof raw.toolName === "string" ? raw.toolName.trim().slice(0, 128) : undefined;
+    let messageId: string | null | undefined;
+    if (raw.messageId !== undefined && raw.messageId !== null) {
+      if (typeof raw.messageId !== "string" || raw.messageId.length === 0 || raw.messageId.length > 128) {
+        return json({ error: "invalid", message: "Invalid messageId." }, 400);
+      }
+      messageId = raw.messageId;
+    }
+    const notified = await this.recordPendingDecisionNotifications(
+      {
+        chatId,
+        decisionId,
+        decisionKind,
+        actorUserId: userId,
+        ...(promptPreview ? { promptPreview } : {}),
+        ...(toolName ? { toolName } : {}),
+        ...(messageId !== undefined ? { messageId } : {})
+      },
+      isRunner
+    );
+    return json({ ok: true, notified });
+  }
+
+  private async handleDeletePendingDecisionHttp(
+    chatId: string,
+    decisionId: string,
+    userId: string,
+    isRunner: boolean
+  ): Promise<Response> {
+    if (this.checkPurged()) return json({ error: "gone" }, 410);
+    const live = this.resolveLiveShareForChat(chatId);
+    if (!live) return json({ error: "not_found" }, 404);
+    if (!isRunner) {
+      const access = await this.resolveChatAccess(chatId, userId);
+      if (!access || (access.role !== "owner" && access.role !== "driver")) {
+        return json({ error: "forbidden" }, 403);
+      }
+    }
+    const cleared = this.clearPendingDecisionNotifications(chatId, decisionId);
+    return json({ ok: true, cleared });
+  }
+
+  private async handlePutChatVisitHttp(
+    request: Request,
+    chatId: string,
+    userId: string
+  ): Promise<Response> {
+    if (this.checkPurged() || this.isRevoked(userId)) {
+      return json({ error: "forbidden" }, 403);
+    }
+    const access = await this.resolveChatAccess(chatId, userId);
+    if (!access) {
+      return json({ error: "not_found" }, 404);
+    }
+    const rawText = await request.text();
+    let raw: Record<string, unknown> = {};
+    if (rawText.trim().length > 0) {
+      if (rawText.length > 16 * 1024) return json({ error: "too_large" }, 413);
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(rawText);
+      } catch {
+        return json({ error: "invalid" }, 400);
+      }
+      if (!isPlainObject(parsed)) return json({ error: "invalid" }, 400);
+      raw = parsed;
+    }
+
+    const now = Date.now();
+    let visitedAt = now;
+    if (raw.visitedAt !== undefined) {
+      if (typeof raw.visitedAt !== "number" || !Number.isFinite(raw.visitedAt) || raw.visitedAt < 0) {
+        return json({ error: "invalid", message: "Invalid visitedAt." }, 400);
+      }
+      visitedAt = Math.min(Math.floor(raw.visitedAt), now + 60_000);
+    }
+    let lastMessageId: string | null | undefined;
+    if (raw.lastMessageId !== undefined) {
+      if (raw.lastMessageId === null) {
+        lastMessageId = null;
+      } else if (typeof raw.lastMessageId === "string" && raw.lastMessageId.length > 0 && raw.lastMessageId.length <= 128) {
+        lastMessageId = raw.lastMessageId;
+      } else {
+        return json({ error: "invalid", message: "Invalid lastMessageId." }, 400);
+      }
+    }
+    let lastCommentSeq = 0;
+    if (raw.lastCommentSeq !== undefined) {
+      if (typeof raw.lastCommentSeq !== "number" || !Number.isInteger(raw.lastCommentSeq) || raw.lastCommentSeq < 0) {
+        return json({ error: "invalid", message: "Invalid lastCommentSeq." }, 400);
+      }
+      lastCommentSeq = raw.lastCommentSeq;
+    }
+    let lastReactionSeq = 0;
+    if (raw.lastReactionSeq !== undefined) {
+      if (typeof raw.lastReactionSeq !== "number" || !Number.isInteger(raw.lastReactionSeq) || raw.lastReactionSeq < 0) {
+        return json({ error: "invalid", message: "Invalid lastReactionSeq." }, 400);
+      }
+      lastReactionSeq = raw.lastReactionSeq;
+    }
+
+    const saved = this.ctx.storage.transactionSync(() => {
+      const existing = this.ctx.storage.sql
+        .exec("SELECT * FROM org_chat_visits WHERE chat_id = ? AND user_id = ?", chatId, userId)
+        .toArray()[0] as unknown as ChatVisitRow | undefined;
+      const mergedVisitedAt = existing ? Math.max(existing.last_visited_at, visitedAt) : visitedAt;
+      const mergedCommentSeq = existing ? Math.max(existing.last_comment_seq, lastCommentSeq) : lastCommentSeq;
+      const mergedReactionSeq = existing ? Math.max(existing.last_reaction_seq, lastReactionSeq) : lastReactionSeq;
+      let mergedMessageId: string | null = existing?.last_message_id ?? null;
+      if (lastMessageId !== undefined && lastMessageId !== null) {
+        if (!existing || visitedAt >= existing.last_visited_at) {
+          mergedMessageId = lastMessageId;
+        }
+      }
+      const row = this.ctx.storage.sql
+        .exec(
+          `INSERT INTO org_chat_visits
+             (chat_id, user_id, last_visited_at, last_message_id, last_comment_seq, last_reaction_seq, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT (chat_id, user_id) DO UPDATE SET
+             last_visited_at = excluded.last_visited_at,
+             last_message_id = excluded.last_message_id,
+             last_comment_seq = excluded.last_comment_seq,
+             last_reaction_seq = excluded.last_reaction_seq,
+             updated_at = excluded.updated_at
+           RETURNING *`,
+          chatId,
+          userId,
+          mergedVisitedAt,
+          mergedMessageId,
+          mergedCommentSeq,
+          mergedReactionSeq,
+          now
+        )
+        .toArray()[0] as unknown as ChatVisitRow;
+      return toChatVisit(row);
+    });
+
+    this.sendVisitUpdateToUser(userId, saved);
+    return json({ visit: saved });
   }
 
   webSocketMessage(ws: WebSocket, _message: ArrayBuffer | string): void {
