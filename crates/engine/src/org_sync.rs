@@ -15,6 +15,12 @@ use crate::auth::{Auth, AuthState};
 use crate::doc_host::EdgeConfig;
 use crate::http_error::describe_http_error;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PendingDecisionDelivery {
+    Delivered,
+    RetryOnReconnect,
+}
+
 #[derive(Clone)]
 pub struct OrgSync {
     inner: Arc<OrgSyncInner>,
@@ -86,6 +92,7 @@ struct OrgSyncInner {
     shares_tx: watch::Sender<Vec<ShareSummary>>,
     shares_feed_tx: watch::Sender<SharesFeedSnapshot>,
     inbox_feed_tx: watch::Sender<InboxFeedSnapshot>,
+    ready_epoch_tx: watch::Sender<u64>,
     share_versions: Mutex<HashMap<String, ShareVersionState>>,
     policies_tx: watch::Sender<OrgPolicies>,
     features_tx: watch::Sender<OrgFeatures>,
@@ -153,7 +160,14 @@ impl OrgSync {
             notifications: Vec::new(),
             unread_count: 0,
             visits: Vec::new(),
+            sync_seq: 0,
+            last_sync: None,
             error: None,
+        });
+        let (ready_epoch_tx, _) = watch::channel(if initial_state == SubscriptionState::Ready {
+            1
+        } else {
+            0
         });
         let (policies_tx, _) = watch::channel(OrgPolicies::default());
         let (features_tx, _) = watch::channel(OrgFeatures::default());
@@ -174,6 +188,7 @@ impl OrgSync {
                 shares_tx,
                 shares_feed_tx,
                 inbox_feed_tx,
+                ready_epoch_tx,
                 share_versions: Mutex::new(HashMap::new()),
                 policies_tx,
                 features_tx,
@@ -915,6 +930,10 @@ impl OrgSync {
         self.inner.inbox_feed_tx.borrow().clone()
     }
 
+    pub(crate) fn watch_ready_epoch(&self) -> watch::Receiver<u64> {
+        self.inner.ready_epoch_tx.subscribe()
+    }
+
     pub fn subscribe_notifications(&self) -> broadcast::Receiver<OrgNotification> {
         self.inner.notifications.subscribe()
     }
@@ -1439,6 +1458,8 @@ impl OrgSync {
         let org_id = self
             .active_org_id()
             .ok_or_else(|| EngineError::PermissionDenied("no active organization".into()))?;
+        let req_user = self.current_user_id();
+        let req_sync_seq = self.inner.inbox_feed_tx.borrow().sync_seq;
         let mut qs = vec![format!("limit={}", limit.clamp(1, 100))];
         if let Some(ts) = before_created_at {
             qs.push(format!("beforeCreatedAt={ts}"));
@@ -1463,29 +1484,34 @@ impl OrgSync {
                 describe_http_error(e)
             ))
         })?;
-        if before_created_at.is_none() && before_id.is_none() && !unread_only && kind.is_none() {
-            let _guard = lock(&self.inner.feed_lock);
-            self.inner.inbox_feed_tx.send_if_modified(|feed| {
-                if feed.org_id.as_deref() != Some(org_id.as_str()) {
-                    return false;
-                }
-                let changed = feed.unread_count != page.unread_count
-                    || feed.notifications != page.notifications;
-                feed.unread_count = page.unread_count;
-                feed.notifications = page.notifications.clone();
-                changed
-            });
-        } else {
-            let _guard = lock(&self.inner.feed_lock);
-            self.inner.inbox_feed_tx.send_if_modified(|feed| {
-                if feed.org_id.as_deref() != Some(org_id.as_str())
-                    || feed.unread_count == page.unread_count
-                {
-                    return false;
-                }
-                feed.unread_count = page.unread_count;
-                true
-            });
+        if self.same_org_user_scope(&org_id, req_user.as_deref()) {
+            if before_created_at.is_none() && before_id.is_none() && !unread_only && kind.is_none() {
+                let _guard = lock(&self.inner.feed_lock);
+                self.inner.inbox_feed_tx.send_if_modified(|feed| {
+                    if feed.org_id.as_deref() != Some(org_id.as_str())
+                        || feed.sync_seq != req_sync_seq
+                    {
+                        return false;
+                    }
+                    let changed = feed.unread_count != page.unread_count
+                        || feed.notifications != page.notifications;
+                    feed.unread_count = page.unread_count;
+                    feed.notifications = page.notifications.clone();
+                    changed
+                });
+            } else {
+                let _guard = lock(&self.inner.feed_lock);
+                self.inner.inbox_feed_tx.send_if_modified(|feed| {
+                    if feed.org_id.as_deref() != Some(org_id.as_str())
+                        || feed.sync_seq != req_sync_seq
+                        || feed.unread_count == page.unread_count
+                    {
+                        return false;
+                    }
+                    feed.unread_count = page.unread_count;
+                    true
+                });
+            }
         }
         Ok(page)
     }
@@ -1494,6 +1520,7 @@ impl OrgSync {
         let org_id = self
             .active_org_id()
             .ok_or_else(|| EngineError::PermissionDenied("no active organization".into()))?;
+        let req_user = self.current_user_id();
         let path = format!(
             "/org/{org_id}/notifications/{}/read",
             percent_encode_component(id)
@@ -1510,14 +1537,19 @@ impl OrgSync {
                 describe_http_error(e)
             ))
         })?;
-        if let Some(unread_count) = val.get("unreadCount").and_then(|v| v.as_u64()) {
+        if self.same_org_user_scope(&org_id, req_user.as_deref())
+            && let Some(unread_count) = val.get("unreadCount").and_then(|v| v.as_u64())
+        {
             let read_at = val.get("readAt").and_then(|v| v.as_i64());
-            self.apply_notifications_sync(NotificationsSyncEvent {
-                unread_count,
-                read_ids: vec![id.to_string()],
-                read_at,
-                ..NotificationsSyncEvent::default()
-            });
+            self.apply_notifications_sync_scoped(
+                Some(&org_id),
+                NotificationsSyncEvent {
+                    unread_count,
+                    read_ids: vec![id.to_string()],
+                    read_at,
+                    ..NotificationsSyncEvent::default()
+                },
+            );
         }
         Ok(val)
     }
@@ -1531,6 +1563,7 @@ impl OrgSync {
         let org_id = self
             .active_org_id()
             .ok_or_else(|| EngineError::PermissionDenied("no active organization".into()))?;
+        let req_user = self.current_user_id();
         let mut body = serde_json::Map::new();
         if let Some(cid) = chat_id.filter(|s| !s.is_empty()) {
             body.insert("chatId".into(), serde_json::Value::String(cid.to_string()));
@@ -1558,17 +1591,22 @@ impl OrgSync {
                 describe_http_error(e)
             ))
         })?;
-        if let Some(unread_count) = val.get("unreadCount").and_then(|v| v.as_u64()) {
+        if self.same_org_user_scope(&org_id, req_user.as_deref())
+            && let Some(unread_count) = val.get("unreadCount").and_then(|v| v.as_u64())
+        {
             let read_at = val.get("readAt").and_then(|v| v.as_i64());
-            self.apply_notifications_sync(NotificationsSyncEvent {
-                unread_count,
-                read_all: chat_id.is_none() && kind.is_none() && up_to_created_at.is_none(),
-                read_at,
-                chat_id: chat_id.map(str::to_string),
-                kind: kind.map(str::to_string),
-                up_to_created_at,
-                ..NotificationsSyncEvent::default()
-            });
+            self.apply_notifications_sync_scoped(
+                Some(&org_id),
+                NotificationsSyncEvent {
+                    unread_count,
+                    read_all: chat_id.is_none() && kind.is_none() && up_to_created_at.is_none(),
+                    read_at,
+                    chat_id: chat_id.map(str::to_string),
+                    kind: kind.map(str::to_string),
+                    up_to_created_at,
+                    ..NotificationsSyncEvent::default()
+                },
+            );
         }
         Ok(val)
     }
@@ -1577,6 +1615,7 @@ impl OrgSync {
         let org_id = self
             .active_org_id()
             .ok_or_else(|| EngineError::PermissionDenied("no active organization".into()))?;
+        let req_user = self.current_user_id();
         let path = format!("/org/{org_id}/visits");
         let res = self.http_send(reqwest::Method::GET, &path, None).await?;
         if !res.status().is_success() {
@@ -1590,14 +1629,11 @@ impl OrgSync {
         let resp: Resp = res.json().await.map_err(|e| {
             EngineError::Other(format!("malformed visits response: {}", describe_http_error(e)))
         })?;
-        let _guard = lock(&self.inner.feed_lock);
-        self.inner.inbox_feed_tx.send_if_modified(|feed| {
-            if feed.org_id.as_deref() != Some(org_id.as_str()) || feed.visits == resp.visits {
-                return false;
+        if self.same_org_user_scope(&org_id, req_user.as_deref()) {
+            for visit in &resp.visits {
+                self.upsert_inbox_visit_scoped(Some(&org_id), visit.clone());
             }
-            feed.visits = resp.visits.clone();
-            true
-        });
+        }
         Ok(resp.visits)
     }
 
@@ -1612,6 +1648,7 @@ impl OrgSync {
         let org_id = self
             .active_org_id()
             .ok_or_else(|| EngineError::PermissionDenied("no active organization".into()))?;
+        let req_user = self.current_user_id();
         let mut body = serde_json::Map::new();
         if let Some(ts) = visited_at {
             body.insert("visitedAt".into(), serde_json::Value::from(ts));
@@ -1645,23 +1682,42 @@ impl OrgSync {
         let resp: Resp = res.json().await.map_err(|e| {
             EngineError::Other(format!("malformed visit response: {}", describe_http_error(e)))
         })?;
-        self.upsert_inbox_visit(resp.visit.clone());
+        if self.same_org_user_scope(&org_id, req_user.as_deref()) {
+            self.upsert_inbox_visit_scoped(Some(&org_id), resp.visit.clone());
+        }
         Ok(resp.visit)
     }
 
-    pub async fn notify_pending_decision(
+    fn same_org_user_scope(&self, expected_org: &str, expected_user: Option<&str>) -> bool {
+        self.active_org_id().as_deref() == Some(expected_org)
+            && self.current_user_id().as_deref() == expected_user
+    }
+
+    pub(crate) async fn notify_pending_decision(
         &self,
         chat_id: &str,
         decision_id: &str,
         decision_kind: &str,
         prompt_preview: Option<&str>,
         tool_name: Option<&str>,
-    ) {
-        if self.inner.scope != WorkspaceScope::Synced || self.share_for(chat_id).is_none() {
-            return;
+    ) -> PendingDecisionDelivery {
+        if self.inner.scope != WorkspaceScope::Synced {
+            return PendingDecisionDelivery::Delivered;
+        }
+        let feed_ready = self.inner.shares_feed_tx.borrow().state == SubscriptionState::Ready;
+        if self.share_for(chat_id).is_none() {
+            return if feed_ready {
+                PendingDecisionDelivery::Delivered
+            } else {
+                PendingDecisionDelivery::RetryOnReconnect
+            };
         }
         let Some(org_id) = self.active_org_id() else {
-            return;
+            return if feed_ready {
+                PendingDecisionDelivery::Delivered
+            } else {
+                PendingDecisionDelivery::RetryOnReconnect
+            };
         };
         let mut body = serde_json::Map::new();
         body.insert(
@@ -1682,28 +1738,61 @@ impl OrgSync {
             "/org/{org_id}/shares/{}/pending-decision",
             percent_encode_component(chat_id)
         );
-        let _ = self
+        match self
             .http_send(
                 reqwest::Method::POST,
                 &path,
                 Some(serde_json::Value::Object(body)),
             )
-            .await;
+            .await
+        {
+            Ok(res)
+                if res.status().is_success()
+                    || matches!(res.status().as_u16(), 400 | 403 | 404 | 410) =>
+            {
+                PendingDecisionDelivery::Delivered
+            }
+            _ => PendingDecisionDelivery::RetryOnReconnect,
+        }
     }
 
-    pub async fn clear_pending_decision(&self, chat_id: &str, decision_id: &str) {
-        if self.inner.scope != WorkspaceScope::Synced || self.share_for(chat_id).is_none() {
-            return;
+    pub(crate) async fn clear_pending_decision(
+        &self,
+        chat_id: &str,
+        decision_id: &str,
+    ) -> PendingDecisionDelivery {
+        if self.inner.scope != WorkspaceScope::Synced {
+            return PendingDecisionDelivery::Delivered;
+        }
+        let feed_ready = self.inner.shares_feed_tx.borrow().state == SubscriptionState::Ready;
+        if self.share_for(chat_id).is_none() {
+            return if feed_ready {
+                PendingDecisionDelivery::Delivered
+            } else {
+                PendingDecisionDelivery::RetryOnReconnect
+            };
         }
         let Some(org_id) = self.active_org_id() else {
-            return;
+            return if feed_ready {
+                PendingDecisionDelivery::Delivered
+            } else {
+                PendingDecisionDelivery::RetryOnReconnect
+            };
         };
         let path = format!(
             "/org/{org_id}/shares/{}/pending-decision/{}",
             percent_encode_component(chat_id),
             percent_encode_component(decision_id)
         );
-        let _ = self.http_send(reqwest::Method::DELETE, &path, None).await;
+        match self.http_send(reqwest::Method::DELETE, &path, None).await {
+            Ok(res)
+                if res.status().is_success()
+                    || matches!(res.status().as_u16(), 400 | 403 | 404 | 410) =>
+            {
+                PendingDecisionDelivery::Delivered
+            }
+            _ => PendingDecisionDelivery::RetryOnReconnect,
+        }
     }
 
     pub async fn delete_comment(
@@ -2178,6 +2267,9 @@ impl OrgSync {
                 true
             }
         });
+        if state == SubscriptionState::Ready {
+            self.inner.ready_epoch_tx.send_modify(|n| *n = n.saturating_add(1));
+        }
     }
 
     fn set_feed_state(
@@ -2227,6 +2319,8 @@ impl OrgSync {
                 } else {
                     feed.visits.clone()
                 },
+                sync_seq: if clear { feed.sync_seq.saturating_add(1) } else { feed.sync_seq },
+                last_sync: if clear { None } else { feed.last_sync.clone() },
                 error: error.clone(),
             };
             if *feed == next {
@@ -2236,6 +2330,9 @@ impl OrgSync {
                 true
             }
         });
+        if state == SubscriptionState::Ready {
+            self.inner.ready_epoch_tx.send_modify(|n| *n = n.saturating_add(1));
+        }
     }
 
     fn apply_inbox_hello(
@@ -2247,12 +2344,15 @@ impl OrgSync {
     ) {
         notifications.sort_by(|a, b| b.created_at.cmp(&a.created_at).then_with(|| b.id.cmp(&a.id)));
         let _guard = lock(&self.inner.feed_lock);
+        let next_seq = self.inner.inbox_feed_tx.borrow().sync_seq.saturating_add(1);
         self.inner.inbox_feed_tx.send_replace(InboxFeedSnapshot {
             state: SubscriptionState::Ready,
             org_id: Some(org_id),
             notifications,
             unread_count,
             visits,
+            sync_seq: next_seq,
+            last_sync: None,
             error: None,
         });
     }
@@ -2280,13 +2380,28 @@ impl OrgSync {
             if was_unread.is_none() && is_unread {
                 feed.unread_count = feed.unread_count.saturating_add(1);
             }
+            feed.sync_seq = feed.sync_seq.saturating_add(1);
+            feed.last_sync = None;
             true
         });
     }
 
     fn apply_notifications_sync(&self, sync: NotificationsSyncEvent) {
+        self.apply_notifications_sync_scoped(None, sync);
+    }
+
+    fn apply_notifications_sync_scoped(
+        &self,
+        expected_org: Option<&str>,
+        sync: NotificationsSyncEvent,
+    ) {
         let _guard = lock(&self.inner.feed_lock);
         self.inner.inbox_feed_tx.send_if_modified(|feed| {
+            if let Some(org) = expected_org
+                && feed.org_id.as_deref() != Some(org)
+            {
+                return false;
+            }
             let read_at = sync.read_at.or_else(|| Some(chrono::Utc::now().timestamp_millis()));
             feed.unread_count = sync.unread_count;
             if let Some(ref cleared_chat) = sync.cleared_chat_id {
@@ -2332,6 +2447,8 @@ impl OrgSync {
                     n.read_at = read_at;
                 }
             }
+            feed.sync_seq = feed.sync_seq.saturating_add(1);
+            feed.last_sync = Some(sync);
             true
         });
     }
@@ -2349,18 +2466,30 @@ impl OrgSync {
                 .retain(|n| n.chat_id.as_deref() != Some(chat_id));
             let before_v = feed.visits.len();
             feed.visits.retain(|v| v.chat_id != chat_id);
-            if feed.notifications.len() != before_n || feed.visits.len() != before_v {
-                feed.unread_count = feed.unread_count.saturating_sub(removed_unread);
-                true
-            } else {
-                false
-            }
+            let next_unread = feed.unread_count.saturating_sub(removed_unread);
+            feed.unread_count = next_unread;
+            feed.sync_seq = feed.sync_seq.saturating_add(1);
+            feed.last_sync = Some(NotificationsSyncEvent {
+                unread_count: next_unread,
+                cleared_chat_id: Some(chat_id.to_string()),
+                ..NotificationsSyncEvent::default()
+            });
+            feed.notifications.len() != before_n || feed.visits.len() != before_v || true
         });
     }
 
     fn upsert_inbox_visit(&self, visit: ChatVisitCursor) {
+        self.upsert_inbox_visit_scoped(None, visit);
+    }
+
+    fn upsert_inbox_visit_scoped(&self, expected_org: Option<&str>, visit: ChatVisitCursor) {
         let _guard = lock(&self.inner.feed_lock);
         self.inner.inbox_feed_tx.send_if_modified(|feed| {
+            if let Some(org) = expected_org
+                && feed.org_id.as_deref() != Some(org)
+            {
+                return false;
+            }
             if let Some(existing) = feed.visits.iter_mut().find(|v| v.chat_id == visit.chat_id) {
                 let regressed = visit.last_comment_seq < existing.last_comment_seq
                     || visit.last_reaction_seq < existing.last_reaction_seq;
@@ -2437,6 +2566,9 @@ impl OrgSync {
                 true
             }
         });
+        if self.inner.shares_feed_tx.borrow().state == SubscriptionState::Ready {
+            self.inner.ready_epoch_tx.send_modify(|n| *n = n.saturating_add(1));
+        }
     }
 
     fn remove_share_cache(&self, chat_id: &str, acl_version: Option<u64>) {
@@ -2478,6 +2610,9 @@ impl OrgSync {
                 true
             }
         });
+        if self.inner.shares_feed_tx.borrow().state == SubscriptionState::Ready {
+            self.inner.ready_epoch_tx.send_modify(|n| *n = n.saturating_add(1));
+        }
     }
 
     pub(crate) async fn http_send(
@@ -3688,6 +3823,163 @@ mod tests {
         assert!(switched.notifications.is_empty());
         assert!(switched.visits.is_empty());
         assert_eq!(percent_encode_component("dec/1 a&b"), "dec%2F1%20a%26b");
+    }
+
+    #[tokio::test]
+    async fn inbox_async_http_respects_org_switch_and_newer_ws_updates() {
+        use hyper::body::Incoming;
+        use hyper::server::conn::http1;
+        use hyper::service::service_fn;
+        use hyper::{Method, Request, StatusCode};
+
+        let gate = Arc::new(tokio::sync::Notify::new());
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let gate_srv = gate.clone();
+        let entered_srv = entered.clone();
+
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let gate_srv = gate_srv.clone();
+                let entered_srv = entered_srv.clone();
+                tokio::spawn(async move {
+                    let _ = http1::Builder::new()
+                        .serve_connection(
+                            hyper_util_compat_io(stream),
+                            service_fn(move |req: Request<Incoming>| {
+                                let gate_srv = gate_srv.clone();
+                                let entered_srv = entered_srv.clone();
+                                async move {
+                                    let method = req.method().clone();
+                                    let path = req.uri().path().to_owned();
+                                    entered_srv.notify_one();
+                                    gate_srv.notified().await;
+                                    if method == Method::GET && path == "/org/org-1/notifications" {
+                                        return Ok::<_, std::convert::Infallible>(json_resp(
+                                            StatusCode::OK,
+                                            serde_json::json!({
+                                                "notifications": [{
+                                                    "id": "stale_req",
+                                                    "recipientUserId": "u-me",
+                                                    "actorUserId": "u-ada",
+                                                    "kind": "pending_decision",
+                                                    "chatId": "c-1",
+                                                    "payload": { "decisionId": "d-1" },
+                                                    "createdAt": 1000,
+                                                    "readAt": null
+                                                }],
+                                                "unreadCount": 1,
+                                                "hasMore": false
+                                            }),
+                                        ));
+                                    }
+                                    if method == Method::POST
+                                        && path == "/org/org-1/notifications/n-old/read"
+                                    {
+                                        return Ok(json_resp(
+                                            StatusCode::OK,
+                                            serde_json::json!({ "unreadCount": 9, "readAt": 2000 }),
+                                        ));
+                                    }
+                                    if method == Method::POST
+                                        && path == "/org/org-1/notifications/read-all"
+                                    {
+                                        return Ok(json_resp(
+                                            StatusCode::OK,
+                                            serde_json::json!({ "unreadCount": 7, "readAt": 2100 }),
+                                        ));
+                                    }
+                                    if method == Method::PUT && path == "/org/org-1/visits/c-1" {
+                                        return Ok(json_resp(
+                                            StatusCode::OK,
+                                            serde_json::json!({
+                                                "visit": {
+                                                    "chatId": "c-1",
+                                                    "userId": "u-me",
+                                                    "lastVisitedAt": 3000,
+                                                    "lastMessageId": "m-old",
+                                                    "lastCommentSeq": 1,
+                                                    "lastReactionSeq": 0,
+                                                    "updatedAt": 3000
+                                                }
+                                            }),
+                                        ));
+                                    }
+                                    Ok(json_resp(
+                                        StatusCode::NOT_FOUND,
+                                        serde_json::json!({ "error": "not_found" }),
+                                    ))
+                                }
+                            }),
+                        )
+                        .await;
+                });
+            }
+        });
+
+        let tmp = tempfile::tempdir().unwrap();
+        let mut cfg = crate::auth::AuthConfig::new(format!("http://{addr}"), tmp.path());
+        cfg.dev_user_id = "u-me".into();
+        cfg.pinned_org_id = Some("org-1".into());
+        let auth = crate::auth::Auth::new(cfg);
+        let edge = EdgeConfig::new(format!("http://{addr}"), Arc::new(auth))
+            .with_device("dev-1")
+            .with_org(Some("org-1".into()));
+        let sync = OrgSync::new(WorkspaceScope::Synced, Some(edge), "dev-1".into());
+        sync.apply_inbox_hello("org-1".into(), Vec::new(), 0, Vec::new());
+
+        // 1. Late HTTP list_notifications must not clobber a newer WS clear that arrived in flight.
+        let sync_clone = sync.clone();
+        let list_task =
+            tokio::spawn(async move { sync_clone.list_notifications(50, None, None, false, None).await });
+        entered.notified().await;
+        sync.apply_notifications_sync(NotificationsSyncEvent {
+            unread_count: 0,
+            cleared_ids: vec!["stale_req".into()],
+            ..NotificationsSyncEvent::default()
+        });
+        gate.notify_one();
+        let _ = list_task.await.unwrap().unwrap();
+        let snap = sync.inbox_feed_snapshot();
+        assert_eq!(snap.unread_count, 0);
+        assert!(snap.notifications.is_empty());
+
+        // 2. mark_notification_read, mark_all_notifications_read, and record_chat_visit ignore
+        //    async replies if org scope switched while the HTTP request was in flight.
+        for op in ["read_one", "read_all", "visit"] {
+            *lock(&sync.inner.org_id) = Some("org-1".into());
+            sync.apply_inbox_hello("org-1".into(), Vec::new(), 0, Vec::new());
+            let s = sync.clone();
+            let task = tokio::spawn(async move {
+                match op {
+                    "read_one" => {
+                        let _ = s.mark_notification_read("n-old").await;
+                    }
+                    "read_all" => {
+                        let _ = s.mark_all_notifications_read(None, None, None).await;
+                    }
+                    _ => {
+                        let _ = s.record_chat_visit("c-1", Some(3000), Some("m-old"), 1, 0).await;
+                    }
+                }
+            });
+            entered.notified().await;
+            *lock(&sync.inner.org_id) = Some("org-2".into());
+            sync.apply_inbox_hello("org-2".into(), Vec::new(), 0, Vec::new());
+            gate.notify_one();
+            task.await.unwrap();
+            let snap2 = sync.inbox_feed_snapshot();
+            assert_eq!(snap2.org_id.as_deref(), Some("org-2"), "op={op}");
+            assert_eq!(snap2.unread_count, 0, "op={op}");
+            assert!(snap2.visits.is_empty(), "op={op}");
+        }
+
+        sync.shutdown();
+        server.abort();
     }
 
     fn json_resp(status: StatusCode, body: serde_json::Value) -> Response<Full<Bytes>> {

@@ -383,6 +383,8 @@ struct Multiplayer {
     inbox_notifications: RefCell<Vec<OrgNotificationItem>>,
     inbox_unread_count: Cell<u64>,
     inbox_visits: RefCell<Vec<ChatVisitItem>>,
+    inbox_sync_seq: Cell<u64>,
+    inbox_last_sync: RefCell<Option<Json>>,
     inbox_state: RefCell<&'static str>,
     inbox_error: RefCell<Option<String>>,
     inbox_retries: Cell<u32>,
@@ -427,6 +429,8 @@ impl Default for Multiplayer {
             inbox_notifications: RefCell::new(Vec::new()),
             inbox_unread_count: Cell::new(0),
             inbox_visits: RefCell::new(Vec::new()),
+            inbox_sync_seq: Cell::new(0),
+            inbox_last_sync: RefCell::new(None),
             inbox_state: RefCell::new("idle"),
             inbox_error: RefCell::new(None),
             inbox_retries: Cell::new(0),
@@ -746,6 +750,74 @@ fn visit_value(visit: &ChatVisitItem) -> Value {
     ])
 }
 
+fn json_string_list(val: Option<&Json>) -> Value {
+    let items: Vec<Value> = val
+        .and_then(Json::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Json::as_str)
+        .filter(|s| !s.is_empty())
+        .map(Value::from)
+        .collect();
+    Value::List(items.into())
+}
+
+fn inbox_last_sync_value(sync: Option<&Json>) -> Value {
+    let Some(obj) = sync.and_then(Json::as_object) else {
+        return Value::Nil;
+    };
+    let get = |a: &str, b: &str| obj.get(a).or_else(|| obj.get(b));
+    Value::record([
+        (
+            "unread_count",
+            get("unreadCount", "unread_count")
+                .and_then(Json::as_u64)
+                .map_or(Value::Nil, |c| Value::from(c as f64)),
+        ),
+        ("read_ids", json_string_list(get("readIds", "read_ids"))),
+        (
+            "read_all",
+            Value::Bool(
+                get("readAll", "read_all")
+                    .and_then(Json::as_bool)
+                    .unwrap_or(false),
+            ),
+        ),
+        (
+            "read_at",
+            get("readAt", "read_at").map_or(Value::Nil, json_scalar),
+        ),
+        (
+            "chat_id",
+            get("chatId", "chat_id")
+                .and_then(Json::as_str)
+                .filter(|s| !s.is_empty())
+                .map_or(Value::Nil, Value::from),
+        ),
+        (
+            "kind",
+            get("kind", "kind")
+                .and_then(Json::as_str)
+                .filter(|s| !s.is_empty())
+                .map_or(Value::Nil, Value::from),
+        ),
+        (
+            "up_to_created_at",
+            get("upToCreatedAt", "up_to_created_at")
+                .and_then(Json::as_i64)
+                .map_or(Value::Nil, |ts| Value::from(ts as f64)),
+        ),
+        ("cleared_ids", json_string_list(get("clearedIds", "cleared_ids"))),
+        (
+            "cleared_chat_id",
+            get("clearedChatId", "cleared_chat_id")
+                .and_then(Json::as_str)
+                .filter(|s| !s.is_empty())
+                .map_or(Value::Nil, Value::from),
+        ),
+    ])
+}
+
 fn inbox_page_value(page: &InboxPage) -> Value {
     let items: Vec<Value> = page.notifications.iter().map(notification_value).collect();
     let next_cursor = match &page.next_cursor {
@@ -996,6 +1068,8 @@ impl Multiplayer {
             ("org_id", opt_str(&self.org_id.borrow())),
             ("notifications", Value::List(items.into())),
             ("unread_count", Value::from(self.inbox_unread_count.get() as f64)),
+            ("sync_seq", Value::from(self.inbox_sync_seq.get() as f64)),
+            ("last_sync", inbox_last_sync_value(self.inbox_last_sync.borrow().as_ref())),
             ("state", Value::from(*self.inbox_state.borrow())),
             ("error", opt_str(&self.inbox_error.borrow())),
         ])
@@ -1101,6 +1175,8 @@ impl Multiplayer {
         self.inbox_notifications.borrow_mut().clear();
         self.inbox_unread_count.set(0);
         self.inbox_visits.borrow_mut().clear();
+        self.inbox_sync_seq.set(self.inbox_sync_seq.get().saturating_add(1));
+        *self.inbox_last_sync.borrow_mut() = None;
         *self.inbox_error.borrow_mut() = None;
         *self.inbox_state.borrow_mut() = "loading";
         self.presence.borrow_mut().clear();
@@ -1186,6 +1262,8 @@ impl Multiplayer {
         self.inbox_notifications.borrow_mut().clear();
         self.inbox_unread_count.set(0);
         self.inbox_visits.borrow_mut().clear();
+        self.inbox_sync_seq.set(self.inbox_sync_seq.get().saturating_add(1));
+        *self.inbox_last_sync.borrow_mut() = None;
         *self.inbox_error.borrow_mut() = None;
         *self.inbox_state.borrow_mut() = "idle";
         self.presence.borrow_mut().clear();
@@ -1235,6 +1313,8 @@ impl Multiplayer {
                 self.inbox_notifications.borrow_mut().clear();
                 self.inbox_unread_count.set(0);
                 self.inbox_visits.borrow_mut().clear();
+                self.inbox_sync_seq.set(self.inbox_sync_seq.get().saturating_add(1));
+                *self.inbox_last_sync.borrow_mut() = None;
             }
             *self.org_id.borrow_mut() = Some(active.to_string());
         }
@@ -1435,11 +1515,16 @@ impl Multiplayer {
         let changed_v = visits.len() != before_v;
         drop(visits);
 
+        let next_unread = self.inbox_unread_count.get().saturating_sub(removed_unread);
         if changed_n {
-            self.inbox_unread_count
-                .set(self.inbox_unread_count.get().saturating_sub(removed_unread));
-            self.publish_inbox();
+            self.inbox_unread_count.set(next_unread);
         }
+        self.inbox_sync_seq.set(self.inbox_sync_seq.get().saturating_add(1));
+        *self.inbox_last_sync.borrow_mut() = Some(json!({
+            "unreadCount": next_unread,
+            "clearedChatId": chat_id,
+        }));
+        self.publish_inbox();
         if changed_v {
             self.publish_visits();
         }
@@ -1492,6 +1577,26 @@ impl Multiplayer {
         if let Some(count) = unread_count {
             self.inbox_unread_count.set(count);
         }
+        self.inbox_sync_seq.set(self.inbox_sync_seq.get().saturating_add(1));
+        let mut sync_obj = serde_json::Map::new();
+        sync_obj.insert("unreadCount".into(), json!(self.inbox_unread_count.get()));
+        if !read_ids.is_empty() {
+            sync_obj.insert("readIds".into(), json!(read_ids));
+        }
+        if read_all {
+            sync_obj.insert("readAll".into(), json!(true));
+        }
+        sync_obj.insert("readAt".into(), stamp);
+        if let Some(cid) = chat_id {
+            sync_obj.insert("chatId".into(), json!(cid));
+        }
+        if let Some(k) = kind {
+            sync_obj.insert("kind".into(), json!(k));
+        }
+        if let Some(ts) = up_to_created_at {
+            sync_obj.insert("upToCreatedAt".into(), json!(ts));
+        }
+        *self.inbox_last_sync.borrow_mut() = Some(Json::Object(sync_obj));
         self.publish_inbox();
     }
 
@@ -1552,6 +1657,22 @@ impl Multiplayer {
                         .collect();
                     *self.inbox_visits.borrow_mut() = parsed;
                 }
+                if let Some(seq) = item
+                    .get("syncSeq")
+                    .or_else(|| item.get("sync_seq"))
+                    .and_then(Json::as_u64)
+                {
+                    let next = self.inbox_sync_seq.get().max(seq);
+                    self.inbox_sync_seq.set(next);
+                } else {
+                    self.inbox_sync_seq
+                        .set(self.inbox_sync_seq.get().saturating_add(1));
+                }
+                *self.inbox_last_sync.borrow_mut() = item
+                    .get("lastSync")
+                    .or_else(|| item.get("last_sync"))
+                    .filter(|v| v.is_object())
+                    .cloned();
                 *self.inbox_error.borrow_mut() = None;
                 *self.inbox_state.borrow_mut() = "ready";
                 self.inbox_retries.set(0);
@@ -3143,7 +3264,14 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
                 })
                 .unwrap_or_default();
             let values: Vec<Value> = visits.iter().map(visit_value).collect();
-            *m.inbox_visits.borrow_mut() = visits;
+            for visit in visits {
+                let mut existing_visits = m.inbox_visits.borrow_mut();
+                if let Some(existing) = existing_visits.iter_mut().find(|v| v.chat_id == visit.chat_id) {
+                    merge_chat_visit(existing, visit);
+                } else {
+                    existing_visits.push(visit);
+                }
+            }
             m.publish_visits();
             Ok(Value::record([("visits", Value::List(values.into()))]))
         }
@@ -4302,7 +4430,7 @@ return ui.row {{
                 .is_read()
         );
 
-        // Removing share c_2 purges its inbox notifications and decrements unread_count.
+        // Removing share c_2 purges its inbox notifications, records cleared_chat_id, and decrements unread_count.
         mp.remove_share("c_2", Some(2));
         assert_eq!(mp.inbox_unread_count.get(), 0);
         assert!(
@@ -4310,6 +4438,34 @@ return ui.row {{
                 .borrow()
                 .iter()
                 .all(|n| n.chat_id.as_deref() != Some("c_2"))
+        );
+        let after_remove = mp.inbox_value();
+        let last_sync = after_remove.field("last_sync").expect("last_sync present");
+        assert_eq!(
+            last_sync.field("cleared_chat_id"),
+            Some(&Value::from("c_2"))
+        );
+
+        // Ready inbox frames forward syncSeq + lastSync (e.g., clearedIds from server clear).
+        mp.handle_inbox_frame(
+            &json!({
+                "state": "ready",
+                "orgId": "org_1",
+                "notifications": [],
+                "unreadCount": 0,
+                "syncSeq": 42,
+                "lastSync": { "unreadCount": 0, "clearedIds": ["dec_notif_1"] },
+                "visits": []
+            }),
+            Some("org_1"),
+        );
+        let synced_val = mp.inbox_value();
+        assert_eq!(synced_val.field("sync_seq"), Some(&Value::from(42.0)));
+        assert_eq!(
+            synced_val
+                .field("last_sync")
+                .and_then(|v| v.field("cleared_ids")),
+            Some(&Value::List(vec![Value::from("dec_notif_1")].into()))
         );
 
         // Switching org clears inbox & visits immediately.

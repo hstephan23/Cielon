@@ -2408,6 +2408,10 @@ pub struct InboxFeedSnapshot {
     pub notifications: Vec<OrgNotification>,
     pub unread_count: u64,
     pub visits: Vec<ChatVisitCursor>,
+    #[serde(default)]
+    pub sync_seq: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_sync: Option<NotificationsSyncEvent>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }

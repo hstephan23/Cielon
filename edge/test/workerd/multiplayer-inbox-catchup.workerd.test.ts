@@ -692,4 +692,90 @@ describe("Multiplayer Personal Inbox & Catch-Up Visits (Milestone 3)", () => {
     wsViewer.socket.close();
     wsOwner.socket.close();
   });
+
+  it("persists pending decisions across OrgRoom WS reconnect, clears on run exit, and rejects late POST replays after reconnect", async () => {
+    const orgId = newId("org");
+    const ownerId = newUserId("owner");
+    const driverId = newUserId("driver");
+    await seedOrg(orgId, [
+      { userId: ownerId, role: "admin" },
+      { userId: driverId, role: "member" }
+    ]);
+    const ownerTok = bearerOf(ownerId, orgId);
+    const chatId = newId("chat_reconn");
+
+    expect(
+      (
+        await api("PUT", `/org/${orgId}/shares/${chatId}`, ownerTok, {
+          hostDeviceId: "mac-host",
+          hostKind: "local",
+          title: "Reconnect pending approval",
+          orgRole: "none",
+          members: [{ userId: driverId, role: "viewer" }]
+        })
+      ).status
+    ).toBe(200);
+
+    const decisionId = "dec_reconn_1";
+    expect(
+      (
+        await api("POST", `/org/${orgId}/shares/${chatId}/pending-decision`, ownerTok, {
+          decisionId,
+          decisionKind: "approval",
+          toolName: "Bash",
+          promptPreview: "Run migration script?"
+        })
+      ).status
+    ).toBe(200);
+
+    // First socket connects and sees the pending approval in hello.
+    const ws1 = await connectOrgWs(orgId, ownerTok, "dev-1");
+    const hello1 = await ws1.nextMatching((m) => m.type === "hello");
+    expect(hello1.unreadCount).toBe(1);
+    expect(
+      (hello1.unreadNotifications as OrgNotification[]).some(
+        (n) => n.kind === "pending_decision" && n.payload?.decisionId === decisionId
+      )
+    ).toBe(true);
+
+    // Disconnect and reconnect while still pending -> still present in hello with identical count.
+    ws1.socket.close();
+    await ws1.closedPromise;
+    const ws2 = await connectOrgWs(orgId, ownerTok, "dev-1");
+    const hello2 = await ws2.nextMatching((m) => m.type === "hello");
+    expect(hello2.unreadCount).toBe(1);
+    expect(
+      (hello2.unreadNotifications as OrgNotification[]).some(
+        (n) => n.kind === "pending_decision" && n.payload?.decisionId === decisionId
+      )
+    ).toBe(true);
+
+    // Run exits / stops -> DELETE clears the decision and emits notifications_sync with clearedIds.
+    const delRes = await api("DELETE", `/org/${orgId}/shares/${chatId}/pending-decision/${decisionId}`, ownerTok);
+    expect(delRes.status).toBe(200);
+    const syncClear = await ws2.nextMatching(
+      (m) => m.type === "notifications_sync" && Array.isArray(m.clearedIds) && (m.clearedIds as string[]).length === 1
+    );
+    expect(syncClear.unreadCount).toBe(0);
+
+    // Reconnect after clear + delayed late POST replay -> stays cleared, never resurrected.
+    ws2.socket.close();
+    await ws2.closedPromise;
+    expect(
+      (
+        await api("POST", `/org/${orgId}/shares/${chatId}/pending-decision`, ownerTok, {
+          decisionId,
+          decisionKind: "approval",
+          toolName: "Bash",
+          promptPreview: "Run migration script?"
+        })
+      ).status
+    ).toBe(200);
+
+    const ws3 = await connectOrgWs(orgId, ownerTok, "dev-1");
+    const hello3 = await ws3.nextMatching((m) => m.type === "hello");
+    expect(hello3.unreadCount).toBe(0);
+    expect(hello3.unreadNotifications).toEqual([]);
+    ws3.socket.close();
+  });
 });

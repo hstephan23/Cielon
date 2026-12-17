@@ -5649,6 +5649,7 @@ fn live_row_value(
     started: f64,
     model: Option<&str>,
 ) -> Value {
+    let created_ms = entry["createdAt"].as_f64().unwrap_or(started * 1000.);
     let mut fields = vec![
         ("id", Value::from(entry["id"].as_str().unwrap_or_default())),
         ("role", Value::from("assistant")),
@@ -5657,6 +5658,7 @@ fn live_row_value(
         ("blocks", Value::List(blocks.into())),
         ("streaming", Value::Bool(true)),
         ("started", Value::Num(started)),
+        ("created_at", Value::Num(created_ms)),
     ];
     if let Some(model) = model {
         fields.push(("model", Value::from(model)));
@@ -6269,7 +6271,8 @@ pub(crate) fn message(entry: &Json, model: Option<&str>) -> Option<Value> {
                     paths.push(path.to_owned());
                 }
             }
-            let created = entry["createdAt"].as_f64().unwrap_or(0.) / 1000.;
+            let created_ms = entry["createdAt"].as_f64().unwrap_or(0.);
+            let created = created_ms / 1000.;
             let opt_str = |key: &str| {
                 entry[key]
                     .as_str()
@@ -6281,6 +6284,7 @@ pub(crate) fn message(entry: &Json, model: Option<&str>) -> Option<Value> {
                 ("role", Value::from("user")),
                 ("text", Value::from(words.as_str())),
                 ("attachments", crate::appshots::tag_attachments(carried_value(&paths, &quotes, &picks, &comments, &chats), &shots)),
+                ("created_at", Value::Num(created_ms)),
                 ("at", stamp(created as i64).map_or(Value::Nil, |at| Value::from(at.as_str()))),
                 ("copy", copy_value(&words)),
                 ("sender", sender),
@@ -6291,7 +6295,8 @@ pub(crate) fn message(entry: &Json, model: Option<&str>) -> Option<Value> {
         }
         "assistant" => {
             let streaming = entry["status"].as_str() == Some("streaming");
-            let created = entry["createdAt"].as_f64().unwrap_or(0.) / 1000.;
+            let created_ms = entry["createdAt"].as_f64().unwrap_or(0.);
+            let created = created_ms / 1000.;
             let tools: Vec<Value> = entry["parts"]
                 .as_array()
                 .into_iter()
@@ -6311,6 +6316,7 @@ pub(crate) fn message(entry: &Json, model: Option<&str>) -> Option<Value> {
                 ("blocks", shown),
                 ("streaming", Value::Bool(streaming)),
                 ("started", Value::Num(created)),
+                ("created_at", Value::Num(created_ms)),
             ];
             if let Some(model) = model {
                 fields.push(("model", Value::from(model)));
