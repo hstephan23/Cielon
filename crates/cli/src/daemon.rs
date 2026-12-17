@@ -398,10 +398,10 @@ mod tests {
             &[("CIELON_EDGE_URL".into(), "https://e?a=1&b=2".into())],
             Path::new("/Users/x/.cielon-app/daemon.log"),
         );
-        #[cfg(feature = "community")]
-        assert!(plist.contains("<key>Label</key><string>dev.cielon.community</string>"));
-        #[cfg(not(feature = "community"))]
-        assert!(plist.contains("<key>Label</key><string>dev.cielon.app</string>"));
+        assert!(plist.contains(&format!(
+            "<key>Label</key><string>{}</string>",
+            zeron_update::LAUNCHD_LABEL
+        )));
         assert!(plist.contains("<string>/Users/x/cielon &amp; co/cielon</string>"));
         assert!(plist.contains("<string>https://e?a=1&amp;b=2</string>"));
         assert!(plist.contains("<string>headless</string>"));

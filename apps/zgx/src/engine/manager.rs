@@ -137,7 +137,8 @@ impl Config {
         callback_port: u16,
     ) -> Result<Self, Refusal> {
         let production = crate::auth::production();
-        let is_native_custom = auth_mode.as_deref() == Some("native")
+        let is_native_custom = !cfg!(feature = "selfhost")
+            && auth_mode.as_deref() == Some("native")
             && (edge.starts_with("https://")
                 || edge.starts_with("http://127.0.0.1")
                 || edge.starts_with("http://localhost"));
@@ -152,6 +153,16 @@ impl Config {
             "HOME" => Some(home.as_os_str().to_owned()),
             key => var(key).map(Into::into),
         });
+        if cfg!(feature = "selfhost") {
+            if matches!(port, 27654 | 27655 | 27674 | 27684) {
+                return Err(format!("port {port} belongs to the main engine"));
+            }
+            for reserved in [".cielon-app", ".cielon-community", ".zeron", ".comet-native"] {
+                if same_dir(&data_dir, &home.join(reserved)) {
+                    return Err(format!("{} belongs to the main engine", data_dir.display()));
+                }
+            }
+        }
         if port == STAGING_PORT {
             return Err(format!("port {STAGING_PORT} is the staging engine's"));
         }
@@ -604,9 +615,16 @@ mod tests {
         let home = Path::new("/Users/someone");
         let prod = crate::auth::production();
         let beta = config_of(&[], home, Some(&exe), &prod.edge).unwrap();
-        assert_eq!((beta.port, beta.data_dir.clone()), (27684, home.join(".cielon-app")));
+        let (ipc, data, callback) = if cfg!(feature = "selfhost") {
+            assert!(config_of(&[("CIELON_DATA_DIR", "/Users/someone/.zeron")], home, Some(&exe), &prod.edge).is_err());
+            assert!(config_of(&[("CIELON_IPC_PORT", "27654")], home, Some(&exe), &prod.edge).is_err());
+            (27664, ".cielon", 27642)
+        } else {
+            (27684, ".cielon-app", 27661)
+        };
+        assert_eq!((beta.port, beta.data_dir.clone()), (ipc, home.join(data)));
         assert_eq!(beta.startable(), Some(macos.join("Cielon Engine").as_path()));
-        assert_eq!((beta.edge.as_str(), beta.client.as_str(), beta.callback_port), (prod.edge.as_str(), prod.client.as_str(), 27661));
+        assert_eq!((beta.edge.as_str(), beta.client.as_str(), beta.callback_port), (prod.edge.as_str(), prod.client.as_str(), callback));
         assert!(beta.follows_bundle());
         let moved = config_of(&[("CIELON_DATA_DIR", "/tmp/z"), ("CIELON_IPC_PORT", "27700"), ("CIELON_ZGX_ENGINE_PORT", "1")], home, Some(&exe), &prod.edge).unwrap();
         assert_eq!((moved.port, moved.data_dir), (27700, PathBuf::from("/tmp/z")));

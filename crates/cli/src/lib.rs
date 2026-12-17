@@ -32,8 +32,9 @@ pub mod update_cli;
 use clap::{CommandFactory as _, FromArgMatches as _, Parser, Subcommand};
 
 pub use env::{
-    DEFAULT_EDGE_URL, DEFAULT_IPC_PORT, DEFAULT_WORKOS_CLIENT_ID, auth_mode_from_env,
-    edge_url_from_env, ipc_port_from, ipc_port_from_env, workos_client_id_from_env,
+    DEFAULT_CALLBACK_PORT, DEFAULT_EDGE_URL, DEFAULT_IPC_PORT, DEFAULT_WORKOS_CLIENT_ID,
+    auth_mode_from_env, edge_url_from_env, ipc_port_from, ipc_port_from_env,
+    workos_client_id_from_env,
 };
 pub use logging::{
     ErrorLogRecord, RotatingLog, init_logging, long_running_setup, open_log_file,

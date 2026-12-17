@@ -918,11 +918,12 @@ impl Engine {
         {
             auth_config.workos_api_base = base;
         }
+        const CALLBACK_PORT: u16 = if cfg!(feature = "selfhost") { 27642 } else { 27661 };
         auth_config.callback_port = Some(
             std::env::var("CIELON_CALLBACK_PORT")
                 .ok()
                 .and_then(|p| p.parse().ok())
-                .unwrap_or(27661),
+                .unwrap_or(CALLBACK_PORT),
         );
         if let Some(token) = &config.edge_token {
             auth_config.dev_user_id = token.clone();

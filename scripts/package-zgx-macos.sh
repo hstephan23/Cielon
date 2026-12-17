@@ -7,6 +7,7 @@ command -v cargo >/dev/null 2>&1 || PATH="$HOME/.cargo/bin:$PATH"
 die() { echo "$*" >&2; exit 1; }
 
 WORKSPACE="$(grep -m1 '^version' "$ROOT/Cargo.toml" | sed 's/.*"\(.*\)".*/\1/')"
+SELFHOST="${CIELON_SELFHOST:-0}"
 VERSION="${ZGX_VERSION:-}"
 ARCH="$(uname -m)"
 COMMUNITY="${CIELON_COMMUNITY:-0}"
@@ -16,6 +17,24 @@ BUNDLE_ID=dev.cielon.app
 OUT_DIR="$ROOT/target/package-zgx"
 FEATURES=beta
 read -r -a CARGO_EXTRA <<<"${CARGO_FLAGS:-}"
+[[ "$COMMUNITY" == 0 || "$COMMUNITY" == 1 ]] || die "CIELON_COMMUNITY must be 0 or 1"
+[[ "$SELFHOST" == 0 || "$SELFHOST" == 1 ]] || die "CIELON_SELFHOST must be 0 or 1"
+[[ "$SELFHOST" != 1 || "$COMMUNITY" != 1 ]] || die "Choose exactly one Mac edition"
+if [[ "$SELFHOST" == 1 ]]; then
+  [[ "$ARCH" == arm64 && "$(uname -s)" == Darwin ]] || die "Self-hosted Mac packaging requires Apple silicon"
+  [[ -n "${CIELON_DEFAULT_EDGE_URL:-}" ]] || die "CIELON_DEFAULT_EDGE_URL is required for CIELON_SELFHOST=1"
+  [[ -n "${CIELON_DEFAULT_WORKOS_CLIENT_ID:-}" ]] || die "CIELON_DEFAULT_WORKOS_CLIENT_ID is required for CIELON_SELFHOST=1"
+  [[ -n "${CIELON_SELFHOST_INSTALL_ORIGIN:-}" ]] || die "CIELON_SELFHOST_INSTALL_ORIGIN is required for CIELON_SELFHOST=1"
+  [[ "${CIELON_SELFHOST_UPDATE_PUBKEY:-}" =~ ^[0-9a-fA-F]{64}$ ]] || die "CIELON_SELFHOST_UPDATE_PUBKEY (64 hex chars) is required for CIELON_SELFHOST=1"
+  FEATURES=selfhost
+  CARGO_EXTRA+=(--locked)
+  unset ZGX_BIN ZGX_ENGINE
+  BUNDLE_ID="${CIELON_SELFHOST_BUNDLE_ID:-dev.cielon.selfhost}"
+  OUT_DIR="$ROOT/target/package-zgx-selfhost"
+  if [[ -z "$VERSION" && -f "$ROOT/edge/cielon-install/VERSION" ]]; then
+    VERSION="$(cat "$ROOT/edge/cielon-install/VERSION")"
+  fi
+fi
 if [[ "$COMMUNITY" == 1 ]]; then
   [[ "$ARCH" == arm64 && "$(uname -s)" == Darwin ]] || die "Community requires an Apple silicon Mac"
   VERSION="$(cat "$ROOT/community/VERSION")"
@@ -37,7 +56,12 @@ fi
   die "ZGX_VERSION must be <x.y.z> or <x.y.z>-beta.<n>, not '$VERSION'"
 CORE="${BASH_REMATCH[1]}"
 NUMBER="${BASH_REMATCH[3]}"
-[[ "$COMMUNITY" == 1 || "$CORE" == "$WORKSPACE" ]] || die "ZGX_VERSION $VERSION isn't the workspace's $WORKSPACE or a beta of it"
+if [[ "$SELFHOST" == 1 ]]; then
+  [[ -z "$NUMBER" ]] || die "Private Mac releases must use a stable version"
+  export ZERON_ENGINE_VERSION="$VERSION"
+else
+  [[ "$COMMUNITY" == 1 || "$CORE" == "$WORKSPACE" ]] || die "ZGX_VERSION $VERSION isn't the workspace's $WORKSPACE or a beta of it"
+fi
 APP="$OUT_DIR/$APP_NAME.app"
 DMG="$OUT_DIR/$STEM-$VERSION-macos-$ARCH.dmg"
 APP_TARBALL="$OUT_DIR/$STEM-$VERSION-macos-$ARCH-app.tar.gz"
@@ -45,6 +69,11 @@ ENTITLEMENTS="$ROOT/dist/macos/Cielon.entitlements"
 mkdir -p "$OUT_DIR"
 
 ENGINE_SRC="${ZGX_ENGINE:-}"
+if [[ "$SELFHOST" == 1 && -z "$ENGINE_SRC" ]]; then
+  (cd "$ROOT" && LUAU_CXXFLAGS=-DNDEBUG cargo build --release ${CARGO_EXTRA[@]+"${CARGO_EXTRA[@]}"} \
+    -p zeron --bin cielon-engine --features selfhost --target-dir "$ROOT/target")
+  ENGINE_SRC="$ROOT/target/release/cielon-engine"
+fi
 [[ -n "$ENGINE_SRC" ]] || die "ZGX_ENGINE: a built engine, a Cielon.app, its app tarball or its Cielon Engine"
 if [[ "$ENGINE_SRC" != /* && -e "$ENGINE_SRC" ]]; then
   ENGINE_SRC="$(cd "$(dirname "$ENGINE_SRC")" && pwd)/$(basename "$ENGINE_SRC")"
@@ -59,6 +88,9 @@ fi
 [[ -d "$ENGINE_SRC" ]] && ENGINE_BIN="$ENGINE_SRC/Contents/MacOS/Cielon Engine"
 [[ -x "$ENGINE_BIN" ]] || die "no engine at $ENGINE_BIN"
 ENGINE_VERSION="$("$ENGINE_BIN" --version | sed -n 's/^cielon-engine //p')"
+if [[ "$SELFHOST" == 1 && "$ENGINE_VERSION" != "$VERSION" ]]; then
+  die "Self-hosted engine $ENGINE_VERSION must match app $VERSION"
+fi
 [[ "$ENGINE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-beta\.[0-9]+)?$ ]] || die "$ENGINE_BIN didn't say its version"
 CLI_MARK="Multi-device controller for coding agents"
 if [[ "$COMMUNITY" == 1 ]]; then
@@ -91,6 +123,16 @@ fi
   die "$ZGX_BIN was built with Luau's asserts: LUAU_CXXFLAGS=-DNDEBUG (apps/zgx/.cargo/config.toml) didn't reach it"
 STAGING_MARKS='staging\.zeron\.sh|zeron-edge-staging|client_01KWD0E9SYPV2WE4QN9TP9DP0W'
 for bin in "$ZGX_BIN" "$ENGINE_BIN"; do
+  if [[ "$SELFHOST" == 1 ]]; then
+    LC_ALL=C grep -aqF "$CIELON_DEFAULT_EDGE_URL" "$bin" ||
+      die "$bin is missing CIELON_DEFAULT_EDGE_URL"
+    LC_ALL=C grep -aqF "$CIELON_DEFAULT_WORKOS_CLIENT_ID" "$bin" ||
+      die "$bin is missing CIELON_DEFAULT_WORKOS_CLIENT_ID"
+    LC_ALL=C grep -aqF "$CIELON_SELFHOST_UPDATE_PUBKEY" "$bin" ||
+      die "$bin is missing CIELON_SELFHOST_UPDATE_PUBKEY"
+    ! LC_ALL=C grep -aqF 'client_01KWD0EAKZKD50YCQJNYSRE4BY' "$bin" ||
+      die "$bin also contains the upstream WorkOS client"
+  fi
   if [[ "$COMMUNITY" == 1 ]]; then
     LC_ALL=C grep -aq "$CLI_MARK" "$bin" || die "Expected a Community binary at $bin"
   fi
@@ -111,6 +153,10 @@ if [[ -n "$NUMBER" ]]; then
 fi
 PLIST="$APP/Contents/Info.plist"
 sed "s/__VERSION__/$CORE/" "$ROOT/dist/macos/Info.plist" >"$PLIST"
+if [[ "$SELFHOST" == 1 ]]; then
+  plutil -replace CFBundleIdentifier -string "$BUNDLE_ID" "$PLIST"
+  plutil -replace CFBundleURLTypes.0.CFBundleURLName -string "$BUNDLE_ID.conversation" "$PLIST"
+fi
 plutil -replace CFBundleVersion -string "$CORE.${NUMBER:-$STABLE_BUILD}" "$PLIST"
 plutil -replace ZeronEngineVersion -string "$ENGINE_VERSION" "$PLIST"
 plutil -replace ZeronVersion -string "$VERSION" "$PLIST"
@@ -224,7 +270,7 @@ cp "$ROOT/THIRD_PARTY_NOTICES.md" "$ROOT/LICENSE" "$APP/Contents/Resources/licen
 cp "$ROOT/crates/voice/NOTICE.md" "$APP/Contents/Resources/licenses/speech-models.txt"
 
 "$ROOT/scripts/macos-app-icon.sh" "$APP/Contents/Resources"
-if [[ "$COMMUNITY" == 1 && ! -f "$APP/Contents/Resources/Assets.car" ]]; then
+if [[ ( "$SELFHOST" == 1 || "$COMMUNITY" == 1 ) && ! -f "$APP/Contents/Resources/Assets.car" ]]; then
   plutil -remove CFBundleIconName "$PLIST"
 fi
 
@@ -253,7 +299,7 @@ if $NOTARIZE; then
   xcrun stapler staple "$APP"
 fi
 
-if [[ "$COMMUNITY" == 1 ]]; then
+if [[ "$SELFHOST" == 1 || "$COMMUNITY" == 1 ]]; then
   "$APP/Contents/MacOS/cielon" --verify-package
 fi
 tar -czf "$APP_TARBALL" -C "$OUT_DIR" "$APP_NAME.app"

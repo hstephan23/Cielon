@@ -135,7 +135,18 @@ use zgx_desktop::{
 };
 use zgx_script::{ScriptHost, Shared, Value};
 
-const APP_ID: &str = if cfg!(feature = "community") { "cielon-community" } else if cfg!(feature = "beta") { "cielon-app" } else { "cielon-dev" };
+const APP_ID: &str = if cfg!(feature = "selfhost") {
+    match option_env!("CIELON_SELFHOST_APP_ID") {
+        Some(id) if !id.is_empty() => id,
+        _ => "cielon-selfhost",
+    }
+} else if cfg!(feature = "community") {
+    "cielon-community"
+} else if cfg!(feature = "beta") {
+    "cielon-app"
+} else {
+    "cielon-dev"
+};
 
 const ONBOARDING_SIZE: (f64, f64) = (680., 500.);
 
@@ -1052,7 +1063,21 @@ fn onboarding_window() -> WindowOptions {
 fn main_window() -> WindowOptions {
     placed(WindowOptions {
         min_size: Some((760., 500.)),
-        frame_autosave: Some(if cfg!(feature = "community") { "cielon-community-main" } else if cfg!(feature = "beta") { "cielon-main" } else { "cielon-dev-main" }.into()),
+        frame_autosave: Some(
+            if cfg!(feature = "selfhost") {
+                match option_env!("CIELON_SELFHOST_FRAME_AUTOSAVE") {
+                    Some(name) if !name.is_empty() => name,
+                    _ => "cielon-selfhost-main",
+                }
+            } else if cfg!(feature = "community") {
+                "cielon-community-main"
+            } else if cfg!(feature = "beta") {
+                "cielon-main"
+            } else {
+                "cielon-dev-main"
+            }
+            .into(),
+        ),
         ..zeron_window(1240., 820.)
     })
 }

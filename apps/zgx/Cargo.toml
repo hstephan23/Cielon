@@ -13,6 +13,7 @@ path = "src/main.rs"
 
 [features]
 beta = []
+selfhost = ["beta", "zeron-cli/selfhost", "zeron-update/selfhost"]
 community = ["beta", "zeron-cli/community"]
 layout_probe = []
 

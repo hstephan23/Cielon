@@ -11,7 +11,13 @@ use zgx_script::{ScriptHost, Shared, Value};
 use crate::engine::{self, rpc::Watch};
 
 const PRODUCTION: Env = Env {
-    name: if cfg!(feature = "community") { "community" } else { "production" },
+    name: if cfg!(feature = "selfhost") {
+        "selfhost"
+    } else if cfg!(feature = "community") {
+        "community"
+    } else {
+        "production"
+    },
     edge: zeron_cli::DEFAULT_EDGE_URL,
     client: zeron_cli::DEFAULT_WORKOS_CLIENT_ID,
     auth_mode: if cfg!(feature = "community") {
@@ -21,7 +27,7 @@ const PRODUCTION: Env = Env {
     } else {
         Some("native")
     },
-    port: if cfg!(feature = "community") { 0 } else { 27661 },
+    port: zeron_cli::DEFAULT_CALLBACK_PORT,
 };
 
 const SIGN_IN_WAIT: Duration = Duration::from_secs(10 * 60);
@@ -53,7 +59,7 @@ pub fn endpoint() -> Endpoint {
 
 #[cfg(feature = "beta")]
 fn endpoint_with(var: impl Fn(&str) -> Option<String>) -> Endpoint {
-    if cfg!(feature = "community") {
+    if cfg!(feature = "community") || cfg!(feature = "selfhost") {
         return production();
     }
     let mut ep = production();
@@ -870,6 +876,15 @@ pub(crate) fn signed_in() -> Option<(String, Option<String>)> {
     })
 }
 
+#[cfg(all(feature = "selfhost", target_os = "macos"))]
+pub(crate) async fn update_bearer() -> Result<String, Outcome> {
+    let auth = AUTH.with(Rc::clone);
+    if !auth.signed_in() {
+        return Err("signed_out");
+    }
+    auth.bearer().await
+}
+
 pub(crate) async fn edge(method: &'static str, path: String, body: Option<Json>) -> Result<(u16, Json), Outcome> {
     let auth = AUTH.with(Rc::clone);
     auth.authed(method, path, body).await
@@ -1073,6 +1088,10 @@ impl Auth {
         }
         engine::get().set_observed_org(observed_org);
         engine::get().session(now_remote_session);
+        #[cfg(all(feature = "selfhost", target_os = "macos"))]
+        if changed && now_signed_in {
+            crate::about::resume_private_update();
+        }
         if was_signed_in && !now_signed_in {
             crate::multiplayer::clear_for_sign_out();
         }

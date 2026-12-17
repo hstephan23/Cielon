@@ -16,6 +16,8 @@ pub mod windows;
 
 pub mod channel;
 pub mod desktop;
+#[cfg(all(feature = "selfhost", target_os = "macos"))]
+pub mod selfhost;
 #[cfg(all(feature = "community", target_os = "macos"))]
 mod community;
 pub mod transaction;
@@ -280,6 +282,11 @@ pub async fn fetch_latest_on(_edge_url: &str, _channel: Channel) -> anyhow::Resu
 
 #[cfg(not(all(feature = "community", target_os = "macos")))]
 pub async fn fetch_latest_on(edge_url: &str, channel: Channel) -> anyhow::Result<Manifest> {
+    // Packaged self-hosted apps and their engines only follow the signed stable feed.
+    #[cfg(all(feature = "selfhost", target_os = "macos"))]
+    if matches!(detect_install(), InstallKind::MacApp { .. }) {
+        return selfhost::latest().await;
+    }
     let mut manifest = fetch_latest_from(&channel.base(&release_base(edge_url)?)).await?;
     manifest.channel = channel;
     Ok(manifest)
@@ -1950,7 +1957,13 @@ fn detect_install_from_for_os(exe: &Path, home: Option<&Path>, os: &str) -> Inst
         return InstallKind::Unmanaged;
     }
     if !cfg!(feature = "community") && let Some(home) = home {
-        let app_root = home.join(".cielon-app").join("app");
+        let app_root = home
+            .join(if cfg!(feature = "selfhost") {
+                ".cielon"
+            } else {
+                ".cielon-app"
+            })
+            .join("app");
         if exe.starts_with(&app_root) {
             return InstallKind::Managed { app_root };
         }
@@ -2502,7 +2515,12 @@ fn managed_restart_ready() -> bool {
     MANAGED_RESTART_READY.get().is_none_or(|ready| ready())
 }
 
-pub const LAUNCHD_LABEL: &str = if cfg!(feature = "community") {
+pub const LAUNCHD_LABEL: &str = if cfg!(feature = "selfhost") {
+    match option_env!("CIELON_SELFHOST_BUNDLE_ID") {
+        Some(id) if !id.is_empty() => id,
+        _ => "dev.cielon.selfhost",
+    }
+} else if cfg!(feature = "community") {
     "dev.cielon.community"
 } else {
     "dev.cielon.app"
@@ -2631,6 +2649,10 @@ pub async fn stage_mac_app(
     data_dir: &Path,
 ) -> anyhow::Result<PathBuf> {
     require_mac_app_update_platform()?;
+    #[cfg(all(feature = "selfhost", target_os = "macos"))]
+    if matches!(detect_install(), InstallKind::MacApp { .. }) {
+        bail!("Open Cielon and choose Check for Updates to download with your team account.");
+    }
     #[cfg(all(feature = "community", target_os = "macos"))]
     if cfg!(feature = "community") {
         let (version, app) = community::stage_offer(data_dir, &detect_install()).await?;
@@ -2825,6 +2847,11 @@ pub fn apply_mac_app(staged: &Path, bundle: &Path) -> anyhow::Result<()> {
         "ditto",
         &[&staged.to_string_lossy(), &fresh.to_string_lossy()],
     ) {
+        let _ = std::fs::remove_dir_all(&fresh);
+        return Err(err);
+    }
+    #[cfg(all(feature = "selfhost", target_os = "macos"))]
+    if let Err(err) = selfhost::verify_swap(staged, &fresh, bundle) {
         let _ = std::fs::remove_dir_all(&fresh);
         return Err(err);
     }

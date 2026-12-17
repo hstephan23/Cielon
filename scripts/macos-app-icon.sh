@@ -20,8 +20,9 @@ for size in 16 32 128 256 512; do
 done
 iconutil -c icns "$ICONSET" -o "$RESOURCES/cielon.icns"
 
-if [[ "${CIELON_COMMUNITY:-0}" == 1 ]] && ! xcrun --find actool >/dev/null 2>&1; then
-  # The local preview also builds on a Mac with Command Line Tools only.
+# Self-hosted and local Community packages can use the standard ICNS with Command Line Tools alone.
+if [[ "${CIELON_SELFHOST:-0}" == 1 || "${CIELON_COMMUNITY:-0}" == 1 ]] && ! xcrun --find actool >/dev/null 2>&1; then
+  echo "Using cielon.icns (Xcode asset compiler unavailable)" >&2
   exit 0
 fi
 

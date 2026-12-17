@@ -1,0 +1,175 @@
+#!/usr/bin/ruby
+# Cielon for Apple Silicon. Run as the intended Mac user.
+require 'digest'
+require 'fileutils'
+require 'open3'
+require 'securerandom'
+require 'socket'
+require 'timeout'
+require 'tmpdir'
+require 'uri'
+
+module Cielon
+  extend self
+  APP = 'Cielon.app'
+  LEGACY = 'Zeron - TCD Edition.app'
+  BUNDLE_ID = '__BUNDLE_ID__'
+  VERSION = '__VERSION__'
+  SHA = '__SHA__'
+  DOWNLOAD = '__DOWNLOAD_URL__'
+  CLIENT_ID = '__WORKOS_CLIENT_ID__'
+  PORT = __CALLBACK_PORT__
+
+  def callback(socket, state)
+    line = socket.gets(8192).to_s
+    return unless line.start_with?('GET /callback?')
+    path = URI.parse(line.split(' ')[1])
+    params = URI.decode_www_form(path.query).to_h
+    return unless path.path == '/callback' && params['state'] == state
+    code = params['code']
+    message = 'Return to Terminal to check your Cielon installation. You can close this tab.'
+    socket.write("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nCache-Control: no-store\r\n" \
+                 "Referrer-Policy: no-referrer\r\nConnection: close\r\nContent-Length: #{message.bytesize}\r\n\r\n#{message}")
+    abort 'Sign-in cancelled or denied.' if code.to_s.empty?
+    code
+  rescue URI::Error, ArgumentError, IOError, SystemCallError
+    nil
+  ensure
+    socket.close
+  end
+
+  def sign_in
+    server = TCPServer.new('127.0.0.1', PORT)
+    state = SecureRandom.hex(32)
+    query = URI.encode_www_form(response_type: 'code', client_id: CLIENT_ID,
+      redirect_uri: "http://127.0.0.1:#{PORT}/callback", provider: 'authkit', state: state)
+    puts 'Sign in with your team account in the browser within five minutes.'
+    url = 'https://api.workos.com/user_management/authorize?' + query
+    abort 'Unable to open your browser.' unless system('/usr/bin/open', url)
+    Timeout.timeout(300) do
+      loop do
+        socket = server.accept
+        begin
+          code = Timeout.timeout(4, Errno::ETIMEDOUT) { callback(socket, state) }
+          return code if code
+        rescue Errno::ETIMEDOUT
+          next
+        end
+      end
+    end
+  rescue Errno::EADDRINUSE
+    abort "Quit the app using port #{PORT}, then retry."
+  rescue Timeout::Error
+    abort 'Sign-in timed out. Run the installer again.'
+  ensure
+    server.close if server
+  end
+
+  def download(file, code)
+    puts 'Checking membership and downloading Cielon (__SIZE_MIB__ MiB)…'
+    status, result = Open3.capture2('/usr/bin/curl', '-q', '-sS', '--max-time', '600',
+      '-H', 'Content-Type: text/plain', '--data-binary', '@-', '-o', file,
+      '-w', '%{http_code}', DOWNLOAD, stdin_data: code)
+    abort 'Download failed. Check your connection and retry.' unless result.success?
+    case status
+    when '403' then abort 'An active team membership is required.'
+    when '401' then abort 'Sign-in expired or failed. Run the installer again.'
+    when '200' then return
+    else abort "Download unavailable (HTTP #{status})."
+    end
+  end
+
+  def present?(path)
+    File.exist?(path) || File.symlink?(path)
+  end
+
+  def check_bundle(path)
+    abort 'Unexpected app path.' if File.symlink?(path) || !File.directory?(path)
+    id, ok = Open3.capture2('/usr/libexec/PlistBuddy', '-c', 'Print :CFBundleIdentifier',
+                            File.join(path, 'Contents/Info.plist'))
+    abort 'Unexpected application. Existing copy left unchanged.' unless ok.success? && id.strip == BUNDLE_ID
+  end
+
+  def check_existing(dirs)
+    copies = dirs.product([APP, LEGACY]).map { |d, name| File.join(d, name) }.select { |p| present?(p) }
+    abort 'Multiple copies found. Keep one Cielon or TCD Edition app before updating.' if copies.length > 1
+    path = copies.first
+    return unless path
+    check_bundle(path)
+    processes, ok = Open3.capture2('/bin/ps', '-axww', '-o', 'comm=')
+    abort 'Could not check for a running app.' unless ok.success?
+    gui = File.join(path, 'Contents/MacOS', File.basename(path) == APP ? 'cielon' : 'zeron')
+    if processes.lines.any? { |line| File.identical?(gui, line.chomp) }
+      abort 'Quit Cielon or Zeron TCD Edition with Command-Q, then retry.'
+    end
+    [path, File.stat(path).ino]
+  end
+
+  def publish(app, dir, dirs, existing)
+    target = File.join(dir, APP)
+    abort 'The installation changed during sign-in.' unless check_existing(dirs) == existing
+    if existing
+      previous = existing.first
+      backup = File.join(Dir.mktmpdir('.cielon-backup-', dir), File.basename(previous) + '.backup')
+      puts "Backup saved at #{backup}"
+      File.rename(previous, backup)
+    end
+    begin
+      abort 'An existing copy was left unchanged.' if present?(target)
+      File.rename(app, target)
+      installed = true
+    ensure
+      File.rename(backup, previous) if backup && !installed && !present?(previous)
+    end
+    target
+  end
+
+  def install(file, dir, dirs, existing)
+    abort 'Checksum mismatch. Installation stopped.' unless Digest::SHA256.file(file).hexdigest == SHA
+    mount = File.join(File.dirname(file), 'mount')
+    Dir.mkdir(mount)
+    abort 'Unable to mount disk image.' unless system('/usr/bin/hdiutil', 'attach', '-readonly',
+      '-nobrowse', '-quiet', '-mountpoint', mount, file)
+    begin
+      Dir.mktmpdir('.cielon-', dir) do |stage|
+        app = File.join(stage, APP)
+        abort 'Copy failed.' unless system('/usr/bin/ditto', File.join(mount, APP), app)
+        abort 'Signature check failed.' unless system('/usr/bin/codesign', '--verify', '--deep', '--strict', app)
+        check_bundle(app)
+        gui = File.join(app, 'Contents/MacOS/cielon')
+        abort 'Package check failed.' unless system(gui, '--verify-package')
+        version, ok = Open3.capture2(gui, '--version')
+        abort 'Unexpected Cielon version.' unless ok.success? && version.strip == "cielon #{VERSION}"
+        publish(app, dir, dirs, existing)
+      end
+    ensure
+      warn 'Please eject the Cielon disk image in Finder.' unless system('/usr/bin/hdiutil', 'detach', '-quiet', mount)
+    end
+  end
+
+  def main
+    abort 'Run without sudo.' if Process.uid.zero?
+    unless RUBY_PLATFORM.include?('darwin') && `/usr/sbin/sysctl -n hw.optional.arm64`.strip == '1' &&
+           `/usr/bin/sw_vers -productVersion`.to_i >= 13
+      abort 'This build requires Apple Silicon and macOS 13 or later.'
+    end
+    dirs = ['/Applications', File.expand_path('~/Applications')]
+    abort 'Expected --replace or no arguments.' unless ARGV.empty? || ARGV == ['--replace']
+    existing = check_existing(dirs)
+    abort 'Already installed. Use --replace to update.' if existing && ARGV.empty?
+    dir = existing ? File.dirname(existing.first) : (File.writable?(dirs.first) ? dirs.first : dirs.last)
+    abort 'The application folder is not writable.' if File.exist?(dir) && !File.writable?(dir)
+    puts "Installing Cielon #{VERSION} in #{dir}. This build is ad hoc signed and unnotarized."
+    code = sign_in
+    FileUtils.mkdir_p(dir)
+    path = Dir.mktmpdir('cielon-install-') do |tmp|
+      file = File.join(tmp, 'Cielon.dmg')
+      download(file, code)
+      install(file, dir, dirs, existing)
+    end
+    puts "Installed #{path}. Sign in to the app with your own account."
+    warn 'Open the app from Finder.' unless system('/usr/bin/open', path)
+  end
+end
+
+Cielon.main if __FILE__ == $PROGRAM_NAME

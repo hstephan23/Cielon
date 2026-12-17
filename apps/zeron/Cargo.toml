@@ -18,6 +18,7 @@ name = "cielon-engine"
 path = "src/bin/zeron-engine.rs"
 
 [features]
+selfhost = ["zeron-cli/selfhost", "zeron-engine/selfhost"]
 community = ["zeron-cli/community", "zeron-engine/community"]
 
 [dependencies]

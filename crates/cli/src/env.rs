@@ -4,10 +4,12 @@ pub const DEFAULT_EDGE_URL: &str = "https://community.invalid";
 pub const DEFAULT_WORKOS_CLIENT_ID: &str = "";
 
 // Default to the Cielon-hosted Edge (overridable via CIELON_DEFAULT_EDGE_URL or CIELON_EDGE_URL).
-// Do not inherit another application's sign-in service or session from a shell.
+// Self-hosted builds require an explicit CIELON_DEFAULT_EDGE_URL at compile time and never
+// fall back to the public hosted Edge.
 #[cfg(not(feature = "community"))]
 pub const DEFAULT_EDGE_URL: &str = match option_env!("CIELON_DEFAULT_EDGE_URL") {
     Some(url) if !url.is_empty() => url,
+    _ if cfg!(feature = "selfhost") => "https://local.invalid",
     _ => "https://edge.cielon.dev",
 };
 
@@ -15,6 +17,14 @@ pub const DEFAULT_EDGE_URL: &str = match option_env!("CIELON_DEFAULT_EDGE_URL") 
 pub const DEFAULT_WORKOS_CLIENT_ID: &str = match option_env!("CIELON_DEFAULT_WORKOS_CLIENT_ID") {
     Some(id) => id,
     None => "",
+};
+
+pub const DEFAULT_CALLBACK_PORT: u16 = if cfg!(feature = "selfhost") {
+    27642
+} else if cfg!(feature = "community") {
+    0
+} else {
+    27661
 };
 
 pub fn edge_url_from_env() -> String {
@@ -43,6 +53,7 @@ pub fn auth_mode_from_env(edge_token: &Option<String>) -> Option<String> {
     if std::env::var("CIELON_WORKOS_CLIENT_ID")
         .ok()
         .is_some_and(|v| !v.trim().is_empty())
+        || !DEFAULT_WORKOS_CLIENT_ID.trim().is_empty()
     {
         return Some("workos".into());
     }
@@ -73,4 +84,10 @@ pub fn ipc_port_from(value: Option<&str>) -> u16 {
     value.and_then(|p| p.parse().ok()).unwrap_or(DEFAULT_IPC_PORT)
 }
 
-pub const DEFAULT_IPC_PORT: u16 = if cfg!(feature = "community") { 27674 } else { 27684 };
+pub const DEFAULT_IPC_PORT: u16 = if cfg!(feature = "selfhost") {
+    27664
+} else if cfg!(feature = "community") {
+    27674
+} else {
+    27684
+};

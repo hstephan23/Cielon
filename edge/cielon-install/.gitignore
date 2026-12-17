@@ -1,0 +1,6 @@
+# Generated at release time from templates + deployment secrets.
+install.rb
+release.json
+wrangler.deploy.jsonc
+wrangler.jsonc
+VERSION

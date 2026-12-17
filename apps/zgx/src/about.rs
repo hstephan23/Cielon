@@ -26,6 +26,7 @@ struct About {
 }
 
 const ENGINE_STOP_PATIENCE: std::time::Duration = std::time::Duration::from_secs(8);
+const PRIVATE_MAC: bool = cfg!(all(feature = "selfhost", target_os = "macos"));
 
 thread_local! {
     static ABOUT: Rc<About> = Rc::default();
@@ -87,7 +88,7 @@ impl Desktop {
                 Ok(false) => {}
                 Err(error) => eprintln!("zeron-zgx: updates: couldn't claim the beta channel: {error}"),
             }
-        } else {
+        } else if !PRIVATE_MAC {
             match zeron_update::channel::release_claim_for_stable_build(&data_dir) {
                 Ok(true) => eprintln!("zeron-zgx: updates: this computer now gets stable updates"),
                 Ok(false) => {}
@@ -132,6 +133,13 @@ impl Desktop {
 
     fn status_heard(self: &Rc<Self>, status: UpdateStatus) {
         let succeeded = status.error.is_none();
+        if PRIVATE_MAC
+            && succeeded
+            && !status.update_available
+            && matches!(*self.flow.borrow(), Flow::Ready { .. } | Flow::Failed { .. })
+        {
+            *self.flow.borrow_mut() = Flow::Idle;
+        }
         *self.status.borrow_mut() = Some(status);
         if succeeded && self.automatic {
             self.download_if_needed();
@@ -140,6 +148,9 @@ impl Desktop {
     }
 
     fn download_if_needed(self: &Rc<Self>) {
+        if PRIVATE_MAC && crate::auth::signed_in().is_none() {
+            return;
+        }
         if !self.self_updating() {
             return;
         }
@@ -162,13 +173,7 @@ impl Desktop {
         let (edge, data_dir, install) = (self.edge.clone(), self.data_dir.clone(), self.install.clone());
         let me = self.clone();
         engine::get().spawn(async move {
-            let staged = on_tokio(async move {
-                zeron_update::desktop::stage_offer(&edge, &data_dir, &install)
-                    .await
-                    .map_err(|err| format!("{err:#}"))
-            })
-            .await
-            .unwrap_or_else(|| Err("the download stopped".into()));
+            let staged = stage_update(edge, data_dir, install).await;
             *me.flow.borrow_mut() = match staged {
                 Ok((version, staged)) => {
                     eprintln!("zeron-zgx: updates: {version} staged at {}", staged.display());
@@ -217,9 +222,13 @@ impl Desktop {
     fn fields(&self, fields: &mut Vec<(&'static str, Value)>) {
         let status = self.status.borrow();
         let status = status.as_ref();
-        let channel = zeron_update::channel::read(&self.data_dir).channel;
+        let channel = if PRIVATE_MAC {
+            Channel::Stable
+        } else {
+            zeron_update::channel::read(&self.data_dir).channel
+        };
         fields.push(("self_updating", Value::Bool(self.self_updating())));
-        fields.push(("channels", Value::Bool(self.install.follows_channels())));
+        fields.push(("channels", Value::Bool(!PRIVATE_MAC && self.install.follows_channels())));
         fields.push(("channel", Value::from(channel.as_str())));
         if matches!(self.install, InstallKind::MacApp { .. }) {
             fields.push(("beta_minimum", Value::from(zeron_update::channel::BETA_MINIMUM_MACOS)));
@@ -248,6 +257,42 @@ impl Desktop {
         if let Some(e) = error {
             fields.push(("flow_error", Value::from(e.as_str())));
         }
+    }
+}
+
+async fn stage_update(edge: String, data_dir: PathBuf, install: InstallKind) -> Result<(String, PathBuf), String> {
+    #[cfg(all(feature = "selfhost", target_os = "macos"))]
+    let bearer = if matches!(install, InstallKind::MacApp { .. }) {
+        Some(
+            crate::auth::update_bearer()
+                .await
+                .map_err(|_| "Sign in to Cielon with your team account to update.")?,
+        )
+    } else {
+        None
+    };
+    on_tokio(async move {
+        #[cfg(all(feature = "selfhost", target_os = "macos"))]
+        if let Some(token) = bearer {
+            return zeron_update::selfhost::stage_offer(&data_dir, &install, &token)
+                .await
+                .map_err(|err| format!("{err:#}"));
+        }
+        zeron_update::desktop::stage_offer(&edge, &data_dir, &install)
+            .await
+            .map_err(|err| format!("{err:#}"))
+    })
+    .await
+    .unwrap_or_else(|| Err("the download stopped".into()))
+}
+
+#[cfg(all(feature = "selfhost", target_os = "macos"))]
+pub(crate) fn resume_private_update() {
+    // The launch check can finish before the engine restores the team session.
+    if let Some(desktop) = ABOUT.with(|a| a.desktop.borrow().clone())
+        && desktop.automatic
+    {
+        desktop.download_if_needed();
     }
 }
 
@@ -355,6 +400,9 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     });
     let a = about.clone();
     host.action("about.channel", move |beta| {
+        if PRIVATE_MAC {
+            return;
+        }
         let Some(desktop) = a.desktop.borrow().clone() else { return };
         *desktop.note.borrow_mut() = None;
         match zeron_update::desktop::choose_channel(&desktop.data_dir, beta.truthy()) {
