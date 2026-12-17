@@ -1433,7 +1433,43 @@ test("multiplayer-fork-propose: blocked queued proposal is identifiable as needi
 	-- Clicking Remove (discard) removes the blocked proposal cleanly!
 	app:hover('role:listitem "1. Apply declined proposal prop_blocked_1"')
 	wait(app, 4)
+	-- Proposal-blocked row keeps Edit disabled (must review in Proposals or discard).
+	expect(app:tree('role:listitem "1. Apply declined proposal prop_blocked_1" >> role:button "Edit"')).to_contain("disabled")
 	app:click('#chat-composer >> role:button "Remove"')
 	wait(app, 6)
 	expect(string.find(app:tree("#chat-composer"), "Apply declined proposal prop_blocked_1", 1, true)).to_be(nil)
+
+	-- An unrelated ordinary expired draft (review_required without proposal_id) keeps Edit enabled while locking Send/Steer!
+	seed_chat(app, "sh_org_cloud_driver", {
+		id = "sh_org_cloud_driver",
+		state = "ready",
+		title = "Org auth refactor",
+		project = "atlas",
+		device = "cloud-org-1",
+		branch = "feat/multiplayer",
+		cloud = true,
+		shared = true,
+		role = "owner",
+		frozen = false,
+		owner_user_id = "user_grace",
+		host_kind = "org_cloud",
+		queue = {
+			{
+				id = "q_expired_ordinary",
+				text = "Ordinary draft after editor timeout",
+				review_required = true,
+				waiting = "Needs review",
+			},
+		},
+	}, {
+		{ id = "m1", role = "assistant", model = "Claude", text = "Baseline", copy = "Baseline", at = "10:00 AM" },
+	})
+	app:click('role:button "Open Queued"')
+	wait(app, 6)
+	local ordinary_row = 'role:listitem "1. Ordinary draft after editor timeout"'
+	app:hover(ordinary_row)
+	wait(app, 4)
+	expect(app:has(ordinary_row .. ' >> role:button "Needs review"')).to_be(true)
+	expect(app:tree(ordinary_row .. ' >> role:button "Edit"')).never.to_contain("disabled")
+	expect(#stub_sent(app)).to_be(0)
 end)

@@ -736,15 +736,28 @@ local function queue_row(q: Queued, i: () -> number, last: () -> boolean, row: S
 	local function waits(): boolean
 		return now().waiting ~= nil or now().review_required == true
 	end
-	local function can_review(): boolean
-		local cur = now()
-		return cur.review_required == true and type(cur.proposal_id) == "string" and cur.proposal_id ~= "" and props.on_queue_review ~= nil
+	local function has_proposal_id(): boolean
+		local pid = now().proposal_id
+		return type(pid) == "string" and pid ~= ""
+	end
+	local function can_review_proposal(): boolean
+		return now().review_required == true and has_proposal_id() and props.on_queue_review ~= nil
+	end
+	local function is_editable_review(): boolean
+		return now().review_required == true and not has_proposal_id()
+	end
+	local function can_review_draft(): boolean
+		return is_editable_review() and props.on_queue_edit ~= nil
 	end
 	local function send()
 		local cur = now()
 		if cur.review_required == true then
-			if type(cur.proposal_id) == "string" and cur.proposal_id ~= "" and props.on_queue_review then
-				props.on_queue_review(q.id, cur.proposal_id)
+			if type(cur.proposal_id) == "string" and cur.proposal_id ~= "" then
+				if props.on_queue_review then
+					props.on_queue_review(q.id, cur.proposal_id)
+				end
+			elseif props.on_queue_edit then
+				props.on_queue_edit(q.id)
 			end
 			return
 		end
@@ -785,26 +798,45 @@ local function queue_row(q: Queued, i: () -> number, last: () -> boolean, row: S
 	}
 	local function waiting_label(): string?
 		local cur = now()
-		if cur.review_required == true and type(cur.proposal_id) == "string" and cur.proposal_id ~= "" then
-			return locale.s("multiplayer.proposals.queue_needs_review")
+		if cur.review_required == true then
+			if has_proposal_id() then
+				return locale.s("multiplayer.proposals.queue_needs_review")
+			end
+			return locale.s("ds.composer_dock.needs_review")
 		end
 		return cur.waiting
+	end
+	local function primary_tooltip(): string
+		local cur = now()
+		if cur.review_required == true then
+			if has_proposal_id() then
+				return locale.s("multiplayer.proposals.queue_needs_review_hint")
+			end
+			return locale.s("ds.composer_dock.needs_review_hint")
+		end
+		if cur.waiting ~= nil then
+			return cur.waiting
+		end
+		return hint()
 	end
 	local function side(): Node
 		local compact: IconButtonModule.Props = {
 			icon = function(): Icon.Name
-				if can_review() then
+				if can_review_proposal() then
 					return "eye"
+				end
+				if can_review_draft() then
+					return "pen"
 				end
 				return if action() == "steer" then "arrow-right" else "arrow-up"
 			end,
 			label = function(): string
 				return waiting_label() or words()
 			end,
-			tooltip = hint(),
+			tooltip = primary_tooltip,
 			size = "sm",
 			disabled = function(): boolean
-				return locked() or (waits() and not can_review())
+				return locked() or (waits() and not can_review_proposal() and not can_review_draft())
 			end,
 			on_click = send,
 		}
@@ -815,9 +847,9 @@ local function queue_row(q: Queued, i: () -> number, last: () -> boolean, row: S
 			label = function(): string
 				return waiting_label() or words()
 			end,
-			tooltip = hint(),
+			tooltip = primary_tooltip,
 			disabled = function(): boolean
-				return locked() or (waits() and not can_review())
+				return locked() or (waits() and not can_review_proposal() and not can_review_draft())
 			end,
 			on_click = send,
 			ui.text {
@@ -842,7 +874,7 @@ local function queue_row(q: Queued, i: () -> number, last: () -> boolean, row: S
 					size = "sm",
 					tone = "quiet",
 					disabled = function(): boolean
-						return locked() or waits()
+						return locked() or (waits() and not is_editable_review())
 					end,
 					on_click = function()
 						if props.on_queue_edit then
