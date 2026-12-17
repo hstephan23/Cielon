@@ -1052,12 +1052,55 @@ local function diff_line(l: Line): Node
 	}
 end
 
+local function normalize_relative_diff_path(raw: string?): string?
+	if type(raw) ~= "string" or raw == "" then
+		return nil
+	end
+	local norm = string.gsub(raw, "\\", "/")
+	while string.sub(norm, 1, 2) == "./" do
+		norm = string.sub(norm, 3)
+	end
+	if
+		norm == ""
+		or string.sub(norm, 1, 1) == "/"
+		or string.sub(norm, 1, 1) == "~"
+		or string.match(norm, "^[A-Za-z]:")
+		or string.find(norm, "//", 1, true)
+	then
+		return nil
+	end
+	for seg in string.gmatch(norm, "[^/]+") do
+		if seg == "." or seg == ".." then
+			return nil
+		end
+	end
+	return norm
+end
+
+local function safe_relative_diff_path(diff_path: string?, fallback_path: string?): string?
+	local direct = normalize_relative_diff_path(diff_path)
+	if direct then
+		return direct
+	end
+	local fb = normalize_relative_diff_path(fallback_path)
+	if fb then
+		if type(diff_path) ~= "string" or diff_path == "" then
+			return fb
+		end
+		local norm_raw = string.gsub(diff_path, "\\", "/")
+		if norm_raw == fb or string.sub(norm_raw, -(#fb + 1)) == "/" .. fb then
+			return fb
+		end
+	end
+	return nil
+end
+
 local function extract_hunk_target(
 	path: string,
 	lines: { Line },
 	hunk_header: string?
 ): DiffCommentTarget?
-	if path == "" then
+	if path == "" or #lines == 0 then
 		return nil
 	end
 	local add_start: number? = nil
@@ -1103,6 +1146,9 @@ local function extract_hunk_target(
 				table.insert(any_excerpt, text)
 			end
 		end
+	end
+	if not saw_add and not saw_del and fallback_line == nil then
+		return nil
 	end
 	local side: "old" | "new" | "context"
 	local sline: number
@@ -1169,7 +1215,7 @@ local function diff_view(
 	can_comment_diff: (() -> boolean)?,
 	fallback_path: string?
 ): Node
-	local path = if type(d.path) == "string" and d.path ~= "" then d.path elseif type(fallback_path) == "string" and fallback_path ~= "" then fallback_path else ""
+	local path = safe_relative_diff_path(d.path, fallback_path) or ""
 	local hunks, has_explicit_hunks = split_diff_hunks(d)
 	local function can_comment(): boolean
 		if not on_comment_diff or path == "" then
@@ -1181,7 +1227,7 @@ local function diff_view(
 		return true
 	end
 	local function comment_button_for(hunk_index: number, hunk: DiffHunk): Node?
-		if not on_comment_diff or path == "" then
+		if not on_comment_diff or path == "" or #hunk.lines == 0 then
 			return nil
 		end
 		local target = extract_hunk_target(path, hunk.lines, hunk.header)
@@ -1225,8 +1271,16 @@ local function diff_view(
 
 	local rows: { Node } = {}
 	if has_explicit_hunks then
-		for idx, hunk in hunks do
-			local btn = comment_button_for(idx, hunk)
+		local commentable_idx = 0
+		for _, hunk in hunks do
+			local btn: Node? = nil
+			if #hunk.lines > 0 then
+				commentable_idx += 1
+				btn = comment_button_for(commentable_idx, hunk)
+				if not btn then
+					commentable_idx -= 1
+				end
+			end
 			table.insert(rows, ui.row {
 				w_full = true,
 				h = LINE,

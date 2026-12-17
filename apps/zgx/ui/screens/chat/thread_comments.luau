@@ -27,12 +27,14 @@ export type ReplyTarget = {
 export type StagedReview = {
 	comment_id: string,
 	author: string,
+	base_request_message_id: string?,
 	org_id: string?,
 }
 
 export type PendingReviewResult = {
 	comment_id: string,
 	request_message_id: string,
+	base_request_message_id: string,
 	queued: boolean,
 	request_linked: boolean,
 	request_linking: boolean?,
@@ -431,7 +433,7 @@ function M.select_anchor(
 	if not chat_id or chat_id == "" or type(anchor) ~= "table" then
 		return false
 	end
-	if anchor.kind == "code" and not is_safe_relative_anchor_path(anchor.file_path) then
+	if (anchor.kind == "code" or anchor.kind == "diff") and not is_safe_relative_anchor_path(anchor.file_path) then
 		return false
 	end
 	if anchor.kind == "preview" then
@@ -612,6 +614,7 @@ end
 local function dispatch_request_link(chat_id: string, entry: PendingReviewResult)
 	local cid = entry.comment_id
 	local req_id = entry.request_message_id
+	local prev_req = entry.base_request_message_id
 	local expected_org = entry.org_id
 	patch_pending_entry(chat_id, cid, req_id, function(it)
 		it.request_linking = true
@@ -621,6 +624,7 @@ local function dispatch_request_link(chat_id: string, entry: PendingReviewResult
 	local ok = pcall(function()
 		multiplayer.link_comment_review(chat_id, cid, {
 			request_message_id = req_id,
+			previous_request_message_id = prev_req,
 		}):after(function()
 			if expected_org ~= nil and auth_org_peek() ~= expected_org then
 				return
@@ -667,15 +671,30 @@ function M.extract_send_id(res: any, fallback_id: string?): (string?, boolean)
 	return fallback_id, fallback_id == nil
 end
 
-function M.on_review_sent(chat_id: string, comment_id: string, request_message_id: string?, opts: { queued: boolean? }?)
+function M.on_review_sent(
+	chat_id: string,
+	comment_id: string,
+	request_message_id: string?,
+	opts: { queued: boolean?, base_request_message_id: string? }?
+)
 	if chat_id == "" or comment_id == "" or type(request_message_id) ~= "string" or request_message_id == "" then
 		return
 	end
 	local org = auth_org_peek()
 	local is_queued = opts ~= nil and opts.queued == true
+	local base_req = if opts and type(opts.base_request_message_id) == "string" then opts.base_request_message_id else nil
+	if base_req == nil then
+		for _, live in multiplayer.comments_for(chat_id) do
+			if live.id == comment_id then
+				base_req = if type(live.reviewed_request_message_id) == "string" then live.reviewed_request_message_id else ""
+				break
+			end
+		end
+	end
 	local entry: PendingReviewResult = {
 		comment_id = comment_id,
 		request_message_id = request_message_id,
+		base_request_message_id = base_req or "",
 		queued = is_queued,
 		request_linked = false,
 		request_linking = nil,
@@ -801,6 +820,7 @@ function M.bind_review_results(which: () -> string?, messages: any)
 							multiplayer.link_comment_review(id, cid, {
 								request_message_id = if need_req then req_id else nil,
 								expected_request_message_id = req_id,
+								previous_request_message_id = if need_req then pending.base_request_message_id else nil,
 								result_message_id = res_id,
 							}):after(function()
 								if expected_org ~= nil and auth_org_peek() ~= expected_org then
@@ -851,6 +871,9 @@ function M.review(comment: multiplayer.ChatComment, name: string)
 			next_staged[id] = {
 				comment_id = comment.id,
 				author = name,
+				base_request_message_id = if type(live.reviewed_request_message_id) == "string"
+					then live.reviewed_request_message_id
+					else "",
 				org_id = auth_org_peek(),
 			}
 			M.staged_review:set(next_staged)
@@ -871,6 +894,7 @@ function M.card_anchor(
 		on_open_code: ((file_path: string, line: number, anchor: multiplayer.CommentAnchor) -> ())?,
 		on_open_preview: ((url: string, anchor: multiplayer.CommentAnchor) -> ())?,
 		permitted_preview_url: ((anchor: multiplayer.CommentAnchor) -> string?)?,
+		preview_status: ((anchor: multiplayer.CommentAnchor) -> { url: string?, stale: boolean }?)?,
 	}
 ): Node?
 	local anchor = comment.anchor
@@ -915,13 +939,24 @@ function M.card_anchor(
 				stale_or_unavailable = true
 			end
 		elseif anchor.kind == "preview" then
-			local permitted_url = if opts.permitted_preview_url then opts.permitted_preview_url(anchor) else nil
-			if permitted_url and opts.on_open_preview then
-				on_activate = function()
-					(opts.on_open_preview :: any)(permitted_url, anchor)
+			if opts.preview_status then
+				local pstatus = opts.preview_status(anchor)
+				if pstatus and pstatus.url and not pstatus.stale and opts.on_open_preview then
+					on_activate = function()
+						(opts.on_open_preview :: any)(pstatus.url, anchor)
+					end
+				else
+					stale_or_unavailable = true
 				end
 			else
-				stale_or_unavailable = true
+				local permitted_url = if opts.permitted_preview_url then opts.permitted_preview_url(anchor) else nil
+				if permitted_url and opts.on_open_preview then
+					on_activate = function()
+						(opts.on_open_preview :: any)(permitted_url, anchor)
+					end
+				else
+					stale_or_unavailable = true
+				end
 			end
 		end
 

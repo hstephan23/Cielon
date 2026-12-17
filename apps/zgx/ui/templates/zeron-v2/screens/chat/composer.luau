@@ -613,7 +613,10 @@ local function Composer(): Node
 				local fallback = if type(e.req) == "table" then (e.req :: any).message_id else nil
 				local sent_id, is_queued = Comments.extract_send_id(res, fallback)
 				if sent_id and sent_id ~= "" then
-					Comments.on_review_sent(chat, e.staged_review.comment_id, sent_id, { queued = is_queued })
+					Comments.on_review_sent(chat, e.staged_review.comment_id, sent_id, {
+						queued = is_queued,
+						base_request_message_id = e.staged_review.base_request_message_id,
+					})
 				end
 			end
 		end, function(err: any)
@@ -866,7 +869,10 @@ local function Composer(): Node
 					if staged_review and not mention_info.human_only then
 						local sent_id, is_queued = Comments.extract_send_id(res, message_id)
 						if sent_id and sent_id ~= "" then
-							Comments.on_review_sent(id, staged_review.comment_id, sent_id, { queued = queued or is_queued })
+							Comments.on_review_sent(id, staged_review.comment_id, sent_id, {
+								queued = queued or is_queued,
+								base_request_message_id = staged_review.base_request_message_id,
+							})
 						end
 					end
 					if not queued and not mention_info.human_only and (req.model or req.effort or req.fast ~= nil or req.options) then

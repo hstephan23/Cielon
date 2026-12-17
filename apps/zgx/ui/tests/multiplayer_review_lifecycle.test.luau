@@ -1316,3 +1316,156 @@ test("multiplayer-review: preview comments require an active shared preview, str
 	app:set_state("previews", nil)
 	expect(app:error()).to_be(nil)
 end)
+
+test("multiplayer-review: preview restart marks mismatched started revision stale, diff paths stay relative, and truncated notices omit phantom buttons", function()
+	local app = boot(1400, 860)
+	local driver_sess = {
+		id = "sh_org_cloud_driver",
+		state = "ready",
+		title = "Org auth refactor",
+		project = "atlas",
+		device = "cloud-org-1",
+		branch = "feat/multiplayer",
+		cloud = true,
+		shared = true,
+		role = "driver",
+		frozen = false,
+		owner_user_id = "user_grace",
+		host_kind = "org_cloud",
+	}
+	seed_chat(app, "sh_org_cloud_driver", driver_sess, {
+		{
+			id = "m_abs_trunc",
+			role = "assistant",
+			model = "Claude",
+			text = "Updated auth verification and truncated remaining edits.",
+			copy = "Updated auth verification and truncated remaining edits.",
+			at = "10:05 AM",
+			tools = {
+				{
+					id = "t_abs_rel",
+					kind = "edit",
+					verb = "Edited",
+					target = "src/auth.rs",
+					added = 1,
+					removed = 0,
+					diff = {
+						kind = "diff",
+						path = "/Users/example/atlas/src/auth.rs",
+						added = 1,
+						removed = 0,
+						lines = {
+							{ kind = "hunk", text = "@@ -10,3 +10,4 @@ fn verify()" },
+							{ kind = " ", old = 10, new = 10, text = "let claims = decode(hdr)?;" },
+							{ kind = "+", new = 11, text = "validate_expiry(&claims)?;" },
+							{ kind = "hunk", text = "… diff truncated — later edits omitted" },
+						},
+					},
+				},
+				{
+					id = "t_abs_unmatched",
+					kind = "edit",
+					verb = "Edited",
+					target = "/etc/hosts",
+					added = 1,
+					removed = 0,
+					diff = {
+						kind = "diff",
+						path = "/etc/hosts",
+						added = 1,
+						removed = 0,
+						lines = {
+							{ kind = "hunk", text = "@@ -1,1 +1,2 @@" },
+							{ kind = "+", new = 2, text = "127.0.0.1 test.local" },
+						},
+					},
+				},
+			},
+		},
+	})
+	set_stub_comments(app, "sh_org_cloud_driver", {
+		{
+			id = "c_prev_rev",
+			chat_id = "sh_org_cloud_driver",
+			author_user_id = "user_grace",
+			body = "Confirm checkout button spacing",
+			created_at = "2026-04-12T10:06:00Z",
+			rev_seq = 1,
+			anchor = {
+				kind = "preview",
+				preview_id = "web-3000",
+				revision = "1234567890",
+				url = "/checkout",
+				label = "Checkout modal",
+				excerpt = "Pay $49.00",
+			},
+		},
+		{
+			id = "c_prev_legacy",
+			chat_id = "sh_org_cloud_driver",
+			author_user_id = "user_grace",
+			body = "Legacy preview note without revision",
+			created_at = "2026-04-12T10:07:00Z",
+			rev_seq = 2,
+			anchor = {
+				kind = "preview",
+				preview_id = "web-3000",
+				url = "https://preview.local/checkout",
+				label = "Checkout modal",
+				excerpt = "Legacy CTA",
+			},
+		},
+	})
+
+	app:click("#shared-row-sh_org_cloud_driver")
+	wait(app, 6)
+
+	-- 1) Absolute diff path with matching relative target normalizes to relative; truncation notice gets NO phantom button!
+	app:click('role:button "Edited 2 files"')
+	wait(app, 6)
+	app:click('role:button "Edited src/auth.rs"')
+	wait(app, 6)
+	expect(app:has("#tool-diff-comment")).to_be(true)
+	expect(app:has("#tool-diff-comment-2")).to_be(false)
+	app:click("#tool-diff-comment")
+	wait(app, 6)
+	local picked = app:state("multiplayer_comment_reply_target") :: any
+	expect(picked ~= nil).to_be(true)
+	expect(picked.anchor.file_path).to_be("src/auth.rs")
+	expect(string.sub(picked.anchor.file_path, 1, 1) == "/").to_be(false)
+
+	-- 2) Unresolvable absolute diff path omits Comment button completely
+	app:click('role:button "Edited src/auth.rs"')
+	wait(app, 4)
+	app:click('role:button "Edited /etc/hosts"')
+	wait(app, 6)
+	expect(app:has("#tool-diff-comment")).to_be(false)
+
+	-- 3) Preview restart staleness: matching started timestamp is current; restarted started timestamp is reactively stale!
+	app:set_state("previews", {
+		chat = "sh_org_cloud_driver",
+		ready = true,
+		services = {
+			{ id = "web-3000", name = "Checkout modal", url = "https://preview.local", started = 1234567890 },
+		},
+	})
+	wait(app, 6)
+	expect(app:has("#team-note-anchor-stale-c_prev_rev")).to_be(false)
+	expect(app:has("#team-note-anchor-stale-c_prev_legacy")).to_be(false)
+
+	app:set_state("previews", {
+		chat = "sh_org_cloud_driver",
+		ready = true,
+		services = {
+			{ id = "web-3000", name = "Checkout modal", url = "https://preview.local", started = 1234567990 },
+		},
+	})
+	wait(app, 6)
+	expect(app:has("#team-note-anchor-stale-c_prev_rev")).to_be(true)
+	expect(app:tree("#team-note-anchor-preview-c_prev_rev")).to_contain("Pay $49.00")
+	-- Legacy anchor without revision remains valid on matching active service
+	expect(app:has("#team-note-anchor-stale-c_prev_legacy")).to_be(false)
+
+	app:set_state("previews", nil)
+	expect(app:error()).to_be(nil)
+end)

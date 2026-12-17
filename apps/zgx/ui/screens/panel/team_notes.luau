@@ -77,7 +77,39 @@ local function safe_relative_pathname(raw: string?): string?
 	return path_part
 end
 
-local function permitted_preview_url_for(cid: string?, anchor: multiplayer.CommentAnchor): string?
+type PreviewAnchorResolution = {
+	url: string?,
+	stale: boolean,
+	live_rev: string?,
+}
+
+local function service_revision(sv: any): string?
+	if type(sv) ~= "table" then
+		return nil
+	end
+	if type(sv.revision) == "string" and sv.revision ~= "" then
+		return sv.revision
+	end
+	if sv.started ~= nil then
+		local s = tostring(sv.started)
+		if s ~= "" then
+			return s
+		end
+	end
+	return nil
+end
+
+local function is_preview_revision_stale(anchor_rev: string?, live_rev: string?): boolean
+	if type(anchor_rev) ~= "string" or anchor_rev == "" or string.sub(anchor_rev, 1, 1) == "/" then
+		return false
+	end
+	if type(live_rev) ~= "string" or live_rev == "" then
+		return false
+	end
+	return anchor_rev ~= live_rev
+end
+
+local function resolve_preview_anchor_for(cid: string?, anchor: multiplayer.CommentAnchor): PreviewAnchorResolution?
 	if not cid or cid == "" or anchor.kind ~= "preview" then
 		return nil
 	end
@@ -94,6 +126,7 @@ local function permitted_preview_url_for(cid: string?, anchor: multiplayer.Comme
 				else nil
 			local sv_origin, sv_path = parse_origin_and_path(su)
 			if sv_origin and sv_path then
+				local matched_url: string? = nil
 				local id_matches = type(anchor.preview_id) == "string"
 					and anchor.preview_id ~= ""
 					and (sv.id == anchor.preview_id or sv.name == anchor.preview_id)
@@ -103,7 +136,7 @@ local function permitted_preview_url_for(cid: string?, anchor: multiplayer.Comme
 							or rel_path == sv_path
 							or string.sub(rel_path, 1, #sv_path + 1) == sv_path .. "/"
 						if path_ok then
-							return sv_origin .. rel_path
+							matched_url = sv_origin .. rel_path
 						end
 					elseif anc_origin and anc_path then
 						if anc_origin == sv_origin then
@@ -111,19 +144,28 @@ local function permitted_preview_url_for(cid: string?, anchor: multiplayer.Comme
 								or anc_path == sv_path
 								or string.sub(anc_path, 1, #sv_path + 1) == sv_path .. "/"
 							if path_ok then
-								return sv_origin .. anc_path
+								matched_url = sv_origin .. anc_path
 							end
 						end
 					elseif anchor.url == nil or anchor.url == "" then
-						return sv_origin .. sv_path
+						matched_url = sv_origin .. sv_path
 					end
 				elseif (anchor.preview_id == nil or anchor.preview_id == "") and anc_origin == sv_origin and anc_path then
 					local path_ok = sv_path == "/"
 						or anc_path == sv_path
 						or string.sub(anc_path, 1, #sv_path + 1) == sv_path .. "/"
 					if path_ok then
-						return sv_origin .. anc_path
+						matched_url = sv_origin .. anc_path
 					end
+				end
+				if matched_url then
+					local live_rev = service_revision(sv)
+					local stale = is_preview_revision_stale(anchor.revision, live_rev)
+					return {
+						url = matched_url,
+						stale = stale,
+						live_rev = live_rev,
+					}
 				end
 			end
 		end
@@ -640,7 +682,8 @@ function M.Tab(props: { session: any, key: string?, tab: any?, inline: boolean?,
 				local live_prev = ""
 				local live_code = ""
 				if comment.anchor.kind == "preview" and id then
-					live_prev = permitted_preview_url_for(id, comment.anchor) or ""
+					local pinfo = resolve_preview_anchor_for(id, comment.anchor)
+					live_prev = if pinfo then `{pinfo.url or ""}:{tostring(pinfo.stale)}:{pinfo.live_rev or ""}` else ""
 				elseif comment.anchor.kind == "code" and id then
 					local sess = chat_store.session:get()
 					live_code = check_code_anchor_status(share, sess, id, comment.anchor, true)
@@ -855,21 +898,25 @@ function M.Tab(props: { session: any, key: string?, tab: any?, inline: boolean?,
 						panel.open_file(cur_id, safe_path, route.project:peek(), { line = line })
 					end
 				end,
-				permitted_preview_url = function(a: multiplayer.CommentAnchor): string?
-					return permitted_preview_url_for(cur_id, a)
+				preview_status = function(a: multiplayer.CommentAnchor): { url: string?, stale: boolean }?
+					local pinfo = resolve_preview_anchor_for(cur_id, a)
+					if not pinfo then
+						return nil
+					end
+					return { url = pinfo.url, stale = pinfo.stale }
 				end,
 				on_open_preview = function(_url: string, a: multiplayer.CommentAnchor)
 					if not cur_id or not same_scope(cur_id, cur_org) then
 						return
 					end
-					local live_url = permitted_preview_url_for(cur_id, a)
-					if not live_url then
+					local live_info = resolve_preview_anchor_for(cur_id, a)
+					if not live_info or not live_info.url or live_info.stale then
 						error_msg:set(locale.s("multiplayer.notes.anchor_unavailable"))
 						return
 					end
 					local panel: any = boundary.load("@app/screens/panel")
 					if panel and panel.open_url then
-						panel.open_url(cur_id, live_url)
+						panel.open_url(cur_id, live_info.url)
 					end
 				end,
 			})

@@ -480,7 +480,12 @@ end
 mp.link_comment_review = function(
 	chat_id: string,
 	comment_id: string,
-	opts: { request_message_id: string?, result_message_id: string?, expected_request_message_id: string? }
+	opts: {
+		request_message_id: string?,
+		result_message_id: string?,
+		expected_request_message_id: string?,
+		previous_request_message_id: string?,
+	}
 ): any
 	log(`multiplayer.link_comment_review:{chat_id}:{comment_id}:{opts.request_message_id or ""}:{opts.result_message_id or ""}`)
 	local share = shares_map:peek()[chat_id]
@@ -502,18 +507,37 @@ mp.link_comment_review = function(
 	if not found_idx then
 		return maybe_hold(function() return nil end, "not_found")
 	end
-	local existing = list[found_idx :: number]
-	if opts.result_message_id and opts.result_message_id ~= "" then
-		local req_after = if opts.request_message_id and opts.request_message_id ~= ""
-			then opts.request_message_id
-			else existing.reviewed_request_message_id
-		local required = opts.expected_request_message_id or opts.request_message_id
-		if required and req_after ~= required then
-			return maybe_hold(function() return nil end, "stale_review_request")
+	local function validate_review_state(existing: any): boolean
+		local cur_req = existing.reviewed_request_message_id
+		if opts.request_message_id and opts.request_message_id ~= "" and cur_req ~= opts.request_message_id then
+			if opts.previous_request_message_id ~= nil then
+				local want_prev = if opts.previous_request_message_id == "" then nil else opts.previous_request_message_id
+				if cur_req ~= want_prev then
+					return false
+				end
+			elseif opts.expected_request_message_id and opts.expected_request_message_id ~= "" then
+				local ok_cond = if opts.expected_request_message_id == opts.request_message_id
+					then cur_req == nil
+					else cur_req == opts.expected_request_message_id
+				if not ok_cond then
+					return false
+				end
+			end
+			cur_req = opts.request_message_id
 		end
-		if not req_after or req_after == "" then
-			return maybe_hold(function() return nil end, "stale_review_request")
+		if opts.result_message_id and opts.result_message_id ~= "" then
+			local required = opts.expected_request_message_id or opts.request_message_id
+			if required and cur_req ~= required then
+				return false
+			end
+			if not cur_req or cur_req == "" then
+				return false
+			end
 		end
+		return true
+	end
+	if not validate_review_state(list[found_idx :: number]) then
+		return maybe_hold(function() return nil end, "stale_review_request")
 	end
 	return maybe_hold(function()
 		local cur_all = table.clone(comments_map:peek())
@@ -529,6 +553,9 @@ mp.link_comment_review = function(
 			return nil
 		end
 		local copy = table.clone(cur_list[cur_idx :: number])
+		if not validate_review_state(copy) then
+			return nil
+		end
 		local me = my_user_id()
 		local changed = false
 		if opts.request_message_id and opts.request_message_id ~= "" and copy.reviewed_request_message_id ~= opts.request_message_id then

@@ -774,4 +774,74 @@ describe("Multiplayer Review Anchors, Lifecycle & Reactions (Milestone 2)", () =
     expect(finalComment!.reviewedResultMessageId).toBe("res3");
     expect(finalComment!.reopenedByUserId).toBe(ctx.ownerId);
   });
+
+  it("recovers an unlinked review from the desktop completion payload, guards reconnect retries, and rejects absolute code/diff paths", async () => {
+    const ctx = await setupSharedChat();
+    const url = `/chat2/${ctx.chatId}/comments`;
+
+    // Absolute and traversal paths are rejected for BOTH code and diff anchors.
+    for (const kind of ["code", "diff"] as const) {
+      for (const badPath of ["/Users/example/atlas/src/auth.rs", "../secrets.rs", "C:\\Windows\\win.ini", "~/keys"]) {
+        const badRes = await api("POST", url, ctx.driverTok, {
+          body: "Should reject unsafe path",
+          anchor: {
+            kind,
+            filePath: badPath,
+            startLine: 10
+          }
+        });
+        expect(badRes.status, `${kind} ${badPath}`).toBe(400);
+        await badRes.body?.cancel();
+      }
+    }
+
+    // Create a clean comment; simulate initial request-only PATCH failing before reaching Edge.
+    const created = await api("POST", url, ctx.viewerATok, { body: "Investigate key rotation" });
+    expect(created.status).toBe(200);
+    const { comment: c } = (await created.json()) as { comment: SessionComment };
+    const path = `${url}/${c.id}`;
+
+    // 1. Desktop completion retry sends request + expected + result (+ previousRequestMessageId: null) onto unlinked note -> 200.
+    const desktopRecovery = {
+      requestMessageId: "reqA",
+      expectedRequestMessageId: "reqA",
+      resultMessageId: "resA"
+    };
+    const recovered = await api("PATCH", path, ctx.driverTok, { review: desktopRecovery });
+    const recoveredPayload = (await recovered.json()) as { comment: SessionComment; error?: string };
+    expect(recovered.status, recoveredPayload.error).toBe(200);
+    expect(recoveredPayload.comment.reviewedRequestMessageId).toBe("reqA");
+    expect(recoveredPayload.comment.reviewedResultMessageId).toBe("resA");
+
+    // 2. Idempotent replay succeeds without advancing revSeq.
+    const dup = await api("PATCH", path, ctx.driverTok, { review: desktopRecovery });
+    expect(dup.status).toBe(200);
+    const { comment: unchanged } = (await dup.json()) as { comment: SessionComment };
+    expect(unchanged.revSeq).toBe(recoveredPayload.comment.revSeq);
+
+    // 3. A newer review reqB supersedes reqA.
+    const next = await api("PATCH", path, ctx.ownerTok, {
+      review: { requestMessageId: "reqB", previousRequestMessageId: "reqA" }
+    });
+    expect(next.status).toBe(200);
+    const { comment: afterB } = (await next.json()) as { comment: SessionComment };
+    expect(afterB.reviewedRequestMessageId).toBe("reqB");
+    expect(afterB.reviewedResultMessageId ?? null).toBeNull();
+
+    // 4. Delayed desktop completion retry for reqA loses to reqB with 409 stale_review_request.
+    const lateCompletion = await api("PATCH", path, ctx.driverTok, { review: desktopRecovery });
+    expect(lateCompletion.status).toBe(409);
+    const lateBody = (await lateCompletion.json()) as { error?: string; comment: SessionComment };
+    expect(lateBody.error).toBe("stale_review_request");
+    expect(lateBody.comment.reviewedRequestMessageId).toBe("reqB");
+
+    // 5. Delayed reconnect retry of a request-only patch carrying previousRequestMessageId: null cannot clobber reqB!
+    const lateReqOnly = await api("PATCH", path, ctx.driverTok, {
+      review: { requestMessageId: "reqA", previousRequestMessageId: null }
+    });
+    expect(lateReqOnly.status).toBe(409);
+    const lateReqBody = (await lateReqOnly.json()) as { error?: string; comment: SessionComment };
+    expect(lateReqBody.error).toBe("stale_review_request");
+    expect(lateReqBody.comment.reviewedRequestMessageId).toBe("reqB");
+  });
 });

@@ -2330,6 +2330,8 @@ export class ChatRoom implements DurableObject {
     let reqId: string | undefined;
     let resId: string | undefined;
     let expectedReqId: string | undefined;
+    let prevReqId: string | null = null;
+    let checkPrevReqId = false;
     if (hasReviewEdit) {
       if (driverFeatureBlocked) return featureDisabledResponse("driving");
       if (access.frozen) {
@@ -2344,6 +2346,8 @@ export class ChatRoom implements DurableObject {
       const rawReqId = raw.review.requestMessageId;
       const rawResId = raw.review.resultMessageId;
       const rawExpectedReqId = raw.review.expectedRequestMessageId;
+      const hasPrevReqId = Object.prototype.hasOwnProperty.call(raw.review, "previousRequestMessageId");
+      const rawPrevReqId = raw.review.previousRequestMessageId;
       if (rawReqId === undefined && rawResId === undefined) {
         return json({ error: "invalid", message: "review requires requestMessageId or resultMessageId." }, 400);
       }
@@ -2364,6 +2368,16 @@ export class ChatRoom implements DurableObject {
           return json({ error: "invalid", message: "Invalid review.expectedRequestMessageId." }, 400);
         }
         expectedReqId = rawExpectedReqId;
+      }
+      if (hasPrevReqId) {
+        if (rawPrevReqId === null || rawPrevReqId === "") {
+          prevReqId = null;
+        } else if (typeof rawPrevReqId === "string" && MESSAGE_ID_RE.test(rawPrevReqId)) {
+          prevReqId = rawPrevReqId;
+        } else {
+          return json({ error: "invalid", message: "Invalid review.previousRequestMessageId." }, 400);
+        }
+        checkPrevReqId = true;
       }
     }
 
@@ -2441,14 +2455,28 @@ export class ChatRoom implements DurableObject {
 
       if (hasReviewEdit) {
         if (reqId !== undefined) {
-          if (expectedReqId !== undefined && nextReviewReq !== expectedReqId && nextReviewReq !== reqId) {
-            return {
-              kind: "error",
-              status: 409,
-              body: { error: "stale_review_request", comment: toSessionComment(existing) }
-            };
-          }
           if (nextReviewReq !== reqId) {
+            if (checkPrevReqId) {
+              if (nextReviewReq !== prevReqId) {
+                return {
+                  kind: "error",
+                  status: 409,
+                  body: { error: "stale_review_request", comment: toSessionComment(existing) }
+                };
+              }
+            } else if (expectedReqId !== undefined) {
+              // When recovering an initial link (`requestMessageId === expectedRequestMessageId`),
+              // allow linking ONLY if the comment is still unlinked (null); never overwrite a newer request.
+              const allowed =
+                expectedReqId === reqId ? nextReviewReq === null : nextReviewReq === expectedReqId;
+              if (!allowed) {
+                return {
+                  kind: "error",
+                  status: 409,
+                  body: { error: "stale_review_request", comment: toSessionComment(existing) }
+                };
+              }
+            }
             nextReviewReq = reqId;
             // Starting a new review run invalidates any previous run's result unless
             // a matching resultMessageId is explicitly supplied alongside reqId.
@@ -3597,6 +3625,15 @@ const parseOptionalExcerpt = (
   return { ok: true, value: trimmed };
 };
 
+const isSafeWorkspaceRelativePath = (rawPath: string): boolean => {
+  if (!rawPath || rawPath.includes("\\") || rawPath.includes("//")) return false;
+  if (rawPath.startsWith("/") || rawPath.startsWith("~") || /^[A-Za-z]:/.test(rawPath)) return false;
+  for (const seg of rawPath.split("/")) {
+    if (seg === "" || seg === "." || seg === "..") return false;
+  }
+  return true;
+};
+
 const parseCommentAnchor = (
   raw: unknown
 ): { ok: true; anchor: CommentAnchor | null } | { ok: false; message: string } => {
@@ -3647,6 +3684,9 @@ const parseCommentAnchor = (
     const filePath = parseOptionalSingleLineText(raw.filePath, "anchor.filePath", MAX_ANCHOR_PATH_CHARS);
     if (!filePath.ok || filePath.value === null) {
       return { ok: false, message: filePath.ok ? "anchor.filePath is required." : filePath.message };
+    }
+    if (!isSafeWorkspaceRelativePath(filePath.value)) {
+      return { ok: false, message: "anchor.filePath must be a workspace-relative path." };
     }
     if (typeof raw.startLine !== "number" || !Number.isSafeInteger(raw.startLine) || raw.startLine < 1) {
       return { ok: false, message: "anchor.startLine must be a positive integer." };

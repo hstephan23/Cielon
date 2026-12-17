@@ -357,6 +357,15 @@ fn str_field(args: &Value, snake: &str, camel: &str) -> Option<String> {
         .filter(|s| !s.trim().is_empty())
 }
 
+fn raw_str_field(args: &Value, snake: &str, camel: &str) -> Option<String> {
+    args.field(snake)
+        .or_else(|| args.field(camel))
+        .and_then(|v| match v {
+            Value::Str(s) => Some(s.trim().to_string()),
+            _ => None,
+        })
+}
+
 fn bool_field(args: &Value, snake: &str, camel: &str) -> Option<bool> {
     args.field(snake)
         .or_else(|| args.field(camel))
@@ -602,6 +611,8 @@ fn map_rpc_error(error: &str) -> String {
         "local_vault_leases_disabled".to_string()
     } else if lower.contains("membership_revoked") {
         "membership_revoked".to_string()
+    } else if lower.contains("stale_review_request") {
+        "stale_review_request".to_string()
     } else if lower.contains("frozen") {
         "frozen".to_string()
     } else if lower.contains("policy") {
@@ -2250,6 +2261,11 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         let result_message_id = str_field(&args, "result_message_id", "resultMessageId");
         let expected_request_message_id =
             str_field(&args, "expected_request_message_id", "expectedRequestMessageId");
+        let previous_request_message_id = raw_str_field(
+            &args,
+            "previous_request_message_id",
+            "previousRequestMessageId",
+        );
         let req_epoch = m.epoch.get();
         let req_org = engine::get().active_org();
         async move {
@@ -2273,6 +2289,12 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
                 params.insert(
                     "expectedRequestMessageId".into(),
                     Json::String(expected_req_id),
+                );
+            }
+            if let Some(prev_req_id) = previous_request_message_id {
+                params.insert(
+                    "previousRequestMessageId".into(),
+                    Json::String(prev_req_id),
                 );
             }
             let answer = engine::get()
@@ -3359,6 +3381,10 @@ return ui.row {{
             removed_at: json!(200),
         });
         assert!(mp.reactions.borrow()[0].is_removed());
+        assert_eq!(
+            map_rpc_error("HTTP 409 Conflict: {\"error\":\"stale_review_request\"}"),
+            "stale_review_request"
+        );
         mp.upsert_reaction(ChatReaction {
             seq: 1,
             rev_seq: Some(1),
@@ -3370,6 +3396,10 @@ return ui.row {{
             removed_at: Json::Null,
         });
         assert!(mp.reactions.borrow()[0].is_removed());
+        assert_eq!(
+            map_rpc_error("HTTP 409 Conflict: {\"error\":\"stale_review_request\"}"),
+            "stale_review_request"
+        );
 
         // Sign out clears reactions cleanly.
         mp.clear_for_sign_out();

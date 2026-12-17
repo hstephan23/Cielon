@@ -682,7 +682,12 @@ end
 function M.link_comment_review(
 	chat_id: string,
 	comment_id: string,
-	opts: { request_message_id: string?, result_message_id: string?, expected_request_message_id: string? }
+	opts: {
+		request_message_id: string?,
+		result_message_id: string?,
+		expected_request_message_id: string?,
+		previous_request_message_id: string?,
+	}
 ): any
 	local payload: { [string]: any } = {
 		chat_id = chat_id,
@@ -696,6 +701,9 @@ function M.link_comment_review(
 	end
 	if opts.expected_request_message_id and opts.expected_request_message_id ~= "" then
 		payload.expected_request_message_id = opts.expected_request_message_id
+	end
+	if opts.previous_request_message_id ~= nil then
+		payload.previous_request_message_id = opts.previous_request_message_id
 	end
 	return ui.call("multiplayer.link_comment_review", payload)
 end

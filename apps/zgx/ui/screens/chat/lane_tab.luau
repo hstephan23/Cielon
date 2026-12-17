@@ -854,7 +854,10 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 					if staged_review then
 						local sent_id = Comments.extract_send_id(res, nil)
 						if sent_id and sent_id ~= "" then
-							Comments.on_review_sent(chat, staged_review.comment_id, sent_id, { queued = true })
+							Comments.on_review_sent(chat, staged_review.comment_id, sent_id, {
+								queued = true,
+								base_request_message_id = staged_review.base_request_message_id,
+							})
 						end
 					end
 				end, failed)
@@ -899,7 +902,10 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 				if staged_review then
 					local sent_id, is_queued = Comments.extract_send_id(res, mid)
 					if sent_id and sent_id ~= "" then
-						Comments.on_review_sent(chat, staged_review.comment_id, sent_id, { queued = is_queued })
+						Comments.on_review_sent(chat, staged_review.comment_id, sent_id, {
+							queued = is_queued,
+							base_request_message_id = staged_review.base_request_message_id,
+						})
 					end
 				end
 			end, failed)

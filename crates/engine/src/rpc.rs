@@ -8128,8 +8128,17 @@ impl RpcService for EngineRpc {
                     result_message_id: Option<String>,
                     #[serde(default)]
                     expected_request_message_id: Option<String>,
+                    #[serde(default)]
+                    previous_request_message_id: Option<String>,
                 }
                 let p: Params = parse_params(params)?;
+                let prev_req = p.previous_request_message_id.as_deref().map(|s| {
+                    if s.is_empty() {
+                        None
+                    } else {
+                        Some(s)
+                    }
+                });
                 let comment = self
                     .org_sync
                     .link_comment_review(
@@ -8138,6 +8147,7 @@ impl RpcService for EngineRpc {
                         p.request_message_id.as_deref(),
                         p.result_message_id.as_deref(),
                         p.expected_request_message_id.as_deref(),
+                        prev_req,
                     )
                     .await
                     .map_err(engine_rpc_error)?;
