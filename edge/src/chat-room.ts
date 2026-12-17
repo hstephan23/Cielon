@@ -24,7 +24,7 @@ import {
   decodeVersion, drainQueueIntoRows, enqueueRow, ensureRelayQueue, hasRelayQueue, markDelivered,
   markDeliveredByOthers, queueHolds, queueLength, queueRows, versionIncludes
 } from "./chat-relay";
-import { AUTH_ORG_HEADER, AUTH_USER_HEADER, ORG_FEATURES_HEADER, type Env } from "./env";
+import { AUTH_ORG_HEADER, AUTH_USER_HEADER, ORG_FEATURES_HEADER, RUNNER_DEVICE_HEADER, type Env } from "./env";
 import { callOrgRoom } from "./org-room";
 import {
   featureDisabledResponse,
@@ -42,6 +42,8 @@ import {
   type CommandAuthorRecord,
   type CommentAnchor,
   type CommentDiffSide,
+  type ControlGrant,
+  type ControlGrantSyncPayload,
   type HostKind,
   type MessageReaction,
   type OrgShareRole,
@@ -126,6 +128,7 @@ interface CachedAclState {
   aclVersion: number;
   deleted: boolean;
   revokedUserIds?: string[];
+  supportsControlGrants?: boolean;
 }
 
 interface CallerAccess {
@@ -134,6 +137,8 @@ interface CallerAccess {
   isShared: boolean;
   orgId?: string;
   ownerUserId: string;
+  supportsControlGrants?: boolean;
+  activeControlGrant?: ControlGrant | null;
 }
 
 interface CommentRow {
@@ -217,6 +222,7 @@ interface SocketState {
   isShared?: boolean;
   wsFeatureDriving?: boolean;
   driverAccessChecked?: boolean;
+  activeControlGrant?: ControlGrant | null;
   presenceState?: PresenceState;
   presenceAt?: number;
   presenceViewport?: PresenceViewport;
@@ -325,6 +331,10 @@ export class ChatRoom implements DurableObject {
       return this.handleAclSync(request);
     }
 
+    if (url.pathname === "/control-grant-sync" && request.method === "POST") {
+      return this.handleControlGrantSync(request);
+    }
+
     if (url.pathname === "/transfer-owner" && request.method === "POST") {
       return this.handleTransferOwner(request);
     }
@@ -353,10 +363,12 @@ export class ChatRoom implements DurableObject {
     const access = resolved.access;
     if (requestChatId && !getMeta(sql, "chatId")) setMeta(sql, "chatId", requestChatId);
     const features = this.effectiveFeatures(request, access.orgId, userId);
-    const driverFeatureBlocked = access.role === "driver" && !features.driving;
+    const hasActiveTempGrant =
+      access.role === "viewer" && this.isControlGrantLive(access.activeControlGrant);
+    const driverFeatureBlocked = (access.role === "driver" || hasActiveTempGrant) && !features.driving;
 
     if (url.pathname === "/ws") {
-      if (driverFeatureBlocked) return featureDisabledResponse("driving");
+      if (access.role === "driver" && !features.driving) return featureDisabledResponse("driving");
       const runner = admittedRunner(request);
       if (runner && revoked(runner, getMeta(sql, runnerDroppedKey(runner.device)))) return json({ error: "forbidden" }, 403);
       const device = url.searchParams.get("device") ?? "";
@@ -375,6 +387,7 @@ export class ChatRoom implements DurableObject {
         isShared: access.isShared,
         wsFeatureDriving: features.driving,
         driverAccessChecked: true,
+        ...(access.activeControlGrant ? { activeControlGrant: access.activeControlGrant } : {}),
         ...(runner ? { runner } : {}),
         ...(access.orgId ? { orgId: access.orgId } : {})
       };
@@ -421,9 +434,25 @@ export class ChatRoom implements DurableObject {
       return this.handlePatchProposalHttp(request, proposalMatch[1]!, access, driverFeatureBlocked);
     }
 
+    if (url.pathname === "/control-grants") {
+      if (request.method === "GET") return this.handleGetControlGrantsHttp(url, access, userId, requestChatId);
+      if (request.method === "POST") {
+        return this.handlePostControlGrantHttp(request, access, userId, requestChatId, features.driving);
+      }
+    }
+
+    if (url.pathname === "/control-grants/authorize-command" && request.method === "POST") {
+      return this.handleAuthorizeCommandHttp(request, access, userId, requestChatId, features.driving);
+    }
+
+    const controlGrantMatch = url.pathname.match(/^\/control-grants\/([A-Za-z0-9_-]{1,128})$/);
+    if (controlGrantMatch && request.method === "PATCH") {
+      return this.handlePatchControlGrantHttp(request, controlGrantMatch[1]!, access, userId, requestChatId, features.driving);
+    }
+
     if (url.pathname === "/command-authors" && request.method === "POST") {
       if (driverFeatureBlocked) return featureDisabledResponse("driving");
-      return this.handlePostCommandAuthorHttp(request, access);
+      return this.handlePostCommandAuthorHttp(request, access, requestChatId, features.driving);
     }
 
     if (url.pathname === "/mentions" && request.method === "POST") {
@@ -818,8 +847,10 @@ export class ChatRoom implements DurableObject {
     const frame = decodeFrame(new Uint8Array(message));
     const state = ws.deserializeAttachment() as SocketState;
     const readOnly = this.isSocketReadOnly(state);
+    const hasTempGrant =
+      state.role === "viewer" && this.isControlGrantLive(state.activeControlGrant);
     const driverFeatureBlocked =
-      state.role === "driver" && !this.isDrivingEnabledForSocket(state);
+      (state.role === "driver" || hasTempGrant) && !this.isDrivingEnabledForSocket(state);
     if (
       frame &&
       driverFeatureBlocked &&
@@ -890,6 +921,9 @@ export class ChatRoom implements DurableObject {
         return;
       case FRAME.proposalsSync:
         this.handleProposalsSyncWs(ws, state, frame.header);
+        return;
+      case FRAME.controlGrantsSync:
+        await this.handleControlGrantsSyncWs(ws, state, frame.header);
         return;
       case FRAME.driverCmd:
         await this.handleDriverCmdWs(ws, state, frame.header, frame.payload);
@@ -1803,13 +1837,27 @@ export class ChatRoom implements DurableObject {
     return orgFeatures(this.env, { userId: state.userId, orgId: targetOrgId }).driving;
   }
 
+  private isControlGrantLive(grant: ControlGrant | null | undefined, now = Date.now()): boolean {
+    if (!grant || grant.status !== "approved") return false;
+    if (grant.expiresAt !== null && grant.expiresAt <= now) return false;
+    if (grant.maxTurns !== null && grant.usedTurns >= grant.maxTurns) return false;
+    return true;
+  }
+
   private isAccessReadOnly(access: CallerAccess): boolean {
-    return access.role === "viewer" || access.frozen;
+    if (access.frozen) return true;
+    if (access.role !== "viewer") return false;
+    return !this.isControlGrantLive(access.activeControlGrant);
   }
 
   private isSocketReadOnly(state: SocketState | null | undefined): boolean {
-    return state?.role === "viewer" || state?.frozen === true ||
-      (state?.role === "driver" && !state.driverAccessChecked);
+    if (!state || state.frozen === true) return true;
+    if (state.role === "owner") return false;
+    if (state.role === "driver") return !state.driverAccessChecked;
+    if (state.role === "viewer") {
+      return !this.isControlGrantLive(state.activeControlGrant);
+    }
+    return true;
   }
 
   private readAclState(): CachedAclState | undefined {
@@ -1839,7 +1887,8 @@ export class ChatRoom implements DurableObject {
           frozen: access.frozen,
           aclVersion: access.aclVersion,
           deleted: false,
-          revokedUserIds: []
+          revokedUserIds: [],
+          supportsControlGrants: Boolean(access.supportsControlGrants)
         } satisfies CachedAclState)
       );
       sql.exec("DELETE FROM acl_members");
@@ -1877,7 +1926,9 @@ export class ChatRoom implements DurableObject {
               frozen: detail.access.frozen,
               isShared: true,
               orgId: effectiveOrgId,
-              ownerUserId: detail.access.ownerUserId
+              ownerUserId: detail.access.ownerUserId,
+              supportsControlGrants: Boolean(detail.access.supportsControlGrants),
+              activeControlGrant: detail.access.activeControlGrant ?? null
             }
           };
         }
@@ -1917,7 +1968,9 @@ export class ChatRoom implements DurableObject {
               frozen: detail.access.frozen,
               isShared: true,
               orgId: effectiveOrgId,
-              ownerUserId: detail.access.ownerUserId
+              ownerUserId: detail.access.ownerUserId,
+              supportsControlGrants: Boolean(detail.access.supportsControlGrants),
+              activeControlGrant: detail.access.activeControlGrant ?? null
             }
           };
         }
@@ -1973,7 +2026,9 @@ export class ChatRoom implements DurableObject {
             frozen: detail.access.frozen,
             isShared: true,
             orgId: effectiveOrgId,
-            ownerUserId: detail.access.ownerUserId
+            ownerUserId: detail.access.ownerUserId,
+            supportsControlGrants: Boolean(detail.access.supportsControlGrants),
+            activeControlGrant: detail.access.activeControlGrant ?? null
           }
         };
       }
@@ -2025,7 +2080,8 @@ export class ChatRoom implements DurableObject {
       deleted,
       members,
       revokedUserId,
-      revokedUserIds
+      revokedUserIds,
+      supportsControlGrants
     } = raw as unknown as Partial<AclSyncPayload>;
     if (
       typeof orgId !== "string" ||
@@ -2082,7 +2138,8 @@ export class ChatRoom implements DurableObject {
           frozen,
           aclVersion,
           deleted,
-          revokedUserIds: revokedList
+          revokedUserIds: revokedList,
+          ...(typeof supportsControlGrants === "boolean" ? { supportsControlGrants } : {})
         } satisfies CachedAclState)
       );
       sql.exec("DELETE FROM acl_members");
@@ -2194,6 +2251,9 @@ export class ChatRoom implements DurableObject {
       if (orgId) sock.orgId = orgId;
       if (nextRole === "viewer" || nextFrozen) {
         delete sock.relay;
+      }
+      if (nextFrozen || deleted || supportsControlGrants === false || nextRole !== "viewer" || (roleChanged && nextRole === "viewer")) {
+        delete sock.activeControlGrant;
       }
       ws.serializeAttachment(sock);
       if (roleChanged && sock.ready && sock.device) {
@@ -3901,7 +3961,39 @@ export class ChatRoom implements DurableObject {
       return;
     }
     const role: "owner" | "driver" = state.role === "driver" ? "driver" : "owner";
-    const result = this.recordCommandAuthor(commandId, state.userId, role);
+    let recordedRole: "owner" | "driver" = role;
+    if (state.role === "viewer") {
+      const orgId = state.orgId ?? this.readAclState()?.orgId;
+      const chatId = state.chatId || getMeta(this.ctx.storage.sql, "chatId") || "";
+      if (!orgId || !chatId || !this.env.ORG_ROOMS) {
+        send(ws, FRAME.error, { code: "forbidden", message: "No active control grant.", commandId });
+        return;
+      }
+      const auth = await callOrgRoom(
+        this.env,
+        orgId,
+        (room) =>
+          room.authorizeCommandDispatch({
+            chatId,
+            orgId,
+            userId: state.userId,
+            commandId,
+            phase: "reserve",
+            drivingFeatureEnabled: this.isDrivingEnabledForSocket(state)
+          }),
+        { safeToRetry: false }
+      );
+      if (!auth.allowed) {
+        send(ws, FRAME.error, {
+          code: auth.reason ?? "forbidden",
+          message: auth.message ?? "Control grant is not active.",
+          commandId
+        });
+        return;
+      }
+      recordedRole = "driver";
+    }
+    const result = this.recordCommandAuthor(commandId, state.userId, recordedRole);
     if (!result.ok) {
       send(ws, FRAME.error, {
         code: "forbidden",
@@ -3913,12 +4005,17 @@ export class ChatRoom implements DurableObject {
     this.broadcastDriverCmd(result.record);
   }
 
-  private async handlePostCommandAuthorHttp(request: Request, access: CallerAccess): Promise<Response> {
-    if (this.isAccessReadOnly(access)) {
+  private async handlePostCommandAuthorHttp(
+    request: Request,
+    access: CallerAccess,
+    chatId: string,
+    drivingFeatureEnabled: boolean
+  ): Promise<Response> {
+    if (access.frozen) {
       return json(
         {
-          error: access.frozen ? "session_frozen" : "forbidden",
-          message: access.frozen ? "Session is frozen (read-only)." : "Viewers have read-only access."
+          error: "session_frozen",
+          message: "Session is frozen (read-only)."
         },
         403
       );
@@ -3935,7 +4032,43 @@ export class ChatRoom implements DurableObject {
       return json({ error: "invalid", message: "Invalid commandId." }, 400);
     }
     const callerUserId = request.headers.get(AUTH_USER_HEADER)!;
-    const role: "owner" | "driver" = access.role === "driver" ? "driver" : "owner";
+    let role: "owner" | "driver" = access.role === "driver" ? "driver" : "owner";
+    if (access.role === "viewer") {
+      if (!access.supportsControlGrants) {
+        return json({ error: "forbidden", message: "Viewers have read-only access." }, 403);
+      }
+      const orgId = access.orgId ?? getMeta(this.ctx.storage.sql, "orgId") ?? this.readAclState()?.orgId;
+      if (!orgId || !chatId || !this.env.ORG_ROOMS) {
+        return json({ error: "forbidden", message: "Viewers have read-only access." }, 403);
+      }
+      const auth = await callOrgRoom(
+        this.env,
+        orgId,
+        (room) =>
+          room.authorizeCommandDispatch({
+            chatId,
+            orgId,
+            userId: callerUserId,
+            commandId: raw.commandId as string,
+            phase: "reserve",
+            drivingFeatureEnabled
+          }),
+        { safeToRetry: false }
+      );
+      if (!auth.allowed) {
+        return json(
+          {
+            error: auth.reason ?? "forbidden",
+            message: auth.message ?? "Viewers have read-only access.",
+            ...(auth.grant !== undefined ? { grant: auth.grant } : {})
+          },
+          auth.statusCode
+        );
+      }
+      role = "driver";
+    } else if (this.isAccessReadOnly(access)) {
+      return json({ error: "forbidden", message: "Viewers have read-only access." }, 403);
+    }
     const result = this.recordCommandAuthor(raw.commandId, callerUserId, role);
     if (!result.ok) {
       return json({ error: "conflict", message: "commandId already claimed by another user." }, 409);
@@ -3944,6 +4077,330 @@ export class ChatRoom implements DurableObject {
       this.broadcastDriverCmd(result.record);
     }
     return json(result.record);
+  }
+
+  private broadcastControlGrantEvent(grant: ControlGrant): void {
+    const payload = textEncoder.encode(JSON.stringify(grant));
+    const header: Record<string, unknown> = {
+      id: grant.id,
+      seq: grant.seq,
+      revSeq: grant.revSeq,
+      status: grant.status
+    };
+    for (const socket of this.ctx.getWebSockets()) {
+      const peer = socket.deserializeAttachment() as SocketState | null;
+      if (!peer?.ready) continue;
+      send(socket, FRAME.controlGrantEvent, header, payload);
+    }
+  }
+
+  private async handleControlGrantSync(request: Request): Promise<Response> {
+    let raw: unknown;
+    try {
+      raw = await request.json();
+    } catch {
+      return json({ error: "invalid" }, 400);
+    }
+    if (!isPlainObject(raw)) return json({ error: "invalid" }, 400);
+    const payload = raw as unknown as Partial<ControlGrantSyncPayload>;
+    if (
+      typeof payload.chatId !== "string" ||
+      typeof payload.ownerUserId !== "string" ||
+      !Array.isArray(payload.grants)
+    ) {
+      return json({ error: "invalid" }, 400);
+    }
+    const owner = getMeta(this.ctx.storage.sql, "owner");
+    if (owner && owner !== payload.ownerUserId) {
+      return json({ error: "forbidden" }, 403);
+    }
+    const activeByUser = isPlainObject(payload.activeByUser)
+      ? (payload.activeByUser as Record<string, ControlGrant | null>)
+      : {};
+    for (const ws of this.ctx.getWebSockets()) {
+      const sock = ws.deserializeAttachment() as SocketState | null;
+      if (!sock || sock.role !== "viewer") continue;
+      if (Object.prototype.hasOwnProperty.call(activeByUser, sock.userId)) {
+        const nextGrant = activeByUser[sock.userId] ?? null;
+        if (nextGrant && this.isControlGrantLive(nextGrant)) {
+          sock.activeControlGrant = nextGrant;
+        } else {
+          delete sock.activeControlGrant;
+          delete sock.relay;
+        }
+        try {
+          ws.serializeAttachment(sock);
+        } catch {
+        }
+      }
+    }
+    for (const grant of payload.grants) {
+      this.broadcastControlGrantEvent(grant);
+    }
+    return json({ ok: true, count: payload.grants.length });
+  }
+
+  private async handleControlGrantsSyncWs(
+    ws: WebSocket,
+    state: SocketState,
+    header: Record<string, unknown>
+  ): Promise<void> {
+    if (!state.ready) {
+      send(ws, FRAME.error, { code: "hello_first", message: "controlGrantsSync before hello" });
+      return;
+    }
+    const orgId = state.orgId ?? this.readAclState()?.orgId;
+    const chatId = state.chatId || getMeta(this.ctx.storage.sql, "chatId") || "";
+    const afterSeq =
+      typeof header.afterSeq === "number" && Number.isInteger(header.afterSeq) && header.afterSeq >= 0
+        ? header.afterSeq
+        : 0;
+    if (!orgId || !chatId || !this.env.ORG_ROOMS) {
+      const payload = textEncoder.encode(JSON.stringify([]));
+      send(ws, FRAME.controlGrantsSync, { headSeq: 0, afterSeq, count: 0 }, payload);
+      return;
+    }
+    const result = await callOrgRoom(
+      this.env,
+      orgId,
+      (room) => room.listControlGrants(chatId, state.userId, afterSeq),
+      { safeToRetry: true }
+    );
+    if (!result.ok) {
+      send(ws, FRAME.error, { code: result.error ?? "forbidden", message: "Cannot sync control grants." });
+      return;
+    }
+    if (state.role === "viewer") {
+      if (result.activeGrant && this.isControlGrantLive(result.activeGrant)) {
+        state.activeControlGrant = result.activeGrant;
+      } else {
+        delete state.activeControlGrant;
+        delete state.relay;
+      }
+      try {
+        ws.serializeAttachment(state);
+      } catch {
+      }
+    }
+    const payload = textEncoder.encode(JSON.stringify(result.grants));
+    send(
+      ws,
+      FRAME.controlGrantsSync,
+      {
+        headSeq: result.headSeq,
+        afterSeq,
+        count: result.grants.length,
+        supportsControlGrants: result.supportsControlGrants
+      },
+      payload
+    );
+  }
+
+  private async handleGetControlGrantsHttp(
+    url: URL,
+    access: CallerAccess,
+    userId: string,
+    chatId: string
+  ): Promise<Response> {
+    const orgId = access.orgId ?? this.readAclState()?.orgId;
+    if (!orgId || !chatId || !this.env.ORG_ROOMS) {
+      return json({
+        grants: [],
+        headSeq: 0,
+        activeGrant: null,
+        supportsControlGrants: false
+      });
+    }
+    const afterRaw = Number(url.searchParams.get("afterSeq") ?? "0");
+    const afterSeq = Number.isInteger(afterRaw) && afterRaw >= 0 ? afterRaw : 0;
+    const result = await callOrgRoom(
+      this.env,
+      orgId,
+      (room) => room.listControlGrants(chatId, userId, afterSeq),
+      { safeToRetry: true }
+    );
+    if (!result.ok) return json({ error: result.error ?? "forbidden" }, result.status);
+    return json({
+      grants: result.grants,
+      headSeq: result.headSeq,
+      activeGrant: result.activeGrant,
+      supportsControlGrants: result.supportsControlGrants
+    });
+  }
+
+  private async handlePostControlGrantHttp(
+    request: Request,
+    access: CallerAccess,
+    userId: string,
+    chatId: string,
+    drivingFeatureEnabled: boolean
+  ): Promise<Response> {
+    const orgId = access.orgId ?? this.readAclState()?.orgId;
+    if (!orgId || !chatId || !this.env.ORG_ROOMS) {
+      return json({ error: "forbidden", message: "Control requests are only available on shared threads." }, 403);
+    }
+    const rawText = await request.text();
+    if (rawText.length > 8192) return json({ error: "too_large" }, 413);
+    let raw: unknown;
+    try {
+      raw = JSON.parse(rawText);
+    } catch {
+      return json({ error: "invalid" }, 400);
+    }
+    if (!isPlainObject(raw)) return json({ error: "invalid" }, 400);
+    const result = await callOrgRoom(
+      this.env,
+      orgId,
+      (room) =>
+        room.createControlGrantRequest({
+          chatId,
+          orgId,
+          requesterUserId: userId,
+          scope: raw.scope,
+          reason: raw.reason,
+          clientRequestId: raw.clientRequestId,
+          drivingFeatureEnabled
+        }),
+      { safeToRetry: false }
+    );
+    if (!result.ok) {
+      return json(
+        {
+          error: result.error ?? "forbidden",
+          ...(result.message ? { message: result.message } : {}),
+          ...(result.grant ? { grant: result.grant } : {})
+        },
+        result.status
+      );
+    }
+    return json(
+      { grant: result.grant, idempotent: Boolean(result.idempotent) },
+      result.status
+    );
+  }
+
+  private async handlePatchControlGrantHttp(
+    request: Request,
+    grantId: string,
+    access: CallerAccess,
+    userId: string,
+    chatId: string,
+    drivingFeatureEnabled: boolean
+  ): Promise<Response> {
+    const orgId = access.orgId ?? this.readAclState()?.orgId;
+    if (!orgId || !chatId || !this.env.ORG_ROOMS) {
+      return json({ error: "forbidden", message: "Control grants are only available on shared threads." }, 403);
+    }
+    const rawText = await request.text();
+    if (rawText.length > 8192) return json({ error: "too_large" }, 413);
+    let raw: unknown;
+    try {
+      raw = JSON.parse(rawText);
+    } catch {
+      return json({ error: "invalid" }, 400);
+    }
+    if (!isPlainObject(raw)) return json({ error: "invalid" }, 400);
+    const result = await callOrgRoom(
+      this.env,
+      orgId,
+      (room) =>
+        room.updateControlGrant({
+          chatId,
+          orgId,
+          grantId,
+          actorUserId: userId,
+          action: raw.action,
+          expectedRevSeq: raw.expectedRevSeq,
+          decisionNote: raw.decisionNote,
+          confirmLocalDriver: raw.confirmLocalDriver,
+          drivingFeatureEnabled
+        }),
+      { safeToRetry: false }
+    );
+    if (!result.ok) {
+      return json(
+        {
+          error: result.error ?? "forbidden",
+          ...(result.message ? { message: result.message } : {}),
+          ...(result.grant ? { grant: result.grant } : {})
+        },
+        result.status
+      );
+    }
+    return json({
+      grant: result.grant,
+      changed: Boolean(result.changed),
+      idempotent: Boolean(result.idempotent)
+    });
+  }
+
+  private async handleAuthorizeCommandHttp(
+    request: Request,
+    access: CallerAccess,
+    callerUserId: string,
+    chatId: string,
+    drivingFeatureEnabled: boolean
+  ): Promise<Response> {
+    const orgId = access.orgId ?? this.readAclState()?.orgId;
+    if (!orgId || !chatId || !this.env.ORG_ROOMS) {
+      return json({ error: "forbidden", message: "Shared thread not found." }, 403);
+    }
+    const rawText = await request.text();
+    if (rawText.length > 4096) return json({ error: "too_large" }, 413);
+    let raw: unknown;
+    try {
+      raw = JSON.parse(rawText);
+    } catch {
+      return json({ error: "invalid" }, 400);
+    }
+    if (!isPlainObject(raw) || typeof raw.commandId !== "string" || !COMMAND_ID_RE.test(raw.commandId)) {
+      return json({ error: "invalid", message: "Invalid commandId." }, 400);
+    }
+    const phase = raw.phase === "reserve" ? "reserve" : raw.phase === "dispatch" ? "dispatch" : null;
+    if (!phase) {
+      return json({ error: "invalid", message: "phase must be reserve or dispatch." }, 400);
+    }
+    const targetUserId =
+      typeof raw.userId === "string" && raw.userId.length > 0 ? raw.userId : callerUserId;
+    const isRunner = request.headers.has(RUNNER_DEVICE_HEADER);
+    if (phase === "dispatch") {
+      // Only the session owner (or authenticated host runner) may dispatch & consume a participant's grant.
+      if (access.role !== "owner" && !isRunner) {
+        return json(
+          { error: "forbidden", message: "Only the session host or owner can authorize command dispatch." },
+          403
+        );
+      }
+    } else if (targetUserId !== callerUserId) {
+      return json(
+        { error: "forbidden", message: "Cannot reserve a command on behalf of another user." },
+        403
+      );
+    }
+    const result = await callOrgRoom(
+      this.env,
+      orgId,
+      (room) =>
+        room.authorizeCommandDispatch({
+          chatId,
+          orgId,
+          userId: targetUserId,
+          commandId: raw.commandId as string,
+          phase,
+          drivingFeatureEnabled
+        }),
+      { safeToRetry: false }
+    );
+    if (!result.allowed) {
+      return json(result, result.statusCode);
+    }
+    if (phase === "reserve" && result.role) {
+      const rec = this.recordCommandAuthor(raw.commandId, targetUserId, result.role);
+      if (rec.ok && rec.inserted) {
+        this.broadcastDriverCmd(rec.record);
+      }
+    }
+    return json(result, 200);
   }
 
   private async handlePostMentionsHttp(

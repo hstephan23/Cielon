@@ -45,6 +45,12 @@ import {
   type AclSyncPayload,
   type ChatAccessDetail,
   type ChatVisitCursor,
+  type ControlCommandAuthResult,
+  type ControlGrant,
+  type ControlGrantExpireReason,
+  type ControlGrantScope,
+  type ControlGrantStatus,
+  type ControlGrantSyncPayload,
   type HostKind,
   type MentionNotificationInput,
   type NotificationCursor,
@@ -127,7 +133,72 @@ interface ShareRow {
   acl_version: number;
   updated_at: number;
   deleted_at: number | null;
+  supports_control_grants?: number;
 }
+
+interface ControlGrantRow {
+  seq: number;
+  rev_seq: number;
+  id: string;
+  chat_id: string;
+  requester_user_id: string;
+  scope: ControlGrantScope;
+  status: ControlGrantStatus;
+  reason: string | null;
+  client_request_id: string | null;
+  created_at: number;
+  updated_at: number;
+  decided_at: number | null;
+  decided_by_user_id: string | null;
+  decision_note: string | null;
+  expires_at: number | null;
+  max_turns: number | null;
+  used_turns: number;
+  consumed_command_id: string | null;
+  revoked_at: number | null;
+  revoked_by_user_id: string | null;
+  expire_reason: ControlGrantExpireReason | null;
+}
+
+interface ControlCommandConsumptionRow {
+  chat_id: string;
+  command_id: string;
+  user_id: string;
+  grant_id: string | null;
+  grant_scope: ControlGrantScope | null;
+  reserved_at: number;
+  dispatched_at: number | null;
+}
+
+const CONTROL_GRANT_15M_MS = 15 * 60 * 1000;
+const MAX_CONTROL_GRANT_REASON = 500;
+const CONTROL_COMMAND_ID_RE = /^[A-Za-z0-9_.:-]{1,128}$/;
+
+const isControlGrantScope = (value: unknown): value is ControlGrantScope =>
+  value === "one_turn" || value === "fifteen_minutes" || value === "session";
+
+const toControlGrant = (row: ControlGrantRow): ControlGrant => ({
+  seq: row.seq,
+  revSeq: row.rev_seq,
+  id: row.id,
+  chatId: row.chat_id,
+  requesterUserId: row.requester_user_id,
+  scope: row.scope,
+  status: row.status,
+  reason: row.reason ?? null,
+  createdAt: row.created_at,
+  updatedAt: row.updated_at,
+  decidedAt: row.decided_at ?? null,
+  decidedByUserId: row.decided_by_user_id ?? null,
+  decisionNote: row.decision_note ?? null,
+  expiresAt: row.expires_at ?? null,
+  maxTurns: row.max_turns ?? null,
+  usedTurns: row.used_turns ?? 0,
+  consumedCommandId: row.consumed_command_id ?? null,
+  revokedAt: row.revoked_at ?? null,
+  revokedByUserId: row.revoked_by_user_id ?? null,
+  expireReason: row.expire_reason ?? null
+});
 
 interface ShareMemberRow {
   chat_id: string;
@@ -234,7 +305,8 @@ const toShareRecord = (
   aclVersion: row.acl_version,
   updatedAt: row.updated_at,
   role,
-  members: [...members]
+  members: [...members],
+  supportsControlGrants: (row.supports_control_grants ?? 0) !== 0
 });
 
 const toNotification = (row: NotificationRow): OrgNotification => {
@@ -353,7 +425,60 @@ export class OrgRoom extends DurableObject<Env> {
         frozen INTEGER NOT NULL DEFAULT 0,
         acl_version INTEGER NOT NULL DEFAULT 1,
         updated_at INTEGER NOT NULL,
-        deleted_at INTEGER
+        deleted_at INTEGER,
+        supports_control_grants INTEGER NOT NULL DEFAULT 0
+      )`
+    );
+    try {
+      ctx.storage.sql.exec(
+        "ALTER TABLE shares ADD COLUMN supports_control_grants INTEGER NOT NULL DEFAULT 0"
+      );
+    } catch {
+    }
+    ctx.storage.sql.exec(
+      `CREATE TABLE IF NOT EXISTS control_grants (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        rev_seq INTEGER NOT NULL,
+        id TEXT NOT NULL UNIQUE,
+        chat_id TEXT NOT NULL,
+        requester_user_id TEXT NOT NULL,
+        scope TEXT NOT NULL,
+        status TEXT NOT NULL,
+        reason TEXT,
+        client_request_id TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        decided_at INTEGER,
+        decided_by_user_id TEXT,
+        decision_note TEXT,
+        expires_at INTEGER,
+        max_turns INTEGER,
+        used_turns INTEGER NOT NULL DEFAULT 0,
+        consumed_command_id TEXT,
+        revoked_at INTEGER,
+        revoked_by_user_id TEXT,
+        expire_reason TEXT
+      )`
+    );
+    ctx.storage.sql.exec(
+      "CREATE INDEX IF NOT EXISTS idx_control_grants_chat_rev ON control_grants (chat_id, rev_seq)"
+    );
+    ctx.storage.sql.exec(
+      "CREATE INDEX IF NOT EXISTS idx_control_grants_chat_requester ON control_grants (chat_id, requester_user_id, status)"
+    );
+    ctx.storage.sql.exec(
+      "CREATE UNIQUE INDEX IF NOT EXISTS idx_control_grants_client_req ON control_grants (chat_id, requester_user_id, client_request_id) WHERE client_request_id IS NOT NULL"
+    );
+    ctx.storage.sql.exec(
+      `CREATE TABLE IF NOT EXISTS control_command_consumptions (
+        chat_id TEXT NOT NULL,
+        command_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        grant_id TEXT,
+        grant_scope TEXT,
+        reserved_at INTEGER NOT NULL,
+        dispatched_at INTEGER,
+        PRIMARY KEY (chat_id, command_id)
       )`
     );
     ctx.storage.sql.exec(
@@ -589,7 +714,10 @@ export class OrgRoom extends DurableObject<Env> {
         }
       } catch {
       }
-      if (decisionKind === "approval" && (share.host_kind === "local" || share.owner_only_approvals !== 0)) {
+      if (
+        decisionKind === "control_request" ||
+        (decisionKind === "approval" && (share.host_kind === "local" || share.owner_only_approvals !== 0))
+      ) {
         return role === "owner";
       }
       return role === "owner" || role === "driver";
@@ -961,8 +1089,236 @@ export class OrgRoom extends DurableObject<Env> {
   private hasDirectDrivers(chatId: string): boolean {
     if (this.promoting.has(chatId)) return true;
     const share = this.readShareRow(chatId);
-    return !!share && share.deleted_at === null &&
-      (share.org_role === "driver" || this.readShareMembers(chatId).some(m => m.role === "driver"));
+    if (!share || share.deleted_at !== null) return false;
+    if (share.org_role === "driver" || this.readShareMembers(chatId).some((m) => m.role === "driver")) {
+      return true;
+    }
+    return this.hasActiveControlGrants(chatId);
+  }
+
+  private nextControlGrantRevSeq(): number {
+    const metaVal = Number(this.getMeta("control_grants_rev_seq") ?? "0");
+    const row = this.ctx.storage.sql
+      .exec("SELECT COALESCE(MAX(rev_seq), 0) AS max_rev FROM control_grants")
+      .toArray()[0] as { max_rev: number } | undefined;
+    const base = Math.max(Number.isFinite(metaVal) ? metaVal : 0, row?.max_rev ?? 0);
+    const next = base + 1;
+    this.setMeta("control_grants_rev_seq", String(next));
+    return next;
+  }
+
+  private readControlGrantRow(grantId: string): ControlGrantRow | undefined {
+    return this.ctx.storage.sql
+      .exec("SELECT * FROM control_grants WHERE id = ?", grantId)
+      .toArray()[0] as unknown as ControlGrantRow | undefined;
+  }
+
+  private readActiveControlGrantForUser(
+    chatId: string,
+    userId: string,
+    now = Date.now()
+  ): ControlGrant | null {
+    const row = this.ctx.storage.sql
+      .exec(
+        `SELECT * FROM control_grants
+         WHERE chat_id = ? AND requester_user_id = ? AND status = 'approved'
+           AND (expires_at IS NULL OR expires_at > ?)
+           AND (max_turns IS NULL OR used_turns < max_turns)
+         ORDER BY rev_seq DESC LIMIT 1`,
+        chatId,
+        userId,
+        now
+      )
+      .toArray()[0] as unknown as ControlGrantRow | undefined;
+    return row ? toControlGrant(row) : null;
+  }
+
+  private hasActiveControlGrants(chatId: string, now = Date.now()): boolean {
+    const row = this.ctx.storage.sql
+      .exec(
+        `SELECT 1 AS hit FROM control_grants
+         WHERE chat_id = ? AND status = 'approved'
+           AND (expires_at IS NULL OR expires_at > ?)
+           AND (max_turns IS NULL OR used_turns < max_turns)
+         LIMIT 1`,
+        chatId,
+        now
+      )
+      .toArray()[0];
+    return Boolean(row);
+  }
+
+  private expireElapsedControlGrantsInTx(
+    chatId: string | undefined,
+    now: number
+  ): ControlGrant[] {
+    const rows = (
+      chatId
+        ? this.ctx.storage.sql
+            .exec(
+              `SELECT * FROM control_grants
+               WHERE chat_id = ? AND status = 'approved'
+                 AND expires_at IS NOT NULL AND expires_at <= ?
+               ORDER BY seq ASC`,
+              chatId,
+              now
+            )
+            .toArray()
+        : this.ctx.storage.sql
+            .exec(
+              `SELECT * FROM control_grants
+               WHERE status = 'approved'
+                 AND expires_at IS NOT NULL AND expires_at <= ?
+               ORDER BY seq ASC`,
+              now
+            )
+            .toArray()
+    ) as unknown as ControlGrantRow[];
+    const updated: ControlGrant[] = [];
+    for (const row of rows) {
+      const nextRev = this.nextControlGrantRevSeq();
+      this.ctx.storage.sql.exec(
+        `UPDATE control_grants
+         SET status = 'expired', expire_reason = 'time_elapsed', updated_at = ?, rev_seq = ?
+         WHERE id = ?`,
+        now,
+        nextRev,
+        row.id
+      );
+      const fresh = this.readControlGrantRow(row.id);
+      if (fresh) updated.push(toControlGrant(fresh));
+    }
+    return updated;
+  }
+
+  private terminateControlGrantsInTx(opts: {
+    readonly chatId?: string;
+    readonly userId?: string;
+    readonly excludeUserIds?: readonly string[];
+    readonly status: "revoked" | "expired";
+    readonly reason: ControlGrantExpireReason;
+    readonly actorUserId?: string | null;
+    readonly now: number;
+  }): { updated: ControlGrant[]; clearedUsers: Set<string> } {
+    const clauses: string[] = ["status IN ('pending', 'approved')"];
+    const params: unknown[] = [];
+    if (opts.chatId) {
+      clauses.push("chat_id = ?");
+      params.push(opts.chatId);
+    }
+    if (opts.userId) {
+      clauses.push("requester_user_id = ?");
+      params.push(opts.userId);
+    }
+    const rows = this.ctx.storage.sql
+      .exec(`SELECT * FROM control_grants WHERE ${clauses.join(" AND ")} ORDER BY seq ASC`, ...params)
+      .toArray() as unknown as ControlGrantRow[];
+    const excluded = new Set(opts.excludeUserIds ?? []);
+    const updated: ControlGrant[] = [];
+    const clearedUsers = new Set<string>();
+    for (const row of rows) {
+      if (excluded.has(row.requester_user_id)) continue;
+      const nextRev = this.nextControlGrantRevSeq();
+      const revokedAt = opts.status === "revoked" ? opts.now : row.revoked_at;
+      const revokedBy = opts.status === "revoked" ? (opts.actorUserId ?? null) : row.revoked_by_user_id;
+      this.ctx.storage.sql.exec(
+        `UPDATE control_grants
+         SET status = ?, expire_reason = ?, updated_at = ?, rev_seq = ?, revoked_at = ?, revoked_by_user_id = ?
+         WHERE id = ?`,
+        opts.status,
+        opts.reason,
+        opts.now,
+        nextRev,
+        revokedAt,
+        revokedBy,
+        row.id
+      );
+      if (row.status === "pending") {
+        this.ctx.storage.sql.exec(
+          `INSERT INTO org_pending_decisions (chat_id, decision_id, decision_kind, resolved_at, updated_at)
+           VALUES (?, ?, 'control_request', ?, ?)
+           ON CONFLICT (chat_id, decision_id) DO UPDATE SET
+             resolved_at = COALESCE(resolved_at, excluded.resolved_at),
+             updated_at = excluded.updated_at`,
+          row.chat_id,
+          row.id,
+          opts.now,
+          opts.now
+        );
+        const notes = this.ctx.storage.sql
+          .exec(
+            `SELECT id, recipient_user_id, payload_json FROM org_notifications
+             WHERE chat_id = ? AND kind = 'pending_decision'`,
+            row.chat_id
+          )
+          .toArray() as Array<{ id: string; recipient_user_id: string; payload_json: string }>;
+        for (const n of notes) {
+          try {
+            const p = JSON.parse(n.payload_json) as Record<string, unknown>;
+            if (p.decisionId === row.id) {
+              this.ctx.storage.sql.exec("DELETE FROM org_notifications WHERE id = ?", n.id);
+              clearedUsers.add(n.recipient_user_id);
+            }
+          } catch {
+          }
+        }
+      }
+      const fresh = this.readControlGrantRow(row.id);
+      if (fresh) updated.push(toControlGrant(fresh));
+    }
+    return { updated, clearedUsers };
+  }
+
+  private async pushControlGrantSync(
+    chatId: string,
+    orgId: string,
+    ownerUserId: string,
+    grants: readonly ControlGrant[]
+  ): Promise<void> {
+    if (!this.env.CHAT_ROOMS || grants.length === 0) return;
+    const now = Date.now();
+    const activeByUser: Record<string, ControlGrant | null> = {};
+    for (const g of grants) {
+      activeByUser[g.requesterUserId] = this.readActiveControlGrantForUser(chatId, g.requesterUserId, now);
+    }
+    const targets = [...new Set([chatId, ...this.listChildIdsForRoot(chatId)])];
+    await Promise.allSettled(
+      targets.map(async (targetChatId) => {
+        const stub = this.env.CHAT_ROOMS.get(this.env.CHAT_ROOMS.idFromName(`chat2/${targetChatId}`));
+        const payload: ControlGrantSyncPayload = {
+          chatId: targetChatId,
+          orgId,
+          ownerUserId,
+          grants,
+          activeByUser
+        };
+        const res = await stub.fetch("https://chat/control-grant-sync", {
+          method: "POST",
+          headers: {
+            [AUTH_USER_HEADER]: ownerUserId,
+            ...(orgId ? { [AUTH_ORG_HEADER]: orgId } : {}),
+            "content-type": "application/json"
+          },
+          body: JSON.stringify(payload)
+        });
+        await res.arrayBuffer().catch(() => {});
+      })
+    );
+  }
+
+  private resolveRootShareForChat(chatId: string): ShareRow | undefined {
+    const gated = chatId.split("--sub--", 1)[0] || chatId;
+    const direct = this.readShareRow(chatId) ?? (gated !== chatId ? this.readShareRow(gated) : undefined);
+    if (direct) {
+      return direct.deleted_at === null ? direct : undefined;
+    }
+    const childCheck = this.resolveRootFromChildren(chatId);
+    const resolved =
+      childCheck.root ??
+      (!childCheck.cycle && gated !== chatId ? this.resolveRootFromChildren(gated).root : null);
+    if (!resolved) return undefined;
+    const share = this.readShareRow(resolved);
+    return share && share.deleted_at === null ? share : undefined;
   }
 
   private async prepareDriver(
@@ -1369,7 +1725,8 @@ export class OrgRoom extends DurableObject<Env> {
       deleted: share.deleted_at !== null,
       members: members.map((m) => ({ userId: m.userId, role: m.role })),
       ...(revokedUserId ? { revokedUserId } : {}),
-      revokedUserIds: this.listRevokedUserIds()
+      revokedUserIds: this.listRevokedUserIds(),
+      supportsControlGrants: (share.supports_control_grants ?? 0) !== 0
     };
   }
 
@@ -1411,11 +1768,35 @@ export class OrgRoom extends DurableObject<Env> {
     if (role === null) {
       return { shareExists: true, revoked: false, access: null };
     }
+    const now = Date.now();
+    const expiredGrants = this.ctx.storage.transactionSync(() =>
+      this.expireElapsedControlGrantsInTx(share.chat_id, now)
+    );
+    if (expiredGrants.length > 0) {
+      await this.pushControlGrantSync(share.chat_id, orgId, share.owner_user_id, expiredGrants);
+      if (!this.hasDirectDrivers(share.chat_id)) this.isolated.delete(share.chat_id);
+    }
+    const supportsControlGrants = (share.supports_control_grants ?? 0) !== 0;
+    const policies = this.readPolicies();
+    const policyPermitsGrant =
+      (share.host_kind !== "local" || policies.allowLocalHostDrivers) &&
+      (policies.allowWholeOrgShare || members.some((m) => m.userId === userId));
+    let activeControlGrant: ControlGrant | null =
+      role === "viewer" && !share.frozen && supportsControlGrants && policyPermitsGrant
+        ? this.readActiveControlGrantForUser(share.chat_id, userId, now)
+        : null;
     // Existing cloud grants must pass the same isolation check on first use.
-    if (role === "driver" && !share.frozen && share.host_kind !== "local" &&
-        this.isolated.get(share.chat_id) !== share.host_device_id) {
+    if (
+      (role === "driver" || activeControlGrant !== null) &&
+      !share.frozen &&
+      share.host_kind !== "local" &&
+      this.isolated.get(share.chat_id) !== share.host_device_id
+    ) {
       const denied = await this.prepareDriver(share, orgId, share.host_kind, share.host_device_id, false);
-      if (denied) return { shareExists: true, revoked: false, access: null };
+      if (denied) {
+        if (role === "driver") return { shareExists: true, revoked: false, access: null };
+        activeControlGrant = null;
+      }
     }
     return {
       shareExists: true,
@@ -1435,7 +1816,9 @@ export class OrgRoom extends DurableObject<Env> {
         localWriteOptIn: share.local_write_opt_in !== 0,
         ownerOnlyApprovals: share.owner_only_approvals !== 0,
         aclVersion: share.acl_version,
-        members
+        members,
+        supportsControlGrants,
+        activeControlGrant
       }
     };
   }
@@ -1452,12 +1835,21 @@ export class OrgRoom extends DurableObject<Env> {
     if (detail.revoked || !detail.access) return null;
     const access = detail.access;
     if (access.frozen) return null;
-    if (access.role !== "owner" && access.role !== "driver") return null;
+    const grant = access.activeControlGrant ?? null;
+    const grantedCloudDriver =
+      access.role === "viewer" &&
+      access.supportsControlGrants === true &&
+      grant !== null &&
+      grant.status === "approved" &&
+      grant.scope !== "one_turn" &&
+      (grant.expiresAt === null || grant.expiresAt > Date.now()) &&
+      access.hostKind !== "local";
+    if (access.role !== "owner" && access.role !== "driver" && !grantedCloudDriver) return null;
     if (access.role !== "owner" && !orgFeatures(this.env, { userId, orgId: access.orgId }).driving) return null;
     if (access.hostDeviceId !== deviceId) return null;
 
     const policies = this.readPolicies();
-    if (access.hostKind === "local" && access.role === "driver") {
+    if (access.hostKind === "local" && access.role !== "owner") {
       return null;
     }
     if (!policies.allowWholeOrgShare && access.role !== "owner") {
@@ -1473,11 +1865,1056 @@ export class OrgRoom extends DurableObject<Env> {
       chatId,
       rootChatId: access.rootChatId,
       spaceId: access.spaceId,
-      role: access.role,
+      role: isOwner ? "owner" : "driver",
       hostKind: access.hostKind,
       allowFileWrite: isOwner || isOrgCloud ? true : access.localWriteOptIn,
       allowTerminal: isOwner || isOrgCloud ? true : access.localTerminalOptIn,
       ownerOnlyApprovals: access.ownerOnlyApprovals
+    };
+  }
+
+  async listControlGrants(
+    chatId: string,
+    userId: string,
+    afterSeq = 0
+  ): Promise<{
+    readonly ok: boolean;
+    readonly status: number;
+    readonly error?: string;
+    readonly grants: readonly ControlGrant[];
+    readonly headSeq: number;
+    readonly activeGrant: ControlGrant | null;
+    readonly supportsControlGrants: boolean;
+  }> {
+    if (this.checkPurged()) {
+      return { ok: false, status: 410, error: "org_deleted", grants: [], headSeq: 0, activeGrant: null, supportsControlGrants: false };
+    }
+    const detail = await this.resolveChatAccessDetail(chatId, userId);
+    if (detail.revoked) {
+      return { ok: false, status: 403, error: "membership_revoked", grants: [], headSeq: 0, activeGrant: null, supportsControlGrants: false };
+    }
+    if (!detail.access) {
+      return { ok: false, status: 403, error: "forbidden", grants: [], headSeq: 0, activeGrant: null, supportsControlGrants: false };
+    }
+    const rootChatId = detail.access.chatId;
+    const now = Date.now();
+    const expired = this.ctx.storage.transactionSync(() =>
+      this.expireElapsedControlGrantsInTx(rootChatId, now)
+    );
+    if (expired.length > 0) {
+      await this.pushControlGrantSync(rootChatId, detail.access.orgId, detail.access.ownerUserId, expired);
+      if (!this.hasDirectDrivers(rootChatId)) this.isolated.delete(rootChatId);
+    }
+    const cursor = Number.isInteger(afterSeq) && afterSeq > 0 ? afterSeq : 0;
+    const rows = this.ctx.storage.sql
+      .exec(
+        "SELECT * FROM control_grants WHERE chat_id = ? AND rev_seq > ? ORDER BY seq ASC",
+        rootChatId,
+        cursor
+      )
+      .toArray() as unknown as ControlGrantRow[];
+    const headRow = this.ctx.storage.sql
+      .exec("SELECT COALESCE(MAX(rev_seq), 0) AS head FROM control_grants WHERE chat_id = ?", rootChatId)
+      .toArray()[0] as { head: number } | undefined;
+    const activeGrant =
+      detail.access.role === "viewer" && !detail.access.frozen && detail.access.supportsControlGrants
+        ? this.readActiveControlGrantForUser(rootChatId, userId, now)
+        : null;
+    return {
+      ok: true,
+      status: 200,
+      grants: rows.map(toControlGrant),
+      headSeq: headRow?.head ?? 0,
+      activeGrant,
+      supportsControlGrants: Boolean(detail.access.supportsControlGrants)
+    };
+  }
+
+  async createControlGrantRequest(input: {
+    readonly chatId: string;
+    readonly orgId: string;
+    readonly requesterUserId: string;
+    readonly scope: unknown;
+    readonly reason?: unknown;
+    readonly clientRequestId?: unknown;
+    readonly drivingFeatureEnabled?: boolean;
+  }): Promise<{
+    readonly ok: boolean;
+    readonly status: number;
+    readonly error?: string;
+    readonly message?: string;
+    readonly grant?: ControlGrant;
+    readonly idempotent?: boolean;
+  }> {
+    if (this.checkPurged()) return { ok: false, status: 410, error: "org_deleted" };
+    if (!isControlGrantScope(input.scope)) {
+      return { ok: false, status: 400, error: "invalid", message: "Scope must be one_turn, fifteen_minutes, or session." };
+    }
+    const reasonParsed = parseOptionalNullableString(input.reason, MAX_CONTROL_GRANT_REASON);
+    if (!reasonParsed.ok) {
+      return { ok: false, status: 400, error: "invalid", message: "Reason is too long." };
+    }
+    const normalizedReason =
+      typeof reasonParsed.value === "string" && reasonParsed.value.trim().length > 0
+        ? reasonParsed.value.trim()
+        : null;
+    let clientRequestId: string | null = null;
+    if (input.clientRequestId !== undefined && input.clientRequestId !== null && input.clientRequestId !== "") {
+      if (typeof input.clientRequestId !== "string" || !CONTROL_COMMAND_ID_RE.test(input.clientRequestId)) {
+        return { ok: false, status: 400, error: "invalid", message: "Invalid clientRequestId." };
+      }
+      clientRequestId = input.clientRequestId;
+    }
+
+    const detail = await this.resolveChatAccessDetail(input.chatId, input.requesterUserId);
+    if (detail.revoked) return { ok: false, status: 403, error: "membership_revoked" };
+    if (!detail.access) return { ok: false, status: 403, error: "forbidden", message: "You do not have access to this shared thread." };
+    const access = detail.access;
+    const orgId = access.orgId || input.orgId;
+    if (access.frozen) {
+      return { ok: false, status: 403, error: "session_frozen", message: "Session is frozen (read-only)." };
+    }
+    if (access.role === "owner" || access.role === "driver") {
+      return { ok: false, status: 409, error: "already_has_control", message: "You already have control of this shared thread." };
+    }
+    if (!access.supportsControlGrants) {
+      return {
+        ok: false,
+        status: 409,
+        error: "incompatible_host",
+        message: "The host for this shared thread does not support temporary control grants."
+      };
+    }
+    const drivingEnabled =
+      input.drivingFeatureEnabled !== false &&
+      orgFeatures(this.env, { userId: input.requesterUserId, orgId }).driving;
+    if (!drivingEnabled) {
+      return { ok: false, status: 403, error: "feature_disabled", message: "Driving is disabled by feature flag." };
+    }
+    const policies = this.readPolicies();
+    if (access.hostKind === "local" && !policies.allowLocalHostDrivers) {
+      return {
+        ok: false,
+        status: 403,
+        error: "policy_denied",
+        message: "Organization policy does not allow Driver access on local sessions."
+      };
+    }
+    if (!policies.allowWholeOrgShare && !access.members.some((m) => m.userId === input.requesterUserId)) {
+      return { ok: false, status: 403, error: "policy_denied", message: "Direct share membership is required." };
+    }
+
+    const now = Date.now();
+    const tx = this.ctx.storage.transactionSync(() => {
+      const expired = this.expireElapsedControlGrantsInTx(access.chatId, now);
+      if (clientRequestId) {
+        const existing = this.ctx.storage.sql
+          .exec(
+            "SELECT * FROM control_grants WHERE chat_id = ? AND requester_user_id = ? AND client_request_id = ?",
+            access.chatId,
+            input.requesterUserId,
+            clientRequestId
+          )
+          .toArray()[0] as unknown as ControlGrantRow | undefined;
+        if (existing) {
+          if (existing.scope === input.scope && (existing.reason ?? null) === normalizedReason) {
+            return {
+              kind: "idempotent" as const,
+              grant: toControlGrant(existing),
+              expired
+            };
+          }
+          return { kind: "request_conflict" as const, grant: toControlGrant(existing), expired };
+        }
+      }
+      const pending = this.ctx.storage.sql
+        .exec(
+          `SELECT * FROM control_grants
+           WHERE chat_id = ? AND requester_user_id = ? AND status = 'pending'
+           ORDER BY seq DESC LIMIT 1`,
+          access.chatId,
+          input.requesterUserId
+        )
+        .toArray()[0] as unknown as ControlGrantRow | undefined;
+      if (pending) {
+        return { kind: "pending_exists" as const, grant: toControlGrant(pending), expired };
+      }
+      const id = `cgrant_${crypto.randomUUID().replaceAll("-", "")}`;
+      const revSeq = this.nextControlGrantRevSeq();
+      this.ctx.storage.sql.exec(
+        `INSERT INTO control_grants (
+           rev_seq, id, chat_id, requester_user_id, scope, status, reason, client_request_id,
+           created_at, updated_at, used_turns
+         ) VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, 0)`,
+        revSeq,
+        id,
+        access.chatId,
+        input.requesterUserId,
+        input.scope,
+        normalizedReason,
+        clientRequestId,
+        now,
+        now
+      );
+      const inserted = this.readControlGrantRow(id)!;
+      return { kind: "created" as const, grant: toControlGrant(inserted), expired };
+    });
+
+    if (tx.kind === "request_conflict") {
+      if (tx.expired.length > 0) {
+        await this.pushControlGrantSync(access.chatId, orgId, access.ownerUserId, tx.expired);
+      }
+      return {
+        ok: false,
+        status: 409,
+        error: "control_grant_request_conflict",
+        message: "This request ID was already used with a different scope or reason.",
+        grant: tx.grant
+      };
+    }
+    if (tx.kind === "pending_exists") {
+      if (tx.expired.length > 0) {
+        await this.pushControlGrantSync(access.chatId, orgId, access.ownerUserId, tx.expired);
+      }
+      return {
+        ok: false,
+        status: 409,
+        error: "pending_request_exists",
+        message: "You already have a pending control request on this thread.",
+        grant: tx.grant
+      };
+    }
+    if (tx.kind === "idempotent") {
+      if (tx.expired.length > 0) {
+        await this.pushControlGrantSync(access.chatId, orgId, access.ownerUserId, tx.expired);
+      }
+      return { ok: true, status: 200, grant: tx.grant, idempotent: true };
+    }
+
+    const scopeLabel =
+      tx.grant.scope === "one_turn"
+        ? "1 turn"
+        : tx.grant.scope === "fifteen_minutes"
+          ? "15 minutes"
+          : "this session";
+    await this.recordPendingDecisionNotifications(
+      {
+        chatId: access.chatId,
+        decisionId: tx.grant.id,
+        decisionKind: "control_request",
+        actorUserId: input.requesterUserId,
+        promptPreview: tx.grant.reason
+          ? `Requested control (${scopeLabel}): ${tx.grant.reason}`
+          : `Requested control (${scopeLabel})`
+      },
+      true
+    );
+    await this.pushControlGrantSync(access.chatId, orgId, access.ownerUserId, [...tx.expired, tx.grant]);
+    return { ok: true, status: 201, grant: tx.grant, idempotent: false };
+  }
+
+  async updateControlGrant(input: {
+    readonly chatId: string;
+    readonly orgId: string;
+    readonly grantId: string;
+    readonly actorUserId: string;
+    readonly action: unknown;
+    readonly expectedRevSeq?: unknown;
+    readonly decisionNote?: unknown;
+    readonly confirmLocalDriver?: unknown;
+    readonly drivingFeatureEnabled?: boolean;
+  }): Promise<{
+    readonly ok: boolean;
+    readonly status: number;
+    readonly error?: string;
+    readonly message?: string;
+    readonly grant?: ControlGrant;
+    readonly changed?: boolean;
+    readonly idempotent?: boolean;
+  }> {
+    if (this.checkPurged()) return { ok: false, status: 410, error: "org_deleted" };
+    if (input.action !== "approve" && input.action !== "decline" && input.action !== "revoke") {
+      return { ok: false, status: 400, error: "invalid", message: "Action must be approve, decline, or revoke." };
+    }
+    let expectedRevSeq: number | undefined;
+    if (input.expectedRevSeq !== undefined && input.expectedRevSeq !== null) {
+      if (typeof input.expectedRevSeq !== "number" || !Number.isInteger(input.expectedRevSeq) || input.expectedRevSeq < 0) {
+        return { ok: false, status: 400, error: "invalid", message: "Invalid expectedRevSeq." };
+      }
+      expectedRevSeq = input.expectedRevSeq;
+    }
+    const noteParsed = parseOptionalNullableString(input.decisionNote, MAX_CONTROL_GRANT_REASON);
+    if (!noteParsed.ok) {
+      return { ok: false, status: 400, error: "invalid", message: "Decision note is too long." };
+    }
+    const decisionNote =
+      typeof noteParsed.value === "string" && noteParsed.value.trim().length > 0
+        ? noteParsed.value.trim()
+        : null;
+
+    const share = this.resolveRootShareForChat(input.chatId);
+    if (!share) return { ok: false, status: 404, error: "not_found", message: "Shared thread not found." };
+    const orgId = this.getMeta(ORG_ID_META_KEY) ?? input.orgId;
+    if (this.isRevoked(input.actorUserId)) {
+      return { ok: false, status: 403, error: "membership_revoked" };
+    }
+    const initialGrant = this.readControlGrantRow(input.grantId);
+    if (!initialGrant || initialGrant.chat_id !== share.chat_id) {
+      return { ok: false, status: 404, error: "not_found", message: "Control grant not found." };
+    }
+    const isOwner = share.owner_user_id === input.actorUserId;
+    const isRequester = initialGrant.requester_user_id === input.actorUserId;
+    if (input.action === "approve" || input.action === "decline") {
+      if (!isOwner) {
+        return { ok: false, status: 403, error: "forbidden", message: "Only the session owner can approve or decline control requests." };
+      }
+    } else if (!isOwner && !isRequester) {
+      return { ok: false, status: 403, error: "forbidden", message: "Only the session owner or requester can revoke this control grant." };
+    }
+
+    if (input.action === "approve") {
+      if (share.frozen !== 0) {
+        return { ok: false, status: 403, error: "session_frozen", message: "Session is frozen (read-only)." };
+      }
+      if ((share.supports_control_grants ?? 0) === 0) {
+        return {
+          ok: false,
+          status: 409,
+          error: "incompatible_host",
+          message: "The host for this shared thread does not support temporary control grants."
+        };
+      }
+      const drivingEnabled =
+        input.drivingFeatureEnabled !== false &&
+        orgFeatures(this.env, { userId: input.actorUserId, orgId }).driving &&
+        orgFeatures(this.env, { userId: initialGrant.requester_user_id, orgId }).driving;
+      if (!drivingEnabled) {
+        return { ok: false, status: 403, error: "feature_disabled", message: "Driving is disabled by feature flag." };
+      }
+      if (initialGrant.status === "pending") {
+        const requesterAccess = await this.resolveChatAccessDetail(share.chat_id, initialGrant.requester_user_id);
+        if (requesterAccess.revoked || !requesterAccess.access) {
+          return { ok: false, status: 403, error: "forbidden", message: "Requester no longer has access to this shared thread." };
+        }
+        if (requesterAccess.access.role === "owner" || requesterAccess.access.role === "driver") {
+          return { ok: false, status: 409, error: "already_has_control", message: "Requester already has control." };
+        }
+        const policies = this.readPolicies();
+        if (!policies.allowWholeOrgShare && !requesterAccess.access.members.some((m) => m.userId === initialGrant.requester_user_id)) {
+          return { ok: false, status: 403, error: "policy_denied", message: "Direct share membership is required." };
+        }
+        const denied = await this.prepareDriver(
+          share,
+          orgId,
+          share.host_kind,
+          share.host_device_id,
+          input.confirmLocalDriver === true
+        );
+        if (denied) {
+          let errBody: Record<string, unknown> = {};
+          try {
+            errBody = (await denied.json()) as Record<string, unknown>;
+          } catch {
+          }
+          return {
+            ok: false,
+            status: denied.status,
+            error: typeof errBody.error === "string" ? errBody.error : "forbidden",
+            message: typeof errBody.message === "string" ? errBody.message : undefined
+          };
+        }
+      }
+    }
+
+    const now = Date.now();
+    const tx = this.ctx.storage.transactionSync(() => {
+      const expired = this.expireElapsedControlGrantsInTx(share.chat_id, now);
+      const currentShare = this.readShareRow(share.chat_id);
+      if (!currentShare || currentShare.deleted_at !== null) {
+        return { kind: "error" as const, status: 404, error: "not_found", expired };
+      }
+      const current = this.readControlGrantRow(input.grantId);
+      if (!current || current.chat_id !== currentShare.chat_id) {
+        return { kind: "error" as const, status: 404, error: "not_found", expired };
+      }
+      if (expectedRevSeq !== undefined && current.rev_seq !== expectedRevSeq) {
+        return {
+          kind: "error" as const,
+          status: 409,
+          error: "stale_control_grant",
+          message: "This control request was already updated.",
+          grant: toControlGrant(current),
+          expired
+        };
+      }
+      if (input.action === "approve") {
+        if (current.status === "approved") {
+          return { kind: "done" as const, grant: toControlGrant(current), changed: false, idempotent: true, synced: expired };
+        }
+        if (current.status !== "pending") {
+          return {
+            kind: "error" as const,
+            status: 409,
+            error: "invalid_transition",
+            message: `Cannot approve a control grant in ${current.status} state.`,
+            grant: toControlGrant(current),
+            expired
+          };
+        }
+        if (
+          currentShare.acl_version !== share.acl_version ||
+          currentShare.frozen !== 0 ||
+          (currentShare.supports_control_grants ?? 0) === 0 ||
+          this.isRevoked(current.requester_user_id)
+        ) {
+          return {
+            kind: "error" as const,
+            status: 409,
+            error: (currentShare.supports_control_grants ?? 0) === 0 ? "incompatible_host" : "conflict",
+            message: "Thread state changed before approval completed.",
+            expired
+          };
+        }
+        const policies = this.readPolicies();
+        if (currentShare.host_kind === "local" && !policies.allowLocalHostDrivers) {
+          return { kind: "error" as const, status: 403, error: "policy_denied", expired };
+        }
+        const synced: ControlGrant[] = [...expired];
+        // Supersede any previously active approved grant for this requester on this thread.
+        const priorActive = this.ctx.storage.sql
+          .exec(
+            `SELECT * FROM control_grants
+             WHERE chat_id = ? AND requester_user_id = ? AND status = 'approved' AND id != ?`,
+            currentShare.chat_id,
+            current.requester_user_id,
+            current.id
+          )
+          .toArray() as unknown as ControlGrantRow[];
+        for (const prior of priorActive) {
+          const supRev = this.nextControlGrantRevSeq();
+          this.ctx.storage.sql.exec(
+            `UPDATE control_grants
+             SET status = 'expired', expire_reason = 'superseded', updated_at = ?, rev_seq = ?
+             WHERE id = ?`,
+            now,
+            supRev,
+            prior.id
+          );
+          const freshPrior = this.readControlGrantRow(prior.id);
+          if (freshPrior) synced.push(toControlGrant(freshPrior));
+        }
+        const nextRev = this.nextControlGrantRevSeq();
+        const expiresAt = current.scope === "fifteen_minutes" ? now + CONTROL_GRANT_15M_MS : null;
+        const maxTurns = current.scope === "one_turn" ? 1 : null;
+        this.ctx.storage.sql.exec(
+          `UPDATE control_grants
+           SET status = 'approved', decided_at = ?, decided_by_user_id = ?, decision_note = ?,
+               expires_at = ?, max_turns = ?, used_turns = 0, consumed_command_id = NULL,
+               updated_at = ?, rev_seq = ?
+           WHERE id = ?`,
+          now,
+          input.actorUserId,
+          decisionNote,
+          expiresAt,
+          maxTurns,
+          now,
+          nextRev,
+          current.id
+        );
+        const saved = toControlGrant(this.readControlGrantRow(current.id)!);
+        synced.push(saved);
+        return { kind: "done" as const, grant: saved, changed: true, idempotent: false, synced };
+      }
+      if (input.action === "decline") {
+        if (current.status === "declined") {
+          return { kind: "done" as const, grant: toControlGrant(current), changed: false, idempotent: true, synced: expired };
+        }
+        if (current.status !== "pending") {
+          return {
+            kind: "error" as const,
+            status: 409,
+            error: "invalid_transition",
+            message: `Cannot decline a control grant in ${current.status} state.`,
+            grant: toControlGrant(current),
+            expired
+          };
+        }
+        const nextRev = this.nextControlGrantRevSeq();
+        this.ctx.storage.sql.exec(
+          `UPDATE control_grants
+           SET status = 'declined', decided_at = ?, decided_by_user_id = ?, decision_note = ?,
+               updated_at = ?, rev_seq = ?
+           WHERE id = ?`,
+          now,
+          input.actorUserId,
+          decisionNote,
+          now,
+          nextRev,
+          current.id
+        );
+        const saved = toControlGrant(this.readControlGrantRow(current.id)!);
+        return { kind: "done" as const, grant: saved, changed: true, idempotent: false, synced: [...expired, saved] };
+      }
+      // action === "revoke"
+      if (current.status === "revoked") {
+        return { kind: "done" as const, grant: toControlGrant(current), changed: false, idempotent: true, synced: expired };
+      }
+      if (current.status !== "pending" && current.status !== "approved") {
+        return {
+          kind: "error" as const,
+          status: 409,
+          error: "invalid_transition",
+          message: `Cannot revoke a control grant in ${current.status} state.`,
+          grant: toControlGrant(current),
+          expired
+        };
+      }
+      const nextRev = this.nextControlGrantRevSeq();
+      this.ctx.storage.sql.exec(
+        `UPDATE control_grants
+         SET status = 'revoked', revoked_at = ?, revoked_by_user_id = ?, decision_note = COALESCE(?, decision_note),
+             updated_at = ?, rev_seq = ?
+         WHERE id = ?`,
+        now,
+        input.actorUserId,
+        decisionNote,
+        now,
+        nextRev,
+        current.id
+      );
+      const saved = toControlGrant(this.readControlGrantRow(current.id)!);
+      return { kind: "done" as const, grant: saved, changed: true, idempotent: false, synced: [...expired, saved] };
+    });
+
+    if (tx.kind === "error") {
+      if (tx.expired.length > 0) {
+        await this.pushControlGrantSync(share.chat_id, orgId, share.owner_user_id, tx.expired);
+      }
+      return {
+        ok: false,
+        status: tx.status,
+        error: tx.error,
+        message: tx.message,
+        grant: tx.grant
+      };
+    }
+
+    if (tx.changed) {
+      this.clearPendingDecisionNotifications(share.chat_id, tx.grant.id, "control_request");
+    }
+    if (!this.hasDirectDrivers(share.chat_id)) {
+      this.isolated.delete(share.chat_id);
+    }
+    if (tx.synced.length > 0) {
+      await this.pushControlGrantSync(share.chat_id, orgId, share.owner_user_id, tx.synced);
+    }
+    if (input.action === "revoke" && tx.changed && share.host_device_id) {
+      const members = this.readShareMembers(share.chat_id);
+      const baseRole = this.resolveRoleForShareRow(share, members, tx.grant.requesterUserId);
+      if (baseRole !== "owner" && baseRole !== "driver") {
+        await this.revokePeerSockets(
+          [
+            {
+              deviceId: share.host_device_id,
+              ownerUserId: share.owner_user_id,
+              body: {
+                userId: tx.grant.requesterUserId,
+                chatId: share.root_chat_id,
+                reason: "control_grant_revoked"
+              }
+            }
+          ],
+          orgId
+        );
+      }
+    }
+    return {
+      ok: true,
+      status: 200,
+      grant: tx.grant,
+      changed: tx.changed,
+      idempotent: tx.idempotent
+    };
+  }
+
+  async authorizeCommandDispatch(input: {
+    readonly chatId: string;
+    readonly orgId: string;
+    readonly userId: string;
+    readonly commandId: string;
+    readonly phase: "reserve" | "dispatch";
+    readonly drivingFeatureEnabled?: boolean;
+  }): Promise<ControlCommandAuthResult> {
+    const deny = (
+      statusCode: number,
+      reason: string,
+      message: string,
+      grant?: ControlGrant | null
+    ): ControlCommandAuthResult => ({
+      allowed: false,
+      statusCode,
+      role: null,
+      grantId: grant?.id ?? null,
+      grantScope: grant?.scope ?? null,
+      consumed: false,
+      idempotent: false,
+      ownerOnlyApprovals: true,
+      allowFileWrite: false,
+      allowTerminal: false,
+      reason,
+      message,
+      ...(grant !== undefined ? { grant } : {})
+    });
+
+    if (this.checkPurged()) return deny(410, "org_deleted", "Organization has been deleted.");
+    if (!CONTROL_COMMAND_ID_RE.test(input.commandId)) {
+      return deny(400, "invalid", "Invalid commandId.");
+    }
+    const share = this.resolveRootShareForChat(input.chatId);
+    if (!share) return deny(403, "forbidden", "Shared thread no longer exists.");
+    const orgId = this.getMeta(ORG_ID_META_KEY) ?? input.orgId;
+    if (this.isRevoked(input.userId)) {
+      return deny(403, "membership_revoked", "Organization membership was revoked.");
+    }
+    const membership = await this.resolveIsAdmin(orgId, input.userId);
+    if (membership.deletedOrg || !membership.active) {
+      return deny(403, "membership_revoked", "Organization membership is inactive.");
+    }
+    if (share.frozen !== 0) {
+      return deny(403, "session_frozen", "Session is frozen (read-only).");
+    }
+
+    const members = this.readShareMembers(share.chat_id);
+    const baseRole = this.resolveRoleForShareRow(share, members, input.userId);
+    if (baseRole === null) {
+      return deny(403, "forbidden", "No active access to this shared thread.");
+    }
+    const isOwner = baseRole === "owner";
+    const isOrgCloud = share.host_kind === "org_cloud";
+    const ownerOnlyApprovals = share.host_kind === "local" || share.owner_only_approvals !== 0;
+    const allowFileWrite = isOwner || isOrgCloud ? true : share.local_write_opt_in !== 0;
+    const allowTerminal = isOwner || isOrgCloud ? true : share.local_terminal_opt_in !== 0;
+
+    // Permanent Owner or permanent Driver path (still enforces driving flag, local policy, cloud isolation, and duplicate commandId ownership!).
+    if (baseRole === "owner" || baseRole === "driver") {
+      if (baseRole === "driver") {
+        const drivingEnabled =
+          input.drivingFeatureEnabled !== false &&
+          orgFeatures(this.env, { userId: input.userId, orgId }).driving;
+        if (!drivingEnabled) {
+          return deny(403, "feature_disabled", "Driving is disabled by feature flag.");
+        }
+        const policies = this.readPolicies();
+        if (share.host_kind === "local" && !policies.allowLocalHostDrivers) {
+          return deny(403, "policy_denied", "Local Driver access is disabled by organization policy.");
+        }
+        if (!policies.allowWholeOrgShare && !members.some((m) => m.userId === input.userId)) {
+          return deny(403, "policy_denied", "Direct share membership is required.");
+        }
+        if (share.host_kind !== "local" && this.isolated.get(share.chat_id) !== share.host_device_id) {
+          const isolatedErr = await this.prepareDriver(share, orgId, share.host_kind, share.host_device_id, false);
+          if (isolatedErr) {
+            return deny(isolatedErr.status, "isolation_failed", "Cloud session isolation could not be verified.");
+          }
+        }
+      }
+      const now = Date.now();
+      const tx = this.ctx.storage.transactionSync(() => {
+        const existing = this.ctx.storage.sql
+          .exec(
+            "SELECT * FROM control_command_consumptions WHERE chat_id = ? AND command_id = ?",
+            share.chat_id,
+            input.commandId
+          )
+          .toArray()[0] as unknown as ControlCommandConsumptionRow | undefined;
+        if (existing) {
+          if (existing.user_id !== input.userId) {
+            return { ok: false as const, conflict: true as const };
+          }
+          if (input.phase === "dispatch" && existing.dispatched_at === null) {
+            this.ctx.storage.sql.exec(
+              "UPDATE control_command_consumptions SET dispatched_at = ? WHERE chat_id = ? AND command_id = ?",
+              now,
+              share.chat_id,
+              input.commandId
+            );
+          }
+          return { ok: true as const, idempotent: true };
+        }
+        this.ctx.storage.sql.exec(
+          `INSERT INTO control_command_consumptions
+             (chat_id, command_id, user_id, grant_id, grant_scope, reserved_at, dispatched_at)
+           VALUES (?, ?, ?, NULL, NULL, ?, ?)`,
+          share.chat_id,
+          input.commandId,
+          input.userId,
+          now,
+          input.phase === "dispatch" ? now : null
+        );
+        return { ok: true as const, idempotent: false };
+      });
+      if (!tx.ok) {
+        return deny(409, "command_id_conflict", "Command ID was already claimed by another participant.");
+      }
+      return {
+        allowed: true,
+        statusCode: 200,
+        role: baseRole,
+        grantId: null,
+        grantScope: null,
+        consumed: false,
+        idempotent: tx.idempotent,
+        ownerOnlyApprovals,
+        allowFileWrite,
+        allowTerminal
+      };
+    }
+
+    // Temporary Control Grant path for Viewer: fail closed on EVERY capability, policy, isolation, clock, and single-turn invariant!
+    if ((share.supports_control_grants ?? 0) === 0) {
+      const now = Date.now();
+      const { updated } = this.ctx.storage.transactionSync(() =>
+        this.terminateControlGrantsInTx({
+          chatId: share.chat_id,
+          status: "expired",
+          reason: "host_incompatible",
+          now
+        })
+      );
+      if (updated.length > 0) {
+        await this.pushControlGrantSync(share.chat_id, orgId, share.owner_user_id, updated);
+      }
+      return deny(409, "incompatible_host", "The host does not support temporary control grants.");
+    }
+    const drivingEnabled =
+      input.drivingFeatureEnabled !== false &&
+      orgFeatures(this.env, { userId: input.userId, orgId }).driving;
+    if (!drivingEnabled) {
+      return deny(403, "feature_disabled", "Driving is disabled by feature flag.");
+    }
+    const policies = this.readPolicies();
+    if (share.host_kind === "local" && !policies.allowLocalHostDrivers) {
+      return deny(403, "policy_denied", "Local Driver access is disabled by organization policy.");
+    }
+    if (!policies.allowWholeOrgShare && !members.some((m) => m.userId === input.userId)) {
+      return deny(403, "policy_denied", "Direct share membership is required.");
+    }
+    if (share.host_kind !== "local" && this.isolated.get(share.chat_id) !== share.host_device_id) {
+      const isolatedErr = await this.prepareDriver(share, orgId, share.host_kind, share.host_device_id, false);
+      if (isolatedErr) {
+        return deny(isolatedErr.status, "isolation_failed", "Cloud session isolation could not be verified.");
+      }
+    }
+
+    const now = Date.now();
+    const tx = this.ctx.storage.transactionSync(() => {
+      const synced: ControlGrant[] = this.expireElapsedControlGrantsInTx(share.chat_id, now);
+      const liveShare = this.readShareRow(share.chat_id);
+      if (!liveShare || liveShare.deleted_at !== null || liveShare.frozen !== 0) {
+        return { kind: "deny" as const, status: 403, reason: "session_frozen", message: "Session is no longer writable.", synced };
+      }
+      if ((liveShare.supports_control_grants ?? 0) === 0) {
+        return { kind: "deny" as const, status: 409, reason: "incompatible_host", message: "Host no longer supports control grants.", synced };
+      }
+      if (liveShare.host_kind === "local" && !this.readPolicies().allowLocalHostDrivers) {
+        return { kind: "deny" as const, status: 403, reason: "policy_denied", message: "Local Driver policy disabled.", synced };
+      }
+
+      const existing = this.ctx.storage.sql
+        .exec(
+          "SELECT * FROM control_command_consumptions WHERE chat_id = ? AND command_id = ?",
+          share.chat_id,
+          input.commandId
+        )
+        .toArray()[0] as unknown as ControlCommandConsumptionRow | undefined;
+
+      if (existing) {
+        if (existing.user_id !== input.userId) {
+          return {
+            kind: "deny" as const,
+            status: 409,
+            reason: "command_id_conflict",
+            message: "Command ID was already claimed by another participant.",
+            synced
+          };
+        }
+        if (existing.dispatched_at !== null) {
+          const existingGrant = existing.grant_id ? this.readControlGrantRow(existing.grant_id) : undefined;
+          return {
+            kind: "deny" as const,
+            status: 409,
+            reason: "command_already_dispatched",
+            message: "This command was already dispatched and cannot be replayed.",
+            grant: existingGrant ? toControlGrant(existingGrant) : null,
+            synced
+          };
+        }
+        const boundGrant = existing.grant_id ? this.readControlGrantRow(existing.grant_id) : undefined;
+        if (!boundGrant || boundGrant.status !== "approved") {
+          const errCode = boundGrant?.status === "revoked" ? "grant_revoked" : "grant_expired";
+          return {
+            kind: "deny" as const,
+            status: 403,
+            reason: errCode,
+            message: "Control grant is no longer active.",
+            grant: boundGrant ? toControlGrant(boundGrant) : null,
+            synced
+          };
+        }
+        if (boundGrant.expires_at !== null && boundGrant.expires_at <= now) {
+          const expRev = this.nextControlGrantRevSeq();
+          this.ctx.storage.sql.exec(
+            "UPDATE control_grants SET status = 'expired', expire_reason = 'time_elapsed', updated_at = ?, rev_seq = ? WHERE id = ?",
+            now,
+            expRev,
+            boundGrant.id
+          );
+          const fresh = toControlGrant(this.readControlGrantRow(boundGrant.id)!);
+          synced.push(fresh);
+          return {
+            kind: "deny" as const,
+            status: 403,
+            reason: "grant_expired",
+            message: "Control grant has expired.",
+            grant: fresh,
+            synced
+          };
+        }
+        if (boundGrant.scope === "one_turn") {
+          if (
+            boundGrant.used_turns >= (boundGrant.max_turns ?? 1) ||
+            (boundGrant.consumed_command_id !== null && boundGrant.consumed_command_id !== input.commandId)
+          ) {
+            return {
+              kind: "deny" as const,
+              status: 409,
+              reason: "turn_already_used",
+              message: "Single-turn control grant has already been used.",
+              grant: toControlGrant(boundGrant),
+              synced
+            };
+          }
+        }
+        if (input.phase === "reserve") {
+          return {
+            kind: "allow" as const,
+            grant: toControlGrant(boundGrant),
+            consumed: false,
+            idempotent: true,
+            synced
+          };
+        }
+        // phase === "dispatch" for a previously reserved command:
+        this.ctx.storage.sql.exec(
+          "UPDATE control_command_consumptions SET dispatched_at = ? WHERE chat_id = ? AND command_id = ?",
+          now,
+          share.chat_id,
+          input.commandId
+        );
+        if (boundGrant.scope === "one_turn") {
+          const nextRev = this.nextControlGrantRevSeq();
+          this.ctx.storage.sql.exec(
+            `UPDATE control_grants
+             SET used_turns = used_turns + 1, consumed_command_id = ?, status = 'expired',
+                 expire_reason = 'turn_consumed', updated_at = ?, rev_seq = ?
+             WHERE id = ?`,
+            input.commandId,
+            now,
+            nextRev,
+            boundGrant.id
+          );
+          const consumedGrant = toControlGrant(this.readControlGrantRow(boundGrant.id)!);
+          synced.push(consumedGrant);
+          return {
+            kind: "allow" as const,
+            grant: consumedGrant,
+            consumed: true,
+            idempotent: false,
+            synced
+          };
+        }
+        return {
+          kind: "allow" as const,
+          grant: toControlGrant(boundGrant),
+          consumed: false,
+          idempotent: false,
+          synced
+        };
+      }
+
+      // Brand-new commandId not yet seen in control_command_consumptions:
+      const candidate = this.ctx.storage.sql
+        .exec(
+          `SELECT * FROM control_grants
+           WHERE chat_id = ? AND requester_user_id = ? AND status = 'approved'
+           ORDER BY rev_seq DESC LIMIT 1`,
+          share.chat_id,
+          input.userId
+        )
+        .toArray()[0] as unknown as ControlGrantRow | undefined;
+      if (!candidate) {
+        const latest = this.ctx.storage.sql
+          .exec(
+            `SELECT * FROM control_grants
+             WHERE chat_id = ? AND requester_user_id = ?
+             ORDER BY rev_seq DESC LIMIT 1`,
+            share.chat_id,
+            input.userId
+          )
+          .toArray()[0] as unknown as ControlGrantRow | undefined;
+        const reason =
+          latest?.status === "revoked"
+            ? "grant_revoked"
+            : latest?.status === "expired"
+              ? latest.expire_reason === "turn_consumed"
+                ? "turn_already_used"
+                : "grant_expired"
+              : "no_control_grant";
+        return {
+          kind: "deny" as const,
+          status: reason === "turn_already_used" ? 409 : 403,
+          reason,
+          message:
+            reason === "turn_already_used"
+              ? "Single-turn control grant has already been used."
+              : reason === "grant_expired"
+                ? "Control grant has expired."
+                : reason === "grant_revoked"
+                  ? "Control grant was revoked."
+                  : "No active control grant for this participant.",
+          grant: latest ? toControlGrant(latest) : null,
+          synced
+        };
+      }
+      if (candidate.expires_at !== null && candidate.expires_at <= now) {
+        const expRev = this.nextControlGrantRevSeq();
+        this.ctx.storage.sql.exec(
+          "UPDATE control_grants SET status = 'expired', expire_reason = 'time_elapsed', updated_at = ?, rev_seq = ? WHERE id = ?",
+          now,
+          expRev,
+          candidate.id
+        );
+        const fresh = toControlGrant(this.readControlGrantRow(candidate.id)!);
+        synced.push(fresh);
+        return {
+          kind: "deny" as const,
+          status: 403,
+          reason: "grant_expired",
+          message: "Control grant has expired.",
+          grant: fresh,
+          synced
+        };
+      }
+      if (candidate.scope === "one_turn") {
+        if (
+          candidate.used_turns >= (candidate.max_turns ?? 1) ||
+          (candidate.consumed_command_id !== null && candidate.consumed_command_id !== input.commandId)
+        ) {
+          return {
+            kind: "deny" as const,
+            status: 409,
+            reason: "turn_already_used",
+            message: "Single-turn control grant is already claimed by another command.",
+            grant: toControlGrant(candidate),
+            synced
+          };
+        }
+      }
+
+      this.ctx.storage.sql.exec(
+        `INSERT INTO control_command_consumptions
+           (chat_id, command_id, user_id, grant_id, grant_scope, reserved_at, dispatched_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        share.chat_id,
+        input.commandId,
+        input.userId,
+        candidate.id,
+        candidate.scope,
+        now,
+        input.phase === "dispatch" ? now : null
+      );
+
+      if (candidate.scope === "one_turn") {
+        if (input.phase === "reserve") {
+          // Atomically bind this single-turn grant to this commandId so competing sends on other devices are rejected!
+          this.ctx.storage.sql.exec(
+            "UPDATE control_grants SET consumed_command_id = ?, updated_at = ? WHERE id = ?",
+            input.commandId,
+            now,
+            candidate.id
+          );
+          const reservedGrant = toControlGrant(this.readControlGrantRow(candidate.id)!);
+          return {
+            kind: "allow" as const,
+            grant: reservedGrant,
+            consumed: false,
+            idempotent: false,
+            synced
+          };
+        }
+        const nextRev = this.nextControlGrantRevSeq();
+        this.ctx.storage.sql.exec(
+          `UPDATE control_grants
+           SET used_turns = used_turns + 1, consumed_command_id = ?, status = 'expired',
+               expire_reason = 'turn_consumed', updated_at = ?, rev_seq = ?
+           WHERE id = ?`,
+          input.commandId,
+          now,
+          nextRev,
+          candidate.id
+        );
+        const consumedGrant = toControlGrant(this.readControlGrantRow(candidate.id)!);
+        synced.push(consumedGrant);
+        return {
+          kind: "allow" as const,
+          grant: consumedGrant,
+          consumed: true,
+          idempotent: false,
+          synced
+        };
+      }
+
+      return {
+        kind: "allow" as const,
+        grant: toControlGrant(candidate),
+        consumed: false,
+        idempotent: false,
+        synced
+      };
+    });
+
+    if (tx.synced.length > 0) {
+      if (!this.hasDirectDrivers(share.chat_id)) this.isolated.delete(share.chat_id);
+      await this.pushControlGrantSync(share.chat_id, orgId, share.owner_user_id, tx.synced);
+      if (share.host_device_id && tx.synced.some((g) => g.status === "expired" && g.requesterUserId === input.userId)) {
+        await this.revokePeerSockets(
+          [
+            {
+              deviceId: share.host_device_id,
+              ownerUserId: share.owner_user_id,
+              body: { userId: input.userId, chatId: share.root_chat_id, reason: "control_grant_expired" }
+            }
+          ],
+          orgId
+        );
+      }
+    }
+
+    if (tx.kind === "deny") {
+      return deny(tx.status, tx.reason, tx.message, tx.grant);
+    }
+    return {
+      allowed: true,
+      statusCode: 200,
+      role: "driver",
+      grantId: tx.grant.id,
+      grantScope: tx.grant.scope,
+      consumed: tx.consumed,
+      idempotent: tx.idempotent,
+      ownerOnlyApprovals,
+      allowFileWrite: tx.grant.scope === "one_turn" ? false : allowFileWrite,
+      allowTerminal: tx.grant.scope === "one_turn" ? false : allowTerminal,
+      grant: tx.grant
     };
   }
 
@@ -1664,8 +3101,9 @@ export class OrgRoom extends DurableObject<Env> {
     }
 
     const ownerOnly =
-      input.decisionKind === "approval" &&
-      (share.host_kind === "local" || share.owner_only_approvals !== 0);
+      input.decisionKind === "control_request" ||
+      (input.decisionKind === "approval" &&
+        (share.host_kind === "local" || share.owner_only_approvals !== 0));
 
     const recipients = new Set<string>([share.owner_user_id]);
     if (!ownerOnly) {
@@ -1852,7 +3290,7 @@ export class OrgRoom extends DurableObject<Env> {
       }
     }
 
-    const { nextEpoch, modifiedChatIds, allAffectedChatIds } = this.ctx.storage.transactionSync(() => {
+    const { nextEpoch, modifiedChatIds, allAffectedChatIds, grantSyncsByChat } = this.ctx.storage.transactionSync(() => {
       const epoch = this.getRevocationEpoch() + 1;
       this.setMeta(REVOCATION_EPOCH_META_KEY, String(epoch));
       this.ctx.storage.sql.exec(
@@ -1920,6 +3358,34 @@ export class OrgRoom extends DurableObject<Env> {
       }
 
       const allAffected = new Set<string>([...modified, ...wholeOrgChats]);
+      const grantSyncsByChat = new Map<string, { ownerUserId: string; grants: ControlGrant[] }>();
+      const pushGrantUpdate = (chatId: string, ownerUserId: string, list: readonly ControlGrant[]) => {
+        if (list.length === 0) return;
+        const entry = grantSyncsByChat.get(chatId) ?? { ownerUserId, grants: [] };
+        entry.grants.push(...list);
+        grantSyncsByChat.set(chatId, entry);
+      };
+      const revokedUserGrants = this.terminateControlGrantsInTx({
+        userId,
+        status: "revoked",
+        reason: "membership_revoked",
+        now
+      });
+      for (const g of revokedUserGrants.updated) {
+        const s = this.readShareRow(g.chatId);
+        if (s) pushGrantUpdate(g.chatId, s.owner_user_id, [g]);
+      }
+      for (const owned of ownedRows) {
+        if (owned.host_kind === "local" || owned.host_kind === "personal_cloud") {
+          const frozenGrants = this.terminateControlGrantsInTx({
+            chatId: owned.chat_id,
+            status: "expired",
+            reason: "share_frozen",
+            now
+          });
+          pushGrantUpdate(owned.chat_id, userId, frozenGrants.updated);
+        }
+      }
       for (const affectedChatId of modified) {
         const updatedRow = this.readShareRow(affectedChatId);
         if (updatedRow) this.recordMaxAclVersion(affectedChatId, updatedRow.acl_version);
@@ -1927,7 +3393,8 @@ export class OrgRoom extends DurableObject<Env> {
       return {
         nextEpoch: epoch,
         modifiedChatIds: [...modified],
-        allAffectedChatIds: [...allAffected]
+        allAffectedChatIds: [...allAffected],
+        grantSyncsByChat: [...grantSyncsByChat.entries()]
       };
     });
 
@@ -2065,6 +3532,10 @@ export class OrgRoom extends DurableObject<Env> {
           : { userId, chatId: share.root_chat_id, reason: "membership_revoked", allForUser: true }
       });
     }
+    for (const [grantChatId, entry] of grantSyncsByChat) {
+      if (!this.hasDirectDrivers(grantChatId)) this.isolated.delete(grantChatId);
+      syncTasks.push(this.pushControlGrantSync(grantChatId, orgId, entry.ownerUserId, entry.grants));
+    }
     syncTasks.push(this.revokePeerSockets(peerRevocations, orgId));
     await Promise.allSettled(syncTasks);
 
@@ -2170,6 +3641,24 @@ export class OrgRoom extends DurableObject<Env> {
         const syncs: Promise<void>[] = [];
         for (const s of localShares) {
           const members = this.readShareMembers(s.chat_id);
+          const { updated: revokedGrants, clearedUsers } = this.ctx.storage.transactionSync(() =>
+            this.terminateControlGrantsInTx({
+              chatId: s.chat_id,
+              status: "revoked",
+              reason: "policy_denied",
+              actorUserId: userId,
+              now: Date.now()
+            })
+          );
+          for (const uid of clearedUsers) {
+            this.sendNotificationsSyncToUser(uid, {
+              unreadCount: this.countUnreadNotifications(uid),
+              clearedChatId: s.chat_id
+            });
+          }
+          if (revokedGrants.length > 0) {
+            syncs.push(this.pushControlGrantSync(s.chat_id, orgId, s.owner_user_id, revokedGrants));
+          }
           if (s.org_role === "driver" || members.some(m => m.role === "driver")) {
             const before = this.snapshotSocketRoles(s, members);
             const version = this.nextAclVersionFor(s.chat_id, s);
@@ -2205,11 +3694,32 @@ export class OrgRoom extends DurableObject<Env> {
       if (patch.allowWholeOrgShare === false) {
         const orgShares = this.ctx.storage.sql
           .exec(
-            "SELECT * FROM shares WHERE deleted_at IS NULL AND org_role != 'none' AND host_device_id != ''"
+            "SELECT * FROM shares WHERE deleted_at IS NULL AND org_role != 'none'"
           )
           .toArray() as unknown as ShareRow[];
+        const orgPolicySyncs: Promise<void>[] = [];
         for (const s of orgShares) {
           const members = this.readShareMembers(s.chat_id);
+          const { updated: revokedGrants, clearedUsers } = this.ctx.storage.transactionSync(() =>
+            this.terminateControlGrantsInTx({
+              chatId: s.chat_id,
+              excludeUserIds: [s.owner_user_id, ...members.map((m) => m.userId)],
+              status: "revoked",
+              reason: "policy_denied",
+              actorUserId: userId,
+              now: Date.now()
+            })
+          );
+          for (const uid of clearedUsers) {
+            this.sendNotificationsSyncToUser(uid, {
+              unreadCount: this.countUnreadNotifications(uid),
+              clearedChatId: s.chat_id
+            });
+          }
+          if (revokedGrants.length > 0) {
+            orgPolicySyncs.push(this.pushControlGrantSync(s.chat_id, orgId, s.owner_user_id, revokedGrants));
+          }
+          if (!s.host_device_id) continue;
           revocations.push({
             deviceId: s.host_device_id,
             ownerUserId: s.owner_user_id,
@@ -2222,6 +3732,7 @@ export class OrgRoom extends DurableObject<Env> {
             }
           });
         }
+        await Promise.all(orgPolicySyncs);
       }
       await this.revokePeerSockets(revocations, orgId);
       return json({ policies });
@@ -2894,6 +4405,12 @@ export class OrgRoom extends DurableObject<Env> {
       ((raw.ownerOnlyApprovals as boolean | undefined) ?? (activeExisting ? activeExisting.owner_only_approvals !== 0 : false));
     const frozen =
       (raw.frozen as boolean | undefined) ?? (activeExisting ? activeExisting.frozen !== 0 : false);
+    const supportsControlGrants =
+      typeof raw.supportsControlGrants === "boolean"
+        ? raw.supportsControlGrants
+        : activeExisting
+          ? (activeExisting.supports_control_grants ?? 0) !== 0
+          : false;
 
     const ownerUserId = activeExisting?.owner_user_id ?? userId;
 
@@ -2997,6 +4514,8 @@ export class OrgRoom extends DurableObject<Env> {
     const nextAclVersion = this.nextAclVersionFor(chatId, existing);
 
     const createdNotifications: OrgNotification[] = [];
+    const grantUpdates: ControlGrant[] = [];
+    const grantClearedUsers = new Set<string>();
     this.ctx.storage.transactionSync(() => {
       this.recordMaxAclVersion(chatId, nextAclVersion);
       this.ctx.storage.sql.exec(
@@ -3004,8 +4523,8 @@ export class OrgRoom extends DurableObject<Env> {
            chat_id, root_chat_id, owner_user_id, host_device_id, host_kind,
            space_id, repo_id, github_repo, branch, title, org_role,
            local_terminal_opt_in, local_write_opt_in, owner_only_approvals,
-           frozen, acl_version, updated_at, deleted_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
+           frozen, acl_version, updated_at, deleted_at, supports_control_grants
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)
          ON CONFLICT (chat_id) DO UPDATE SET
            root_chat_id = excluded.root_chat_id,
            host_device_id = excluded.host_device_id,
@@ -3022,7 +4541,8 @@ export class OrgRoom extends DurableObject<Env> {
            frozen = excluded.frozen,
            acl_version = excluded.acl_version,
            updated_at = excluded.updated_at,
-           deleted_at = NULL`,
+           deleted_at = NULL,
+           supports_control_grants = excluded.supports_control_grants`,
         chatId,
         rootChatId,
         ownerUserId,
@@ -3039,7 +4559,8 @@ export class OrgRoom extends DurableObject<Env> {
         ownerOnlyApprovals ? 1 : 0,
         frozen ? 1 : 0,
         nextAclVersion,
-        now
+        now,
+        supportsControlGrants ? 1 : 0
       );
 
       if (validatedMembers !== undefined) {
@@ -3087,13 +4608,68 @@ export class OrgRoom extends DurableObject<Env> {
 
     const saved = this.readShareRow(chatId)!;
     const savedMembers = this.readShareMembers(chatId);
-    const purgedUsers = this.ctx.storage.transactionSync(() =>
-      this.purgeInaccessibleDataForChat(chatId, saved, savedMembers)
-    );
+    const purgedUsers = this.ctx.storage.transactionSync(() => {
+      if (saved.frozen !== 0) {
+        const res = this.terminateControlGrantsInTx({
+          chatId,
+          status: "expired",
+          reason: "share_frozen",
+          now
+        });
+        grantUpdates.push(...res.updated);
+        for (const u of res.clearedUsers) grantClearedUsers.add(u);
+      } else if ((saved.supports_control_grants ?? 0) === 0) {
+        const res = this.terminateControlGrantsInTx({
+          chatId,
+          status: "expired",
+          reason: "host_incompatible",
+          now
+        });
+        grantUpdates.push(...res.updated);
+        for (const u of res.clearedUsers) grantClearedUsers.add(u);
+      } else {
+        const activeRows = this.ctx.storage.sql
+          .exec(
+            "SELECT DISTINCT requester_user_id FROM control_grants WHERE chat_id = ? AND status IN ('pending', 'approved')",
+            chatId
+          )
+          .toArray() as Array<{ requester_user_id: string }>;
+        for (const row of activeRows) {
+          const uid = row.requester_user_id;
+          const afterRole = this.resolveRoleForShareRow(saved, savedMembers, uid);
+          const beforeRole = activeExisting
+            ? this.resolveRoleForShareRow(activeExisting, existingMembers, uid)
+            : null;
+          if (afterRole === null || (beforeRole === "driver" && afterRole === "viewer")) {
+            const res = this.terminateControlGrantsInTx({
+              chatId,
+              userId: uid,
+              status: "revoked",
+              reason: "role_changed",
+              actorUserId: userId,
+              now
+            });
+            grantUpdates.push(...res.updated);
+            for (const u of res.clearedUsers) grantClearedUsers.add(u);
+          } else if (afterRole === "driver" || afterRole === "owner") {
+            const res = this.terminateControlGrantsInTx({
+              chatId,
+              userId: uid,
+              status: "expired",
+              reason: "superseded",
+              now
+            });
+            grantUpdates.push(...res.updated);
+            for (const u of res.clearedUsers) grantClearedUsers.add(u);
+          }
+        }
+      }
+      return this.purgeInaccessibleDataForChat(chatId, saved, savedMembers);
+    });
     if (!this.hasDirectDrivers(chatId)) this.isolated.delete(chatId);
 
     this.broadcastShareDelta(chatId, orgId, beforeRoles, saved, savedMembers);
-    for (const uid of purgedUsers) {
+    for (const uid of new Set([...purgedUsers, ...grantClearedUsers])) {
       this.sendNotificationsSyncToUser(uid, {
         unreadCount: this.countUnreadNotifications(uid),
         clearedChatId: chatId
@@ -3107,6 +4683,9 @@ export class OrgRoom extends DurableObject<Env> {
     const childIds = this.listChildIdsForRoot(chatId);
     const targets = [chatId, ...childIds];
     await this.pushChatAclSync(targets, orgId, this.syncPayloadForShare(saved, savedMembers));
+    if (grantUpdates.length > 0) {
+      await this.pushControlGrantSync(chatId, orgId, saved.owner_user_id, grantUpdates);
+    }
 
     if (activeExisting) {
       const revocations: Array<{
@@ -3224,7 +4803,7 @@ export class OrgRoom extends DurableObject<Env> {
     const now = Date.now();
     const nextAclVersion = this.nextAclVersionFor(chatId, share);
 
-    const purgedUsers = this.ctx.storage.transactionSync(() => {
+    const deleteOutcome = this.ctx.storage.transactionSync(() => {
       this.recordMaxAclVersion(chatId, nextAclVersion);
       this.ctx.storage.sql.exec(
         "UPDATE shares SET deleted_at = ?, acl_version = ?, updated_at = ? WHERE chat_id = ?",
@@ -3237,14 +4816,23 @@ export class OrgRoom extends DurableObject<Env> {
       for (const cid of [chatId, ...this.listChildIdsForRoot(chatId)]) {
         this.ctx.storage.sql.exec("DELETE FROM org_pending_decisions WHERE chat_id = ?", cid);
       }
+      const deletedGrants = this.terminateControlGrantsInTx({
+        chatId,
+        status: "expired",
+        reason: "share_deleted",
+        now
+      });
       const updatedRow = this.readShareRow(chatId)!;
-      return this.purgeInaccessibleDataForChat(chatId, updatedRow, []);
+      return {
+        purgedUsers: this.purgeInaccessibleDataForChat(chatId, updatedRow, []),
+        deletedGrants: deletedGrants.updated
+      };
     });
 
     const updated = this.readShareRow(chatId)!;
     this.isolated.delete(chatId);
     this.broadcastShareDelta(chatId, orgId, beforeRoles, updated, []);
-    const notifyUsers = new Set<string>([...purgedUsers, ...beforeRoles.keys()]);
+    const notifyUsers = new Set<string>([...deleteOutcome.purgedUsers, ...beforeRoles.keys()]);
     for (const uid of notifyUsers) {
       this.sendNotificationsSyncToUser(uid, {
         unreadCount: this.countUnreadNotifications(uid),
@@ -3254,6 +4842,9 @@ export class OrgRoom extends DurableObject<Env> {
     const childIds = this.listChildIdsForRoot(chatId);
     const targets = [chatId, ...childIds];
     await this.pushChatAclSync(targets, orgId, this.syncPayloadForShare(updated, []));
+    if (deleteOutcome.deletedGrants.length > 0) {
+      await this.pushControlGrantSync(chatId, orgId, updated.owner_user_id, deleteOutcome.deletedGrants);
+    }
     await this.revokePeerSockets(
       [
         {
@@ -3376,6 +4967,9 @@ export class OrgRoom extends DurableObject<Env> {
     const nextAclVersion = this.nextAclVersionFor(chatId, share);
     let notification: OrgNotification | undefined;
 
+    const priorRole = this.resolveRoleForShareRow(share, existingMembers, targetUserId);
+    const saveGrantUpdates: ControlGrant[] = [];
+    const saveGrantCleared = new Set<string>();
     this.ctx.storage.transactionSync(() => {
       this.recordMaxAclVersion(chatId, nextAclVersion);
       if (legacy) {
@@ -3397,6 +4991,28 @@ export class OrgRoom extends DurableObject<Env> {
         now,
         chatId
       );
+      if (role === "driver") {
+        const res = this.terminateControlGrantsInTx({
+          chatId,
+          userId: targetUserId,
+          status: "expired",
+          reason: "superseded",
+          now
+        });
+        saveGrantUpdates.push(...res.updated);
+        for (const u of res.clearedUsers) saveGrantCleared.add(u);
+      } else if (role === "viewer" && (priorRole === "driver" || this.hasActiveControlGrants(chatId, now))) {
+        const res = this.terminateControlGrantsInTx({
+          chatId,
+          userId: targetUserId,
+          status: "revoked",
+          reason: "role_changed",
+          actorUserId: userId,
+          now
+        });
+        saveGrantUpdates.push(...res.updated);
+        for (const u of res.clearedUsers) saveGrantCleared.add(u);
+      }
       if (!existingMembers.some(m => m.userId === targetUserId)) {
         const notifId = `notif_${crypto.randomUUID().replaceAll("-", "")}`;
         const payload = { role, title: share.title };
@@ -3435,9 +5051,17 @@ export class OrgRoom extends DurableObject<Env> {
 
     const targets = [chatId, ...this.listChildIdsForRoot(chatId)];
     await this.pushChatAclSync(targets, orgId, this.syncPayloadForShare(saved, savedMembers));
+    for (const uid of saveGrantCleared) {
+      this.sendNotificationsSyncToUser(uid, {
+        unreadCount: this.countUnreadNotifications(uid),
+        clearedChatId: chatId
+      });
+    }
+    if (saveGrantUpdates.length > 0) {
+      await this.pushControlGrantSync(chatId, orgId, saved.owner_user_id, saveGrantUpdates);
+    }
 
-    const priorRole = this.resolveRoleForShareRow(share, existingMembers, targetUserId);
-    if (role === "viewer" && saved.host_device_id && priorRole === "driver") {
+    if (role === "viewer" && saved.host_device_id && (priorRole === "driver" || saveGrantUpdates.length > 0)) {
       await this.revokePeerSockets([{
         deviceId: saved.host_device_id,
         ownerUserId: saved.owner_user_id,
@@ -3463,7 +5087,7 @@ export class OrgRoom extends DurableObject<Env> {
     const now = Date.now();
     const nextAclVersion = this.nextAclVersionFor(chatId, share);
 
-    const purgedUsers = this.ctx.storage.transactionSync(() => {
+    const removeOutcome = this.ctx.storage.transactionSync(() => {
       this.recordMaxAclVersion(chatId, nextAclVersion);
       this.ctx.storage.sql.exec(
         "DELETE FROM share_members WHERE chat_id = ? AND user_id = ?",
@@ -3478,7 +5102,23 @@ export class OrgRoom extends DurableObject<Env> {
       );
       const savedNow = this.readShareRow(chatId)!;
       const savedMembersNow = this.readShareMembers(chatId);
-      return this.purgeInaccessibleDataForChat(chatId, savedNow, savedMembersNow);
+      const afterRoleNow = this.resolveRoleForShareRow(savedNow, savedMembersNow, memberUserId);
+      const revokedGrants =
+        afterRoleNow === null || afterRoleNow === "viewer"
+          ? this.terminateControlGrantsInTx({
+              chatId,
+              userId: memberUserId,
+              status: "revoked",
+              reason: "role_changed",
+              actorUserId: userId,
+              now
+            })
+          : { updated: [], clearedUsers: new Set<string>() };
+      return {
+        purgedUsers: this.purgeInaccessibleDataForChat(chatId, savedNow, savedMembersNow),
+        revokedGrants: revokedGrants.updated,
+        clearedUsers: revokedGrants.clearedUsers
+      };
     });
 
     const saved = this.readShareRow(chatId)!;
@@ -3486,7 +5126,7 @@ export class OrgRoom extends DurableObject<Env> {
     if (!this.hasDirectDrivers(chatId)) this.isolated.delete(chatId);
 
     this.broadcastShareDelta(chatId, orgId, beforeRoles, saved, savedMembers);
-    for (const uid of purgedUsers) {
+    for (const uid of new Set([...removeOutcome.purgedUsers, ...removeOutcome.clearedUsers])) {
       this.sendNotificationsSyncToUser(uid, {
         unreadCount: this.countUnreadNotifications(uid),
         clearedChatId: chatId
@@ -3496,6 +5136,9 @@ export class OrgRoom extends DurableObject<Env> {
     const childIds = this.listChildIdsForRoot(chatId);
     const targets = [chatId, ...childIds];
     await this.pushChatAclSync(targets, orgId, this.syncPayloadForShare(saved, savedMembers));
+    if (removeOutcome.revokedGrants.length > 0) {
+      await this.pushControlGrantSync(chatId, orgId, saved.owner_user_id, removeOutcome.revokedGrants);
+    }
     const afterRole = this.resolveRoleForShareRow(saved, savedMembers, memberUserId);
     if (afterRole === null || afterRole === "viewer") {
       await this.revokePeerSockets(
@@ -3779,8 +5422,8 @@ export class OrgRoom extends DurableObject<Env> {
         decisionId
       )
       .toArray()[0] as { decision_kind: string } | undefined;
-    if (tracked?.decision_kind === "question") {
-      decisionKind = "question";
+    if (tracked?.decision_kind === "question" || tracked?.decision_kind === "control_request") {
+      decisionKind = tracked.decision_kind;
     } else if (!tracked) {
       const existingRows = this.ctx.storage.sql
         .exec(
@@ -3791,8 +5434,8 @@ export class OrgRoom extends DurableObject<Env> {
       for (const r of existingRows) {
         try {
           const p = JSON.parse(r.payload_json) as Record<string, unknown>;
-          if (p.decisionId === decisionId && p.decisionKind === "question") {
-            decisionKind = "question";
+          if (p.decisionId === decisionId && (p.decisionKind === "question" || p.decisionKind === "control_request")) {
+            decisionKind = p.decisionKind;
             break;
           }
         } catch {
@@ -3801,8 +5444,9 @@ export class OrgRoom extends DurableObject<Env> {
     }
 
     const ownerOnly =
-      decisionKind === "approval" &&
-      (live.share.host_kind === "local" || live.share.owner_only_approvals !== 0);
+      decisionKind === "control_request" ||
+      (decisionKind === "approval" &&
+        (live.share.host_kind === "local" || live.share.owner_only_approvals !== 0));
 
     if (!isRunner) {
       const access = await this.resolveChatAccess(chatId, userId);
