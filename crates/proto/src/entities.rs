@@ -2386,6 +2386,21 @@ pub fn merge_session_proposal(
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
+pub struct QueuedProposalApply {
+    pub proposal_id: String,
+    pub expected_rev_seq: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewed_room_head_seq: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reviewed_conflict_files: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reviewed_conflict_proposal_ids: Vec<String>,
+    #[serde(default)]
+    pub acknowledge_stale: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 pub struct ProposalsFeedSnapshot {
     pub state: SubscriptionState,
     pub chat_id: String,

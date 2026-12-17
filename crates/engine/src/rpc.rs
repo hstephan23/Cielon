@@ -178,6 +178,8 @@ struct QueueMessageParams {
     transfers: Vec<crate::uploads::AttachmentTransfer>,
     #[serde(default)]
     config: Option<ChatConfig>,
+    #[serde(default)]
+    proposal_apply: Option<zeron_proto::QueuedProposalApply>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -5955,13 +5957,14 @@ impl RpcService for EngineRpc {
                 }
                 let id = self
                     .doc_host
-                    .queue_message_with_config(
+                    .queue_message_with_config_and_proposal(
                         &p.chat_id,
                         &p.text,
                         p.attachments,
                         p.hold_for_turn_end,
                         p.transfers,
                         p.config,
+                        p.proposal_apply,
                     )
                     .map_err(engine_rpc_error)?;
                 RpcReply::value(&serde_json::json!({ "id": id }))
@@ -8926,6 +8929,12 @@ impl RpcService for EngineRpc {
                     #[serde(default)]
                     acknowledge_stale: Option<bool>,
                     #[serde(default)]
+                    acknowledged_room_head_seq: Option<u64>,
+                    #[serde(default)]
+                    acknowledged_conflict_files: Option<Vec<String>>,
+                    #[serde(default)]
+                    acknowledged_conflict_proposal_ids: Option<Vec<String>>,
+                    #[serde(default)]
                     decision_note: Option<String>,
                     #[serde(default)]
                     applied_request_message_id: Option<String>,
@@ -8939,6 +8948,15 @@ impl RpcService for EngineRpc {
                 }
                 if let Some(ack) = p.acknowledge_stale {
                     body["acknowledgeStale"] = serde_json::Value::Bool(ack);
+                }
+                if let Some(head) = p.acknowledged_room_head_seq {
+                    body["acknowledgedRoomHeadSeq"] = serde_json::json!(head);
+                }
+                if let Some(files) = p.acknowledged_conflict_files {
+                    body["acknowledgedConflictFiles"] = serde_json::json!(files);
+                }
+                if let Some(pids) = p.acknowledged_conflict_proposal_ids {
+                    body["acknowledgedConflictProposalIds"] = serde_json::json!(pids);
                 }
                 if let Some(note) = p.decision_note {
                     body["decisionNote"] = serde_json::Value::String(note);

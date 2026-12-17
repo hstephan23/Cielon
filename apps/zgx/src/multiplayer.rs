@@ -3823,6 +3823,29 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         let expected_rev_seq =
             num_field(&args, "expected_rev_seq", "expectedRevSeq").map(|n| n.max(0.0) as u64);
         let acknowledge_stale = bool_field(&args, "acknowledge_stale", "acknowledgeStale");
+        let acknowledged_room_head_seq =
+            num_field(&args, "acknowledged_room_head_seq", "acknowledgedRoomHeadSeq")
+                .map(|n| n.max(0.0) as u64);
+        let acknowledged_conflict_files = args
+            .field("acknowledged_conflict_files")
+            .or_else(|| args.field("acknowledgedConflictFiles"))
+            .map(|v| {
+                v.list()
+                    .into_iter()
+                    .map(text)
+                    .filter(|s| !s.trim().is_empty())
+                    .collect::<Vec<String>>()
+            });
+        let acknowledged_conflict_proposal_ids = args
+            .field("acknowledged_conflict_proposal_ids")
+            .or_else(|| args.field("acknowledgedConflictProposalIds"))
+            .map(|v| {
+                v.list()
+                    .into_iter()
+                    .map(text)
+                    .filter(|s| !s.trim().is_empty())
+                    .collect::<Vec<String>>()
+            });
         let decision_note = str_field(&args, "decision_note", "decisionNote");
         let applied_request_message_id =
             str_field(&args, "applied_request_message_id", "appliedRequestMessageId");
@@ -3845,6 +3868,15 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
             }
             if let Some(ack) = acknowledge_stale {
                 params["acknowledgeStale"] = Json::Bool(ack);
+            }
+            if let Some(head) = acknowledged_room_head_seq {
+                params["acknowledgedRoomHeadSeq"] = json!(head);
+            }
+            if let Some(files) = acknowledged_conflict_files {
+                params["acknowledgedConflictFiles"] = json!(files);
+            }
+            if let Some(pids) = acknowledged_conflict_proposal_ids {
+                params["acknowledgedConflictProposalIds"] = json!(pids);
             }
             if let Some(note) = decision_note {
                 params["decisionNote"] = Json::String(note);

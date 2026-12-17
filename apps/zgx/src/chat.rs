@@ -4076,6 +4076,65 @@ impl View {
                     if !config["harness"].is_null() && (reconfigures || queue_has_config) {
                         params["config"] = config;
                     }
+                    if let Some(pa) = req.field("proposal_apply").or_else(|| req.field("proposalApply")) {
+                        let pid = pa
+                            .field("proposal_id")
+                            .or_else(|| pa.field("proposalId"))
+                            .map(text)
+                            .filter(|s| !s.is_empty());
+                        if let Some(proposal_id) = pid {
+                            let expected_rev_seq = pa
+                                .field("expected_rev_seq")
+                                .or_else(|| pa.field("expectedRevSeq"))
+                                .and_then(Value::as_f64)
+                                .map(|n| n.max(0.0) as u64)
+                                .unwrap_or(0);
+                            let mut pa_json = json!({
+                                "proposalId": proposal_id,
+                                "expectedRevSeq": expected_rev_seq,
+                                "acknowledgeStale": pa
+                                    .field("acknowledge_stale")
+                                    .or_else(|| pa.field("acknowledgeStale"))
+                                    .is_some_and(Value::truthy),
+                            });
+                            if let Some(head) = pa
+                                .field("reviewed_room_head_seq")
+                                .or_else(|| pa.field("reviewedRoomHeadSeq"))
+                                .and_then(Value::as_f64)
+                            {
+                                pa_json["reviewedRoomHeadSeq"] = json!(head.max(0.0) as u64);
+                            }
+                            if let Some(files) = pa
+                                .field("reviewed_conflict_files")
+                                .or_else(|| pa.field("reviewedConflictFiles"))
+                            {
+                                let list: Vec<String> = files
+                                    .list()
+                                    .into_iter()
+                                    .map(text)
+                                    .filter(|s| !s.is_empty())
+                                    .collect();
+                                if !list.is_empty() {
+                                    pa_json["reviewedConflictFiles"] = json!(list);
+                                }
+                            }
+                            if let Some(pids) = pa
+                                .field("reviewed_conflict_proposal_ids")
+                                .or_else(|| pa.field("reviewedConflictProposalIds"))
+                            {
+                                let list: Vec<String> = pids
+                                    .list()
+                                    .into_iter()
+                                    .map(text)
+                                    .filter(|s| !s.is_empty())
+                                    .collect();
+                                if !list.is_empty() {
+                                    pa_json["reviewedConflictProposalIds"] = json!(list);
+                                }
+                            }
+                            params["proposalApply"] = pa_json;
+                        }
+                    }
                     let queued = engine::get()
                         .call("QueueMessage", params)
                         .await

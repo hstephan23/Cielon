@@ -662,4 +662,125 @@ describe("Multiplayer Fork & Propose (Milestone 5)", () => {
     expect(linkedConflictBody.error).toBe("stale_proposal_apply");
     expect(linkedConflictBody.proposal.appliedResultMessageId).toBe("m_apply_res_a");
   });
+
+  it("binds stale/conflict acknowledgment to the exact reviewed head and conflict set while keeping post-send link_apply green", async () => {
+    const orgId = newId("org");
+    const ownerId = newUserId("owner");
+    const viewerId = newUserId("viewer");
+    await seedOrg(orgId, [
+      { userId: ownerId, role: "admin" },
+      { userId: viewerId, role: "member" }
+    ]);
+    const ownerTok = bearerOf(ownerId, orgId);
+    const viewerTok = bearerOf(viewerId, orgId);
+    const chatId = newId("chat_ack_bound");
+
+    expect(
+      (
+        await api("PUT", `/org/${orgId}/shares/${chatId}`, ownerTok, {
+          hostDeviceId: "dev-owner",
+          hostKind: "local",
+          title: "Bound ack checks",
+          orgRole: "none",
+          members: [{ userId: viewerId, role: "viewer" }]
+        })
+      ).status
+    ).toBe(200);
+
+    const path = `/chat2/${chatId}/proposals`;
+    const propA = ((await (await api("POST", path, viewerTok, {
+      title: "Proposal A",
+      rationale: "Update jwt.rs",
+      baseHeadSeq: 0,
+      changes: [{ id: "c1", kind: "diff", filePath: "src/jwt.rs", diffText: "+check_a();" }]
+    })).json()) as { proposal: { id: string; revSeq: number } }).proposal;
+
+    const propB = ((await (await api("POST", path, viewerTok, {
+      title: "Proposal B",
+      rationale: "Alternative jwt.rs update",
+      baseHeadSeq: 0,
+      changes: [{ id: "c1", kind: "diff", filePath: "src/jwt.rs", diffText: "+check_b();" }]
+    })).json()) as { proposal: { id: string; revSeq: number } }).proposal;
+
+    // Advance source head 0 -> 1.
+    const ws = await connectChatWs(chatId, ownerTok, "dev-owner");
+    ws.sendFrame(FRAME.push, { batchId: "head-1" }, enc.encode("Source edit 1"));
+    await ws.nextOf(FRAME.ack);
+
+    // Owner accepts propB (at head 1, no conflicts yet).
+    expect(
+      (
+        await api("PATCH", `${path}/${propB.id}`, ownerTok, {
+          action: "accept",
+          expectedRevSeq: propB.revSeq,
+          acknowledgeStale: true,
+          acknowledgedRoomHeadSeq: 1,
+          acknowledgedConflictFiles: [],
+          acknowledgedConflictProposalIds: []
+        })
+      ).status
+    ).toBe(200);
+
+    // Stale-bound accept on propA carrying old empty conflict set MUST fail with 409 proposal_conflict!
+    const staleConflictAck = await api("PATCH", `${path}/${propA.id}`, ownerTok, {
+      action: "accept",
+      expectedRevSeq: propA.revSeq,
+      acknowledgeStale: true,
+      acknowledgedRoomHeadSeq: 1,
+      acknowledgedConflictFiles: [],
+      acknowledgedConflictProposalIds: []
+    });
+    expect(staleConflictAck.status).toBe(409);
+    const staleConflictBody = (await staleConflictAck.json()) as {
+      error: string;
+      conflictingFiles: string[];
+      conflictingProposalIds: string[];
+    };
+    expect(staleConflictBody.error).toBe("proposal_conflict");
+    expect(staleConflictBody.conflictingFiles).toEqual(["src/jwt.rs"]);
+    expect(staleConflictBody.conflictingProposalIds).toEqual([propB.id]);
+
+    // Advance head 1 -> 2: accept with acknowledgedRoomHeadSeq=1 MUST fail with 409 stale_base even with updated conflicts!
+    ws.sendFrame(FRAME.push, { batchId: "head-2" }, enc.encode("Source edit 2"));
+    await ws.nextOf(FRAME.ack);
+    const staleHeadAck = await api("PATCH", `${path}/${propA.id}`, ownerTok, {
+      action: "accept",
+      expectedRevSeq: propA.revSeq,
+      acknowledgeStale: true,
+      acknowledgedRoomHeadSeq: 1,
+      acknowledgedConflictFiles: ["src/jwt.rs"],
+      acknowledgedConflictProposalIds: [propB.id]
+    });
+    expect(staleHeadAck.status).toBe(409);
+    expect(((await staleHeadAck.json()) as { error: string }).error).toBe("stale_base");
+
+    // Accept with exact fresh head=2 + exact conflicts SUCCEEDS!
+    const goodAccept = await api("PATCH", `${path}/${propA.id}`, ownerTok, {
+      action: "accept",
+      expectedRevSeq: propA.revSeq,
+      acknowledgeStale: true,
+      acknowledgedRoomHeadSeq: 2,
+      acknowledgedConflictFiles: ["src/jwt.rs"],
+      acknowledgedConflictProposalIds: [propB.id]
+    });
+    expect(goodAccept.status).toBe(200);
+    const acceptedA = ((await goodAccept.json()) as { proposal: { revSeq: number } }).proposal;
+
+    // Owner sends apply prompt -> roomHead bumps 2 -> 3.
+    ws.sendFrame(FRAME.push, { batchId: "head-3-apply" }, enc.encode("Apply Proposal A"));
+    await ws.nextOf(FRAME.ack);
+    ws.socket.close();
+
+    // Post-send link_apply STILL succeeds with acknowledgedRoomHeadSeq=2 and exact conflicts!
+    const goodLink = await api("PATCH", `${path}/${propA.id}`, ownerTok, {
+      action: "link_apply",
+      appliedRequestMessageId: "m_req_a",
+      expectedRevSeq: acceptedA.revSeq,
+      acknowledgeStale: true,
+      acknowledgedRoomHeadSeq: 2,
+      acknowledgedConflictFiles: ["src/jwt.rs"],
+      acknowledgedConflictProposalIds: [propB.id]
+    });
+    expect(goodLink.status).toBe(200);
+  });
 });

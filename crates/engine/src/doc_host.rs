@@ -4993,6 +4993,28 @@ impl DocHost {
         transfers: Vec<crate::uploads::AttachmentTransfer>,
         config: Option<zeron_proto::ChatConfig>,
     ) -> Result<String, EngineError> {
+        self.queue_message_with_config_and_proposal(
+            chat_id,
+            text,
+            attachments,
+            hold_for_turn_end,
+            transfers,
+            config,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn queue_message_with_config_and_proposal(
+        &self,
+        chat_id: &str,
+        text: &str,
+        attachments: Vec<String>,
+        hold_for_turn_end: bool,
+        transfers: Vec<crate::uploads::AttachmentTransfer>,
+        config: Option<zeron_proto::ChatConfig>,
+        proposal_apply: Option<zeron_proto::QueuedProposalApply>,
+    ) -> Result<String, EngineError> {
         self.ensure_writable(chat_id)?;
         let handle = self.open(chat_id)?;
         let id = new_id();
@@ -5006,6 +5028,7 @@ impl DocHost {
             edited_at: None,
             delivery_gate: None,
             config,
+            proposal_apply,
         };
         if self.hold_row_if_needed(chat_id, &item, &transfers)? {
             self.unarchive_on_send(chat_id);
@@ -5441,11 +5464,10 @@ impl DocHost {
             .dispatch_queued(&handle, &item, QueueSend::Interrupt)
             .await
         {
-            if was_paused {
+            if was_paused || (item.proposal_apply.is_some() && matches!(err, EngineError::PermissionDenied(_))) {
                 handle.queue_paused.store(true, Ordering::Release);
             }
-            let _ = handle.doc.insert_queued(0, &item);
-            handle.publish_queue();
+            self.reinsert_failed_queued(&handle, &item, &err);
             return Err(err);
         }
         Ok(true)
@@ -5502,11 +5524,10 @@ impl DocHost {
         let was_paused = handle.queue_paused.swap(false, Ordering::AcqRel);
         handle.publish_queue();
         if let Err(err) = self.dispatch_queued(&handle, &item, QueueSend::Steer).await {
-            if was_paused {
+            if was_paused || (item.proposal_apply.is_some() && matches!(err, EngineError::PermissionDenied(_))) {
                 handle.queue_paused.store(true, Ordering::Release);
             }
-            let _ = handle.doc.insert_queued(0, &item);
-            handle.publish_queue();
+            self.reinsert_failed_queued(&handle, &item, &err);
             return Err(err);
         }
         Ok(true)
@@ -5596,11 +5617,168 @@ impl DocHost {
             if let Err(err) = self.dispatch_queued(handle, &item, send).await {
                 tracing::warn!(chat = %handle.chat_id, error = %err, "queued send failed");
                 handle.queue_paused.store(true, Ordering::Release);
-                let _ = handle.doc.insert_queued(0, &item);
-                handle.publish_queue();
+                self.reinsert_failed_queued(handle, &item, &err);
                 return;
             }
         }
+    }
+
+    fn reinsert_failed_queued(
+        &self,
+        handle: &Arc<ChatDocHandle>,
+        item: &QueuedMessage,
+        err: &EngineError,
+    ) {
+        let mut to_insert = item.clone();
+        if let Some(binding) = &item.proposal_apply
+            && matches!(err, EngineError::PermissionDenied(_))
+        {
+            to_insert.delivery_gate = Some(QueueDeliveryGate::ReviewRequired {
+                previous_lease_id: format!("proposal:{}", binding.proposal_id),
+                owner_device_id: item.issued_by.clone(),
+                since_ms: now_ms(),
+                base_text_hash: String::new(),
+            });
+            let _ = handle.doc.insert_queued(0, &to_insert);
+            handle.publish_queue();
+            self.save_snapshot(handle);
+            return;
+        }
+        let _ = handle.doc.insert_queued(0, &to_insert);
+        handle.publish_queue();
+    }
+
+    pub(crate) fn validate_queued_proposal_snapshot(
+        binding: &zeron_proto::QueuedProposalApply,
+        proposals: &[zeron_proto::SessionProposal],
+        current_room_head_seq: u64,
+        share_frozen: bool,
+    ) -> Result<(), String> {
+        if share_frozen {
+            return Err("frozen".into());
+        }
+        let Some(live) = proposals.iter().find(|p| p.id == binding.proposal_id) else {
+            return Err("proposal_not_found".into());
+        };
+        match live.status {
+            zeron_proto::ProposalStatus::Declined => return Err("proposal_declined".into()),
+            zeron_proto::ProposalStatus::Applied => return Err("already_applied".into()),
+            zeron_proto::ProposalStatus::Open | zeron_proto::ProposalStatus::Accepted => {}
+        }
+        let live_rev = live.watermark();
+        if live_rev != binding.expected_rev_seq {
+            return Err("stale_proposal".into());
+        }
+        if binding
+            .reviewed_room_head_seq
+            .is_some_and(|reviewed| current_room_head_seq > reviewed)
+        {
+            return Err("stale_base".into());
+        }
+        let mut my_files: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+        for ch in &live.changes {
+            if let zeron_proto::ProposalChange::Diff { file_path, .. } = ch
+                && !file_path.is_empty()
+            {
+                my_files.insert(file_path.as_str());
+            }
+        }
+        let mut live_conflict_files: std::collections::BTreeSet<String> =
+            std::collections::BTreeSet::new();
+        let mut live_conflict_ids: std::collections::BTreeSet<String> =
+            std::collections::BTreeSet::new();
+        if !my_files.is_empty() {
+            for other in proposals {
+                if other.id == live.id {
+                    continue;
+                }
+                if !matches!(
+                    other.status,
+                    zeron_proto::ProposalStatus::Accepted | zeron_proto::ProposalStatus::Applied
+                ) {
+                    continue;
+                }
+                let mut hit = false;
+                for ch in &other.changes {
+                    if let zeron_proto::ProposalChange::Diff { file_path, .. } = ch
+                        && my_files.contains(file_path.as_str())
+                    {
+                        live_conflict_files.insert(file_path.clone());
+                        hit = true;
+                    }
+                }
+                if hit {
+                    live_conflict_ids.insert(other.id.clone());
+                }
+            }
+        }
+        let ack_files: std::collections::BTreeSet<&str> = binding
+            .reviewed_conflict_files
+            .iter()
+            .map(String::as_str)
+            .collect();
+        let ack_ids: std::collections::BTreeSet<&str> = binding
+            .reviewed_conflict_proposal_ids
+            .iter()
+            .map(String::as_str)
+            .collect();
+        if !live_conflict_files.is_empty() {
+            let files_covered = live_conflict_files
+                .iter()
+                .all(|f| ack_files.contains(f.as_str()));
+            let ids_covered = live_conflict_ids
+                .iter()
+                .all(|pid| ack_ids.contains(pid.as_str()));
+            if !binding.acknowledge_stale || !files_covered || !ids_covered {
+                return Err("proposal_conflict".into());
+            }
+        }
+        let base_stale = live
+            .base_head_seq
+            .is_some_and(|base| current_room_head_seq > base);
+        if base_stale && !binding.acknowledge_stale {
+            return Err("stale_base".into());
+        }
+        Ok(())
+    }
+
+    async fn verify_queued_proposal_apply(
+        &self,
+        chat_id: &str,
+        binding: &zeron_proto::QueuedProposalApply,
+    ) -> Result<(), EngineError> {
+        let Some(org) = self.org_sync() else {
+            return Err(EngineError::PermissionDenied(
+                "queued proposal requires explicit re-review: org sync unavailable".into(),
+            ));
+        };
+        let Some(share) = org.share_for(chat_id) else {
+            return Err(EngineError::PermissionDenied(
+                "queued proposal requires explicit re-review: shared access missing".into(),
+            ));
+        };
+        if share.frozen {
+            return Err(EngineError::PermissionDenied("frozen".into()));
+        }
+        if !org.has_edge() {
+            return Err(EngineError::PermissionDenied(
+                "queued proposal requires explicit re-review: host cannot validate against Edge"
+                    .into(),
+            ));
+        }
+        let (_head, current_room_head_seq, proposals) =
+            org.fetch_proposals(chat_id, 0).await.map_err(|err| {
+                EngineError::PermissionDenied(format!(
+                    "queued proposal requires explicit re-review: {err}"
+                ))
+            })?;
+        Self::validate_queued_proposal_snapshot(
+            binding,
+            &proposals,
+            current_room_head_seq,
+            share.frozen,
+        )
+        .map_err(EngineError::PermissionDenied)
     }
 
     pub(crate) async fn deliver_wake(
@@ -5738,6 +5916,9 @@ impl DocHost {
             return Err(EngineError::Other("sessions engine not wired".into()));
         };
         let chat_id = &handle.chat_id;
+        if let Some(binding) = &item.proposal_apply {
+            self.verify_queued_proposal_apply(chat_id, binding).await?;
+        }
         let message_id = item.id.clone();
         let queued_author = handle.take_queued_author(&message_id);
         if !self.missing_row_attachments(item).is_empty() {
@@ -7365,6 +7546,7 @@ impl DocHost {
                 edited_at: None,
                 delivery_gate: None,
                 config: None,
+                proposal_apply: None,
             };
             let queued = handle.doc.read_queue().is_ok_and(|q| q.iter().any(|r| r.id == row.id));
             if !queued && let Err(err) = handle.doc.insert_queued(0, &row) {
@@ -7720,6 +7902,7 @@ impl DocHost {
             edited_at: None,
             delivery_gate: None,
             config: None,
+            proposal_apply: None,
         };
         if handle.doc.read_queue()?.iter().any(|row| row.id == item.id) {
             return Ok(());
@@ -10990,6 +11173,273 @@ mod m3_co_driving_tests {
             }]
         );
         assert_eq!(DocHost::collect_pending_human_context(&handle), None);
+
+        core.shutdown().await;
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn queued_proposal_apply_verifies_live_proposal_state_at_dispatch_and_gates_stale_items() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let payload_state: Arc<std::sync::Mutex<Result<serde_json::Value, u16>>> =
+            Arc::new(std::sync::Mutex::new(Ok(serde_json::json!({
+                "proposals": [],
+                "headSeq": 0,
+                "currentRoomHeadSeq": 10
+            }))));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv_state = payload_state.clone();
+        let server = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let state = srv_state.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let _ = stream.read(&mut buf).await;
+                    let resp = match state.lock().unwrap().clone() {
+                        Ok(val) => {
+                            let body = val.to_string();
+                            format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                body.len(),
+                                body
+                            )
+                        }
+                        Err(code) => {
+                            let body = format!("{{\"error\":\"http_{code}\"}}");
+                            format!(
+                                "HTTP/1.1 {code} Error\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                body.len(),
+                                body
+                            )
+                        }
+                    };
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let root = tempfile::tempdir().unwrap();
+        let prompts = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let notify = Arc::new(tokio::sync::Notify::new());
+        let registry = Arc::new(HarnessRegistry::new());
+        registry.register(Arc::new(PromptCaptureHarness {
+            prompts: prompts.clone(),
+            notify: notify.clone(),
+        }));
+        let edge = crate::EdgeConfig::with_static_token(format!("http://{addr}"), "tok-1")
+            .with_device("host-dev")
+            .with_org(Some("org-1".into()));
+        let core = crate::EngineCore::assemble_with_identity(
+            root.path(),
+            registry,
+            HarnessId::Mock,
+            Some(edge),
+            "org-1",
+            "u-owner",
+        )
+        .unwrap();
+        let chat_id = "chat-q-prop";
+        core.workspace
+            .create_chat(
+                chat_id,
+                None,
+                Some(&core.device_id),
+                None,
+                Some(root.path().to_string_lossy().into_owned()),
+            )
+            .unwrap();
+        core.org_sync.seed_shares_for_test(vec![zeron_proto::ShareSummary {
+            chat_id: chat_id.into(),
+            root_chat_id: chat_id.into(),
+            org_id: "org-1".into(),
+            owner_user_id: "u-owner".into(),
+            host_device_id: core.device_id.clone(),
+            host_kind: zeron_proto::SessionHostKind::Local,
+            space_id: None,
+            repo_id: None,
+            github_repo: None,
+            branch: None,
+            title: "Proposal queue test".into(),
+            org_role: zeron_proto::OrgShareRole::None,
+            local_terminal_opt_in: false,
+            local_write_opt_in: false,
+            owner_only_approvals: true,
+            frozen: false,
+            acl_version: 1,
+            updated_at: 1,
+            role: zeron_proto::ShareRole::Owner,
+            members: vec![],
+        }]);
+        let handle = core.doc_host.open(chat_id).unwrap();
+
+        let binding = zeron_proto::QueuedProposalApply {
+            proposal_id: "prop_1".into(),
+            expected_rev_seq: 2,
+            reviewed_room_head_seq: Some(10),
+            reviewed_conflict_files: vec![],
+            reviewed_conflict_proposal_ids: vec![],
+            acknowledge_stale: false,
+        };
+
+        // 1. Declined on Edge before queue drains -> MUST NOT run, MUST remain queued with ReviewRequired!
+        *payload_state.lock().unwrap() = Ok(serde_json::json!({
+            "proposals": [{
+                "seq": 1, "revSeq": 3, "id": "prop_1", "chatId": chat_id,
+                "authorUserId": "u-viewer", "title": "Fix JWT", "rationale": "r",
+                "baseHeadSeq": 10, "status": "declined", "createdAt": 1, "updatedAt": 2,
+                "changes": [{"id": "c1", "kind": "diff", "filePath": "src/jwt.rs", "diffText": "+ok"}]
+            }],
+            "headSeq": 3,
+            "currentRoomHeadSeq": 10
+        }));
+        let q1 = core
+            .doc_host
+            .queue_message_with_config_and_proposal(
+                chat_id,
+                "Apply prop_1",
+                vec![],
+                true,
+                vec![],
+                None,
+                Some(binding.clone()),
+            )
+            .unwrap();
+        core.doc_host.drain_queue(&handle).await;
+        assert!(prompts.lock().unwrap().is_empty(), "declined queued proposal must never dispatch");
+        let rows = handle.doc().read_queue().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, q1);
+        assert!(matches!(rows[0].delivery_gate, Some(QueueDeliveryGate::ReviewRequired { .. })));
+        assert!(handle.doc().take_queued(&q1).unwrap().is_none(), "ReviewRequired gate must prevent taking unattended");
+        assert!(handle.doc().remove_queued(&q1).unwrap());
+        handle.queue_paused.store(false, Ordering::Release);
+
+        // 2. Overtaken by another accepted proposal touching src/jwt.rs -> MUST NOT run!
+        *payload_state.lock().unwrap() = Ok(serde_json::json!({
+            "proposals": [
+                {
+                    "seq": 1, "revSeq": 2, "id": "prop_1", "chatId": chat_id,
+                    "authorUserId": "u-viewer", "title": "Fix JWT", "rationale": "r",
+                    "baseHeadSeq": 10, "status": "accepted", "createdAt": 1, "updatedAt": 2,
+                    "changes": [{"id": "c1", "kind": "diff", "filePath": "src/jwt.rs", "diffText": "+ok"}]
+                },
+                {
+                    "seq": 2, "revSeq": 4, "id": "prop_conflict", "chatId": chat_id,
+                    "authorUserId": "u-other", "title": "Other JWT change", "rationale": "r",
+                    "baseHeadSeq": 10, "status": "accepted", "createdAt": 2, "updatedAt": 3,
+                    "changes": [{"id": "c1", "kind": "diff", "filePath": "src/jwt.rs", "diffText": "+other"}]
+                }
+            ],
+            "headSeq": 4,
+            "currentRoomHeadSeq": 10
+        }));
+        let q2 = core
+            .doc_host
+            .queue_message_with_config_and_proposal(
+                chat_id,
+                "Apply prop_1 conflicted",
+                vec![],
+                true,
+                vec![],
+                None,
+                Some(binding.clone()),
+            )
+            .unwrap();
+        core.doc_host.drain_queue(&handle).await;
+        assert!(prompts.lock().unwrap().is_empty(), "conflicting queued proposal must never dispatch");
+        let rows = handle.doc().read_queue().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert!(matches!(rows[0].delivery_gate, Some(QueueDeliveryGate::ReviewRequired { .. })));
+        assert!(handle.doc().remove_queued(&q2).unwrap());
+        handle.queue_paused.store(false, Ordering::Release);
+
+        // 3. Edge unavailable (503) -> host cannot validate, MUST fail closed with ReviewRequired!
+        *payload_state.lock().unwrap() = Err(503);
+        let q3 = core
+            .doc_host
+            .queue_message_with_config_and_proposal(
+                chat_id,
+                "Apply prop_1 offline",
+                vec![],
+                true,
+                vec![],
+                None,
+                Some(binding.clone()),
+            )
+            .unwrap();
+        core.doc_host.drain_queue(&handle).await;
+        assert!(prompts.lock().unwrap().is_empty(), "unvalidatable queued proposal must fail closed");
+        let rows = handle.doc().read_queue().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert!(matches!(rows[0].delivery_gate, Some(QueueDeliveryGate::ReviewRequired { .. })));
+        assert!(handle.doc().remove_queued(&q3).unwrap());
+        handle.queue_paused.store(false, Ordering::Release);
+
+        // 3b. Ordinary queued message (proposal_apply = None) still dispatches normally even when proposals endpoint is 503!
+        let _q_plain = core
+            .doc_host
+            .queue_message_with_config(chat_id, "Ordinary follow-up", vec![], true, vec![], None)
+            .unwrap();
+        core.doc_host.drain_queue(&handle).await;
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                if !prompts.lock().unwrap().is_empty() {
+                    break;
+                }
+                notify.notified().await;
+            }
+        })
+        .await
+        .expect("ordinary queued item should dispatch without proposal validation");
+        assert!(prompts.lock().unwrap()[0].contains("Ordinary follow-up"));
+        prompts.lock().unwrap().clear();
+        // Wait for the quick mock turn to finish before draining q4.
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while core.sessions.turn_in_flight(chat_id) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+
+        // 4. Valid matching proposal on Edge -> dispatches cleanly!
+        *payload_state.lock().unwrap() = Ok(serde_json::json!({
+            "proposals": [{
+                "seq": 1, "revSeq": 2, "id": "prop_1", "chatId": chat_id,
+                "authorUserId": "u-viewer", "title": "Fix JWT", "rationale": "r",
+                "baseHeadSeq": 10, "status": "accepted", "createdAt": 1, "updatedAt": 2,
+                "changes": [{"id": "c1", "kind": "diff", "filePath": "src/jwt.rs", "diffText": "+ok"}]
+            }],
+            "headSeq": 2,
+            "currentRoomHeadSeq": 10
+        }));
+        let _q4 = core
+            .doc_host
+            .queue_message_with_config_and_proposal(
+                chat_id,
+                "Apply prop_1 clean",
+                vec![],
+                true,
+                vec![],
+                None,
+                Some(binding),
+            )
+            .unwrap();
+        core.doc_host.drain_queue(&handle).await;
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                if !prompts.lock().unwrap().is_empty() {
+                    break;
+                }
+                notify.notified().await;
+            }
+        })
+        .await
+        .expect("valid queued proposal should dispatch cleanly");
+        assert_eq!(prompts.lock().unwrap().len(), 1);
+        assert!(prompts.lock().unwrap()[0].contains("Apply prop_1 clean"));
 
         core.shutdown().await;
         server.abort();

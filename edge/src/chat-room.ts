@@ -3429,6 +3429,45 @@ export class ChatRoom implements DurableObject {
     }
 
     const acknowledgeStale = raw.acknowledgeStale === true;
+    let acknowledgedRoomHeadSeq: number | null = null;
+    if (raw.acknowledgedRoomHeadSeq !== undefined && raw.acknowledgedRoomHeadSeq !== null) {
+      if (
+        typeof raw.acknowledgedRoomHeadSeq !== "number" ||
+        !Number.isSafeInteger(raw.acknowledgedRoomHeadSeq) ||
+        raw.acknowledgedRoomHeadSeq < 0
+      ) {
+        return json({ error: "invalid", message: "acknowledgedRoomHeadSeq must be a non-negative integer." }, 400);
+      }
+      acknowledgedRoomHeadSeq = raw.acknowledgedRoomHeadSeq;
+    }
+    let acknowledgedConflictFiles: ReadonlySet<string> | null = null;
+    if (raw.acknowledgedConflictFiles !== undefined && raw.acknowledgedConflictFiles !== null) {
+      if (!Array.isArray(raw.acknowledgedConflictFiles) || raw.acknowledgedConflictFiles.length > 100) {
+        return json({ error: "invalid", message: "Invalid acknowledgedConflictFiles." }, 400);
+      }
+      const files = new Set<string>();
+      for (const f of raw.acknowledgedConflictFiles) {
+        if (typeof f !== "string" || f.length > 512) {
+          return json({ error: "invalid", message: "Invalid acknowledgedConflictFiles entry." }, 400);
+        }
+        files.add(f);
+      }
+      acknowledgedConflictFiles = files;
+    }
+    let acknowledgedConflictProposalIds: ReadonlySet<string> | null = null;
+    if (raw.acknowledgedConflictProposalIds !== undefined && raw.acknowledgedConflictProposalIds !== null) {
+      if (!Array.isArray(raw.acknowledgedConflictProposalIds) || raw.acknowledgedConflictProposalIds.length > 100) {
+        return json({ error: "invalid", message: "Invalid acknowledgedConflictProposalIds." }, 400);
+      }
+      const pids = new Set<string>();
+      for (const pid of raw.acknowledgedConflictProposalIds) {
+        if (typeof pid !== "string" || !PROPOSAL_ID_RE.test(pid)) {
+          return json({ error: "invalid", message: "Invalid acknowledgedConflictProposalIds entry." }, 400);
+        }
+        pids.add(pid);
+      }
+      acknowledgedConflictProposalIds = pids;
+    }
     const noteRes = parseOptionalMultilineText(raw.decisionNote, "decisionNote", MAX_PROPOSAL_DECISION_NOTE_CHARS);
     if (!noteRes.ok) return json({ error: "invalid", message: noteRes.message }, 400);
 
@@ -3591,8 +3630,9 @@ export class ChatRoom implements DurableObject {
         };
       }
 
-      // Server-enforced stale-base and file-conflict detection on accept / initial apply.
-      if ((action === "accept" || action === "link_apply") && !acknowledgeStale) {
+      // Server-enforced stale-base and file-conflict detection on accept / initial apply,
+      // binding acknowledgment to the exact reviewed head and conflict set when provided.
+      if (action === "accept" || action === "link_apply") {
         const myFiles = new Set<string>();
         for (const ch of existing.changes) {
           if (ch.kind === "diff") myFiles.add(ch.filePath);
@@ -3621,36 +3661,56 @@ export class ChatRoom implements DurableObject {
             if (hit) conflictingProposalIds.push(other.id);
           }
         }
+        const sortedConflictFiles = [...conflictingFiles].sort();
+        const sortedConflictIds = [...conflictingProposalIds].sort();
         const baseStale = existing.baseHeadSeq !== null && roomHead > existing.baseHeadSeq;
-        if (conflictingFiles.size > 0) {
-          return {
-            ok: false,
-            status: 409,
-            body: {
-              error: "proposal_conflict",
-              message: "Another accepted or applied proposal already modifies overlapping files.",
-              baseHeadSeq: existing.baseHeadSeq,
-              currentRoomHeadSeq: roomHead,
-              conflictingFiles: [...conflictingFiles].sort(),
-              conflictingProposalIds,
-              proposal: existing
-            }
-          };
+
+        if (sortedConflictFiles.length > 0) {
+          const filesCovered =
+            acknowledgedConflictFiles === null ||
+            sortedConflictFiles.every((f) => acknowledgedConflictFiles.has(f));
+          const idsCovered =
+            acknowledgedConflictProposalIds === null ||
+            sortedConflictIds.every((pid) => acknowledgedConflictProposalIds.has(pid));
+          if (!acknowledgeStale || !filesCovered || !idsCovered) {
+            return {
+              ok: false,
+              status: 409,
+              body: {
+                error: "proposal_conflict",
+                message: "Another accepted or applied proposal already modifies overlapping files.",
+                baseHeadSeq: existing.baseHeadSeq,
+                currentRoomHeadSeq: roomHead,
+                conflictingFiles: sortedConflictFiles,
+                conflictingProposalIds: sortedConflictIds,
+                proposal: existing
+              }
+            };
+          }
         }
         if (baseStale) {
-          return {
-            ok: false,
-            status: 409,
-            body: {
-              error: "stale_base",
-              message: "Source thread has advanced since this proposal was forked.",
-              baseHeadSeq: existing.baseHeadSeq,
-              currentRoomHeadSeq: roomHead,
-              conflictingFiles: [],
-              conflictingProposalIds: [],
-              proposal: existing
-            }
-          };
+          // On accept, a racing source-room update beyond the reviewed head invalidates the old acknowledgment.
+          // On link_apply, sending the apply prompt itself legitimately advances roomHead, so head advancement is allowed
+          // while conflict-set and expectedRevSeq guards above still protect against competing proposals/decisions.
+          const headCovered =
+            action === "link_apply" ||
+            acknowledgedRoomHeadSeq === null ||
+            roomHead <= acknowledgedRoomHeadSeq;
+          if (!acknowledgeStale || !headCovered) {
+            return {
+              ok: false,
+              status: 409,
+              body: {
+                error: "stale_base",
+                message: "Source thread has advanced since this proposal was forked.",
+                baseHeadSeq: existing.baseHeadSeq,
+                currentRoomHeadSeq: roomHead,
+                conflictingFiles: sortedConflictFiles,
+                conflictingProposalIds: sortedConflictIds,
+                proposal: existing
+              }
+            };
+          }
         }
       }
 
