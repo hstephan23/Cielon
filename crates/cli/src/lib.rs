@@ -6,7 +6,8 @@ pub unsafe fn init_community() {
     let profile = paths::data_dir();
     assert!(profile.is_absolute() && !profile.is_symlink(), "Community needs its own local profile");
     unsafe {
-        for key in ["ZERON_EDGE_TOKEN", "ZERON_ORG_ID", "ZERON_USER_ID", "ZERON_CALLBACK_PORT",
+        for key in ["CIELON_EDGE_TOKEN", "CIELON_EDGE_URL", "CIELON_WORKOS_CLIENT_ID", "CIELON_RELEASES_URL",
+                    "ZERON_EDGE_TOKEN", "ZERON_ORG_ID", "ZERON_USER_ID", "ZERON_CALLBACK_PORT",
                     "ZERON_WORKOS_API_BASE", "ZERON_WORKOS_CLIENT_ID", "ZERON_ZGX_ENGINE_DATA",
                     "ZERON_ZGX_ENGINE_PORT", "ZERON_ZGX_EDGE", "ZERON_ZGX_WORKOS_CLIENT",
                     "ZERON_ZGX_ENGINE_BIN", "ZERON_IPC_TOKEN_FILE", "ZERON_IPC_TOKEN",

@@ -84,14 +84,17 @@ pub fn launch(config: &LaunchConfig, app_exe: &Path) -> std::io::Result<Child> {
         .env(APP_ENV, app_path(app_exe))
         .env("ZERON_DATA_DIR", &config.data_dir)
         .env("ZERON_IPC_PORT", config.ipc_port.to_string())
-        .env("ZERON_EDGE_URL", &config.edge_url)
+        .env_remove("ZERON_EDGE_URL")
+        .env_remove("ZERON_WORKOS_CLIENT_ID")
+        .env_remove("ZERON_EDGE_TOKEN")
+        .env("CIELON_EDGE_URL", &config.edge_url)
         .env(
-            "ZERON_WORKOS_CLIENT_ID",
+            "CIELON_WORKOS_CLIENT_ID",
             config.workos_client_id.as_deref().unwrap_or(""),
         );
     match &config.edge_token {
-        Some(token) => command.env("ZERON_EDGE_TOKEN", token),
-        None => command.env_remove("ZERON_EDGE_TOKEN"),
+        Some(token) => command.env("CIELON_EDGE_TOKEN", token),
+        None => command.env_remove("CIELON_EDGE_TOKEN"),
     };
     if let Some(org) = &config.org_id {
         command.env("ZERON_ORG_ID", org);

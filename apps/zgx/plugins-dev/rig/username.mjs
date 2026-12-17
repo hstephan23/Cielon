@@ -11,7 +11,8 @@ if (!engine || !wanted) {
 const ipc = await Ipc.open(Number(port), engine.data);
 const { token } = await ipc.call("AccessToken", {});
 ipc.close();
-const edge = "https://staging.zeron.sh";
+const edge = process.env.CIELON_EDGE_URL;
+if (!edge) throw new Error("Set CIELON_EDGE_URL to a test service");
 const headers = { authorization: `Bearer ${token}`, "content-type": "application/json" };
 const now = await (await fetch(`${edge}/username`, { headers })).json();
 if (now.username) {

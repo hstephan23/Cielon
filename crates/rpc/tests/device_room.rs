@@ -720,7 +720,7 @@ async fn live_edge_relay_round_trip() {
     let Ok(edge_url) = std::env::var("ZERON_EDGE_WS") else {
         panic!("set ZERON_EDGE_WS to the edge base URL (e.g. http://127.0.0.1:26640)");
     };
-    let token = std::env::var("ZERON_EDGE_TOKEN").unwrap_or_else(|_| "relay-live-test".into());
+    let token = std::env::var("CIELON_EDGE_TOKEN").unwrap_or_else(|_| "relay-live-test".into());
     let device_id = format!("relay-live-{}", uuid::Uuid::new_v4());
 
     let service = TestService::new("live-host");

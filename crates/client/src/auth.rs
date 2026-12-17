@@ -11,8 +11,14 @@ use crate::lock;
 
 pub const EARLY_REFRESH_SECS: i64 = 60;
 
-pub const PRODUCTION_EDGE_URL: &str = "https://edge.zeron.sh";
-pub const WORKOS_CLIENT_ID: &str = "client_01KWD0EAKZKD50YCQJNYSRE4BY";
+pub const PRODUCTION_EDGE_URL: &str = match option_env!("CIELON_DEFAULT_EDGE_URL") {
+    Some(url) if !url.is_empty() => url,
+    _ => "https://local.invalid",
+};
+pub const WORKOS_CLIENT_ID: &str = match option_env!("CIELON_DEFAULT_WORKOS_CLIENT_ID") {
+    Some(id) => id,
+    None => "",
+};
 pub const WORKOS_API_BASE: &str = "https://api.workos.com";
 pub const CALLBACK_SCHEME: &str = "cielon";
 

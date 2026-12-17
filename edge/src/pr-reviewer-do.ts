@@ -18,7 +18,7 @@
  *                          with full repo inspection tools + agent-decided `run_in_boat_vm` to eliminate
  *                          false positives into `dropped_findings`.
  *   5. `posting`         — Deterministic Anara-style grading (`score`, `grade`, `penalty`),
- *                          idempotent GitHub review posting via Zeron Bot, persistence to DO SQLite + D1,
+ *                          idempotent GitHub review posting via Cielon GitHub App, persistence to DO SQLite + D1,
  *                          and guaranteed teardown of any ephemeral Boat.dev VM.
  */
 import { DurableObject } from "cloudflare:workers";
@@ -1080,7 +1080,7 @@ const supportsReasoning = (modelId: string): boolean =>
 export class PrReviewer extends DurableObject<Env> {
   private runtime: ReviewRuntimeState | null = null;
   private executingInMemory = false;
-  private cachedBotToken: { token: string; expiresAt: number; permissions: "read" | "write" } | null = null;
+  private cachedBotToken: { token: string; identityLabel?: string; expiresAt: number; permissions: "read" | "write" } | null = null;
   private verifiedSandboxIdInMemory: string | null = null;
   private terminalD1FlushPromise: Promise<boolean> | null = null;
   private verifiedEgressSandboxIdInMemory: string | null = null;
@@ -1231,7 +1231,7 @@ export class PrReviewer extends DurableObject<Env> {
     repo: string,
     permissions: "read" | "write",
     forceFresh = false
-  ): Promise<{ readonly ok: true; readonly token: string } | { readonly ok: false; readonly error: string }> {
+  ): Promise<{ readonly ok: true; readonly token: string; readonly identityLabel?: string } | { readonly ok: false; readonly error: string }> {
     const now = Date.now();
     if (
       !forceFresh &&
@@ -1239,16 +1239,17 @@ export class PrReviewer extends DurableObject<Env> {
       this.cachedBotToken.expiresAt - now > 5 * 60_000 &&
       (permissions === "read" || this.cachedBotToken.permissions === "write")
     ) {
-      return { ok: true, token: this.cachedBotToken.token };
+      return { ok: true, token: this.cachedBotToken.token, identityLabel: this.cachedBotToken.identityLabel };
     }
     const tok = await getBotTokenForRepo(this.env, { repo, permissions });
     if (!tok.ok) return tok;
     this.cachedBotToken = {
       token: tok.token,
+      identityLabel: tok.identityLabel,
       expiresAt: tok.expiresAt,
       permissions
     };
-    return { ok: true, token: tok.token };
+    return { ok: true, token: tok.token, identityLabel: tok.identityLabel };
   }
 
   private loadPendingCleanup(): PendingSandboxCleanupState {
@@ -2373,7 +2374,7 @@ export class PrReviewer extends DurableObject<Env> {
       }
       const nowMs = typeof body.nowMs === "number" ? body.nowMs : Date.now();
       const event = body.event ?? "pull_request";
-      const adminOrigin = body.adminOrigin ?? "https://admin.zeron.sh";
+      const adminOrigin = body.adminOrigin ?? "https://admin.cielon.dev";
       const ws: WebhookSyncState = this.readSqlJson<WebhookSyncState>("webhook_sync") ?? {
         repo: body.repo,
         prNumber: body.prNumber,
@@ -2763,7 +2764,7 @@ export class PrReviewer extends DurableObject<Env> {
       );
     }
     if (!botTok.ok) {
-      throw new Error(`Zeron Bot GitHub token unavailable: ${botTok.error}`);
+      throw new Error(`Cielon GitHub App token unavailable: ${botTok.error}`);
     }
     const primaryCred = creds.primary;
     state.provider = primaryCred.kind;
@@ -2817,11 +2818,11 @@ export class PrReviewer extends DurableObject<Env> {
       );
     }
     if (!botTok.ok) {
-      throw new Error(`Zeron Bot GitHub token unavailable: ${botTok.error}`);
+      throw new Error(`Cielon GitHub App token unavailable: ${botTok.error}`);
     }
     state.provider = creds.primary.kind;
 
-    await this.addStep(state, "scoping", `Fetching PR #${payload.prNumber} metadata and changed files via Zeron Bot`);
+    await this.addStep(state, "scoping", `Fetching PR #${payload.prNumber} metadata and changed files via Cielon GitHub App`);
 
     // Bind PR metadata, changed files, and rebase fingerprints to a single immutable (baseSha, headSha)
     // revision. Because GitHub's PR files and commits endpoints accept a mutable PR number, recheck both
@@ -4666,7 +4667,7 @@ export class PrReviewer extends DurableObject<Env> {
     state.resolved = resolved;
 
     if (payload.autoPostReviews && !state.postedReviewId) {
-      await this.addStep(state, "posting", "Posting formatted review to GitHub as zeronsh[bot]");
+      await this.addStep(state, "posting", "Posting formatted review with the configured GitHub App");
       const reviewMarker = `<!-- zeron-review-id:${payload.reviewId} -->`;
       const md = `${formatGitHubReviewMarkdown({
         grade: graded.grade,
@@ -4724,7 +4725,7 @@ export class PrReviewer extends DurableObject<Env> {
         // deciding whether to dispatch a new submission.
         const reviewedHeadShaForLookup = checkpoint.pr?.headSha || state.headSha;
         if (checkpoint.postAttempted) {
-          const botIdentity = await resolveGitHubBotIdentity(freshWriteTok.token, "zeronsh[bot]");
+          const botIdentity = await resolveGitHubBotIdentity(freshWriteTok.token, freshWriteTok.identityLabel);
           if (!botIdentity.ok) {
             throw new Error(`HTTP 503 verifying bot identity for review reconciliation: ${botIdentity.error}`);
           }
@@ -4815,7 +4816,7 @@ export class PrReviewer extends DurableObject<Env> {
               const effectiveEvent = posted.effectiveEvent ?? reviewEvent;
               state.postedToGithubAt = postedNow;
               state.postedReviewId = String(posted.id);
-              state.postedBy = posted.login || "zeronsh[bot]";
+              state.postedBy = posted.login || freshWriteTok.identityLabel || "GitHub App";
               this.writeSqlJson("current", state);
               const fallbackNotes: string[] = [];
               if (posted.fallbackWithoutInline) fallbackNotes.push("summary only");
@@ -4840,7 +4841,7 @@ export class PrReviewer extends DurableObject<Env> {
                     payload.repo,
                     payload.prNumber,
                     posted.id,
-                    posted.login || "zeronsh[bot]",
+                    posted.login || freshWriteTok.identityLabel || "GitHub App",
                     posted.avatarUrl,
                     md,
                     effectiveEvent,

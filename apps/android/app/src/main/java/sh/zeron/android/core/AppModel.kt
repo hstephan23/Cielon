@@ -318,6 +318,8 @@ class AppModel(private val app: Application) {
     private fun deviceName(): String =
         Settings.Global.getString(app.contentResolver, Settings.Global.DEVICE_NAME) ?: Build.MODEL
 
+    val signInAvailable: Boolean get() = workosAuthorizeUrl("").isNotEmpty()
+
     fun beginSignIn(): String {
         val state = UUID.randomUUID().toString()
         authState = state

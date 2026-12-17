@@ -10,12 +10,12 @@ export const REPO = resolve(RIG_DIR, "../../../..");
 export const STATE =
   process.env.ZERON_RIG_STATE || join(tmpdir(), "zeron-rig");
 
-export const BIN = process.env.ZERON_RIG_BIN || join(REPO, "target/debug/zeron-engine");
+export const BIN = process.env.ZERON_RIG_BIN || join(REPO, "target/debug/cielon-engine");
 
 export const STAGING = {
-  edge: "https://staging.zeron.sh",
-  client: "client_01KWD0E9SYPV2WE4QN9TP9DP0W",
-  callbackPort: 27642,
+  edge: process.env.CIELON_EDGE_URL || "https://local.invalid",
+  client: process.env.CIELON_WORKOS_CLIENT_ID || "",
+  callbackPort: 27662,
 };
 
 export const USERS = {
@@ -98,7 +98,7 @@ export function commandOf(pid) {
 export function ourPid(engine) {
   const pid = readPid(engine);
   if (!pid || !alive(pid)) return null;
-  return commandOf(pid).includes("zeron-engine") ? pid : null;
+  return commandOf(pid).includes("cielon-engine") ? pid : null;
 }
 
 export function listeners(port) {

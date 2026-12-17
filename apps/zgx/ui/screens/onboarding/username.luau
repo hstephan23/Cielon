@@ -140,7 +140,7 @@ return function(props: Props): Node
 		ui.row {
 			items = "center",
 			min_w = 0,
-			ui.text { "zeron.sh/c/", text_size = "$font.size.sm", line_height = "$font.line.sm", color = "$text.tertiary" },
+			ui.text { "@", text_size = "$font.size.sm", line_height = "$font.line.sm", color = "$text.tertiary" },
 			ds.FadeText {
 				handle,
 				text_size = "$font.size.sm",

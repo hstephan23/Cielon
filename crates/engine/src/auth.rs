@@ -352,8 +352,7 @@ pub struct Auth {
 
 impl Auth {
     /// Unlike a development engine, a local edition never creates an implicit user.
-    #[cfg(feature = "community")]
-    pub(crate) fn community(config: AuthConfig) -> Self {
+    pub(crate) fn local_workspace(config: AuthConfig) -> Self {
         Self::assemble(config, None, None, false, None, AuthState::SignedOut, None)
     }
 

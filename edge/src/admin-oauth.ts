@@ -1,7 +1,7 @@
 /**
  * OAuth 2.1 + PKCE (S256) + Dynamic Client Registration (RFC 7591) +
  * Protected Resource Metadata (RFC 9728) broker for the Zeron Admin MCP
- * server (`https://admin.zeron.sh/mcp`).
+ * server (`https://admin.cielon.dev/mcp`).
  *
  * Delegates human sign-in to WorkOS AuthKit via the existing `/auth/callback`
  * redirect URI (zero extra WorkOS redirect URIs needed) and enforces
@@ -698,7 +698,7 @@ export const handleAdminOAuthRoute = async (
     // Local dev convenience when AUTH_MODE=dev and WORKOS_API_KEY is unset.
     // Still renders interactive consent before issuing an authorization code.
     if (env.AUTH_MODE === "dev" && !env.WORKOS_API_KEY) {
-      const email = url.searchParams.get("email")?.trim() || "dev@zeron.sh";
+      const email = url.searchParams.get("email")?.trim() || "dev@cielon.dev";
       const userId = url.searchParams.get("userId")?.trim() || "user_dev_admin";
       const orgId = url.searchParams.get("orgId")?.trim();
       const orgIds = orgId ? [orgId] : [];

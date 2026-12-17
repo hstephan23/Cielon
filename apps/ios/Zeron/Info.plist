@@ -2,6 +2,10 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>CielonEdgeURL</key>
+	<string>$(CIELON_DEFAULT_EDGE_URL)</string>
+	<key>CielonWorkOSClientID</key>
+	<string>$(CIELON_DEFAULT_WORKOS_CLIENT_ID)</string>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>

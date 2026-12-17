@@ -175,7 +175,7 @@ mkdir -p "$WORK/tmp"
 run_curl() {
   local home="$1"; shift
   env -i HOME="$home" USER=tester PATH="$WORK/shim:/usr/bin:/bin" TMPDIR="$WORK/tmp" \
-    ZERON_BASE_URL="file://$WORK/site" "$@" \
+    CIELON_BASE_URL="file://$WORK/site" "$@" \
     sh "$ROOT/edge/src/install.sh" >"$WORK/out.log" 2>&1 \
     || { cat "$WORK/out.log" >&2; fail "curl installer exited non-zero"; }
   [ -z "$(ls -A "$WORK/tmp")" ] || fail "curl installer left files in TMPDIR: $(ls -A "$WORK/tmp")"
@@ -190,7 +190,7 @@ run_tarball() {
 run_curl_from() {
   local site="$1" home="$2"; shift 2
   env -i HOME="$home" USER=tester PATH="$WORK/shim:/usr/bin:/bin" TMPDIR="$WORK/tmp" \
-    ZERON_BASE_URL="file://$site" "$@" \
+    CIELON_BASE_URL="file://$site" "$@" \
     sh "$ROOT/edge/src/install.sh"
 }
 run_tarball_from() {
@@ -498,7 +498,7 @@ for installer in curl tarball; do
   noflock_target="$(readlink "$home_noflock/.zeron/app/current")"
   if [ "$installer" = "curl" ]; then
     if env -i HOME="$home_noflock" USER=tester PATH="$WORK/no-flock-bin" TMPDIR="$WORK/tmp" \
-      ZERON_BASE_URL="file://$WORK/site" sh "$ROOT/edge/src/install.sh" >"$WORK/noflock.log" 2>&1; then
+      CIELON_BASE_URL="file://$WORK/site" sh "$ROOT/edge/src/install.sh" >"$WORK/noflock.log" 2>&1; then
       fail "$installer: installer unexpectedly succeeded without flock"
     fi
   else
@@ -518,7 +518,7 @@ for installer in curl tarball; do
   sig_before="$(readlink "$home_sig/.zeron/app/current")"
   if [ "$installer" = "curl" ]; then
     if env -i HOME="$home_sig" USER=tester PATH="$WORK/sigterm-shim:$WORK/shim:/usr/bin:/bin" TMPDIR="$WORK/tmp" \
-      ZERON_BASE_URL="file://$WORK/site" sh "$ROOT/edge/src/install.sh" >"$WORK/sig.log" 2>&1; then
+      CIELON_BASE_URL="file://$WORK/site" sh "$ROOT/edge/src/install.sh" >"$WORK/sig.log" 2>&1; then
       fail "$installer: SIGTERM test unexpectedly exited zero"
     fi
   else

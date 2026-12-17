@@ -202,7 +202,7 @@ const ttlFor = (env: Env, provider: SandboxProvider) =>
 
 const sessionEnv = (p: ProvisionParams): SessionEnv => ({
   ZERON_RUNNER_ENROLL: `${p.orgId}.${p.userId}.${p.deviceId}.${p.enrollCode}`,
-  ZERON_EDGE_URL: p.edgeUrl,
+  CIELON_EDGE_URL: p.edgeUrl,
   ZERON_DEVICE_NAME: "Cloud session",
   ZERON_DEVICE_PLATFORM: "cloud",
   ZERON_CLOUD_ACCOUNT: p.accountDeviceId,

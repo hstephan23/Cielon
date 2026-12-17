@@ -374,7 +374,7 @@ local function preview(): Node
 			line_height = "$font.line.sm",
 			color = "$text.tertiary",
 		},
-		CardActions {
+		if api.can_share() then CardActions {
 			state = shared,
 			form = "glyphs",
 			w = CARD_W,
@@ -396,7 +396,7 @@ local function preview(): Node
 					ui.clipboard.write(api.link(u))
 				end
 			end,
-		},
+		} else ui.div {},
 	}
 end
 
@@ -468,7 +468,7 @@ local function claim_dialog(): Node
 				end,
 			},
 			ds.AddressLine {
-				prefix = "zeron.sh/c/",
+				prefix = "@",
 				value = function()
 					return api.normalise(wanted:get())
 				end,
@@ -547,10 +547,11 @@ local function today(): string
 	return api.since(string.format("%04d-%02d-%02d", d.year, d.month, d.day))
 end
 local function signed_out(narrow: () -> boolean): Node
-	if ui.shared("cielon.community", false):get() then
+	local community = ui.shared("cielon.community", false):get()
+	if community or ui.shared("cielon.local_only", false):get() then
 		return ds.Settings.Page {
-			title = "Cielon Community",
-			description = "Your workspace lives on this Mac. You can manage individual coding agents in Providers.",
+			title = if community then "Cielon Community" else "Cielon",
+			description = "Your workspace lives on this device. You can manage individual coding agents in Providers.",
 			ds.Settings.Section {
 				ds.Settings.Group {
 					ds.Settings.Row {

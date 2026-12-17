@@ -169,9 +169,9 @@ jobs:
     name: Upload to Google Play testing
     needs: apk
     if: >-
-      github.ref == 'refs/heads/main' &&
-      ((github.event_name == 'push' && vars.PLAY_UPLOAD_ENABLED == 'true') ||
-       (github.event_name == 'workflow_dispatch' && inputs.upload_play))
+      github.repository == 'hstephan23/Cielon' && github.ref == 'refs/heads/main' &&
+      github.event_name == 'workflow_dispatch' && inputs.upload_play &&
+      vars.CIELON_PLAY_ENABLED == 'true'
     runs-on: ubuntu-latest
     environment: google-play
     timeout-minutes: 20
@@ -207,38 +207,3 @@ jobs:
           releaseName: ${{ needs.apk.outputs.version }} (${{ needs.apk.outputs.build }})
           tracks: ${{ env.PLAY_TRACK }}
           status: ${{ env.PLAY_STATUS }}
-
-  publish:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.apk.outputs.signed == 'true'
-    needs: apk
-    runs-on: ubuntu-latest
-    environment: cloudflare
-    concurrency:
-      group: android-publish
-      cancel-in-progress: false
-    env:
-      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-      CLOUDFLARE_ACCOUNT_ID: b57dde68ee5964dccc025437b5478a5b
-      VERSION: ${{ needs.apk.outputs.version }}
-      BUILD_NUMBER: ${{ needs.apk.outputs.build }}
-    steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          name: android-apk
-          path: out/android
-      - name: upload to R2 (zeron.sh/releases/*)
-        if: env.CLOUDFLARE_API_TOKEN != ''
-        run: |
-          apk="out/android/cielon-$VERSION-$BUILD_NUMBER-android-arm64.apk"
-          (cd out/android && sha256sum -c "$(basename "$apk").sha256")
-          put() {
-            npx wrangler@4 r2 object put "comet-native-releases/$1" --file "$2" --remote \
-              --content-type "$3" --cache-control "$4"
-          }
-          type=application/vnd.android.package-archive
-          immutable="public, max-age=31536000, immutable"
-          put "$(basename "$apk")" "$apk" "$type" "$immutable"
-          put "$(basename "$apk").sha256" "$apk.sha256" text/plain "$immutable"
-          put cielon-android-arm64.apk "$apk" "$type" "no-cache"
-          sed "s/$(basename "$apk")/cielon-android-arm64.apk/" "$apk.sha256" > latest.sha256
-          put cielon-android-arm64.apk.sha256 latest.sha256 text/plain "no-cache"

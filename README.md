@@ -50,7 +50,7 @@ ZERON_DATA_DIR="$HOME/.cielon-dev" ZERON_IPC_PORT=27700 cargo run -p zeron --bin
 
 You can work locally without a Cielon account. Your agent may require its own account and internet access. Supported agents include Claude Code, Codex, Cursor, OpenCode, Devin, Grok, Hermes, Pi, Oh My Pi, Antigravity, Muse Code and fx.
 
-With sync enabled, you can follow a session from another device. Only sign in on devices you trust. Devices on the same account can read and write each other's workspace files. Desktop development builds use Zeron's staging service for sign-in by default.
+With sync enabled, you can follow a session from another device. Only sign in on devices you trust. Devices on the same account can read and write each other's workspace files. Source builds run locally. Sign-in requires a [configured Cielon service](apps/zgx/README.md#running-it).
 
 ## Contributing
 

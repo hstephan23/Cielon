@@ -138,7 +138,7 @@ return function(props: Props): Node
 		load()
 	end
 
-	local share = ui.show(have, CardActions {
+	local share = ui.show(function() return api.can_share() and have() end, CardActions {
 		state = shared,
 		form = "glyphs",
 		w = 156,

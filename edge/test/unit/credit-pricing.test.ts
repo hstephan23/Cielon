@@ -9,16 +9,18 @@ const wrangler = readFileSync(new URL("../../wrangler.jsonc", import.meta.url), 
 const values = (name: string) =>
   [...wrangler.matchAll(new RegExp(`^\\s*"${name}":\\s*"([^"]*)"`, "gm"))].map((match) => match[1]!);
 
-const rates = values("CLOUD_CREDIT_SECONDS");
-const cutovers = values("CLOUD_CREDIT_RATE_FROM");
+// Exercise both sides of the metering cutover without requiring a live billing plan.
+const rates = ["30", "30"];
+const cutovers = ["2026-11-20", "SET-AT-DEPLOY"];
 
 const dollars = (credits: number, secondsPerCredit: number) =>
   (credits * secondsPerCredit) / BILLABLE_SECONDS_PER_DOLLAR;
 
 describe("credit pricing", () => {
-  it("names the rate and the cutover in production and staging", () => {
-    expect(rates).toHaveLength(2);
-    expect(cutovers).toHaveLength(2);
+  it("ships without billing or account bindings in local development", () => {
+    for (const key of ["CLOUD_CREDIT_SECONDS", "CLOUD_CREDIT_RATE_FROM", "STRIPE_PRICE_BASE", "account_id"]) {
+      expect(values(key)).toEqual([]);
+    }
   });
 
   it.each(PLANS.map((plan) => [plan.name, plan] as const))("%s costs less at full use than its price", (_name, plan) => {

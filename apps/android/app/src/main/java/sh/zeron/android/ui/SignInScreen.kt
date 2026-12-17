@@ -68,6 +68,7 @@ fun SignInScreen(model: AppModel) {
         )
         Spacer(Modifier.height(48.dp))
         Button(
+            enabled = model.signInAvailable,
             onClick = {
                 val url = model.beginSignIn()
                 CustomTabsIntent.Builder().setShowTitle(true).build().launchUrl(context, Uri.parse(url))
@@ -76,7 +77,7 @@ fun SignInScreen(model: AppModel) {
             shapes = ButtonDefaults.shapes(),
             contentPadding = ButtonDefaults.contentPaddingFor(ButtonDefaults.MediumContainerHeight),
         ) {
-            Text("Sign in", style = ButtonDefaults.textStyleFor(ButtonDefaults.MediumContainerHeight))
+            Text(if (model.signInAvailable) "Sign in" else "Sign-in unavailable in this build", style = ButtonDefaults.textStyleFor(ButtonDefaults.MediumContainerHeight))
         }
         Spacer(Modifier.height(12.dp))
         OutlinedButton(

@@ -193,7 +193,7 @@ export function ChatGptConnectionPanel(props: ChatGptConnectionPanelProps) {
     try {
       const flow = await startChatGptSiwc();
       if (flow.mode === "web_redirect") {
-        // 1-click official web redirect back to admin.zeron.sh/connections/chatgpt/siwc/callback
+        // 1-click official web redirect back to admin.cielon.dev/connections/chatgpt/siwc/callback
         window.location.assign(flow.authorizeUrl);
         return;
       }

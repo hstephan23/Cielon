@@ -412,6 +412,12 @@ fn http_client_with_timeouts(connect: Duration, read: Duration) -> anyhow::Resul
 
 fn validate_release_override(value: &str) -> anyhow::Result<String> {
     let url = reqwest::Url::parse(value.trim()).context("invalid update feed URL")?;
+    let host = url.host_str().unwrap_or_default().trim_end_matches('.');
+    anyhow::ensure!(
+        host != "zeron.sh" && !host.ends_with(".zeron.sh")
+            && !(host == "github.com" && url.path().to_ascii_lowercase().starts_with("/zeronsh/")),
+        "Refusing an upstream update feed for Cielon"
+    );
     let local_test_feed =
         cfg!(debug_assertions) && url.scheme() == "http" && url.host_str() == Some("127.0.0.1");
     anyhow::ensure!(
@@ -428,18 +434,11 @@ fn validate_release_override(value: &str) -> anyhow::Result<String> {
     Ok(url.as_str().trim_end_matches('/').to_owned())
 }
 
-#[cfg(feature = "community")]
 pub const RELEASES_PAGE: &str = "https://github.com/hstephan23/Cielon/releases";
-#[cfg(not(feature = "community"))]
-pub const RELEASES_PAGE: &str = "https://github.com/zeronsh/zeron/releases";
-
-#[cfg(feature = "community")]
 pub const LATEST_RELEASE_PAGE: &str = "https://github.com/hstephan23/Cielon/releases/latest";
-#[cfg(not(feature = "community"))]
-pub const LATEST_RELEASE_PAGE: &str = "https://github.com/zeronsh/zeron/releases/latest";
 
 fn release_base(edge_url: &str) -> anyhow::Result<String> {
-    if let Ok(url) = std::env::var("ZERON_RELEASES_URL")
+    if let Ok(url) = std::env::var("CIELON_RELEASES_URL")
         && !url.trim().is_empty()
     {
         return validate_release_override(&url);
@@ -448,7 +447,8 @@ fn release_base(edge_url: &str) -> anyhow::Result<String> {
     if let Some(url) = windows::release_url()? {
         return Ok(url.trim_end_matches('/').to_owned());
     }
-    Ok(format!("{}/releases", edge_url.trim_end_matches('/')))
+    anyhow::ensure!(edge_url != "https://local.invalid", "No Cielon update feed is configured for this build.");
+    validate_release_override(&format!("{}/releases", edge_url.trim_end_matches('/')))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -639,7 +639,7 @@ pub struct UpdateAbility {
     pub manual_command: Option<String>,
 }
 
-const LINUX_INSTALL_COMMAND: &str = "curl -fsSL https://zeron.sh/install.sh | sh";
+const LINUX_INSTALL_COMMAND: &str = "./install.sh";
 
 impl UpdateAbility {
     fn refused(
@@ -4341,6 +4341,18 @@ mod tests {
         .unwrap_err();
         assert!(error.is_timeout());
         server.abort();
+    }
+
+    #[test]
+    fn cielon_refuses_upstream_release_sources() {
+        for url in [
+            "https://zeron.sh/releases",
+            "https://EDGE.ZERON.SH./releases",
+            "https://github.com/zeronsh/zeron/releases/latest/download",
+        ] {
+            assert!(validate_release_override(url).is_err(), "{url}");
+        }
+        assert!(validate_release_override("https://releases.cielon.dev").is_ok());
     }
 
     #[test]

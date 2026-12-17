@@ -127,8 +127,8 @@ if [[ "$MODE" == boat ]]; then
 fi
 
 log "Zeron window as $USER_ID (data: $STATE/gui)"
-gui_env=(ZERON_DATA_DIR="$STATE/gui/data" ZERON_IPC_PORT="$GUI_PORT" ZERON_EDGE_URL="$EDGE"
-  ZERON_EDGE_TOKEN="$BEARER" ZERON_ORG_ID="$ORG_ID" ZERON_DEVICE_NAME="Cloud dev"
+gui_env=(ZERON_DATA_DIR="$STATE/gui/data" ZERON_IPC_PORT="$GUI_PORT" CIELON_EDGE_URL="$EDGE"
+  CIELON_EDGE_TOKEN="$BEARER" ZERON_ORG_ID="$ORG_ID" ZERON_DEVICE_NAME="Cloud dev"
   ZERON_OPEN_ROUTE="${OPEN_ROUTE:-settings/cloud}" ZERON_NO_LOGIN_SHELL=1 RUST_LOG="${GUI_RUST_LOG:-warn}"
   ZERON_EMBED_ENGINE=1)
 (cd "$STATE/gui" && env "${gui_env[@]}" "$ROOT/target/debug/cielon" > "$STATE/gui/ui.log" 2>&1 &

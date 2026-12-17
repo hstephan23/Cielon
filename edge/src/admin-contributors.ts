@@ -149,7 +149,6 @@ const KNOWN_BOT_LOGINS = new Set([
   "dependabot",
   "renovate",
   "github-actions",
-  "zeronsh",
   "vercel",
   "coderabbitai",
   "copilot",

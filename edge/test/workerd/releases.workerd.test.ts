@@ -1,7 +1,7 @@
 import { SELF, env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 
-describe("release artifacts (zeron.sh/releases/*)", () => {
+describe("release artifacts (cielon.dev/releases/*)", () => {
   it("caches artifacts for good, pointers briefly, and honors an upload's own policy", async () => {
     await env.RELEASES.put("cielon-1.2.3-linux-x86_64.tar.gz", "tarball");
     await env.RELEASES.put("latest.txt", "1.2.3");

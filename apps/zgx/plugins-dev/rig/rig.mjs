@@ -16,7 +16,7 @@ const log = (...a) => console.error("rig:", ...a);
 function cleanEnv() {
   const env = {};
   for (const [k, v] of Object.entries(process.env)) {
-    if (!/^(ZERON|COMET)_/.test(k)) env[k] = v;
+    if (!/^(CIELON|ZERON|COMET)_/.test(k)) env[k] = v;
   }
   return env;
 }
@@ -39,9 +39,9 @@ function start(e) {
       CODEX_HOME: join(e.home, ".codex"),
       ZERON_DATA_DIR: e.data,
       ZERON_IPC_PORT: String(e.port),
-      ZERON_EDGE_URL: STAGING.edge,
-      ZERON_WORKOS_CLIENT_ID: STAGING.client,
-      ZERON_CALLBACK_PORT: String(STAGING.callbackPort),
+      CIELON_EDGE_URL: STAGING.edge,
+      CIELON_WORKOS_CLIENT_ID: STAGING.client,
+      CIELON_CALLBACK_PORT: String(STAGING.callbackPort),
       ZERON_AUTO_UPDATE: "0",
     },
   });

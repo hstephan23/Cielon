@@ -149,12 +149,6 @@ def main():
 
     (ROOT / "apps/android/app/src/main/res/drawable/ic_launcher_foreground.xml").write_text(android_foreground())
 
-    site = ROOT / "apps/landing/public"
-    (site / "favicon.svg").write_text(adaptive_favicon())
-    rsvg(logo_svg(INK), 128).save(site / "assets/cielon-favicon-light.png")
-    rsvg(logo_svg(IVORY), 128).save(site / "assets/cielon-favicon-dark.png")
-    full_bleed.resize((180, 180), Image.LANCZOS).save(site / "assets/cielon-app-icon.png")
-
     (ROOT / "apps/admin-web/public/favicon.svg").write_text(adaptive_favicon())
 
     (ROOT / "assets/icons/zeron-logo.svg").write_text(logo_svg("currentColor"))

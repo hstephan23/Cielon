@@ -12,13 +12,12 @@ Subsystem guides: [Composer](docs/composer.md) · [Plugins](docs/plugins.md) ·
 
 ## Running it
 
-**Development builds use the upstream staging service.** Signing in
-uses staging's edge (`https://staging.zeron.sh`) and sign-in client, and
-the engine zgx starts keeps its data in `~/.zeron-staging`: your production
-account, chats and devices aren't there. `ZERON_ZGX_ENV=production` points a
-build at production instead (`src/auth.rs` lists the other overrides). Release
-packages build with `--features beta`, which targets production only and uses
-the installed `~/.zeron` data dir and port `27654` (see `dist/README.md`).
+Source builds run locally without a Cielon account. For a signed-in development build, provide
+`CIELON_EDGE_URL` and `CIELON_WORKOS_CLIENT_ID` together. Set `CIELON_CALLBACK_PORT` if your
+registered local callback uses a different port from `27662`. Packaged builds use only
+`CIELON_DEFAULT_EDGE_URL` and `CIELON_DEFAULT_WORKOS_CLIENT_ID` supplied at build time.
+Configure `CIELON_CARD_ORIGIN` at build time only when public card routes are available.
+Community always runs locally and gets signed updates from the Cielon repository.
 
 You need Rust 1.85 or newer (edition 2024). The app builds and ships on macOS
 (Apple silicon, macOS 13+), Linux (x86_64 and aarch64), and Windows (x86_64).

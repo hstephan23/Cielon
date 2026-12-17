@@ -127,7 +127,7 @@ return function(props: Props): Node
 					autofocus = true,
 				},
 				ds.AddressLine {
-					prefix = "zeron.sh/",
+					prefix = "",
 					value = function()
 						return slug(name:get())
 					end,

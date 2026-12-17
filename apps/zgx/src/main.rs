@@ -585,6 +585,8 @@ fn script_host_at(cx: &mut WindowContext, path: PathBuf, entry: &str) -> ScriptH
     }
     host.shared("platform", std::env::consts::OS);
     host.shared("cielon.community", cfg!(feature = "community"));
+    host.shared("cielon.local_only", auth::endpoint().local_only());
+    host.shared("cielon.card_origin", option_env!("CIELON_CARD_ORIGIN").unwrap_or("").trim_end_matches('/'));
     if let Ok(step) = std::env::var("ZERON_ZGX_STEP") {
         host.shared("onboarding.start", step.as_str());
     }

@@ -38,11 +38,11 @@ case "$(uname -m)" in
   aarch64 | arm64) arch=aarch64 ;;
   *) exit 0 ;;
 esac
-[ -n "\${ZERON_EDGE_URL:-}" ] || exit 0
+[ -n "\${CIELON_EDGE_URL:-}" ] || exit 0
 tmp="$(mktemp -d "$home/.zeron/.repair.XXXXXX")" || exit 0
 trap 'rm -rf "$tmp"' EXIT
 curl -fsSL --retry 3 --connect-timeout 15 --speed-limit 1048576 --speed-time 15 \\
-  -o "$tmp/cielon.tar.gz" "$ZERON_EDGE_URL/releases/cielon-$ver-linux-$arch.tar.gz" || exit 0
+  -o "$tmp/cielon.tar.gz" "$CIELON_EDGE_URL/releases/cielon-$ver-linux-$arch.tar.gz" || exit 0
 tar -xzf "$tmp/cielon.tar.gz" -C "$tmp" "cielon-$ver-linux-$arch/cielon-engine" || exit 0
 chmod 755 "$tmp/cielon-$ver-linux-$arch/cielon-engine"
 mv -f "$tmp/cielon-$ver-linux-$arch/cielon-engine" "$dest/cielon-engine"
@@ -67,7 +67,7 @@ export const CLOUD_INSTALL_SCRIPT = `#!/bin/sh
 set -eu
 
 : "\${ZERON_RUNNER_ENROLL:?ZERON_RUNNER_ENROLL is required}"
-: "\${ZERON_EDGE_URL:?ZERON_EDGE_URL is required}"
+: "\${CIELON_EDGE_URL:?CIELON_EDGE_URL is required}"
 
 run_user="$(id -un)"
 home="\${ZERON_CLOUD_HOME:-$HOME}"
@@ -91,7 +91,7 @@ case "$(uname -m)" in
 esac
 
 # (No pipefail in POSIX sh: a failed fetch yields an empty version, refused below.)
-ver="$(curl -fsSL --retry 3 --max-time 30 "$ZERON_EDGE_URL/releases/latest.txt" | tr -d '[:space:]')"
+ver="$(curl -fsSL --retry 3 --max-time 30 "$CIELON_EDGE_URL/releases/latest.txt" | tr -d '[:space:]')"
 case "$ver" in
   "" | *[!A-Za-z0-9._+-]*) echo "cielon cloud install: bad release version '$ver'" >&2; exit 1 ;;
 esac
@@ -109,7 +109,7 @@ else
   # without a floor one bad connection trickled for good, holding the lock
   # every retried install then queued behind.
   curl -fsSL --retry 3 --connect-timeout 15 --speed-limit 1048576 --speed-time 15 \\
-    -o "$tmp/cielon.tar.gz" "$ZERON_EDGE_URL/releases/cielon-$ver-linux-$arch.tar.gz"
+    -o "$tmp/cielon.tar.gz" "$CIELON_EDGE_URL/releases/cielon-$ver-linux-$arch.tar.gz"
   mkdir "$tmp/unpacked"
   tar -xzf "$tmp/cielon.tar.gz" -C "$tmp/unpacked" --strip-components=1
   # Probe before switching: a binary that cannot start must not replace one that can.
@@ -130,7 +130,7 @@ put() { if [ -n "$2" ]; then printf '%s=%s\\n' "$1" "$2"; fi; }
 env_new="$(mktemp "$data/.env.XXXXXX")"
 {
   put ZERON_RUNNER_ENROLL "$ZERON_RUNNER_ENROLL"
-  put ZERON_EDGE_URL "$ZERON_EDGE_URL"
+  put CIELON_EDGE_URL "$CIELON_EDGE_URL"
   printf 'ZERON_DEVICE_NAME="%s"\\n' "\${ZERON_DEVICE_NAME:-Cloud session}"
   put ZERON_DEVICE_PLATFORM "\${ZERON_DEVICE_PLATFORM:-cloud}"
   put ZERON_CLOUD_ACCOUNT "\${ZERON_CLOUD_ACCOUNT:-}"
@@ -216,7 +216,7 @@ export const isBranch = (value: string): boolean => BRANCH_RE.test(value) && !va
 
 export interface SessionEnv {
   readonly ZERON_RUNNER_ENROLL: string;
-  readonly ZERON_EDGE_URL: string;
+  readonly CIELON_EDGE_URL: string;
   readonly ZERON_DEVICE_NAME: string;
   readonly ZERON_DEVICE_PLATFORM: string;
   readonly ZERON_CLOUD_ACCOUNT: string;
@@ -228,7 +228,7 @@ export interface SessionEnv {
 
 const CHECKS: Record<keyof SessionEnv, (v: string) => boolean> = {
   ZERON_RUNNER_ENROLL: (v) => ENROLL_RE.test(v),
-  ZERON_EDGE_URL: isEdgeOrigin,
+  CIELON_EDGE_URL: isEdgeOrigin,
   ZERON_DEVICE_NAME: (v) => /^[A-Za-z0-9 ._-]{1,64}$/.test(v),
   ZERON_DEVICE_PLATFORM: (v) => ID_RE.test(v),
   ZERON_CLOUD_ACCOUNT: (v) => ID_RE.test(v),

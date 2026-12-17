@@ -1,10 +1,9 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "zeron-vault",
+  "name": "cielon-vault-local",
   "main": "src/index.ts",
   "compatibility_date": "2026-07-01",
   "compatibility_flags": ["global_fetch_strictly_public"],
-  "account_id": "b57dde68ee5964dccc025437b5478a5b",
   "workers_dev": false,
   "preview_urls": false,
   "durable_objects": {
@@ -19,21 +18,6 @@
     { "tag": "v2", "new_sqlite_classes": ["VaultConnections"] }
   ],
   "triggers": { "crons": ["0 6 * * *"] },
-  "env": {
-    "staging": {
-      "name": "zeron-vault-staging",
-      "workers_dev": false,
-      "preview_urls": false,
-      "durable_objects": {
-        "bindings": [
-          { "name": "VAULT_DEVICES", "class_name": "VaultDevices" },
-          { "name": "VAULT_ACCOUNTS", "class_name": "VaultAccount" },
-          { "name": "VAULT_CONNECTIONS", "class_name": "VaultConnections" }
-        ]
-      },
-      "triggers": { "crons": ["0 6 * * *"] }
-    }
-  },
   "observability": {
     "enabled": true
   }

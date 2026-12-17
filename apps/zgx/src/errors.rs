@@ -70,7 +70,7 @@ thread_local! {
 }
 
 fn disabled_by_env() -> bool {
-    cfg!(test) || zeron_proto::error_reporting_disabled_by_env()
+    cfg!(test) || crate::auth::endpoint().local_only() || zeron_proto::error_reporting_disabled_by_env()
 }
 
 fn is_enabled() -> bool {
@@ -78,7 +78,7 @@ fn is_enabled() -> bool {
 }
 
 pub fn status() -> (bool, bool) {
-    let env_disabled = zeron_proto::error_reporting_disabled_by_env();
+    let env_disabled = crate::auth::endpoint().local_only() || zeron_proto::error_reporting_disabled_by_env();
     let pref = crate::engine::data_dir()
         .is_none_or(|dir| zeron_proto::error_reporting_preference(&dir));
     (pref && !env_disabled, env_disabled)
@@ -91,7 +91,7 @@ pub fn set_enabled(on: bool) -> Result<(bool, bool), String> {
 
 fn set_enabled_at(data_dir: &Path, on: bool) -> Result<(bool, bool), String> {
     zeron_proto::set_error_reporting_enabled(data_dir, on).map_err(|err| err.to_string())?;
-    let env_disabled = zeron_proto::error_reporting_disabled_by_env();
+    let env_disabled = crate::auth::endpoint().local_only() || zeron_proto::error_reporting_disabled_by_env();
     let effective = on && !env_disabled;
     ENABLED.store(effective && !cfg!(test), Ordering::Release);
     if !effective {
@@ -709,15 +709,11 @@ fn ips_filename_process(name: &str) -> Option<&str> {
 }
 
 #[allow(dead_code)]
-fn is_zeron_ips_filename(name: &str) -> bool {
+fn is_cielon_ips_filename(name: &str) -> bool {
     let Some(proc_name) = ips_filename_process(name) else {
         return false;
     };
-    (proc_name.starts_with("Cielon")
-        || proc_name.starts_with("cielon")
-        || proc_name.starts_with("Zeron")
-        || proc_name.starts_with("zeron"))
-        && !is_cargo_test_binary_name(proc_name)
+    matches!(proc_name, "Cielon" | "Cielon Engine" | "cielon" | "cielon-engine" | "cielon-zgx")
 }
 
 #[allow(dead_code)]
@@ -765,7 +761,7 @@ fn has_unseen_ips_in(reports_dir: &Path, watermark_ms: i64) -> bool {
         let Some(name) = file_name.to_str() else {
             continue;
         };
-        if !is_zeron_ips_filename(name) {
+        if !is_cielon_ips_filename(name) {
             continue;
         }
         if let Ok(meta) = entry.metadata()
@@ -789,7 +785,7 @@ fn collect_unseen_ips_in(reports_dir: &Path, watermark_ms: i64) -> Vec<(i64, Pat
         let Some(name) = file_name.to_str() else {
             continue;
         };
-        if !is_zeron_ips_filename(name) {
+        if !is_cielon_ips_filename(name) {
             continue;
         }
         let Ok(meta) = entry.metadata() else {
@@ -993,10 +989,7 @@ pub(crate) fn parse_macos_ips(raw: &str, install_id: &str, fallback_ts_ms: i64) 
                 first_location = Some(loc_str.clone());
             }
             if app_location.is_none()
-                && (img_name.starts_with("Cielon")
-                    || img_name.starts_with("cielon")
-                    || img_name.starts_with("Zeron")
-                    || img_name.starts_with("zeron"))
+                && (img_name.starts_with("Cielon") || img_name.starts_with("cielon"))
             {
                 app_location = Some(loc_str);
             }
@@ -1005,7 +998,7 @@ pub(crate) fn parse_macos_ips(raw: &str, install_id: &str, fallback_ts_ms: i64) 
 
     let source = if matches!(
         proc_name,
-        "cielon-engine" | "cielon" | "Cielon Engine" | "zeron-engine" | "zeron" | "Zeron Engine"
+        "cielon-engine" | "cielon" | "Cielon Engine"
     ) {
         "engine"
     } else {
@@ -1308,16 +1301,16 @@ mod tests {
     #[test]
     fn parses_macos_ips_crash_report() {
         let ips = concat!(
-            "{\"app_name\":\"Zeron\",\"app_version\":\"0.3.16\",\"bug_type\":\"309\",\"os_version\":\"macOS 15.3 (24D60)\"}\n",
+            "{\"app_name\":\"Cielon\",\"app_version\":\"0.3.16\",\"bug_type\":\"309\",\"os_version\":\"macOS 15.3 (24D60)\"}\n",
             "{\n",
-            "  \"procName\": \"Zeron\",\n",
+            "  \"procName\": \"Cielon\",\n",
             "  \"cpuType\": \"ARM-64\",\n",
             "  \"exception\": {\"type\": \"EXC_BAD_ACCESS\", \"signal\": \"SIGSEGV\", \"subtype\": \"KERN_INVALID_ADDRESS at 0x0000000000000018\"},\n",
             "  \"termination\": {\"indicator\": \"Segmentation fault: 11\", \"namespace\": \"SIGNAL\", \"code\": 11},\n",
             "  \"faultingThread\": 0,\n",
             "  \"usedImages\": [\n",
             "    {\"name\": \"libsystem_platform.dylib\"},\n",
-            "    {\"name\": \"Zeron\"}\n",
+            "    {\"name\": \"Cielon\"}\n",
             "  ],\n",
             "  \"threads\": [\n",
             "    {\n",
@@ -1338,14 +1331,14 @@ mod tests {
         assert_eq!(ev["platform"], "macos");
         assert_eq!(ev["arch"], "aarch64");
         assert_eq!(ev["osVersion"], "macOS 15.3 (24D60)");
-        assert_eq!(ev["location"], "Zeron!zgx::gpu::submit_frame");
+        assert_eq!(ev["location"], "Cielon!zgx::gpu::submit_frame");
         assert!(ev["message"].as_str().unwrap().contains("EXC_BAD_ACCESS (SIGSEGV)"));
         assert!(ev["stack"].as_str().unwrap().contains("zgx::gpu::submit_frame + 144"));
     }
 
     #[test]
     fn skips_non_crash_ips_reports() {
-        let ips = "{\"app_name\":\"Zeron\",\"bug_type\":\"210\"}\n{\"procName\":\"Zeron\"}\n";
+        let ips = "{\"app_name\":\"Cielon\",\"bug_type\":\"210\"}\n{\"procName\":\"Cielon\"}\n";
         assert!(parse_macos_ips(ips, "install_abc", 1_700_000_000_000).is_none());
     }
 
@@ -1365,13 +1358,13 @@ mod tests {
 
         let (enabled, env_disabled) = set_enabled_at(&dir, false).unwrap();
         assert!(!enabled);
-        assert!(!env_disabled);
+        assert_eq!(env_disabled, crate::auth::endpoint().local_only() || zeron_proto::error_reporting_disabled_by_env());
         assert!(!zeron_proto::error_reporting_preference(&dir));
         assert!(!spooled.exists());
         assert!(watermark.exists());
 
         let (enabled, _) = set_enabled_at(&dir, true).unwrap();
-        assert!(enabled);
+        assert_eq!(enabled, !env_disabled);
         assert!(zeron_proto::error_reporting_preference(&dir));
 
         let _ = fs::remove_dir_all(&dir);
@@ -1380,17 +1373,17 @@ mod tests {
     #[test]
     fn filters_cargo_test_binaries_from_macos_ips_filenames() {
         for real in [
-            "Zeron-2026-12-08-142310.ips",
-            "Zeron-2026-12-08-142310.0001.ips",
-            "Zeron Engine-2026-12-08-142310.ips",
-            "zeron-2026-12-08-142310.ips",
-            "zeron-zgx-2026-12-08-142310.ips",
-            "zeron-engine-2026-12-08-142310.ips",
-            "zeron-cli-2026-12-08-142310.ips",
+            "Cielon-2026-12-08-142310.ips",
+            "Cielon Engine-2026-12-08-142310.ips",
+            "cielon-2026-12-08-142310.ips",
+            "cielon-engine-2026-12-08-142310.ips",
         ] {
-            assert!(is_zeron_ips_filename(real), "real binary must match: {real}");
+            assert!(is_cielon_ips_filename(real), "real binary must match: {real}");
         }
         for ignored in [
+            "Zeron-2026-12-08-142310.ips",
+            "zeron-engine-2026-12-08-142310.ips",
+            "CielonOther-2026-12-08-142310.ips",
             "zeron_engine-2dfe404747a0a20d-2026-12-08-142310.ips",
             "zeron_engine-f50230cf502c6356-2026-12-08-142310.ips",
             "zeron_zgx-0123456789abcdef-2026-12-08-142310.ips",
@@ -1401,7 +1394,7 @@ mod tests {
             "Zeron-2026-12-08-142310.txt",
         ] {
             assert!(
-                !is_zeron_ips_filename(ignored),
+                !is_cielon_ips_filename(ignored),
                 "cargo test / unrelated file must be excluded: {ignored}"
             );
         }
@@ -1452,12 +1445,12 @@ mod tests {
         );
         assert!(parse_macos_ips(deps_path_ips, "install_abc", 1_700_000_000_000).is_none());
 
-        // Real production `Zeron Engine` report still parses and maps to `engine`.
+        // Real production `Cielon Engine` report still parses and maps to `engine`.
         let prod_engine_ips = concat!(
-            "{\"app_name\":\"Zeron Engine\",\"app_version\":\"0.3.27\",\"bug_type\":\"309\"}\n",
+            "{\"app_name\":\"Cielon Engine\",\"app_version\":\"0.3.27\",\"bug_type\":\"309\"}\n",
             "{\n",
-            "  \"procName\": \"Zeron Engine\",\n",
-            "  \"procPath\": \"/Applications/Zeron.app/Contents/MacOS/Zeron Engine\",\n",
+            "  \"procName\": \"Cielon Engine\",\n",
+            "  \"procPath\": \"/Applications/Cielon.app/Contents/MacOS/Cielon Engine\",\n",
             "  \"cpuType\": \"ARM-64\",\n",
             "  \"exception\": {\"type\": \"EXC_BAD_ACCESS\", \"signal\": \"SIGSEGV\"},\n",
             "  \"faultingThread\": 0,\n",
@@ -1465,7 +1458,7 @@ mod tests {
             "}\n"
         );
         let ev = parse_macos_ips(prod_engine_ips, "install_abc", 1_700_000_000_000)
-            .expect("real Zeron Engine crash must parse");
+            .expect("real Cielon Engine crash must parse");
         assert_eq!(ev["source"], "engine");
     }
 

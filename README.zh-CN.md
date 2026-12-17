@@ -50,7 +50,7 @@ ZERON_DATA_DIR="$HOME/.cielon-dev" ZERON_IPC_PORT=27700 cargo run -p zeron --bin
 
 在本地使用时无需 Cielon 账号。你选择的智能体可能需要单独的账号和网络连接。支持的智能体包括 Claude Code、Codex、Cursor、OpenCode、Devin、Grok、Hermes、Pi、Oh My Pi、Antigravity、Muse Code 和 fx。
 
-开启同步后，可以在另一台设备上查看会话进展。请只在你信任的设备上登录，因为登录同一账号的设备可以互相读写工作区中的文件。桌面应用的开发版本默认通过 Zeron 的预发布环境登录。
+开启同步后，可以在另一台设备上查看会话进展。请只在你信任的设备上登录，因为登录同一账号的设备可以互相读写工作区中的文件。从源码构建的应用默认在本地运行。登录前需要配置 Cielon 服务。
 
 ## 参与贡献
 

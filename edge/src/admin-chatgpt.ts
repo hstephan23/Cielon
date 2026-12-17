@@ -414,7 +414,7 @@ const listAllChatGptConnectionRows = async (env: Env): Promise<ConnectionWithSta
 export const getChatGptConnectionStatus = async (
   env: Env,
   viewerUserId?: string,
-  origin = "https://admin.zeron.sh",
+  origin = "https://admin.cielon.dev",
   nowMs = Date.now()
 ): Promise<ChatGptConnectionStatus> => {
   const siwcWebConfigured = Boolean(env.OPENAI_SIWC_CLIENT_ID?.trim());

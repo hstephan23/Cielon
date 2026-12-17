@@ -299,15 +299,15 @@ export class VaultStub extends WorkerEntrypoint {
       ok: true,
       value: {
         configured: true,
-        slug: "zeronsh",
-        installUrl: "https://github.com/apps/zeronsh/installations/new",
+        slug: "cielon-test",
+        installUrl: "https://github.com/apps/cielon-test/installations/new",
         installations: [
           {
             id: 174087877,
-            target: "zeronsh",
+            target: "hstephan23",
             targetType: "Organization",
             repos: [
-              { fullName: "zeronsh/zeron", defaultBranch: "main", private: true, pushedAt: Date.now() }
+              { fullName: "hstephan23/cielon", defaultBranch: "main", private: true, pushedAt: Date.now() }
             ]
           },
           {
@@ -330,8 +330,8 @@ export class VaultStub extends WorkerEntrypoint {
     expectedRepoId?: number;
   }) {
     vaultCalls.push({ method: "adminGithubBotToken", args: [request] });
-    const owner = (request.owner ?? request.repo?.split("/")[0] ?? "zeronsh").toLowerCase();
-    if (owner !== "zeronsh") {
+    const owner = (request.owner ?? request.repo?.split("/")[0] ?? "hstephan23").toLowerCase();
+    if (owner !== "hstephan23") {
       const hasValidRepoId =
         typeof request.expectedRepoId === "number" &&
         Number.isSafeInteger(request.expectedRepoId) &&
@@ -348,7 +348,7 @@ export class VaultStub extends WorkerEntrypoint {
         return {
           ok: false,
           error: "not_found",
-          message: `Zeron GitHub App is not installed on "${owner}"`,
+          message: `Cielon GitHub App is not installed on "${owner}"`,
           status: 404
         };
       }
@@ -357,7 +357,7 @@ export class VaultStub extends WorkerEntrypoint {
           return {
             ok: false,
             error: "not_found",
-            message: `Zeron GitHub App is not installed on "${owner}"`,
+            message: `Cielon GitHub App is not installed on "${owner}"`,
             status: 404
           };
         }
@@ -376,7 +376,7 @@ export class VaultStub extends WorkerEntrypoint {
             expiresAt: Date.now() + 3600_000,
             installationId: 7030001,
             owner: "alice-gh",
-            appSlug: "zeronsh"
+            appSlug: "cielon-test"
           }
         };
       }
@@ -393,8 +393,8 @@ export class VaultStub extends WorkerEntrypoint {
         token: "ghs_test_bot_token",
         expiresAt: Date.now() + 3600_000,
         installationId: 174087877,
-        owner: "zeronsh",
-        appSlug: "zeronsh"
+        owner: "hstephan23",
+        appSlug: "cielon-test"
       }
     };
   }
