@@ -3,18 +3,18 @@ use std::process::Command;
 
 use anyhow::{Context, bail};
 
-const LAUNCHD_LABEL: &str = if cfg!(feature = "community") { "dev.cielon.community" } else { "sh.zeron.app" };
-const SYSTEMD_UNIT: &str = "zeron.service";
+use zeron_update::LAUNCHD_LABEL;
+const SYSTEMD_UNIT: &str = "cielon.service";
 
 const CAPTURED_ENV: &[&str] = &[
     "PATH",
-    "ZERON_DATA_DIR",
+    "CIELON_DATA_DIR",
     "CIELON_EDGE_URL",
     "CIELON_EDGE_TOKEN",
-    "ZERON_ORG_ID",
+    "CIELON_ORG_ID",
     "CIELON_WORKOS_CLIENT_ID",
     "CIELON_WORKOS_API_BASE",
-    "ZERON_IPC_PORT",
+    "CIELON_IPC_PORT",
     "CIELON_CALLBACK_PORT",
     "ZERON_HARNESS",
     "ZERON_DEVICE_NAME",
@@ -207,7 +207,7 @@ fn render_systemd_unit(exe: &Path, env: &[(String, String)]) -> String {
         unit.push_str(&format!("Environment=\"{key}={value}\"\n"));
     }
     unit.push_str(&format!(
-        "ExecStart={} headless\nRestart=on-failure\nRestartSec=5\nEnvironmentFile=-%h/.zeron/env\n\n[Install]\nWantedBy=default.target\n",
+        "ExecStart={} headless\nRestart=on-failure\nRestartSec=5\nEnvironmentFile=-%h/.cielon-app/env\n\n[Install]\nWantedBy=default.target\n",
         systemd_exec_path(exe)
     ));
     unit
@@ -219,10 +219,10 @@ fn systemd_exec_path(exe: &Path) -> String {
 
 fn exec_path_for(exe: &Path, home: Option<&Path>) -> String {
     let installed = home
-        .map(|home| home.join(".zeron/app"))
+        .map(|home| home.join(".cielon-app/app"))
         .is_some_and(|app_root| exe.starts_with(app_root));
     if installed {
-        "%h/.zeron/app/current/cielon".to_string()
+        "%h/.cielon-app/app/current/cielon".to_string()
     } else {
         format!("{}", exe.display())
     }
@@ -343,14 +343,14 @@ mod tests {
     #[test]
     fn systemd_unit_shape() {
         let unit = render_systemd_unit(
-            Path::new("/usr/local/bin/zeron"),
+            Path::new("/usr/local/bin/cielon"),
             &[
                 ("PATH".into(), "/usr/bin:/bin".into()),
                 ("CIELON_EDGE_URL".into(), "https://edge.example".into()),
                 ("RUST_LOG".into(), "info,zeron=\"debug\"".into()),
             ],
         );
-        assert!(unit.contains("ExecStart=/usr/local/bin/zeron headless\n"));
+        assert!(unit.contains("ExecStart=/usr/local/bin/cielon headless\n"));
         assert!(unit.contains("Environment=\"PATH=/usr/bin:/bin\"\n"));
         assert!(unit.contains("Environment=\"CIELON_EDGE_URL=https://edge.example\"\n"));
         assert!(unit.contains("Environment=\"RUST_LOG=info,zeron=\\\"debug\\\"\"\n"));
@@ -359,7 +359,7 @@ mod tests {
         assert!(unit.contains("Restart=on-failure"));
         assert!(!unit.contains("session.json"));
         assert!(!unit.contains("ConditionPathExists"));
-        assert!(unit.contains("EnvironmentFile=-%h/.zeron/env"));
+        assert!(unit.contains("EnvironmentFile=-%h/.cielon-app/env"));
         assert!(unit.contains("WantedBy=default.target"));
     }
 
@@ -369,45 +369,45 @@ mod tests {
         assert!(!installer.contains("session.json"));
         assert!(installer.contains("StartLimitIntervalSec=60\n"));
         assert!(installer.contains("StartLimitBurst=5\n"));
-        assert!(installer.contains("systemctl --user enable zeron"));
-        assert!(installer.contains("systemctl --user restart zeron"));
+        assert!(installer.contains("systemctl --user enable cielon"));
+        assert!(installer.contains("systemctl --user restart cielon"));
     }
 
     #[test]
     fn installed_exe_uses_the_current_symlink() {
         assert_eq!(
             exec_path_for(
-                Path::new("/home/u/.zeron/app/0.3.0/cielon"),
+                Path::new("/home/u/.cielon-app/app/0.3.0/cielon"),
                 Some(Path::new("/home/u")),
             ),
-            "%h/.zeron/app/current/cielon"
+            "%h/.cielon-app/app/current/cielon"
         );
         assert_eq!(
             exec_path_for(
-                Path::new("/src/target/debug/zeron"),
+                Path::new("/src/target/debug/cielon"),
                 Some(Path::new("/home/u"))
             ),
-            "/src/target/debug/zeron"
+            "/src/target/debug/cielon"
         );
     }
 
     #[test]
     fn launchd_plist_shape() {
         let plist = render_launchd_plist(
-            Path::new("/Users/x/zeron & co/zeron"),
+            Path::new("/Users/x/cielon & co/cielon"),
             &[("CIELON_EDGE_URL".into(), "https://e?a=1&b=2".into())],
-            Path::new("/Users/x/.zeron/daemon.log"),
+            Path::new("/Users/x/.cielon-app/daemon.log"),
         );
         #[cfg(feature = "community")]
         assert!(plist.contains("<key>Label</key><string>dev.cielon.community</string>"));
         #[cfg(not(feature = "community"))]
-        assert!(plist.contains("<key>Label</key><string>sh.zeron.app</string>"));
-        assert!(plist.contains("<string>/Users/x/zeron &amp; co/zeron</string>"));
+        assert!(plist.contains("<key>Label</key><string>dev.cielon.app</string>"));
+        assert!(plist.contains("<string>/Users/x/cielon &amp; co/cielon</string>"));
         assert!(plist.contains("<string>https://e?a=1&amp;b=2</string>"));
         assert!(plist.contains("<string>headless</string>"));
         assert!(plist.contains("<key>SuccessfulExit</key><false/>"));
         assert!(
-            plist.contains("<key>StandardOutPath</key><string>/Users/x/.zeron/daemon.log</string>")
+            plist.contains("<key>StandardOutPath</key><string>/Users/x/.cielon-app/daemon.log</string>")
         );
     }
 }

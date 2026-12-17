@@ -23,7 +23,7 @@ function cleanEnv() {
 
 function start(e) {
   guard(e.port, e.data);
-  if (!existsSync(BIN)) throw new Error(`${BIN} isn't built (cargo build -p zeron --bin zeron-engine)`);
+  if (!existsSync(BIN)) throw new Error(`${BIN} isn't built (cargo build -p zeron --bin cielon-engine)`);
   const busy = listeners(e.port);
   if (busy.length) throw new Error(`port ${e.port} is held by pid ${busy.join(",")} (${commandOf(busy[0])}), not the rig's ${e.name}`);
   for (const dir of [e.root, e.data, join(e.home, ".claude"), join(e.home, ".codex")]) ensureDir(dir);
@@ -37,8 +37,8 @@ function start(e) {
       HOME: e.home,
       CLAUDE_CONFIG_DIR: join(e.home, ".claude"),
       CODEX_HOME: join(e.home, ".codex"),
-      ZERON_DATA_DIR: e.data,
-      ZERON_IPC_PORT: String(e.port),
+      CIELON_DATA_DIR: e.data,
+      CIELON_IPC_PORT: String(e.port),
       CIELON_EDGE_URL: STAGING.edge,
       CIELON_WORKOS_CLIENT_ID: STAGING.client,
       CIELON_CALLBACK_PORT: String(STAGING.callbackPort),
@@ -102,12 +102,12 @@ async function stop(e) {
     await ipcCall(e, "StopEngine", {}, 5000);
   } catch {}
   for (let i = 0; i < 60 && alive(pid); i++) await sleep(500);
-  if (alive(pid) && commandOf(pid).includes("zeron-engine")) {
+  if (alive(pid) && commandOf(pid).includes("cielon-engine")) {
     log(`${e.name}: pid ${pid} didn't stop on StopEngine; SIGTERM`);
     process.kill(pid, "SIGTERM");
     for (let i = 0; i < 30 && alive(pid); i++) await sleep(500);
   }
-  if (alive(pid) && commandOf(pid).includes("zeron-engine")) {
+  if (alive(pid) && commandOf(pid).includes("cielon-engine")) {
     log(`${e.name}: pid ${pid} still up; SIGKILL`);
     process.kill(pid, "SIGKILL");
     for (let i = 0; i < 20 && alive(pid); i++) await sleep(250);

@@ -183,7 +183,7 @@ mod tests {
     fn launch() -> Launch {
         let pairs = [
             ("ZERON_ZGX_ENV", "production"),
-            ("ZERON_ZGX_ENGINE_PORT", "27881"),
+            ("CIELON_ZGX_ENGINE_PORT", "27881"),
             ("XDG_ACTIVATION_TOKEN", "spent"),
             ("DESKTOP_STARTUP_ID", "spent"),
             (PREDECESSOR, "7"),
@@ -223,7 +223,7 @@ mod tests {
         let envs = envs(&command);
         let get = |key: &str| envs.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone());
         assert_eq!(get("ZERON_ZGX_ENV"), Some(Some("production".into())));
-        assert_eq!(get("ZERON_ZGX_ENGINE_PORT"), Some(Some("27881".into())));
+        assert_eq!(get("CIELON_ZGX_ENGINE_PORT"), Some(Some("27881".into())));
         assert_eq!(get(PREDECESSOR), Some(Some("4242".into())));
         assert_eq!(envs.iter().filter(|(k, _)| k == PREDECESSOR).count(), 1);
         assert_eq!(get("XDG_ACTIVATION_TOKEN"), None);

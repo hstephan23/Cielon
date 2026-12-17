@@ -20,13 +20,13 @@ describe("REPAIR_ENGINE_SCRIPT and `current`", () => {
   };
   const repair = (home: string) =>
     execFileSync("sh", ["-c", REPAIR_ENGINE_SCRIPT], {
-      env: { PATH: "/usr/bin:/bin", ZERON_CLOUD_HOME: home },
+      env: { PATH: "/usr/bin:/bin", CIELON_CLOUD_HOME: home },
       encoding: "utf8"
     });
 
   it("points a `current` naming a removed version at the newest installed", () => {
-    root = mkdtempSync(join(tmpdir(), "zeron-repair-current-"));
-    const app = join(root, ".zeron", "app");
+    root = mkdtempSync(join(tmpdir(), "cielon-repair-current-"));
+    const app = join(root, ".cielon-app", "app");
     version(app, "0.3.9");
     version(app, "0.3.15");
     symlinkSync(join(app, "0.3.14"), join(app, "current"));
@@ -35,8 +35,8 @@ describe("REPAIR_ENGINE_SCRIPT and `current`", () => {
   });
 
   it("leaves a `current` that runs alone, even when a newer version is there", () => {
-    root = mkdtempSync(join(tmpdir(), "zeron-repair-current-"));
-    const app = join(root, ".zeron", "app");
+    root = mkdtempSync(join(tmpdir(), "cielon-repair-current-"));
+    const app = join(root, ".cielon-app", "app");
     version(app, "0.3.14");
     version(app, "0.3.15");
     symlinkSync(join(app, "0.3.14"), join(app, "current"));
@@ -44,9 +44,18 @@ describe("REPAIR_ENGINE_SCRIPT and `current`", () => {
     expect(readlinkSync(join(app, "current"))).toBe(join(app, "0.3.14"));
   });
 
-  it("does nothing when no version is installed", () => {
-    root = mkdtempSync(join(tmpdir(), "zeron-repair-current-"));
+  it("leaves a neighboring Zeron installation alone", () => {
+    root = mkdtempSync(join(tmpdir(), "cielon-repair-current-"));
     const app = join(root, ".zeron", "app");
+    version(app, "0.3.15");
+    symlinkSync(join(app, "0.3.14"), join(app, "current"));
+    expect(repair(root)).toBe("");
+    expect(readlinkSync(join(app, "current"))).toBe(join(app, "0.3.14"));
+  });
+
+  it("does nothing when no version is installed", () => {
+    root = mkdtempSync(join(tmpdir(), "cielon-repair-current-"));
+    const app = join(root, ".cielon-app", "app");
     mkdirSync(app, { recursive: true });
     symlinkSync(join(app, "0.3.14"), join(app, "current"));
     expect(repair(root)).toBe("");

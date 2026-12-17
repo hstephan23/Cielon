@@ -43,7 +43,7 @@ cargo run --release
 저장소 루트에서 다음 명령을 실행하면 창을 열지 않고 엔진을 시작할 수 있습니다. 이 예제에서는 이미 설치된 앱과 동시에 실행할 수 있도록 별도의 데이터 디렉터리와 포트를 사용합니다.
 
 ```sh
-ZERON_DATA_DIR="$HOME/.cielon-dev" ZERON_IPC_PORT=27700 cargo run -p zeron --bin cielon -- headless
+CIELON_DATA_DIR="$HOME/.cielon-headless" CIELON_IPC_PORT=27700 cargo run -p zeron --bin cielon -- headless
 ```
 
 ## 로컬 사용 및 선택적 동기화

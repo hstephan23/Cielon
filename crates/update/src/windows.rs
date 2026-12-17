@@ -10,18 +10,18 @@ use windows_sys::Win32::System::Threading::{
     CREATE_NO_WINDOW, OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
 };
 
-const CONFIG: &str = "zeron-update.json";
+const CONFIG: &str = "cielon-update.json";
 const BACKUP: &str = "cielon.exe.old";
 /// Prefix for the exclusively-locked temporary copy created inside the
-/// installation directory and atomically renamed into `zeron.exe` by open
+/// installation directory and atomically renamed into `cielon.exe` by open
 /// handle (unique per attempt so no pre-existing file or external handle can
 /// collide with it).
-const INCOMING_PREFIX: &str = ".zeron-incoming-";
+const INCOMING_PREFIX: &str = ".cielon-incoming-";
 /// The installed version, written by each update: the app's background
-/// engine (`zeron.exe engine`) compares it with its own to restart into the
+/// engine (`cielon.exe engine`) compares it with its own to restart into the
 /// new image once idle.
-const VERSION_FILE: &str = "zeron-version";
-const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{AD5DEC34-E254-467B-8F24-8127EBAF4DA6}_is1";
+const VERSION_FILE: &str = "cielon-version";
+const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{4EC26754-27DF-454B-A848-09E6CB167FAB}_is1";
 const BETA: &str = "beta";
 const PACKAGE: &str = "package";
 /// Sidecar recording that `package\beta\<version>` was moved into
@@ -66,7 +66,7 @@ const SWAP_TARGET_EXE_FILE: &str = "version-files-swap";
 const COMMITTED_VERSION_FILES: &str = "version-files-committed";
 /// Held while one process completes an install ([`complete_install`]), so a
 /// relaunched app and a restarting engine don't both unpack at once.
-const COMPLETING: &str = ".zeron-completing.lock";
+const COMPLETING: &str = ".cielon-completing.lock";
 
 static PACKAGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -110,7 +110,7 @@ pub(super) fn managed_directory(exe: &Path) -> Option<PathBuf> {
 
 pub(super) fn release_url() -> anyhow::Result<Option<String>> {
     // Prefer the cached install kind (settled before trial cleanup deletes
-    // `.zeron-update-*`), else validate a running trial or managed exe path.
+    // `.cielon-update-*`), else validate a running trial or managed exe path.
     let exe = match super::detect_install() {
         super::InstallKind::WindowsPortable { directory } => directory.join("cielon.exe"),
         _ => {
@@ -187,7 +187,7 @@ async fn verify_staged_version(staged: &Path, version: &str) -> anyhow::Result<(
 }
 
 /// Run `staged --version` synchronously under a single 15-second deadline and
-/// return the version reported after `"zeron "`.
+/// return the version reported after `"cielon "`.
 ///
 /// Captures stdout via an anonymous temp file rather than a pipe so neither a
 /// full pipe buffer nor a descendant process retaining an inherited stdout
@@ -262,7 +262,7 @@ async fn stage_package(
     let file = package(&manifest.version);
     expected_checksum(manifest, &file)?;
     let temporary = tempfile::Builder::new()
-        .prefix(".zeron-update-")
+        .prefix(".cielon-update-")
         .tempdir_in(directory)?;
     let archive = temporary.path().join(&file);
     super::download_release_file_from(base, manifest, &file, &archive).await?;
@@ -345,7 +345,7 @@ fn install_version_files(
         "{} is not a real installation directory",
         directory.display()
     );
-    // Settle any outstanding sibling `.zeron-update-*` transaction in
+    // Settle any outstanding sibling `.cielon-update-*` transaction in
     // `directory` BEFORE modifying `beta\<version>` so an older stage (e.g.
     // one whose exe swap succeeded before its commit marker was written) can
     // never later misclassify and roll back this installation's resources.
@@ -1625,7 +1625,7 @@ mod win_nofollow_rename {
         }
     }
 
-    /// Verify `sha256` + `zeron.exe` strictly relative to the already-open
+    /// Verify `sha256` + `cielon.exe` strictly relative to the already-open
     /// `stage_h` handle with normal sharing (used by startup cleanup).
     pub(super) fn verify_staged_exe_in_handle(
         stage_h: BorrowedHandle<'_>,
@@ -1636,9 +1636,9 @@ mod win_nofollow_rename {
         )
     }
 
-    /// Verify `sha256` + `zeron.exe` strictly relative to `stage_h` while
-    /// holding `zeron.exe` open with `FILE_SHARE_READ` ONLY (denying ALL write
-    /// and delete/rename access to `zeron.exe` and preventing renames of
+    /// Verify `sha256` + `cielon.exe` strictly relative to `stage_h` while
+    /// holding `cielon.exe` open with `FILE_SHARE_READ` ONLY (denying ALL write
+    /// and delete/rename access to `cielon.exe` and preventing renames of
     /// `stage_h` and its ancestors while the handle remains open across
     /// version probing, recovery, validation, and binary swap).
     pub(super) fn verify_staged_exe_in_handle_read_locked(
@@ -2262,13 +2262,13 @@ fn recover_moved_staged_version_files(
     )
 }
 
-/// Settle every sibling `.zeron-update-*` stage in `directory` (excluding
+/// Settle every sibling `.cielon-update-*` stage in `directory` (excluding
 /// `current_stage_dir`, if it lives inside `directory`) BEFORE starting a new
 /// resource installation or executable swap:
 ///
 /// - Any sibling stage whose transaction is currently proven committed (e.g.
-///   via [`SWAP_TARGET_EXE_FILE`] matching live `zeron.exe` before this stage
-///   replaces `zeron.exe`) has its obsolete backup swept and its pending
+///   via [`SWAP_TARGET_EXE_FILE`] matching live `cielon.exe` before this stage
+///   replaces `cielon.exe`) has its obsolete backup swept and its pending
 ///   markers cleared; if a marker is locked, [`COMMITTED_VERSION_FILES`] is
 ///   crystallized and this call fails closed so no overlapping install starts.
 /// - Any sibling stage with an uncommitted pending move/backup targeting the
@@ -2318,7 +2318,7 @@ fn settle_other_pending_stages_in_handle(
         let Some(stage_name) = name.to_str() else {
             continue;
         };
-        if !stage_name.starts_with(".zeron-update-") {
+        if !stage_name.starts_with(".cielon-update-") {
             continue;
         }
         let stage_h = match win_nofollow_rename::open_child_real_dir_nofollow(
@@ -2676,7 +2676,7 @@ enum PendingMovesOutcome {
 }
 
 /// Recover any interrupted pre-swap staged-package version moves inside
-/// `directory` back into their `.zeron-update-*\package\beta\<version>` folder
+/// `directory` back into their `.cielon-update-*\package\beta\<version>` folder
 /// using a single pinned `(directory_h, stage_h)` handle pair per stage.
 ///
 /// - If `keep == Some(recorded)`, the executable swap already committed for the
@@ -2711,7 +2711,7 @@ fn recover_or_preserve_pending_staged_moves(
         let Some(stage_name) = name.to_str() else {
             continue;
         };
-        if !stage_name.starts_with(".zeron-update-") {
+        if !stage_name.starts_with(".cielon-update-") {
             continue;
         }
         let stage_h = match win_nofollow_rename::open_child_real_dir_nofollow(
@@ -3000,7 +3000,7 @@ pub async fn stage(
     let file = artifact(&manifest.version);
     let expected = expected_checksum(manifest, &file)?;
     let temporary = tempfile::Builder::new()
-        .prefix(".zeron-update-")
+        .prefix(".cielon-update-")
         .tempdir_in(directory)?;
     let staged = temporary.path().join("cielon.exe");
     super::download_release_file(edge_url, manifest, &file, &staged).await?;
@@ -3031,7 +3031,7 @@ pub fn incomplete_install(exe: &Path, version: &str) -> Option<PathBuf> {
 }
 
 /// The installation the executable at `exe` belongs to: its folder, or, for a
-/// verified new version on trial (started from `.zeron-update-*` inside the
+/// verified new version on trial (started from `.cielon-update-*` inside the
 /// installation it's going to become), [`super::INSTALLED_AT_ENV`].
 pub fn install_directory(exe: &Path) -> Option<PathBuf> {
     install_directory_for(exe, None)
@@ -3354,7 +3354,7 @@ fn verify_staged_exe_in_handle_read_locked_strict(
 
 /// Verified stage ready for [`install_version_files_and_swap_verified`],
 /// keeping both the pinned installation `directory_h` handle AND the
-/// SHA-256-verified `zeron.exe` file handle open with `FILE_SHARE_READ` ONLY
+/// SHA-256-verified `cielon.exe` file handle open with `FILE_SHARE_READ` ONLY
 /// so neither the executable nor its parent staging directory can be modified,
 /// deleted, or swapped before the handle-based copy and rename complete.
 struct VerifiedStageApply {
@@ -3366,8 +3366,8 @@ struct VerifiedStageApply {
 }
 
 /// Open `(directory_h, stage_h)` ONCE up front, open and SHA-256-verify
-/// `zeron.exe` strictly through `stage_h` with `FILE_SHARE_READ` ONLY (denying
-/// write and delete/rename access to `zeron.exe` and preventing renames of
+/// `cielon.exe` strictly through `stage_h` with `FILE_SHARE_READ` ONLY (denying
+/// write and delete/rename access to `cielon.exe` and preventing renames of
 /// `stage_dir`, `directory`, and their ancestors), verify path identities
 /// before `probe`, complete any pending `MOVED_VERSION_FILES` recovery through
 /// the EXACT SAME handle pair, validate the stage, and return the live
@@ -3472,10 +3472,10 @@ fn apply_locked(staged: &Path, directory: &Path, relaunch: bool) -> anyhow::Resu
     recover_from_backup(&installed)?;
     let packaged_update = verified.stage_kind == super::WindowsStageKind::Packaged;
     let version = verified.version.clone();
-    // Settle any outstanding sibling stage BEFORE replacing `zeron.exe` (even
+    // Settle any outstanding sibling stage BEFORE replacing `cielon.exe` (even
     // for non-packaged single-exe swaps that skip `install_version_files`) so
     // an older committed stage's `SWAP_TARGET_EXE_FILE` is settled while the
-    // current `zeron.exe` still matches it.
+    // current `cielon.exe` still matches it.
     settle_other_pending_stages_before_install(
         directory,
         staged.parent(),
@@ -3543,7 +3543,7 @@ fn cleanup_applied_stage_files(staged: &Path) {
 }
 
 pub(super) fn commit_trial(incoming: &Path, directory: &Path, version: &str) -> anyhow::Result<()> {
-    // Cache `InstallKind::WindowsPortable` while `.zeron-update-*\version`
+    // Cache `InstallKind::WindowsPortable` while `.cielon-update-*\version`
     // still exists on disk (before `tidy` removes the staging folder).
     let _ = super::detect_install();
     let installed = directory.join("cielon.exe");
@@ -4033,9 +4033,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let exe = dir.path().join("cielon.exe");
         assert!(!is_managed(&exe));
+        std::fs::write(dir.path().join("zeron-update.json"), "{}").unwrap();
+        assert!(!is_managed(&exe));
         std::fs::write(dir.path().join(CONFIG), "{}").unwrap();
         assert!(is_managed(&exe));
-        assert!(is_managed(&dir.path().join("Zeron.EXE")));
+        assert!(is_managed(&dir.path().join("Cielon.EXE")));
+        assert!(!is_managed(&dir.path().join("Zeron.EXE")));
         assert!(!is_managed(&dir.path().join("another.exe")));
     }
 
@@ -4208,7 +4211,7 @@ mod tests {
         assert!(damaged.join("ui").join("intro.luau").is_file());
         assert!(damaged.join("plugins-builtin").join("git").join("init.luau").is_file());
 
-        // An existing target folder with a zero-byte OR mismatched `engine\zeron.exe`
+        // An existing target folder with a zero-byte OR mismatched `engine\cielon.exe`
         // (even with a valid `package-manifest.json` and matching UI/built-ins)
         // MUST be replaced by the incoming package rather than returning `KeptExisting`!
         let bad_engine_target = version_files(install.path(), "0.3.25");
@@ -4547,7 +4550,7 @@ mod tests {
     #[test]
     fn install_version_files_moves_only_requested_version_and_leaves_siblings_untouched() {
         let install = tempfile::tempdir().unwrap();
-        let stage = install.path().join(".zeron-update-sibling");
+        let stage = install.path().join(".cielon-update-sibling");
         let staged_exe = stage.join("cielon.exe");
         std::fs::create_dir_all(stage.join(PACKAGE).join(BETA).join("0.3.24")).unwrap();
         std::fs::create_dir_all(stage.join(PACKAGE).join(BETA).join("0.3.23")).unwrap();
@@ -4589,7 +4592,7 @@ mod tests {
         // `remove_version_files` without touching external targets.
         let blocked = tempfile::tempdir().unwrap();
         std::fs::write(blocked.path().join(BETA), b"not-a-dir").unwrap();
-        let stage2 = blocked.path().join(".zeron-update-blocked");
+        let stage2 = blocked.path().join(".cielon-update-blocked");
         let staged_exe2 = stage2.join("cielon.exe");
         std::fs::create_dir_all(stage2.join(PACKAGE).join(BETA).join("0.3.24")).unwrap();
         std::fs::write(&staged_exe2, b"new").unwrap();
@@ -4612,7 +4615,7 @@ mod tests {
             .status()
             .is_ok_and(|s| s.success())
         {
-            let stage3 = junc_install.path().join(".zeron-update-junc");
+            let stage3 = junc_install.path().join(".cielon-update-junc");
             let staged_exe3 = stage3.join("cielon.exe");
             std::fs::create_dir_all(stage3.join(PACKAGE).join(BETA).join("0.3.24")).unwrap();
             std::fs::write(&staged_exe3, b"new").unwrap();
@@ -4685,7 +4688,7 @@ mod tests {
         let installed = install.path().join("cielon.exe");
         std::fs::write(&installed, b"old-0.3.23").unwrap();
 
-        let stage = install.path().join(".zeron-update-retry");
+        let stage = install.path().join(".cielon-update-retry");
         let staged_exe = stage.join("cielon.exe");
         let staged_pkg = stage.join(PACKAGE).join(BETA).join("0.3.24");
         write_complete_windows_pkg_for_test(&staged_pkg, "0.3.24");
@@ -4702,7 +4705,7 @@ mod tests {
         )
         .unwrap();
 
-        // Force `swap_into_place_from_handle` to fail when moving `zeron.exe`
+        // Force `swap_into_place_from_handle` to fail when moving `cielon.exe`
         // aside by holding a non-delete-sharing handle on `installed`.
         let lock = NoDeleteHandle::open(&installed);
 
@@ -4737,7 +4740,7 @@ mod tests {
         // after `install_version_files` moved `package\beta\0.3.25` into `<install>\beta\0.3.25`):
         // `recover_moved_staged_version_files` must restore the stage before validation so retry
         // succeeds once the lock clears.
-        let stage2 = install.path().join(".zeron-update-interrupted-rollback");
+        let stage2 = install.path().join(".cielon-update-interrupted-rollback");
         let staged_exe2 = stage2.join("cielon.exe");
         let staged_pkg2 = stage2.join(PACKAGE).join(BETA).join("0.3.25");
         write_complete_windows_pkg_for_test(&staged_pkg2, "0.3.25");
@@ -4809,7 +4812,7 @@ mod tests {
         // pending move when no intervening launch ran, preserves `<install>\beta\0.3.26`
         // if destination `package\beta` is missing during startup cleanup, and refuses
         // to move across an NTFS junction at `package` when `mklink /J` is available.
-        let stage3 = install.path().join(".zeron-update-direct-recover");
+        let stage3 = install.path().join(".cielon-update-direct-recover");
         let staged_exe3 = stage3.join("cielon.exe");
         let staged_pkg3 = stage3.join(PACKAGE).join(BETA).join("0.3.26");
         write_complete_windows_pkg_for_test(&staged_pkg3, "0.3.26");
@@ -4869,7 +4872,7 @@ mod tests {
         // cleanup for another newly committed version (`0.3.27`) still preserves a
         // blocked pending move (`0.3.26`) while deleting stale versions (`0.3.25`).
         let post_apply_install = tempfile::tempdir().unwrap();
-        let stage_a = post_apply_install.path().join(".zeron-update-a");
+        let stage_a = post_apply_install.path().join(".cielon-update-a");
         let stage_a_exe = stage_a.join("cielon.exe");
         let stage_a_pkg = stage_a.join(PACKAGE).join(BETA).join("0.3.26");
         write_complete_windows_pkg_for_test(&stage_a_pkg, "0.3.26");
@@ -4906,13 +4909,13 @@ mod tests {
         cleanup_installation_directory(post_apply_install.path(), Some("0.3.27"));
         assert!(
             stage_a.join(MOVED_VERSION_FILES).is_file(),
-            "destination collision with truncated engine\\zeron.exe must keep MOVED_VERSION_FILES"
+            "destination collision with truncated engine\\cielon.exe must keep MOVED_VERSION_FILES"
         );
         assert_eq!(
             std::fs::read(version_files(post_apply_install.path(), "0.3.26").join("engine/cielon.exe"))
                 .unwrap(),
             b"engine",
-            "destination collision with truncated engine\\zeron.exe must preserve the intact installed copy"
+            "destination collision with truncated engine\\cielon.exe must preserve the intact installed copy"
         );
         write_complete_windows_pkg_for_test(&stage_a_pkg, "0.3.26");
         cleanup_installation_directory(post_apply_install.path(), Some("0.3.27"));
@@ -4931,13 +4934,13 @@ mod tests {
         );
 
         // Verify read-locked apply-retry (`verify_probe_and_recover_stage`)
-        // prevents modifying, deleting, or renaming `zeron.exe` OR its parent
+        // prevents modifying, deleting, or renaming `cielon.exe` OR its parent
         // staging directory during `probe` AND carries the verified handle and
         // digest directly into `install_version_files_and_swap_verified`.
         let swap_install = tempfile::tempdir().unwrap();
         let swap_installed_exe = swap_install.path().join("cielon.exe");
         std::fs::write(&swap_installed_exe, b"old-0.3.23").unwrap();
-        let stage_orig = swap_install.path().join(".zeron-update-swap");
+        let stage_orig = swap_install.path().join(".cielon-update-swap");
         let stage_orig_exe = stage_orig.join("cielon.exe");
         std::fs::create_dir_all(stage_orig.join(PACKAGE).join(BETA)).unwrap();
         std::fs::write(&stage_orig_exe, b"exe-0.3.28").unwrap();
@@ -4954,8 +4957,8 @@ mod tests {
         .unwrap();
         std::fs::write(stage_orig.join(MOVED_VERSION_FILES), "0.3.28").unwrap();
         write_complete_windows_pkg_for_test(&version_files(swap_install.path(), "0.3.28"), "0.3.28");
-        let exe_aside = stage_orig.join("zeron.exe.aside");
-        let dir_aside = swap_install.path().join(".zeron-update-aside");
+        let exe_aside = stage_orig.join("cielon.exe.aside");
+        let dir_aside = swap_install.path().join(".cielon-update-aside");
         let mut verified = verify_probe_and_recover_stage(
             &stage_orig_exe,
             swap_install.path(),
@@ -4968,11 +4971,11 @@ mod tests {
                         .write(true)
                         .open(&stage_orig_exe)
                         .is_err(),
-                    "staged zeron.exe must not be writable during version probe"
+                    "staged cielon.exe must not be writable during version probe"
                 );
                 assert!(
                     std::fs::rename(&stage_orig_exe, &exe_aside).is_err(),
-                    "staged zeron.exe must not be renameable during version probe"
+                    "staged cielon.exe must not be renameable during version probe"
                 );
                 assert!(
                     std::fs::rename(&stage_orig, &dir_aside).is_err(),
@@ -5012,7 +5015,7 @@ mod tests {
 
         // Junction test: replacing `stage\package` with a junction must cause
         // `recover_moved_staged_version_files` to fail without moving files.
-        let junc_stage = install.path().join(".zeron-update-junc-recover");
+        let junc_stage = install.path().join(".cielon-update-junc-recover");
         let junc_exe = junc_stage.join("cielon.exe");
         let junc_outside = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(junc_outside.path().join(BETA)).unwrap();
@@ -5052,7 +5055,7 @@ mod tests {
         write_complete_version_files(&target);
         std::fs::write(target.join("ui/app.luau"), "return { v = 'old' }").unwrap();
 
-        let stage = install.path().join(".zeron-update-late-lock");
+        let stage = install.path().join(".cielon-update-late-lock");
         let staged_exe = stage.join("cielon.exe");
         let incoming = stage.join(PACKAGE).join(BETA).join("0.3.29");
         write_complete_version_files(&incoming);
@@ -5085,7 +5088,7 @@ mod tests {
         write_complete_version_files(&orig_target);
         std::fs::write(orig_target.join("ui/app.luau"), "return { orig = true }").unwrap();
 
-        let swap_stage = swap_install.path().join(".zeron-update-backup-swap");
+        let swap_stage = swap_install.path().join(".cielon-update-backup-swap");
         let swap_staged_exe = swap_stage.join("cielon.exe");
         let swap_incoming = swap_stage.join(PACKAGE).join(BETA).join("0.3.30");
         write_complete_version_files(&swap_incoming);
@@ -5188,7 +5191,7 @@ mod tests {
         write_complete_windows_pkg_for_test(&target1, app_ver);
         std::fs::write(target1.join("ui/app.luau"), "return { state = 'orig' }").unwrap();
 
-        let stage1 = install1.path().join(".zeron-update-samever-startup");
+        let stage1 = install1.path().join(".cielon-update-samever-startup");
         let staged_exe1 = stage1.join("cielon.exe");
         let incoming1 = stage1.join(PACKAGE).join(BETA).join(app_ver);
         write_complete_windows_pkg_for_test(&incoming1, app_ver);
@@ -5293,11 +5296,11 @@ mod tests {
         write_complete_windows_pkg_for_test(&target2, app_ver);
         std::fs::write(target2.join("ui/app.luau"), "return { keep = 'original' }").unwrap();
 
-        let stage2 = install2.path().join(".zeron-update-locked-rollback");
+        let stage2 = install2.path().join(".cielon-update-locked-rollback");
         let staged_exe2 = stage2.join("cielon.exe");
         let incoming2 = stage2.join(PACKAGE).join(BETA).join(app_ver);
         // Incomplete incoming package (missing required files -> `files_complete` fails!),
-        // with a valid `zeron.exe` + `sha256` + `version` like `stage_package` produces.
+        // with a valid `cielon.exe` + `sha256` + `version` like `stage_package` produces.
         std::fs::create_dir_all(incoming2.join("ui")).unwrap();
         std::fs::write(incoming2.join("ui/app.luau"), "return { broken = true }").unwrap();
         std::fs::write(&staged_exe2, b"repair-exe").unwrap();
@@ -5335,7 +5338,7 @@ mod tests {
         //     must record `MOVED_BACK_VERSION_FILES`, retain the stage
         //     directory, and once the lock drops BOTH startup cleanup AND apply
         //     retry must clear all markers without `DestinationAlreadyExists`!
-        let stage3 = install2.path().join(".zeron-update-locked-marker");
+        let stage3 = install2.path().join(".cielon-update-locked-marker");
         let staged_exe3 = stage3.join("cielon.exe");
         let incoming3 = stage3.join(PACKAGE).join(BETA).join(app_ver);
         std::fs::create_dir_all(incoming3.join("ui")).unwrap();
@@ -5407,7 +5410,7 @@ mod tests {
         //     startup cleanup preserves the journaled `.replacing-*` backup
         //     while the lock is held, and once the lock clears startup cleanup
         //     rolls back incoming and restores the original `beta\<app_ver>`!
-        let stage4 = install2.path().join(".zeron-update-locked-target");
+        let stage4 = install2.path().join(".cielon-update-locked-target");
         let staged_exe4 = stage4.join("cielon.exe");
         let incoming4 = stage4.join(PACKAGE).join(BETA).join(app_ver);
         std::fs::create_dir_all(incoming4.join("ui")).unwrap();
@@ -5474,7 +5477,7 @@ mod tests {
         write_complete_windows_pkg_for_test(&target1, app_ver);
         std::fs::write(target1.join("ui/app.luau"), "return { v = 'orig-1' }").unwrap();
 
-        let stage1 = install1.path().join(".zeron-update-r25-commit-err");
+        let stage1 = install1.path().join(".cielon-update-r25-commit-err");
         let staged_exe1 = stage1.join("cielon.exe");
         let incoming1 = stage1.join(PACKAGE).join(BETA).join(app_ver);
         write_complete_windows_pkg_for_test(&incoming1, app_ver);
@@ -5545,7 +5548,7 @@ mod tests {
         assert!(!stage1.exists());
 
         // 2. Finding #7 (same-version post-swap / pre-commit-marker crash):
-        //    Test BOTH distinct bytes AND identical bytes for `zeron.exe`, and
+        //    Test BOTH distinct bytes AND identical bytes for `cielon.exe`, and
         //    BOTH startup cleanup AND `apply` retry recovery paths!
         for (idx, (old_exe_bytes, new_exe_bytes, via_apply_retry)) in [
             (&b"old-exe-v1"[..], &b"new-exe-v2"[..], false),
@@ -5562,7 +5565,7 @@ mod tests {
             write_complete_windows_pkg_for_test(&target, app_ver);
             std::fs::write(target.join("ui/app.luau"), "return { build = 'old' }").unwrap();
 
-            let stage = install.path().join(format!(".zeron-update-r25-postswap-{idx}"));
+            let stage = install.path().join(format!(".cielon-update-r25-postswap-{idx}"));
             let staged_exe = stage.join("cielon.exe");
             let incoming = stage.join(PACKAGE).join(BETA).join(app_ver);
             write_complete_windows_pkg_for_test(&incoming, app_ver);
@@ -5649,7 +5652,7 @@ mod tests {
         write_complete_windows_pkg_for_test(&target3, app_ver);
         std::fs::write(target3.join("ui/app.luau"), "return { apply_retry = 'orig' }").unwrap();
 
-        let stage3 = install3.path().join(".zeron-update-r25-apply-moved-back");
+        let stage3 = install3.path().join(".cielon-update-r25-apply-moved-back");
         let staged_exe3 = stage3.join("cielon.exe");
         let incoming3 = stage3.join(PACKAGE).join(BETA).join(app_ver);
         write_complete_windows_pkg_for_test(&incoming3, app_ver);
@@ -5713,12 +5716,12 @@ mod tests {
         let app_ver = super::super::app_version();
 
         // 1. Finding #1 (P1): Stage A performs a same-version replacement and
-        //    swaps `zeron.exe`, then its `COMMITTED_VERSION_FILES` write fails
+        //    swaps `cielon.exe`, then its `COMMITTED_VERSION_FILES` write fails
         //    (leaving A's `MOVED_VERSION_FILES`, `REPLACED_VERSION_FILES_BACKUP`,
         //    and `SWAP_TARGET_EXE_FILE` on disk). Stage B then installs a NEWER
         //    build of the SAME version with DIFFERENT resources and runs
         //    post-apply `cleanup_installation_directory`.
-        //    Stage B MUST settle Stage A while live `zeron.exe` still matches
+        //    Stage B MUST settle Stage A while live `cielon.exe` still matches
         //    Stage A's `WinFileId`, so Stage B's post-apply cleanup NEVER moves
         //    Stage B's live resources into Stage A or restores Stage A's old
         //    backup under Stage B's executable!
@@ -5729,7 +5732,7 @@ mod tests {
         write_complete_windows_pkg_for_test(&target, app_ver);
         std::fs::write(target.join("ui/app.luau"), "return { build = 'orig-v0' }").unwrap();
 
-        let stage_a = install.path().join(".zeron-update-r26-stage-a");
+        let stage_a = install.path().join(".cielon-update-r26-stage-a");
         let staged_exe_a = stage_a.join("cielon.exe");
         let incoming_a = stage_a.join(PACKAGE).join(BETA).join(app_ver);
         write_complete_windows_pkg_for_test(&incoming_a, app_ver);
@@ -5785,7 +5788,7 @@ mod tests {
 
         // Now Stage B installs a newer build of the SAME version with DIFFERENT
         // resources and a different executable.
-        let stage_b = install.path().join(".zeron-update-r26-stage-b");
+        let stage_b = install.path().join(".cielon-update-r26-stage-b");
         let staged_exe_b = stage_b.join("cielon.exe");
         let incoming_b = stage_b.join(PACKAGE).join(BETA).join(app_ver);
         write_complete_windows_pkg_for_test(&incoming_b, app_ver);
@@ -5843,7 +5846,7 @@ mod tests {
         write_complete_windows_pkg_for_test(&target2, app_ver);
         std::fs::write(target2.join("ui/app.luau"), "return { state = 'orig-2' }").unwrap();
 
-        let stage2 = install2.path().join(".zeron-update-r26-post-publish-flush");
+        let stage2 = install2.path().join(".cielon-update-r26-post-publish-flush");
         let staged_exe2 = stage2.join("cielon.exe");
         let incoming2 = stage2.join(PACKAGE).join(BETA).join(app_ver);
         write_complete_windows_pkg_for_test(&incoming2, app_ver);
@@ -5903,7 +5906,7 @@ mod tests {
         let target3 = version_files(install3.path(), app_ver);
         write_complete_windows_pkg_for_test(&target3, app_ver);
         std::fs::write(target3.join("ui/app.luau"), "return { state = 'only-backup' }").unwrap();
-        let stage3 = install3.path().join(".zeron-update-r26-missing-target");
+        let stage3 = install3.path().join(".cielon-update-r26-missing-target");
         let staged_exe3 = stage3.join("cielon.exe");
         let incoming3 = stage3.join(PACKAGE).join(BETA).join(app_ver);
         write_complete_windows_pkg_for_test(&incoming3, app_ver);

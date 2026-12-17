@@ -35,7 +35,7 @@ pub fn workos_client_id_from_env(edge_token: &Option<String>) -> Option<String> 
 }
 
 pub fn ipc_port_from_env() -> u16 {
-    ipc_port_from(std::env::var("ZERON_IPC_PORT").ok().as_deref())
+    ipc_port_from(std::env::var("CIELON_IPC_PORT").ok().as_deref())
 }
 
 pub fn ipc_port_from(value: Option<&str>) -> u16 {
@@ -43,4 +43,4 @@ pub fn ipc_port_from(value: Option<&str>) -> u16 {
     value.and_then(|p| p.parse().ok()).unwrap_or(DEFAULT_IPC_PORT)
 }
 
-pub const DEFAULT_IPC_PORT: u16 = if cfg!(feature = "community") { 27674 } else { 27654 };
+pub const DEFAULT_IPC_PORT: u16 = if cfg!(feature = "community") { 27674 } else { 27684 };

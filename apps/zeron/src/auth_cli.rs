@@ -267,13 +267,13 @@ fn engine_lock(config: &EngineConfig, verb: &str) -> anyhow::Result<InstanceLock
             .join(", ");
         anyhow::bail!(
             "Active engine(s): {summary}\nCannot {verb} while an engine is running — stop it first \
-             (`zeron daemon stop`, or quit the Zeron app), or use the running UI instead."
+             (`cielon daemon stop`, or quit the Cielon app), or use the running UI instead."
         );
     }
     if let Some(held) = zeron_cli::any_profile_held(&config.data_dir) {
         anyhow::bail!(
             "A profile engine lock is held at {}\nCannot {verb} while an engine is running — stop it first \
-             (`zeron daemon stop`, or quit the Zeron app), or use the running UI instead.",
+             (`cielon daemon stop`, or quit the Cielon app), or use the running UI instead.",
             held.display()
         );
     }

@@ -1,19 +1,10 @@
-//! A Windows install the old Zeron's updater left as this `zeron.exe` alone.
+//! Restore missing bundled files for a managed Windows installation.
 //!
-//! Zeron before this app was one self-contained `zeron.exe`, and its updater
-//! (still running on every PC that hasn't updated) installs a release by
-//! swapping that one file (`zeron-<version>-windows-<arch>.exe`). This app
-//! also needs its version's folder beside it (`beta\<version>\`: scripts,
-//! plugins, the engine). So before anything else, a `zeron.exe` that finds
-//! its folder missing brings it in from the release feed, as an update would
-//! (crates/update `windows::complete_install`), whether it was started as the
-//! app, relaunched by the update (`--wait-for-exit`), or started as
-//! `zeron.exe engine` by the old engine restarting into the new version, or
-//! as an update's trial, run from where the update staged it in place of the
-//! installation (`ZERON_INSTALLED_AT`, as an engine on another device asked).
-//!
-//! On failure nothing has changed. A window launch says so and offers to try
-//! again; any other command prints why and exits, and the next start retries.
+//! A packaged `cielon.exe` needs its matching `beta\<version>` directory
+//! for the scripts, plugins and engine. Only a Cielon install with an
+//! explicit update feed can fetch a replacement. A staged trial must also
+//! validate `CIELON_INSTALLED_AT` before using the installation directory.
+//! Window launches can retry a failed repair. CLI calls report the failure.
 
 use std::path::{Path, PathBuf};
 
@@ -41,7 +32,7 @@ impl std::error::Error for Failed {}
 /// go on, yielding the verified `beta\<APP_VERSION>` directory when already
 /// complete or freshly installed so startup derives both the engine helper and
 /// bundled UI paths without walking/hashing the package a second time.
-/// Exits instead when the newer `zeron.exe` the feed had by then ran
+/// Exits instead when the newer `cielon.exe` the feed had by then ran
 /// in its place; fails when the person gives up (or isn't asked: a command).
 pub fn complete_if_needed(argv: &[String]) -> Result<Option<PathBuf>, Failed> {
     windows::set_packaged();
@@ -121,7 +112,7 @@ fn ask_to_retry(error: &str) -> bool {
 
 /// Show a fatal missing-files dialog when a packaged Windows executable is
 /// launched without its `beta\<version>\ui` folder (e.g. a standalone `.exe`
-/// or `zeron.exe` run directly from inside an unextracted ZIP).
+/// or `cielon.exe` run directly from inside an unextracted ZIP).
 pub fn show_missing_files(message: &str) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         MB_ICONERROR, MB_OK, MB_SETFOREGROUND, MessageBoxW,

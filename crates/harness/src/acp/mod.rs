@@ -9173,7 +9173,7 @@ mod tests {
                     "acp::tests::antigravity_launches_the_newest_trusted_install_and_prunes_the_rest",
                     "--nocapture",
                 ])
-                .env("ZERON_ADAPTERS_DIR", root.path())
+                .env("CIELON_ADAPTERS_DIR", root.path())
                 .env("ZERON_TEST_AGY_ADAPTERS", root.path())
                 .env("PATH", root.path().join("bin"))
                 .env("ZERON_NO_LOGIN_SHELL", "1")
@@ -10699,7 +10699,7 @@ mod mcp_injection_tests {
             name: "zeron".into(),
             command: "/opt/zeron/zeron".into(),
             args: vec!["mcp".into()],
-            env: [("ZERON_IPC_PORT".to_owned(), "27654".to_owned())]
+            env: [("CIELON_IPC_PORT".to_owned(), "27654".to_owned())]
                 .into_iter()
                 .collect(),
             http: None,
@@ -10711,7 +10711,7 @@ mod mcp_injection_tests {
                 "name": "zeron",
                 "command": "/opt/zeron/zeron",
                 "args": ["mcp"],
-                "env": [{ "name": "ZERON_IPC_PORT", "value": "27654" }],
+                "env": [{ "name": "CIELON_IPC_PORT", "value": "27654" }],
             })]
         );
     }

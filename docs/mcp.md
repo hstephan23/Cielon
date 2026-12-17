@@ -1,7 +1,7 @@
 # Cielon MCP server
 
 `cielon mcp` serves the Model Context Protocol on stdin/stdout and proxies every
-tool into the running engine's localhost IPC (`ws://127.0.0.1:$ZERON_IPC_PORT`,
+tool into the running engine's localhost IPC (`ws://127.0.0.1:$CIELON_IPC_PORT`,
 default 27654) — the same `zeron_rpc` surface the headed app and `cielon sync`
 dial. It is a subcommand of the one `cielon` binary: no Node runtime, no extra
 install, a few MB resident.
@@ -18,8 +18,8 @@ originating chat in the environment:
 
 | Variable                | Meaning                                                  |
 | ----------------------- | -------------------------------------------------------- |
-| `ZERON_IPC_PORT`        | Engine to proxy (default 27654).                         |
-| `ZERON_IPC_TOKEN_FILE`  | The engine's IPC bearer file (see below).                |
+| `CIELON_IPC_PORT`        | Engine to proxy (default 27654).                         |
+| `CIELON_IPC_TOKEN_FILE`  | The engine's IPC bearer file (see below).                |
 | `ZERON_CHAT_ID`         | The chat whose agent spawned this server.                |
 | `ZERON_DEVICE_ID`       | That chat's host device.                                 |
 | `ZERON_SIDE_CHATS_ONLY` | `1`: the agent has no subagent tools of its own (below). |
@@ -41,14 +41,14 @@ constant time) and is refused with `401` otherwise; the browser `Origin`
 rejection (`403`) still applies on top. In-process (in-memory) transports are
 unaffected.
 
-Clients resolve the token at every dial — `$ZERON_IPC_TOKEN`, then the file
-named by `$ZERON_IPC_TOKEN_FILE`, then `{ZERON_DATA_DIR or ~/.zeron}/ipc-token`
+Clients resolve the token at every dial — `$CIELON_IPC_TOKEN`, then the file
+named by `$CIELON_IPC_TOKEN_FILE`, then `{CIELON_DATA_DIR or ~/.zeron}/ipc-token`
 (`zeron_rpc::connect_ipc`) — so they follow the rotation across engine
 restarts. The engine hands injected servers the file PATH
-(`ZERON_IPC_TOKEN_FILE`), never the token itself: Claude receives this env on
+(`CIELON_IPC_TOKEN_FILE`), never the token itself: Claude receives this env on
 its command line (`--mcp-config <inline json>`), which other local users can
 read with `ps`. A client run against a different data dir (e.g. a viewport on
-a daemon's port) sets `ZERON_IPC_TOKEN_FILE` to the daemon's file.
+a daemon's port) sets `CIELON_IPC_TOKEN_FILE` to the daemon's file.
 
 When `ZERON_CHAT_ID` is set, every `send_message` is prefixed with a
 `[Message from Cielon chat <title> (<id8>) …]` line so the receiving agent and the
@@ -473,7 +473,7 @@ By default, Cielon runs **CLI-first** (`RunRequest.mcp = None`) instead of injec
 BIN=target/debug/cielon
 { echo '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}'
   echo '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_chats","arguments":{"limit":5}}}'
-  sleep 5; } | ZERON_IPC_PORT=27655 ZERON_DATA_DIR=/path/to/that/engine/data $BIN mcp
+  sleep 5; } | CIELON_IPC_PORT=27655 CIELON_DATA_DIR=/path/to/that/engine/data $BIN mcp
 ```
 
 `create_chat` with `"prompt": "Reply with exactly the word pong", "wait": true`

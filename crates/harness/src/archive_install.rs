@@ -693,7 +693,7 @@ mod tests {
                     "archive_install::tests::verified_installs_commit_only_after_verification_passes",
                     "--nocapture",
                 ])
-                .env("ZERON_ADAPTERS_DIR", root.path())
+                .env("CIELON_ADAPTERS_DIR", root.path())
                 .env("ZERON_TEST_VERIFIED_INSTALL", "1")
                 .output()
                 .unwrap();
@@ -877,7 +877,7 @@ mod tests {
             sha512: "test-digest",
         };
         assert!(installed_entry(&pin).is_none());
-        if std::env::var_os("HOME").is_some() || std::env::var_os("ZERON_ADAPTERS_DIR").is_some() {
+        if std::env::var_os("HOME").is_some() || std::env::var_os("CIELON_ADAPTERS_DIR").is_some() {
             let expected = install_dir(pin.name, pin.version).unwrap().join(pin.entry);
             assert!(expected.ends_with("never-installed-acp/0.0.0-test/server"));
         }

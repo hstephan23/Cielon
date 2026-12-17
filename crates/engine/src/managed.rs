@@ -185,7 +185,7 @@ pub(crate) fn mcp_executable() -> Option<PathBuf> {
         return Some(exe);
     }
     let installed = installed_executable(&exe, &zeron_update::detect_install());
-    tracing::info!(stale = %exe.display(), installed = %installed.display(), "this engine's image moved; agents launch the installed Zeron MCP");
+    tracing::info!(stale = %exe.display(), installed = %installed.display(), "this engine's image moved; agents launch the installed Cielon MCP");
     installed.exists().then_some(installed)
 }
 
@@ -210,7 +210,7 @@ fn install_cli_shim_for(data_dir: &Path, exe: &Path) -> Option<PathBuf> {
             if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
                 tracing::warn!(
                     dir = %bin_dir.display(),
-                    "refusing to install Zeron CLI shim: destination dir is not a real directory"
+                    "refusing to install Cielon CLI shim: destination dir is not a real directory"
                 );
                 return None;
             }
@@ -222,20 +222,20 @@ fn install_cli_shim_for(data_dir: &Path, exe: &Path) -> Option<PathBuf> {
                 let mut builder = std::fs::DirBuilder::new();
                 builder.recursive(true).mode(0o700);
                 if let Err(err) = builder.create(&bin_dir) {
-                    tracing::warn!(dir = %bin_dir.display(), error = %err, "could not create Zeron CLI shim dir");
+                    tracing::warn!(dir = %bin_dir.display(), error = %err, "could not create Cielon CLI shim dir");
                     return None;
                 }
             }
             #[cfg(not(unix))]
             {
                 if let Err(err) = std::fs::create_dir_all(&bin_dir) {
-                    tracing::warn!(dir = %bin_dir.display(), error = %err, "could not create Zeron CLI shim dir");
+                    tracing::warn!(dir = %bin_dir.display(), error = %err, "could not create Cielon CLI shim dir");
                     return None;
                 }
             }
         }
         Err(err) => {
-            tracing::warn!(dir = %bin_dir.display(), error = %err, "could not inspect Zeron CLI shim dir");
+            tracing::warn!(dir = %bin_dir.display(), error = %err, "could not inspect Cielon CLI shim dir");
             return None;
         }
     }
@@ -249,81 +249,79 @@ fn install_cli_shim_for(data_dir: &Path, exe: &Path) -> Option<PathBuf> {
 
         let exe_str = exe.to_str()?;
         if exe_str.contains('\0') {
-            tracing::warn!("refusing to install Zeron CLI shim for path containing NUL");
+            tracing::warn!("refusing to install Cielon CLI shim for path containing NUL");
             return None;
         }
         let escaped = exe_str.replace('\'', "'\\''");
         let content = format!("{UNIX_SHIM_HEADER}exec '{escaped}' \"$@\"\n");
-        for shim_name in ["cielon", "zeron"] {
-            let shim = bin_dir.join(shim_name);
+        let shim = bin_dir.join("cielon");
 
-            match std::fs::symlink_metadata(&shim) {
-                Ok(meta) => {
-                    if !meta.file_type().is_file() {
-                        tracing::warn!(
-                            path = %shim.display(),
-                            "refusing to overwrite non-regular file at Cielon CLI shim path"
-                        );
-                        return None;
-                    }
-                    let existing = match std::fs::read_to_string(&shim) {
-                        Ok(s) => s,
-                        Err(err) => {
-                            tracing::warn!(path = %shim.display(), error = %err, "refusing to overwrite unreadable Cielon CLI shim");
-                            return None;
-                        }
-                    };
-                    if !existing.starts_with(UNIX_SHIM_HEADER) {
-                        tracing::warn!(
-                            path = %shim.display(),
-                            "refusing to overwrite unrecognized file at Cielon CLI shim path"
-                        );
-                        return None;
-                    }
-                    if existing == content {
-                        let _ = std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o700));
-                        continue;
-                    }
-                }
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-                Err(err) => {
-                    tracing::warn!(path = %shim.display(), error = %err, "could not inspect Cielon CLI shim");
+        match std::fs::symlink_metadata(&shim) {
+            Ok(meta) => {
+                if !meta.file_type().is_file() {
+                    tracing::warn!(
+                        path = %shim.display(),
+                        "refusing to overwrite non-regular file at Cielon CLI shim path"
+                    );
                     return None;
+                }
+                let existing = match std::fs::read_to_string(&shim) {
+                    Ok(s) => s,
+                    Err(err) => {
+                        tracing::warn!(path = %shim.display(), error = %err, "refusing to overwrite unreadable Cielon CLI shim");
+                        return None;
+                    }
+                };
+                if !existing.starts_with(UNIX_SHIM_HEADER) {
+                    tracing::warn!(
+                        path = %shim.display(),
+                        "refusing to overwrite unrecognized file at Cielon CLI shim path"
+                    );
+                    return None;
+                }
+                if existing == content {
+                    let _ = std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o700));
+                    return Some(bin_dir);
                 }
             }
-
-            let nonce = uuid::Uuid::new_v4().simple();
-            let tmp = bin_dir.join(format!(".zeron-shim-{}-{nonce}.tmp", std::process::id()));
-            let mut file = match std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o700)
-                .open(&tmp)
-            {
-                Ok(f) => f,
-                Err(err) => {
-                    tracing::warn!(error = %err, "could not create Cielon CLI shim temp file");
-                    return None;
-                }
-            };
-            if let Err(err) = file.write_all(content.as_bytes()).and_then(|()| file.sync_all()) {
-                drop(file);
-                let _ = std::fs::remove_file(&tmp);
-                tracing::warn!(error = %err, "could not write Cielon CLI shim");
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => {
+                tracing::warn!(path = %shim.display(), error = %err, "could not inspect Cielon CLI shim");
                 return None;
             }
+        }
+
+        let nonce = uuid::Uuid::new_v4().simple();
+        let tmp = bin_dir.join(format!(".zeron-shim-{}-{nonce}.tmp", std::process::id()));
+        let mut file = match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o700)
+            .open(&tmp)
+        {
+            Ok(f) => f,
+            Err(err) => {
+                tracing::warn!(error = %err, "could not create Cielon CLI shim temp file");
+                return None;
+            }
+        };
+        if let Err(err) = file.write_all(content.as_bytes()).and_then(|()| file.sync_all()) {
             drop(file);
-            if let Err(err) = std::fs::rename(&tmp, &shim) {
-                let _ = std::fs::remove_file(&tmp);
-                tracing::warn!(error = %err, "could not install Cielon CLI shim");
-                return None;
-            }
+            let _ = std::fs::remove_file(&tmp);
+            tracing::warn!(error = %err, "could not write Cielon CLI shim");
+            return None;
+        }
+        drop(file);
+        if let Err(err) = std::fs::rename(&tmp, &shim) {
+            let _ = std::fs::remove_file(&tmp);
+            tracing::warn!(error = %err, "could not install Cielon CLI shim");
+            return None;
         }
     }
 
     #[cfg(windows)]
     {
-        let is_real_zeron_exe = exe
+        let is_real_cielon_exe = exe
             .file_name()
             .and_then(|n| n.to_str())
             .is_some_and(|n| {
@@ -332,12 +330,9 @@ fn install_cli_shim_for(data_dir: &Path, exe: &Path) -> Option<PathBuf> {
                     "cielon.exe"
                         | "cielon-engine.exe"
                         | "cielon engine.exe"
-                        | "zeron.exe"
-                        | "zeron-engine.exe"
-                        | "zeron engine.exe"
                 )
             });
-        if !install_windows_cli_shim(&bin_dir, exe, is_real_zeron_exe) {
+        if !install_windows_cli_shim(&bin_dir, exe, is_real_cielon_exe) {
             return None;
         }
     }
@@ -351,12 +346,12 @@ fn acquire_shim_install_lock(bin_dir: &Path) -> Option<std::fs::File> {
         Ok(meta) if !meta.file_type().is_file() => {
             tracing::warn!(
                 path = %lock_path.display(),
-                "refusing to lock non-regular Zeron CLI shim lock path"
+                "refusing to lock non-regular Cielon CLI shim lock path"
             );
             return None;
         }
         Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
-            tracing::warn!(path = %lock_path.display(), error = %err, "could not inspect Zeron CLI shim lock");
+            tracing::warn!(path = %lock_path.display(), error = %err, "could not inspect Cielon CLI shim lock");
             return None;
         }
         _ => {}
@@ -371,12 +366,12 @@ fn acquire_shim_install_lock(bin_dir: &Path) -> Option<std::fs::File> {
     let file = match opts.open(&lock_path) {
         Ok(f) => f,
         Err(err) => {
-            tracing::warn!(path = %lock_path.display(), error = %err, "could not open Zeron CLI shim lock");
+            tracing::warn!(path = %lock_path.display(), error = %err, "could not open Cielon CLI shim lock");
             return None;
         }
     };
     if let Err(err) = file.lock() {
-        tracing::warn!(path = %lock_path.display(), error = %err, "could not acquire Zeron CLI shim lock");
+        tracing::warn!(path = %lock_path.display(), error = %err, "could not acquire Cielon CLI shim lock");
         return None;
     }
     Some(file)
@@ -957,27 +952,27 @@ fn write_atomic_regular_file(bin_dir: &Path, prefix: &str, dest: &Path, content:
     {
         Ok(f) => f,
         Err(err) => {
-            tracing::warn!(error = %err, "could not create Zeron CLI shim temp file");
+            tracing::warn!(error = %err, "could not create Cielon CLI shim temp file");
             return false;
         }
     };
     if let Err(err) = file.write_all(content).and_then(|()| file.sync_all()) {
         drop(file);
         let _ = std::fs::remove_file(&tmp);
-        tracing::warn!(error = %err, "could not write Zeron CLI shim");
+        tracing::warn!(error = %err, "could not write Cielon CLI shim");
         return false;
     }
     drop(file);
     if let Err(err) = std::fs::rename(&tmp, dest) {
         let _ = std::fs::remove_file(&tmp);
-        tracing::warn!(error = %err, "could not install Zeron CLI shim");
+        tracing::warn!(error = %err, "could not install Cielon CLI shim");
         return false;
     }
     true
 }
 
 #[cfg(any(windows, test))]
-fn install_windows_cli_shim(bin_dir: &Path, exe: &Path, is_real_zeron_exe: bool) -> bool {
+fn install_windows_cli_shim(bin_dir: &Path, exe: &Path, is_real_cielon_exe: bool) -> bool {
     let Some(_install_lock) = acquire_shim_install_lock(bin_dir) else {
         return false;
     };
@@ -989,12 +984,12 @@ fn install_windows_cli_shim(bin_dir: &Path, exe: &Path, is_real_zeron_exe: bool)
     if matches!(exe_state, ExistingWindowsExe::Unrecognized) {
         tracing::warn!(
             path = %exe_shim.display(),
-            "refusing to install Zeron CLI shim: unrecognized zeron.exe would shadow CLI lookup"
+            "refusing to install Cielon CLI shim: unrecognized cielon.exe would shadow CLI lookup"
         );
         return false;
     }
 
-    if is_real_zeron_exe {
+    if is_real_cielon_exe {
         let marker_safe = match std::fs::symlink_metadata(&marker) {
             Ok(meta) => meta.file_type().is_file(),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => true,
@@ -1038,7 +1033,7 @@ fn install_windows_cli_shim(bin_dir: &Path, exe: &Path, is_real_zeron_exe: bool)
                     ) {
                         tracing::warn!(
                             path = %marker.display(),
-                            "could not write Zeron CLI exe identity marker before installing hardlink"
+                            "could not write Cielon CLI exe identity marker before installing hardlink"
                         );
                         return false;
                     }
@@ -1076,7 +1071,7 @@ fn install_windows_cli_shim(bin_dir: &Path, exe: &Path, is_real_zeron_exe: bool)
                     ) {
                         tracing::warn!(
                             path = %marker.display(),
-                            "could not write Zeron CLI exe identity marker before replacing hardlink"
+                            "could not write Cielon CLI exe identity marker before replacing hardlink"
                         );
                         return false;
                     }
@@ -1130,7 +1125,7 @@ fn install_windows_cmd_fallback(
             if !remove_verified_handle(file, exe_shim) {
                 tracing::warn!(
                     path = %exe_shim.display(),
-                    "could not remove verified managed zeron.exe before .cmd fallback; declining CLI-only"
+                    "could not remove verified managed cielon.exe before .cmd fallback; declining CLI-only"
                 );
                 return false;
             }
@@ -1143,7 +1138,7 @@ fn install_windows_cmd_fallback(
         return false;
     };
     if exe_str.contains('\r') || exe_str.contains('\n') || exe_str.contains('"') {
-        tracing::warn!("refusing to install Zeron CLI .cmd shim for unsafe executable path");
+        tracing::warn!("refusing to install Cielon CLI .cmd shim for unsafe executable path");
         return false;
     }
     let content = format!("{WINDOWS_CMD_HEADER}\"{exe_str}\" %*\r\n");
@@ -1151,7 +1146,7 @@ fn install_windows_cmd_fallback(
         ExistingWindowsCmd::Unrecognized => {
             tracing::warn!(
                 path = %cmd_shim.display(),
-                "refusing to overwrite unrecognized file at Zeron CLI shim path"
+                "refusing to overwrite unrecognized file at Cielon CLI shim path"
             );
             false
         }
@@ -1598,24 +1593,24 @@ mod tests {
 
     #[test]
     fn relaunches_run_the_installed_version() {
-        let exe = Path::new("/home/me/.zeron/app/0.2.114/zeron-engine");
+        let exe = Path::new("/home/me/.cielon-app/app/0.2.114/cielon-engine");
         assert_eq!(
             installed_executable(
                 exe,
                 &zeron_update::InstallKind::Managed {
-                    app_root: PathBuf::from("/home/me/.zeron/app"),
+                    app_root: PathBuf::from("/home/me/.cielon-app/app"),
                 }
             ),
-            PathBuf::from("/home/me/.zeron/app/current/zeron-engine")
+            PathBuf::from("/home/me/.cielon-app/app/current/cielon-engine")
         );
         assert_eq!(
             installed_executable(
-                Path::new("/Applications/Zeron.app/Contents/MacOS/Zeron Engine"),
+                Path::new("/Applications/Cielon.app/Contents/MacOS/Cielon Engine"),
                 &zeron_update::InstallKind::MacApp {
-                    bundle: PathBuf::from("/Applications/Zeron.app"),
+                    bundle: PathBuf::from("/Applications/Cielon.app"),
                 }
             ),
-            PathBuf::from("/Applications/Zeron.app/Contents/MacOS/Zeron Engine")
+            PathBuf::from("/Applications/Cielon.app/Contents/MacOS/Cielon Engine")
         );
         assert_eq!(
             installed_executable(exe, &zeron_update::InstallKind::Unmanaged),
@@ -1636,8 +1631,8 @@ mod tests {
         fn new() -> Self {
             let root = tempfile::tempdir().unwrap();
             let base = std::fs::canonicalize(root.path()).unwrap();
-            let bundle = base.join("Applications/Zeron.app");
-            let engine = bundle.join("Contents/MacOS/Zeron Engine");
+            let bundle = base.join("Applications/Cielon.app");
+            let engine = bundle.join("Contents/MacOS/Cielon Engine");
             std::fs::create_dir_all(engine.parent().unwrap()).unwrap();
             std::fs::write(&engine, "").unwrap();
             std::fs::write(
@@ -1645,13 +1640,13 @@ mod tests {
                 "<plist><key>ZeronVersion</key><string>1.0.0</string></plist>",
             )
             .unwrap();
-            let data = base.join(".zeron");
+            let data = base.join(".cielon-app");
             std::fs::create_dir_all(&data).unwrap();
             Self { _root: root, data, bundle, engine }
         }
 
         fn request_update(&self) {
-            let incoming = self.bundle.with_file_name(".Zeron.app.new-next");
+            let incoming = self.bundle.with_file_name(".Cielon.app.new-next");
             std::fs::create_dir_all(incoming.join("Contents/MacOS")).unwrap();
             zeron_update::transaction::request(
                 &self.data,
@@ -1685,7 +1680,7 @@ mod tests {
     #[test]
     fn a_newer_app_installed_by_the_app_still_stops_the_engine() {
         let install = MacInstall::new();
-        let elsewhere = install.data.join("not-the-installation/Zeron Engine");
+        let elsewhere = install.data.join("not-the-installation/Cielon Engine");
         for exe in [&install.engine, &elsewhere] {
             assert_eq!(install.restart_from(exe), (true, true, false), "{}", exe.display());
         }
@@ -1696,8 +1691,8 @@ mod tests {
     fn an_update_this_engine_carries_out_stops_it_flagged() {
         let install = MacInstall::new();
         install.request_update();
-        let earlier = install.bundle.with_file_name(".Zeron.app.new-earlier");
-        for exe in [install.engine.clone(), earlier.join("Contents/MacOS/Zeron Engine")] {
+        let earlier = install.bundle.with_file_name(".Cielon.app.new-earlier");
+        for exe in [install.engine.clone(), earlier.join("Contents/MacOS/Cielon Engine")] {
             assert_eq!(install.restart_from(&exe), (true, true, true), "{}", exe.display());
         }
     }
@@ -1707,7 +1702,7 @@ mod tests {
     fn an_update_this_engine_cant_start_never_stops_it() {
         let install = MacInstall::new();
         install.request_update();
-        let beside = install.data.join("build/Zeron Engine");
+        let beside = install.data.join("build/Cielon Engine");
         assert_eq!(install.restart_from(&beside), (false, false, false));
         let refused = stop_for_update(false).unwrap_err().to_string();
         assert!(refused.contains("kept running"), "{refused}");
@@ -1810,10 +1805,10 @@ mod tests {
             std::process::Command::new(&exe).spawn().unwrap()
         };
         assert!(!app_running(&macos), "nothing runs from the bundle yet");
-        let mut engine = start("Zeron Engine");
+        let mut engine = start("Cielon Engine");
         std::thread::sleep(Duration::from_millis(200));
         assert!(!app_running(&macos), "the engine isn't the app");
-        let mut app = start("zeron");
+        let mut app = start("cielon");
         std::thread::sleep(Duration::from_millis(200));
         assert!(app_running(&macos));
         for child in [&mut engine, &mut app] {
@@ -1832,7 +1827,8 @@ mod tests {
         let bin_dir = install_cli_shim_for(dir.path(), &fake_exe).expect("installs shim");
         let shim = bin_dir.join("cielon");
         let legacy_shim = bin_dir.join("zeron");
-        assert!(legacy_shim.is_file(), "legacy zeron shim must also be installed");
+        assert!(!legacy_shim.exists(), "Cielon must not shadow the zeron command");
+        std::fs::write(&legacy_shim, "another app").unwrap();
         let meta = std::fs::symlink_metadata(&shim).unwrap();
         assert!(meta.file_type().is_file(), "must be regular file, not symlink");
         assert!(!meta.file_type().is_symlink());
@@ -1842,6 +1838,7 @@ mod tests {
 
         assert_eq!(install_cli_shim_for(dir.path(), &fake_exe), Some(bin_dir.clone()));
 
+        assert_eq!(std::fs::read_to_string(&legacy_shim).unwrap(), "another app");
         std::fs::write(&shim, "#!/bin/sh\necho user-owned\n").unwrap();
         assert!(install_cli_shim_for(dir.path(), &fake_exe).is_none());
         assert_eq!(
@@ -1878,15 +1875,15 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(&cmd_shim).unwrap(),
             "@echo off\r\necho user-owned\r\n",
-            "unrelated zeron.cmd must never be deleted"
+            "unrelated cielon.cmd must never be deleted"
         );
 
         std::fs::write(&cmd_shim, format!("{WINDOWS_CMD_HEADER}\"old.exe\" %*\r\n")).unwrap();
         assert!(install_windows_cli_shim(&bin_dir, &fake_exe, true));
-        assert!(!cmd_shim.exists(), "managed zeron.cmd should be removed");
+        assert!(!cmd_shim.exists(), "managed cielon.cmd should be removed");
 
         assert!(install_windows_cli_shim(&bin_dir, &fake_exe, false));
-        assert!(!exe_shim.exists(), "stale managed zeron.exe must not shadow zeron.cmd");
+        assert!(!exe_shim.exists(), "stale managed cielon.exe must not shadow cielon.cmd");
         assert!(
             std::fs::read_to_string(&cmd_shim)
                 .unwrap()
@@ -1899,7 +1896,7 @@ mod tests {
         assert!(!install_windows_cli_shim(&bin_dir, &fake_exe, true));
         assert!(!install_windows_cli_shim(&bin_dir, &fake_exe, false));
         assert_eq!(std::fs::read(&exe_shim).unwrap(), b"foreign-exe");
-        assert!(!cmd_shim.exists(), "must not install shadowed zeron.cmd");
+        assert!(!cmd_shim.exists(), "must not install shadowed cielon.cmd");
 
         #[cfg(unix)]
         {
@@ -1925,18 +1922,18 @@ mod tests {
         std::fs::write(&exe_shim, b"MZ-unrelated-user-binary").unwrap();
         assert!(
             !install_windows_cli_shim(&bin_dir, &fake_exe, true),
-            "stale marker must not authorize overwriting a replaced zeron.exe"
+            "stale marker must not authorize overwriting a replaced cielon.exe"
         );
         assert!(
             !install_windows_cli_shim(&bin_dir, &fake_exe, false),
-            "stale marker must not authorize deleting a replaced zeron.exe on .cmd fallback"
+            "stale marker must not authorize deleting a replaced cielon.exe on .cmd fallback"
         );
         assert_eq!(
             std::fs::read(&exe_shim).unwrap(),
             b"MZ-unrelated-user-binary",
-            "unrelated zeron.exe must remain untouched"
+            "unrelated cielon.exe must remain untouched"
         );
-        assert!(!cmd_shim.exists(), "must not write shadowed zeron.cmd");
+        assert!(!cmd_shim.exists(), "must not write shadowed cielon.cmd");
 
         let old_exe = dir.path().join("zeron-old.exe");
         let new_exe = dir.path().join("zeron-new.exe");

@@ -1,6 +1,6 @@
-# Zeron for Android
+# Cielon for Android
 
-A Jetpack Compose viewport onto the zeron mesh, built on the same Rust mobile
+A Jetpack Compose viewport onto the Cielon workspace, built on the same Rust mobile
 core as the iOS app (`crates/mobile`). **Rust decides what to paint and
 where; Kotlin paints, scrolls and handles gestures.** The transcript's text
 measurement, markdown layout, prefix-sum virtualization and display lists are
@@ -8,7 +8,7 @@ the exact code iOS runs — see [`docs/mobile-rewrite.md`](../../docs/mobile-rew
 
 The UI is Material 3 Expressive (`MaterialExpressiveTheme`, expressive motion,
 flexible app bars, shape-morphing loading indicators, connected button groups,
-segmented lists) themed with Zeron's own palette and Geist type.
+segmented lists) themed with Cielon's palette and Geist type.
 
 ## Build & run
 
@@ -31,13 +31,7 @@ iterating on Kotlin; `ZERON_ANDROID_ABIS=arm64-v8a` builds one ABI.
 
 ## Releases
 
-`.github/workflows/android.yml` (run by `ci.yml`) builds a release APK and
-Google Play App Bundle (`.aab`, arm64, the core at the `mobile-dist` profile)
-whenever the app or the Rust core changes: pull requests that touch the app or
-the mobile core (or carry the `ci:full` label) get it as workflow artifacts,
-and pushes to `main` publish the APK to
-`zeron.sh/releases/zeron-android-arm64.apk` — the website's Android download —
-with a copy per build (`zeron-<version>-<build>-android-arm64.apk`) and `.sha256`s.
+The Android workflow builds test artifacts for `dev.cielon.android`. It does not publish APKs on pushes to main. Play distribution requires a matching Cielon listing, an upload key, `CIELON_PLAY_ENABLED=true` and a manual workflow run from main.
 
 The version is the workspace's (`Cargo.toml`); the build number grows with each
 run. Publishing needs the upload key in repository secrets
@@ -58,19 +52,16 @@ For the first release, download `android-aab` from Actions and upload the `.aab`
 in Play Console → Test and release → Testing → Open testing. Complete the app's
 required declarations, signing setup, and review before opening the test.
 
-To enable subsequent automatic uploads:
+To enable manual uploads for subsequent builds, follow these steps.
 
 1. Enable the Google Play Android Developer API in a Google Cloud project.
-2. Create a service account and grant it access to **Zeron only** in Play Console
+2. Create a service account and grant it access to **Cielon only** in Play Console
    → Users and permissions, with app read access and permission to release to
    testing tracks. It does not need production, financial, or account admin access.
-3. Store its JSON key in the repository secret `GOOGLE_PLAY_SERVICE_ACCOUNT_JSON`.
-4. Set repository variable `PLAY_UPLOAD_ENABLED=true`. Pushes to `main` that
-   trigger the Android workflow will then upload the signed bundle to open testing
-   (`beta`). `PLAY_TRACK=internal` selects internal testing instead.
-5. The default `PLAY_RELEASE_STATUS=draft` leaves the uploaded release ready in
-   Console. Once the app's initial setup/review is complete, set it to `completed`
-   to roll future uploads out to testers, subject to Google's review.
+3. Store its JSON key in `GOOGLE_PLAY_SERVICE_ACCOUNT_JSON` in the
+   `google-play` GitHub environment.
+4. Set the repository variable `CIELON_PLAY_ENABLED=true`. This allows an
+   explicit upload from `main`. Ordinary pushes only build artifacts.
 
 For a manual build/upload, run **Android** on `main`, check `upload_play`, and
 choose `beta` (open testing) or `internal`, plus `draft` or `completed`.
@@ -115,7 +106,7 @@ The core links C++ (`libc++_shared.so` ships beside it: `build-core.sh` passes
 Mirrors the iOS launch arguments:
 
 ```sh
-adb shell am start -n sh.zeron.android/.MainActivity \
+adb shell am start -n dev.cielon.android/.MainActivity \
   --ez demo true --es route chat:chat-veil
 ```
 
@@ -130,5 +121,5 @@ adb shell am start -n sh.zeron.android/.MainActivity \
 | `--es companion companions` / `terminal` / `side-chat:<id>` / `subagent:<tool id>` / `model-picker` | With `route chat:<id>`, open the companions sheet, a terminal, a side chat, a subagent or the model picker over it (`model-picker` also works with `route new`) |
 | `--ez terminal-demo true` | The opened terminal types a short script (screenshots) |
 | `--ez signedout true` | Clear stored credentials |
-| `--es wallpaper <path>` / `none` | Set (or clear) the wallpaper from a file the app can read, e.g. `adb push art.jpg /data/local/tmp/ && adb shell run-as sh.zeron.android cp /data/local/tmp/art.jpg files/` then `--es wallpaper /data/user/0/sh.zeron.android/files/art.jpg` |
+| `--es wallpaper <path>` / `none` | Set (or clear) the wallpaper from a file the app can read, e.g. `adb push art.jpg /data/local/tmp/ && adb shell run-as dev.cielon.android cp /data/local/tmp/art.jpg files/` then `--es wallpaper /data/user/0/dev.cielon.android/files/art.jpg` |
 | `--es wallpaper-effect <none\|dither\|ascii\|halftone\|scanlines>` | Wallpaper effect |

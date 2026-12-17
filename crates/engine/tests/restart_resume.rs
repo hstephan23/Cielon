@@ -1001,7 +1001,7 @@ async fn a_revived_turn_waits_for_the_port_its_zeron_tools_dial() {
         .as_ref()
         .expect("the revived run carries Zeron's MCP server");
     assert_eq!(
-        zeron.env.get("ZERON_IPC_PORT").map(String::as_str),
+        zeron.env.get("CIELON_IPC_PORT").map(String::as_str),
         Some("27699")
     );
     core.shutdown().await;

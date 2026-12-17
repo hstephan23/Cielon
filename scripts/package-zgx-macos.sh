@@ -12,7 +12,7 @@ ARCH="$(uname -m)"
 COMMUNITY="${CIELON_COMMUNITY:-0}"
 APP_NAME=Cielon
 STEM=cielon
-BUNDLE_ID=sh.zeron.app
+BUNDLE_ID=dev.cielon.app
 OUT_DIR="$ROOT/target/package-zgx"
 FEATURES=beta
 read -r -a CARGO_EXTRA <<<"${CARGO_FLAGS:-}"

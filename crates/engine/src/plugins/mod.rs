@@ -333,7 +333,7 @@ fn detect_bundled_install_for(
             }
             let install_dir = beta_dir.parent()?;
             if !zeron_update::is_real_file(&install_dir.join("cielon.exe"))
-                || !zeron_update::is_real_file(&install_dir.join("zeron-update.json"))
+                || !zeron_update::is_real_file(&install_dir.join("cielon-update.json"))
             {
                 return None;
             }
@@ -455,7 +455,7 @@ fn packaged_layout_matches_typed(
                 ));
             };
             check_real_file_typed(&install_dir.join("cielon.exe"))?;
-            check_real_file_typed(&install_dir.join("zeron-update.json"))?;
+            check_real_file_typed(&install_dir.join("cielon-update.json"))?;
             check_real_file_typed(&resource_root.join("engine").join("cielon.exe"))?;
             Ok(())
         }

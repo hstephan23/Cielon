@@ -81,7 +81,7 @@ impl WorktreePreferences {
     ) -> Result<WorktreeSettingsStatus, EngineError> {
         if self.environment_override.is_some() {
             return Err(EngineError::Other(
-                "Worktree location is controlled by ZERON_WORKTREES_DIR on this device".into(),
+                "Worktree location is controlled by CIELON_WORKTREES_DIR on this device".into(),
             ));
         }
         if next.use_custom_directory {

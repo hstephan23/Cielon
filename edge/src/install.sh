@@ -35,7 +35,7 @@ case "$ver" in
 esac
 dir_name="$ver"
 file="cielon-$ver-$plat-$arch.tar.gz"
-data_root="$HOME/.zeron"
+data_root="$HOME/.cielon-app"
 app_root="$data_root/app"
 releases_root="$app_root/.releases"
 
@@ -275,7 +275,7 @@ install_desktop_entry "$gen_dest" "$app_root" \
 service=manual
 if command -v systemctl >/dev/null 2>&1 && [ -n "${XDG_RUNTIME_DIR:-}" ]; then
   mkdir -p "$HOME/.config/systemd/user"
-  cat >"$HOME/.config/systemd/user/zeron.service" <<'UNIT'
+  cat >"$HOME/.config/systemd/user/cielon.service" <<'UNIT'
 [Unit]
 Description=Cielon native headless engine
 After=network-online.target
@@ -283,17 +283,17 @@ StartLimitIntervalSec=60
 StartLimitBurst=5
 
 [Service]
-ExecStart=%h/.zeron/app/current/cielon headless
+ExecStart=%h/.cielon-app/app/current/cielon headless
 Restart=on-failure
 RestartSec=5
-EnvironmentFile=-%h/.zeron/env
+EnvironmentFile=-%h/.cielon-app/env
 
 [Install]
 WantedBy=default.target
 UNIT
   systemctl --user daemon-reload
-  systemctl --user enable zeron
-  systemctl --user restart zeron
+  systemctl --user enable cielon
+  systemctl --user restart cielon
   service=running
   loginctl enable-linger "$USER" 2>/dev/null \
     || sudo -n loginctl enable-linger "$USER" 2>/dev/null \
@@ -318,12 +318,12 @@ echo ""
 case "$service" in
   running)
     echo "the engine is running with the new version (local-only unless sync is enabled)."
-    echo "  systemctl --user status zeron    check the service"
+    echo "  systemctl --user status cielon    check the service"
     echo ""
     echo "optional sync (local sessions stay local):"
-    echo "  systemctl --user stop zeron"
+    echo "  systemctl --user stop cielon"
     echo "  cielon login"
-    echo "  systemctl --user restart zeron"
+    echo "  systemctl --user restart cielon"
     ;;
   manual)
     echo "next: run the local-only engine with \`cielon headless\`."

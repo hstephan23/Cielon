@@ -43,7 +43,7 @@ To try a simulated agent, set `ZERON_ZGX_MOCK=1` before launching the app. See t
 From the repository root, start the engine without a window. This example uses a separate data directory and port so it can run alongside an installed copy.
 
 ```sh
-ZERON_DATA_DIR="$HOME/.cielon-dev" ZERON_IPC_PORT=27700 cargo run -p zeron --bin cielon -- headless
+CIELON_DATA_DIR="$HOME/.cielon-headless" CIELON_IPC_PORT=27700 cargo run -p zeron --bin cielon -- headless
 ```
 
 ## Local use and optional sync

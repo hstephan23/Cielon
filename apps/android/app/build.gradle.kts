@@ -39,12 +39,12 @@ val genIcons by tasks.registering(Exec::class) {
 }
 
 android {
-    namespace = "sh.zeron.android"
+    namespace = "dev.cielon.android"
     compileSdk = 37
     ndkVersion = NDK_VERSION
 
     defaultConfig {
-        applicationId = "sh.zeron.android"
+        applicationId = "dev.cielon.android"
         minSdk = 29
         targetSdk = 37
         versionCode = buildNumber

@@ -20,7 +20,7 @@ fn every_subcommand_s_help_is_the_shared_command_line_s() {
         let out = Command::new(&zeron)
             .args(&path)
             .arg("--help")
-            .env("ZERON_DATA_DIR", dir.path())
+            .env("CIELON_DATA_DIR", dir.path())
             .output()
             .unwrap();
         assert!(out.status.success(), "{path:?}: {out:?}");

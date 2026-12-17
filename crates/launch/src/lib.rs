@@ -9,14 +9,14 @@ use serde::{Deserialize, Serialize};
 pub const ENGINE_SUBCOMMAND: &str = "engine";
 
 #[cfg(target_os = "macos")]
-pub const ENGINE_EXECUTABLES: &[&str] = &["Cielon Engine", "cielon-engine", "Zeron Engine", "zeron-engine"];
+pub const ENGINE_EXECUTABLES: &[&str] = &["Cielon Engine", "cielon-engine"];
 #[cfg(windows)]
-pub const ENGINE_EXECUTABLES: &[&str] = &["cielon-engine.exe", "zeron-engine.exe"];
+pub const ENGINE_EXECUTABLES: &[&str] = &["cielon-engine.exe"];
 #[cfg(not(any(target_os = "macos", windows)))]
-pub const ENGINE_EXECUTABLES: &[&str] = &["cielon-engine", "zeron-engine"];
+pub const ENGINE_EXECUTABLES: &[&str] = &["cielon-engine"];
 
-pub const MANAGED_ENV: &str = "ZERON_MANAGED_ENGINE";
-pub const APP_ENV: &str = "ZERON_APP";
+pub const MANAGED_ENV: &str = "CIELON_MANAGED_ENGINE";
+pub const APP_ENV: &str = "CIELON_APP";
 pub const DESCRIPTOR_FILE: &str = "engine.json";
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -82,8 +82,8 @@ pub fn launch(config: &LaunchConfig, app_exe: &Path) -> std::io::Result<Child> {
     command
         .env(MANAGED_ENV, "1")
         .env(APP_ENV, app_path(app_exe))
-        .env("ZERON_DATA_DIR", &config.data_dir)
-        .env("ZERON_IPC_PORT", config.ipc_port.to_string())
+        .env("CIELON_DATA_DIR", &config.data_dir)
+        .env("CIELON_IPC_PORT", config.ipc_port.to_string())
         .env_remove("ZERON_EDGE_URL")
         .env_remove("ZERON_WORKOS_CLIENT_ID")
         .env_remove("ZERON_EDGE_TOKEN")
@@ -96,9 +96,10 @@ pub fn launch(config: &LaunchConfig, app_exe: &Path) -> std::io::Result<Child> {
         Some(token) => command.env("CIELON_EDGE_TOKEN", token),
         None => command.env_remove("CIELON_EDGE_TOKEN"),
     };
-    if let Some(org) = &config.org_id {
-        command.env("ZERON_ORG_ID", org);
-    }
+    match &config.org_id {
+        Some(org) => command.env("CIELON_ORG_ID", org),
+        None => command.env_remove("CIELON_ORG_ID"),
+    };
     match config.idle_exit_secs {
         Some(secs) => command.env("ZERON_IDLE_EXIT_SECS", secs.to_string()),
         None => command.env_remove("ZERON_IDLE_EXIT_SECS"),
@@ -328,7 +329,7 @@ pub fn exec_helper(app_exe: &Path, args: impl IntoIterator<Item = OsString>) -> 
             Err(error) => return error,
         };
         #[cfg(windows)]
-        if std::env::var_os("ZERON_INSTALLED_AT").is_some() {
+        if std::env::var_os("CIELON_INSTALLED_AT").is_some() {
             ends_with_this_process(&child);
         }
         match child.wait() {
@@ -374,8 +375,11 @@ mod tests {
     #[test]
     fn engine_command_prefers_the_engine_beside_the_app() {
         let dir = tempfile::tempdir().unwrap();
-        let app = dir.path().join("zeron");
+        let app = dir.path().join("cielon");
         std::fs::write(&app, "").unwrap();
+        for old in ["Zeron Engine", "zeron-engine", "zeron-engine.exe"] {
+            std::fs::write(dir.path().join(old), "").unwrap();
+        }
         let command = engine_command(&app);
         assert_eq!(command.get_program(), app.as_os_str());
         assert_eq!(
@@ -398,8 +402,8 @@ mod tests {
             PathBuf::from("/Applications/Cielon.app")
         );
         assert_eq!(
-            app_path(Path::new("/home/me/.zeron/app/current/cielon")),
-            PathBuf::from("/home/me/.zeron/app/current/cielon")
+            app_path(Path::new("/home/me/.cielon-app/app/current/cielon")),
+            PathBuf::from("/home/me/.cielon-app/app/current/cielon")
         );
     }
 
@@ -419,7 +423,7 @@ mod tests {
     #[test]
     fn a_missing_helper_is_an_error_not_a_hang() {
         let dir = tempfile::tempdir().unwrap();
-        let app = dir.path().join("zeron");
+        let app = dir.path().join("cielon");
         let error = exec_helper(&app, [OsString::from("headless")]);
         assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
     }
@@ -435,7 +439,7 @@ mod tests {
 
         let desc_local = EngineDescriptor {
             pid: 101,
-            port: 27654,
+            port: 27684,
             build_id: None,
             org_id: None,
             user_id: Some("local-u".into()),
@@ -445,7 +449,7 @@ mod tests {
         };
         let encoded = serde_json::to_value(&desc_local).unwrap();
         assert_eq!(encoded["pid"], 101);
-        assert_eq!(encoded["port"], 27654);
+        assert_eq!(encoded["port"], 27684);
         assert_eq!(encoded["scope"], "local");
         assert_eq!(encoded["userId"], "local-u");
         assert_eq!(encoded["startedAtMs"], 1000);

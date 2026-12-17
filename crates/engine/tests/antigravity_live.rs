@@ -612,7 +612,7 @@ async fn antigravity_live_unified_cli_install_paste_login_and_refresh() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let adapters_dir = tmp.path().join("adapters");
     std::fs::create_dir_all(&adapters_dir).expect("mkdir adapters");
-    let _adapters_guard = EnvGuard::set("ZERON_ADAPTERS_DIR", &adapters_dir);
+    let _adapters_guard = EnvGuard::set("CIELON_ADAPTERS_DIR", &adapters_dir);
 
     eprintln!("[1/4] Fetching live Antigravity manifest & installing verified release...");
     let client = reqwest::Client::new();

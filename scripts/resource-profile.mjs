@@ -40,11 +40,11 @@ const server = createServer();
 await new Promise(r => server.listen(0, '127.0.0.1', r));
 const port = server.address().port;
 await new Promise(r => server.close(r));
-const env = { ...process.env, ZERON_IPC_PORT: String(port), ZERON_DATA_DIR: `${output}/engine`,
+const env = { ...process.env, CIELON_IPC_PORT: String(port), CIELON_DATA_DIR: `${output}/engine`,
   ZERON_HARNESS: harness, ZERON_FRAME_STATS: process.env.ZERON_FRAME_STATS ?? '1', RUST_LOG: 'warn',
   ZERON_MOCK_CHARS: '24', ZERON_MOCK_DELAY_MS: '20' };
-delete env.ZERON_EDGE_TOKEN;
-delete env.ZERON_ORG_ID;
+delete env.CIELON_EDGE_TOKEN;
+delete env.CIELON_ORG_ID;
 const processes = [];
 function start(args, name, extra = {}) {
   const log = openSync(`${output}/${name}.log`, 'w');
@@ -109,7 +109,7 @@ try {
   for (let attempt = 0; attempt < 120; attempt++) {
     if (engine.exitCode != null) throw Error('Engine exited; inspect engine.log');
     try {
-      const token = readFileSync(`${env.ZERON_DATA_DIR}/ipc-token`, 'utf8').trim();
+      const token = readFileSync(`${env.CIELON_DATA_DIR}/ipc-token`, 'utf8').trim();
       ws = new WebSocket(`ws://127.0.0.1:${port}`, { headers: { authorization: `Bearer ${token}` } });
       await new Promise((res, rej) => { ws.onopen = res; ws.onerror = rej; });
       break;
@@ -153,7 +153,7 @@ try {
   } });
   ws.send(JSON.stringify({ id, method: 'WatchDocMessages', params: { chatId } }));
   const locator = createHash('sha256').update(`Local\0device:${deviceId}`).digest('hex').slice(0, 16);
-  const ui = start([`cielon://open/chat/${chatId}?workspace=${locator}`], 'ui', { ZERON_DATA_DIR: `${output}/ui` });
+  const ui = start([`cielon://open/chat/${chatId}?workspace=${locator}`], 'ui', { CIELON_DATA_DIR: `${output}/ui` });
   writeFileSync(`${output}/pids.json`, JSON.stringify({engine: engine.pid, ui: ui.pid}));
   if (macOS) {
     await sleep(2000);

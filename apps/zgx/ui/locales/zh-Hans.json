@@ -1255,7 +1255,7 @@
       "worktrees": {
         "label": "自定工作树位置",
         "terms": "文件夹 目录 路径 检出 分支 folder directory path checkout branches",
-        "env": "由 ZERON_WORKTREES_DIR 设置：{path}",
+        "env": "由 CIELON_WORKTREES_DIR 设置：{path}",
         "in": "新工作树将放在 {path} 中。",
         "in_zeron": "新工作树将放在 Cielon 的文件夹中。",
         "folder": "文件夹",

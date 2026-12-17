@@ -1255,7 +1255,7 @@
       "worktrees": {
         "label": "Custom worktree location",
         "terms": "folder directory path checkout branches",
-        "env": "Set by ZERON_WORKTREES_DIR: {path}",
+        "env": "Set by CIELON_WORKTREES_DIR: {path}",
         "in": "New worktrees go in {path}.",
         "in_zeron": "New worktrees go in Cielon's folder.",
         "folder": "Folder",

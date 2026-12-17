@@ -11,4 +11,4 @@ StartupNotify=true
 Categories=Development;Utility;
 Keywords=agent;claude;codex;ai;coding;
 StartupWMClass=cielon
-MimeType=x-scheme-handler/cielon;x-scheme-handler/zeron;
+MimeType=x-scheme-handler/cielon;

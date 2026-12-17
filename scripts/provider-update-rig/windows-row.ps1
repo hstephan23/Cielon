@@ -11,11 +11,11 @@ param(
   [string] $BeforeExe = ""
 )
 $ErrorActionPreference = "Stop"
-$rig = "$env:TEMP\zeron-rig"
+$rig = "$env:TEMP\cielon-rig"
 $repo = (Resolve-Path "$PSScriptRoot\..\..").Path
-$exe = if ($Label -eq "after") { "$repo\target\debug\zeron-engine.exe" } else { if ($BeforeExe) { $BeforeExe } else { "$repo\..\zeron-before\target-before\debug\zeron-engine.exe" } }
+$exe = if ($Label -eq "after") { "$repo\target\debug\cielon-engine.exe" } else { if ($BeforeExe) { $BeforeExe } else { "$repo\..\zeron-before\target-before\debug\cielon-engine.exe" } }
 $c = "$repo\scripts\provider-update-rig\rigclient\target\debug\rigclient.exe"
-if ($Port -eq 27654) { throw "never the real engine's port" }
+if ($Port -in @(27654, 27655, 27664, 27674, 27684, 27881)) { throw "never the real engine's port" }
 
 $run = "$rig\runs\$Label-$Row"
 if (Test-Path $run) { Remove-Item -Recurse -Force $run }
@@ -23,8 +23,8 @@ $data = "$run\data"; $home_ = "$run\home"
 foreach ($d in $data, $home_, "$home_\AppData\Roaming", "$home_\AppData\Local", "$run\tmp") { New-Item -ItemType Directory -Force $d | Out-Null }
 
 $vars = @{
-  ZERON_DATA_DIR = $data; ZERON_IPC_PORT = "$Port"
-  ZERON_EDGE_URL = "http://127.0.0.1:1"; ZERON_DISABLE_NOTIFICATIONS = "1"; ZERON_AUTO_UPDATE = "0"
+  CIELON_DATA_DIR = $data; CIELON_IPC_PORT = "$Port"
+  CIELON_EDGE_URL = "http://127.0.0.1:1"; ZERON_DISABLE_NOTIFICATIONS = "1"; ZERON_AUTO_UPDATE = "0"
   ZERON_NO_LOGIN_SHELL = "1"
   USERPROFILE = $home_; HOME = $home_
   APPDATA = "$home_\AppData\Roaming"; LOCALAPPDATA = "$home_\AppData\Local"

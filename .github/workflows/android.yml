@@ -202,7 +202,7 @@ jobs:
         uses: r0adkll/upload-google-play@e738b9dd8f2476ea806d921b64aacd24f34515a5 # v1
         with:
           serviceAccountJsonPlainText: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON }}
-          packageName: sh.zeron.android
+          packageName: dev.cielon.android
           releaseFiles: out/android/*.aab
           releaseName: ${{ needs.apk.outputs.version }} (${{ needs.apk.outputs.build }})
           tracks: ${{ env.PLAY_TRACK }}

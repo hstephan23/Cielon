@@ -43,7 +43,7 @@ Para probar un agente simulado, configura `ZERON_ZGX_MOCK=1` antes de iniciar la
 Desde la raíz del repositorio, inicia el motor sin abrir una ventana. Este ejemplo usa un directorio de datos y un puerto distintos para que el motor pueda ejecutarse junto a una copia instalada.
 
 ```sh
-ZERON_DATA_DIR="$HOME/.cielon-dev" ZERON_IPC_PORT=27700 cargo run -p zeron --bin cielon -- headless
+CIELON_DATA_DIR="$HOME/.cielon-headless" CIELON_IPC_PORT=27700 cargo run -p zeron --bin cielon -- headless
 ```
 
 ## Uso local y sincronización opcional

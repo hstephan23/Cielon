@@ -72,7 +72,7 @@ fn it_sets_only_harmless_variables() {
         json!({ "PAGER": "touch /tmp/x" }),
         json!({ "HOME": "/tmp" }),
         json!({ "ZERON_PLUGIN_": "x" }),
-        json!({ "ZERON_IPC_TOKEN_FILE": "/tmp/x" }),
+        json!({ "CIELON_IPC_TOKEN_FILE": "/tmp/x" }),
         json!({ "lower": "x" }),
         json!({ "1X": "x" }),
         json!({ "LANG": 3 }),

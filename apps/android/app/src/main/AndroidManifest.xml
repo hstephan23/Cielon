@@ -38,7 +38,6 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="cielon" />
-                <data android:scheme="zeron" android:host="callback" />
                 <data android:host="voice" />
                 <data android:host="signed-in" />
                 <data android:host="cloud" />

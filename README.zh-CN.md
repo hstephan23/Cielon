@@ -43,7 +43,7 @@ cargo run --release
 在仓库根目录运行以下命令即可启动无界面引擎。这里使用独立的数据目录和端口，方便与已安装的版本同时运行。
 
 ```sh
-ZERON_DATA_DIR="$HOME/.cielon-dev" ZERON_IPC_PORT=27700 cargo run -p zeron --bin cielon -- headless
+CIELON_DATA_DIR="$HOME/.cielon-headless" CIELON_IPC_PORT=27700 cargo run -p zeron --bin cielon -- headless
 ```
 
 ## 本地使用与多设备同步

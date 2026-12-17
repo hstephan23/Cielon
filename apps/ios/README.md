@@ -1,4 +1,6 @@
-# Zeron for iOS
+# Cielon for iOS
+
+The app uses `dev.cielon.ios` and the `cielon://` callback. Set `CIELON_DEFAULT_EDGE_URL` and `CIELON_DEFAULT_WORKOS_CLIENT_ID` in your private build configuration for sign-in. TestFlight also requires registering the app and its extension under your own Apple team and enabling `CIELON_TESTFLIGHT_ENABLED`. The Xcode project and scheme retain their internal names for build compatibility.
 
 A UIKit viewport onto the zeron mesh, built on the Rust mobile core. The phone
 is a **peer device**: it mirrors the workspace registry, joins per-chat session
@@ -133,8 +135,8 @@ Live stack (real edge + headless engine; see `ZeronUITests/LiveStackTests.swift`
 
 ```sh
 (cd edge && npx wrangler dev --port 27650 --var AUTH_MODE:dev) &
-ZERON_DATA_DIR=/tmp/e2e ZERON_IPC_PORT=27811 ZERON_EDGE_URL=http://localhost:27650 \
-  ZERON_EDGE_TOKEN=alice@org1 ZERON_ORG_ID=org1 ZERON_HARNESS=mock target/debug/zeron headless &
+CIELON_DATA_DIR=/tmp/e2e CIELON_IPC_PORT=27811 CIELON_EDGE_URL=http://localhost:27650 \
+  CIELON_EDGE_TOKEN=alice@org1 CIELON_ORG_ID=org1 ZERON_HARNESS=mock target/debug/cielon headless &
 TEST_RUNNER_ZERON_LIVE_EDGE=http://localhost:27650 xcodebuild … -only-testing:ZeronUITests/LiveStackTests test
 ```
 

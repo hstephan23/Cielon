@@ -86,8 +86,8 @@ rm -rf "$A_DIR" "$B_DIR"
 mkdir -p "$A_DIR" "$B_DIR"
 
 start_engine() {
-  ZERON_DATA_DIR="$1" ZERON_IPC_PORT="$2" ZERON_DEVICE_NAME="$3" \
-    CIELON_EDGE_URL="$EDGE_URL" CIELON_EDGE_TOKEN="$TOKEN" ZERON_ORG_ID="$ORG" \
+  CIELON_DATA_DIR="$1" CIELON_IPC_PORT="$2" ZERON_DEVICE_NAME="$3" \
+    CIELON_EDGE_URL="$EDGE_URL" CIELON_EDGE_TOKEN="$TOKEN" CIELON_ORG_ID="$ORG" \
     ZERON_HARNESS=mock RUST_LOG=info,zeron_engine::doc_host::relay=debug ZERON_RELAY_LAYER="$5" ZERON_RELAY_SNAPSHOT_LIMIT=65536 \
     ZERON_RELAY_LEGACY_HOLD_SECS="${ZERON_E2E_LEGACY_HOLD_SECS:-}" \
     "$ZERON" headless >>"$4" 2>&1 &
@@ -120,8 +120,8 @@ if [[ "\$1" == stop ]]; then
   kill "\$(cat '$LOG_DIR/b.pid')"
   while kill -0 "\$(cat '$LOG_DIR/b.pid')" 2>/dev/null; do sleep 0.2; done
 else
-  ZERON_DATA_DIR='$B_DIR' ZERON_IPC_PORT='$B_PORT' ZERON_DEVICE_NAME=e2e-device-b \\
-    CIELON_EDGE_URL='$EDGE_URL' CIELON_EDGE_TOKEN='$TOKEN' ZERON_ORG_ID='$ORG' \\
+  CIELON_DATA_DIR='$B_DIR' CIELON_IPC_PORT='$B_PORT' ZERON_DEVICE_NAME=e2e-device-b \\
+    CIELON_EDGE_URL='$EDGE_URL' CIELON_EDGE_TOKEN='$TOKEN' CIELON_ORG_ID='$ORG' \\
     ZERON_HARNESS=mock RUST_LOG=info ZERON_RELAY_LAYER= \\
     '${ZERON_E2E_OLD_BIN:-$ZERON}' headless >>'$LOG_DIR/engine-b.log' 2>&1 &
   echo \$! > '$LOG_DIR/b.pid'
