@@ -1,0 +1,9 @@
+{
+  "$schema": "../../edge/node_modules/wrangler/config-schema.json",
+  "name": "cielon-www-redirect",
+  "compatibility_date": "2026-10-12",
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [{ "pattern": "www.cielon.dev", "custom_domain": true }],
+  "main": "www.mjs"
+}
