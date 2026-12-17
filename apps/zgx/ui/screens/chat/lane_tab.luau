@@ -191,6 +191,47 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		carried:set(Shared.cargo_of(chat))
 	end)
 	local quotes = ui.state(`chat_lane_quotes_{chat}`, {} :: { [string]: string })
+	if not split then
+		local lane_stash: { [string]: { text: string, atoms: { ComposerAtoms.AtomEntry }, quotes: { [string]: string } } } = {}
+		local last_lane_id: Shared.IdentityScope? = nil
+		local lane_saw_auth = false
+		ui.effect(function()
+			local _ = Shared.identity_key:get()
+			local next_id = Shared.current_identity()
+			local prev = last_lane_id
+			last_lane_id = next_id
+			if prev == nil or prev.key == next_id.key then
+				if next_id.signed_in or next_id.user_id ~= nil or next_id.org_id ~= nil then
+					lane_saw_auth = true
+				end
+				return
+			end
+			local leaving = prev.signed_in or prev.user_id ~= nil or prev.org_id ~= nil
+			if leaving then
+				lane_saw_auth = true
+			end
+			local has_saved = lane_stash[next_id.key] ~= nil
+			if not leaving and not has_saved and not lane_saw_auth then
+				if next_id.signed_in or next_id.user_id ~= nil or next_id.org_id ~= nil then
+					lane_saw_auth = true
+				end
+				return
+			end
+			if leaving then
+				local cur_t, cur_a, cur_q = draft:peek(), ComposerAtoms.live(atoms), quotes:peek()
+				if cur_t ~= "" or next(cur_q) ~= nil then
+					lane_stash[prev.key] = { text = cur_t, atoms = cur_a, quotes = cur_q }
+				else
+					lane_stash[prev.key] = nil
+				end
+			end
+			local back = lane_stash[next_id.key]
+			ui.batch(function()
+				ComposerAtoms.apply(draft, atoms, if back then back.text else "", if back then back.atoms else {})
+				quotes:set(if back then back.quotes else {})
+			end)
+		end)
+	end
 	local snap = ui.use_state(0)
 	if split and focused then
 		local was = focused()
@@ -719,16 +760,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		end),
 		destination = destination,
 		review_link = function(): ds.ComposerReviewLink?
-			local staged = Comments.staged_review_for(chat)
-			if not staged then
-				return nil
-			end
-			return {
-				label = locale.s("multiplayer.notes.reviewing_note", { name = staged.author }),
-				on_clear = function()
-					Comments.clear_staged_review(chat)
-				end,
-			}
+			return Comments.staged_review_link(chat, view.messages)
 		end,
 		on_dismiss_notice = function()
 			notice:set(nil)
@@ -805,7 +837,14 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			local mention_info = SendDestination.classify_mentions(text, said_atoms, said_quotes)
 			if not is_unsent and running:peek() and running_mode == "wait" then
 				if not mention_info.human_only then
-					return
+					return false
+				end
+			end
+			if not is_unsent and not mention_info.human_only then
+				local guard = Comments.check_staged_proposal_send(chat, view.messages, nil, false)
+				if not guard.ok then
+					notice:set({ tone = "danger", text = guard.message or locale.s("multiplayer.proposals.error_stale_proposal"), dismissable = true })
+					return false
 				end
 			end
 			ui.batch(function()
@@ -829,8 +868,12 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			elseif queued then
 				req.running_mode = running_mode
 			end
+			local send_identity = Shared.current_identity()
 			local staged_review = if not is_unsent and not mention_info.human_only then Comments.take_staged_review(chat) else nil
 			local function failed(err: any)
+				if Shared.current_identity().key ~= send_identity.key then
+					return
+				end
 				ui.batch(function()
 					ComposerAtoms.apply(draft, atoms, text, said_atoms)
 					quotes:set(said_quotes)
@@ -851,7 +894,13 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			end
 			if queued then
 				req.session, req.text = chat, prompt
+				if staged_review and staged_review.proposal_id then
+					req.proposal_apply = Comments.proposal_apply_binding(staged_review)
+				end
 				store.send(req :: any):after(function(res: any)
+					if Shared.current_identity().key ~= send_identity.key then
+						return
+					end
 					MentionAccess.sent(chat, invitation)
 					if staged_review then
 						local sent_id = Comments.extract_send_id(res, nil)
@@ -859,6 +908,12 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 							Comments.on_review_sent(chat, staged_review.comment_id, sent_id, {
 								queued = true,
 								base_request_message_id = staged_review.base_request_message_id,
+								proposal_id = staged_review.proposal_id,
+								acknowledge_stale = true,
+								expected_rev_seq = staged_review.expected_rev_seq,
+								reviewed_room_head_seq = staged_review.reviewed_room_head_seq,
+								reviewed_conflict_files = staged_review.reviewed_conflict_files,
+								reviewed_conflict_proposal_ids = staged_review.reviewed_conflict_proposal_ids,
 							})
 						end
 					end
@@ -900,6 +955,9 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 				sent = store.send(req :: any)
 			end
 			sent:after(function(res: any)
+				if Shared.current_identity().key ~= send_identity.key then
+					return
+				end
 				MentionAccess.sent(chat, invitation)
 				if staged_review then
 					local sent_id, is_queued = Comments.extract_send_id(res, mid)
@@ -907,6 +965,12 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 						Comments.on_review_sent(chat, staged_review.comment_id, sent_id, {
 							queued = is_queued,
 							base_request_message_id = staged_review.base_request_message_id,
+							proposal_id = staged_review.proposal_id,
+							acknowledge_stale = true,
+							expected_rev_seq = staged_review.expected_rev_seq,
+							reviewed_room_head_seq = staged_review.reviewed_room_head_seq,
+							reviewed_conflict_files = staged_review.reviewed_conflict_files,
+							reviewed_conflict_proposal_ids = staged_review.reviewed_conflict_proposal_ids,
 						})
 					end
 				end
@@ -940,6 +1004,15 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			return running:get()
 		end,
 		on_queue_send = asks.on_queue_send,
+		on_queue_review = function(_row: string, proposal_id: string)
+			if split then
+				route.open_session(chat)
+			end
+			local proposals_mod: any = boundary.load("@app/screens/chat/proposals")
+			if proposals_mod and proposals_mod.open_proposals_tab then
+				proposals_mod.open_proposals_tab(chat, proposal_id)
+			end
+		end,
 		on_queue_edit = if split then nil else edits.on_queue_edit,
 		on_queue_save = if split then nil else edits.on_queue_save,
 		on_queue_cancel = if split then nil else edits.on_queue_cancel,

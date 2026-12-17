@@ -683,6 +683,15 @@ ui.command {
 	end,
 }
 ui.command {
+	id = "queue_with_files_expired_review",
+	title = "An expired-edit message with files needs review in the queue",
+	run = function()
+		if opened then
+			publish(opened, { queue = { { id = "q2", text = "Queued with files", review_required = true, waiting = "Needs review" } } })
+		end
+	end,
+}
+ui.command {
 	id = "queue_one",
 	title = "A message waits in the queue",
 	run = function()

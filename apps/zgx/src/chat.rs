@@ -946,6 +946,7 @@ struct Open {
     context_usage: (Option<f64>, Option<f64>),
     queue: Vec<Json>,
     waiting: Vec<Json>,
+    forked_from: Option<Json>,
     session_seen: Json,
     session_running_seen: bool,
     stream_activity: Option<(Instant, i64)>,
@@ -3562,6 +3563,7 @@ impl View {
     }
 
     fn heard_frame(self: &Rc<Self>, mut frame: Json) {
+        let mut forked_changed = false;
         let applied = 'applied: {
             let mut slot = self.open.borrow_mut();
             let Some(open) = slot.as_mut() else { return };
@@ -3569,6 +3571,12 @@ impl View {
                 let (tokens, window) = (usage["tokens"].as_f64(), usage["window"].as_f64());
                 open.context = tokens.zip(window).filter(|(_, w)| *w > 0.).map(|(t, w)| (t / w).min(1.));
                 open.context_usage = (tokens, window);
+            }
+            if let Some(origin) = frame.get("forkedFrom").filter(|v| v.is_object())
+                && open.forked_from.as_ref() != Some(origin)
+            {
+                open.forked_from = Some(origin.clone());
+                forked_changed = true;
             }
             let mut waiting = false;
             if open.has_whole && frame["since"].as_bool() == Some(true) {
@@ -3656,7 +3664,11 @@ impl View {
             result
         };
         match applied {
-            Ok(Change::Quiet) => {}
+            Ok(Change::Quiet) => {
+                if forked_changed {
+                    self.publish_session();
+                }
+            }
             Ok(Change::Words) => {
                 self.publish_draft();
                 let should_publish_session = self.open.borrow().as_ref().is_some_and(|open| {
@@ -3666,7 +3678,7 @@ impl View {
                                 .stream_activity_published
                                 .is_none_or(|t| t.elapsed() >= STREAM_PUBLISH_GAP))
                 });
-                if should_publish_session {
+                if forked_changed || should_publish_session {
                     self.publish_session();
                 }
             }
@@ -4191,6 +4203,65 @@ impl View {
                         .is_some_and(|o| o.queue.iter().any(|q| !q["config"].is_null()));
                     if !config["harness"].is_null() && (reconfigures || queue_has_config) {
                         params["config"] = config;
+                    }
+                    if let Some(pa) = req.field("proposal_apply").or_else(|| req.field("proposalApply")) {
+                        let pid = pa
+                            .field("proposal_id")
+                            .or_else(|| pa.field("proposalId"))
+                            .map(text)
+                            .filter(|s| !s.is_empty());
+                        if let Some(proposal_id) = pid {
+                            let expected_rev_seq = pa
+                                .field("expected_rev_seq")
+                                .or_else(|| pa.field("expectedRevSeq"))
+                                .and_then(Value::as_f64)
+                                .map(|n| n.max(0.0) as u64)
+                                .unwrap_or(0);
+                            let mut pa_json = json!({
+                                "proposalId": proposal_id,
+                                "expectedRevSeq": expected_rev_seq,
+                                "acknowledgeStale": pa
+                                    .field("acknowledge_stale")
+                                    .or_else(|| pa.field("acknowledgeStale"))
+                                    .is_some_and(Value::truthy),
+                            });
+                            if let Some(head) = pa
+                                .field("reviewed_room_head_seq")
+                                .or_else(|| pa.field("reviewedRoomHeadSeq"))
+                                .and_then(Value::as_f64)
+                            {
+                                pa_json["reviewedRoomHeadSeq"] = json!(head.max(0.0) as u64);
+                            }
+                            if let Some(files) = pa
+                                .field("reviewed_conflict_files")
+                                .or_else(|| pa.field("reviewedConflictFiles"))
+                            {
+                                let list: Vec<String> = files
+                                    .list()
+                                    .into_iter()
+                                    .map(text)
+                                    .filter(|s| !s.is_empty())
+                                    .collect();
+                                if !list.is_empty() {
+                                    pa_json["reviewedConflictFiles"] = json!(list);
+                                }
+                            }
+                            if let Some(pids) = pa
+                                .field("reviewed_conflict_proposal_ids")
+                                .or_else(|| pa.field("reviewedConflictProposalIds"))
+                            {
+                                let list: Vec<String> = pids
+                                    .list()
+                                    .into_iter()
+                                    .map(text)
+                                    .filter(|s| !s.is_empty())
+                                    .collect();
+                                if !list.is_empty() {
+                                    pa_json["reviewedConflictProposalIds"] = json!(list);
+                                }
+                            }
+                            params["proposalApply"] = pa_json;
+                        }
                     }
                     let queued = engine::get()
                         .call("QueueMessage", params)
@@ -7632,6 +7703,21 @@ fn session_value(chats: &Chats, open: &Open, offline: bool) -> Value {
                 if held_elsewhere(chats.here.borrow().as_deref(), who) {
                     fields.push(("locked", Value::from("Being edited on another device")));
                 }
+            } else if gate["kind"].as_str() == Some("reviewRequired") {
+                fields.push(("review_required", Value::Bool(true)));
+                let proposal_id = q["proposalApply"]["proposalId"]
+                    .as_str()
+                    .or_else(|| {
+                        gate["previousLeaseId"]
+                            .as_str()
+                            .and_then(|s| s.strip_prefix("proposal:"))
+                    });
+                if let Some(pid) = proposal_id {
+                    fields.push(("proposal_id", Value::from(pid)));
+                    fields.push(("waiting", Value::from("Proposal needs review")));
+                } else {
+                    fields.push(("waiting", Value::from("Needs review")));
+                }
             }
             if !q["config"].is_null() && runs_otherwise(&config, &q["config"]) {
                 fields.push(("reconfigures", Value::Bool(true)));
@@ -7693,7 +7779,58 @@ fn session_value(chats: &Chats, open: &Open, offline: bool) -> Value {
     if let Some(branch) = chat["branch"].as_str() {
         fields.push(("branch", Value::from(branch)));
     }
+    if let Some(origin) = open.forked_from.as_ref().and_then(forked_origin_value) {
+        fields.push(("forked_from", origin));
+    }
     Value::record(fields)
+}
+
+fn forked_origin_value(origin: &Json) -> Option<Value> {
+    let source_chat_id = origin
+        .get("sourceChatId")
+        .or_else(|| origin.get("source_chat_id"))
+        .and_then(Json::as_str)
+        .filter(|s| !s.is_empty())?;
+    let mut fields = vec![("source_chat_id", Value::from(source_chat_id))];
+    if let Some(at) = origin
+        .get("atMessageId")
+        .or_else(|| origin.get("at_message_id"))
+        .and_then(Json::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        fields.push(("at_message_id", Value::from(at)));
+    }
+    if let Some(ts) = origin
+        .get("forkedAtMs")
+        .or_else(|| origin.get("forked_at_ms"))
+        .and_then(Json::as_f64)
+    {
+        fields.push(("forked_at_ms", Value::Num(ts)));
+    }
+    if let Some(by) = origin
+        .get("forkedByUserId")
+        .or_else(|| origin.get("forked_by_user_id"))
+        .and_then(Json::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        fields.push(("forked_by_user_id", Value::from(by)));
+    }
+    if let Some(seq) = origin
+        .get("baseHeadSeq")
+        .or_else(|| origin.get("base_head_seq"))
+        .and_then(Json::as_f64)
+    {
+        fields.push(("base_head_seq", Value::Num(seq)));
+    }
+    if let Some(branch) = origin
+        .get("baseBranch")
+        .or_else(|| origin.get("base_branch"))
+        .and_then(Json::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        fields.push(("base_branch", Value::from(branch)));
+    }
+    Some(Value::record(fields))
 }
 
 fn background_tasks(session: &Json) -> Vec<Value> {
