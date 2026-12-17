@@ -339,9 +339,16 @@ pub mod methods {
     pub const DELETE_CHAT_COMMENT: &str = "DeleteChatComment";
     pub const RESOLVE_CHAT_COMMENT: &str = "ResolveChatComment";
     pub const LINK_CHAT_COMMENT_REVIEW: &str = "LinkChatCommentReview";
+    pub const REQUEST_CHAT_COMMENT_REVIEW: &str = "RequestChatCommentReview";
     pub const WATCH_CHAT_REACTIONS: &str = "WatchChatReactions";
     pub const ADD_CHAT_REACTION: &str = "AddChatReaction";
     pub const REMOVE_CHAT_REACTION: &str = "RemoveChatReaction";
+    pub const WATCH_ORG_INBOX: &str = "WatchOrgInbox";
+    pub const LIST_ORG_NOTIFICATIONS: &str = "ListOrgNotifications";
+    pub const MARK_ORG_NOTIFICATION_READ: &str = "MarkOrgNotificationRead";
+    pub const MARK_ALL_ORG_NOTIFICATIONS_READ: &str = "MarkAllOrgNotificationsRead";
+    pub const LIST_CHAT_VISITS: &str = "ListChatVisits";
+    pub const RECORD_CHAT_VISIT: &str = "RecordChatVisit";
     pub const FORK_CHAT: &str = "ForkChat";
     pub const GET_ORG_POLICIES: &str = "GetOrgPolicies";
 }

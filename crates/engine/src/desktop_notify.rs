@@ -308,9 +308,10 @@ impl Notifier {
         current_user_id: Option<&str>,
         current_org_id: Option<&str>,
     ) {
-        if current_user_id.is_some_and(|me| !me.is_empty() && notif.actor_user_id == me)
-            || (!notif.recipient_user_id.is_empty()
-                && notif.actor_user_id == notif.recipient_user_id)
+        if notif.kind != "pending_decision"
+            && (current_user_id.is_some_and(|me| !me.is_empty() && notif.actor_user_id == me)
+                || (!notif.recipient_user_id.is_empty()
+                    && notif.actor_user_id == notif.recipient_user_id))
         {
             return;
         }
@@ -369,6 +370,56 @@ impl Notifier {
                     "message_id",
                 ]);
                 ("Mentioned in session", body, comment_id, message_id)
+            }
+            "review_request" => {
+                let preview = notif
+                    .payload
+                    .get("bodyPreview")
+                    .or_else(|| notif.payload.get("anchorLabel"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let body = preview
+                    .unwrap_or("Someone requested your review in a shared session")
+                    .to_string();
+                let comment_id = payload_id(&["commentId", "comment_id"]);
+                let message_id = payload_id(&[
+                    "replyToMessageId",
+                    "reply_to_message_id",
+                    "messageId",
+                    "message_id",
+                ]);
+                ("Review requested", body, comment_id, message_id)
+            }
+            "pending_decision" => {
+                let is_approval = notif
+                    .payload
+                    .get("decisionKind")
+                    .and_then(|v| v.as_str())
+                    == Some("approval");
+                let title = if is_approval {
+                    "Approval needed"
+                } else {
+                    "Decision needed"
+                };
+                let preview = notif
+                    .payload
+                    .get("bodyPreview")
+                    .or_else(|| notif.payload.get("toolName"))
+                    .or_else(|| notif.payload.get("title"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let body = preview
+                    .unwrap_or("A shared session is waiting on your decision")
+                    .to_string();
+                let message_id = payload_id(&[
+                    "replyToMessageId",
+                    "reply_to_message_id",
+                    "messageId",
+                    "message_id",
+                ]);
+                (title, body, None, message_id)
             }
             _ => return,
         };
@@ -1126,5 +1177,77 @@ mod tests {
         notifier.updates(&[status("current", None)]);
         notifier.updates(&[status("available", None)]);
         assert_eq!(posted.lock().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn org_review_request_and_pending_decision_notifications_encode_targets() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut notifier, posted, _) = notifier(dir.path());
+
+        // Review request from teammate encodes chatId, commentId, messageId, and orgId.
+        let review_notif = zeron_proto::OrgNotification {
+            id: "n_rev_1".into(),
+            recipient_user_id: "u_owner".into(),
+            actor_user_id: "u_viewer".into(),
+            kind: "review_request".into(),
+            chat_id: Some("c_shared_1".into()),
+            payload: serde_json::json!({
+                "commentId": "cmt_9",
+                "replyToMessageId": "m_4",
+                "bodyPreview": "Please review this diff",
+                "orgId": "org_1",
+            }),
+            created_at: 1000,
+            read_at: None,
+        };
+        notifier.org_notification(&review_notif, Some("u_owner"), Some("org_1"));
+        // Duplicate delivery is deduplicated.
+        notifier.org_notification(&review_notif, Some("u_owner"), Some("org_1"));
+
+        // Pending approval emitted by the owner's own host engine still notifies the owner.
+        let approval_notif = zeron_proto::OrgNotification {
+            id: "n_dec_1".into(),
+            recipient_user_id: "u_owner".into(),
+            actor_user_id: "u_owner".into(),
+            kind: "pending_decision".into(),
+            chat_id: Some("c_shared_1".into()),
+            payload: serde_json::json!({
+                "decisionId": "req_1",
+                "decisionKind": "approval",
+                "toolName": "Bash",
+                "bodyPreview": "Run cargo test?",
+                "orgId": "org_1",
+            }),
+            created_at: 2000,
+            read_at: None,
+        };
+        notifier.org_notification(&approval_notif, Some("u_owner"), Some("org_1"));
+
+        // Already-read notification is ignored.
+        let read_notif = zeron_proto::OrgNotification {
+            id: "n_rev_read".into(),
+            read_at: Some(3000),
+            ..review_notif.clone()
+        };
+        notifier.org_notification(&read_notif, Some("u_owner"), Some("org_1"));
+
+        let items = posted.lock().unwrap();
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].0, "Review requested");
+        assert_eq!(items[0].1, "Please review this diff");
+        let target0 = zeron_notify::parse_notification_target(items[0].2.as_deref().unwrap())
+            .expect("decoded review target");
+        assert_eq!(target0.chat_id, "c_shared_1");
+        assert_eq!(target0.comment_id.as_deref(), Some("cmt_9"));
+        assert_eq!(target0.message_id.as_deref(), Some("m_4"));
+        assert_eq!(target0.org_id.as_deref(), Some("org_1"));
+
+        assert_eq!(items[1].0, "Approval needed");
+        assert_eq!(items[1].1, "Run cargo test?");
+        let target1 = zeron_notify::parse_notification_target(items[1].2.as_deref().unwrap())
+            .expect("decoded decision target");
+        assert_eq!(target1.chat_id, "c_shared_1");
+        assert_eq!(target1.comment_id, None);
+        assert_eq!(target1.org_id.as_deref(), Some("org_1"));
     }
 }

@@ -9,8 +9,8 @@ use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio_tungstenite::tungstenite::Error as WsError;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 use zeron_proto::{
-    OrgCatalogItem, OrgCatalogKind, OrgFeatures, OrgNotification, OrgPolicies, OrgSigningKey,
-    ShareSummary, SubscriptionState,
+    ChatVisitCursor, NotificationsSyncEvent, OrgCatalogItem, OrgCatalogKind, OrgFeatures,
+    OrgNotification, OrgPolicies, OrgSigningKey, ShareSummary, SubscriptionState,
 };
 
 use crate::types::{StaticUrl, SyncError, UrlProvider};
@@ -42,6 +42,8 @@ pub enum OrgRoomEvent {
         shares: Vec<ShareSummary>,
         revocation_epoch: u64,
         unread_notifications: Vec<OrgNotification>,
+        unread_count: u64,
+        visits: Vec<ChatVisitCursor>,
         signing_keys: Vec<OrgSigningKey>,
         catalog_items: Vec<OrgCatalogItem>,
     },
@@ -51,6 +53,8 @@ pub enum OrgRoomEvent {
         chat_id: String,
     },
     Notification(OrgNotification),
+    NotificationsSync(NotificationsSyncEvent),
+    VisitUpdate(ChatVisitCursor),
     MemberRevoked {
         user_id: String,
         epoch: u64,
@@ -81,6 +85,10 @@ enum OrgServerMsg {
         revocation_epoch: u64,
         #[serde(default, rename = "unreadNotifications")]
         unread_notifications: Vec<OrgNotification>,
+        #[serde(default, rename = "unreadCount")]
+        unread_count: Option<u64>,
+        #[serde(default)]
+        visits: Vec<ChatVisitCursor>,
         #[serde(default, rename = "signingKeys")]
         signing_keys: Vec<OrgSigningKey>,
         #[serde(default, rename = "catalogItems")]
@@ -106,6 +114,12 @@ enum OrgServerMsg {
     },
     Notification {
         notification: OrgNotification,
+        #[serde(default, rename = "unreadCount")]
+        unread_count: Option<u64>,
+    },
+    NotificationsSync(NotificationsSyncEvent),
+    VisitUpdate {
+        visit: ChatVisitCursor,
     },
     MemberRevoked {
         #[serde(rename = "userId")]
@@ -656,10 +670,13 @@ impl Actor {
                 shares,
                 revocation_epoch,
                 unread_notifications,
+                unread_count,
+                visits,
                 signing_keys,
                 catalog_items,
             } => {
                 let features = features.unwrap_or_default();
+                let unread_count = unread_count.unwrap_or(unread_notifications.len() as u64);
                 let state_changed = {
                     let mut shared = lock(&self.shared);
                     shared.org_id = org_id.clone();
@@ -701,6 +718,8 @@ impl Actor {
                     shares,
                     revocation_epoch,
                     unread_notifications,
+                    unread_count,
+                    visits,
                     signing_keys,
                     catalog_items,
                 });
@@ -781,8 +800,25 @@ impl Actor {
                     let _ = self.events.send(OrgRoomEvent::ShareRemove { chat_id });
                 }
             }
-            OrgServerMsg::Notification { notification } => {
+            OrgServerMsg::Notification {
+                notification,
+                unread_count,
+            } => {
                 let _ = self.events.send(OrgRoomEvent::Notification(notification));
+                if let Some(unread_count) = unread_count {
+                    let _ = self
+                        .events
+                        .send(OrgRoomEvent::NotificationsSync(NotificationsSyncEvent {
+                            unread_count,
+                            ..NotificationsSyncEvent::default()
+                        }));
+                }
+            }
+            OrgServerMsg::NotificationsSync(sync) => {
+                let _ = self.events.send(OrgRoomEvent::NotificationsSync(sync));
+            }
+            OrgServerMsg::VisitUpdate { visit } => {
+                let _ = self.events.send(OrgRoomEvent::VisitUpdate(visit));
             }
             OrgServerMsg::MemberRevoked { user_id, epoch } => {
                 {
@@ -1618,6 +1654,138 @@ mod tests {
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].kind, OrgCatalogKind::Theme);
         assert_eq!(items[0].id, "t1");
+
+        client.shutdown().await;
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn org_client_handles_inbox_hello_counts_notifications_sync_and_visit_updates() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            ws.send(WsMessage::Text(
+                serde_json::json!({
+                    "type": "hello",
+                    "orgId": "org-1",
+                    "shares": [],
+                    "revocationEpoch": 1,
+                    "unreadNotifications": [{
+                        "id": "n1",
+                        "recipientUserId": "u1",
+                        "actorUserId": "u2",
+                        "kind": "mention",
+                        "chatId": "c1",
+                        "payload": { "commentId": "cmt1" },
+                        "createdAt": 100
+                    }],
+                    "unreadCount": 14,
+                    "visits": [{
+                        "chatId": "c1",
+                        "userId": "u1",
+                        "lastVisitedAt": 90,
+                        "lastMessageId": "m3",
+                        "lastCommentSeq": 2,
+                        "lastReactionSeq": 1,
+                        "updatedAt": 90
+                    }]
+                })
+                .to_string(),
+            ))
+            .await
+            .unwrap();
+
+            ws.send(WsMessage::Text(
+                serde_json::json!({
+                    "type": "notification",
+                    "unreadCount": 15,
+                    "notification": {
+                        "id": "n2",
+                        "recipientUserId": "u1",
+                        "actorUserId": "u2",
+                        "kind": "review_request",
+                        "chatId": "c1",
+                        "payload": { "commentId": "cmt2" },
+                        "createdAt": 200
+                    }
+                })
+                .to_string(),
+            ))
+            .await
+            .unwrap();
+
+            ws.send(WsMessage::Text(
+                serde_json::json!({
+                    "type": "notifications_sync",
+                    "unreadCount": 13,
+                    "readIds": ["n1", "n2"],
+                    "readAt": 250
+                })
+                .to_string(),
+            ))
+            .await
+            .unwrap();
+
+            ws.send(WsMessage::Text(
+                serde_json::json!({
+                    "type": "visit_update",
+                    "visit": {
+                        "chatId": "c1",
+                        "userId": "u1",
+                        "lastVisitedAt": 300,
+                        "lastMessageId": "m5",
+                        "lastCommentSeq": 4,
+                        "lastReactionSeq": 2,
+                        "updatedAt": 300
+                    }
+                })
+                .to_string(),
+            ))
+            .await
+            .unwrap();
+
+            let _ = ws.next().await;
+        });
+
+        let client = OrgClient::spawn(
+            Arc::new(StaticUrl(format!("ws://{addr}/org/org-1/ws?device=d1"))),
+            None,
+            None,
+        );
+        let mut events = client.events();
+
+        let mut saw_hello = false;
+        let mut saw_notif_sync_from_notif = false;
+        let mut saw_sync_read = false;
+        let mut saw_visit = false;
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !(saw_hello && saw_notif_sync_from_notif && saw_sync_read && saw_visit) {
+                match events.recv().await.unwrap() {
+                    OrgRoomEvent::Hello {
+                        unread_count,
+                        visits,
+                        ..
+                    } if unread_count == 14 && visits.len() == 1 && visits[0].last_message_id.as_deref() == Some("m3") => {
+                        saw_hello = true;
+                    }
+                    OrgRoomEvent::NotificationsSync(sync) if sync.unread_count == 15 && sync.read_ids.is_empty() => {
+                        saw_notif_sync_from_notif = true;
+                    }
+                    OrgRoomEvent::NotificationsSync(sync) if sync.unread_count == 13 && sync.read_ids == vec!["n1", "n2"] => {
+                        saw_sync_read = true;
+                    }
+                    OrgRoomEvent::VisitUpdate(visit) if visit.chat_id == "c1" && visit.last_message_id.as_deref() == Some("m5") => {
+                        saw_visit = true;
+                    }
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .expect("received hello count/visits, notification count, sync, and visit_update");
 
         client.shutdown().await;
         server.await.unwrap();

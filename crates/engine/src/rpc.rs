@@ -3515,8 +3515,10 @@ fn is_stream_method(method: &str) -> bool {
             | methods::WATCH_PLUGINS
             | methods::WATCH_MCP_SERVERS
             | methods::WATCH_SHARED_CHATS
+            | methods::WATCH_ORG_INBOX
             | methods::WATCH_CHAT_PRESENCE
             | methods::WATCH_CHAT_COMMENTS
+            | methods::WATCH_CHAT_REACTIONS
     )
 }
 
@@ -7800,6 +7802,143 @@ impl RpcService for EngineRpc {
                     self.org_sync.watch_shares_feed(),
                 )))
             }
+            methods::WATCH_ORG_INBOX => {
+                if matches!(zeron_rpc::caller(), zeron_rpc::Caller::Peer { .. }) {
+                    return Err(RpcError::PermissionDenied(
+                        "WatchOrgInbox is not permitted for peers".into(),
+                    ));
+                }
+                Ok(RpcReply::Stream(watch_stream(
+                    self.org_sync.watch_inbox_feed(),
+                )))
+            }
+            methods::LIST_ORG_NOTIFICATIONS => {
+                if matches!(zeron_rpc::caller(), zeron_rpc::Caller::Peer { .. }) {
+                    return Err(RpcError::PermissionDenied(
+                        "ListOrgNotifications is not permitted for peers".into(),
+                    ));
+                }
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Params {
+                    #[serde(default)]
+                    limit: Option<u32>,
+                    #[serde(default)]
+                    before_created_at: Option<i64>,
+                    #[serde(default)]
+                    before_id: Option<String>,
+                    #[serde(default)]
+                    unread_only: bool,
+                    #[serde(default)]
+                    kind: Option<String>,
+                }
+                let p: Params = parse_params(params)?;
+                let page = self
+                    .org_sync
+                    .list_notifications(
+                        p.limit.unwrap_or(50),
+                        p.before_created_at,
+                        p.before_id.as_deref(),
+                        p.unread_only,
+                        p.kind.as_deref(),
+                    )
+                    .await
+                    .map_err(engine_rpc_error)?;
+                RpcReply::value(&page)
+            }
+            methods::MARK_ORG_NOTIFICATION_READ => {
+                if matches!(zeron_rpc::caller(), zeron_rpc::Caller::Peer { .. }) {
+                    return Err(RpcError::PermissionDenied(
+                        "MarkOrgNotificationRead is not permitted for peers".into(),
+                    ));
+                }
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Params {
+                    id: String,
+                }
+                let p: Params = parse_params(params)?;
+                let res = self
+                    .org_sync
+                    .mark_notification_read(&p.id)
+                    .await
+                    .map_err(engine_rpc_error)?;
+                RpcReply::value(&res)
+            }
+            methods::MARK_ALL_ORG_NOTIFICATIONS_READ => {
+                if matches!(zeron_rpc::caller(), zeron_rpc::Caller::Peer { .. }) {
+                    return Err(RpcError::PermissionDenied(
+                        "MarkAllOrgNotificationsRead is not permitted for peers".into(),
+                    ));
+                }
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Params {
+                    #[serde(default)]
+                    chat_id: Option<String>,
+                    #[serde(default)]
+                    kind: Option<String>,
+                    #[serde(default)]
+                    up_to_created_at: Option<i64>,
+                }
+                let p: Params = parse_params(params)?;
+                let res = self
+                    .org_sync
+                    .mark_all_notifications_read(
+                        p.chat_id.as_deref(),
+                        p.kind.as_deref(),
+                        p.up_to_created_at,
+                    )
+                    .await
+                    .map_err(engine_rpc_error)?;
+                RpcReply::value(&res)
+            }
+            methods::LIST_CHAT_VISITS => {
+                if matches!(zeron_rpc::caller(), zeron_rpc::Caller::Peer { .. }) {
+                    return Err(RpcError::PermissionDenied(
+                        "ListChatVisits is not permitted for peers".into(),
+                    ));
+                }
+                let visits = self
+                    .org_sync
+                    .list_chat_visits()
+                    .await
+                    .map_err(engine_rpc_error)?;
+                RpcReply::value(&serde_json::json!({ "visits": visits }))
+            }
+            methods::RECORD_CHAT_VISIT => {
+                if matches!(zeron_rpc::caller(), zeron_rpc::Caller::Peer { .. }) {
+                    return Err(RpcError::PermissionDenied(
+                        "RecordChatVisit is not permitted for peers".into(),
+                    ));
+                }
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Params {
+                    chat_id: String,
+                    #[serde(default)]
+                    visited_at: Option<i64>,
+                    #[serde(default)]
+                    last_message_id: Option<String>,
+                    #[serde(default)]
+                    last_comment_seq: u64,
+                    #[serde(default)]
+                    last_reaction_seq: u64,
+                }
+                let p: Params = parse_params(params)?;
+                let visit = self
+                    .org_sync
+                    .record_chat_visit(
+                        &p.chat_id,
+                        p.visited_at,
+                        p.last_message_id.as_deref(),
+                        p.last_comment_seq,
+                        p.last_reaction_seq,
+                    )
+                    .await
+                    .map_err(engine_rpc_error)?;
+                RpcReply::value(&serde_json::json!({ "visit": visit }))
+            }
             methods::GET_ORG_POLICIES => {
                 if matches!(zeron_rpc::caller(), zeron_rpc::Caller::Peer { .. }) {
                     return Err(RpcError::PermissionDenied(
@@ -8063,6 +8202,10 @@ impl RpcService for EngineRpc {
                     mentions: Vec<String>,
                     #[serde(default)]
                     anchor: Option<zeron_proto::CommentAnchor>,
+                    #[serde(default)]
+                    request_review: bool,
+                    #[serde(default)]
+                    reviewers: Option<Vec<String>>,
                 }
                 let p: Params = parse_params(params)?;
                 let comment = self
@@ -8073,12 +8216,35 @@ impl RpcService for EngineRpc {
                         p.reply_to_message_id.as_deref(),
                         &p.mentions,
                         p.anchor.as_ref(),
+                        p.request_review,
+                        p.reviewers.as_deref(),
                     )
                     .await
                     .map_err(engine_rpc_error)?;
                 self.doc_host
                     .merge_comment_if_open(&p.chat_id, comment.clone());
                 RpcReply::value(&serde_json::json!({ "comment": comment }))
+            }
+            methods::REQUEST_CHAT_COMMENT_REVIEW => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Params {
+                    chat_id: String,
+                    comment_id: String,
+                    #[serde(default)]
+                    reviewers: Option<Vec<String>>,
+                }
+                let p: Params = parse_params(params)?;
+                let res = self
+                    .org_sync
+                    .request_comment_review(
+                        &p.chat_id,
+                        &p.comment_id,
+                        p.reviewers.as_deref(),
+                    )
+                    .await
+                    .map_err(engine_rpc_error)?;
+                RpcReply::value(&res)
             }
             methods::EDIT_CHAT_COMMENT => {
                 #[derive(Deserialize)]

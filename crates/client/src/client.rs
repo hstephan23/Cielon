@@ -516,6 +516,8 @@ impl ClientInner {
                 }
                 OrgRoomEvent::Connected
                 | OrgRoomEvent::Notification(_)
+                | OrgRoomEvent::NotificationsSync(_)
+                | OrgRoomEvent::VisitUpdate(_)
                 | OrgRoomEvent::SigningKeyUpdated(_)
                 | OrgRoomEvent::CatalogUpdated { .. } => {}
             }

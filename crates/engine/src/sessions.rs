@@ -7961,11 +7961,58 @@ async fn drive_run(
                     .map_or_else(|| run_cwd.clone(), |(_, cwd)| cwd);
                 run_session = Some((session_id.clone(), cwd));
             }
-            AgentEvent::InputRequested { .. } => {
+            AgentEvent::InputRequested {
+                request_id,
+                questions,
+            } => {
                 inner.set_status(&chat_id, SessionStatus::AwaitingInput, false);
+                if let Some(org_sync) = inner.doc_host().and_then(|h| h.org_sync()) {
+                    let decision_kind = if zeron_proto::is_approval(questions) {
+                        "approval"
+                    } else {
+                        "question"
+                    };
+                    let prompt_preview = questions
+                        .first()
+                        .map(|q| {
+                            let text = q.question.trim();
+                            if text.is_empty() {
+                                q.header.trim()
+                            } else {
+                                text
+                            }
+                        })
+                        .filter(|s| !s.is_empty())
+                        .map(|s| s.chars().take(200).collect::<String>());
+                    let tool_name = questions
+                        .first()
+                        .map(|q| q.header.trim())
+                        .filter(|s| !s.is_empty())
+                        .map(|s| s.chars().take(128).collect::<String>());
+                    let cid = chat_id.clone();
+                    let req_id = request_id.clone();
+                    tokio::spawn(async move {
+                        org_sync
+                            .notify_pending_decision(
+                                &cid,
+                                &req_id,
+                                decision_kind,
+                                prompt_preview.as_deref(),
+                                tool_name.as_deref(),
+                            )
+                            .await;
+                    });
+                }
             }
-            AgentEvent::InputResolved { .. } => {
+            AgentEvent::InputResolved { request_id, .. } => {
                 inner.set_status(&chat_id, SessionStatus::Working, false);
+                if let Some(org_sync) = inner.doc_host().and_then(|h| h.org_sync()) {
+                    let cid = chat_id.clone();
+                    let req_id = request_id.clone();
+                    tokio::spawn(async move {
+                        org_sync.clear_pending_decision(&cid, &req_id).await;
+                    });
+                }
             }
             _ => {}
         }

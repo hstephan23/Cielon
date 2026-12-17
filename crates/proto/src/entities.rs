@@ -2349,6 +2349,71 @@ pub struct OrgNotification {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
+pub struct NotificationCursor {
+    pub before_created_at: i64,
+    pub before_id: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct InboxNotificationsPage {
+    pub notifications: Vec<OrgNotification>,
+    pub unread_count: u64,
+    pub has_more: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<NotificationCursor>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct NotificationsSyncEvent {
+    pub unread_count: u64,
+    #[serde(default)]
+    pub read_ids: Vec<String>,
+    #[serde(default)]
+    pub read_all: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cleared_chat_id: Option<String>,
+    #[serde(default)]
+    pub cleared_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub up_to_created_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ChatVisitCursor {
+    pub chat_id: String,
+    pub user_id: String,
+    pub last_visited_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_message_id: Option<String>,
+    pub last_comment_seq: u64,
+    pub last_reaction_seq: u64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct InboxFeedSnapshot {
+    pub state: SubscriptionState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub org_id: Option<String>,
+    pub notifications: Vec<OrgNotification>,
+    pub unread_count: u64,
+    pub visits: Vec<ChatVisitCursor>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 pub struct SharedPeerGrant {
     pub user_id: String,
     pub org_id: String,
@@ -3946,5 +4011,64 @@ mod cross_version_compat_tests {
                 branch: Some("main".into()),
             }
         );
+    }
+
+    #[test]
+    fn m3_inbox_page_sync_event_visit_cursor_and_snapshot_round_trip_with_defaults() {
+        let minimal_page: crate::InboxNotificationsPage =
+            serde_json::from_value(serde_json::json!({})).expect("defaults");
+        assert!(minimal_page.notifications.is_empty());
+        assert_eq!(minimal_page.unread_count, 0);
+        assert!(!minimal_page.has_more);
+        assert!(minimal_page.next_cursor.is_none());
+
+        let page = crate::InboxNotificationsPage {
+            notifications: vec![crate::OrgNotification {
+                id: "n1".into(),
+                recipient_user_id: "u1".into(),
+                actor_user_id: "u2".into(),
+                kind: "review_request".into(),
+                chat_id: Some("c1".into()),
+                payload: serde_json::json!({ "commentId": "cmt1" }),
+                created_at: 1000,
+                read_at: None,
+            }],
+            unread_count: 105,
+            has_more: true,
+            next_cursor: Some(crate::NotificationCursor {
+                before_created_at: 1000,
+                before_id: "n1".into(),
+            }),
+        };
+        let encoded = serde_json::to_value(&page).unwrap();
+        assert_eq!(encoded["unreadCount"], 105);
+        assert_eq!(encoded["hasMore"], true);
+        assert_eq!(encoded["nextCursor"]["beforeId"], "n1");
+        let decoded: crate::InboxNotificationsPage = serde_json::from_value(encoded).unwrap();
+        assert_eq!(decoded, page);
+
+        let visit = crate::ChatVisitCursor {
+            chat_id: "c1".into(),
+            user_id: "u1".into(),
+            last_visited_at: 2000,
+            last_message_id: Some("m9".into()),
+            last_comment_seq: 4,
+            last_reaction_seq: 2,
+            updated_at: 2000,
+        };
+        let visit_decoded: crate::ChatVisitCursor =
+            serde_json::from_value(serde_json::to_value(&visit).unwrap()).unwrap();
+        assert_eq!(visit_decoded, visit);
+
+        let snap: crate::InboxFeedSnapshot = serde_json::from_value(serde_json::json!({
+            "state": "ready",
+            "orgId": "org1",
+            "unreadCount": 3,
+            "visits": [serde_json::to_value(&visit).unwrap()]
+        }))
+        .unwrap();
+        assert_eq!(snap.state, crate::SubscriptionState::Ready);
+        assert_eq!(snap.unread_count, 3);
+        assert_eq!(snap.visits.len(), 1);
     }
 }
