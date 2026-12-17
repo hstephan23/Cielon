@@ -84,6 +84,44 @@ pub(crate) struct ShareSummary {
     pub members: Vec<ShareMember>,
 }
 
+fn share_updated_ms(value: &Json) -> i64 {
+    if let Some(n) = value.as_i64() {
+        return if n <= 0 {
+            0
+        } else if n >= 100_000_000_000 {
+            n
+        } else {
+            n.saturating_mul(1000)
+        };
+    }
+    if let Some(n) = value.as_f64() {
+        if !n.is_finite() || n <= 0.0 {
+            return 0;
+        }
+        return if n >= 100_000_000_000.0 {
+            n.floor() as i64
+        } else {
+            (n * 1000.0).floor() as i64
+        };
+    }
+    if let Some(s) = value.as_str() {
+        if let Some(secs) = crate::sessions::unix_seconds(s) {
+            return secs.saturating_mul(1000);
+        }
+        if let Ok(n) = s.trim().parse::<f64>()
+            && n.is_finite()
+            && n > 0.0
+        {
+            return if n >= 100_000_000_000.0 {
+                n.floor() as i64
+            } else {
+                (n * 1000.0).floor() as i64
+            };
+        }
+    }
+    0
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PresenceMember {
@@ -1538,7 +1576,10 @@ impl Multiplayer {
                 continue;
             }
             match deduped.get(&share.chat_id) {
-                Some(existing) if existing.acl_version > share.acl_version => {}
+                Some(existing)
+                    if existing.acl_version > share.acl_version
+                        || (existing.acl_version == share.acl_version
+                            && share_updated_ms(&existing.updated_at) > share_updated_ms(&share.updated_at)) => {}
                 Some(_) => {
                     deduped.insert(share.chat_id.clone(), share);
                 }
@@ -1556,7 +1597,7 @@ impl Multiplayer {
             let mut versions = self.share_versions.borrow_mut();
 
             for chat_id in incoming_order {
-                let Some(share) = deduped.remove(&chat_id) else {
+                let Some(mut share) = deduped.remove(&chat_id) else {
                     continue;
                 };
                 match versions.get(&chat_id).copied() {
@@ -1583,6 +1624,12 @@ impl Multiplayer {
                         }
                     }
                     _ => {
+                        if let Some(existing) = existing_shares.get(&chat_id)
+                            && existing.acl_version == share.acl_version
+                            && share_updated_ms(&existing.updated_at) > share_updated_ms(&share.updated_at)
+                        {
+                            share.updated_at = existing.updated_at.clone();
+                        }
                         versions.insert(
                             chat_id.clone(),
                             ShareVersionState {
@@ -1612,6 +1659,7 @@ impl Multiplayer {
             }
         }
 
+        Self::sort_shares_order(&mut order, &map);
         *self.shares.borrow_mut() = map;
         *self.shares_order.borrow_mut() = order;
         *self.shares_error.borrow_mut() = None;
@@ -1621,7 +1669,15 @@ impl Multiplayer {
         crate::chat::refresh_sessions();
     }
 
-    fn upsert_share(&self, share: ShareSummary) {
+    fn sort_shares_order(order: &mut [String], shares: &HashMap<String, ShareSummary>) {
+        order.sort_by(|a, b| {
+            let a_ts = shares.get(a).map_or(0, |s| share_updated_ms(&s.updated_at));
+            let b_ts = shares.get(b).map_or(0, |s| share_updated_ms(&s.updated_at));
+            b_ts.cmp(&a_ts).then_with(|| a.cmp(b))
+        });
+    }
+
+    fn upsert_share(&self, mut share: ShareSummary) {
         if share.chat_id.is_empty() {
             return;
         }
@@ -1648,12 +1704,21 @@ impl Multiplayer {
                 },
             );
         }
-        self.shares.borrow_mut().insert(id.clone(), share);
-        let mut order = self.shares_order.borrow_mut();
-        if !order.iter().any(|existing| existing == &id) {
-            order.insert(0, id);
+        {
+            let mut shares = self.shares.borrow_mut();
+            if let Some(existing) = shares.get(&id)
+                && existing.acl_version == share.acl_version
+                && share_updated_ms(&existing.updated_at) > share_updated_ms(&share.updated_at)
+            {
+                share.updated_at = existing.updated_at.clone();
+            }
+            shares.insert(id.clone(), share);
+            let mut order = self.shares_order.borrow_mut();
+            if !order.iter().any(|existing| existing == &id) {
+                order.push(id);
+            }
+            Self::sort_shares_order(&mut order, &shares);
         }
-        drop(order);
         if *self.shares_state.borrow() == "idle" {
             *self.shares_state.borrow_mut() = "ready";
         }
@@ -4293,6 +4358,50 @@ return ui.row {{
         .unwrap();
         mp.upsert_share(org2_share);
         assert_eq!(mp.shares.borrow().get("c_1").map(|s| s.acl_version), Some(1));
+    }
+
+    #[test]
+    fn upsert_share_reorders_by_updated_at_and_never_regresses_same_acl_version() {
+        let mp = Rc::new(Multiplayer::default());
+        mp.reset_for_connection_with_org(Some("org_1".into()));
+
+        let make_share = |chat_id: &str, acl_version: i64, updated_at: i64| -> ShareSummary {
+            serde_json::from_value(json!({
+                "chatId": chat_id,
+                "orgId": "org_1",
+                "ownerUserId": "user_ada",
+                "hostKind": "local",
+                "orgRole": "viewer",
+                "frozen": false,
+                "aclVersion": acl_version,
+                "updatedAt": updated_at,
+                "role": "owner"
+            }))
+            .unwrap()
+        };
+
+        mp.apply_shares_list(
+            vec![make_share("c_old", 1, 1_000), make_share("c_new", 1, 2_000)],
+            Some("org_1"),
+        );
+        assert_eq!(*mp.shares_order.borrow(), vec!["c_new", "c_old"]);
+
+        // Activity touch bumps updated_at with the same aclVersion -> moves to top
+        mp.upsert_share(make_share("c_old", 1, 3_000));
+        assert_eq!(*mp.shares_order.borrow(), vec!["c_old", "c_new"]);
+        assert_eq!(mp.shares.borrow()["c_old"].updated_at, json!(3_000));
+
+        // Stale upsert or delayed snapshot at the same aclVersion cannot regress updated_at
+        mp.upsert_share(make_share("c_old", 1, 1_500));
+        assert_eq!(mp.shares.borrow()["c_old"].updated_at, json!(3_000));
+        assert_eq!(*mp.shares_order.borrow(), vec!["c_old", "c_new"]);
+
+        mp.apply_shares_list(
+            vec![make_share("c_old", 1, 1_200), make_share("c_new", 1, 2_000)],
+            Some("org_1"),
+        );
+        assert_eq!(mp.shares.borrow()["c_old"].updated_at, json!(3_000));
+        assert_eq!(*mp.shares_order.borrow(), vec!["c_old", "c_new"]);
     }
 
     #[test]

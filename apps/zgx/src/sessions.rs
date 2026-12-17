@@ -36,6 +36,8 @@ struct Places {
 #[derive(Default)]
 struct Sessions {
     shared: RefCell<Vec<(u64, Shared)>>,
+    wake_shared: RefCell<Vec<(u64, Shared)>>,
+    wake_seq: Cell<u64>,
     next_window: Cell<u64>,
     watching: Cell<bool>,
     heard: Cell<bool>,
@@ -60,7 +62,8 @@ struct Sessions {
     wakes: RefCell<Times>,
     layout: RefCell<Option<Layout>>,
     dirty_rows: RefCell<HashSet<String>>,
-    due: Cell<Option<i64>>,
+    due: Cell<Option<(i64, u64)>>,
+    due_gen: Cell<u64>,
     rows: RefCell<HashMap<String, Row>>,
     shown_live: RefCell<HashMap<String, Live>>,
     shown_at: Cell<Option<i64>>,
@@ -128,7 +131,9 @@ fn forget_changed(rows: &mut HashMap<String, Row>, old: &Json, new: &Json) {
 }
 
 fn moved(chat: &Json) -> i64 {
-    chat["lastMessageAt"].as_str().or(chat["createdAt"].as_str()).and_then(unix_seconds).unwrap_or(0)
+    json_unix_seconds(&chat["lastMessageAt"])
+        .or_else(|| json_unix_seconds(&chat["createdAt"]))
+        .unwrap_or(0)
 }
 
 #[derive(Default)]
@@ -263,14 +268,14 @@ fn turn(updated: chrono::DateTime<chrono::Utc>) -> i64 {
 
 fn stale_at(row: &Json) -> Option<i64> {
     let shows = row["status"].as_str().is_some_and(|s| s != "idle") || !row["waiting"].is_null();
-    shows.then(|| row["updatedAt"].as_str().and_then(unix_seconds)).flatten().map(|updated| updated + STALE_SECS + 1)
+    shows.then(|| json_unix_seconds(&row["updatedAt"])).flatten().map(|updated| updated + STALE_SECS + 1)
 }
 
 fn wake_at(chat: &Json) -> Option<i64> {
     if !chat["sleep"]["wokeAt"].is_null() {
         return None;
     }
-    chat["sleep"]["until"].as_str().and_then(unix_seconds).map(|until| until + 1)
+    json_unix_seconds(&chat["sleep"]["until"]).map(|until| until + 1)
 }
 
 #[derive(PartialEq, Debug)]
@@ -469,8 +474,8 @@ fn child_row(rows: &mut HashMap<String, Row>, c: &Json, id: &str, parent: &str, 
     if rows.get(id).is_some_and(|row| row.with == with) {
         return;
     }
-    let created = c["createdAt"].as_str().and_then(unix_seconds).unwrap_or(0);
-    let updated = c["lastMessageAt"].as_str().and_then(unix_seconds).unwrap_or(created);
+    let created = json_unix_seconds(&c["createdAt"]).unwrap_or(0);
+    let updated = json_unix_seconds(&c["lastMessageAt"]).unwrap_or(created);
     let opt = |v: Option<&str>| v.filter(|s| !s.is_empty()).map_or(Value::Nil, Value::from);
     let title = c["title"]
         .as_str()
@@ -529,8 +534,8 @@ fn top_row(
     if let Some(row) = rows.get(id).filter(|row| row.with == with) {
         return row.value.clone();
     }
-    let created = c["createdAt"].as_str().and_then(unix_seconds).unwrap_or(0);
-    let updated = c["lastMessageAt"].as_str().and_then(unix_seconds).unwrap_or(created);
+    let created = json_unix_seconds(&c["createdAt"]).unwrap_or(0);
+    let updated = json_unix_seconds(&c["lastMessageAt"]).unwrap_or(created);
     let opt = |v: Option<&str>| v.filter(|s| !s.is_empty()).map_or(Value::Nil, Value::from);
     let device_id = c["deviceId"].as_str().unwrap_or_default();
     let is_org_cloud = zeron_proto::is_org_cloud_device(device_id);
@@ -610,14 +615,35 @@ fn delete_action(host: &ScriptHost, a: Rc<Sessions>) {
 }
 
 pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
+    #[cfg(all(target_os = "macos", not(test)))]
+    power::watch();
+
     let s = SESSIONS.with(Rc::clone);
     let window = s.next_window.get();
     s.next_window.set(window + 1);
     s.shared.borrow_mut().push((window, host.shared("sessions", s.value())));
+    let wake = host.shared("system.wake", Value::from(s.wake_seq.get() as f64));
+    s.wake_shared.borrow_mut().push((window, wake));
+    let active = cx.ui.observe_window_active();
+    let was_active = Cell::new(active.with_untracked(|v| *v));
+    let on_focus = Rc::downgrade(&s);
+    let focus_effect = cx.ui.runtime.effect(move || {
+        let now_active = active.get();
+        if now_active && !was_active.replace(true) {
+            if let Some(s) = on_focus.upgrade() {
+                s.bump_wake();
+            }
+        } else if !now_active {
+            was_active.set(false);
+        }
+    });
+    let keep_focus = RefCell::new(Some(focus_effect));
     let me = Rc::downgrade(&s);
     cx.on_closed(move || {
+        keep_focus.borrow_mut().take();
         if let Some(s) = me.upgrade() {
             s.shared.borrow_mut().retain(|(w, _)| *w != window);
+            s.wake_shared.borrow_mut().retain(|(w, _)| *w != window);
         }
     });
     if !s.watching.replace(true) {
@@ -793,7 +819,7 @@ pub(crate) fn other_devices_online() -> Vec<String> {
             .into_iter()
             .flatten()
             .filter(|d| !is_cloud(d))
-            .filter(|d| d["lastSeenAt"].as_str().and_then(unix_seconds).is_some_and(|at| now - at <= ONLINE_SECS))
+            .filter(|d| json_unix_seconds(&d["lastSeenAt"]).is_some_and(|at| now - at <= ONLINE_SECS))
             .filter_map(|d| d["id"].as_str().map(str::to_owned))
             .filter(|id| Some(id.as_str()) != here.as_deref())
             .collect()
@@ -897,6 +923,25 @@ impl Sessions {
         self.publish();
     }
 
+    fn bump_wake(&self) {
+        let next = self.wake_seq.get().wrapping_add(1);
+        self.wake_seq.set(next);
+        if let Ok(shared) = self.wake_shared.try_borrow() {
+            for (_, slot) in shared.iter() {
+                slot.set(Value::from(next as f64));
+            }
+        }
+    }
+
+    #[cfg(all(target_os = "macos", not(test)))]
+    fn on_system_wake(&self) {
+        self.bump_wake();
+        self.due.set(None);
+        if self.heard.get() {
+            self.publish();
+        }
+    }
+
     fn publish(&self) {
         #[cfg(test)]
         self.published.set(self.published.get() + 1);
@@ -924,14 +969,16 @@ impl Sessions {
         else {
             return;
         };
-        if self.due.get().is_some_and(|due| due <= at) {
+        if self.due.get().is_some_and(|(due, _)| due <= at) {
             return;
         }
-        self.due.set(Some(at));
+        let generation = self.due_gen.get().wrapping_add(1);
+        self.due_gen.set(generation);
+        self.due.set(Some((at, generation)));
         engine::get().spawn(async move {
             zgx::timer::sleep(Duration::from_secs((at - now).max(1) as u64)).await;
             SESSIONS.with(|s| {
-                if s.due.get() == Some(at) {
+                if s.due.get() == Some((at, generation)) {
                     s.due.set(None);
                     s.publish();
                 }
@@ -1075,7 +1122,7 @@ impl Sessions {
             .flatten()
             .filter_map(|d| {
                 let id = d["id"].as_str()?;
-                let seen = d["lastSeenAt"].as_str().and_then(unix_seconds);
+                let seen = json_unix_seconds(&d["lastSeenAt"]);
                 let online = here.as_deref() == Some(id) || seen.is_some_and(|at| now - at <= ONLINE_SECS);
                 let mut fields = vec![
                     ("id", Value::from(id)),
@@ -1124,7 +1171,7 @@ impl Sessions {
                     ("git", Value::Bool(p["gitDetected"].as_bool().unwrap_or(false))),
                     ("github", p["githubRepo"].as_str().filter(|r| !r.is_empty()).map_or(Value::Nil, Value::from)),
                     ("repository", p["repositoryId"].as_str().filter(|r| !r.is_empty()).map_or(Value::Nil, Value::from)),
-                    ("created", p["createdAt"].as_str().and_then(unix_seconds).map_or(Value::Nil, |at| Value::from(at as f64))),
+                    ("created", json_unix_seconds(&p["createdAt"]).map_or(Value::Nil, |at| Value::from(at as f64))),
                     ("icon", project_icon(&p["icon"])),
                 ]))
             })
@@ -1562,7 +1609,7 @@ fn next_offline(devices: &Json, here: Option<&str>, now: i64) -> Option<i64> {
         .into_iter()
         .flatten()
         .filter(|d| d["id"].as_str() != here)
-        .filter_map(|d| d["lastSeenAt"].as_str().and_then(unix_seconds))
+        .filter_map(|d| json_unix_seconds(&d["lastSeenAt"]))
         .map(|seen| seen + ONLINE_SECS + 1)
         .filter(|&at| at > now)
         .min()
@@ -1601,7 +1648,7 @@ fn says(s: &Session, now: chrono::DateTime<chrono::Utc>) -> u8 {
 
 fn seen_marks(chat: &Json) -> SeenMarks {
     let at = |key: &str| {
-        chat[key].as_str().and_then(unix_seconds).and_then(|s| chrono::DateTime::from_timestamp(s, 0))
+        json_unix_seconds(&chat[key]).and_then(|s| chrono::DateTime::from_timestamp(s, 0))
     };
     SeenMarks { last_message_at: at("lastMessageAt"), last_seen_at: at("lastSeenAt") }
 }
@@ -1880,6 +1927,89 @@ pub(crate) fn rfc3339(secs: i64) -> String {
     format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}.000Z", rest / 3600, (rest % 3600) / 60, rest % 60)
 }
 
+fn finite_unix_seconds(n: f64) -> Option<i64> {
+    if !n.is_finite() || n < 0.0 {
+        return None;
+    }
+    let secs = if n >= 100_000_000_000.0 { n / 1000.0 } else { n };
+    Some(secs.floor() as i64)
+}
+
+fn json_unix_seconds(value: &Json) -> Option<i64> {
+    if let Some(s) = value.as_str() {
+        return unix_seconds(s).or_else(|| {
+            let n: f64 = s.trim().parse().ok()?;
+            finite_unix_seconds(n)
+        });
+    }
+    if let Some(n) = value.as_i64() {
+        if n < 0 {
+            return None;
+        }
+        return Some(if n >= 100_000_000_000 { n / 1000 } else { n });
+    }
+    value.as_f64().and_then(finite_unix_seconds)
+}
+
+#[cfg(all(target_os = "macos", not(test)))]
+mod power {
+    use std::ffi::c_void;
+    use std::sync::Once;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        static kCFRunLoopCommonModes: *const c_void;
+        fn CFRunLoopGetMain() -> *mut c_void;
+        fn CFRunLoopAddSource(run_loop: *mut c_void, source: *mut c_void, mode: *const c_void);
+    }
+
+    #[link(name = "IOKit", kind = "framework")]
+    unsafe extern "C" {
+        fn IORegisterForSystemPower(
+            refcon: *mut c_void,
+            port: *mut *mut c_void,
+            callback: extern "C" fn(*mut c_void, u32, u32, *mut c_void),
+            notifier: *mut u32,
+        ) -> u32;
+        fn IONotificationPortGetRunLoopSource(port: *mut c_void) -> *mut c_void;
+        fn IOAllowPowerChange(kernel_port: u32, notification_id: isize) -> i32;
+    }
+
+    const CAN_SYSTEM_SLEEP: u32 = 0xe000_0270;
+    const SYSTEM_WILL_SLEEP: u32 = 0xe000_0280;
+    const SYSTEM_HAS_POWERED_ON: u32 = 0xe000_0300;
+
+    static WATCHED: Once = Once::new();
+    static ROOT_PORT: AtomicU32 = AtomicU32::new(0);
+
+    extern "C" fn callback(_refcon: *mut c_void, _service: u32, message: u32, argument: *mut c_void) {
+        match message {
+            CAN_SYSTEM_SLEEP | SYSTEM_WILL_SLEEP => unsafe {
+                IOAllowPowerChange(ROOT_PORT.load(Ordering::Acquire), argument as isize);
+            },
+            SYSTEM_HAS_POWERED_ON => {
+                super::SESSIONS.with(|s| s.on_system_wake());
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn watch() {
+        WATCHED.call_once(|| unsafe {
+            let mut port = std::ptr::null_mut();
+            let mut notifier = 0u32;
+            let root = IORegisterForSystemPower(std::ptr::null_mut(), &mut port, callback, &mut notifier);
+            if root == 0 || port.is_null() {
+                return;
+            }
+            ROOT_PORT.store(root, Ordering::Release);
+            let source = IONotificationPortGetRunLoopSource(port);
+            CFRunLoopAddSource(CFRunLoopGetMain(), source, kCFRunLoopCommonModes);
+        });
+    }
+}
+
 pub(crate) fn unix_seconds(stamp: &str) -> Option<i64> {
     #[cfg(test)]
     lists::work::add(1);
@@ -2003,6 +2133,25 @@ mod tests {
         assert_eq!(unix_seconds("2026-10-31T21:27:23.486Z"), Some(1_793_482_043));
         assert_eq!(unix_seconds("2026-10-31T22:27:23+01:00"), Some(1_793_482_043));
         assert_eq!(unix_seconds("nonsense"), None);
+    }
+
+    #[test]
+    fn json_timestamps_parse_rfc3339_and_numeric_epochs() {
+        assert_eq!(super::json_unix_seconds(&json!("2026-10-31T21:27:23.486Z")), Some(1_793_482_043));
+        assert_eq!(super::json_unix_seconds(&json!(1_793_482_043_i64)), Some(1_793_482_043));
+        assert_eq!(super::json_unix_seconds(&json!(1_793_482_043_486_i64)), Some(1_793_482_043));
+        assert_eq!(super::json_unix_seconds(&json!(1_793_482_043_486.0_f64)), Some(1_793_482_043));
+        assert_eq!(super::json_unix_seconds(&json!("1793482043486")), Some(1_793_482_043));
+        assert_eq!(super::json_unix_seconds(&json!(-1)), None);
+        assert_eq!(super::json_unix_seconds(&json!("nonsense")), None);
+        assert_eq!(super::json_unix_seconds(&json!(null)), None);
+
+        let chat = json!({
+            "id": "c_num",
+            "createdAt": 1_793_400_000_000_i64,
+            "lastMessageAt": 1_793_482_043_486_i64
+        });
+        assert_eq!(super::moved(&chat), 1_793_482_043);
     }
 
     #[test]

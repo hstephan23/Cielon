@@ -58,28 +58,74 @@ M.ago = ago
 
 local clock = ui.state("ds_status_clock", os.time())
 local due = ui.state("ds_status_clock_due", math.huge)
+local tick = ui.state("ds_status_clock_tick", 0)
+local rearm = ui.state("ds_status_clock_rearm", 0)
+local wake = ui.shared("system.wake", 0)
+local collecting = false
+local collected = math.huge
+
+local function tick_now(now: number)
+	collecting = true
+	collected = math.huge
+	local ok, err = pcall(ui.batch, function()
+		due:set(math.huge)
+		clock:set(now)
+		tick:set(tick:peek() + 1)
+	end)
+	collecting = false
+	if not ok then
+		error(err)
+	end
+	if collected < due:peek() then
+		due:set(collected)
+	end
+end
+
+function M.refresh()
+	local now = os.time()
+	local at = due:peek()
+	if now >= at or (at == math.huge and now > clock:peek()) then
+		tick_now(now)
+	elseif at ~= math.huge then
+		rearm:set(rearm:peek() + 1)
+	end
+end
+
 ui.effect(function()
+	rearm:get()
 	local at = due:get()
 	if at == math.huge then
 		return
 	end
 	ui.after(math.max(1, at - os.time()) * 1000, function()
-		ui.batch(function()
-			due:set(math.huge)
-			clock:set(os.time())
-		end)
+		tick_now(os.time())
 	end)
 end)
+
+local last_wake = wake:peek()
+ui.effect(function()
+	local seq = wake:get()
+	if seq ~= last_wake then
+		last_wake = seq
+		ui.after(0, M.refresh)
+	end
+end)
+
 local function next_step(age: number): number
 	local span = if age < 3600 then 60 elseif age < 86400 then 3600 elseif age < 7 * 86400 then 86400 else 7 * 86400
 	return span - age % span
 end
 local GRID = 30
 function M.since(t: number): number
+	tick:get()
 	local now = math.max(clock:get(), os.time())
-	local age = math.max(0, now - t)
+	local age = math.max(0, math.floor(now - t))
 	local at = math.ceil((now + next_step(age)) / GRID) * GRID
-	if at < due:peek() then
+	if collecting then
+		if at < collected then
+			collected = at
+		end
+	elseif at < due:peek() then
 		ui.after(0, function()
 			if at < due:peek() then
 				due:set(at)

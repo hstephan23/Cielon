@@ -1944,4 +1944,74 @@ describe("Wave 1 hardening: blob continuity lifecycle, hostKind, and monotonic a
     expect(frozenRes.status).toBe(403);
     await frozenRes.body?.cancel();
   });
+
+  it("chat activity in a shared thread bumps share updatedAt and broadcasts share_upsert without bumping aclVersion", async () => {
+    const orgId = newId("org");
+    const ownerId = newUserId("owner");
+    const viewerId = newUserId("viewer");
+    await seedOrg(orgId, [
+      { userId: ownerId, role: "admin" },
+      { userId: viewerId, role: "member" }
+    ]);
+
+    const ownerTok = bearerOf(ownerId, orgId);
+    const viewerTok = bearerOf(viewerId, orgId);
+    const chatId = newId("chat");
+
+    const createShare = await api("PUT", `/org/${orgId}/shares/${chatId}`, ownerTok, {
+      hostKind: "local",
+      orgRole: "viewer",
+      title: "Shared activity thread"
+    });
+    expect(createShare.status).toBe(200);
+    const { share: created } = (await createShare.json()) as { share: ShareRecord };
+    const initialAcl = created.aclVersion;
+
+    // Roll updated_at back in OrgRoom so Date.now() > updated_at deterministically.
+    const oldUpdatedAt = created.updatedAt - 120_000;
+    const orgStub = env.ORG_ROOMS.get(env.ORG_ROOMS.idFromName(orgRoomName(orgId)));
+    await runInDurableObject(orgStub, (_instance, state) => {
+      state.storage.sql.exec("UPDATE shares SET updated_at = ? WHERE chat_id = ?", oldUpdatedAt, chatId);
+    });
+
+    const viewerWs = await connectOrgWs(viewerTok, orgId, "viewer-mac");
+    try {
+      const commentRes = await api("POST", `/chat2/${chatId}/comments`, viewerTok, {
+        body: "Checking in on this thread"
+      });
+      expect(commentRes.status).toBe(200);
+      await commentRes.body?.cancel();
+
+      await expect
+        .poll(() =>
+          viewerWs.messages.some(
+            (m) =>
+              m.type === "share_upsert" &&
+              (m.share as ShareRecord | undefined)?.chatId === chatId &&
+              ((m.share as ShareRecord).updatedAt ?? 0) > oldUpdatedAt
+          )
+        )
+        .toBe(true);
+
+      const upsert = viewerWs.messages.find(
+        (m) =>
+          m.type === "share_upsert" &&
+          (m.share as ShareRecord | undefined)?.chatId === chatId &&
+          ((m.share as ShareRecord).updatedAt ?? 0) > oldUpdatedAt
+      );
+      const liveShare = upsert!.share as ShareRecord;
+      expect(liveShare.aclVersion).toBe(initialAcl);
+      expect(liveShare.updatedAt).toBeGreaterThan(oldUpdatedAt);
+
+      const listRes = await api("GET", `/org/${orgId}/shares`, viewerTok);
+      expect(listRes.status).toBe(200);
+      const { shares } = (await listRes.json()) as { shares: ShareRecord[] };
+      const fetched = shares.find((s) => s.chatId === chatId);
+      expect(fetched).toBeDefined();
+      expect(fetched!.updatedAt).toBe(liveShare.updatedAt);
+      expect(fetched!.aclVersion).toBe(initialAcl);
+    } finally {
+      viewerWs.ws.close();
+    }
+  });
 });

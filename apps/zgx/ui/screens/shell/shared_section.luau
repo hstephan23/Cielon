@@ -102,20 +102,58 @@ local function open_status(id: string): ds.StatusKind?
 	return nil
 end
 
+local function message_time(message: any): number?
+	local at = multiplayer.parse_timestamp(message.started or message.created_at)
+	if not at or at <= 0 then return nil end
+	if type(message.worked) == "number" and message.worked > 0 then
+		return math.floor(at + message.worked)
+	end
+	return at
+end
+
+local function open_updated(id: string): number?
+	local current = chat_store.session:get()
+	if not current or current.id ~= id then return nil end
+	local n = chat_store.messages:len()
+	local best: number? = nil
+	for i = n, math.max(1, n - 5), -1 do
+		local message = chat_store.messages:at(i)
+		if message then
+			local at = message_time(message)
+			if at and (best == nil or at > best) then
+				best = at
+			end
+		end
+	end
+	return best
+end
+
 local function share_standing(share: multiplayer.ShareSummary): Node
+	local chat_id = share.chat_id
 	local current = ui.computed(function(): SessionRow.Session
-		local chat = chats_by_id:get()[share.chat_id]
-		local updated = if chat and type(chat.updated) == "number" and chat.updated > 0 then chat.updated else multiplayer.parse_timestamp(share.updated_at)
+		local live = sharing.by_id:get()[chat_id] or share
+		local chat = chats_by_id:get()[chat_id]
+		local updated: number? = nil
+		local function take(candidate: number?)
+			if candidate and candidate > 0 and (updated == nil or candidate > updated) then
+				updated = candidate
+			end
+		end
+		if chat and type(chat.updated) == "number" then
+			take(chat.updated)
+		end
+		take(multiplayer.parse_timestamp(live.updated_at))
+		take(open_updated(chat_id))
 		return {
-			id = share.chat_id,
-			title = share.title or "",
-			status = if chat then sidebar_status(chat) else open_status(share.chat_id),
+			id = chat_id,
+			title = live.title or "",
+			status = if chat then sidebar_status(chat) else open_status(chat_id),
 			time = updated,
 		}
 	end)
 	return ui.show(function(): boolean
 		local row = current:get()
-		return row.status ~= nil or (row.time ~= nil and #multiplayer.presence_for(share.chat_id) == 0)
+		return row.status ~= nil or (row.time ~= nil and #multiplayer.presence_for(chat_id) == 0)
 	end, function(): Node
 		return SessionRow.standing(function(): SessionRow.Session
 			return current:get()
