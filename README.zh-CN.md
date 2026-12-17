@@ -1,56 +1,57 @@
 # Cielon
 
-在本地管理你的编码 agent（Claude Code、Codex、Cursor、OpenCode、Devin、Grok、Hermes、Pi、Oh My Pi、Antigravity、Muse Code、fx），也可以打开多设备同步。
+<img src="dist/icon/cielon-macos-tile.png" alt="" width="96" height="96" align="right">
+
+**随时随地，与你选择的智能体和团队一起开发。**
+
+Cielon 是一款免费、开源的桌面应用，让你和团队一起使用 AI 编程智能体。你可以在自己的电脑上发起会话，邀请同事参与审阅，也可以在同一条对话中切换智能体。
+
+Cielon 是 [Zeron](https://github.com/zeronsh/zeron) 的独立分支。感谢 Wing 和所有为 Zeron 做出贡献的开发者，让 Cielon 成为可能。
 
 *[English](README.md) | 简体中文 | [한국어](README.ko.md) | [日本語](README.ja.md) | [Español](README.es.md)*
 
-![Cielon 桌面应用](docs/media/readme/app-screenshot.jpg)
+## 如何在会话中协作
 
-## 桌面应用
+如果组织允许共享会话，你可以邀请同事以**查看者**身份加入。查看者可以阅读完整的对话记录并发表评论，评论不会自动发送给智能体。
 
-从 [GitHub Releases](https://github.com/zeronsh/zeron/releases/latest) 下载对应平台的最新版本：
+假设 Claude Code 正在为支付流程添加重试机制，同事提出了一个问题。
 
-- **macOS**（Apple 芯片，macOS 13+）— `cielon-<version>-macos-arm64.dmg`
-- **Windows** — `cielon-<version>-windows-x86_64-setup.exe`
-- **Linux** — `cielon-<version>-linux-<arch>.tar.gz`，解压后运行里面的 `install.sh`
+> 如果支付已经成功，只是响应丢了，再试一次会不会重复扣款？
 
-不用账号，也不用联网，会话就存在这台设备上。桌面应用基于 [zgx](https://zgx.zeron.sh) 构建（原生 Rust 与支持热重载的 Luau 界面，支持插件、模板和主题），并会自动更新。
+选择**在输入框中审核**，把评论复制到草稿中。你可以将它改写为「模拟响应丢失的情况，验证重试后只扣款一次」，然后发给 Claude Code，也可以在同一条对话中切换到 Codex。
 
-## 无界面运行（CLI）
+如果你授予同事本地会话的**驾驶者**权限，对方就可以使用你的 AI 账号发送指令。智能体可以在你的电脑上执行命令、修改文件。只有你能处理审批请求。
 
-适用于服务器等没有显示器的机器，比如在你合上笔记本之后继续跑 agent 的 VPS。仅支持 Linux：
+## 从源码运行 Cielon
 
-```bash
-curl -fsSL https://zeron.sh/install.sh | sh
-cielon status
+先按[开发环境配置指南](CONTRIBUTORS.md#setup)安装当前平台所需的依赖，再编译引擎并启动桌面应用。仓库和 Cargo 包仍沿用 `zeron` 这个名称。
+
+```sh
+git clone https://github.com/hstephan23/zeron.git cielon
+cd cielon
+cargo build -p zeron --bin cielon-engine
+cd apps/zgx
+cargo run --release
 ```
 
-安装脚本会把引擎作为后台服务拉起来，重启之后也会自己回来。
+如需体验模拟智能体，请在启动应用前设置 `ZERON_ZGX_MOCK=1`。更多选项请参阅[桌面应用指南](apps/zgx/README.md#running-it)。
 
-```bash
-cielon status      # 查看本地/同步模式和引擎状态
-cielon update      # 更新到最新版本
-cielon daemon start|stop|restart|status
+### Linux 无界面模式
+
+在仓库根目录运行以下命令即可启动无界面引擎。这里使用独立的数据目录和端口，方便与已安装的版本同时运行。
+
+```sh
+ZERON_DATA_DIR="$HOME/.cielon-dev" ZERON_IPC_PORT=27700 cargo run -p zeron --bin cielon -- headless
 ```
 
-## 多设备同步（可选）
+## 本地使用与多设备同步
 
-登录后，可以在一台设备上起 agent，换另一台设备接着看、接着操作：
+在本地使用时无需 Cielon 账号。你选择的智能体可能需要单独的账号和网络连接。支持的智能体包括 Claude Code、Codex、Cursor、OpenCode、Devin、Grok、Hermes、Pi、Oh My Pi、Antigravity、Muse Code 和 fx。
 
-```bash
-cielon daemon stop
-cielon login        # 或者 cielon logout 切回纯本地模式
-cielon daemon start
-```
+开启同步后，可以在另一台设备上查看会话进展。请只在你信任的设备上登录，因为登录同一账号的设备可以互相读写工作区中的文件。桌面应用的开发版本默认通过 Zeron 的预发布环境登录。
 
-登录同一账号的设备可以读写彼此工作区里的文件，所以只登录你信任的设备。已有的本地会话不会被上传。
+## 参与贡献
 
-## 赞助
+有改善团队协作的想法？欢迎阅读[贡献指南](CONTRIBUTORS.md)和[架构概览](ARCHITECTURE.md)。
 
-感谢 [The Context Company](https://www.thecontextcompany.com/) 对 Cielon 的赞助。你也可以[通过 GitHub 成为赞助者](https://github.com/sponsors/zeronsh)，资助 Cielon 的开发。
-
----
-
-想参与开发，或者好奇它怎么跑起来的？[Ask DeepWiki](https://deepwiki.com/zeronsh/zeron)，阅读 [ARCHITECTURE.md](ARCHITECTURE.md)，或查看 [CONTRIBUTORS.md](CONTRIBUTORS.md) 和 [apps/zgx/README.md](apps/zgx/README.md)。
-
-采用 [MIT License](LICENSE)。
+[MIT 许可证](LICENSE) · [第三方声明](THIRD_PARTY_NOTICES.md)

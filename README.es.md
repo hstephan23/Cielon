@@ -1,56 +1,57 @@
 # Cielon
 
-Controla tus agentes de programación (Claude Code, Codex, Cursor, OpenCode, Devin, Grok, Hermes, Pi, Oh My Pi, Antigravity, Muse Code, fx) de forma local por defecto, con sincronización opcional entre varios dispositivos.
+<img src="dist/icon/cielon-macos-tile.png" alt="" width="96" height="96" align="right">
+
+**Crea en equipo. Con cualquier agente. Desde cualquier lugar.**
+
+Cielon es una aplicación de escritorio gratuita y de código abierto para trabajar con agentes de programación con IA. Inicia una sesión en tu equipo, invita a alguien a revisarla y cambia de agente sin abrir otro hilo.
+
+Cielon es un proyecto independiente derivado de [Zeron](https://github.com/zeronsh/zeron). Gracias a Wing y a quienes han contribuido a Zeron por hacer posible este proyecto.
 
 *[English](README.md) | [简体中文](README.zh-CN.md) | [한국어](README.ko.md) | [日本語](README.ja.md) | Español*
 
-![App de escritorio de Cielon](docs/media/readme/app-screenshot.jpg)
+## Cómo funciona una sesión compartida
 
-## App de escritorio
+Si tu organización permite compartir sesiones, puedes invitar a alguien de tu equipo como **Viewer**. Podrá leer todo el hilo y dejar comentarios sin enviar nada al agente.
 
-Descarga la última versión para tu plataforma desde [GitHub Releases](https://github.com/zeronsh/zeron/releases/latest):
+Imagina que Claude Code está añadiendo reintentos al proceso de pago. Quien revisa la sesión plantea una duda.
 
-- **macOS** (Apple silicon, macOS 13+) — `cielon-<version>-macos-arm64.dmg`
-- **Windows** — `cielon-<version>-windows-x86_64-setup.exe`
-- **Linux** — `cielon-<version>-linux-<arch>.tar.gz` y luego ejecuta el `install.sh` que incluye
+> ¿Y si el pago se procesó y solo se perdió la respuesta? ¿Podríamos cobrarle dos veces al cliente al reintentarlo?
 
-No necesitas cuenta ni conexión a internet; las sesiones se quedan en tu dispositivo. La app de escritorio está construida sobre [zgx](https://zgx.zeron.sh) (Rust nativo con interfaz Luau de recarga en caliente, plugins, plantillas y temas) y se actualiza sola.
+Elige **Review in composer** para copiar el comentario en un borrador. Puedes convertirlo en una petición como *«Simula la pérdida de la respuesta y comprueba que, aunque se reintente el pago, solo se cobre una vez»*. Envíala a Claude Code o cambia a Codex en el mismo hilo.
 
-## Modo headless (CLI)
+Si concedes el rol de **Driver** en una sesión local, esa persona podrá enviar instrucciones con tu cuenta de IA. El agente podrá ejecutar comandos y modificar archivos en tu equipo. Solo tú podrás responder a las solicitudes de aprobación.
 
-Para servidores y otras máquinas sin pantalla, como un VPS que mantiene los agentes en ejecución después de cerrar tu portátil. Solo Linux:
+## Ejecutar Cielon desde el código fuente
 
-```bash
-curl -fsSL https://zeron.sh/install.sh | sh
-cielon status
+Instala los [requisitos de tu plataforma](CONTRIBUTORS.md#setup), compila el motor e inicia la aplicación de escritorio. El repositorio y el paquete de Cargo conservan el nombre `zeron`.
+
+```sh
+git clone https://github.com/hstephan23/zeron.git cielon
+cd cielon
+cargo build -p zeron --bin cielon-engine
+cd apps/zgx
+cargo run --release
 ```
 
-El instalador arranca el motor como un servicio en segundo plano que sobrevive a los reinicios.
+Para probar un agente simulado, configura `ZERON_ZGX_MOCK=1` antes de iniciar la aplicación. Encontrarás más opciones en la [guía de la aplicación de escritorio](apps/zgx/README.md#running-it).
 
-```bash
-cielon status      # modo local/sincronizado y estado del motor
-cielon update      # actualizar a la última versión
-cielon daemon start|stop|restart|status
+### Modo sin interfaz gráfica en Linux
+
+Desde la raíz del repositorio, inicia el motor sin abrir una ventana. Este ejemplo usa un directorio de datos y un puerto distintos para que el motor pueda ejecutarse junto a una copia instalada.
+
+```sh
+ZERON_DATA_DIR="$HOME/.cielon-dev" ZERON_IPC_PORT=27700 cargo run -p zeron --bin cielon -- headless
 ```
 
-## Sincronización entre dispositivos (opcional)
+## Uso local y sincronización opcional
 
-Inicia sesión para lanzar un agente en un dispositivo y seguirlo o controlarlo desde otro:
+Puedes trabajar en local sin una cuenta de Cielon. Tu agente puede requerir su propia cuenta y conexión a internet. Entre los agentes compatibles se encuentran Claude Code, Codex, Cursor, OpenCode, Devin, Grok, Hermes, Pi, Oh My Pi, Antigravity, Muse Code y fx.
 
-```bash
-cielon daemon stop
-cielon login        # o: cielon logout para volver al modo solo local
-cielon daemon start
-```
+Con la sincronización activada, puedes seguir una sesión desde otro dispositivo. Inicia sesión únicamente en dispositivos de confianza. Los dispositivos de una misma cuenta pueden leer y modificar los archivos de los espacios de trabajo de los demás. Las versiones de desarrollo de la aplicación de escritorio usan de forma predeterminada el entorno de pruebas de Zeron para iniciar sesión.
 
-Los dispositivos con sesión iniciada en la misma cuenta pueden leer y escribir los archivos del espacio de trabajo de los demás, así que inicia sesión solo en dispositivos de confianza. Las sesiones locales existentes nunca se suben.
+## Cómo contribuir
 
-## Patrocinadores
+¿Tienes alguna idea para mejorar el trabajo en equipo? Consulta la [guía de contribución](CONTRIBUTORS.md) y la [descripción de la arquitectura](ARCHITECTURE.md).
 
-Gracias a [The Context Company](https://www.thecontextcompany.com/) por patrocinar Cielon. Tú también puedes ayudar a financiar el desarrollo de Cielon [convirtiéndote en patrocinador en GitHub](https://github.com/sponsors/zeronsh).
-
----
-
-¿Quieres contribuir o te interesa saber cómo funciona? [Pregúntale a DeepWiki](https://deepwiki.com/zeronsh/zeron), lee [ARCHITECTURE.md](ARCHITECTURE.md) o consulta [CONTRIBUTORS.md](CONTRIBUTORS.md) y [apps/zgx/README.md](apps/zgx/README.md).
-
-Publicado bajo la [licencia MIT](LICENSE).
+[Licencia MIT](LICENSE) · [Avisos de terceros](THIRD_PARTY_NOTICES.md)
