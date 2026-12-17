@@ -111,6 +111,7 @@ fn sample_share(chat_id: &str, role: ShareRole, frozen: bool) -> ShareSummary {
                 created_at: 2000,
             },
         ],
+        supports_control_grants: false,
     }
 }
 

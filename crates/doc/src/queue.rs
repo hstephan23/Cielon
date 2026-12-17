@@ -244,6 +244,7 @@ impl SessionDoc {
             return Ok(false);
         };
         queue.delete(index, 1)?;
+        let _ = self.doc().get_map("queuedMeta").delete(id);
         self.commit();
         Ok(true)
     }

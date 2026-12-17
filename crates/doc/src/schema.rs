@@ -713,6 +713,74 @@ impl SessionDoc {
         Ok(())
     }
 
+    pub fn was_shared(&self) -> bool {
+        matches!(
+            self.doc.get_map("meta").get("wasShared"),
+            Some(loro::ValueOrContainer::Value(LoroValue::Bool(true)))
+        )
+    }
+
+    pub fn mark_was_shared(&self) -> Result<(), DocError> {
+        if !self.was_shared() {
+            self.doc.get_map("meta").insert("wasShared", true)?;
+            self.commit();
+        }
+        Ok(())
+    }
+
+    pub fn set_queued_meta(
+        &self,
+        row_id: &str,
+        author_user_id: Option<&str>,
+        command_id: Option<&str>,
+    ) -> Result<(), DocError> {
+        let mut obj = serde_json::Map::new();
+        if let Some(uid) = author_user_id.filter(|s| !s.is_empty()) {
+            obj.insert("authorUserId".into(), serde_json::Value::String(uid.to_string()));
+        }
+        if let Some(cid) = command_id.filter(|s| !s.is_empty()) {
+            obj.insert("commandId".into(), serde_json::Value::String(cid.to_string()));
+        }
+        if obj.is_empty() {
+            return Ok(());
+        }
+        let encoded = serde_json::Value::Object(obj).to_string();
+        self.doc.get_map("queuedMeta").insert(row_id, encoded)?;
+        self.commit();
+        Ok(())
+    }
+
+    pub fn queued_meta(&self, row_id: &str) -> Option<(Option<String>, Option<String>)> {
+        let raw = match self.doc.get_map("queuedMeta").get(row_id) {
+            Some(loro::ValueOrContainer::Value(LoroValue::String(s))) => s.to_string(),
+            _ => return None,
+        };
+        let v: serde_json::Value = serde_json::from_str(&raw).ok()?;
+        let author = v
+            .get("authorUserId")
+            .and_then(|s| s.as_str())
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let cmd = v
+            .get("commandId")
+            .and_then(|s| s.as_str())
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        if author.is_none() && cmd.is_none() {
+            None
+        } else {
+            Some((author, cmd))
+        }
+    }
+
+    pub fn clear_queued_meta(&self, row_id: &str) -> Result<(), DocError> {
+        if self.doc.get_map("queuedMeta").get(row_id).is_some() {
+            self.doc.get_map("queuedMeta").delete(row_id)?;
+            self.commit();
+        }
+        Ok(())
+    }
+
     pub fn write_user_message(
         &self,
         message_id: &str,

@@ -949,6 +949,64 @@ impl ChatDocHandle {
         }
     }
 
+    pub fn chat2_control_grants_snapshot(
+        &self,
+    ) -> (u64, Option<bool>, Vec<zeron_proto::ControlGrant>) {
+        lock(&self.chat2)
+            .as_ref()
+            .map(zeron_sync::ChatClient::control_grants_snapshot)
+            .unwrap_or((0, None, Vec::new()))
+    }
+
+    pub fn chat2_control_grants_reconciled_seq(&self) -> u64 {
+        lock(&self.chat2)
+            .as_ref()
+            .map(zeron_sync::ChatClient::control_grants_reconciled_seq)
+            .unwrap_or(0)
+    }
+
+    pub fn chat2_control_grants_reconciled(&self) -> bool {
+        lock(&self.chat2)
+            .as_ref()
+            .is_some_and(zeron_sync::ChatClient::control_grants_reconciled)
+    }
+
+    pub fn chat2_request_control_grants(&self, after_seq: u64) -> Result<(), zeron_sync::SyncError> {
+        let guard = lock(&self.chat2);
+        let Some(client) = guard.as_ref() else {
+            return Err(zeron_sync::SyncError::Closed);
+        };
+        client.request_control_grants(after_seq)
+    }
+
+    pub fn chat2_merge_control_grants(
+        &self,
+        head_seq: u64,
+        supports_control_grants: Option<bool>,
+        grants: Vec<zeron_proto::ControlGrant>,
+    ) {
+        if let Some(client) = lock(&self.chat2).as_ref() {
+            client.merge_control_grants(head_seq, supports_control_grants, grants);
+        }
+    }
+
+    pub fn chat2_merge_reconciled_control_grants(
+        &self,
+        head_seq: u64,
+        supports_control_grants: Option<bool>,
+        grants: Vec<zeron_proto::ControlGrant>,
+    ) {
+        if let Some(client) = lock(&self.chat2).as_ref() {
+            client.merge_reconciled_control_grants(head_seq, supports_control_grants, grants);
+        }
+    }
+
+    pub fn set_control_grant_writable(&self, writable: bool) {
+        if let Some(client) = lock(&self.chat2).as_ref() {
+            client.set_control_grant_writable(writable);
+        }
+    }
+
     pub fn chat2_request_proposals(&self, after_seq: u64) {
         if let Some(client) = lock(&self.chat2).as_ref() {
             let _ = client.request_proposals(after_seq);
@@ -1767,14 +1825,33 @@ impl ChatDocHandle {
         author_user_id: Option<String>,
         author_name: Option<String>,
     ) {
-        if author_user_id.is_none() && author_name.is_none() {
+        self.record_queued_author_with_command(message_id, author_user_id, author_name, None);
+    }
+
+    pub fn record_queued_author_with_command(
+        &self,
+        message_id: &str,
+        author_user_id: Option<String>,
+        author_name: Option<String>,
+        command_id: Option<String>,
+    ) {
+        if author_user_id.is_none() && author_name.is_none() && command_id.is_none() {
             return;
         }
-        let mut queued = lock(&self.queued_authors);
-        if queued.len() >= 512 {
-            queued.clear();
+        if author_user_id.is_some() || command_id.is_some() {
+            let _ = self.doc.set_queued_meta(
+                message_id,
+                author_user_id.as_deref(),
+                command_id.as_deref(),
+            );
         }
-        queued.insert(message_id.to_owned(), (author_user_id, author_name));
+        if author_user_id.is_some() || author_name.is_some() {
+            let mut queued = lock(&self.queued_authors);
+            if queued.len() >= 512 {
+                queued.clear();
+            }
+            queued.insert(message_id.to_owned(), (author_user_id, author_name));
+        }
     }
 
     pub fn take_queued_author(
@@ -2415,14 +2492,32 @@ impl DocHost {
     fn org_read_only_override(&self, chat_id: &str) -> Option<bool> {
         let org_sync = self.org_sync()?;
         if let Some(share) = org_sync.share_for(chat_id) {
-            return Some(share.is_read_only());
+            if !share.is_read_only() {
+                return Some(false);
+            }
+            if !share.frozen
+                && share.supports_control_grants
+                && org_sync.has_active_control_grant_for_current_user(&share.chat_id)
+            {
+                return Some(false);
+            }
+            return Some(true);
         }
         if let Some(ws) = self.workspace()
             && let Ok(Some(chat)) = ws.chat(chat_id)
             && let Some(parent) = chat.parent_chat_id.as_deref()
             && let Some(parent_share) = org_sync.share_for(parent)
         {
-            return Some(parent_share.is_read_only());
+            if !parent_share.is_read_only() {
+                return Some(false);
+            }
+            if !parent_share.frozen
+                && parent_share.supports_control_grants
+                && org_sync.has_active_control_grant_for_current_user(&parent_share.chat_id)
+            {
+                return Some(false);
+            }
+            return Some(true);
         }
         None
     }
@@ -2480,6 +2575,28 @@ impl DocHost {
                 current_room_head_seq,
                 vec![proposal],
             );
+        }
+    }
+
+    pub fn merge_control_grant_if_open(&self, chat_id: &str, grant: zeron_proto::ControlGrant) {
+        if let Some(org) = self.org_sync() {
+            org.record_control_grant_update(chat_id, grant.clone());
+        }
+        if let Some(handle) = lock(&self.inner.handles).get(chat_id).cloned() {
+            handle.chat2_merge_control_grants(grant.watermark(), None, vec![grant]);
+            let writable = self
+                .org_sync()
+                .is_some_and(|o| {
+                    o.share_for(chat_id).is_some_and(|s| {
+                        !s.frozen
+                            && s.supports_control_grants
+                            && o.has_active_control_grant_for_current_user(&s.chat_id)
+                    })
+                });
+            handle.set_control_grant_writable(writable);
+            if let Some(client) = lock(&handle.chat2).as_ref() {
+                self.set_chat2_read_only_cached(chat_id, client.is_read_only());
+            }
         }
     }
 
@@ -3846,6 +3963,40 @@ impl DocHost {
                                                 handle.record_command_author(author);
                                             }
                                         }
+                                        Ok(ChatEvent::ControlGrantEvent { grant }) => {
+                                            if let Some(org) = host.org_sync() {
+                                                org.record_control_grant_update(&chat, grant);
+                                                if let Some(handle) = weak.upgrade() {
+                                                    let writable = org.share_for(&chat).is_some_and(|s| {
+                                                        !s.frozen
+                                                            && s.supports_control_grants
+                                                            && org.has_active_control_grant_for_current_user(&s.chat_id)
+                                                    });
+                                                    handle.set_control_grant_writable(writable);
+                                                    if let Some(client) = lock(&handle.chat2).as_ref() {
+                                                        host.set_chat2_read_only_cached(&chat, client.is_read_only());
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        Ok(ChatEvent::ControlGrantsSync { grants, .. }) => {
+                                            if let Some(org) = host.org_sync() {
+                                                for grant in grants {
+                                                    org.record_control_grant_update(&chat, grant);
+                                                }
+                                                if let Some(handle) = weak.upgrade() {
+                                                    let writable = org.share_for(&chat).is_some_and(|s| {
+                                                        !s.frozen
+                                                            && s.supports_control_grants
+                                                            && org.has_active_control_grant_for_current_user(&s.chat_id)
+                                                    });
+                                                    handle.set_control_grant_writable(writable);
+                                                    if let Some(client) = lock(&handle.chat2).as_ref() {
+                                                        host.set_chat2_read_only_cached(&chat, client.is_read_only());
+                                                    }
+                                                }
+                                            }
+                                        }
                                         Ok(ChatEvent::ServerReset) if is_host => {
                                             let Some(handle) = weak.upgrade() else { return };
                                             tracing::warn!(chat = %chat, "chat2 room reset; posting seed checkpoint");
@@ -5000,7 +5151,7 @@ impl DocHost {
             && let Some(chat2) = lock(&handle.chat2).as_ref()
             && !chat2.is_read_only()
         {
-            let _ = chat2.send_driver_cmd(&id);
+            let _ = chat2.send_driver_cmd_with_kind(&id, Some(Self::command_author_kind(&entry.payload)));
         }
         self.nudge_remote_host(chat_id);
         self.spawn_command_delivery(chat_id, entry, transfers);
@@ -5115,7 +5266,37 @@ impl DocHost {
             return Ok(id);
         }
         handle.doc.push_queued(&item)?;
+        if let Some(grant) = zeron_rpc::caller().peer_grant().cloned() {
+            handle.record_queued_author(&id, Some(grant.user_id), None);
+        }
         handle.publish_queue();
+        if self.remote_host_for(chat_id).is_some()
+            && self.org_sync().and_then(|o| o.share_for(chat_id)).is_some()
+        {
+            if let Some(chat2) = lock(&handle.chat2).as_ref()
+                && !chat2.is_read_only()
+            {
+                let _ = chat2.send_driver_cmd_with_kind(&id, Some(zeron_proto::CommandAuthorKind::Run));
+            }
+            if let Ok(rt) = tokio::runtime::Handle::try_current() {
+                let host = self.clone();
+                let chat = chat_id.to_string();
+                let cmd_id = id.clone();
+                self.spawn_worker_on(&rt, async move {
+                    if let Some(org) = host.org_sync()
+                        && org.has_edge()
+                    {
+                        let _ = org
+                            .record_command_author(
+                                &chat,
+                                &cmd_id,
+                                Some(zeron_proto::CommandAuthorKind::Run),
+                            )
+                            .await;
+                    }
+                });
+            }
+        }
         self.spawn_row_transfers(chat_id, transfers);
         self.unarchive_on_send(chat_id);
         self.nudge_remote_host(chat_id);
@@ -5707,6 +5888,12 @@ impl DocHost {
             handle.publish_queue();
             if let Err(err) = self.dispatch_queued(handle, &item, send).await {
                 tracing::warn!(chat = %handle.chat_id, error = %err, "queued send failed");
+                // Unauthorized or expired remote queued sends (e.g., 15m/one_turn control grant expired or revoked while queued)
+                // fail closed and are dropped rather than deadlocking the owner's ordinary queue items.
+                if item.proposal_apply.is_none() && matches!(err, EngineError::PermissionDenied(_)) {
+                    self.save_snapshot(handle);
+                    continue;
+                }
                 let gated = self.reinsert_failed_queued(handle, &item, &err);
                 if !gated {
                     handle.queue_paused.store(true, Ordering::Release);
@@ -6014,11 +6201,189 @@ impl DocHost {
             self.verify_queued_proposal_apply(chat_id, binding).await?;
         }
         let message_id = item.id.clone();
-        let queued_author = handle.take_queued_author(&message_id);
-        if !self.missing_row_attachments(item).is_empty() {
-            if let Some((uid, name)) = queued_author {
-                handle.record_queued_author(&message_id, uid, name);
+        let persisted_meta = handle.doc.queued_meta(&message_id);
+        let auth_command_id = persisted_meta
+            .as_ref()
+            .and_then(|(_, cid)| cid.clone())
+            .unwrap_or_else(|| message_id.clone());
+        let mut queued_author = handle.take_queued_author(&message_id);
+        if queued_author.as_ref().and_then(|(u, _)| u.as_ref()).is_none()
+            && let Some(uid) = persisted_meta.as_ref().and_then(|(u, _)| u.clone())
+        {
+            let name = queued_author.as_ref().and_then(|(_, n)| n.clone());
+            queued_author = Some((Some(uid), name));
+        }
+        let share = self.org_sync().and_then(|o| o.share_for(chat_id));
+        if let Some(share_ref) = share.as_ref() {
+            let _ = handle.doc.mark_was_shared();
+            if share_ref.frozen {
+                let _ = handle.doc.clear_queued_meta(&message_id);
+                return Err(EngineError::PermissionDenied(
+                    "shared session is frozen".into(),
+                ));
             }
+            let is_remote = item.issued_by != self.inner.config.device_id;
+            let resolved_uid = if let Some(uid) = queued_author.as_ref().and_then(|(u, _)| u.clone()) {
+                Some(uid)
+            } else if is_remote {
+                let Some(author) = self
+                    .lookup_verified_command_author(handle, chat_id, &auth_command_id)
+                    .await
+                else {
+                    let _ = handle.doc.clear_queued_meta(&message_id);
+                    return Err(EngineError::PermissionDenied(
+                        "unverified queued command author".into(),
+                    ));
+                };
+                if !author.role.can_drive() {
+                    let _ = handle.doc.clear_queued_meta(&message_id);
+                    return Err(EngineError::PermissionDenied(
+                        "viewer cannot dispatch queued messages on shared session".into(),
+                    ));
+                }
+                if matches!(
+                    author.command_kind,
+                    Some(zeron_proto::CommandAuthorKind::HumanOnly | zeron_proto::CommandAuthorKind::Other)
+                ) {
+                    let _ = handle.doc.clear_queued_meta(&message_id);
+                    return Err(EngineError::PermissionDenied(
+                        "command_kind_mismatch: command was not reserved for running or steering a turn".into(),
+                    ));
+                }
+                Some(author.author_user_id)
+            } else {
+                None
+            };
+            if let Some(uid) = resolved_uid.as_deref() {
+                if uid != share_ref.owner_user_id {
+                    let is_permanent_driver = share_ref
+                        .members
+                        .iter()
+                        .find(|m| m.user_id == uid)
+                        .map_or(
+                            share_ref.org_role == zeron_proto::OrgShareRole::Driver,
+                            |member| member.role == zeron_proto::ShareRole::Driver,
+                        );
+                    if !is_permanent_driver {
+                        if !share_ref.supports_control_grants {
+                            let _ = handle.doc.clear_queued_meta(&message_id);
+                            return Err(EngineError::PermissionDenied(
+                                "incompatible_host: host does not support temporary control grants"
+                                    .into(),
+                            ));
+                        }
+                        let Some(org) = self.org_sync().filter(|o| o.has_edge()) else {
+                            let _ = handle.doc.clear_queued_meta(&message_id);
+                            return Err(EngineError::PermissionDenied(
+                                "control grant authorization unavailable".into(),
+                            ));
+                        };
+                        let kind = if send == QueueSend::Steer {
+                            zeron_proto::CommandAuthorKind::Steer
+                        } else {
+                            zeron_proto::CommandAuthorKind::Run
+                        };
+                        let auth = match org
+                            .authorize_command_dispatch(
+                                chat_id,
+                                uid,
+                                &auth_command_id,
+                                "dispatch",
+                                Some(kind),
+                            )
+                            .await
+                        {
+                            Ok(auth) => auth,
+                            Err(err @ EngineError::PermissionDenied(_)) => {
+                                let _ = handle.doc.clear_queued_meta(&message_id);
+                                return Err(err);
+                            }
+                            Err(transient) => {
+                                handle.record_queued_author_with_command(
+                                    &message_id,
+                                    queued_author.as_ref().and_then(|(u, _)| u.clone()),
+                                    queued_author.as_ref().and_then(|(_, n)| n.clone()),
+                                    Some(auth_command_id.clone()),
+                                );
+                                return Err(transient);
+                            }
+                        };
+                        if !auth.allowed {
+                            let _ = handle.doc.clear_queued_meta(&message_id);
+                            return Err(EngineError::PermissionDenied(
+                                auth.reason
+                                    .or(auth.message)
+                                    .unwrap_or_else(|| "control grant is no longer active".into()),
+                            ));
+                        }
+                    }
+                }
+                if queued_author.as_ref().and_then(|(_, n)| n.as_ref()).is_none() {
+                    let resolved_name = match self.org_sync() {
+                        Some(org) => org.resolve_member_name(uid).await,
+                        None => None,
+                    };
+                    queued_author = Some((Some(uid.to_string()), resolved_name));
+                }
+            }
+        } else {
+            // No active share is present. Guard against known non-owner queued work or
+            // remote work on a formerly shared thread falling through into the private owner path!
+            let current_uid = self.org_sync().and_then(|o| o.current_user_id());
+            let known_uid = queued_author.as_ref().and_then(|(u, _)| u.clone());
+            let is_remote = item.issued_by != self.inner.config.device_id;
+            let known_foreign_author = known_uid
+                .as_deref()
+                .is_some_and(|u| current_uid.as_deref() != Some(u));
+            let known_shared = handle.doc.was_shared()
+                || self
+                    .org_sync()
+                    .is_some_and(|o| o.was_share_removed_or_known(chat_id));
+            if known_foreign_author || (is_remote && known_shared) {
+                let mut verified_owner_multi_device = false;
+                if !known_foreign_author && is_remote && known_shared {
+                    if let Some(author) = self
+                        .lookup_verified_command_author(handle, chat_id, &auth_command_id)
+                        .await
+                        && current_uid.as_deref() == Some(author.author_user_id.as_str())
+                        && author.role == zeron_proto::ShareRole::Owner
+                    {
+                        verified_owner_multi_device = true;
+                    }
+                }
+                if !verified_owner_multi_device {
+                    let transient_outage = self.org_sync().is_some_and(|org| {
+                        matches!(
+                            org.shares_feed_state(),
+                            zeron_proto::SubscriptionState::Loading
+                                | zeron_proto::SubscriptionState::Disconnected
+                        ) && !org.is_share_explicitly_removed(chat_id)
+                    });
+                    if transient_outage {
+                        handle.record_queued_author_with_command(
+                            &message_id,
+                            queued_author.as_ref().and_then(|(u, _)| u.clone()),
+                            queued_author.as_ref().and_then(|(_, n)| n.clone()),
+                            Some(auth_command_id.clone()),
+                        );
+                        return Err(EngineError::Other(
+                            "shared access verification temporarily unavailable".into(),
+                        ));
+                    }
+                    let _ = handle.doc.clear_queued_meta(&message_id);
+                    return Err(EngineError::PermissionDenied(
+                        "shared access has ended".into(),
+                    ));
+                }
+            }
+        }
+        if !self.missing_row_attachments(item).is_empty() {
+            handle.record_queued_author_with_command(
+                &message_id,
+                queued_author.as_ref().and_then(|(u, _)| u.clone()),
+                queued_author.as_ref().and_then(|(_, n)| n.clone()),
+                Some(auth_command_id),
+            );
             return Err(EngineError::Other(
                 "this message's images are still uploading".into(),
             ));
@@ -6032,7 +6397,6 @@ impl DocHost {
         };
         let mut resolved_prompt = raw_prompt;
         self.resolve_attachment_refs(&mut resolved_prompt, &mut attachments);
-        let share = self.org_sync().and_then(|o| o.share_for(chat_id));
         let human_ctx = Self::collect_pending_human_context(handle);
         if let Some((uid, name)) = &queued_author {
             if let Err(err) = handle.write_user_message_with_author(
@@ -6073,11 +6437,17 @@ impl DocHost {
                 )
                 .await?
             {
-                SteerOutcome::Accepted => return Ok(()),
+                SteerOutcome::Accepted => {
+                    let _ = handle.doc.clear_queued_meta(&message_id);
+                    return Ok(());
+                }
                 SteerOutcome::DeferredByUpdate => {
-                    if let Some((uid, name)) = queued_author {
-                        handle.record_queued_author(&message_id, uid, name);
-                    }
+                    handle.record_queued_author_with_command(
+                        &message_id,
+                        queued_author.as_ref().and_then(|(u, _)| u.clone()),
+                        queued_author.as_ref().and_then(|(_, n)| n.clone()),
+                        Some(auth_command_id),
+                    );
                     return Err(EngineError::Other(
                         "agent update pending; the message remains queued".into(),
                     ));
@@ -6115,8 +6485,9 @@ impl DocHost {
         request.resume = None;
         request.attachments = attachments;
         let harness = self.harness_for_request(chat_id, &request);
-        self.dispatch_with_source_context(&sessions, chat_id, harness, request, Some(message_id))
+        self.dispatch_with_source_context(&sessions, chat_id, harness, request, Some(message_id.clone()))
             .await?;
+        let _ = handle.doc.clear_queued_meta(&message_id);
         if let Some(cfg) = &item.config
             && let Some(ws) = self.workspace()
         {
@@ -6170,7 +6541,13 @@ impl DocHost {
             if let Some(org) = host.org_sync()
                 && org.share_for(&chat).is_some()
                 && org.has_edge()
-                && let Err(err) = org.record_command_author(&chat, &entry.id).await
+                && let Err(err) = org
+                    .record_command_author(
+                        &chat,
+                        &entry.id,
+                        Some(Self::command_author_kind(&entry.payload)),
+                    )
+                    .await
             {
                 tracing::debug!(chat = %chat, command = %entry.id, error = %err, "command author REST registration failed");
             }
@@ -7526,13 +7903,28 @@ impl DocHost {
         None
     }
 
-    async fn verify_shared_command(
+    fn command_author_kind(payload: &SessionCommandPayload) -> zeron_proto::CommandAuthorKind {
+        match payload {
+            SessionCommandPayload::Run { .. } => zeron_proto::CommandAuthorKind::Run,
+            SessionCommandPayload::Steer { .. } => zeron_proto::CommandAuthorKind::Steer,
+            SessionCommandPayload::PostMessage { .. } => zeron_proto::CommandAuthorKind::HumanOnly,
+            SessionCommandPayload::Interrupt {} | SessionCommandPayload::RespondInput { .. } => {
+                zeron_proto::CommandAuthorKind::Other
+            }
+        }
+    }
+
+    async fn verify_shared_command_identity(
         &self,
         handle: &ChatDocHandle,
         chat_id: &str,
         entry: &SessionCommandEntry,
         share: &zeron_proto::ShareSummary,
-    ) -> Result<(Option<String>, Option<String>), (SessionCommandStatus, Option<String>)> {
+    ) -> Result<
+        (Option<String>, Option<String>, bool, bool),
+        (SessionCommandStatus, Option<String>),
+    > {
+        let _ = handle.doc.mark_was_shared();
         if share.frozen {
             return Err((
                 SessionCommandStatus::Rejected,
@@ -7540,6 +7932,7 @@ impl DocHost {
             ));
         }
         let rpc_grant = zeron_rpc::caller().peer_grant().cloned();
+        let payload_kind = Self::command_author_kind(&entry.payload);
         let verified_uid = if entry.issued_by == self.inner.config.device_id && rpc_grant.is_none()
         {
             self.org_sync()
@@ -7569,27 +7962,101 @@ impl DocHost {
                     Some("command author does not match caller grant".into()),
                 ));
             }
+            if matches!(
+                payload_kind,
+                zeron_proto::CommandAuthorKind::Run | zeron_proto::CommandAuthorKind::Steer
+            ) && matches!(
+                author.command_kind,
+                Some(
+                    zeron_proto::CommandAuthorKind::HumanOnly
+                        | zeron_proto::CommandAuthorKind::Other
+                )
+            ) {
+                return Err((
+                    SessionCommandStatus::Rejected,
+                    Some(
+                        "command_kind_mismatch: command was not reserved for running or steering a turn"
+                            .into(),
+                    ),
+                ));
+            }
             Some(author.author_user_id)
         };
-        // A previously verified command can outlive a demotion. Check the
-        // current grant as well, including explicit Viewer overrides.
-        if let Some(uid) = verified_uid.as_deref()
-            && uid != share.owner_user_id
-            && !share.members.iter().find(|m| m.user_id == uid).map_or(
-                share.org_role == zeron_proto::OrgShareRole::Driver,
-                |member| member.role == zeron_proto::ShareRole::Driver,
-            )
-        {
-            return Err((
-                SessionCommandStatus::Rejected,
-                Some("Driver access is no longer active".into()),
-            ));
-        }
+        let is_owner = verified_uid.as_deref() == Some(share.owner_user_id.as_str());
+        let is_permanent_driver = is_owner
+            || verified_uid.as_deref().is_some_and(|uid| {
+                share.members.iter().find(|m| m.user_id == uid).map_or(
+                    share.org_role == zeron_proto::OrgShareRole::Driver,
+                    |member| member.role == zeron_proto::ShareRole::Driver,
+                )
+            });
         let verified_name = match (&verified_uid, self.org_sync()) {
             (Some(uid), Some(org)) => org.resolve_member_name(uid).await,
             _ => None,
         };
-        Ok((verified_uid, verified_name))
+        Ok((verified_uid, verified_name, is_owner, is_permanent_driver))
+    }
+
+    async fn authorize_shared_command_grant(
+        &self,
+        chat_id: &str,
+        share: &zeron_proto::ShareSummary,
+        verified_uid: Option<&str>,
+        is_owner: bool,
+        is_permanent_driver: bool,
+        command_id: &str,
+        phase: &str,
+        command_kind: zeron_proto::CommandAuthorKind,
+    ) -> Result<(), (SessionCommandStatus, Option<String>)> {
+        if is_owner || is_permanent_driver {
+            return Ok(());
+        }
+        let Some(uid) = verified_uid else {
+            return Err((
+                SessionCommandStatus::Rejected,
+                Some("unverified command author".into()),
+            ));
+        };
+        if !share.supports_control_grants {
+            return Err((
+                SessionCommandStatus::Rejected,
+                Some("incompatible_host: host does not support temporary control grants".into()),
+            ));
+        }
+        let Some(org) = self.org_sync().filter(|o| o.has_edge()) else {
+            return Err((
+                SessionCommandStatus::Rejected,
+                Some("Driver access is no longer active".into()),
+            ));
+        };
+        match org
+            .authorize_command_dispatch(chat_id, uid, command_id, phase, Some(command_kind))
+            .await
+        {
+            Ok(auth) if auth.allowed => {
+                if command_kind == zeron_proto::CommandAuthorKind::Other
+                    && auth.grant_scope == Some(zeron_proto::ControlGrantScope::OneTurn)
+                {
+                    return Err((
+                        SessionCommandStatus::Rejected,
+                        Some("Single-turn control grant only permits running or steering a turn".into()),
+                    ));
+                }
+                Ok(())
+            }
+            Ok(auth) => Err((
+                SessionCommandStatus::Rejected,
+                Some(
+                    auth.reason
+                        .or(auth.message)
+                        .unwrap_or_else(|| "Driver access is no longer active".into()),
+                ),
+            )),
+            Err(err) => Err((
+                SessionCommandStatus::Rejected,
+                Some(format!("control grant authorization failed: {err}")),
+            )),
+        }
     }
 
     async fn execute(
@@ -7600,17 +8067,56 @@ impl DocHost {
     ) -> Result<(SessionCommandStatus, Option<String>), EngineError> {
         let chat_id = &handle.chat_id;
         let share = self.org_sync().and_then(|o| o.share_for(chat_id));
-        let (verified_uid, verified_name) = if let Some(share_ref) = share.as_ref() {
-            match self
-                .verify_shared_command(handle, chat_id, entry, share_ref)
-                .await
-            {
-                Ok(v) => v,
-                Err(rejected) => return Ok(rejected),
-            }
-        } else {
-            (None, None)
-        };
+        let (verified_uid, verified_name, is_owner, is_permanent_driver) =
+            if let Some(share_ref) = share.as_ref() {
+                match self
+                    .verify_shared_command_identity(handle, chat_id, entry, share_ref)
+                    .await
+                {
+                    Ok(v) => v,
+                    Err(rejected) => return Ok(rejected),
+                }
+            } else {
+                // Guard against pending remote participant work falling into the private
+                // owner path after unshare, cleared ACL, or org switch. Preserve genuine
+                // private owner and same-owner multi-device commands.
+                let rpc_grant = zeron_rpc::caller().peer_grant().cloned();
+                let is_local_owner =
+                    entry.issued_by == self.inner.config.device_id && rpc_grant.is_none();
+                if !is_local_owner {
+                    let current_uid = self.org_sync().and_then(|o| o.current_user_id());
+                    let has_foreign_author = entry
+                        .author_user_id
+                        .as_deref()
+                        .is_some_and(|u| current_uid.as_deref() != Some(u))
+                        || rpc_grant
+                            .as_ref()
+                            .is_some_and(|g| current_uid.as_deref() != Some(g.user_id.as_str()));
+                    let known_shared = handle.doc.was_shared()
+                        || self
+                            .org_sync()
+                            .is_some_and(|o| o.was_share_removed_or_known(chat_id));
+                    if known_shared || has_foreign_author {
+                        let verified_owner_multi_device = if !has_foreign_author {
+                            self.lookup_verified_command_author(handle, chat_id, &entry.id)
+                                .await
+                                .is_some_and(|author| {
+                                    current_uid.as_deref() == Some(author.author_user_id.as_str())
+                                        && author.role == zeron_proto::ShareRole::Owner
+                                })
+                        } else {
+                            false
+                        };
+                        if !verified_owner_multi_device {
+                            return Ok((
+                                SessionCommandStatus::Rejected,
+                                Some("Shared access has ended".into()),
+                            ));
+                        }
+                    }
+                }
+                (None, None, true, true)
+            };
         let local_driver = share.as_ref().is_some_and(|s| {
             verified_uid.as_deref() != Some(s.owner_user_id.as_str())
                 && (s.host_kind == zeron_proto::SessionHostKind::Local
@@ -7623,6 +8129,22 @@ impl DocHost {
         if !matches!(entry.payload, SessionCommandPayload::PostMessage { .. })
             && let Some(message_id) = self.cancelled_by_stop(handle, entry)
         {
+            if let Some(share_ref) = share.as_ref()
+                && let Err(rejected) = self
+                    .authorize_shared_command_grant(
+                        chat_id,
+                        share_ref,
+                        verified_uid.as_deref(),
+                        is_owner,
+                        is_permanent_driver,
+                        &entry.id,
+                        "check",
+                        Self::command_author_kind(&entry.payload),
+                    )
+                    .await
+            {
+                return Ok(rejected);
+            }
             let (prompt, attachments) = match &entry.payload {
                 SessionCommandPayload::Run { request, .. } => {
                     (request.prompt.clone(), request.attachments.clone())
@@ -7631,7 +8153,7 @@ impl DocHost {
                 _ => (String::new(), Vec::new()),
             };
             let row = QueuedMessage {
-                id: message_id,
+                id: message_id.clone(),
                 text: prompt,
                 attachments,
                 hold_for_turn_end: false,
@@ -7642,6 +8164,12 @@ impl DocHost {
                 config: None,
                 proposal_apply: None,
             };
+            handle.record_queued_author_with_command(
+                &message_id,
+                verified_uid.clone(),
+                verified_name.clone(),
+                Some(entry.id.clone()),
+            );
             let queued = handle.doc.read_queue().is_ok_and(|q| q.iter().any(|r| r.id == row.id));
             if !queued && let Err(err) = handle.doc.insert_queued(0, &row) {
                 tracing::warn!(chat = %chat_id, error = %err, "message cancelled by a Stop not kept in the queue");
@@ -7754,15 +8282,33 @@ impl DocHost {
                     || sessions.transport_restart_blocked_by_busy(chat_id, harness, &request)
                     || sessions.defers_to_turn_end(chat_id, Some((harness, &request)))
                 {
-                    handle.record_queued_author(
+                    if let Some(share_ref) = share.as_ref()
+                        && let Err(rejected) = self
+                            .authorize_shared_command_grant(
+                                chat_id,
+                                share_ref,
+                                verified_uid.as_deref(),
+                                is_owner,
+                                is_permanent_driver,
+                                &entry.id,
+                                "reserve",
+                                zeron_proto::CommandAuthorKind::Run,
+                            )
+                            .await
+                    {
+                        return Ok(rejected);
+                    }
+                    handle.record_queued_author_with_command(
                         message_id,
                         verified_uid.clone(),
                         verified_name.clone(),
+                        Some(entry.id.clone()),
                     );
                     self.hold_until_turn_end(
                         handle,
                         message_id,
                         &request.prompt,
+                        &entry.issued_by,
                         entry.issued_at,
                         false,
                         Some(&request),
@@ -7771,6 +8317,22 @@ impl DocHost {
                         SessionCommandStatus::Applied,
                         Some("held until the turn ends".into()),
                     ));
+                }
+                if let Some(share_ref) = share.as_ref()
+                    && let Err(rejected) = self
+                        .authorize_shared_command_grant(
+                            chat_id,
+                            share_ref,
+                            verified_uid.as_deref(),
+                            is_owner,
+                            is_permanent_driver,
+                            &entry.id,
+                            "dispatch",
+                            zeron_proto::CommandAuthorKind::Run,
+                        )
+                        .await
+                {
+                    return Ok(rejected);
                 }
                 sessions.note_provider_switch(chat_id, harness, handle, Some(message_id));
                 let human_ctx = Self::collect_pending_human_context(handle);
@@ -7807,11 +8369,15 @@ impl DocHost {
                     sessions,
                     handle,
                     &entry.id,
+                    &entry.issued_by,
                     prompt,
                     message_id.clone(),
                     entry.issued_at,
+                    share.as_ref(),
                     verified_uid,
                     verified_name,
+                    is_owner,
+                    is_permanent_driver,
                     is_shared_multi,
                 )
                 .await
@@ -7821,6 +8387,22 @@ impl DocHost {
                 message_id,
                 mentions,
             } => {
+                if let Some(share_ref) = share.as_ref()
+                    && let Err(rejected) = self
+                        .authorize_shared_command_grant(
+                            chat_id,
+                            share_ref,
+                            verified_uid.as_deref(),
+                            is_owner,
+                            is_permanent_driver,
+                            &entry.id,
+                            "check",
+                            zeron_proto::CommandAuthorKind::HumanOnly,
+                        )
+                        .await
+                {
+                    return Ok(rejected);
+                }
                 let resolved = self.resolve_prompt_attachments(text);
                 handle.write_human_message_with_author(
                     message_id,
@@ -7853,6 +8435,22 @@ impl DocHost {
                 Ok((SessionCommandStatus::Applied, None))
             }
             SessionCommandPayload::Interrupt {} => {
+                if let Some(share_ref) = share.as_ref()
+                    && let Err(rejected) = self
+                        .authorize_shared_command_grant(
+                            chat_id,
+                            share_ref,
+                            verified_uid.as_deref(),
+                            is_owner,
+                            is_permanent_driver,
+                            &entry.id,
+                            "check",
+                            zeron_proto::CommandAuthorKind::Other,
+                        )
+                        .await
+                {
+                    return Ok(rejected);
+                }
                 self.await_earlier_prompts(sessions, handle, &entry.id)
                     .await;
                 *lock(&handle.stopped_by) = Some(entry.id.clone());
@@ -7889,6 +8487,22 @@ impl DocHost {
                         SessionCommandStatus::Rejected,
                         Some("Only the session owner can answer approval prompts".into()),
                     ));
+                }
+                if let Some(share_ref) = share.as_ref()
+                    && let Err(rejected) = self
+                        .authorize_shared_command_grant(
+                            chat_id,
+                            share_ref,
+                            verified_uid.as_deref(),
+                            is_owner,
+                            is_permanent_driver,
+                            &entry.id,
+                            "check",
+                            zeron_proto::CommandAuthorKind::Other,
+                        )
+                        .await
+                {
+                    return Ok(rejected);
                 }
                 if sessions.respond_input(chat_id, request_id, answers.clone())? {
                     return Ok((SessionCommandStatus::Applied, None));
@@ -7982,6 +8596,7 @@ impl DocHost {
         handle: &Arc<ChatDocHandle>,
         message_id: &str,
         prompt: &str,
+        issued_by: &str,
         issued_at: i64,
         steer: bool,
         request: Option<&zeron_proto::RunRequest>,
@@ -7991,7 +8606,11 @@ impl DocHost {
             text: prompt.to_string(),
             attachments: request.map(|r| r.attachments.clone()).unwrap_or_default(),
             hold_for_turn_end: false,
-            issued_by: self.inner.config.device_id.clone(),
+            issued_by: if issued_by.is_empty() {
+                self.inner.config.device_id.clone()
+            } else {
+                issued_by.to_string()
+            },
             issued_at: issued_at.min(now_ms()),
             edited_at: None,
             delivery_gate: None,
@@ -8016,16 +8635,21 @@ impl DocHost {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn deliver_prompt(
         &self,
         sessions: &SessionsEngine,
         handle: &Arc<ChatDocHandle>,
         command_id: &str,
+        issued_by: &str,
         prompt: &str,
         message_id: Option<String>,
         issued_at: i64,
+        share: Option<&zeron_proto::ShareSummary>,
         verified_uid: Option<String>,
         verified_name: Option<String>,
+        is_owner: bool,
+        is_permanent_driver: bool,
         is_shared_multi: bool,
     ) -> Result<(SessionCommandStatus, Option<String>), EngineError> {
         let chat_id = &handle.chat_id;
@@ -8035,16 +8659,80 @@ impl DocHost {
             .or_else(|| verified_uid.as_ref().map(|_| command_id.to_owned()));
         let unsteerable_turn =
             sessions.turn_in_flight(chat_id) && !sessions.live_run_steerable(chat_id);
+        let defer_for_update = sessions.live_run_update_pending(chat_id);
         if !raw_prompt.trim().is_empty()
-            && (unsteerable_turn || sessions.defers_to_turn_end(chat_id, None))
+            && (unsteerable_turn
+                || defer_for_update
+                || sessions.defers_to_turn_end(chat_id, None))
         {
+            if let Some(share_ref) = share
+                && let Err(rejected) = self
+                    .authorize_shared_command_grant(
+                        chat_id,
+                        share_ref,
+                        verified_uid.as_deref(),
+                        is_owner,
+                        is_permanent_driver,
+                        command_id,
+                        "reserve",
+                        zeron_proto::CommandAuthorKind::Steer,
+                    )
+                    .await
+            {
+                return Ok(rejected);
+            }
             let id = effective_message_id.unwrap_or_else(new_id);
-            handle.record_queued_author(&id, verified_uid, verified_name);
-            self.hold_until_turn_end(handle, &id, &raw_prompt, issued_at, true, None)?;
+            handle.record_queued_author_with_command(
+                &id,
+                verified_uid,
+                verified_name,
+                Some(command_id.to_owned()),
+            );
+            self.hold_until_turn_end(
+                handle,
+                &id,
+                &raw_prompt,
+                issued_by,
+                issued_at,
+                true,
+                None,
+            )?;
+            if defer_for_update {
+                self.drain_queue(handle).await;
+                return Ok((
+                    SessionCommandStatus::Applied,
+                    Some("held until the agent update finishes".into()),
+                ));
+            }
             return Ok((
                 SessionCommandStatus::Applied,
                 Some("held until the turn ends".into()),
             ));
+        }
+        let has_live_or_fallback = sessions.turn_in_flight(chat_id)
+            || sessions.last_request(chat_id).is_some()
+            || self.request_from_chat_row(chat_id, &raw_prompt).is_some();
+        if !has_live_or_fallback {
+            return Ok((
+                SessionCommandStatus::Rejected,
+                Some("no live run and no prior run config".into()),
+            ));
+        }
+        if let Some(share_ref) = share
+            && let Err(rejected) = self
+                .authorize_shared_command_grant(
+                    chat_id,
+                    share_ref,
+                    verified_uid.as_deref(),
+                    is_owner,
+                    is_permanent_driver,
+                    command_id,
+                    "dispatch",
+                    zeron_proto::CommandAuthorKind::Steer,
+                )
+                .await
+        {
+            return Ok(rejected);
         }
         let human_ctx = Self::collect_pending_human_context(handle);
         if !sessions.live_run_update_pending(chat_id)
@@ -8116,8 +8804,21 @@ impl DocHost {
             }
             SteerOutcome::DeferredByUpdate => {
                 let id = effective_message_id.unwrap_or_else(new_id);
-                handle.record_queued_author(&id, verified_uid, verified_name);
-                self.hold_until_turn_end(handle, &id, &raw_prompt, issued_at, true, None)?;
+                handle.record_queued_author_with_command(
+                    &id,
+                    verified_uid,
+                    verified_name,
+                    Some(command_id.to_owned()),
+                );
+                self.hold_until_turn_end(
+                    handle,
+                    &id,
+                    &raw_prompt,
+                    issued_by,
+                    issued_at,
+                    true,
+                    None,
+                )?;
                 self.drain_queue(handle).await;
                 Ok((
                     SessionCommandStatus::Applied,
@@ -10536,6 +11237,7 @@ mod m3_co_driving_tests {
             updated_at: 100,
             role: ShareRole::Owner,
             members,
+            supports_control_grants: true,
         }
     }
 
@@ -10976,6 +11678,7 @@ mod m3_co_driving_tests {
             updated_at: 100,
             role,
             members: Vec::new(),
+            supports_control_grants: true,
         };
 
         // 1. Seed Viewer -> open -> connects as Ready + read-only
@@ -11370,6 +12073,7 @@ mod m3_co_driving_tests {
             updated_at: 1,
             role: zeron_proto::ShareRole::Owner,
             members: vec![],
+            supports_control_grants: true,
         }]);
         let handle = core.doc_host.open(chat_id).unwrap();
 
@@ -11628,6 +12332,7 @@ mod m3_co_driving_tests {
             updated_at: 1,
             role: zeron_proto::ShareRole::Owner,
             members: vec![],
+            supports_control_grants: true,
         }]);
         let handle = core.doc_host.open(chat_id).unwrap();
         let binding = zeron_proto::QueuedProposalApply {
@@ -11738,6 +12443,1200 @@ mod m3_co_driving_tests {
         assert_eq!(remaining.len(), 1);
         assert_eq!(remaining[0].id, q_editing);
         assert!(matches!(remaining[0].delivery_gate, Some(QueueDeliveryGate::Editing { .. })));
+
+        core.shutdown().await;
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn control_grants_enforce_one_turn_15m_queued_expiry_revocation_and_unsupported_host() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        #[derive(Clone)]
+        struct MockGrantState {
+            scope: String,
+            status: String,
+            used_turns: u64,
+            consumed_cmd: Option<String>,
+            dispatched: std::collections::HashSet<String>,
+            expired_clock: bool,
+        }
+        let state = Arc::new(std::sync::Mutex::new(MockGrantState {
+            scope: "one_turn".into(),
+            status: "approved".into(),
+            used_turns: 0,
+            consumed_cmd: None,
+            dispatched: std::collections::HashSet::new(),
+            expired_clock: false,
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv_state = state.clone();
+        let server = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let st = srv_state.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 8192];
+                    let n = stream.read(&mut buf).await.unwrap_or(0);
+                    let raw = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let first_line = raw.lines().next().unwrap_or("");
+                    let path = first_line.split_whitespace().nth(1).unwrap_or("");
+                    let body_str = raw.split("\r\n\r\n").nth(1).unwrap_or("");
+                    let (code, json_body) = if path.contains("/command-authors/") {
+                        let cmd_id = path.rsplit('/').next().unwrap_or("");
+                        (
+                            200,
+                            serde_json::json!({
+                                "commandId": cmd_id,
+                                "authorUserId": "u-viewer",
+                                "role": "driver",
+                                "createdAt": 100
+                            }),
+                        )
+                    } else if path.ends_with("/control-grants/authorize-command") {
+                        let req: serde_json::Value =
+                            serde_json::from_str(body_str).unwrap_or_default();
+                        let cmd_id = req["commandId"].as_str().unwrap_or("").to_string();
+                        let mut g = st.lock().unwrap();
+                        if g.dispatched.contains(&cmd_id) {
+                            (
+                                409,
+                                serde_json::json!({
+                                    "allowed": false,
+                                    "statusCode": 409,
+                                    "reason": "command_already_dispatched",
+                                    "message": "replay blocked"
+                                }),
+                            )
+                        } else if g.status == "revoked" {
+                            (
+                                403,
+                                serde_json::json!({
+                                    "allowed": false,
+                                    "statusCode": 403,
+                                    "reason": "grant_revoked",
+                                    "message": "grant revoked"
+                                }),
+                            )
+                        } else if g.expired_clock || g.status == "expired" {
+                            g.status = "expired".into();
+                            (
+                                403,
+                                serde_json::json!({
+                                    "allowed": false,
+                                    "statusCode": 403,
+                                    "reason": "grant_expired",
+                                    "message": "grant expired"
+                                }),
+                            )
+                        } else if g.scope == "one_turn" && g.used_turns >= 1 {
+                            (
+                                409,
+                                serde_json::json!({
+                                    "allowed": false,
+                                    "statusCode": 409,
+                                    "reason": "turn_already_used",
+                                    "message": "single turn already consumed"
+                                }),
+                            )
+                        } else {
+                            g.dispatched.insert(cmd_id.clone());
+                            let consumed = g.scope == "one_turn";
+                            if consumed {
+                                g.used_turns = 1;
+                                g.consumed_cmd = Some(cmd_id);
+                                g.status = "expired".into();
+                            }
+                            (
+                                200,
+                                serde_json::json!({
+                                    "allowed": true,
+                                    "statusCode": 200,
+                                    "role": "driver",
+                                    "grantId": "cg-1",
+                                    "grantScope": g.scope,
+                                    "consumed": consumed,
+                                    "idempotent": false,
+                                    "ownerOnlyApprovals": true,
+                                    "allowFileWrite": false,
+                                    "allowTerminal": false
+                                }),
+                            )
+                        }
+                    } else {
+                        (200, serde_json::json!({ "ok": true }))
+                    };
+                    let body = json_body.to_string();
+                    let resp = format!(
+                        "HTTP/1.1 {code} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let root = tempfile::tempdir().unwrap();
+        let prompts = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let notify = Arc::new(tokio::sync::Notify::new());
+        let registry = Arc::new(HarnessRegistry::new());
+        registry.register(Arc::new(PromptCaptureHarness {
+            prompts: prompts.clone(),
+            notify: notify.clone(),
+        }));
+        let edge = crate::EdgeConfig::with_static_token(format!("http://{addr}"), "tok-owner")
+            .with_device("host-dev")
+            .with_org(Some("org-1".into()));
+        let core = crate::EngineCore::assemble_with_identity(
+            root.path(),
+            registry,
+            HarnessId::Mock,
+            Some(edge),
+            "org-1",
+            "u-owner",
+        )
+        .unwrap();
+        let chat_id = "chat-ctrl-grant";
+        let cwd = root.path().to_string_lossy().into_owned();
+        core.workspace
+            .create_chat(chat_id, None, Some(&core.device_id), None, Some(cwd.clone()))
+            .unwrap();
+        let make_share = |supports_control_grants: bool| ShareSummary {
+            chat_id: chat_id.into(),
+            root_chat_id: chat_id.into(),
+            org_id: "org-1".into(),
+            owner_user_id: "u-owner".into(),
+            host_device_id: core.device_id.clone(),
+            host_kind: SessionHostKind::Local,
+            space_id: None,
+            repo_id: None,
+            github_repo: None,
+            branch: None,
+            title: "Control Grant Host Test".into(),
+            org_role: OrgShareRole::None,
+            local_terminal_opt_in: false,
+            local_write_opt_in: false,
+            owner_only_approvals: true,
+            frozen: false,
+            acl_version: 1,
+            updated_at: 100,
+            role: ShareRole::Owner,
+            members: vec![ShareMember {
+                user_id: "u-viewer".into(),
+                role: ShareRole::Viewer,
+                invited_by: "u-owner".into(),
+                created_at: 1,
+            }],
+            supports_control_grants,
+        };
+        let handle = core.doc_host.open(chat_id).unwrap();
+
+        // 1. Unsupported host (supports_control_grants = false) MUST fail closed without dispatching!
+        core.org_sync.seed_shares_for_test(vec![make_share(false)]);
+        let cmd_unsupported = SessionCommandEntry {
+            id: "cmd-unsup".into(),
+            payload: SessionCommandPayload::Run {
+                request: dummy_run_req(&cwd, "Should fail on legacy host"),
+                message_id: "m-unsup".into(),
+            },
+            issued_by: "viewer-device-a".into(),
+            issued_at: now_ms(),
+            based_on: None,
+            expires_at: None,
+            status: SessionCommandStatus::Pending,
+            resolution: None,
+            author_user_id: None,
+            verified_by_edge: None,
+        };
+        let (st, reason) = core
+            .doc_host
+            .execute(&core.sessions, &handle, &cmd_unsupported)
+            .await
+            .unwrap();
+        assert_eq!(st, SessionCommandStatus::Rejected);
+        assert!(reason.unwrap_or_default().contains("incompatible_host"));
+        assert!(prompts.lock().unwrap().is_empty());
+
+        // 2. Supported host with one_turn grant: first turn succeeds, second turn AND replay fail closed!
+        core.org_sync.seed_shares_for_test(vec![make_share(true)]);
+        let cmd_turn_1 = SessionCommandEntry {
+            id: "cmd-one-1".into(),
+            payload: SessionCommandPayload::Run {
+                request: dummy_run_req(&cwd, "Single approved turn"),
+                message_id: "m-one-1".into(),
+            },
+            issued_by: "viewer-device-a".into(),
+            issued_at: now_ms(),
+            based_on: None,
+            expires_at: None,
+            status: SessionCommandStatus::Pending,
+            resolution: None,
+            author_user_id: None,
+            verified_by_edge: None,
+        };
+        let (st1, _) = core
+            .doc_host
+            .execute(&core.sessions, &handle, &cmd_turn_1)
+            .await
+            .unwrap();
+        assert_eq!(st1, SessionCommandStatus::Applied);
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                if !prompts.lock().unwrap().is_empty() {
+                    break;
+                }
+                notify.notified().await;
+            }
+        })
+        .await
+        .expect("approved one_turn command must run");
+        assert!(prompts.lock().unwrap()[0].contains("Single approved turn"));
+        prompts.lock().unwrap().clear();
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while core.sessions.turn_in_flight(chat_id) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+
+        // Replay of cmd-one-1 MUST be rejected!
+        let (st_replay, reason_replay) = core
+            .doc_host
+            .execute(&core.sessions, &handle, &cmd_turn_1)
+            .await
+            .unwrap();
+        assert_eq!(st_replay, SessionCommandStatus::Rejected);
+        assert!(reason_replay.unwrap_or_default().contains("command_already_dispatched"));
+
+        // Second distinct command cmd-one-2 from competing device MUST be rejected!
+        let cmd_turn_2 = SessionCommandEntry {
+            id: "cmd-one-2".into(),
+            payload: SessionCommandPayload::Run {
+                request: dummy_run_req(&cwd, "Second turn should fail"),
+                message_id: "m-one-2".into(),
+            },
+            issued_by: "viewer-device-b".into(),
+            issued_at: now_ms(),
+            based_on: None,
+            expires_at: None,
+            status: SessionCommandStatus::Pending,
+            resolution: None,
+            author_user_id: None,
+            verified_by_edge: None,
+        };
+        let (st2, reason2) = core
+            .doc_host
+            .execute(&core.sessions, &handle, &cmd_turn_2)
+            .await
+            .unwrap();
+        assert_eq!(st2, SessionCommandStatus::Rejected);
+        let r2 = reason2.unwrap_or_default();
+        assert!(r2.contains("grant_expired") || r2.contains("turn_already_used"));
+        assert!(prompts.lock().unwrap().is_empty());
+
+        // 3. Queued message from Viewer whose 15m grant expires before drain_queue:
+        //    MUST NOT run, MUST be dropped cleanly, AND owner's ordinary queued message behind it MUST still run!
+        {
+            let mut g = state.lock().unwrap();
+            g.scope = "fifteen_minutes".into();
+            g.status = "approved".into();
+            g.expired_clock = true;
+        }
+        let remote_queued = QueuedMessage {
+            id: "q-remote-expired".into(),
+            text: "Viewer late queued send".into(),
+            attachments: vec![],
+            hold_for_turn_end: true,
+            issued_by: "viewer-device-a".into(),
+            issued_at: now_ms(),
+            edited_at: None,
+            delivery_gate: None,
+            config: None,
+            proposal_apply: None,
+        };
+        handle.doc().push_queued(&remote_queued).unwrap();
+        let _owner_ordinary = core
+            .doc_host
+            .queue_message_with_config(chat_id, "Owner ordinary queued follow-up", vec![], true, vec![], None)
+            .unwrap();
+        core.doc_host.drain_queue(&handle).await;
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                if !prompts.lock().unwrap().is_empty() {
+                    break;
+                }
+                notify.notified().await;
+            }
+        })
+        .await
+        .expect("owner ordinary queued item behind expired viewer item must still dispatch");
+        {
+            let seen = prompts.lock().unwrap();
+            assert_eq!(seen.len(), 1);
+            assert!(seen[0].contains("Owner ordinary queued follow-up"));
+            assert!(!seen[0].contains("Viewer late queued send"));
+        }
+        prompts.lock().unwrap().clear();
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while core.sessions.turn_in_flight(chat_id) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+
+        // 4. Local host with active session grant STILL rejects viewer attempting owner-only approval response!
+        {
+            let mut g = state.lock().unwrap();
+            g.scope = "session".into();
+            g.status = "approved".into();
+            g.expired_clock = false;
+        }
+        let cmd_approve = SessionCommandEntry {
+            id: "cmd-viewer-approve".into(),
+            payload: SessionCommandPayload::RespondInput {
+                request_id: "req-owner-approval".into(),
+                answers: Vec::new(),
+            },
+            issued_by: "viewer-device-a".into(),
+            issued_at: now_ms(),
+            based_on: None,
+            expires_at: None,
+            status: SessionCommandStatus::Pending,
+            resolution: None,
+            author_user_id: None,
+            verified_by_edge: None,
+        };
+        let (st_app, reason_app) = core
+            .doc_host
+            .execute(&core.sessions, &handle, &cmd_approve)
+            .await
+            .unwrap();
+        assert_eq!(st_app, SessionCommandStatus::Rejected);
+        assert!(reason_app.unwrap_or_default().to_lowercase().contains("owner"));
+
+        // 5. Revoking the session grant before queued dispatch causes queued remote send to fail closed!
+        {
+            let mut g = state.lock().unwrap();
+            g.status = "revoked".into();
+        }
+        let remote_revoked = QueuedMessage {
+            id: "q-remote-revoked".into(),
+            text: "Viewer revoked queued send".into(),
+            attachments: vec![],
+            hold_for_turn_end: true,
+            issued_by: "viewer-device-a".into(),
+            issued_at: now_ms(),
+            edited_at: None,
+            delivery_gate: None,
+            config: None,
+            proposal_apply: None,
+        };
+        handle.doc().push_queued(&remote_revoked).unwrap();
+        core.doc_host.drain_queue(&handle).await;
+        assert!(prompts.lock().unwrap().is_empty(), "revoked session grant must fail closed at queued dispatch");
+        assert!(handle.doc().read_queue().unwrap().is_empty());
+
+        core.shutdown().await;
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn control_grants_preserve_one_turn_for_human_notes_and_rejected_decisions_and_defer_once() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        struct GatedHarness {
+            prompts: Arc<std::sync::Mutex<Vec<String>>>,
+            notify: Arc<tokio::sync::Notify>,
+            gate: Arc<tokio::sync::Notify>,
+            hold_next: Arc<std::sync::atomic::AtomicBool>,
+        }
+
+        #[async_trait]
+        impl Harness for GatedHarness {
+            fn id(&self) -> HarnessId {
+                HarnessId::Mock
+            }
+            fn display_name(&self) -> &str {
+                "Mock"
+            }
+            fn supports_steering(&self) -> bool {
+                true
+            }
+            fn steering_mode(&self) -> SteeringMode {
+                SteeringMode::TurnBoundary
+            }
+            fn reasoning_levels(&self) -> &[ReasoningLevel] {
+                &[ReasoningLevel::Medium]
+            }
+            async fn models(&self) -> Result<Vec<Model>, HarnessError> {
+                Ok(vec![Model {
+                    default: true,
+                    id: "mock-1".into(),
+                    label: "Mock 1".into(),
+                    provider: None,
+                    description: None,
+                    reasoning_levels: vec![ReasoningLevel::Medium],
+                    options: vec![],
+                }])
+            }
+            fn access_modes(&self) -> &[AccessMode] {
+                &[AccessMode::FullAccess]
+            }
+            async fn run(
+                &self,
+                request: RunRequest,
+                _controls: RunControls,
+            ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
+                self.prompts.lock().unwrap().push(request.prompt.clone());
+                self.notify.notify_waiters();
+                let should_hold = self.hold_next.swap(false, Ordering::AcqRel);
+                let gate = self.gate.clone();
+                let stream = futures::stream::unfold(0u8, move |step| {
+                    let gate = gate.clone();
+                    async move {
+                        match step {
+                            0 => Some((Ok(AgentEvent::TextDelta { text: "ok".into() }), 1)),
+                            1 => {
+                                if should_hold {
+                                    gate.notified().await;
+                                }
+                                Some((
+                                    Ok(AgentEvent::Done {
+                                        status: DoneStatus::Completed,
+                                        session_id: None,
+                                        result: None,
+                                        error: None,
+                                    }),
+                                    2,
+                                ))
+                            }
+                            _ => None,
+                        }
+                    }
+                });
+                Ok(Box::pin(stream))
+            }
+        }
+
+        #[derive(Clone)]
+        struct MockGrantState {
+            scope: String,
+            status: String,
+            used_turns: u64,
+            reserved_cmd: Option<String>,
+            dispatched: std::collections::HashSet<String>,
+            auth_calls: Vec<(String, String, Option<String>)>,
+        }
+        let state = Arc::new(std::sync::Mutex::new(MockGrantState {
+            scope: "one_turn".into(),
+            status: "approved".into(),
+            used_turns: 0,
+            reserved_cmd: None,
+            dispatched: std::collections::HashSet::new(),
+            auth_calls: Vec::new(),
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv_state = state.clone();
+        let server = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let st = srv_state.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 8192];
+                    let n = stream.read(&mut buf).await.unwrap_or(0);
+                    let raw = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let first_line = raw.lines().next().unwrap_or("");
+                    let path = first_line.split_whitespace().nth(1).unwrap_or("");
+                    let body_str = raw.split("\r\n\r\n").nth(1).unwrap_or("");
+                    let (code, json_body) = if path.contains("/command-authors/") {
+                        let cmd_id = path.rsplit('/').next().unwrap_or("");
+                        let kind = if cmd_id.contains("spoof-human") {
+                            Some("human_only")
+                        } else if cmd_id.contains("human") {
+                            Some("human_only")
+                        } else {
+                            Some("run")
+                        };
+                        (
+                            200,
+                            serde_json::json!({
+                                "commandId": cmd_id,
+                                "authorUserId": "u-viewer",
+                                "role": "driver",
+                                "createdAt": 100,
+                                "commandKind": kind
+                            }),
+                        )
+                    } else if path.ends_with("/control-grants/authorize-command") {
+                        let req: serde_json::Value =
+                            serde_json::from_str(body_str).unwrap_or_default();
+                        let cmd_id = req["commandId"].as_str().unwrap_or("").to_string();
+                        let phase = req["phase"].as_str().unwrap_or("dispatch").to_string();
+                        let command_kind = req["commandKind"].as_str().map(str::to_owned);
+                        let mut g = st.lock().unwrap();
+                        g.auth_calls
+                            .push((cmd_id.clone(), phase.clone(), command_kind.clone()));
+                        if g.status == "revoked" {
+                            (
+                                403,
+                                serde_json::json!({
+                                    "allowed": false,
+                                    "statusCode": 403,
+                                    "reason": "grant_revoked",
+                                    "message": "grant revoked"
+                                }),
+                            )
+                        } else if g.status == "expired"
+                            || (g.scope == "one_turn" && g.used_turns >= 1)
+                        {
+                            (
+                                409,
+                                serde_json::json!({
+                                    "allowed": false,
+                                    "statusCode": 409,
+                                    "reason": "turn_already_used",
+                                    "message": "single turn already consumed"
+                                }),
+                            )
+                        } else if phase == "check"
+                            || command_kind.as_deref() == Some("human_only")
+                            || command_kind.as_deref() == Some("other")
+                        {
+                            if command_kind.as_deref() == Some("other") && g.scope == "one_turn" {
+                                (
+                                    403,
+                                    serde_json::json!({
+                                        "allowed": false,
+                                        "statusCode": 403,
+                                        "reason": "forbidden",
+                                        "message": "one_turn only permits run/steer"
+                                    }),
+                                )
+                            } else {
+                                (
+                                    200,
+                                    serde_json::json!({
+                                        "allowed": true,
+                                        "statusCode": 200,
+                                        "role": "driver",
+                                        "grantId": "cg-1",
+                                        "grantScope": g.scope,
+                                        "consumed": false,
+                                        "idempotent": false,
+                                        "ownerOnlyApprovals": true,
+                                        "allowFileWrite": false,
+                                        "allowTerminal": false
+                                    }),
+                                )
+                            }
+                        } else if g.dispatched.contains(&cmd_id) {
+                            (
+                                409,
+                                serde_json::json!({
+                                    "allowed": false,
+                                    "statusCode": 409,
+                                    "reason": "command_already_dispatched",
+                                    "message": "replay blocked"
+                                }),
+                            )
+                        } else if phase == "reserve" {
+                            if g.scope == "one_turn"
+                                && g.reserved_cmd.as_deref().is_some_and(|r| r != cmd_id)
+                            {
+                                (
+                                    409,
+                                    serde_json::json!({
+                                        "allowed": false,
+                                        "statusCode": 409,
+                                        "reason": "turn_already_used",
+                                        "message": "already reserved"
+                                    }),
+                                )
+                            } else {
+                                g.reserved_cmd = Some(cmd_id);
+                                (
+                                    200,
+                                    serde_json::json!({
+                                        "allowed": true,
+                                        "statusCode": 200,
+                                        "role": "driver",
+                                        "grantId": "cg-1",
+                                        "grantScope": g.scope,
+                                        "consumed": false,
+                                        "idempotent": false,
+                                        "ownerOnlyApprovals": true,
+                                        "allowFileWrite": false,
+                                        "allowTerminal": false
+                                    }),
+                                )
+                            }
+                        } else {
+                            g.dispatched.insert(cmd_id.clone());
+                            let consumed = g.scope == "one_turn";
+                            if consumed {
+                                g.used_turns = 1;
+                                g.status = "expired".into();
+                            }
+                            (
+                                200,
+                                serde_json::json!({
+                                    "allowed": true,
+                                    "statusCode": 200,
+                                    "role": "driver",
+                                    "grantId": "cg-1",
+                                    "grantScope": g.scope,
+                                    "consumed": consumed,
+                                    "idempotent": false,
+                                    "ownerOnlyApprovals": true,
+                                    "allowFileWrite": false,
+                                    "allowTerminal": false
+                                }),
+                            )
+                        }
+                    } else {
+                        (200, serde_json::json!({ "ok": true }))
+                    };
+                    let body = json_body.to_string();
+                    let resp = format!(
+                        "HTTP/1.1 {code} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let root = tempfile::tempdir().unwrap();
+        let prompts = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let notify = Arc::new(tokio::sync::Notify::new());
+        let gate = Arc::new(tokio::sync::Notify::new());
+        let hold_next = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let registry = Arc::new(HarnessRegistry::new());
+        registry.register(Arc::new(GatedHarness {
+            prompts: prompts.clone(),
+            notify: notify.clone(),
+            gate: gate.clone(),
+            hold_next: hold_next.clone(),
+        }));
+        let edge = crate::EdgeConfig::with_static_token(format!("http://{addr}"), "tok-owner")
+            .with_device("host-dev")
+            .with_org(Some("org-1".into()));
+        let core = crate::EngineCore::assemble_with_identity(
+            root.path(),
+            registry,
+            HarnessId::Mock,
+            Some(edge),
+            "org-1",
+            "u-owner",
+        )
+        .unwrap();
+        let chat_id = "chat-ctrl-defer";
+        let cwd = root.path().to_string_lossy().into_owned();
+        core.workspace
+            .create_chat(chat_id, None, Some(&core.device_id), None, Some(cwd.clone()))
+            .unwrap();
+        let share = ShareSummary {
+            chat_id: chat_id.into(),
+            root_chat_id: chat_id.into(),
+            org_id: "org-1".into(),
+            owner_user_id: "u-owner".into(),
+            host_device_id: core.device_id.clone(),
+            host_kind: SessionHostKind::Local,
+            space_id: None,
+            repo_id: None,
+            github_repo: None,
+            branch: None,
+            title: "Control Grant Defer Test".into(),
+            org_role: OrgShareRole::None,
+            local_terminal_opt_in: false,
+            local_write_opt_in: false,
+            owner_only_approvals: true,
+            frozen: false,
+            acl_version: 1,
+            updated_at: 100,
+            role: ShareRole::Owner,
+            members: vec![ShareMember {
+                user_id: "u-viewer".into(),
+                role: ShareRole::Viewer,
+                invited_by: "u-owner".into(),
+                created_at: 1,
+            }],
+            supports_control_grants: true,
+        };
+        core.org_sync.seed_shares_for_test(vec![share]);
+        let handle = core.doc_host.open(chat_id).unwrap();
+
+        // 1. Human-only @person note succeeds WITHOUT consuming the single turn.
+        let post1 = SessionCommandEntry {
+            id: "cmd-human-note".into(),
+            payload: SessionCommandPayload::PostMessage {
+                text: "@owner check this race".into(),
+                message_id: "msg-h1".into(),
+                mentions: vec!["u-owner".into()],
+            },
+            issued_by: "viewer-device-a".into(),
+            issued_at: now_ms(),
+            based_on: None,
+            expires_at: None,
+            status: SessionCommandStatus::Pending,
+            resolution: None,
+            author_user_id: None,
+            verified_by_edge: None,
+        };
+        let (st_post, _) = core.doc_host.execute(&core.sessions, &handle, &post1).await.unwrap();
+        assert_eq!(st_post, SessionCommandStatus::Applied);
+        assert_eq!(state.lock().unwrap().used_turns, 0);
+        assert!(prompts.lock().unwrap().is_empty());
+        assert!(handle.doc().read_entries_shared().unwrap().iter().any(|m| m.human_only));
+
+        // 2. Rejected RespondInput on owner-only share does NOT consume the single turn.
+        let cmd_approve = SessionCommandEntry {
+            id: "cmd-viewer-approve".into(),
+            payload: SessionCommandPayload::RespondInput {
+                request_id: "req-owner-approval".into(),
+                answers: Vec::new(),
+            },
+            issued_by: "viewer-device-a".into(),
+            issued_at: now_ms(),
+            based_on: None,
+            expires_at: None,
+            status: SessionCommandStatus::Pending,
+            resolution: None,
+            author_user_id: None,
+            verified_by_edge: None,
+        };
+        let (st_app, _) = core.doc_host.execute(&core.sessions, &handle, &cmd_approve).await.unwrap();
+        assert_eq!(st_app, SessionCommandStatus::Rejected);
+        assert_eq!(state.lock().unwrap().used_turns, 0);
+
+        // 3. Command reserved as human_only attempting to Run fails closed with command_kind_mismatch and 0 turns used!
+        let spoof_run = SessionCommandEntry {
+            id: "cmd-spoof-human".into(),
+            payload: SessionCommandPayload::Run {
+                request: dummy_run_req(&cwd, "Spoofed run under human_only id"),
+                message_id: "msg-spoof".into(),
+            },
+            issued_by: "viewer-device-a".into(),
+            issued_at: now_ms(),
+            based_on: None,
+            expires_at: None,
+            status: SessionCommandStatus::Pending,
+            resolution: None,
+            author_user_id: None,
+            verified_by_edge: None,
+        };
+        let (st_spoof, reason_spoof) = core.doc_host.execute(&core.sessions, &handle, &spoof_run).await.unwrap();
+        assert_eq!(st_spoof, SessionCommandStatus::Rejected);
+        assert!(reason_spoof.unwrap_or_default().contains("command_kind_mismatch"));
+        assert_eq!(state.lock().unwrap().used_turns, 0);
+
+        // 4. Genuine host-deferred Run while owner turn is in flight:
+        //    First start a held owner turn so viewer's Run defers to hold_until_turn_end.
+        hold_next.store(true, Ordering::Release);
+        let owner_turn = SessionCommandEntry {
+            id: "cmd-owner-busy".into(),
+            payload: SessionCommandPayload::Run {
+                request: dummy_run_req(&cwd, "Owner busy turn"),
+                message_id: "msg-owner-busy".into(),
+            },
+            issued_by: core.device_id.clone(),
+            issued_at: now_ms(),
+            based_on: None,
+            expires_at: None,
+            status: SessionCommandStatus::Pending,
+            resolution: None,
+            author_user_id: None,
+            verified_by_edge: None,
+        };
+        let (st_owner, _) = core.doc_host.execute(&core.sessions, &handle, &owner_turn).await.unwrap();
+        assert_eq!(st_owner, SessionCommandStatus::Applied);
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !core.sessions.turn_in_flight(chat_id) || prompts.lock().unwrap().is_empty() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        prompts.lock().unwrap().clear();
+
+        // Viewer sends Run while owner turn is in flight -> held in queue, NOT consumed yet!
+        let deferred_run = SessionCommandEntry {
+            id: "cmd-viewer-deferred-1".into(),
+            payload: SessionCommandPayload::Run {
+                request: dummy_run_req(&cwd, "Viewer deferred prompt"),
+                message_id: "msg-viewer-deferred-1".into(),
+            },
+            issued_by: "viewer-device-a".into(),
+            issued_at: now_ms(),
+            based_on: None,
+            expires_at: None,
+            status: SessionCommandStatus::Pending,
+            resolution: None,
+            author_user_id: None,
+            verified_by_edge: None,
+        };
+        let (st_def, why_def) = core.doc_host.execute(&core.sessions, &handle, &deferred_run).await.unwrap();
+        assert_eq!(st_def, SessionCommandStatus::Applied);
+        assert!(why_def.unwrap_or_default().contains("held"));
+        assert_eq!(state.lock().unwrap().used_turns, 0, "deferred Run must not consume one_turn before actual dispatch");
+        assert_eq!(
+            handle.doc().queued_meta("msg-viewer-deferred-1"),
+            Some((Some("u-viewer".into()), Some("cmd-viewer-deferred-1".into())))
+        );
+
+        // Revoke the grant while deferred -> finish owner turn -> deferred item MUST be rejected & dropped!
+        state.lock().unwrap().status = "revoked".into();
+        gate.notify_waiters();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while core.sessions.turn_in_flight(chat_id) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        core.doc_host.drain_queue(&handle).await;
+        assert!(
+            prompts.lock().unwrap().is_empty(),
+            "revoked deferred Run must not reach agent, got: {:?}",
+            *prompts.lock().unwrap()
+        );
+        assert!(handle.doc().read_queue().unwrap().is_empty());
+
+        // Re-approve fresh one_turn grant, start another busy turn, defer viewer Run, let turn finish ->
+        // consumes ONCE with original commandId and runs!
+        {
+            let mut g = state.lock().unwrap();
+            g.status = "approved".into();
+            g.used_turns = 0;
+            g.reserved_cmd = None;
+            g.dispatched.clear();
+            g.auth_calls.clear();
+        }
+        hold_next.store(true, Ordering::Release);
+        let owner_turn_2 = SessionCommandEntry {
+            id: "cmd-owner-busy-2".into(),
+            payload: SessionCommandPayload::Run {
+                request: dummy_run_req(&cwd, "Owner busy turn 2"),
+                message_id: "msg-owner-busy-2".into(),
+            },
+            issued_by: core.device_id.clone(),
+            issued_at: now_ms(),
+            based_on: None,
+            expires_at: None,
+            status: SessionCommandStatus::Pending,
+            resolution: None,
+            author_user_id: None,
+            verified_by_edge: None,
+        };
+        assert_eq!(
+            core.doc_host.execute(&core.sessions, &handle, &owner_turn_2).await.unwrap().0,
+            SessionCommandStatus::Applied
+        );
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !core.sessions.turn_in_flight(chat_id) || prompts.lock().unwrap().is_empty() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        prompts.lock().unwrap().clear();
+
+        let deferred_run_2 = SessionCommandEntry {
+            id: "cmd-viewer-deferred-2".into(),
+            payload: SessionCommandPayload::Run {
+                request: dummy_run_req(&cwd, "Viewer deferred prompt succeeds"),
+                message_id: "msg-viewer-deferred-2".into(),
+            },
+            issued_by: "viewer-device-a".into(),
+            issued_at: now_ms(),
+            based_on: None,
+            expires_at: None,
+            status: SessionCommandStatus::Pending,
+            resolution: None,
+            author_user_id: None,
+            verified_by_edge: None,
+        };
+        assert_eq!(
+            core.doc_host.execute(&core.sessions, &handle, &deferred_run_2).await.unwrap().0,
+            SessionCommandStatus::Applied
+        );
+        assert_eq!(state.lock().unwrap().used_turns, 0);
+        gate.notify_waiters();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while core.sessions.turn_in_flight(chat_id) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        core.doc_host.drain_queue(&handle).await;
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if !prompts.lock().unwrap().is_empty() {
+                    break;
+                }
+                notify.notified().await;
+            }
+        })
+        .await
+        .expect("valid deferred Run must dispatch once owner turn finishes");
+        assert!(prompts.lock().unwrap()[0].contains("Viewer deferred prompt succeeds"));
+        let g = state.lock().unwrap();
+        assert_eq!(g.used_turns, 1, "deferred Run must consume single turn exactly once");
+        assert!(
+            g.auth_calls
+                .iter()
+                .any(|(cid, phase, _)| cid == "cmd-viewer-deferred-2" && phase == "dispatch"),
+            "dispatch_queued must authorize using original entry.id"
+        );
+        drop(g);
+
+        core.shutdown().await;
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn unshare_blocks_pending_and_queued_viewer_work_while_preserving_private_owner_and_outage_recovery() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let grant_ok = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv_ok = grant_ok.clone();
+        let server = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let ok_flag = srv_ok.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 8192];
+                    let n = stream.read(&mut buf).await.unwrap_or(0);
+                    let raw = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let first_line = raw.lines().next().unwrap_or("");
+                    let path = first_line.split_whitespace().nth(1).unwrap_or("");
+                    let (code, json_body) = if path.contains("/command-authors/") {
+                        let cmd_id = path.rsplit('/').next().unwrap_or("");
+                        let (uid, role) = if cmd_id.contains("owner") {
+                            ("u-owner", "owner")
+                        } else {
+                            ("u-viewer", "driver")
+                        };
+                        (
+                            200,
+                            serde_json::json!({
+                                "commandId": cmd_id,
+                                "authorUserId": uid,
+                                "role": role,
+                                "createdAt": 100
+                            }),
+                        )
+                    } else if path.ends_with("/control-grants/authorize-command") {
+                        if ok_flag.load(Ordering::Acquire) {
+                            (
+                                200,
+                                serde_json::json!({
+                                    "allowed": true,
+                                    "statusCode": 200,
+                                    "role": "driver",
+                                    "grantId": "cg-1",
+                                    "grantScope": "session",
+                                    "consumed": false,
+                                    "idempotent": false,
+                                    "ownerOnlyApprovals": true,
+                                    "allowFileWrite": false,
+                                    "allowTerminal": false
+                                }),
+                            )
+                        } else {
+                            (
+                                403,
+                                serde_json::json!({
+                                    "allowed": false,
+                                    "statusCode": 403,
+                                    "reason": "grant_revoked",
+                                    "message": "grant revoked"
+                                }),
+                            )
+                        }
+                    } else {
+                        (200, serde_json::json!({ "ok": true }))
+                    };
+                    let body = json_body.to_string();
+                    let resp = format!(
+                        "HTTP/1.1 {code} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let root = tempfile::tempdir().unwrap();
+        let prompts = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let notify = Arc::new(tokio::sync::Notify::new());
+        let registry = Arc::new(HarnessRegistry::new());
+        registry.register(Arc::new(PromptCaptureHarness {
+            prompts: prompts.clone(),
+            notify: notify.clone(),
+        }));
+        let edge = crate::EdgeConfig::with_static_token(format!("http://{addr}"), "tok-owner")
+            .with_device("host-dev")
+            .with_org(Some("org-1".into()));
+        let core = crate::EngineCore::assemble_with_identity(
+            root.path(),
+            registry,
+            HarnessId::Mock,
+            Some(edge),
+            "org-1",
+            "u-owner",
+        )
+        .unwrap();
+        let chat_id = "chat-unshare-guard";
+        let private_chat = "chat-private-multi";
+        let cwd = root.path().to_string_lossy().into_owned();
+        core.workspace
+            .create_chat(chat_id, None, Some(&core.device_id), None, Some(cwd.clone()))
+            .unwrap();
+        core.workspace
+            .create_chat(private_chat, None, Some(&core.device_id), None, Some(cwd.clone()))
+            .unwrap();
+        let share = ShareSummary {
+            chat_id: chat_id.into(),
+            root_chat_id: chat_id.into(),
+            org_id: "org-1".into(),
+            owner_user_id: "u-owner".into(),
+            host_device_id: core.device_id.clone(),
+            host_kind: SessionHostKind::Local,
+            space_id: None,
+            repo_id: None,
+            github_repo: None,
+            branch: None,
+            title: "Unshare Guard Test".into(),
+            org_role: OrgShareRole::None,
+            local_terminal_opt_in: false,
+            local_write_opt_in: false,
+            owner_only_approvals: true,
+            frozen: false,
+            acl_version: 1,
+            updated_at: 100,
+            role: ShareRole::Owner,
+            members: vec![ShareMember {
+                user_id: "u-viewer".into(),
+                role: ShareRole::Viewer,
+                invited_by: "u-owner".into(),
+                created_at: 1,
+            }],
+            supports_control_grants: true,
+        };
+        core.org_sync.seed_shares_for_test(vec![share.clone()]);
+        let handle = core.doc_host.open(chat_id).unwrap();
+
+        // 1. Unshare denies pending remote viewer command!
+        core.org_sync.seed_shares_for_test(vec![]);
+        let pending_viewer = SessionCommandEntry {
+            id: "cmd-viewer-after-unshare".into(),
+            payload: SessionCommandPayload::Run {
+                request: dummy_run_req(&cwd, "Viewer pending after unshare"),
+                message_id: "msg-after-unshare".into(),
+            },
+            issued_by: "viewer-device-a".into(),
+            issued_at: now_ms(),
+            based_on: None,
+            expires_at: None,
+            status: SessionCommandStatus::Pending,
+            resolution: None,
+            author_user_id: None,
+            verified_by_edge: None,
+        };
+        let (st_unshared, _) = core.doc_host.execute(&core.sessions, &handle, &pending_viewer).await.unwrap();
+        assert_eq!(st_unshared, SessionCommandStatus::Rejected);
+        assert!(prompts.lock().unwrap().is_empty());
+
+        // 2. Unshare denies queued viewer work (and persists across cleared in-memory queued_authors)!
+        let q_viewer = QueuedMessage {
+            id: "q-viewer-unshared".into(),
+            text: "Viewer queued after unshare".into(),
+            attachments: vec![],
+            hold_for_turn_end: true,
+            issued_by: "viewer-device-a".into(),
+            issued_at: now_ms(),
+            edited_at: None,
+            delivery_gate: None,
+            config: None,
+            proposal_apply: None,
+        };
+        handle.doc().push_queued(&q_viewer).unwrap();
+        handle.record_queued_author(&q_viewer.id, Some("u-viewer".into()), None);
+        // Simulate restart by dropping the in-memory author map entry while keeping persisted doc queuedMeta!
+        let _ = handle.take_queued_author(&q_viewer.id);
+        core.doc_host.drain_queue(&handle).await;
+        assert!(prompts.lock().unwrap().is_empty(), "queued viewer work must not run after unshare");
+        assert!(handle.doc().read_queue().unwrap().is_empty());
+
+        // 3. Same-owner multi-device command on private never-shared chat STILL works!
+        let priv_handle = core.doc_host.open(private_chat).unwrap();
+        let owner_phone_cmd = SessionCommandEntry {
+            id: "cmd-owner-phone".into(),
+            payload: SessionCommandPayload::Run {
+                request: dummy_run_req(&cwd, "Owner phone prompt on private chat"),
+                message_id: "msg-owner-phone".into(),
+            },
+            issued_by: "owner-iphone".into(),
+            issued_at: now_ms(),
+            based_on: None,
+            expires_at: None,
+            status: SessionCommandStatus::Pending,
+            resolution: None,
+            author_user_id: None,
+            verified_by_edge: None,
+        };
+        let (st_priv, _) = core.doc_host.execute(&core.sessions, &priv_handle, &owner_phone_cmd).await.unwrap();
+        assert_eq!(st_priv, SessionCommandStatus::Applied);
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if !prompts.lock().unwrap().is_empty() {
+                    break;
+                }
+                notify.notified().await;
+            }
+        })
+        .await
+        .expect("private multi-device owner command must continue working");
+        prompts.lock().unwrap().clear();
+
+        // 4. Temporary Edge outage (Disconnected without explicit share removal) preserves recoverable queued work
+        //    instead of running unverified OR dropping it!
+        let outage_chat = "chat-temp-outage";
+        core.workspace
+            .create_chat(outage_chat, None, Some(&core.device_id), None, Some(cwd.clone()))
+            .unwrap();
+        let outage_handle = core.doc_host.open(outage_chat).unwrap();
+        outage_handle.doc().mark_was_shared().unwrap();
+        core.org_sync.set_shares_feed_state_for_test(zeron_proto::SubscriptionState::Disconnected);
+        let q_outage = QueuedMessage {
+            id: "q-viewer-outage".into(),
+            text: "Viewer prompt during transient Edge disconnect".into(),
+            attachments: vec![],
+            hold_for_turn_end: true,
+            issued_by: "viewer-device-a".into(),
+            issued_at: now_ms(),
+            edited_at: None,
+            delivery_gate: None,
+            config: None,
+            proposal_apply: None,
+        };
+        outage_handle.doc().push_queued(&q_outage).unwrap();
+        outage_handle.record_queued_author(&q_outage.id, Some("u-viewer".into()), None);
+        core.doc_host.drain_queue(&outage_handle).await;
+        assert!(prompts.lock().unwrap().is_empty(), "must not run while Edge feed is disconnected");
+        assert_eq!(
+            outage_handle.doc().read_queue().unwrap().len(),
+            1,
+            "recoverable queued work must be preserved across a transient Edge outage"
+        );
 
         core.shutdown().await;
         server.abort();

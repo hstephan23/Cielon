@@ -6,6 +6,7 @@ local MentionAccess = require("@app/screens/chat/mention_access")
 local SendDestination = require("@app/screens/chat/send_destination")
 local TeamNotes = require("@app/screens/panel/team_notes")
 local Comments = require("@app/screens/chat/thread_comments")
+local ControlGrants = require("@app/screens/chat/control_grants")
 local Follow = require("@app/screens/chat/follow")
 local PointerOverlay = require("@app/screens/chat/pointer_overlay")
 local Reactions = require("@app/screens/chat/message_reactions")
@@ -489,7 +490,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 	}
 	local function is_disabled(): boolean
 		local s = session:get()
-		return multiplayer.is_read_only(chat) or (s ~= nil and (s.state == "missing" or s.state == "offline" or s.role == "viewer" or s.frozen == true))
+		return multiplayer.is_composer_blocked(chat, s)
 	end
 	local destination = ui.computed(function(): ds.ComposerDestination?
 		local s = session:get()
@@ -656,7 +657,13 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		end,
 		on_send = function(text: string)
 			local current = session:peek()
-			if multiplayer.is_read_only(chat) or (current and (current.role == "viewer" or current.frozen)) then return end
+			if multiplayer.peek_is_composer_blocked(chat, current) then
+				local sh = multiplayer.peek_share_for(chat)
+				if sh and sh.role == "viewer" and not sh.frozen then
+					notice:set({ tone = "danger", text = ControlGrants.error_message("grant_expired"), dismissable = true })
+				end
+				return false
+			end
 			if editing:peek() then
 				edits.finish("commit")
 				return
@@ -733,10 +740,22 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 					Comments.restore_staged_review(chat, staged_review)
 				end
 				local why = if type(err) == "table" and err.message then tostring(err.message) elseif type(err) == "string" then err else nil
+				local lower_why = if why then string.lower(why) else ""
+				local is_control_err = why ~= nil and (
+					string.find(lower_why, "turn_already_used", 1, true) ~= nil
+					or string.find(lower_why, "grant_expired", 1, true) ~= nil
+					or string.find(lower_why, "grant_revoked", 1, true) ~= nil
+					or string.find(lower_why, "incompatible_host", 1, true) ~= nil
+					or string.find(lower_why, "command_already_dispatched", 1, true) ~= nil
+					or string.find(lower_why, "policy_denied", 1, true) ~= nil
+					or string.find(lower_why, "frozen", 1, true) ~= nil
+					or string.find(lower_why, "forbidden", 1, true) ~= nil
+				)
 				notice:set({
 					tone = "danger",
 					text = if why == "too_large"
 						then locale.s("chat.lane_tab.file_too_large")
+						elseif is_control_err then ControlGrants.error_message(why)
 						elseif is_unsent and why then why
 						else locale.s("chat.lane_tab.didnt_send"),
 					dismissable = true,
@@ -1221,6 +1240,9 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 					min_h = 0,
 					pb = Dock.page_pad(),
 					Follow.Banner(function(): string?
+						return chat
+					end),
+					ControlGrants.Banner(function(): string?
 						return chat
 					end),
 					ui.column { w_full = true, grow = 1, min_h = 0, relative = true, transcript, find.Bar() },

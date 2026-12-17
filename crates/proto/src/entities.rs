@@ -1930,6 +1930,8 @@ pub struct ShareSummary {
     pub updated_at: i64,
     pub role: ShareRole,
     pub members: Vec<ShareMember>,
+    #[serde(default)]
+    pub supports_control_grants: bool,
 }
 
 impl ShareSummary {
@@ -2412,6 +2414,183 @@ pub struct ProposalsFeedSnapshot {
     pub error: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ControlGrantScope {
+    #[default]
+    OneTurn,
+    FifteenMinutes,
+    Session,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ControlGrantStatus {
+    #[default]
+    Pending,
+    Approved,
+    Declined,
+    Revoked,
+    Expired,
+    #[serde(other)]
+    Unknown,
+}
+
+impl ControlGrantStatus {
+    pub fn is_terminal(self) -> bool {
+        matches!(self, Self::Declined | Self::Revoked | Self::Expired)
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ControlGrantExpireReason {
+    TurnConsumed,
+    TimeElapsed,
+    Superseded,
+    ShareFrozen,
+    ShareDeleted,
+    RoleChanged,
+    MembershipRevoked,
+    PolicyDenied,
+    HostIncompatible,
+    #[default]
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ControlGrant {
+    pub seq: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rev_seq: Option<u64>,
+    pub id: String,
+    pub chat_id: String,
+    pub requester_user_id: String,
+    pub scope: ControlGrantScope,
+    pub status: ControlGrantStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    pub created_at: i64,
+    pub updated_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decided_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decided_by_user_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision_note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_turns: Option<u64>,
+    #[serde(default)]
+    pub used_turns: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consumed_command_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revoked_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revoked_by_user_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expire_reason: Option<ControlGrantExpireReason>,
+}
+
+impl ControlGrant {
+    pub fn watermark(&self) -> u64 {
+        self.rev_seq.unwrap_or(self.seq)
+    }
+
+    pub fn is_active_at(&self, now_ms: i64) -> bool {
+        if self.status != ControlGrantStatus::Approved {
+            return false;
+        }
+        if let Some(exp) = self.expires_at
+            && exp <= now_ms
+        {
+            return false;
+        }
+        if let Some(max_turns) = self.max_turns
+            && self.used_turns >= max_turns
+        {
+            return false;
+        }
+        true
+    }
+}
+
+/// Monotonically merges an incoming `ControlGrant` against an existing cached
+/// entry keyed by `id`. Rejects stale updates (`incoming.watermark() <
+/// existing.watermark()`), preserves terminal states on equal watermarks, and
+/// ignores identical duplicates.
+pub fn merge_control_grant(
+    existing: Option<&ControlGrant>,
+    incoming: ControlGrant,
+) -> Option<ControlGrant> {
+    if let Some(existing) = existing {
+        let incoming_wm = incoming.watermark();
+        let existing_wm = existing.watermark();
+        if incoming_wm < existing_wm {
+            return None;
+        }
+        if incoming_wm == existing_wm {
+            if existing.status.is_terminal() && !incoming.status.is_terminal() {
+                return None;
+            }
+            if existing == &incoming {
+                return None;
+            }
+        }
+    }
+    Some(incoming)
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ControlGrantsFeedSnapshot {
+    pub state: SubscriptionState,
+    pub chat_id: String,
+    pub grants: Vec<ControlGrant>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_grant: Option<ControlGrant>,
+    #[serde(default)]
+    pub supports_control_grants: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ControlCommandAuthResult {
+    pub allowed: bool,
+    #[serde(default)]
+    pub status_code: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<ShareRole>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grant_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grant_scope: Option<ControlGrantScope>,
+    #[serde(default)]
+    pub consumed: bool,
+    #[serde(default)]
+    pub idempotent: bool,
+    #[serde(default)]
+    pub owner_only_approvals: bool,
+    #[serde(default)]
+    pub allow_file_write: bool,
+    #[serde(default)]
+    pub allow_terminal: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grant: Option<ControlGrant>,
+}
+
 impl SessionComment {
     /// Returns the revision watermark (`rev_seq` for edits/deletes, falling back to `seq`).
     pub fn watermark(&self) -> u64 {
@@ -2660,6 +2839,26 @@ pub struct SharedPeerGrant {
     pub owner_only_approvals: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CommandAuthorKind {
+    Run,
+    Steer,
+    HumanOnly,
+    Other,
+}
+
+impl CommandAuthorKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Run => "run",
+            Self::Steer => "steer",
+            Self::HumanOnly => "human_only",
+            Self::Other => "other",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct CommandAuthor {
@@ -2667,6 +2866,8 @@ pub struct CommandAuthor {
     pub author_user_id: String,
     pub role: ShareRole,
     pub created_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command_kind: Option<CommandAuthorKind>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -3500,6 +3701,7 @@ mod org_policy_tests {
                 invited_by: "user-1".to_string(),
                 created_at: 1_700_000_000_000,
             }],
+            supports_control_grants: true,
         };
         let encoded = serde_json::to_value(&share).unwrap();
         assert_eq!(encoded["chatId"], "chat-1");
@@ -3521,6 +3723,7 @@ mod org_policy_tests {
         }))
         .unwrap();
         assert_eq!(partial.chat_id, "chat-2");
+        assert!(!partial.supports_control_grants, "legacy shares without supportsControlGrants must fail closed");
         assert_eq!(partial.host_kind, SessionHostKind::Unknown);
         assert_eq!(partial.org_role, OrgShareRole::Unknown);
         assert_eq!(partial.role, ShareRole::Unknown);
@@ -3730,11 +3933,13 @@ mod org_policy_tests {
             author_user_id: "u-driver".into(),
             role: ShareRole::Driver,
             created_at: 1_700_000_004_000,
+            command_kind: Some(CommandAuthorKind::HumanOnly),
         };
         let author_json = serde_json::to_value(&author).unwrap();
         assert_eq!(author_json["commandId"], "cmd-1");
         assert_eq!(author_json["authorUserId"], "u-driver");
         assert_eq!(author_json["role"], "driver");
+        assert_eq!(author_json["commandKind"], "human_only");
         assert_eq!(serde_json::from_value::<CommandAuthor>(author_json).unwrap(), author);
 
         let origin = ForkOrigin {
@@ -4209,11 +4414,44 @@ mod cross_version_compat_tests {
                 invited_by: "u-owner".into(),
                 created_at: 1_700_000_000_000,
             }],
+            supports_control_grants: true,
         };
         let legacy_share: LegacyShareSummary =
             serde_json::from_value(serde_json::to_value(&current_share).unwrap()).unwrap();
         assert_eq!(legacy_share.chat_id, "c-share");
         assert_eq!(legacy_share.org_id, "org-1");
+
+        // ControlGrant serde, active clock check, and monotonic merge check.
+        let pending = crate::ControlGrant {
+            seq: 1,
+            rev_seq: Some(1),
+            id: "cg-1".into(),
+            chat_id: "c-share".into(),
+            requester_user_id: "u2".into(),
+            scope: crate::ControlGrantScope::FifteenMinutes,
+            status: crate::ControlGrantStatus::Pending,
+            reason: Some("Debug build".into()),
+            created_at: 1000,
+            updated_at: 1000,
+            ..Default::default()
+        };
+        assert!(!pending.is_active_at(1500));
+        let approved = crate::ControlGrant {
+            rev_seq: Some(2),
+            status: crate::ControlGrantStatus::Approved,
+            expires_at: Some(2000),
+            updated_at: 1500,
+            ..pending.clone()
+        };
+        assert!(approved.is_active_at(1999));
+        assert!(!approved.is_active_at(2000));
+        assert!(crate::merge_control_grant(Some(&approved), pending).is_none());
+        let revoked_same_wm = crate::ControlGrant {
+            status: crate::ControlGrantStatus::Revoked,
+            ..approved.clone()
+        };
+        assert!(crate::merge_control_grant(Some(&approved), revoked_same_wm.clone()).is_some());
+        assert!(crate::merge_control_grant(Some(&revoked_same_wm), approved).is_none());
 
         let shared_item =
             crate::SharedChatItem::from_share(&current_share, Some("u2"), Some("Org Cloud".into()));

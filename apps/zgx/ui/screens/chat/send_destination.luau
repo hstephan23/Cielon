@@ -129,9 +129,11 @@ function M.resolve(opts: ResolveOpts): Destination?
 	local session = opts.session
 	local share = multiplayer.share_for(id)
 	local same_session = session ~= nil and id ~= nil and session.id == id
+	local active_grant = if id ~= nil and share ~= nil and share.role == "viewer"
+		then multiplayer.active_control_grant_for(id)
+		else nil
 	local is_read_only = opts.disabled == true
-		or (id ~= nil and multiplayer.is_read_only(id))
-		or (same_session and (session.role == "viewer" or session.frozen == true))
+		or (id ~= nil and multiplayer.is_composer_blocked(id, session))
 	if is_read_only or opts.asking == true or opts.editing == true or opts.local_command == true then
 		return nil
 	end
@@ -152,6 +154,26 @@ function M.resolve(opts: ResolveOpts): Destination?
 			icon = "chat-round-line",
 			badge = locale.s("multiplayer.destination.discussion_badge"),
 			detail = locale.s("multiplayer.destination.discussion_detail"),
+			hint = hint,
+			tone = "info",
+		}
+	end
+
+	if active_grant ~= nil then
+		local scope = active_grant.scope
+		local badge_key = if scope == "one_turn"
+			then "multiplayer.control.dest_one_turn_badge"
+			elseif scope == "fifteen_minutes" then "multiplayer.control.dest_15m_badge"
+			else "multiplayer.control.dest_session_badge"
+		local detail_key = if scope == "one_turn"
+			then "multiplayer.control.dest_one_turn_detail"
+			elseif scope == "fifteen_minutes" then "multiplayer.control.dest_15m_detail"
+			else "multiplayer.control.dest_session_detail"
+		return {
+			kind = "agent_control_grant",
+			icon = "shield-check",
+			badge = locale.s(badge_key),
+			detail = locale.s(detail_key),
 			hint = hint,
 			tone = "info",
 		}

@@ -37,6 +37,7 @@ local fork_modal_used = ui.shared("chat.fork_modal_used", false)
 local propose_modal_used = ui.shared("chat.propose_modal_used", false)
 local inbox_modal_used = ui.shared("shell.inbox_modal_used", false)
 local catch_up_modal_used = ui.shared("chat.catch_up_modal_used", false)
+local control_modal_used = ui.shared("chat.control_modal_used", false)
 
 return function(): Node
 	route.make()
@@ -552,6 +553,13 @@ return function(): Node
 			end, function(): Node
 				return boundary.screen(boundary.named("multiplayer.catch_up.title"), "@app/screens/chat/catch_up", function(CatchUpModal): Node
 					return CatchUpModal.Modal()
+				end)
+			end),
+			ui.presence(function(): string?
+				return if control_modal_used:get() then "control" else nil
+			end, function(): Node
+				return boundary.screen(boundary.named("multiplayer.control.modal_title"), "@app/screens/chat/control_grants", function(ControlModal): Node
+					return ControlModal.Modal()
 				end)
 			end),
 		},

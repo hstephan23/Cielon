@@ -91,6 +91,19 @@ pub enum ChatEvent {
         current_room_head_seq: u64,
         proposals: Vec<zeron_proto::SessionProposal>,
     },
+    ControlGrantEvent {
+        grant: zeron_proto::ControlGrant,
+    },
+    ControlGrantsSync {
+        head_seq: u64,
+        supports_control_grants: Option<bool>,
+        grants: Vec<zeron_proto::ControlGrant>,
+    },
+    ControlGrantsCached {
+        head_seq: u64,
+        supports_control_grants: Option<bool>,
+        grants: Vec<zeron_proto::ControlGrant>,
+    },
     DriverCommand(zeron_proto::CommandAuthor),
 }
 
@@ -457,6 +470,11 @@ struct Shared {
     proposals_room_head_seq: u64,
     proposals_reconciled_seq: u64,
     proposals_reconciled: bool,
+    control_grants: HashMap<String, zeron_proto::ControlGrant>,
+    control_grants_head_seq: u64,
+    control_grants_reconciled_seq: u64,
+    control_grants_reconciled: bool,
+    control_grants_supported: Option<bool>,
     command_authors: HashMap<String, zeron_proto::CommandAuthor>,
 }
 
@@ -738,6 +756,8 @@ struct Flags {
     room_relay_dirty: std::sync::atomic::AtomicBool,
     explicit_read_only: std::sync::atomic::AtomicBool,
     server_read_only: std::sync::atomic::AtomicBool,
+    server_frozen: std::sync::atomic::AtomicBool,
+    control_grant_writable: std::sync::atomic::AtomicBool,
 }
 
 fn state_is_read_only(state: &wire::StateHeader) -> bool {
@@ -746,7 +766,10 @@ fn state_is_read_only(state: &wire::StateHeader) -> bool {
 
 fn flags_read_only(flags: &Flags) -> bool {
     use std::sync::atomic::Ordering::Acquire;
-    flags.explicit_read_only.load(Acquire) || flags.server_read_only.load(Acquire)
+    if flags.server_frozen.load(Acquire) || flags.explicit_read_only.load(Acquire) {
+        return true;
+    }
+    flags.server_read_only.load(Acquire) && !flags.control_grant_writable.load(Acquire)
 }
 
 fn note_throttle(backoff: &Mutex<ThrottleBackoff>, retry_after: Option<Duration>) -> Duration {
@@ -1299,6 +1322,18 @@ impl ChatClient {
         }
     }
 
+    pub fn set_control_grant_writable(&self, writable: bool) {
+        self.flags
+            .control_grant_writable
+            .store(writable, std::sync::atomic::Ordering::Release);
+        if writable
+            && !flags_read_only(&self.flags)
+            && !lock(&self.shared).pending.is_empty()
+        {
+            let _ = self.nudge.try_send(());
+        }
+    }
+
     pub fn is_read_only(&self) -> bool {
         flags_read_only(&self.flags)
     }
@@ -1719,12 +1754,133 @@ impl ChatClient {
         }
     }
 
+    pub fn request_control_grants(&self, after_seq: u64) -> Result<(), SyncError> {
+        let frame = wire::encode(
+            frame_type::CONTROL_GRANTS_SYNC,
+            &wire::ControlGrantsSyncReqHeader { after_seq },
+            &[],
+        );
+        self.ctrl_out.try_send(frame).map_err(|err| match err {
+            mpsc::error::TrySendError::Full(_) => {
+                SyncError::Protocol("outbound control grant queue full".into())
+            }
+            mpsc::error::TrySendError::Closed(_) => SyncError::Closed,
+        })
+    }
+
+    pub fn control_grants_snapshot(&self) -> (u64, Option<bool>, Vec<zeron_proto::ControlGrant>) {
+        let shared = lock(&self.shared);
+        let mut grants: Vec<_> = shared.control_grants.values().cloned().collect();
+        grants.sort_by(|a, b| a.seq.cmp(&b.seq).then_with(|| a.id.cmp(&b.id)));
+        (
+            shared.control_grants_head_seq,
+            shared.control_grants_supported,
+            grants,
+        )
+    }
+
+    pub fn control_grants_reconciled_seq(&self) -> u64 {
+        lock(&self.shared).control_grants_reconciled_seq
+    }
+
+    pub fn control_grants_reconciled(&self) -> bool {
+        lock(&self.shared).control_grants_reconciled
+    }
+
+    pub fn merge_control_grants(
+        &self,
+        head_seq: u64,
+        supports_control_grants: Option<bool>,
+        grants: Vec<zeron_proto::ControlGrant>,
+    ) {
+        self.merge_control_grants_inner(head_seq, supports_control_grants, grants, false);
+    }
+
+    pub fn merge_reconciled_control_grants(
+        &self,
+        head_seq: u64,
+        supports_control_grants: Option<bool>,
+        grants: Vec<zeron_proto::ControlGrant>,
+    ) {
+        self.merge_control_grants_inner(head_seq, supports_control_grants, grants, true);
+    }
+
+    fn merge_control_grants_inner(
+        &self,
+        head_seq: u64,
+        supports_control_grants: Option<bool>,
+        grants: Vec<zeron_proto::ControlGrant>,
+        reconciled: bool,
+    ) {
+        if grants.is_empty() && head_seq == 0 && supports_control_grants.is_none() && !reconciled {
+            return;
+        }
+        let mut accepted = Vec::new();
+        let mut shared = lock(&self.shared);
+        let prev_supported = shared.control_grants_supported;
+        if head_seq > shared.control_grants_head_seq {
+            shared.control_grants_head_seq = head_seq;
+        }
+        if supports_control_grants.is_some() {
+            shared.control_grants_supported = supports_control_grants;
+        }
+        if reconciled {
+            shared.control_grants_reconciled = true;
+            shared.control_grants_reconciled_seq =
+                shared.control_grants_reconciled_seq.max(head_seq);
+        }
+        for grant in grants {
+            let watermark = grant.watermark();
+            shared.control_grants_head_seq = shared.control_grants_head_seq.max(watermark);
+            if reconciled {
+                shared.control_grants_reconciled_seq =
+                    shared.control_grants_reconciled_seq.max(watermark);
+            }
+            let id = grant.id.clone();
+            if let Some(merged) =
+                zeron_proto::merge_control_grant(shared.control_grants.get(&id), grant)
+            {
+                shared.control_grants.insert(id, merged.clone());
+                accepted.push(merged);
+            }
+        }
+        let merged_head = shared.control_grants_head_seq;
+        let merged_supported = shared.control_grants_supported;
+        let supported_changed = merged_supported != prev_supported;
+        drop(shared);
+        if !accepted.is_empty() || supported_changed || reconciled {
+            let ev = if reconciled {
+                ChatEvent::ControlGrantsSync {
+                    head_seq: merged_head,
+                    supports_control_grants: merged_supported,
+                    grants: accepted,
+                }
+            } else {
+                ChatEvent::ControlGrantsCached {
+                    head_seq: merged_head,
+                    supports_control_grants: merged_supported,
+                    grants: accepted,
+                }
+            };
+            let _ = self.events.send(ev);
+        }
+    }
+
     pub fn send_driver_cmd(&self, command_id: &str) -> Result<(), SyncError> {
+        self.send_driver_cmd_with_kind(command_id, None)
+    }
+
+    pub fn send_driver_cmd_with_kind(
+        &self,
+        command_id: &str,
+        command_kind: Option<zeron_proto::CommandAuthorKind>,
+    ) -> Result<(), SyncError> {
         if self.is_read_only() {
             return Err(SyncError::Refused("read-only".into()));
         }
         let header = wire::DriverCmdHeader {
             command_id: command_id.to_string(),
+            command_kind,
         };
         let payload =
             serde_json::to_vec(&header).map_err(|err| SyncError::Protocol(err.to_string()))?;
@@ -2191,6 +2347,10 @@ impl Actor {
             tracing::warn!("chat2: malformed state header");
             return SessionEnd::Reconnect("malformed state header".into());
         };
+        self.flags.server_frozen.store(
+            state.frozen == Some(true),
+            std::sync::atomic::Ordering::Release,
+        );
         self.flags.server_read_only.store(
             state_is_read_only(&state),
             std::sync::atomic::Ordering::Release,
@@ -2941,6 +3101,10 @@ impl Actor {
                 if let Ok(state) =
                     serde_json::from_value::<wire::StateHeader>(state_frame.header.clone())
                 {
+                    flags.server_frozen.store(
+                        state.frozen == Some(true),
+                        std::sync::atomic::Ordering::Release,
+                    );
                     flags.server_read_only.store(
                         state_is_read_only(&state),
                         std::sync::atomic::Ordering::Release,
@@ -3581,6 +3745,66 @@ impl Actor {
                     });
                 }
             }
+            frame_type::CONTROL_GRANT_EVENT => {
+                if let Some(grant) = wire::parse_control_grant_event(&frame) {
+                    let merged = {
+                        let mut shared = lock(&self.shared);
+                        shared.control_grants_head_seq =
+                            shared.control_grants_head_seq.max(grant.watermark());
+                        let id = grant.id.clone();
+                        let merged = zeron_proto::merge_control_grant(
+                            shared.control_grants.get(&id),
+                            grant,
+                        );
+                        if let Some(ref g) = merged {
+                            shared.control_grants.insert(id, g.clone());
+                        }
+                        merged
+                    };
+                    if let Some(grant) = merged {
+                        let _ = self.events.send(ChatEvent::ControlGrantEvent { grant });
+                    }
+                }
+            }
+            frame_type::CONTROL_GRANTS_SYNC => {
+                if let Some(sync) = wire::parse_control_grants_sync(&frame) {
+                    let mut batch_head = sync.head_seq;
+                    let mut accepted = Vec::new();
+                    let supported = {
+                        let mut shared = lock(&self.shared);
+                        shared.control_grants_reconciled = true;
+                        shared.control_grants_head_seq =
+                            shared.control_grants_head_seq.max(sync.head_seq);
+                        shared.control_grants_reconciled_seq =
+                            shared.control_grants_reconciled_seq.max(sync.head_seq);
+                        if sync.supports_control_grants.is_some() {
+                            shared.control_grants_supported = sync.supports_control_grants;
+                        }
+                        for grant in sync.grants {
+                            let watermark = grant.watermark();
+                            batch_head = batch_head.max(watermark);
+                            shared.control_grants_head_seq =
+                                shared.control_grants_head_seq.max(watermark);
+                            shared.control_grants_reconciled_seq =
+                                shared.control_grants_reconciled_seq.max(watermark);
+                            let id = grant.id.clone();
+                            if let Some(merged) = zeron_proto::merge_control_grant(
+                                shared.control_grants.get(&id),
+                                grant,
+                            ) {
+                                shared.control_grants.insert(id, merged.clone());
+                                accepted.push(merged);
+                            }
+                        }
+                        shared.control_grants_supported
+                    };
+                    let _ = self.events.send(ChatEvent::ControlGrantsSync {
+                        head_seq: batch_head,
+                        supports_control_grants: supported,
+                        grants: accepted,
+                    });
+                }
+            }
             frame_type::DRIVER_CMD_BROADCAST => {
                 if let Some(author) = wire::parse_driver_cmd_broadcast(&frame) {
                     lock(&self.shared)
@@ -3615,6 +3839,10 @@ impl Actor {
             frame_type::STATE => {
                 if let Ok(state) = serde_json::from_value::<wire::StateHeader>(frame.header) {
                     let ro = state_is_read_only(&state);
+                    self.flags.server_frozen.store(
+                        state.frozen == Some(true),
+                        std::sync::atomic::Ordering::Release,
+                    );
                     let was_ro = self
                         .flags
                         .server_read_only

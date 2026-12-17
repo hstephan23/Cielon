@@ -1152,7 +1152,7 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
     });
     host.async_action("chat.interrupt", move |id| async move {
         let id = text(&id);
-        if is_read_only_share(&id) {
+        if is_read_only_share(&id) || is_one_turn_viewer_grant(&id) {
             return Err("forbidden".to_string());
         }
         command(&id, json!({ "kind": "interrupt" })).await?;
@@ -4523,7 +4523,7 @@ impl View {
 
     async fn respond(self: &Rc<Self>, args: Value) -> Result<(), Outcome> {
         let id = args.field("id").map(text).unwrap_or_default();
-        if is_read_only_share(&id) {
+        if is_read_only_share(&id) || is_one_turn_viewer_grant(&id) {
             return Err("forbidden");
         }
         let request = args.field("request").map(text).unwrap_or_default();
@@ -7576,7 +7576,26 @@ fn chat_offline(no_connection: bool, unreachable: bool) -> bool {
 }
 
 fn is_read_only_share(id: &str) -> bool {
-    crate::multiplayer::share_for(id).is_some_and(|s| s.role == "viewer" || s.frozen)
+    match crate::multiplayer::share_for(id) {
+        Some(s) => {
+            if s.frozen {
+                return true;
+            }
+            if s.role == "viewer" {
+                return !(s.supports_control_grants
+                    && crate::multiplayer::has_active_control_grant(id));
+            }
+            false
+        }
+        None => crate::multiplayer::was_removed_non_owner_share(id),
+    }
+}
+
+fn is_one_turn_viewer_grant(id: &str) -> bool {
+    crate::multiplayer::share_for(id).is_some_and(|s| {
+        s.role == "viewer"
+            && crate::multiplayer::active_control_grant_scope(id).as_deref() == Some("one_turn")
+    })
 }
 
 fn chat_or_share(chats: &Chats, id: &str) -> Option<Json> {

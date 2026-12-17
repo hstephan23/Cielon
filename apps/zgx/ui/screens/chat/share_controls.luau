@@ -5,6 +5,7 @@ local multiplayer = require("@account/multiplayer")
 local sessions = require("@account/sessions")
 local chat_store = require("@app/screens/chat/store")
 local CatchUp = require("@app/screens/chat/catch_up")
+local ControlGrants = require("@app/screens/chat/control_grants")
 local Follow = require("@app/screens/chat/follow")
 local boundary = require("@app/screens/shell/boundary")
 local route = require("@app/screens/shell/route")
@@ -1147,6 +1148,36 @@ function M.View(): Node
 						end,
 						tone = "accent",
 					},
+				}),
+			},
+		}),
+		ui.show(function(): boolean
+			local id = chat_id:get()
+			if not id or id == "" then
+				return false
+			end
+			return ControlGrants.can_request_control(id) and multiplayer.active_control_grant_for(id) == nil
+		end, ds.Button {
+			id = "share-request-control-btn",
+			label = locale.t("multiplayer.control.request_button"),
+			tooltip = locale.s("multiplayer.control.request_tooltip"),
+			tooltip_side = "bottom",
+			size = "xs",
+			tone = "secondary",
+			on_click = function()
+				local id = chat_id:peek()
+				if id and id ~= "" then
+					ControlGrants.open_request_modal(id)
+				end
+			end,
+			ui.row {
+				items = "center",
+				gap = "$space.1",
+				ds.Icon { name = "shield-check", size = 14 },
+				ui.show(show_labels, ui.text {
+					locale.t("multiplayer.control.request_button"),
+					text_size = "$font.size.xs",
+					weight = "$font.weight.medium",
 				}),
 			},
 		}),

@@ -3530,6 +3530,7 @@ fn is_stream_method(method: &str) -> bool {
             | methods::WATCH_CHAT_COMMENTS
             | methods::WATCH_CHAT_REACTIONS
             | methods::WATCH_CHAT_PROPOSALS
+            | methods::WATCH_CHAT_CONTROL_GRANTS
     )
 }
 
@@ -4518,6 +4519,376 @@ fn chat_proposals_stream(
                     chat_id: st.handle.chat_id().to_string(),
                     proposals: sorted_proposals(&st.proposals),
                     current_room_head_seq: st.room_head_seq,
+                    error: st.error.clone(),
+                };
+                if st.last_emitted.as_ref() != Some(&snapshot) {
+                    st.last_emitted = Some(snapshot.clone());
+                    let val = serde_json::to_value(&snapshot).ok()?;
+                    return Some((val, st));
+                }
+            }
+        },
+    )
+    .boxed()
+}
+
+fn chat_control_grants_stream(
+    handle: std::sync::Arc<crate::ChatDocHandle>,
+    org_sync: crate::org_sync::OrgSync,
+    initial_head: u64,
+    initial_supports: bool,
+    initial_grants: Vec<zeron_proto::ControlGrant>,
+    initial_state: zeron_proto::SubscriptionState,
+    initial_error: Option<String>,
+    initial_synced: bool,
+) -> BoxStream<'static, serde_json::Value> {
+    use std::collections::HashMap;
+    use zeron_proto::{ControlGrant, ControlGrantsFeedSnapshot, ShareRole, SubscriptionState};
+    use zeron_sync::ChatEvent;
+
+    fn sorted_grants(map: &HashMap<String, ControlGrant>) -> Vec<ControlGrant> {
+        let mut out: Vec<_> = map.values().cloned().collect();
+        out.sort_by(|a, b| a.seq.cmp(&b.seq).then_with(|| a.id.cmp(&b.id)));
+        out
+    }
+
+    fn merge_grant_into(map: &mut HashMap<String, ControlGrant>, grant: ControlGrant) {
+        let id = grant.id.clone();
+        if let Some(merged) = zeron_proto::merge_control_grant(map.get(&id), grant) {
+            map.insert(id, merged);
+        }
+    }
+
+    fn current_now_ms() -> i64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0)
+    }
+
+    fn compute_active_grant(
+        org_sync: &crate::org_sync::OrgSync,
+        chat_id: &str,
+        supports: bool,
+        grants: &HashMap<String, ControlGrant>,
+    ) -> Option<ControlGrant> {
+        if !supports {
+            return None;
+        }
+        let uid = org_sync.current_user_id()?;
+        if let Some(share) = org_sync.share_for(chat_id)
+            && (share.frozen || share.role != ShareRole::Viewer || !share.supports_control_grants)
+        {
+            return None;
+        }
+        let now = current_now_ms();
+        grants
+            .values()
+            .filter(|g| g.requester_user_id == uid && g.is_active_at(now))
+            .max_by_key(|g| (g.watermark(), g.created_at))
+            .cloned()
+    }
+
+    struct State {
+        handle: std::sync::Arc<crate::ChatDocHandle>,
+        org_sync: crate::org_sync::OrgSync,
+        local_updates: tokio::sync::broadcast::Receiver<(String, ControlGrant)>,
+        ws_events: Option<tokio::sync::broadcast::Receiver<ChatEvent>>,
+        grants: HashMap<String, ControlGrant>,
+        head_seq: u64,
+        reconciled_seq: u64,
+        supports_control_grants: bool,
+        state: SubscriptionState,
+        error: Option<String>,
+        synced: bool,
+        ws_connected: bool,
+        last_emitted: Option<ControlGrantsFeedSnapshot>,
+        emitted_init: bool,
+    }
+
+    let mut grants = HashMap::new();
+    let mut head_seq = initial_head;
+    let mut reconciled_seq = if initial_synced { initial_head } else { 0 };
+    let share_supports = org_sync
+        .share_for(handle.chat_id())
+        .is_some_and(|s| s.supports_control_grants);
+    let mut supports_control_grants = initial_supports || share_supports;
+
+    for grant in org_sync.cached_control_grants(handle.chat_id()) {
+        head_seq = head_seq.max(grant.watermark());
+        merge_grant_into(&mut grants, grant);
+    }
+    for grant in initial_grants {
+        let wm = grant.watermark();
+        head_seq = head_seq.max(wm);
+        if initial_synced {
+            reconciled_seq = reconciled_seq.max(wm);
+        }
+        merge_grant_into(&mut grants, grant);
+    }
+    let (client_head, client_supports, client_grants) = handle.chat2_control_grants_snapshot();
+    let client_reconciled = handle.chat2_control_grants_reconciled_seq();
+    head_seq = head_seq.max(client_head);
+    reconciled_seq = reconciled_seq.max(client_reconciled);
+    if let Some(sup) = client_supports {
+        supports_control_grants = sup;
+    }
+    for grant in client_grants {
+        head_seq = head_seq.max(grant.watermark());
+        merge_grant_into(&mut grants, grant);
+    }
+
+    let ws_events = handle.subscribe_chat2_events();
+    let (conn_state, conn_err) = handle.chat2_connection_state();
+    let ws_connected = ws_events.is_some() && conn_state == SubscriptionState::Ready;
+    let (mut state, mut error, mut synced) = (initial_state, initial_error, initial_synced);
+    if ws_events.is_some() && conn_state == SubscriptionState::Failed {
+        state = SubscriptionState::Failed;
+        error = conn_err;
+        synced = false;
+    }
+    let local_updates = org_sync.subscribe_control_grant_updates();
+
+    futures::stream::unfold(
+        State {
+            handle,
+            org_sync,
+            local_updates,
+            ws_events,
+            grants,
+            head_seq,
+            reconciled_seq,
+            supports_control_grants,
+            state,
+            error,
+            synced,
+            ws_connected,
+            last_emitted: None,
+            emitted_init: false,
+        },
+        |mut st| async move {
+            loop {
+                if !st.emitted_init {
+                    st.emitted_init = true;
+                    let active_grant = compute_active_grant(
+                        &st.org_sync,
+                        st.handle.chat_id(),
+                        st.supports_control_grants,
+                        &st.grants,
+                    );
+                    st.handle.set_control_grant_writable(active_grant.is_some());
+                    let snapshot = ControlGrantsFeedSnapshot {
+                        state: st.state,
+                        chat_id: st.handle.chat_id().to_string(),
+                        grants: sorted_grants(&st.grants),
+                        active_grant,
+                        supports_control_grants: st.supports_control_grants,
+                        error: st.error.clone(),
+                    };
+                    st.last_emitted = Some(snapshot.clone());
+                    if st.ws_connected {
+                        let _ = st.handle.chat2_request_control_grants(if st.synced {
+                            st.reconciled_seq
+                        } else {
+                            0
+                        });
+                    }
+                    let val = serde_json::to_value(&snapshot).ok()?;
+                    return Some((val, st));
+                }
+
+                enum Wake {
+                    Ws(Result<ChatEvent, tokio::sync::broadcast::error::RecvError>),
+                    Attached(tokio::sync::broadcast::Receiver<ChatEvent>),
+                    Local(
+                        Result<(String, ControlGrant), tokio::sync::broadcast::error::RecvError>,
+                    ),
+                }
+
+                let wake = match st.ws_events.as_mut() {
+                    Some(rx) => tokio::select! {
+                        ev = rx.recv() => Wake::Ws(ev),
+                        ev = st.local_updates.recv() => Wake::Local(ev),
+                    },
+                    None => tokio::select! {
+                        rx = st.handle.wait_chat2_events() => Wake::Attached(rx),
+                        ev = st.local_updates.recv() => Wake::Local(ev),
+                    },
+                };
+
+                match wake {
+                    Wake::Attached(rx) => {
+                        st.ws_events = Some(rx);
+                        if st.synced {
+                            let seed: Vec<_> = st.grants.values().cloned().collect();
+                            st.handle.chat2_merge_reconciled_control_grants(
+                                st.reconciled_seq,
+                                Some(st.supports_control_grants),
+                                seed,
+                            );
+                        }
+                        let (conn_state, conn_err) = st.handle.chat2_connection_state();
+                        if conn_state == SubscriptionState::Ready {
+                            st.ws_connected = true;
+                            let _ = st.handle.chat2_request_control_grants(if st.synced {
+                                st.reconciled_seq
+                            } else {
+                                0
+                            });
+                        } else if conn_state == SubscriptionState::Failed {
+                            st.state = SubscriptionState::Failed;
+                            st.error = conn_err;
+                            st.synced = false;
+                        }
+                        let (ch, sup, client_grants) = st.handle.chat2_control_grants_snapshot();
+                        st.head_seq = st.head_seq.max(ch);
+                        if let Some(s) = sup {
+                            st.supports_control_grants = s;
+                        }
+                        st.reconciled_seq =
+                            st.reconciled_seq.max(st.handle.chat2_control_grants_reconciled_seq());
+                        for g in client_grants {
+                            st.head_seq = st.head_seq.max(g.watermark());
+                            merge_grant_into(&mut st.grants, g);
+                        }
+                    }
+                    Wake::Ws(Ok(ChatEvent::ControlGrantEvent { grant, .. })) => {
+                        let wm = grant.watermark();
+                        st.head_seq = st.head_seq.max(wm);
+                        st.org_sync
+                            .record_control_grant_update(st.handle.chat_id(), grant.clone());
+                        merge_grant_into(&mut st.grants, grant);
+                        if st.synced {
+                            st.reconciled_seq = st.reconciled_seq.max(wm);
+                            st.state = SubscriptionState::Ready;
+                            st.error = None;
+                        }
+                    }
+                    Wake::Ws(Ok(ChatEvent::ControlGrantsSync {
+                        head_seq,
+                        supports_control_grants,
+                        grants,
+                    })) => {
+                        st.head_seq = st.head_seq.max(head_seq);
+                        st.reconciled_seq = st.reconciled_seq.max(head_seq);
+                        if let Some(s) = supports_control_grants {
+                            st.supports_control_grants = s;
+                        }
+                        for g in grants {
+                            let wm = g.watermark();
+                            st.head_seq = st.head_seq.max(wm);
+                            st.reconciled_seq = st.reconciled_seq.max(wm);
+                            st.org_sync
+                                .record_control_grant_update(st.handle.chat_id(), g.clone());
+                            merge_grant_into(&mut st.grants, g);
+                        }
+                        st.synced = true;
+                        st.state = SubscriptionState::Ready;
+                        st.error = None;
+                    }
+                    Wake::Ws(Ok(ChatEvent::ControlGrantsCached {
+                        head_seq,
+                        supports_control_grants,
+                        grants,
+                    })) => {
+                        st.head_seq = st.head_seq.max(head_seq);
+                        if let Some(s) = supports_control_grants {
+                            st.supports_control_grants = s;
+                        }
+                        for g in grants {
+                            st.head_seq = st.head_seq.max(g.watermark());
+                            merge_grant_into(&mut st.grants, g);
+                        }
+                    }
+                    Wake::Ws(Ok(ChatEvent::Connected)) => {
+                        st.ws_connected = true;
+                        let _ = st.handle.chat2_request_control_grants(if st.synced {
+                            st.reconciled_seq
+                        } else {
+                            0
+                        });
+                        continue;
+                    }
+                    Wake::Ws(Ok(ChatEvent::Disconnected)) => {
+                        if st.ws_connected {
+                            st.state = SubscriptionState::Disconnected;
+                            st.error = st
+                                .handle
+                                .chat2_connection_state()
+                                .1
+                                .or_else(|| Some("disconnected".into()));
+                        } else {
+                            continue;
+                        }
+                    }
+                    Wake::Ws(Ok(ChatEvent::StateChanged { state, error })) => match state {
+                        SubscriptionState::Failed => {
+                            st.state = SubscriptionState::Failed;
+                            st.error = error;
+                            st.synced = false;
+                        }
+                        SubscriptionState::Disconnected if st.ws_connected => {
+                            st.state = SubscriptionState::Disconnected;
+                            st.error = error.or_else(|| Some("disconnected".into()));
+                        }
+                        _ => continue,
+                    },
+                    Wake::Ws(Ok(_)) => continue,
+                    Wake::Ws(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => {
+                        let (ch, sup, client_grants) = st.handle.chat2_control_grants_snapshot();
+                        st.head_seq = st.head_seq.max(ch);
+                        if let Some(s) = sup {
+                            st.supports_control_grants = s;
+                        }
+                        st.reconciled_seq =
+                            st.reconciled_seq.max(st.handle.chat2_control_grants_reconciled_seq());
+                        for g in client_grants {
+                            st.head_seq = st.head_seq.max(g.watermark());
+                            merge_grant_into(&mut st.grants, g);
+                        }
+                        if st.ws_connected {
+                            let _ = st.handle.chat2_request_control_grants(if st.synced {
+                                st.reconciled_seq
+                            } else {
+                                0
+                            });
+                        }
+                    }
+                    Wake::Ws(Err(tokio::sync::broadcast::error::RecvError::Closed)) => {
+                        st.ws_events = None;
+                        continue;
+                    }
+                    Wake::Local(Ok((chat_id, grant))) => {
+                        if chat_id != st.handle.chat_id() {
+                            continue;
+                        }
+                        st.head_seq = st.head_seq.max(grant.watermark());
+                        merge_grant_into(&mut st.grants, grant);
+                    }
+                    Wake::Local(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => {
+                        continue;
+                    }
+                    Wake::Local(Err(tokio::sync::broadcast::error::RecvError::Closed)) => {
+                        return None;
+                    }
+                }
+
+                if let Some(share) = st.org_sync.share_for(st.handle.chat_id()) {
+                    st.supports_control_grants = share.supports_control_grants;
+                }
+                let active_grant = compute_active_grant(
+                    &st.org_sync,
+                    st.handle.chat_id(),
+                    st.supports_control_grants,
+                    &st.grants,
+                );
+                st.handle.set_control_grant_writable(active_grant.is_some());
+                let snapshot = ControlGrantsFeedSnapshot {
+                    state: st.state,
+                    chat_id: st.handle.chat_id().to_string(),
+                    grants: sorted_grants(&st.grants),
+                    active_grant,
+                    supports_control_grants: st.supports_control_grants,
                     error: st.error.clone(),
                 };
                 if st.last_emitted.as_ref() != Some(&snapshot) {
@@ -8994,6 +9365,162 @@ impl RpcService for EngineRpc {
                     "currentRoomHeadSeq": current_room_head_seq,
                 }))
             }
+            methods::WATCH_CHAT_CONTROL_GRANTS => {
+                let p: ChatParams = parse_params(params)?;
+                let handle = self.doc_host.open(&p.chat_id).map_err(engine_rpc_error)?;
+                let org_sync = self.org_sync.clone();
+                let share_supports = org_sync
+                    .share_for(&p.chat_id)
+                    .is_some_and(|s| s.supports_control_grants);
+                let (
+                    initial_head,
+                    initial_supports,
+                    initial_grants,
+                    initial_state,
+                    initial_error,
+                    initial_synced,
+                ) = if !org_sync.has_edge() {
+                    (
+                        0,
+                        share_supports,
+                        Vec::new(),
+                        zeron_proto::SubscriptionState::Ready,
+                        None,
+                        true,
+                    )
+                } else {
+                    match org_sync.fetch_control_grants(&p.chat_id, 0).await {
+                        Ok((head_seq, _active_grant, supports_control_grants, grants)) => {
+                            handle.chat2_merge_reconciled_control_grants(
+                                head_seq,
+                                Some(supports_control_grants),
+                                grants.clone(),
+                            );
+                            (
+                                head_seq,
+                                supports_control_grants,
+                                grants,
+                                zeron_proto::SubscriptionState::Ready,
+                                None,
+                                true,
+                            )
+                        }
+                        Err(err) => {
+                            let (state, msg) = classify_comments_fetch_error(&err);
+                            (0, share_supports, Vec::new(), state, Some(msg), false)
+                        }
+                    }
+                };
+                Ok(RpcReply::Stream(chat_control_grants_stream(
+                    handle,
+                    org_sync,
+                    initial_head,
+                    initial_supports,
+                    initial_grants,
+                    initial_state,
+                    initial_error,
+                    initial_synced,
+                )))
+            }
+            methods::LIST_CHAT_CONTROL_GRANTS => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Params {
+                    chat_id: String,
+                    #[serde(default)]
+                    after_seq: u64,
+                }
+                let p: Params = parse_params(params)?;
+                let (head_seq, active_grant, supports_control_grants, grants) = self
+                    .org_sync
+                    .fetch_control_grants(&p.chat_id, p.after_seq)
+                    .await
+                    .map_err(engine_rpc_error)?;
+                if let Ok(handle) = self.doc_host.open(&p.chat_id) {
+                    handle.chat2_merge_reconciled_control_grants(
+                        head_seq,
+                        Some(supports_control_grants),
+                        grants.clone(),
+                    );
+                }
+                RpcReply::value(&serde_json::json!({
+                    "headSeq": head_seq,
+                    "activeGrant": active_grant,
+                    "supportsControlGrants": supports_control_grants,
+                    "grants": grants,
+                }))
+            }
+            methods::REQUEST_CHAT_CONTROL => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Params {
+                    chat_id: String,
+                    scope: String,
+                    #[serde(default)]
+                    reason: Option<String>,
+                    #[serde(default)]
+                    client_request_id: Option<String>,
+                }
+                let p: Params = parse_params(params)?;
+                let mut body = serde_json::json!({
+                    "scope": p.scope,
+                });
+                if let Some(reason) = p.reason {
+                    body["reason"] = serde_json::Value::String(reason);
+                }
+                if let Some(req_id) = p.client_request_id {
+                    body["clientRequestId"] = serde_json::Value::String(req_id);
+                }
+                let (grant, idempotent) = self
+                    .org_sync
+                    .request_chat_control(&p.chat_id, body)
+                    .await
+                    .map_err(engine_rpc_error)?;
+                self.doc_host
+                    .merge_control_grant_if_open(&p.chat_id, grant.clone());
+                RpcReply::value(&serde_json::json!({
+                    "grant": grant,
+                    "idempotent": idempotent,
+                }))
+            }
+            methods::UPDATE_CHAT_CONTROL_GRANT => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Params {
+                    chat_id: String,
+                    grant_id: String,
+                    action: String,
+                    #[serde(default)]
+                    expected_rev_seq: Option<u64>,
+                    #[serde(default)]
+                    decision_note: Option<String>,
+                    #[serde(default)]
+                    confirm_local_driver: Option<bool>,
+                }
+                let p: Params = parse_params(params)?;
+                let mut body = serde_json::json!({ "action": p.action });
+                if let Some(rev) = p.expected_rev_seq {
+                    body["expectedRevSeq"] = serde_json::json!(rev);
+                }
+                if let Some(note) = p.decision_note {
+                    body["decisionNote"] = serde_json::Value::String(note);
+                }
+                if let Some(confirm) = p.confirm_local_driver {
+                    body["confirmLocalDriver"] = serde_json::Value::Bool(confirm);
+                }
+                let (grant, changed, idempotent) = self
+                    .org_sync
+                    .update_chat_control_grant(&p.chat_id, &p.grant_id, body)
+                    .await
+                    .map_err(engine_rpc_error)?;
+                self.doc_host
+                    .merge_control_grant_if_open(&p.chat_id, grant.clone());
+                RpcReply::value(&serde_json::json!({
+                    "grant": grant,
+                    "changed": changed,
+                    "idempotent": idempotent,
+                }))
+            }
             other => Err(RpcError::UnknownMethod(other.to_string())),
         }
     }
@@ -10842,6 +11369,7 @@ mod cold_open_tests {
             updated_at: 1000,
             role: zeron_proto::ShareRole::Viewer,
             members: Vec::new(),
+            supports_control_grants: false,
         };
         core.org_sync.seed_shares_for_test(vec![share.clone()]);
         let rpc = core.rpc_service();
@@ -10995,6 +11523,8 @@ mod cold_open_tests {
             Arc::new(std::sync::Mutex::new(Vec::new()));
         let proposals_db: Arc<std::sync::Mutex<Vec<zeron_proto::SessionProposal>>> =
             Arc::new(std::sync::Mutex::new(Vec::new()));
+        let control_grants_db: Arc<std::sync::Mutex<Vec<zeron_proto::ControlGrant>>> =
+            Arc::new(std::sync::Mutex::new(Vec::new()));
         let room_head_db: Arc<std::sync::atomic::AtomicU64> =
             Arc::new(std::sync::atomic::AtomicU64::new(10));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -11004,6 +11534,7 @@ mod cold_open_tests {
         let comments_srv = comments_db.clone();
         let reactions_srv = reactions_db.clone();
         let proposals_srv = proposals_db.clone();
+        let control_grants_srv = control_grants_db.clone();
         let room_head_srv = room_head_db.clone();
         let server = tokio::spawn(async move {
             loop {
@@ -11014,6 +11545,7 @@ mod cold_open_tests {
                 let comments = comments_srv.clone();
                 let reactions = reactions_srv.clone();
                 let proposals = proposals_srv.clone();
+                let control_grants = control_grants_srv.clone();
                 let room_head = room_head_srv.clone();
                 tokio::spawn(async move {
                     let mut raw = Vec::new();
@@ -11271,6 +11803,98 @@ mod cold_open_tests {
                         } else {
                             ("404 Not Found", serde_json::json!({ "error": "not_found" }))
                         }
+                    } else if path == "/chat2/parent-chat/control-grants" && method == "GET" {
+                        let list = control_grants.lock().unwrap().clone();
+                        let head = list.iter().map(|g| g.watermark()).max().unwrap_or(0);
+                        (
+                            "200 OK",
+                            serde_json::json!({
+                                "grants": list,
+                                "headSeq": head,
+                                "activeGrant": serde_json::Value::Null,
+                                "supportsControlGrants": true
+                            }),
+                        )
+                    } else if path == "/chat2/parent-chat/control-grants" && method == "POST" {
+                        let mut list = control_grants.lock().unwrap();
+                        let seq = (list.len() as u64) + 1;
+                        let rev = list.iter().map(|g| g.watermark()).max().unwrap_or(0) + 1;
+                        let scope: zeron_proto::ControlGrantScope = serde_json::from_value(
+                            body.get("scope").cloned().unwrap_or(serde_json::json!("one_turn")),
+                        )
+                        .unwrap_or(zeron_proto::ControlGrantScope::OneTurn);
+                        let g = zeron_proto::ControlGrant {
+                            seq,
+                            rev_seq: Some(rev),
+                            id: format!("cg-{seq}"),
+                            chat_id: "parent-chat".into(),
+                            requester_user_id: "u2".into(),
+                            scope,
+                            status: zeron_proto::ControlGrantStatus::Pending,
+                            reason: body["reason"].as_str().map(ToOwned::to_owned),
+                            created_at: 6000,
+                            updated_at: 6000,
+                            max_turns: if scope == zeron_proto::ControlGrantScope::OneTurn {
+                                Some(1)
+                            } else {
+                                None
+                            },
+                            ..Default::default()
+                        };
+                        list.push(g.clone());
+                        (
+                            "201 Created",
+                            serde_json::json!({ "grant": g, "idempotent": false }),
+                        )
+                    } else if let Some(gid) =
+                        path.strip_prefix("/chat2/parent-chat/control-grants/")
+                        && method == "PATCH"
+                    {
+                        let mut list = control_grants.lock().unwrap();
+                        let next_rev = list.iter().map(|g| g.watermark()).max().unwrap_or(0) + 1;
+                        if let Some(item) = list.iter_mut().find(|g| g.id == gid) {
+                            let action = body["action"].as_str().unwrap_or("");
+                            if action == "approve"
+                                && body["confirmLocalDriver"].as_bool() != Some(true)
+                            {
+                                (
+                                    "400 Bad Request",
+                                    serde_json::json!({ "error": "local_driver_confirmation_required" }),
+                                )
+                            } else if action == "approve" {
+                                item.rev_seq = Some(next_rev);
+                                item.status = zeron_proto::ControlGrantStatus::Approved;
+                                item.decided_at = Some(6100);
+                                item.decided_by_user_id = Some("u1".into());
+                                item.updated_at = 6100;
+                                (
+                                    "200 OK",
+                                    serde_json::json!({
+                                        "grant": item.clone(),
+                                        "changed": true,
+                                        "idempotent": false
+                                    }),
+                                )
+                            } else if action == "revoke" {
+                                item.rev_seq = Some(next_rev);
+                                item.status = zeron_proto::ControlGrantStatus::Revoked;
+                                item.revoked_at = Some(6200);
+                                item.revoked_by_user_id = Some("u1".into());
+                                item.updated_at = 6200;
+                                (
+                                    "200 OK",
+                                    serde_json::json!({
+                                        "grant": item.clone(),
+                                        "changed": true,
+                                        "idempotent": false
+                                    }),
+                                )
+                            } else {
+                                ("400 Bad Request", serde_json::json!({ "error": "invalid_action" }))
+                            }
+                        } else {
+                            ("404 Not Found", serde_json::json!({ "error": "not_found" }))
+                        }
                     } else {
                         ("404 Not Found", serde_json::json!({ "error": "not_found" }))
                     };
@@ -11323,6 +11947,7 @@ mod cold_open_tests {
             updated_at: 100,
             role: zeron_proto::ShareRole::Owner,
             members: Vec::new(),
+            supports_control_grants: true,
         };
         core.org_sync.seed_shares_for_test(vec![parent_share]);
         let rpc = core.rpc_service();
@@ -11617,6 +12242,110 @@ mod cold_open_tests {
         );
         drop(prop_stream);
 
+        // WatchChatControlGrants + RequestChatControl + local confirmation guard + Approve + Revoke
+        let RpcReply::Stream(mut cg_stream) = rpc
+            .handle(
+                methods::WATCH_CHAT_CONTROL_GRANTS,
+                serde_json::json!({ "chatId": "parent-chat" }),
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("expected WatchChatControlGrants stream");
+        };
+        let init_cg: zeron_proto::ControlGrantsFeedSnapshot =
+            serde_json::from_value(cg_stream.next().await.unwrap()).unwrap();
+        assert_eq!(init_cg.state, zeron_proto::SubscriptionState::Ready);
+        assert!(init_cg.supports_control_grants);
+        assert!(init_cg.grants.is_empty());
+
+        let created_cg = rpc
+            .handle(
+                methods::REQUEST_CHAT_CONTROL,
+                serde_json::json!({
+                    "chatId": "parent-chat",
+                    "scope": "one_turn",
+                    "reason": "Run targeted regression test",
+                    "clientRequestId": "req-cg-1"
+                }),
+            )
+            .await
+            .unwrap();
+        let RpcReply::Value(created_cg_val) = created_cg else {
+            panic!("expected value");
+        };
+        let cg_id = created_cg_val["grant"]["id"].as_str().unwrap().to_string();
+        let after_req_cg: zeron_proto::ControlGrantsFeedSnapshot = serde_json::from_value(
+            tokio::time::timeout(Duration::from_secs(2), cg_stream.next())
+                .await
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(after_req_cg.grants.len(), 1);
+        assert_eq!(
+            after_req_cg.grants[0].status,
+            zeron_proto::ControlGrantStatus::Pending
+        );
+
+        let missing_confirm = rpc
+            .handle(
+                methods::UPDATE_CHAT_CONTROL_GRANT,
+                serde_json::json!({
+                    "chatId": "parent-chat",
+                    "grantId": cg_id,
+                    "action": "approve"
+                }),
+            )
+            .await;
+        assert!(missing_confirm.is_err());
+
+        rpc.handle(
+            methods::UPDATE_CHAT_CONTROL_GRANT,
+            serde_json::json!({
+                "chatId": "parent-chat",
+                "grantId": cg_id,
+                "action": "approve",
+                "confirmLocalDriver": true
+            }),
+        )
+        .await
+        .unwrap();
+        let after_approve_cg: zeron_proto::ControlGrantsFeedSnapshot = serde_json::from_value(
+            tokio::time::timeout(Duration::from_secs(2), cg_stream.next())
+                .await
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            after_approve_cg.grants[0].status,
+            zeron_proto::ControlGrantStatus::Approved
+        );
+
+        rpc.handle(
+            methods::UPDATE_CHAT_CONTROL_GRANT,
+            serde_json::json!({
+                "chatId": "parent-chat",
+                "grantId": cg_id,
+                "action": "revoke"
+            }),
+        )
+        .await
+        .unwrap();
+        let after_revoke_cg: zeron_proto::ControlGrantsFeedSnapshot = serde_json::from_value(
+            tokio::time::timeout(Duration::from_secs(2), cg_stream.next())
+                .await
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            after_revoke_cg.grants[0].status,
+            zeron_proto::ControlGrantStatus::Revoked
+        );
+        drop(cg_stream);
+
         // SetChatPresence + WatchChatPresence
         rpc.handle(
             methods::SET_CHAT_PRESENCE,
@@ -11751,6 +12480,7 @@ mod m3_tests {
             updated_at: 100,
             role: ShareRole::Owner,
             members: Vec::new(),
+            supports_control_grants: false,
         }
     }
 

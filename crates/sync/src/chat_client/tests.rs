@@ -4608,6 +4608,7 @@ async fn driver_cmd_sends_0x19_and_decodes_0x1a_broadcast() {
         author_user_id: "user-alice".into(),
         role: zeron_proto::ShareRole::Driver,
         created_at: 1_700_000_010_000,
+        command_kind: None,
     };
     send(
         &end1,

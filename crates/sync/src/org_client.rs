@@ -980,6 +980,7 @@ mod tests {
             updated_at,
             role,
             members: Vec::new(),
+            supports_control_grants: false,
         }
     }
 

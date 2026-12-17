@@ -263,30 +263,11 @@ function M.message_summary(messages: any, message_id: string?): { author: string
 end
 
 function M.viewer(id: string?, session: any): boolean
-	if not id then return false end
-	local share = multiplayer.share_for(id)
-	local current = if session and session.id == id then session else nil
-	if share ~= nil then
-		return not (share.frozen or (current and current.frozen)) and share.role == "viewer"
-	end
-	if multiplayer.state:get() == "ready" and multiplayer.org_id:get() ~= nil then
-		return false
-	end
-	return current ~= nil and not current.frozen and current.role == "viewer"
+	return multiplayer.is_viewer_read_only(id, session)
 end
 
 local function viewer_peek(id: string?, session: any): boolean
-	if not id then return false end
-	local share = multiplayer.peek_share_for(id)
-	local current = if session and session.id == id then session else nil
-	if share ~= nil then
-		return not (share.frozen or (current and current.frozen)) and share.role == "viewer"
-	end
-	local feed = multiplayer.shares_now:peek()
-	if feed and feed.state == "ready" and feed.org_id ~= nil then
-		return false
-	end
-	return current ~= nil and not current.frozen and current.role == "viewer"
+	return multiplayer.peek_is_viewer_read_only(id, session)
 end
 
 function M.can_comment(id: string?, session: any): boolean

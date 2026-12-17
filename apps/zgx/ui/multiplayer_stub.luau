@@ -17,6 +17,11 @@ local reactions_map = ui.state("multiplayer_stub_reactions", {} :: { [string]: {
 local proposals_map = ui.state("multiplayer_stub_proposals", {} :: { [string]: { multiplayer.SessionProposal } })
 local proposals_room_head_map = ui.state("multiplayer_stub_proposals_room_head", {} :: { [string]: number })
 local proposals_client_reqs: { [string]: string } = {}
+local control_grants_map = ui.state("multiplayer_stub_control_grants", {} :: { [string]: { multiplayer.ControlGrant } })
+local control_grants_state_val = ui.state("multiplayer_stub_control_grants_state", nil :: string?)
+local control_grants_error_val = ui.state("multiplayer_stub_control_grants_error", nil :: string?)
+local control_grants_client_reqs: { [string]: { grant_id: string, fingerprint: string } } = {}
+local control_grants_consumed_cmds: { [string]: { user_id: string, grant_id: string } } = {}
 local inbox_store = ui.state("multiplayer_stub_inbox_notifications", {} :: { multiplayer.OrgNotification })
 local inbox_state_val = ui.state("multiplayer_stub_inbox_state", "ready")
 local inbox_error_val = ui.state("multiplayer_stub_inbox_error", nil :: string?)
@@ -46,6 +51,7 @@ local fixture_chats = ui.shared("fixture.chats", {} :: { [string]: any })
 local next_seq = 100
 local next_reaction_seq = 100
 local next_proposal_seq = 100
+local next_control_grant_seq = 100
 local next_notif_seq = 1000
 local next_fork = 0
 local fork_fail_next: string? = nil
@@ -333,6 +339,19 @@ local function sync()
 		local r = reactions_map:peek()[chat_id] or {}
 		local pr = proposals_map:peek()[chat_id] or {}
 		local rh = proposals_room_head_map:peek()[chat_id] or 0
+		local cg_state = control_grants_state_val:peek() or "ready"
+		local cg = control_grants_map:peek()[chat_id] or {}
+		local active_share = map[chat_id]
+		local supports_cg = active_share ~= nil and active_share.supports_control_grants == true
+		local active_cg: multiplayer.ControlGrant? = nil
+		if supports_cg and active_share and active_share.role == "viewer" and not active_share.frozen then
+			local now_ms = multiplayer.now_ms()
+			for _, g in cg do
+				if g.requester_user_id == uid and multiplayer.is_control_grant_active(g, now_ms) then
+					active_cg = table.clone(g)
+				end
+			end
+		end
 		multiplayer.presence_now:set({
 			org_id = org,
 			chat_id = chat_id,
@@ -362,6 +381,15 @@ local function sync()
 			state = pr_state,
 			error = proposals_error_val:peek(),
 		})
+		multiplayer.control_grants_now:set({
+			org_id = org,
+			chat_id = chat_id,
+			grants = table.clone(cg),
+			active_grant = active_cg,
+			supports_control_grants = supports_cg,
+			state = cg_state,
+			error = control_grants_error_val:peek(),
+		})
 	else
 		multiplayer.presence_now:set({
 			org_id = org,
@@ -389,6 +417,15 @@ local function sync()
 			chat_id = nil,
 			proposals = {},
 			current_room_head_seq = 0,
+			state = "idle",
+			error = nil,
+		})
+		multiplayer.control_grants_now:set({
+			org_id = org,
+			chat_id = nil,
+			grants = {},
+			active_grant = nil,
+			supports_control_grants = false,
 			state = "idle",
 			error = nil,
 		})
@@ -1759,6 +1796,403 @@ mp.update_proposal = function(chat_id: string, proposal_id: string, params: { [s
 	end)
 end
 
+local function clear_control_request_notifications(chat_id: string, grant_id: string)
+	local kept: { multiplayer.OrgNotification } = {}
+	local removed: { string } = {}
+	for _, n in inbox_store:peek() do
+		local p = n.payload
+		local dec_id = if type(p) == "table" then (p.decisionId or p.decision_id or p.grantId or p.grant_id) else nil
+		if n.kind == "pending_decision" and n.chat_id == chat_id and dec_id == grant_id then
+			table.insert(removed, n.id)
+		else
+			table.insert(kept, n)
+		end
+	end
+	if #removed > 0 then
+		inbox_store:set(kept)
+		pending_inbox_last_sync = {
+			cleared_ids = removed,
+			cleared_chat_id = chat_id,
+		}
+	end
+end
+
+local function emit_control_request_notification(share: multiplayer.ShareSummary, grant: multiplayer.ControlGrant)
+	next_notif_seq += 1
+	local list = table.clone(inbox_store:peek())
+	table.insert(list, {
+		id = `notif_cg_{next_notif_seq}`,
+		recipient_user_id = share.owner_user_id,
+		actor_user_id = grant.requester_user_id,
+		kind = "pending_decision",
+		chat_id = share.chat_id,
+		payload = {
+			orgId = share.org_id,
+			decisionKind = "control_request",
+			decisionId = grant.id,
+			grantId = grant.id,
+			scope = grant.scope,
+			reason = grant.reason,
+			title = share.title,
+		},
+		created_at = multiplayer.now_ms(),
+		read_at = nil,
+	})
+	inbox_store:set(list)
+end
+
+mp.list_control_grants = function(chat_id: string, after_seq: number?): any
+	log(`list_control_grants:{chat_id}:{tostring(after_seq or 0)}`)
+	local share = shares_map:peek()[chat_id]
+	if not share then
+		return maybe_hold(function() return nil end, "forbidden")
+	end
+	local list = control_grants_map:peek()[chat_id] or {}
+	local min_seq = tonumber(after_seq) or 0
+	local filtered: { multiplayer.ControlGrant } = {}
+	local now_ms = multiplayer.now_ms()
+	local uid = my_user_id()
+	local active: multiplayer.ControlGrant? = nil
+	for _, g in list do
+		local wm = tonumber(g.rev_seq) or tonumber(g.seq) or 0
+		if wm > min_seq then
+			table.insert(filtered, table.clone(g))
+		end
+		if share.role == "viewer" and not share.frozen and share.supports_control_grants == true and g.requester_user_id == uid and multiplayer.is_control_grant_active(g, now_ms) then
+			active = table.clone(g)
+		end
+	end
+	return maybe_hold(function()
+		sync()
+		return {
+			ok = true,
+			grants = filtered,
+			active_grant = active,
+			supports_control_grants = share.supports_control_grants == true,
+		}
+	end)
+end
+
+mp.request_control = function(chat_id: string, params: any): any
+	local scope = if type(params) == "table" then tostring(params.scope or "") else ""
+	log(`request_control:{chat_id}:{scope}`)
+	local share = shares_map:peek()[chat_id]
+	if not share then
+		return maybe_hold(function() return nil end, "forbidden")
+	end
+	if share.frozen == true then
+		return maybe_hold(function() return nil end, "frozen")
+	end
+	if share.supports_control_grants ~= true then
+		return maybe_hold(function() return nil end, "incompatible_host")
+	end
+	if share.role ~= "viewer" then
+		return maybe_hold(function() return nil end, "already_has_control")
+	end
+	if scope ~= "one_turn" and scope ~= "fifteen_minutes" and scope ~= "session" then
+		return maybe_hold(function() return nil end, "invalid")
+	end
+	local pol: any = settings_store.policies:peek()
+	if share.host_kind == "local" and pol and (pol.allowLocalHostDrivers == false or pol.allow_local_host_drivers == false) then
+		return maybe_hold(function() return nil end, "policy_denied")
+	end
+	local uid = my_user_id()
+	local reason = if type(params) == "table" and type(params.reason) == "string" then string.match(params.reason, "^%s*(.-)%s*$") else ""
+	local req_id = if type(params) == "table" and type(params.client_request_id) == "string" and params.client_request_id ~= "" then params.client_request_id else nil
+	local fp = `{chat_id}|{uid}|{scope}|{reason or ""}`
+	if req_id then
+		local prev = control_grants_client_reqs[`{chat_id}:{req_id}`]
+		if prev then
+			if prev.fingerprint ~= fp then
+				return maybe_hold(function() return nil end, "control_grant_request_conflict")
+			end
+			for _, g in control_grants_map:peek()[chat_id] or {} do
+				if g.id == prev.grant_id then
+					return maybe_hold(function()
+						sync()
+						return { ok = true, grant = table.clone(g), idempotent = true }
+					end)
+				end
+			end
+		end
+	end
+	for _, g in control_grants_map:peek()[chat_id] or {} do
+		if g.requester_user_id == uid and g.status == "pending" then
+			return maybe_hold(function() return nil end, "pending_request_exists")
+		end
+	end
+	return maybe_hold(function()
+		next_control_grant_seq += 1
+		local seq = next_control_grant_seq
+		local now_ms = multiplayer.now_ms()
+		local grant: multiplayer.ControlGrant = {
+			seq = seq,
+			rev_seq = seq,
+			id = `cg_{seq}`,
+			chat_id = chat_id,
+			requester_user_id = uid,
+			scope = scope :: multiplayer.ControlGrantScope,
+			status = "pending",
+			reason = if reason and reason ~= "" then reason else nil,
+			created_at = now_ms,
+			updated_at = now_ms,
+			max_turns = if scope == "one_turn" then 1 else nil,
+			used_turns = 0,
+		}
+		local all = table.clone(control_grants_map:peek())
+		local list = table.clone(all[chat_id] or {})
+		table.insert(list, grant)
+		all[chat_id] = list
+		control_grants_map:set(all)
+		if req_id then
+			control_grants_client_reqs[`{chat_id}:{req_id}`] = { grant_id = grant.id, fingerprint = fp }
+		end
+		emit_control_request_notification(share, grant)
+		sync()
+		return { ok = true, grant = grant, idempotent = false }
+	end)
+end
+
+mp.update_control_grant = function(chat_id: string, grant_id: string, params: any): any
+	local action = if type(params) == "table" then tostring(params.action or "") else ""
+	log(`update_control_grant:{chat_id}:{grant_id}:{action}`)
+	local share = shares_map:peek()[chat_id]
+	if not share then
+		return maybe_hold(function() return nil end, "forbidden")
+	end
+	if share.supports_control_grants ~= true then
+		return maybe_hold(function() return nil end, "incompatible_host")
+	end
+	local uid = my_user_id()
+	local is_owner = share.role == "owner" or share.owner_user_id == uid
+	local list0 = control_grants_map:peek()[chat_id] or {}
+	local idx0: number? = nil
+	for i, g in list0 do
+		if g.id == grant_id then
+			idx0 = i
+			break
+		end
+	end
+	if not idx0 then
+		return maybe_hold(function() return nil end, "not_found")
+	end
+	local cur = list0[idx0]
+	if action == "approve" or action == "decline" then
+		if not is_owner then
+			return maybe_hold(function() return nil end, "forbidden")
+		end
+	elseif action == "revoke" then
+		if not is_owner and cur.requester_user_id ~= uid then
+			return maybe_hold(function() return nil end, "forbidden")
+		end
+	else
+		return maybe_hold(function() return nil end, "invalid")
+	end
+	local exp_rev = if type(params) == "table" then tonumber(params.expected_rev_seq) else nil
+	local cur_wm = tonumber(cur.rev_seq) or tonumber(cur.seq) or 0
+	if exp_rev ~= nil and exp_rev ~= cur_wm then
+		return maybe_hold(function() return nil end, "stale_control_grant")
+	end
+	if action == "approve" then
+		if share.frozen == true then
+			return maybe_hold(function() return nil end, "frozen")
+		end
+		local pol: any = settings_store.policies:peek()
+		if share.host_kind == "local" then
+			if pol and (pol.allowLocalHostDrivers == false or pol.allow_local_host_drivers == false) then
+				return maybe_hold(function() return nil end, "policy_denied")
+			end
+			if not (type(params) == "table" and params.confirm_local_driver == true) then
+				return maybe_hold(function() return nil end, "local_driver_confirmation_required")
+			end
+		end
+		if cur.status == "approved" then
+			return maybe_hold(function()
+				sync()
+				return { ok = true, grant = table.clone(cur), changed = false, idempotent = true }
+			end)
+		end
+		if cur.status ~= "pending" then
+			return maybe_hold(function() return nil end, "invalid_transition")
+		end
+	elseif action == "decline" then
+		if cur.status == "declined" then
+			return maybe_hold(function()
+				sync()
+				return { ok = true, grant = table.clone(cur), changed = false, idempotent = true }
+			end)
+		end
+		if cur.status ~= "pending" then
+			return maybe_hold(function() return nil end, "invalid_transition")
+		end
+	elseif action == "revoke" then
+		if cur.status == "revoked" then
+			return maybe_hold(function()
+				sync()
+				return { ok = true, grant = table.clone(cur), changed = false, idempotent = true }
+			end)
+		end
+		if cur.status ~= "pending" and cur.status ~= "approved" then
+			return maybe_hold(function() return nil end, "invalid_transition")
+		end
+	end
+
+	return maybe_hold(function()
+		local all = table.clone(control_grants_map:peek())
+		local list = table.clone(all[chat_id] or {})
+		local copy = table.clone(list[idx0 :: number])
+		local now_ms = multiplayer.now_ms()
+		next_control_grant_seq += 1
+		copy.rev_seq = next_control_grant_seq
+		copy.updated_at = now_ms
+		local note = if type(params) == "table" and type(params.decision_note) == "string" and params.decision_note ~= "" then params.decision_note else nil
+		if action == "approve" then
+			-- Supersede any prior active grant for the same requester.
+			for i, other in list do
+				if i ~= idx0 and other.requester_user_id == copy.requester_user_id and other.status == "approved" then
+					next_control_grant_seq += 1
+					local sup = table.clone(other)
+					sup.status = "expired"
+					sup.expire_reason = "superseded"
+					sup.rev_seq = next_control_grant_seq
+					sup.updated_at = now_ms
+					list[i] = sup
+				end
+			end
+			copy.status = "approved"
+			copy.decided_at = now_ms
+			copy.decided_by_user_id = uid
+			copy.decision_note = note
+			if copy.scope == "fifteen_minutes" then
+				copy.expires_at = now_ms + 15 * 60 * 1000
+			elseif copy.scope == "one_turn" then
+				copy.max_turns = 1
+				copy.used_turns = 0
+			end
+		elseif action == "decline" then
+			copy.status = "declined"
+			copy.decided_at = now_ms
+			copy.decided_by_user_id = uid
+			copy.decision_note = note
+		elseif action == "revoke" then
+			copy.status = "revoked"
+			copy.revoked_at = now_ms
+			copy.revoked_by_user_id = uid
+		end
+		list[idx0 :: number] = copy
+		all[chat_id] = list
+		control_grants_map:set(all)
+		clear_control_request_notifications(chat_id, grant_id)
+		sync()
+		return { ok = true, grant = copy, changed = true, idempotent = false }
+	end)
+end
+
+-- Mirrors Edge authorizeCommandDispatch + host dispatch enforcement for UI tests:
+-- atomically consumes one_turn grants, enforces server clock for fifteen_minutes,
+-- rejects duplicate command IDs, and fails closed on revocation/freeze/incompatible host.
+function M.authorize_send(req: any, command_id: string?): { ok: boolean, err: string? }
+	if type(req) ~= "table" then
+		return { ok = true }
+	end
+	if req.human_only == true then
+		return { ok = true }
+	end
+	local chat_id = req.session
+	if type(chat_id) ~= "string" or chat_id == "" then
+		return { ok = true }
+	end
+	local share = shares_map:peek()[chat_id]
+	if not share then
+		return { ok = true }
+	end
+	if share.frozen == true then
+		return { ok = false, err = "frozen" }
+	end
+	if share.role == "owner" or share.role == "driver" then
+		return { ok = true }
+	end
+	if share.supports_control_grants ~= true then
+		return { ok = false, err = "incompatible_host" }
+	end
+	local uid = my_user_id()
+	local cmd_id = if type(command_id) == "string" and command_id ~= "" then command_id else ""
+	if cmd_id ~= "" then
+		local prior = control_grants_consumed_cmds[`{chat_id}:{cmd_id}`]
+		if prior then
+			if prior.user_id ~= uid then
+				return { ok = false, err = "command_id_conflict" }
+			end
+			return { ok = false, err = "command_already_dispatched" }
+		end
+	end
+	local now_ms = multiplayer.now_ms()
+	local all = table.clone(control_grants_map:peek())
+	local list = table.clone(all[chat_id] or {})
+	local active_idx: number? = nil
+	local saw_expired = false
+	local saw_revoked = false
+	for i, g in list do
+		if g.requester_user_id == uid then
+			if g.status == "approved" then
+				local exp = multiplayer.parse_timestamp_ms(g.expires_at)
+				local max_t = tonumber(g.max_turns)
+				local used_t = tonumber(g.used_turns) or 0
+				if exp ~= nil and exp <= now_ms then
+					next_control_grant_seq += 1
+					local expired = table.clone(g)
+					expired.status = "expired"
+					expired.expire_reason = "time_elapsed"
+					expired.rev_seq = next_control_grant_seq
+					expired.updated_at = now_ms
+					list[i] = expired
+					saw_expired = true
+				elseif max_t ~= nil and used_t >= max_t then
+					saw_expired = true
+				else
+					active_idx = i
+				end
+			elseif g.status == "expired" then
+				saw_expired = true
+			elseif g.status == "revoked" then
+				saw_revoked = true
+			end
+		end
+	end
+	if active_idx == nil then
+		if saw_expired then
+			all[chat_id] = list
+			control_grants_map:set(all)
+			sync()
+			return { ok = false, err = "grant_expired" }
+		end
+		if saw_revoked then
+			return { ok = false, err = "grant_revoked" }
+		end
+		return { ok = false, err = "forbidden" }
+	end
+	local g = table.clone(list[active_idx])
+	if g.scope == "one_turn" then
+		next_control_grant_seq += 1
+		g.used_turns = (tonumber(g.used_turns) or 0) + 1
+		g.consumed_command_id = if cmd_id ~= "" then cmd_id else g.consumed_command_id
+		g.status = "expired"
+		g.expire_reason = "turn_consumed"
+		g.rev_seq = next_control_grant_seq
+		g.updated_at = now_ms
+		list[active_idx] = g
+		all[chat_id] = list
+		control_grants_map:set(all)
+		if cmd_id ~= "" then
+			control_grants_consumed_cmds[`{chat_id}:{cmd_id}`] = { user_id = uid, grant_id = g.id }
+		end
+		sync()
+	elseif cmd_id ~= "" then
+		control_grants_consumed_cmds[`{chat_id}:{cmd_id}`] = { user_id = uid, grant_id = g.id }
+	end
+	return { ok = true }
+end
+
 mp.fork_chat = function(params: multiplayer.ForkChatParams): any
 	local source_chat_id = tostring(params.source_chat_id or params.sourceChatId or "")
 	local target = params.target
@@ -1981,6 +2415,10 @@ local function reset_all()
 	proposals_map:set({})
 	proposals_room_head_map:set({})
 	proposals_client_reqs = {}
+	control_grants_map:set({})
+	control_grants_client_reqs = {}
+	control_grants_consumed_cmds = {}
+	multiplayer._set_clock_offset_ms(0)
 	forks_log:set({})
 	shares_state_val:set("ready")
 	shares_error_val:set(nil)
@@ -1992,6 +2430,8 @@ local function reset_all()
 	reactions_error_val:set(nil)
 	proposals_state_val:set(nil)
 	proposals_error_val:set(nil)
+	control_grants_state_val:set(nil)
+	control_grants_error_val:set(nil)
 	next_fork = 0
 	fork_fail_next = nil
 	fork_hold = false
@@ -2029,6 +2469,7 @@ ui.command {
 			acl_version = 2,
 			role = "driver",
 			members = {},
+			supports_control_grants = true,
 		}
 		local s2: multiplayer.ShareSummary = {
 			chat_id = "sh_direct_viewer",
@@ -2049,6 +2490,7 @@ ui.command {
 			members = {
 				{ user_id = "user_ada", role = "viewer", invited_by = "user_alan" },
 			},
+			supports_control_grants = true,
 		}
 		local s3: multiplayer.ShareSummary = {
 			chat_id = "sh_frozen_local",
@@ -2067,6 +2509,7 @@ ui.command {
 			acl_version = 4,
 			role = "driver",
 			members = {},
+			supports_control_grants = true,
 		}
 		shares_map:set({
 			sh_org_cloud_driver = s1,
@@ -2120,6 +2563,7 @@ local function owned_share(cloud: boolean): multiplayer.ShareSummary
 		acl_version = 1,
 		role = "owner",
 		members = if cloud then {} else { { user_id = "user_alan", role = "viewer", invited_by = "user_ada" } },
+		supports_control_grants = true,
 	}
 end
 
@@ -2359,6 +2803,14 @@ ui.command {
 	title = "Force sync of live presence feed only",
 	run = function()
 		sync_presence_only()
+	end,
+}
+
+ui.command {
+	id = "multiplayer_stub.sync_control_grants",
+	title = "Force sync of control grants feed",
+	run = function()
+		sync()
 	end,
 }
 
