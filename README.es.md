@@ -50,7 +50,7 @@ ZERON_DATA_DIR="$HOME/.cielon-dev" ZERON_IPC_PORT=27700 cargo run -p zeron --bin
 
 Puedes trabajar en local sin una cuenta de Cielon. Tu agente puede requerir su propia cuenta y conexión a internet. Entre los agentes compatibles se encuentran Claude Code, Codex, Cursor, OpenCode, Devin, Grok, Hermes, Pi, Oh My Pi, Antigravity, Muse Code y fx.
 
-Con la sincronización activada, puedes seguir una sesión desde otro dispositivo. Inicia sesión únicamente en dispositivos de confianza. Los dispositivos de una misma cuenta pueden leer y modificar los archivos de los espacios de trabajo de los demás. Las versiones de desarrollo de la aplicación de escritorio usan de forma predeterminada el entorno de pruebas de Zeron para iniciar sesión.
+Con la sincronización activada, puedes seguir una sesión desde otro dispositivo. Inicia sesión únicamente en dispositivos de confianza. Los dispositivos de una misma cuenta pueden leer y modificar los archivos de los espacios de trabajo de los demás. Las compilaciones locales requieren un servicio de Cielon configurado para iniciar sesión.
 
 ## Cómo contribuir
 

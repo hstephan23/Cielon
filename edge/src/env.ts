@@ -155,14 +155,14 @@ export interface Env {
   RUNNER_JWT_PUBLIC_KEY?: string;
   /** Operator bearer for /admin/cloud/usage (secret). Unset ⇒ route 404s. */
   ADMIN_TOKEN?: string;
-  /** Who may sign into the admin dashboard (`admin.zeron.sh`) with a WorkOS
-   * account: WorkOS user ids (`user_…`), emails (`alice@zeron.sh`), domains
-   * (`@zeron.sh`), or WorkOS org ids (`org_…`) separated by commas or spaces.
+  /** Who may sign into the admin dashboard (`admin.cielon.dev`) with a WorkOS
+   * account: WorkOS user ids (`user_…`), emails (`alice@cielon.dev`), domains
+   * (`@cielon.dev`), or WorkOS org ids (`org_…`) separated by commas or spaces.
    * Unset ⇒ nobody (everyone under AUTH_MODE=dev). Set as a Worker secret/var
    * in Cloudflare so access changes take effect immediately without a deploy. */
   ADMIN_ACCESS?: string;
   ZERON_SUPERADMIN?: string;
-  /** HMAC signing secret for `admin.zeron.sh` session cookies (wrangler secret).
+  /** HMAC signing secret for `admin.cielon.dev` session cookies (wrangler secret).
    * When unset, derives a domain-separated key from WORKOS_API_KEY / ADMIN_TOKEN. */
   ADMIN_SESSION_SECRET?: string;
   /** D1 database storing error/crash issues, events, and FTS5 search index
@@ -173,7 +173,7 @@ export interface Env {
   /** Optional GitHub App webhook HMAC-SHA256 secret for POST /webhooks/github auto-sync. */
   GITHUB_WEBHOOK_SECRET?: string;
   /** Optional registered OpenAI "Sign in with ChatGPT" OAuth client ID (`oaiapp_...`) for
-   * 1-click web callback on `admin.zeron.sh/connections/chatgpt/siwc/callback`. When unset,
+   * 1-click web callback on `admin.cielon.dev/connections/chatgpt/siwc/callback`. When unset,
    * Zeron Admin uses OpenAI's official `dynamic_agent_client` SIWC registration flow. */
   OPENAI_SIWC_CLIENT_ID?: string;
   /** Optional confidential client secret for a pre-registered Sign in with ChatGPT web app. */

@@ -121,7 +121,7 @@ describe("sessions get their own machines", () => {
     expect(creates[0]!.headers["idempotency-key"]).toMatch(new RegExp(`^${first.deviceId}-g\\d+$`));
     expect(creates[0]!.body).toMatchObject({ noEnv: true, ttlSeconds: 7200, type: "default" });
     expect(sandbox.env).toMatchObject({
-      ZERON_EDGE_URL: "https://edge.test",
+      CIELON_EDGE_URL: "https://edge.test",
       ZERON_DEVICE_NAME: "Cloud session",
       ZERON_DEVICE_PLATFORM: "cloud",
       ZERON_CLOUD_ACCOUNT: accountDeviceId,

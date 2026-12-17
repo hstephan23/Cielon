@@ -114,7 +114,7 @@ pub async fn update(edge_url: &str, check_only: bool) -> anyhow::Result<()> {
         InstallKind::Unmanaged => {
             bail!(
                 "this binary is not update-managed (source build or hand-copied).\n\
-                 Linux: curl -fsSL https://zeron.sh/install.sh | sh, or run install.sh from the release tarball\n\
+                 Linux: run ./install.sh from a verified Cielon release tarball\n\
                  macOS: download the new Cielon.app dmg, or rebuild from source.\n\
                  Windows: install with the Cielon setup .exe from {}, or rebuild from source.",
                 zeron_update::LATEST_RELEASE_PAGE

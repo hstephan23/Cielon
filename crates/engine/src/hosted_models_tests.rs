@@ -311,26 +311,27 @@ fn the_staging_list_on_the_edge_is_valid() {
 }
 
 #[test]
-fn only_https_on_zeron_sh_may_serve_the_list() {
+fn only_cielon_model_hosts_may_serve_the_list() {
     for (edge, url) in [
         (
-            "https://edge.zeron.sh",
-            Some("https://edge.zeron.sh/models/v1.json"),
+            "https://edge.cielon.dev",
+            Some("https://edge.cielon.dev/models/v1.json"),
         ),
         (
-            "https://edge.zeron.sh/",
-            Some("https://edge.zeron.sh/models/v1.json"),
+            "https://edge.cielon.dev/",
+            Some("https://edge.cielon.dev/models/v1.json"),
         ),
         (
-            "https://staging.zeron.sh",
-            Some("https://staging.zeron.sh/models/v1.json"),
+            "https://staging.cielon.dev",
+            Some("https://staging.cielon.dev/models/v1.json"),
         ),
-        ("https://zeron.sh", Some("https://zeron.sh/models/v1.json")),
-        ("http://edge.zeron.sh", None),
-        ("https://edge.zeron.sh:8443", None),
+        ("https://edge.zeron.sh", None),
+        ("https://other.cielon.dev", None),
+        ("http://edge.cielon.dev", None),
+        ("https://edge.cielon.dev:8443", None),
         ("https://zeron.sh.evil.example", None),
         ("https://evilzeron.sh", None),
-        ("https://user@edge.zeron.sh", None),
+        ("https://user@edge.cielon.dev", None),
         (
             "https://zeron-edge-staging.sylasincorporated.workers.dev",
             None,
@@ -465,7 +466,7 @@ async fn a_404_retires_the_list() {
 #[test]
 fn a_corrupt_disk_copy_is_ignored() {
     let dir = tempfile::tempdir().unwrap();
-    let url = "https://edge.zeron.sh/models/v1.json".to_owned();
+    let url = "https://edge.cielon.dev/models/v1.json".to_owned();
     let path = dir.path().join("model-catalogs").join("hosted-v1.json");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     for body in [

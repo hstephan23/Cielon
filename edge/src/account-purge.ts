@@ -1,4 +1,4 @@
-// Account deletion, as promised in the privacy policy (apps/landing/src/pages/privacy.astro):
+// Account deletion for the signed-in service:
 // the account, profile and organization membership; chats, projects, devices
 // and their backups; connected agent and GitHub accounts; cloud machines.
 // Billing records (Cloud metering, credits, Stripe) are kept as long as tax

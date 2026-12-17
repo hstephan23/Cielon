@@ -69,7 +69,7 @@ const extractCookie = (res: Response, name: string): string | undefined => {
   return undefined;
 };
 
-describe("error telemetry D1 + FTS5 + admin.zeron.sh", () => {
+describe("error telemetry D1 + FTS5 + admin.cielon.dev", () => {
   beforeAll(async () => {
     await applyMigration(env.ERRORS_DB);
   });
@@ -155,7 +155,7 @@ describe("error telemetry D1 + FTS5 + admin.zeron.sh", () => {
 
     const adminHeaders = { authorization: `Bearer ${env.ADMIN_TOKEN}` };
 
-    const statsRes = await SELF.fetch("https://admin.zeron.sh/api/errors/stats?range=7d", { headers: adminHeaders });
+    const statsRes = await SELF.fetch("https://admin.cielon.dev/api/errors/stats?range=7d", { headers: adminHeaders });
     expect(statsRes.status).toBe(200);
     const stats = (await statsRes.json()) as {
       eventsInRange: number;
@@ -168,7 +168,7 @@ describe("error telemetry D1 + FTS5 + admin.zeron.sh", () => {
     expect(stats.fatalIssues).toBe(1);
     expect(stats.affectedUsers).toBe(3);
 
-    const searchRes = await SELF.fetch("https://admin.zeron.sh/api/errors/issues?q=compose.rs:4715", {
+    const searchRes = await SELF.fetch("https://admin.cielon.dev/api/errors/issues?q=compose.rs:4715", {
       headers: adminHeaders
     });
     expect(searchRes.status).toBe(200);
@@ -188,7 +188,7 @@ describe("error telemetry D1 + FTS5 + admin.zeron.sh", () => {
     expect(searchData.facets.platforms).toEqual(["linux", "macos", "windows"]);
     expect(searchData.facets.versions).toEqual(["0.3.15", "0.3.16"]);
 
-    const resolvedListRes = await SELF.fetch("https://admin.zeron.sh/api/errors/issues?status=resolved", {
+    const resolvedListRes = await SELF.fetch("https://admin.cielon.dev/api/errors/issues?status=resolved", {
       headers: adminHeaders
     });
     expect(resolvedListRes.status).toBe(200);
@@ -203,7 +203,7 @@ describe("error telemetry D1 + FTS5 + admin.zeron.sh", () => {
       versions: []
     });
 
-    const detailRes = await SELF.fetch(`https://admin.zeron.sh/api/errors/issues/${body1.issueIds[0]}`, {
+    const detailRes = await SELF.fetch(`https://admin.cielon.dev/api/errors/issues/${body1.issueIds[0]}`, {
       headers: adminHeaders
     });
     expect(detailRes.status).toBe(200);
@@ -220,7 +220,7 @@ describe("error telemetry D1 + FTS5 + admin.zeron.sh", () => {
     expect(detail.affectedUsers.map((u) => u.userId).sort()).toEqual(["user_alice", "user_bob"]);
     expect(detail.breakdowns.byPlatform.map((p) => p.name).sort()).toEqual(["macos", "windows"]);
 
-    const patchRes = await SELF.fetch(`https://admin.zeron.sh/api/errors/issues/${body1.issueIds[0]}`, {
+    const patchRes = await SELF.fetch(`https://admin.cielon.dev/api/errors/issues/${body1.issueIds[0]}`, {
       method: "PATCH",
       headers: { ...adminHeaders, "content-type": "application/json" },
       body: JSON.stringify({ status: "resolved", notes: "Fixed in #1600" })
@@ -243,7 +243,7 @@ describe("error telemetry D1 + FTS5 + admin.zeron.sh", () => {
       })
     });
     const stillResolved = (await (
-      await SELF.fetch(`https://admin.zeron.sh/api/errors/issues/${body1.issueIds[0]}`, { headers: adminHeaders })
+      await SELF.fetch(`https://admin.cielon.dev/api/errors/issues/${body1.issueIds[0]}`, { headers: adminHeaders })
     ).json()) as { issue: { status: string } };
     expect(stillResolved.issue.status).toBe("resolved");
 
@@ -259,14 +259,14 @@ describe("error telemetry D1 + FTS5 + admin.zeron.sh", () => {
       })
     });
     const reopened = (await (
-      await SELF.fetch(`https://admin.zeron.sh/api/errors/issues/${body1.issueIds[0]}`, { headers: adminHeaders })
+      await SELF.fetch(`https://admin.cielon.dev/api/errors/issues/${body1.issueIds[0]}`, { headers: adminHeaders })
     ).json()) as { issue: { status: string; lastVersion: string } };
     expect(reopened.issue.status).toBe("open");
     expect(reopened.issue.lastVersion).toBe("0.3.17");
   });
 
-  it("authenticates admin.zeron.sh via WorkOS AuthKit and enforces Cloudflare-side ADMIN_ACCESS live", async () => {
-    await workosControl("__users", { id: "user_admin_1", email: "founder@zeron.sh", first_name: "Ada", last_name: "Lovelace" });
+  it("authenticates admin.cielon.dev via WorkOS AuthKit and enforces Cloudflare-side ADMIN_ACCESS live", async () => {
+    await workosControl("__users", { id: "user_admin_1", email: "founder@cielon.dev", first_name: "Ada", last_name: "Lovelace" });
     await workosControl("__users", { id: "user_outsider_1", email: "outsider@gmail.com", first_name: "Eve" });
     await workosControl("__memberships", { user_id: "user_admin_1", organization_id: "org_zeron_staff", role: "admin" });
 
@@ -279,52 +279,52 @@ describe("error telemetry D1 + FTS5 + admin.zeron.sh", () => {
       ADMIN_ACCESS: "org_zeron_staff"
     };
 
-    const rootRes = await handleAdminDashboard(new Request("https://admin.zeron.sh/"), prodEnv, new URL("https://admin.zeron.sh/"));
+    const rootRes = await handleAdminDashboard(new Request("https://admin.cielon.dev/"), prodEnv, new URL("https://admin.cielon.dev/"));
     expect(rootRes.status).toBe(200);
     expect(rootRes.headers.get("content-type")).toContain("text/html");
     const edgeOnAdmin = await handleAdminDashboard(
-      new Request("https://admin.zeron.sh/chat2/abc/ws"),
+      new Request("https://admin.cielon.dev/chat2/abc/ws"),
       prodEnv,
-      new URL("https://admin.zeron.sh/chat2/abc/ws")
+      new URL("https://admin.cielon.dev/chat2/abc/ws")
     );
     expect(edgeOnAdmin.status).toBe(404);
 
     const unauth = await handleAdminDashboard(
-      new Request("https://admin.zeron.sh/api/errors/issues"),
+      new Request("https://admin.cielon.dev/api/errors/issues"),
       prodEnv,
-      new URL("https://admin.zeron.sh/api/errors/issues")
+      new URL("https://admin.cielon.dev/api/errors/issues")
     );
     expect(unauth.status).toBe(401);
 
     const loginRes = await handleAdminDashboard(
-      new Request("https://admin.zeron.sh/auth/login"),
+      new Request("https://admin.cielon.dev/auth/login"),
       prodEnv,
-      new URL("https://admin.zeron.sh/auth/login")
+      new URL("https://admin.cielon.dev/auth/login")
     );
     expect(loginRes.status).toBe(302);
     const authorizeUrl = new URL(loginRes.headers.get("location")!);
     expect(authorizeUrl.origin).toBe("https://api.workos.com");
-    expect(authorizeUrl.searchParams.get("redirect_uri")).toBe("https://admin.zeron.sh/auth/callback");
+    expect(authorizeUrl.searchParams.get("redirect_uri")).toBe("https://admin.cielon.dev/auth/callback");
     const state = authorizeUrl.searchParams.get("state")!;
     const stateCookie = extractCookie(loginRes, "__Host-zeron_admin_state");
     expect(stateCookie).toBeTruthy();
 
     const deniedCb = await handleAdminDashboard(
-      new Request(`https://admin.zeron.sh/auth/callback?code=code:user_outsider_1&state=${state}`, {
+      new Request(`https://admin.cielon.dev/auth/callback?code=code:user_outsider_1&state=${state}`, {
         headers: { cookie: stateCookie! }
       }),
       prodEnv,
-      new URL(`https://admin.zeron.sh/auth/callback?code=code:user_outsider_1&state=${state}`)
+      new URL(`https://admin.cielon.dev/auth/callback?code=code:user_outsider_1&state=${state}`)
     );
     expect(deniedCb.status).toBe(403);
     expect(await deniedCb.text()).toContain("outsider@gmail.com");
 
     const okCb = await handleAdminDashboard(
-      new Request(`https://admin.zeron.sh/auth/callback?code=code:user_admin_1&state=${state}`, {
+      new Request(`https://admin.cielon.dev/auth/callback?code=code:user_admin_1&state=${state}`, {
         headers: { cookie: stateCookie! }
       }),
       prodEnv,
-      new URL(`https://admin.zeron.sh/auth/callback?code=code:user_admin_1&state=${state}`)
+      new URL(`https://admin.cielon.dev/auth/callback?code=code:user_admin_1&state=${state}`)
     );
     expect(okCb.status).toBe(302);
     expect(okCb.headers.get("location")).toBe("/");
@@ -332,20 +332,20 @@ describe("error telemetry D1 + FTS5 + admin.zeron.sh", () => {
     expect(sessionCookie).toBeTruthy();
 
     const meRes = await handleAdminDashboard(
-      new Request("https://admin.zeron.sh/api/me", { headers: { cookie: sessionCookie! } }),
+      new Request("https://admin.cielon.dev/api/me", { headers: { cookie: sessionCookie! } }),
       prodEnv,
-      new URL("https://admin.zeron.sh/api/me")
+      new URL("https://admin.cielon.dev/api/me")
     );
     expect(meRes.status).toBe(200);
     const me = (await meRes.json()) as { authenticated: boolean; user: { email: string; userId: string } };
     expect(me.authenticated).toBe(true);
-    expect(me.user.email).toBe("founder@zeron.sh");
+    expect(me.user.email).toBe("founder@cielon.dev");
 
-    const revokedEnv: Env = { ...prodEnv, ADMIN_ACCESS: "other@zeron.sh" };
+    const revokedEnv: Env = { ...prodEnv, ADMIN_ACCESS: "other@cielon.dev" };
     const revokedRes = await handleAdminDashboard(
-      new Request("https://admin.zeron.sh/api/errors/issues", { headers: { cookie: sessionCookie! } }),
+      new Request("https://admin.cielon.dev/api/errors/issues", { headers: { cookie: sessionCookie! } }),
       revokedEnv,
-      new URL("https://admin.zeron.sh/api/errors/issues")
+      new URL("https://admin.cielon.dev/api/errors/issues")
     );
     expect(revokedRes.status).toBe(403);
   });
@@ -401,14 +401,14 @@ describe("error telemetry D1 + FTS5 + admin.zeron.sh", () => {
     expect(pruned.deletedUsers).toBe(2);
     expect(pruned.deletedIssues).toBe(1);
 
-    const searchOld = await SELF.fetch("https://admin.zeron.sh/api/errors/issues?q=old+crash+prune", {
+    const searchOld = await SELF.fetch("https://admin.cielon.dev/api/errors/issues?q=old+crash+prune", {
       headers: { authorization: `Bearer ${env.ADMIN_TOKEN}` }
     });
     const oldData = (await searchOld.json()) as { total: number; issues: { id: string }[] };
     expect(oldData.total).toBe(0);
     expect(oldData.issues).toHaveLength(0);
 
-    const searchFresh = await SELF.fetch("https://admin.zeron.sh/api/errors/issues?q=fresh+crash+keep", {
+    const searchFresh = await SELF.fetch("https://admin.cielon.dev/api/errors/issues?q=fresh+crash+keep", {
       headers: { authorization: `Bearer ${env.ADMIN_TOKEN}` }
     });
     const freshData = (await searchFresh.json()) as {
@@ -420,7 +420,7 @@ describe("error telemetry D1 + FTS5 + admin.zeron.sh", () => {
     expect(freshData.issues[0]!.affectedUsers).toBe(1);
 
     const freshDetail = (await (
-      await SELF.fetch(`https://admin.zeron.sh/api/errors/issues/${freshData.issues[0]!.id}`, {
+      await SELF.fetch(`https://admin.cielon.dev/api/errors/issues/${freshData.issues[0]!.id}`, {
         headers: { authorization: `Bearer ${env.ADMIN_TOKEN}` }
       })
     ).json()) as { events: unknown[]; affectedUsers: { userId: string | null }[] };
@@ -469,7 +469,7 @@ describe("error telemetry D1 + FTS5 + admin.zeron.sh", () => {
     await captureWorkerError(
       { ERRORS_DB: env.ERRORS_DB },
       boom,
-      { handler: "fetch", method: "POST", path: "/cloud/org_123/wake?token=secret_abc123456789", host: "edge.zeron.sh" }
+      { handler: "fetch", method: "POST", path: "/cloud/org_123/wake?token=secret_abc123456789", host: "edge.cielon.dev" }
     );
 
     const nativeRes = await SELF.fetch("https://edge.test/telemetry/errors", {
@@ -484,7 +484,7 @@ describe("error telemetry D1 + FTS5 + admin.zeron.sh", () => {
     });
     expect(nativeRes.status).toBe(202);
 
-    const listRes = await SELF.fetch("https://admin.zeron.sh/api/errors/issues?status=all", {
+    const listRes = await SELF.fetch("https://admin.cielon.dev/api/errors/issues?status=all", {
       headers: { authorization: `Bearer ${env.ADMIN_TOKEN}` }
     });
     expect(listRes.status).toBe(200);
@@ -530,7 +530,7 @@ describe("error telemetry D1 + FTS5 + admin.zeron.sh", () => {
           }
         }
       } as unknown as Env;
-      const res = await worker.fetch(new Request("https://edge.zeron.sh/releases/latest.txt"), testEnv, ctx);
+      const res = await worker.fetch(new Request("https://edge.cielon.dev/releases/latest.txt"), testEnv, ctx);
       await flush();
       expect(res.status).toBe(500);
       expect(res.headers.get("retry-after")).toBeNull();
@@ -547,7 +547,7 @@ describe("error telemetry D1 + FTS5 + admin.zeron.sh", () => {
           }
         }
       } as unknown as Env;
-      const res = await worker.fetch(new Request("https://edge.zeron.sh/releases/manifest.json"), testEnv, ctx);
+      const res = await worker.fetch(new Request("https://edge.cielon.dev/releases/manifest.json"), testEnv, ctx);
       await flush();
       expect(res.status).toBe(500);
     }
@@ -571,7 +571,7 @@ describe("error telemetry D1 + FTS5 + admin.zeron.sh", () => {
         }
       } as unknown as Env;
       const res = await worker.fetch(
-        new Request("https://edge.zeron.sh/device/cloud-550e8400-e29b-41d4-a716-446655440000/status", {
+        new Request("https://edge.cielon.dev/device/cloud-550e8400-e29b-41d4-a716-446655440000/status", {
           headers: devAuthHeader
         }),
         testEnv,
@@ -602,7 +602,7 @@ describe("error telemetry D1 + FTS5 + admin.zeron.sh", () => {
         }
       } as unknown as Env;
       const res = await worker.fetch(
-        new Request(`https://edge.zeron.sh/device/cloud-${uuid}/status`, { headers: devAuthHeader }),
+        new Request(`https://edge.cielon.dev/device/cloud-${uuid}/status`, { headers: devAuthHeader }),
         testEnv,
         ctx
       );
@@ -631,7 +631,7 @@ describe("error telemetry D1 + FTS5 + admin.zeron.sh", () => {
         }
       } as unknown as Env;
       const res = await worker.fetch(
-        new Request("https://edge.zeron.sh/device/cloud-550e8400-e29b-41d4-a716-446655440000/nudge", {
+        new Request("https://edge.cielon.dev/device/cloud-550e8400-e29b-41d4-a716-446655440000/nudge", {
           method: "POST",
           headers: devAuthHeader
         }),
@@ -661,7 +661,7 @@ describe("error telemetry D1 + FTS5 + admin.zeron.sh", () => {
         }
       } as unknown as Env;
       const res = await worker.fetch(
-        new Request("https://edge.zeron.sh/device/cloud-550e8400-e29b-41d4-a716-446655440000/status", {
+        new Request("https://edge.cielon.dev/device/cloud-550e8400-e29b-41d4-a716-446655440000/status", {
           headers: devAuthHeader
         }),
         testEnv,
@@ -694,7 +694,7 @@ describe("error telemetry D1 + FTS5 + admin.zeron.sh", () => {
         }
       } as unknown as Env;
       const res = await worker.fetch(
-        new Request("https://edge.zeron.sh/plugin-keys", { headers: devAuthHeader }),
+        new Request("https://edge.cielon.dev/plugin-keys", { headers: devAuthHeader }),
         testEnv,
         ctx
       );
@@ -725,7 +725,7 @@ describe("error telemetry D1 + FTS5 + admin.zeron.sh", () => {
         }
       } as unknown as Env;
       const res = await worker.fetch(
-        new Request("https://edge.zeron.sh/plugin-keys", { headers: devAuthHeader }),
+        new Request("https://edge.cielon.dev/plugin-keys", { headers: devAuthHeader }),
         testEnv,
         ctx
       );
@@ -770,7 +770,7 @@ describe("error telemetry D1 + FTS5 + admin.zeron.sh", () => {
         }
       } as unknown as Env;
       const res = await worker.fetch(
-        new Request(`https://edge.zeron.sh/plugin-keys/${key1}`, { headers: devAuthHeader }),
+        new Request(`https://edge.cielon.dev/plugin-keys/${key1}`, { headers: devAuthHeader }),
         testEnv,
         ctx
       );
@@ -798,7 +798,7 @@ describe("error telemetry D1 + FTS5 + admin.zeron.sh", () => {
         }
       } as unknown as Env;
       const res = await worker.fetch(
-        new Request(`https://edge.zeron.sh/plugin-keys/${key}`, { headers: devAuthHeader }),
+        new Request(`https://edge.cielon.dev/plugin-keys/${key}`, { headers: devAuthHeader }),
         testEnv,
         ctx
       );
@@ -828,7 +828,7 @@ describe("error telemetry D1 + FTS5 + admin.zeron.sh", () => {
         }
       } as unknown as Env;
       const res = await worker.fetch(
-        new Request(`https://edge.zeron.sh/plugin-keys/${key1}`, {
+        new Request(`https://edge.cielon.dev/plugin-keys/${key1}`, {
           method: "DELETE",
           headers: devAuthHeader
         }),
@@ -860,7 +860,7 @@ describe("error telemetry D1 + FTS5 + admin.zeron.sh", () => {
         }
       } as unknown as Env;
       const res = await worker.fetch(
-        new Request("https://edge.zeron.sh/username/check?username=alice", { headers: devAuthHeader }),
+        new Request("https://edge.cielon.dev/username/check?username=alice", { headers: devAuthHeader }),
         testEnv,
         ctx
       );
@@ -895,7 +895,7 @@ describe("error telemetry D1 + FTS5 + admin.zeron.sh", () => {
         }
       } as unknown as Env;
       const res = await worker.fetch(
-        new Request("https://edge.zeron.sh/admin/usernames/face", {
+        new Request("https://edge.cielon.dev/admin/usernames/face", {
           method: "POST",
           headers: {
             authorization: `Bearer ${env.ADMIN_TOKEN}`,
@@ -918,7 +918,7 @@ describe("error telemetry D1 + FTS5 + admin.zeron.sh", () => {
       let directErr: unknown;
       try {
         await handleUserDirectoryRoute(
-          new Request("https://edge.zeron.sh/admin/usernames/face", {
+          new Request("https://edge.cielon.dev/admin/usernames/face", {
             method: "POST",
             headers: {
               authorization: `Bearer ${env.ADMIN_TOKEN}`,
@@ -927,7 +927,7 @@ describe("error telemetry D1 + FTS5 + admin.zeron.sh", () => {
             body: JSON.stringify({ userId: "user_0123456789ABCDEF", scene: 1, holo: null })
           }),
           testEnv,
-          new URL("https://edge.zeron.sh/admin/usernames/face")
+          new URL("https://edge.cielon.dev/admin/usernames/face")
         );
       } catch (e) {
         directErr = e;
@@ -941,7 +941,7 @@ describe("error telemetry D1 + FTS5 + admin.zeron.sh", () => {
     //     a DO disconnect during release runs once and returns 503 (never retried twice or 401).
     {
       const { ctx, flush } = makeCtx();
-      await workosControl("__users", { id: "user_org_existing", email: "org@zeron.sh", first_name: "Org", last_name: "Admin" });
+      await workosControl("__users", { id: "user_org_existing", email: "org@cielon.dev", first_name: "Org", last_name: "Admin" });
       for (let i = 1; i <= 10; i++) {
         await workosControl("__memberships", { user_id: "user_org_existing", organization_id: `org_existing_${i}`, role: "admin" });
       }
@@ -962,7 +962,7 @@ describe("error telemetry D1 + FTS5 + admin.zeron.sh", () => {
         }
       } as unknown as Env;
       const res = await worker.fetch(
-        new Request("https://edge.zeron.sh/auth/orgs", {
+        new Request("https://edge.cielon.dev/auth/orgs", {
           method: "POST",
           headers: {
             authorization: "Bearer user_org_existing@org_existing_1",
@@ -1005,7 +1005,7 @@ describe("error telemetry D1 + FTS5 + admin.zeron.sh", () => {
         }
       } as unknown as Env;
       const res = await worker.fetch(
-        new Request(`https://edge.zeron.sh/chat2/${chatId}/rows`, { headers: devAuthHeader }),
+        new Request(`https://edge.cielon.dev/chat2/${chatId}/rows`, { headers: devAuthHeader }),
         testEnv,
         ctx
       );
@@ -1040,7 +1040,7 @@ describe("error telemetry D1 + FTS5 + admin.zeron.sh", () => {
         }
       } as unknown as Env;
       const res = await worker.fetch(
-        new Request("https://edge.zeron.sh/chat2/4d5f03a9-e6db-411e-93d0-0e631c6f2810/stats", {
+        new Request("https://edge.cielon.dev/chat2/4d5f03a9-e6db-411e-93d0-0e631c6f2810/stats", {
           headers: devAuthHeader
         }),
         testEnv,
@@ -1078,7 +1078,7 @@ describe("error telemetry D1 + FTS5 + admin.zeron.sh", () => {
         }
       } as unknown as Env;
       const res = await worker.fetch(
-        new Request(`https://edge.zeron.sh/chat2/${chatId}/rows`, { headers: devAuthHeader }),
+        new Request(`https://edge.cielon.dev/chat2/${chatId}/rows`, { headers: devAuthHeader }),
         testEnv,
         ctx
       );
@@ -1108,7 +1108,7 @@ describe("error telemetry D1 + FTS5 + admin.zeron.sh", () => {
         }
       } as unknown as Env;
       const res = await worker.fetch(
-        new Request("https://edge.zeron.sh/chat2/4d5f03a9-e6db-411e-93d0-0e631c6f2810/stats", {
+        new Request("https://edge.cielon.dev/chat2/4d5f03a9-e6db-411e-93d0-0e631c6f2810/stats", {
           headers: devAuthHeader
         }),
         testEnv,
@@ -1151,7 +1151,7 @@ describe("error telemetry D1 + FTS5 + admin.zeron.sh", () => {
         }
       } as unknown as Env;
       const res = await worker.fetch(
-        new Request("https://edge.zeron.sh/auth/me/images", {
+        new Request("https://edge.cielon.dev/auth/me/images", {
           method: "PUT",
           headers: {
             ...devAuthHeader,
@@ -1189,7 +1189,7 @@ describe("error telemetry D1 + FTS5 + admin.zeron.sh", () => {
         }
       } as unknown as Env;
       const res = await worker.fetch(
-        new Request("https://edge.zeron.sh/preview/org_1/ws?device=dev-1", {
+        new Request("https://edge.cielon.dev/preview/org_1/ws?device=dev-1", {
           headers: {
             ...devAuthHeader,
             upgrade: "websocket"
@@ -1230,7 +1230,7 @@ describe("error telemetry D1 + FTS5 + admin.zeron.sh", () => {
         }
       } as unknown as Env;
       const res = await worker.fetch(
-        new Request(`https://edge.zeron.sh/auth/me/images/${imgKey}`, {
+        new Request(`https://edge.cielon.dev/auth/me/images/${imgKey}`, {
           method: "DELETE",
           headers: devAuthHeader
         }),
@@ -1264,7 +1264,7 @@ describe("error telemetry D1 + FTS5 + admin.zeron.sh", () => {
         }
       } as unknown as Env;
       const res = await worker.fetch(
-        new Request("https://edge.zeron.sh/registry/org_1/rows?device=dev-1&beat=1", {
+        new Request("https://edge.cielon.dev/registry/org_1/rows?device=dev-1&beat=1", {
           headers: devAuthHeader
         }),
         testEnv,
@@ -1299,7 +1299,7 @@ describe("error telemetry D1 + FTS5 + admin.zeron.sh", () => {
         }
       } as unknown as Env;
       const res = await worker.fetch(
-        new Request("https://edge.zeron.sh/registry/org_1/rows?device=dev-1", {
+        new Request("https://edge.cielon.dev/registry/org_1/rows?device=dev-1", {
           headers: devAuthHeader
         }),
         testEnv,
@@ -1310,7 +1310,7 @@ describe("error telemetry D1 + FTS5 + admin.zeron.sh", () => {
       expect(res.status).toBe(200);
     }
 
-    const listRes = await SELF.fetch("https://admin.zeron.sh/api/errors/issues?status=all", {
+    const listRes = await SELF.fetch("https://admin.cielon.dev/api/errors/issues?status=all", {
       headers: { authorization: `Bearer ${env.ADMIN_TOKEN}` }
     });
     const list = (await listRes.json()) as {
@@ -1417,7 +1417,7 @@ describe("error telemetry D1 + FTS5 + admin.zeron.sh", () => {
     // Upload image as user_1 -> reserves quota in real UserDirectory and stores blob in R2.
     const { ctx: putCtx, flush: flushPut } = makeCtx();
     const putRes = await worker.fetch(
-      new Request("https://edge.zeron.sh/auth/me/images", {
+      new Request("https://edge.cielon.dev/auth/me/images", {
         method: "PUT",
         headers: { ...user1Auth, "content-type": "image/png" },
         body: png
@@ -1432,7 +1432,7 @@ describe("error telemetry D1 + FTS5 + admin.zeron.sh", () => {
     // Upload a second image owned by user_2 to verify cross-user deletes stay rejected.
     const { ctx: put2Ctx, flush: flushPut2 } = makeCtx();
     const put2Res = await worker.fetch(
-      new Request("https://edge.zeron.sh/auth/me/images", {
+      new Request("https://edge.cielon.dev/auth/me/images", {
         method: "PUT",
         headers: { ...user2Auth, "content-type": "image/png" },
         body: png
@@ -1458,7 +1458,7 @@ describe("error telemetry D1 + FTS5 + admin.zeron.sh", () => {
       }
     } as unknown as Env;
     const failDelRes = await worker.fetch(
-      new Request(`https://edge.zeron.sh/auth/me/images/${key}`, {
+      new Request(`https://edge.cielon.dev/auth/me/images/${key}`, {
         method: "DELETE",
         headers: user1Auth
       }),
@@ -1473,7 +1473,7 @@ describe("error telemetry D1 + FTS5 + admin.zeron.sh", () => {
     // Another user cannot reconcile user_1's stranded reservation (returns 404).
     const { ctx: otherCtx, flush: flushOther } = makeCtx();
     const otherDelRes = await worker.fetch(
-      new Request(`https://edge.zeron.sh/auth/me/images/${key}`, {
+      new Request(`https://edge.cielon.dev/auth/me/images/${key}`, {
         method: "DELETE",
         headers: user2Auth
       }),
@@ -1486,7 +1486,7 @@ describe("error telemetry D1 + FTS5 + admin.zeron.sh", () => {
     // Repeating DELETE as the authenticated owner reconciles the stranded quota reservation -> 200.
     const { ctx: retryDelCtx, flush: flushRetryDel } = makeCtx();
     const retryDelRes = await worker.fetch(
-      new Request(`https://edge.zeron.sh/auth/me/images/${key}`, {
+      new Request(`https://edge.cielon.dev/auth/me/images/${key}`, {
         method: "DELETE",
         headers: user1Auth
       }),
@@ -1500,7 +1500,7 @@ describe("error telemetry D1 + FTS5 + admin.zeron.sh", () => {
     // A third DELETE after quota cleanup completed returns 404.
     const { ctx: thirdDelCtx, flush: flushThirdDel } = makeCtx();
     const thirdDelRes = await worker.fetch(
-      new Request(`https://edge.zeron.sh/auth/me/images/${key}`, {
+      new Request(`https://edge.cielon.dev/auth/me/images/${key}`, {
         method: "DELETE",
         headers: user1Auth
       }),
@@ -1513,7 +1513,7 @@ describe("error telemetry D1 + FTS5 + admin.zeron.sh", () => {
     // Deleting an existing blob owned by another user still returns 404 and leaves the blob intact.
     const { ctx: foreignCtx, flush: flushForeign } = makeCtx();
     const foreignDelRes = await worker.fetch(
-      new Request(`https://edge.zeron.sh/auth/me/images/${user2Key}`, {
+      new Request(`https://edge.cielon.dev/auth/me/images/${user2Key}`, {
         method: "DELETE",
         headers: user1Auth
       }),
@@ -1567,7 +1567,7 @@ describe("error telemetry D1 + FTS5 + admin.zeron.sh", () => {
     } as unknown as Env;
     const { ctx: putCtx, flush: flushPut } = makeCtx();
     const putRes = await worker.fetch(
-      new Request("https://edge.zeron.sh/auth/me/images", {
+      new Request("https://edge.cielon.dev/auth/me/images", {
         method: "PUT",
         headers: {
           authorization: "Bearer dev-token",
@@ -1642,7 +1642,7 @@ describe("error telemetry D1 + FTS5 + admin.zeron.sh", () => {
         }
       } as unknown as Env;
       const res = await worker.fetch(
-        new Request("https://edge.zeron.sh/registry/org_1/rows?after=0", {
+        new Request("https://edge.cielon.dev/registry/org_1/rows?after=0", {
           headers: { authorization: "Bearer runner:user_1@org_1:dev_1" }
         }),
         testEnv,
@@ -1673,7 +1673,7 @@ describe("error telemetry D1 + FTS5 + admin.zeron.sh", () => {
         }
       } as unknown as Env;
       const res = await worker.fetch(
-        new Request("https://edge.zeron.sh/registry/org_1/rows?after=0", {
+        new Request("https://edge.cielon.dev/registry/org_1/rows?after=0", {
           headers: { authorization: "Bearer user_1@org_1" }
         }),
         testEnv,
@@ -1722,7 +1722,7 @@ describe("error telemetry D1 + FTS5 + admin.zeron.sh", () => {
         }
       } as unknown as Env;
       const res = await worker.fetch(
-        new Request(`https://edge.zeron.sh/chat2/${chatId}/rows?device=phone&batchId=b1`, {
+        new Request(`https://edge.cielon.dev/chat2/${chatId}/rows?device=phone&batchId=b1`, {
           method: "POST",
           headers: devAuthHeader,
           body: new Uint8Array([1, 2, 3])
@@ -1754,7 +1754,7 @@ describe("error telemetry D1 + FTS5 + admin.zeron.sh", () => {
         }
       } as unknown as Env;
       const res = await worker.fetch(
-        new Request("https://edge.zeron.sh/device/cloud-550e8400-e29b-41d4-a716-446655440000/status", {
+        new Request("https://edge.cielon.dev/device/cloud-550e8400-e29b-41d4-a716-446655440000/status", {
           headers: devAuthHeader
         }),
         testEnv,
@@ -1767,7 +1767,7 @@ describe("error telemetry D1 + FTS5 + admin.zeron.sh", () => {
       expect(await res.json()).toEqual({ error: "overloaded" });
     }
 
-    const listRes = await SELF.fetch("https://admin.zeron.sh/api/errors/issues?status=all", {
+    const listRes = await SELF.fetch("https://admin.cielon.dev/api/errors/issues?status=all", {
       headers: { authorization: `Bearer ${env.ADMIN_TOKEN}` }
     });
     const list = (await listRes.json()) as {
@@ -1822,7 +1822,7 @@ describe("error telemetry D1 + FTS5 + admin.zeron.sh", () => {
         }
       } as unknown as Env;
       const res = await worker.fetch(
-        new Request("https://edge.zeron.sh/device/f5526b98-97a7-48d0-9324-d85df66aa381/ws?role=host", {
+        new Request("https://edge.cielon.dev/device/f5526b98-97a7-48d0-9324-d85df66aa381/ws?role=host", {
           headers: { ...devAuthHeader, upgrade: "websocket" }
         }),
         testEnv,
@@ -1857,7 +1857,7 @@ describe("error telemetry D1 + FTS5 + admin.zeron.sh", () => {
         }
       } as unknown as Env;
       const res = await worker.fetch(
-        new Request(`https://edge.zeron.sh/device/${deviceId}/ws?role=host`, {
+        new Request(`https://edge.cielon.dev/device/${deviceId}/ws?role=host`, {
           headers: { ...devAuthHeader, upgrade: "websocket" }
         }),
         testEnv,
@@ -1895,7 +1895,7 @@ describe("error telemetry D1 + FTS5 + admin.zeron.sh", () => {
         }
       } as unknown as Env;
       const res = await worker.fetch(
-        new Request("https://edge.zeron.sh/device/534b3804-6ba1-4696-8421-5259f6b8b215/status", {
+        new Request("https://edge.cielon.dev/device/534b3804-6ba1-4696-8421-5259f6b8b215/status", {
           headers: devAuthHeader
         }),
         testEnv,
@@ -1926,7 +1926,7 @@ describe("error telemetry D1 + FTS5 + admin.zeron.sh", () => {
         }
       } as unknown as Env;
       const res = await worker.fetch(
-        new Request("https://edge.zeron.sh/chat2/4d5f03a9-e6db-411e-93d0-0e631c6f2810/stats", {
+        new Request("https://edge.cielon.dev/chat2/4d5f03a9-e6db-411e-93d0-0e631c6f2810/stats", {
           headers: devAuthHeader
         }),
         testEnv,
@@ -1959,7 +1959,7 @@ describe("error telemetry D1 + FTS5 + admin.zeron.sh", () => {
         }
       } as unknown as Env;
       const res = await worker.fetch(
-        new Request("https://edge.zeron.sh/cloud/org_1/plan-usage", { headers: devAuthHeader }),
+        new Request("https://edge.cielon.dev/cloud/org_1/plan-usage", { headers: devAuthHeader }),
         testEnv,
         ctx
       );
@@ -1986,7 +1986,7 @@ describe("error telemetry D1 + FTS5 + admin.zeron.sh", () => {
         }
       } as unknown as Env;
       const res = await worker.fetch(
-        new Request("https://edge.zeron.sh/device/other-device/ws?role=client", {
+        new Request("https://edge.cielon.dev/device/other-device/ws?role=client", {
           headers: { authorization: "Bearer runner:user_1@org_1:cloud-1", upgrade: "websocket" }
         }),
         testEnv,
@@ -2016,7 +2016,7 @@ describe("error telemetry D1 + FTS5 + admin.zeron.sh", () => {
         }
       } as unknown as Env;
       const res = await worker.fetch(
-        new Request("https://edge.zeron.sh/cloud/org_1", { headers: devAuthHeader }),
+        new Request("https://edge.cielon.dev/cloud/org_1", { headers: devAuthHeader }),
         testEnv,
         ctx
       );
@@ -2040,7 +2040,7 @@ describe("error telemetry D1 + FTS5 + admin.zeron.sh", () => {
         }
       } as unknown as Env;
       const res = await worker.fetch(
-        new Request("https://edge.zeron.sh/vault/org_1", { headers: devAuthHeader }),
+        new Request("https://edge.cielon.dev/vault/org_1", { headers: devAuthHeader }),
         testEnv,
         ctx
       );
@@ -2068,7 +2068,7 @@ describe("error telemetry D1 + FTS5 + admin.zeron.sh", () => {
         }
       } as unknown as Env;
       const res = await worker.fetch(
-        new Request("https://edge.zeron.sh/device/534b3804-6ba1-4696-8421-5259f6b8b215/status", {
+        new Request("https://edge.cielon.dev/device/534b3804-6ba1-4696-8421-5259f6b8b215/status", {
           headers: devAuthHeader
         }),
         testEnv,
@@ -2100,7 +2100,7 @@ describe("error telemetry D1 + FTS5 + admin.zeron.sh", () => {
         }
       } as unknown as Env;
       const res = await worker.fetch(
-        new Request("https://edge.zeron.sh/cloud/org_1", { headers: devAuthHeader }),
+        new Request("https://edge.cielon.dev/cloud/org_1", { headers: devAuthHeader }),
         testEnv,
         ctx
       );
@@ -2143,7 +2143,7 @@ describe("error telemetry D1 + FTS5 + admin.zeron.sh", () => {
         }
       } as unknown as Env;
       const res = await worker.fetch(
-        new Request("https://edge.zeron.sh/stripe/webhook", {
+        new Request("https://edge.cielon.dev/stripe/webhook", {
           method: "POST",
           headers: { "content-type": "application/json", "stripe-signature": `t=${ts},v1=${sig}` },
           body: payload
@@ -2172,7 +2172,7 @@ describe("error telemetry D1 + FTS5 + admin.zeron.sh", () => {
         }
       } as unknown as Env;
       const res = await worker.fetch(
-        new Request("https://edge.zeron.sh/vault/org_1", { headers: devAuthHeader }),
+        new Request("https://edge.cielon.dev/vault/org_1", { headers: devAuthHeader }),
         testEnv,
         ctx
       );
@@ -2200,7 +2200,7 @@ describe("error telemetry D1 + FTS5 + admin.zeron.sh", () => {
         }
       } as unknown as Env;
       const res = await worker.fetch(
-        new Request("https://edge.zeron.sh/device/other-device/ws?role=client", {
+        new Request("https://edge.cielon.dev/device/other-device/ws?role=client", {
           headers: { authorization: "Bearer runner:user_1@org_1:cloud-1", upgrade: "websocket" }
         }),
         testEnv,
@@ -2213,7 +2213,7 @@ describe("error telemetry D1 + FTS5 + admin.zeron.sh", () => {
       expect(await res.json()).toEqual({ error: "unavailable" });
     }
 
-    const listRes = await SELF.fetch("https://admin.zeron.sh/api/errors/issues?status=all", {
+    const listRes = await SELF.fetch("https://admin.cielon.dev/api/errors/issues?status=all", {
       headers: { authorization: `Bearer ${env.ADMIN_TOKEN}` }
     });
     const list = (await listRes.json()) as {
@@ -2342,49 +2342,49 @@ describe("error telemetry D1 + FTS5 + admin.zeron.sh", () => {
       handler: "fetch",
       method: "GET",
       path: "/chat2/4d5f03a9-e6db-411e-93d0-0e631c6f2810/rows",
-      host: "edge.zeron.sh",
+      host: "edge.cielon.dev",
       severity: "error"
     });
     await captureWorkerError(env, new Error("internal error; reference = fsm4902qo7ine53f5pq3kg4t"), {
       handler: "fetch",
       method: "GET",
       path: "/device/c1bbb02f-3730-4c4a-86c6-76a6d82b46c1/ws",
-      host: "edge.zeron.sh",
+      host: "edge.cielon.dev",
       severity: "error"
     });
     await captureWorkerError(env, new Error("internal error; reference = bdg1234567890abcdef12345"), {
       handler: "fetch",
       method: "GET",
       path: "/admin/badges",
-      host: "edge.zeron.sh",
+      host: "edge.cielon.dev",
       severity: "error"
     });
     await captureWorkerError(env, new Error("internal error; reference = r2p1234567890abcdef12345"), {
       handler: "fetch",
       method: "PUT",
       path: "/auth/me/photo",
-      host: "edge.zeron.sh",
+      host: "edge.cielon.dev",
       severity: "error"
     });
     await captureWorkerError(env, new Error("internal error; reference = vlt1234567890abcdef12345"), {
       handler: "fetch",
       method: "GET",
       path: "/vault/org_1",
-      host: "edge.zeron.sh",
+      host: "edge.cielon.dev",
       severity: "error"
     });
     await captureWorkerError(env, new Error("internal error; reference = non1234567890abcdef12345"), {
       handler: "fetch",
       method: "GET",
       path: "/releases/manifest.json",
-      host: "edge.zeron.sh",
+      host: "edge.cielon.dev",
       severity: "error"
     });
     await captureWorkerError(env, new Error("internal error; reference = adm1234567890abcdef12345"), {
       handler: "fetch",
       method: "GET",
       path: "/admin/errors/issues",
-      host: "admin.zeron.sh",
+      host: "admin.cielon.dev",
       severity: "error"
     });
 
@@ -2396,7 +2396,7 @@ describe("error telemetry D1 + FTS5 + admin.zeron.sh", () => {
       handler: "fetch",
       method: "GET",
       path: "/device/c1bbb02f-3730-4c4a-86c6-76a6d82b46c1/ws",
-      host: "edge.zeron.sh",
+      host: "edge.cielon.dev",
       severity: "error"
     });
     const midDevice = await env.ERRORS_DB.prepare("SELECT severity FROM error_issues WHERE fingerprint = ?")
@@ -2416,7 +2416,7 @@ describe("error telemetry D1 + FTS5 + admin.zeron.sh", () => {
         handler: "fetch",
         method: "PUT",
         path: "/auth/me/photo",
-        host: "edge.zeron.sh",
+        host: "edge.cielon.dev",
         severity: "warning",
         overloaded: false,
         retryable: false
@@ -2444,7 +2444,7 @@ describe("error telemetry D1 + FTS5 + admin.zeron.sh", () => {
       }
     } as unknown as Env;
     const res = await worker.fetch(
-      new Request("https://edge.zeron.sh/chat2/c0efd061-f914-4c73-a10d-fcdda477f1d5--sub--toolu_01Wq/rows", {
+      new Request("https://edge.cielon.dev/chat2/c0efd061-f914-4c73-a10d-fcdda477f1d5--sub--toolu_01Wq/rows", {
         headers: devAuthHeader
       }),
       testEnv,
@@ -2682,7 +2682,7 @@ describe("error telemetry D1 + FTS5 + admin.zeron.sh", () => {
         }
       } as unknown as Env;
       const res = await worker.fetch(
-        new Request("https://edge.zeron.sh/cloud/org_models_1/models", { headers: devAuthHeader }),
+        new Request("https://edge.cielon.dev/cloud/org_models_1/models", { headers: devAuthHeader }),
         testEnv,
         ctx
       );
@@ -2715,7 +2715,7 @@ describe("error telemetry D1 + FTS5 + admin.zeron.sh", () => {
         }
       } as unknown as Env;
       const res = await worker.fetch(
-        new Request("https://edge.zeron.sh/cloud/org_models_1/models", { headers: devAuthHeader }),
+        new Request("https://edge.cielon.dev/cloud/org_models_1/models", { headers: devAuthHeader }),
         testEnv,
         ctx
       );

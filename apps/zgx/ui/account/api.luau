@@ -1,4 +1,4 @@
-local auth = require("@account/auth")
+local card_origin = ui.shared("cielon.card_origin", ""):get()
 
 local M = {}
 
@@ -145,13 +145,16 @@ function M.problem(u: string): string?
 	return nil
 end
 
+function M.can_share(): boolean
+	return card_origin ~= ""
+end
+
 function M.address(name: string): string
-	return `zeron.sh/c/{name}`
+	return "@" .. name
 end
 
 function M.link(name: string): string
-	local host = if auth.env:peek() == "staging" then "staging.zeron.sh" else "zeron.sh"
-	return `https://{host}/c/{name}`
+	return if M.can_share() then `{card_origin}/c/{name}` else ""
 end
 
 function M.since(joined_on: string): string

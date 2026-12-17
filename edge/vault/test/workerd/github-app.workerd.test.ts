@@ -213,26 +213,26 @@ describe("github installation grants", () => {
     );
   });
 
-  it("adminGithubAppInfo and adminGithubBotToken strictly restrict access to first-party zeronsh installations", async () => {
+  it("adminGithubAppInfo and adminGithubBotToken strictly restrict access to first-party hstephan23 installations", async () => {
     const upstream = mockUpstream({
       [`${API}/app/installations?per_page=100`]: () =>
         json([
           installation(701, "external-customer"),
-          installation(702, "zeronsh")
+          installation(702, "hstephan23")
         ]),
-      [mintUrl(702)]: () => minted("ghs_zeronsh_only_token"),
+      [mintUrl(702)]: () => minted("ghs_hstephan23_only_token"),
       [`${API}/installation/repositories?per_page=100`]: () =>
         json({
           repositories: [
-            { full_name: "zeronsh/zeron", default_branch: "main", private: true, pushed_at: "2026-12-01T00:00:00Z" }
+            { full_name: "hstephan23/cielon", default_branch: "main", private: true, pushed_at: "2026-12-01T00:00:00Z" }
           ]
         })
     });
 
     const info = value(await vault().adminGithubAppInfo());
     expect(info.configured).toBe(true);
-    expect(info.installations.map((i) => i.target)).toEqual(["zeronsh"]);
-    expect(info.installations[0]?.repos.map((r) => r.fullName)).toEqual(["zeronsh/zeron"]);
+    expect(info.installations.map((i) => i.target)).toEqual(["hstephan23"]);
+    expect(info.installations[0]?.repos.map((r) => r.fullName)).toEqual(["hstephan23/cielon"]);
     // Never minted an installation token for the external customer installation!
     expect(upstream.count(mintUrl(701))).toBe(0);
     expect(upstream.count(mintUrl(702))).toBe(1);
@@ -244,10 +244,10 @@ describe("github installation grants", () => {
     expect(blockedOwner).toMatchObject({ ok: false, error: "forbidden", status: 403 });
     expect(upstream.count(mintUrl(701))).toBe(0);
 
-    // First-party zeronsh repo succeeds
-    const allowed = value(await vault().adminGithubBotToken({ repo: "zeronsh/zeron" }));
-    expect(allowed.owner).toBe("zeronsh");
-    expect(allowed.token).toBe("ghs_zeronsh_only_token");
+    // First-party hstephan23 repo succeeds
+    const allowed = value(await vault().adminGithubBotToken({ repo: "hstephan23/cielon" }));
+    expect(allowed.owner).toBe("hstephan23");
+    expect(allowed.token).toBe("ghs_hstephan23_only_token");
   });
 
   it("adminGithubBotToken allows an external repo only when ownerProofToken and expectedRepoId match", async () => {

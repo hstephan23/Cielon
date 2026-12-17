@@ -91,7 +91,7 @@ jobs:
         run: |
           $env:HOME = $null
           $env:ZERON_DATA_DIR = $null
-          $env:ZERON_EDGE_TOKEN = $null
+          $env:CIELON_EDGE_TOKEN = $null
           $env:ZERON_IPC_PORT = '0'
           $env:LOCALAPPDATA = Join-Path $env:RUNNER_TEMP "zeron smoke O'Brien 日本語"
           $expected = Join-Path $env:LOCALAPPDATA 'Zeron'

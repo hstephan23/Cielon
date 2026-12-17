@@ -559,7 +559,7 @@ describe("error scrubbing & fingerprinting", () => {
     const res = await forward(
       ns,
       "d2/cloud-1",
-      new Request("https://edge.zeron.sh/device/cloud-1/status", { method: "GET" }),
+      new Request("https://edge.cielon.dev/device/cloud-1/status", { method: "GET" }),
       auth,
       "/status",
       ""
@@ -585,7 +585,7 @@ describe("error scrubbing & fingerprinting", () => {
       await forward(
         outageNs,
         "d2/cloud-1",
-        new Request("https://edge.zeron.sh/device/cloud-1/status", { method: "GET" }),
+        new Request("https://edge.cielon.dev/device/cloud-1/status", { method: "GET" }),
         auth,
         "/status",
         ""
@@ -615,7 +615,7 @@ describe("error scrubbing & fingerprinting", () => {
       await forward(
         postNs,
         "d2/cloud-1",
-        new Request("https://edge.zeron.sh/device/cloud-1/nudge", { method: "POST" }),
+        new Request("https://edge.cielon.dev/device/cloud-1/nudge", { method: "POST" }),
         auth,
         "/nudge",
         ""
@@ -710,7 +710,7 @@ describe("error scrubbing & fingerprinting", () => {
       await forward(
         overloadedNs,
         "d2/cloud-1",
-        new Request("https://edge.zeron.sh/device/cloud-1/status", { method: "GET" }),
+        new Request("https://edge.cielon.dev/device/cloud-1/status", { method: "GET" }),
         { userId: "user_1", orgId: "org_1", kind: "user" as const },
         "/status",
         ""
@@ -823,7 +823,7 @@ describe("error scrubbing & fingerprinting", () => {
             }) as unknown as DurableObjectStub
         } as unknown as DurableObjectNamespace,
         "d2/cloud-1",
-        new Request("https://edge.zeron.sh/device/cloud-1/status", { method: "GET" }),
+        new Request("https://edge.cielon.dev/device/cloud-1/status", { method: "GET" }),
         { userId: "user_1", orgId: "org_1", kind: "user" as const },
         "/status",
         ""
@@ -986,7 +986,7 @@ describe("error scrubbing & fingerprinting", () => {
     expect(buildFtsQuery("")).toBeNull();
     expect(buildFtsQuery("   ")).toBeNull();
     expect(buildFtsQuery("duplicate virtual list")).toBe('"duplicate"* AND "virtual"* AND "list"*');
-    expect(buildFtsQuery('compose.rs:4715 "alice@zeron.sh"')).toBe('"compose.rs:4715"* AND "alice@zeron.sh"*');
+    expect(buildFtsQuery('compose.rs:4715 "alice@cielon.dev"')).toBe('"compose.rs:4715"* AND "alice@cielon.dev"*');
   });
 
   it("keeps migration 0011 in sync with RECLASSIFY_CF_DO_INTERNAL_SQL and matches only pure-DO opaque issues", () => {
@@ -1041,15 +1041,15 @@ describe("error scrubbing & fingerprinting", () => {
 
 describe("admin WorkOS authorization (ADMIN_ACCESS)", () => {
   it("fails closed in production when ADMIN_ACCESS is unset, allows in dev", () => {
-    expect(isAdminAllowed({ AUTH_MODE: "workos" }, { userId: "user_1", email: "a@zeron.sh" })).toBe(false);
-    expect(isAdminAllowed({ AUTH_MODE: "workos", ADMIN_ACCESS: "   " }, { userId: "user_1", email: "a@zeron.sh" })).toBe(false);
-    expect(isAdminAllowed({ AUTH_MODE: "dev" }, { userId: "user_1", email: "a@zeron.sh" })).toBe(true);
+    expect(isAdminAllowed({ AUTH_MODE: "workos" }, { userId: "user_1", email: "a@cielon.dev" })).toBe(false);
+    expect(isAdminAllowed({ AUTH_MODE: "workos", ADMIN_ACCESS: "   " }, { userId: "user_1", email: "a@cielon.dev" })).toBe(false);
+    expect(isAdminAllowed({ AUTH_MODE: "dev" }, { userId: "user_1", email: "a@cielon.dev" })).toBe(true);
   });
 
   it("matches by WorkOS user id, exact email, @domain, and org id (requiring emailVerified for email/domain rules)", () => {
     const env = {
       AUTH_MODE: "workos",
-      ADMIN_ACCESS: "user_founder, Alice@Example.com, @zeron.sh, org_staff"
+      ADMIN_ACCESS: "user_founder, Alice@Example.com, @cielon.dev, org_staff"
     };
     // user_ and org_ rules remain independent of emailVerified
     expect(isAdminAllowed(env, { userId: "user_founder", email: "other@gmail.com", emailVerified: false })).toBe(true);
@@ -1058,24 +1058,24 @@ describe("admin WorkOS authorization (ADMIN_ACCESS)", () => {
     ).toBe(true);
     // Exact email and @domain rules REQUIRE emailVerified === true
     expect(isAdminAllowed(env, { userId: "user_2", email: "alice@example.com", emailVerified: true })).toBe(true);
-    expect(isAdminAllowed(env, { userId: "user_3", email: "bob@ZERON.SH", emailVerified: true })).toBe(true);
+    expect(isAdminAllowed(env, { userId: "user_3", email: "bob@CIELON.DEV", emailVerified: true })).toBe(true);
     expect(isAdminAllowed(env, { userId: "user_2", email: "alice@example.com", emailVerified: false })).toBe(false);
-    expect(isAdminAllowed(env, { userId: "user_3", email: "bob@ZERON.SH" })).toBe(false);
-    expect(isAdminAllowed(env, { userId: "user_5", email: "evil@notzeron.sh", emailVerified: true, orgIds: ["org_other"] })).toBe(false);
-    expect(isAdminAllowed(env, { userId: "user_6", email: "@zeron.sh", emailVerified: true })).toBe(false);
+    expect(isAdminAllowed(env, { userId: "user_3", email: "bob@CIELON.DEV" })).toBe(false);
+    expect(isAdminAllowed(env, { userId: "user_5", email: "evil@notcielon.dev", emailVerified: true, orgIds: ["org_other"] })).toBe(false);
+    expect(isAdminAllowed(env, { userId: "user_6", email: "@cielon.dev", emailVerified: true })).toBe(false);
   });
 
   it("admits ZERON_SUPERADMIN members as admins, and only them as superadmins", () => {
-    const env = { AUTH_MODE: "workos", ADMIN_ACCESS: "@zeron.sh", ZERON_SUPERADMIN: "founder@zeron.sh, user_wing" };
-    const founder = { userId: "user_1", email: "Founder@zeron.sh", emailVerified: true };
+    const env = { AUTH_MODE: "workos", ADMIN_ACCESS: "@cielon.dev", ZERON_SUPERADMIN: "founder@cielon.dev, user_wing" };
+    const founder = { userId: "user_1", email: "Founder@cielon.dev", emailVerified: true };
     const wing = { userId: "user_wing", email: "wing@elsewhere.io" };
-    const maintainer = { userId: "user_2", email: "maintainer@zeron.sh", emailVerified: true };
+    const maintainer = { userId: "user_2", email: "maintainer@cielon.dev", emailVerified: true };
     expect(isSuperadmin(env, founder)).toBe(true);
     expect(isSuperadmin(env, wing)).toBe(true);
     expect(isAdminAllowed(env, wing)).toBe(true);
     expect(isSuperadmin(env, maintainer)).toBe(false);
     expect(isAdminAllowed(env, maintainer)).toBe(true);
-    expect(isSuperadmin({ AUTH_MODE: "workos", ADMIN_ACCESS: "@zeron.sh" }, founder)).toBe(false);
+    expect(isSuperadmin({ AUTH_MODE: "workos", ADMIN_ACCESS: "@cielon.dev" }, founder)).toBe(false);
     expect(isSuperadmin({ AUTH_MODE: "dev" }, maintainer)).toBe(true);
     // An unverified email never matches an email rule, as for ADMIN_ACCESS.
     expect(isSuperadmin(env, { ...founder, emailVerified: false })).toBe(false);

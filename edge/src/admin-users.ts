@@ -1,4 +1,4 @@
-// Admin user deletion (admin.zeron.sh → Users). Superadmins listed in
+// Admin user deletion (admin.cielon.dev → Users). Superadmins listed in
 // ZERON_SUPERADMIN (not every ADMIN_ACCESS maintainer, and never the operator
 // token) can look a user up by email or WorkOS user ID, see what
 // deleting them would remove, and delete the account in line with the

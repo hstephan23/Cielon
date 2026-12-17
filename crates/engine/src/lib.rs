@@ -544,7 +544,7 @@ impl EngineCore {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         slot.get_or_insert_with(|| {
-            let dev_user = std::env::var("ZERON_EDGE_TOKEN")
+            let dev_user = std::env::var("CIELON_EDGE_TOKEN")
                 .ok()
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or_else(|| "dev-user".into());
@@ -870,9 +870,8 @@ impl Engine {
     }
 
     pub async fn build_auth(config: &EngineConfig) -> Auth {
-        #[cfg(feature = "community")]
-        if cfg!(feature = "community") {
-            return Auth::community(AuthConfig::new(config.edge_url.clone(), config.data_dir.clone()));
+        if cfg!(feature = "community") || config.edge_url == "https://local.invalid" {
+            return Auth::local_workspace(AuthConfig::new(config.edge_url.clone(), config.data_dir.clone()));
         }
         match runner::RunnerIdentity::load(&config.data_dir) {
             Ok(Some(identity)) => {
@@ -890,16 +889,16 @@ impl Engine {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_owned);
-        if let Ok(base) = std::env::var("ZERON_WORKOS_API_BASE")
+        if let Ok(base) = std::env::var("CIELON_WORKOS_API_BASE")
             && !base.trim().is_empty()
         {
             auth_config.workos_api_base = base;
         }
         auth_config.callback_port = Some(
-            std::env::var("ZERON_CALLBACK_PORT")
+            std::env::var("CIELON_CALLBACK_PORT")
                 .ok()
                 .and_then(|p| p.parse().ok())
-                .unwrap_or(27641),
+                .unwrap_or(27661),
         );
         if let Some(token) = &config.edge_token {
             auth_config.dev_user_id = token.clone();
@@ -908,7 +907,7 @@ impl Engine {
     }
 
     pub fn initial_workspace_scope(auth: &Auth) -> WorkspaceScope {
-        if cfg!(feature = "community") {
+        if cfg!(feature = "community") || auth.edge_url() == "https://local.invalid" {
             WorkspaceScope::Local
         } else if auth.is_runner() {
             WorkspaceScope::Synced
@@ -1250,7 +1249,7 @@ impl Engine {
             }
         }
         let quiescent = core.update_quiescence(runner::is_cloud_platform());
-        if !cfg!(feature = "community") {
+        if !cfg!(feature = "community") && config.edge_url != "https://local.invalid" {
             core.harness_updates.set_compatibility_feed(format!(
                 "{}/releases/harness-compatibility.json",
                 config.edge_url.trim_end_matches('/')
@@ -1330,7 +1329,7 @@ impl Engine {
 
         std::fs::create_dir_all(&config.data_dir)?;
         update_trial::boot(&config.data_dir)?;
-        if !cfg!(feature = "community") && let Some(identity) = runner::bootstrap(&config.data_dir, &config.edge_url).await? {
+        if !cfg!(feature = "community") && config.edge_url != "https://local.invalid" && let Some(identity) = runner::bootstrap(&config.data_dir, &config.edge_url).await? {
             wake_trace::enable(&config.data_dir);
             if identity.edge_url() != config.edge_url.trim_end_matches('/') {
                 tracing::info!(edge = %identity.edge_url(), "runner: using the edge this device enrolled with");

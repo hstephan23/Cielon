@@ -259,7 +259,7 @@ its generation).
 
 **ProvisionWorkflow** — `create` (`Idempotency-Key: {sessionDeviceId}-g{generation}`,
 `noEnv`, `ttlSeconds: CLOUD_TTL_SECONDS`, `machine: CLOUD_MACHINE`, `from: CLOUD_TEMPLATE` when
-set, per-sandbox env `ZERON_RUNNER_ENROLL`, `ZERON_EDGE_URL`, `ZERON_DEVICE_NAME="Cloud
+set, per-sandbox env `ZERON_RUNNER_ENROLL`, `CIELON_EDGE_URL`, `ZERON_DEVICE_NAME="Cloud
 session"`, `ZERON_DEVICE_PLATFORM=cloud`, `ZERON_CLOUD_{ACCOUNT,CHAT,REPO,PATH,BRANCH}`) → poll
 until ready → `exec` the install script → `waitForEvent("enrolled", 10 min)` (sent by `/runner/enroll`) → `ready`. The
 install script (`edge/src/cloud/install-script.ts`) is idempotent POSIX `sh`: it downloads the

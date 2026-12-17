@@ -2,12 +2,18 @@ import AuthenticationServices
 import UIKit
 
 enum Endpoints {
-    static let edgeURL = URL(string: "https://edge.zeron.sh")!
+    static let edgeURL: URL = {
+        if let value = Bundle.main.object(forInfoDictionaryKey: "CielonEdgeURL") as? String,
+           let url = URL(string: value), url.scheme == "https", url.host != nil {
+            return url
+        }
+        return URL(string: "https://local.invalid")!
+    }()
     static var workosClientId: String {
         #if DEBUG
         if let id = debugOverride("-workos", key: "debugWorkosClientId") { return id }
         #endif
-        return "client_01KWD0EAKZKD50YCQJNYSRE4BY"
+        return Bundle.main.object(forInfoDictionaryKey: "CielonWorkOSClientID") as? String ?? ""
     }
     static let callbackScheme = "cielon"
 
@@ -114,6 +120,9 @@ final class WorkOSSignIn: NSObject, ASWebAuthenticationPresentationContextProvid
     private weak var host: UIViewController?
 
     func run(app: AppModel, from host: UIViewController) async -> String? {
+        guard Endpoints.edgeURL.host != "local.invalid", !Endpoints.workosClientId.isEmpty else {
+            return "Sign-in is unavailable in this build."
+        }
         self.host = host
         let state = UUID().uuidString
         let url: URL? = await withCheckedContinuation { cont in

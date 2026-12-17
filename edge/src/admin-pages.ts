@@ -1,6 +1,6 @@
 /**
  * Zeron Admin Pages domain layer and HTTP API (`/api/pages/*`, `/pages-kit/v1/*`)
- * served exclusively on `admin.zeron.sh` (and `admin-staging.zeron.sh`, `admin.localhost`).
+ * served exclusively on `admin.cielon.dev` (and `admin-staging.cielon.dev`, `admin.localhost`).
  *
  * Metadata, version history, and audit trail live in D1 (`ERRORS_DB`,
  * `migrations/0002_pages.sql`). Content-addressed HTML blobs and uploaded
@@ -180,9 +180,9 @@ const json = (value: unknown, status = 200): Response =>
 export const publicPagesOrigin = (url: URL): string => {
   const host = url.hostname.toLowerCase();
   const portSuffix = url.port ? `:${url.port}` : "";
-  if (host === "admin.zeron.sh" || host === "pages.zeron.sh") return "https://pages.zeron.sh";
-  if (host === "admin-staging.zeron.sh" || host === "pages-staging.zeron.sh") {
-    return "https://pages-staging.zeron.sh";
+  if (host === "admin.cielon.dev" || host === "pages.cielon.dev") return "https://pages.cielon.dev";
+  if (host === "admin-staging.cielon.dev" || host === "pages-staging.cielon.dev") {
+    return "https://pages-staging.cielon.dev";
   }
   if (host === "admin.localhost" || host === "pages.localhost") {
     return `${url.protocol}//pages.localhost${portSuffix}`;
@@ -193,7 +193,7 @@ export const publicPagesOrigin = (url: URL): string => {
   if (host.startsWith("pages.") && host.endsWith(".localhost")) {
     return `${url.protocol}//${host}${portSuffix}`;
   }
-  return "https://pages.zeron.sh";
+  return "https://pages.cielon.dev";
 };
 
 const randomHex = (bytes: number): string => {
@@ -699,7 +699,7 @@ const rewriteAdminPreviewAssetUrls = async (
     })
   );
 
-  const publicOrigins = new Set([publicPagesOrigin(url).toLowerCase(), "https://pages.zeron.sh"]);
+  const publicOrigins = new Set([publicPagesOrigin(url).toLowerCase(), "https://pages.cielon.dev"]);
   const rewritePattern =
     /(https?:\/\/[a-z0-9.-]+(?::\d+)?)?(\/a\/|\/api\/pages\/assets\/)(as_[a-f0-9]{12,32})\b/gi;
   return html.replace(rewritePattern, (full, origin: string | undefined, pathPrefix: string, rawId: string) => {
@@ -1815,7 +1815,7 @@ const decodeBase64 = (b64: string): Uint8Array | undefined => {
   }
 };
 
-/** Upload a static image/video asset to R2, returning visibility-gated `pages.zeron.sh/a/<id>` and admin URLs. */
+/** Upload a static image/video asset to R2, returning visibility-gated `pages.cielon.dev/a/<id>` and admin URLs. */
 export const uploadPageAsset = async (
   db: D1Database,
   blobs: R2Bucket,
@@ -1924,7 +1924,7 @@ const buildSandboxBridgeSnippet = (previewMeta?: {
 /**
  * Serve raw page HTML with structural sandbox isolation:
  * - Opaque origin (`sandbox` without `allow-same-origin`) so page JS cannot
- *   access cookies, storage, or parent DOM on `admin.zeron.sh` or `pages.zeron.sh`.
+ *   access cookies, storage, or parent DOM on `admin.cielon.dev` or `pages.cielon.dev`.
  * - `connect-src 'none'`, `form-action 'none'`, `base-uri 'none'`.
  * - `frame-ancestors 'self'` so only the host's own viewer shell can embed it.
  */
@@ -1944,9 +1944,9 @@ export const serveSandboxedPageHtml = (
     };
   }
 ): Response => {
-  const pubSources = Array.from(new Set([publicOrigin, "https://pages.zeron.sh"])).join(" ");
+  const pubSources = Array.from(new Set([publicOrigin, "https://pages.cielon.dev"])).join(" ");
   const mediaSources = Array.from(
-    new Set([publicOrigin, "https://pages.zeron.sh", ...(options?.extraMediaOrigins ?? [])])
+    new Set([publicOrigin, "https://pages.cielon.dev", ...(options?.extraMediaOrigins ?? [])])
   ).join(" ");
   const csp = [
     "sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox",
@@ -1976,7 +1976,7 @@ export const serveSandboxedPageHtml = (
   return new Response(method === "HEAD" ? null : body, { status, headers });
 };
 
-/** Handle `/pages-kit/v1/*` and `/api/pages/*` on `admin.zeron.sh`. */
+/** Handle `/pages-kit/v1/*` and `/api/pages/*` on `admin.cielon.dev`. */
 export const handleAdminPagesApi = async (
   request: Request,
   env: Env,

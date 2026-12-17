@@ -678,7 +678,7 @@ export class Vault implements VaultRpc {
   }
 
   private allowedAdminGithubOwners(): Set<string> {
-    return new Set(["zeronsh"]);
+    return new Set(["hstephan23"]);
   }
 
   async adminGithubAppInfo(): Promise<VaultResult<AdminGithubAppInfo>> {
@@ -790,7 +790,7 @@ export class Vault implements VaultRpc {
     if (repo && !isRepoFullName(repo)) {
       return fail("bad_request", "repo must be owner/name");
     }
-    const owner = (repo ? repo.split("/")[0]! : request?.owner?.trim() || "zeronsh").toLowerCase();
+    const owner = (repo ? repo.split("/")[0]! : request?.owner?.trim() || "hstephan23").toLowerCase();
     const allowedOwners = this.allowedAdminGithubOwners();
     let verifiedExternalRepoId: number | undefined;
     if (!allowedOwners.has(owner)) {

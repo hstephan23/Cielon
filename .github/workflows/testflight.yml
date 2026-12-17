@@ -22,7 +22,7 @@ concurrency:
 
 jobs:
   upload:
-    if: github.ref == 'refs/heads/main'
+    if: github.repository == 'hstephan23/Cielon' && github.ref == 'refs/heads/main' && vars.CIELON_TESTFLIGHT_ENABLED == 'true'
     runs-on: xcode-27
     environment: apple-release
     timeout-minutes: 90

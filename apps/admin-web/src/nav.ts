@@ -1,5 +1,5 @@
 /**
- * Expandable navigation registry for `admin.zeron.sh`.
+ * Expandable navigation registry for `admin.cielon.dev`.
  *
  * Adding a new admin surface (e.g. Users, Organizations, Cloud Usage, Releases)
  * requires registering a page id here, adding its route matcher, and rendering

@@ -1,10 +1,10 @@
 /**
  * WorkOS AuthKit browser authentication and Cloudflare-side authorization
- * (`ADMIN_ACCESS`) for the admin dashboard (`admin.zeron.sh`).
+ * (`ADMIN_ACCESS`) for the admin dashboard (`admin.cielon.dev`).
  *
  * Permissions live entirely on Cloudflare: `ADMIN_ACCESS` (a Worker secret or
  * var) holds a comma/space-separated allowlist of WorkOS user ids (`user_…`),
- * emails (`alice@zeron.sh`), email domains (`@zeron.sh`), and/or WorkOS org
+ * emails (`alice@cielon.dev`), email domains (`@cielon.dev`), and/or WorkOS org
  * ids (`org_…`). Access is re-checked against live `env.ADMIN_ACCESS` on
  * every API request, so revoking an account takes effect immediately without
  * redeploying.
@@ -255,7 +255,7 @@ type AdminIdentity = {
 };
 
 /**
- * ADMIN_ACCESS: who may open admin.zeron.sh (all maintainers).
+ * ADMIN_ACCESS: who may open admin.cielon.dev (all maintainers).
  * ZERON_SUPERADMIN: the smaller group that may also delete user accounts.
  * Both take the same entries (email, @domain, user_ id, org_ id, *), and a
  * superadmin is always an admin. Fail-closed when a list is unset outside
@@ -772,7 +772,7 @@ export const handleAdminAuthRoute = async (
 
     // Local dev convenience when AUTH_MODE=dev and WORKOS_API_KEY is unset.
     if (env.AUTH_MODE === "dev" && !env.WORKOS_API_KEY) {
-      const email = url.searchParams.get("email")?.trim() || "dev@zeron.sh";
+      const email = url.searchParams.get("email")?.trim() || "dev@cielon.dev";
       const userId = url.searchParams.get("userId")?.trim() || "user_dev_admin";
       const orgId = url.searchParams.get("orgId")?.trim();
       const orgIds = orgId ? [orgId] : [];

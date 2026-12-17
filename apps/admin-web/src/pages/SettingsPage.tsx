@@ -175,7 +175,7 @@ export function SettingsPage(props: SettingsPageProps) {
   const [chatgpt, setChatgpt] = createSignal<ChatGptConnectionStatus | null>(null);
   const [github, setGithub] = createSignal<AdminGithubConnectionStatus | null>(null);
 
-  // Zeron Bot repos
+  // Cielon GitHub App repos
   const [botRepos, setBotRepos] = createSignal<BotAppReposResponse | null>(null);
   const [reposLoading, setReposLoading] = createSignal(false);
   const [customRepoInput, setCustomRepoInput] = createSignal("");
@@ -315,14 +315,14 @@ export function SettingsPage(props: SettingsPageProps) {
     e.preventDefault();
     const val = customRepoInput().trim();
     if (!/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/[A-Za-z0-9._-]{1,100}$/.test(val)) {
-      props.onNotify("error", "Invalid repository name", "Use owner/repo format, e.g. zeronsh/zeron or your-user/repo");
+      props.onNotify("error", "Invalid repository name", "Use owner/repo format, e.g. hstephan23/Cielon or your-user/repo");
       return;
     }
-    if (!val.toLowerCase().startsWith("zeronsh/") && !github()?.connected) {
+    if (!val.toLowerCase().startsWith("hstephan23/") && !github()?.connected) {
       props.onNotify(
         "error",
         "Connect GitHub to verify ownership",
-        "Connect your personal GitHub account under Settings → Connections before adding repositories outside zeronsh.",
+        "Connect your personal GitHub account under Settings → Connections before adding repositories outside hstephan23.",
       );
       return;
     }
@@ -579,7 +579,7 @@ export function SettingsPage(props: SettingsPageProps) {
   };
 
   const mcpConfigSnippet = createMemo(() => {
-    const url = envInfo()?.mcpUrl ?? "https://admin.zeron.sh/mcp";
+    const url = envInfo()?.mcpUrl ?? "https://admin.cielon.dev/mcp";
     return JSON.stringify(
       {
         mcpServers: {
@@ -690,7 +690,7 @@ export function SettingsPage(props: SettingsPageProps) {
                       <div>
                         <h3 class="settings-section-title">Synced Repositories</h3>
                         <p class="settings-section-desc">
-                          Sync first-party <code>zeronsh</code> repositories or external
+                          Sync first-party <code>hstephan23</code> repositories or external
                           repositories verified via your connected GitHub account. Other
                           customers&apos; Cielon Bot installations are never enumerated.
                         </p>
@@ -698,7 +698,7 @@ export function SettingsPage(props: SettingsPageProps) {
                       <Show when={botRepos()?.configured}>
                         <span class="status-pill status-pill-success">
                           <span class="status-pill-dot" />
-                          {botRepos()?.slug ?? "zeronsh"} app connected
+                          {botRepos()?.slug ?? "hstephan23"} app connected
                         </span>
                       </Show>
                     </div>
@@ -727,7 +727,7 @@ export function SettingsPage(props: SettingsPageProps) {
                         <input
                           type="text"
                           class="field-input mono"
-                          placeholder="owner/repo (e.g. zeronsh/zeron or your-user/repo)"
+                          placeholder="owner/repo (e.g. hstephan23/Cielon or your-user/repo)"
                           value={customRepoInput()}
                           onInput={(e) => setCustomRepoInput(e.currentTarget.value)}
                         />
@@ -740,7 +740,7 @@ export function SettingsPage(props: SettingsPageProps) {
                       <Show when={(botRepos()?.repos.length ?? 0) > 0}>
                         <div class="bot-repos-picker">
                           <div class="field-label">
-                            Available in zeronsh ({botRepos()!.repos.length})
+                            Available in hstephan23 ({botRepos()!.repos.length})
                           </div>
                           <div class="bot-repos-grid">
                             <For each={botRepos()!.repos}>
@@ -817,7 +817,7 @@ export function SettingsPage(props: SettingsPageProps) {
                       <Show when={!reposLoading() && !github()?.connected}>
                         <div class="field-hint">
                           Connect your personal GitHub account under <strong>Connections</strong> to
-                          add repositories you own outside <code>zeronsh</code>.
+                          add repositories you own outside <code>hstephan23</code>.
                         </div>
                       </Show>
 
@@ -858,14 +858,14 @@ export function SettingsPage(props: SettingsPageProps) {
                         <div class="field-label">GitHub Webhook Endpoint</div>
                         <div class="copy-row">
                           <code class="copy-row-code mono">
-                            {envInfo()?.webhookUrl ?? "https://admin.zeron.sh/webhooks/github"}
+                            {envInfo()?.webhookUrl ?? "https://admin.cielon.dev/webhooks/github"}
                           </code>
                           <button
                             type="button"
                             class="btn btn-xs"
                             onClick={() =>
                               void copyText(
-                                envInfo()?.webhookUrl ?? "https://admin.zeron.sh/webhooks/github",
+                                envInfo()?.webhookUrl ?? "https://admin.cielon.dev/webhooks/github",
                               ).then((ok) =>
                                 props.onNotify(
                                   ok ? "success" : "error",
@@ -1191,7 +1191,7 @@ export function SettingsPage(props: SettingsPageProps) {
                               <h4 class="card-title">GitHub Accounts</h4>
                               <p class="card-desc">
                                 Scoped to your admin account. Connect one or more GitHub accounts to
-                                sync repositories you own outside <code>zeronsh</code> and post PR
+                                sync repositories you own outside <code>hstephan23</code> and post PR
                                 comments or approvals under any connected identity.
                               </p>
                             </div>
@@ -1445,14 +1445,14 @@ export function SettingsPage(props: SettingsPageProps) {
                         <div class="field-label">MCP Streamable HTTP Endpoint</div>
                         <div class="copy-row">
                           <code class="copy-row-code mono">
-                            {envInfo()?.mcpUrl ?? "https://admin.zeron.sh/mcp"}
+                            {envInfo()?.mcpUrl ?? "https://admin.cielon.dev/mcp"}
                           </code>
                           <button
                             type="button"
                             class="btn btn-xs"
                             onClick={() =>
                               void copyText(
-                                envInfo()?.mcpUrl ?? "https://admin.zeron.sh/mcp",
+                                envInfo()?.mcpUrl ?? "https://admin.cielon.dev/mcp",
                               ).then((ok) =>
                                 props.onNotify(
                                   ok ? "success" : "error",

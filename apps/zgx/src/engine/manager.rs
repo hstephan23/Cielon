@@ -322,12 +322,15 @@ fn dev_engine_command(
     command
         .env("ZERON_DATA_DIR", &config.data_dir)
         .env("ZERON_IPC_PORT", port.to_string())
-        .env("ZERON_EDGE_URL", &config.edge)
-        .env("ZERON_WORKOS_CLIENT_ID", &config.client)
-        .env("ZERON_CALLBACK_PORT", config.callback_port.to_string())
+        .env_remove("ZERON_EDGE_URL")
+        .env_remove("ZERON_WORKOS_CLIENT_ID")
+        .env_remove("ZERON_EDGE_TOKEN")
+        .env("CIELON_EDGE_URL", &config.edge)
+        .env("CIELON_WORKOS_CLIENT_ID", &config.client)
+        .env("CIELON_CALLBACK_PORT", config.callback_port.to_string())
         .env_remove("ZERON_APP")
         .env_remove("ZERON_ORIGIN")
-        .env_remove("ZERON_EDGE_TOKEN")
+        .env_remove("CIELON_EDGE_TOKEN")
         .env_remove("ZERON_IPC_TOKEN")
         .env_remove("ZERON_IPC_TOKEN_FILE");
     match org_id {
@@ -507,7 +510,7 @@ mod tests {
         let beta = config_of(&[], home, Some(&exe), &prod.edge).unwrap();
         assert_eq!((beta.port, beta.data_dir.clone()), (27654, home.join(".zeron")));
         assert_eq!(beta.startable(), Some(macos.join("Zeron Engine").as_path()));
-        assert_eq!((beta.edge.as_str(), beta.client.as_str(), beta.callback_port), (prod.edge.as_str(), prod.client.as_str(), 27641));
+        assert_eq!((beta.edge.as_str(), beta.client.as_str(), beta.callback_port), (prod.edge.as_str(), prod.client.as_str(), 27661));
         assert!(beta.follows_bundle());
         let moved = config_of(&[("ZERON_DATA_DIR", "/tmp/z"), ("ZERON_IPC_PORT", "27700"), ("ZERON_ZGX_ENGINE_PORT", "1")], home, Some(&exe), &prod.edge).unwrap();
         assert_eq!((moved.port, moved.data_dir), (27700, PathBuf::from("/tmp/z")));

@@ -1,8 +1,5 @@
 name: Setup sccache on Cloudflare R2
-description: >-
-  Install pinned sccache v0.21.0 and configure it against https://ci-cache.zeron.sh/sccache
-  (backed by Cloudflare R2). Read-only without write-token (safe for PRs and forks);
-  read-write when write-token is supplied on main/release builds.
+description: Enable a remote compiler cache only when the project supplies its own URL.
 
 inputs:
   write-token:
@@ -10,7 +7,7 @@ inputs:
     default: ''
   endpoint:
     description: WebDAV sccache endpoint URL.
-    default: https://ci-cache.zeron.sh/sccache
+    default: ''
   key-prefix:
     description: Prefix inside the R2 cache bucket.
     default: v1
@@ -19,7 +16,7 @@ runs:
   using: composite
   steps:
     - name: Install and configure sccache (Unix)
-      if: runner.os != 'Windows'
+      if: runner.os != 'Windows' && inputs.endpoint != ''
       shell: bash
       env:
         SCCACHE_ENDPOINT_URL: ${{ inputs.endpoint }}
@@ -99,7 +96,7 @@ runs:
         fi
 
     - name: Install and configure sccache (Windows)
-      if: runner.os == 'Windows'
+      if: runner.os == 'Windows' && inputs.endpoint != ''
       shell: pwsh
       env:
         SCCACHE_ENDPOINT_URL: ${{ inputs.endpoint }}

@@ -1,9 +1,9 @@
 /**
- * Public Pages host router served exclusively on `pages.zeron.sh`
- * (and `pages-staging.zeron.sh`, `pages.localhost` for local dev).
+ * Public Pages host router served exclusively on `pages.cielon.dev`
+ * (and `pages-staging.cielon.dev`, `pages.localhost` for local dev).
  *
- * Completely isolated from `admin.zeron.sh`:
- * - Never mentions `admin.zeron.sh`, admin auth routes, author emails, or
+ * Completely isolated from `admin.cielon.dev`:
+ * - Never mentions `admin.cielon.dev`, admin auth routes, author emails, or
  *   version history.
  * - Private and nonexistent pages return the exact same 404 response (no
  *   existence oracle).
@@ -15,9 +15,9 @@ import { AdminSchemaNotReadyError, assertAdminHardeningSchemaReady } from "./adm
 import type { Env } from "./env";
 import { servePagesKit } from "./pages-kit";
 
-const PUBLIC_PAGES_HOSTS = new Set(["pages.zeron.sh", "pages-staging.zeron.sh", "pages.localhost"]);
+const PUBLIC_PAGES_HOSTS = new Set(["pages.cielon.dev", "pages-staging.cielon.dev", "pages.localhost"]);
 
-/** Whether `url` targets the dedicated public pages origin (`pages.zeron.sh`). */
+/** Whether `url` targets the dedicated public pages origin (`pages.cielon.dev`). */
 export const isPublicPagesHost = (url: URL): boolean => {
   const host = url.hostname.toLowerCase();
   return PUBLIC_PAGES_HOSTS.has(host) || (host.startsWith("pages.") && host.endsWith(".localhost"));
@@ -84,7 +84,7 @@ const renderNotFoundHtml = (): string => `<!doctype html>
 </head>
 <body>
   <div class="card">
-    <a class="brand" href="https://zeron.sh" rel="noopener noreferrer">${ZERON_MARK_SVG}<span>Cielon</span></a>
+    <a class="brand" href="https://cielon.dev" rel="noopener noreferrer">${ZERON_MARK_SVG}<span>Cielon</span></a>
     <h1>Page not found</h1>
     <p>This link may have expired, moved, or is no longer publicly shared.</p>
   </div>
@@ -173,7 +173,7 @@ const renderPublicViewerHtml = (page: PublicPageRow): string => {
   <div class="shell" id="shell">
     <header class="bar">
       <div class="bar-left">
-        <a class="brand" href="https://zeron.sh" rel="noopener noreferrer" aria-label="Cielon">${ZERON_MARK_SVG}<span>Cielon</span></a>
+        <a class="brand" href="https://cielon.dev" rel="noopener noreferrer" aria-label="Cielon">${ZERON_MARK_SVG}<span>Cielon</span></a>
         <span class="sep" aria-hidden="true"></span>
         <span class="title">${safeTitle}</span>
       </div>
@@ -278,7 +278,7 @@ const etagMatches = (request: Request, etag: string): boolean => {
 
 const PUBLIC_REVALIDATE_CACHE_CONTROL = "public, max-age=0, must-revalidate";
 
-/** Exclusive router for the `pages.zeron.sh` public sharing origin. */
+/** Exclusive router for the `pages.cielon.dev` public sharing origin. */
 export const handlePublicPagesHost = async (
   request: Request,
   env: Env,

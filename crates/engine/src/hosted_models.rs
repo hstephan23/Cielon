@@ -19,7 +19,10 @@ const MAX_DESCRIPTION: usize = 200;
 pub const TTL: Duration = Duration::from_secs(6 * 60 * 60);
 const RETRY: Duration = Duration::from_secs(30 * 60);
 const TIMEOUT: Duration = Duration::from_secs(10);
-const DEFAULT_EDGE: &str = "https://edge.zeron.sh";
+const DEFAULT_EDGE: &str = match option_env!("CIELON_DEFAULT_EDGE_URL") {
+    Some(url) => url,
+    None => "",
+};
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -318,7 +321,7 @@ fn now() -> u64 {
 pub fn list_url(edge: &str) -> Option<String> {
     let url = reqwest::Url::parse(edge.trim()).ok()?;
     let host = url.host_str()?;
-    let ours = host == "zeron.sh" || host.ends_with(".zeron.sh");
+    let ours = matches!(host, "edge.cielon.dev" | "staging.cielon.dev");
     (url.scheme() == "https" && ours && url.port().is_none() && url.username().is_empty())
         .then(|| format!("https://{host}{PATH}"))
 }
@@ -341,13 +344,13 @@ pub struct HostedModels {
 impl HostedModels {
     pub fn for_engine(data_dir: &Path) -> Arc<Self> {
         if cfg!(feature = "community") { return Self::new(data_dir, None, false); }
-        let edge = std::env::var("ZERON_EDGE_URL")
+        let edge = std::env::var("CIELON_EDGE_URL")
             .ok()
             .filter(|v| !v.trim().is_empty())
             .unwrap_or_else(|| DEFAULT_EDGE.into());
         let url = list_url(&edge);
         if url.is_none() {
-            tracing::info!(%edge, "Hosted model list off: edge is not HTTPS on zeron.sh");
+            tracing::info!(%edge, "Hosted model list off: no trusted Cielon host configured");
         }
         Self::new(data_dir, url, false)
     }
@@ -389,7 +392,7 @@ impl HostedModels {
                 .https_only(!insecure_for_tests)
                 .redirect(reqwest::redirect::Policy::none())
                 .timeout(TIMEOUT)
-                .user_agent(concat!("zeron-engine/", env!("CARGO_PKG_VERSION")))
+                .user_agent(concat!("cielon-engine/", env!("CARGO_PKG_VERSION")))
                 .build()
                 .ok()
         });

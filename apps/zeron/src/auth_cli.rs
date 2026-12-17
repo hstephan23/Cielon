@@ -303,6 +303,17 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn an_unconfigured_build_does_not_create_a_development_user() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = config(dir.path());
+        config.edge_url = "https://local.invalid".into();
+        config.workos_client_id = None;
+        let auth = Engine::build_auth(&config).await;
+        assert!(matches!(auth.state(), AuthState::SignedOut));
+        assert!(matches!(Engine::initial_workspace_scope(&auth), WorkspaceScope::Local));
+    }
+
     #[test]
     fn signed_out_local_status_is_healthy() {
         let status = account_status(WorkspaceScope::Local, &AuthState::SignedOut);

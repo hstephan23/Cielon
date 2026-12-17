@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-BASE="${ZERON_BASE_URL:-https://zeron.sh}"
+BASE="${CIELON_BASE_URL:?Set CIELON_BASE_URL to your Cielon release host}"
 
 os="$(uname -s)"
 arch="$(uname -m)"

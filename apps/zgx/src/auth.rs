@@ -10,26 +10,11 @@ use zgx_script::{ScriptHost, Shared, Value};
 
 use crate::engine::{self, rpc::Watch};
 
-#[cfg(not(feature = "beta"))]
-const STAGING: Env = Env {
-    name: "staging",
-    edge: "https://staging.zeron.sh",
-    client: "client_01KWD0E9SYPV2WE4QN9TP9DP0W",
-    port: 27642,
-};
-#[cfg(feature = "community")]
 const PRODUCTION: Env = Env {
-    name: "community",
+    name: if cfg!(feature = "community") { "community" } else { "production" },
     edge: zeron_cli::DEFAULT_EDGE_URL,
-    client: "",
-    port: 0,
-};
-#[cfg(not(feature = "community"))]
-const PRODUCTION: Env = Env {
-    name: "production",
-    edge: "https://edge.zeron.sh",
-    client: "client_01KWD0EAKZKD50YCQJNYSRE4BY",
-    port: 27641,
+    client: zeron_cli::DEFAULT_WORKOS_CLIENT_ID,
+    port: if cfg!(feature = "community") { 0 } else { 27661 },
 };
 
 const SIGN_IN_WAIT: Duration = Duration::from_secs(10 * 60);
@@ -64,19 +49,20 @@ fn endpoint_with(_var: impl Fn(&str) -> Option<String>) -> Endpoint {
 
 #[cfg(not(feature = "beta"))]
 fn endpoint_with(var: impl Fn(&str) -> Option<String>) -> Endpoint {
-    let base = match var("ZERON_ZGX_ENV").as_deref() {
-        Some("production" | "prod") => &PRODUCTION,
-        _ => &STAGING,
-    };
-    let edge = var("ZERON_ZGX_EDGE");
-    let client = var("ZERON_ZGX_WORKOS_CLIENT");
-    let port = var("ZERON_ZGX_CALLBACK_PORT").and_then(|p| p.parse().ok());
-    let custom = edge.is_some() || client.is_some() || port.is_some();
-    Endpoint {
-        name: if custom { "custom" } else { base.name },
-        edge: edge.unwrap_or_else(|| base.edge.into()).trim_end_matches('/').into(),
-        client: client.unwrap_or_else(|| base.client.into()),
-        port: port.unwrap_or(base.port),
+    let mut result = production();
+    result.name = "development";
+    if let Some(edge) = var("CIELON_EDGE_URL") {
+        result.edge = edge.trim_end_matches('/').into();
+        result.client = var("CIELON_WORKOS_CLIENT_ID").unwrap_or_default();
+        result.name = "custom";
+    }
+    result.port = var("CIELON_CALLBACK_PORT").and_then(|p| p.parse().ok()).unwrap_or(27662);
+    result
+}
+
+impl Endpoint {
+    pub fn local_only(&self) -> bool {
+        self.client.is_empty() || self.edge == "https://local.invalid" || cfg!(feature = "community")
     }
 }
 
@@ -93,45 +79,36 @@ pub fn production() -> Endpoint {
 mod endpoint_tests {
     use super::*;
 
-    fn staging_vars(key: &str) -> Option<String> {
-        match key {
-            "ZERON_ZGX_ENV" => Some("staging".into()),
-            "ZERON_ZGX_EDGE" => Some("https://staging.zeron.sh".into()),
-            "ZERON_ZGX_WORKOS_CLIENT" => Some("client_01KWD0E9SYPV2WE4QN9TP9DP0W".into()),
-            "ZERON_ZGX_CALLBACK_PORT" => Some("27642".into()),
+    #[test]
+    fn no_implicit_upstream_sign_in() {
+        let clean = endpoint_with(|_| None);
+        let inherited = endpoint_with(|key| match key {
+            "ZERON_ZGX_EDGE" => Some("https://unrelated.example".into()),
+            "ZERON_ZGX_WORKOS_CLIENT" => Some("another-client".into()),
             _ => None,
+        });
+        assert_eq!((&inherited.edge, &inherited.client), (&clean.edge, &clean.client));
+        if option_env!("CIELON_DEFAULT_WORKOS_CLIENT_ID").is_none() {
+            assert!(clean.local_only());
         }
     }
 
-    #[cfg(feature = "community")]
     #[test]
-    fn community_has_no_remote_account() {
-        let at = endpoint_with(staging_vars);
-        assert_eq!((at.name, at.edge.as_str(), at.client.as_str(), at.port), ("community","https://community.invalid","",0));
-        assert!(!session_exists());
-    }
-
-    #[cfg(all(feature = "beta", not(feature = "community")))]
-    #[test]
-    fn a_beta_build_is_production_only() {
-        for vars in [staging_vars as fn(&str) -> Option<String>, |_: &str| None] {
-            let at = endpoint_with(vars);
-            assert_eq!(
-                (at.name, at.edge.as_str(), at.client.as_str(), at.port),
-                ("production", "https://edge.zeron.sh", "client_01KWD0EAKZKD50YCQJNYSRE4BY", 27641)
-            );
+    fn explicit_cielon_service_is_for_development_only() {
+        let at = endpoint_with(|key| match key {
+            "CIELON_EDGE_URL" => Some("https://edge.example/".into()),
+            "CIELON_WORKOS_CLIENT_ID" => Some("client_test".into()),
+            _ => None,
+        });
+        if cfg!(feature = "community") {
+            assert_eq!((at.edge.as_str(), at.client.as_str(), at.port), ("https://community.invalid", "", 0));
+            assert!(!session_exists());
+        } else if cfg!(feature = "beta") {
+            assert_eq!(at.edge, production().edge);
+        } else {
+            assert_eq!((at.edge.as_str(), at.client.as_str()), ("https://edge.example", "client_test"));
+            assert!(!at.local_only());
         }
-        assert_eq!(endpoint().edge, "https://edge.zeron.sh");
-    }
-
-    #[cfg(not(feature = "beta"))]
-    #[test]
-    fn a_development_build_is_staging_unless_told() {
-        let at = endpoint_with(|_| None);
-        assert_eq!((at.name, at.edge.as_str(), at.port), ("staging", STAGING.edge, STAGING.port));
-        let at = endpoint_with(|key| (key == "ZERON_ZGX_ENV").then(|| "production".into()));
-        assert_eq!((at.name, at.edge.as_str(), at.port), ("production", PRODUCTION.edge, PRODUCTION.port));
-        assert_eq!(endpoint_with(staging_vars).name, "custom");
     }
 }
 
@@ -224,7 +201,7 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     auth.accounts
         .borrow_mut()
         .push(host.shared("account", auth.value()));
-    if !cfg!(feature = "community") && !auth.started.get() {
+    if !auth.endpoint.local_only() && !auth.started.get() {
         auth.started.set(true);
         auth.clone().follow();
         cx.tasks.spawn(auth.clone().restore_deadline());
@@ -433,8 +410,8 @@ pub(crate) fn encode_path(value: &str) -> String {
 }
 
 pub fn session_exists() -> bool {
-    if cfg!(feature = "community") { return false; }
     let account = endpoint();
+    if account.local_only() { return false; }
     engine::manager::Config::from_env(&account.edge, &account.client, account.port)
         .is_ok_and(|config| config.data_dir.join("session.json").is_file())
 }
@@ -450,13 +427,14 @@ impl Auth {
             "zeron-zgx: account: {} ({}, callback port {}), kept by the engine",
             endpoint.name, endpoint.edge, endpoint.port
         );
+        let local_only = endpoint.local_only();
         Self {
             endpoint,
             accounts: RefCell::default(),
             session: RefCell::new(Session::Unknown),
             waiting: Cell::new(false),
             failure: Cell::new(None),
-            gave_up: Cell::new(cfg!(feature = "community")),
+            gave_up: Cell::new(local_only),
             access: RefCell::default(),
             generation: Cell::new(0),
             signed_out_here: Cell::new(false),
@@ -581,7 +559,7 @@ impl Auth {
     }
 
     async fn sign_in(self: Rc<Self>, create: bool) -> Result<Value, Outcome> {
-        if cfg!(feature = "community") { return Err("Community uses a local workspace."); }
+        if self.endpoint.local_only() { return Err("This build uses a local workspace."); }
         if self.signed_in() {
             return Ok(self.value());
         }

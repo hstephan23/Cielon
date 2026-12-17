@@ -1,8 +1,8 @@
 /**
- * Admin Errors Dashboard router served on `admin.zeron.sh`
- * (and `admin-staging.zeron.sh`, `admin.localhost` for local dev).
+ * Admin Errors Dashboard router served on `admin.cielon.dev`
+ * (and `admin-staging.cielon.dev`, `admin.localhost` for local dev).
  *
- * Host-isolated from `edge.zeron.sh`: requests arriving on the admin host only
+ * Host-isolated from `edge.cielon.dev`: requests arriving on the admin host only
  * reach `/`, `/errors`, `/admin/*` (static Solid 2.0 + `@ui-sdk/solid` bundle
  * built from `apps/admin-web`), `/auth/*`, `/api/me`, `/api/errors/*`, and
  * `/health`, so admin session cookies never share an origin with user
@@ -21,7 +21,7 @@ import { handleAdminSettingsApi } from "./admin-settings";
 import { handleAdminUsersApi } from "./admin-users";
 import type { Env } from "./env";
 
-const ADMIN_HOSTS = new Set(["admin.zeron.sh", "admin-staging.zeron.sh", "admin.localhost"]);
+const ADMIN_HOSTS = new Set(["admin.cielon.dev", "admin-staging.cielon.dev", "admin.localhost"]);
 
 /** Whether `url` targets the dedicated admin dashboard origin. */
 export const isAdminHost = (url: URL): boolean => {
@@ -94,7 +94,7 @@ const isAdminSpaPath = (pathname: string): boolean => {
   );
 };
 
-/** Exclusive router for the `admin.zeron.sh` origin. */
+/** Exclusive router for the `admin.cielon.dev` origin. */
 export const handleAdminDashboard = async (
   request: Request,
   env: Env,

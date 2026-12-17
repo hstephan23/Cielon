@@ -75,7 +75,9 @@ impl ErrorDedupRing {
 }
 
 fn reporting_disabled_globally() -> bool {
-    cfg!(test) || zeron_proto::error_reporting_disabled_by_env()
+    cfg!(test) || cfg!(feature = "community")
+        || crate::edge_url_from_env() == "https://local.invalid"
+        || zeron_proto::error_reporting_disabled_by_env()
 }
 
 fn reporting_enabled_for(data_dir: &Path) -> bool {

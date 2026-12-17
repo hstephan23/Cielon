@@ -510,6 +510,9 @@ pub fn auth_callback_scheme() -> String {
 
 #[uniffi::export]
 pub fn workos_authorize_url(state: String) -> String {
+    if zc::auth::WORKOS_CLIENT_ID.is_empty() || zc::auth::PRODUCTION_EDGE_URL == "https://local.invalid" {
+        return String::new();
+    }
     zc::auth::workos_authorize_url(&state)
 }
 

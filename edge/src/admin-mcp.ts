@@ -1,6 +1,6 @@
 /**
- * Remote Streamable HTTP MCP server hosted at `https://admin.zeron.sh/mcp`
- * (and `admin-staging.zeron.sh/mcp`, `admin.localhost/mcp`).
+ * Remote Streamable HTTP MCP server hosted at `https://admin.cielon.dev/mcp`
+ * (and `admin-staging.cielon.dev/mcp`, `admin.localhost/mcp`).
  *
  * Authenticates via OAuth 2.1 + WorkOS AuthKit (`admin-oauth.ts`) or
  * `ADMIN_TOKEN` bearer (never browser cookies). Exposes read + triage tools
@@ -64,7 +64,7 @@ const DEFAULT_PROTOCOL_VERSION = "2025-06-18";
 const MAX_BODY_BYTES = 5 * 1024 * 1024; // 5 MiB (supports up to 3.5 MB HTML pages & 3 MB base64 assets)
 
 const MCP_INSTRUCTIONS = [
-  "Cielon Admin MCP server for admin.zeron.sh: (1) querying and triaging production/staging errors and crashes, (2) authoring, versioning, and sharing Cielon Pages, and (3) syncing GitHub PRs via Cielon Bot, triggering Durable Object AI PR reviews with on-demand Boat.dev VM testing, posting PR comments/reviews, and managing admin settings.",
+  "Cielon Admin MCP server for admin.cielon.dev: (1) querying and triaging production/staging errors and crashes, (2) authoring, versioning, and sharing Cielon Pages, and (3) syncing GitHub PRs via Cielon Bot, triggering Durable Object AI PR reviews with on-demand Boat.dev VM testing, posting PR comments/reviews, and managing admin settings.",
   "For errors: start with get_error_stats or list_error_issues, inspect details with get_error_issue / get_error_event, and triage with update_error_issue.",
   "For pages: ALWAYS call get_pages_guide first before building HTML so your page uses the standardized Cielon Pages Kit (zeron-page.css / zeron-page.js) and editorial craft.",
   "For PR reviews: sync_pull_requests pulls PRs via Cielon Bot into D1; list_pull_requests / get_pull_request inspect PRs and diffs; trigger_pr_review starts an async Durable Object review harness (with optional Boat.dev VM testing); get_pr_review polls live stage progress, findings, dropped false positives, and Boat VM logs; post_pr_comment and submit_pr_review post directly to GitHub."
@@ -149,7 +149,7 @@ const TOOLS: readonly McpToolDefinition[] = [
   {
     name: "list_error_issues",
     description:
-      "List and search error/crash issues on admin.zeron.sh. Supports FTS5 full-text search across issue IDs, titles, locations, messages, and stack traces, plus status/severity/kind/source/platform/version/user/range filters and available facet values.",
+      "List and search error/crash issues on admin.cielon.dev. Supports FTS5 full-text search across issue IDs, titles, locations, messages, and stack traces, plus status/severity/kind/source/platform/version/user/range filters and available facet values.",
     inputSchema: {
       type: "object",
       properties: {
@@ -342,7 +342,7 @@ const TOOLS: readonly McpToolDefinition[] = [
   {
     name: "publish_page",
     description:
-      "Publish a new Cielon Page or publish a new immutable revision of an existing page. Pages default to 'private' (admin-only on admin.zeron.sh/pages/<slug>) and can be shared on pages.zeron.sh/<slug> when visibility is 'public'. Pass pageId (or slug) to update an existing page; identical HTML bytes are an idempotent no-op.",
+      "Publish a new Cielon Page or publish a new immutable revision of an existing page. Pages default to 'private' (admin-only on admin.cielon.dev/pages/<slug>) and can be shared on pages.cielon.dev/<slug> when visibility is 'public'. Pass pageId (or slug) to update an existing page; identical HTML bytes are an idempotent no-op.",
     inputSchema: {
       type: "object",
       properties: {
@@ -373,7 +373,7 @@ const TOOLS: readonly McpToolDefinition[] = [
         visibility: {
           type: "string",
           enum: ["private", "public"],
-          description: "Visibility setting. Defaults to 'private' on new pages (admin-only); 'public' publishes a clean standalone link on pages.zeron.sh/<slug>."
+          description: "Visibility setting. Defaults to 'private' on new pages (admin-only); 'public' publishes a clean standalone link on pages.cielon.dev/<slug>."
         }
       },
       required: ["title", "html"],
@@ -483,7 +483,7 @@ const TOOLS: readonly McpToolDefinition[] = [
         visibility: {
           type: "string",
           enum: ["private", "public"],
-          description: "Set to 'public' to enable sharing at pages.zeron.sh/<slug>, or 'private' to restrict to admin.zeron.sh."
+          description: "Set to 'public' to enable sharing at pages.cielon.dev/<slug>, or 'private' to restrict to admin.cielon.dev."
         },
         title: {
           type: "string",
@@ -553,7 +553,7 @@ const TOOLS: readonly McpToolDefinition[] = [
   {
     name: "delete_page",
     description:
-      "Unpublish and soft-delete a Cielon Page, immediately removing it from admin.zeron.sh and pages.zeron.sh and freeing its slug.",
+      "Unpublish and soft-delete a Cielon Page, immediately removing it from admin.cielon.dev and pages.cielon.dev and freeing its slug.",
     inputSchema: {
       type: "object",
       properties: {
@@ -575,7 +575,7 @@ const TOOLS: readonly McpToolDefinition[] = [
   {
     name: "upload_page_asset",
     description:
-      "Upload an image or video asset (up to 3 MB) for embedding inside Cielon Pages. Assets inherit the visibility of the page(s) referencing them: private on admin.zeron.sh and served on pages.zeron.sh/a/<assetId> only while referenced by an active public page.",
+      "Upload an image or video asset (up to 3 MB) for embedding inside Cielon Pages. Assets inherit the visibility of the page(s) referencing them: private on admin.cielon.dev and served on pages.cielon.dev/a/<assetId> only while referenced by an active public page.",
     inputSchema: {
       type: "object",
       properties: {
@@ -639,7 +639,7 @@ const TOOLS: readonly McpToolDefinition[] = [
   {
     name: "sync_pull_requests",
     description:
-      "Sync pull requests from GitHub into Cielon Admin's D1 database using Cielon Bot (the zeronsh GitHub App).",
+      "Sync pull requests from GitHub into Cielon Admin's D1 database using the configured Cielon GitHub App.",
     inputSchema: {
       type: "object",
       properties: {
@@ -663,7 +663,7 @@ const TOOLS: readonly McpToolDefinition[] = [
     inputSchema: {
       type: "object",
       properties: {
-        repo: { type: "string", description: "Repository full name (owner/name, e.g. 'zeronsh/zeron')." },
+        repo: { type: "string", description: "Repository full name (owner/name, e.g. 'hstephan23/Cielon')." },
         prNumber: { type: "integer", minimum: 1, description: "Pull request number." },
         includeFiles: { type: "boolean", description: "Include changed files and diff patches (default true)." },
         refresh: { type: "boolean", description: "Refresh PR metadata and comments live from GitHub via Cielon Bot (default false)." }

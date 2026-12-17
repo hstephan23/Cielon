@@ -30,9 +30,10 @@ M.MEMBERS = {
 local MEMBERS = M.MEMBERS
 
 local community = ui.shared("cielon.community", false):get()
-local TITLE = if community then "Cielon Community" else ui.t("onboarding.signin.title")
-local LINES = if community then {
-	"Keep your projects and chat history on this Mac. You don’t need a Cielon account.",
+local local_only = community or ui.shared("cielon.local_only", false):get()
+local TITLE = if community then "Cielon Community" elseif local_only then "Cielon" else ui.t("onboarding.signin.title")
+local LINES = if local_only then {
+	if community then "Keep your projects and chat history on this Mac. You don’t need a Cielon account." else "Keep projects and chats on this device without a Cielon account.",
 	"Connect your own coding agents next. They may need their own accounts and internet access.",
 } else {
 	ui.t("onboarding.signin.lines.phone"),
@@ -162,7 +163,7 @@ function M.screen(props: Props?): Node
 	end
 	return Onboarding.Step {
 		center = true,
-		lead = if community then nil else Onboarding.Quiet {
+		lead = if local_only then nil else Onboarding.Quiet {
 			label = function()
 				return if status:get() == "waiting" then ui.t("common.cancel"):get() else ui.t("onboarding.signin.have_account"):get()
 			end,
@@ -173,10 +174,10 @@ function M.screen(props: Props?): Node
 				end
 			end,
 		},
-		aside = if community then nil else Onboarding.Quiet { label = ui.t("onboarding.skip_for_now") :: any, on_click = p.on_skip },
+		aside = if local_only then nil else Onboarding.Quiet { label = ui.t("onboarding.skip_for_now") :: any, on_click = p.on_skip },
 		continue = {
 			label = function()
-				if community then return "Get started on this Mac" end
+				if local_only then return if community then "Get started on this Mac" else "Get started on this device" end
 				local s = status:get()
 				return if s == "waiting"
 					then ui.t("onboarding.signin.waiting_browser"):get()
@@ -186,7 +187,7 @@ function M.screen(props: Props?): Node
 			disabled = function()
 				return status:get() == "waiting"
 			end,
-			on_click = if community then p.on_skip else p.on_create,
+			on_click = if local_only then p.on_skip else p.on_create,
 		},
 		ui.div {
 			absolute = true,

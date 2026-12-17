@@ -15,7 +15,7 @@ import {
 
 const session = (enroll: string, edge = "https://edge.test", overrides: Partial<SessionEnv> = {}): SessionEnv => ({
   ZERON_RUNNER_ENROLL: enroll,
-  ZERON_EDGE_URL: edge,
+  CIELON_EDGE_URL: edge,
   ZERON_DEVICE_NAME: "Cloud session",
   ZERON_DEVICE_PLATFORM: "cloud",
   ZERON_CLOUD_ACCOUNT: "cloud-account-1",
@@ -112,7 +112,7 @@ describe("cloud install script", { timeout: 60_000 }, () => {
     expect(readFileSync(envFile, "utf8")).toBe(
       [
         "ZERON_RUNNER_ENROLL=org.user.cloud-1.codeA",
-        "ZERON_EDGE_URL=https://edge.test",
+        "CIELON_EDGE_URL=https://edge.test",
         'ZERON_DEVICE_NAME="Cloud session"',
         "ZERON_DEVICE_PLATFORM=cloud",
         "ZERON_CLOUD_ACCOUNT=cloud-account-1",
@@ -169,7 +169,7 @@ describe("cloud install script", { timeout: 60_000 }, () => {
     const engine = join(data, "app", "1.2.3", "cielon-engine");
     const repair = () =>
       execFileSync("sh", [join(data, "repair-engine")], {
-        env: { PATH: `${join(root, "bin")}:/usr/bin:/bin`, ZERON_CLOUD_HOME: home, ZERON_EDGE_URL: "https://edge.test" },
+        env: { PATH: `${join(root, "bin")}:/usr/bin:/bin`, ZERON_CLOUD_HOME: home, CIELON_EDGE_URL: "https://edge.test" },
         encoding: "utf8"
       });
     rmSync(engine);
@@ -292,12 +292,12 @@ describe("cloud install script", { timeout: 60_000 }, () => {
   });
 
   it("builds a quote-safe command and refuses values that could break out", () => {
-    const command = installCommand(session("org_1.user_1.cloud-abc.Zm9v-_x", "https://edge.zeron.sh"));
+    const command = installCommand(session("org_1.user_1.cloud-abc.Zm9v-_x", "https://edge.cielon.dev"));
     expect(command).toContain("ZERON_RUNNER_ENROLL='org_1.user_1.cloud-abc.Zm9v-_x'");
-    expect(command).toContain("ZERON_EDGE_URL='https://edge.zeron.sh'");
+    expect(command).toContain("CIELON_EDGE_URL='https://edge.cielon.dev'");
     expect(command).toContain("ZERON_CLOUD_REPO='https://github.com/acme/app.git'");
-    expect(() => installCommand(session("org.user.dev.co'de", "https://edge.zeron.sh"))).toThrow();
-    expect(() => installCommand(session("org.user.dev.code", "https://edge.zeron.sh/x'; rm -rf /"))).toThrow();
+    expect(() => installCommand(session("org.user.dev.co'de", "https://edge.cielon.dev"))).toThrow();
+    expect(() => installCommand(session("org.user.dev.code", "https://edge.cielon.dev/x'; rm -rf /"))).toThrow();
     expect(() => installCommand(session("org.user.dev.code", "https://edge.test", { ZERON_CLOUD_REPO: "https://github.com/a/b'; id" }))).toThrow();
     expect(() => installCommand(session("org.user.dev.code", "https://edge.test", { ZERON_CLOUD_PATH: "/home/user/../../etc" }))).toThrow();
     expect(() => installCommand(session("org.user.dev.code", "https://edge.test", { ZERON_CLOUD_BRANCH: "main; reboot" }))).toThrow();

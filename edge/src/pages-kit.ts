@@ -3,8 +3,8 @@
  * interactive enhancers, starter HTML templates, authoring guides, and
  * advisory HTML linting.
  *
- * Served directly on `pages.zeron.sh/kit/<version>/*` (and mirrored on
- * `admin.zeron.sh/pages-kit/<version>/*`).
+ * Served directly on `pages.cielon.dev/kit/<version>/*` (and mirrored on
+ * `admin.cielon.dev/pages-kit/<version>/*`).
  *
  * - `v1`: Legacy editorial stylesheet (frozen for existing pages).
  * - `v2`: Air x Metal design system (single font Inter, neutral dark/light
@@ -898,7 +898,7 @@ export const ZERON_PAGE_V1_BASE_HTML = `<!doctype html>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:opsz,wght@14..32,300..650&family=JetBrains+Mono:wght@400;500&display=swap">
-  <link rel="stylesheet" href="https://pages.zeron.sh/kit/v1/zeron-page.css">
+  <link rel="stylesheet" href="https://pages.cielon.dev/kit/v1/zeron-page.css">
 </head>
 <body>
   <div class="layout has-ticks">
@@ -940,21 +940,21 @@ export const ZERON_PAGE_V1_BASE_HTML = `<!doctype html>
       </section>
     </article>
   </div>
-  <script src="https://pages.zeron.sh/kit/v1/zeron-page.js"></script>
+  <script src="https://pages.cielon.dev/kit/v1/zeron-page.js"></script>
 </body>
 </html>
 `;
 
 export const ZERON_PAGE_V1_GUIDE_MD = `# Cielon Pages — Authoring & Design Guide
 
-Cielon Pages are self-contained HTML artifacts published through the Cielon Admin MCP (\`publish_page\`) and viewed inside \`admin.zeron.sh/pages/<slug>\` — or shared publicly on \`pages.zeron.sh/<slug>\` when visibility is switched to \`public\`.
+Cielon Pages are self-contained HTML artifacts published through the Cielon Admin MCP (\`publish_page\`) and viewed inside \`admin.cielon.dev/pages/<slug>\` — or shared publicly on \`pages.cielon.dev/<slug>\` when visibility is switched to \`public\`.
 
 ## Workflow
 1. Call \`get_pages_guide\` once per session (you have it now).
-2. If embedding screenshots, diagrams, or videos, upload them first with \`upload_page_asset\` — it returns a \`https://pages.zeron.sh/a/<assetId>\` URL that inherits the referencing page's visibility (private on \`admin.zeron.sh\` and publicly served on \`pages.zeron.sh\` only while referenced by an active public page).
+2. If embedding screenshots, diagrams, or videos, upload them first with \`upload_page_asset\` — it returns a \`https://pages.cielon.dev/a/<assetId>\` URL that inherits the referencing page's visibility (private on \`admin.cielon.dev\` and publicly served on \`pages.cielon.dev\` only while referenced by an active public page).
 3. Build a clean, editorial HTML document using the hosted Cielon Pages Kit:
-   - CSS: \`https://pages.zeron.sh/kit/v1/zeron-page.css\`
-   - JS: \`https://pages.zeron.sh/kit/v1/zeron-page.js\`
+   - CSS: \`https://pages.cielon.dev/kit/v1/zeron-page.css\`
+   - JS: \`https://pages.cielon.dev/kit/v1/zeron-page.js\`
 4. Call \`publish_page\` with \`title\`, \`html\`, optional \`slug\`, \`description\`, \`note\` (revision changelog), and \`visibility\` (defaults to \`"private"\`).
 5. To update an existing page, pass \`pageId\` (or its \`slug\`) to \`publish_page\` — every distinct HTML revision is automatically versioned with attribution and full rollback support.
 
@@ -965,12 +965,12 @@ Cielon Pages are self-contained HTML artifacts published through the Cielon Admi
 - **Typography**: Inter variable font (\`opsz,wght@14..32,300..650\`) + JetBrains Mono. Never put \`tabular-nums\` on \`body\` — keep it on \`.tabular\`, tables, stats, and dates.
 - **Structure**: use \`.layout.has-ticks\` + \`<nav class="tick-nav">\` + \`<section id="..." data-nav="...">\` for automatic precision scroll-spy navigation.
 - **Primitives included in \`zeron-page.css\`**: \`.hero\`, \`.eyebrow\`, \`.lede\`, \`.meta\`, \`.verdict\` (\`.ok\`/\`.warn\`/\`.bad\`), \`.stats\`/\`.stat\`, \`.delta\` (\`.up\`/\`.down\`/\`.warn\`), \`.figure-out\`, \`.compare\`/\`.compare-card\`, \`.table-wrap\`, \`.bars\`/\`.bar-row\`, \`.flow\`/\`.flow-step\`, \`.diff\`/\`.diff-line\`, \`.checks\`, \`.aside\`, \`.quote\`, and \`details.agent-context\`.
-- **Zero fluff**: no decorative emojis in headings, no em-dash overuse, no generic hero gradients or glowing cards, and never embed \`admin.zeron.sh\` URLs inside a page that might later be shared publicly.
+- **Zero fluff**: no decorative emojis in headings, no em-dash overuse, no generic hero gradients or glowing cards, and never embed \`admin.cielon.dev\` URLs inside a page that might later be shared publicly.
 
 ## Sandbox & CSP Constraints
 Pages render inside a strictly sandboxed iframe (\`sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox"\`) with:
 - \`connect-src 'none'\` — no runtime \`fetch()\`, XHR, or WebSockets; inline all data in the HTML.
-- Allowed script/style/font CDNs: \`https://pages.zeron.sh\`, \`https://cdnjs.cloudflare.com\`, \`https://unpkg.com\`, \`https://cdn.jsdelivr.net\`, \`https://fonts.googleapis.com\`, \`https://fonts.gstatic.com\`.
+- Allowed script/style/font CDNs: \`https://pages.cielon.dev\`, \`https://cdnjs.cloudflare.com\`, \`https://unpkg.com\`, \`https://cdn.jsdelivr.net\`, \`https://fonts.googleapis.com\`, \`https://fonts.gstatic.com\`.
 - External links automatically open in a new tab with \`noopener noreferrer\`.
 `;
 
@@ -1926,7 +1926,7 @@ export const ZERON_PAGE_BASE_HTML = `<!doctype html>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:opsz,wght@14..32,300..650&display=swap">
-  <link rel="stylesheet" href="https://pages.zeron.sh/kit/v2/zeron-page.css">
+  <link rel="stylesheet" href="https://pages.cielon.dev/kit/v2/zeron-page.css">
 </head>
 <body>
   <nav class="tick-nav" aria-label="Page sections"></nav>
@@ -1983,7 +1983,7 @@ export const ZERON_PAGE_BASE_HTML = `<!doctype html>
     <div class="footer-meta">
       <span class="tabular">11 December 2026</span>
       <span class="footer-links">
-        <a href="https://github.com/zeronsh/zeron" target="_blank" rel="noopener noreferrer">zeronsh/zeron</a>
+        <a href="https://github.com/hstephan23/Cielon" target="_blank" rel="noopener noreferrer">hstephan23/Cielon</a>
       </span>
     </div>
 
@@ -2004,20 +2004,20 @@ export const ZERON_PAGE_BASE_HTML = `<!doctype html>
     </details>
   </footer>
 
-  <script src="https://pages.zeron.sh/kit/v2/zeron-page.js"></script>
+  <script src="https://pages.cielon.dev/kit/v2/zeron-page.js"></script>
 </body>
 </html>
 `;
 
 export const ZERON_PAGE_GUIDE_MD = `# Cielon Pages Authoring and Design Guide (Kit v2)
 
-Build Cielon Admin Pages (\`publish_page\`) a teammate can understand in **5 seconds on glance** and finish in **under 30 seconds**. Pages view inside \`admin.zeron.sh/pages/<slug>\` (private by default) and can be shared on \`pages.zeron.sh/<slug>\` when switched to \`public\`.
+Build Cielon Admin Pages (\`publish_page\`) a teammate can understand in **5 seconds on glance** and finish in **under 30 seconds**. Pages view inside \`admin.cielon.dev/pages/<slug>\` (private by default) and can be shared on \`pages.cielon.dev/<slug>\` when switched to \`public\`.
 
 ## Workflow
 1. Call \`get_pages_guide\` once per session (you have it now).
 2. Load the hosted Kit v2 assets:
-   - CSS: \`https://pages.zeron.sh/kit/v2/zeron-page.css\`
-   - JS: \`https://pages.zeron.sh/kit/v2/zeron-page.js\`
+   - CSS: \`https://pages.cielon.dev/kit/v2/zeron-page.css\`
+   - JS: \`https://pages.cielon.dev/kit/v2/zeron-page.js\`
 3. For real product screenshots or clips, capture at **2x to 3x Retina lossless PNG** (never blurry 1x screenshots or lossy JPEG/WebP), upload both dark and light variants via \`upload_page_asset\`, and embed flush in \`.figure-out.product-stage\` with \`data-theme-src-dark\` and \`data-theme-src-light\`.
 4. Before publishing, run the QA checklist below (JS syntax, hygiene, and dark/light rendered screenshots).
 5. Call \`publish_page\` with \`title\`, \`html\`, optional \`slug\`, \`description\`, \`note\`, and \`visibility\` (defaults to \`"private"\`). Check the returned \`warnings\` array and fix any reported issues.
@@ -2038,7 +2038,7 @@ Build Cielon Admin Pages (\`publish_page\`) a teammate can understand in **5 sec
 - **Single font everywhere:** Load \`Inter\` variable (\`opsz,wght@14..32,300..650\`) once and use it across prose, headings, controls, SVG \`<text>\`, code, and footer. **Never put \`tabular-nums\` on \`body\` or prose** (it spaces out hyphens in Inter); restrict it to \`.tabular\`, tables, counters, and dates.
 - **True Metal neutral surfaces:** Light mode uses \`#fcfcfc / #ffffff / #f5f5f5\` with \`#1c1c1c\` ink; dark mode uses \`#0e0e0e / #141414 / #181818 / #1f1f1f\` with \`#f5f5f5\` ink and **zero drop shadows**.
 - **Color restraint:** Neutral borders/fills on every resting node. Highlight **at most one active or final outcome node** with \`--metal-blue-0\` or \`--metal-green-1\`. Never light up a chain of 3+ boxes in green at rest, and never use resting red borders.
-- **No duplicate chrome or theme toggle:** Both \`admin.zeron.sh\` and \`pages.zeron.sh\` provide shell chrome and a theme switch that syncs \`html[data-theme]\` via \`zeron-page-theme\` postMessage (handled automatically by \`kit/v2/zeron-page.js\`). Never add a "Cielon Admin" header or an in-page light/dark toggle button.
+- **No duplicate chrome or theme toggle:** Both \`admin.cielon.dev\` and \`pages.cielon.dev\` provide shell chrome and a theme switch that syncs \`html[data-theme]\` via \`zeron-page-theme\` postMessage (handled automatically by \`kit/v2/zeron-page.js\`). Never add a "Cielon Admin" header or an in-page light/dark toggle button.
 - **Far-left precision tick nav:** Include \`<nav class="tick-nav" aria-label="Page sections"></nav>\`; Kit v2 JS populates ticks with \`5px\` minor hairlines from \`header[id], section[id]\` and reveals labels on hover only.
 
 ## 3. Hard anti-slop rules
@@ -2049,10 +2049,10 @@ Build Cielon Admin Pages (\`publish_page\`) a teammate can understand in **5 sec
   - Include an icon-only Replay button (\`.redo-btn\` with \`15x15\` clockwise arrow SVG) on every animated figure, and cancel in-flight timers when the user toggles a \`.metal-switcher\`.
   - Stageshow callouts use a \`1px\` \`--anno-line\` hairline + \`r="2.5"\` endpoint dot with >=12px clearance from surrounding elements and zero glow.
   - Honor \`prefers-reduced-motion: reduce\` by landing immediately in the final readable state.
-- **Copy rules:** Sentence case everywhere (no all caps). **Zero em dashes**, **zero emojis**, **no \`?\` in titles**, no trailing periods on short labels, and zero meta/tutorial filler ("Click to explore", "Hover to inspect"). Never embed \`admin.zeron.sh\` URLs inside a page that might later be made public.
+- **Copy rules:** Sentence case everywhere (no all caps). **Zero em dashes**, **zero emojis**, **no \`?\` in titles**, no trailing periods on short labels, and zero meta/tutorial filler ("Click to explore", "Hover to inspect"). Never embed \`admin.cielon.dev\` URLs inside a page that might later be made public.
 
 ## 4. Sandbox, CSP, and pre-publish QA
-Pages render inside a sandboxed iframe (\`sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox"\`) with \`connect-src 'none'\` (inline all data; no runtime \`fetch\`, XHR, or WebSockets). Allowed CDNs: \`https://pages.zeron.sh\`, \`https://cdnjs.cloudflare.com\`, \`https://unpkg.com\`, \`https://cdn.jsdelivr.net\`, \`https://fonts.googleapis.com\`, \`https://fonts.gstatic.com\`.
+Pages render inside a sandboxed iframe (\`sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox"\`) with \`connect-src 'none'\` (inline all data; no runtime \`fetch\`, XHR, or WebSockets). Allowed CDNs: \`https://pages.cielon.dev\`, \`https://cdnjs.cloudflare.com\`, \`https://unpkg.com\`, \`https://cdn.jsdelivr.net\`, \`https://fonts.googleapis.com\`, \`https://fonts.gstatic.com\`.
 
 Before calling \`publish_page\`:
 1. Validate any inline \`<script>\` with \`node\` and confirm valid JSON inside \`#agentJson\`, prose <=450 words, and zero em dashes.
@@ -2120,11 +2120,11 @@ export const lintPageHtml = (html: string): PageLintWarning[] => {
     }
   }
 
-  // 5. Embedded admin.zeron.sh links
-  if (/https?:\/\/admin\.zeron\.sh/i.test(withoutDetails)) {
+  // 5. Embedded admin.cielon.dev links
+  if (/https?:\/\/admin\.cielon\.dev/i.test(withoutDetails)) {
     warnings.push({
       code: "admin-url-embedded",
-      message: "Avoid embedding admin.zeron.sh URLs inside page HTML in case the page is later shared publicly."
+      message: "Avoid embedding admin.cielon.dev URLs inside page HTML in case the page is later shared publicly."
     });
   }
 
