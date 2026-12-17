@@ -626,7 +626,7 @@ fn presence_pointer_value(val: Option<&Json>) -> Value {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as f64)
         .unwrap_or(0.0);
-    if expires_at > 0.0 && expires_at <= now_ms {
+    if expires_at <= 0.0 || expires_at <= now_ms {
         return Value::Nil;
     }
     let get_str = |a: &str, b: &str| {
@@ -4747,10 +4747,24 @@ return ui.row {{
                 "seq": 5,
                 "expiresAt": past_exp
             })),
-            ..active
+            ..active.clone()
         };
         let v_exp = presence_value(&expired);
         assert_eq!(v_exp.field("pointer"), Some(&Value::Nil));
+
+        let no_expiry = PresenceMember {
+            pointer: Some(json!({
+                "kind": "preview",
+                "targetId": "svc_web",
+                "x": 0.4,
+                "y": 0.5,
+                "seq": 6,
+                "expiresAt": 0
+            })),
+            ..active
+        };
+        let v_no_exp = presence_value(&no_expiry);
+        assert_eq!(v_no_exp.field("pointer"), Some(&Value::Nil));
 
         // Explicit false encodes JSON null for clearing viewport / pointer over SetChatPresence.
         assert_eq!(viewport_to_json(&Value::Bool(false)), Some(Json::Null));

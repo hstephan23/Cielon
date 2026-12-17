@@ -389,6 +389,13 @@ fn coalesce_presence_burst(
     raw_passthrough
 }
 
+#[derive(Default, Clone, Copy)]
+struct PresenceSeqHw {
+    viewport_seq: u64,
+    pointer_seq: u64,
+    pointer_cleared: bool,
+}
+
 #[derive(Default)]
 struct Shared {
     cursor: u64,
@@ -418,6 +425,7 @@ struct Shared {
     replay_requested: bool,
     closed: bool,
     presence: HashMap<(String, String), zeron_proto::PresenceMember>,
+    presence_hw: HashMap<(String, String), PresenceSeqHw>,
     desired_presence: Option<DesiredPresence>,
     connection_state: zeron_proto::SubscriptionState,
     last_error: Option<String>,
@@ -1346,7 +1354,7 @@ impl ChatClient {
             .values()
             .cloned()
             .map(|mut m| {
-                if m.pointer.as_ref().is_some_and(|p| p.expires_at > 0 && p.expires_at <= now) {
+                if m.pointer.as_ref().is_some_and(|p| p.expires_at <= 0 || p.expires_at <= now) {
                     m.pointer = None;
                 }
                 m
@@ -2060,6 +2068,7 @@ impl Actor {
             shared.replaying_gap = false;
             shared.rows_req_outstanding = false;
             shared.presence.clear();
+            shared.presence_hw.clear();
         }
         self.flags.failed_dials.store(0, Relaxed);
         self.flags.socketless.store(false, Relaxed);
@@ -3156,9 +3165,26 @@ impl Actor {
                     let now = now_unix_ms();
                     let mut shared = lock(&self.shared);
                     if state == zeron_proto::PresenceState::Left {
-                        shared.presence.remove(&(key_user, device_id));
+                        shared.presence.remove(&(key_user.clone(), device_id.clone()));
+                        shared.presence_hw.remove(&(key_user, device_id));
                     } else {
-                        let prev = shared.presence.get(&(key_user.clone(), device_id.clone()));
+                        let member_key = (key_user.clone(), device_id.clone());
+                        let prev = shared.presence.get(&member_key);
+                        let mut hw = shared
+                            .presence_hw
+                            .get(&member_key)
+                            .copied()
+                            .unwrap_or_else(|| PresenceSeqHw {
+                                viewport_seq: prev
+                                    .and_then(|p| p.viewport.as_ref())
+                                    .and_then(|v| v.seq)
+                                    .unwrap_or(0),
+                                pointer_seq: prev
+                                    .and_then(|p| p.pointer.as_ref())
+                                    .map(|p| p.seq)
+                                    .unwrap_or(0),
+                                pointer_cleared: false,
+                            });
                         let payload_obj = payload_json.as_ref().and_then(|v| v.as_object());
 
                         let next_viewport = match payload_obj.and_then(|o| o.get("viewport")) {
@@ -3166,14 +3192,13 @@ impl Actor {
                             Some(val) => {
                                 match serde_json::from_value::<zeron_proto::PresenceViewport>(val.clone()) {
                                     Ok(vp) => {
-                                        let prev_seq = prev
-                                            .and_then(|p| p.viewport.as_ref())
-                                            .and_then(|v| v.seq)
-                                            .unwrap_or(0);
                                         let next_seq = vp.seq.unwrap_or(0);
-                                        if prev_seq > 0 && next_seq > 0 && next_seq < prev_seq {
+                                        if hw.viewport_seq > 0 && next_seq > 0 && next_seq < hw.viewport_seq {
                                             prev.and_then(|p| p.viewport.clone())
                                         } else {
+                                            if next_seq > hw.viewport_seq {
+                                                hw.viewport_seq = next_seq;
+                                            }
                                             Some(vp)
                                         }
                                     }
@@ -3185,21 +3210,38 @@ impl Actor {
 
                         let prev_active_pointer = prev
                             .and_then(|p| p.pointer.clone())
-                            .filter(|ptr| ptr.expires_at == 0 || ptr.expires_at > now);
+                            .filter(|ptr| ptr.expires_at > now);
                         let next_pointer = match payload_obj.and_then(|o| o.get("pointer")) {
-                            Some(serde_json::Value::Null) => None,
+                            Some(serde_json::Value::Null) => {
+                                hw.pointer_cleared = true;
+                                None
+                            }
                             Some(val) => {
                                 match serde_json::from_value::<zeron_proto::PresencePointer>(val.clone()) {
                                     Ok(ptr) => {
-                                        if ptr.expires_at > 0 && ptr.expires_at <= now {
+                                        if ptr.expires_at <= 0 || ptr.expires_at <= now {
+                                            if ptr.seq > hw.pointer_seq {
+                                                hw.pointer_seq = ptr.seq;
+                                                hw.pointer_cleared = true;
+                                            }
                                             None
-                                        } else if let Some(ref prev_ptr) = prev_active_pointer
-                                            && ptr.seq > 0
-                                            && prev_ptr.seq > 0
-                                            && ptr.seq < prev_ptr.seq
-                                        {
-                                            Some(prev_ptr.clone())
+                                        } else if ptr.seq > 0 && hw.pointer_seq > 0 && ptr.seq < hw.pointer_seq {
+                                            prev_active_pointer
+                                        } else if ptr.seq > 0 && hw.pointer_seq > 0 && ptr.seq == hw.pointer_seq {
+                                            if !hw.pointer_cleared
+                                                && prev_active_pointer
+                                                    .as_ref()
+                                                    .is_some_and(|p| p.seq == ptr.seq)
+                                            {
+                                                prev_active_pointer
+                                            } else {
+                                                None
+                                            }
                                         } else {
+                                            if ptr.seq > hw.pointer_seq {
+                                                hw.pointer_seq = ptr.seq;
+                                            }
+                                            hw.pointer_cleared = false;
                                             Some(ptr)
                                         }
                                     }
@@ -3209,8 +3251,9 @@ impl Actor {
                             None => prev_active_pointer,
                         };
 
+                        shared.presence_hw.insert(member_key.clone(), hw);
                         shared.presence.insert(
-                            (key_user, device_id.clone()),
+                            member_key,
                             zeron_proto::PresenceMember {
                                 user_id,
                                 device_id,

@@ -5535,6 +5535,112 @@ async fn m4_presence_coalesces_bursts_rejects_stale_seq_drops_expired_pointers_a
     );
     assert!(tablet.pointer.is_none(), "expired pointer must be dropped");
 
+    // 2b. High-water mark persists across explicit clear and expiry, blocks duplicate renewal,
+    //     rejects non-expiring (expiresAt=0) pointers, and lets newer viewports flow on mixed frames.
+    let laptop_exp1 = super::now_unix_ms() + 10_000;
+    end1.tx
+        .send(wire::encode(
+            frame_type::PRESENCE,
+            &serde_json::json!({
+                "userId": "user-grace",
+                "device": "dev-laptop",
+                "state": "viewing",
+                "role": "owner",
+                "at": 1003
+            }),
+            &serde_json::to_vec(&serde_json::json!({
+                "viewport": { "kind": "message", "messageId": "m-6", "seq": 6, "updatedAt": 1003 },
+                "pointer": { "kind": "diff", "targetId": "t-1", "x": 0.5, "y": 0.5, "seq": 12, "expiresAt": laptop_exp1 }
+            }))
+            .unwrap(),
+        ))
+        .await
+        .unwrap();
+    let _ = events.recv().await;
+    // Duplicate seq=12 with later expiresAt must NOT renew original expires_at while viewport seq=7 flows.
+    end1.tx
+        .send(wire::encode(
+            frame_type::PRESENCE,
+            &serde_json::json!({
+                "userId": "user-grace",
+                "device": "dev-laptop",
+                "state": "viewing",
+                "role": "owner",
+                "at": 1004
+            }),
+            &serde_json::to_vec(&serde_json::json!({
+                "viewport": { "kind": "message", "messageId": "m-7", "seq": 7, "updatedAt": 1004 },
+                "pointer": { "kind": "diff", "targetId": "t-1", "x": 0.5, "y": 0.5, "seq": 12, "expiresAt": laptop_exp1 + 99_000 }
+            }))
+            .unwrap(),
+        ))
+        .await
+        .unwrap();
+    let _ = events.recv().await;
+    let snap_dup = client.presence_snapshot();
+    let laptop_dup = snap_dup.iter().find(|m| m.device_id == "dev-laptop").unwrap();
+    assert_eq!(laptop_dup.viewport.as_ref().and_then(|v| v.message_id.as_deref()), Some("m-7"));
+    assert_eq!(laptop_dup.pointer.as_ref().map(|p| p.expires_at), Some(laptop_exp1));
+
+    // Explicit pointer null clears pointer while preserving hw=12; delayed seq=11 cannot resurrect while viewport seq=8 flows.
+    end1.tx
+        .send(wire::encode(
+            frame_type::PRESENCE,
+            &serde_json::json!({
+                "userId": "user-grace",
+                "device": "dev-laptop",
+                "state": "viewing",
+                "role": "owner",
+                "at": 1005
+            }),
+            &serde_json::to_vec(&serde_json::json!({ "pointer": null })).unwrap(),
+        ))
+        .await
+        .unwrap();
+    let _ = events.recv().await;
+    end1.tx
+        .send(wire::encode(
+            frame_type::PRESENCE,
+            &serde_json::json!({
+                "userId": "user-grace",
+                "device": "dev-laptop",
+                "state": "viewing",
+                "role": "owner",
+                "at": 1006
+            }),
+            &serde_json::to_vec(&serde_json::json!({
+                "viewport": { "kind": "message", "messageId": "m-8", "seq": 8, "updatedAt": 1006 },
+                "pointer": { "kind": "diff", "targetId": "t-1", "x": 0.5, "y": 0.5, "seq": 11, "expiresAt": future_exp }
+            }))
+            .unwrap(),
+        ))
+        .await
+        .unwrap();
+    let _ = events.recv().await;
+    // Non-expiring pointer (expiresAt=0) is rejected too.
+    end1.tx
+        .send(wire::encode(
+            frame_type::PRESENCE,
+            &serde_json::json!({
+                "userId": "user-grace",
+                "device": "dev-laptop",
+                "state": "viewing",
+                "role": "owner",
+                "at": 1007
+            }),
+            &serde_json::to_vec(&serde_json::json!({
+                "pointer": { "kind": "diff", "targetId": "t-1", "x": 0.5, "y": 0.5, "seq": 13, "expiresAt": 0 }
+            }))
+            .unwrap(),
+        ))
+        .await
+        .unwrap();
+    let _ = events.recv().await;
+    let snap_cleared = client.presence_snapshot();
+    let laptop_cleared = snap_cleared.iter().find(|m| m.device_id == "dev-laptop").unwrap();
+    assert_eq!(laptop_cleared.viewport.as_ref().and_then(|v| v.message_id.as_deref()), Some("m-8"));
+    assert!(laptop_cleared.pointer.is_none());
+
     // 3. Reconnect re-announces viewport, NEVER stale transient pointer!
     client.send_presence_update(
         zeron_proto::PresenceState::Viewing,

@@ -201,6 +201,10 @@ export class ChatRoom implements DurableObject {
   private readonly blobs: BlobStore;
   private readonly presence = new Map<string, number>();
   private readonly presenceMembers = new Map<string, PresenceMember>();
+  private readonly presenceHighWater = new Map<
+    string,
+    { viewportSeq: number; pointerSeq: number; pointerCleared: boolean }
+  >();
   private readonly presenceAnnounced = new Set<WebSocket>();
   private readonly quotas = new Map<string, QuotaWindow>();
   private readonly unflushedOutcomes = new Map<string, PushOutcome>();
@@ -257,6 +261,7 @@ export class ChatRoom implements DurableObject {
       this.unflushedOutcomes.clear();
       this.presence.clear();
       this.presenceMembers.clear();
+      this.presenceHighWater.clear();
       this.presenceAnnounced.clear();
       this.flushAt = undefined;
       this.alarmEpoch += 1;
@@ -721,6 +726,7 @@ export class ChatRoom implements DurableObject {
       this.unflushedOutcomes.clear();
       this.presence.clear();
       this.presenceMembers.clear();
+      this.presenceHighWater.clear();
       this.presenceAnnounced.clear();
       this.flushAt = undefined;
       this.roomGeneration += 1;
@@ -876,6 +882,7 @@ export class ChatRoom implements DurableObject {
     if (state?.ready && state.device) {
       const key = `${state.userId}:${state.device}`;
       this.presenceMembers.delete(key);
+      this.presenceHighWater.delete(key);
       const at = Date.now();
       const role: ShareRole = state.role ?? "owner";
       for (const socket of this.ctx.getWebSockets()) {
@@ -1515,11 +1522,17 @@ export class ChatRoom implements DurableObject {
 
     if (presenceState === "left") {
       this.presenceMembers.delete(memberKey);
+      this.presenceHighWater.delete(memberKey);
       this.presenceAnnounced.delete(ws);
       delete state.presenceState;
       delete state.presenceAt;
       delete state.presenceViewport;
     } else {
+      const hw = this.presenceHighWater.get(memberKey) ?? {
+        viewportSeq: prev?.viewport?.seq ?? 0,
+        pointerSeq: prev?.pointer?.seq ?? 0,
+        pointerCleared: false
+      };
       // Viewport: update if explicitly sent, clear on explicit null, preserve previous on pointer-only or legacy frames.
       if (parsedPayload && Object.prototype.hasOwnProperty.call(parsedPayload, "viewport")) {
         if (parsedPayload.viewport === null) {
@@ -1528,13 +1541,13 @@ export class ChatRoom implements DurableObject {
         } else {
           const clean = sanitizePresenceViewport(parsedPayload.viewport, now);
           if (clean) {
-            const prevSeq = prev?.viewport?.seq ?? 0;
             const nextSeq = clean.seq ?? 0;
-            if (prev?.viewport && prevSeq > 0 && nextSeq > 0 && nextSeq < prevSeq) {
-              nextViewport = prev.viewport;
+            if (hw.viewportSeq > 0 && nextSeq > 0 && nextSeq < hw.viewportSeq) {
+              nextViewport = prev?.viewport;
               viewportStaleOrInvalid = true;
             } else {
               nextViewport = clean;
+              if (nextSeq > hw.viewportSeq) hw.viewportSeq = nextSeq;
             }
           } else {
             // Invalid / unsafe viewport payload is rejected rather than forwarding raw fields.
@@ -1546,20 +1559,31 @@ export class ChatRoom implements DurableObject {
         nextViewport = prev?.viewport;
       }
 
-      // Pointer: short-lived & monotonic per sender device; explicit null clears immediately.
+      // Pointer: short-lived & strictly monotonic per sender device across expiry and explicit clear.
       const prevActivePointer = prev?.pointer && prev.pointer.expiresAt > now ? prev.pointer : undefined;
       if (parsedPayload && Object.prototype.hasOwnProperty.call(parsedPayload, "pointer")) {
         if (parsedPayload.pointer === null) {
           nextPointer = undefined;
           clearPointer = true;
+          hw.pointerCleared = true;
         } else {
           const clean = sanitizePresencePointer(parsedPayload.pointer, now);
           if (clean) {
-            if (!prevActivePointer || clean.seq === 0 || clean.seq >= prevActivePointer.seq) {
-              nextPointer = clean;
-            } else {
+            if (clean.seq > 0 && hw.pointerSeq > 0 && clean.seq < hw.pointerSeq) {
+              // Delayed older pointer cannot resurrect after clear/expiry or regress a newer pointer.
               nextPointer = prevActivePointer;
               pointerStaleOrInvalid = true;
+            } else if (clean.seq > 0 && hw.pointerSeq > 0 && clean.seq === hw.pointerSeq) {
+              // Duplicate pointer seq can never renew its original lifetime or resurrect a cleared/expired pointer.
+              nextPointer =
+                !hw.pointerCleared && prevActivePointer && prevActivePointer.seq === clean.seq
+                  ? prevActivePointer
+                  : undefined;
+              pointerStaleOrInvalid = true;
+            } else {
+              nextPointer = clean;
+              if (clean.seq > hw.pointerSeq) hw.pointerSeq = clean.seq;
+              hw.pointerCleared = false;
             }
           } else {
             nextPointer = prevActivePointer;
@@ -1569,6 +1593,7 @@ export class ChatRoom implements DurableObject {
       } else {
         nextPointer = prevActivePointer;
       }
+      this.presenceHighWater.set(memberKey, hw);
 
       this.presenceMembers.set(memberKey, {
         userId: state.userId,
@@ -1699,6 +1724,7 @@ export class ChatRoom implements DurableObject {
     for (const [key, member] of this.presenceMembers) {
       if (member.updatedAt < horizon) {
         this.presenceMembers.delete(key);
+        this.presenceHighWater.delete(key);
       } else if (member.pointer && member.pointer.expiresAt <= now) {
         this.presenceMembers.set(key, {
           userId: member.userId,
@@ -2034,6 +2060,7 @@ export class ChatRoom implements DurableObject {
           const prev = this.presenceMembers.get(key);
           const hadPresence = Boolean(prev || this.presenceAnnounced.has(ws) || (sock.presenceState && sock.presenceState !== "left"));
           this.presenceMembers.delete(key);
+          this.presenceHighWater.delete(key);
           this.presenceAnnounced.delete(ws);
           delete sock.presenceState;
           delete sock.presenceAt;
@@ -2084,6 +2111,7 @@ export class ChatRoom implements DurableObject {
           const prev = this.presenceMembers.get(key);
           const hadPresence = Boolean(prev || this.presenceAnnounced.has(ws) || (sock.presenceState && sock.presenceState !== "left"));
           this.presenceMembers.delete(key);
+          this.presenceHighWater.delete(key);
           this.presenceAnnounced.delete(ws);
           delete sock.presenceState;
           delete sock.presenceAt;
@@ -2155,6 +2183,7 @@ export class ChatRoom implements DurableObject {
         (member.userId === ownerUserId || (!deleted && (memberRoleMap.has(member.userId) || orgRole !== "none")));
       if (!stillAllowed) {
         this.presenceMembers.delete(key);
+        this.presenceHighWater.delete(key);
         removedPresence.push({
           userId: member.userId,
           deviceId: member.deviceId,
@@ -4169,13 +4198,17 @@ const isSafePresenceId = (raw: unknown): raw is string =>
   !raw.includes("..") &&
   !PRIVATE_PATH_OR_URL_RE.test(raw);
 
-const isSafePreviewPath = (raw: unknown): raw is string => {
-  if (typeof raw !== "string") return false;
-  if (raw.length === 0 || raw.length > 256) return false;
-  if (!raw.startsWith("/") || raw.startsWith("//")) return false;
-  if (/[\x00-\x1f\x7f\\?#]/.test(raw) || raw.includes("://")) return false;
-  if (raw.split("/").some((seg) => seg === "..")) return false;
-  return !PRIVATE_PATH_OR_URL_RE.test(raw);
+const normalizeSafePreviewPath = (raw: unknown): string | null => {
+  if (typeof raw !== "string") return null;
+  if (raw.length === 0 || raw.length > 256) return null;
+  if (!raw.startsWith("/") || raw.startsWith("//")) return null;
+  if (/[\x00-\x1f\x7f\s\\?#]/.test(raw) || raw.includes("://") || raw.includes("//")) return null;
+  if (/%2e|%2f|%5c|%00/i.test(raw)) return null;
+  const parts = raw.split("/").filter((s) => s.length > 0);
+  if (parts.some((seg) => seg === "." || seg === "..")) return null;
+  const normalized = parts.length === 0 ? "/" : `/${parts.join("/")}`;
+  if (PRIVATE_PATH_OR_URL_RE.test(normalized)) return null;
+  return normalized;
 };
 
 const sanitizeSafeShortText = (raw: unknown, maxLen: number): string | undefined => {
@@ -4229,9 +4262,7 @@ const sanitizePresenceViewport = (raw: unknown, now: number): PresenceViewport |
     if (!isSafePresenceId(raw.previewId)) return null;
     const previewPath =
       raw.previewPath !== undefined && raw.previewPath !== null
-        ? isSafePreviewPath(raw.previewPath)
-          ? raw.previewPath
-          : null
+        ? normalizeSafePreviewPath(raw.previewPath)
         : undefined;
     if (previewPath === null) return null;
     return {
@@ -4316,8 +4347,9 @@ const sanitizePresencePointer = (raw: unknown, now: number): PresencePointer | n
   let subtarget: string | undefined;
   if (raw.subtarget !== undefined && raw.subtarget !== null) {
     if (raw.kind === "preview") {
-      if (!isSafePreviewPath(raw.subtarget)) return null;
-      subtarget = raw.subtarget;
+      const normalized = normalizeSafePreviewPath(raw.subtarget);
+      if (!normalized) return null;
+      subtarget = normalized;
     } else {
       if (typeof raw.subtarget !== "string" || !isSafeWorkspaceRelativePath(raw.subtarget)) return null;
       subtarget = raw.subtarget;

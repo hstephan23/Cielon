@@ -420,4 +420,83 @@ describe("Multiplayer Follow & Ephemeral Live Pointers (Milestone 4)", () => {
     ownerWs.socket.close();
     ownerWs2.socket.close();
   });
+
+  it("preserves per-device high-water marks across clear/expiry, blocks duplicate lifetime renewal, and rejects traversal preview paths", async () => {
+    const orgId = newId("org");
+    const ownerId = newUserId("owner");
+    const viewerId = newUserId("viewer");
+    await seedOrg(orgId, [
+      { userId: ownerId, role: "admin" },
+      { userId: viewerId, role: "member" }
+    ]);
+    const ownerTok = bearerOf(ownerId, orgId);
+    const viewerTok = bearerOf(viewerId, orgId);
+    const chatId = newId("chat_hw");
+    expect(
+      (
+        await api("PUT", `/org/${orgId}/shares/${chatId}`, ownerTok, {
+          hostDeviceId: "owner-dev",
+          hostKind: "org_cloud",
+          title: "Pointer HWM test",
+          orgRole: "none",
+          members: [{ userId: viewerId, role: "viewer" }]
+        })
+      ).status
+    ).toBe(200);
+
+    const sender = await connectChatWs(chatId, ownerTok, "owner-dev");
+    const receiver = await connectChatWs(chatId, viewerTok, "reader-dev");
+    const send = (data: Record<string, unknown>) =>
+      sender.sendFrame(FRAME.presence, { state: "viewing", at: Date.now() }, enc.encode(JSON.stringify(data)));
+    const next = async () => parsePresencePayload(await receiver.nextOf(FRAME.presence));
+    const point = (seq: number, subtarget = "/board/") => ({
+      kind: "preview",
+      targetId: "web",
+      subtarget,
+      revision: "rev_42",
+      x: 0.35,
+      y: 0.66,
+      seq,
+      ttlMs: 500
+    });
+    const view = (seq: number) => ({ kind: "message", messageId: `m_${seq}`, seq });
+
+    try {
+      // 1. Trailing slash normalizes to /board; duplicate seq=9 with newer viewport cannot renew expiresAt.
+      send({ pointer: point(9), viewport: view(1) });
+      const first = await next();
+      expect(first.pointer).toMatchObject({ seq: 9, subtarget: "/board" });
+      await new Promise((r) => setTimeout(r, 120));
+      send({ pointer: point(9), viewport: view(2) });
+      const dupMixed = await next();
+      expect(dupMixed.viewport).toMatchObject({ seq: 2 });
+      expect(dupMixed.pointer).toEqual(first.pointer);
+
+      // 2. Explicit clear preserves high-water mark so delayed seq=7 cannot resurrect while viewport seq=3 flows.
+      send({ pointer: null });
+      expect((await next()).pointer).toBeNull();
+      send({ pointer: point(7), viewport: view(3) });
+      const afterClear = await next();
+      expect(afterClear.viewport).toMatchObject({ seq: 3 });
+      expect(afterClear.pointer ?? null).toBeNull();
+
+      // 3. After expiry of seq=10, delayed seq=8 cannot resurrect while viewport seq=4 flows.
+      send({ pointer: point(10), viewport: view(4) });
+      expect((await next()).pointer).toMatchObject({ seq: 10 });
+      await new Promise((r) => setTimeout(r, 600));
+      send({ pointer: point(8), viewport: view(5) });
+      const afterExpiry = await next();
+      expect(afterExpiry.viewport).toMatchObject({ seq: 5 });
+      expect(afterExpiry.pointer ?? null).toBeNull();
+
+      // 4. Encoded/dot-segment traversal preview paths are rejected while valid viewport flows.
+      send({ pointer: point(11, "/checkout/%2e%2e/admin"), viewport: view(6) });
+      const traversal = await next();
+      expect(traversal.viewport).toMatchObject({ seq: 6 });
+      expect(traversal.pointer ?? null).toBeNull();
+    } finally {
+      sender.socket.close();
+      receiver.socket.close();
+    }
+  });
 });
