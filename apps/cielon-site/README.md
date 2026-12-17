@@ -50,4 +50,4 @@ The separate `cielon-www-redirect` Worker redirects `www.cielon.dev` to HTTPS on
 ./edge/node_modules/.bin/wrangler deploy --config apps/cielon-site/wrangler.www.jsonc
 ```
 
-The source links point to the Cielon fork. The Mac installer requires a TCD team account. Update those links when a public Cielon release is available.
+The source links point to the Cielon fork. The Mac installer requires a TCD team account. Use the [Community release steps](../../community/README.md#maintainer-release-process) to enable the public installer once GitHub hosts the verified DMG.
