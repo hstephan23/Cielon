@@ -12247,6 +12247,8 @@ mod tests {
                 at_message_id: Some("m1".into()),
                 forked_at_ms: 100,
                 forked_by_user_id: Some("u1".into()),
+                base_head_seq: None,
+                base_branch: None,
             })
             .unwrap();
         handle

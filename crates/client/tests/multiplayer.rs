@@ -398,6 +398,8 @@ impl zeron_rpc::RpcService for ForkHostService {
                 at_message_id: parsed.at_message_id,
                 forked_at_ms: now.timestamp_millis(),
                 forked_by_user_id: Some("user-1".into()),
+                base_head_seq: None,
+                base_branch: None,
             },
             copied_messages: 4,
         };

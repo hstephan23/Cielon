@@ -171,6 +171,78 @@ pub(crate) struct ChatReaction {
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
+pub(crate) struct ChatProposalChange {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub file_path: Option<String>,
+    #[serde(default)]
+    pub hunk_header: Option<String>,
+    #[serde(default)]
+    pub diff_text: Option<String>,
+    #[serde(default)]
+    pub added: Option<u64>,
+    #[serde(default)]
+    pub removed: Option<u64>,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub content: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ChatProposal {
+    #[serde(default)]
+    pub seq: i64,
+    #[serde(default)]
+    pub rev_seq: Option<i64>,
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub chat_id: String,
+    #[serde(default)]
+    pub author_user_id: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub rationale: String,
+    #[serde(default)]
+    pub test_evidence: Option<String>,
+    #[serde(default)]
+    pub base_message_id: Option<String>,
+    #[serde(default)]
+    pub base_head_seq: Option<u64>,
+    #[serde(default)]
+    pub base_branch: Option<String>,
+    #[serde(default)]
+    pub changes: Vec<ChatProposalChange>,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub created_at: Json,
+    #[serde(default)]
+    pub updated_at: Json,
+    #[serde(default)]
+    pub decided_at: Json,
+    #[serde(default)]
+    pub decided_by_user_id: Option<String>,
+    #[serde(default)]
+    pub decision_note: Option<String>,
+    #[serde(default)]
+    pub applied_request_message_id: Option<String>,
+    #[serde(default)]
+    pub applied_result_message_id: Option<String>,
+    #[serde(default)]
+    pub applied_by_user_id: Option<String>,
+    #[serde(default)]
+    pub applied_at: Json,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct OrgNotificationItem {
     #[serde(default)]
     pub id: String,
@@ -322,6 +394,34 @@ fn merge_chat_reaction(
     Some(incoming)
 }
 
+impl ChatProposal {
+    fn watermark(&self) -> i64 {
+        self.rev_seq.unwrap_or(self.seq)
+    }
+}
+
+fn merge_chat_proposal(
+    existing: Option<&ChatProposal>,
+    incoming: ChatProposal,
+) -> Option<ChatProposal> {
+    if let Some(existing) = existing {
+        let incoming_wm = incoming.watermark();
+        let existing_wm = existing.watermark();
+        if incoming_wm < existing_wm {
+            return None;
+        }
+        if incoming_wm == existing_wm {
+            if existing.status == "applied" && incoming.status != "applied" {
+                return None;
+            }
+            if existing == &incoming {
+                return None;
+            }
+        }
+    }
+    Some(incoming)
+}
+
 impl ChatComment {
     fn watermark(&self) -> i64 {
         self.rev_seq.unwrap_or(self.seq)
@@ -384,6 +484,10 @@ struct Multiplayer {
     reactions: RefCell<Vec<ChatReaction>>,
     reactions_state: RefCell<&'static str>,
     reactions_error: RefCell<Option<String>>,
+    proposals: RefCell<Vec<ChatProposal>>,
+    proposals_room_head_seq: Cell<u64>,
+    proposals_state: RefCell<&'static str>,
+    proposals_error: RefCell<Option<String>>,
     inbox_notifications: RefCell<Vec<OrgNotificationItem>>,
     inbox_unread_count: Cell<u64>,
     inbox_visits: RefCell<Vec<ChatVisitItem>>,
@@ -397,12 +501,14 @@ struct Multiplayer {
     presence_watch: RefCell<Option<Watch>>,
     comments_watch: RefCell<Option<Watch>>,
     reactions_watch: RefCell<Option<Watch>>,
+    proposals_watch: RefCell<Option<Watch>>,
     shares_shared: RefCell<Vec<(u64, Shared)>>,
     inbox_shared: RefCell<Vec<(u64, Shared)>>,
     visits_shared: RefCell<Vec<(u64, Shared)>>,
     presence_shared: RefCell<Vec<(u64, Shared)>>,
     comments_shared: RefCell<Vec<(u64, Shared)>>,
     reactions_shared: RefCell<Vec<(u64, Shared)>>,
+    proposals_shared: RefCell<Vec<(u64, Shared)>>,
     next_window: Cell<u64>,
 }
 
@@ -430,6 +536,10 @@ impl Default for Multiplayer {
             reactions: RefCell::new(Vec::new()),
             reactions_state: RefCell::new("idle"),
             reactions_error: RefCell::new(None),
+            proposals: RefCell::new(Vec::new()),
+            proposals_room_head_seq: Cell::new(0),
+            proposals_state: RefCell::new("idle"),
+            proposals_error: RefCell::new(None),
             inbox_notifications: RefCell::new(Vec::new()),
             inbox_unread_count: Cell::new(0),
             inbox_visits: RefCell::new(Vec::new()),
@@ -443,12 +553,14 @@ impl Default for Multiplayer {
             presence_watch: RefCell::new(None),
             comments_watch: RefCell::new(None),
             reactions_watch: RefCell::new(None),
+            proposals_watch: RefCell::new(None),
             shares_shared: RefCell::new(Vec::new()),
             inbox_shared: RefCell::new(Vec::new()),
             visits_shared: RefCell::new(Vec::new()),
             presence_shared: RefCell::new(Vec::new()),
             comments_shared: RefCell::new(Vec::new()),
             reactions_shared: RefCell::new(Vec::new()),
+            proposals_shared: RefCell::new(Vec::new()),
             next_window: Cell::new(0),
         }
     }
@@ -928,6 +1040,100 @@ fn reaction_value(reaction: &ChatReaction) -> Value {
     ])
 }
 
+fn proposal_change_value(change: &ChatProposalChange) -> Value {
+    Value::record([
+        ("id", Value::from(change.id.as_str())),
+        ("kind", Value::from(change.kind.as_str())),
+        ("file_path", opt_str(&change.file_path)),
+        ("hunk_header", opt_str(&change.hunk_header)),
+        ("diff_text", opt_str(&change.diff_text)),
+        ("added", change.added.map_or(Value::Nil, |n| Value::from(n as f64))),
+        ("removed", change.removed.map_or(Value::Nil, |n| Value::from(n as f64))),
+        ("title", opt_str(&change.title)),
+        ("content", opt_str(&change.content)),
+    ])
+}
+
+fn proposal_value(proposal: &ChatProposal) -> Value {
+    let changes: Vec<Value> = proposal.changes.iter().map(proposal_change_value).collect();
+    Value::record([
+        ("seq", Value::from(proposal.seq as f64)),
+        ("rev_seq", proposal.rev_seq.map_or(Value::Nil, |r| Value::from(r as f64))),
+        ("id", Value::from(proposal.id.as_str())),
+        ("chat_id", Value::from(proposal.chat_id.as_str())),
+        ("author_user_id", Value::from(proposal.author_user_id.as_str())),
+        ("title", Value::from(proposal.title.as_str())),
+        ("rationale", Value::from(proposal.rationale.as_str())),
+        ("test_evidence", opt_str(&proposal.test_evidence)),
+        ("base_message_id", opt_str(&proposal.base_message_id)),
+        ("base_head_seq", proposal.base_head_seq.map_or(Value::Nil, |n| Value::from(n as f64))),
+        ("base_branch", opt_str(&proposal.base_branch)),
+        ("changes", Value::List(changes.into())),
+        ("status", Value::from(if proposal.status.is_empty() { "open" } else { proposal.status.as_str() })),
+        ("created_at", json_scalar(&proposal.created_at)),
+        ("updated_at", json_scalar(&proposal.updated_at)),
+        ("decided_at", json_scalar(&proposal.decided_at)),
+        ("decided_by_user_id", opt_str(&proposal.decided_by_user_id)),
+        ("decision_note", opt_str(&proposal.decision_note)),
+        ("applied_request_message_id", opt_str(&proposal.applied_request_message_id)),
+        ("applied_result_message_id", opt_str(&proposal.applied_result_message_id)),
+        ("applied_by_user_id", opt_str(&proposal.applied_by_user_id)),
+        ("applied_at", json_scalar(&proposal.applied_at)),
+    ])
+}
+
+fn proposal_changes_to_json(val: &Value) -> Option<Vec<Json>> {
+    let Value::List(items) = val else {
+        return None;
+    };
+    let mut out = Vec::with_capacity(items.len());
+    for (idx, item) in items.iter().enumerate() {
+        let kind = str_field(item, "kind", "kind")?;
+        let id = str_field(item, "id", "id").unwrap_or_else(|| format!("chg-{}", idx + 1));
+        match kind.as_str() {
+            "diff" => {
+                let file_path = str_field(item, "file_path", "filePath")?;
+                let diff_text = item
+                    .field("diff_text")
+                    .or_else(|| item.field("diffText"))
+                    .map(text)
+                    .filter(|s| !s.is_empty())?;
+                let mut obj = serde_json::Map::new();
+                obj.insert("id".into(), Json::String(id));
+                obj.insert("kind".into(), Json::String("diff".into()));
+                obj.insert("filePath".into(), Json::String(file_path));
+                if let Some(hunk) = str_field(item, "hunk_header", "hunkHeader") {
+                    obj.insert("hunkHeader".into(), Json::String(hunk));
+                }
+                obj.insert("diffText".into(), Json::String(diff_text));
+                if let Some(n) = num_field(item, "added", "added") {
+                    obj.insert("added".into(), json!(n.max(0.0) as u64));
+                }
+                if let Some(n) = num_field(item, "removed", "removed") {
+                    obj.insert("removed".into(), json!(n.max(0.0) as u64));
+                }
+                out.push(Json::Object(obj));
+            }
+            "note" => {
+                let content = item
+                    .field("content")
+                    .map(text)
+                    .filter(|s| !s.trim().is_empty())?;
+                let mut obj = serde_json::Map::new();
+                obj.insert("id".into(), Json::String(id));
+                obj.insert("kind".into(), Json::String("note".into()));
+                if let Some(title) = str_field(item, "title", "title") {
+                    obj.insert("title".into(), Json::String(title));
+                }
+                obj.insert("content".into(), Json::String(content));
+                out.push(Json::Object(obj));
+            }
+            _ => return None,
+        }
+    }
+    Some(out)
+}
+
 fn notification_value(notif: &OrgNotificationItem) -> Value {
     Value::record([
         ("id", Value::from(notif.id.as_str())),
@@ -1056,6 +1262,18 @@ fn map_rpc_error(error: &str) -> String {
         "membership_revoked".to_string()
     } else if lower.contains("stale_review_request") {
         "stale_review_request".to_string()
+    } else if lower.contains("stale_proposal_apply") {
+        "stale_proposal_apply".to_string()
+    } else if lower.contains("stale_proposal") {
+        "stale_proposal".to_string()
+    } else if lower.contains("proposal_conflict") {
+        "proposal_conflict".to_string()
+    } else if lower.contains("stale_base") {
+        "stale_base".to_string()
+    } else if lower.contains("already_applied") {
+        "already_applied".to_string()
+    } else if lower.contains("invalid_proposal") {
+        "invalid_proposal".to_string()
     } else if lower.contains("frozen") {
         "frozen".to_string()
     } else if lower.contains("policy") {
@@ -1200,6 +1418,23 @@ fn parse_reaction_answer(answer: &Json) -> Option<ChatReaction> {
     Some(reaction)
 }
 
+fn parse_proposal_answer(answer: &Json) -> Option<(ChatProposal, u64)> {
+    let room_head = answer
+        .get("currentRoomHeadSeq")
+        .or_else(|| answer.get("current_room_head_seq"))
+        .and_then(Json::as_u64)
+        .unwrap_or(0);
+    let candidate = answer.get("proposal").unwrap_or(answer);
+    if candidate.is_null() || !candidate.is_object() {
+        return None;
+    }
+    let proposal: ChatProposal = serde_json::from_value(candidate.clone()).ok()?;
+    if proposal.id.is_empty() {
+        return None;
+    }
+    Some((proposal, room_head))
+}
+
 impl Multiplayer {
     fn bump_epoch(&self) -> u64 {
         let next = self.epoch.get().wrapping_add(1);
@@ -1257,6 +1492,19 @@ impl Multiplayer {
             ("reactions", Value::List(items.into())),
             ("state", Value::from(*self.reactions_state.borrow())),
             ("error", opt_str(&self.reactions_error.borrow())),
+        ])
+    }
+
+    fn proposals_value(&self) -> Value {
+        let active = self.active_chat.borrow();
+        let items: Vec<Value> = self.proposals.borrow().iter().map(proposal_value).collect();
+        Value::record([
+            ("org_id", opt_str(&self.org_id.borrow())),
+            ("chat_id", active.as_deref().map_or(Value::Nil, Value::from)),
+            ("proposals", Value::List(items.into())),
+            ("current_room_head_seq", Value::from(self.proposals_room_head_seq.get() as f64)),
+            ("state", Value::from(*self.proposals_state.borrow())),
+            ("error", opt_str(&self.proposals_error.borrow())),
         ])
     }
 
@@ -1335,23 +1583,36 @@ impl Multiplayer {
         }
     }
 
+    fn publish_proposals(&self) {
+        let value = self.proposals_value();
+        for (_, shared) in self.proposals_shared.borrow().iter() {
+            shared.set(value.clone());
+        }
+    }
+
     fn clear_active_watches(&self) {
         *self.presence_watch.borrow_mut() = None;
         *self.comments_watch.borrow_mut() = None;
         *self.reactions_watch.borrow_mut() = None;
+        *self.proposals_watch.borrow_mut() = None;
         *self.watching_chat.borrow_mut() = None;
         self.presence.borrow_mut().clear();
         self.comments.borrow_mut().clear();
         self.reactions.borrow_mut().clear();
+        self.proposals.borrow_mut().clear();
+        self.proposals_room_head_seq.set(0);
         *self.presence_error.borrow_mut() = None;
         *self.comments_error.borrow_mut() = None;
         *self.reactions_error.borrow_mut() = None;
+        *self.proposals_error.borrow_mut() = None;
         *self.presence_state.borrow_mut() = "idle";
         *self.comments_state.borrow_mut() = "idle";
         *self.reactions_state.borrow_mut() = "idle";
+        *self.proposals_state.borrow_mut() = "idle";
         self.publish_presence();
         self.publish_comments();
         self.publish_reactions();
+        self.publish_proposals();
     }
 
     fn reset_for_connection(&self) -> u64 {
@@ -1365,6 +1626,7 @@ impl Multiplayer {
         *self.presence_watch.borrow_mut() = None;
         *self.comments_watch.borrow_mut() = None;
         *self.reactions_watch.borrow_mut() = None;
+        *self.proposals_watch.borrow_mut() = None;
         *self.watching_chat.borrow_mut() = None;
         self.shares_retries.set(0);
         self.inbox_retries.set(0);
@@ -1385,18 +1647,23 @@ impl Multiplayer {
         self.presence.borrow_mut().clear();
         self.comments.borrow_mut().clear();
         self.reactions.borrow_mut().clear();
+        self.proposals.borrow_mut().clear();
+        self.proposals_room_head_seq.set(0);
         *self.presence_error.borrow_mut() = None;
         *self.comments_error.borrow_mut() = None;
         *self.reactions_error.borrow_mut() = None;
+        *self.proposals_error.borrow_mut() = None;
         *self.presence_state.borrow_mut() = if self.active_chat.borrow().is_some() { "loading" } else { "idle" };
         *self.comments_state.borrow_mut() = if self.active_chat.borrow().is_some() { "loading" } else { "idle" };
         *self.reactions_state.borrow_mut() = if self.active_chat.borrow().is_some() { "loading" } else { "idle" };
+        *self.proposals_state.borrow_mut() = if self.active_chat.borrow().is_some() { "loading" } else { "idle" };
         self.publish_shares();
         self.publish_inbox();
         self.publish_visits();
         self.publish_presence();
         self.publish_comments();
         self.publish_reactions();
+        self.publish_proposals();
         crate::chat::refresh_sessions();
         epoch
     }
@@ -1408,6 +1675,7 @@ impl Multiplayer {
         *self.presence_watch.borrow_mut() = None;
         *self.comments_watch.borrow_mut() = None;
         *self.reactions_watch.borrow_mut() = None;
+        *self.proposals_watch.borrow_mut() = None;
         *self.watching_chat.borrow_mut() = None;
         if *self.shares_state.borrow() != "ready" {
             self.shares.borrow_mut().clear();
@@ -1436,12 +1704,19 @@ impl Multiplayer {
         }
         *self.reactions_error.borrow_mut() = None;
         *self.reactions_state.borrow_mut() = if self.active_chat.borrow().is_some() { "disconnected" } else { "idle" };
+        if *self.proposals_state.borrow() != "ready" {
+            self.proposals.borrow_mut().clear();
+            self.proposals_room_head_seq.set(0);
+        }
+        *self.proposals_error.borrow_mut() = None;
+        *self.proposals_state.borrow_mut() = if self.active_chat.borrow().is_some() { "disconnected" } else { "idle" };
         self.publish_shares();
         self.publish_inbox();
         self.publish_visits();
         self.publish_presence();
         self.publish_comments();
         self.publish_reactions();
+        self.publish_proposals();
         crate::chat::refresh_sessions();
     }
 
@@ -1452,6 +1727,7 @@ impl Multiplayer {
         *self.presence_watch.borrow_mut() = None;
         *self.comments_watch.borrow_mut() = None;
         *self.reactions_watch.borrow_mut() = None;
+        *self.proposals_watch.borrow_mut() = None;
         *self.watching_chat.borrow_mut() = None;
         self.shares_retries.set(0);
         self.inbox_retries.set(0);
@@ -1472,18 +1748,23 @@ impl Multiplayer {
         self.presence.borrow_mut().clear();
         self.comments.borrow_mut().clear();
         self.reactions.borrow_mut().clear();
+        self.proposals.borrow_mut().clear();
+        self.proposals_room_head_seq.set(0);
         *self.presence_error.borrow_mut() = None;
         *self.comments_error.borrow_mut() = None;
         *self.reactions_error.borrow_mut() = None;
+        *self.proposals_error.borrow_mut() = None;
         *self.presence_state.borrow_mut() = "idle";
         *self.comments_state.borrow_mut() = "idle";
         *self.reactions_state.borrow_mut() = "idle";
+        *self.proposals_state.borrow_mut() = "idle";
         self.publish_shares();
         self.publish_inbox();
         self.publish_visits();
         self.publish_presence();
         self.publish_comments();
         self.publish_reactions();
+        self.publish_proposals();
         crate::chat::refresh_sessions();
     }
 
@@ -2037,6 +2318,74 @@ impl Multiplayer {
         self.publish_reactions();
     }
 
+    fn upsert_proposal(&self, proposal: ChatProposal, room_head_seq: u64) {
+        if proposal.id.is_empty()
+            || (!proposal.chat_id.is_empty()
+                && self.active_chat.borrow().as_deref() != Some(proposal.chat_id.as_str()))
+        {
+            return;
+        }
+        if room_head_seq > self.proposals_room_head_seq.get() {
+            self.proposals_room_head_seq.set(room_head_seq);
+        }
+        let mut proposals = self.proposals.borrow_mut();
+        let existing = proposals.iter().find(|p| p.id == proposal.id);
+        let Some(merged) = merge_chat_proposal(existing, proposal) else {
+            drop(proposals);
+            if room_head_seq > 0 {
+                self.publish_proposals();
+            }
+            return;
+        };
+        if let Some(slot) = proposals.iter_mut().find(|p| p.id == merged.id) {
+            *slot = merged;
+        } else {
+            proposals.push(merged);
+        }
+        proposals.sort_by(|a, b| a.seq.cmp(&b.seq).then_with(|| a.id.cmp(&b.id)));
+        drop(proposals);
+        self.publish_proposals();
+    }
+
+    fn apply_proposals_list(&self, chat_id: &str, list: Vec<ChatProposal>, room_head_seq: u64) {
+        if self.active_chat.borrow().as_deref() != Some(chat_id) {
+            return;
+        }
+        if room_head_seq > self.proposals_room_head_seq.get() {
+            self.proposals_room_head_seq.set(room_head_seq);
+        }
+        let mut merged_map: HashMap<String, ChatProposal> = {
+            let existing = self.proposals.borrow();
+            let mut map = HashMap::with_capacity(existing.len().max(list.len()));
+            for proposal in existing.iter() {
+                if !proposal.id.is_empty()
+                    && (proposal.chat_id.is_empty() || proposal.chat_id == chat_id)
+                {
+                    map.insert(proposal.id.clone(), proposal.clone());
+                }
+            }
+            map
+        };
+        for proposal in list {
+            if proposal.id.is_empty()
+                || (!proposal.chat_id.is_empty() && proposal.chat_id != chat_id)
+            {
+                continue;
+            }
+            let id = proposal.id.clone();
+            if let Some(merged) = merge_chat_proposal(merged_map.get(&id), proposal) {
+                merged_map.insert(id, merged);
+            }
+        }
+        let mut merged: Vec<ChatProposal> = merged_map.into_values().collect();
+        merged.sort_by(|a, b| a.seq.cmp(&b.seq).then_with(|| a.id.cmp(&b.id)));
+        *self.proposals.borrow_mut() = merged;
+        *self.proposals_error.borrow_mut() = None;
+        *self.proposals_state.borrow_mut() = "ready";
+        self.active_retries.set(0);
+        self.publish_proposals();
+    }
+
     fn handle_shares_frame(&self, item: &Json, active_org: Option<&str>) {
         if matches!(
             item.get("type").and_then(Json::as_str),
@@ -2252,6 +2601,67 @@ impl Multiplayer {
         }
     }
 
+    fn handle_proposals_frame(&self, chat_id: &str, item: &Json, active_org: Option<&str>) {
+        if self.active_chat.borrow().as_deref() != Some(chat_id) {
+            return;
+        }
+        let Some(env) = parse_envelope(item, &["proposals", "items"]) else {
+            return;
+        };
+        if env.chat_id.is_some_and(|id| id != chat_id) {
+            return;
+        }
+        if self.resolve_and_check_org(active_org, env.org_id).is_none() {
+            return;
+        }
+        let room_head = item
+            .get("currentRoomHeadSeq")
+            .or_else(|| item.get("current_room_head_seq"))
+            .and_then(Json::as_u64)
+            .unwrap_or(0);
+        match env.state {
+            "ready" => {
+                if let Some(arr) = env.items {
+                    let parsed: Vec<ChatProposal> = arr
+                        .iter()
+                        .filter_map(|v| serde_json::from_value::<ChatProposal>(v.clone()).ok())
+                        .filter(|p| {
+                            !p.id.is_empty() && (p.chat_id.is_empty() || p.chat_id == chat_id)
+                        })
+                        .collect();
+                    self.apply_proposals_list(chat_id, parsed, room_head);
+                } else {
+                    if room_head > self.proposals_room_head_seq.get() {
+                        self.proposals_room_head_seq.set(room_head);
+                    }
+                    *self.proposals_error.borrow_mut() = None;
+                    *self.proposals_state.borrow_mut() = "ready";
+                    self.active_retries.set(0);
+                    self.publish_proposals();
+                }
+            }
+            "loading" => {
+                *self.proposals_error.borrow_mut() = None;
+                *self.proposals_state.borrow_mut() = "loading";
+                self.publish_proposals();
+            }
+            "disconnected" => {
+                *self.proposals_error.borrow_mut() = env.error.map(str::to_string);
+                *self.proposals_state.borrow_mut() = "disconnected";
+                self.publish_proposals();
+            }
+            other => {
+                if other == "idle" {
+                    self.proposals.borrow_mut().clear();
+                    self.proposals_room_head_seq.set(0);
+                }
+                *self.proposals_error.borrow_mut() = env.error.map(str::to_string);
+                *self.proposals_state.borrow_mut() = other;
+                self.publish_proposals();
+            }
+        }
+    }
+
     fn check_scope(
         &self,
         req_epoch: u64,
@@ -2325,6 +2735,42 @@ impl Multiplayer {
             Ok(Value::record([("ok", Value::Bool(true)), ("reaction", value)]))
         } else {
             Ok(Value::record([("ok", Value::Bool(true)), ("reaction", Value::Nil)]))
+        }
+    }
+
+    fn apply_proposal_answer(
+        &self,
+        answer: &Json,
+        req_epoch: u64,
+        req_org: &Option<String>,
+        current_org: Option<&str>,
+    ) -> Result<Value, String> {
+        self.check_scope(req_epoch, req_org, current_org, None)?;
+        let duplicate = answer
+            .get("duplicate")
+            .and_then(Json::as_bool)
+            .unwrap_or(false);
+        let changed = answer
+            .get("changed")
+            .and_then(Json::as_bool)
+            .unwrap_or(!duplicate);
+        let idempotent = answer
+            .get("idempotent")
+            .and_then(Json::as_bool)
+            .unwrap_or(duplicate);
+        if let Some((proposal, room_head)) = parse_proposal_answer(answer) {
+            let value = proposal_value(&proposal);
+            self.upsert_proposal(proposal, room_head);
+            Ok(Value::record([
+                ("ok", Value::Bool(true)),
+                ("proposal", value),
+                ("duplicate", Value::Bool(duplicate)),
+                ("changed", Value::Bool(changed)),
+                ("idempotent", Value::Bool(idempotent)),
+                ("current_room_head_seq", Value::from(room_head as f64)),
+            ]))
+        } else {
+            Ok(Value::record([("ok", Value::Bool(true)), ("proposal", Value::Nil)]))
         }
     }
 
@@ -2462,12 +2908,15 @@ impl Multiplayer {
         *self.presence_error.borrow_mut() = None;
         *self.comments_error.borrow_mut() = None;
         *self.reactions_error.borrow_mut() = None;
+        *self.proposals_error.borrow_mut() = None;
         *self.presence_state.borrow_mut() = "loading";
         *self.comments_state.borrow_mut() = "loading";
         *self.reactions_state.borrow_mut() = "loading";
+        *self.proposals_state.borrow_mut() = "loading";
         self.publish_presence();
         self.publish_comments();
         self.publish_reactions();
+        self.publish_proposals();
 
         let chat = chat_id.to_string();
         let weak_p = Rc::downgrade(self);
@@ -2576,9 +3025,49 @@ impl Multiplayer {
             },
         );
 
+        let weak_pr = Rc::downgrade(self);
+        let ended_pr = weak_pr.clone();
+        let chat_pr = chat.clone();
+        let chat_pre = chat.clone();
+        let proposals_watch = rpc.watch_ending(
+            "WatchChatProposals",
+            json!({ "chatId": chat_id }),
+            move |item| {
+                let Some(me) = weak_pr.upgrade() else { return };
+                if me.epoch.get() != epoch {
+                    return;
+                }
+                me.handle_proposals_frame(&chat_pr, &item, engine::get().active_org().as_deref());
+            },
+            move |why| {
+                let Some(me) = ended_pr.upgrade() else { return };
+                if me.epoch.get() != epoch
+                    || me.active_chat.borrow().as_deref() != Some(chat_pre.as_str())
+                {
+                    return;
+                }
+                *me.proposals_watch.borrow_mut() = None;
+                if setup_incomplete(&why) && me.active_retries.get() < MAX_SETUP_RETRIES {
+                    me.schedule_active_retry(&chat_pre, epoch);
+                    return;
+                }
+                let next_state = end_state(&why);
+                if next_state == "idle" {
+                    me.proposals.borrow_mut().clear();
+                    me.proposals_room_head_seq.set(0);
+                }
+                *me.proposals_error.borrow_mut() = matches!(next_state, "failed" | "disconnected")
+                    .then(|| why.clone())
+                    .filter(|s| !s.is_empty());
+                *me.proposals_state.borrow_mut() = next_state;
+                me.publish_proposals();
+            },
+        );
+
         *self.presence_watch.borrow_mut() = Some(presence_watch);
         *self.comments_watch.borrow_mut() = Some(comments_watch);
         *self.reactions_watch.borrow_mut() = Some(reactions_watch);
+        *self.proposals_watch.borrow_mut() = Some(proposals_watch);
     }
 
     fn retry_shares(self: &Rc<Self>) {
@@ -2604,11 +3093,13 @@ impl Multiplayer {
         *self.presence_watch.borrow_mut() = None;
         *self.comments_watch.borrow_mut() = None;
         *self.reactions_watch.borrow_mut() = None;
+        *self.proposals_watch.borrow_mut() = None;
         *self.watching_chat.borrow_mut() = None;
         self.active_retries.set(0);
         *self.presence_error.borrow_mut() = None;
         *self.comments_error.borrow_mut() = None;
         *self.reactions_error.borrow_mut() = None;
+        *self.proposals_error.borrow_mut() = None;
         let active = self.active_chat.borrow().clone();
         if let Some(chat_id) = active {
             if let Some(rpc) = engine::get().current().filter(|r| !r.is_closed()) {
@@ -2622,17 +3113,21 @@ impl Multiplayer {
                 *self.presence_state.borrow_mut() = state;
                 *self.comments_state.borrow_mut() = state;
                 *self.reactions_state.borrow_mut() = state;
+                *self.proposals_state.borrow_mut() = state;
                 self.publish_presence();
                 self.publish_comments();
                 self.publish_reactions();
+                self.publish_proposals();
             }
         } else {
             *self.presence_state.borrow_mut() = "idle";
             *self.comments_state.borrow_mut() = "idle";
             *self.reactions_state.borrow_mut() = "idle";
+            *self.proposals_state.borrow_mut() = "idle";
             self.publish_presence();
             self.publish_comments();
             self.publish_reactions();
+            self.publish_proposals();
         }
     }
 
@@ -2650,6 +3145,7 @@ impl Multiplayer {
                 && me.presence_watch.borrow().is_some()
                 && me.comments_watch.borrow().is_some()
                 && me.reactions_watch.borrow().is_some()
+                && me.proposals_watch.borrow().is_some()
             {
                 return;
             }
@@ -2666,6 +3162,7 @@ impl Multiplayer {
                 if self.presence_watch.borrow().is_none()
                     && self.comments_watch.borrow().is_none()
                     && self.reactions_watch.borrow().is_none()
+                    && self.proposals_watch.borrow().is_none()
                 {
                     if let Some(rpc) = engine::get().current() {
                         self.watch_active(&rpc, id, self.epoch.get());
@@ -2840,12 +3337,14 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     let presence_shared = host.shared("multiplayer.presence", mp.presence_value());
     let comments_shared = host.shared("multiplayer.comments", mp.comments_value());
     let reactions_shared = host.shared("multiplayer.reactions", mp.reactions_value());
+    let proposals_shared = host.shared("multiplayer.proposals", mp.proposals_value());
     mp.shares_shared.borrow_mut().push((window_id, shares_shared));
     mp.inbox_shared.borrow_mut().push((window_id, inbox_shared));
     mp.visits_shared.borrow_mut().push((window_id, visits_shared));
     mp.presence_shared.borrow_mut().push((window_id, presence_shared));
     mp.comments_shared.borrow_mut().push((window_id, comments_shared));
     mp.reactions_shared.borrow_mut().push((window_id, reactions_shared));
+    mp.proposals_shared.borrow_mut().push((window_id, proposals_shared));
 
     let cleanup = mp.clone();
     cx.on_closed(move || {
@@ -2855,6 +3354,7 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         cleanup.presence_shared.borrow_mut().retain(|(id, _)| *id != window_id);
         cleanup.comments_shared.borrow_mut().retain(|(id, _)| *id != window_id);
         cleanup.reactions_shared.borrow_mut().retain(|(id, _)| *id != window_id);
+        cleanup.proposals_shared.borrow_mut().retain(|(id, _)| *id != window_id);
     });
 
     if !mp.installed.replace(true) {
@@ -3202,6 +3702,158 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
             m.check_scope(req_epoch, &req_org, current_org.as_deref(), None)?;
             let answer = answer.map_err(|e| map_rpc_error(&e))?;
             m.apply_reaction_answer(&answer, req_epoch, &req_org, current_org.as_deref())
+        }
+    });
+
+    let m = mp.clone();
+    host.async_action("multiplayer.list_proposals", move |args| {
+        let m = m.clone();
+        let chat_id = str_field(&args, "chat_id", "chatId");
+        let after_seq = num_field(&args, "after_seq", "afterSeq").map(|n| n.max(0.0) as u64);
+        let req_epoch = m.epoch.get();
+        let req_org = engine::get().active_org();
+        async move {
+            let Some(chat_id) = chat_id else {
+                return Err("invalid".to_string());
+            };
+            let mut params = json!({ "chatId": chat_id });
+            if let Some(after) = after_seq {
+                params["afterSeq"] = json!(after);
+            }
+            let answer = engine::get().call("ListChatProposals", params).await;
+            let current_org = engine::get().active_org();
+            m.check_scope(req_epoch, &req_org, current_org.as_deref(), None)?;
+            let answer = answer.map_err(|e| map_rpc_error(&e))?;
+            let room_head = answer
+                .get("currentRoomHeadSeq")
+                .or_else(|| answer.get("current_room_head_seq"))
+                .and_then(Json::as_u64)
+                .unwrap_or(0);
+            let parsed: Vec<ChatProposal> = answer
+                .get("proposals")
+                .and_then(Json::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|v| serde_json::from_value::<ChatProposal>(v.clone()).ok())
+                .filter(|p| !p.id.is_empty())
+                .collect();
+            let list_val: Vec<Value> = parsed.iter().map(proposal_value).collect();
+            if m.active_chat.borrow().as_deref() == Some(chat_id.as_str()) {
+                m.apply_proposals_list(&chat_id, parsed, room_head);
+            }
+            Ok(Value::record([
+                ("ok", Value::Bool(true)),
+                ("proposals", Value::List(list_val.into())),
+                ("current_room_head_seq", Value::from(room_head as f64)),
+            ]))
+        }
+    });
+
+    let m = mp.clone();
+    host.async_action("multiplayer.create_proposal", move |args| {
+        let m = m.clone();
+        let allowed = crate::plugins::preview::refuse("multiplayer.create_proposal");
+        let chat_id = str_field(&args, "chat_id", "chatId");
+        let id = str_field(&args, "id", "id");
+        let client_request_id = str_field(&args, "client_request_id", "clientRequestId");
+        let title = str_field(&args, "title", "title");
+        let rationale = str_field(&args, "rationale", "rationale");
+        let test_evidence = str_field(&args, "test_evidence", "testEvidence");
+        let base_message_id = str_field(&args, "base_message_id", "baseMessageId");
+        let base_head_seq = num_field(&args, "base_head_seq", "baseHeadSeq").map(|n| n.max(0.0) as u64);
+        let base_branch = str_field(&args, "base_branch", "baseBranch");
+        let changes = args.field("changes").and_then(proposal_changes_to_json);
+        let req_epoch = m.epoch.get();
+        let req_org = engine::get().active_org();
+        async move {
+            allowed?;
+            let (Some(chat_id), Some(title), Some(rationale), Some(changes)) =
+                (chat_id, title, rationale, changes)
+            else {
+                return Err("invalid_proposal".to_string());
+            };
+            if changes.is_empty() {
+                return Err("invalid_proposal".to_string());
+            }
+            let mut params = json!({
+                "chatId": chat_id,
+                "title": title,
+                "rationale": rationale,
+                "changes": changes,
+            });
+            if let Some(id) = id {
+                params["id"] = Json::String(id);
+            }
+            if let Some(req_id) = client_request_id {
+                params["clientRequestId"] = Json::String(req_id);
+            }
+            if let Some(ev) = test_evidence {
+                params["testEvidence"] = Json::String(ev);
+            }
+            if let Some(mid) = base_message_id {
+                params["baseMessageId"] = Json::String(mid);
+            }
+            if let Some(seq) = base_head_seq {
+                params["baseHeadSeq"] = json!(seq);
+            }
+            if let Some(branch) = base_branch {
+                params["baseBranch"] = Json::String(branch);
+            }
+            let answer = engine::get().call("CreateChatProposal", params).await;
+            let current_org = engine::get().active_org();
+            m.check_scope(req_epoch, &req_org, current_org.as_deref(), None)?;
+            let answer = answer.map_err(|e| map_rpc_error(&e))?;
+            m.apply_proposal_answer(&answer, req_epoch, &req_org, current_org.as_deref())
+        }
+    });
+
+    let m = mp.clone();
+    host.async_action("multiplayer.update_proposal", move |args| {
+        let m = m.clone();
+        let allowed = crate::plugins::preview::refuse("multiplayer.update_proposal");
+        let chat_id = str_field(&args, "chat_id", "chatId");
+        let proposal_id = str_field(&args, "proposal_id", "proposalId");
+        let action = str_field(&args, "action", "action");
+        let expected_rev_seq =
+            num_field(&args, "expected_rev_seq", "expectedRevSeq").map(|n| n.max(0.0) as u64);
+        let acknowledge_stale = bool_field(&args, "acknowledge_stale", "acknowledgeStale");
+        let decision_note = str_field(&args, "decision_note", "decisionNote");
+        let applied_request_message_id =
+            str_field(&args, "applied_request_message_id", "appliedRequestMessageId");
+        let applied_result_message_id =
+            str_field(&args, "applied_result_message_id", "appliedResultMessageId");
+        let req_epoch = m.epoch.get();
+        let req_org = engine::get().active_org();
+        async move {
+            allowed?;
+            let (Some(chat_id), Some(proposal_id), Some(action)) = (chat_id, proposal_id, action) else {
+                return Err("invalid".to_string());
+            };
+            let mut params = json!({
+                "chatId": chat_id,
+                "proposalId": proposal_id,
+                "action": action,
+            });
+            if let Some(rev) = expected_rev_seq {
+                params["expectedRevSeq"] = json!(rev);
+            }
+            if let Some(ack) = acknowledge_stale {
+                params["acknowledgeStale"] = Json::Bool(ack);
+            }
+            if let Some(note) = decision_note {
+                params["decisionNote"] = Json::String(note);
+            }
+            if let Some(req_id) = applied_request_message_id {
+                params["appliedRequestMessageId"] = Json::String(req_id);
+            }
+            if let Some(res_id) = applied_result_message_id {
+                params["appliedResultMessageId"] = Json::String(res_id);
+            }
+            let answer = engine::get().call("UpdateChatProposal", params).await;
+            let current_org = engine::get().active_org();
+            m.check_scope(req_epoch, &req_org, current_org.as_deref(), None)?;
+            let answer = answer.map_err(|e| map_rpc_error(&e))?;
+            m.apply_proposal_answer(&answer, req_epoch, &req_org, current_org.as_deref())
         }
     });
 
@@ -4522,6 +5174,92 @@ return ui.row {{
         mp.clear_for_sign_out();
         assert!(mp.reactions.borrow().is_empty());
         assert_eq!(*mp.reactions_state.borrow(), "idle");
+    }
+
+    #[test]
+    fn m5_proposals_round_trip_monotonic_merge_and_error_mapping() {
+        let mp = Rc::new(Multiplayer::default());
+        mp.reset_for_connection_with_org(Some("org_1".into()));
+        *mp.active_chat.borrow_mut() = Some("c_1".into());
+
+        // Cross-org frame is dropped.
+        mp.handle_proposals_frame(
+            "c_1",
+            &json!({
+                "state": "ready",
+                "orgId": "org_2",
+                "chatId": "c_1",
+                "currentRoomHeadSeq": 99,
+                "proposals": [{ "seq": 1, "revSeq": 1, "id": "p_bad", "chatId": "c_1", "title": "Nope", "rationale": "x", "status": "open" }]
+            }),
+            Some("org_1"),
+        );
+        assert!(mp.proposals.borrow().is_empty());
+
+        // Matching org frame populates proposals and room head seq.
+        mp.handle_proposals_frame(
+            "c_1",
+            &json!({
+                "state": "ready",
+                "orgId": "org_1",
+                "chatId": "c_1",
+                "currentRoomHeadSeq": 12,
+                "proposals": [{
+                    "seq": 1,
+                    "revSeq": 2,
+                    "id": "p_1",
+                    "chatId": "c_1",
+                    "authorUserId": "u_viewer",
+                    "title": "Fix retry backoff",
+                    "rationale": "Avoid burst",
+                    "testEvidence": "cargo test: ok",
+                    "baseMessageId": "m_2",
+                    "baseHeadSeq": 10,
+                    "baseBranch": "main",
+                    "status": "accepted",
+                    "changes": [{
+                        "id": "chg-1",
+                        "kind": "diff",
+                        "filePath": "src/retry.rs",
+                        "diffText": "+backoff()"
+                    }]
+                }]
+            }),
+            Some("org_1"),
+        );
+        assert_eq!(*mp.proposals_state.borrow(), "ready");
+        assert_eq!(mp.proposals_room_head_seq.get(), 12);
+        assert_eq!(mp.proposals.borrow().len(), 1);
+        assert_eq!(mp.proposals.borrow()[0].status, "accepted");
+
+        // Stale revSeq 1 snapshot cannot revert status or regress room head seq.
+        mp.upsert_proposal(
+            ChatProposal {
+                seq: 1,
+                rev_seq: Some(1),
+                id: "p_1".into(),
+                chat_id: "c_1".into(),
+                status: "open".into(),
+                ..ChatProposal::default()
+            },
+            10,
+        );
+        assert_eq!(mp.proposals.borrow()[0].status, "accepted");
+        assert_eq!(mp.proposals_room_head_seq.get(), 12);
+
+        // Structured proposal errors map cleanly.
+        assert_eq!(map_rpc_error("HTTP 409 Conflict: {\"error\":\"stale_base\"}"), "stale_base");
+        assert_eq!(map_rpc_error("HTTP 409 Conflict: {\"error\":\"proposal_conflict\"}"), "proposal_conflict");
+        assert_eq!(map_rpc_error("HTTP 409 Conflict: {\"error\":\"stale_proposal\"}"), "stale_proposal");
+        assert_eq!(map_rpc_error("HTTP 409 Conflict: {\"error\":\"stale_proposal_apply\"}"), "stale_proposal_apply");
+        assert_eq!(map_rpc_error("HTTP 409 Conflict: {\"error\":\"already_applied\"}"), "already_applied");
+        assert_eq!(map_rpc_error("HTTP 400 Bad Request: {\"error\":\"invalid_proposal\"}"), "invalid_proposal");
+
+        // Sign out clears proposals cleanly.
+        mp.clear_for_sign_out();
+        assert!(mp.proposals.borrow().is_empty());
+        assert_eq!(mp.proposals_room_head_seq.get(), 0);
+        assert_eq!(*mp.proposals_state.borrow(), "idle");
     }
 
     #[test]

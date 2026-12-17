@@ -1734,6 +1734,8 @@ impl DemoHost {
                 at_message_id: clean_at,
                 forked_at_ms: now.timestamp_millis(),
                 forked_by_user_id: Some(client.credentials.user_id().to_owned()),
+                base_head_seq: None,
+                base_branch: None,
             },
             copied_messages,
         })

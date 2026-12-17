@@ -928,6 +928,7 @@ struct Open {
     context_usage: (Option<f64>, Option<f64>),
     queue: Vec<Json>,
     waiting: Vec<Json>,
+    forked_from: Option<Json>,
     session_seen: Json,
     answers: Vec<(String, Vec<String>)>,
     answering: Option<String>,
@@ -3470,6 +3471,7 @@ impl View {
     }
 
     fn heard_frame(self: &Rc<Self>, mut frame: Json) {
+        let mut forked_changed = false;
         let applied = 'applied: {
             let mut slot = self.open.borrow_mut();
             let Some(open) = slot.as_mut() else { return };
@@ -3477,6 +3479,12 @@ impl View {
                 let (tokens, window) = (usage["tokens"].as_f64(), usage["window"].as_f64());
                 open.context = tokens.zip(window).filter(|(_, w)| *w > 0.).map(|(t, w)| (t / w).min(1.));
                 open.context_usage = (tokens, window);
+            }
+            if let Some(origin) = frame.get("forkedFrom").filter(|v| v.is_object())
+                && open.forked_from.as_ref() != Some(origin)
+            {
+                open.forked_from = Some(origin.clone());
+                forked_changed = true;
             }
             let mut waiting = false;
             if open.has_whole && frame["since"].as_bool() == Some(true) {
@@ -3557,8 +3565,17 @@ impl View {
             result
         };
         match applied {
-            Ok(Change::Quiet) => {}
-            Ok(Change::Words) => self.publish_draft(),
+            Ok(Change::Quiet) => {
+                if forked_changed {
+                    self.publish_session();
+                }
+            }
+            Ok(Change::Words) => {
+                self.publish_draft();
+                if forked_changed {
+                    self.publish_session();
+                }
+            }
             Ok(Change::Rows) => {
                 if self.long_to_build(&frame) {
                     self.build_in_steps();
@@ -7503,7 +7520,58 @@ fn session_value(chats: &Chats, open: &Open, offline: bool) -> Value {
     if let Some(branch) = chat["branch"].as_str() {
         fields.push(("branch", Value::from(branch)));
     }
+    if let Some(origin) = open.forked_from.as_ref().and_then(forked_origin_value) {
+        fields.push(("forked_from", origin));
+    }
     Value::record(fields)
+}
+
+fn forked_origin_value(origin: &Json) -> Option<Value> {
+    let source_chat_id = origin
+        .get("sourceChatId")
+        .or_else(|| origin.get("source_chat_id"))
+        .and_then(Json::as_str)
+        .filter(|s| !s.is_empty())?;
+    let mut fields = vec![("source_chat_id", Value::from(source_chat_id))];
+    if let Some(at) = origin
+        .get("atMessageId")
+        .or_else(|| origin.get("at_message_id"))
+        .and_then(Json::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        fields.push(("at_message_id", Value::from(at)));
+    }
+    if let Some(ts) = origin
+        .get("forkedAtMs")
+        .or_else(|| origin.get("forked_at_ms"))
+        .and_then(Json::as_f64)
+    {
+        fields.push(("forked_at_ms", Value::Num(ts)));
+    }
+    if let Some(by) = origin
+        .get("forkedByUserId")
+        .or_else(|| origin.get("forked_by_user_id"))
+        .and_then(Json::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        fields.push(("forked_by_user_id", Value::from(by)));
+    }
+    if let Some(seq) = origin
+        .get("baseHeadSeq")
+        .or_else(|| origin.get("base_head_seq"))
+        .and_then(Json::as_f64)
+    {
+        fields.push(("base_head_seq", Value::Num(seq)));
+    }
+    if let Some(branch) = origin
+        .get("baseBranch")
+        .or_else(|| origin.get("base_branch"))
+        .and_then(Json::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        fields.push(("base_branch", Value::from(branch)));
+    }
+    Some(Value::record(fields))
 }
 
 fn background_tasks(session: &Json) -> Vec<Value> {

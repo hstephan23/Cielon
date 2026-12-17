@@ -103,6 +103,7 @@ struct OrgSyncInner {
     seen_notifications: Mutex<SeenNotifications>,
     comment_updates: broadcast::Sender<(String, zeron_proto::SessionComment)>,
     reaction_updates: broadcast::Sender<(String, zeron_proto::MessageReaction)>,
+    proposal_updates: broadcast::Sender<(String, zeron_proto::SessionProposal, u64)>,
     children: Mutex<HashMap<String, String>>,
     member_names: Mutex<HashMap<String, String>>,
     members_fetched_at_ms: Mutex<Option<i64>>,
@@ -176,6 +177,7 @@ impl OrgSync {
         let (notifications, _) = broadcast::channel(64);
         let (comment_updates, _) = broadcast::channel(128);
         let (reaction_updates, _) = broadcast::channel(128);
+        let (proposal_updates, _) = broadcast::channel(128);
         Self {
             inner: Arc::new(OrgSyncInner {
                 scope,
@@ -202,6 +204,7 @@ impl OrgSync {
                 seen_notifications: Mutex::new(SeenNotifications::default()),
                 comment_updates,
                 reaction_updates,
+                proposal_updates,
                 children: Mutex::new(HashMap::new()),
                 member_names: Mutex::new(HashMap::new()),
                 members_fetched_at_ms: Mutex::new(None),
@@ -948,6 +951,12 @@ impl OrgSync {
         &self,
     ) -> broadcast::Receiver<(String, zeron_proto::MessageReaction)> {
         self.inner.reaction_updates.subscribe()
+    }
+
+    pub fn subscribe_proposal_updates(
+        &self,
+    ) -> broadcast::Receiver<(String, zeron_proto::SessionProposal, u64)> {
+        self.inner.proposal_updates.subscribe()
     }
 
     pub fn seed_shares_for_test(&self, shares: Vec<ShareSummary>) {
@@ -1902,6 +1911,129 @@ impl OrgSync {
         Ok(reaction)
     }
 
+    pub async fn fetch_proposals(
+        &self,
+        chat_id: &str,
+        after_seq: u64,
+    ) -> Result<(u64, u64, Vec<zeron_proto::SessionProposal>), EngineError> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Resp {
+            #[serde(default)]
+            proposals: Vec<zeron_proto::SessionProposal>,
+            #[serde(default)]
+            head_seq: u64,
+            #[serde(default)]
+            current_room_head_seq: u64,
+        }
+        let path = format!("/chat2/{chat_id}/proposals?afterSeq={after_seq}");
+        let res = self.http_send(reqwest::Method::GET, &path, None).await?;
+        if !res.status().is_success() {
+            return Err(http_status_to_engine_error(res).await);
+        }
+        let resp: Resp = res.json().await.map_err(|e| {
+            EngineError::Other(format!(
+                "malformed proposals response: {}",
+                describe_http_error(e)
+            ))
+        })?;
+        Ok((resp.head_seq, resp.current_room_head_seq, resp.proposals))
+    }
+
+    pub async fn create_proposal(
+        &self,
+        chat_id: &str,
+        body: serde_json::Value,
+    ) -> Result<(zeron_proto::SessionProposal, bool, u64), EngineError> {
+        let expected_org = self.active_org_id();
+        let expected_user = self.current_user_id();
+        let path = format!("/chat2/{chat_id}/proposals");
+        let res = self
+            .http_send(reqwest::Method::POST, &path, Some(body))
+            .await?;
+        if !res.status().is_success() {
+            return Err(http_status_to_engine_error(res).await);
+        }
+        let (proposal, duplicate, current_room_head_seq) =
+            decode_proposal_create_response(res).await?;
+        if self.active_org_id() == expected_org && self.current_user_id() == expected_user {
+            let _ = self.inner.proposal_updates.send((
+                chat_id.to_string(),
+                proposal.clone(),
+                current_room_head_seq,
+            ));
+        }
+        Ok((proposal, duplicate, current_room_head_seq))
+    }
+
+    pub async fn update_proposal(
+        &self,
+        chat_id: &str,
+        proposal_id: &str,
+        body: serde_json::Value,
+    ) -> Result<(zeron_proto::SessionProposal, bool, bool, u64), EngineError> {
+        let expected_org = self.active_org_id();
+        let expected_user = self.current_user_id();
+        let path = format!("/chat2/{chat_id}/proposals/{proposal_id}");
+        let res = self
+            .http_send(reqwest::Method::PATCH, &path, Some(body))
+            .await?;
+        if !res.status().is_success() {
+            let status = res.status();
+            let text = res.text().await.unwrap_or_default();
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&text) {
+                let room_head = val
+                    .get("currentRoomHeadSeq")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0);
+                if self.active_org_id() == expected_org
+                    && self.current_user_id() == expected_user
+                    && let Some(p_val) = val.get("proposal")
+                    && let Ok(proposal) =
+                        serde_json::from_value::<zeron_proto::SessionProposal>(p_val.clone())
+                {
+                    let _ = self.inner.proposal_updates.send((
+                        chat_id.to_string(),
+                        proposal,
+                        room_head,
+                    ));
+                }
+                let parsed_err = val
+                    .get("error")
+                    .or_else(|| val.get("message"))
+                    .and_then(|m| m.as_str())
+                    .map(ToOwned::to_owned);
+                if status == reqwest::StatusCode::FORBIDDEN {
+                    return Err(EngineError::PermissionDenied(
+                        parsed_err.unwrap_or_else(|| "forbidden".to_string()),
+                    ));
+                }
+                if let Some(err) = parsed_err {
+                    return Err(EngineError::Other(err));
+                }
+            }
+            if status == reqwest::StatusCode::FORBIDDEN {
+                return Err(EngineError::PermissionDenied("forbidden".to_string()));
+            }
+            let detail = if text.trim().is_empty() {
+                format!("HTTP {}", status.as_u16())
+            } else {
+                text
+            };
+            return Err(EngineError::Other(detail));
+        }
+        let (proposal, changed, idempotent, current_room_head_seq) =
+            decode_proposal_update_response(res).await?;
+        if self.active_org_id() == expected_org && self.current_user_id() == expected_user {
+            let _ = self.inner.proposal_updates.send((
+                chat_id.to_string(),
+                proposal.clone(),
+                current_room_head_seq,
+            ));
+        }
+        Ok((proposal, changed, idempotent, current_room_head_seq))
+    }
+
     pub fn current_user_id(&self) -> Option<String> {
         lock(&self.inner.auth)
             .as_ref()
@@ -2727,6 +2859,55 @@ async fn decode_reaction_response(
     } else {
         Ok(None)
     }
+}
+
+async fn decode_proposal_create_response(
+    res: reqwest::Response,
+) -> Result<(zeron_proto::SessionProposal, bool, u64), EngineError> {
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Resp {
+        proposal: zeron_proto::SessionProposal,
+        #[serde(default)]
+        duplicate: bool,
+        #[serde(default)]
+        current_room_head_seq: u64,
+    }
+    let resp: Resp = res.json().await.map_err(|e| {
+        EngineError::Other(format!(
+            "malformed proposal response: {}",
+            describe_http_error(e)
+        ))
+    })?;
+    Ok((resp.proposal, resp.duplicate, resp.current_room_head_seq))
+}
+
+async fn decode_proposal_update_response(
+    res: reqwest::Response,
+) -> Result<(zeron_proto::SessionProposal, bool, bool, u64), EngineError> {
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Resp {
+        proposal: zeron_proto::SessionProposal,
+        #[serde(default)]
+        changed: bool,
+        #[serde(default)]
+        idempotent: bool,
+        #[serde(default)]
+        current_room_head_seq: u64,
+    }
+    let resp: Resp = res.json().await.map_err(|e| {
+        EngineError::Other(format!(
+            "malformed proposal response: {}",
+            describe_http_error(e)
+        ))
+    })?;
+    Ok((
+        resp.proposal,
+        resp.changed,
+        resp.idempotent,
+        resp.current_room_head_seq,
+    ))
 }
 
 pub(crate) async fn http_status_to_engine_error(res: reqwest::Response) -> EngineError {

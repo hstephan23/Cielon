@@ -76,6 +76,21 @@ pub enum ChatEvent {
         head_seq: u64,
         reactions: Vec<zeron_proto::MessageReaction>,
     },
+    ProposalEvent {
+        op: String,
+        proposal: zeron_proto::SessionProposal,
+        current_room_head_seq: u64,
+    },
+    ProposalsSync {
+        head_seq: u64,
+        current_room_head_seq: u64,
+        proposals: Vec<zeron_proto::SessionProposal>,
+    },
+    ProposalsCached {
+        head_seq: u64,
+        current_room_head_seq: u64,
+        proposals: Vec<zeron_proto::SessionProposal>,
+    },
     DriverCommand(zeron_proto::CommandAuthor),
 }
 
@@ -437,6 +452,11 @@ struct Shared {
     reactions_head_seq: u64,
     reactions_reconciled_seq: u64,
     reactions_reconciled: bool,
+    proposals: HashMap<String, zeron_proto::SessionProposal>,
+    proposals_head_seq: u64,
+    proposals_room_head_seq: u64,
+    proposals_reconciled_seq: u64,
+    proposals_reconciled: bool,
     command_authors: HashMap<String, zeron_proto::CommandAuthor>,
 }
 
@@ -1580,6 +1600,119 @@ impl ChatClient {
                 ChatEvent::ReactionsCached {
                     head_seq: merged_head,
                     reactions: accepted,
+                }
+            };
+            let _ = self.events.send(ev);
+        }
+    }
+
+    pub fn request_proposals(&self, after_seq: u64) -> Result<(), SyncError> {
+        let frame = wire::encode(
+            frame_type::PROPOSALS_SYNC,
+            &wire::ProposalsSyncReqHeader { after_seq },
+            &[],
+        );
+        self.ctrl_out.try_send(frame).map_err(|err| match err {
+            mpsc::error::TrySendError::Full(_) => {
+                SyncError::Protocol("outbound proposal queue full".into())
+            }
+            mpsc::error::TrySendError::Closed(_) => SyncError::Closed,
+        })
+    }
+
+    pub fn proposals_snapshot(&self) -> (u64, u64, Vec<zeron_proto::SessionProposal>) {
+        let shared = lock(&self.shared);
+        let mut proposals: Vec<_> = shared.proposals.values().cloned().collect();
+        proposals.sort_by(|a, b| a.seq.cmp(&b.seq).then_with(|| a.id.cmp(&b.id)));
+        let room_head = shared
+            .proposals_room_head_seq
+            .max(shared.server.as_ref().map_or(0, |s| s.head_seq))
+            .max(shared.cursor);
+        (shared.proposals_head_seq, room_head, proposals)
+    }
+
+    pub fn proposals_reconciled_seq(&self) -> u64 {
+        lock(&self.shared).proposals_reconciled_seq
+    }
+
+    pub fn proposals_reconciled(&self) -> bool {
+        lock(&self.shared).proposals_reconciled
+    }
+
+    pub fn merge_proposals(
+        &self,
+        head_seq: u64,
+        current_room_head_seq: u64,
+        proposals: Vec<zeron_proto::SessionProposal>,
+    ) {
+        self.merge_proposals_inner(head_seq, current_room_head_seq, proposals, false);
+    }
+
+    pub fn merge_reconciled_proposals(
+        &self,
+        head_seq: u64,
+        current_room_head_seq: u64,
+        proposals: Vec<zeron_proto::SessionProposal>,
+    ) {
+        self.merge_proposals_inner(head_seq, current_room_head_seq, proposals, true);
+    }
+
+    fn merge_proposals_inner(
+        &self,
+        head_seq: u64,
+        current_room_head_seq: u64,
+        proposals: Vec<zeron_proto::SessionProposal>,
+        reconciled: bool,
+    ) {
+        if proposals.is_empty() && head_seq == 0 && current_room_head_seq == 0 && !reconciled {
+            return;
+        }
+        let mut accepted = Vec::new();
+        let mut shared = lock(&self.shared);
+        let prev_room_head = shared.proposals_room_head_seq;
+        if head_seq > shared.proposals_head_seq {
+            shared.proposals_head_seq = head_seq;
+        }
+        if current_room_head_seq > shared.proposals_room_head_seq {
+            shared.proposals_room_head_seq = current_room_head_seq;
+        }
+        if reconciled {
+            shared.proposals_reconciled = true;
+            shared.proposals_reconciled_seq = shared.proposals_reconciled_seq.max(head_seq);
+        }
+        for proposal in proposals {
+            let watermark = proposal.watermark();
+            shared.proposals_head_seq = shared.proposals_head_seq.max(watermark);
+            if reconciled {
+                shared.proposals_reconciled_seq = shared.proposals_reconciled_seq.max(watermark);
+            }
+            let id = proposal.id.clone();
+            if let Some(merged) =
+                zeron_proto::merge_session_proposal(shared.proposals.get(&id), proposal)
+            {
+                shared.proposals.insert(id, merged.clone());
+                accepted.push(merged);
+            }
+        }
+        let merged_head = shared.proposals_head_seq;
+        let merged_room_head = shared
+            .proposals_room_head_seq
+            .max(shared.server.as_ref().map_or(0, |s| s.head_seq))
+            .max(shared.cursor);
+        let room_head_advanced = shared.proposals_room_head_seq > prev_room_head;
+        drop(shared);
+        if !accepted.is_empty() || room_head_advanced {
+            let ev = if reconciled {
+                ChatEvent::ProposalsSync {
+                    head_seq: merged_head,
+                    current_room_head_seq: merged_room_head,
+                    proposals: accepted,
+                }
+            } else {
+                ChatEvent::ProposalsCached {
+                    head_seq: merged_head,
+                    current_room_head_seq: merged_room_head,
+                    proposals: accepted,
                 }
             };
             let _ = self.events.send(ev);
@@ -3375,6 +3508,76 @@ impl Actor {
                     let _ = self.events.send(ChatEvent::ReactionsSync {
                         head_seq: batch_head,
                         reactions: accepted,
+                    });
+                }
+            }
+            frame_type::PROPOSAL_EVENT => {
+                if let Some(ev) = wire::parse_proposal_event(&frame) {
+                    let (merged, room_head) = {
+                        let mut shared = lock(&self.shared);
+                        shared.proposals_head_seq =
+                            shared.proposals_head_seq.max(ev.proposal.watermark());
+                        shared.proposals_room_head_seq =
+                            shared.proposals_room_head_seq.max(ev.current_room_head_seq);
+                        let id = ev.proposal.id.clone();
+                        let merged = zeron_proto::merge_session_proposal(
+                            shared.proposals.get(&id),
+                            ev.proposal,
+                        );
+                        if let Some(ref proposal) = merged {
+                            shared.proposals.insert(id, proposal.clone());
+                        }
+                        let room_head = shared
+                            .proposals_room_head_seq
+                            .max(shared.server.as_ref().map_or(0, |s| s.head_seq))
+                            .max(shared.cursor);
+                        (merged, room_head)
+                    };
+                    if let Some(proposal) = merged {
+                        let _ = self.events.send(ChatEvent::ProposalEvent {
+                            op: ev.op,
+                            proposal,
+                            current_room_head_seq: room_head,
+                        });
+                    }
+                }
+            }
+            frame_type::PROPOSALS_SYNC => {
+                if let Some(sync) = wire::parse_proposals_sync(&frame) {
+                    let mut batch_head = sync.head_seq;
+                    let mut accepted = Vec::new();
+                    let room_head = {
+                        let mut shared = lock(&self.shared);
+                        shared.proposals_reconciled = true;
+                        shared.proposals_head_seq = shared.proposals_head_seq.max(sync.head_seq);
+                        shared.proposals_reconciled_seq =
+                            shared.proposals_reconciled_seq.max(sync.head_seq);
+                        shared.proposals_room_head_seq =
+                            shared.proposals_room_head_seq.max(sync.current_room_head_seq);
+                        for proposal in sync.proposals {
+                            let watermark = proposal.watermark();
+                            batch_head = batch_head.max(watermark);
+                            shared.proposals_head_seq = shared.proposals_head_seq.max(watermark);
+                            shared.proposals_reconciled_seq =
+                                shared.proposals_reconciled_seq.max(watermark);
+                            let id = proposal.id.clone();
+                            if let Some(merged) = zeron_proto::merge_session_proposal(
+                                shared.proposals.get(&id),
+                                proposal,
+                            ) {
+                                shared.proposals.insert(id, merged.clone());
+                                accepted.push(merged);
+                            }
+                        }
+                        shared
+                            .proposals_room_head_seq
+                            .max(shared.server.as_ref().map_or(0, |s| s.head_seq))
+                            .max(shared.cursor)
+                    };
+                    let _ = self.events.send(ChatEvent::ProposalsSync {
+                        head_seq: batch_head,
+                        current_room_head_seq: room_head,
+                        proposals: accepted,
                     });
                 }
             }

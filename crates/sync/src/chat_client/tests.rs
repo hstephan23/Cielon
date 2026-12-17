@@ -5344,6 +5344,121 @@ async fn reactions_sync_and_live_events_merge_monotonically() {
 }
 
 #[tokio::test]
+async fn proposal_sync_and_events_merge_monotonically() {
+    let (p1, mut end1) = pipe_pair();
+    let (fetch, _) = fetcher(b"");
+    let sink = Arc::new(RecordingSink::default());
+
+    let join = tokio::spawn(ChatClient::connect_with_tuned(
+        connector(vec![p1]),
+        sink,
+        fetch,
+        "dev-1",
+        0,
+        ChatTuning::default(),
+    ));
+    serve_join(
+        &mut end1,
+        serde_json::json!({
+            "chatId": "chat-1",
+            "headSeq": 10,
+            "seqFloor": 0,
+            "checkpointSeq": 0,
+            "checkpointSize": 0
+        }),
+        &[],
+        Vec::new(),
+        false,
+    )
+    .await;
+    let client = join.await.unwrap().unwrap();
+    let mut events = client.events();
+
+    client.request_proposals(0).unwrap();
+    let req = expect_kind(&mut end1, frame_type::PROPOSALS_SYNC).await;
+    assert_eq!(req.header["afterSeq"], 0);
+
+    let p_open = zeron_proto::SessionProposal {
+        seq: 1,
+        rev_seq: Some(1),
+        id: "prop-1".into(),
+        chat_id: "chat-1".into(),
+        author_user_id: "u-viewer".into(),
+        title: "Tighten retry".into(),
+        rationale: "Backoff prevents burst".into(),
+        test_evidence: Some("cargo test: ok".into()),
+        base_message_id: Some("m-1".into()),
+        base_head_seq: Some(10),
+        base_branch: Some("main".into()),
+        changes: vec![zeron_proto::ProposalChange::Diff {
+            id: "c1".into(),
+            file_path: "src/retry.rs".into(),
+            hunk_header: Some("@@ -1,2 +1,3 @@".into()),
+            diff_text: "+sleep(ms);".into(),
+            added: Some(1),
+            removed: Some(0),
+        }],
+        status: zeron_proto::ProposalStatus::Open,
+        created_at: 100,
+        updated_at: 100,
+        decided_at: None,
+        decided_by_user_id: None,
+        decision_note: None,
+        applied_request_message_id: None,
+        applied_result_message_id: None,
+        applied_by_user_id: None,
+        applied_at: None,
+    };
+    send(
+        &end1,
+        frame_type::PROPOSALS_SYNC,
+        serde_json::json!({ "headSeq": 1, "currentRoomHeadSeq": 10, "afterSeq": 0, "count": 1 }),
+        &serde_json::to_vec(&serde_json::json!({
+            "proposals": [p_open.clone()],
+            "headSeq": 1,
+            "currentRoomHeadSeq": 10
+        }))
+        .unwrap(),
+    )
+    .await;
+    while !matches!(events.recv().await.unwrap(), ChatEvent::ProposalsSync { .. }) {}
+    assert!(client.proposals_reconciled());
+    assert_eq!(client.proposals_reconciled_seq(), 1);
+
+    let p_accepted = zeron_proto::SessionProposal {
+        rev_seq: Some(3),
+        status: zeron_proto::ProposalStatus::Accepted,
+        updated_at: 300,
+        decided_at: Some(300),
+        decided_by_user_id: Some("u-owner".into()),
+        ..p_open.clone()
+    };
+    send(
+        &end1,
+        frame_type::PROPOSAL_EVENT,
+        serde_json::json!({ "op": "updated", "seq": 1, "revSeq": 3, "id": "prop-1", "currentRoomHeadSeq": 12 }),
+        &serde_json::to_vec(&serde_json::json!({
+            "op": "updated",
+            "proposal": p_accepted,
+            "currentRoomHeadSeq": 12
+        }))
+        .unwrap(),
+    )
+    .await;
+    while !matches!(events.recv().await.unwrap(), ChatEvent::ProposalEvent { .. }) {}
+
+    // Stale open snapshot cannot revert an accepted proposal or regress current_room_head_seq.
+    client.merge_proposals(2, 10, vec![p_open]);
+    let (head, room_head, snap) = client.proposals_snapshot();
+    assert_eq!(head, 3);
+    assert_eq!(room_head, 12);
+    assert_eq!(snap.len(), 1);
+    assert_eq!(snap[0].status, zeron_proto::ProposalStatus::Accepted);
+
+    client.shutdown().await;
+}
+
+#[tokio::test]
 async fn desired_presence_is_periodically_refreshed_every_15s_and_stops_on_left() {
     let (p1, mut end1) = pipe_pair();
     let (fetch, _) = fetcher(b"");

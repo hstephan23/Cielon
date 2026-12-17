@@ -343,6 +343,10 @@ pub mod methods {
     pub const WATCH_CHAT_REACTIONS: &str = "WatchChatReactions";
     pub const ADD_CHAT_REACTION: &str = "AddChatReaction";
     pub const REMOVE_CHAT_REACTION: &str = "RemoveChatReaction";
+    pub const WATCH_CHAT_PROPOSALS: &str = "WatchChatProposals";
+    pub const LIST_CHAT_PROPOSALS: &str = "ListChatProposals";
+    pub const CREATE_CHAT_PROPOSAL: &str = "CreateChatProposal";
+    pub const UPDATE_CHAT_PROPOSAL: &str = "UpdateChatProposal";
     pub const WATCH_ORG_INBOX: &str = "WatchOrgInbox";
     pub const LIST_ORG_NOTIFICATIONS: &str = "ListOrgNotifications";
     pub const MARK_ORG_NOTIFICATION_READ: &str = "MarkOrgNotificationRead";
@@ -1245,6 +1249,10 @@ mod tests {
             methods::WATCH_CHAT_REACTIONS,
             methods::ADD_CHAT_REACTION,
             methods::REMOVE_CHAT_REACTION,
+            methods::WATCH_CHAT_PROPOSALS,
+            methods::LIST_CHAT_PROPOSALS,
+            methods::CREATE_CHAT_PROPOSAL,
+            methods::UPDATE_CHAT_PROPOSAL,
             methods::UPDATE_CHAT_SHARE,
             methods::DELETE_CHAT_SHARE,
             methods::ADD_CHAT_SHARE_MEMBER,

@@ -904,6 +904,57 @@ impl ChatDocHandle {
         }
     }
 
+    pub fn chat2_room_head_seq(&self) -> u64 {
+        lock(&self.chat2)
+            .as_ref()
+            .map_or(0, |client| {
+                let stats = client.stats();
+                stats.head_seq.max(stats.cursor)
+            })
+    }
+
+    pub fn chat2_proposals_snapshot(&self) -> (u64, u64, Vec<zeron_proto::SessionProposal>) {
+        lock(&self.chat2)
+            .as_ref()
+            .map(zeron_sync::ChatClient::proposals_snapshot)
+            .unwrap_or((0, 0, Vec::new()))
+    }
+
+    pub fn chat2_proposals_reconciled_seq(&self) -> u64 {
+        lock(&self.chat2)
+            .as_ref()
+            .map(zeron_sync::ChatClient::proposals_reconciled_seq)
+            .unwrap_or(0)
+    }
+
+    pub fn chat2_merge_proposals(
+        &self,
+        head_seq: u64,
+        current_room_head_seq: u64,
+        proposals: Vec<zeron_proto::SessionProposal>,
+    ) {
+        if let Some(client) = lock(&self.chat2).as_ref() {
+            client.merge_proposals(head_seq, current_room_head_seq, proposals);
+        }
+    }
+
+    pub fn chat2_merge_reconciled_proposals(
+        &self,
+        head_seq: u64,
+        current_room_head_seq: u64,
+        proposals: Vec<zeron_proto::SessionProposal>,
+    ) {
+        if let Some(client) = lock(&self.chat2).as_ref() {
+            client.merge_reconciled_proposals(head_seq, current_room_head_seq, proposals);
+        }
+    }
+
+    pub fn chat2_request_proposals(&self, after_seq: u64) {
+        if let Some(client) = lock(&self.chat2).as_ref() {
+            let _ = client.request_proposals(after_seq);
+        }
+    }
+
     pub fn subscribe_chat2_events(
         &self,
     ) -> Option<tokio::sync::broadcast::Receiver<zeron_sync::ChatEvent>> {
@@ -2334,6 +2385,21 @@ impl DocHost {
     pub fn merge_reaction_if_open(&self, chat_id: &str, reaction: zeron_proto::MessageReaction) {
         if let Some(handle) = lock(&self.inner.handles).get(chat_id).cloned() {
             handle.chat2_merge_reactions(reaction.watermark(), vec![reaction]);
+        }
+    }
+
+    pub fn merge_proposal_if_open(
+        &self,
+        chat_id: &str,
+        proposal: zeron_proto::SessionProposal,
+        current_room_head_seq: u64,
+    ) {
+        if let Some(handle) = lock(&self.inner.handles).get(chat_id).cloned() {
+            handle.chat2_merge_proposals(
+                proposal.watermark(),
+                current_room_head_seq,
+                vec![proposal],
+            );
         }
     }
 
