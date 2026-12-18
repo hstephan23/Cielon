@@ -480,6 +480,8 @@
         "pr": "拉取请求",
         "harness": "提供方",
         "project_icon": "项目图标",
+        "device_icon": "设备图标",
+        "tree_lines": "树形连线",
         "location": "位置",
         "project_filter": "项目筛选",
         "archived": "已归档",

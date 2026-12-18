@@ -628,6 +628,13 @@ local function fixed_work_in(corridor: Menu.Corridor, fixed: () -> Fixed?, on_re
 		end, fixed_row(locale.t("ds.composer.checkout.label"), function(): Choice
 			return CHECKOUTS()[if f().worktree then 2 else 1]
 		end)),
+		ui.show(function(): boolean
+			local name = f().name
+			return name ~= nil and name ~= ""
+		end, fixed_row(locale.t("ds.composer.branch.label"), function(): Choice
+			local name = f().name or ""
+			return { value = name, label = name, icon = "git-branch" }
+		end)),
 	}
 	if on_reach then
 		local reach = ui.use_state(nil :: string?)
@@ -676,11 +683,18 @@ local function ring(used: number | () -> number, usage: (() -> Usage?)?, side: (
 	return ui.presence(side, build)
 end
 
+local function short_branch_label(name: string): string
+	return (string.gsub(name, "(cloud%-[%x][%x][%x][%x][%x][%x])[%x]+", "%1"))
+end
+
 type Place = {
 	device: (() -> string?)?,
 	project: () -> Project?,
+	tip_device: (() -> string?)?,
+	tip_project: (() -> string?)?,
 	in_project: () -> boolean,
 	branch: () -> string,
+	full_branch: (() -> string)?,
 	glyph: () -> Icon.Name?,
 	folded: () -> boolean,
 	on_measures: ((name: number, branch: number, device: number) -> ())?,
@@ -1175,10 +1189,12 @@ return ui.component(function(props: Props): Node
 			return BRANCH_MIN
 		end
 		local n, b, d = name_w:get(), branch_w:get(), device_w:get()
+		-- Account for the extra chip gap between device and project rows when a device is shown.
+		local device_gap = if d > 0 then 6 else 0
 		if lv >= 2 then
-			return PLACE_CHROME + math.min(n, PROJECT_MIN) + math.min(b, BRANCH_FLOOR) + math.min(d, DEVICE_MIN + PLACE_CHEVRON)
+			return PLACE_CHROME + device_gap + math.min(n, PROJECT_MIN) + math.min(b, BRANCH_FLOOR) + math.min(d, DEVICE_MIN + PLACE_CHEVRON)
 		end
-		return PLACE_CHROME + math.min(n, PROJECT_MAX) + math.min(b, BRANCH_KEEP) + math.min(d, DEVICE_KEEP + PLACE_CHEVRON)
+		return PLACE_CHROME + device_gap + math.min(n, PROJECT_MAX) + math.min(b, BRANCH_KEEP) + math.min(d, DEVICE_KEEP + PLACE_CHEVRON)
 	end
 	local was = folded:peek()
 	local access_at: { [number]: number } = {}
@@ -1855,7 +1871,7 @@ return ui.component(function(props: Props): Node
 				value = value,
 				atoms = props.atoms,
 				atom_style = if props.atoms
-					then { bg = "$zeron.chip.bg", color = "$text.primary", padding = { 2, 7, 2.4 }, radius = 5 }
+					then { bg = "$zeron.chip.bg", color = "$text.primary", padding = { 2, 4, 2.4 }, radius = 5 }
 					else nil,
 				on_atom_hover = if props.atoms
 					then function(atom: any)
@@ -2208,8 +2224,33 @@ return ui.component(function(props: Props): Node
 				return chosen_device_state:get()
 			end
 			local function chip(menu: Dropdown.Menu, label: Message | () -> string, place: Place): Node
+				local function full_place(): string
+					local parts: { string } = {}
+					local dev = if place.tip_device then place.tip_device() elseif place.device then place.device() else nil
+					if dev and dev ~= "" then
+						table.insert(parts, dev)
+					end
+					local pr = if place.tip_project then place.tip_project() else nil
+					local pr_label = if pr ~= nil then pr else (function(): string?
+						local p = place.project()
+						return if p then p.label else nil
+					end)()
+					if pr_label and pr_label ~= "" then
+						table.insert(parts, pr_label)
+					elseif not place.in_project() then
+						table.insert(parts, locale.s("ds.composer.project.none"))
+					end
+					if place.in_project() then
+						local br = if place.full_branch then place.full_branch() else place.branch()
+						if br ~= "" then
+							table.insert(parts, br)
+						end
+					end
+					return table.concat(parts, " › ")
+				end
 				return ui.button {
 					label = label :: any,
+					tooltip = Tooltip { full_place },
 					h = CHIP_H,
 					px = "$zeron.space.tight",
 					gap = "$zeron.space.tight",
@@ -2275,21 +2316,27 @@ return ui.component(function(props: Props): Node
 							local f = fixed()
 							return locale.s("ds.composer.branch.fixed", { name = if f and f.name then f.name else "" })
 						end, {
-							device = function(): string?
+							-- Collapse device and project behind tooltip/popover for fixed sessions.
+							device = nil,
+							project = function(): Project?
+								return nil
+							end,
+							tip_device = function(): string?
 								local f = fixed()
 								return if f then f.device else nil
 							end,
-							project = function(): Project?
+							tip_project = function(): string?
 								local f = fixed()
-								if f and f.project then
-									return { value = f.project, label = f.project, hue = f.hue, src = f.src, emoji = f.emoji }
-								end
-								return nil
+								return if f then f.project else nil
 							end,
 							in_project = function(): boolean
 								return true
 							end,
 							branch = function(): string
+								local f = fixed()
+								return if f and f.name then short_branch_label(f.name) else locale.s("ds.composer.branch.no_ref")
+							end,
+							full_branch = function(): string
 								local f = fixed()
 								return if f and f.name then f.name else locale.s("ds.composer.branch.no_ref")
 							end,

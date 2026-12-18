@@ -480,6 +480,8 @@
         "pr": "Pull request",
         "harness": "Harness",
         "project_icon": "Project icon",
+        "device_icon": "Device icon",
+        "tree_lines": "Tree lines",
         "location": "Location",
         "project_filter": "Project filter",
         "archived": "Archived",

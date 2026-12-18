@@ -92,7 +92,7 @@ local function ui_glyph_of(data: ChipData): string
 	return "paperclip"
 end
 
-local CHIP_PADDING = { 2, 7, 2.4 }
+local CHIP_PADDING = { 2, 4, 2.4 }
 local CHIP_RADIUS = 5
 
 function M.style_of(data: ChipData): { [string]: any }

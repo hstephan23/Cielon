@@ -16,6 +16,21 @@ local MarkdownFind = require("@self/markdown_find")
 local AttachmentMentions = require("@self/attachment_mentions")
 local locale = require("@self/locale")
 local look = require("@self/look")
+local colors = require("@self/palettes")
+local function inline_code_ink(own: any): () -> any
+	return function(): any
+		if not look.accented:get() then
+			return if type(own) == "function" then own() else own
+		end
+		ui.theme.current:get()
+		local primary = ui.theme.get("text.primary")
+		local accent = ui.theme.get("accent")
+		if type(primary) == "string" and type(accent) == "string" and string.sub(primary, 1, 1) == "#" and string.sub(accent, 1, 1) == "#" then
+			return colors.mix(primary, accent, 0.55)
+		end
+		return "$zeron.accented.ink"
+	end
+end
 
 export type LinkEntry = Links.Entry
 export type Props = {
@@ -401,8 +416,8 @@ local function opens(a: string): boolean
 	return string.match(a, "^https?://") ~= nil or string.match(a, "^mailto:") ~= nil
 end
 
-local CHIP_PADDING = { 2, 7, 2 }
-local CHIP_PADDING_TIGHT = { 2, 7, 3 }
+local CHIP_PADDING = { 2, 4, 2 }
+local CHIP_PADDING_TIGHT = { 2, 4, 3 }
 local CHIP_RADIUS = ui.raw(5, "Zeron's inline chip corner (chip.rs)")
 local function chip_padding(span: { [any]: any }): { number }
 	return if span.text_size ~= nil then CHIP_PADDING_TIGHT else CHIP_PADDING
@@ -710,9 +725,9 @@ local function runs_now(list: { MarkdownRun }, style: { [string]: any }?, ctx: C
 		if r.c then
 			span.font = look.code_family()
 			span.bg = "$zeron.prose.code_wash"
-			span.color = accented_ink(span.color)
-			span.padding = { 4, 1 }
-			span.radius = ui.raw(4.5, "Zeron's inline code corner")
+			span.color = inline_code_ink(span.color)
+			span.padding = { 3, 1 }
+			span.radius = ui.raw(3.5, "Zeron's inline code corner")
 			span.text_size = inline
 		end
 		local pending = r.a == PENDING_LINK

@@ -82,7 +82,7 @@ function M.mark(cur: () -> Session, strong: () -> boolean): Node
 	end
 	return ui.div {
 		opacity = function(): number
-			return if strong() then 0.9 else 0.5
+			return if strong() then 0.9 else 0.38
 		end,
 		ui.show(
 			function(): boolean
@@ -278,7 +278,7 @@ M.BEND, M.REACH, M.BREAK = 6, 0, 4
 function M.gutter(t: Tree): number
 	return t.trunk() + M.BEND + M.REACH
 end
-function M.on_tree(body: Node, now_tree: () -> Tree?, lead_at: () -> number, gap: number?): Node
+function M.on_tree(body: Node, now_tree: () -> Tree?, lead_at: () -> number, gap: number?, show_lines: (() -> boolean)?): Node
 	local none: Tree = { trunk = function(): number
 		return 0
 	end, last = function(): boolean
@@ -308,7 +308,7 @@ function M.on_tree(body: Node, now_tree: () -> Tree?, lead_at: () -> number, gap
 			absolute = true,
 			left = 0,
 			hidden = function(): boolean
-				return now_tree() == nil
+				return now_tree() == nil or (show_lines ~= nil and not show_lines())
 			end,
 			top = 0,
 			bottom = -(gap or 0),

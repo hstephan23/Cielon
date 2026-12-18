@@ -394,7 +394,7 @@ function M.setup()
 				find = "alpha({accent}, 0.18)",
 				find_current = "alpha({accent}, 0.45)",
 				rail = "alpha({accent}, 0.6)",
-				code_wash = "alpha({accent}, 0.12)",
+				code_wash = "alpha({accent}, 0.09)",
 			},
 		},
 	}

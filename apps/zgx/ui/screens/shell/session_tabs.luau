@@ -14,7 +14,8 @@ local splits = require("@app/screens/shell/split")
 
 local M = {}
 
-local TAB_H, SLOT, LABEL_MAX, TILE = 28, 20, 160, 20
+local TAB_H, SLOT, LABEL_MAX, TILE = 28, 20, 260, 20
+local LABEL_MIN, LABEL_FLEX_MAX, TAB_CHROME = 160, 480, 60
 local SLIDE = { duration = 150, ease = "out(3)" }
 local FADE, FADE_RATE = 36, 12
 local STACK = 3
@@ -308,7 +309,7 @@ local function still_face(key: string): Node
 	}
 end
 
-local Tab = ui.component(function(props: { chat: string, strip: any }): Node
+local Tab = ui.component(function(props: { chat: string, strip: any, label_max: (() -> number)? }): Node
 	local id = props.chat
 	local strip = props.strip
 	local hovered = ui.use_state(false)
@@ -447,7 +448,9 @@ local Tab = ui.component(function(props: { chat: string, strip: any }): Node
 				function(): string
 					return title(id)
 				end,
-				max_w = LABEL_MAX,
+				max_w = function(): number
+					return if props.label_max then props.label_max() else LABEL_MAX
+				end,
 				min_w = 0,
 				text_size = "$font.size.sm",
 				weight = "$font.weight.medium",
@@ -542,6 +545,19 @@ function M.Strip(props: { window_x: (() -> number)?, width: (() -> number)?, sta
 		local past = (content.width or 0) - room - at
 		return { math.clamp(at * FADE_RATE, 0, FADE), math.clamp(past * FADE_RATE, 0, FADE) }
 	end
+	local label_max_state = ui.computed(function(): number
+		local room = rest_room:get()
+		local count = math.max(1, #strip.order:get())
+		if room <= 0 then
+			return LABEL_MAX
+		end
+		local gap = (ui.theme.get("zeron.space.hair") :: number?) or 2
+		local per = math.floor((room - gap * (count - 1)) / count) - TAB_CHROME
+		return math.clamp(per, LABEL_MIN, LABEL_FLEX_MAX)
+	end)
+	local function label_max(): number
+		return label_max_state:get()
+	end
 	ui.effect(function()
 		local s = route.session:get()
 		local list = shown:get()
@@ -627,7 +643,7 @@ function M.Strip(props: { window_x: (() -> number)?, width: (() -> number)?, sta
 					items = "center",
 					strip.Highlight(),
 					ui.each(strip.order, function(id: string): Node
-						return Tab { chat = id, strip = strip }
+						return Tab { chat = id, strip = strip, label_max = label_max }
 					end, {
 						key = function(id: string): string
 							return id

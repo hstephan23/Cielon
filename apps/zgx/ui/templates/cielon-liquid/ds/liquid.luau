@@ -18,7 +18,7 @@ M.dim = ui.persist("liquid_background_dimming", 30)
 -- Presets set the requested opacities. Contrast adjustments never write them back.
 local presets: { [string]: { number } } = {
 	crystal = { 40, 45, 50 },
-	frosted = { 65, 70, 70 },
+	frosted = { 75, 78, 78 },
 	smoked = { 85, 85, 90 },
 	solid = { 100, 100, 100 },
 }
@@ -90,13 +90,16 @@ end
 
 function M.window_background(): string
 	if not M.enabled() then return "$zeron.window" end
-	return if M.glass_only:get() then "#00000000" else "$glass.tint"
+	if M.glass_only:get() then
+		return if ui.theme.kind() == "light" then "#f4f6fb29" else "#06080d38"
+	end
+	return "$glass.tint"
 end
 
 -- The desktop sits outside the backing texture. Bound contrast against its
 -- brightest (dark mode) or darkest (light mode) possible color. The sky veil
 -- narrows that range. No screen capture or extra backdrop filter is required.
-local function readable(tint: string, ink: string, backdrop: string, requested: number): (string, number)
+local function readable(tint: string, ink: string, backdrop: string, requested: number, tertiary: string?): (string, number)
 	local opacity = math.clamp(requested, 0, 100)
 	if M.adaptive:get() then
 		local lo, hi = opacity, 100
@@ -104,7 +107,10 @@ local function readable(tint: string, ink: string, backdrop: string, requested: 
 			local mid = math.floor((lo + hi) / 2)
 			-- Test the same eight-bit alpha that the theme will actually render.
 			local alpha = math.round(mid * 255 / 100) / 255
-			if colors.contrast(ink, colors.mix(backdrop, tint, alpha)) >= 4.5 then
+			local surface = colors.mix(backdrop, tint, alpha)
+			local ok = colors.contrast(ink, surface) >= 4.5
+				and (tertiary == nil or colors.contrast(tertiary, surface) >= 4.5)
+			if ok then
 				hi = mid
 			else
 				lo = mid + 1
@@ -135,7 +141,7 @@ local resolved = ui.computed(function()
 		-- Let the native desktop blur through without changing $background on controls.
 		["glass.tint"] = glass_tint.thicker(tint, clarity) or tint,
 		["zeron.liquid.veil"] = if light then "#abbbce" else "#030614",
-		["zeron.liquid.bevel"] = if light then "#ffffff33" else "#e8f0ff12",
+		["zeron.liquid.bevel"] = "#00000000",
 		["zeron.inset.radius"] = 19,
 		["zeron.inset.inner_radius"] = 18,
 		["zeron.inset.bg"] = if light then "#f3f6ff9c" else "#050a1b86",
@@ -156,16 +162,16 @@ local resolved = ui.computed(function()
 		["zeron.menu.selected"] = if light then "#ffffffa6" else "#dceaff26",
 		["zeron.settings.tint"] = if light then "#ffffff6b" else "#d6e5ff0f",
 		["zeron.composer.tint"] = if light then "#f5f9ffa3" else "#0a142c82",
-		["zeron.composer.edge"] = if light then "#ffffffd6" else "#f2f7ff38",
-		["zeron.composer.rest"] = if light then "0 6 20 0 #0b10241a" else "0 6 22 0 #03071852",
+		["zeron.composer.edge"] = if light then "#ffffffb8" else "#eef3ff2b",
+		["zeron.composer.rest"] = "0 0 0 0 #00000000",
 		["zeron.prose.bubble.bg"] = if light then "#ffffff88" else "#c7dbff21",
 		["zeron.prose.bubble.radius"] = 20,
 		["zeron.bar.ink"] = if light then "#161a3a" else "#eef2ff",
 		["zeron.title"] = if light then "#161d34" else "#f5f7ff",
 		["text.primary"] = if light then "#0b1024" else "#ffffff",
 		["text.secondary"] = if light then "#202641" else "#eff3ff",
-		["text.tertiary"] = if light then "#333e5cc4" else "#c6d0e699",
-		["text.disabled"] = if light then "#2530527d" else "#c8d4ed66",
+		["text.tertiary"] = if light then "#2b3552db" else "#e1e9ffcc",
+		["text.disabled"] = if light then "#2530527d" else "#d4def48f",
 		["border"] = if light then "#161c421c" else "#e7efff1c",
 		["border.subtle"] = if light then "#1c254d12" else "#f5f7ff12",
 		["surface.raised"] = if light then "#ffffff85" else "#e8ebff14",
@@ -177,7 +183,7 @@ local resolved = ui.computed(function()
 		-- Use neutral glass on arbitrary desktops. Keep ink contrast local to
 		-- each pane and leave the empty canvas and gaps entirely clear.
 		palette["zeron.island.blur"] = 0
-		palette["zeron.liquid.bevel"] = if light then "#ffffff2e" else "#ffffff0d"
+		palette["zeron.liquid.bevel"] = "#00000000"
 		palette["zeron.inset.bg"] = if light then "#f8f9faba" else "#0a0c119e"
 		palette["zeron.inset.active"] = palette["zeron.inset.bg"]
 		palette["zeron.inset.inactive"] = if light then "#f2f4f8bd" else "#101216a6"
@@ -202,7 +208,7 @@ local resolved = ui.computed(function()
 	local smoked = if light then "#d8e0eb" else "#202735"
 	local function pane(key: string, index: number, requested: number, backdrop: string): number
 		local tint = finish(colors.alpha(palette[key], 1), clear, smoked, requested, index)
-		local color, applied = readable(tint, palette["text.secondary"], backdrop, requested)
+		local color, applied = readable(tint, palette["text.secondary"], backdrop, requested, palette["text.tertiary"])
 		palette[key] = color
 		return applied
 	end
@@ -299,12 +305,12 @@ end
 M.lens = ui.layer_shader(geometry .. [[
 fn layer(input: LayerInput) -> vec4<f32> {
 	let dims = input.params[0];
-	let radius = select(28.,dims.w,input.p.y > input.size.y*0.5);
+	let radius = select(27.,dims.w,input.p.y > input.size.y*0.5);
 	let p = profile(input.p,input.size,radius);
 	let d = max(0.,p.x);
 	let curve = pow(clamp(1.-d/dims.x,0.,1.),2.6);
 	let bend = -p.yz * curve * dims.y;
-	let split = 0.065*curve;
+	let split = 0.03*curve;
 	let r = zgx_backdrop(input.p + bend*(1.-split)).r;
 	let center = zgx_backdrop(input.p + bend);
 	let b = zgx_backdrop(input.p + bend*(1.+split)).b;
@@ -315,7 +321,7 @@ fn layer(input: LayerInput) -> vec4<f32> {
 	let cursor = exp(-pow(abs(input.p.x-dims.z)/110.,2.)) * select(0.,1.,dims.z >= 0.);
 	let gleam = max(lit,-0.58*lit) * (0.55 + 0.45*cos(6.*input.p.x/input.size.x));
 	let line = exp(-abs(d-0.65)*2.35);
-	let reflected = (0.14+gleam*0.62+0.65*cursor)*line + (0.05+0.12*cursor)*curve;
+	let reflected = (0.09+gleam*0.42+0.48*cursor)*line + (0.03+0.08*cursor)*curve;
 	let rgb = mix(tint,vec3(0.95,0.98,1.),clamp(reflected,0.,1.));
 	// The desktop sits outside the app's backing texture. Pass its alpha
 	// through the bevel instead of filling clear pixels with black.
@@ -331,23 +337,19 @@ fn layer(input: LayerInput) -> vec4<f32> {
 ]])
 
 
-local function frame(new_chat: () -> boolean, light: State<number>): Node
-	local inset = ui.raw(-2,"tight optical glass bevel hugging the input, outside its hit area")
+local function frame(new_chat: () -> boolean, _light: State<number>): Node
+	-- Keep the #liquid-composer anchor without drawing an outer bevel/halo ring.
 	local function foot(): any
-		return if new_chat() then ui.raw(18,"footer radius plus bevel") else ui.raw(28,"input radius plus bevel")
+		return if new_chat() then ui.raw(16, "footer radius") else ui.raw(26, "input radius")
 	end
 	return ui.div {
-		id = "liquid-composer", absolute = true, top = inset, left = inset, right = inset,
+		id = "liquid-composer", absolute = true, top = 0, left = 0, right = 0,
 		bottom = function(): number
-			return if new_chat() then inset else ui.raw(30,"clear of the session's 32pt toolbar")
+			return if new_chat() then 0 else ui.raw(32, "clear of the session's 32pt toolbar")
 		end,
 		pointer_events = "none", aria_hidden = true,
-		rounded = ui.raw(28, "input radius plus bevel"), rounded_bl = foot, rounded_br = foot,
-		bg = "$zeron.liquid.bevel",
-		layer_shader = M.lens,
-		layer_params = function()
-			return { { 10, 13, light:get(), if new_chat() then 18 else 28 }, { if M.clear() then 1 else 0, 0, 0, 0 } }
-		end,
+		rounded = ui.raw(26, "input radius"), rounded_bl = foot, rounded_br = foot,
+		bg = "#00000000",
 	}
 end
 

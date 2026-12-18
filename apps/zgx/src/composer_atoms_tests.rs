@@ -156,7 +156,7 @@ fn composer_inline_chips_backspace_keeps_attachment_and_removing_attachment_dele
             .style
             .as_ref()
             .expect("inline chip should carry transcript-matching chip style");
-        assert_eq!(style.padding, Some([2.0, 7.0, 2.4]), "asymmetric chip padding must match transcript");
+        assert_eq!(style.padding, Some([2.0, 4.0, 2.4]), "chip padding must match transcript");
         assert_eq!(style.radius, Some(5.0), "chip corner radius must be 5");
         assert!(style.weight.is_none(), "chip label should use regular body weight, not bold");
         let icon = style.icon.as_ref().expect("inline chip should carry icon well");

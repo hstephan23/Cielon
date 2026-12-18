@@ -43,6 +43,7 @@ export type Session = {
 	time: (number | string)?,
 	agent: Mark.Name?,
 	device: string?,
+	cloud: boolean?,
 	branch: string?,
 	subagents: number?,
 	pr: PullRequest?,
@@ -61,6 +62,8 @@ export type Details = {
 	harness: State<boolean>,
 	project_icon: State<boolean>,
 	location: State<boolean>,
+	device_icon: State<boolean>?,
+	tree_lines: State<boolean>?,
 	archived: State<boolean>?,
 	project_filter: State<boolean>?,
 	empty_projects: State<boolean>?,
@@ -127,7 +130,7 @@ export type Props = {
 	project_menu: ((id: string) -> { ContextMenu.Entry }?)?,
 }
 
-local WIDE, PAD, SLOT = 256, 8, 30
+local WIDE, PAD, SLOT = 272, 8, 30
 local MIN_W, MAX_W = 242, 400
 local TALL = 46
 local TITLE = 24
@@ -1087,8 +1090,11 @@ return ui.component(function(props: Props): Node
 	local function lead_at(): number
 		return if details.harness:get() then (SLOT - 14) / 2 else words_inset()
 	end
+	local function show_tree_lines(): boolean
+		return details.tree_lines == nil or details.tree_lines:get()
+	end
 	local function on_tree(body: Node, now_tree: () -> Tree?): Node
-		return SessionRow.on_tree(body, now_tree, lead_at, list_gap())
+		return SessionRow.on_tree(body, now_tree, lead_at, list_gap(), show_tree_lines)
 	end
 	local card: { hide: (boolean?) -> (), rest: (string, Ref) -> (), leave: (string) -> () }
 	do
@@ -1284,7 +1290,7 @@ return ui.component(function(props: Props): Node
 		title = ui.row {
 			grow = 1,
 			min_w = 0,
-			gap = "$zeron.space.tight",
+			gap = "$space.2",
 			items = "center",
 			ui.show(function(): boolean
 				return tiled() ~= nil
@@ -1665,6 +1671,29 @@ return ui.component(function(props: Props): Node
 		end
 		return groups
 	end
+	local function by_device_order(groups: { Group }, here: string?, cloud_dev: { [string]: boolean }): { Group }
+		if #groups > 1 then
+			local function tier(g: Group): number
+				local d = g.device or UNKNOWN
+				if d == UNKNOWN then
+					return 3
+				elseif here and d == here then
+					return 0
+				elseif cloud_dev[d] then
+					return 2
+				end
+				return 1
+			end
+			table.sort(groups, function(a: Group, b: Group): boolean
+				local ta, tb = tier(a), tier(b)
+				if ta ~= tb then
+					return ta < tb
+				end
+				return string.lower(a.device or "") < string.lower(b.device or "")
+			end)
+		end
+		return groups
+	end
 	local function groups_of(by: Organize, placed: { [string]: string }): ({ Group }, string)
 		local ix = index:get()
 		local everything, devices = ix.everything, ix.devices
@@ -1737,9 +1766,13 @@ return ui.component(function(props: Props): Node
 				end
 			else
 				local by_dev: { [string]: { Session } } = {}
+				local cloud_dev: { [string]: boolean } = {}
 				local source = if subset_list ~= nil then subset_list else everything
 				for _, s in source do
 					local dev = s.device or UNKNOWN
+					if s.cloud then
+						cloud_dev[dev] = true
+					end
 					local bucket = by_dev[dev]
 					if not bucket then
 						bucket = {}
@@ -1767,10 +1800,16 @@ return ui.component(function(props: Props): Node
 						project = if in_project then (outer :: Group).project else nil,
 						project_name = if in_project then (outer :: Group).name :: string else nil,
 						sessions = on,
+						shows_tile = function(): boolean
+							return details.device_icon == nil or details.device_icon:get()
+						end,
 						tile = function(hidden: () -> boolean, live: Sessions?): Node
 							return group_tile(QUIET, Icon { name = if d == ix.here then "laptop" else "remote-server", size = 12 }, live or on, hidden)
 						end,
 					})
+				end
+				if outer ~= nil then
+					return by_device_order(groups, ix.here, cloud_dev)
 				end
 			end
 			return by_recency(groups)
@@ -3085,7 +3124,7 @@ return ui.component(function(props: Props): Node
 		if tree_of then
 			header = SessionRow.on_tree(header, tree_of, function(): number
 				return if g.shows_tile == nil or g.shows_tile() then (SLOT - 18) / 2 else words_inset()
-			end, list_gap())
+			end, list_gap(), show_tree_lines)
 		end
 		return header
 	end
@@ -4107,6 +4146,12 @@ fn layer(input:LayerInput)->vec4<f32> {
 			{ key = "project_icon", label = "ds.sidebar.view.project_icon", icon = "project-default" },
 			{ key = "location", label = "ds.sidebar.view.location", icon = "remote-server" },
 		}
+		if (details :: any).device_icon then
+			table.insert(SHOW, { key = "device_icon", label = "ds.sidebar.view.device_icon", icon = "laptop" })
+		end
+		if (details :: any).tree_lines then
+			table.insert(SHOW, { key = "tree_lines", label = "ds.sidebar.view.tree_lines", icon = "list" })
+		end
 		if (details :: any).keep_active then
 			table.insert(SHOW, { key = "keep_active", label = "ds.sidebar.view.keep_active", icon = "bell" })
 		end
@@ -4133,7 +4178,7 @@ fn layer(input:LayerInput)->vec4<f32> {
 			open = view_open,
 			anchor = view_trigger,
 			label = locale.t("ds.sidebar.view.options"),
-			placement = if props.card then { side = "bottom", align = "start", offset = 4 } else { side = "right", align = "start", offset = PAD + 4 },
+			placement = if props.card then { side = "bottom", align = "end", offset = 4 } else { side = "right", align = "start", offset = PAD + 4 },
 			w = "$zeron.menu.width",
 			p = 0,
 			gap = 0,
@@ -4628,9 +4673,6 @@ fn layer(input:LayerInput)->vec4<f32> {
 			ui.div {
 				absolute = true,
 				left = function(): number
-					if props.card then
-						return ui.raw(TitleBar.controls_end() - 10 + 8 - 5, "past the title bar's controls, by its group gap")
-					end
 					local button = (ui.theme.get("zeron.icon_button.md") :: number?) or 24
 					return room() - PAD - button
 				end,

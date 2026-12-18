@@ -2855,10 +2855,10 @@ local function Transcript(props: Props): Node
 			w_full = true,
 			h_full = true,
 			fade = function(): { number }
-				return { 24, math.max(24, foot_target()) + (props.fade_lead or 0) }
+				return { 36, math.max(24, foot_target()) + (props.fade_lead or 0) }
 			end,
 			scroll_padding = function(): { top: number, bottom: number }
-				return { top = 24 + 8, bottom = math.max(24, foot_target()) + 8 }
+				return { top = 36 + 8, bottom = math.max(24, foot_target()) + 8 }
 			end,
 			snap = true,
 		}

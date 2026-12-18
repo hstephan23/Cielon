@@ -1569,11 +1569,11 @@ return function(props: Props): Node
 			width = props.width,
 			start = function(): number
 				local past = ds.TitleBar.last_control_end() + 8
-				if sidebar_settled() <= 0 then
+				local sidebar = sidebar_settled()
+				if sidebar <= 0 then
 					return past
 				end
-				local button = (ui.theme.get("zeron.icon_button.md") :: number?) or 24
-				return past + button + 8
+				return math.max(past, sidebar)
 			end,
 			right = function(): number
 				return ds.TitleBar.actions_right() + shell_view.titlebar_actions_width:get() + ds.island.metrics().group

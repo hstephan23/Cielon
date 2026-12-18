@@ -194,16 +194,18 @@ function M.OwnerBadge(id: string): Node
 		id = `shared-row-{id}`,
 		shrink = 0, items = "center", gap = "$space.1",
 		label = audience, tooltip = ui.text { audience, literal = true },
-		ds.Icon {
+		ui.show(function(): boolean
+			return #participants:get() == 0
+		end, ds.Icon {
 			name = function() return if org() then "global" else "users-group-rounded" end,
 			size = 13, color = "$text.tertiary",
-		},
+		}),
 		ui.presence(function(): string?
 			local keys = {}
 			for _, p in participants:get() do table.insert(keys, `{p.id}:{p.name}:{p.src or ""}`) end
 			return if #keys > 0 then table.concat(keys, "|") else nil
 		end, function(): Node
-			return People.AvatarStack { people = participants:get(), size = 16, max = 1 }
+			return People.AvatarStack { people = participants:get(), size = 14, max = 1 }
 		end),
 		ui.show(function(): boolean
 			return #multiplayer.presence_for(id) > 0

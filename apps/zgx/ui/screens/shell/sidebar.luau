@@ -43,6 +43,8 @@ local shared = {
 		harness = ui.persist("shell_sidebar_show_harness", true),
 		project_icon = ui.persist("shell_sidebar_show_project_icon", true),
 		location = ui.persist("shell_sidebar_show_location", true),
+		device_icon = ui.persist("shell_sidebar_show_device_icon", false),
+		tree_lines = ui.persist("shell_sidebar_show_tree_lines", false),
 		archived = ui.persist("shell_sidebar_show_archived", false),
 		project_filter = ui.persist("shell_sidebar_show_project_filter", false),
 		empty_projects = ui.persist("shell_sidebar_show_empty_projects", false),
@@ -372,6 +374,12 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 	local only = narrow:get()
 	local just = only_project()
 	local names = devices()
+	local cloud_by_id: { [string]: boolean } = {}
+	for _, d in sessions.devices:get() do
+		if d.cloud then
+			cloud_by_id[d.id] = true
+		end
+	end
 	local out: { ds.SidebarProject } = {}
 	local by: { [string]: ds.SidebarProject } = {}
 	local made: { [string]: ds.SidebarProject } = {}
@@ -443,6 +451,7 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 			created = c.created,
 			agent = c.agent :: any,
 			device = names[c.device] or locale.s("shell.sidebar.unknown_device"),
+			cloud = if c.device then cloud_by_id[c.device] == true else nil,
 			branch = c.branch,
 			subagents = (c.running_subagents or 0) + (c.working_side_chats or 0),
 		}) :: any)
