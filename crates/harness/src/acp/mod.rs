@@ -1940,15 +1940,14 @@ fn windows_login_opener_script(url_file: &Path) -> Option<String> {
     let dest = dest.replace('%', "%%");
     Some(format!(
         "@echo off\r\n\
+         setlocal DisableDelayedExpansion\r\n\
          set \"ZERON_LOGIN_URL_DEST={dest}\"\r\n\
          :loop\r\n\
          if \"%~1\"==\"\" exit /b 1\r\n\
-         setlocal DisableDelayedExpansion\r\n\
          set \"ZERON_LOGIN_URL_ARG=%~1\"\r\n\
          setlocal EnableDelayedExpansion\r\n\
          if /i \"!ZERON_LOGIN_URL_ARG:~0,8!\"==\"https://\" goto record\r\n\
          if /i \"!ZERON_LOGIN_URL_ARG:~0,7!\"==\"http://\" goto record\r\n\
-         endlocal\r\n\
          endlocal\r\n\
          shift\r\n\
          goto loop\r\n\
@@ -2014,7 +2013,7 @@ fn shell_quote_for(word: &str, windows: bool) -> String {
         if !word.is_empty()
             && word
                 .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"-_./=:@%+,\\".contains(&b))
+                .all(|b| b.is_ascii_alphanumeric() || b"-_./=:+\\".contains(&b))
         {
             word.to_owned()
         } else {
@@ -8717,9 +8716,10 @@ mod tests {
     fn windows_login_opener_and_shell_quote_handle_spaces_and_special_chars() {
         let script = windows_login_opener_script(Path::new(r"C:\Users\O'Brien\100%\browser-url"))
             .expect("script");
-        assert!(script.contains(r#"set "ZERON_LOGIN_URL_DEST=C:\Users\O'Brien\100%%\browser-url""#));
-        assert!(script.contains("DisableDelayedExpansion"));
-        assert!(script.contains("EnableDelayedExpansion"));
+        let disable_at = script.find("setlocal DisableDelayedExpansion").unwrap();
+        let dest_at = script.find(r#"set "ZERON_LOGIN_URL_DEST=C:\Users\O'Brien\100%%\browser-url""#).unwrap();
+        let enable_at = script.find("setlocal EnableDelayedExpansion").unwrap();
+        assert!(disable_at < dest_at && dest_at < enable_at);
         assert!(script.contains(r#"if /i "!ZERON_LOGIN_URL_ARG:~0,8!"=="https://""#));
         assert!(script.contains(r#"if /i "!ZERON_LOGIN_URL_ARG:~0,7!"=="http://""#));
         assert!(script.contains(r#">>"!ZERON_LOGIN_URL_DEST!" echo(!ZERON_LOGIN_URL_ARG!"#));
@@ -8732,6 +8732,9 @@ mod tests {
         );
         assert_eq!(shell_quote_for(r"a b\", true), r#""a b\\""#);
         assert_eq!(shell_quote_for(r"a'b", true), r#""a'b""#);
+        assert_eq!(shell_quote_for("@foo", true), r#""@foo""#);
+        assert_eq!(shell_quote_for("a,b", true), r#""a,b""#);
+        assert_eq!(shell_quote_for("%PATH%", true), r#""%PATH%""#);
         assert_eq!(shell_quote_for("a'b", false), "'a'\\''b'");
     }
 

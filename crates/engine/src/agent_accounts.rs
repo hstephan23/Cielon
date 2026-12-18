@@ -7280,9 +7280,9 @@ fn ensure_noop_browser(root: &Path) -> Option<PathBuf> {
 #[cfg(any(windows, test))]
 fn windows_recording_browser_script() -> &'static str {
     "@echo off\r\n\
+     setlocal DisableDelayedExpansion\r\n\
      if \"%~1\"==\"\" exit /b 0\r\n\
      if not defined ZERON_LOGIN_URL_FILE exit /b 0\r\n\
-     setlocal DisableDelayedExpansion\r\n\
      set \"ZERON_LOGIN_URL_ARG=%~1\"\r\n\
      setlocal EnableDelayedExpansion\r\n\
      >>\"!ZERON_LOGIN_URL_FILE!\" echo(!ZERON_LOGIN_URL_ARG!\r\n\
@@ -10790,8 +10790,10 @@ sys.exit(0)
     #[test]
     fn windows_recording_browser_script_protects_query_metacharacters() {
         let script = windows_recording_browser_script();
-        assert!(script.contains("DisableDelayedExpansion"));
-        assert!(script.contains("EnableDelayedExpansion"));
+        let disable_at = script.find("setlocal DisableDelayedExpansion").unwrap();
+        let arg_at = script.find("set \"ZERON_LOGIN_URL_ARG=%~1\"").unwrap();
+        let enable_at = script.find("setlocal EnableDelayedExpansion").unwrap();
+        assert!(disable_at < arg_at && arg_at < enable_at);
         assert!(script.contains("ZERON_LOGIN_URL_FILE"));
         assert!(script.contains(">>\"!ZERON_LOGIN_URL_FILE!\" echo(!ZERON_LOGIN_URL_ARG!"));
     }

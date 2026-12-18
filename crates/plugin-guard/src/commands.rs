@@ -279,6 +279,10 @@ fn resolved(base: Option<&Path>, path: &str) -> Option<PathBuf> {
     Some(out.iter().collect())
 }
 
+pub fn path_starts_with(child: &Path, base: &Path) -> bool {
+    path_starts_with_for(child, base, cfg!(windows))
+}
+
 fn inside(cwd: &Path, path: &str) -> bool {
     inside_for(cwd, path, cfg!(windows))
 }

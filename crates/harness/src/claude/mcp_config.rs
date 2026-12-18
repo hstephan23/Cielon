@@ -23,10 +23,18 @@ pub fn configured_mcp_servers(env: &BTreeMap<String, String>, cwd: &Path) -> Vec
             .or_else(|| std::env::var(name).ok())
             .filter(|value| !value.is_empty())
     };
-    let home = var("HOME")
-        .map(PathBuf::from)
-        .or_else(crate::executable::home_dir)
-        .unwrap_or_else(crate::executable::home_or_current_dir);
+    let home = if cfg!(windows) {
+        var("USERPROFILE")
+            .or_else(|| var("HOME"))
+            .map(PathBuf::from)
+            .or_else(crate::executable::home_dir)
+            .unwrap_or_else(crate::executable::home_or_current_dir)
+    } else {
+        var("HOME")
+            .map(PathBuf::from)
+            .or_else(crate::executable::home_dir)
+            .unwrap_or_else(crate::executable::home_or_current_dir)
+    };
     let config_dir = var("CLAUDE_CONFIG_DIR").map(PathBuf::from);
     let claude_json = match &config_dir {
         Some(dir) => dir.join(".claude.json"),

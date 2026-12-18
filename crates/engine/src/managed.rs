@@ -1316,25 +1316,40 @@ fn windows_relaunch_target(
         .and_then(Path::parent)
         .is_some_and(|dir| dir.file_name().is_some_and(|n| n.eq_ignore_ascii_case("beta")));
     if is_packaged_engine {
-        let latest = std::fs::read_dir(directory.join("beta"))
+        let installed = std::fs::read_to_string(directory.join("cielon-version"))
             .ok()
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter_map(|entry| {
-                let name = entry.file_name();
-                let version = semver::Version::parse(name.to_str()?).ok()?;
-                let exe = entry.path().join("engine").join("cielon.exe");
-                exe.is_file().then_some((version, exe))
+            .and_then(|raw| {
+                let version = raw.trim();
+                semver::Version::parse(version).ok()?;
+                let exe = directory
+                    .join("beta")
+                    .join(version)
+                    .join("engine")
+                    .join("cielon.exe");
+                exe.is_file().then_some(exe)
+            });
+        let target = installed
+            .or_else(|| {
+                std::fs::read_dir(directory.join("beta"))
+                    .ok()
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .filter_map(|entry| {
+                        let name = entry.file_name();
+                        let version = semver::Version::parse(name.to_str()?).ok()?;
+                        let exe = entry.path().join("engine").join("cielon.exe");
+                        exe.is_file().then_some((version, exe))
+                    })
+                    .max_by(|(a, _), (b, _)| a.cmp(b))
+                    .map(|(_, exe)| exe)
             })
-            .max_by(|(a, _), (b, _)| a.cmp(b))
-            .map(|(_, exe)| exe)
             .unwrap_or_else(|| current_exe.to_path_buf());
         let mut next_args = args.to_vec();
-        if next_args.first().is_none_or(|arg| arg != ENGINE_SUBCOMMAND) {
-            next_args.insert(0, ENGINE_SUBCOMMAND.into());
+        if next_args.is_empty() {
+            next_args.push(ENGINE_SUBCOMMAND.into());
         }
-        return (latest, next_args);
+        return (target, next_args);
     }
     let helper = directory.join("cielon-engine.exe");
     if helper.is_file()
@@ -1717,6 +1732,20 @@ mod tests {
             &[std::ffi::OsString::from(ENGINE_SUBCOMMAND)],
         );
         assert_eq!(exe, new_engine);
+        assert_eq!(args, vec![std::ffi::OsString::from(ENGINE_SUBCOMMAND)]);
+
+        let (exe, args) = windows_relaunch_target(
+            &old_engine,
+            root.path(),
+            &[std::ffi::OsString::from("headless")],
+        );
+        assert_eq!(exe, new_engine);
+        assert_eq!(args, vec![std::ffi::OsString::from("headless")]);
+
+        // Pinning cielon-version wins over a higher unpruned beta/<ver>/ directory.
+        std::fs::write(root.path().join("cielon-version"), "0.3.35\n").unwrap();
+        let (exe, args) = windows_relaunch_target(&new_engine, root.path(), &[]);
+        assert_eq!(exe, old_engine);
         assert_eq!(args, vec![std::ffi::OsString::from(ENGINE_SUBCOMMAND)]);
 
         let standalone = tempfile::tempdir().unwrap();

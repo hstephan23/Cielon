@@ -387,7 +387,7 @@ pub(super) fn revision(metadata: &std::fs::Metadata) -> String {
 }
 
 #[cfg(any(windows, test))]
-pub(super) fn is_link_reparse_tag(tag: u32) -> bool {
+pub(crate) fn is_link_reparse_tag(tag: u32) -> bool {
     const IO_REPARSE_TAG_MOUNT_POINT: u32 = 0xA000_0003;
     const IO_REPARSE_TAG_SYMLINK: u32 = 0xA000_000C;
     const IO_REPARSE_TAG_NAME_SURROGATE_BIT: u32 = 0x2000_0000;
@@ -397,48 +397,32 @@ pub(super) fn is_link_reparse_tag(tag: u32) -> bool {
 }
 
 #[cfg(windows)]
-fn reparse_tag(path: &Path) -> Option<u32> {
-    use std::os::windows::ffi::OsStrExt;
-    use std::os::windows::io::{FromRawHandle, OwnedHandle};
-    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+pub(crate) fn handle_is_link(file: &std::fs::File, metadata: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{
-        CreateFileW, FILE_ATTRIBUTE_TAG_INFO, FILE_FLAG_BACKUP_SEMANTICS,
-        FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-        FileAttributeTagInfo, GetFileInformationByHandleEx, OPEN_EXISTING,
+        FILE_ATTRIBUTE_TAG_INFO, FileAttributeTagInfo, GetFileInformationByHandleEx,
     };
-    let wide: Vec<u16> = path
-        .as_os_str()
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect();
-    let handle = unsafe {
-        CreateFileW(
-            wide.as_ptr(),
-            0,
-            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-            std::ptr::null(),
-            OPEN_EXISTING,
-            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
-            std::ptr::null_mut(),
-        )
-    };
-    if handle == INVALID_HANDLE_VALUE || handle.is_null() {
-        return None;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    if metadata.file_type().is_symlink() {
+        return true;
     }
-    let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
+    if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0 {
+        return false;
+    }
     let mut info = FILE_ATTRIBUTE_TAG_INFO {
         FileAttributes: 0,
         ReparseTag: 0,
     };
     let ok = unsafe {
         GetFileInformationByHandleEx(
-            std::os::windows::io::AsRawHandle::as_raw_handle(&handle),
+            file.as_raw_handle(),
             FileAttributeTagInfo,
             (&raw mut info).cast(),
             std::mem::size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32,
         )
     };
-    (ok != 0).then_some(info.ReparseTag)
+    ok == 0 || is_link_reparse_tag(info.ReparseTag)
 }
 
 pub(super) fn is_link(path: &Path, metadata: &std::fs::Metadata) -> bool {
@@ -454,7 +438,19 @@ pub(super) fn is_link(path: &Path, metadata: &std::fs::Metadata) -> bool {
         }
         // Fail closed when the reparse tag cannot be read; allow non-surrogate
         // reparse points such as OneDrive Files On-Demand (`IO_REPARSE_TAG_CLOUD*`).
-        return reparse_tag(path).is_none_or(is_link_reparse_tag);
+        let open_reparse = || {
+            use std::os::windows::fs::OpenOptionsExt;
+            const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+            const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+            const FILE_SHARE_ALL: u32 = 0x1 | 0x2 | 0x4;
+            std::fs::OpenOptions::new()
+                .read(false)
+                .access_mode(0)
+                .share_mode(FILE_SHARE_ALL)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(path)
+        };
+        return open_reparse().map_or(true, |file| handle_is_link(&file, metadata));
     }
     #[cfg(not(windows))]
     {

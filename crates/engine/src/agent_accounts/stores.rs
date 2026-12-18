@@ -1171,6 +1171,7 @@ impl AgentAccounts {
                 ("XDG_DATA_HOME".into(), data.clone().into()),
                 ("XDG_CONFIG_HOME".into(), config.into()),
                 ("XDG_CACHE_HOME".into(), cache.into()),
+                ("APPDATA".into(), data.clone().into()),
                 ("ZERON_LOGIN_URL_FILE".into(), url_file.clone().into()),
             ],
             url_filter: Some(devin_login_url),

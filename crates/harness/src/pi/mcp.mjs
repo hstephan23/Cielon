@@ -270,9 +270,29 @@ export function createExtension(config) {
   }
   pi.on("session_start", async () => {
     close();
-    child = spawn(config.command, config.args, {
-      env: buildChildEnv(config.env), stdio: ["pipe", "pipe", "inherit"],
-    });
+    const isBatch = process.platform === "win32" && /\.(cmd|bat)$/i.test(config.command);
+    const quoteCmdArg = arg => {
+      const value = String(arg);
+      if (value === "") return '""';
+      return /[\s"&|<>^()%!]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value;
+    };
+    child = isBatch
+      ? spawn(process.env.COMSPEC || "cmd.exe", [
+          "/d",
+          "/s",
+          "/c",
+          `"${[quoteCmdArg(config.command), ...config.args.map(quoteCmdArg)].join(" ")}"`,
+        ], {
+          env: buildChildEnv(config.env),
+          stdio: ["pipe", "pipe", "inherit"],
+          windowsHide: true,
+          windowsVerbatimArguments: true,
+        })
+      : spawn(config.command, config.args, {
+          env: buildChildEnv(config.env),
+          stdio: ["pipe", "pipe", "inherit"],
+          windowsHide: true,
+        });
     const owned = child;
     const failed = error => { if (child === owned) fail(error); };
     child.on("error", failed);
