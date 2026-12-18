@@ -317,6 +317,43 @@ for (const [name, orgs, error, expected] of [
   });
 }
 
+test("windows setup accepts text/plain with charset and rejects application/json", async () => {
+  const { env, calls } = setup([{ organizationId: "team" }]);
+  env.BUILDS.get = async key => {
+    calls.push("r2");
+    assert.equal(key, "windows/" + winRelease.setupSha256 + "-setup.exe");
+    return { body: "SETUP", size: winRelease.setupBytes };
+  };
+  const bad = await serve(
+    new Request(winUrl, {
+      method: "POST",
+      headers: { "content-length": String(code.length), "content-type": "application/json" },
+      body: code
+    }),
+    env,
+    installer,
+    envelope,
+    {},
+    windows
+  );
+  assert.equal(bad.status, 400);
+  assert.deepEqual(calls, []);
+  const ok = await serve(
+    new Request(winUrl, {
+      method: "POST",
+      headers: { "content-length": String(code.length), "content-type": "text/plain; charset=utf-8" },
+      body: code
+    }),
+    env,
+    installer,
+    envelope,
+    {},
+    windows
+  );
+  assert.equal(ok.status, 200);
+  assert.deepEqual(calls, ["/auth/exchange", "/auth/orgs", "r2"]);
+});
+
 test("a missing or truncated update or Windows setup never streams to the client", async () => {
   const { env } = setup([{ organizationId: "team" }]);
   for (const build of [null, { body: "partial", size: release.bytes - 1 }]) {

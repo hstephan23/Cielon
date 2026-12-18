@@ -106,13 +106,15 @@ try {
                         $s = $sock.GetStream()
                         $s.ReadTimeout = 5000
                         $buf = New-Object byte[] 4096
-                        $null = $s.Read($buf, 0, $buf.Length)
+                        $read = $s.Read($buf, 0, $buf.Length)
+                        $reqText = [Text.Encoding]::UTF8.GetString($buf, 0, $read)
                         $bodyBytes = [Text.Encoding]::UTF8.GetBytes($Body)
                         $hdr = "HTTP/1.1 $Status`r`nContent-Type: application/octet-stream`r`nConnection: close`r`nContent-Length: $($bodyBytes.Length)`r`n`r`n"
                         $hdrBytes = [Text.Encoding]::ASCII.GetBytes($hdr)
                         $s.Write($hdrBytes, 0, $hdrBytes.Length)
                         $s.Write($bodyBytes, 0, $bodyBytes.Length)
                         $s.Flush()
+                        return $reqText
                     } finally {
                         $sock.Close()
                     }
@@ -128,11 +130,13 @@ try {
                         Assert-True ($got -ceq 'setup-bytes') "expected setup-bytes, got '$got'"
                     }
                 } finally {
-                    $null = $ps.EndInvoke($handle)
+                    $reqCaptured = ($ps.EndInvoke($handle) | Out-String)
                     $ps.Dispose()
                     $rs.Close()
                     $rs.Dispose()
                 }
+                Assert-True ($reqCaptured -match '(?im)^content-type:\s*text/plain') "expected text/plain Content-Type, got: $reqCaptured"
+                Assert-True ($reqCaptured.Contains('test-code')) "expected request body 'test-code', got: $reqCaptured"
             } finally {
                 $listener.Stop()
             }
@@ -162,6 +166,11 @@ try {
                 if ($proc.ExitCode -ne 0) {
                     throw "Silent uninstall failed with exit code $($proc.ExitCode)"
                 }
+                $deadline = [DateTime]::UtcNow.AddSeconds(30)
+                while ((Test-Path -LiteralPath $exe) -and [DateTime]::UtcNow -lt $deadline) {
+                    Start-Sleep -Milliseconds 250
+                }
+                Assert-True (-not (Test-Path -LiteralPath $exe)) "expected $exe to be removed by uninstaller"
             }
         }
     } else {

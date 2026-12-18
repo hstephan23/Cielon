@@ -582,6 +582,10 @@ try {
     const mac = signMacArtifacts(version, work);
 
     if (mode !== "sign-macos") {
+      assert(
+        existsSync(winInstallerPath) && existsSync(winReleaseJsonPath),
+        "index.mjs statically imports install.ps1 and release-windows-x86_64.json; run `release.mjs sign-windows` first or use the multi-platform Team Release workflow (`publish-bundle`)."
+      );
       run(process.execPath, ["--test", "download.test.mjs"], { env: buildEnv });
     }
     run("/usr/bin/ruby", ["install_test.rb"], { env: { ...buildEnv, CIELON_DMG: mac.dmg } });

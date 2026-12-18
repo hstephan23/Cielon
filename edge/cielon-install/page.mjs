@@ -26,14 +26,17 @@ export async function page(installer, installOrigin, windows = null) {
   const winRelease = hasWindows ? JSON.parse(windows.envelope.payload) : null;
   const winVersion = winRelease?.version || version;
   const winSigned = Boolean(winRelease?.signed);
-  const winCommand = hasWindows ? `$f = Join-Path $env:TEMP "cielon-install-$([guid]::NewGuid().ToString('N')).ps1"
-try {
-  [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-  Invoke-WebRequest -UseBasicParsing -Uri "${origin}/install.ps1" -OutFile $f
-  if ((Get-FileHash -LiteralPath $f -Algorithm SHA256).Hash.ToLowerInvariant() -ne "${winSha}") { throw "Installer checksum mismatch" }
-  powershell.exe -NoProfile -ExecutionPolicy Bypass -File $f
-} finally {
-  Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue
+  const winCommand = hasWindows ? `& {
+  $ErrorActionPreference = 'Stop'
+  $f = Join-Path $env:TEMP "cielon-install-$([guid]::NewGuid().ToString('N')).ps1"
+  try {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    Invoke-WebRequest -UseBasicParsing -Uri "${origin}/install.ps1" -OutFile $f
+    if ((Get-FileHash -LiteralPath $f -Algorithm SHA256).Hash.ToLowerInvariant() -ne "${winSha}") { throw "Installer checksum mismatch" }
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -File $f
+  } finally {
+    Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue
+  }
 }` : "";
   const html = `<!doctype html>
 <html lang="en">

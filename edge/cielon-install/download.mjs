@@ -48,7 +48,8 @@ async function handleInstallerDownload(request, env, edge, key, expectedSize, co
   if (request.method !== "POST") return respond("Sign in required", 401);
   if (!edge) return respond("Download unavailable", 503);
   const length = Number(request.headers.get("content-length"));
-  if (!Number.isInteger(length) || length < 1 || length > 4096 || request.headers.get("content-type") !== "text/plain") {
+  const mediaType = (request.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
+  if (!Number.isInteger(length) || length < 1 || length > 4096 || mediaType !== "text/plain") {
     return respond("Invalid request", 400);
   }
   try {

@@ -994,6 +994,13 @@ mod tests {
             windows::installed_version(&install_dir).as_deref(),
             Some(release.manifest.version.as_str())
         );
+        assert!(
+            windows_version_files_complete(
+                &install_dir.join("beta").join(&release.manifest.version)
+            ),
+            "expected upgraded beta\\{} folder to be complete",
+            release.manifest.version
+        );
         Ok(())
     }
 }

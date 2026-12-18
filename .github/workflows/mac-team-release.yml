@@ -295,6 +295,10 @@ jobs:
             Write-Host 'Bootstrapping first Windows release: synthesizing older 0.0.1 install dir for upgrade test.'
             $newZip = "target/package-zgx-selfhost/cielon-$($env:TARGET_VERSION)-windows-x86_64.zip"
             [IO.Compression.ZipFile]::ExtractToDirectory((Resolve-Path -LiteralPath $newZip).Path, $oldDir)
+            $oldBetaTarget = Join-Path $oldDir "beta\$($env:TARGET_VERSION)"
+            if (Test-Path -LiteralPath $oldBetaTarget) {
+              Rename-Item -LiteralPath $oldBetaTarget -NewName '0.0.1'
+            }
             [IO.File]::WriteAllText((Join-Path $oldDir 'cielon-version'), '0.0.1', [Text.UTF8Encoding]::new($false))
           }
           $env:CIELON_OLD_WINDOWS_DIR = $oldDir
