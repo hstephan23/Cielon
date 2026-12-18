@@ -106,6 +106,19 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
         } }
     });
     let ep = epoch.clone();
+    host.async_action("cloud.speculative_wake", move |args| {
+        let ep = ep.clone();
+        let chat = args.field("chat").map(text).filter(|c| !c.is_empty());
+        let scope = scope_arg(&args);
+        { let allowed = crate::plugins::preview::refuse("cloud.wake"); async move {
+            if !speculative_wake_enabled() {
+                return Ok(Value::Nil);
+            }
+            allowed?;
+            run_in_scope(ep, scope == Some("org"), || on_machine("CloudSessionWake", chat, None, scope)).await
+        } }
+    });
+    let ep = epoch.clone();
     host.async_action("cloud.sleep", move |args| {
         let ep = ep.clone();
         let chat = args.field("chat").map(text).filter(|c| !c.is_empty());
@@ -1033,6 +1046,14 @@ fn github_poll_value(p: &Json) -> Value {
     ])
 }
 
+fn speculative_wake_enabled_from(value: Option<&str>) -> bool {
+    !value.is_some_and(|raw| matches!(raw.trim().to_ascii_lowercase().as_str(), "0" | "false" | "off"))
+}
+
+fn speculative_wake_enabled() -> bool {
+    speculative_wake_enabled_from(std::env::var("ZERON_SPECULATIVE_WAKE").ok().as_deref())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1230,5 +1251,15 @@ mod tests {
         assert_eq!(map_cloud_error("local_vault_leases_disabled"), "local_vault_leases_disabled");
         assert_eq!(map_cloud_error("membership_revoked"), "membership_revoked");
         assert_eq!(map_cloud_error("unknown method OrgCloudMemberUsage"), "outdated");
+    }
+
+    #[test]
+    fn speculative_wake_env_respects_kill_switch() {
+        assert!(speculative_wake_enabled_from(None));
+        assert!(speculative_wake_enabled_from(Some("1")));
+        assert!(speculative_wake_enabled_from(Some("true")));
+        assert!(!speculative_wake_enabled_from(Some("0")));
+        assert!(!speculative_wake_enabled_from(Some(" false ")));
+        assert!(!speculative_wake_enabled_from(Some("OFF")));
     }
 }

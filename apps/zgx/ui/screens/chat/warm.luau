@@ -1,10 +1,12 @@
 -- A new chat's agent started while its first message is still being written (the engine's warm start, src/chat.rs `warm`), so Enter has it answering at once inste
 
+local cloud = require("@account/cloud")
 local store = require("@app/screens/chat/store")
 
 local M = {}
 
 local RENEW_MS = 10000
+local SPECULATIVE_WAKE_MIN_CHARS = 4
 
 export type Bind = {
 	session: () -> string?,
@@ -80,6 +82,9 @@ function M.bind(b: Bind): Warm
 		if on ~= "" then
 			if id ~= nil then
 				stop()
+			end
+			if n >= SPECULATIVE_WAKE_MIN_CHARS then
+				cloud.speculative_wake(b.session())
 			end
 			return
 		end

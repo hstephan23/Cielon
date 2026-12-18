@@ -6,6 +6,8 @@ use tokio::sync::{broadcast, watch};
 
 const TICK: Duration = Duration::from_secs(1);
 const JUMP_THRESHOLD: Duration = Duration::from_secs(5);
+#[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
+const LINUX_SUSPEND_THRESHOLD: Duration = Duration::from_secs(2);
 
 static CHANNEL: OnceLock<broadcast::Sender<()>> = OnceLock::new();
 static ONLINE: OnceLock<broadcast::Sender<()>> = OnceLock::new();
@@ -56,11 +58,36 @@ pub fn notify_wake() {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn clock_duration(clock_id: libc::clockid_t) -> Option<Duration> {
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    let rc = unsafe { libc::clock_gettime(clock_id, &mut ts) };
+    if rc != 0 || ts.tv_sec < 0 || ts.tv_nsec < 0 {
+        return None;
+    }
+    Some(Duration::new(ts.tv_sec as u64, ts.tv_nsec as u32))
+}
+
+fn suspend_jump(
+    boot_elapsed: Duration,
+    mono_elapsed: Duration,
+    threshold: Duration,
+) -> Option<Duration> {
+    let slept = boot_elapsed.saturating_sub(mono_elapsed);
+    (slept > threshold).then_some(slept)
+}
+
 fn spawn_detector(detector: broadcast::Sender<()>) {
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(TICK);
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         interval.tick().await;
+        #[cfg(target_os = "linux")]
+        let mut prev_clocks = clock_duration(libc::CLOCK_BOOTTIME)
+            .zip(clock_duration(libc::CLOCK_MONOTONIC));
         let mut wall = SystemTime::now();
         let mut mono = Instant::now();
         loop {
@@ -68,13 +95,35 @@ fn spawn_detector(detector: broadcast::Sender<()>) {
             if OS_EVENTS.load(Ordering::Acquire) {
                 return;
             }
+            #[cfg(target_os = "linux")]
+            if let (Some((prev_boot, prev_mono)), Some(boot_now), Some(mono_now)) = (
+                prev_clocks,
+                clock_duration(libc::CLOCK_BOOTTIME),
+                clock_duration(libc::CLOCK_MONOTONIC),
+            ) {
+                let boot_elapsed = boot_now.saturating_sub(prev_boot);
+                let mono_elapsed = mono_now.saturating_sub(prev_mono);
+                if let Some(slept) =
+                    suspend_jump(boot_elapsed, mono_elapsed, LINUX_SUSPEND_THRESHOLD)
+                {
+                    tracing::info!(
+                        slept_s = slept.as_secs(),
+                        "wake: system resumed from suspend (CLOCK_BOOTTIME)"
+                    );
+                    let _ = detector.send(());
+                }
+                prev_clocks = Some((boot_now, mono_now));
+                wall = SystemTime::now();
+                mono = Instant::now();
+                continue;
+            }
             let wall_elapsed = SystemTime::now()
                 .duration_since(wall)
                 .unwrap_or(Duration::ZERO);
             let mono_elapsed = mono.elapsed();
-            if wall_elapsed > mono_elapsed + JUMP_THRESHOLD {
+            if let Some(slept) = suspend_jump(wall_elapsed, mono_elapsed, JUMP_THRESHOLD) {
                 tracing::info!(
-                    slept_s = wall_elapsed.as_secs(),
+                    slept_s = slept.as_secs(),
                     "wake: system resumed from suspend"
                 );
                 let _ = detector.send(());
@@ -174,5 +223,36 @@ mod tests {
             let off = off.min(period.as_millis() as i64 - off);
             assert!(off < 20, "{period:?} beat {off} ms off the grid");
         }
+    }
+
+    #[test]
+    fn suspend_jump_detects_suspend_and_ignores_normal_ticks() {
+        // Normal 1s tick with slight scheduler jitter does not fire.
+        assert_eq!(
+            suspend_jump(
+                Duration::from_millis(1050),
+                Duration::from_millis(1000),
+                LINUX_SUSPEND_THRESHOLD
+            ),
+            None
+        );
+        // Short 3s VM suspend fires immediately under the 2s Linux threshold.
+        assert_eq!(
+            suspend_jump(
+                Duration::from_secs(4),
+                Duration::from_secs(1),
+                LINUX_SUSPEND_THRESHOLD
+            ),
+            Some(Duration::from_secs(3))
+        );
+        // Backwards/equal clocks never panic or false-trigger.
+        assert_eq!(
+            suspend_jump(
+                Duration::from_secs(1),
+                Duration::from_secs(2),
+                LINUX_SUSPEND_THRESHOLD
+            ),
+            None
+        );
     }
 }

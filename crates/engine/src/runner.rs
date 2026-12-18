@@ -13,6 +13,9 @@ use crate::http_error::describe_http_error;
 
 pub const SESSION_FILE: &str = "cloud-session.json";
 
+const CLOUD_CLONE_DEPTH: &str = "50";
+const REPO_MIRROR_ENV: &str = "ZERON_CLOUD_REPO_MIRROR_URL";
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CloudSession {
@@ -152,7 +155,7 @@ async fn prepare_checkout_with(
     record_setup("start", "Started a machine".into());
     let full_name = github_full_name(repo).unwrap_or_else(|| repo.to_string());
     let clone_command = format!(
-        "git clone --filter=blob:none{} {repo} {}",
+        "git clone --filter=blob:none --single-branch --depth {CLOUD_CLONE_DEPTH} --no-tags{} {repo} {}",
         session
             .branch
             .as_deref()
@@ -177,28 +180,43 @@ async fn prepare_checkout_with(
             return Err(err.into());
         }
     }
+
+    // Optional regional git bundle mirror fast path: seeds the checkout from a
+    // regional GCS/R2 bundle at internal bandwidth and fetches only the delta.
+    let seeded_from_mirror = try_clone_from_mirror(session, repo, path, &full_name, clone_step).await;
+
     let mut delay = retry_base;
     let mut last = String::new();
-    for attempt in 1..=4 {
-        let mut clone = tokio::process::Command::new("git");
-        clone.args(["clone", "--filter=blob:none", "--progress"]);
-        if let Some(branch) = session.branch.as_deref() {
-            clone.args(["--branch", branch]);
-        }
-        clone.arg("--").arg(repo).arg(path);
-        clone.env("GIT_TERMINAL_PROMPT", "0").kill_on_drop(true);
-        match run_clone(clone, clone_step, &full_name).await {
-            Ok(()) => {
-                last.clear();
-                break;
+    if !seeded_from_mirror {
+        for attempt in 1..=4 {
+            let mut clone = tokio::process::Command::new("git");
+            clone.args([
+                "clone",
+                "--filter=blob:none",
+                "--single-branch",
+                "--depth",
+                CLOUD_CLONE_DEPTH,
+                "--no-tags",
+                "--progress",
+            ]);
+            if let Some(branch) = session.branch.as_deref() {
+                clone.args(["--branch", branch]);
             }
-            Err(error) => last = error,
-        }
-        let _ = std::fs::remove_dir_all(path);
-        tracing::warn!(attempt, error = %last, "runner: cloning the session's repository failed");
-        if attempt < 4 {
-            tokio::time::sleep(delay).await;
-            delay *= 2;
+            clone.arg("--").arg(repo).arg(path);
+            clone.env("GIT_TERMINAL_PROMPT", "0").kill_on_drop(true);
+            match run_clone(clone, clone_step, &full_name).await {
+                Ok(()) => {
+                    last.clear();
+                    break;
+                }
+                Err(error) => last = error,
+            }
+            let _ = std::fs::remove_dir_all(path);
+            tracing::warn!(attempt, error = %last, "runner: cloning the session's repository failed");
+            if attempt < 4 {
+                tokio::time::sleep(delay).await;
+                delay *= 2;
+            }
         }
     }
     if !last.is_empty() {
@@ -214,25 +232,37 @@ async fn prepare_checkout_with(
         );
         return Err(EngineError::Other(message));
     }
+    // Restore the standard multi-branch fetch refspec so later `git fetch`
+    // commands by the agent see all remote branches normally.
+    let _ = tokio::process::Command::new("git")
+        .arg("-C")
+        .arg(path)
+        .args([
+            "config",
+            "remote.origin.fetch",
+            "+refs/heads/*:refs/remotes/origin/*",
+        ])
+        .kill_on_drop(true)
+        .output()
+        .await;
     finish_step(
         clone_step,
         format!("Cloned {full_name}"),
-        Some(format!("in {}", format_wait(clone_started.elapsed()))),
+        Some(format!(
+            "in {}{}",
+            format_wait(clone_started.elapsed()),
+            if seeded_from_mirror { " (mirror)" } else { "" }
+        )),
         true,
     );
     let mut branch = session.session_branch();
-    let pushed = match pushed_session_branch(path, &branch).await {
-        Some(pushed) => Some(pushed),
-        None => {
-            let legacy = session.legacy_session_branch();
-            match pushed_session_branch(path, &legacy).await {
-                Some(pushed) => {
-                    branch = legacy;
-                    Some(pushed)
-                }
-                None => None,
-            }
+    let legacy = session.legacy_session_branch();
+    let pushed = match find_pushed_session_branch(path, &branch, &legacy).await {
+        Some((found_branch, remote_ref)) => {
+            branch = found_branch;
+            Some(remote_ref)
         }
+        None => None,
     };
     let branch_step = begin_step(
         "branch",
@@ -271,6 +301,223 @@ async fn prepare_checkout_with(
     }
     tracing::info!(repo, path = %path.display(), branch, "runner: session checkout ready");
     Ok(())
+}
+
+async fn find_pushed_session_branch(
+    path: &Path,
+    branch: &str,
+    legacy: &str,
+) -> Option<(String, String)> {
+    if let Some(remote) = pushed_session_branch(path, branch).await {
+        return Some((branch.to_owned(), remote));
+    }
+    if let Some(remote) = pushed_session_branch(path, legacy).await {
+        return Some((legacy.to_owned(), remote));
+    }
+    // Single-branch shallow clone skips other remote branches; check in one
+    // lightweight `ls-remote` whether either pushed session branch exists on
+    // origin (recovering unmerged work after `data_expired` replacement).
+    let ls = tokio::process::Command::new("git")
+        .arg("-C")
+        .arg(path)
+        .args([
+            "ls-remote",
+            "--heads",
+            "origin",
+            &format!("refs/heads/{branch}"),
+            &format!("refs/heads/{legacy}"),
+        ])
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .kill_on_drop(true)
+        .output()
+        .await
+        .ok()?;
+    if !ls.status.success() || ls.stdout.is_empty() {
+        return None;
+    }
+    let out = String::from_utf8_lossy(&ls.stdout);
+    let picked = if out.lines().any(|line| line.ends_with(&format!("\trefs/heads/{branch}"))) {
+        branch
+    } else if out.lines().any(|line| line.ends_with(&format!("\trefs/heads/{legacy}"))) {
+        legacy
+    } else {
+        return None;
+    };
+    let remote_ref = format!("origin/{picked}");
+    let fetched = tokio::process::Command::new("git")
+        .arg("-C")
+        .arg(path)
+        .args([
+            "fetch",
+            "--filter=blob:none",
+            "--depth",
+            CLOUD_CLONE_DEPTH,
+            "--no-tags",
+            "origin",
+            &format!("refs/heads/{picked}:refs/remotes/{remote_ref}"),
+        ])
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .kill_on_drop(true)
+        .output()
+        .await
+        .ok()?;
+    fetched
+        .status
+        .success()
+        .then(|| (picked.to_owned(), remote_ref))
+}
+
+fn resolve_mirror_url(raw: &str, full_name: &str) -> Option<String> {
+    let template = raw.trim();
+    if template.is_empty() {
+        return None;
+    }
+    if template.contains("{repo}") || template.contains("{owner}") || template.contains("{name}") {
+        let (owner, name) = full_name.split_once('/')?;
+        return Some(
+            template
+                .replace("{repo}", full_name)
+                .replace("{owner}", owner)
+                .replace("{name}", name),
+        );
+    }
+    Some(template.to_owned())
+}
+
+async fn try_clone_from_mirror(
+    session: &CloudSession,
+    repo: &str,
+    path: &Path,
+    full_name: &str,
+    clone_step: usize,
+) -> bool {
+    let Ok(raw_mirror) = std::env::var(REPO_MIRROR_ENV) else {
+        return false;
+    };
+    let Some(mirror) = resolve_mirror_url(&raw_mirror, full_name) else {
+        return false;
+    };
+    try_clone_from_mirror_source(&mirror, session, repo, path, full_name, Some(clone_step)).await
+}
+
+async fn try_clone_from_mirror_source(
+    mirror: &str,
+    session: &CloudSession,
+    repo: &str,
+    path: &Path,
+    full_name: &str,
+    clone_step: Option<usize>,
+) -> bool {
+    if let Some(step) = clone_step {
+        progress_step(step, format!("Cloning {full_name} — regional mirror"));
+    }
+    let mut temp_bundle: Option<PathBuf> = None;
+    let bundle_path = if mirror.starts_with("https://") || mirror.starts_with("http://") {
+        let tmp = path
+            .parent()
+            .unwrap_or_else(|| Path::new("/tmp"))
+            .join(format!(".cielon-mirror-{}.bundle", crate::new_id()));
+        let downloaded = async {
+            let client = reqwest::Client::builder()
+                .connect_timeout(Duration::from_secs(5))
+                .timeout(Duration::from_secs(60))
+                .build()
+                .ok()?;
+            let res = client.get(mirror).send().await.ok()?;
+            if !res.status().is_success() {
+                return None;
+            }
+            let bytes = res.bytes().await.ok()?;
+            tokio::fs::write(&tmp, &bytes).await.ok()?;
+            Some(())
+        }
+        .await;
+        if downloaded.is_none() {
+            let _ = std::fs::remove_file(&tmp);
+            tracing::debug!(%mirror, "runner: regional repo mirror unavailable; falling back to origin");
+            return false;
+        }
+        temp_bundle = Some(tmp.clone());
+        tmp
+    } else {
+        let local = PathBuf::from(mirror);
+        if !local.is_file() {
+            return false;
+        }
+        local
+    };
+
+    let ok = async {
+        let mut clone = tokio::process::Command::new("git");
+        clone.args(["clone", "--no-tags", "-q"]);
+        if let Some(branch) = session.branch.as_deref() {
+            clone.args(["--branch", branch]);
+        }
+        clone.arg(&bundle_path).arg(path);
+        let status = clone
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .kill_on_drop(true)
+            .output()
+            .await
+            .ok()?;
+        if !status.status.success() {
+            return None;
+        }
+        let set_url = tokio::process::Command::new("git")
+            .arg("-C")
+            .arg(path)
+            .args(["remote", "set-url", "origin", repo])
+            .kill_on_drop(true)
+            .output()
+            .await
+            .ok()?;
+        if !set_url.status.success() {
+            return None;
+        }
+        // Fetch only the incremental delta since the regional bundle was built.
+        let mut fetch = tokio::process::Command::new("git");
+        fetch
+            .arg("-C")
+            .arg(path)
+            .args(["fetch", "--filter=blob:none", "--no-tags", "origin"]);
+        if let Some(branch) = session.branch.as_deref() {
+            fetch.arg(format!("refs/heads/{branch}:refs/remotes/origin/{branch}"));
+        }
+        let fetched = fetch
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .kill_on_drop(true)
+            .output()
+            .await
+            .ok()?;
+        if !fetched.status.success() {
+            return None;
+        }
+        if let Some(branch) = session.branch.as_deref() {
+            let ff = tokio::process::Command::new("git")
+                .arg("-C")
+                .arg(path)
+                .args(["checkout", "-B", branch, &format!("origin/{branch}")])
+                .kill_on_drop(true)
+                .output()
+                .await
+                .ok()?;
+            if !ff.status.success() {
+                return None;
+            }
+        }
+        Some(())
+    }
+    .await
+    .is_some();
+
+    if let Some(tmp) = temp_bundle {
+        let _ = std::fs::remove_file(tmp);
+    }
+    if !ok {
+        let _ = std::fs::remove_dir_all(path);
+        tracing::warn!(%mirror, "runner: regional repo mirror failed; falling back to direct clone");
+    }
+    ok
 }
 
 async fn pushed_session_branch(path: &Path, branch: &str) -> Option<String> {
@@ -830,6 +1077,10 @@ impl RunnerIdentity {
     }
 
     pub fn grants_request(&self, providers: &[&str]) -> GrantsRequest {
+        self.grants_request_with_repo(providers, None)
+    }
+
+    pub fn grants_request_with_repo(&self, providers: &[&str], repo: Option<&str>) -> GrantsRequest {
         let mut providers: Vec<String> = providers.iter().map(|p| (*p).to_owned()).collect();
         providers.sort();
         providers.dedup();
@@ -846,6 +1097,7 @@ impl RunnerIdentity {
             device_id: self.device_id().into(),
             ts,
             sig: self.sign(&message),
+            repo: repo.map(str::to_owned),
         }
     }
 }
@@ -858,6 +1110,35 @@ pub struct GrantsRequest {
     pub device_id: String,
     pub ts: i64,
     pub sig: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InitialRunnerToken {
+    pub access_token: String,
+    #[serde(default)]
+    pub expires_at: Option<i64>,
+}
+
+static INITIAL_TOKEN: Mutex<Option<(String, InitialRunnerToken)>> = Mutex::new(None);
+
+fn store_initial_token(device_id: &str, token: InitialRunnerToken) {
+    if token.access_token.is_empty() {
+        return;
+    }
+    *INITIAL_TOKEN.lock().unwrap_or_else(PoisonError::into_inner) =
+        Some((device_id.to_owned(), token));
+}
+
+pub fn take_initial_token(device_id: &str) -> Option<InitialRunnerToken> {
+    let mut slot = INITIAL_TOKEN.lock().unwrap_or_else(PoisonError::into_inner);
+    if slot.as_ref().is_some_and(|(id, _)| id == device_id) {
+        slot.take().map(|(_, token)| token)
+    } else {
+        None
+    }
 }
 
 pub(crate) fn http_client() -> reqwest::Client {
@@ -985,10 +1266,21 @@ async fn enroll_with_retry(
     tracing::info!(device = %code.device_id, org = %code.org_id, %edge, "runner: enrolling this Cloud device");
     let mut delay = ENROLL_RETRY_BASE;
     let mut attempt = 0u32;
-    loop {
+    let enrolled_token = loop {
         attempt += 1;
         match http.post(&url).json(&body).send().await {
-            Ok(res) if res.status().is_success() => break,
+            Ok(res) if res.status().is_success() => {
+                #[derive(Deserialize)]
+                struct EnrollReply {
+                    #[serde(default)]
+                    token: Option<InitialRunnerToken>,
+                }
+                break res
+                    .json::<EnrollReply>()
+                    .await
+                    .ok()
+                    .and_then(|reply| reply.token);
+            }
             Ok(res) => {
                 let status = res.status().as_u16();
                 let detail = EdgeErrorBody::read(res).await.describe();
@@ -1014,6 +1306,9 @@ async fn enroll_with_retry(
         }
         tokio::time::sleep(delay).await;
         delay = (delay * 2).min(ENROLL_RETRY_CAP);
+    };
+    if let Some(token) = enrolled_token {
+        store_initial_token(&code.device_id, token);
     }
     let config = RunnerConfig {
         org_id: code.org_id.clone(),
@@ -1231,20 +1526,45 @@ pub fn spawn_heartbeat(
     let look = HEARTBEAT_LOOK.min(busy_every).min(every);
     tokio::spawn(async move {
         let http = http_client();
+        let mut wake_rx = zeron_sync::wake::subscribe();
         let mut last: Option<(tokio::time::Instant, bool)> = None;
+        let mut post_wake_retry = false;
         loop {
             let runs = active_runs();
             let working = runs.working();
             let since = last.map(|(at, was)| (at.elapsed(), was));
             if !beat_due(since, working, every, busy_every) {
-                tokio::time::sleep(look).await;
+                tokio::select! {
+                    _ = tokio::time::sleep(look) => {}
+                    res = wake_rx.recv() => {
+                        match res {
+                            Ok(()) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                                tracing::info!("runner: system resumed from suspend; sending immediate heartbeat");
+                                last = None;
+                                post_wake_retry = true;
+                            }
+                            Err(tokio::sync::broadcast::error::RecvError::Closed) => {}
+                        }
+                    }
+                }
                 continue;
+            }
+            // Drain any resume event that arrived while the previous beat ran.
+            while let Ok(()) | Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) =
+                wake_rx.try_recv()
+            {
+                post_wake_retry = true;
             }
             last = Some((tokio::time::Instant::now(), working));
             let token = match tokens.token().await {
                 Ok(token) => token,
                 Err(err) => {
                     tracing::debug!(error = %err, "runner: heartbeat skipped (no token)");
+                    if post_wake_retry {
+                        post_wake_retry = false;
+                        last = None;
+                        tokio::time::sleep(Duration::from_millis(500)).await;
+                    }
                     continue;
                 }
             };
@@ -1262,6 +1582,7 @@ pub fn spawn_heartbeat(
             };
             match http.post(&url).bearer_auth(token).json(&body).send().await {
                 Ok(res) if res.status().is_success() => {
+                    post_wake_retry = false;
                     if let Ok(reply) = res.json::<HeartbeatReply>().await
                         && let Some(capacity) = reply.disk_capacity_gib
                     {
@@ -1284,6 +1605,13 @@ pub fn spawn_heartbeat(
                 Err(err) => {
                     activity.restore(body.clients);
                     tracing::debug!(error = %describe_http_error(err), "runner: heartbeat failed");
+                    // Right after VM suspend/resume the first pooled keep-alive socket
+                    // may reset; retry once promptly instead of waiting HEARTBEAT_INTERVAL.
+                    if post_wake_retry {
+                        post_wake_retry = false;
+                        last = None;
+                        tokio::time::sleep(Duration::from_millis(500)).await;
+                    }
                 }
             }
         }
@@ -1892,5 +2220,103 @@ mod tests {
         assert!(RunnerIdentity::load(dir.path()).is_err());
         let empty = tempfile::tempdir().unwrap();
         assert!(RunnerIdentity::load(empty.path()).unwrap().is_none());
+    }
+
+    #[test]
+    fn resolve_mirror_url_substitutes_repo_placeholders() {
+        assert_eq!(resolve_mirror_url("   ", "acme/demo"), None);
+        assert_eq!(
+            resolve_mirror_url(
+                "https://storage.googleapis.com/bucket/{owner}/{name}.bundle",
+                "acme/demo"
+            )
+            .as_deref(),
+            Some("https://storage.googleapis.com/bucket/acme/demo.bundle")
+        );
+        assert_eq!(
+            resolve_mirror_url("https://mirror.local/{repo}.bundle", "acme/demo").as_deref(),
+            Some("https://mirror.local/acme/demo.bundle")
+        );
+        assert_eq!(
+            resolve_mirror_url("/var/cache/demo.bundle", "acme/demo").as_deref(),
+            Some("/var/cache/demo.bundle")
+        );
+        assert_eq!(
+            resolve_mirror_url("https://mirror.local/{owner}/{name}.bundle", "not-a-slug"),
+            None
+        );
+    }
+
+    #[test]
+    fn initial_token_from_enroll_is_consumed_once() {
+        let token = InitialRunnerToken {
+            access_token: "jwt-initial".into(),
+            expires_at: Some(crate::now_ms() + 600_000),
+        };
+        store_initial_token("cloud-test-dev-1", token.clone());
+        assert_eq!(take_initial_token("cloud-other"), None);
+        assert_eq!(take_initial_token("cloud-test-dev-1"), Some(token));
+        assert_eq!(take_initial_token("cloud-test-dev-1"), None);
+    }
+
+    #[tokio::test]
+    async fn mirror_bundle_seeds_checkout_and_fetches_incremental_delta() {
+        let root = tempfile::tempdir().unwrap();
+        let origin_bare = root.path().join("origin.git");
+        let work = root.path().join("work");
+        let bundle = root.path().join("mirror.bundle");
+        let dest = root.path().join("checkout");
+
+        let run_git = |cwd: &Path, args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .current_dir(cwd)
+                .args(args)
+                .env("GIT_AUTHOR_NAME", "Test")
+                .env("GIT_AUTHOR_EMAIL", "test@example.com")
+                .env("GIT_COMMITTER_NAME", "Test")
+                .env("GIT_COMMITTER_EMAIL", "test@example.com")
+                .output()
+                .expect("git runs");
+            assert!(
+                out.status.success(),
+                "git {:?} failed: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+
+        run_git(root.path(), &["init", "--bare", origin_bare.to_str().unwrap()]);
+        run_git(root.path(), &["init", "-b", "main", work.to_str().unwrap()]);
+        std::fs::write(work.join("README.md"), "v1\n").unwrap();
+        run_git(&work, &["add", "README.md"]);
+        run_git(&work, &["commit", "-m", "v1"]);
+        run_git(&work, &["remote", "add", "origin", origin_bare.to_str().unwrap()]);
+        run_git(&work, &["push", "-u", "origin", "main"]);
+        // Create regional bundle at v1.
+        run_git(&work, &["bundle", "create", bundle.to_str().unwrap(), "refs/heads/main"]);
+        // Advance origin to v2 after the bundle was built.
+        std::fs::write(work.join("README.md"), "v2\n").unwrap();
+        run_git(&work, &["add", "README.md"]);
+        run_git(&work, &["commit", "-m", "v2"]);
+        run_git(&work, &["push", "origin", "main"]);
+
+        let session = CloudSession {
+            account: "cloud-acct-1".into(),
+            chat_id: "chat-1".into(),
+            repo: Some(origin_bare.to_string_lossy().into_owned()),
+            path: Some(dest.to_string_lossy().into_owned()),
+            branch: Some("main".into()),
+        };
+        let ok = try_clone_from_mirror_source(
+            bundle.to_str().unwrap(),
+            &session,
+            origin_bare.to_str().unwrap(),
+            &dest,
+            "acme/demo",
+            None,
+        )
+        .await;
+        assert!(ok, "mirror bundle + delta fetch should succeed");
+        assert_eq!(std::fs::read_to_string(dest.join("README.md")).unwrap(), "v2\n");
     }
 }

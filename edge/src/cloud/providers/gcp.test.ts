@@ -4,15 +4,23 @@ import { SandboxError } from "../sandbox-provider";
 import { GcpTokenProvider, parseGcpServiceAccountKey } from "./gcp-auth";
 import {
   DEFAULT_GCP_IMAGE,
+  GCP_CLAIM_META_KEY,
   GCP_MACHINE_LABEL_KEY,
   GCP_MANAGED_LABEL_KEY,
   GCP_MANAGED_LABEL_VALUE,
+  GCP_POOL_LABEL_VALUE,
+  GCP_POOL_STATE_LABEL_KEY,
+  GCP_POOL_WAIT_META_KEY,
   GCP_SANDBOX_TAG,
+  GCP_SESSION_ENV_META_KEY,
   GcpProvider,
+  buildGcpSessionEnvMetadata,
   buildGcpStartupScript,
   gcpErrorKind,
   gcpInstanceName,
+  gcpPoolInstanceName,
   gcpState,
+  gcpSupportsSuspend,
   resolveImage,
   resolveSubnetwork
 } from "./gcp";
@@ -240,6 +248,10 @@ describe("GcpProvider lifecycle", () => {
     expect(meta["block-project-ssh-keys"]).toBe("TRUE");
     expect(meta["enable-oslogin"]).toBe("FALSE");
     expect(meta["startup-script"]).toContain("CIELON_CLOUD_HOME=/home/user");
+    expect(meta[GCP_SESSION_ENV_META_KEY]).toBe(buildGcpSessionEnvMetadata(SAMPLE_ENV));
+    const decodedEnv = Buffer.from(meta[GCP_SESSION_ENV_META_KEY]!, "base64").toString("utf8");
+    expect(decodedEnv).toContain("ZERON_RUNNER_ENROLL=org_1.user_1.org-cloud-1.secretcode123");
+    expect(decodedEnv).toContain("ZERON_AUTO_UPDATE=1");
   });
 
   it("handles idempotent create retries when the instance already exists", async () => {
@@ -335,6 +347,127 @@ describe("GcpProvider lifecycle", () => {
     });
   });
 
+  it("strips all early-bootstrap and warm-pool metadata keys in clearBootstrap", async () => {
+    const { gcp, calls } = await fakeGcp((call) => {
+      if (call.init.method === "GET") {
+        return jsonReply(200, {
+          name: "sbx-1",
+          metadata: {
+            fingerprint: "meta-fp-2",
+            items: [
+              { key: "block-project-ssh-keys", value: "TRUE" },
+              { key: "enable-oslogin", value: "FALSE" },
+              { key: "startup-script", value: "secret" },
+              { key: GCP_SESSION_ENV_META_KEY, value: "b64-env" },
+              { key: GCP_CLAIM_META_KEY, value: "b64-claim" },
+              { key: GCP_POOL_WAIT_META_KEY, value: "1" }
+            ]
+          }
+        });
+      }
+      return jsonReply(200, { name: "op-meta", status: "DONE" });
+    });
+
+    await gcp.clearBootstrap("sbx-1");
+    const setMeta = calls.find((c) => c.url.endsWith("/setMetadata"))!;
+    expect(JSON.parse(setMeta.init.body as string)).toEqual({
+      fingerprint: "meta-fp-2",
+      items: [
+        { key: "block-project-ssh-keys", value: "TRUE" },
+        { key: "enable-oslogin", value: "FALSE" }
+      ]
+    });
+  });
+
+  it("auto-enables suspend/resume on N4/C3/N2 and falls back to /start if terminated", async () => {
+    expect(gcpSupportsSuspend("e2-standard-4")).toBe(false);
+    expect(gcpSupportsSuspend("n4-standard-4")).toBe(true);
+    expect(gcpSupportsSuspend("zones/us-west1-b/machineTypes/c3-standard-4")).toBe(true);
+    expect(gcpSupportsSuspend("n2-standard-4")).toBe(true);
+
+    // 1. Default e2-* disables suspend and calls /start on resume.
+    const { gcp: e2Gcp } = await fakeGcp(() => jsonReply(200, { name: "op-1", status: "DONE" }));
+    expect(e2Gcp.capabilities.supportsSuspend).toBe(false);
+
+    // 2. N4 enables suspend/resume automatically and uses /suspend + /resume.
+    const { gcp: n4Gcp, calls: n4Calls } = await fakeGcp(
+      () => jsonReply(200, { name: "op-1", status: "DONE" }),
+      {
+        diskType: "hyperdisk-balanced",
+        machineTypes: { small: "n4-standard-2", default: "n4-standard-4", large: "n4-standard-8", xlarge: "n4-standard-16" }
+      }
+    );
+    expect(n4Gcp.capabilities.supportsSuspend).toBe(true);
+    await n4Gcp.suspend("sbx-n4");
+    await n4Gcp.resume("sbx-n4", { ttlSeconds: null });
+    const n4Paths = n4Calls
+      .filter((c) => c.url.startsWith("https://compute.test"))
+      .map((c) => `${c.init.method} ${c.url.split("/zones/us-west1-b")[1]}`);
+    expect(n4Paths).toEqual(["POST /instances/sbx-n4/suspend", "POST /instances/sbx-n4/resume"]);
+
+    // 3. If a suspended VM auto-terminated after 60 days, resume falls back transparently to /start.
+    const { gcp: fallbackGcp, calls: fallbackCalls } = await fakeGcp(
+      (call) => {
+        if (call.url.endsWith("/resume")) {
+          return jsonReply(400, {
+            error: { code: 400, message: "Instance is not in SUSPENDED state", errors: [{ reason: "invalid" }] }
+          });
+        }
+        if (call.init.method === "GET" && call.url.endsWith("/sbx-term")) {
+          return jsonReply(200, { name: "sbx-term", status: "TERMINATED" });
+        }
+        return jsonReply(200, { name: "op-start", status: "DONE" });
+      },
+      { sleepMode: "suspend" }
+    );
+    await fallbackGcp.resume("sbx-term", { ttlSeconds: null });
+    const fbPaths = fallbackCalls
+      .filter((c) => c.url.startsWith("https://compute.test"))
+      .map((c) => `${c.init.method} ${c.url.split("/zones/us-west1-b")[1]}`);
+    expect(fbPaths).toEqual([
+      "POST /instances/sbx-term/resume",
+      "GET /instances/sbx-term",
+      "POST /instances/sbx-term/start"
+    ]);
+
+    // 4. Resizing a SUSPENDED VM hard-stops it first before calling setMachineType + /start.
+    const { gcp: resizeGcp, calls: resizeCalls } = await fakeGcp(
+      (call) => {
+        if (call.init.method === "GET" && call.url.endsWith("/sbx-susp")) {
+          return jsonReply(200, {
+            name: "sbx-susp",
+            status: "SUSPENDED",
+            labelFingerprint: "fp-s",
+            labels: {}
+          });
+        }
+        if (call.url.endsWith("/stop")) return jsonReply(200, { name: "op-stop", status: "RUNNING" });
+        if (call.url.includes("/operations/op-stop")) return jsonReply(200, { name: "op-stop", status: "DONE" });
+        if (call.url.endsWith("/setMachineType")) return jsonReply(200, { name: "op-resize", status: "RUNNING" });
+        if (call.url.includes("/operations/op-resize")) return jsonReply(200, { name: "op-resize", status: "DONE" });
+        return jsonReply(200, { name: "op-ok", status: "DONE" });
+      },
+      {
+        sleepMode: "suspend",
+        machineTypes: { default: "n4-standard-4", large: "n4-standard-8" }
+      }
+    );
+    await resizeGcp.resume("sbx-susp", { ttlSeconds: null, machine: "large" });
+    const resizePaths = resizeCalls
+      .filter((c) => c.url.startsWith("https://compute.test"))
+      .map((c) => `${c.init.method} ${c.url.split("/zones/us-west1-b")[1]}`);
+    expect(resizePaths).toEqual([
+      "GET /instances/sbx-susp",
+      "POST /instances/sbx-susp/stop",
+      "GET /operations/op-stop",
+      "POST /instances/sbx-susp/setMachineType",
+      "GET /operations/op-resize",
+      "GET /instances/sbx-susp",
+      "POST /instances/sbx-susp/setLabels",
+      "POST /instances/sbx-susp/start"
+    ]);
+  });
+
   it("paginates list() with the cielon-cloud label filter and estimates usage()", async () => {
     const now = Date.parse("2026-12-16T12:30:00Z");
     const { gcp } = await fakeGcp(
@@ -390,6 +523,113 @@ describe("GcpProvider lifecycle", () => {
     await expect(gcp.exec("sbx-1", { command: "id", timeoutSeconds: 10 })).rejects.toMatchObject({
       kind: "config",
       providerCode: "exec_unsupported"
+    });
+  });
+
+  it("creates, lists, and claims warm-standby VMs without secrets or orphan overlap", async () => {
+    const expectedPoolName = await gcpPoolInstanceName("pool-key-1");
+    expect(expectedPoolName).toMatch(/^cielon-pool-[0-9a-f]{20}$/);
+
+    const { gcp, calls } = await fakeGcp((call) => {
+      if (call.init.method === "POST" && call.url.endsWith("/instances")) {
+        return jsonReply(200, { name: "op-create-pool", status: "DONE" });
+      }
+      if (call.init.method === "GET" && call.url.includes("/instances?")) {
+        expect(call.url).toContain(`labels.${GCP_MANAGED_LABEL_KEY}%3D${GCP_POOL_LABEL_VALUE}`);
+        return jsonReply(200, {
+          items: [
+            {
+              name: expectedPoolName,
+              status: "SUSPENDED",
+              creationTimestamp: "2026-12-18T10:00:00Z",
+              labels: {
+                [GCP_MANAGED_LABEL_KEY]: GCP_POOL_LABEL_VALUE,
+                [GCP_MACHINE_LABEL_KEY]: "default",
+                [GCP_POOL_STATE_LABEL_KEY]: "standby"
+              }
+            }
+          ]
+        });
+      }
+      if (call.init.method === "GET" && call.url.endsWith(`/${expectedPoolName}`)) {
+        return jsonReply(200, {
+          name: expectedPoolName,
+          status: "SUSPENDED",
+          labelFingerprint: "lfp-1",
+          labels: {
+            [GCP_MANAGED_LABEL_KEY]: GCP_POOL_LABEL_VALUE,
+            [GCP_MACHINE_LABEL_KEY]: "default",
+            [GCP_POOL_STATE_LABEL_KEY]: "standby"
+          },
+          metadata: {
+            fingerprint: "mfp-1",
+            items: [
+              { key: "block-project-ssh-keys", value: "TRUE" },
+              { key: "enable-oslogin", value: "FALSE" },
+              { key: GCP_POOL_WAIT_META_KEY, value: "1" }
+            ]
+          }
+        });
+      }
+      return jsonReply(200, { name: "op-ok", status: "DONE" });
+    });
+
+    const created = await gcp.createStandby("default", "pool-key-1");
+    expect(created.sandboxId).toBe(expectedPoolName);
+    const createBody = JSON.parse(calls.find((c) => c.url.endsWith("/instances"))!.init.body as string);
+    expect(createBody.labels).toEqual({
+      [GCP_MANAGED_LABEL_KEY]: GCP_POOL_LABEL_VALUE,
+      [GCP_MACHINE_LABEL_KEY]: "default",
+      [GCP_POOL_STATE_LABEL_KEY]: "standby"
+    });
+    const standbyMeta = Object.fromEntries(
+      createBody.metadata.items.map((i: { key: string; value: string }) => [i.key, i.value])
+    );
+    expect(standbyMeta[GCP_POOL_WAIT_META_KEY]).toBe("1");
+    expect(standbyMeta["startup-script"]).toBeUndefined();
+    expect(standbyMeta[GCP_SESSION_ENV_META_KEY]).toBeUndefined();
+    expect(standbyMeta[GCP_CLAIM_META_KEY]).toBeUndefined();
+
+    const listed = await gcp.listStandby();
+    expect(listed).toEqual([
+      {
+        sandboxId: expectedPoolName,
+        state: "stopped",
+        rawStatus: "SUSPENDED",
+        machine: "default",
+        createdAt: Date.parse("2026-12-18T10:00:00Z")
+      }
+    ]);
+
+    await gcp.claimStandby(expectedPoolName, SAMPLE_ENV, "default");
+    const setLabels = calls.find((c) => c.url.endsWith("/setLabels"))!;
+    expect(JSON.parse(setLabels.init.body as string)).toEqual({
+      labelFingerprint: "lfp-1",
+      labels: {
+        [GCP_MANAGED_LABEL_KEY]: GCP_MANAGED_LABEL_VALUE,
+        [GCP_MACHINE_LABEL_KEY]: "default"
+      }
+    });
+    const setMeta = calls.find((c) => c.url.endsWith("/setMetadata"))!;
+    const metaBody = JSON.parse(setMeta.init.body as string);
+    expect(metaBody.fingerprint).toBe("mfp-1");
+    const claimedMeta = Object.fromEntries(metaBody.items.map((i: { key: string; value: string }) => [i.key, i.value]));
+    expect(claimedMeta[GCP_POOL_WAIT_META_KEY]).toBeUndefined();
+    expect(claimedMeta[GCP_CLAIM_META_KEY]).toBe(buildGcpSessionEnvMetadata(SAMPLE_ENV));
+    expect(calls.some((c) => c.url.endsWith(`/${expectedPoolName}/resume`))).toBe(true);
+  });
+
+  it("refuses double-claiming a standby VM that is already promoted to cielon-cloud", async () => {
+    const { gcp } = await fakeGcp(() =>
+      jsonReply(200, {
+        name: "cielon-pool-123",
+        status: "RUNNING",
+        labels: { [GCP_MANAGED_LABEL_KEY]: GCP_MANAGED_LABEL_VALUE }
+      })
+    );
+    await expect(gcp.claimStandby("cielon-pool-123", SAMPLE_ENV, "default")).rejects.toMatchObject({
+      kind: "conflict",
+      providerCode: "already_claimed"
     });
   });
 });

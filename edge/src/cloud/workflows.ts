@@ -2,6 +2,8 @@ import { WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from "cloud
 import { NonRetryableError } from "cloudflare:workflows";
 import type { Env } from "../env";
 import type { LifecycleParams, ProvisionParams } from "./cloud-account";
+import { cloudPoolStub } from "./cloud-pool";
+import { getNamedStub, resolveCloudLocationHint } from "./location";
 import {
   QUIESCE_BUSY_EXIT,
   QUIESCE_ENGINE_COMMAND,
@@ -140,16 +142,21 @@ const stopSandbox = async (
   step: WorkflowStep,
   provider: SandboxProvider,
   sandboxId: string,
-  doing: string
+  doing: string,
+  preferSuspend = false
 ): Promise<"stopped" | "error"> => {
   for (let round = 1; round <= 3; round++) {
     const state = await readState(step, provider, sandboxId, `state-${round}`);
     if (state === "stopped" || state === "error") return state;
     if (state === "deleted") gone(state);
     if (state !== "stopping") {
-      await step.do(`stop-${round}`, STOP_STEP, async () => {
+      await step.do(preferSuspend ? `suspend-${round}` : `stop-${round}`, STOP_STEP, async () => {
         try {
-          await provider.stop(sandboxId);
+          if (preferSuspend && provider.suspend) {
+            await provider.suspend(sandboxId);
+          } else {
+            await provider.stop(sandboxId);
+          }
         } catch (e) {
           const { message } = classifyFailure(e, doing);
           throw stopRetryable(e) ? new Error(message) : new NonRetryableError(message);
@@ -181,14 +188,15 @@ const awaitSignal = async (
 };
 
 const accountStub = (env: Env, p: { orgId: string; userId: string; scope?: CloudScope }) => {
+  const hint = resolveCloudLocationHint(env);
   if (p.scope === "org") {
     const ns = env.ORG_CLOUD_ACCOUNTS;
     if (!ns) throw new NonRetryableError("Organization Cloud is not configured on this server.");
-    return ns.get(ns.idFromName(orgCloudAccountName(p.orgId)));
+    return getNamedStub(ns, orgCloudAccountName(p.orgId), hint);
   }
   const ns = env.CLOUD_ACCOUNTS;
   if (!ns) throw new NonRetryableError("Cloud is not configured on this server.");
-  return ns.get(ns.idFromName(cloudAccountName(p.orgId, p.userId)));
+  return getNamedStub(ns, cloudAccountName(p.orgId, p.userId), hint);
 };
 
 const requireProvider = (env: Env, name: string): SandboxProvider => {
@@ -200,17 +208,21 @@ const requireProvider = (env: Env, name: string): SandboxProvider => {
 const ttlFor = (env: Env, provider: SandboxProvider) =>
   effectiveTtl(provider.capabilities, parseTtlSeconds(env.CLOUD_TTL_SECONDS));
 
-const sessionEnv = (p: ProvisionParams): SessionEnv => ({
-  ZERON_RUNNER_ENROLL: `${p.orgId}.${p.userId}.${p.deviceId}.${p.enrollCode}`,
-  CIELON_EDGE_URL: p.edgeUrl,
-  ZERON_DEVICE_NAME: "Cloud session",
-  ZERON_DEVICE_PLATFORM: "cloud",
-  ZERON_CLOUD_ACCOUNT: p.accountDeviceId,
-  ZERON_CLOUD_CHAT: p.chatId,
-  ZERON_CLOUD_REPO: p.project.cloneUrl,
-  ZERON_CLOUD_PATH: p.project.path,
-  ZERON_CLOUD_BRANCH: p.project.defaultBranch
-});
+const sessionEnv = (p: ProvisionParams, mirrorUrl?: string): SessionEnv => {
+  const mirror = mirrorUrl?.trim();
+  return {
+    ZERON_RUNNER_ENROLL: `${p.orgId}.${p.userId}.${p.deviceId}.${p.enrollCode}`,
+    CIELON_EDGE_URL: p.edgeUrl,
+    ZERON_DEVICE_NAME: "Cloud session",
+    ZERON_DEVICE_PLATFORM: "cloud",
+    ZERON_CLOUD_ACCOUNT: p.accountDeviceId,
+    ZERON_CLOUD_CHAT: p.chatId,
+    ZERON_CLOUD_REPO: p.project.cloneUrl,
+    ZERON_CLOUD_PATH: p.project.path,
+    ZERON_CLOUD_BRANCH: p.project.defaultBranch,
+    ...(mirror ? { ZERON_CLOUD_REPO_MIRROR_URL: mirror } : {})
+  };
+};
 
 export class ProvisionWorkflow extends WorkflowEntrypoint<Env, ProvisionParams> {
   async run(event: WorkflowEvent<ProvisionParams>, step: WorkflowStep): Promise<void> {
@@ -221,10 +233,24 @@ export class ProvisionWorkflow extends WorkflowEntrypoint<Env, ProvisionParams> 
       const ttlSeconds = ttlFor(this.env, provider);
       const machine = p.machine ?? parseMachine(this.env.CLOUD_MACHINE);
       const template = parseTemplate(this.env.CLOUD_TEMPLATE);
-      const env = sessionEnv(p);
+      const env = sessionEnv(p, this.env.CLOUD_REPO_MIRROR_URL);
       let sandboxId = p.sandboxId;
       if (!sandboxId) {
         const created = await step.do("create-sandbox", { ...PROVIDER_STEP, sensitive: "output" }, async () => {
+          // Fast path: claim a pre-booted warm-standby VM from CloudPool (GCP only, opt-in via CLOUD_POOL_SIZE).
+          if (p.provider === "gcp" && !template) {
+            const pool = cloudPoolStub(this.env);
+            if (pool) {
+              try {
+                const claimed = await pool.claim(machine, { ...env });
+                if (claimed) {
+                  return { id: claimed.sandboxId, createdAt: claimed.createdAt, poolHit: true };
+                }
+              } catch (e) {
+                console.warn("cloud provision: warm pool claim failed; falling back to cold create", String(e));
+              }
+            }
+          }
           const sandbox = await providerCall("create the Cloud sandbox", () =>
             provider.create({
               idempotencyKey: `${p.deviceId}-g${p.generation}`,
@@ -234,11 +260,11 @@ export class ProvisionWorkflow extends WorkflowEntrypoint<Env, ProvisionParams> 
               ...(template ? { from: template } : {})
             })
           );
-          return { id: sandbox.sandboxId, createdAt: sandbox.createdAt ?? Date.now() };
+          return { id: sandbox.sandboxId, createdAt: sandbox.createdAt ?? Date.now(), poolHit: false };
         });
         sandboxId = created.id;
         const current = await step.do("record-sandbox", DO_STEP, () =>
-          account.wfSandboxCreated(p.chatId, p.generation, p.provider, created.id, machine, created.createdAt)
+          account.wfSandboxCreated(p.chatId, p.generation, p.provider, created.id, machine, created.createdAt, created.poolHit)
         );
         if (!current) {
           const adopted = await step.do("sandbox-adopted", DO_STEP, () => account.wfSandboxAdopted(created.id));
@@ -259,9 +285,9 @@ export class ProvisionWorkflow extends WorkflowEntrypoint<Env, ProvisionParams> 
         }
       }
       const id = sandboxId;
-      const refused = await ensureRunning(step, provider, id, ttlSeconds, "boot");
-      if (refused) throw new NonRetryableError(refused.kind === "data_expired" ? "The Cloud sandbox's data was deleted." : "The Cloud sandbox's disk doesn't fit its machine size.");
       if (provider.capabilities.supportsExec !== false) {
+        const refused = await ensureRunning(step, provider, id, ttlSeconds, "boot");
+        if (refused) throw new NonRetryableError(refused.kind === "data_expired" ? "The Cloud sandbox's data was deleted." : "The Cloud sandbox's disk doesn't fit its machine size.");
         await step.do(
           "install-engine",
           { retries: { limit: 3, delay: "15 seconds", backoff: "exponential" }, timeout: "11 minutes", sensitive: "output" },
@@ -278,6 +304,9 @@ export class ProvisionWorkflow extends WorkflowEntrypoint<Env, ProvisionParams> 
           }
         );
       }
+      // Providers with `supportsExec === false` (e.g. private-VPC GCP VMs) boot
+      // via metadata/systemd and call `/runner/enroll` directly, so skip the
+      // serial `ensureRunning` polling steps and wait straight for enrollment.
       if (!(await awaitSignal(step, "enrolled", "", () => account.wfEnrolled(p.chatId, p.generation), "10 minutes"))) {
         throw new NonRetryableError("The Cloud engine didn't come online (no enrollment within 10 minutes).");
       }
@@ -301,21 +330,29 @@ export class WakeWorkflow extends WorkflowEntrypoint<Env, LifecycleParams> {
     try {
       const provider = requireProvider(this.env, p.provider);
       const ttlSeconds = ttlFor(this.env, provider);
+      if (p.eagerRefused) {
+        await step.do("mark-refused", DO_STEP, () => account.wfWakeRefused(p.chatId, p.generation, p.eagerRefused!));
+        return;
+      }
+      if (p.eagerError) {
+        throw new NonRetryableError(p.eagerError);
+      }
       const machine = p.machine;
       if (machine) await stopSandbox(step, provider, p.sandboxId, "change the machine's size");
       const slowMs = slowWakeMs(this.env.CLOUD_WAKE_SLOW_SECONDS);
-      const wakeUp = (name: string) =>
+      const wakeUp = (name: string, useEager: boolean) =>
         step.do(name, FAST_WAKE_STEP, () =>
           providerCall("wake the Cloud sandbox", () =>
             fastWake(provider, p.sandboxId, {
               ttlSeconds,
               startCommand: START_ENGINE_COMMAND,
               deadlineMs: slowMs,
-              ...(machine ? { machine } : {})
+              ...(machine ? { machine } : {}),
+              ...(useEager && p.alreadyResumed ? { alreadyResumed: true, resumedAt: p.resumedAt } : {})
             })
           )
         );
-      let wake = await wakeUp("wake-up");
+      let wake = await wakeUp("wake-up", true);
       if (wake.state === "error" || wake.state === "deleted") gone(wake.state);
       const slow: Pick<WakeStages, "slow" | "slowReason" | "kickedAt" | "kicks"> = {};
       for (let kick = 1; !wake.refused && wake.state !== "ready" && kick <= MAX_WAKE_KICKS; kick++) {
@@ -336,7 +373,7 @@ export class WakeWorkflow extends WorkflowEntrypoint<Env, LifecycleParams> {
         if (!stopped) break;
         const state = await pollSandbox(step, provider, p.sandboxId, `kick-stopped-${kick}`, (s) => s === "stopped", 30);
         if (state !== "stopped") break;
-        wake = await wakeUp(`wake-up-kick-${kick}`);
+        wake = await wakeUp(`wake-up-kick-${kick}`, false);
         slow.kickedAt = wake.stages.started;
         slow.kicks = kick;
         if (wake.state === "error" || wake.state === "deleted") gone(wake.state);
@@ -478,7 +515,8 @@ export class SleepWorkflow extends WorkflowEntrypoint<Env, LifecycleParams> {
           }
         });
       }
-      if ((await stopSandbox(step, provider, p.sandboxId, "put Cloud to sleep")) === "error") {
+      const preferSuspend = !p.force && provider.capabilities.supportsSuspend === true && typeof provider.suspend === "function";
+      if ((await stopSandbox(step, provider, p.sandboxId, "put Cloud to sleep", preferSuspend)) === "error") {
         throw new NonRetryableError("The Cloud sandbox is in an error state.");
       }
       await step.do("mark-sleeping", DO_STEP, () => account.wfStopped(p.chatId, p.generation));

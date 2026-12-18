@@ -23,7 +23,15 @@ export interface GithubSecret {
   readonly refreshToken?: string;
   readonly refreshTokenExpiresAt?: number;
   readonly login?: string;
+  readonly gitName?: string;
+  readonly gitEmail?: string;
   readonly lastRefresh: number;
+}
+
+export interface GithubProfile {
+  readonly login: string;
+  readonly gitName?: string;
+  readonly gitEmail?: string;
 }
 
 const PERMANENT_ERRORS = new Set(["bad_refresh_token", "invalid_grant"]);
@@ -37,7 +45,8 @@ const seconds = (value: unknown): number | undefined =>
 export const parseGithubToken = (
   body: Record<string, unknown>,
   now: number,
-  login: string | undefined
+  login: string | undefined,
+  identity?: { readonly gitName?: string; readonly gitEmail?: string }
 ): GithubSecret | undefined => {
   if (!nonEmptyString(body.access_token)) return undefined;
   const expiresIn = seconds(body.expires_in);
@@ -48,6 +57,8 @@ export const parseGithubToken = (
     refreshToken: nonEmptyString(body.refresh_token) ? body.refresh_token : undefined,
     refreshTokenExpiresAt: refreshExpiresIn === undefined ? undefined : now + refreshExpiresIn * 1000,
     login,
+    ...(identity?.gitName ? { gitName: identity.gitName } : {}),
+    ...(identity?.gitEmail ? { gitEmail: identity.gitEmail } : {}),
     lastRefresh: now
   };
 };
@@ -65,7 +76,10 @@ export const parseGithubRefresh = (
   }
   if (status === 401) return { kind: "reconnect", reason: "HTTP 401" };
   if (status < 200 || status >= 300 || !body) return { kind: "transient", reason: `HTTP ${status}` };
-  const secret = parseGithubToken(body, now, previous.login);
+  const secret = parseGithubToken(body, now, previous.login, {
+    gitName: previous.gitName,
+    gitEmail: previous.gitEmail
+  });
   if (!secret) return { kind: "transient", reason: "refresh response carried no access_token" };
   return {
     kind: "ok",
@@ -110,7 +124,9 @@ export const githubAdapter: ProviderAdapter<GithubSecret> = {
   grant: (secret, now) => ({
     accessToken: secret.accessToken,
     expiresAt: secret.expiresAt ?? now + HOUR_MS,
-    account: secret.login
+    account: secret.login,
+    ...(secret.gitName ? { gitName: secret.gitName } : {}),
+    ...(secret.gitEmail ? { gitEmail: secret.gitEmail } : {})
   })
 };
 
@@ -209,7 +225,13 @@ export const pollDeviceFlow = async (
   return parseDevicePoll(response.status, await readJsonObject(response), currentIntervalSecs);
 };
 
-export const fetchGithubLogin = async (accessToken: string, fetchFn: FetchFn): Promise<string | undefined> => {
+const sanitizeGitName = (raw: unknown, fallback: string): string => {
+  if (typeof raw !== "string") return fallback;
+  const trimmed = raw.trim();
+  return trimmed.length > 0 && !/[\r\n<>]/.test(trimmed) ? trimmed : fallback;
+};
+
+export const fetchGithubProfile = async (accessToken: string, fetchFn: FetchFn): Promise<GithubProfile | undefined> => {
   const response = await upstream(fetchFn, GITHUB_USER_URL, {
     headers: {
       accept: "application/vnd.github+json",
@@ -220,5 +242,15 @@ export const fetchGithubLogin = async (accessToken: string, fetchFn: FetchFn): P
   });
   if (!response?.ok) return undefined;
   const body = await readJsonObject(response);
-  return nonEmptyString(body?.login) ? body.login : undefined;
+  if (!nonEmptyString(body?.login)) return undefined;
+  const login = body.login;
+  const id = typeof body.id === "number" && Number.isSafeInteger(body.id) && body.id > 0 ? body.id : undefined;
+  return {
+    login,
+    gitName: sanitizeGitName(body.name, login),
+    ...(id !== undefined ? { gitEmail: `${id}+${login}@users.noreply.github.com` } : {})
+  };
 };
+
+export const fetchGithubLogin = async (accessToken: string, fetchFn: FetchFn): Promise<string | undefined> =>
+  (await fetchGithubProfile(accessToken, fetchFn))?.login;

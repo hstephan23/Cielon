@@ -88,6 +88,10 @@ pub struct Grant {
     #[serde(default)]
     pub account: Option<String>,
     #[serde(default)]
+    pub git_name: Option<String>,
+    #[serde(default)]
+    pub git_email: Option<String>,
+    #[serde(default)]
     pub scopes: Option<Vec<String>>,
     #[serde(default)]
     pub subscription_type: Option<String>,
@@ -400,16 +404,103 @@ impl CredentialBroker {
         }));
     }
 
-    async fn prime_for_first_run(&self) {
-        if let Some(grant) = self.github_grant().await {
-            let _ = self.git_identity(&grant).await;
+    pub(crate) async fn prime_for_first_run(&self) {
+        // Fetch GitHub + Claude + Codex grants in a single batched /vault/grants
+        // round trip when the edge supports repo-aware batching (falling back
+        // cleanly to individual fetches on older edges).
+        let mut providers = vec![VaultProvider::Claude, VaultProvider::Codex];
+        if self.inner.config.github_repo.is_some() {
+            providers.push(VaultProvider::Github);
         }
-        for provider in [VaultProvider::Claude, VaultProvider::Codex] {
-            let granted = self.grant_for_run(provider).await;
-            if let (VaultProvider::Codex, GrantOutcome::Granted(grant)) = (provider, granted) {
-                self.report_codex_usage(&grant).await;
+        let outcomes = self.grants_for_boot(&providers).await;
+        if let Some(GrantOutcome::Granted(grant)) = outcomes.get(&VaultProvider::Github) {
+            self.sync_github_files(grant).await;
+            let _ = self.git_identity(grant).await;
+        }
+        if let Some(GrantOutcome::Granted(grant)) = outcomes.get(&VaultProvider::Codex) {
+            self.report_codex_usage(grant).await;
+        }
+    }
+
+    async fn grants_for_boot(
+        &self,
+        providers: &[VaultProvider],
+    ) -> HashMap<VaultProvider, GrantOutcome> {
+        let mut out = HashMap::new();
+        let mut wanted: Vec<VaultProvider> = Vec::new();
+        let hit = |p| self.cached(p, run_min_validity(p), Some(RUN_REVALIDATE));
+        for &provider in providers {
+            if wanted.contains(&provider) {
+                continue;
+            }
+            match hit(provider) {
+                Some(outcome) => {
+                    out.insert(provider, outcome);
+                }
+                None => wanted.push(provider),
             }
         }
+        if wanted.len() <= 1 {
+            for provider in wanted {
+                out.insert(provider, self.grant_for_run(provider).await);
+            }
+            return out;
+        }
+        let _gate = self.inner.identity.lock_grant().await;
+        wanted.retain(|&provider| match hit(provider) {
+            Some(outcome) => {
+                out.insert(provider, outcome);
+                false
+            }
+            None => true,
+        });
+        if wanted.is_empty() {
+            return out;
+        }
+        let repo = wanted
+            .contains(&VaultProvider::Github)
+            .then(|| self.inner.config.github_repo.as_deref())
+            .flatten();
+        let fetched = match self.fetch_many_with_repo(&wanted, repo).await {
+            Some(fetched) => fetched,
+            None => {
+                // Fallback for older edges that don't accept `github` in `/grants`:
+                // fetch non-GitHub providers as a single batch and GitHub individually.
+                let mut combined = HashMap::new();
+                let non_github: Vec<VaultProvider> = wanted
+                    .iter()
+                    .copied()
+                    .filter(|&p| p != VaultProvider::Github)
+                    .collect();
+                if non_github.len() > 1 {
+                    if let Some(batch) = self.fetch_many_with_repo(&non_github, None).await {
+                        combined.extend(batch);
+                    } else {
+                        for p in non_github {
+                            combined.insert(p, self.fetch(p).await);
+                        }
+                    }
+                } else {
+                    for p in non_github {
+                        combined.insert(p, self.fetch(p).await);
+                    }
+                }
+                if wanted.contains(&VaultProvider::Github) {
+                    combined.insert(VaultProvider::Github, self.fetch(VaultProvider::Github).await);
+                }
+                combined
+            }
+        };
+        for provider in wanted {
+            let outcome = fetched.get(&provider).cloned().unwrap_or_else(|| {
+                GrantOutcome::Unavailable(format!(
+                    "the vault answered without {}",
+                    provider.as_str()
+                ))
+            });
+            out.insert(provider, self.record(provider, outcome));
+        }
+        out
     }
 
     async fn report_codex_usage(&self, grant: &Grant) {
@@ -629,6 +720,14 @@ impl CredentialBroker {
         &self,
         providers: &[VaultProvider],
     ) -> Option<HashMap<VaultProvider, GrantOutcome>> {
+        self.fetch_many_with_repo(providers, None).await
+    }
+
+    async fn fetch_many_with_repo(
+        &self,
+        providers: &[VaultProvider],
+        repo: Option<&str>,
+    ) -> Option<HashMap<VaultProvider, GrantOutcome>> {
         let all = |outcome: GrantOutcome| {
             Some(
                 providers
@@ -645,7 +744,7 @@ impl CredentialBroker {
         let url = format!("{}/grants", identity.vault_base_url());
         let names: Vec<&str> = providers.iter().map(|p| p.as_str()).collect();
         for attempt in 0..2 {
-            let body = identity.grants_request(&names);
+            let body = identity.grants_request_with_repo(&names, repo);
             let res = match self
                 .inner
                 .http
@@ -668,8 +767,8 @@ impl CredentialBroker {
                     ))),
                 };
             }
-            if status == 404 {
-                tracing::info!("credentials: the edge has no batch grants; asking one at a time");
+            if status == 404 || (status == 400 && repo.is_some()) {
+                tracing::info!("credentials: the edge rejected repo-batched grants; falling back");
                 return None;
             }
             let body = EdgeErrorBody::read(res).await;
@@ -1448,6 +1547,29 @@ impl CredentialBroker {
             && known == login
         {
             return Some(identity.clone());
+        }
+        // Fast path: Vault embeds cached gitName & gitEmail in GitHub grants so
+        // Cloud machines skip a live `api.github.com/users/{login}` round trip
+        // on every boot.
+        if let Some(email) = grant
+            .git_email
+            .as_deref()
+            .map(str::trim)
+            .filter(|e| !e.is_empty() && !e.contains(['\r', '\n', '<', '>']))
+        {
+            let name = grant
+                .git_name
+                .as_deref()
+                .map(str::trim)
+                .filter(|n| !n.is_empty() && !n.contains(['\r', '\n', '<', '>']))
+                .unwrap_or(login);
+            let identity = GitIdentity {
+                name: name.to_string(),
+                email: email.to_string(),
+            };
+            configure_git_identity(&self.inner.config.home, &identity).await;
+            *cached = Some((login.to_string(), identity.clone()));
+            return Some(identity);
         }
         let api = self.inner.config.github_api.trim_end_matches('/');
         let user = match github_get(
@@ -3437,6 +3559,8 @@ mod tests {
             settings: BTreeMap::new(),
             generation: 3,
             slot: Some("s1".into()),
+            git_name: None,
+            git_email: None,
         }
     }
 
@@ -4046,6 +4170,8 @@ mod tests {
             settings: BTreeMap::new(),
             generation: 2,
             slot: Some("slot-b".into()),
+            git_name: None,
+            git_email: None,
         };
         broker.record(VaultProvider::Antigravity, GrantOutcome::Granted(grant_b));
         let url_b = broker
@@ -4274,6 +4400,202 @@ mod tests {
 
         org_broker.shutdown();
         personal_broker.shutdown();
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn git_identity_uses_vault_grant_profile_without_calling_github_api() {
+        struct DummyTokens;
+        #[async_trait::async_trait]
+        impl zeron_rpc::TokenSource for DummyTokens {
+            async fn token(&self) -> Result<String, zeron_rpc::TokenError> {
+                Ok("runner-tok".into())
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let identity = Arc::new(crate::runner::RunnerIdentity::generate_for_test(
+            "org-1",
+            "user-1",
+            "cloud-runner-1",
+            "http://127.0.0.1:1",
+        ));
+        let config = BrokerConfig {
+            data_dir: dir.path().join("data"),
+            home: dir.path().join("home"),
+            // Unreachable port: verifies we never make a network round-trip when
+            // git_name + git_email are already carried on the vault grant.
+            github_api: "http://127.0.0.1:1".into(),
+            claude_config_dir: dir.path().join("home/.claude"),
+            claude_config_file: dir.path().join("home/.claude.json"),
+            claude_env_login: false,
+            codex_env_login: false,
+            github_repo: Some("acme/demo".into()),
+            agents: AgentPaths::under(&dir.path().join("home")),
+            env_logins: BTreeSet::new(),
+            install_missing: false,
+            antigravity_ccpa_upstream: None,
+        };
+        let broker = CredentialBroker::new(config, identity, Arc::new(DummyTokens));
+        let mut gh = grant("ghs_tok");
+        gh.provider = "github".into();
+        gh.account = Some("octo".into());
+        gh.git_name = Some("Octo Cat".into());
+        gh.git_email = Some("octo@acme.dev".into());
+        let resolved = broker
+            .git_identity(&gh)
+            .await
+            .expect("uses grant-carried git identity without GitHub API call");
+        assert_eq!(resolved.name, "Octo Cat");
+        assert_eq!(resolved.email, "octo@acme.dev");
+        broker.shutdown();
+    }
+
+    #[tokio::test]
+    async fn prime_for_first_run_batches_github_with_repo_in_one_request() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        struct DummyTokens;
+        #[async_trait::async_trait]
+        impl zeron_rpc::TokenSource for DummyTokens {
+            async fn token(&self) -> Result<String, zeron_rpc::TokenError> {
+                Ok("runner-tok".into())
+            }
+        }
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let seen: Arc<Mutex<Vec<(String, Value)>>> = Arc::new(Mutex::new(Vec::new()));
+        let seen_srv = seen.clone();
+        let server = tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let seen_srv = seen_srv.clone();
+                tokio::spawn(async move {
+                    let mut raw = Vec::new();
+                    let mut buf = [0u8; 4096];
+                    let header_end = loop {
+                        let n = sock.read(&mut buf).await.unwrap_or(0);
+                        if n == 0 {
+                            return;
+                        }
+                        raw.extend_from_slice(&buf[..n]);
+                        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                            break pos + 4;
+                        }
+                    };
+                    let head = String::from_utf8_lossy(&raw[..header_end]).into_owned();
+                    let path = head
+                        .lines()
+                        .next()
+                        .unwrap_or("")
+                        .split_whitespace()
+                        .nth(1)
+                        .unwrap_or("/")
+                        .to_owned();
+                    let len = head
+                        .lines()
+                        .find_map(|l| {
+                            let (k, v) = l.split_once(':')?;
+                            k.trim()
+                                .eq_ignore_ascii_case("content-length")
+                                .then(|| v.trim().parse().ok())
+                                .flatten()
+                        })
+                        .unwrap_or(0);
+                    while raw.len() < header_end + len {
+                        let n = sock.read(&mut buf).await.unwrap_or(0);
+                        if n == 0 {
+                            break;
+                        }
+                        raw.extend_from_slice(&buf[..n]);
+                    }
+                    let body: Value =
+                        serde_json::from_slice(&raw[header_end..header_end + len])
+                            .unwrap_or(Value::Null);
+                    lock(&seen_srv).push((path.clone(), body.clone()));
+                    let providers = body["providers"].as_array().cloned().unwrap_or_default();
+                    let grants: Vec<Value> = providers
+                        .iter()
+                        .map(|p| {
+                            let name = p.as_str().unwrap_or("");
+                            if name == "github" {
+                                json!({
+                                    "provider": name,
+                                    "accessToken": "ghs_batched",
+                                    "expiresAt": crate::now_ms() + 3_600_000,
+                                    "account": "octo",
+                                    "gitName": "Octo",
+                                    "gitEmail": "octo@example.com",
+                                    "generation": 1
+                                })
+                            } else {
+                                json!({
+                                    "provider": name,
+                                    "accessToken": format!("tok-{name}"),
+                                    "expiresAt": crate::now_ms() + 3_600_000,
+                                    "generation": 1
+                                })
+                            }
+                        })
+                        .collect();
+                    let payload = json!({ "grants": grants, "missing": [] }).to_string();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        payload.len(),
+                        payload
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                    let _ = sock.shutdown().await;
+                });
+            }
+        });
+
+        let edge_url = format!("http://{addr}");
+        let dir = tempfile::tempdir().unwrap();
+        let identity = Arc::new(crate::runner::RunnerIdentity::generate_for_test(
+            "org-1",
+            "user-1",
+            "cloud-runner-1",
+            &edge_url,
+        ));
+        let config = BrokerConfig {
+            data_dir: dir.path().join("data"),
+            home: dir.path().join("home"),
+            github_api: edge_url.clone(),
+            claude_config_dir: dir.path().join("home/.claude"),
+            claude_config_file: dir.path().join("home/.claude.json"),
+            claude_env_login: false,
+            codex_env_login: false,
+            github_repo: Some("acme/demo".into()),
+            agents: AgentPaths::under(&dir.path().join("home")),
+            env_logins: BTreeSet::new(),
+            install_missing: false,
+            antigravity_ccpa_upstream: None,
+        };
+        let broker = CredentialBroker::new(config, identity, Arc::new(DummyTokens));
+        broker.prime_for_first_run().await;
+
+        let reqs = lock(&seen).clone();
+        assert_eq!(reqs.len(), 1, "prime_for_first_run should make a single batched /grants call");
+        assert_eq!(reqs[0].0, "/vault/org-1/grants");
+        assert_eq!(reqs[0].1["repo"], "acme/demo");
+        let requested: Vec<&str> = reqs[0].1["providers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert_eq!(requested, vec!["claude", "codex", "github"]);
+
+        // Subsequent grant calls hit the in-memory cache with zero extra requests.
+        assert!(matches!(
+            broker.grant(VaultProvider::Github).await,
+            GrantOutcome::Granted(_)
+        ));
+        assert_eq!(lock(&seen).len(), 1);
+
+        broker.shutdown();
         server.abort();
     }
 }

@@ -1155,19 +1155,78 @@ impl Engine {
                 runner::HEARTBEAT_INTERVAL,
                 runner::HEARTBEAT_BUSY_INTERVAL,
             );
-            if runner::session().is_some()
-                && let Err(err) = core.doc_host.enqueue_wakeup("*")
-            {
-                tracing::warn!(error = %err, "runner: couldn't schedule the hosted chats' reconcile");
+            if let Some(session) = runner::session() {
+                // Join this Cloud machine's own ChatRoom immediately in parallel
+                // with RegistryRoom and DeviceRoom instead of waiting for full
+                // registry reconciliation or an inbound DeviceRoom nudge.
+                if let Err(err) = core.doc_host.enqueue_wakeup(&session.chat_id) {
+                    tracing::warn!(chat = %session.chat_id, error = %err, "runner: couldn't schedule the session chat's immediate wakeup");
+                }
+                if let Err(err) = core.doc_host.enqueue_wakeup("*") {
+                    tracing::warn!(error = %err, "runner: couldn't schedule the hosted chats' reconcile");
+                }
             }
-            if let Some(session) = runner::session()
-                && session.repo.is_some()
-            {
-                runner::begin_setup();
-                let broker = broker.clone();
+            if let Some(session) = runner::session() {
+                let workspace = core.workspace.clone();
+                let sessions = core.sessions.clone();
+                let prewarm_session = session.clone();
+                let prewarm_once = move || {
+                    let workspace = workspace.clone();
+                    let sessions = sessions.clone();
+                    let session = prewarm_session.clone();
+                    async move {
+                        if let Ok(Some(chat)) = workspace.chat(&session.chat_id)
+                            && let Some((harness, request)) =
+                                sessions::cloud_prewarm_request(&chat, session.path.as_deref())
+                        {
+                            match sessions
+                                .warm_start_cloud_chat(&session.chat_id, harness, request)
+                                .await
+                            {
+                                Ok(outcome) => tracing::debug!(
+                                    chat = %session.chat_id,
+                                    ?harness,
+                                    ?outcome,
+                                    "runner: cloud harness pre-warm"
+                                ),
+                                Err(err) => tracing::debug!(
+                                    chat = %session.chat_id,
+                                    ?harness,
+                                    error = %err,
+                                    "runner: cloud harness pre-warm skipped"
+                                ),
+                            }
+                        }
+                    }
+                };
+                if session.repo.is_some() {
+                    runner::begin_setup();
+                    let broker = broker.clone();
+                    let prewarm = prewarm_once.clone();
+                    tokio::spawn(async move {
+                        match runner::prepare_checkout(session, Some(&broker)).await {
+                            Ok(()) => prewarm().await,
+                            Err(err) => {
+                                tracing::error!(error = %err, "runner: session checkout failed");
+                            }
+                        }
+                    });
+                } else {
+                    let broker = broker.clone();
+                    let prewarm = prewarm_once.clone();
+                    tokio::spawn(async move {
+                        broker.prime_for_first_run().await;
+                        prewarm().await;
+                    });
+                }
+                // After VM ACPI S3 resume, speculatively pre-warm the session's
+                // harness if idle (e.g. during desktop speculative wake-on-type).
                 tokio::spawn(async move {
-                    if let Err(err) = runner::prepare_checkout(session, Some(&broker)).await {
-                        tracing::error!(error = %err, "runner: session checkout failed");
+                    let mut wake_rx = zeron_sync::wake::subscribe();
+                    while let Ok(()) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) =
+                        wake_rx.recv().await
+                    {
+                        prewarm_once().await;
                     }
                 });
             }

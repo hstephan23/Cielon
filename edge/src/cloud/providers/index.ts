@@ -2,7 +2,7 @@ import type { Env } from "../../env";
 import type { SandboxMachine, SandboxProvider } from "../sandbox-provider";
 import { BoatProvider } from "./boat";
 import { FakeProvider } from "./fake";
-import { DEFAULT_GCP_ZONE, GcpProvider } from "./gcp";
+import { DEFAULT_GCP_ZONE, GcpProvider, type GcpSleepMode } from "./gcp";
 
 export type ProviderEnv = Pick<
   Env,
@@ -18,6 +18,7 @@ export type ProviderEnv = Pick<
   | "GCP_MACHINE_DEFAULT"
   | "GCP_MACHINE_LARGE"
   | "GCP_MACHINE_XLARGE"
+  | "GCP_SLEEP_MODE"
   | "GCP_SERVICE_ACCOUNT_KEY"
 >;
 
@@ -41,7 +42,10 @@ const gcpProvider = (env: ProviderEnv): GcpProvider | undefined => {
   if (env.GCP_MACHINE_DEFAULT?.trim()) machineTypes.default = env.GCP_MACHINE_DEFAULT.trim();
   if (env.GCP_MACHINE_LARGE?.trim()) machineTypes.large = env.GCP_MACHINE_LARGE.trim();
   if (env.GCP_MACHINE_XLARGE?.trim()) machineTypes.xlarge = env.GCP_MACHINE_XLARGE.trim();
-  const cacheKey = JSON.stringify([projectId, zone, subnetwork, image, diskType, machineTypes, serviceAccountKey]);
+  const rawSleepMode = env.GCP_SLEEP_MODE?.trim().toLowerCase();
+  const sleepMode: GcpSleepMode | undefined =
+    rawSleepMode === "suspend" || rawSleepMode === "stop" ? rawSleepMode : undefined;
+  const cacheKey = JSON.stringify([projectId, zone, subnetwork, image, diskType, machineTypes, sleepMode, serviceAccountKey]);
   if (cachedGcp?.cacheKey === cacheKey) return cachedGcp.provider;
   try {
     const provider = new GcpProvider({
@@ -51,7 +55,8 @@ const gcpProvider = (env: ProviderEnv): GcpProvider | undefined => {
       serviceAccountKey,
       ...(image ? { image } : {}),
       ...(diskType ? { diskType } : {}),
-      ...(Object.keys(machineTypes).length > 0 ? { machineTypes } : {})
+      ...(Object.keys(machineTypes).length > 0 ? { machineTypes } : {}),
+      ...(sleepMode ? { sleepMode } : {})
     });
     cachedGcp = { cacheKey, provider };
     return provider;

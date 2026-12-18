@@ -110,7 +110,7 @@ import {
   type StripeEnv,
   type SubscriptionState
 } from "./stripe";
-import { SandboxError, effectiveTtl, type SandboxFailure, type SandboxMachine, type SandboxUsage } from "./sandbox-provider";
+import { SandboxError, effectiveTtl, sandboxUserMessage, type SandboxFailure, type SandboxMachine, type SandboxUsage } from "./sandbox-provider";
 
 export interface CloudCaller {
   readonly orgId: string;
@@ -236,6 +236,13 @@ export interface LifecycleParams {
   readonly sandboxId: string;
   readonly force?: boolean;
   readonly machine?: SandboxMachine;
+  /** Set when CloudAccount eagerly fired `provider.resume()` before Workflow scheduling. */
+  readonly alreadyResumed?: boolean;
+  readonly resumedAt?: number;
+  /** Set when the eager `provider.resume()` returned a typed refusal (e.g. disk_too_small / data_expired). */
+  readonly eagerRefused?: SandboxFailure;
+  /** Non-retryable provider error observed during eager resume (forwarded directly to WakeWorkflow). */
+  readonly eagerError?: string;
 }
 
 export interface EnrollRequest extends CloudCaller {
@@ -1418,6 +1425,8 @@ export abstract class CloudAccountBase extends DurableObject<Env> {
     }
     if (this.balance() <= 0) return this.outOfCredits();
     if (!(await this.makeRoomFor(s.chatId))) return this.tooManyAwake();
+    const wasSleeping = s.state === "sleeping";
+    const machine = s.pendingMachine && s.pendingMachine !== this.currentMachine(s) ? s.pendingMachine : undefined;
     s.state = "starting";
     s.awakeSince = Date.now();
     s.awaitingOnline = true;
@@ -1431,12 +1440,41 @@ export abstract class CloudAccountBase extends DurableObject<Env> {
     s.lastTtlExtendAt = Date.now();
     this.ledger("wake", s);
     this.scheduleReconcile();
-    const machine = s.pendingMachine && s.pendingMachine !== this.currentMachine(s) ? s.pendingMachine : undefined;
     s.pendingMachine = machine;
+
+    // Eagerly kick off `provider.resume()` before waiting 1-3s for Cloudflare
+    // Workflows to schedule step 1. Passing `alreadyResumed` tells `fastWake`
+    // to skip both the redundant initial `get()` and duplicate `resume()`.
+    let alreadyResumed = false;
+    let resumedAt: number | undefined;
+    let eagerRefused: SandboxFailure | undefined;
+    let eagerError: string | undefined;
+    if (wasSleeping && !machine && s.sandboxId) {
+      const provider = this.providerOf(s);
+      if (provider) {
+        const ttlSeconds = effectiveTtl(provider.capabilities, parseTtlSeconds(this.env.CLOUD_TTL_SECONDS));
+        try {
+          await provider.resume(s.sandboxId, { ttlSeconds });
+          alreadyResumed = true;
+          resumedAt = Date.now();
+        } catch (e) {
+          if (e instanceof SandboxError && e.failure) {
+            eagerRefused = e.failure;
+          } else if (e instanceof SandboxError && e.kind !== "retryable" && e.kind !== "conflict") {
+            eagerError = sandboxUserMessage(e, "wake the Cloud sandbox");
+          }
+          // Transient / conflict errors fall back cleanly to WakeWorkflow's durable `fastWake`.
+        }
+      }
+    }
+
     return this.startWorkflow<LifecycleParams>(s, "wake", (generation) => ({
       ...params,
       generation,
-      ...(machine ? { machine } : {})
+      ...(machine ? { machine } : {}),
+      ...(alreadyResumed ? { alreadyResumed: true, resumedAt } : {}),
+      ...(eagerRefused ? { eagerRefused } : {}),
+      ...(eagerError ? { eagerError } : {})
     }));
   }
 
@@ -1696,7 +1734,7 @@ export abstract class CloudAccountBase extends DurableObject<Env> {
     return chatId ? this.sessions.get(chatId) : undefined;
   }
 
-  async enroll(req: EnrollRequest): Promise<CloudResult<{ ok: true }>> {
+  async enroll(req: EnrollRequest): Promise<CloudResult<{ ok: true; token?: RunnerToken }>> {
     const s = this.sessionByDevice(req.deviceId);
     const live = s && s.state !== "off" && s.state !== "deleting" && !s.pendingDelete;
     if (!s || !live || !this.enrollMatches(req, s) || !this.acct.deviceId) {
@@ -1741,7 +1779,19 @@ export abstract class CloudAccountBase extends DurableObject<Env> {
     else this.sendEvent(s, "provision", "enrolled");
     await this.saveSession(s);
     await this.saveAccount();
-    return okReply;
+    // Return the initial runner JWT alongside enrollment so the runner skips a
+    // serial POST /runner/token round trip on first boot.
+    const initialToken = await mintRunnerToken(
+      this.env,
+      {
+        userId: this.tokenUserId({ orgId: req.orgId, userId: req.userId, deviceId: req.deviceId, ts: now, sig: "" }, s),
+        orgId: req.orgId,
+        deviceId: req.deviceId,
+        accountDeviceId: this.acct.deviceId
+      },
+      now
+    );
+    return { ok: true, value: { ok: true, ...(initialToken ? { token: initialToken } : {}) } };
   }
 
   async token(req: TokenRequest): Promise<CloudResult<RunnerToken>> {
@@ -2411,7 +2461,8 @@ export abstract class CloudAccountBase extends DurableObject<Env> {
     provider: string,
     sandboxId: string,
     type: string,
-    createdAt: number
+    createdAt: number,
+    poolHit?: boolean
   ): Promise<boolean> {
     const s = this.current(chatId, generation);
     if (!s) return false;
@@ -2421,7 +2472,7 @@ export abstract class CloudAccountBase extends DurableObject<Env> {
     s.pendingMachine = undefined;
     recordSandbox(this.sql(), { provider, sandboxId, type, createdAt, chatId });
     this.onSandboxRecorded(s, provider, sandboxId, createdAt);
-    this.ledger("create", s, { type });
+    this.ledger("create", s, { type, ...(poolHit ? { detail: "pool_hit" } : {}) });
     this.scheduleReconcile();
     this.register();
     await this.saveSession(s);

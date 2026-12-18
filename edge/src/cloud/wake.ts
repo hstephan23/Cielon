@@ -40,6 +40,8 @@ export interface FastWakeOptions {
   readonly machine?: SandboxMachine;
   readonly startCommand: string;
   readonly deadlineMs?: number;
+  readonly alreadyResumed?: boolean;
+  readonly resumedAt?: number;
   readonly now?: () => number;
   readonly sleep?: (ms: number) => Promise<unknown>;
 }
@@ -66,22 +68,28 @@ export const fastWake = async (
     }
   };
 
-  let state = await read("stopped");
-  if (state === "deleted") return { state, stages };
+  let state: SandboxState;
+  if (options.alreadyResumed) {
+    stages.resumed = options.resumedAt ?? started;
+    state = "provisioning";
+  } else {
+    state = await read("stopped");
+    if (state === "deleted") return { state, stages };
 
-  if (state === "stopped" || state === "stopping" || state === "error") {
-    const stopping = state === "stopping";
-    for (let attempt = 1; ; attempt++) {
-      try {
-        await provider.resume(sandboxId, { ttlSeconds: options.ttlSeconds, ...(options.machine ? { machine: options.machine } : {}) });
-        stages.resumed = now();
-        state = "provisioning";
-        break;
-      } catch (e) {
-        if (e instanceof SandboxError && e.failure) return { state, stages, refused: e.failure };
-        if (stopping && !transient(e)) return { state, stages };
-        if (!transient(e) || attempt >= RESUME_ATTEMPTS) throw e;
-        await sleep(CALL_RETRY_MS);
+    if (state === "stopped" || state === "stopping" || state === "error") {
+      const stopping = state === "stopping";
+      for (let attempt = 1; ; attempt++) {
+        try {
+          await provider.resume(sandboxId, { ttlSeconds: options.ttlSeconds, ...(options.machine ? { machine: options.machine } : {}) });
+          stages.resumed = now();
+          state = "provisioning";
+          break;
+        } catch (e) {
+          if (e instanceof SandboxError && e.failure) return { state, stages, refused: e.failure };
+          if (stopping && !transient(e)) return { state, stages };
+          if (!transient(e) || attempt >= RESUME_ATTEMPTS) throw e;
+          await sleep(CALL_RETRY_MS);
+        }
       }
     }
   }

@@ -241,7 +241,7 @@ export class Vault implements VaultRpc {
   grantMany(caller: VaultCaller, request: GrantManyRequest): Promise<VaultResult<GrantManyReply>> {
     return this.run(caller, { runner: true }, async (principalId, scope) => {
       if (!isGrantManyRequest(request)) {
-        return fail("bad_request", "expected {providers (sorted, distinct, no github), deviceId, ts, sig}");
+        return fail("bad_request", "expected {providers (sorted, distinct; github requires repo), deviceId, ts, sig}");
       }
       if (caller.kind === "runner" && caller.deviceId !== request.deviceId) {
         return fail("forbidden", "runners may only request grants for their own device");
@@ -270,8 +270,8 @@ export class Vault implements VaultRpc {
                 provider,
                 request.deviceId,
                 verified.value.parentId,
-                undefined,
-                undefined,
+                provider === "github" ? request.repo : undefined,
+                provider === "github" && caller.kind === "runner" ? request.inheritFrom : undefined,
                 request.supportsClaudeBaseUrl === true,
                 undefined,
                 undefined,

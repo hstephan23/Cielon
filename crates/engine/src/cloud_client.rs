@@ -22,6 +22,21 @@ use crate::agent_accounts::{AgentAccounts, CaptureSink};
 use crate::http_error::describe_http_error;
 
 const HTTP_TIMEOUT: Duration = Duration::from_secs(20);
+const GITHUB_REPOS_CACHE_TTL: Duration = Duration::from_secs(60);
+
+type RepoCacheKey = (String, String, CloudScope);
+type RepoCacheMap = std::collections::HashMap<RepoCacheKey, (std::time::Instant, Vec<GithubRepo>)>;
+
+fn github_repos_cache() -> &'static std::sync::Mutex<RepoCacheMap> {
+    static CACHE: OnceLock<std::sync::Mutex<RepoCacheMap>> = OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+pub fn invalidate_github_repos_cache() {
+    if let Ok(mut map) = github_repos_cache().lock() {
+        map.clear();
+    }
+}
 
 pub(crate) const UNAVAILABLE: &str =
     "Cloud needs a signed-in Cielon account with sync on. Sign in from Settings → Account.";
@@ -494,29 +509,81 @@ impl CloudClient {
             #[serde(default)]
             repos: Vec<GithubRepo>,
         }
-        let query: Vec<(&str, &str)> = query
-            .map(str::trim)
-            .filter(|q| !q.is_empty())
+        let target = self.target()?;
+        let normalized_query = query.map(str::trim).filter(|q| !q.is_empty());
+        let query_pairs: Vec<(&str, &str)> = normalized_query
             .map(|q| ("q", q))
             .into_iter()
             .collect();
-        match self
-            .target()?
+        match target
             .call::<Repos>(
                 reqwest::Method::GET,
                 &["vault", "github", "repos"],
-                &query,
+                &query_pairs,
                 None,
                 "GitHub repositories",
             )
             .await
         {
-            Ok(repos) => Ok(repos.repos),
+            Ok(repos) => {
+                if normalized_query.is_none()
+                    && let Ok(mut cache) = github_repos_cache().lock()
+                {
+                    cache.insert(
+                        (target.edge_url.clone(), target.org_id.clone(), target.scope),
+                        (std::time::Instant::now(), repos.repos.clone()),
+                    );
+                }
+                Ok(repos.repos)
+            }
             Err(Failure::Missing(404, _)) => Err(EngineError::Other(
                 crate::credentials::GITHUB_NOT_CONNECTED.into(),
             )),
             Err(failure) => Err(failure.into_error()),
         }
+    }
+
+    /// Look up a single GitHub repository from the short-TTL in-memory cache
+    /// populated by the composer's repo listing before falling back to a live
+    /// vault/GitHub API call. Eliminates a 0.5-2.5s GitHub round trip from the
+    /// `CreateChat { cloud: true }` critical path.
+    pub async fn github_repo_cached(
+        &self,
+        full_name: &str,
+    ) -> Result<Option<GithubRepo>, EngineError> {
+        let target = self.target()?;
+        let key = (target.edge_url.clone(), target.org_id.clone(), target.scope);
+        if let Ok(cache) = github_repos_cache().lock()
+            && let Some((at, repos)) = cache.get(&key)
+            && at.elapsed() < GITHUB_REPOS_CACHE_TTL
+            && let Some(found) = repos
+                .iter()
+                .find(|repo| repo.full_name.eq_ignore_ascii_case(full_name))
+        {
+            return Ok(Some(found.clone()));
+        }
+        let found = self
+            .github_repos(Some(full_name))
+            .await?
+            .into_iter()
+            .find(|repo| repo.full_name.eq_ignore_ascii_case(full_name));
+        if let Some(repo) = &found
+            && let Ok(mut cache) = github_repos_cache().lock()
+        {
+            let entry = cache
+                .entry(key)
+                .or_insert_with(|| (std::time::Instant::now(), Vec::new()));
+            if entry.0.elapsed() >= GITHUB_REPOS_CACHE_TTL {
+                *entry = (std::time::Instant::now(), vec![repo.clone()]);
+            } else if !entry
+                .1
+                .iter()
+                .any(|existing| existing.full_name.eq_ignore_ascii_case(&repo.full_name))
+            {
+                entry.1.push(repo.clone());
+            }
+        }
+        Ok(found)
     }
 
     pub async fn github_branches(&self, repo: &str) -> Result<Vec<String>, EngineError> {
@@ -941,7 +1008,8 @@ impl CloudClient {
     }
 
     pub async fn disconnect(&self, provider: VaultProvider) -> Result<VaultStatus, EngineError> {
-        self.target()?
+        let status = self
+            .target()?
             .call::<VaultStatus>(
                 reqwest::Method::DELETE,
                 &["vault", "credentials", provider.as_str()],
@@ -951,7 +1019,11 @@ impl CloudClient {
             )
             .await
             .map(available_vault)
-            .map_err(Failure::into_error)
+            .map_err(Failure::into_error)?;
+        if provider == VaultProvider::Github {
+            invalidate_github_repos_cache();
+        }
+        Ok(status)
     }
 
     pub async fn revoke_device(&self, device_id: &str) -> Result<VaultStatus, EngineError> {
@@ -991,7 +1063,8 @@ impl CloudClient {
         if flow_id.trim().is_empty() {
             return Err(EngineError::Other("flowId is required".into()));
         }
-        self.target()?
+        let progress = self
+            .target()?
             .call::<GithubConnectProgress>(
                 reqwest::Method::POST,
                 &["vault", "github", "device", flow_id],
@@ -1000,7 +1073,11 @@ impl CloudClient {
                 "Connect GitHub",
             )
             .await
-            .map_err(Failure::into_error)
+            .map_err(Failure::into_error)?;
+        if progress.state == zeron_proto::GithubConnectState::Connected {
+            invalidate_github_repos_cache();
+        }
+        Ok(progress)
     }
 }
 

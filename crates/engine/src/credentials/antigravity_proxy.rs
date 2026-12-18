@@ -923,6 +923,8 @@ mod tests {
                     settings: BTreeMap::new(),
                     generation: 1,
                     slot,
+                    git_name: None,
+                    git_email: None,
                 })
             })
         }
@@ -1487,6 +1489,8 @@ mod tests {
             settings: BTreeMap::new(),
             generation,
             slot: Some("acct-1".into()),
+            git_name: None,
+            git_email: None,
         };
 
         // Start a slow generation-1 probe (will eventually resolve to DAILY).

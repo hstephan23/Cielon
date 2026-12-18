@@ -11,6 +11,9 @@ export interface SandboxCapabilities {
    *  that disable remote exec for security (e.g. private-VPC GCP VMs) bootstrap
    *  via `create()` metadata and rely on systemd + ACPI shutdown. */
   readonly supportsExec?: boolean;
+  /** Whether the provider supports fast RAM-preserving `suspend()` instead of
+   *  cold `stop()` on normal idle/user sleep (e.g. GCE N4/C3/N2 suspend/resume). */
+  readonly supportsSuspend?: boolean;
 }
 
 export type SandboxFailure =
@@ -70,6 +73,8 @@ export interface SandboxProvider {
   create(request: CreateSandbox): Promise<{ readonly sandboxId: string; readonly createdAt?: number }>;
   get(sandboxId: string): Promise<SandboxInfo>;
   stop(sandboxId: string): Promise<void>;
+  /** Optional RAM-preserving suspend used by SleepWorkflow when `capabilities.supportsSuspend` is true. */
+  suspend?(sandboxId: string): Promise<void>;
   resume(
     sandboxId: string,
     options: { readonly ttlSeconds: number | null; readonly machine?: SandboxMachine }

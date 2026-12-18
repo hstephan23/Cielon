@@ -34,7 +34,7 @@ const stub = (bin: string, name: string, body: string) => {
   chmodSync(path, 0o755);
 };
 
-const setup = () => {
+const setup = (options: { leanEngineTarball?: boolean } = {}) => {
   root = mkdtempSync(join(tmpdir(), "zeron-cloud-install-"));
   const bin = join(root, "bin");
   const home = join(root, "home");
@@ -44,15 +44,31 @@ const setup = () => {
   const fakeZeron = join(release, "cielon-1.2.3-linux-x86_64", "cielon");
   writeFileSync(fakeZeron, "#!/bin/sh\necho cielon 1.2.3\n");
   chmodSync(fakeZeron, 0o755);
-  writeFileSync(join(release, "cielon-1.2.3-linux-x86_64", "cielon-engine"), "#!/bin/sh\nexit 1\n");
+  const fakeEngine = join(release, "cielon-1.2.3-linux-x86_64", "cielon-engine");
+  writeFileSync(fakeEngine, "#!/bin/sh\necho cielon-engine 1.2.3\n");
+  chmodSync(fakeEngine, 0o755);
+  mkdirSync(join(release, "cielon-1.2.3-linux-x86_64", "ui"), { recursive: true });
+  writeFileSync(join(release, "cielon-1.2.3-linux-x86_64", "ui", "app.luau"), "return {}");
   execFileSync("tar", ["-czf", join(release, "cielon.tar.gz"), "-C", release, "cielon-1.2.3-linux-x86_64"]);
+  if (options.leanEngineTarball) {
+    const leanDir = join(release, "cielon-engine-1.2.3-linux-x86_64");
+    mkdirSync(leanDir, { recursive: true });
+    writeFileSync(join(leanDir, "cielon-engine"), "#!/bin/sh\necho cielon-engine 1.2.3\n");
+    chmodSync(join(leanDir, "cielon-engine"), 0o755);
+    execFileSync("ln", ["-s", "cielon-engine", join(leanDir, "cielon")]);
+    execFileSync("tar", ["-czf", join(release, "cielon-engine.tar.gz"), "-C", release, "cielon-engine-1.2.3-linux-x86_64"]);
+  }
   const log = join(root, "calls.log");
   writeFileSync(log, "");
+  const leanCase = options.leanEngineTarball
+    ? `  */releases/cielon-engine-1.2.3-linux-x86_64.tar.gz) cp "${join(release, "cielon-engine.tar.gz")}" "$out" ;;`
+    : "";
   stub(bin, "curl", `echo "curl $*" >> "${log}"
 out=""; url=""
 while [ $# -gt 0 ]; do case "$1" in -o) out="$2"; shift 2;; -*) shift;; *) url="$1"; shift;; esac; done
 case "$url" in
   */releases/latest.txt) echo "1.2.3" ;;
+${leanCase}
   */releases/cielon-1.2.3-linux-x86_64.tar.gz) cp "${join(release, "cielon.tar.gz")}" "$out" ;;
   *) exit 22 ;;
 esac`);
@@ -63,13 +79,14 @@ esac`);
   stub(bin, "uname", `[ "$1" = "-m" ] && echo x86_64 || /usr/bin/uname "$@"`);
   const script = join(root, "install.sh");
   writeFileSync(script, CLOUD_INSTALL_SCRIPT);
-  const run = (enroll: string) =>
+  const run = (enroll: string, extraEnv: Record<string, string> = {}) =>
     execFileSync("sh", [script], {
       env: {
         PATH: `${bin}:/usr/bin:/bin`,
         ...session(enroll),
         CIELON_CLOUD_HOME: home,
-        CIELON_CLOUD_UNIT_DIR: units
+        CIELON_CLOUD_UNIT_DIR: units,
+        ...extraEnv
       },
       encoding: "utf8"
     });
@@ -132,13 +149,19 @@ describe("cloud install script", { timeout: 60_000 }, () => {
     expect(unit).toContain(`EnvironmentFile=${envFile}`);
     expect(unit).toContain(`ExecStart=${join(data, "app", "current", "cielon")} headless`);
     expect(unit).toContain("Restart=always");
-    expect(calls().filter((c) => c.startsWith("curl"))).toHaveLength(2);
-    expect(calls().find((c) => c.includes(".tar.gz"))).toMatch(/--retry 3 .*--speed-limit \d+ --speed-time \d+/);
+    // Tries lean cielon-engine tarball first, then falls back to full tarball when 404.
+    expect(calls().filter((c) => c.startsWith("curl"))).toHaveLength(3);
+    expect(calls().find((c) => c.includes("cielon-1.2.3-linux-x86_64.tar.gz"))).toMatch(/--retry 3 .*--speed-limit \d+ --speed-time \d+/);
+    // Strips desktop-only ui/ directory and replaces regular `cielon` with a symlink to `cielon-engine`.
+    expect(existsSync(join(data, "app", "1.2.3", "ui"))).toBe(false);
+    expect(readlinkSync(join(data, "app", "1.2.3", "cielon"))).toBe("cielon-engine");
+    expect(calls().filter((c) => c === "systemctl daemon-reload")).toHaveLength(1);
     expect(calls()).toContain("systemctl restart cielon-cloud.service");
 
     clearCalls();
     run("org.user.cloud-1.codeA");
     expect(calls().filter((c) => c.startsWith("curl"))).toHaveLength(1);
+    expect(calls().filter((c) => c === "systemctl daemon-reload")).toHaveLength(0);
     expect(calls()).toContain("systemctl start cielon-cloud.service");
     expect(calls()).not.toContain("systemctl restart cielon-cloud.service");
     expect(calls()).toContain("systemctl enable cielon-cloud.service cielon-cloud-boot.service");
@@ -151,6 +174,21 @@ describe("cloud install script", { timeout: 60_000 }, () => {
     expect(calls()).toContain("systemctl restart cielon-cloud.service");
   });
 
+  it("prefers the lean cielon-engine tarball when available and skips network when CIELON_USE_BAKED=1", () => {
+    const { home, run, calls, clearCalls } = setup({ leanEngineTarball: true });
+    run("org.user.cloud-1.codeA");
+    // Only latest.txt + lean cielon-engine tarball (never downloads full desktop tarball).
+    expect(calls().filter((c) => c.startsWith("curl"))).toHaveLength(2);
+    expect(calls().some((c) => c.includes("cielon-engine-1.2.3-linux-x86_64.tar.gz"))).toBe(true);
+    expect(calls().some((c) => c.includes("/cielon-1.2.3-linux-x86_64.tar.gz"))).toBe(false);
+    expect(readlinkSync(join(home, ".cielon-app", "app", "1.2.3", "cielon"))).toBe("cielon-engine");
+
+    clearCalls();
+    run("org.user.cloud-1.codeB", { CIELON_USE_BAKED: "1" });
+    expect(calls().filter((c) => c.startsWith("curl"))).toHaveLength(0);
+    expect(calls()).toContain("systemctl restart cielon-cloud.service");
+  });
+
   it("downloads again a version installed without its cielon-engine", () => {
     const { home, run, calls, clearCalls } = setup();
     run("org.user.cloud-1.codeA");
@@ -159,7 +197,7 @@ describe("cloud install script", { timeout: 60_000 }, () => {
     clearCalls();
     run("org.user.cloud-1.codeA");
     expect(existsSync(engine)).toBe(true);
-    expect(calls().filter((c) => c.includes(".tar.gz"))).toHaveLength(1);
+    expect(calls().filter((c) => c.includes("/cielon-1.2.3-linux-x86_64.tar.gz"))).toHaveLength(1);
   });
 
   it("puts back a cielon-engine an update left out, and does nothing once it's there", () => {

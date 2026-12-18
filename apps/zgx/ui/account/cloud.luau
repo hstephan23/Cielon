@@ -191,6 +191,9 @@ end
 function M.ask_wake(args: { [string]: any }): any
 	return ui.call("cloud.wake", args)
 end
+function M.ask_speculative_wake(args: { [string]: any }): any
+	return ui.call("cloud.speculative_wake", args)
+end
 function M.ask_sleep(args: { [string]: any }): any
 	return ui.call("cloud.sleep", args)
 end
@@ -433,6 +436,40 @@ function M.wake(chat: string, machine: string?)
 			return M.ask_wake({ chat = chat, machine = machine, scope = scope_for_chat(chat) })
 		end)
 	end
+end
+
+local SPECULATIVE_COOLDOWN_MS = 30000
+local speculative_at: { [string]: number } = {}
+
+-- Pre-warm a sleeping Cloud session while the user is composing a follow-up prompt
+-- so the VM finishes resuming before they press Enter. Strictly guarded by state,
+-- wake_blocked, credits, and a per-chat cooldown; failures stay silent.
+function M.speculative_wake(chat: string?)
+	if not chat or chat == "" or is_busy(chat) then
+		return
+	end
+	local s = find_in_sessions(M.sessions:peek(), chat, nil) or find_in_sessions(org_sessions:peek(), chat, nil)
+	if not s or s.state ~= "sleeping" or s.wake_blocked ~= nil then
+		return
+	end
+	local scope = scope_for_chat(chat)
+	if scope == nil then
+		local status = M.now:peek().status
+		if status and status.credits ~= nil and status.credits <= 0 then
+			return
+		end
+	end
+	local now = ui.now()
+	if now - (speculative_at[chat] or -math.huge) < SPECULATIVE_COOLDOWN_MS then
+		return
+	end
+	speculative_at[chat] = now
+	M.ask_speculative_wake({ chat = chat, scope = scope }):after(function(updated: any)
+		if updated then
+			take_session(updated)
+			M.load_sessions(true)
+		end
+	end, function() end)
 end
 
 function M.fresh(chat: string, machine: string?)

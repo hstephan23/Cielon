@@ -7,7 +7,7 @@ use zeron_update::{BootCheck, BootSkipReason, Manifest, PreparedBootUpdate, Upda
 use crate::wake_trace::{self, Stage};
 use crate::{EngineCore, doc_host::DocHost, sessions::SessionsEngine, terminals::Terminals};
 
-const CHECK_LIMIT: Duration = Duration::from_secs(5);
+const CHECK_LIMIT: Duration = Duration::from_secs(2);
 const INSTALL_LIMIT: Duration = Duration::from_secs(120);
 const RESTART_LIMIT: Duration = Duration::from_secs(30);
 const TRIAL_LIMIT: Duration = Duration::from_secs(5 * 60);
@@ -34,6 +34,7 @@ pub fn force_armed(armed: bool) {
 pub enum Found {
     Current,
     Newer(String),
+    Deferred(String),
     Skip(&'static str),
 }
 
@@ -67,6 +68,13 @@ pub async fn gate(steps: &dyn Steps, limits: Limits) -> &'static str {
     wake_trace::mark(Stage::UpdateChecked);
     let version = match found {
         Ok(Ok(Found::Current)) => return "current",
+        Ok(Ok(Found::Deferred(version))) => {
+            tracing::info!(
+                %version,
+                "wake update: deferring non-urgent update to background so this wake answers immediately"
+            );
+            return "deferred";
+        }
         Ok(Ok(Found::Skip(why))) => return why,
         Ok(Ok(Found::Newer(version))) => version,
         Ok(Err(err)) => {
@@ -138,6 +146,7 @@ impl Steps for RealSteps {
                 *lock(&self.manifest) = Some(manifest);
                 Found::Newer(version)
             }
+            BootCheck::Deferred(manifest) => Found::Deferred(manifest.version),
             BootCheck::Skip { version, why } => {
                 tracing::info!(%version, ?why, "wake update: not trying this release from a boot");
                 Found::Skip(match why {
@@ -228,6 +237,9 @@ fn release(
     finished(result);
     if let Some(updater) = updater {
         updater.hold_background_updates(false);
+        if result == "deferred" {
+            updater.check_now();
+        }
     }
     tokio::spawn(async move {
         match tokio::task::spawn_blocking(move || sessions.recover_stale()).await {
@@ -429,6 +441,20 @@ mod tests {
         assert_eq!(gate(&steps, LIMITS).await, "wentBack");
         assert_eq!(steps.installs.load(Ordering::SeqCst), 0);
         assert_eq!(steps.restarts.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn deferred_update_answers_at_once_without_blocking_wake() {
+        let steps = Scripted {
+            check: found(Found::Deferred("9.9.9".into())),
+            ..Scripted::default()
+        };
+        let started = std::time::Instant::now();
+        assert_eq!(gate(&steps, LIMITS).await, "deferred");
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert_eq!(steps.installs.load(Ordering::SeqCst), 0);
+        assert_eq!(steps.restarts.load(Ordering::SeqCst), 0);
+        assert!(lock(&steps.failures_noted).is_empty());
     }
 
     #[tokio::test]

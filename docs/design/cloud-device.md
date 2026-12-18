@@ -457,13 +457,20 @@ that needs a newer one, until something installs it. `cielon update` works from 
 switches `current`, its restart fails (it looks for the user unit), and the next start runs the new
 version.
 
-**A wake updates before it answers** (`crates/engine/src/wake_update.rs`), so a machine that sleeps
-most of the time still answers on the latest release. Before it starts any work, including turns a
-dying machine left to resume, the engine looks for a release (`manifest.json`, within 5 s). The token
-and the rooms go on meanwhile, so with nothing to update the check only costs what it outlasts them
-by. With something newer it installs it (120 s), restarts, and the update trial below takes over,
-which holds work until the new version is proven. A wake on the latest release, including a first
-boot, goes straight on.
+**Non-blocking wake updates** (`crates/engine/src/wake_update.rs`, `crates/update/src/lib.rs`). On
+boot/wake, the engine checks `manifest.json` within 2 s while the token and rooms connect in
+parallel. Routine newer releases return `BootCheck::Deferred` so the wake answers immediately on the
+running version and installs asynchronously in the background/pre-sleep path. Releases that carry
+`cloudUrgent: true` or a `minCloudVersion` greater than the running version (or machines with
+`ZERON_CLOUD_BLOCKING_WAKE_UPDATE=1`) still block the wake to install and restart before answering
+(120 s budget, rolling back cleanly on failure).
+
+**Lean headless bundles.** Linux release packaging (`scripts/package-linux.sh`) emits a headless-only
+`cielon-engine-{version}-linux-{arch}.tar.gz` (~30 MB, containing `cielon-engine` and a
+`cielon -> cielon-engine` symlink) beside the full desktop tarball. Both the Cloud installer
+(`edge/src/cloud/install-script.ts`) and updater (`crates/update/src/lib.rs`) prefer the lean
+tarball and strip desktop-only binaries/assets when falling back to a full tarball, cutting download,
+unpack, and disk-hydration time by ~5–6×.
 
 The message always gets answered. A check that hangs or fails, a failed or slow download, a refused
 restart and a restart that never comes all lift the hold on the version already running, and the
@@ -505,13 +512,26 @@ agent in under 5 s; today's floor is below.
 
 | Stage | Owner | What keeps it short |
 | --- | --- | --- |
-| Send → nudge → `autoWake` → workflow | us | sender polls its durable job every 100 ms; the rest is a Worker and a DO |
-| Resume accepted, machine `ready` | Boat | "a few seconds"; every resume lands on a new machine and is a reboot (no memory, no processes) |
-| Engine started | us | `cielon-cloud-boot.service` (active through the snapshot, so it starts on any resume) races the exec; the unit no longer waits on `network-online.target` |
-| Binary loads | Boat's lazy disk | `~/.cielon-app/app` isn't in the base image, so it downloads on every resume; Boat's playbook (`~/.ascii/playbook.json`) fetches what we opened first, first; everything else on the disk downloads at the same time, so old engine versions are removed ("Engine updates on Cloud") |
-| First token, room joined | us | connect timeout 3 s and 250 ms retries (a restored machine often loses its first connection) |
-| Release check | us | one small request beside the rest of the boot; a newer release is installed first ("Engine updates on Cloud") |
-| Command → agent running | us | grants and git identity primed at boot; for 2 minutes after boot no agent CLI check (its install would hold the run) |
+| Send → nudge → `autoWake` → workflow | us | sender polls its durable job every 100 ms; `CloudAccount.beginWake` fires `provider.resume()` eagerly before Cloudflare Workflows schedules step 1 (`alreadyResumed: true` skips duplicate calls); desktop composer speculatively wakes sleeping Cloud chats once the user types ≥4 chars (`ZERON_SPECULATIVE_WAKE=0` disables) |
+| Resume accepted, machine `ready` | Provider | **GCP (`N4`/`C3`/`N2`):** ACPI S3 RAM-preserving `suspend`/`resume` wakes in ~2–5 s with the engine still in memory (falling back cleanly to `/start` after 60-day auto-termination or on `E2`). **Boat:** "a few seconds" reboot |
+| Engine started | us | Baked GCP images disable `cloud-init`/`snapd`/`networkd-wait-online` and run `cielon-gcp-bootstrap.service` right after `systemd-networkd` (reads `cielon-session-env` or `cielon-claim` metadata directly with `CIELON_USE_BAKED=1`); Boat uses `cielon-cloud-boot.service` racing exec |
+| Binary & disk loads | Provider / us | Lean `cielon-engine` bundle (~30 MB); old versions pruned; GCP `hyperdisk-balanced` delivers 3,000 IOPS / 140 MB/s baseline even at 50 GB; pre-baked agent CLIs (`claude`, `codex`, `opencode`, `pi`) avoid first-run npm installs |
+| First token, room joined | us | `POST /runner/enroll` returns an initial runner JWT (eliminating the first `/runner/token` round-trip); engine immediately enqueues its own `ChatRoom` alongside `RegistryRoom` and `DeviceRoom`; Cloud DOs use `locationHint` co-located with `GCP_ZONE`; Linux `CLOCK_BOOTTIME` vs `CLOCK_MONOTONIC` triggers immediate WebSocket reconnect + heartbeat on ACPI S3 resume |
+| Release check | us | 2 s check budget; routine releases defer to background/pre-sleep unless `cloudUrgent` / `minCloudVersion` requires a blocking update |
+| Checkout & credentials | us | Single batched `POST /vault/{org}/grants` primes Claude + Codex + GitHub (with `repo`) in one call; GitHub grants carry `gitName`/`gitEmail` (skipping `api.github.com/users/{login}`); shallow partial clone (`--filter=blob:none --single-branch --depth 50 --no-tags`) with optional regional git bundle mirror (`CLOUD_REPO_MIRROR_URL` / `scripts/gcp-repo-mirror-sync.sh`) |
+| Command → agent running | us | Idle Cloud chats pre-warm Claude Code / Codex (`warm_start_cloud_chat`, preserving `resume`) after checkout or VM resume; Cloud NAT EIM (`--enable-endpoint-independent-mapping`) enables direct P2P WebRTC terminals |
+
+### GCP warm standby pool (`CloudPool` DO)
+
+When `SANDBOX_PROVIDER="gcp"` and `CLOUD_POOL_SIZE > 0`, the `CloudPool` Durable Object (`pool1`,
+`edge/src/cloud/cloud-pool.ts`) maintains a small pool of blank, zero-secret Shielded VMs booted from
+`cielon-cloud-base` and tagged `managed-by=cielon-cloud-pool` (never reported as billing orphans).
+Each standby VM enters a 0%-CPU GCE metadata long-poll (`cielon-claim?wait_for_change=true`), parked
+either `"running"` (~2–5 s claim) or `"suspended"` (~5–8 s claim, $0 compute while idle). On new
+session provision, `ProvisionWorkflow` atomically claims a matching standby VM (re-labeling to
+`managed-by=cielon-cloud`, injecting validated `cielon-claim` metadata, and resuming if suspended),
+falling back transparently to cold `provider.create()` if the pool is empty. `clearBootstrap()`
+strips all bootstrap/claim metadata keys immediately after enrollment.
 
 The sleep's stop command brings machines provisioned before these units up to date, since
 nothing re-runs the installer.
@@ -1036,7 +1056,14 @@ provider for orphan sandboxes (logged as `{"event":"cloud.orphan", provider, san
 | Secret / var | Where | Purpose |
 | --- | --- | --- |
 | `BOAT_API_KEY` | main Worker | Boat API. Scoped key with `sandbox.create`, `.read`, `.update`, `.stop`, `.resume`, `.delete` and `exec` |
-| `SANDBOX_PROVIDER` | main Worker var | provider for new sandboxes (`boat`; `fake` for local dev) |
+| `SANDBOX_PROVIDER` | main Worker var | provider for new sandboxes (`boat`, `gcp`, or `fake` for local dev) |
+| `GCP_PROJECT_ID` / `GCP_ZONE` / `GCP_SUBNETWORK` / `GCP_IMAGE` | main Worker var | GCP Compute Engine target project, zone, private VPC subnet, and baked image (`family/cielon-cloud-base`) |
+| `GCP_DISK_TYPE` / `GCP_MACHINE_*` | main Worker var | GCE boot disk type (`hyperdisk-balanced` for `N4`/`C3`, `pd-balanced` for `E2`) and per-size machine types |
+| `GCP_SLEEP_MODE` | main Worker var | `suspend` (ACPI S3 RAM freeze; auto-default on `N4`/`C3`/`N2`) or `stop` (cold poweroff; required on `E2`) |
+| `GCP_SERVICE_ACCOUNT_KEY` | main Worker secret | minimal-privilege GCP service account JSON key (compute create/start/stop/suspend/resume/delete/setMetadata/setLabels) |
+| `CLOUD_DO_LOCATION_HINT` | main Worker var | Cloudflare Durable Object `locationHint` (`wnam`, `enam`, `weur`, `apac`, …); auto-derived from `GCP_ZONE` on GCP |
+| `CLOUD_POOL_SIZE` / `CLOUD_POOL_MODE` / `CLOUD_POOL_MACHINE` | main Worker var | opt-in GCP warm standby pool count (`0`–`20`, default `0`), parking mode (`running` or `suspended`), and machine size |
+| `CLOUD_REPO_MIRROR_URL` | main Worker var | optional regional git bundle mirror URL template (`{repo}`, `{owner}`, `{name}`) passed to runners as `ZERON_CLOUD_REPO_MIRROR_URL` |
 | `CLOUD_TTL_SECONDS` | main Worker var | unset on a paid plan (no auto-stop); `7200` on a Boat trial |
 | `CLOUD_IDLE_MINUTES` | main Worker var | idle sleep threshold (default 10) |
 | `RUNNER_JWT_PRIVATE_KEY` / `RUNNER_JWT_PUBLIC_KEY` | main Worker | ES256 runner tokens (JWK JSON; add a `kid` to rotate) |

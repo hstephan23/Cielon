@@ -1,4 +1,4 @@
-import { installCommand, type SessionEnv } from "../install-script";
+import { installCommand, renderSessionEnvFile, type SessionEnv } from "../install-script";
 import { machineSpec } from "../policy";
 import {
   SandboxError,
@@ -18,6 +18,8 @@ import { GcpTokenProvider, type GcpAuthFetch } from "./gcp-auth";
 
 export type GcpFetch = GcpAuthFetch;
 
+export type GcpSleepMode = "suspend" | "stop";
+
 export interface GcpConfig {
   readonly projectId: string;
   readonly zone: string;
@@ -26,6 +28,7 @@ export interface GcpConfig {
   readonly image?: string;
   readonly diskType?: string;
   readonly machineTypes?: Partial<Record<SandboxMachine, string>>;
+  readonly sleepMode?: GcpSleepMode;
   readonly base?: string;
   readonly tokenUri?: string;
   readonly fetch?: GcpFetch;
@@ -39,8 +42,30 @@ export const DEFAULT_GCP_IMAGE = "projects/ubuntu-os-cloud/global/images/family/
 export const DEFAULT_GCP_DISK_TYPE = "pd-balanced";
 export const GCP_MANAGED_LABEL_KEY = "managed-by";
 export const GCP_MANAGED_LABEL_VALUE = "cielon-cloud";
+export const GCP_POOL_LABEL_VALUE = "cielon-cloud-pool";
+export const GCP_POOL_STATE_LABEL_KEY = "cielon-pool";
 export const GCP_MACHINE_LABEL_KEY = "cielon-machine";
 export const GCP_SANDBOX_TAG = "cielon-sandbox";
+export const GCP_SESSION_ENV_META_KEY = "cielon-session-env";
+export const GCP_CLAIM_META_KEY = "cielon-claim";
+export const GCP_POOL_WAIT_META_KEY = "cielon-pool-wait";
+
+const BOOTSTRAP_META_KEYS = new Set([
+  "startup-script",
+  GCP_SESSION_ENV_META_KEY,
+  GCP_CLAIM_META_KEY,
+  GCP_POOL_WAIT_META_KEY
+]);
+
+const SUSPEND_UNSUPPORTED_PREFIXES = ["e2-", "f1-", "g1-", "t2a-", "t2d-", "a2-", "a3-", "g2-"];
+
+/** GCE suspend/resume (ACPI S3 RAM freeze) works on N1/N2/N2D/N4/C2/C2D/C3/C3D/C4/M1-M3
+ *  (including Shielded VMs), and is NOT supported on E2/T2/GPU families. */
+export const gcpSupportsSuspend = (machineType: string): boolean => {
+  const leaf = machineType.trim().split("/").pop()?.toLowerCase() ?? "";
+  if (!leaf) return false;
+  return !SUSPEND_UNSUPPORTED_PREFIXES.some((prefix) => leaf.startsWith(prefix));
+};
 
 export const DEFAULT_GCP_MACHINE_TYPES: Readonly<Record<SandboxMachine, string>> = {
   small: "e2-medium",
@@ -62,6 +87,24 @@ const HOURLY_USD: Readonly<Record<SandboxMachine, number>> = {
   default: 0.134,
   large: 0.268,
   xlarge: 0.536
+};
+
+const FAMILY_HOURLY_USD: Readonly<Record<string, number>> = {
+  "e2-medium": 0.0335,
+  "e2-standard-4": 0.134,
+  "e2-standard-8": 0.268,
+  "e2-standard-16": 0.536,
+  "n4-standard-2": 0.095,
+  "n4-standard-4": 0.19,
+  "n4-standard-8": 0.38,
+  "n4-standard-16": 0.76,
+  "c3-standard-4": 0.2088,
+  "c3-standard-8": 0.4176,
+  "c3-standard-22": 1.1484,
+  "n2-standard-2": 0.0971,
+  "n2-standard-4": 0.1942,
+  "n2-standard-8": 0.3885,
+  "n2-standard-16": 0.777
 };
 
 interface GcpMetadataItem {
@@ -183,7 +226,15 @@ export const gcpInstanceName = async (idempotencyKey: string): Promise<string> =
   return `cielon-sbx-${hex}`;
 };
 
-const SESSION_ENV_KEYS: readonly (keyof SessionEnv)[] = [
+export const gcpPoolInstanceName = async (idempotencyKey: string): Promise<string> => {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(idempotencyKey));
+  const hex = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("").slice(0, 20);
+  return `cielon-pool-${hex}`;
+};
+
+type RequiredSessionEnvKey = Exclude<keyof SessionEnv, "ZERON_CLOUD_REPO_MIRROR_URL">;
+
+const SESSION_ENV_KEYS: readonly RequiredSessionEnvKey[] = [
   "ZERON_RUNNER_ENROLL",
   "CIELON_EDGE_URL",
   "ZERON_DEVICE_NAME",
@@ -196,7 +247,7 @@ const SESSION_ENV_KEYS: readonly (keyof SessionEnv)[] = [
 ];
 
 const toSessionEnv = (env: Record<string, string>): SessionEnv => {
-  const out = {} as Record<keyof SessionEnv, string>;
+  const out = {} as Record<RequiredSessionEnvKey, string> & { ZERON_CLOUD_REPO_MIRROR_URL?: string };
   for (const key of SESSION_ENV_KEYS) {
     const val = env[key];
     if (typeof val !== "string" || !val) {
@@ -204,14 +255,22 @@ const toSessionEnv = (env: Record<string, string>): SessionEnv => {
     }
     out[key] = val;
   }
+  const mirror = env.ZERON_CLOUD_REPO_MIRROR_URL?.trim();
+  if (mirror) out.ZERON_CLOUD_REPO_MIRROR_URL = mirror;
   return out as SessionEnv;
 };
 
+/** Base64-encoded validated EnvironmentFile payload read directly by
+ *  `cielon-gcp-bootstrap.service` on baked images (~1s boot, no guest-agent delay). */
+export const buildGcpSessionEnvMetadata = (env: Record<string, string>): string =>
+  btoa(renderSessionEnvFile(toSessionEnv(env)));
+
 /** Idempotent GCE startup-script running as root on boot; bootstraps the non-root
- *  `user` account and runs the standard validated Cielon Cloud install command. */
+ *  `user` account and runs the standard validated Cielon Cloud install command
+ *  (exits immediately when `cielon-gcp-bootstrap.service` already provisioned the VM). */
 export const buildGcpStartupScript = (env: Record<string, string>): string => {
   const sessionEnv = toSessionEnv(env);
-  const cmd = installCommand(sessionEnv);
+  const cmd = installCommand(sessionEnv, { useBaked: true });
   const cmdB64 = btoa(cmd);
   return [
     "#!/bin/sh",
@@ -262,11 +321,7 @@ const machineFromInstance = (
 
 export class GcpProvider implements SandboxProvider {
   readonly name = PROVIDER;
-  readonly capabilities: SandboxCapabilities = {
-    ttlRequired: false,
-    maxTtlSeconds: null,
-    supportsExec: false
-  };
+  readonly capabilities: SandboxCapabilities;
 
   private readonly projectId: string;
   private readonly zone: string;
@@ -274,6 +329,7 @@ export class GcpProvider implements SandboxProvider {
   private readonly image: string;
   private readonly diskType: string;
   private readonly machineTypes: Readonly<Record<SandboxMachine, string>>;
+  private readonly sleepMode: GcpSleepMode;
   private readonly base: string;
   private readonly doFetch: GcpFetch;
   private readonly now: () => number;
@@ -286,6 +342,13 @@ export class GcpProvider implements SandboxProvider {
     this.image = resolveImage(this.projectId, DEFAULT_GCP_IMAGE, config.image);
     this.diskType = config.diskType?.trim() || DEFAULT_GCP_DISK_TYPE;
     this.machineTypes = { ...DEFAULT_GCP_MACHINE_TYPES, ...config.machineTypes };
+    this.sleepMode = config.sleepMode ?? (gcpSupportsSuspend(this.machineTypes.default) ? "suspend" : "stop");
+    this.capabilities = {
+      ttlRequired: false,
+      maxTtlSeconds: null,
+      supportsExec: false,
+      supportsSuspend: this.sleepMode === "suspend"
+    };
     this.base = (config.base ?? DEFAULT_BASE).replace(/\/+$/, "");
     this.doFetch = config.fetch ?? ((input, init) => fetch(input, init));
     this.now = config.now ?? Date.now;
@@ -379,6 +442,7 @@ export class GcpProvider implements SandboxProvider {
     const machineType = this.machineTypes[request.machine] ?? DEFAULT_GCP_MACHINE_TYPES.default;
     const diskSizeGb = String(DEFAULT_DISK_GIB[request.machine] ?? DEFAULT_DISK_GIB.default);
     const sourceImage = resolveImage(this.projectId, this.image, request.from);
+    const sessionEnvMeta = buildGcpSessionEnvMetadata(request.env);
     const startupScript = buildGcpStartupScript(request.env);
 
     const payload = {
@@ -416,6 +480,7 @@ export class GcpProvider implements SandboxProvider {
       metadata: {
         items: [
           ...BASE_METADATA_ITEMS,
+          { key: GCP_SESSION_ENV_META_KEY, value: sessionEnvMeta },
           { key: "startup-script", value: startupScript }
         ]
       }
@@ -458,11 +523,43 @@ export class GcpProvider implements SandboxProvider {
     }
   }
 
+  async suspend(sandboxId: string): Promise<void> {
+    if (this.sleepMode !== "suspend") {
+      await this.stop(sandboxId);
+      return;
+    }
+    try {
+      await this.request<GcpOperation>("POST", this.instancePath(sandboxId, "/suspend"), "stop");
+    } catch (e) {
+      if (e instanceof SandboxError && e.kind === "notFound") return;
+      // Mixed deployments (e.g. e2-medium small + n4-standard-4 default) fall back
+      // cleanly to cold stop when a specific VM's machine family cannot suspend.
+      if (
+        e instanceof SandboxError &&
+        e.kind === "fatal" &&
+        /suspend|not supported|unsupported|e2/i.test(`${e.providerCode} ${e.message}`)
+      ) {
+        await this.stop(sandboxId);
+        return;
+      }
+      throw e;
+    }
+  }
+
   async resume(
     sandboxId: string,
     options: { readonly ttlSeconds: number | null; readonly machine?: SandboxMachine }
   ): Promise<void> {
     if (options.machine) {
+      // GCE refuses setMachineType while SUSPENDED: hard-stop first if suspended.
+      if (this.sleepMode === "suspend") {
+        const before = await this.request<GcpInstance>("GET", this.instancePath(sandboxId), "read");
+        const status = before.status?.toUpperCase();
+        if (status === "SUSPENDED" || status === "SUSPENDING") {
+          const stopOp = await this.request<GcpOperation>("POST", this.instancePath(sandboxId, "/stop"), "stop");
+          if (stopOp.name) await this.waitZoneOperation(stopOp.name, "stop");
+        }
+      }
       const targetType = this.machineTypes[options.machine] ?? DEFAULT_GCP_MACHINE_TYPES.default;
       const op = await this.request<GcpOperation>(
         "POST",
@@ -486,6 +583,31 @@ export class GcpProvider implements SandboxProvider {
       } catch (e) {
         console.warn("gcp resume: updating machine label failed", String(e));
       }
+      await this.request<GcpOperation>("POST", this.instancePath(sandboxId, "/start"), "resume");
+      return;
+    }
+
+    if (this.sleepMode === "suspend") {
+      try {
+        await this.request<GcpOperation>("POST", this.instancePath(sandboxId, "/resume"), "resume");
+        return;
+      } catch (e) {
+        if (!(e instanceof SandboxError) || (e.kind !== "fatal" && e.kind !== "conflict")) {
+          throw e;
+        }
+        // Handle VMs that were cold-stopped (e.g. >60-day GCP auto-termination,
+        // force-stop, or E2 fallback) or are already transitioning to RUNNING.
+        const inst = await this.request<GcpInstance>("GET", this.instancePath(sandboxId), "read");
+        const status = inst.status?.toUpperCase();
+        if (status === "RUNNING" || status === "PROVISIONING" || status === "STAGING") {
+          return;
+        }
+        if (status === "TERMINATED" || status === "STOPPED") {
+          await this.request<GcpOperation>("POST", this.instancePath(sandboxId, "/start"), "resume");
+          return;
+        }
+        throw e;
+      }
     }
     await this.request<GcpOperation>("POST", this.instancePath(sandboxId, "/start"), "resume");
   }
@@ -499,14 +621,14 @@ export class GcpProvider implements SandboxProvider {
       const inst = await this.request<GcpInstance>("GET", this.instancePath(sandboxId), "read");
       const fingerprint = inst.metadata?.fingerprint;
       if (!fingerprint) return;
-      const items = (inst.metadata?.items ?? []).filter((item) => item.key !== "startup-script");
+      const items = (inst.metadata?.items ?? []).filter((item) => !BOOTSTRAP_META_KEYS.has(item.key));
       await this.request<GcpOperation>("POST", this.instancePath(sandboxId, "/setMetadata"), "update", {
         fingerprint,
         items: items.length > 0 ? items : [...BASE_METADATA_ITEMS]
       });
     } catch (e) {
       if (e instanceof SandboxError && e.kind === "notFound") return;
-      console.warn("gcp clearBootstrap: failed to strip startup-script metadata", String(e));
+      console.warn("gcp clearBootstrap: failed to strip bootstrap metadata", String(e));
     }
   }
 
@@ -558,7 +680,12 @@ export class GcpProvider implements SandboxProvider {
     }
     const multiplier = machineSpec(machine)?.creditMultiplier ?? 1;
     const billedSeconds = Math.round(rawSeconds * multiplier);
-    const hourlyUsd = HOURLY_USD[machine] ?? HOURLY_USD.default;
+    const typeLeaf = inst.machineType?.split("/").pop()?.toLowerCase();
+    const hourlyUsd =
+      (typeLeaf ? FAMILY_HOURLY_USD[typeLeaf] : undefined) ??
+      FAMILY_HOURLY_USD[this.machineTypes[machine]?.toLowerCase() ?? ""] ??
+      HOURLY_USD[machine] ??
+      HOURLY_USD.default;
     const dollars = Math.round(((rawSeconds / 3600) * hourlyUsd) * 10_000) / 10_000;
     return {
       seconds: billedSeconds,
@@ -592,5 +719,155 @@ export class GcpProvider implements SandboxProvider {
       if (!reply.nextPageToken) return;
       pageToken = reply.nextPageToken;
     }
+  }
+
+  /** Create a blank, zero-secret warm-standby VM waiting on GCE metadata `cielon-claim`.
+   *  Tagged with `managed-by=cielon-cloud-pool` so it is never reported as a billing orphan. */
+  async createStandby(
+    machine: SandboxMachine,
+    idempotencyKey: string
+  ): Promise<{ readonly sandboxId: string; readonly createdAt: number }> {
+    const sandboxId = await gcpPoolInstanceName(idempotencyKey);
+    const machineType = this.machineTypes[machine] ?? DEFAULT_GCP_MACHINE_TYPES.default;
+    const diskSizeGb = String(DEFAULT_DISK_GIB[machine] ?? DEFAULT_DISK_GIB.default);
+
+    const payload = {
+      name: sandboxId,
+      machineType: `zones/${this.zone}/machineTypes/${machineType}`,
+      labels: {
+        [GCP_MANAGED_LABEL_KEY]: GCP_POOL_LABEL_VALUE,
+        [GCP_MACHINE_LABEL_KEY]: machine,
+        [GCP_POOL_STATE_LABEL_KEY]: "standby"
+      },
+      tags: { items: [GCP_SANDBOX_TAG] },
+      disks: [
+        {
+          boot: true,
+          autoDelete: true,
+          initializeParams: {
+            sourceImage: this.image,
+            diskSizeGb,
+            diskType: `zones/${this.zone}/diskTypes/${this.diskType}`
+          }
+        }
+      ],
+      networkInterfaces: [{ subnetwork: this.subnetwork }],
+      serviceAccounts: [],
+      shieldedInstanceConfig: {
+        enableSecureBoot: true,
+        enableVtpm: true,
+        enableIntegrityMonitoring: true
+      },
+      metadata: {
+        items: [
+          ...BASE_METADATA_ITEMS,
+          { key: GCP_POOL_WAIT_META_KEY, value: "1" }
+        ]
+      }
+    };
+
+    try {
+      await this.request<GcpOperation>("POST", this.zonePath("/instances"), "create", payload);
+      return { sandboxId, createdAt: this.now() };
+    } catch (e) {
+      if (e instanceof SandboxError && e.providerCode === "alreadyExists") {
+        const existing = await this.request<GcpInstance>("GET", this.instancePath(sandboxId), "read");
+        return { sandboxId, createdAt: parseTime(existing.creationTimestamp) ?? this.now() };
+      }
+      throw e;
+    }
+  }
+
+  /** Atomically claim a warm-standby VM for a real session:
+   *  1. Re-label from `cielon-cloud-pool` -> `cielon-cloud` (removing `cielon-pool`).
+   *  2. Inject validated session env into `cielon-claim` metadata (wakes the VM's
+   *     `cielon-gcp-bootstrap` metadata long-poll in ~100ms).
+   *  3. Resume or start the VM if it was parked in `SUSPENDED` or `TERMINATED`. */
+  async claimStandby(sandboxId: string, env: Record<string, string>, machine: SandboxMachine): Promise<void> {
+    const claimPayload = buildGcpSessionEnvMetadata(env);
+    const inst = await this.request<GcpInstance>("GET", this.instancePath(sandboxId), "read");
+    if (inst.labels?.[GCP_MANAGED_LABEL_KEY] !== GCP_POOL_LABEL_VALUE) {
+      throw new SandboxError("conflict", `Standby VM ${sandboxId} is no longer in pool`, "already_claimed", PROVIDER, "update");
+    }
+    const status = inst.status?.toUpperCase();
+    if (status === "STOPPING" || status === "SUSPENDING") {
+      throw new SandboxError("conflict", `Standby VM ${sandboxId} is currently ${status}`, "not_ready", PROVIDER, "update");
+    }
+    if (inst.labelFingerprint) {
+      const nextLabels: Record<string, string> = {
+        ...(inst.labels ?? {}),
+        [GCP_MANAGED_LABEL_KEY]: GCP_MANAGED_LABEL_VALUE,
+        [GCP_MACHINE_LABEL_KEY]: machine
+      };
+      delete nextLabels[GCP_POOL_STATE_LABEL_KEY];
+      await this.request<GcpOperation>("POST", this.instancePath(sandboxId, "/setLabels"), "update", {
+        labelFingerprint: inst.labelFingerprint,
+        labels: nextLabels
+      });
+    }
+    const fingerprint = inst.metadata?.fingerprint;
+    if (!fingerprint) {
+      throw new SandboxError("fatal", `Standby VM ${sandboxId} missing metadata fingerprint`, "missing_fingerprint", PROVIDER, "update");
+    }
+    const keptMeta = (inst.metadata?.items ?? []).filter(
+      (item) => item.key !== GCP_POOL_WAIT_META_KEY && item.key !== GCP_CLAIM_META_KEY && item.key !== GCP_SESSION_ENV_META_KEY
+    );
+    await this.request<GcpOperation>("POST", this.instancePath(sandboxId, "/setMetadata"), "update", {
+      fingerprint,
+      items: [
+        ...(keptMeta.length > 0 ? keptMeta : [...BASE_METADATA_ITEMS]),
+        { key: GCP_CLAIM_META_KEY, value: claimPayload }
+      ]
+    });
+    if (status === "SUSPENDED") {
+      await this.request<GcpOperation>("POST", this.instancePath(sandboxId, "/resume"), "resume");
+    } else if (status === "TERMINATED" || status === "STOPPED") {
+      await this.request<GcpOperation>("POST", this.instancePath(sandboxId, "/start"), "resume");
+    }
+  }
+
+  /** List all warm-standby VMs currently tagged `managed-by=cielon-cloud-pool`. */
+  async listStandby(): Promise<
+    readonly {
+      readonly sandboxId: string;
+      readonly state: SandboxState;
+      readonly rawStatus: string;
+      readonly machine: SandboxMachine;
+      readonly createdAt?: number;
+    }[]
+  > {
+    const out: {
+      readonly sandboxId: string;
+      readonly state: SandboxState;
+      readonly rawStatus: string;
+      readonly machine: SandboxMachine;
+      readonly createdAt?: number;
+    }[] = [];
+    let pageToken: string | undefined;
+    for (let page = 0; page < 20; page++) {
+      const query = new URLSearchParams({
+        filter: `labels.${GCP_MANAGED_LABEL_KEY}=${GCP_POOL_LABEL_VALUE}`,
+        maxResults: "200"
+      });
+      if (pageToken) query.set("pageToken", pageToken);
+      const reply = await this.request<{ readonly items?: readonly GcpInstance[]; readonly nextPageToken?: string }>(
+        "GET",
+        this.zonePath(`/instances?${query}`),
+        "list"
+      );
+      for (const inst of reply.items ?? []) {
+        const createdAt = parseTime(inst.creationTimestamp);
+        out.push({
+          sandboxId: inst.name,
+          state: gcpState(inst.status),
+          rawStatus: (inst.status ?? "").toUpperCase(),
+          machine: machineFromInstance(inst, this.machineTypes),
+          ...(createdAt === undefined ? {} : { createdAt })
+        });
+      }
+      if (!reply.nextPageToken) break;
+      pageToken = reply.nextPageToken;
+    }
+    return out;
   }
 }

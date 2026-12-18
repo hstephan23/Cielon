@@ -89,6 +89,15 @@ describe("fastWake", () => {
     expect(tries).toBe(2);
   });
 
+  it("skips redundant get and resume when alreadyResumed is set by eager wake", async () => {
+    const s = scripted({ states: ["provisioning", "ready"], exec: async () => ran });
+    const wake = await fastWake(s.provider, "bx", { ...s.options, alreadyResumed: true, resumedAt: 900 });
+    expect(s.calls).not.toContain("resume");
+    expect(s.calls[0]).toBe("exec");
+    expect(wake.state).toBe("ready");
+    expect(wake.stages.resumed).toBe(900);
+  });
+
   it("doesn't resume a machine already on its way up, and still starts the engine", async () => {
     const s = scripted({ states: ["provisioning", "ready"], exec: async () => ran });
     await fastWake(s.provider, "bx", s.options);

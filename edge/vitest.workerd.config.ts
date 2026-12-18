@@ -71,6 +71,7 @@ export default defineConfig({
           CLOUD_ACCOUNTS: { className: "CloudAccount", useSQLite: true },
           ORG_CLOUD_ACCOUNTS: { className: "OrgCloudAccount", useSQLite: true },
           CLOUD_INDEX: { className: "CloudIndex", useSQLite: true },
+          CLOUD_POOL: { className: "CloudPool", useSQLite: true },
           USER_DIRECTORY: { className: "UserDirectory", useSQLite: true },
           ORG_ROOMS: { className: "OrgRoom", useSQLite: true },
           PR_REVIEWERS: { className: "PrReviewer", useSQLite: true }

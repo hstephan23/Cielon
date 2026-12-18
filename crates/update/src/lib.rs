@@ -71,6 +71,15 @@ pub struct Manifest {
     pub engine_version: Option<String>,
     #[serde(default, rename = "minimumMacOS", skip_serializing_if = "Option::is_none")]
     pub minimum_macos: Option<String>,
+    /// Minimum version required for Cloud machines to answer a wake without
+    /// first updating. Absent means normal releases update in the background
+    /// instead of blocking the user's message on wake.
+    #[serde(default, rename = "minCloudVersion", skip_serializing_if = "Option::is_none")]
+    pub min_cloud_version: Option<String>,
+    /// Set to true on urgent/security Cloud releases that must install before
+    /// answering a wake even if `minCloudVersion` is not set.
+    #[serde(default, rename = "cloudUrgent", skip_serializing_if = "Option::is_none")]
+    pub cloud_urgent: Option<bool>,
     #[serde(skip)]
     pub channel: Channel,
 }
@@ -117,6 +126,31 @@ fn require_mac_app_update_platform() -> anyhow::Result<()> {
 pub fn headless_artifact(version: &str) -> String {
     let (os, arch) = platform_key();
     format!("cielon-{version}-{os}-{arch}.tar.gz")
+}
+
+/// Lean headless-only tarball (`cielon-engine` + `cielon` symlink, no desktop
+/// GUI/UI/fonts) preferred by Cloud sandboxes when available on the feed.
+pub fn cloud_headless_artifact(version: &str) -> String {
+    let (os, arch) = platform_key();
+    format!("cielon-engine-{version}-{os}-{arch}.tar.gz")
+}
+
+/// Whether a Cloud wake must block answering until this release is installed.
+/// Normal releases install asynchronously in the background / pre-sleep so
+/// wakes stay fast; only releases that raise `minCloudVersion` above `current`
+/// or set `cloudUrgent: true` (or when `ZERON_CLOUD_BLOCKING_WAKE_UPDATE=1`)
+/// block the incoming message.
+pub fn manifest_requires_boot_update(manifest: &Manifest, current: &str) -> bool {
+    if std::env::var("ZERON_CLOUD_BLOCKING_WAKE_UPDATE").ok().as_deref() == Some("1") {
+        return true;
+    }
+    if manifest.cloud_urgent == Some(true) {
+        return true;
+    }
+    manifest
+        .min_cloud_version
+        .as_deref()
+        .is_some_and(|min| version_newer(min, current))
 }
 
 pub fn managed_dir(version: &str) -> String {
@@ -2118,6 +2152,18 @@ fn run(program: &str, args: &[&str]) -> anyhow::Result<()> {
 }
 
 async fn verify_staged_binary(binary: &Path, version: &str) -> anyhow::Result<()> {
+    verify_staged_binary_with(binary, version, false).await
+}
+
+async fn verify_staged_headless_binary(binary: &Path, version: &str) -> anyhow::Result<()> {
+    verify_staged_binary_with(binary, version, true).await
+}
+
+async fn verify_staged_binary_with(
+    binary: &Path,
+    version: &str,
+    allow_engine_name: bool,
+) -> anyhow::Result<()> {
     let output = tokio::time::timeout(
         STAGED_VERSION_TIMEOUT,
         tokio::process::Command::new(binary)
@@ -2130,9 +2176,12 @@ async fn verify_staged_binary(binary: &Path, version: &str) -> anyhow::Result<()
     .context("staged binary version check timed out")?
     .with_context(|| format!("running {} --version", binary.display()))?;
     let reported = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    let expected = format!("cielon {version}");
+    let expected_engine = format!("cielon-engine {version}");
+    let matches = reported == expected || (allow_engine_name && reported == expected_engine);
     anyhow::ensure!(
-        output.status.success() && reported == format!("cielon {version}"),
-        "staged binary reported {reported:?} (exit {}), expected \"cielon {version}\"",
+        output.status.success() && matches,
+        "staged binary reported {reported:?} (exit {}), expected {expected:?}",
         output.status
     );
     Ok(())
@@ -2162,13 +2211,35 @@ async fn stage_headless_on(
     if dest.join("cielon").exists() {
         return Ok(dest);
     }
-    let file = headless_artifact(version);
+    let full_file = headless_artifact(version);
+    let lean_file = cloud_headless_artifact(version);
+    let prefer_lean = cloud
+        && (manifest.files.contains_key(&lean_file) || manifest.files.is_empty());
     let stage = app_root.join(format!(".stage-{version}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&stage);
     std::fs::create_dir_all(&stage).with_context(|| format!("creating {}", stage.display()))?;
     let result = async {
-        let tarball = stage.join(&file);
-        download_release_file(edge_url, manifest, &file, &tarball).await?;
+        let (file, tarball) = if prefer_lean {
+            let lean_path = stage.join(&lean_file);
+            match download_release_file(edge_url, manifest, &lean_file, &lean_path).await {
+                Ok(()) => (lean_file.clone(), lean_path),
+                Err(err) => {
+                    let _ = std::fs::remove_file(&lean_path);
+                    tracing::debug!(
+                        file = %lean_file,
+                        error = %format!("{err:#}"),
+                        "lean cloud engine tarball unavailable; falling back to full release"
+                    );
+                    let full_path = stage.join(&full_file);
+                    download_release_file(edge_url, manifest, &full_file, &full_path).await?;
+                    (full_file.clone(), full_path)
+                }
+            }
+        } else {
+            let full_path = stage.join(&full_file);
+            download_release_file(edge_url, manifest, &full_file, &full_path).await?;
+            (full_file.clone(), full_path)
+        };
         let unpacked = stage.join("unpacked");
         std::fs::create_dir_all(&unpacked)?;
         run(
@@ -2181,10 +2252,10 @@ async fn stage_headless_on(
                 "--strip-components=1",
             ],
         )?;
-        if !unpacked.join("cielon").is_file() {
+        if !unpacked.join("cielon").exists() {
             bail!("tarball {file} did not contain a cielon binary");
         }
-        verify_staged_binary(&unpacked.join("cielon"), version).await?;
+        verify_staged_headless_binary(&unpacked.join("cielon"), version).await?;
         if cloud {
             strip_cloud_unused(&unpacked);
         }
@@ -2255,7 +2326,15 @@ fn on_cloud() -> bool {
     on_cloud_platform(std::env::var("ZERON_DEVICE_PLATFORM").ok().as_deref())
 }
 
-pub const CLOUD_UNUSED_FILES: &[&str] = &[];
+pub const CLOUD_UNUSED_FILES: &[&str] = &[
+    "cielon.desktop",
+    "cielon.png",
+    "zgx-package",
+    "package-manifest.json",
+    "install.sh",
+];
+
+const CLOUD_UNUSED_DIRS: &[&str] = &["ui", "plugins-builtin", "licenses/fonts"];
 
 pub fn strip_cloud_unused(dir: &Path) {
     for name in CLOUD_UNUSED_FILES {
@@ -2264,6 +2343,43 @@ pub fn strip_cloud_unused(dir: &Path) {
             && let Err(err) = std::fs::remove_file(&path)
         {
             tracing::warn!(path = %path.display(), error = %err, "couldn't remove an unused release file");
+        }
+    }
+    for name in CLOUD_UNUSED_DIRS {
+        let path = dir.join(name);
+        if std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_dir())
+            && let Err(err) = std::fs::remove_dir_all(&path)
+        {
+            tracing::warn!(path = %path.display(), error = %err, "couldn't remove an unused release directory");
+        }
+    }
+    // On Cloud, the desktop `cielon` (zgx GUI) binary (~190 MB) is only a
+    // launcher for `cielon-engine`. When `cielon-engine` is present as a real
+    // executable binary alongside a regular-file `cielon`, replace `cielon`
+    // with a symlink to `cielon-engine` so disk snapshots and lazy hydration
+    // never haul the desktop binary.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let engine = dir.join("cielon-engine");
+        let launcher = dir.join("cielon");
+        let engine_ok = std::fs::symlink_metadata(&engine)
+            .is_ok_and(|meta| meta.is_file() && (meta.permissions().mode() & 0o111) != 0);
+        let launcher_is_regular =
+            std::fs::symlink_metadata(&launcher).is_ok_and(|meta| meta.is_file());
+        if engine_ok && launcher_is_regular {
+            let tmp = dir.join(format!(".cielon-link-{}", std::process::id()));
+            let _ = std::fs::remove_file(&tmp);
+            if std::os::unix::fs::symlink("cielon-engine", &tmp).is_ok() {
+                if let Err(err) = std::fs::rename(&tmp, &launcher) {
+                    let _ = std::fs::remove_file(&tmp);
+                    tracing::warn!(
+                        path = %launcher.display(),
+                        error = %err,
+                        "couldn't replace desktop launcher with cielon-engine symlink"
+                    );
+                }
+            }
         }
     }
 }
@@ -3337,7 +3453,13 @@ impl Updater {
         );
         Ok(match verdict {
             BootVerdict::Current => BootCheck::Current,
-            BootVerdict::Newer => BootCheck::Newer(manifest),
+            BootVerdict::Newer => {
+                if on_cloud() && !manifest_requires_boot_update(&manifest, current_version()) {
+                    BootCheck::Deferred(manifest)
+                } else {
+                    BootCheck::Newer(manifest)
+                }
+            }
             BootVerdict::Skip(why) => BootCheck::Skip { version: manifest.version, why },
         })
     }
@@ -3590,6 +3712,9 @@ async fn prepare_this_install(
 pub enum BootCheck {
     Current,
     Newer(Manifest),
+    /// A newer version exists, but it is not required before answering a wake;
+    /// let the background updater stage and apply it when idle or pre-sleep.
+    Deferred(Manifest),
     Skip { version: String, why: BootSkipReason },
 }
 
@@ -6175,5 +6300,72 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn cloud_boot_update_defers_unless_min_version_or_urgent() {
+        let mut manifest = Manifest {
+            version: "0.4.0".into(),
+            ..Manifest::default()
+        };
+        assert!(!manifest_requires_boot_update(&manifest, "0.3.36"));
+
+        manifest.min_cloud_version = Some("0.3.36".into());
+        assert!(!manifest_requires_boot_update(&manifest, "0.3.36"));
+
+        manifest.min_cloud_version = Some("0.3.37".into());
+        assert!(manifest_requires_boot_update(&manifest, "0.3.36"));
+
+        manifest.min_cloud_version = None;
+        manifest.cloud_urgent = Some(true);
+        assert!(manifest_requires_boot_update(&manifest, "0.3.36"));
+    }
+
+    #[test]
+    fn cloud_headless_artifact_uses_lean_engine_tarball_name() {
+        let lean = cloud_headless_artifact("0.3.36");
+        assert!(lean.starts_with("cielon-engine-0.3.36-"), "{lean}");
+        assert!(lean.ends_with(".tar.gz"), "{lean}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn strip_cloud_unused_drops_desktop_assets_and_links_engine() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        std::fs::create_dir_all(dir.join("ui")).unwrap();
+        std::fs::create_dir_all(dir.join("plugins-builtin/git")).unwrap();
+        std::fs::create_dir_all(dir.join("licenses/fonts")).unwrap();
+        std::fs::write(dir.join("ui/app.luau"), "return {}").unwrap();
+        std::fs::write(dir.join("plugins-builtin/git/init.luau"), "return {}").unwrap();
+        std::fs::write(dir.join("licenses/fonts/OFL.txt"), "font").unwrap();
+        std::fs::write(dir.join("cielon.desktop"), "[Desktop Entry]").unwrap();
+        std::fs::write(dir.join("cielon.png"), "png").unwrap();
+        std::fs::write(dir.join("zgx-package"), "0.3.36").unwrap();
+        std::fs::write(dir.join("package-manifest.json"), "{}").unwrap();
+        std::fs::write(dir.join("LICENSE"), "MIT").unwrap();
+        std::fs::write(dir.join("cielon"), "#!/bin/sh\necho desktop\n").unwrap();
+        std::fs::write(dir.join("cielon-engine"), "#!/bin/sh\necho engine\n").unwrap();
+        std::fs::set_permissions(dir.join("cielon"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(
+            dir.join("cielon-engine"),
+            std::fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+
+        strip_cloud_unused(dir);
+
+        assert!(!dir.join("ui").exists());
+        assert!(!dir.join("plugins-builtin").exists());
+        assert!(!dir.join("licenses/fonts").exists());
+        assert!(!dir.join("cielon.desktop").exists());
+        assert!(!dir.join("zgx-package").exists());
+        assert!(dir.join("LICENSE").exists());
+        assert!(dir.join("cielon-engine").exists());
+        assert_eq!(
+            std::fs::read_link(dir.join("cielon")).unwrap(),
+            std::path::PathBuf::from("cielon-engine")
+        );
     }
 }

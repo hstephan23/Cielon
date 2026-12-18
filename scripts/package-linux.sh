@@ -496,3 +496,17 @@ tar -czf "$TARBALL" -C "$OUT_DIR" "$(basename "$STAGE")"
 rm -rf "$STAGE"
 echo "packaged: $TARBALL"
 tar -tzf "$TARBALL"
+
+# Also package a lean headless-only engine tarball for Cloud sandboxes and
+# headless Linux servers (omits the desktop zgx binary, UI assets, and fonts).
+ENGINE_STAGE="$OUT_DIR/cielon-engine-$VERSION-linux-$ARCH"
+ENGINE_TARBALL="$ENGINE_STAGE.tar.gz"
+rm -rf "$ENGINE_STAGE" "$ENGINE_TARBALL"
+mkdir -p "$ENGINE_STAGE"
+install -m 755 "$ENGINE_BIN" "$ENGINE_STAGE/cielon-engine"
+ln -s cielon-engine "$ENGINE_STAGE/cielon"
+install -m 644 "$ROOT/LICENSE" "$ROOT/THIRD_PARTY_NOTICES.md" "$ENGINE_STAGE/"
+tar -czf "$ENGINE_TARBALL" -C "$OUT_DIR" "$(basename "$ENGINE_STAGE")"
+rm -rf "$ENGINE_STAGE"
+echo "packaged: $ENGINE_TARBALL"
+tar -tzf "$ENGINE_TARBALL"

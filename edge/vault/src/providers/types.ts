@@ -29,6 +29,8 @@ export interface GrantMaterial {
   readonly accountId?: string;
   readonly idToken?: string;
   readonly account?: string;
+  readonly gitName?: string;
+  readonly gitEmail?: string;
   readonly scopes?: readonly string[];
   readonly subscriptionType?: string;
   readonly settings?: Readonly<Record<string, string>>;

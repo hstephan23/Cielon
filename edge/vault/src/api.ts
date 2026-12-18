@@ -237,6 +237,8 @@ export interface Grant {
   readonly subscriptionType?: string;
   readonly idToken?: string;
   readonly account?: string;
+  readonly gitName?: string;
+  readonly gitEmail?: string;
   readonly installationId?: number;
   readonly settings?: Readonly<Record<string, string>>;
   readonly generation: number;
@@ -248,6 +250,8 @@ export interface GrantManyRequest {
   readonly deviceId: string;
   readonly ts: number;
   readonly sig: string;
+  readonly repo?: string;
+  readonly inheritFrom?: string;
 }
 
 export interface GrantManyReply {

@@ -1,4 +1,5 @@
 import type { Verified } from "./auth";
+import type { CloudLocationHint } from "./cloud/location";
 import type { OrgFeatures } from "./org-features";
 import {
   AUTH_ORG_ADMIN_HEADER,
@@ -117,9 +118,17 @@ export const fetchDurableObject = async (
   name: string,
   request: Request,
   makeRequest: () => Request,
-  options?: { readonly safeToRetry?: boolean; readonly internalRetryDelayMs?: number }
+  options?: {
+    readonly safeToRetry?: boolean;
+    readonly internalRetryDelayMs?: number;
+    readonly locationHint?: CloudLocationHint;
+  }
 ): Promise<Response> => {
-  const stub = ns.get(ns.idFromName(name));
+  const getStub = () => {
+    const id = ns.idFromName(name);
+    return options?.locationHint ? ns.get(id, { locationHint: options.locationHint }) : ns.get(id);
+  };
+  const stub = getStub();
   const safeToRetry = isSafeIdempotentRead(request) && options?.safeToRetry !== false;
   if (!safeToRetry) {
     try {
@@ -144,7 +153,7 @@ export const fetchDurableObject = async (
       await waitRetryDelay(options?.internalRetryDelayMs ?? CLOUDFLARE_INTERNAL_RETRY_DELAY_MS);
     }
     try {
-      return await ns.get(ns.idFromName(name)).fetch(makeRequest());
+      return await getStub().fetch(makeRequest());
     } catch (retryErr) {
       throw classifyDurableObjectError(retryErr, { safeToRetry: true, afterRetry: true });
     }
@@ -170,6 +179,7 @@ export const forward = async (
     readonly isOrgAdmin?: boolean;
     readonly peerGrant?: SharedPeerGrant;
     readonly orgFeatures?: OrgFeatures;
+    readonly locationHint?: CloudLocationHint;
   }
 ): Promise<Response> => {
   const url = new URL(request.url);

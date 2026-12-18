@@ -19,6 +19,7 @@ import { handleOrgRoute } from "./org-route";
 import { CloudAccount } from "./cloud/cloud-account";
 import { OrgCloudAccount } from "./cloud/org-cloud-account";
 import { CloudIndex } from "./cloud/cloud-index";
+import { CloudPool } from "./cloud/cloud-pool";
 import { DeleteWorkflow, ProvisionWorkflow, SleepWorkflow, WakeWorkflow } from "./cloud/workflows";
 import { AccountPurgeWorkflow, OrgPurgeWorkflow } from "./account-purge";
 import {
@@ -54,6 +55,7 @@ export {
   CloudAccount,
   OrgCloudAccount,
   CloudIndex,
+  CloudPool,
   UserDirectory,
   PrReviewer
 };

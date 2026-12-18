@@ -1,5 +1,7 @@
 import type { Verified } from "./auth";
 import { parseEd25519PublicKey, verifyEd25519 } from "./cloud/crypto";
+import { resolveCloudLocationHint } from "./cloud/location";
+import { isAnyCloudDevice } from "./cloud/policy";
 import { autoWakeCloudDevice } from "./cloud/routes";
 import { AUTH_USER_HEADER, type Env } from "./env";
 import { forward } from "./forward";
@@ -61,6 +63,7 @@ export const dialDeviceRoom = async (
   const nudgeAck = role === "host" && url.searchParams.get("nudgeAck") === "1" ? "&nudgeAck=1" : "";
   const chatQuery = peerGrant ? `&chatId=${encodeURIComponent(peerGrant.chatId)}` : "";
   const caller = role === "client" ? await callerDevice(env, auth, url, deviceId, connId) : undefined;
+  const locationHint = isAnyCloudDevice(deviceId) ? resolveCloudLocationHint(env) : undefined;
   return forward(
     env.DEVICE_ROOMS,
     roomName,
@@ -71,7 +74,9 @@ export const dialDeviceRoom = async (
     undefined,
     caller,
     runnerEpoch,
-    peerGrant ? { peerGrant } : undefined
+    peerGrant || locationHint
+      ? { ...(peerGrant ? { peerGrant } : {}), ...(locationHint ? { locationHint } : {}) }
+      : undefined
   );
 };
 

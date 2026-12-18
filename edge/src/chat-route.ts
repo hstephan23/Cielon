@@ -13,6 +13,8 @@ import {
   USER_ID_HEADER,
   type Env
 } from "./env";
+import { resolveCloudLocationHint, type CloudLocationEnv } from "./cloud/location";
+import { isAnyCloudDevice } from "./cloud/policy";
 import { fetchDurableObject } from "./forward";
 import { hasExplicitOrgFeatureConfig, orgFeatures, type OrgFeaturesEnv } from "./org-features";
 import { PREVIEW_PUBLISHER_HEADER, PREVIEW_SIGN_IN_HEADER } from "./preview-room";
@@ -30,7 +32,7 @@ const safeDecode = (segment: string): string | undefined => {
 
 export function chatRoute(
   request: Request,
-  env: Pick<Env, "CHAT_ROOMS"> & OrgFeaturesEnv,
+  env: Pick<Env, "CHAT_ROOMS"> & Partial<CloudLocationEnv> & OrgFeaturesEnv,
   userId: string,
   orgId?: string,
   runner?: RunnerDrop
@@ -131,6 +133,13 @@ export function chatRoute(
   const isRead =
     (request.method === "GET" || request.method === "HEAD") &&
     request.headers.get("upgrade")?.toLowerCase() !== "websocket";
+  const hostDevice = url.searchParams.get("hostDevice") ?? undefined;
+  const isCloudChat = Boolean(runner) || (hostDevice !== undefined && isAnyCloudDevice(hostDevice));
+  const locationHint = isCloudChat ? resolveCloudLocationHint(env) : undefined;
+  const fetchOpts =
+    route === "rows" || locationHint
+      ? { ...(route === "rows" ? { safeToRetry: false } : {}), ...(locationHint ? { locationHint } : {}) }
+      : undefined;
   return fetchDurableObject(
     env.CHAT_ROOMS,
     `chat2/${chat}`,
@@ -139,6 +148,6 @@ export function chatRoute(
       isRead
         ? new Request(target, { method: request.method, headers })
         : new Request(target, { method: request.method, body: request.body, headers }),
-    route === "rows" ? { safeToRetry: false } : undefined
+    fetchOpts
   );
 }

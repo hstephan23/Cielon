@@ -26,7 +26,7 @@ import { adapterFor } from "./providers";
 import { isPurged, purgedFailure, wipe } from "./purge";
 import { resolveAntigravityClient, type AntigravitySecret } from "./providers/antigravity";
 import { codexEmail } from "./providers/codex";
-import { fetchGithubLogin, parseGithubToken, pollDeviceFlow, startDeviceFlow } from "./providers/github";
+import { fetchGithubLogin, fetchGithubProfile, parseGithubToken, pollDeviceFlow, startDeviceFlow } from "./providers/github";
 import {
   accountId,
   appJwt,
@@ -1006,7 +1006,9 @@ export class VaultAccount extends DurableObject<Env> {
         expiresAt,
         generation,
         installationId: found.id,
-        ...(account ? { account } : {})
+        ...(account ? { account } : {}),
+        ...(material.gitName ? { gitName: material.gitName } : {}),
+        ...(material.gitEmail ? { gitEmail: material.gitEmail } : {})
       });
 
     const cached = await this.cachedRepoToken(key, probe.login);
@@ -1432,8 +1434,9 @@ export class VaultAccount extends DurableObject<Env> {
         return finished("failed", { error: result.error });
       case "token": {
         const accessToken = typeof result.body.access_token === "string" ? result.body.access_token : "";
-        const login = await fetchGithubLogin(accessToken, this.fetchFn);
-        const secret = parseGithubToken(result.body, Date.now(), login);
+        const profile = await fetchGithubProfile(accessToken, this.fetchFn);
+        const login = profile?.login;
+        const secret = parseGithubToken(result.body, Date.now(), login, profile);
         if (!secret) return finished("failed", { error: "unexpected token response" });
         const stored = await this.store(secret, parseDevices(flow.authorized_devices), {});
         if (!stored.ok) return finished("failed", { error: stored.message });

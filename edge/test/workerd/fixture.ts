@@ -35,6 +35,7 @@ export { OrgRoom } from "../../src/org-room";
 export { CloudAccount } from "../../src/cloud/cloud-account";
 export { OrgCloudAccount } from "../../src/cloud/org-cloud-account";
 export { CloudIndex } from "../../src/cloud/cloud-index";
+export { CloudPool } from "../../src/cloud/cloud-pool";
 export { UserDirectory } from "../../src/user-directory";
 export { PrReviewer } from "../../src/pr-reviewer-do";
 export { DeleteWorkflow, ProvisionWorkflow, SleepWorkflow, WakeWorkflow } from "../../src/cloud/workflows";

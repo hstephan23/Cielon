@@ -340,15 +340,16 @@ export const handleVaultRoute = async (
           ? env.ORG_CLOUD_ACCOUNTS!.get(env.ORG_CLOUD_ACCOUNTS!.idFromName(orgCloudAccountName(cloudOrgId!)))
           : env.CLOUD_ACCOUNTS!.get(env.CLOUD_ACCOUNTS!.idFromName(cloudAccountName(cloudOrgId!, auth.userId)));
       const hasCloudBinding = Boolean(cloudOrgId && (isOrgRoute ? env.ORG_CLOUD_ACCOUNTS : env.CLOUD_ACCOUNTS));
-      const own = hasCloudBinding
-        ? await callDurableObjectRpc(getCloudStub, (s) => s.repoOfDevice(owner, deviceId), { safeToRetry: true })
-        : undefined;
+      const [own, parent] = hasCloudBinding
+        ? await Promise.all([
+            callDurableObjectRpc(getCloudStub, (s) => s.repoOfDevice(owner, deviceId), { safeToRetry: true }),
+            callDurableObjectRpc(getCloudStub, (s) => s.parentDeviceOf(owner, deviceId), { safeToRetry: true })
+          ])
+        : [undefined, undefined];
       if (!own || typeof repo !== "string" || repo.toLowerCase() !== own.toLowerCase()) {
         return json({ error: "forbidden", message: "A Cloud machine may only get GitHub access to its own chat's repository." }, 403);
       }
-      inheritFrom = hasCloudBinding
-        ? await callDurableObjectRpc(getCloudStub, (s) => s.parentDeviceOf(owner, deviceId), { safeToRetry: true })
-        : undefined;
+      inheritFrom = parent;
     }
     const req: GrantRequest = {
       ...(b.supportsClaudeBaseUrl === true ? { supportsClaudeBaseUrl: true } : {}),
@@ -367,22 +368,55 @@ export const handleVaultRoute = async (
   if (rest[0] === "grants" && rest.length === 1 && method === "POST") {
     const b = await body();
     if (b instanceof Response) return b;
-    const { providers, deviceId, ts, sig } = b;
+    const { providers, deviceId, ts, sig, repo } = b;
     if (
       !Array.isArray(providers) ||
       providers.length === 0 ||
       providers.length > VAULT_PROVIDERS.length ||
-      !providers.every((p) => isProvider(p) && p !== "github")
+      !providers.every((p) => isProvider(p))
     ) {
-      return bad("Expected providers: a list of providers other than github.");
+      return bad("Expected providers: a list of vault providers.");
     }
+    const wantsGithub = providers.includes("github");
+    if (wantsGithub && (typeof repo !== "string" || repo.length === 0 || repo.length > 200)) {
+      return bad("Expected repo when requesting github in a grant batch.");
+    }
+    if (repo !== undefined && (typeof repo !== "string" || repo.length > 200)) return bad("Bad repo.");
     if (typeof deviceId !== "string" || !ID_RE.test(deviceId)) return bad("Bad deviceId.");
     if (typeof ts !== "number" || !Number.isSafeInteger(ts)) return bad("Bad ts.");
     if (typeof sig !== "string" || !KEY_RE.test(sig)) return bad("Bad sig.");
     if (auth.kind === "runner" && deviceId !== auth.deviceId) {
       return json({ error: "forbidden", message: "A runner may only request grants for itself." }, 403);
     }
-    const req: GrantManyRequest = { providers: providers as VaultProviderId[], deviceId, ts, sig, ...(b.supportsClaudeBaseUrl === true ? { supportsClaudeBaseUrl: true } : {}) };
+    let inheritFrom: string | undefined;
+    if (auth.kind === "runner" && wantsGithub) {
+      const cloudOrgId = auth.orgId;
+      const owner = { orgId: cloudOrgId ?? "", userId: auth.userId };
+      const getCloudStub = () =>
+        isOrgRoute
+          ? env.ORG_CLOUD_ACCOUNTS!.get(env.ORG_CLOUD_ACCOUNTS!.idFromName(orgCloudAccountName(cloudOrgId!)))
+          : env.CLOUD_ACCOUNTS!.get(env.CLOUD_ACCOUNTS!.idFromName(cloudAccountName(cloudOrgId!, auth.userId)));
+      const hasCloudBinding = Boolean(cloudOrgId && (isOrgRoute ? env.ORG_CLOUD_ACCOUNTS : env.CLOUD_ACCOUNTS));
+      const [own, parent] = hasCloudBinding
+        ? await Promise.all([
+            callDurableObjectRpc(getCloudStub, (s) => s.repoOfDevice(owner, deviceId), { safeToRetry: true }),
+            callDurableObjectRpc(getCloudStub, (s) => s.parentDeviceOf(owner, deviceId), { safeToRetry: true })
+          ])
+        : [undefined, undefined];
+      if (!own || typeof repo !== "string" || repo.toLowerCase() !== own.toLowerCase()) {
+        return json({ error: "forbidden", message: "A Cloud machine may only get GitHub access to its own chat's repository." }, 403);
+      }
+      inheritFrom = parent;
+    }
+    const req: GrantManyRequest = {
+      providers: providers as VaultProviderId[],
+      deviceId,
+      ts,
+      sig,
+      ...(repo !== undefined ? { repo } : {}),
+      ...(inheritFrom !== undefined ? { inheritFrom } : {}),
+      ...(b.supportsClaudeBaseUrl === true ? { supportsClaudeBaseUrl: true } : {})
+    };
     return call(() => vault.grantMany(caller, req));
   }
 

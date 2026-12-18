@@ -2,6 +2,8 @@ import type { Env } from "../env";
 import { json, jsonError } from "../http";
 import type { CloudBillingRow } from "./cloud-account";
 import { cloudIndexStub, type CloudOrphan } from "./cloud-index";
+import { cloudPoolStub } from "./cloud-pool";
+import { getNamedStub, resolveCloudLocationHint, type CloudLocationEnv } from "./location";
 import { constantTimeEqual, sha256B64url } from "./crypto";
 import {
   isMonthKey,
@@ -22,7 +24,12 @@ import {
 import { configuredProviders, type ProviderEnv } from "./providers";
 import type { ListedSandbox } from "./sandbox-provider";
 
-type BillingEnv = Pick<Env, "CLOUD_ACCOUNTS" | "ORG_CLOUD_ACCOUNTS" | "CLOUD_INDEX" | "BLOBS" | "ADMIN_TOKEN"> & ProviderEnv;
+type BillingEnv = Pick<
+  Env,
+  "CLOUD_ACCOUNTS" | "ORG_CLOUD_ACCOUNTS" | "CLOUD_INDEX" | "CLOUD_POOL" | "CLOUD_POOL_SIZE" | "BLOBS" | "ADMIN_TOKEN"
+> &
+  Partial<CloudLocationEnv> &
+  ProviderEnv;
 
 export interface UsageExport {
   readonly month: string;
@@ -55,14 +62,15 @@ const mapLimit = async <T, R>(items: readonly T[], limit: number, run: (item: T)
 };
 
 const deviceStub = (env: BillingEnv, orgId: string, userId: string, scope?: CloudScope) => {
+  const hint = resolveCloudLocationHint(env);
   const isOrg = scope === "org" || (scope === undefined && userId === ORG_CLOUD_USER_ID);
   if (isOrg) {
     return env.ORG_CLOUD_ACCOUNTS
-      ? env.ORG_CLOUD_ACCOUNTS.get(env.ORG_CLOUD_ACCOUNTS.idFromName(orgCloudAccountName(orgId)))
+      ? getNamedStub(env.ORG_CLOUD_ACCOUNTS, orgCloudAccountName(orgId), hint)
       : undefined;
   }
   return env.CLOUD_ACCOUNTS
-    ? env.CLOUD_ACCOUNTS.get(env.CLOUD_ACCOUNTS.idFromName(cloudAccountName(orgId, userId)))
+    ? getNamedStub(env.CLOUD_ACCOUNTS, cloudAccountName(orgId, userId), hint)
     : undefined;
 };
 
@@ -366,5 +374,13 @@ export const runCloudCron = async (env: BillingEnv, scheduledTime: number): Prom
     await writeClosedExports(env, scheduledTime);
   } catch (e) {
     console.warn("cloud cron: export failed", String(e));
+  }
+  const pool = cloudPoolStub(env, { includeWhenZero: true });
+  if (pool) {
+    try {
+      await pool.reconcile();
+    } catch (e) {
+      console.warn("cloud cron: pool reconcile failed", String(e));
+    }
   }
 };

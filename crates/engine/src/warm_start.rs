@@ -92,9 +92,66 @@ fn same_ask(a: &RunRequest, b: &RunRequest) -> bool {
         && a.sandbox == b.sandbox
         && a.access == b.access
         && a.plan == b.plan
+        && a.resume == b.resume
         && a.code_mode == b.code_mode
         && a.zeron_mcp_only == b.zeron_mcp_only
         && a.auto_approve == b.auto_approve
+}
+
+/// Build a pre-warm [`RunRequest`] for an existing idle Cloud chat from its
+/// saved workspace record so the harness CLI (e.g. Claude Code or Codex
+/// app-server) can initialize while the machine finishes waking or while the
+/// user is still composing their next prompt.
+pub fn cloud_prewarm_request(
+    chat: &zeron_proto::Chat,
+    fallback_cwd: Option<&str>,
+) -> Option<(HarnessId, RunRequest)> {
+    if chat.archived {
+        return None;
+    }
+    let config = chat.config.as_ref()?;
+    let cwd = chat
+        .harness_session_cwd
+        .as_deref()
+        .or(chat.cwd.as_deref())
+        .or(fallback_cwd)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?
+        .to_owned();
+    let resume = chat
+        .harness_session_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .filter(|_| {
+            chat.harness_session_harness
+                .as_deref()
+                .is_none_or(|h| HarnessId::from_slug(h) == Some(config.harness))
+        })
+        .map(str::to_owned);
+    let request = RunRequest {
+        prompt: String::new(),
+        harness: Some(config.harness),
+        model: config.model.clone(),
+        reasoning: config.reasoning,
+        model_options: config.model_options.clone(),
+        cwd,
+        sandbox: config.sandbox,
+        auto_approve: false,
+        access: config.access,
+        plan: config.plan,
+        code_mode: false,
+        zeron_mcp_only: false,
+        resume,
+        attachments: Vec::new(),
+        worktree: None,
+        mcp: None,
+        extra_mcp: Vec::new(),
+        env: std::collections::BTreeMap::new(),
+        system_instructions: None,
+        disable_native_subagents: false,
+    };
+    Some((config.harness, request))
 }
 
 fn next_generation() -> u64 {
@@ -108,8 +165,33 @@ impl SessionsEngine {
         &self,
         chat_id: &str,
         harness_id: HarnessId,
+        request: RunRequest,
+        typed: bool,
+    ) -> Result<WarmOutcome, EngineError> {
+        self.warm_start_inner(chat_id, harness_id, request, typed, false)
+            .await
+    }
+
+    /// Pre-warm a known, currently idle Cloud chat (preserving its `resume`
+    /// provider session ID) right after boot/checkout or VM resume so the
+    /// agent CLI is hot by the time the next message arrives.
+    pub async fn warm_start_cloud_chat(
+        &self,
+        chat_id: &str,
+        harness_id: HarnessId,
+        request: RunRequest,
+    ) -> Result<WarmOutcome, EngineError> {
+        self.warm_start_inner(chat_id, harness_id, request, false, true)
+            .await
+    }
+
+    async fn warm_start_inner(
+        &self,
+        chat_id: &str,
+        harness_id: HarnessId,
         mut request: RunRequest,
         typed: bool,
+        allow_known_cloud: bool,
     ) -> Result<WarmOutcome, EngineError> {
         if chat_id.trim().is_empty() {
             return Err(EngineError::Other(
@@ -124,7 +206,17 @@ impl SessionsEngine {
         {
             return Ok(WarmOutcome::Unsupported);
         }
-        if self.inner.chat_known(chat_id) || request.worktree.is_some() {
+        let blocked = if allow_known_cloud {
+            lock(&self.inner.runs).contains_key(chat_id)
+                || self
+                    .inner
+                    .workspace()
+                    .is_some_and(|ws| ws.chat_deleted(chat_id))
+                || request.worktree.is_some()
+        } else {
+            self.inner.chat_known(chat_id) || request.worktree.is_some()
+        };
+        if blocked {
             self.warm_stop(chat_id).await;
             return Ok(WarmOutcome::Unsupported);
         }
@@ -141,7 +233,9 @@ impl SessionsEngine {
         request.mcp = None;
         request.extra_mcp.clear();
         request.env.clear();
-        request.resume = None;
+        if !allow_known_cloud {
+            request.resume = None;
+        }
         if zeron_proto::projectless::is_home_cwd(&request.cwd) {
             request.cwd = zeron_proto::projectless::scratch_cwd(chat_id, chrono::Utc::now());
         }
@@ -509,5 +603,67 @@ async fn end_warm(inner: &Inner, chat_id: &str, warm: WarmStart) {
 fn remove_if_empty(folder: Option<&std::path::Path>) {
     if let Some(folder) = folder {
         let _ = std::fs::remove_dir(folder);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use zeron_proto::{AccessMode, Chat, ChatConfig, SandboxLevel};
+
+    fn sample_chat() -> Chat {
+        Chat {
+            id: "chat-cloud-1".into(),
+            device_id: "cloud-dev-1".into(),
+            title: None,
+            archived: false,
+            cwd: Some("/home/user/repo".into()),
+            branch: Some("main".into()),
+            checkout_id: None,
+            source_context: None,
+            config: Some(ChatConfig {
+                harness: HarnessId::ClaudeCode,
+                model: Some("claude-sonnet-4-6".into()),
+                reasoning: None,
+                unrecognized_reasoning: None,
+                model_options: Default::default(),
+                sandbox: SandboxLevel::WorkspaceWrite,
+                unrecognized_sandbox: None,
+                access: AccessMode::default(),
+                plan: false,
+            }),
+            last_message_preview: None,
+            last_message_at: None,
+            created_at: chrono::Utc::now(),
+            harness_session_id: Some("sess-abc".into()),
+            harness_session_cwd: None,
+            harness_session_harness: Some(HarnessId::ClaudeCode.as_str().into()),
+            space_id: None,
+            last_seen_at: None,
+            room_gen: None,
+            parent_chat_id: None,
+            child_kind: None,
+            sleep: None,
+            api_usage: None,
+        }
+    }
+
+    #[test]
+    fn cloud_prewarm_request_carries_matching_resume_and_skips_mismatched_or_archived() {
+        let chat = sample_chat();
+        let (harness, req) = cloud_prewarm_request(&chat, Some("/fallback")).unwrap();
+        assert_eq!(harness, HarnessId::ClaudeCode);
+        assert_eq!(req.cwd, "/home/user/repo");
+        assert_eq!(req.resume.as_deref(), Some("sess-abc"));
+        assert_eq!(req.model.as_deref(), Some("claude-sonnet-4-6"));
+
+        let mut switched = sample_chat();
+        switched.harness_session_harness = Some("codex".into());
+        let (_, req_switched) = cloud_prewarm_request(&switched, None).unwrap();
+        assert_eq!(req_switched.resume, None);
+
+        let mut archived = sample_chat();
+        archived.archived = true;
+        assert!(cloud_prewarm_request(&archived, None).is_none());
     }
 }

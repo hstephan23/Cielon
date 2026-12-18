@@ -70,7 +70,20 @@ if ! gcloud compute routers nats describe "$NAT" --router="$ROUTER" --region="$R
     --router="$ROUTER" \
     --region="$REGION" \
     --auto-allocate-nat-external-ips \
-    --nat-custom-subnet-ip-ranges="$SUBNET"
+    --nat-custom-subnet-ip-ranges="$SUBNET" \
+    --enable-endpoint-independent-mapping \
+    --min-ports-per-vm=256
+else
+  # Ensure Endpoint-Independent Mapping is enabled on existing NAT gateways so
+  # direct P2P WebRTC terminal links (`zeron-term-link`) can hole-punch without
+  # relaying every keystroke through DeviceRoom DO.
+  gcloud compute routers nats update "$NAT" \
+    --project="$PROJECT_ID" \
+    --router="$ROUTER" \
+    --region="$REGION" \
+    --no-enable-dynamic-port-allocation \
+    --enable-endpoint-independent-mapping \
+    --min-ports-per-vm=256 >/dev/null
 fi
 
 echo "==> Ensuring isolation firewall rules (deny all inbound + deny VM-to-VM lateral traffic)"
@@ -107,12 +120,14 @@ PERMS=(
   compute.instances.get
   compute.instances.list
   compute.instances.reset
+  compute.instances.resume
   compute.instances.setLabels
   compute.instances.setMachineType
   compute.instances.setMetadata
   compute.instances.setTags
   compute.instances.start
   compute.instances.stop
+  compute.instances.suspend
   compute.subnetworks.use
   compute.zoneOperations.get
 )

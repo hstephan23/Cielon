@@ -506,7 +506,29 @@ impl Auth {
             },
             org_id: Some(identity.org_id().to_string()),
         };
-        Self::assemble(config, None, None, false, None, initial, Some(identity), None)
+        let initial_token = crate::runner::take_initial_token(identity.device_id());
+        let auth = Self::assemble(config, None, None, false, None, initial, Some(identity), None);
+        if let Some(token) = initial_token {
+            let jwt_ttl = jwt_claims(&token.access_token).and_then(|c| match (c.exp, c.iat) {
+                (Some(exp), Some(iat)) if exp > iat => {
+                    Some(Duration::from_secs((exp - iat) as u64))
+                }
+                _ => None,
+            });
+            let ttl = jwt_ttl.unwrap_or_else(|| {
+                let remaining_ms = token
+                    .expires_at
+                    .map(|at| at - crate::now_ms())
+                    .unwrap_or(240_000);
+                Duration::from_millis(remaining_ms.max(60_000) as u64)
+            });
+            crate::wake_trace::mark(crate::wake_trace::Stage::Token);
+            *lock(&auth.inner.access) = Some(AccessEntry::with_ttl(token.access_token, ttl));
+            auth.inner
+                .token_tx
+                .send_modify(|epoch| *epoch = epoch.wrapping_add(1));
+        }
+        auth
     }
 
     #[allow(clippy::too_many_arguments)]

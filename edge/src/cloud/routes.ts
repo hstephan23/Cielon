@@ -14,6 +14,7 @@ import { featureDisabledResponse, orgFeatures } from "../org-features";
 import { isRunnerReach } from "../registry-runner";
 import type { SharedPeerGrant } from "../share-types";
 import type { CloudAccount, CloudResult, RepoInput } from "./cloud-account";
+import { getNamedStub, resolveCloudLocationHint, type CloudLocationEnv } from "./location";
 import type { OrgCloudAccount } from "./org-cloud-account";
 import type { SandboxMachine } from "./sandbox-provider";
 import { isEdgeOrigin } from "./install-script";
@@ -70,6 +71,7 @@ type CloudEnv = Pick<
   | "USER_DIRECTORY"
   | "WORKOS_API_KEY"
 > &
+  Partial<CloudLocationEnv> &
   ProviderEnv &
   StripeEnv;
 
@@ -100,11 +102,18 @@ const forClient = <T>(request: Request, value: T): T => {
 const reply = <T>(result: CloudResult<T>): Response =>
   result.ok ? json(result.value) : json({ ...result.details, error: result.error, message: result.message }, result.status);
 
-const accountStub = (ns: NonNullable<Env["CLOUD_ACCOUNTS"]>, orgId: string, userId: string) =>
-  ns.get(ns.idFromName(cloudAccountName(orgId, userId)));
+const accountStub = (
+  ns: NonNullable<Env["CLOUD_ACCOUNTS"]>,
+  orgId: string,
+  userId: string,
+  env?: Partial<CloudLocationEnv>
+) => getNamedStub(ns, cloudAccountName(orgId, userId), env ? resolveCloudLocationHint(env) : undefined);
 
-const orgAccountStub = (ns: NonNullable<Env["ORG_CLOUD_ACCOUNTS"]>, orgId: string) =>
-  ns.get(ns.idFromName(orgCloudAccountName(orgId)));
+const orgAccountStub = (
+  ns: NonNullable<Env["ORG_CLOUD_ACCOUNTS"]>,
+  orgId: string,
+  env?: Partial<CloudLocationEnv>
+) => getNamedStub(ns, orgCloudAccountName(orgId), env ? resolveCloudLocationHint(env) : undefined);
 
 type CloudAccountRpcStub = DurableObjectStub<CloudAccount> | DurableObjectStub<OrgCloudAccount>;
 
@@ -115,9 +124,9 @@ const runnerCloudStub = (
   deviceId: string
 ): CloudAccountRpcStub | undefined => {
   if (isOrgCloudDevice(deviceId)) {
-    return env.ORG_CLOUD_ACCOUNTS ? orgAccountStub(env.ORG_CLOUD_ACCOUNTS, orgId) : undefined;
+    return env.ORG_CLOUD_ACCOUNTS ? orgAccountStub(env.ORG_CLOUD_ACCOUNTS, orgId, env) : undefined;
   }
-  return env.CLOUD_ACCOUNTS ? accountStub(env.CLOUD_ACCOUNTS, orgId, userId) : undefined;
+  return env.CLOUD_ACCOUNTS ? accountStub(env.CLOUD_ACCOUNTS, orgId, userId, env) : undefined;
 };
 
 const hasRunnerInfrastructure = (env: CloudEnv): boolean =>
@@ -188,10 +197,10 @@ export const handleBillingPublicRoute = async (
   const isOrg = event.account.scope === "org" || event.account.userId === ORG_CLOUD_USER_ID;
   const stub = isOrg
     ? env.ORG_CLOUD_ACCOUNTS
-      ? orgAccountStub(env.ORG_CLOUD_ACCOUNTS, event.account.orgId)
+      ? orgAccountStub(env.ORG_CLOUD_ACCOUNTS, event.account.orgId, env)
       : undefined
     : env.CLOUD_ACCOUNTS
-      ? accountStub(env.CLOUD_ACCOUNTS, event.account.orgId, event.account.userId)
+      ? accountStub(env.CLOUD_ACCOUNTS, event.account.orgId, event.account.userId, env)
       : undefined;
   if (!stub) return jsonError(503, "unavailable", "Billing isn't set up on this server.");
   try {
@@ -416,29 +425,29 @@ export const handleCloudRoute = async (
     }
     const available = cloudAvailable(env);
     return rpc(async () => {
-      const status = await accountStub(ns, orgId, auth.userId).status(caller);
+      const status = await accountStub(ns, orgId, auth.userId, env).status(caller);
       return status.ok && !available && status.value.state === "off"
         ? { ok: true, value: { ...status.value, available: false } }
         : status;
     });
   }
   if (rest[0] === "usage" && rest.length === 1 && request.method === "GET") {
-    return handleUsageSubroute(ns ? accountStub(ns, orgId, auth.userId) : undefined, caller, url);
+    return handleUsageSubroute(ns ? accountStub(ns, orgId, auth.userId, env) : undefined, caller, url);
   }
   if (rest.length === 1 && rest[0] === "models" && request.method === "GET") {
-    return handleModelsGetSubroute(ns ? () => accountStub(ns, orgId, auth.userId) : undefined, caller);
+    return handleModelsGetSubroute(ns ? () => accountStub(ns, orgId, auth.userId, env) : undefined, caller);
   }
   if (rest.length === 1 && rest[0] === "plan-usage" && request.method === "GET") {
-    return handlePlanUsageSubroute(ns ? () => accountStub(ns, orgId, auth.userId) : undefined, caller);
+    return handlePlanUsageSubroute(ns ? () => accountStub(ns, orgId, auth.userId, env) : undefined, caller);
   }
   if (rest.length === 1 && rest[0] === "models" && request.method === "POST") {
-    return handleModelsPostSubroute(request, ns ? accountStub(ns, orgId, auth.userId) : undefined, caller);
+    return handleModelsPostSubroute(request, ns ? accountStub(ns, orgId, auth.userId, env) : undefined, caller);
   }
   if (rest[0] === "billing") {
-    return handleBillingSubroute(request, env, ns ? accountStub(ns, orgId, auth.userId) : undefined, caller, url, rest);
+    return handleBillingSubroute(request, env, ns ? accountStub(ns, orgId, auth.userId, env) : undefined, caller, url, rest);
   }
   if (!ns) return unavailable();
-  const stub = accountStub(ns, orgId, auth.userId);
+  const stub = accountStub(ns, orgId, auth.userId, env);
   const edgeUrl = env.CLOUD_EDGE_URL ?? url.origin;
 
   if (rest.length === 0 && request.method === "DELETE") {
@@ -796,8 +805,8 @@ const handleOrgCloudRoute = async (
       ? { orgId, userId: auth.userId, deviceId: auth.deviceId }
       : { orgId, userId: auth.userId };
   const ns = env.ORG_CLOUD_ACCOUNTS;
-  const stub = ns ? orgAccountStub(ns, orgId) : undefined;
-  const getStub = ns ? () => orgAccountStub(ns, orgId) : undefined;
+  const stub = ns ? orgAccountStub(ns, orgId, env) : undefined;
+  const getStub = ns ? () => orgAccountStub(ns, orgId, env) : undefined;
 
   const decorateStatus = async (status: Awaited<ReturnType<OrgCloudAccount["status"]>>, enabledFlag: boolean) => {
     if (!status.ok) return status;

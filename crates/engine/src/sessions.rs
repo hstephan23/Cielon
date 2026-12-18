@@ -515,7 +515,7 @@ pub type TurnListener = Arc<dyn Fn(&str, &str) + Send + Sync>;
 
 #[path = "warm_start.rs"]
 mod warm_start;
-pub use warm_start::WarmOutcome;
+pub use warm_start::{WarmOutcome, cloud_prewarm_request};
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)

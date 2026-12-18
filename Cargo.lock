@@ -8742,6 +8742,7 @@ dependencies = [
  "block2",
  "chrono",
  "futures",
+ "libc",
  "loro",
  "loro-protocol",
  "reqwest",

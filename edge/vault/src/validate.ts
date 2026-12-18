@@ -61,18 +61,21 @@ export const isGrantRequest = (value: unknown): value is GrantRequest => {
   );
 };
 
-export const MAX_BATCH_PROVIDERS = VAULT_PROVIDERS.length - 1;
+export const MAX_BATCH_PROVIDERS = VAULT_PROVIDERS.length;
 
 export const isGrantManyRequest = (value: unknown): value is GrantManyRequest => {
   if (typeof value !== "object" || value === null) return false;
   const request = value as Partial<GrantManyRequest>;
   const providers = request.providers;
   if (!Array.isArray(providers) || providers.length === 0 || providers.length > MAX_BATCH_PROVIDERS) return false;
+  let wantsGithub = false;
   for (let i = 0; i < providers.length; i++) {
     const provider: unknown = providers[i];
-    if (!isProvider(provider) || provider === "github") return false;
+    if (!isProvider(provider)) return false;
+    if (provider === "github") wantsGithub = true;
     if (i > 0 && !((providers[i - 1] as string) < provider)) return false;
   }
+  if (wantsGithub && !isRepoFullName(request.repo)) return false;
   return (
     isId(request.deviceId) &&
     typeof request.ts === "number" &&
@@ -80,7 +83,9 @@ export const isGrantManyRequest = (value: unknown): value is GrantManyRequest =>
     request.ts > 0 &&
     typeof request.sig === "string" &&
     request.sig.length > 0 &&
-    request.sig.length <= MAX_SIG_CHARS
+    request.sig.length <= MAX_SIG_CHARS &&
+    (request.repo === undefined || isRepoFullName(request.repo)) &&
+    (request.inheritFrom === undefined || isId(request.inheritFrom))
   );
 };
 

@@ -3,6 +3,7 @@ import type { AccountPurgeParams, OrgPurgeParams } from "./account-purge";
 import type { CloudAccount, LifecycleParams, ProvisionParams } from "./cloud/cloud-account";
 import type { OrgCloudAccount } from "./cloud/org-cloud-account";
 import type { CloudIndex } from "./cloud/cloud-index";
+import type { CloudPool } from "./cloud/cloud-pool";
 import type { OrgRoom } from "./org-room";
 
 export interface Env {
@@ -84,6 +85,8 @@ export interface Env {
   ORG_CLOUD_ACCOUNTS?: DurableObjectNamespace<OrgCloudAccount>;
   /** The billing walk list (`index1`). */
   CLOUD_INDEX?: DurableObjectNamespace<CloudIndex>;
+  /** Optional GCP warm-standby VM pool (`pool1`). Opt-in via `CLOUD_POOL_SIZE > 0`. */
+  CLOUD_POOL?: DurableObjectNamespace<CloudPool>;
   CLOUD_PROVISION?: Workflow<ProvisionParams>;
   CLOUD_WAKE?: Workflow<LifecycleParams>;
   CLOUD_SLEEP?: Workflow<LifecycleParams>;
@@ -118,6 +121,22 @@ export interface Env {
   GCP_MACHINE_DEFAULT?: string;
   GCP_MACHINE_LARGE?: string;
   GCP_MACHINE_XLARGE?: string;
+  /** GCP sleep mode: "suspend" (ACPI S3 RAM freeze — 2-5s wake; requires N4/C3/N2/N2D/C4)
+   * or "stop" (cold poweroff — required on E2). Defaults to "suspend" when the default
+   * machine type supports suspend, otherwise "stop". */
+  GCP_SLEEP_MODE?: string;
+  /** Optional regional git bundle mirror URL template (supports `{repo}`, `{owner}`, `{name}`)
+   * passed to Cloud runners as `ZERON_CLOUD_REPO_MIRROR_URL` to accelerate initial clones. */
+  CLOUD_REPO_MIRROR_URL?: string;
+  /** Optional Cloudflare Durable Object locationHint (e.g. `wnam`, `enam`, `weur`, `apac`)
+   * for Cloud DOs. When unset on `SANDBOX_PROVIDER="gcp"`, auto-derived from `GCP_ZONE`. */
+  CLOUD_DO_LOCATION_HINT?: string;
+  /** Warm standby GCP VM pool target count (default `0` = disabled, max `20`). */
+  CLOUD_POOL_SIZE?: string;
+  /** Standby pool parking mode: `"running"` (default, ~2-5s claim) or `"suspended"` (~5-8s claim, $0 compute while idle). */
+  CLOUD_POOL_MODE?: string;
+  /** Machine size kept warm in the standby pool (defaults to `CLOUD_MACHINE`). */
+  CLOUD_POOL_MACHINE?: string;
   /** Minimal-privilege GCP Service Account JSON key (secret) for GCE lifecycle. */
   GCP_SERVICE_ACCOUNT_KEY?: string;
   /** Idle minutes before an unused Cloud session sleeps (default 20). */

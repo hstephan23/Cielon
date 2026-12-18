@@ -1430,11 +1430,9 @@ impl EngineRpc {
         })?;
         let cloud_client = self.cloud_for(cloud_scope);
         let repo = cloud_client
-            .github_repos(Some(&full_name))
+            .github_repo_cached(&full_name)
             .await
             .map_err(failed)?
-            .into_iter()
-            .find(|repo| repo.full_name.eq_ignore_ascii_case(&full_name))
             .ok_or_else(|| {
                 RpcError::Failed(format!(
                     "Cloud can't reach {full_name} — install the Cielon GitHub App on it in Settings → Cloud."
@@ -1678,11 +1676,9 @@ impl EngineRpc {
                     .unwrap_or_else(|| format!("fork:{new_chat_id}"));
                 let cloud_client = self.cloud_for(scope);
                 let repo = cloud_client
-                    .github_repos(Some(&full_name))
+                    .github_repo_cached(&full_name)
                     .await
                     .map_err(failed)?
-                    .into_iter()
-                    .find(|repo| repo.full_name.eq_ignore_ascii_case(&full_name))
                     .ok_or_else(|| {
                         RpcError::Failed(format!(
                             "Cloud can't reach {full_name} — install the Zeron GitHub App on it in Settings → Cloud."
