@@ -5,6 +5,7 @@ import { communityRepo } from './release.mjs'
 
 const SITE_ORIGIN = 'https://cielon.dev'
 const SOURCE_URL = `https://github.com/${communityRepo}/tree/main/community#build-a-local-preview`
+const EDGE_URL = `https://github.com/${communityRepo}/tree/main/edge`
 const TEAM_INSTALLER_URL = 'https://cielon-install.harrison-b86.workers.dev/'
 
 function escapeHtml(value) {
@@ -45,14 +46,14 @@ export async function renderCommunityPage(release, installerScript, origin = SIT
     : ''
 
   const versionLabel = release
-    ? `v${escapeHtml(release.version)} · Apple Silicon · macOS ${escapeHtml(release.minimumMacOS)}+ · No account`
-    : 'Apple Silicon · macOS 13+ · Local edition'
+    ? `v${escapeHtml(release.version)} · Local-only · Apple Silicon · macOS ${escapeHtml(release.minimumMacOS)}+`
+    : 'Local-only · Apple Silicon · macOS 13+'
 
   const lead = release
     ? release.notarized
-      ? 'Run Cielon locally on this Mac without a Cielon account. Download the signed disk image or install from Terminal with SHA-256 verification.'
-      : 'Run Cielon locally on this Mac without a Cielon account. Paste the verified Terminal command once to install cleanly without macOS browser quarantine, then receive signed updates automatically.'
-    : 'Cielon Community runs locally on Apple Silicon Macs without a Cielon account. A pre-built release is not published yet — build directly from source on GitHub.'
+      ? 'Run Cielon 100% locally on this Mac with no account or backend server. Download the signed disk image or install from Terminal with SHA-256 verification.'
+      : 'Run Cielon 100% locally on this Mac with no account or backend server. Paste the verified Terminal command once to install cleanly without macOS browser quarantine, then receive signed updates automatically.'
+    : 'Cielon Community runs 100% locally on Apple Silicon Macs with no account or backend server. A pre-built release is not published yet — build directly from source on GitHub.'
 
   const heroActions = release
     ? release.notarized
@@ -891,7 +892,7 @@ export async function renderCommunityPage(release, installerScript, origin = SIT
         <a class="git-link" href="https://github.com/${communityRepo}" aria-label="Cielon source on GitHub">
           <svg class="icon fill" aria-hidden="true"><use href="#github"/></svg>
         </a>
-        <a class="button glass small" href="${TEAM_INSTALLER_URL}">Team installer <svg class="icon" aria-hidden="true"><use href="#external"/></svg></a>
+        <a class="button glass small" href="${EDGE_URL}">Self-host Edge <svg class="icon" aria-hidden="true"><use href="#external"/></svg></a>
       </div>
     </div>
   </header>
@@ -957,7 +958,7 @@ export async function renderCommunityPage(release, installerScript, origin = SIT
           <li>
             <span class="step-num">03</span>
             <h3>Start locally on this Mac</h3>
-            <p>Cielon Community opens automatically once verified. Choose <strong>Get started on this Mac</strong>, pick a theme, and connect your coding agents.</p>
+            <p>Cielon Community opens automatically once verified. Choose <strong>Continue</strong> on <strong>Stay local on this computer</strong>, pick a theme, and connect your coding agents.</p>
           </li>
         </ol>
       </div>
@@ -976,8 +977,8 @@ export async function renderCommunityPage(release, installerScript, origin = SIT
           <li>
             <span class="note-icon" aria-hidden="true"><svg class="icon"><use href="#archive"/></svg></span>
             <div>
-              <h3>Side-by-side with Team Cielon</h3>
-              <p>Installs as <strong>Cielon Community.app</strong> (<code>dev.cielon.community</code>) with its own <code>~/.cielon-community</code> profile. Existing backups are saved automatically.</p>
+              <h3>Local-only &amp; isolated</h3>
+              <p>Installs as <strong>Cielon Community.app</strong> (<code>dev.cielon.community</code>) with its own <code>~/.cielon-community</code> profile, leaving any Team <code>Cielon.app</code> untouched. Orgs, live session sharing, and mobile sync aren’t included in Community — <a href="${EDGE_URL}">self-host Cielon Edge</a> for multi-user or multi-device sync.</p>
             </div>
           </li>
           <li>
@@ -1000,7 +1001,8 @@ export async function renderCommunityPage(release, installerScript, origin = SIT
       <a href="/">cielon.dev</a>
       <a href="https://github.com/${communityRepo}">GitHub</a>
       ${release ? '<a href="/community/install.rb">Review installer</a>' : ''}
-      <a href="${TEAM_INSTALLER_URL}">Team installer</a>
+      <a href="${EDGE_URL}">Self-host Edge</a>
+      <a href="${TEAM_INSTALLER_URL}">Private team installer</a>
       <a href="https://github.com/${communityRepo}/blob/main/LICENSE">MIT License</a>
     </div>
   </footer>

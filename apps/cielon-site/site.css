@@ -190,6 +190,8 @@ summary .icon { transition: transform .25s; color: var(--sky); }
 summary:hover { color: var(--sky); }
 details[open] .icon { transform: rotate(45deg); }
 details p { padding: 0 7% 26px 0; }
+details p a { color: var(--ink); text-decoration: underline; text-underline-offset: .25em; text-decoration-color: var(--hairline); }
+details p a:hover { text-decoration-color: currentColor; }
 
 .closing {
   position: relative;
@@ -313,7 +315,9 @@ body .mast .button.small { border-radius:9px; }
 .closing { color:white; background:var(--hero-base); }
 .closing p { margin-inline:auto; }
 .closing .team-update { max-width:38em; margin-top:24px; font-size:15px; line-height:1.55; text-wrap:balance; }
+.closing .closing-links { margin-top:16px; display:flex; flex-wrap:wrap; justify-content:center; gap:6px 26px; }
 .closing .text-link { margin-top:16px; }
+.closing .closing-links .text-link { margin-top:0; }
 .closing [data-team-version], .closing [data-community-version] { font-variant-numeric:tabular-nums; }
 .closing::after { background:linear-gradient(var(--night),#0b123992 37%,#060b267a 64%,#0a0f248c 82%,#0a0f2452); }
 [data-theme=daylight] .closing { color:var(--ink); }

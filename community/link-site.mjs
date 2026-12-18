@@ -80,12 +80,15 @@ export function linkDownload(html, release, sha256, options = {}) {
     return html.replace(
       slot,
       `<!-- community-download -->
-        <p>Cielon Community runs locally on Apple silicon Macs with macOS 13 or later. No Cielon account required.</p>
+        <p>Cielon Community runs 100% locally on Apple silicon Macs (macOS 13+) — no account or server required. For orgs, live sharing or mobile sync, self-host Cielon Edge or use an invited team deployment.</p>
         <div class="actions">
           <a class="button primary" href="/community">${label} <svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
-          <a class="button glass" href="https://cielon-install.harrison-b86.workers.dev/">Mac team installer <svg class="icon" aria-hidden="true"><use href="#external"/></svg></a>
+          <a class="button glass" href="https://github.com/${repo}/tree/main/edge">Self-host Edge <svg class="icon" aria-hidden="true"><use href="#external"/></svg></a>
         </div>
-        <a class="text-link" href="https://github.com/${repo}/tree/main/community">Build from source <svg class="icon" aria-hidden="true"><use href="#external"/></svg></a>
+        <div class="closing-links">
+          <a class="text-link" href="https://cielon-install.harrison-b86.workers.dev/">Private team installer <svg class="icon" aria-hidden="true"><use href="#external"/></svg></a>
+          <a class="text-link" href="https://github.com/${repo}/tree/main/community">Build from source <svg class="icon" aria-hidden="true"><use href="#external"/></svg></a>
+        </div>
         <!-- /community-download -->`,
     )
   }
@@ -93,12 +96,15 @@ export function linkDownload(html, release, sha256, options = {}) {
   return html.replace(
     slot,
     `<!-- community-download -->
-        <p>Cielon Community runs locally on Apple silicon Macs with macOS 13 or later. No Cielon account required.</p>
+        <p>Cielon Community runs 100% locally on Apple silicon Macs (macOS 13+) — no account or server required. For orgs, live sharing or mobile sync, self-host Cielon Edge or use an invited team deployment.</p>
         <div class="actions">
           <a class="button primary" href="${url}">${label} <svg class="icon" aria-hidden="true"><use href="#down"/></svg></a>
-          <a class="button glass" href="/community">Terminal installer <svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
+          <a class="button glass" href="https://github.com/${repo}/tree/main/edge">Self-host Edge <svg class="icon" aria-hidden="true"><use href="#external"/></svg></a>
         </div>
-        <a class="text-link" href="https://cielon-install.harrison-b86.workers.dev/">Mac team installer <svg class="icon" aria-hidden="true"><use href="#external"/></svg></a>
+        <div class="closing-links">
+          <a class="text-link" href="/community">Terminal installer <svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
+          <a class="text-link" href="https://cielon-install.harrison-b86.workers.dev/">Private team installer <svg class="icon" aria-hidden="true"><use href="#external"/></svg></a>
+        </div>
         <!-- /community-download -->`,
   )
 }

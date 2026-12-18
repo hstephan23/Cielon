@@ -129,7 +129,7 @@ module CielonCommunity
       download(file)
       install(file, dir, dirs, existing)
     end
-    puts "Installed #{path}. Choose \\"Get started on this Mac\\" to begin locally without an account."
+    puts "Installed #{path}. Continue in local mode to connect your coding agents — no Cielon account required."
     warn 'Open the app from Finder.' unless system('/usr/bin/open', path)
   end
 end

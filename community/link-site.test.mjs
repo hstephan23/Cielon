@@ -32,7 +32,8 @@ test('Only a matching public installer can enable the download', () => {
   assert.equal(html.split(url).length, 2)
   assert.match(html, /Download for Mac/)
   assert.match(html, /href="\/community"/)
-  assert.match(html, /Mac team installer/)
+  assert.match(html, /Self-host Edge/)
+  assert.match(html, /Private team installer/)
   assert.equal(linkDownload(html, release, hash, { notarized: true, manifestSha256: manifestHash }), html)
 
   // Ad hoc flow routes visitors through the verified /community install page.
@@ -41,7 +42,8 @@ test('Only a matching public installer can enable the download', () => {
   assert.match(adhocPreview, /href="\/community"/)
   const adhocHtml = linkDownload(adhocPreview, release, hash, { notarized: false, manifestSha256: manifestHash })
   assert.match(adhocHtml, /Install Community for Mac/)
-  assert.match(adhocHtml, /Mac team installer/)
+  assert.match(adhocHtml, /Self-host Edge/)
+  assert.match(adhocHtml, /Private team installer/)
   assert.match(adhocHtml, /Build from source/)
   assert.equal(linkDownload(adhocHtml, release, hash, { notarized: false, manifestSha256: manifestHash }), adhocHtml)
 })
