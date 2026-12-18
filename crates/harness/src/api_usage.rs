@@ -1,11 +1,38 @@
-//! Standard USD list rates, checked 2026-12-17.
+//! Standard USD list rates, checked 2026-12-18.
 //! https://developers.openai.com/api/docs/pricing.md
 //! https://platform.claude.com/docs/en/about-claude/pricing
 //! https://ai.google.dev/gemini-api/docs/pricing
 //! https://cloud.google.com/vertex-ai/generative-ai/pricing
 //! Prefer the agent's model-specific cost when available (it can also account
 //! for cache lifetimes, speed and other provider-specific pricing).
+//! Models missing from the compiled table fall back to the runtime cached
+//! `models.dev` catalog when populated via [`install_catalog_rates`].
+pub mod catalog;
+
+use std::collections::BTreeMap;
+use std::sync::{OnceLock, RwLock};
 use zeron_proto::{AgentEvent, ApiUsage};
+
+fn dynamic_catalog() -> &'static RwLock<BTreeMap<String, catalog::ModelRate>> {
+    static CATALOG: OnceLock<RwLock<BTreeMap<String, catalog::ModelRate>>> = OnceLock::new();
+    CATALOG.get_or_init(|| RwLock::new(BTreeMap::new()))
+}
+
+/// Replaces the runtime fallback rate catalog used when a model is not in the
+/// compiled-in list. Built-in rates and service-tier multipliers always win.
+pub fn install_catalog_rates(rates: BTreeMap<String, catalog::ModelRate>) {
+    *dynamic_catalog()
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = rates;
+}
+
+/// Returns the number of models currently loaded in the runtime fallback catalog.
+pub fn catalog_rate_count() -> usize {
+    dynamic_catalog()
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .len()
+}
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum ServiceTier {
@@ -119,17 +146,14 @@ pub fn estimate(model: &str, usage: ApiUsage) -> ApiUsage {
     estimate_with_tier(model, ServiceTier::Standard, usage)
 }
 
-pub fn estimate_with_tier(model: &str, tier: ServiceTier, mut usage: ApiUsage) -> ApiUsage {
-    if usage.cost_nanos > 0 {
-        return usage;
-    }
-    let name = normalize_model_name(model);
-    let uncached = usage.cache_read == 0 && usage.cache_write == 0;
-    let prompt_tokens = usage.tokens().saturating_sub(usage.output);
+fn static_rates(
+    name: &str,
+    uncached: bool,
+    prompt_tokens: u64,
+) -> Option<(u64, u64, Option<u64>, u64)> {
     // Nanodollars per token = dollars per million × 1,000. Cache writes use
     // the short TTL rate when the agent exposes only a combined count.
-    let (mut input, mut read, mut output, long_context): (u64, u64, u64, bool) = match name.as_str()
-    {
+    let (mut input, mut read, mut output, long_context): (u64, u64, u64, bool) = match name {
         "gpt-6.3-astra" | "gpt-6.2-astra" => (8000, 400, 40000, true),
         "gpt-6-astra" => (10000, 1000, 50000, true),
         "gpt-6-cyber" => (20000, 2000, 100000, true),
@@ -166,10 +190,10 @@ pub fn estimate_with_tier(model: &str, tier: ServiceTier, mut usage: ApiUsage) -
         "claude-haiku-4-5" => (1000, 100, 5000, false),
         "claude-haiku-5-5" if prompt_tokens > 100_000 => (500, 50, 2500, false),
         "claude-haiku-5-5" => (100, 10, 500, false),
-        // Gemini 4 (global paid tier, flat across 1M context; Argon routes to Carbon).
+        // Gemini 4 / Helium (global paid tier, flat across 1M context; Argon routes to Carbon).
         "gemini-4-carbon" | "gemini-4-argon" => (4000, 200, 20000, false),
         "gemini-4-neon" => (3000, 150, 15000, false),
-        "gemini-4-hydrogen" => (1500, 75, 7500, false),
+        "gemini-helium" | "gemini-4-helium" | "gemini-4-hydrogen" => (1500, 75, 7500, false),
         // Gemini 3.8 / 3.7 / 3.6 Flash (introductory rate through 2026-12-31;
         // standard rate is $1.50 / $0.15 / $7.50 starting 2027-01-01).
         "gemini-3.8-flash" | "gemini-3.7-flash" | "gemini-3.6-flash" => (750, 75, 3750, false),
@@ -183,23 +207,45 @@ pub fn estimate_with_tier(model: &str, tier: ServiceTier, mut usage: ApiUsage) -
         "gemini-2.5-pro" => (1250, 125, 10000, false),
         "gemini-2.5-flash" => (300, 30, 2500, false),
         "gemini-2.5-flash-lite" => (100, 10, 400, false),
-        _ => {
-            usage.unpriced_tokens = usage.tokens();
-            return usage;
-        }
+        _ => return None,
     };
     if long_context && prompt_tokens > 272_000 {
         input *= 2;
         read *= 2;
         output = output * 3 / 2;
     }
-    let (num, den) = service_tier_multiplier(&name, tier, prompt_tokens);
+    Some((input, read, None, output))
+}
+
+fn lookup_dynamic_rate(
+    catalog: &BTreeMap<String, catalog::ModelRate>,
+    name: &str,
+    prompt_tokens: u64,
+) -> Option<(u64, u64, Option<u64>, u64)> {
+    let rate = catalog.get(name).or_else(|| {
+        name.contains('.')
+            .then(|| name.replace('.', "-"))
+            .and_then(|dashed| catalog.get(&dashed))
+    })?;
+    Some(rate.rates_for(prompt_tokens))
+}
+
+fn apply_rates(
+    name: &str,
+    tier: ServiceTier,
+    prompt_tokens: u64,
+    mut usage: ApiUsage,
+    rates: (u64, u64, Option<u64>, u64),
+) -> ApiUsage {
+    let (mut input, mut read, mut explicit_write, mut output) = rates;
+    let (num, den) = service_tier_multiplier(name, tier, prompt_tokens);
     if num != den {
         input = input * num / den;
         read = read * num / den;
+        explicit_write = explicit_write.map(|w| w * num / den);
         output = output * num / den;
     }
-    let write = input * 5 / 4;
+    let write = explicit_write.unwrap_or(input * 5 / 4);
     usage.cost_nanos = usage
         .input
         .saturating_mul(input)
@@ -207,6 +253,48 @@ pub fn estimate_with_tier(model: &str, tier: ServiceTier, mut usage: ApiUsage) -
         .saturating_add(usage.cache_write.saturating_mul(write))
         .saturating_add(usage.output.saturating_mul(output));
     usage
+}
+
+#[cfg(test)]
+fn estimate_with_catalog(
+    model: &str,
+    tier: ServiceTier,
+    mut usage: ApiUsage,
+    dynamic: &BTreeMap<String, catalog::ModelRate>,
+) -> ApiUsage {
+    if usage.cost_nanos > 0 {
+        return usage;
+    }
+    let name = normalize_model_name(model);
+    let uncached = usage.cache_read == 0 && usage.cache_write == 0;
+    let prompt_tokens = usage.tokens().saturating_sub(usage.output);
+    let Some(rates) = static_rates(&name, uncached, prompt_tokens)
+        .or_else(|| lookup_dynamic_rate(dynamic, &name, prompt_tokens))
+    else {
+        usage.unpriced_tokens = usage.tokens();
+        return usage;
+    };
+    apply_rates(&name, tier, prompt_tokens, usage, rates)
+}
+
+pub fn estimate_with_tier(model: &str, tier: ServiceTier, mut usage: ApiUsage) -> ApiUsage {
+    if usage.cost_nanos > 0 {
+        return usage;
+    }
+    let name = normalize_model_name(model);
+    let uncached = usage.cache_read == 0 && usage.cache_write == 0;
+    let prompt_tokens = usage.tokens().saturating_sub(usage.output);
+    let rates = static_rates(&name, uncached, prompt_tokens).or_else(|| {
+        let catalog = dynamic_catalog()
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        lookup_dynamic_rate(&catalog, &name, prompt_tokens)
+    });
+    let Some(rates) = rates else {
+        usage.unpriced_tokens = usage.tokens();
+        return usage;
+    };
+    apply_rates(&name, tier, prompt_tokens, usage, rates)
 }
 
 #[cfg(test)]
@@ -294,6 +382,31 @@ mod tests {
             },
         );
         assert_eq!(hydrogen.cost_nanos, 22_500_000);
+
+        let helium = estimate(
+            "gemini-helium-xhigh",
+            ApiUsage {
+                input: 100_000,
+                cache_read: 50_000,
+                output: 2_000,
+                ..Default::default()
+            },
+        );
+        assert_eq!(helium.unpriced_tokens, 0);
+        // 100k * 1500 + 50k * 75 + 2k * 7500 = 168_750_000 ($0.16875)
+        assert_eq!(helium.cost_nanos, 168_750_000);
+        assert_eq!(
+            estimate(
+                "google/gemini-helium",
+                ApiUsage {
+                    input: 10_000,
+                    output: 1_000,
+                    ..Default::default()
+                },
+            )
+            .cost_nanos,
+            22_500_000
+        );
 
         let flash = estimate(
             "gemini-3.8-flash-high",
@@ -413,5 +526,122 @@ mod tests {
         assert_eq!(ServiceTier::parse(Some("flex")), ServiceTier::Flex);
         assert_eq!(ServiceTier::parse(Some("default")), ServiceTier::Standard);
         assert_eq!(ServiceTier::parse(None), ServiceTier::Standard);
+    }
+
+    #[test]
+    fn dynamic_catalog_prices_unknown_models_while_built_in_rates_take_precedence() {
+        let mut dynamic = BTreeMap::new();
+        // Attempt to override built-in gemini-2.5-pro with a bogus rate
+        dynamic.insert(
+            "gemini-2.5-pro".to_owned(),
+            catalog::ModelRate {
+                input_nanos: 99_999,
+                cache_read_nanos: 99_999,
+                cache_write_nanos: None,
+                output_nanos: 99_999,
+                context_tiers: vec![],
+            },
+        );
+        // Brand-new model with context tier and explicit cache_write
+        dynamic.insert(
+            "grok-4.7".to_owned(),
+            catalog::ModelRate {
+                input_nanos: 2000,
+                cache_read_nanos: 500,
+                cache_write_nanos: None,
+                output_nanos: 6000,
+                context_tiers: vec![catalog::RateTier {
+                    min_prompt_tokens: 200_000,
+                    input_nanos: 4000,
+                    cache_read_nanos: 1000,
+                    cache_write_nanos: None,
+                    output_nanos: 12000,
+                }],
+            },
+        );
+        // Dashed ID matched from dotted model name
+        dynamic.insert(
+            "claude-nova-6-0".to_owned(),
+            catalog::ModelRate {
+                input_nanos: 3000,
+                cache_read_nanos: 150,
+                cache_write_nanos: Some(4000),
+                output_nanos: 15000,
+                context_tiers: vec![],
+            },
+        );
+
+        let base = ApiUsage {
+            input: 10_000,
+            output: 1_000,
+            ..Default::default()
+        };
+        // Built-in gemini-2.5-pro ($1.25/$10) wins over dynamic catalog
+        assert_eq!(
+            estimate_with_catalog("gemini-2.5-pro", ServiceTier::Standard, base, &dynamic)
+                .cost_nanos,
+            22_500_000
+        );
+
+        // Unknown grok-4.7 priced via dynamic catalog (short & long context)
+        let mut grok = ApiUsage {
+            input: 200_000,
+            output: 1_000,
+            ..Default::default()
+        };
+        assert_eq!(
+            estimate_with_catalog("xai/grok-4.7-high", ServiceTier::Standard, grok, &dynamic)
+                .cost_nanos,
+            406_000_000
+        );
+        grok.input += 1;
+        assert_eq!(
+            estimate_with_catalog("grok-4.7", ServiceTier::Standard, grok, &dynamic).cost_nanos,
+            812_004_000
+        );
+
+        // Dot-to-dash fallback + explicit cache_write
+        let nova = estimate_with_catalog(
+            "anthropic/claude-nova-6.0",
+            ServiceTier::Standard,
+            ApiUsage {
+                input: 10_000,
+                cache_read: 10_000,
+                cache_write: 10_000,
+                output: 1_000,
+                ..Default::default()
+            },
+            &dynamic,
+        );
+        assert_eq!(nova.unpriced_tokens, 0);
+        // 10k*3000 + 10k*150 + 10k*4000 + 1k*15000 = 86_500_000
+        assert_eq!(nova.cost_nanos, 86_500_000);
+    }
+
+    #[test]
+    fn install_catalog_rates_feeds_global_estimate_fallback() {
+        let mut rates = BTreeMap::new();
+        rates.insert(
+            "sentinel-dynamic-model-v1".to_owned(),
+            catalog::ModelRate {
+                input_nanos: 1000,
+                cache_read_nanos: 100,
+                cache_write_nanos: None,
+                output_nanos: 5000,
+                context_tiers: vec![],
+            },
+        );
+        install_catalog_rates(rates);
+        assert!(catalog_rate_count() >= 1);
+        let estimated = estimate(
+            "sentinel-dynamic-model-v1-high",
+            ApiUsage {
+                input: 10_000,
+                output: 1_000,
+                ..Default::default()
+            },
+        );
+        assert_eq!(estimated.unpriced_tokens, 0);
+        assert_eq!(estimated.cost_nanos, 15_000_000);
     }
 }

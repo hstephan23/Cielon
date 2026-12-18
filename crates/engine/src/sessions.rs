@@ -7495,10 +7495,15 @@ async fn drive_run(
         };
         if let Some((model, usage)) = report
             && usage.tokens() > 0
-            && let Some(workspace) = inner.workspace()
-            && let Err(err) = workspace.record_api_usage(&chat_id, &model, usage)
         {
-            tracing::warn!(%chat_id, error = %err, "API usage write failed");
+            if usage.unpriced_tokens > 0 {
+                crate::api_usage_rates::nudge_if_unpriced();
+            }
+            if let Some(workspace) = inner.workspace()
+                && let Err(err) = workspace.record_api_usage(&chat_id, &model, usage)
+            {
+                tracing::warn!(%chat_id, error = %err, "API usage write failed");
+            }
         }
         if matches!(&event, AgentEvent::ApiUsage { .. }) {
             continue;

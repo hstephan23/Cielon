@@ -10,6 +10,7 @@ use zeron_sync::DocsStore;
 
 pub mod acp_registry;
 pub mod agent_accounts;
+pub mod api_usage_rates;
 
 pub fn build_id() -> &'static str {
     static ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
@@ -194,6 +195,7 @@ pub struct EngineCore {
     pub org_sync: OrgSync,
     pub uploads: Uploads,
     pub agent_accounts: AgentAccounts,
+    pub api_usage_rates: api_usage_rates::ApiUsageRates,
     pub harness_updates: harness_updates::HarnessUpdateCoordinator,
     pub device_id: String,
     pub viewport_focus: desktop_notify::ViewportFocus,
@@ -453,6 +455,8 @@ impl EngineCore {
             workspace.watch_chats(),
         );
         acp_registry::start(data_dir, &registry);
+        let api_usage_rates = api_usage_rates::ApiUsageRates::new(data_dir);
+        api_usage_rates.start();
         let harness_updates =
             harness_updates::HarnessUpdateCoordinator::new(data_dir, registry.clone());
         harness_updates.start();
@@ -490,6 +494,7 @@ impl EngineCore {
             org_sync,
             uploads,
             agent_accounts,
+            api_usage_rates,
             harness_updates,
             device_id,
             local_import,
@@ -723,6 +728,7 @@ impl EngineCore {
         self.plugins.shutdown().await;
         self.mcp_servers.shutdown();
         self.previews.shutdown().await;
+        self.api_usage_rates.shutdown().await;
         self.harness_updates.shutdown().await;
         self.doc_host.pause_all_queues();
         let auth = self

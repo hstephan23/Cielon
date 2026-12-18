@@ -32,10 +32,11 @@ across turns and model changes, including usage covered by a subscription.
 
 The engine uses the agent's reported cost when available. Otherwise it
 applies the [standard rates](../../../crates/harness/src/api_usage.rs) at
-the time of the report, using short-lived cache pricing when the agent
-omits the cache lifetime. An asterisk marks a partial estimate. Tokens with
-unknown prices still appear in the counts. Previous chats accumulate new
-reports from the time tracking becomes available.
+the time of the report (falling back to a daily ETag-cached `models.dev`
+rate snapshot for newly released models), using short-lived cache pricing
+when the agent omits the cache lifetime. An asterisk marks a partial
+estimate. Tokens with unknown prices still appear in the counts. Previous
+chats accumulate new reports from the time tracking becomes available.
 
 The popover and **Settings → Providers** show the current UTC month's total
 across the profile's chats. The usage data lives on each chat's registry
