@@ -391,11 +391,7 @@ local function Composer(): Node
 			return
 		end
 		local d = catalog_device_of(run_device())
-		if d == Where.CLOUD then
-			if (cat :: any).device ~= Where.CLOUD then
-				return
-			end
-		elseif (cat :: any).complete ~= true or not shows_catalog_of(d) then
+		if (cat :: any).complete ~= true or not shows_catalog_of(d) then
 			return
 		end
 		local picked = model:peek()
@@ -764,7 +760,15 @@ local function Composer(): Node
 	end)
 	ui.effect(function()
 		local c = store.catalog:get()
-		if session_id:get() == nil and c.state == "ready" and model:get() == nil and #c.models > 0 then
+		local d = catalog_device_of(run_device())
+		if
+			session_id:get() == nil
+			and c.state == "ready"
+			and (c :: any).complete ~= false
+			and shows_catalog_of(d)
+			and model:get() == nil
+			and #c.models > 0
+		then
 			local first = default_of(c.models)
 			model:set(first.value)
 			effort:set(first.effort)

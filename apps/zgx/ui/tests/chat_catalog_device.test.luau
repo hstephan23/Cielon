@@ -128,6 +128,118 @@ test("a new chat's model its device doesn't offer gives way to one it does", fun
 	expect(app:error()).to_be(nil)
 end)
 
+local function cloud_home(): any
+	local app = mount("chat_fixture.luau")
+	app:resize(960, 760)
+	app:command("go_home")
+	app:frames(30)
+	app:command("cloud_stub.offer")
+	app:frames(30)
+	app:click('role:button "Branch"')
+	app:frames(30)
+	app:click('role:menuitem "Device"')
+	app:frames(30)
+	app:click('role:option ~"Cloud"')
+	app:frames(30)
+	app:key("Escape")
+	app:key("Escape")
+	app:frames(30)
+	return app
+end
+
+test("a partial Cloud catalog arriving with Hermes first keeps the remembered model until complete", function()
+	local app = cloud_home()
+	expect(app:state("chat_model")).to_be("opus")
+	app:set_state("chat.catalog", {
+		state = "ready",
+		complete = false,
+		device = "cloud",
+		harnesses = { { id = "hermes", label = "Hermes", mark = "hermes" } },
+		models = { { value = "hermes/hermes-4", label = "Hermes 4", harness = "hermes" } },
+	})
+	app:frames(30)
+	expect(app:state("chat_model")).to_be("opus")
+	expect(chip_text(app, "Model")).never.to_contain("Hermes")
+	app:set_state("chat.catalog", {
+		state = "ready",
+		complete = true,
+		device = "cloud",
+		harnesses = {
+			{ id = "claude-code", label = "Claude", mark = "claude" },
+			{ id = "hermes", label = "Hermes", mark = "hermes" },
+		},
+		models = {
+			{ value = "opus", label = "Opus", harness = "claude-code", effort = "high" },
+			{ value = "hermes/hermes-4", label = "Hermes 4", harness = "hermes" },
+		},
+	})
+	app:frames(30)
+	expect(app:state("chat_model")).to_be("opus")
+	expect(chip_text(app, "Model")).to_contain("Opus")
+	expect(app:error()).to_be(nil)
+end)
+
+test("a completed Cloud catalog without the remembered model picks Cloud's canonical first harness", function()
+	local app = cloud_home()
+	expect(app:state("chat_model")).to_be("opus")
+	app:set_state("chat.catalog", {
+		state = "ready",
+		complete = false,
+		device = "cloud",
+		harnesses = { { id = "hermes", label = "Hermes", mark = "hermes" } },
+		models = { { value = "hermes/hermes-4", label = "Hermes 4", harness = "hermes" } },
+	})
+	app:frames(30)
+	expect(app:state("chat_model")).to_be("opus")
+	app:set_state("chat.catalog", {
+		state = "ready",
+		complete = true,
+		device = "cloud",
+		harnesses = {
+			{ id = "codex", label = "Codex", mark = "openai" },
+			{ id = "hermes", label = "Hermes", mark = "hermes" },
+		},
+		models = {
+			{ value = "codex/gpt-6", label = "GPT-6", harness = "codex", effort = "medium" },
+			{ value = "hermes/hermes-4", label = "Hermes 4", harness = "hermes" },
+		},
+	})
+	app:frames(30)
+	expect(app:state("chat_model")).to_be("codex/gpt-6")
+	expect(chip_text(app, "Model")).to_contain("GPT-6")
+	expect(app:error()).to_be(nil)
+end)
+
+test("a new chat with no model waits for Cloud's catalog to complete before picking a default", function()
+	local app = cloud_home()
+	app:set_state("chat_model", nil)
+	app:set_state("chat.catalog", {
+		state = "ready",
+		complete = false,
+		device = "cloud",
+		harnesses = { { id = "hermes", label = "Hermes", mark = "hermes" } },
+		models = { { value = "hermes/hermes-4", label = "Hermes 4", harness = "hermes" } },
+	})
+	app:frames(30)
+	expect(app:state("chat_model")).to_be(nil)
+	app:set_state("chat.catalog", {
+		state = "ready",
+		complete = true,
+		device = "cloud",
+		harnesses = {
+			{ id = "claude-code", label = "Claude", mark = "claude" },
+			{ id = "hermes", label = "Hermes", mark = "hermes" },
+		},
+		models = {
+			{ value = "opus", label = "Opus", harness = "claude-code", effort = "high" },
+			{ value = "hermes/hermes-4", label = "Hermes 4", harness = "hermes" },
+		},
+	})
+	app:frames(30)
+	expect(app:state("chat_model")).to_be("opus")
+	expect(app:error()).to_be(nil)
+end)
+
 local LinkNotice = require("../screens/chat/link_notice")
 
 test("the connection notice follows production's cases", function()
