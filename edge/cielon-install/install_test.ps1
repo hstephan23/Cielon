@@ -106,8 +106,28 @@ try {
                         $s = $sock.GetStream()
                         $s.ReadTimeout = 5000
                         $buf = New-Object byte[] 4096
-                        $read = $s.Read($buf, 0, $buf.Length)
-                        $reqText = [Text.Encoding]::UTF8.GetString($buf, 0, $read)
+                        $ms = [IO.MemoryStream]::new()
+                        try {
+                            $reqText = ''
+                            while ($ms.Length -lt 16384) {
+                                $read = $s.Read($buf, 0, $buf.Length)
+                                if ($read -le 0) { break }
+                                $ms.Write($buf, 0, $read)
+                                $reqText = [Text.Encoding]::UTF8.GetString($ms.ToArray())
+                                $sep = $reqText.IndexOf("`r`n`r`n")
+                                if ($sep -ge 0) {
+                                    $hdrPart = $reqText.Substring(0, $sep)
+                                    $bodyHave = $ms.Length - ($sep + 4)
+                                    $bodyNeed = 0
+                                    if ($hdrPart -match '(?im)^content-length:\s*(\d+)\s*$') {
+                                        $bodyNeed = [int]$Matches[1]
+                                    }
+                                    if ($bodyHave -ge $bodyNeed) { break }
+                                }
+                            }
+                        } finally {
+                            $ms.Dispose()
+                        }
                         $bodyBytes = [Text.Encoding]::UTF8.GetBytes($Body)
                         $hdr = "HTTP/1.1 $Status`r`nContent-Type: application/octet-stream`r`nConnection: close`r`nContent-Length: $($bodyBytes.Length)`r`n`r`n"
                         $hdrBytes = [Text.Encoding]::ASCII.GetBytes($hdr)
