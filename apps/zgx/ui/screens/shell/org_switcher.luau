@@ -83,7 +83,8 @@ end)
 
 ui.effect(function()
 	local typed = create_name:get()
-	if typed ~= "" and create_error:peek() ~= nil then
+	local typed_secret = create_secret:get()
+	if (typed ~= "" or typed_secret ~= "") and create_error:peek() ~= nil then
 		create_error:set(nil)
 	end
 end)
@@ -504,19 +505,20 @@ function M.View(): Node
 				w_full = true,
 				gap = "$space.2",
 				ds.TextField {
+					value = create_secret,
+					label = ui.t("shell.org_switcher.server_secret_label"),
+					placeholder = ui.t("shell.org_switcher.server_secret_placeholder"),
+					password = true,
+					w_full = true,
+					on_commit = submit_create,
+				},
+				ds.TextField {
 					value = create_edge,
 					label = ui.t("shell.org_switcher.custom_edge_label"),
 					placeholder = ui.t("shell.org_switcher.custom_edge_placeholder"),
 					w_full = true,
+					on_commit = submit_create,
 				},
-				ui.show(function(): boolean
-					return (string.match(create_edge:get(), "^%s*(.-)%s*$") or "") ~= ""
-				end, ds.TextField {
-					value = create_secret,
-					label = ui.t("shell.org_switcher.server_secret_label"),
-					placeholder = ui.t("shell.org_switcher.server_secret_placeholder"),
-					w_full = true,
-				}),
 			}),
 		},
 	}

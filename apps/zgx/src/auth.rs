@@ -21,7 +21,7 @@ const PRODUCTION: Env = Env {
     edge: zeron_cli::DEFAULT_EDGE_URL,
     client: zeron_cli::DEFAULT_WORKOS_CLIENT_ID,
     auth_mode: if cfg!(feature = "community") {
-        None
+        Some("native")
     } else if !zeron_cli::DEFAULT_WORKOS_CLIENT_ID.is_empty() {
         Some("workos")
     } else {
@@ -112,8 +112,7 @@ fn endpoint_with(var: impl Fn(&str) -> Option<String>) -> Endpoint {
 
 impl Endpoint {
     pub fn local_only(&self) -> bool {
-        cfg!(feature = "community")
-            || self.edge == "https://local.invalid"
+        self.edge == "https://local.invalid"
             || (self.client.is_empty() && self.auth_mode.as_deref() != Some("native"))
     }
 }
@@ -142,7 +141,10 @@ mod endpoint_tests {
         });
         assert_eq!((&inherited.edge, &inherited.client), (&clean.edge, &clean.client));
         if cfg!(feature = "community") {
-            assert!(clean.local_only());
+            assert_eq!(clean.edge.as_str(), "https://edge.cielon.dev");
+            assert!(clean.client.is_empty());
+            assert_eq!(clean.auth_mode.as_deref(), Some("native"));
+            assert!(!clean.local_only());
         } else if option_env!("CIELON_DEFAULT_WORKOS_CLIENT_ID").is_none() {
             assert!(clean.client.is_empty());
             assert_eq!(clean.auth_mode.as_deref(), Some("native"));
@@ -157,7 +159,8 @@ mod endpoint_tests {
             _ => None,
         });
         if cfg!(feature = "community") {
-            assert_eq!((at.edge.as_str(), at.client.as_str(), at.port), ("https://community.invalid", "", 0));
+            assert_eq!((at.edge.as_str(), at.client.as_str(), at.port), ("https://edge.cielon.dev", "", 0));
+            assert_eq!(at.auth_mode.as_deref(), Some("native"));
             assert!(!session_exists());
         } else {
             assert_eq!((at.edge.as_str(), at.client.as_str()), ("https://edge.example", "client_test"));
@@ -1456,7 +1459,9 @@ impl Auth {
                         "invalid"
                     } else if lower.contains("limit") {
                         "org_limit"
-                    } else if lower.contains("forbidden") || lower.contains("secret") || lower.contains("disabled") {
+                    } else if lower.contains("team_creation_restricted") || lower.contains("secret") {
+                        "server_secret_required"
+                    } else if lower.contains("forbidden") || lower.contains("disabled") {
                         "refused"
                     } else {
                         engine::outcome(&error)

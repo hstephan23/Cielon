@@ -558,7 +558,7 @@ local function signed_out(narrow: () -> boolean): Node
 					ds.Settings.Row {
 						icon = "user-rounded",
 						label = "Local workspace",
-						description = "No Cielon sign-in is needed. Team sharing and device sync are unavailable in this edition.",
+						description = if community then "No Cielon sign-in is needed. Use the sidebar switcher to create or join an accountless team." else "No Cielon sign-in is needed. Team sharing and device sync are unavailable in this edition.",
 					},
 				},
 			},

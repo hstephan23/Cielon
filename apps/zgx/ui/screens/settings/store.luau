@@ -154,6 +154,7 @@ end
 
 local SAYS: { [string]: string } = {
 	refused = "settings.store.says.refused",
+	server_secret_required = "settings.store.says.server_secret_required",
 	self = "settings.store.says.self",
 	not_found = "settings.store.says.not_found",
 	invalid = "settings.store.says.invalid",

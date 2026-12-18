@@ -1,6 +1,6 @@
 # Cielon Community for Mac
 
-Community is a local edition for Apple silicon and macOS 13 or later. You can start a workspace without joining an organization. Projects and history live on this Mac. Coding agents can send requests to their own services and may require an account. Shared teams, other devices and hosted runners require the separate signed-in edition.
+Community is a local-first edition for Apple silicon and macOS 13 or later. You start in Personal (Local) mode without creating an account — projects and history live on this Mac. Whenever you want multiplayer sharing or mobile sync, use the sidebar switcher to create an accountless Ed25519 team on `edge.cielon.dev` (password-gated for new team creation) or your own self-hosted Cielon Edge, or join an existing team with an invite link. Coding agents send requests to their own services and may require an account. WorkOS team sign-in and hosted Cloud runners remain separate in the Team edition.
 
 You can keep both apps installed. Community uses `Cielon Community.app`, bundle ID `dev.cielon.community`, profile `~/.cielon-community`, interface settings in `~/Library/Application Support/cielon-community` and loopback port `27674`. It leaves the existing app's URL handlers in place.
 

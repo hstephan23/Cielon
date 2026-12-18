@@ -2310,6 +2310,7 @@
     "store": {
       "says": {
         "refused": "Only an admin of the organization can do that.",
+        "server_secret_required": "Server password is required or incorrect.",
         "self": "You can't change your own membership here.",
         "not_found": "That's already gone.",
         "invalid": "That doesn't look right.",
@@ -3139,8 +3140,8 @@
       "join_preview_summary": "{org} · {members} members · joins as {role}",
       "custom_edge_label": "Custom server URL (optional)",
       "custom_edge_placeholder": "https://edge.cielon.dev (default)",
-      "server_secret_label": "Server join secret (optional)",
-      "server_secret_placeholder": "Only if required by a private server"
+      "server_secret_label": "Server password",
+      "server_secret_placeholder": "Required for password-protected servers (optional otherwise)"
     },
     "sidebar": {
       "unknown_device": "Unknown device",

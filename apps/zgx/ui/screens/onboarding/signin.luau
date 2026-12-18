@@ -622,7 +622,7 @@ function M.screen(props: Props?): Node
 					opacity = 0.85,
 					ui.text {
 						if local_only
-							then if community then "Keep your projects and chat history on this Mac." else "Keep projects and chats on this device without a Cielon account."
+							then if community then "Start locally on this Mac — or create or join a team anytime." else "Keep projects and chats on this device without a Cielon account."
 							else ui.t("onboarding.signin.lines.phone"),
 						text_size = "$font.size.sm",
 						line_height = "$font.line.sm",

@@ -46,14 +46,14 @@ export async function renderCommunityPage(release, installerScript, origin = SIT
     : ''
 
   const versionLabel = release
-    ? `v${escapeHtml(release.version)} · Local-only · Apple Silicon · macOS ${escapeHtml(release.minimumMacOS)}+`
-    : 'Local-only · Apple Silicon · macOS 13+'
+    ? `v${escapeHtml(release.version)} · Apple Silicon · macOS ${escapeHtml(release.minimumMacOS)}+ · No account`
+    : 'Apple Silicon · macOS 13+ · No account'
 
   const lead = release
     ? release.notarized
-      ? 'Run Cielon 100% locally on this Mac with no account or backend server. Download the signed disk image or install from Terminal with SHA-256 verification.'
-      : 'Run Cielon 100% locally on this Mac with no account or backend server. Paste the verified Terminal command once to install cleanly without macOS browser quarantine, then receive signed updates automatically.'
-    : 'Cielon Community runs 100% locally on Apple Silicon Macs with no account or backend server. A pre-built release is not published yet — build directly from source on GitHub.'
+      ? 'Start locally on this Mac with no account required — and create or join accountless teams via edge.cielon.dev or your own self-hosted Edge. Download the signed disk image or install from Terminal with SHA-256 verification.'
+      : 'Start locally on this Mac with no account required — and create or join accountless teams via edge.cielon.dev or your own self-hosted Edge. Paste the verified Terminal command once to install cleanly without macOS browser quarantine, then receive signed updates automatically.'
+    : 'Cielon Community starts locally on Apple Silicon Macs with no account required. A pre-built release is not published yet — build directly from source on GitHub.'
 
   const heroActions = release
     ? release.notarized
@@ -957,8 +957,8 @@ export async function renderCommunityPage(release, installerScript, origin = SIT
           </li>
           <li>
             <span class="step-num">03</span>
-            <h3>Start locally on this Mac</h3>
-            <p>Cielon Community opens automatically once verified. Choose <strong>Continue</strong> on <strong>Stay local on this computer</strong>, pick a theme, and connect your coding agents.</p>
+            <h3>Start locally — add a team anytime</h3>
+            <p>Cielon Community opens automatically once verified. Choose <strong>Continue</strong> on <strong>Stay local on this computer</strong>, then use the sidebar switcher anytime to join a team by invite link or create one with a server password.</p>
           </li>
         </ol>
       </div>
@@ -977,8 +977,8 @@ export async function renderCommunityPage(release, installerScript, origin = SIT
           <li>
             <span class="note-icon" aria-hidden="true"><svg class="icon"><use href="#archive"/></svg></span>
             <div>
-              <h3>Local-only &amp; isolated</h3>
-              <p>Installs as <strong>Cielon Community.app</strong> (<code>dev.cielon.community</code>) with its own <code>~/.cielon-community</code> profile, leaving any Team <code>Cielon.app</code> untouched. Orgs, live session sharing, and mobile sync aren’t included in Community — <a href="${EDGE_URL}">self-host Cielon Edge</a> for multi-user or multi-device sync.</p>
+              <h3>Accountless teams &amp; isolated profile</h3>
+              <p>Installs as <strong>Cielon Community.app</strong> (<code>dev.cielon.community</code>) with its own <code>~/.cielon-community</code> profile, leaving any Team <code>Cielon.app</code> untouched. Personal chats stay strictly local; create teams on <code>edge.cielon.dev</code> with a server password, join via invite links, or <a href="${EDGE_URL}">self-host Cielon Edge</a>.</p>
             </div>
           </li>
           <li>

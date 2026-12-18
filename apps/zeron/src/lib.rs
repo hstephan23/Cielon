@@ -42,7 +42,7 @@ pub fn engine_config_from_env() -> zeron_engine::EngineConfig {
         edge_url: edge_url_from_env(),
         ipc_port: zeron_cli::ipc_port_from_env(),
         default_harness: harness_from_env(),
-        org_id: if cfg!(feature = "community") { None } else { org_id },
+        org_id,
         workos_client_id: workos_client_id_from_env(&edge_token),
         auth_mode,
         edge_token,

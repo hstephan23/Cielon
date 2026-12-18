@@ -1,5 +1,8 @@
 #[cfg(feature = "community")]
-pub const DEFAULT_EDGE_URL: &str = "https://community.invalid";
+pub const DEFAULT_EDGE_URL: &str = match option_env!("CIELON_DEFAULT_EDGE_URL") {
+    Some(url) if !url.is_empty() => url,
+    _ => "https://edge.cielon.dev",
+};
 #[cfg(feature = "community")]
 pub const DEFAULT_WORKOS_CLIENT_ID: &str = "";
 
@@ -27,10 +30,32 @@ pub const DEFAULT_CALLBACK_PORT: u16 = if cfg!(feature = "selfhost") {
     27661
 };
 
+#[cfg(feature = "community")]
+fn is_valid_community_edge(url: &str) -> bool {
+    url.starts_with("https://")
+        || url.starts_with("http://127.0.0.1")
+        || url.starts_with("http://localhost")
+}
+
+#[cfg(feature = "community")]
+fn is_managed_community_child() -> bool {
+    std::env::var_os("CIELON_MANAGED_ENGINE").is_some_and(|v| v == "1")
+}
+
 pub fn edge_url_from_env() -> String {
-    if cfg!(feature = "community") {
+    #[cfg(feature = "community")]
+    {
+        if is_managed_community_child()
+            && let Ok(raw) = std::env::var("CIELON_EDGE_URL")
+        {
+            let trimmed = raw.trim().trim_end_matches('/');
+            if is_valid_community_edge(trimmed) {
+                return trimmed.to_owned();
+            }
+        }
         return DEFAULT_EDGE_URL.into();
     }
+    #[cfg(not(feature = "community"))]
     std::env::var("CIELON_EDGE_URL")
         .ok()
         .filter(|s| !s.trim().is_empty())
@@ -39,7 +64,7 @@ pub fn edge_url_from_env() -> String {
 
 pub fn auth_mode_from_env(edge_token: &Option<String>) -> Option<String> {
     if cfg!(feature = "community") {
-        return None;
+        return Some("native".into());
     }
     if let Some(explicit) = std::env::var("CIELON_AUTH_MODE")
         .ok()
@@ -76,6 +101,21 @@ pub fn workos_client_id_from_env(edge_token: &Option<String>) -> Option<String> 
 }
 
 pub fn ipc_port_from_env() -> u16 {
+    #[cfg(feature = "community")]
+    {
+        if is_managed_community_child()
+            && std::env::var("CIELON_ORG_ID")
+                .ok()
+                .is_some_and(|v| !v.trim().is_empty())
+            && let Ok(raw) = std::env::var("CIELON_IPC_PORT")
+            && let Ok(port) = raw.trim().parse::<u16>()
+            && port > 0
+        {
+            return port;
+        }
+        return DEFAULT_IPC_PORT;
+    }
+    #[cfg(not(feature = "community"))]
     ipc_port_from(std::env::var("CIELON_IPC_PORT").ok().as_deref())
 }
 

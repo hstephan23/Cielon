@@ -5,10 +5,22 @@
 pub unsafe fn init_community() {
     let profile = paths::data_dir();
     assert!(profile.is_absolute() && !profile.is_symlink(), "Community needs its own local profile");
+    let managed_child = std::env::var_os("CIELON_MANAGED_ENGINE").is_some_and(|v| v == "1");
+    let preserve_org = managed_child
+        && std::env::var("CIELON_ORG_ID")
+            .ok()
+            .is_some_and(|v| !v.trim().is_empty());
+    let preserve_edge = managed_child
+        && std::env::var("CIELON_EDGE_URL").ok().is_some_and(|raw| {
+            let trimmed = raw.trim();
+            trimmed.starts_with("https://")
+                || trimmed.starts_with("http://127.0.0.1")
+                || trimmed.starts_with("http://localhost")
+        });
     unsafe {
-        for key in ["CIELON_EDGE_TOKEN", "CIELON_EDGE_URL", "CIELON_WORKOS_CLIENT_ID", "CIELON_RELEASES_URL",
-                    "CIELON_ORG_ID", "CIELON_USER_ID", "CIELON_WORKOS_API_BASE", "CIELON_CALLBACK_PORT",
-                    "CIELON_AUTH_MODE", "CIELON_SERVICE_UNIT", "CIELON_WORKTREES_DIR", "CIELON_ADAPTERS_DIR",
+        for key in ["CIELON_EDGE_TOKEN", "CIELON_WORKOS_CLIENT_ID", "CIELON_RELEASES_URL",
+                    "CIELON_USER_ID", "CIELON_WORKOS_API_BASE", "CIELON_CALLBACK_PORT",
+                    "CIELON_SERVICE_UNIT", "CIELON_WORKTREES_DIR", "CIELON_ADAPTERS_DIR",
                     "ZERON_EDGE_TOKEN", "ZERON_ORG_ID", "ZERON_USER_ID", "ZERON_CALLBACK_PORT",
                     "ZERON_WORKOS_API_BASE", "ZERON_WORKOS_CLIENT_ID", "ZERON_AUTH_MODE", "CIELON_ZGX_ENGINE_DATA",
                     "CIELON_ZGX_ENGINE_PORT", "ZERON_ZGX_EDGE", "ZERON_ZGX_WORKOS_CLIENT",
@@ -16,8 +28,15 @@ pub unsafe fn init_community() {
                     "CIELON_INSTALLED_AT", "ZERON_RELEASE_BASE", "ZERON_ZGX_STEP"] {
             std::env::remove_var(key);
         }
+        if !preserve_edge {
+            std::env::remove_var("CIELON_EDGE_URL");
+        }
+        if !preserve_org {
+            std::env::remove_var("CIELON_ORG_ID");
+            std::env::set_var("CIELON_IPC_PORT", DEFAULT_IPC_PORT.to_string());
+        }
+        std::env::set_var("CIELON_AUTH_MODE", "native");
         std::env::set_var("CIELON_DATA_DIR", profile);
-        std::env::set_var("CIELON_IPC_PORT", DEFAULT_IPC_PORT.to_string());
         std::env::remove_var("ZERON_EDGE_URL");
         std::env::set_var("ZERON_DISABLE_ERROR_REPORTING", "1");
     }
@@ -679,15 +698,11 @@ pub fn command(version: &'static str) -> clap::Command {
     #[cfg(feature = "community")]
     let command = command
         .about("Cielon Community — local coding agents on this Mac")
-        .mut_arg("org", |arg| arg.hide(true))
         .mut_subcommand("login", |cmd| cmd.hide(true))
         .mut_subcommand("logout", |cmd| cmd.hide(true))
-        .mut_subcommand("team", |cmd| cmd.hide(true))
-        .mut_subcommand("identity", |cmd| cmd.hide(true))
-        .mut_subcommand("pair", |cmd| cmd.hide(true))
         .mut_subcommand("sync", |cmd| cmd.hide(true))
-        .mut_subcommand("headless", |cmd| cmd.about("Run the local engine without a window."))
-        .mut_subcommand("status", |cmd| cmd.about("Show this Mac's local workspace and engine status."));
+        .mut_subcommand("headless", |cmd| cmd.about("Run the Cielon engine without a window."))
+        .mut_subcommand("status", |cmd| cmd.about("Show this Mac's workspace, team, and engine status."));
     command
 }
 
@@ -702,20 +717,13 @@ pub fn run(version: &'static str, engines: Engines) -> Launch {
         Err(error) => error.exit(),
     };
     #[cfg(feature = "community")]
-    if cli.org.is_some()
-        || matches!(
-            &cli.command,
-            Some(
-                Command::Login
-                    | Command::Logout
-                    | Command::Sync
-                    | Command::Team { .. }
-                    | Command::Identity { .. }
-                    | Command::Pair { .. }
-            )
-        )
-    {
-        return Launch::Done(Err(anyhow::anyhow!("Cielon Community runs locally. Organization sign-in is unavailable.")));
+    if matches!(
+        &cli.command,
+        Some(Command::Login | Command::Logout | Command::Sync)
+    ) {
+        return Launch::Done(Err(anyhow::anyhow!(
+            "Cielon Community uses accountless teams. Use 'cielon team' or the sidebar org switcher instead of WorkOS login."
+        )));
     }
     let _ = SELECTED_ORG.set(cli.org);
     if engines == Engines::Helper && cli.command.as_ref().is_some_and(Command::runs_engine) {

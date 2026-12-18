@@ -102,7 +102,7 @@ impl Config {
         callback_port: u16,
     ) -> Result<Self, Refusal> {
         let auth_mode = if cfg!(feature = "community") {
-            None
+            Some("native".into())
         } else if !client.trim().is_empty() {
             Some("workos".into())
         } else {

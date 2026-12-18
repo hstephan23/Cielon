@@ -80,7 +80,7 @@ export function linkDownload(html, release, sha256, options = {}) {
     return html.replace(
       slot,
       `<!-- community-download -->
-        <p>Cielon Community runs 100% locally on Apple silicon Macs (macOS 13+) — no account or server required. For orgs, live sharing or mobile sync, self-host Cielon Edge or use an invited team deployment.</p>
+        <p>Cielon Community starts locally on Apple silicon Macs (macOS 13+) with no account required — plus accountless teams via password-gated edge.cielon.dev or your own self-hosted Edge.</p>
         <div class="actions">
           <a class="button primary" href="/community">${label} <svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
           <a class="button glass" href="https://github.com/${repo}/tree/main/edge">Self-host Edge <svg class="icon" aria-hidden="true"><use href="#external"/></svg></a>
@@ -96,7 +96,7 @@ export function linkDownload(html, release, sha256, options = {}) {
   return html.replace(
     slot,
     `<!-- community-download -->
-        <p>Cielon Community runs 100% locally on Apple silicon Macs (macOS 13+) — no account or server required. For orgs, live sharing or mobile sync, self-host Cielon Edge or use an invited team deployment.</p>
+        <p>Cielon Community starts locally on Apple silicon Macs (macOS 13+) with no account required — plus accountless teams via password-gated edge.cielon.dev or your own self-hosted Edge.</p>
         <div class="actions">
           <a class="button primary" href="${url}">${label} <svg class="icon" aria-hidden="true"><use href="#down"/></svg></a>
           <a class="button glass" href="https://github.com/${repo}/tree/main/edge">Self-host Edge <svg class="icon" aria-hidden="true"><use href="#external"/></svg></a>

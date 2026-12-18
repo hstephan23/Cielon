@@ -2310,6 +2310,7 @@
     "store": {
       "says": {
         "refused": "只有组织管理员才能执行此操作。",
+        "server_secret_required": "需要填写正确的服务器密码。",
         "self": "无法在此更改你自己的成员身份。",
         "not_found": "该项目已不存在。",
         "invalid": "内容似乎有误。",
@@ -3139,8 +3140,8 @@
       "join_preview_summary": "{org} · {members} 位成员 · 以{role}身份加入",
       "custom_edge_label": "自定义服务器地址（可选）",
       "custom_edge_placeholder": "https://edge.cielon.dev（默认）",
-      "server_secret_label": "服务器加入密钥（可选）",
-      "server_secret_placeholder": "仅私人服务器需要时填写"
+      "server_secret_label": "服务器密码",
+      "server_secret_placeholder": "受密码保护的服务器必填（否则可选）"
     },
     "sidebar": {
       "unknown_device": "未知设备",

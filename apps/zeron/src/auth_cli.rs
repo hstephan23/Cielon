@@ -210,9 +210,8 @@ pub async fn status(config: EngineConfig) -> anyhow::Result<()> {
     println!("Data dir: {}", config.data_dir.display());
     if cfg!(feature = "community") {
         println!("Edition:  Cielon Community");
-    } else {
-        println!("Edge:     {}", config.edge_url);
     }
+    println!("Edge:     {}", config.edge_url);
     if let Some(runner) = auth.runner_identity() {
         println!(
             "Runner:   Cloud device {} (org {}, user {})",
@@ -222,11 +221,7 @@ pub async fn status(config: EngineConfig) -> anyhow::Result<()> {
         );
     }
     println!("Mode:     {}", account.mode);
-    if cfg!(feature = "community") {
-        println!("Auth:     signed out (no Cielon account required)");
-    } else {
-        println!("Auth:     {}", account.auth);
-    }
+    println!("Auth:     {}", account.auth);
     let pid = target_desc
         .as_ref()
         .map(|d| d.pid.to_string())

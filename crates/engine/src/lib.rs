@@ -876,7 +876,7 @@ impl Engine {
     }
 
     pub async fn build_auth(config: &EngineConfig) -> Auth {
-        if cfg!(feature = "community") || config.edge_url == "https://local.invalid" {
+        if config.edge_url == "https://local.invalid" {
             return Auth::local_workspace(AuthConfig::new(config.edge_url.clone(), config.data_dir.clone()));
         }
         match runner::RunnerIdentity::load(&config.data_dir) {
@@ -933,7 +933,7 @@ impl Engine {
     }
 
     pub fn initial_workspace_scope(auth: &Auth) -> WorkspaceScope {
-        if cfg!(feature = "community") || auth.edge_url() == "https://local.invalid" {
+        if auth.edge_url() == "https://local.invalid" {
             WorkspaceScope::Local
         } else if auth.is_runner() {
             WorkspaceScope::Synced
