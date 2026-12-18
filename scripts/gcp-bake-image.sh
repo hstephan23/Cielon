@@ -163,7 +163,7 @@ printf '[Service]\\nOOMPolicy=continue\\n' >/etc/systemd/system/cielon-cloud.ser
 # Fast early-boot GCE bootstrap script: reads instance metadata directly right
 # after network.target (skipping google-startup-scripts.service, apt checks,
 # release download, and daemon-reload) and supports warm standby pool claiming
-# via GCE metadata long-poll (`?wait_for_change=true`).
+# via GCE metadata long-poll (?wait_for_change=true).
 cat >/usr/local/bin/cielon-gcp-bootstrap <<'BOOT'
 #!/bin/sh
 set -eu
@@ -191,7 +191,7 @@ while [ "\$i" -lt 40 ]; do
   sleep 0.25
 done
 
-# 1. Direct session boot: `cielon-session-env` carries base64-encoded KEY=VALUE lines.
+# 1. Direct session boot: cielon-session-env carries base64-encoded KEY=VALUE lines.
 PAYLOAD="\$(fetch_attr cielon-session-env || true)"
 
 # 2. Warm standby pool mode: block on GCE metadata long-poll until claimed.
