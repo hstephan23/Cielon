@@ -1,13 +1,14 @@
 local Button = require("@self/button")
 local FadeText = require("@self/fade_text")
 local Glass = require("@self/glass")
+local Icon = require("@self/icon")
 local context = require("@self/context_usage")
 local locale = require("@self/locale")
 
 export type Summary = { tokens: number, usd: number, unpriced: number }
 export type Model = Summary & { model: string }
 export type Chat = Summary & { models: { Model }, input: number, read: number, write: number, output: number }
-export type Month = Summary & { chats: number }
+export type Month = Summary & { chats: number, projected_usd: number? }
 
 local M = {}
 
@@ -44,7 +45,7 @@ local function line(label: string, id: string, value: () -> string): Node
 	}
 end
 
-local function breakdown(chat: () -> Chat?, month: () -> Month?): Node
+local function breakdown(chat: () -> Chat?, month: () -> Month?, open: State<boolean>, on_open: (() -> ())?): Node
 	local rows = ui.computed(function(): { Model }
 		local u = chat()
 		return if u then u.models else {}
@@ -58,6 +59,10 @@ local function breakdown(chat: () -> Chat?, month: () -> Month?): Node
 	local function partial(): boolean
 		local c, m = chat(), month()
 		return (c ~= nil and c.unpriced > 0) or (m ~= nil and m.unpriced > 0)
+	end
+	local function has_projected(): boolean
+		local m = month()
+		return m ~= nil and type(m.projected_usd) == "number" and m.projected_usd > 0
 	end
 	return ui.column {
 		id = "api-usage-breakdown",
@@ -116,12 +121,36 @@ local function breakdown(chat: () -> Chat?, month: () -> Month?): Node
 		line("ds.api_usage.month", "api-usage-month", function(): string
 			return M.amount(month())
 		end),
+		ui.show(
+			has_projected,
+			line("ds.api_usage.projected", "api-usage-projected", function(): string
+				local m = month()
+				if not m or type(m.projected_usd) ~= "number" or m.projected_usd <= 0 then
+					return "—"
+				end
+				return `~{M.amount({ tokens = 1, usd = m.projected_usd, unpriced = 0 })}`
+			end)
+		),
 		ui.text { locale.t("ds.api_usage.detail"), color = "$text.tertiary", text_size = "$font.size.xs", line_height = "$font.line.sm", wrap = true },
 		ui.show(partial, ui.text { locale.t("ds.api_usage.partial"), color = "$text.secondary", text_size = "$font.size.xs", line_height = "$font.line.sm", wrap = true }),
+		if on_open
+			then Button {
+				id = "api-usage-open-graphs",
+				size = "sm",
+				tone = "secondary",
+				w_full = true,
+				on_click = function()
+					open:set(false)
+					on_open()
+				end,
+				Icon { name = "chart", size = 14 },
+				ui.text { locale.t("ds.api_usage.open_graphs"), text_size = "$font.size.sm", weight = "$font.weight.medium" },
+			}
+			else nil,
 	}
 end
 
-function M.Chip(chat: () -> Chat?, month: () -> Month?, side: () -> string): Node
+function M.Chip(chat: () -> Chat?, month: () -> Month?, side: () -> string, on_open: (() -> ())?): Node
 	return ui.presence(function(): string?
 		return if chat() then side() else nil
 	end, function(at: string): Node
@@ -150,7 +179,7 @@ function M.Chip(chat: () -> Chat?, month: () -> Month?, side: () -> string): Nod
 			w = 312,
 			p = "$space.3",
 			build = function(): Node
-				return breakdown(chat, month)
+				return breakdown(chat, month, open, on_open)
 			end,
 		}, "menu"))
 	end)

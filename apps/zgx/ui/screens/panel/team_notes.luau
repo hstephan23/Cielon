@@ -1576,8 +1576,21 @@ function M.Tab(props: { session: any, key: string?, tab: any?, inline: boolean?,
 	}
 end
 
+export type ViewerFooter = {
+	origin: (() -> ds.ComposerOrigin?)?,
+	usage: (() -> ds.ComposerUsage?)?,
+	toolbar_id: string?,
+}
+
 -- A separate draft and send path prevent a comment becoming a prompt on promotion.
-function M.with_viewer_input(id: () -> string?, viewer: () -> boolean, messages: any, agent: Node, resize: ((size: { w: number, h: number }) -> ())?): Node
+function M.with_viewer_input(
+	id: () -> string?,
+	viewer: () -> boolean,
+	messages: any,
+	agent: Node,
+	resize: ((size: { w: number, h: number }) -> ())?,
+	footer: ViewerFooter?
+): Node
 	return ui.column {
 		w_full = true,
 		ui.show(function(): boolean return not viewer() end, agent),
@@ -1588,6 +1601,15 @@ function M.with_viewer_input(id: () -> string?, viewer: () -> boolean, messages:
 				w_full = true,
 				on_resize = resize,
 				M.Tab { session = chat, inline = true, messages = messages },
+				if footer and footer.origin
+					then ds.ComposerOrigin.Bar {
+						origin = footer.origin,
+						usage = footer.usage,
+						toolbar_id = footer.toolbar_id,
+						origin_id = "inline-comment-origin",
+						context_id = "inline-comment-context",
+					}
+					else nil,
 			}
 		end),
 	}

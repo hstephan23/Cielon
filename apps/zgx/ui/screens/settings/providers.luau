@@ -17,6 +17,7 @@ local auth = require("@account/auth")
 local cloud = require("@account/cloud")
 local org_vault = require("@account/org_vault")
 local store = require("@app/screens/settings/store")
+local route = require("@app/screens/shell/route")
 local locale = require("@ds/locale")
 
 local M = {}
@@ -942,15 +943,28 @@ local function monthly_usage(): Node
 					local u = sessions.now:get().monthly_usage
 					return if u and u.unpriced > 0 then ui.t("settings.providers.api_usage.partial"):get() else nil
 				end,
-				control = ui.text {
-					function(): string
-						return api_usage.amount(sessions.now:get().monthly_usage)
-					end,
-					id = "providers-monthly-cost",
-					tabular = true,
-					text_size = "$font.size.md",
-					color = "$text.primary",
-					weight = "$font.weight.medium",
+				control = ui.row {
+					gap = "$space.3",
+					items = "center",
+					ui.text {
+						function(): string
+							return api_usage.amount(sessions.now:get().monthly_usage)
+						end,
+						id = "providers-monthly-cost",
+						tabular = true,
+						text_size = "$font.size.md",
+						color = "$text.primary",
+						weight = "$font.weight.medium",
+					},
+					ds.Button {
+						id = "providers-open-usage",
+						size = "sm",
+						tone = "secondary",
+						on_click = function()
+							route.settings("usage")
+						end,
+						ui.text { ui.t("settings.providers.api_usage.view_graphs"), text_size = "$font.size.sm", weight = "$font.weight.medium" },
+					},
 				},
 			},
 		},

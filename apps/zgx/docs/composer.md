@@ -39,8 +39,12 @@ estimate. Tokens with unknown prices still appear in the counts. Previous
 chats accumulate new reports from the time tracking becomes available.
 
 The popover and **Settings → Providers** show the current UTC month's total
-across the profile's chats. The usage data lives on each chat's registry
-row. Archiving keeps its contribution and deleting the chat removes it.
+across the profile's chats (alongside projected month-end spend), and link to
+**Settings → Usage** for past & future API cost graphs (monthly and daily,
+per-period and cumulative), burn-rate forecasts, and per-model / top-chat
+breakdowns. The usage data lives on each chat's registry row (models, UTC
+months, and recent UTC days). Archiving keeps its contribution and deleting the
+chat removes it.
 
 ## Modes and visible layout
 

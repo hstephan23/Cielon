@@ -1,8 +1,10 @@
--- Settings → Usage: Cloud credits, daily consumption, active machines, and org member usage.
+-- Settings → Usage: Estimated API costs (past & projected) and, when Cloud is
+-- enabled, Cloud credits, daily consumption, active machines, and org member usage.
 
 local ds = require("@ds")
 local cloud = require("@account/cloud")
 local org_cloud = require("@account/org_cloud")
+local api_costs = require("@app/screens/settings/api_costs")
 local cloud_page = require("@app/screens/settings/cloud")
 local store = require("@app/screens/settings/store")
 local search = require("@app/screens/settings/search")
@@ -13,13 +15,28 @@ local M = {}
 M.ID = "usage"
 M.TITLE = "Usage"
 
-M.ROWS = {
+M.CLOUD_ROWS = {
 	{ key = "credits", title = ui.t("settings.usage.credits.title"), terms = ui.t("settings.usage.credits.terms") },
 	{ key = "usage", title = ui.t("settings.usage.daily.title"), terms = ui.t("settings.usage.daily.terms") },
 	{ key = "machines", title = ui.t("settings.usage.machines.title"), terms = ui.t("settings.usage.machines.terms") },
 	{ key = "member_usage", title = ui.t("settings.cloud.org.member_usage_title"), terms = ui.t("settings.usage.org.member_usage_terms") },
 }
+M.ROWS = M.CLOUD_ROWS
 M.TERMS = ui.t("settings.usage.terms")
+M.API_TERMS = ui.t("settings.usage.api_terms")
+
+function M.rows_for(with_cloud: boolean): { search.Row }
+	local out: { search.Row } = {}
+	for _, r in api_costs.ROWS do
+		table.insert(out, r)
+	end
+	if with_cloud then
+		for _, r in M.CLOUD_ROWS do
+			table.insert(out, r)
+		end
+	end
+	return out
+end
 
 M.range = ui.state("settings_cloud_range", "30d")
 
@@ -688,6 +705,7 @@ local function usage_scope_body(cfg: UsageScope): Node
 			end,
 			action = { label = ui.t("common.retry") :: any, on_click = load },
 		}),
+		if not cfg.is_org then api_costs.view() else nil,
 		ui.show(function(): boolean
 			return cfg.is_org and org_cloud.now:get().phase == "ready" and not org_cloud.on()
 		end, ds.Callout {
@@ -779,11 +797,18 @@ function M.view(): Node
 			org_cloud.load_sessions()
 		end,
 	}
+	local function has_cloud(): boolean
+		return cloud.offered() or org_cloud.offered()
+	end
 	return ds.Settings.Page {
 		title = ui.t("settings.usage.title"),
-		description = ui.t("settings.usage.description"),
+		description = function(): string
+			return if has_cloud()
+				then ui.t("settings.usage.description_all"):get()
+				else ui.t("settings.usage.description_api"):get()
+		end,
 		ui.show(function(): boolean
-			return org_cloud.active_org() ~= nil
+			return has_cloud() and org_cloud.active_org() ~= nil
 		end, ui.div {
 			id = "settings-usage-tabs",
 			w_full = true,
@@ -796,8 +821,14 @@ function M.view(): Node
 			},
 		}),
 		ui.presence(function(): string
+			if not has_cloud() then
+				return "none"
+			end
 			return if org_cloud.active_org() ~= nil then tab:get() else "personal"
 		end, function(scope: string): Node
+			if scope == "none" then
+				return api_costs.view()
+			end
 			if scope == "org" then
 				return usage_scope_body(org_cfg)
 			end

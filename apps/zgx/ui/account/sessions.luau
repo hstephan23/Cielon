@@ -48,6 +48,75 @@ export type Project = { id: string, name: string, device: string, path: string, 
 export type Device = { id: string, name: string, platform: string, here: boolean, online: boolean?, seen: number?, version: string?, cloud: boolean? }
 export type Section = { id: string, name: string, sessions: { string }, collapsed: boolean? }
 export type Places = { pinned: { string }, sections: { Section } }
+export type ApiCostSummary = { tokens: number, usd: number, unpriced: number, chats: number, projected_usd: number? }
+export type ApiCostMonthPoint = {
+	key: string,
+	year: number,
+	month: number,
+	days_in_month: number,
+	kind: "past" | "current" | "future",
+	actual_usd: number,
+	projected_usd: number,
+	total_usd: number,
+	tokens: number,
+	unpriced: number,
+	chats: number,
+}
+export type ApiCostDayPoint = {
+	key: string,
+	year: number,
+	month: number,
+	day: number,
+	kind: "past" | "today" | "future",
+	actual_usd: number,
+	projected_usd: number,
+	tokens: number,
+	unpriced: number,
+	chats: number,
+}
+export type ApiCostModel = {
+	model: string,
+	tokens: number,
+	usd: number,
+	unpriced: number,
+	chats: number,
+	share: number,
+}
+export type ApiCostChat = {
+	id: string,
+	title: string?,
+	project: string?,
+	archived: boolean,
+	tokens: number,
+	usd: number,
+	unpriced: number,
+	month_usd: number,
+}
+export type ApiCosts = {
+	today: string,
+	current_month: string,
+	year: number,
+	month: number,
+	day_of_month: number,
+	days_in_month: number,
+	remaining_days: number,
+	has_usage: boolean,
+	has_daily: boolean,
+	unattributed_month_usd: number,
+	month_actual: ApiCostSummary,
+	all_time: ApiCostSummary & { months: number },
+	daily_rate_usd: number,
+	projected_remaining_usd: number,
+	projected_month_usd: number,
+	projected_next_3m_usd: number,
+	projected_annual_usd: number,
+	rate_basis: string,
+	rate_window_days: number,
+	months: { ApiCostMonthPoint },
+	days: { ApiCostDayPoint },
+	models: { ApiCostModel },
+	chats: { ApiCostChat },
+}
 export type Now = {
 	state: string,
 	here: string?,
@@ -59,7 +128,8 @@ export type Now = {
 	places: Places,
 	places_ready: boolean,
 	connection: string?,
-	monthly_usage: { tokens: number, usd: number, unpriced: number, chats: number }?,
+	monthly_usage: ApiCostSummary?,
+	api_costs: ApiCosts?,
 }
 
 M.now = ui.shared("sessions", {

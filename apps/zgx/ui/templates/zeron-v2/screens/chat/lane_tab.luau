@@ -4,6 +4,7 @@ local ds = require("@ds")
 local multiplayer = require("@account/multiplayer")
 local MentionAccess = require("@app/screens/chat/mention_access")
 local SendDestination = require("@app/screens/chat/send_destination")
+local GuestOrigin = require("@app/screens/chat/guest_origin")
 local TeamNotes = require("@app/screens/panel/team_notes")
 local Comments = require("@app/screens/chat/thread_comments")
 local ControlGrants = require("@app/screens/chat/control_grants")
@@ -537,6 +538,20 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			is_unsent = unsent(),
 		}
 	end)
+	local guest_origin = ui.computed(function(): ds.ComposerOrigin?
+		if unsent() then
+			return nil
+		end
+		return GuestOrigin.resolve(chat, session:get())
+	end)
+	ui.effect(function()
+		if guest_origin:get() ~= nil then
+			GuestOrigin.ensure_members()
+		end
+	end)
+	local function origin_now(): ds.ComposerOrigin?
+		return guest_origin:get()
+	end
 	local dictation = Dictation.bind(draft, function(): string
 		local edit = editing:get()
 		return `{chat}|{name}|{if edit then edit.item else ""}`
@@ -658,6 +673,9 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			end
 			return { tokens = s.context_tokens, window = s.context_window, api = s.api_usage, month = sessions.now:get().monthly_usage }
 		end,
+		on_usage_open = function()
+			route.settings("usage")
+		end,
 		project = project,
 		projects = where.projects,
 		device = device,
@@ -667,6 +685,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		branches = where.branches,
 		branches_empty = where.branches_empty,
 		branch_fixed = branch_fixed,
+		origin = origin_now,
 		on_new_project = function()
 			local add: any = boundary.load("@app/screens/shell/add_project")
 			if add then
@@ -1277,7 +1296,22 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 						viewer,
 						view.messages,
 						composer(chat, view, `lane.{slot}`, focus, open_model, lane_draft, lane_atoms, dock_target),
-						nil
+						nil,
+						{
+							origin = function(): ds.ComposerOrigin?
+								if lanes.unsent:get()[chat] ~= nil then
+									return nil
+								end
+								return GuestOrigin.resolve(chat, view.session:get())
+							end,
+							usage = function(): ds.ComposerUsage?
+								local s = view.session:get()
+								if not s or (s.context_tokens == nil and s.context_window == nil and s.api_usage == nil) then
+									return nil
+								end
+								return { tokens = s.context_tokens, window = s.context_window, api = s.api_usage, month = sessions.now:get().monthly_usage }
+							end,
+						}
 					),
 				},
 			}

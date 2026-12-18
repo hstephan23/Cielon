@@ -5,6 +5,7 @@ local ds = require("@ds")
 local multiplayer = require("@account/multiplayer")
 local MentionAccess = require("@app/screens/chat/mention_access")
 local SendDestination = require("@app/screens/chat/send_destination")
+local GuestOrigin = require("@app/screens/chat/guest_origin")
 local Comments = require("@app/screens/chat/thread_comments")
 local ControlGrants = require("@app/screens/chat/control_grants")
 local TeamNotes = require("@app/screens/panel/team_notes")
@@ -1346,6 +1347,25 @@ local function Composer(): Node
 		}
 	end)
 
+	local guest_origin = ui.computed(function(): ds.ComposerOrigin?
+		return GuestOrigin.resolve(session_id:get(), store.session:get())
+	end)
+	ui.effect(function()
+		if guest_origin:get() ~= nil then
+			GuestOrigin.ensure_members()
+		end
+	end)
+	local function origin_now(): ds.ComposerOrigin?
+		return guest_origin:get()
+	end
+	local function usage_now(): ds.ComposerUsage?
+		local s = open()
+		if not s or (s.context_tokens == nil and s.context_window == nil and s.api_usage == nil) then
+			return nil
+		end
+		return { tokens = s.context_tokens, window = s.context_window, api = s.api_usage, month = sessions.now:get().monthly_usage }
+	end
+
 	local composer_sizes = ui.state("chat_composer_sizes", nil :: ds.ComposerSizes?)
 	local function composer(): Node
 		return ds.Composer {
@@ -1415,12 +1435,9 @@ local function Composer(): Node
 			account_group = accounts.account_group,
 			on_account = accounts.on_account,
 			on_accounts_open = accounts.on_accounts_open,
-			usage = function(): ds.ComposerUsage?
-				local s = open()
-				if not s or (s.context_tokens == nil and s.context_window == nil and s.api_usage == nil) then
-					return nil
-				end
-				return { tokens = s.context_tokens, window = s.context_window, api = s.api_usage, month = sessions.now:get().monthly_usage }
+			usage = usage_now,
+			on_usage_open = function()
+				route.settings("usage")
 			end,
 			over_art = function(): boolean
 				return shown_new() and ((finish ~= nil and finish.enabled()) or art.showing:get())
@@ -1440,6 +1457,7 @@ local function Composer(): Node
 			branches = where.branches,
 			branches_empty = where.branches_empty,
 			branch_fixed = branch_fixed,
+			origin = origin_now,
 			on_reach = function(r: string)
 				local s = open()
 				local machine = if s then cloud.session_for(s.id, (s :: any).device) else nil
@@ -1867,7 +1885,11 @@ local function Composer(): Node
 						shared.dock_h:set(size.h)
 						shared.dock_target:set(size.h)
 					end
-				end)),
+				end, {
+					origin = origin_now,
+					usage = usage_now,
+					toolbar_id = "inline-comment-toolbar",
+				})),
 			},
 		},
 		DropOverlay { shown = shared.carrying, id = "chat-drop" },

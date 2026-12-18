@@ -3,7 +3,7 @@ local ink = require("@self/visual_ink")
 export type Props = {
 	data: () -> any,
 	height: number,
-	label: string?,
+	label: Label?,
 }
 
 local PAD_TOP, PAD_RIGHT, LABEL_GAP, X_LABELS = 8, 6, 8, 22
@@ -134,6 +134,49 @@ return ui.component(function(props: Props): Node
 			end
 		end
 
+		local function draw_reference()
+			local ref = d.reference
+			if not ref or type(ref.value) ~= "number" or horizontal then
+				return
+			end
+			if ref.value < lo or ref.value > hi then
+				return
+			end
+			local yy = vy(ref.value)
+			c:line(left, yy, left + pw, yy, "$border.strong", 1, { dash = { 4, 4 } })
+			if type(ref.label) == "string" and ref.label ~= "" then
+				local ly = if yy - top > size + 4 then yy - 4 else yy + 4
+				local base = if yy - top > size + 4 then "bottom" else "top"
+				c:text(ref.label, left + pw - 2, ly, {
+					size = math.max(10, size - 1),
+					color = faint,
+					align = "end",
+					baseline = base :: any,
+					tabular = true,
+				})
+			end
+		end
+
+		local function draw_marker()
+			local mk = d.marker
+			if not mk or type(mk.index) ~= "number" or horizontal or count == 0 then
+				return
+			end
+			local idx = math.clamp(mk.index, 1, count)
+			local mx = if mk.edge == "end" then left + idx * band else left + (idx - 0.5) * band
+			c:line(mx, top, mx, top + ph, "$border.strong", 1, { dash = { 3, 3 } })
+			if type(mk.label) == "string" and mk.label ~= "" then
+				local lw = c:measure_text(mk.label, { size = math.max(10, size - 1) })
+				local on_left = mx + 5 + lw > left + pw
+				c:text(mk.label, if on_left then mx - 5 else mx + 5, top + 1, {
+					size = math.max(10, size - 1),
+					color = faint,
+					align = if on_left then "end" else "start",
+					baseline = "top",
+				})
+			end
+		end
+
 		if kind == "bar" then
 			local stacked = d.stacked == true
 			local group = band * (if count > 24 then 0.86 else 0.68)
@@ -169,15 +212,33 @@ return ui.component(function(props: Props): Node
 						if horizontal then
 							local y0 = top + (i - 1) * band + (band - group) / 2 + offset + gap / 2
 							local x0, x1 = vx(math.max(a, lo)), vx(math.min(b, hi))
-							c:rect(x0, y0, math.max(0, x1 - x0), math.max(1, per - gap), color, radius)
+							local bw, bh = math.max(0, x1 - x0), math.max(1, per - gap)
+							c:rect(x0, y0, bw, bh, color, radius)
 						else
 							local x0 = left + (i - 1) * band + (band - group) / 2 + offset + gap / 2
 							local y0, y1 = vy(math.min(b, hi)), vy(math.max(a, lo))
-							c:rect(x0, y0, math.max(1, per - gap), math.max(0, y1 - y0), color, radius)
+							local bw = math.max(1, per - gap)
+							local raw_h = math.max(0, y1 - y0)
+							local bh = if v > 0 and raw_h > 0 and raw_h < 1.5 then 1.5 else raw_h
+							local draw_y = y1 - bh
+							if bh > 0 then
+								c:rect(x0, draw_y, bw, bh, color, radius)
+								if s.dashed == true and bw >= 3 and bh >= 3 then
+									local stroke_paint = ink.canvas(s.stroke or s.color or `chart{si}`)
+									c:stroke(
+										ui.path():rect(x0 + 0.5, draw_y + 0.5, bw - 1, bh - 1, math.max(0, radius - 0.5)),
+										stroke_paint,
+										1,
+										{ dash = { 3, 2 } }
+									)
+								end
+							end
 						end
 					end
 				end
 			end
+			draw_reference()
+			draw_marker()
 			return
 		end
 
@@ -226,14 +287,20 @@ return ui.component(function(props: Props): Node
 						p = p:line(cx(r[k]), vy(under))
 					end
 					p = p:close()
-					c:fill(p, ui.linear(0, top, 0, top + ph, { ink.hex(fade(color, 0.32)), ink.hex(fade(color, 0.04)) }))
+					local top_a = if s.dashed == true then 0.16 else 0.32
+					local bot_a = if s.dashed == true then 0.02 else 0.04
+					c:fill(p, ui.linear(0, top, 0, top + ph, { ink.hex(fade(color, top_a)), ink.hex(fade(color, bot_a)) }))
 				end
 				if #r > 1 then
 					local p = ui.path():move(cx(r[1]), vy(tops[r[1]] :: number))
 					for k = 2, #r do
 						p = p:line(cx(r[k]), vy(tops[r[k]] :: number))
 					end
-					c:stroke(p, paint, 2, { join = "round", cap = "round" })
+					local stroke_opts: any = { join = "round", cap = "round" }
+					if s.dashed == true then
+						stroke_opts.dash = { 5, 4 }
+					end
+					c:stroke(p, paint, 2, stroke_opts)
 				end
 				if #r == 1 or (band >= 14 and kind == "line") then
 					for _, i in r do
@@ -251,6 +318,8 @@ return ui.component(function(props: Props): Node
 				end
 			end
 		end
+		draw_reference()
+		draw_marker()
 	end
 
 	local function pointer(e: any)

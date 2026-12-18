@@ -28,6 +28,7 @@ local Layout = require("@self/composer_layout")
 local ComposerMotion = require("@self/composer_motion")
 local EditorMenu = require("@self/editor_menu")
 local ComposerAtoms = require("@self/composer_atoms")
+local ComposerOrigin = require("@self/composer_origin")
 
 type ViewGeometry = {
 	height: number, header_height: number, tray_inset: number,
@@ -71,6 +72,7 @@ export type ReviewLink = {
 	clear_label: string?,
 }
 export type Answer = { values: { string }, text: string }
+export type Origin = ComposerOrigin.Origin
 export type Fixed = {
 	device: string?,
 	name: string?,
@@ -112,6 +114,7 @@ export type Props = {
 	on_accounts_open: (() -> ())?,
 	context: (number | () -> number)?,
 	usage: (() -> Usage?)?,
+	on_usage_open: (() -> ())?,
 	over_art: (() -> boolean)?,
 	device: State<string?>?,
 	devices: ({ Device } | State<{ Device }> | () -> { Device })?,
@@ -120,6 +123,7 @@ export type Props = {
 	branches: ({ Dropdown.Item } | State<{ Dropdown.Item }> | () -> { Dropdown.Item })?,
 	branches_empty: ((query: string) -> Dropdown.Empty)?,
 	branch_fixed: (() -> Fixed?)?,
+	origin: (() -> Origin?)?,
 	on_reach: ((reach: string) -> ())?,
 	reach: State<string?>?,
 	reach_default: (() -> string?)?,
@@ -1213,8 +1217,18 @@ return ui.component(function(props: Props): Node
 	local burst_steps = 0
 	local burst_f = 0
 	local reset_pending = false
+	local origin_state = if props.origin then ui.computed(props.origin) else nil
+	local function current_origin(): Origin?
+		return if origin_state then origin_state:get() else nil
+	end
+	local function has_origin(): boolean
+		return current_origin() ~= nil
+	end
 	local fold = ui.computed(function(): number
 		tried:get()
+		if has_origin() then
+			return level
+		end
 		local f, r, m = footer_w:get(), right_w:get(), model_w:get()
 		if f <= 0 or r <= 0 or m <= 0 or r < m - 0.5 then
 			return level
@@ -1336,7 +1350,13 @@ return ui.component(function(props: Props): Node
 		folded:set { level = now, access_at = at, where_icon = where_icon, model_at = chip_at }
 	end)
 
-	local model = ui.presence(side, function(at: string): Node
+	local function model_side(): string?
+		if has_origin() then
+			return nil
+		end
+		return side()
+	end
+	local model = ui.presence(model_side, function(at: string): Node
 		return ModelPicker {
 			model = props.model,
 			effort = props.effort,
@@ -1360,10 +1380,12 @@ return ui.component(function(props: Props): Node
 		}
 	end)
 
-	local access: Node? = nil
-	if props.access then
+	local function build_access(): Node?
+		if not props.access then
+			return nil
+		end
 		local plan = props.plan
-		access = Dropdown {
+		return Dropdown {
 			fold = function()
 				return math.min(left_fold(fold:get()), 2)
 			end,
@@ -2136,236 +2158,281 @@ return ui.component(function(props: Props): Node
 	local footer: Node? = nil
 	local footer_on_tray: (() -> boolean)? = nil
 	do
-		local left: { Child } = {}
 		local over_art = props.over_art
 		local function on_tray(): boolean
 			return over_art ~= nil and over_art()
 		end
 		footer_on_tray = on_tray
-		if access then
-			table.insert(left, ui.div { on_resize = measure(access_w, "w"), shrink = 0, hook = false, access })
-		end
-		if props.branch then
-			local checkout = props.checkout
-			local picker_corridor = if checkout or props.device or props.project then Menu.corridor() else nil
-			local function head_node(): Node?
-				return if picker_corridor
-					then work_in(
-						picker_corridor,
-						props.project,
-						props.projects :: any,
-						props.on_new_project,
-						checkout,
-						props.device,
-						props.devices :: any,
-						props.reach,
-						props.reach_default
-					)
-					else nil
+		local function build_owner_left(): { Child }
+			local left: { Child } = {}
+			local access = build_access()
+			if access then
+				table.insert(left, ui.div { on_resize = measure(access_w, "w"), shrink = 0, hook = false, access })
 			end
-			local project = props.project
-			local function in_project(): boolean
-				return project == nil or project:get() ~= NO_PROJECT
-			end
-			local chosen_project_state = ui.computed(function(): Project?
-				if not project or not props.projects or not in_project() then
-					return nil
+			if props.branch then
+				local checkout = props.checkout
+				local picker_corridor = if checkout or props.device or props.project then Menu.corridor() else nil
+				local function head_node(): Node?
+					return if picker_corridor
+						then work_in(
+							picker_corridor,
+							props.project,
+							props.projects :: any,
+							props.on_new_project,
+							checkout,
+							props.device,
+							props.devices :: any,
+							props.reach,
+							props.reach_default
+						)
+						else nil
 				end
-				local v = project:get()
-				for _, pr in list_of(props.projects) :: { Project } do
-					if pr.value == v then
-						return pr
+				local project = props.project
+				local function in_project(): boolean
+					return project == nil or project:get() ~= NO_PROJECT
+				end
+				local chosen_project_state = ui.computed(function(): Project?
+					if not project or not props.projects or not in_project() then
+						return nil
 					end
-				end
-				return nil
-			end)
-			local function chosen_project(): Project?
-				return chosen_project_state:get()
-			end
-			local branch_state = props.branch :: State<string?>
-			local branch_name_state = ui.computed(function(): string
-				local v = branch_state:get()
-				for _, item in list_of(props.branches) :: { Dropdown.Item } do
-					if item.value == v then
-						return item.label
-					end
-				end
-				return v or locale.s("ds.composer.branch.no_ref")
-			end)
-			local function branch_name(): string
-				return branch_name_state:get()
-			end
-			local function runs_in(): Icon.Name?
-				if on_cloud(props.device, props.devices) then
-					return "cloud"
-				end
-				local chosen = chosen_project()
-				if chosen and chosen.plain then
-					return nil
-				end
-				return if checkout and checkout:get() == "local" then nil else "worktree"
-			end
-			local function folded(): boolean
-				return left_fold(fold:get()) >= 3
-			end
-			local chosen_device_state = ui.computed(function(): string?
-				if not props.device or not props.devices then
-					return nil
-				end
-				local v = props.device:get()
-				for _, d in list_of(props.devices) :: { Device } do
-					if d.value == v then
-						return d.label
-					end
-				end
-				return nil
-			end)
-			local function chosen_device(): string?
-				return chosen_device_state:get()
-			end
-			local function chip(menu: Dropdown.Menu, label: Message | () -> string, place: Place): Node
-				local function full_place(): string
-					local parts: { string } = {}
-					local dev = if place.tip_device then place.tip_device() elseif place.device then place.device() else nil
-					if dev and dev ~= "" then
-						table.insert(parts, dev)
-					end
-					local pr = if place.tip_project then place.tip_project() else nil
-					local pr_label = if pr ~= nil then pr else (function(): string?
-						local p = place.project()
-						return if p then p.label else nil
-					end)()
-					if pr_label and pr_label ~= "" then
-						table.insert(parts, pr_label)
-					elseif not place.in_project() then
-						table.insert(parts, locale.s("ds.composer.project.none"))
-					end
-					if place.in_project() then
-						local br = if place.full_branch then place.full_branch() else place.branch()
-						if br ~= "" then
-							table.insert(parts, br)
+					local v = project:get()
+					for _, pr in list_of(props.projects) :: { Project } do
+						if pr.value == v then
+							return pr
 						end
 					end
-					return table.concat(parts, " › ")
+					return nil
+				end)
+				local function chosen_project(): Project?
+					return chosen_project_state:get()
 				end
-				return ui.button {
-					label = label :: any,
-					tooltip = Tooltip { full_place },
-					h = CHIP_H,
-					px = "$zeron.space.tight",
-					gap = "$zeron.space.tight",
-					items = "center",
-					min_w = 0,
-					rounded = CHIP_RADIUS,
-					text_size = "$font.size.sm",
-					weight = "$font.weight.medium",
-					bg = function(): string
-						return if menu.open:get() then "$hover" else "#00000000"
-					end,
-					color = "$text.tertiary",
-					hover = { bg = "$hover", color = "$text.secondary" },
-					active = { bg = "$pressed", color = "$text.secondary" },
-					on_click = menu.toggle,
-					table.unpack(place_line(place)),
-				}
-			end
-			local picker = Dropdown {
-				value = props.branch,
-				label = locale.t("ds.composer.branch.label") :: any,
-				search = locale.s("ds.composer.branch.search"),
-				items = (props.branches or {}) :: any,
-				empty = props.branches_empty,
-				list_when = in_project,
-				width = 280,
-				corridor = picker_corridor,
-				head = head_node(),
-				trigger = function(menu: Dropdown.Menu): Node
-					return chip(menu, locale.t("ds.composer.branch.label"), {
-						device = chosen_device,
-						project = chosen_project,
-						in_project = in_project,
-						branch = branch_name,
-						glyph = runs_in,
-						folded = folded,
-						on_measures = place_measures,
-					})
-				end,
-			}
-			local fixed_raw = props.branch_fixed
-			local fixed_state = if fixed_raw then ui.computed(fixed_raw) else nil
-			local fixed: (() -> Fixed?)? = if fixed_state
-				then function(): Fixed?
-					return fixed_state:get()
+				local branch_state = props.branch :: State<string?>
+				local branch_name_state = ui.computed(function(): string
+					local v = branch_state:get()
+					for _, item in list_of(props.branches) :: { Dropdown.Item } do
+						if item.value == v then
+							return item.label
+						end
+					end
+					return v or locale.s("ds.composer.branch.no_ref")
+				end)
+				local function branch_name(): string
+					return branch_name_state:get()
 				end
-				else nil
-			local static_corridor = if fixed then Menu.corridor() else nil
-			local static: Node? = if fixed and static_corridor
-				then Dropdown {
-					value = ui.use_state(nil :: string?),
+				local function runs_in(): Icon.Name?
+					if on_cloud(props.device, props.devices) then
+						return "cloud"
+					end
+					local chosen = chosen_project()
+					if chosen and chosen.plain then
+						return nil
+					end
+					return if checkout and checkout:get() == "local" then nil else "worktree"
+				end
+				local function folded(): boolean
+					return left_fold(fold:get()) >= 3
+				end
+				local chosen_device_state = ui.computed(function(): string?
+					if not props.device or not props.devices then
+						return nil
+					end
+					local v = props.device:get()
+					for _, d in list_of(props.devices) :: { Device } do
+						if d.value == v then
+							return d.label
+						end
+					end
+					return nil
+				end)
+				local function chosen_device(): string?
+					return chosen_device_state:get()
+				end
+				local function chip(menu: Dropdown.Menu, label: Message | () -> string, place: Place): Node
+					local function full_place(): string
+						local parts: { string } = {}
+						local dev = if place.tip_device then place.tip_device() elseif place.device then place.device() else nil
+						if dev and dev ~= "" then
+							table.insert(parts, dev)
+						end
+						local pr = if place.tip_project then place.tip_project() else nil
+						local pr_label = if pr ~= nil then pr else (function(): string?
+							local p = place.project()
+							return if p then p.label else nil
+						end)()
+						if pr_label and pr_label ~= "" then
+							table.insert(parts, pr_label)
+						elseif not place.in_project() then
+							table.insert(parts, locale.s("ds.composer.project.none"))
+						end
+						if place.in_project() then
+							local br = if place.full_branch then place.full_branch() else place.branch()
+							if br ~= "" then
+								table.insert(parts, br)
+							end
+						end
+						return table.concat(parts, " › ")
+					end
+					return ui.button {
+						label = label :: any,
+						tooltip = Tooltip { full_place },
+						h = CHIP_H,
+						px = "$zeron.space.tight",
+						gap = "$zeron.space.tight",
+						items = "center",
+						min_w = 0,
+						rounded = CHIP_RADIUS,
+						text_size = "$font.size.sm",
+						weight = "$font.weight.medium",
+						bg = function(): string
+							return if menu.open:get() then "$hover" else "#00000000"
+						end,
+						color = "$text.tertiary",
+						hover = { bg = "$hover", color = "$text.secondary" },
+						active = { bg = "$pressed", color = "$text.secondary" },
+						on_click = menu.toggle,
+						table.unpack(place_line(place)),
+					}
+				end
+				local picker = Dropdown {
+					value = props.branch,
 					label = locale.t("ds.composer.branch.label") :: any,
-					items = {},
-					search = false,
-					list_when = function(): boolean
-						return false
-					end,
+					search = locale.s("ds.composer.branch.search"),
+					items = (props.branches or {}) :: any,
+					empty = props.branches_empty,
+					list_when = in_project,
 					width = 280,
-					corridor = static_corridor,
-					head = fixed_work_in(static_corridor, fixed, props.on_reach),
+					corridor = picker_corridor,
+					head = head_node(),
 					trigger = function(menu: Dropdown.Menu): Node
-						return chip(menu, function(): string
-							local f = fixed()
-							return locale.s("ds.composer.branch.fixed", { name = if f and f.name then f.name else "" })
-						end, {
-							-- Collapse device and project behind tooltip/popover for fixed sessions.
-							device = nil,
-							project = function(): Project?
-								return nil
-							end,
-							tip_device = function(): string?
-								local f = fixed()
-								return if f then f.device else nil
-							end,
-							tip_project = function(): string?
-								local f = fixed()
-								return if f then f.project else nil
-							end,
-							in_project = function(): boolean
-								return true
-							end,
-							branch = function(): string
-								local f = fixed()
-								return if f and f.name then short_branch_label(f.name) else locale.s("ds.composer.branch.no_ref")
-							end,
-							full_branch = function(): string
-								local f = fixed()
-								return if f and f.name then f.name else locale.s("ds.composer.branch.no_ref")
-							end,
-							glyph = function(): Icon.Name?
-								local f = fixed()
-								if f and f.cloud then
-									return "cloud"
-								end
-								return if f and f.worktree then "worktree" else nil
-							end,
+						return chip(menu, locale.t("ds.composer.branch.label"), {
+							device = chosen_device,
+							project = chosen_project,
+							in_project = in_project,
+							branch = branch_name,
+							glyph = runs_in,
 							folded = folded,
 							on_measures = place_measures,
 						})
 					end,
 				}
-				else nil
-			table.insert(
-				left,
-				ui.row {
-					on_resize = measure(where_w, "w"),
-					min_w = 0,
-					if static
-						then ui.show(function(): boolean
-							return (fixed :: any)() ~= nil
-						end, static, picker)
-						else picker,
-				}
-			)
+				local fixed_raw = props.branch_fixed
+				local fixed_state = if fixed_raw then ui.computed(fixed_raw) else nil
+				local fixed: (() -> Fixed?)? = if fixed_state
+					then function(): Fixed?
+						return fixed_state:get()
+					end
+					else nil
+				local static_corridor = if fixed then Menu.corridor() else nil
+				local static: Node? = if fixed and static_corridor
+					then Dropdown {
+						value = ui.use_state(nil :: string?),
+						label = locale.t("ds.composer.branch.label") :: any,
+						items = {},
+						search = false,
+						list_when = function(): boolean
+							return false
+						end,
+						width = 280,
+						corridor = static_corridor,
+						head = fixed_work_in(static_corridor, fixed, props.on_reach),
+						trigger = function(menu: Dropdown.Menu): Node
+							return chip(menu, function(): string
+								local f = fixed()
+								return locale.s("ds.composer.branch.fixed", { name = if f and f.name then f.name else "" })
+							end, {
+								-- Collapse device and project behind tooltip/popover for fixed sessions.
+								device = nil,
+								project = function(): Project?
+									return nil
+								end,
+								tip_device = function(): string?
+									local f = fixed()
+									return if f then f.device else nil
+								end,
+								tip_project = function(): string?
+									local f = fixed()
+									return if f then f.project else nil
+								end,
+								in_project = function(): boolean
+									return true
+								end,
+								branch = function(): string
+									local f = fixed()
+									return if f and f.name then short_branch_label(f.name) else locale.s("ds.composer.branch.no_ref")
+								end,
+								full_branch = function(): string
+									local f = fixed()
+									return if f and f.name then f.name else locale.s("ds.composer.branch.no_ref")
+								end,
+								glyph = function(): Icon.Name?
+									local f = fixed()
+									if f and f.cloud then
+										return "cloud"
+									end
+									return if f and f.worktree then "worktree" else nil
+								end,
+								folded = folded,
+								on_measures = place_measures,
+							})
+						end,
+					}
+					else nil
+				table.insert(
+					left,
+					ui.row {
+						on_resize = measure(where_w, "w"),
+						min_w = 0,
+						if static
+							then ui.show(function(): boolean
+								return (fixed :: any)() ~= nil
+							end, static, picker)
+							else picker,
+					}
+				)
+			end
+			return left
 		end
+		local left_content: { Child } = if props.origin
+			then {
+				ui.presence(function(): string
+					return if has_origin() then "origin" else "owner"
+				end, function(mode: string): Node
+					if mode == "origin" then
+						return ComposerOrigin.Inline(current_origin)
+					end
+					return ui.row {
+						pointer_events = "none",
+						gap = "$space.1",
+						items = "center",
+						min_w = 0,
+						grow = 1,
+						overflow = "hidden",
+						table.unpack(build_owner_left()),
+					}
+				end, { direction = "row", pointer_events = "none", items = "center", min_w = 0, grow = 1, overflow = "hidden" }),
+			}
+			else build_owner_left()
+		local api_chip: Node? = if props.usage
+			then (if props.origin
+				then ui.presence(function(): string?
+					return if has_origin() then nil else "api"
+				end, function(): Node
+					return api_usage.Chip(function(): api_usage.Chat?
+						local usage = (props.usage :: () -> Usage?)()
+						return if usage then usage.api else nil
+					end, function(): api_usage.Month?
+						local usage = (props.usage :: () -> Usage?)()
+						return if usage then usage.month else nil
+					end, side, props.on_usage_open)
+				end)
+				else api_usage.Chip(function(): api_usage.Chat?
+					local usage = (props.usage :: () -> Usage?)()
+					return if usage then usage.api else nil
+				end, function(): api_usage.Month?
+					local usage = (props.usage :: () -> Usage?)()
+					return if usage then usage.month else nil
+				end, side, props.on_usage_open))
+			else nil
 		footer = ui.row {
 			id = props.toolbar_id,
 			on_resize = measure(footer_w, "w"),
@@ -2399,7 +2466,7 @@ return ui.component(function(props: Props): Node
 				min_w = 0,
 				grow = 1,
 				overflow = "hidden",
-				table.unpack(left),
+				table.unpack(left_content),
 			},
 			ui.row {
 				hook = "chat.composer.toolbar.end",
@@ -2408,13 +2475,7 @@ return ui.component(function(props: Props): Node
 				items = "center",
 				shrink = 0,
 				ui.row { on_resize = measure(model_w, "w"), items = "center", shrink = 0, model },
-				if props.usage then api_usage.Chip(function(): api_usage.Chat?
-					local usage = (props.usage :: () -> Usage?)()
-					return if usage then usage.api else nil
-				end, function(): api_usage.Month?
-					local usage = (props.usage :: () -> Usage?)()
-					return if usage then usage.month else nil
-				end, side) else nil,
+				api_chip,
 				if props.usage
 					then ui.show(function(): boolean
 						local u = (props.usage :: () -> Usage?)()

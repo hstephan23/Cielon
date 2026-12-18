@@ -40,10 +40,10 @@ local function open(page: string?, offer: boolean?): any
 	return app
 end
 
-test("cloud-usage: Cloud and Usage are listed only while the account has Cloud", function()
+test("cloud-usage: Cloud is listed only while the account has Cloud, while Usage is always available for API costs", function()
 	local app = open(nil, false)
 	expect(app:has(`{NAV} >> role:tab "Cloud"`)).to_be(false)
-	expect(app:has(`{NAV} >> role:tab "Usage"`)).to_be(false)
+	expect(app:has(`{NAV} >> role:tab "Usage"`)).to_be(true)
 	expect(app:has(`{NAV} >> role:tab "Billing"`)).to_be(false)
 	app:type(`{NAV} >> #settings-search`, "credits")
 	app:frames(10)

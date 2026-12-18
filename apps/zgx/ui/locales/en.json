@@ -1182,6 +1182,8 @@
       "unpriced": "No price",
       "partial": "Some tokens have no known price and are excluded.",
       "month": "All chats this month (UTC)",
+      "projected": "Projected this month",
+      "open_graphs": "View cost graphs",
       "detail": "USD at API rates, including usage covered by subscriptions."
     }
   },
@@ -1879,7 +1881,8 @@
         "terms": "costs usage tokens monthly spend price savings subscriptions",
         "detail": "{tokens} tokens across {chats, plural, one {# chat} other {# chats}}. Includes archived chats across all devices. Resets on the first of the month at 00:00 UTC.",
         "empty": "No token usage recorded this month.",
-        "partial": "Only tokens with known prices are included in the estimate."
+        "partial": "Only tokens with known prices are included in the estimate.",
+        "view_graphs": "View graphs"
       }
     },
     "devices": {
@@ -2524,8 +2527,65 @@
     },
     "usage": {
       "title": "Usage",
-      "terms": "usage credits balance hours activity spend machines sessions cloud",
+      "terms": "usage api costs spend forecast projected past future graph chart tokens models credits balance hours activity machines sessions cloud",
+      "api_terms": "usage api costs spend forecast projected past future graph chart tokens models burn rate",
       "description": "Credits and activity for your Cloud chats.",
+      "description_api": "Estimated API spend across your chats, with past history and future forecasts.",
+      "description_all": "Estimated API spend with forecasts, plus Cloud credits and machines.",
+      "api": {
+        "title": "API costs",
+        "terms": "api costs spend budget forecast projected past future monthly daily burn rate",
+        "description": "Estimated USD at provider API rates across all chats, including archived chats and subscriptions.",
+        "this_month": "This month (actual)",
+        "projected_month": "Projected month-end",
+        "month_tokens_chats": "{tokens} tokens · {chats, plural, one {# chat} other {# chats}}",
+        "no_forecast_yet": "Run a chat to estimate your pace.",
+        "pace_and_left": "{rate}/day · {days, plural, one {# day} other {# days}} left",
+        "daily_rate_label": "Daily burn rate",
+        "per_day": "{amount}/day",
+        "basis_days": "Rolling average over the last {days} UTC days.",
+        "basis_month": "Month-to-date average across {days, plural, one {# UTC day} other {# UTC days}}.",
+        "basis_last_month": "Carried forward from last active month's daily pace.",
+        "basis_none": "No priced token usage recorded yet.",
+        "next_3m_label": "Projected next 3 months",
+        "next_3m_empty": "Projections appear once usage is recorded.",
+        "annual_run_rate": "Annualized run rate: {amount}/yr",
+        "all_time_label": "All recorded past spend",
+        "all_time_empty": "No API usage recorded yet.",
+        "all_time_detail": "{tokens} tokens across {chats, plural, one {# chat} other {# chats}} · {months, plural, one {# month} other {# months}}",
+        "graph_title": "Past & future API costs",
+        "graph_terms": "graph chart past future forecast projection timeline cumulative daily monthly",
+        "graph_description": "Compare recorded spend with projected future spend at your current burn rate.",
+        "window_summary": "Past {past} · Projected {future}",
+        "window_past_only": "Past {past}",
+        "daily_note": "Daily breakdown records new turns going forward. Switch to Monthly to see all prior months.",
+        "mode_label": "Chart mode",
+        "mode_bars": "Per period",
+        "mode_cumulative": "Cumulative",
+        "window_label": "Time window",
+        "chart_label": "Past and future API costs chart",
+        "series_actual": "Actual",
+        "series_projected": "Projected",
+        "marker_now": "This month",
+        "marker_forecast": "Forecast",
+        "window": {
+          "monthly_9m": "Monthly (6m + 3m)",
+          "monthly_18m": "Monthly (12m + 6m)",
+          "daily_month": "This month (daily)",
+          "daily_28d": "Daily (±14d)",
+          "daily_60d": "Daily (±30d)"
+        },
+        "models_title": "Spend by model",
+        "models_terms": "models breakdown share tokens claude gpt gemini",
+        "models_description": "Cumulative estimated API cost across all tracked chats by model.",
+        "model_detail": "{tokens} tokens · {chats, plural, one {# chat} other {# chats}} · {pct}%",
+        "chats_title": "Top chats by cost",
+        "chats_terms": "chats threads sessions highest cost spend",
+        "chats_description": "Highest-spend chats across your devices, including archived chats.",
+        "untitled_chat": "Untitled chat",
+        "chat_detail_month": "{tokens} tokens · {month} this month",
+        "archived": "Archived"
+      },
       "hours": "about {n} small-machine hours",
       "load_failed": "Couldn't load usage",
       "credits": {
@@ -4819,6 +4879,11 @@
       "org_cloud": "Org Cloud",
       "personal_cloud": "Personal Cloud",
       "local": "Local"
+    },
+    "origin": {
+      "from": "From",
+      "aria": "From {owner} · {host}",
+      "aria_host": "From {host}"
     },
     "role": {
       "owner": "Owner",

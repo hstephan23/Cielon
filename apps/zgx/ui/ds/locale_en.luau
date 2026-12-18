@@ -953,6 +953,8 @@ return {
 	["ds.api_usage.unpriced"] = "No price",
 	["ds.api_usage.partial"] = "Some tokens have no known price and are excluded.",
 	["ds.api_usage.month"] = "All chats this month (UTC)",
+	["ds.api_usage.projected"] = "Projected this month",
+	["ds.api_usage.open_graphs"] = "View cost graphs",
 	["ds.api_usage.detail"] = "USD at API rates, including usage covered by subscriptions.",
 	["common.loading"] = "Loading…",
 	["common.something_went_wrong"] = "Something went wrong.",

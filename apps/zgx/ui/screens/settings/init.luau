@@ -59,6 +59,7 @@ end
 add(general, "settings-minimalistic", "Personal")
 add(appearance, "tuning", "Personal")
 add(activity_page, "inbox", "Personal")
+add(usage_page, "chart", "Personal")
 add(notifications, "bell", "Personal")
 add(voice, "microphone", "Personal")
 add(files, "folder", "Personal")
@@ -88,16 +89,20 @@ settings.extra("cloud", function(): { any }
 	end
 	return {
 		{ id = cloud_page.ID, title = cloud_page.TITLE, icon = "cloud", group = "Cloud", view = cloud_page.view, private = true },
-		{ id = usage_page.ID, title = usage_page.TITLE, icon = "chart", group = "Cloud", view = usage_page.view, private = true },
 	}
 end)
 ui.effect(function()
-	if cloud.offered() or org_cloud.offered() then
+	local has_cloud = cloud.offered() or org_cloud.offered()
+	search.index(
+		usage_page.ID,
+		ui.t("settings.usage.title"),
+		if has_cloud then usage_page.TERMS else usage_page.API_TERMS,
+		usage_page.rows_for(has_cloud)
+	)
+	if has_cloud then
 		search.index(cloud_page.ID, ui.t("settings.cloud.title"), cloud_page.TERMS, cloud_page.ROWS)
-		search.index(usage_page.ID, ui.t("settings.usage.title"), usage_page.TERMS, usage_page.ROWS)
 	else
 		search.unindex(cloud_page.ID)
-		search.unindex(usage_page.ID)
 	end
 end)
 local cloud_for = ui.state("settings_cloud_for", "")

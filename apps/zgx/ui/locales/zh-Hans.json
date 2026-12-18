@@ -1182,6 +1182,8 @@
       "unpriced": "价格未知",
       "partial": "部分词元的价格未知，未计入预估费用。",
       "month": "本月所有对话（UTC）",
+      "projected": "本月预计",
+      "open_graphs": "查看费用图表",
       "detail": "按 API 价格估算美元费用，含订阅覆盖的用量。"
     }
   },
@@ -1879,7 +1881,8 @@
         "terms": "费用 用量 词元 每月 开支 价格 订阅 costs usage tokens monthly spend",
         "detail": "共 {chats} 个对话，使用 {tokens} 个词元。包含所有设备上的已归档对话。每月 1 日 00:00（UTC）重置。",
         "empty": "本月尚未记录词元用量。",
-        "partial": "预估费用仅包含有已知价格的词元。"
+        "partial": "预估费用仅包含有已知价格的词元。",
+        "view_graphs": "查看图表"
       }
     },
     "devices": {
@@ -2524,8 +2527,65 @@
     },
     "usage": {
       "title": "用量",
-      "terms": "用量 额度 余额 小时 活动 消耗 机器 会话 usage credits balance hours activity spend machines sessions cloud",
+      "terms": "用量 API 费用 预测 历史 未来 图表 词元 模型 额度 余额 小时 活动 消耗 机器 会话 usage api costs spend forecast projected past future graph chart tokens models credits balance hours activity machines sessions cloud",
+      "api_terms": "用量 API 费用 开支 预测 历史 未来 图表 词元 模型 usage api costs spend forecast projected past future graph chart tokens models burn rate",
       "description": "Cloud 对话的额度与使用活动。",
+      "description_api": "所有对话的预估 API 费用，包含历史记录与未来预测。",
+      "description_all": "预估 API 费用与未来预测，以及 Cloud 额度与机器活动。",
+      "api": {
+        "title": "API 费用",
+        "terms": "API 费用 开支 预算 预测 历史 未来 按月 按日 日均消耗 api costs spend budget forecast projected past future monthly daily burn rate",
+        "description": "按提供商 API 标准价格估算所有对话的美元费用，包含已归档对话与订阅覆盖的用量。",
+        "this_month": "本月实际",
+        "projected_month": "本月末预计",
+        "month_tokens_chats": "{tokens} 个词元 · {chats, plural, other {# 个对话}}",
+        "no_forecast_yet": "开始对话后即可估算消费速率。",
+        "pace_and_left": "日均 {rate} · 剩余 {days, plural, other {# 天}}",
+        "daily_rate_label": "日均消耗速率",
+        "per_day": "{amount}/天",
+        "basis_days": "基于最近 {days} 个 UTC 日的滚动均值。",
+        "basis_month": "基于本月至今 {days, plural, other {# 个 UTC 日}}的日均值。",
+        "basis_last_month": "沿用上一个活跃月份的日均速率。",
+        "basis_none": "尚未记录有已知价格的词元用量。",
+        "next_3m_label": "未来 3 个月预计",
+        "next_3m_empty": "记录用量后将显示未来预测。",
+        "annual_run_rate": "年化预计：{amount}/年",
+        "all_time_label": "历史累计预估费用",
+        "all_time_empty": "尚未记录 API 用量。",
+        "all_time_detail": "共 {chats, plural, other {# 个对话}}、{tokens} 个词元 · {months, plural, other {# 个月}}",
+        "graph_title": "历史与未来 API 费用",
+        "graph_terms": "图表 历史 未来 预测 趋势 累计 每日 每月 graph chart past future forecast projection timeline cumulative daily monthly",
+        "graph_description": "将已记录的历史费用与按当前速率推算的未来费用进行对比。",
+        "window_summary": "历史 {past} · 预计 {future}",
+        "window_past_only": "历史 {past}",
+        "daily_note": "按日明细从新对话回合开始记录；切换到按月视图可查看所有历史月份。",
+        "mode_label": "图表模式",
+        "mode_bars": "分时段",
+        "mode_cumulative": "累计",
+        "window_label": "时间范围",
+        "chart_label": "历史与未来 API 费用图表",
+        "series_actual": "实际",
+        "series_projected": "预计",
+        "marker_now": "本月",
+        "marker_forecast": "预测",
+        "window": {
+          "monthly_9m": "按月（6月 + 3月）",
+          "monthly_18m": "按月（12月 + 6月）",
+          "daily_month": "本月（按日）",
+          "daily_28d": "按日（±14天）",
+          "daily_60d": "按日（±30天）"
+        },
+        "models_title": "按模型分布",
+        "models_terms": "模型 分布 占比 词元 models breakdown share tokens claude gpt gemini",
+        "models_description": "按模型统计所有已追踪对话的累计预估 API 费用。",
+        "model_detail": "{tokens} 个词元 · {chats, plural, other {# 个对话}} · {pct}%",
+        "chats_title": "费用最高的对话",
+        "chats_terms": "对话 会话 最高 费用 chats threads sessions highest cost spend",
+        "chats_description": "跨设备费用最高的对话，包含已归档对话。",
+        "untitled_chat": "未命名对话",
+        "chat_detail_month": "{tokens} 个词元 · 本月 {month}",
+        "archived": "已归档"
+      },
       "hours": "小型机器约 {n} 小时",
       "load_failed": "无法载入用量",
       "credits": {
@@ -4819,6 +4879,11 @@
       "org_cloud": "组织云",
       "personal_cloud": "个人云",
       "local": "本地"
+    },
+    "origin": {
+      "from": "来自",
+      "aria": "来自 {owner} · {host}",
+      "aria_host": "来自 {host}"
     },
     "role": {
       "owner": "拥有者",

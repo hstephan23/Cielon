@@ -873,6 +873,21 @@ fn cloud_usage_luau_suite_passes() {
 }
 
 #[test]
+fn api_costs_luau_suite_passes() {
+    let ui = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui");
+    for filter in ["api-costs:", "API usage:", "chart:"] {
+        let report = zgx_script::test_runner::run(&ui, Some(filter), |outcome| {
+            if let Some(failure) = &outcome.failure {
+                eprintln!("{}: {failure}", outcome.name);
+            }
+        })
+        .expect("luau tests run");
+        assert!(!report.outcomes.is_empty(), "no test matched {filter:?}");
+        assert_eq!(report.failed(), 0, "{filter}: {report:?}");
+    }
+}
+
+#[test]
 fn multiplayer_m4_luau_suite_passes() {
     let ui = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui");
     let report = zgx_script::test_runner::run(&ui, Some("multiplayer-m4:"), |outcome| {
@@ -896,6 +911,19 @@ fn multiplayer_m5_luau_suite_passes() {
     .expect("luau tests run");
     assert!(!report.outcomes.is_empty(), "no test matched multiplayer-m5:");
     assert_eq!(report.failed(), 0, "multiplayer-m5: {report:?}");
+}
+
+#[test]
+fn multiplayer_guest_bar_luau_suite_passes() {
+    let ui = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui");
+    let report = zgx_script::test_runner::run(&ui, Some("multiplayer-guest-bar:"), |outcome| {
+        if let Some(failure) = &outcome.failure {
+            eprintln!("{}: {failure}", outcome.name);
+        }
+    })
+    .expect("luau tests run");
+    assert!(!report.outcomes.is_empty(), "no test matched multiplayer-guest-bar:");
+    assert_eq!(report.failed(), 0, "multiplayer-guest-bar: {report:?}");
 }
 
 #[test]

@@ -28,6 +28,8 @@ fn api_usage_survives_registry_reload_and_archive_and_uses_the_report_month() {
     assert_eq!(saved.models["second"].cost_nanos, 100);
     assert_eq!(saved.months["2026-12"].cost_nanos, 100);
     assert_eq!(saved.months["2027-01"].cost_nanos, 200);
+    assert_eq!(saved.days["2026-12-31"].cost_nanos, 100);
+    assert_eq!(saved.days["2027-01-01"].cost_nanos, 200);
 }
 
 fn hlc(ms: i64) -> String {

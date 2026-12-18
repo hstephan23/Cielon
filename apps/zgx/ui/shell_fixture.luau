@@ -1072,6 +1072,72 @@ ui.command {
 	end,
 }
 ui.command {
+	id = "usage_stub.history",
+	title = "Record past and projected API cost history",
+	run = function()
+		local now = table.clone(sessions.now:peek() :: any)
+		now.monthly_usage = { tokens = 240000, usd = 150.0, unpriced = 0, chats = 4, projected_usd = 310.0 }
+		local days = {}
+		for d = 1, 31 do
+			local kind = if d < 15 then "past" elseif d == 15 then "today" else "future"
+			table.insert(days, {
+				key = string.format("2026-12-%02d", d),
+				year = 2026,
+				month = 12,
+				day = d,
+				kind = kind,
+				actual_usd = if d <= 15 then 10.0 else 0,
+				projected_usd = if d > 15 then 10.0 else 0,
+				tokens = if d <= 15 then 16000 else 0,
+				unpriced = 0,
+				chats = if d <= 15 then 2 else 0,
+			})
+		end
+		now.api_costs = {
+			today = "2026-12-15",
+			current_month = "2026-12",
+			year = 2026,
+			month = 12,
+			day_of_month = 15,
+			days_in_month = 31,
+			remaining_days = 16,
+			has_usage = true,
+			has_daily = true,
+			unattributed_month_usd = 0,
+			month_actual = { tokens = 240000, usd = 150.0, unpriced = 0, chats = 4 },
+			all_time = { tokens = 840000, usd = 520.0, unpriced = 0, chats = 9, months = 4 },
+			daily_rate_usd = 10.0,
+			projected_remaining_usd = 160.0,
+			projected_month_usd = 310.0,
+			projected_next_3m_usd = 900.0,
+			projected_annual_usd = 3650.0,
+			rate_basis = "days_14",
+			rate_window_days = 14,
+			months = {
+				{ key = "2026-07", year = 2026, month = 7, days_in_month = 31, kind = "past", actual_usd = 0, projected_usd = 0, total_usd = 0, tokens = 0, unpriced = 0, chats = 0 },
+				{ key = "2026-08", year = 2026, month = 8, days_in_month = 31, kind = "past", actual_usd = 0, projected_usd = 0, total_usd = 0, tokens = 0, unpriced = 0, chats = 0 },
+				{ key = "2026-09", year = 2026, month = 9, days_in_month = 30, kind = "past", actual_usd = 80.0, projected_usd = 0, total_usd = 80.0, tokens = 120000, unpriced = 0, chats = 2 },
+				{ key = "2026-10", year = 2026, month = 10, days_in_month = 31, kind = "past", actual_usd = 130.0, projected_usd = 0, total_usd = 130.0, tokens = 210000, unpriced = 0, chats = 3 },
+				{ key = "2026-11", year = 2026, month = 11, days_in_month = 30, kind = "past", actual_usd = 160.0, projected_usd = 0, total_usd = 160.0, tokens = 270000, unpriced = 0, chats = 4 },
+				{ key = "2026-12", year = 2026, month = 12, days_in_month = 31, kind = "current", actual_usd = 150.0, projected_usd = 160.0, total_usd = 310.0, tokens = 240000, unpriced = 0, chats = 4 },
+				{ key = "2027-01", year = 2027, month = 1, days_in_month = 31, kind = "future", actual_usd = 0, projected_usd = 310.0, total_usd = 310.0, tokens = 0, unpriced = 0, chats = 0 },
+				{ key = "2027-02", year = 2027, month = 2, days_in_month = 28, kind = "future", actual_usd = 0, projected_usd = 280.0, total_usd = 280.0, tokens = 0, unpriced = 0, chats = 0 },
+				{ key = "2027-03", year = 2027, month = 3, days_in_month = 31, kind = "future", actual_usd = 0, projected_usd = 310.0, total_usd = 310.0, tokens = 0, unpriced = 0, chats = 0 },
+			},
+			days = days,
+			models = {
+				{ model = "claude-opus-5", tokens = 500000, usd = 340.0, unpriced = 0, chats = 5, share = 340 / 520 },
+				{ model = "gpt-6.3-astra", tokens = 340000, usd = 180.0, unpriced = 0, chats = 4, share = 180 / 520 },
+			},
+			chats = {
+				{ id = "a2", title = "Write the docs", project = "p1", archived = false, tokens = 400000, usd = 280.0, unpriced = 0, month_usd = 90.0 },
+				{ id = "old-1", title = "Legacy migration", project = "p1", archived = true, tokens = 240000, usd = 160.0, unpriced = 0, month_usd = 0 },
+			},
+		}
+		sessions.now:set(now)
+	end,
+}
+ui.command {
 	id = "delegate",
 	title = "Write the docs waits on its subagents",
 	run = function()

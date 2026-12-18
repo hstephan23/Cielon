@@ -19,6 +19,7 @@ export type ComposerSizes = composer.Sizes
 export type ComposerDevice = composer.Device
 export type ComposerUsage = composer.Usage
 export type ComposerFixed = composer.Fixed
+export type ComposerOrigin = composer.Origin
 export type ComposerDestination = composer.Destination
 export type ComposerReviewLink = composer.ReviewLink
 export type CardLayer = member_card.Layer
@@ -61,6 +62,7 @@ return {
 	Segmented = require("@self/segmented"),
 	Dropdown = require("@self/dropdown"),
 	Composer = composer,
+	ComposerOrigin = require("@self/composer_origin"),
 	HoverCard = require("@self/hover_card"),
 	context_usage = require("@self/context_usage"),
 	ModelPicker = model_picker,
@@ -134,6 +136,7 @@ return {
 	InlineAdd = inline_block.Add,
 	ReplyComposer = comment.ReplyComposer,
 	Settings = require("@self/settings"),
+	Chart = require("@self/chart"),
 	Wallpaper = require("@self/wallpaper").Wallpaper,
 	wallpaper = require("@self/wallpaper"),
 	FilesPane = require("@self/files_pane"),
