@@ -38,8 +38,23 @@ fn is_valid_community_edge(url: &str) -> bool {
 }
 
 #[cfg(feature = "community")]
-fn is_managed_community_child() -> bool {
-    std::env::var_os("CIELON_MANAGED_ENGINE").is_some_and(|v| v == "1")
+pub(crate) fn is_managed_community_child_env(
+    managed: Option<&std::ffi::OsStr>,
+    data_dir: Option<&std::ffi::OsStr>,
+    community_profile: &std::path::Path,
+) -> bool {
+    managed.is_some_and(|v| v == "1")
+        && data_dir.is_some_and(|dir| std::path::Path::new(dir) == community_profile)
+}
+
+#[cfg(feature = "community")]
+pub(crate) fn is_managed_community_child() -> bool {
+    let profile = crate::paths::data_dir();
+    is_managed_community_child_env(
+        std::env::var_os("CIELON_MANAGED_ENGINE").as_deref(),
+        std::env::var_os("CIELON_DATA_DIR").as_deref(),
+        &profile,
+    )
 }
 
 pub fn edge_url_from_env() -> String {
@@ -131,3 +146,41 @@ pub const DEFAULT_IPC_PORT: u16 = if cfg!(feature = "selfhost") {
 } else {
     27684
 };
+
+#[cfg(all(test, feature = "community"))]
+mod tests {
+    use super::*;
+    use std::ffi::OsStr;
+    use std::path::Path;
+
+    #[test]
+    fn managed_community_child_requires_matching_community_profile() {
+        let profile = Path::new("/Users/ada/.cielon-community");
+        assert!(is_managed_community_child_env(
+            Some(OsStr::new("1")),
+            Some(OsStr::new("/Users/ada/.cielon-community")),
+            profile,
+        ));
+        assert!(is_managed_community_child_env(
+            Some(OsStr::new("1")),
+            Some(OsStr::new("/Users/ada/.cielon-community/")),
+            profile,
+        ));
+        // Inherited env from Team Cielon.app must never be treated as a Community child engine.
+        assert!(!is_managed_community_child_env(
+            Some(OsStr::new("1")),
+            Some(OsStr::new("/Users/ada/.cielon-app")),
+            profile,
+        ));
+        assert!(!is_managed_community_child_env(
+            Some(OsStr::new("1")),
+            None,
+            profile,
+        ));
+        assert!(!is_managed_community_child_env(
+            None,
+            Some(OsStr::new("/Users/ada/.cielon-community")),
+            profile,
+        ));
+    }
+}

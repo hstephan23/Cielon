@@ -152,6 +152,7 @@ function M.View(): Node
 	local notice = ui.use_state(nil :: any)
 	local pending_driver = ui.use_state(nil :: { name: string, user_id: string?, chat: string, org: string?, version: number }?)
 	local promote_team_name = ui.use_state("")
+	local promote_team_secret = ui.use_state("")
 	local promote_busy = ui.use_state(false)
 	local promote_error = ui.use_state(nil :: string?)
 
@@ -1004,13 +1005,19 @@ function M.View(): Node
 		if name == "" or promote_busy:peek() then
 			return
 		end
+		local secret = string.match(promote_team_secret:peek(), "^%s*(.-)%s*$") or ""
+		local opts: { edge_url: string?, server_secret: string? }? = nil
+		if secret ~= "" then
+			opts = { server_secret = secret }
+		end
 		promote_busy:set(true)
 		promote_error:set(nil)
-		api.create_org(name):after(function(created: any)
+		api.create_org(name, opts):after(function(created: any)
 			promote_busy:set(false)
 			local new_id = if type(created) == "table" then created.organization_id else nil
 			if type(new_id) == "string" and new_id ~= "" then
 				promote_team_name:set("")
+				promote_team_secret:set("")
 				promote_to_team(new_id, name)
 			else
 				promote_error:set(settings_store.says("failed"))
@@ -1097,7 +1104,6 @@ function M.View(): Node
 							value = promote_team_name,
 							placeholder = ui.t("multiplayer.share.promote_create_placeholder"),
 							grow = 1,
-							on_commit = create_team_and_promote,
 						},
 						ds.Button {
 							ui.t("multiplayer.share.promote_create_button"),
@@ -1109,6 +1115,13 @@ function M.View(): Node
 							end,
 							on_click = create_team_and_promote,
 						},
+					},
+					ds.TextField {
+						value = promote_team_secret,
+						label = ui.t("shell.org_switcher.server_secret_label"),
+						placeholder = ui.t("shell.org_switcher.server_secret_placeholder"),
+						password = true,
+						w_full = true,
 					},
 				},
 				ui.show(function(): boolean

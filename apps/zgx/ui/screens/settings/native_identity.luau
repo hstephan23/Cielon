@@ -367,7 +367,6 @@ function M.pair_join_dialog(): Node
 					placeholder = ui.t("settings.profile.native.pair_input_placeholder"),
 					w_full = true,
 					autofocus = true,
-					on_commit = submit_pair_join,
 				},
 				ds.TextField {
 					value = pair_join_name,

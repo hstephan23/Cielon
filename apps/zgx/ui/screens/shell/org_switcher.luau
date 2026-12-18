@@ -316,6 +316,27 @@ local function invitation_row(_inv: store.PendingInvitation, _i: number, inv: St
 	}
 end
 
+function M.open_create()
+	open:set(false)
+	create_name:set("")
+	create_edge:set("")
+	create_secret:set("")
+	create_error:set(nil)
+	creating:set(true)
+end
+
+function M.open_join(prefill: string?)
+	open:set(false)
+	join_input:set(prefill or "")
+	join_name:set("")
+	join_preview:set(nil)
+	join_error:set(nil)
+	joining:set(true)
+	if prefill and prefill ~= "" then
+		ui.after(0, preview_join)
+	end
+end
+
 function M.View(): Node
 	local function active_name(): string
 		local o = store.org:get()
@@ -450,30 +471,29 @@ function M.View(): Node
 			Menu.Row {
 				icon = "plus",
 				label = locale.s("shell.org_switcher.create_org"),
-				on_click = function()
-					open:set(false)
-					create_name:set("")
-					create_edge:set("")
-					create_secret:set("")
-					create_error:set(nil)
-					creating:set(true)
-				end,
+				on_click = M.open_create,
 			},
 			ui.show(auth.is_native, Menu.Row {
-				icon = "link-round",
+				icon = "plug-circle",
 				label = locale.s("shell.org_switcher.join_team"),
 				on_click = function()
-					open:set(false)
-					join_input:set("")
-					join_name:set("")
-					join_preview:set(nil)
-					join_error:set(nil)
-					joining:set(true)
+					M.open_join(nil)
 				end,
 			}),
 		},
 	})
 
+	return ui.show(
+		auth.signed_in,
+		ui.column {
+			w_full = true,
+			shrink = 0,
+			menu,
+		}
+	)
+end
+
+function M.Dialogs(): Node
 	local dialog = ds.Dialog {
 		open = creating,
 		title = ui.t("shell.org_switcher.create_title"),
@@ -499,7 +519,6 @@ function M.View(): Node
 				error = function(): string?
 					return create_error:get()
 				end,
-				on_commit = submit_create,
 			},
 			ui.show(auth.is_native, ui.column {
 				w_full = true,
@@ -510,14 +529,12 @@ function M.View(): Node
 					placeholder = ui.t("shell.org_switcher.server_secret_placeholder"),
 					password = true,
 					w_full = true,
-					on_commit = submit_create,
 				},
 				ds.TextField {
 					value = create_edge,
 					label = ui.t("shell.org_switcher.custom_edge_label"),
 					placeholder = ui.t("shell.org_switcher.custom_edge_placeholder"),
 					w_full = true,
-					on_commit = submit_create,
 				},
 			}),
 		},
@@ -552,7 +569,6 @@ function M.View(): Node
 				error = function(): string?
 					return join_error:get()
 				end,
-				on_commit = confirm_join,
 			},
 			ui.show(function(): boolean
 				return join_preview:get() ~= nil
@@ -596,9 +612,6 @@ function M.View(): Node
 	return ui.show(
 		auth.signed_in,
 		ui.column {
-			w_full = true,
-			shrink = 0,
-			menu,
 			dialog,
 			join_dialog,
 			native_identity.pair_join_dialog(),

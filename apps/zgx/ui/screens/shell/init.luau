@@ -595,6 +595,10 @@ return function(): Node
 			boundary.screen(boundary.named("shell.boundary.screen.new_project"), "@app/screens/shell/add_project", function(AddProject): Node
 				return AddProject()
 			end),
+			ui.show(auth.signed_in, function(): Node?
+				local switcher: any = boundary.load("@app/screens/shell/org_switcher")
+				return if switcher and switcher.Dialogs then switcher.Dialogs() else nil
+			end),
 			ui.presence(function(): string?
 				return if fork_modal_used:get() then "fork" else nil
 			end, function(): Node

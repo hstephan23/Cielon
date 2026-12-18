@@ -113,3 +113,43 @@ test("multi-org: Settings -> Organization manages policies, role gating, and lea
 	expect(member_app:has(`{PAGE} >> "Read-only — only organization admins can change security policies."`)).to_be(true)
 	expect(member_app:has(`{PAGE} >> "Delete organization"`)).to_be(false)
 end)
+
+test("multi-org: Community native local mode submits Server password without blur-submit and supports Settings empty states", function()
+	local app = mount("shell_fixture.luau")
+	app:resize(1200, 900)
+	app:frames(30)
+	app:command("settings_stub.sign_in_native_local")
+	app:frames(20)
+
+	-- Sidebar shows Personal (Local) switcher and non-empty Local label in footer.
+	expect(app:has('#shell-sidebar >> #sidebar-org-switcher >> "Personal (Local)"')).to_be(true)
+	expect(app:has('#shell-sidebar >> #sidebar-org-switcher >> "Local"')).to_be(true)
+
+	-- Settings -> Organization and Members show Create organization and Join with invite code actions.
+	app:command("shell.settings")
+	app:frames(20)
+	app:click(`{NAV} >> role:tab "Members"`)
+	app:frames(20)
+	expect(app:has(`{PAGE} >> role:button "Create organization…"`)).to_be(true)
+	expect(app:has(`{PAGE} >> role:button "Join with invite code…"`)).to_be(true)
+
+	app:click(`{NAV} >> role:tab "Organization"`)
+	app:frames(20)
+	expect(app:has(`{PAGE} >> role:button "Create organization…"`)).to_be(true)
+	expect(app:has(`{PAGE} >> role:button "Join with invite code…"`)).to_be(true)
+
+	-- Create organization modal opens cleanly over Settings, moving between fields does NOT prematurely submit, and Server password is sent.
+	app:click(`{PAGE} >> role:button "Create organization…"`)
+	app:frames(20)
+	expect(app:has('role:dialog "Create an organization" >> "Server password"')).to_be(true)
+	expect(app:has('role:dialog "Create an organization" >> "Custom server URL (optional)"')).to_be(true)
+	app:type('role:dialog "Create an organization" >> role:textbox "Organization name"', "Edge Team")
+	app:type('role:dialog "Create an organization" >> role:textbox "Server password"', "top-secret")
+	app:frames(10)
+	expect(asked(app, "account.create_org:Edge Team")).to_be(false)
+	expect(app:state("shell_org_create_secret")).to_be("top-secret")
+	app:click('role:dialog "Create an organization" >> role:button "Create"')
+	app:frames(30)
+	expect(asked(app, "account.create_org:Edge Team:secret=top-secret")).to_be(true)
+	expect(app:has(`{PAGE} >> "Allow org-wide session sharing"`)).to_be(true)
+end)

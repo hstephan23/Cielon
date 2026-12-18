@@ -5,7 +5,11 @@
 pub unsafe fn init_community() {
     let profile = paths::data_dir();
     assert!(profile.is_absolute() && !profile.is_symlink(), "Community needs its own local profile");
-    let managed_child = std::env::var_os("CIELON_MANAGED_ENGINE").is_some_and(|v| v == "1");
+    let managed_child = env::is_managed_community_child_env(
+        std::env::var_os("CIELON_MANAGED_ENGINE").as_deref(),
+        std::env::var_os("CIELON_DATA_DIR").as_deref(),
+        &profile,
+    );
     let preserve_org = managed_child
         && std::env::var("CIELON_ORG_ID")
             .ok()
@@ -27,6 +31,9 @@ pub unsafe fn init_community() {
                     "CIELON_ZGX_ENGINE_BIN", "CIELON_IPC_TOKEN_FILE", "CIELON_IPC_TOKEN",
                     "CIELON_INSTALLED_AT", "ZERON_RELEASE_BASE", "ZERON_ZGX_STEP"] {
             std::env::remove_var(key);
+        }
+        if !managed_child {
+            std::env::remove_var("CIELON_MANAGED_ENGINE");
         }
         if !preserve_edge {
             std::env::remove_var("CIELON_EDGE_URL");

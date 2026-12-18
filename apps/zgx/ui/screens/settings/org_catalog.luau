@@ -6,6 +6,7 @@ local locale = require("@ds/locale")
 local toast = require("@ds/toast")
 local auth = require("@account/auth")
 local org_catalog = require("@account/org_catalog")
+local boundary = require("@app/screens/shell/boundary")
 local store = require("@app/screens/settings/store")
 local search = require("@app/screens/settings/search")
 local visits = require("@app/screens/settings/visits")
@@ -1046,12 +1047,54 @@ function M.view(): Node
 
 	local body = ui.presence(page_kind, function(kind: string): Node
 		if kind == "none" then
-			return ds.EmptyState {
-				icon = "shield-check",
-				title = ui.t("settings.org_catalog.no_org") :: any,
-				body = ui.t("settings.org_catalog.no_org_body") :: any,
-				size = "sm",
+			local function open_create()
+				local switcher: any = boundary.load("@app/screens/shell/org_switcher")
+				if switcher and switcher.open_create then
+					switcher.open_create()
+				end
+			end
+			local function open_join()
+				local switcher: any = boundary.load("@app/screens/shell/org_switcher")
+				if switcher and switcher.open_join then
+					switcher.open_join(nil)
+				end
+			end
+			local create_action = {
+				icon = "plus" :: any,
+				label = ui.t("shell.org_switcher.create_org") :: any,
+				on_click = open_create,
 			}
+			local join_action = {
+				label = ui.t("shell.org_switcher.join_team") :: any,
+				on_click = open_join,
+			}
+			return ui.show(
+				auth.signed_in,
+				ui.show(
+					auth.is_native,
+					ds.EmptyState {
+						icon = "shield-check",
+						title = ui.t("settings.org_catalog.no_org") :: any,
+						body = ui.t("settings.org_catalog.no_org_body") :: any,
+						action = create_action,
+						secondary = join_action,
+						size = "sm",
+					},
+					ds.EmptyState {
+						icon = "shield-check",
+						title = ui.t("settings.org_catalog.no_org") :: any,
+						body = ui.t("settings.org_catalog.no_org_body") :: any,
+						action = create_action,
+						size = "sm",
+					}
+				),
+				ds.EmptyState {
+					icon = "shield-check",
+					title = ui.t("settings.org_catalog.no_org") :: any,
+					body = ui.t("settings.org_catalog.no_org_body") :: any,
+					size = "sm",
+				}
+			)
 		end
 		return ui.column {
 			w_full = true,

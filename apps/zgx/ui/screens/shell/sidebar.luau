@@ -570,7 +570,10 @@ local function user(): User
 	local u = auth.user:get()
 	if u then
 		local name = if u.first_name then (u.first_name :: string):match("^%s*(.-)%s*$") else nil
-		local fallback = if PrivateText.hidden:get() then locale.s("shell.sidebar.you") else u.email
+		local fallback = if PrivateText.hidden:get()
+			then locale.s("shell.sidebar.you")
+			elseif type(u.email) == "string" and u.email ~= "" then u.email
+			else locale.s("shell.sidebar.local")
 		local settings_store: any = boundary.load("@app/screens/settings/store")
 		local avatar = if settings_store then settings_store.photo_file(settings_store.photo()) else ""
 		return { id = u.id, name = if name and name ~= "" then name else fallback, avatar = if avatar ~= "" then avatar else nil }

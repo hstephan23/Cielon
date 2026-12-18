@@ -487,8 +487,17 @@ apis.orgs = function(): any
 	end
 	return settled(out)
 end
-apis.create_org = function(name: string): any
-	log(`account.create_org:{name}`)
+apis.create_org = function(name: string, opts: { edge_url: string?, server_secret: string? }?): any
+	local suffix = ""
+	if type(opts) == "table" then
+		if type(opts.server_secret) == "string" and opts.server_secret ~= "" then
+			suffix ..= `:secret={opts.server_secret}`
+		end
+		if type(opts.edge_url) == "string" and opts.edge_url ~= "" then
+			suffix ..= `:edge={opts.edge_url}`
+		end
+	end
+	log(`account.create_org:{name}{suffix}`)
 	local r = change(nil)
 	if r.error then
 		return r
@@ -789,6 +798,21 @@ ui.command {
 			env = "staging",
 			user = { id = "user_ada", email = "ada@example.net", first_name = "Ada" },
 			organization_id = "org_1",
+		} :: any)
+	end,
+}
+ui.command {
+	id = "settings_stub.sign_in_native_local",
+	title = "Signed in as Community native local identity",
+	run = function()
+		orgs = {}
+		auth.account:set({
+			state = "signed_in",
+			env = "community",
+			is_native = true,
+			active_edge = "https://edge.cielon.dev",
+			user = { id = "cid_yznc2xrnd5xw6dbkqevoim6ryu", email = "", first_name = nil },
+			organization_id = nil,
 		} :: any)
 	end,
 }
