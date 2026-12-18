@@ -1,5 +1,5 @@
 // Populated by community/link-site.mjs once a verified Community release is public.
 export const bundledCommunityRelease = {
-  "payload": "{\"edition\":\"community-macos-arm64\",\"version\":\"0.1.3\",\"engineVersion\":\"0.1.3\",\"minimumMacOS\":\"13.0\",\"bytes\":92902365,\"sha256\":\"9d1958199024a9a791f7b97784c5d236522fcd3518d68328e69655c36456004b\",\"cdhash\":\"151f32915ae94572c8362ca9b0b2ac70a6d8621b\",\"dmgBytes\":101397219,\"dmgSha256\":\"5c90dd7426aa2cef5cffc7d0d4724896f778c432e67e4a5864fb1cedbefc6486\",\"notarized\":false}",
-  "signature": "89a70ac515a3d4fc89b02c2d058e43aaca335bd1eed410814378bcf3a6a4e580464a2412ece435cf7aa0ccc64f3f7ad7b2d3aa9684332c12b17cbd2252340d0d"
+  "payload": "{\"edition\":\"community-macos-arm64\",\"version\":\"0.1.4\",\"engineVersion\":\"0.1.4\",\"minimumMacOS\":\"13.0\",\"bytes\":92906937,\"sha256\":\"b769ac967deac661c177294fef20c5c80f80e0f018542d7d2935bdd99d8f257f\",\"cdhash\":\"1847d8c5fbbfe556513a42722617de2b08915d68\",\"dmgBytes\":101397532,\"dmgSha256\":\"7d049266e0586766fb6289749b3db6a8d2c428fc169277f7a61e5f2f6ed7ba98\",\"notarized\":false}",
+  "signature": "1e475d40fe39c2f19f43d178a13a2f4a10ca6e2302fbed4633261357070c4b2ea5a4a2eecb5f9c5781140e991dfdd0da7bdd188bb79733c51c7b2aae66823f03"
 }
