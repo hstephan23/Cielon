@@ -39,11 +39,12 @@ export type CloudLocationEnv = Pick<Env, "CLOUD_DO_LOCATION_HINT" | "GCP_ZONE" |
 
 /** Resolve the Durable Object locationHint for Cloud-owned DOs:
  *  explicit `CLOUD_DO_LOCATION_HINT` wins; otherwise auto-derived from `GCP_ZONE`
- *  when `SANDBOX_PROVIDER="gcp"`. */
+ *  when `SANDBOX_PROVIDER` is `"gcp"` or `"gcp-microvm"`. */
 export const resolveCloudLocationHint = (env: CloudLocationEnv): CloudLocationHint | undefined => {
   const explicit = env.CLOUD_DO_LOCATION_HINT?.trim().toLowerCase();
   if (explicit && VALID_SET.has(explicit)) return explicit as CloudLocationHint;
-  if ((env.SANDBOX_PROVIDER?.trim() || "") === "gcp") {
+  const provider = env.SANDBOX_PROVIDER?.trim() || "";
+  if (provider === "gcp" || provider === "gcp-microvm") {
     return gcpZoneToLocationHint(env.GCP_ZONE);
   }
   return undefined;

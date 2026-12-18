@@ -35,6 +35,12 @@ describe("Cloud Durable Object locationHint", () => {
     ).toBe("wnam");
     expect(
       resolveCloudLocationHint({
+        SANDBOX_PROVIDER: "gcp-microvm",
+        GCP_ZONE: "us-west1-b"
+      })
+    ).toBe("wnam");
+    expect(
+      resolveCloudLocationHint({
         SANDBOX_PROVIDER: "boat",
         GCP_ZONE: "us-west1-b"
       })

@@ -533,6 +533,30 @@ session provision, `ProvisionWorkflow` atomically claims a matching standby VM (
 falling back transparently to cold `provider.create()` if the pool is empty. `clearBootstrap()`
 strips all bootstrap/claim metadata keys immediately after enrollment.
 
+### GCP Firecracker microVMs (`SANDBOX_PROVIDER="gcp-microvm"`)
+
+For sub-second cold starts, burst parallel delegation, and fast RAM-snapshot wakes on GCP,
+`SANDBOX_PROVIDER="gcp-microvm"` (`edge/src/cloud/providers/gcp-microvm.ts`) drives a Rust
+Firecracker host daemon (`crates/microvm-host`, binary `cielon-microvm-host`) running on a
+KVM-enabled GCE host inside `cielon-cloud-vpc`:
+
+- **Compute & storage:** Defaults to an `n2-standard-16` host with GCP nested virtualization
+  (`enable-vmx` license, upgradable to bare-metal `c3-standard-192-metal`) and Local SSD NVMe
+  formatted into an LVM thin pool (`cielon-vg/thinpool`) for millisecond copy-on-write per-session
+  disks (`52`–`252` GiB sparse) plus local NVMe storage for Firecracker RAM snapshots
+  (`scripts/gcp-microvm-setup.sh`, `scripts/gcp-microvm-bake.sh`).
+- **Transport & isolation:** The host has zero public IPs and zero public ingress; Cloudflare
+  Workers reach `127.0.0.1:8788` over an outbound-only Cloudflare Tunnel (`cloudflared`) with
+  HMAC-SHA256 signed requests (`x-cielon-ts` + `x-cielon-sig`, ±120 s replay window,
+  `GCP_MICROVM_AUTH_SECRET`). Each microVM runs on its own `/30` TAP interface (`172.24.0.0/16`)
+  with `nftables` blocking microVM-to-microVM traffic, VPC neighbor traffic, and host GCP metadata
+  (`169.254.169.254`), while exposing only its own Firecracker MMDS v2 for bootstrap (scrubbed on
+  `clearBootstrap()`).
+- **Lifecycle & metering:** `suspend()` pauses Firecracker and writes `vmstate` + `mem` snapshots
+  to NVMe ($0 RAM while sleeping); `resume()` restores directly via `PUT /snapshot/load` (~150–400 ms,
+  or cold-boots after a disk resize if `machine` changed). Exact `(started_at_ms, stopped_at_ms,
+  machine)` intervals are persisted in SQLite (`host.sqlite3`) for exact usage reconciliation.
+
 The sleep's stop command brings machines provisioned before these units up to date, since
 nothing re-runs the installer.
 
@@ -1056,7 +1080,8 @@ provider for orphan sandboxes (logged as `{"event":"cloud.orphan", provider, san
 | Secret / var | Where | Purpose |
 | --- | --- | --- |
 | `BOAT_API_KEY` | main Worker | Boat API. Scoped key with `sandbox.create`, `.read`, `.update`, `.stop`, `.resume`, `.delete` and `exec` |
-| `SANDBOX_PROVIDER` | main Worker var | provider for new sandboxes (`boat`, `gcp`, or `fake` for local dev) |
+| `SANDBOX_PROVIDER` | main Worker var | provider for new sandboxes (`boat`, `gcp`, `gcp-microvm`, or `fake` for local dev) |
+| `GCP_MICROVM_HOST_URL` / `GCP_MICROVM_AUTH_SECRET` | main Worker var + secret | Firecracker microVM host HTTPS URL (Cloudflare Tunnel) and shared HMAC-SHA256 signing secret (`SANDBOX_PROVIDER="gcp-microvm"`) |
 | `GCP_PROJECT_ID` / `GCP_ZONE` / `GCP_SUBNETWORK` / `GCP_IMAGE` | main Worker var | GCP Compute Engine target project, zone, private VPC subnet, and baked image (`family/cielon-cloud-base`) |
 | `GCP_DISK_TYPE` / `GCP_MACHINE_*` | main Worker var | GCE boot disk type (`hyperdisk-balanced` for `N4`/`C3`, `pd-balanced` for `E2`) and per-size machine types |
 | `GCP_SLEEP_MODE` | main Worker var | `suspend` (ACPI S3 RAM freeze; auto-default on `N4`/`C3`/`N2`) or `stop` (cold poweroff; required on `E2`) |

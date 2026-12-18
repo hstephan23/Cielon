@@ -96,7 +96,8 @@ export interface Env {
   /** zeron-vault's `VaultApi` entrypoint (service binding; no HTTP). */
   VAULT?: VaultRpc;
   /** Provider for NEW Cloud sandboxes (cloud/providers): "boat" (default),
-   * "gcp" (locked-down private-VPC Shielded GCE VMs), or "fake" (in-memory, local dev only). */
+   * "gcp" (locked-down private-VPC Shielded GCE VMs), "gcp-microvm" (Firecracker
+   * KVM microVMs on GCP hosts over Cloudflare Tunnel), or "fake" (in-memory, local dev only). */
   SANDBOX_PROVIDER?: string;
   /** Sandbox auto-stop, seconds; unset = none (idle sleep is ours). Needed
    * when the provider account forces auto-stop (Boat trial: ≤7200). */
@@ -139,6 +140,15 @@ export interface Env {
   CLOUD_POOL_MACHINE?: string;
   /** Minimal-privilege GCP Service Account JSON key (secret) for GCE lifecycle. */
   GCP_SERVICE_ACCOUNT_KEY?: string;
+  /** Base HTTPS URL of the Firecracker microVM host daemon (`SANDBOX_PROVIDER="gcp-microvm"`),
+   * typically fronted by a private Cloudflare Tunnel (`https://microvm.example.com`). Optional
+   * when `GCP_MICROVM_VPC` (Cloudflare Workers VPC Service binding) is configured. */
+  GCP_MICROVM_HOST_URL?: string;
+  /** Optional Cloudflare Workers VPC Service binding routing privately over a Cloudflare Tunnel
+   * directly to the GCP microVM host without exposing any public hostname or DNS record. */
+  GCP_MICROVM_VPC?: Fetcher;
+  /** Shared HMAC-SHA256 signing secret (wrangler secret) authenticating Edge -> microVM host requests. */
+  GCP_MICROVM_AUTH_SECRET?: string;
   /** Idle minutes before an unused Cloud session sleeps (default 20). */
   CLOUD_IDLE_MINUTES?: string;
   /** Seconds before a wake reads `slow` and a stuck resume is kicked (default 45). */
