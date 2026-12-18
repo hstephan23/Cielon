@@ -1,5 +1,7 @@
 import installer from "./install.rb";
 import envelope from "./release.json" with { type: "json" };
+import windowsInstaller from "./install.ps1";
+import windowsEnvelope from "./release-windows-x86_64.json" with { type: "json" };
 import mark from "./assets/cielon.svg";
 import appIcon from "./assets/app.webp";
 import sky from "./assets/sky.webp";
@@ -21,6 +23,9 @@ const assets = {
 
 export default {
   fetch(request, env) {
-    return serve(request, env, installer, envelope, assets);
+    return serve(request, env, installer, envelope, assets, {
+      installer: windowsInstaller,
+      envelope: windowsEnvelope
+    });
   }
 };

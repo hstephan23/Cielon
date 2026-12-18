@@ -3342,7 +3342,13 @@ fn digest(path: &Path) -> anyhow::Result<String> {
 
 pub fn apply(staged: &Path, directory: &Path, relaunch: bool) -> anyhow::Result<()> {
     let _lock = lock_completion_blocking(directory, std::time::Duration::from_secs(30))?;
-    apply_locked(staged, directory, relaunch)
+    apply_locked_inner(staged, directory, relaunch, true)
+}
+
+#[cfg(test)]
+pub(super) fn apply_from_test(staged: &Path, directory: &Path) -> anyhow::Result<()> {
+    let _lock = lock_completion_blocking(directory, std::time::Duration::from_secs(30))?;
+    apply_locked_inner(staged, directory, false, false)
 }
 
 fn verify_staged_exe_in_handle_read_locked_strict(
@@ -3463,12 +3469,23 @@ where
 
 /// [`apply`], the completion lock held already.
 fn apply_locked(staged: &Path, directory: &Path, relaunch: bool) -> anyhow::Result<()> {
+    apply_locked_inner(staged, directory, relaunch, true)
+}
+
+fn apply_locked_inner(
+    staged: &Path,
+    directory: &Path,
+    relaunch: bool,
+    check_caller: bool,
+) -> anyhow::Result<()> {
     use std::os::windows::io::AsHandle as _;
     let installed = directory.join("cielon.exe");
-    ensure!(
-        std::env::current_exe()?.canonicalize()? == installed.canonicalize()?,
-        "update must run from its installation"
-    );
+    if check_caller {
+        ensure!(
+            std::env::current_exe()?.canonicalize()? == installed.canonicalize()?,
+            "update must run from its installation"
+        );
+    }
     let is_zgx_install = packaged() || version_files(directory, super::app_version()).is_dir();
     let mut verified = verify_probe_and_recover_stage(
         staged,

@@ -1,6 +1,8 @@
 # Generated at release time from templates + deployment secrets.
 install.rb
+install.ps1
 release.json
+release-windows-x86_64.json
 wrangler.deploy.jsonc
 wrangler.jsonc
 VERSION

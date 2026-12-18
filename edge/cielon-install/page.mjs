@@ -1,9 +1,17 @@
 // Pin the hostname independently of the incoming request and the checksum to
 // the exact script that this deployment serves.
-export async function page(installer, installOrigin) {
+async function sha256Hex(text) {
+  const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2, "0")).join("");
+}
+
+function escapeHtml(text) {
+  return String(text).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+}
+
+export async function page(installer, installOrigin, windows = null) {
   const origin = String(installOrigin || "").trim().replace(/\/+$/, "");
-  const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(installer));
-  const sha = Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2, "0")).join("");
+  const sha = await sha256Hex(installer);
   const version = installer.match(/VERSION = '([0-9.]+)'/)[1];
   const nonce = crypto.randomUUID();
   const command = `(
@@ -13,6 +21,23 @@ export async function page(installer, installOrigin) {
   echo "${sha}  $f" | shasum -a 256 -c - &&
   /usr/bin/ruby "$f" --replace
 )`;
+  const hasWindows = Boolean(windows?.installer && windows?.envelope);
+  const winSha = hasWindows ? await sha256Hex(windows.installer) : "";
+  const winRelease = hasWindows ? JSON.parse(windows.envelope.payload) : null;
+  const winVersion = winRelease?.version || version;
+  const winSigned = Boolean(winRelease?.signed);
+  const winCommand = hasWindows ? `& {
+  $ErrorActionPreference = 'Stop'
+  $f = Join-Path $env:TEMP "cielon-install-$([guid]::NewGuid().ToString('N')).ps1"
+  try {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    Invoke-WebRequest -UseBasicParsing -Uri "${origin}/install.ps1" -OutFile $f
+    if ((Get-FileHash -LiteralPath $f -Algorithm SHA256).Hash.ToLowerInvariant() -ne "${winSha}") { throw "Installer checksum mismatch" }
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -File $f
+  } finally {
+    Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue
+  }
+}` : "";
   const html = `<!doctype html>
 <html lang="en">
 <head>
@@ -314,6 +339,36 @@ export async function page(installer, installOrigin) {
       gap: 16px;
       margin-bottom: 24px;
       flex-wrap: wrap;
+    }
+    .os-switch {
+      display: inline-flex;
+      padding: 4px;
+      gap: 4px;
+      border-radius: 999px;
+      margin-bottom: 22px;
+      background: #10163880;
+      border: 1px solid #ffffff33;
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+    }
+    [data-theme="daylight"] .os-switch {
+      background: #ffffffad;
+      border-color: #20315c29;
+    }
+    .os-switch button {
+      min-height: 34px;
+      padding: 0 15px;
+      border-radius: 999px;
+      font-size: 13.5px;
+      font-weight: 600;
+      letter-spacing: -.015em;
+      color: var(--muted);
+      transition: background-color .18s, color .18s;
+    }
+    .os-switch button:hover { color: var(--ink); }
+    .os-switch button[aria-pressed="true"] {
+      background: var(--button);
+      color: var(--button-text);
     }
     .app-icon {
       width: 64px;
@@ -769,21 +824,36 @@ export async function page(installer, installOrigin) {
 
       <div class="wrap hero-inner">
         <div class="intro">
+          ${hasWindows ? `<div class="os-switch" role="group" aria-label="Operating system">
+            <button type="button" data-os="macos" aria-pressed="true">macOS</button>
+            <button type="button" data-os="windows" aria-pressed="false">Windows</button>
+          </div>` : ""}
           <div class="identity">
             <img class="app-icon" src="/assets/app.webp" width="64" height="64" alt="">
-            <span class="meta-pill"><i aria-hidden="true"></i>v${version} · Apple Silicon · macOS 13+</span>
+            <span class="meta-pill" data-os-panel="macos"><i aria-hidden="true"></i>v${version} · Apple Silicon · macOS 13+</span>
+            ${hasWindows ? `<span class="meta-pill" data-os-panel="windows" hidden><i aria-hidden="true"></i>v${winVersion} · x64 · Windows 10+</span>` : ""}
           </div>
-          <h1 id="install-title"><span>Install Cielon</span> <span>for Mac.</span></h1>
-          <p class="lead">Run this installer once on each Mac. While signed in with your team account, Cielon downloads verified updates in the background and installs them when you quit.</p>
+          <div data-os-panel="macos">
+            <h1 id="install-title"><span>Install Cielon</span> <span>for Mac.</span></h1>
+            <p class="lead">Run this installer once on each Mac. While signed in with your team account, Cielon downloads verified updates in the background and installs them when you quit.</p>
+          </div>
+          ${hasWindows ? `<div data-os-panel="windows" hidden>
+            <h1><span>Install Cielon</span> <span>for Windows.</span></h1>
+            <p class="lead">Run this installer once on each PC. While signed in with your team account, Cielon downloads verified updates in the background and installs them when you quit.</p>
+          </div>` : ""}
           <div class="actions">
             <button type="button" class="button primary" data-copy>
               <svg class="icon" aria-hidden="true"><use href="#copy-icon"/></svg>
               <span>Copy install command</span>
             </button>
-            <a class="button glass" href="/install.rb">
+            <a class="button glass" href="/install.rb" data-os-panel="macos">
               Review installer
               <svg class="icon" aria-hidden="true"><use href="#external"/></svg>
             </a>
+            ${hasWindows ? `<a class="button glass" href="/install.ps1" data-os-panel="windows" hidden>
+              Review installer
+              <svg class="icon" aria-hidden="true"><use href="#external"/></svg>
+            </a>` : ""}
           </div>
         </div>
 
@@ -800,25 +870,31 @@ export async function page(installer, installOrigin) {
             <ellipse cx="320" cy="230" rx="320" ry="118" transform="rotate(19 320 230)" stroke="url(#trail)"/>
           </svg>
 
-          <section class="pane" aria-label="Terminal command">
+          <section class="pane" aria-label="Install command">
             <div class="chrome">
               <span class="traffic" aria-hidden="true"><i></i><i></i><i></i></span>
-              <b>Terminal</b>
+              <b data-os-panel="macos">Terminal</b>
+              ${hasWindows ? `<b data-os-panel="windows" hidden>PowerShell</b>` : ""}
               <span class="verified-chip"><svg class="icon" aria-hidden="true"><use href="#shield"/></svg>SHA-256 pinned</span>
             </div>
             <div class="pane-body">
               <div class="code-well">
-                <pre id="command" tabindex="0">${command.replaceAll("&", "&amp;")}</pre>
+                <pre id="command-macos" data-os-panel="macos" tabindex="0">${escapeHtml(command)}</pre>
+                ${hasWindows ? `<pre id="command-windows" data-os-panel="windows" tabindex="0" hidden>${escapeHtml(winCommand)}</pre>` : ""}
               </div>
               <div class="pane-foot">
                 <button type="button" id="copy" class="button pane-copy" data-copy aria-live="polite">
                   <svg class="icon" aria-hidden="true"><use href="#copy-icon"/></svg>
                   <span>Copy install command</span>
                 </button>
-                <div class="pane-meta">
+                <div class="pane-meta" data-os-panel="macos">
                   <span title="${sha}">sha256: ${sha.slice(0, 12)}…</span>
                   <a href="/install.rb">install.rb <svg class="icon" aria-hidden="true"><use href="#external"/></svg></a>
                 </div>
+                ${hasWindows ? `<div class="pane-meta" data-os-panel="windows" hidden>
+                  <span title="${winSha}">sha256: ${winSha.slice(0, 12)}…</span>
+                  <a href="/install.ps1">install.ps1 <svg class="icon" aria-hidden="true"><use href="#external"/></svg></a>
+                </div>` : ""}
               </div>
             </div>
           </section>
@@ -833,9 +909,10 @@ export async function page(installer, installOrigin) {
             <p class="eyebrow">Setup</p>
             <h2 id="steps-title">Three quick steps.</h2>
           </div>
-          <p>Paste once into Terminal without <code>sudo</code>. The script verifies the download before installing.</p>
+          <p data-os-panel="macos">Paste once into Terminal without <code>sudo</code>. The script verifies the download before installing.</p>
+          ${hasWindows ? `<p data-os-panel="windows" hidden>Paste once into PowerShell without Administrator. The script verifies the download before installing.</p>` : ""}
         </div>
-        <ol class="steps">
+        <ol class="steps" data-os-panel="macos">
           <li>
             <span class="step-num">01</span>
             <h3>Quit Cielon if it’s open</h3>
@@ -852,12 +929,29 @@ export async function page(installer, installOrigin) {
             <p>Sign in with your team account in the browser. Cielon opens automatically after download and verification finish.</p>
           </li>
         </ol>
+        ${hasWindows ? `<ol class="steps" data-os-panel="windows" hidden>
+          <li>
+            <span class="step-num">01</span>
+            <h3>Quit Cielon if it’s open</h3>
+            <p>Finish any active chats and quit an existing copy of Cielon before updating.</p>
+          </li>
+          <li>
+            <span class="step-num">02</span>
+            <h3>Paste into PowerShell</h3>
+            <p>Copy the verified command above, paste it into <strong>Windows PowerShell</strong> or <strong>Windows Terminal</strong>, and press <kbd>Enter</kbd>.</p>
+          </li>
+          <li>
+            <span class="step-num">03</span>
+            <h3>Sign in with your team account</h3>
+            <p>Sign in with your team account in the browser. Cielon opens automatically after download and verification finish.</p>
+          </li>
+        </ol>` : ""}
       </div>
     </section>
 
     <section class="notes-band" id="details" aria-label="Good to know">
       <div class="wrap">
-        <ul class="notes">
+        <ul class="notes" data-os-panel="macos">
           <li>
             <span class="note-icon" aria-hidden="true"><svg class="icon"><use href="#refresh"/></svg></span>
             <div>
@@ -880,6 +974,31 @@ export async function page(installer, installOrigin) {
             </div>
           </li>
         </ul>
+        ${hasWindows ? `<ul class="notes" data-os-panel="windows" hidden>
+          <li>
+            <span class="note-icon" aria-hidden="true"><svg class="icon"><use href="#refresh"/></svg></span>
+            <div>
+              <h3>Automatic updates</h3>
+              <p>Cielon checks for signed updates while you work and installs them on quit. To update sooner, choose <strong>Check for Updates…</strong> and <strong>Restart to update</strong>.</p>
+            </div>
+          </li>
+          <li>
+            <span class="note-icon" aria-hidden="true"><svg class="icon"><use href="#archive"/></svg></span>
+            <div>
+              <h3>Per-user install, local profile</h3>
+              <p>Installs into <code>%LOCALAPPDATA%\\Programs\\Cielon</code> with no Administrator prompt. Your profile and settings stay on this PC.</p>
+            </div>
+          </li>
+          <li>
+            <span class="note-icon" aria-hidden="true"><svg class="icon"><use href="#info"/></svg></span>
+            <div>
+              <h3>${winSigned ? "Signed Windows build" : "Unsigned team build"}</h3>
+              <p>${winSigned
+                ? 'This self-hosted team installer is Authenticode-signed and its updates are verified with your team’s Ed25519 key. <a href="/install.ps1">Review the installer</a>.'
+                : 'This self-hosted team build is not Authenticode-signed yet, so Windows SmartScreen may warn on first run. Choose <strong>More info → Run anyway</strong> if the SHA-256 matches. <a href="/install.ps1">Review the installer</a>.'}</p>
+            </div>
+          </li>
+        </ul>` : ""}
       </div>
     </section>
   </main>
@@ -891,7 +1010,8 @@ export async function page(installer, installOrigin) {
       </a>
       <a href="https://cielon.dev/">cielon.dev</a>
       <a href="https://github.com/hstephan23/Cielon">GitHub</a>
-      <a href="/install.rb">Review installer</a>
+      <a href="/install.rb" data-os-panel="macos">Review installer</a>
+      ${hasWindows ? `<a href="/install.ps1" data-os-panel="windows" hidden>Review installer</a>` : ""}
       <a href="https://github.com/hstephan23/Cielon/blob/main/LICENSE">MIT License</a>
     </div>
   </footer>
@@ -915,10 +1035,30 @@ export async function page(installer, installOrigin) {
   <script nonce="${nonce}">
     ;(() => {
       const root = document.documentElement;
-      const command = document.getElementById("command");
       const status = document.getElementById("copy-status");
       const copyButtons = [...document.querySelectorAll("[data-copy]")];
+      const osButtons = [...document.querySelectorAll("[data-os]")];
+      const osPanels = [...document.querySelectorAll("[data-os-panel]")];
+      let activeOs = "macos";
       let resetTimer;
+
+      function applyOs(os) {
+        if (!osButtons.length) return;
+        activeOs = os === "windows" ? "windows" : "macos";
+        for (const btn of osButtons) btn.setAttribute("aria-pressed", String(btn.dataset.os === activeOs));
+        for (const panel of osPanels) panel.hidden = panel.dataset.osPanel !== activeOs;
+        document.title = activeOs === "windows" ? "Install Cielon for Windows · Cielon" : "Install Cielon for Mac · Cielon";
+      }
+
+      if (osButtons.length) {
+        for (const btn of osButtons) btn.addEventListener("click", () => applyOs(btn.dataset.os));
+        const isWin = navigator.userAgentData?.platform === "Windows" || /Windows/i.test(navigator.userAgent || "");
+        if (isWin) applyOs("windows");
+      }
+
+      function activeCommand() {
+        return document.getElementById("command-" + activeOs) || document.getElementById("command-macos");
+      }
 
       function setCopyState(label, iconId) {
         for (const btn of copyButtons) {
@@ -930,6 +1070,8 @@ export async function page(installer, installOrigin) {
       }
 
       async function copyCommand() {
+        const command = activeCommand();
+        if (!command) return;
         clearTimeout(resetTimer);
         try {
           await navigator.clipboard.writeText(command.textContent);
@@ -938,8 +1080,9 @@ export async function page(installer, installOrigin) {
           resetTimer = setTimeout(() => setCopyState("Copy install command", "copy-icon"), 2600);
         } catch {
           window.getSelection().selectAllChildren(command);
-          setCopyState("Press ⌘C to copy", "copy-icon");
-          status.textContent = "Install command selected. Press Command C to copy.";
+          const shortcut = activeOs === "windows" ? "Ctrl+C" : "⌘C";
+          setCopyState("Press " + shortcut + " to copy", "copy-icon");
+          status.textContent = "Install command selected. Press " + shortcut + " to copy.";
         }
       }
 

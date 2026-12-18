@@ -1,4 +1,4 @@
-name: Mac Team Release
+name: Team Release
 
 on:
   push:
@@ -12,7 +12,7 @@ on:
         required: false
         default: ''
       dry_run:
-        description: 'Build, sign, and run upgrade test without uploading to R2 or deploying'
+        description: 'Build, sign, and run upgrade tests without uploading to R2 or deploying'
         type: boolean
         required: false
         default: false
@@ -21,14 +21,56 @@ permissions:
   contents: read
 
 concurrency:
-  group: mac-team-release
+  group: team-release
   cancel-in-progress: false
 
 jobs:
-  release:
+  plan:
     if: >-
       github.repository == 'hstephan23/Cielon' &&
       (github.ref == 'refs/heads/main' || (startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')))
+    runs-on: ubuntu-latest
+    environment: team-release
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      pubkey: ${{ steps.plan.outputs.pubkey }}
+      live_mac_version: ${{ steps.plan.outputs.live_mac_version }}
+      live_mac_sha: ${{ steps.plan.outputs.live_mac_sha }}
+      live_win_version: ${{ steps.plan.outputs.live_win_version }}
+      live_win_sha: ${{ steps.plan.outputs.live_win_sha }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+
+      - name: Stage Ed25519 release signing key
+        env:
+          CIELON_RELEASE_ED25519_PEM: ${{ secrets.CIELON_RELEASE_ED25519_PEM }}
+        run: |
+          test -n "$CIELON_RELEASE_ED25519_PEM" || { echo "Missing CIELON_RELEASE_ED25519_PEM secret"; exit 1; }
+          umask 077
+          printf '%s\n' "$CIELON_RELEASE_ED25519_PEM" >"$RUNNER_TEMP/cielon-ed25519.pem"
+          chmod 600 "$RUNNER_TEMP/cielon-ed25519.pem"
+
+      - id: plan
+        name: Verify live keys and resolve target version
+        env:
+          CIELON_RELEASE_KEY_FILE: ${{ runner.temp }}/cielon-ed25519.pem
+          CIELON_INSTALL_ORIGIN: ${{ secrets.CIELON_INSTALL_ORIGIN }}
+          CIELON_RELEASE_VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || inputs.version }}
+        run: node edge/cielon-install/release.mjs plan
+
+      - name: Clean up sensitive temporary files
+        if: always()
+        run: rm -f "$RUNNER_TEMP/cielon-ed25519.pem"
+
+  build-macos:
+    needs: plan
     runs-on: macos-15
     environment: team-release
     timeout-minutes: 90
@@ -38,8 +80,7 @@ jobs:
           persist-credentials: false
 
       - name: Verify Apple Silicon runner
-        run: |
-          test "$(uname -m)" = "arm64"
+        run: test "$(uname -m)" = "arm64"
 
       - name: Rust toolchain (rust-toolchain.toml)
         run: rustup show active-toolchain || rustup toolchain install
@@ -126,12 +167,11 @@ jobs:
         env:
           CIELON_RELEASE_ED25519_PEM: ${{ secrets.CIELON_RELEASE_ED25519_PEM }}
         run: |
-          test -n "$CIELON_RELEASE_ED25519_PEM" || { echo "Missing CIELON_RELEASE_ED25519_PEM secret"; exit 1; }
           umask 077
           printf '%s\n' "$CIELON_RELEASE_ED25519_PEM" >"$RUNNER_TEMP/cielon-ed25519.pem"
           chmod 600 "$RUNNER_TEMP/cielon-ed25519.pem"
 
-      - name: Build, verify, sign, test upgrade, and publish Mac release
+      - name: Build, sign, and verify macOS release
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -144,17 +184,205 @@ jobs:
           CIELON_SELFHOST_BUNDLE_ID: ${{ secrets.CIELON_SELFHOST_BUNDLE_ID }}
           CIELON_SELFHOST_APP_ID: ${{ secrets.CIELON_SELFHOST_APP_ID }}
           CIELON_SELFHOST_FRAME_AUTOSAVE: ${{ secrets.CIELON_SELFHOST_FRAME_AUTOSAVE }}
-          CIELON_RELEASE_VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || inputs.version }}
+          CIELON_RELEASE_VERSION: ${{ needs.plan.outputs.version }}
+        run: node edge/cielon-install/release.mjs sign-macos
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: macos-release
+          retention-days: 3
+          if-no-files-found: error
+          path: |
+            target/package-zgx-selfhost/cielon-${{ needs.plan.outputs.version }}-macos-arm64.dmg
+            target/package-zgx-selfhost/cielon-${{ needs.plan.outputs.version }}-macos-arm64-app.tar.gz
+            edge/cielon-install/release.json
+            edge/cielon-install/install.rb
+
+      - name: Clean up sensitive temporary files
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/cielon-ed25519.pem" "$RUNNER_TEMP/ac_api_key.p8" "$RUNNER_TEMP/cert.p12" "$RUNNER_TEMP/release.keychain-db"
+          rm -f edge/cielon-install/wrangler.deploy.jsonc
+
+  build-windows:
+    needs: plan
+    runs-on: windows-2022
+    environment: team-release
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/windows-ci-setup
+        with:
+          sccache-write-token: ${{ secrets.CI_CACHE_WRITE_TOKEN }}
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: edge/package-lock.json
+
+      - name: Install Edge / Wrangler dependencies
+        run: npm ci --prefix edge
+
+      - name: Stage Ed25519 release signing key
+        env:
+          CIELON_RELEASE_ED25519_PEM: ${{ secrets.CIELON_RELEASE_ED25519_PEM }}
+        run: |
+          $keyPath = Join-Path $env:RUNNER_TEMP 'cielon-ed25519.pem'
+          [IO.File]::WriteAllText($keyPath, $env:CIELON_RELEASE_ED25519_PEM + "`n", [Text.UTF8Encoding]::new($false))
+
+      - name: Build Windows selfhost ZIP and installer
+        env:
+          LUAU_CXXFLAGS: -DNDEBUG
+          CIELON_SELFHOST: '1'
+          ZGX_VERSION: ${{ needs.plan.outputs.version }}
+          CIELON_DEFAULT_EDGE_URL: ${{ secrets.CIELON_DEFAULT_EDGE_URL }}
+          CIELON_DEFAULT_WORKOS_CLIENT_ID: ${{ secrets.CIELON_DEFAULT_WORKOS_CLIENT_ID }}
+          CIELON_SELFHOST_INSTALL_ORIGIN: ${{ secrets.CIELON_INSTALL_ORIGIN }}
+          CIELON_SELFHOST_UPDATE_PUBKEY: ${{ needs.plan.outputs.pubkey }}
+        run: ./scripts/package-windows.ps1 -Selfhost -ZgxVersion $env:ZGX_VERSION
+
+      - name: Sign Windows release manifest and render install.ps1
+        env:
+          CIELON_RELEASE_KEY_FILE: ${{ runner.temp }}\cielon-ed25519.pem
+          CIELON_INSTALL_ORIGIN: ${{ secrets.CIELON_INSTALL_ORIGIN }}
+          CIELON_DEFAULT_EDGE_URL: ${{ secrets.CIELON_DEFAULT_EDGE_URL }}
+          CIELON_DEFAULT_WORKOS_CLIENT_ID: ${{ secrets.CIELON_DEFAULT_WORKOS_CLIENT_ID }}
+          CIELON_TEAM_ORG_ID: ${{ secrets.CIELON_TEAM_ORG_ID }}
+          CIELON_INSTALL_BUCKET: ${{ secrets.CIELON_INSTALL_BUCKET }}
+          CIELON_RELEASE_VERSION: ${{ needs.plan.outputs.version }}
+        run: node edge/cielon-install/release.mjs sign-windows
+
+      - name: Test rendered install.ps1 and real silent setup/uninstall
+        env:
+          CIELON_SETUP: target\package-zgx-selfhost\cielon-${{ needs.plan.outputs.version }}-windows-x86_64-setup.exe
+        run: ./edge/cielon-install/install_test.ps1
+
+      - name: Test signed Windows upgrade and tamper rejection
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CIELON_INSTALL_BUCKET: ${{ secrets.CIELON_INSTALL_BUCKET }}
+          CIELON_INSTALL_ORIGIN: ${{ secrets.CIELON_INSTALL_ORIGIN }}
+          CIELON_DEFAULT_EDGE_URL: ${{ secrets.CIELON_DEFAULT_EDGE_URL }}
+          CIELON_DEFAULT_WORKOS_CLIENT_ID: ${{ secrets.CIELON_DEFAULT_WORKOS_CLIENT_ID }}
+          CIELON_SELFHOST_INSTALL_ORIGIN: ${{ secrets.CIELON_INSTALL_ORIGIN }}
+          CIELON_SELFHOST_UPDATE_PUBKEY: ${{ needs.plan.outputs.pubkey }}
+          LIVE_WIN_SHA: ${{ needs.plan.outputs.live_win_sha }}
+          TARGET_VERSION: ${{ needs.plan.outputs.version }}
+          ZERON_ENGINE_VERSION: '0.0.1'
+          ZERON_BETA_VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $oldDir = Join-Path $env:RUNNER_TEMP 'old-windows'
+          if (Test-Path -LiteralPath $oldDir) { Remove-Item -LiteralPath $oldDir -Recurse -Force }
+          if ($env:LIVE_WIN_SHA) {
+            $prevZip = Join-Path $env:RUNNER_TEMP 'prev-windows.zip'
+            $r2Key = "$($env:CIELON_INSTALL_BUCKET)/windows/$($env:LIVE_WIN_SHA).zip"
+            & ./edge/node_modules/.bin/wrangler.cmd r2 object get $r2Key --remote --file $prevZip
+            if ($LASTEXITCODE -ne 0) { throw "Failed to download previous Windows release from R2" }
+            $actual = (Get-FileHash -LiteralPath $prevZip -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actual -ne $env:LIVE_WIN_SHA) { throw "Previous Windows ZIP checksum mismatch" }
+            [IO.Compression.ZipFile]::ExtractToDirectory($prevZip, $oldDir)
+          } else {
+            Write-Host 'Bootstrapping first Windows release: synthesizing older 0.0.1 install dir for upgrade test.'
+            $newZip = "target/package-zgx-selfhost/cielon-$($env:TARGET_VERSION)-windows-x86_64.zip"
+            [IO.Compression.ZipFile]::ExtractToDirectory((Resolve-Path -LiteralPath $newZip).Path, $oldDir)
+            $oldBetaTarget = Join-Path $oldDir "beta\$($env:TARGET_VERSION)"
+            if (Test-Path -LiteralPath $oldBetaTarget) {
+              Rename-Item -LiteralPath $oldBetaTarget -NewName '0.0.1'
+            }
+            [IO.File]::WriteAllText((Join-Path $oldDir 'cielon-version'), '0.0.1', [Text.UTF8Encoding]::new($false))
+          }
+          $env:CIELON_OLD_WINDOWS_DIR = $oldDir
+          $env:CIELON_SELFHOST_WINDOWS_RELEASE_JSON = (Resolve-Path -LiteralPath 'edge/cielon-install/release-windows-x86_64.json').Path
+          $output = cargo test --locked -p zeron-update --features selfhost --lib selfhost::tests::packaged_windows_upgrade -- --exact --ignored | Out-String
+          Write-Host $output
+          if ($LASTEXITCODE -ne 0 -or $output -notmatch 'test result: ok\. 1 passed;') {
+            throw 'The packaged Windows upgrade test did not pass'
+          }
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: windows-release
+          retention-days: 3
+          if-no-files-found: error
+          path: |
+            target/package-zgx-selfhost/cielon-${{ needs.plan.outputs.version }}-windows-x86_64.zip
+            target/package-zgx-selfhost/cielon-${{ needs.plan.outputs.version }}-windows-x86_64-setup.exe
+            edge/cielon-install/release-windows-x86_64.json
+            edge/cielon-install/install.ps1
+
+      - name: Clean up sensitive temporary files
+        if: always()
+        run: |
+          Remove-Item -LiteralPath (Join-Path $env:RUNNER_TEMP 'cielon-ed25519.pem') -Force -ErrorAction SilentlyContinue
+          Remove-Item -LiteralPath 'edge/cielon-install/wrangler.deploy.jsonc' -Force -ErrorAction SilentlyContinue
+
+  publish:
+    needs: [plan, build-macos, build-windows]
+    runs-on: ubuntu-latest
+    environment: team-release
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: edge/package-lock.json
+
+      - name: Install Edge / Wrangler dependencies
+        run: npm ci --prefix edge
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: macos-release
+          path: .
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: windows-release
+          path: .
+
+      - name: Stage Ed25519 release signing key
+        env:
+          CIELON_RELEASE_ED25519_PEM: ${{ secrets.CIELON_RELEASE_ED25519_PEM }}
+        run: |
+          umask 077
+          printf '%s\n' "$CIELON_RELEASE_ED25519_PEM" >"$RUNNER_TEMP/cielon-ed25519.pem"
+          chmod 600 "$RUNNER_TEMP/cielon-ed25519.pem"
+
+      - name: Verify bundle, test Worker, upload to R2, deploy, and verify live
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CIELON_RELEASE_KEY_FILE: ${{ runner.temp }}/cielon-ed25519.pem
+          CIELON_INSTALL_ORIGIN: ${{ secrets.CIELON_INSTALL_ORIGIN }}
+          CIELON_DEFAULT_EDGE_URL: ${{ secrets.CIELON_DEFAULT_EDGE_URL }}
+          CIELON_DEFAULT_WORKOS_CLIENT_ID: ${{ secrets.CIELON_DEFAULT_WORKOS_CLIENT_ID }}
+          CIELON_TEAM_ORG_ID: ${{ secrets.CIELON_TEAM_ORG_ID }}
+          CIELON_INSTALL_BUCKET: ${{ secrets.CIELON_INSTALL_BUCKET }}
           CIELON_DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
         run: |
-          mode="publish"
+          mode="publish-bundle"
           if [ "$CIELON_DRY_RUN" = "1" ]; then
-            mode="prepare"
+            mode="verify-bundle"
           fi
           node edge/cielon-install/release.mjs "$mode"
 
       - name: Clean up sensitive temporary files
         if: always()
         run: |
-          rm -f "$RUNNER_TEMP/cielon-ed25519.pem" "$RUNNER_TEMP/ac_api_key.p8" "$RUNNER_TEMP/cert.p12" "$RUNNER_TEMP/release.keychain-db"
+          rm -f "$RUNNER_TEMP/cielon-ed25519.pem"
           rm -f edge/cielon-install/wrangler.deploy.jsonc
