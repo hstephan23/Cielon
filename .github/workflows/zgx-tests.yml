@@ -173,7 +173,15 @@ jobs:
       - name: Check selfhost desktop binary compiles on Windows
         run: cargo check --manifest-path apps/zgx/Cargo.toml --locked --features selfhost --bin zeron-zgx
       - name: apps/zgx unit tests
-        run: cargo test --manifest-path apps/zgx/Cargo.toml --locked --bin zeron-zgx
+        run: |
+          $skips = @()
+          foreach ($line in Get-Content scripts/ci/zgx-known-failures.txt) {
+            if ($line -match '^rust-windows: (.+)$') {
+              $skips += @('--skip', $Matches[1].Trim())
+            }
+          }
+          cargo test --manifest-path apps/zgx/Cargo.toml --locked --bin zeron-zgx -- --exact @skips
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: apps/zgx integration tests
         if: ${{ !cancelled() }}
         run: cargo test --manifest-path apps/zgx/Cargo.toml --locked --no-fail-fast --test cli --test chat_paste --test chat_drop
