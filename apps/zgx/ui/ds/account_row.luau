@@ -2,6 +2,7 @@ local Surface = require("@self/surface")
 local Avatar = require("@self/avatar")
 local ToggleButton = require("@self/toggle_button")
 local FadeText = require("@self/fade_text")
+local control = require("@self/control")
 local locale = require("@self/locale")
 
 export type Props = {
@@ -24,6 +25,7 @@ return function(props: Props): Node
 			on:set(v)
 		end
 	end)
+	local corner = ui.raw(math.max(8, control.nest("$zeron.inset.radius", 1, "$space.2")), "concentric with the sidebar card corner")
 	return ui.row {
 		w_full = true,
 		gap = "$zeron.list.gap",
@@ -36,6 +38,7 @@ return function(props: Props): Node
 			grow = 1,
 			min_w = 0,
 			h = SLOT,
+			rounded = corner,
 			border = 0,
 			items = "center",
 			direction = "row",
@@ -75,7 +78,7 @@ return function(props: Props): Node
 			tone = "quiet",
 			w = SLOT,
 			h = SLOT,
-			rounded = "$radius.lg",
+			rounded = corner,
 			shrink = 0,
 			on_change = function()
 				props.on_settings()

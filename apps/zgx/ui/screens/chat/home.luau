@@ -9,11 +9,13 @@ local EmptyState = require("@ds/empty_state")
 local motion = require("@ds/motion")
 local route = require("@app/screens/shell/route")
 local boundary = require("@app/screens/shell/boundary")
+local finish = require("@ds/decoration").glass
 
 -- Midnight-indigo celestial agent card shader matching Cielon's Workspace Pass & Ribbon Horizon.
 -- Draws the full card backdrop, aurora glow, orbital ring, micro stars, top-left status dot,
 -- and centered frosted-glass glyph squircle in one pass to keep scene node counts tiny.
--- params[0] = top aurora glow rgba, params[1] = bottom horizon tint rgba, params[2] = accent dot rgb
+-- params[0] = top aurora glow rgba, params[1] = bottom horizon tint rgba,
+-- params[2] = accent dot rgb, params[3] = $text.primary (switches dark/light card finish)
 local RIBBON_CARD_SHADER = ui.shader([[
 fn sd_rrect(p: vec2<f32>, b: vec2<f32>, r: f32) -> f32 {
 	let q = abs(p) - b + vec2<f32>(r);
@@ -28,59 +30,53 @@ fn fill(input: FillInput) -> vec4<f32> {
 	let top_glow = input.params[0];
 	let bot_glow = input.params[1];
 	let accent = input.params[2];
+	let ink_luma = dot(input.params[3].rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+	let is_light = step(ink_luma, 0.5);
 
-	// Deep midnight-indigo base gradient
-	let c0 = vec3<f32>(0.075, 0.094, 0.212);
-	let c1 = vec3<f32>(0.051, 0.067, 0.157);
-	let c2 = vec3<f32>(0.102, 0.094, 0.204);
-	var col = mix(c0, c1, smoothstep(0.0, 0.58, uv.y));
-	col = mix(col, c2, smoothstep(0.55, 1.0, uv.y));
-
-	// Per-agent aurora top bloom & dusky sunset bottom glow
 	let dt = length(vec2<f32>((uv.x - 0.5) * 1.1, uv.y * 1.35));
 	let db = length(vec2<f32>((uv.x - 0.5) * 1.15, (uv.y - 1.05) * 1.45));
-	col += top_glow.rgb * exp(-dt * dt * 3.8) * top_glow.a;
-	col += bot_glow.rgb * exp(-db * db * 3.6) * bot_glow.a;
-
-	// Subtle orbital ring centered on the glyph tile
 	let emb = vec2<f32>(0.5, 0.42);
 	let de = length(vec2<f32>((uv.x - emb.x) * aspect, uv.y - emb.y));
 	let px = 1.0 / max(sz.y, 1.0);
 	let ring = exp(-abs(de - 0.31) / (px * 1.25));
-	col += vec3<f32>(0.82, 0.87, 1.0) * ring * 0.09;
-
-	// Two micro stars in the upper corners
-	let s1 = exp(-length(vec2<f32>((uv.x - 0.24) * aspect, uv.y - 0.17)) * 75.0);
-	let s2 = exp(-length(vec2<f32>((uv.x - 0.80) * aspect, uv.y - 0.21)) * 85.0);
-	col += vec3<f32>(0.92, 0.96, 1.0) * (s1 * 0.28 + s2 * 0.22);
-
-	// Soft top-left glass specular edge sheen
-	let spec = smoothstep(0.45, 0.0, uv.x * 0.65 + uv.y * 0.85) * 0.085;
-	col += vec3<f32>(1.0) * spec;
-
-	// Centered frosted-glass glyph squircle (46x46, r = 13)
 	let tile_center = sz * 0.5;
 	let d_tile = sd_rrect(p - tile_center, vec2<f32>(23.0, 23.0), 13.0);
 	let tile_fill = 1.0 - smoothstep(-0.7, 0.7, d_tile);
 	let tile_edge = 1.0 - smoothstep(0.0, 1.2, abs(d_tile));
-	col = mix(col, col + vec3<f32>(0.09, 0.10, 0.14), tile_fill * 0.85);
-	col += vec3<f32>(0.88, 0.92, 1.0) * tile_edge * 0.18;
-
-	// Antialiased top-left status dot
 	let dot_d = length(p - vec2<f32>(12.0, 12.0)) - 2.6;
 	let dot_a = 1.0 - smoothstep(-0.6, 0.6, dot_d);
+
+	// Dark: deep midnight-indigo celestial glass
+	let dc0 = vec3<f32>(0.075, 0.094, 0.212);
+	let dc1 = vec3<f32>(0.051, 0.067, 0.157);
+	let dc2 = vec3<f32>(0.102, 0.094, 0.204);
+	var dark_col = mix(dc0, dc1, smoothstep(0.0, 0.58, uv.y));
+	dark_col = mix(dark_col, dc2, smoothstep(0.55, 1.0, uv.y));
+	dark_col += top_glow.rgb * exp(-dt * dt * 3.8) * top_glow.a;
+	dark_col += bot_glow.rgb * exp(-db * db * 3.6) * bot_glow.a;
+	dark_col += vec3<f32>(0.82, 0.87, 1.0) * ring * 0.09;
+	let s1 = exp(-length(vec2<f32>((uv.x - 0.24) * aspect, uv.y - 0.17)) * 75.0);
+	let s2 = exp(-length(vec2<f32>((uv.x - 0.80) * aspect, uv.y - 0.21)) * 85.0);
+	dark_col += vec3<f32>(0.92, 0.96, 1.0) * (s1 * 0.28 + s2 * 0.22);
+	dark_col += vec3<f32>(1.0) * smoothstep(0.45, 0.0, uv.x * 0.65 + uv.y * 0.85) * 0.07;
+	dark_col = mix(dark_col, dark_col + vec3<f32>(0.09, 0.10, 0.14), tile_fill * 0.85);
+	dark_col += vec3<f32>(0.88, 0.92, 1.0) * tile_edge * 0.16;
+
+	// Light: frosted porcelain-silver glass with delicate pastel aurora wash
+	var light_col = mix(vec3<f32>(0.965, 0.975, 0.995), vec3<f32>(0.905, 0.925, 0.968), smoothstep(0.0, 1.0, uv.y));
+	light_col = mix(light_col, top_glow.rgb, exp(-dt * dt * 3.4) * top_glow.a * 0.42);
+	light_col = mix(light_col, bot_glow.rgb, exp(-db * db * 3.4) * bot_glow.a * 0.34);
+	light_col = mix(light_col, vec3<f32>(0.42, 0.48, 0.64), ring * 0.13);
+	light_col = mix(light_col, vec3<f32>(1.0), smoothstep(0.45, 0.0, uv.x * 0.65 + uv.y * 0.85) * 0.28);
+	light_col = mix(light_col, vec3<f32>(0.99, 0.995, 1.0), tile_fill * 0.72);
+	light_col = mix(light_col, vec3<f32>(0.22, 0.27, 0.42), tile_edge * 0.13);
+
+	var col = mix(dark_col, light_col, is_light);
 	col = mix(col, accent.rgb, dot_a);
 
 	return vec4<f32>(col, 1.0);
 }
 ]])
-
-local function card_raw(hex: string): any
-	return ui.raw(hex, "Cielon Ribbon Horizon celestial dark glass card surface")
-end
-
-local CARD_BORDER = card_raw("#c4d2ff29")
-local ICON_LIGHT = card_raw("#f4f6ff")
 
 type AgentCardSpec = {
 	name: string,
@@ -134,7 +130,7 @@ local function agent_card(spec: AgentCardSpec, tilt_deg: number): Node
 			src = spec.icon,
 			w = 26,
 			h = 26,
-			tint = if spec.tint then ICON_LIGHT else nil,
+			tint = if spec.tint then "$text.primary" else nil,
 		}
 
 	return ui.row {
@@ -144,7 +140,7 @@ local function agent_card(spec: AgentCardSpec, tilt_deg: number): Node
 		rounded = ui.raw(16, "Ribbon Horizon celestial agent card radius"),
 		overflow = "hidden",
 		border = 1,
-		border_color = CARD_BORDER,
+		border_color = "$border",
 		shadow = "$shadow.md",
 		rotate = ui.raw(tilt_deg, "Ribbon Horizon subtle opposing marquee tilt"),
 		pointer_events = "none",
@@ -155,7 +151,7 @@ local function agent_card(spec: AgentCardSpec, tilt_deg: number): Node
 			spec.glow,
 			spec.horizon,
 			spec.accent,
-			{ 0, 0, 0, 0 },
+			"$text.primary",
 		},
 		glyph,
 	}
@@ -317,6 +313,9 @@ local Home = ui.component(function(): Node
 		w_full = true,
 		h_full = true,
 		min_h = 0,
+		bg = function(): string
+			return if finish and finish.clear() then "$zeron.inset.bg" else "#00000000"
+		end,
 		on_resize = function(size: { w: number, h: number })
 			if size.w >= 1 and math.abs(pane_w:peek() - size.w) >= 2 then
 				pane_w:set(size.w)

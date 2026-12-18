@@ -6,7 +6,7 @@ local motion = require("@ds/motion")
 local colors = require("@ds/palettes")
 local glass_tint = require("@ds/glass_tint")
 
-ui.theme.tokens({ zeron = { liquid = { veil = "{zeron.window}" } } })
+ui.theme.tokens({ zeron = { liquid = { veil = "{zeron.window}", bevel = "{surface.raised}" } } })
 
 local M = {}
 M.glass_only = ui.persist("liquid_glass_only", true)
@@ -135,54 +135,64 @@ local resolved = ui.computed(function()
 		-- Let the native desktop blur through without changing $background on controls.
 		["glass.tint"] = glass_tint.thicker(tint, clarity) or tint,
 		["zeron.liquid.veil"] = if light then "#abbbce" else "#030614",
+		["zeron.liquid.bevel"] = if light then "#ffffff33" else "#e8f0ff12",
 		["zeron.inset.radius"] = 19,
 		["zeron.inset.inner_radius"] = 18,
 		["zeron.inset.bg"] = if light then "#f3f6ff9c" else "#050a1b86",
 		["zeron.inset.active"] = if light then "#f3f6ffa6" else "#060b1d8a",
 		["zeron.inset.inactive"] = if light then "#eff4ff99" else "#080d2199",
-		["zeron.inset.edge"] = if light then "#ffffffab" else "#eff2ff45",
-		["zeron.inset.focus_edge"] = if light then "#ffffff" else "#e3edff99",
+		["zeron.inset.edge"] = if light then "#ffffffb8" else "#eef3ff2b",
+		["zeron.inset.focus_edge"] = if light then "#ffffff" else "#e3edff66",
 		["zeron.sidebar.tint"] = if light then "#f3f6ff88" else "#0a11286b",
 		["zeron.island.radius"] = 16,
 		["zeron.island.blur"] = 10,
-		["zeron.island.tint"] = if light then "#ffffff75" else "#daeaff26",
-		["zeron.island.shadow"] = "0 3 9 0 #00072233",
-		["zeron.selected.flat.bg"] = if light then "#ffffff8a" else "#edf3ff34",
-		["zeron.selected.highlight"] = "0 1 2 0 #ffffff59",
-		["zeron.highlight"] = "0 1 2 0 #ffffff42",
-		["zeron.menu.tint"] = if light then "#f8faffc9" else "#131a37c9",
+		["zeron.island.tint"] = if light then "#ffffff7a" else "#daeaff1f",
+		["zeron.island.shadow"] = if light then "0 2 8 0 #0b102418" else "0 3 10 0 #00051442",
+		["zeron.selected.flat.bg"] = if light then "#ffffff8f" else "#edf3ff26",
+		["zeron.selected.highlight"] = if light then "0 1 2 0 #ffffffa6" else "0 1 1 0 #ffffff2b",
+		["zeron.highlight"] = if light then "0 1 2 0 #ffffff80" else "0 1 1 0 #ffffff1c",
+		["zeron.menu.tint"] = if light then "#f8faffd4" else "#131a37d6",
 		["zeron.menu.blur"] = 25,
-		["zeron.menu.selected"] = if light then "#ffffffa1" else "#dceaff33",
-		["zeron.settings.tint"] = if light then "#ffffff5c" else "#d6e5ff14",
+		["zeron.menu.selected"] = if light then "#ffffffa6" else "#dceaff26",
+		["zeron.settings.tint"] = if light then "#ffffff6b" else "#d6e5ff0f",
 		["zeron.composer.tint"] = if light then "#f5f9ffa3" else "#0a142c82",
-		["zeron.composer.edge"] = if light then "#ffffffc9" else "#f5fbff55",
-		["zeron.composer.rest"] = "0 7 25 0 #03072066",
-		["zeron.prose.bubble.bg"] = if light then "#ffffff88" else "#c7dbff26",
+		["zeron.composer.edge"] = if light then "#ffffffd6" else "#f2f7ff38",
+		["zeron.composer.rest"] = if light then "0 6 20 0 #0b10241a" else "0 6 22 0 #03071852",
+		["zeron.prose.bubble.bg"] = if light then "#ffffff88" else "#c7dbff21",
 		["zeron.prose.bubble.radius"] = 20,
-		["zeron.bar.ink"] = if light then "#161a3a" else "#f3f6ff",
+		["zeron.bar.ink"] = if light then "#161a3a" else "#eef2ff",
 		["zeron.title"] = if light then "#161d34" else "#f5f7ff",
 		["text.primary"] = if light then "#0b1024" else "#ffffff",
 		["text.secondary"] = if light then "#202641" else "#eff3ff",
-		["text.tertiary"] = if light then "#374160" else "#e1e9ffcf",
-		["text.disabled"] = if light then "#25305292" else "#e8f1ff85",
-		["border"] = if light then "#161c4228" else "#e7efff33",
-		["border.subtle"] = if light then "#1c254d1f" else "#f5f7ff26",
-		["surface.raised"] = if light then "#ffffff80" else "#e8ebff1d",
-		["hover"] = if light then "#ffffff70" else "#ebf3ff1d",
-		["pressed"] = if light then "#ffffffa3" else "#eff6ff32",
-		["selection.item"] = if light then "#ffffffa1" else "#c9e2ff37",
+		["text.tertiary"] = if light then "#333e5cc4" else "#c6d0e699",
+		["text.disabled"] = if light then "#2530527d" else "#c8d4ed66",
+		["border"] = if light then "#161c421c" else "#e7efff1c",
+		["border.subtle"] = if light then "#1c254d12" else "#f5f7ff12",
+		["surface.raised"] = if light then "#ffffff85" else "#e8ebff14",
+		["hover"] = if light then "#ffffff6e" else "#ebf3ff14",
+		["pressed"] = if light then "#ffffff9e" else "#eff6ff24",
+		["selection.item"] = if light then "#ffffffa3" else "#c9e2ff29",
 	}
 	if not M.with_sky() then
 		-- Use neutral glass on arbitrary desktops. Keep ink contrast local to
 		-- each pane and leave the empty canvas and gaps entirely clear.
 		palette["zeron.island.blur"] = 0
+		palette["zeron.liquid.bevel"] = if light then "#ffffff2e" else "#ffffff0d"
 		palette["zeron.inset.bg"] = if light then "#f8f9faba" else "#0a0c119e"
 		palette["zeron.inset.active"] = palette["zeron.inset.bg"]
 		palette["zeron.inset.inactive"] = if light then "#f2f4f8bd" else "#101216a6"
 		palette["zeron.sidebar.tint"] = if light then "#f7f8fbb0" else "#10121798"
 		palette["zeron.island.tint"] = if light then "#fafbfcb0" else "#12151ba0"
 		palette["zeron.composer.tint"] = if light then "#fbfcfdb0" else "#1013189e"
-		palette["zeron.prose.bubble.bg"] = if light then "#ffffff88" else "#e3e9f323"
+		palette["zeron.prose.bubble.bg"] = if light then "#ffffff88" else "#ffffff17"
+		palette["zeron.settings.tint"] = if light then "#ffffff78" else "#ffffff0a"
+		palette["zeron.selected.flat.bg"] = if light then "#ffffff9e" else "#ffffff1b"
+		palette["zeron.menu.tint"] = if light then "#f8f9fae0" else "#161920e0"
+		palette["zeron.menu.selected"] = if light then "#ffffffad" else "#ffffff1f"
+		palette["surface.raised"] = if light then "#ffffff88" else "#ffffff10"
+		palette["hover"] = if light then "#ffffff70" else "#ffffff0d"
+		palette["pressed"] = if light then "#ffffffa6" else "#ffffff1a"
+		palette["selection.item"] = if light then "#ffffffa8" else "#ffffff1d"
 	end
 	local behind = if light then "#000000" else "#ffffff"
 	if M.with_sky() then
@@ -203,7 +213,7 @@ local resolved = ui.computed(function()
 	pane("zeron.inset.inactive", 2, M.chat:get(), behind)
 	-- A custom new-chat image can cover the sky.
 	applied.input = pane("zeron.composer.tint", 3, M.input:get(), if light then "#000000" else "#ffffff")
-	local bright, soft = if light then "#ffffff" else "#deeeff94", if light then "#243e5b26" else "#d2def525"
+	local bright, soft = if light then "#ffffff" else "#deeeff68", if light then "#243e5b24" else "#d2def51a"
 	palette["zeron.inset.edge"] = finish(palette["zeron.inset.edge"], bright, soft, M.chat:get(), 2)
 	palette["zeron.composer.edge"] = finish(palette["zeron.composer.edge"], bright, soft, M.input:get(), 3)
 	if M.preset() == "solid" then
@@ -265,19 +275,22 @@ fn profile(pos:vec2<f32>, size:vec2<f32>, radius:f32) -> vec3<f32> {
 
 local surface = ui.shader(geometry .. [[
 fn fill(input:FillInput) -> vec4<f32> {
-	let p = profile(input.p, input.size, 18.);
+	let r = select(18., input.params[0].x, input.params[0].x > 0.);
+	let p = profile(input.p, input.size, r);
 	let uv = input.p / input.size;
 	let light = dot(p.yz,vec2(-0.57,-0.82));
-	let glow = max(light,-0.6*light) * (0.55 + 0.45*cos(uv.x*6. + uv.y*2.));
-	let edge = 0.55*exp(-abs(p.x-0.5)*1.75) + 0.09*exp(-abs(p.x)*0.18);
-	return vec4(vec3(0.95,0.98,1.), glow*edge + 0.075*pow(1.-uv.y,4.));
+	let glow = max(light,-0.52*light) * (0.58 + 0.42*cos(uv.x*5.5 + uv.y*2.));
+	let edge = 0.42*exp(-abs(p.x-0.5)*2.3) + 0.045*exp(-abs(p.x)*0.22);
+	return vec4(vec3(0.95,0.98,1.), glow*edge + 0.032*pow(1.-uv.y,5.));
 }
 ]])
 
-function M.rim(): Node
+function M.rim(radius: number?): Node
 	return ui.show(M.enabled, ui.div {
 		absolute = true, left = 0, top = 0, right = 0, bottom = 0,
-		rounded = "$zeron.inset.inner_radius", bg_shader = surface,
+		rounded = if radius then ui.raw(radius, "concentric rim inside a scaled glass surface") else "$zeron.inset.inner_radius",
+		bg_shader = surface,
+		shader_params = { { radius or 0, 0, 0, 0 }, { 0, 0, 0, 0 }, { 0, 0, 0, 0 }, { 0, 0, 0, 0 } },
 		pointer_events = "none", aria_hidden = true,
 	})
 end
@@ -286,23 +299,23 @@ end
 M.lens = ui.layer_shader(geometry .. [[
 fn layer(input: LayerInput) -> vec4<f32> {
 	let dims = input.params[0];
-	let radius = select(31.,dims.w,input.p.y > input.size.y*0.5);
+	let radius = select(28.,dims.w,input.p.y > input.size.y*0.5);
 	let p = profile(input.p,input.size,radius);
 	let d = max(0.,p.x);
 	let curve = pow(clamp(1.-d/dims.x,0.,1.),2.6);
 	let bend = -p.yz * curve * dims.y;
-	let split = 0.085*curve;
+	let split = 0.065*curve;
 	let r = zgx_backdrop(input.p + bend*(1.-split)).r;
 	let center = zgx_backdrop(input.p + bend);
 	let b = zgx_backdrop(input.p + bend*(1.+split)).b;
 	let behind = vec3(r,center.g,b);
-	let lifted = mix(vec3(dot(behind,vec3(0.21,0.72,0.07))),behind,1.18);
+	let lifted = mix(vec3(dot(behind,vec3(0.21,0.72,0.07))),behind,1.15);
 	let tint = mix(lifted,input.color.rgb,input.color.a);
 	let lit = dot(p.yz,vec2(-0.58,-0.81));
 	let cursor = exp(-pow(abs(input.p.x-dims.z)/110.,2.)) * select(0.,1.,dims.z >= 0.);
-	let gleam = max(lit,-0.68*lit) * (0.52 + 0.48*cos(6.*input.p.x/input.size.x));
-	let line = exp(-abs(d-0.82)*1.8);
-	let reflected = (0.17+gleam*0.78+0.72*cursor)*line + (0.14+0.21*cursor)*curve;
+	let gleam = max(lit,-0.58*lit) * (0.55 + 0.45*cos(6.*input.p.x/input.size.x));
+	let line = exp(-abs(d-0.65)*2.35);
+	let reflected = (0.14+gleam*0.62+0.65*cursor)*line + (0.05+0.12*cursor)*curve;
 	let rgb = mix(tint,vec3(0.95,0.98,1.),clamp(reflected,0.,1.));
 	// The desktop sits outside the app's backing texture. Pass its alpha
 	// through the bevel instead of filling clear pixels with black.
@@ -319,21 +332,21 @@ fn layer(input: LayerInput) -> vec4<f32> {
 
 
 local function frame(new_chat: () -> boolean, light: State<number>): Node
-	local inset = ui.raw(-5,"glass bevel around the input, outside its hit area")
+	local inset = ui.raw(-2,"tight optical glass bevel hugging the input, outside its hit area")
 	local function foot(): any
-		return if new_chat() then ui.raw(21,"footer radius plus bevel") else ui.raw(31,"input radius plus bevel")
+		return if new_chat() then ui.raw(18,"footer radius plus bevel") else ui.raw(28,"input radius plus bevel")
 	end
 	return ui.div {
 		id = "liquid-composer", absolute = true, top = inset, left = inset, right = inset,
 		bottom = function(): number
-			return if new_chat() then inset else ui.raw(27,"clear of the session's 32pt toolbar")
+			return if new_chat() then inset else ui.raw(30,"clear of the session's 32pt toolbar")
 		end,
 		pointer_events = "none", aria_hidden = true,
-		rounded = ui.raw(31, "input radius plus bevel"), rounded_bl = foot, rounded_br = foot,
-		bg = "$surface.raised",
+		rounded = ui.raw(28, "input radius plus bevel"), rounded_bl = foot, rounded_br = foot,
+		bg = "$zeron.liquid.bevel",
 		layer_shader = M.lens,
 		layer_params = function()
-			return { { 14, 19, light:get(), if new_chat() then 21 else 31 }, { if M.clear() then 1 else 0, 0, 0, 0 } }
+			return { { 10, 13, light:get(), if new_chat() then 18 else 28 }, { if M.clear() then 1 else 0, 0, 0, 0 } }
 		end,
 	}
 end

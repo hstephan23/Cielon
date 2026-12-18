@@ -105,6 +105,7 @@ function M.Highlight(props: HighlightProps): Node
 	local pill = ui.presence(function(): string?
 		return if measured() then "on" else nil
 	end, function(): Node
+		local session_glass = props.key == "session_tab" and finish ~= nil
 		return ui.div {
 			id = id_of(props.key, "chosen"),
 			h = props.h,
@@ -113,6 +114,9 @@ function M.Highlight(props: HighlightProps): Node
 				if props.key == "session_tab" and finish and finish.clear() then return "$zeron.island.tint" end
 				return "$zeron.selected.flat.bg"
 			end,
+			border = if session_glass then 1 else nil,
+			border_color = if session_glass then "$border" else nil,
+			shadow = if session_glass then "$zeron.island.shadow" else nil,
 			inset_shadow = if finish then "$zeron.selected.highlight" else nil,
 			pointer_events = "none",
 			x = motion.spring(ui.computed(function(): number

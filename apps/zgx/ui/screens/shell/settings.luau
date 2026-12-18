@@ -209,7 +209,11 @@ function M.View(props: { inset: boolean?, collapsed: State<boolean>? }?): Node
 			shrink = 0,
 			relative = true,
 			rounded = if inset then "$zeron.inset.radius" else nil,
-			bg = if inset then "$zeron.inset.bg" else nil,
+			bg = if inset
+				then function(): string
+					return if finish and finish.enabled() then "$zeron.sidebar.tint" else "$zeron.inset.bg"
+				end
+				else nil,
 			backdrop_blur = if inset and finish then finish.blur else nil,
 			if inset and finish then finish.rim() else nil,
 			border = if inset then 1 else nil,

@@ -330,7 +330,7 @@ local TitleBar = ui.component(function(props: Props): Node
 		end)
 		local side = ROW_PAD - m.inset
 		local function hung(): any
-			return if caption() ~= nil then 0 else "$zeron.island.radius"
+			return if caption() ~= nil then 0 else nil
 		end
 		local actions_island: ContainerProps = {
 			id = "titlebar-actions-island",
@@ -361,11 +361,10 @@ local TitleBar = ui.component(function(props: Props): Node
 			opacity = ui.tween(on_art, { duration = 220, ease = "out(3)" }),
 		}
 		island.glass(actions_island)
-		if not finish or not on_macos() then
+		if not on_macos() then
 			actions_island.rounded_tl = hung
 			actions_island.rounded_tr = hung
 			actions_island.rounded_br = hung
-			actions_island.rounded_bl = "$zeron.island.radius"
 		end
 		table.insert(bar, ui.div(actions_island))
 		table.insert(

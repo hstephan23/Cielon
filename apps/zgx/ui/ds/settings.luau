@@ -583,7 +583,9 @@ function M.Nav(props: NavProps): Node
 				px = "$space.2",
 				gap = "$space.2",
 				items = "center",
-				rounded = "$radius.md",
+				rounded = if props.card
+					then ui.raw(math.max(6, control.nest("$zeron.inset.radius", 1, "$space.2")), "concentric with the settings sidebar card")
+					else "$radius.md",
 				bg = function()
 					return if on() then "$zeron.selected.flat.bg" else "#00000000"
 				end,
