@@ -128,14 +128,17 @@ return ui.component(function(props: Props): Node
 			min_w = 0,
 			h_full = true,
 			relative = true,
+			overflow = "hidden",
 			node,
 			ui.show(function(): boolean
 				return value:get() == ""
 			end, ui.row {
 				absolute = true,
 				left = 0,
+				right = 0,
 				top = 0,
 				bottom = 0,
+				overflow = "hidden",
 				items = "center",
 				pointer_events = "none",
 				aria_hidden = true,
@@ -149,6 +152,9 @@ return ui.component(function(props: Props): Node
 						end
 						return control.text(ph) or ""
 					end,
+					grow = 1,
+					min_w = 0,
+					truncate = true,
 					text_size = control.TEXT[size],
 					color = "$zeron.field.placeholder",
 				},

@@ -2321,7 +2321,8 @@
         "expired": "此邀请已过期。",
         "busy": "你的组织中有人正在更改角色。请稍后再试。",
         "try_again": "暂时无法删除你的账户，所有内容均未删除。请稍后再试。",
-        "timed_out": "重新登录超时，所有内容均未删除。请重试。"
+        "timed_out": "重新登录超时，所有内容均未删除。请重试。",
+        "switch_timed_out": "切换组织超时，请重试。"
       },
       "couldnt_save_name": "无法保存你的名称",
       "couldnt_rename_org": "无法重命名组织",
@@ -3115,6 +3116,7 @@
       "accept": "接受",
       "decline": "拒绝",
       "create_org": "创建组织…",
+      "create_org_button": "创建组织",
       "create_title": "创建组织",
       "create_body": "组织为团队提供共享的工作区、设备和设置。",
       "create_confirm": "创建",
@@ -3127,6 +3129,7 @@
       "personal_local": "个人（本地）",
       "local_badge": "本地",
       "join_team": "通过邀请码加入…",
+      "join_team_button": "通过邀请码加入",
       "join_title": "加入团队",
       "join_body": "粘贴团队邀请链接或邀请码（CLN-...），无需注册账号。",
       "join_input_label": "邀请链接或邀请码",
@@ -3138,10 +3141,12 @@
       "join_custom_edge_warning": "此邀请连接到自定义服务器：{edge}",
       "join_pending_approval": "加入申请已发送，等待团队管理员批准。",
       "join_preview_summary": "{org} · {members} 位成员 · 以{role}身份加入",
-      "custom_edge_label": "自定义服务器地址（可选）",
-      "custom_edge_placeholder": "https://edge.cielon.dev（默认）",
+      "custom_edge_label": "服务器地址（可选）",
+      "custom_edge_placeholder": "https://edge.cielon.dev",
+      "custom_edge_hint": "留空将默认使用 edge.cielon.dev。",
       "server_secret_label": "服务器密码",
-      "server_secret_placeholder": "受密码保护的服务器必填（否则可选）"
+      "server_secret_placeholder": "输入服务器密码",
+      "server_secret_hint": "受密码保护的服务器必填，否则留空。"
     },
     "sidebar": {
       "unknown_device": "未知设备",

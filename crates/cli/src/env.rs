@@ -115,20 +115,35 @@ pub fn workos_client_id_from_env(edge_token: &Option<String>) -> Option<String> 
     }
 }
 
+#[cfg(feature = "community")]
+pub(crate) fn community_ipc_port_from(
+    managed: Option<&std::ffi::OsStr>,
+    data_dir: Option<&std::ffi::OsStr>,
+    org_id: Option<&str>,
+    ipc_port: Option<&str>,
+    community_profile: &std::path::Path,
+) -> u16 {
+    if is_managed_community_child_env(managed, data_dir, community_profile)
+        && org_id.is_some_and(|v| !v.trim().is_empty())
+        && let Some(raw) = ipc_port
+        && let Ok(port) = raw.trim().parse::<u16>()
+    {
+        return port;
+    }
+    DEFAULT_IPC_PORT
+}
+
 pub fn ipc_port_from_env() -> u16 {
     #[cfg(feature = "community")]
     {
-        if is_managed_community_child()
-            && std::env::var("CIELON_ORG_ID")
-                .ok()
-                .is_some_and(|v| !v.trim().is_empty())
-            && let Ok(raw) = std::env::var("CIELON_IPC_PORT")
-            && let Ok(port) = raw.trim().parse::<u16>()
-            && port > 0
-        {
-            return port;
-        }
-        return DEFAULT_IPC_PORT;
+        let profile = crate::paths::data_dir();
+        return community_ipc_port_from(
+            std::env::var_os("CIELON_MANAGED_ENGINE").as_deref(),
+            std::env::var_os("CIELON_DATA_DIR").as_deref(),
+            std::env::var("CIELON_ORG_ID").ok().as_deref(),
+            std::env::var("CIELON_IPC_PORT").ok().as_deref(),
+            &profile,
+        );
     }
     #[cfg(not(feature = "community"))]
     ipc_port_from(std::env::var("CIELON_IPC_PORT").ok().as_deref())
@@ -182,5 +197,43 @@ mod tests {
             Some(OsStr::new("/Users/ada/.cielon-community")),
             profile,
         ));
+    }
+
+    #[test]
+    fn community_org_child_preserves_ephemeral_zero_port() {
+        let profile = Path::new("/Users/ada/.cielon-community");
+        // Detached per-org daemons bind an ephemeral port via CIELON_IPC_PORT=0.
+        assert_eq!(
+            community_ipc_port_from(
+                Some(OsStr::new("1")),
+                Some(OsStr::new("/Users/ada/.cielon-community")),
+                Some("org_abc"),
+                Some("0"),
+                profile,
+            ),
+            0,
+        );
+        // Primary local daemon (no CIELON_ORG_ID) always stays on Community's default port.
+        assert_eq!(
+            community_ipc_port_from(
+                Some(OsStr::new("1")),
+                Some(OsStr::new("/Users/ada/.cielon-community")),
+                None,
+                Some("0"),
+                profile,
+            ),
+            DEFAULT_IPC_PORT,
+        );
+        // Team Cielon.app child env must never override Community's port.
+        assert_eq!(
+            community_ipc_port_from(
+                Some(OsStr::new("1")),
+                Some(OsStr::new("/Users/ada/.cielon-app")),
+                Some("org_team"),
+                Some("0"),
+                profile,
+            ),
+            DEFAULT_IPC_PORT,
+        );
     }
 }

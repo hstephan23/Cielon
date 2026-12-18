@@ -1061,11 +1061,11 @@ function M.view(): Node
 			end
 			local create_action = {
 				icon = "plus" :: any,
-				label = ui.t("shell.org_switcher.create_org") :: any,
+				label = ui.t("shell.org_switcher.create_org_button") :: any,
 				on_click = open_create,
 			}
 			local join_action = {
-				label = ui.t("shell.org_switcher.join_team") :: any,
+				label = ui.t("shell.org_switcher.join_team_button") :: any,
 				on_click = open_join,
 			}
 			return ui.show(

@@ -18,6 +18,7 @@ local create_name = ui.state("shell_org_create_name", "")
 local create_edge = ui.state("shell_org_create_edge", "")
 local create_secret = ui.state("shell_org_create_secret", "")
 local create_error = ui.state("shell_org_create_error", nil :: string?)
+local create_error_field = ui.state("shell_org_create_error_field", nil :: ("name" | "secret" | "form")?)
 local creating_busy = ui.state("shell_org_create_busy", false)
 
 local joining = ui.state("shell_org_join_open", false)
@@ -84,8 +85,10 @@ end)
 ui.effect(function()
 	local typed = create_name:get()
 	local typed_secret = create_secret:get()
-	if (typed ~= "" or typed_secret ~= "") and create_error:peek() ~= nil then
+	local typed_edge = create_edge:get()
+	if (typed ~= "" or typed_secret ~= "" or typed_edge ~= "") and create_error:peek() ~= nil then
 		create_error:set(nil)
+		create_error_field:set(nil)
 	end
 end)
 
@@ -95,9 +98,11 @@ local function submit_create()
 	end
 	local trimmed = string.match(create_name:peek(), "^%s*(.-)%s*$") or ""
 	if trimmed == "" then
+		create_error_field:set("name")
 		create_error:set(ui.t("shell.org_switcher.name_empty"):get())
 		return
 	elseif #trimmed > 80 then
+		create_error_field:set("name")
 		create_error:set(ui.t("shell.org_switcher.name_too_long"):get())
 		return
 	end
@@ -112,6 +117,7 @@ local function submit_create()
 	end
 	creating_busy:set(true)
 	create_error:set(nil)
+	create_error_field:set(nil)
 	store.create_org(trimmed, function(ok: boolean, word: string?)
 		creating_busy:set(false)
 		if ok then
@@ -120,8 +126,14 @@ local function submit_create()
 			create_edge:set("")
 			create_secret:set("")
 			create_error:set(nil)
+			create_error_field:set(nil)
 		else
-			create_error:set(store.says(word))
+			if word == "server_secret_required" then
+				create_error_field:set("secret")
+			else
+				create_error_field:set("form")
+			end
+			create_error:set(if word == "timed_out" then store.says("switch_timed_out") else store.says(word))
 		end
 	end, opts)
 end
@@ -322,6 +334,7 @@ function M.open_create()
 	create_edge:set("")
 	create_secret:set("")
 	create_error:set(nil)
+	create_error_field:set(nil)
 	creating:set(true)
 end
 
@@ -498,7 +511,7 @@ function M.Dialogs(): Node
 		open = creating,
 		title = ui.t("shell.org_switcher.create_title"),
 		body = ui.t("shell.org_switcher.create_body"),
-		size = "sm",
+		size = "md",
 		confirm = {
 			label = ui.t("shell.org_switcher.create_confirm"),
 			keep_open = true,
@@ -512,30 +525,43 @@ function M.Dialogs(): Node
 			gap = "$space.3",
 			ds.TextField {
 				value = create_name,
-				name = ui.t("shell.org_switcher.create_name_label"),
+				label = ui.t("shell.org_switcher.create_name_label"),
 				placeholder = ui.t("shell.org_switcher.create_placeholder"),
 				w_full = true,
 				autofocus = true,
 				error = function(): string?
-					return create_error:get()
+					return if create_error_field:get() == "name" then create_error:get() else nil
 				end,
 			},
 			ui.show(auth.is_native, ui.column {
 				w_full = true,
-				gap = "$space.2",
+				gap = "$space.3",
 				ds.TextField {
 					value = create_secret,
 					label = ui.t("shell.org_switcher.server_secret_label"),
 					placeholder = ui.t("shell.org_switcher.server_secret_placeholder"),
+					hint = ui.t("shell.org_switcher.server_secret_hint"),
 					password = true,
 					w_full = true,
+					error = function(): string?
+						return if create_error_field:get() == "secret" then create_error:get() else nil
+					end,
 				},
 				ds.TextField {
 					value = create_edge,
 					label = ui.t("shell.org_switcher.custom_edge_label"),
 					placeholder = ui.t("shell.org_switcher.custom_edge_placeholder"),
+					hint = ui.t("shell.org_switcher.custom_edge_hint"),
 					w_full = true,
 				},
+			}),
+			ui.show(function(): boolean
+				return create_error_field:get() == "form" and create_error:get() ~= nil
+			end, ds.Callout {
+				tone = "danger",
+				body = function(): string
+					return create_error:get() or ""
+				end :: any,
 			}),
 		},
 	}
@@ -544,7 +570,7 @@ function M.Dialogs(): Node
 		open = joining,
 		title = ui.t("shell.org_switcher.join_title"),
 		body = ui.t("shell.org_switcher.join_body"),
-		size = "sm",
+		size = "md",
 		confirm = {
 			label = function(): string
 				return if join_preview:get()
@@ -562,7 +588,7 @@ function M.Dialogs(): Node
 			gap = "$space.3",
 			ds.TextField {
 				value = join_input,
-				name = ui.t("shell.org_switcher.join_input_label"),
+				label = ui.t("shell.org_switcher.join_input_label"),
 				placeholder = ui.t("shell.org_switcher.join_input_placeholder"),
 				w_full = true,
 				autofocus = true,

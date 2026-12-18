@@ -166,6 +166,7 @@ local SAYS: { [string]: string } = {
 	busy = "settings.store.says.busy",
 	try_again = "settings.store.says.try_again",
 	timed_out = "settings.store.says.timed_out",
+	switch_timed_out = "settings.store.says.switch_timed_out",
 	outdated = "settings.engine.outdated",
 }
 function M.says(word: string?): string
@@ -873,7 +874,8 @@ function M.switch_org(id: string, done: ((ok: boolean, word: string?) -> ())?)
 			return
 		end
 		local word = said(err)
-		failed(ui.t("settings.store.couldnt_switch_org"), err)
+		local display = if word == "timed_out" then "switch_timed_out" else word
+		failed(ui.t("settings.store.couldnt_switch_org"), display)
 		if done then
 			done(false, word)
 		end
@@ -896,7 +898,8 @@ function M.switch_local(done: ((ok: boolean, word: string?) -> ())?)
 			return
 		end
 		local word = said(err)
-		failed(ui.t("settings.store.couldnt_switch_org"), err)
+		local display = if word == "timed_out" then "switch_timed_out" else word
+		failed(ui.t("settings.store.couldnt_switch_org"), display)
 		if done then
 			done(false, word)
 		end
