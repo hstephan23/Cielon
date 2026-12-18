@@ -200,7 +200,7 @@ pub fn macos_at_least(system: &str, minimum: &str) -> bool {
 pub fn beta_unavailable() -> Option<String> {
     let install = crate::detect_install();
     if !install.follows_channels() {
-        return Some("Beta updates are for the Cielon app on a Mac.".into());
+        return Some("Beta updates are for the Cielon app.".into());
     }
     if !matches!(install, crate::InstallKind::MacApp { .. }) {
         return None;

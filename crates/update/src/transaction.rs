@@ -173,6 +173,9 @@ impl Layout {
             }
             Self::MacBundle { bundle, .. } => crate::prune_retired_mac_bundles(bundle),
             Self::WindowsFolder { incoming, .. } => {
+                #[cfg(windows)]
+                crate::windows::tidy_stage(incoming);
+                #[cfg(not(windows))]
                 if let Some(folder) = incoming.parent() {
                     let _ = std::fs::remove_dir_all(folder);
                 }

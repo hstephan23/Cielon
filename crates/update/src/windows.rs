@@ -2986,6 +2986,9 @@ pub async fn stage(
     manifest: &super::Manifest,
     directory: &Path,
 ) -> anyhow::Result<PathBuf> {
+    if cfg!(feature = "selfhost") {
+        bail!("Open Cielon and choose Check for Updates to download with your team account.");
+    }
     ensure!(
         valid_version(&manifest.version),
         "invalid Windows release version"
@@ -3161,6 +3164,10 @@ pub async fn complete_install(
     directory: &Path,
     version: &str,
 ) -> anyhow::Result<Completion> {
+    ensure!(
+        !cfg!(any(feature = "selfhost", feature = "community")),
+        "signed Cielon editions cannot use unsigned Windows install repair"
+    );
     ensure!(valid_version(version), "invalid Windows release version");
     let _lock = lock_completion(directory).await?;
     if files_complete(&version_files(directory, version)) {
@@ -3469,6 +3476,13 @@ fn apply_locked(staged: &Path, directory: &Path, relaunch: bool) -> anyhow::Resu
         is_zgx_install,
         probe_staged_version_blocking,
     )?;
+    #[cfg(feature = "selfhost")]
+    super::selfhost::verify_windows_swap(
+        staged,
+        directory,
+        &verified.version,
+        &mut verified.exe_file,
+    )?;
     recover_from_backup(&installed)?;
     let packaged_update = verified.stage_kind == super::WindowsStageKind::Packaged;
     let version = verified.version.clone();
@@ -3532,6 +3546,7 @@ fn cleanup_applied_stage_files(staged: &Path) {
         let _ = std::fs::remove_file(staged.with_file_name(MOVED_VERSION_FILES_ORIGIN));
         let _ = std::fs::remove_file(staged.with_file_name(SWAP_TARGET_EXE_FILE));
         let _ = std::fs::remove_file(staged.with_file_name(COMMITTED_VERSION_FILES));
+        let _ = std::fs::remove_file(staged.with_file_name("release.json"));
     }
     let _ = std::fs::remove_dir_all(staged.with_file_name(PACKAGE));
     if moved_cleared
@@ -3539,6 +3554,14 @@ fn cleanup_applied_stage_files(staged: &Path) {
         && let Some(parent) = staged.parent()
     {
         let _ = std::fs::remove_dir(parent);
+    }
+}
+
+pub(crate) fn tidy_stage(incoming: &Path) {
+    if let Some(folder) = incoming.parent()
+        && !stage_has_pending_recovery_markers(folder)
+    {
+        let _ = std::fs::remove_dir_all(folder);
     }
 }
 
@@ -3554,12 +3577,43 @@ pub(super) fn commit_trial(incoming: &Path, directory: &Path, version: &str) -> 
         Some(version),
         Some(super::app_version()),
     )?;
+    let incoming_has_manifest = incoming
+        .with_file_name(PACKAGE)
+        .join(BETA)
+        .join(version)
+        .join(super::PACKAGE_MANIFEST_FILE)
+        .exists();
+    let outcome = install_version_files(incoming, directory, version)?;
+    if outcome == InstalledVersionFiles::MovedFromStage {
+        let allow_legacy = !incoming_has_manifest
+            && super::is_supported_pre_manifest_windows_release(version, super::app_version());
+        if !super::windows_version_files_complete_for_release(
+            &version_files(directory, version),
+            version,
+            allow_legacy,
+        ) {
+            let _ = restore_staged_version_files(incoming, directory, version);
+            bail!("installed {BETA}\\{version} folder is incomplete");
+        }
+    }
     let backup = directory.join(BACKUP);
-    std::fs::rename(&installed, &backup).context("moving the old executable aside")?;
+    if let Err(err) = std::fs::rename(&installed, &backup) {
+        if outcome == InstalledVersionFiles::MovedFromStage {
+            let _ = restore_staged_version_files(incoming, directory, version);
+        }
+        return Err(err).context("moving the old executable aside");
+    }
     if let Err(err) = std::fs::rename(incoming, &installed) {
         std::fs::rename(&backup, &installed)
             .context("restoring the previous executable after a failed update")?;
+        if outcome == InstalledVersionFiles::MovedFromStage {
+            let _ = restore_staged_version_files(incoming, directory, version);
+        }
         return Err(err).context("installing the updated executable");
+    }
+    if outcome == InstalledVersionFiles::MovedFromStage {
+        commit_moved_version_files(incoming, directory, version)
+            .map_err(CommitMovedError::into_anyhow)?;
     }
     refresh_installer_version(directory, version);
     std::fs::write(directory.join(VERSION_FILE), version).context("recording the installed version")?;
@@ -4510,20 +4564,18 @@ mod tests {
 
     #[tokio::test]
     async fn corrupt_download_preserves_install_and_removes_staging() {
-        use std::io::Write;
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
-        let server = std::thread::spawn(move || {
-            let (mut socket, _) = listener.accept().unwrap();
-            socket
-                .set_read_timeout(Some(std::time::Duration::from_secs(5)))
-                .unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
             let mut request = [0u8; 4096];
-            let _ = socket.read(&mut request).unwrap();
+            let _ = socket.read(&mut request).await;
             socket
                 .write_all(
                     b"HTTP/1.1 200 OK\r\nContent-Length: 7\r\nConnection: close\r\n\r\ncorrupt",
                 )
+                .await
                 .unwrap();
         });
         let dir = tempfile::tempdir().unwrap();
@@ -4540,9 +4592,10 @@ mod tests {
             .into(),
             ..Default::default()
         };
-        let error = stage(&base, &manifest, dir.path()).await.unwrap_err();
-        server.join().unwrap();
-        assert!(error.to_string().contains("checksum mismatch"));
+        let result = stage(&base, &manifest, dir.path()).await;
+        server.abort();
+        let error = result.unwrap_err();
+        assert!(error.to_string().contains("checksum mismatch"), "{error:#}");
         assert_eq!(std::fs::read(&installed).unwrap(), b"existing installation");
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }

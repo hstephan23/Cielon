@@ -1,16 +1,52 @@
 param(
-    [Parameter(Mandatory)][string]$ReleasesUrl,
+    [string]$ReleasesUrl,
     [string]$ZgxVersion,
-    [string]$ZgxEngine
+    [string]$ZgxEngine,
+    [switch]$Selfhost
 )
 $ErrorActionPreference = 'Stop'
-if (-not $ReleasesUrl.StartsWith('https://')) { throw 'Release feed must use HTTPS' }
-if ($ZgxVersion -and -not (Test-Path -LiteralPath $ZgxEngine -PathType Leaf)) {
-    throw "-ZgxEngine: the engine's cielon.exe"
+$root = Split-Path $PSScriptRoot -Parent
+$selfhostEnv = $env:CIELON_SELFHOST
+if ($selfhostEnv -and $selfhostEnv -notin @('0', '1')) {
+    throw 'CIELON_SELFHOST must be 0 or 1'
+}
+$selfhostMode = [bool]$Selfhost -or ($selfhostEnv -eq '1')
+if ($selfhostMode) {
+    if (-not $env:CIELON_DEFAULT_EDGE_URL -or -not $env:CIELON_DEFAULT_EDGE_URL.StartsWith('https://')) {
+        throw 'CIELON_DEFAULT_EDGE_URL (https://...) is required for -Selfhost / CIELON_SELFHOST=1'
+    }
+    if (-not $env:CIELON_DEFAULT_WORKOS_CLIENT_ID) {
+        throw 'CIELON_DEFAULT_WORKOS_CLIENT_ID is required for -Selfhost / CIELON_SELFHOST=1'
+    }
+    if (-not $env:CIELON_SELFHOST_INSTALL_ORIGIN -or -not $env:CIELON_SELFHOST_INSTALL_ORIGIN.StartsWith('https://')) {
+        throw 'CIELON_SELFHOST_INSTALL_ORIGIN (https://...) is required for -Selfhost / CIELON_SELFHOST=1'
+    }
+    if ($env:CIELON_SELFHOST_UPDATE_PUBKEY -notmatch '\A[0-9a-fA-F]{64}\z') {
+        throw 'CIELON_SELFHOST_UPDATE_PUBKEY (64 hex chars) is required for -Selfhost / CIELON_SELFHOST=1'
+    }
+    $ReleasesUrl = "$($env:CIELON_SELFHOST_INSTALL_ORIGIN.Trim().TrimEnd('/'))/updates"
+    if (-not $ZgxVersion) {
+        $versionFile = Join-Path $root 'edge/cielon-install/VERSION'
+        if (Test-Path -LiteralPath $versionFile -PathType Leaf) {
+            $ZgxVersion = (Get-Content -Raw -LiteralPath $versionFile).Trim()
+        }
+    }
+    if ($ZgxVersion -notmatch '\A\d+\.\d+\.\d+\z') {
+        throw "Selfhost Windows releases must use a stable version (<x.y.z>), not '$ZgxVersion'"
+    }
+    if ($ZgxEngine -and -not (Test-Path -LiteralPath $ZgxEngine -PathType Leaf)) {
+        throw "-ZgxEngine: the engine's cielon.exe"
+    }
+    $env:ZERON_ENGINE_VERSION = $ZgxVersion
+} else {
+    if (-not $ReleasesUrl -or -not $ReleasesUrl.StartsWith('https://')) {
+        throw 'Release feed must use HTTPS'
+    }
+    if ($ZgxVersion -and -not (Test-Path -LiteralPath $ZgxEngine -PathType Leaf)) {
+        throw "-ZgxEngine: the engine's cielon.exe"
+    }
 }
 $beta = $ZgxVersion -match '-beta\.\d+$'
-
-$root = Split-Path $PSScriptRoot -Parent
 
 function Find-InnoSetupCompiler {
     $command = Get-Command 'ISCC.exe' -ErrorAction SilentlyContinue
@@ -146,10 +182,17 @@ function Copy-BuiltinPlugins([string]$From, [string]$To) {
 Push-Location $root
 try {
     if ($ZgxVersion) {
+        if ($selfhostMode -and -not $ZgxEngine) {
+            $env:LUAU_CXXFLAGS = '-DNDEBUG'
+            cargo build --release --locked -p zeron --features selfhost
+            if ($LASTEXITCODE -ne 0) { throw 'Selfhost Windows engine build failed' }
+            $ZgxEngine = (Resolve-Path -LiteralPath './target/release/cielon.exe').Path
+        }
         $env:ZERON_BETA_VERSION = $ZgxVersion
+        $zgxFeature = if ($selfhostMode) { 'selfhost' } else { 'beta' }
         Push-Location (Join-Path $root 'apps/zgx')
         try {
-            cargo build --release --locked --features beta --manifest-path Cargo.toml --target-dir target
+            cargo build --release --locked --features $zgxFeature --manifest-path Cargo.toml --target-dir target
         } finally { Pop-Location }
         if ($LASTEXITCODE -ne 0) { throw 'Windows build failed' }
         $built = (Resolve-Path -LiteralPath './apps/zgx/target/release/zeron-zgx.exe').Path
@@ -162,10 +205,30 @@ try {
     $version = Get-ZeronVersion $built
     if ($ZgxVersion) {
         if ($version -ne $ZgxVersion) { throw "$built isn't the $ZgxVersion app (it says $version)" }
+        if ($selfhostMode) {
+            $probedEngineVersion = Get-ZeronVersion $ZgxEngine
+            if ($probedEngineVersion -ne $ZgxVersion) {
+                throw "Selfhost engine $probedEngineVersion must match app $ZgxVersion"
+            }
+        }
         $stagingMarks = 'staging\.zeron\.sh|zeron-edge-staging|client_01KWD0E9SYPV2WE4QN9TP9DP0W'
         $engineBuiltinsDigest = $null
         foreach ($binary in @($built, $ZgxEngine)) {
             $text = [Text.Encoding]::Latin1.GetString([IO.File]::ReadAllBytes($binary))
+            if ($selfhostMode) {
+                if (-not $text.Contains($env:CIELON_DEFAULT_EDGE_URL)) {
+                    throw "$binary is missing CIELON_DEFAULT_EDGE_URL"
+                }
+                if (-not $text.Contains($env:CIELON_DEFAULT_WORKOS_CLIENT_ID)) {
+                    throw "$binary is missing CIELON_DEFAULT_WORKOS_CLIENT_ID"
+                }
+                if (-not $text.Contains($env:CIELON_SELFHOST_UPDATE_PUBKEY)) {
+                    throw "$binary is missing CIELON_SELFHOST_UPDATE_PUBKEY"
+                }
+                if ($text.Contains('client_01KWD0EAKZKD50YCQJNYSRE4BY')) {
+                    throw "$binary also contains the upstream WorkOS client"
+                }
+            }
             if ($text -match $stagingMarks) { throw "$binary carries staging's edge or sign-in client: $($Matches[0])" }
             if ($binary -eq $built -and $text.Contains('Luau was built with its asserts')) {
                 throw "$built was built with Luau's asserts: LUAU_CXXFLAGS=-DNDEBUG (apps/zgx/.cargo/config.toml) didn't reach it"
@@ -185,7 +248,7 @@ try {
         throw "$engine was built with Luau's asserts: build it with LUAU_CXXFLAGS=-DNDEBUG"
     }
     $engineText = $null
-    $out = Join-Path $root 'target/package'
+    $out = if ($selfhostMode) { Join-Path $root 'target/package-zgx-selfhost' } else { Join-Path $root 'target/package' }
     $arch = Get-WindowsPackageArch $built
     $stage = Join-Path $out "cielon-$version-windows-$arch"
     if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
@@ -248,6 +311,27 @@ try {
             }
         }
         Copy-Item -Path 'apps/zgx/fonts/*-OFL.txt' -Destination $licenses
+        if ($selfhostMode) {
+            $verifyProbe = [Diagnostics.ProcessStartInfo]::new()
+            $verifyProbe.FileName = (Join-Path $stage 'cielon.exe')
+            $verifyProbe.Arguments = '--verify-package'
+            $verifyProbe.UseShellExecute = $false
+            $verifyProbe.CreateNoWindow = $true
+            $verifyProbe.RedirectStandardOutput = $true
+            $verifyProbe.RedirectStandardError = $true
+            $verifyProcess = [Diagnostics.Process]::Start($verifyProbe)
+            try {
+                $verifyOut = $verifyProcess.StandardOutput.ReadToEndAsync()
+                $verifyErr = $verifyProcess.StandardError.ReadToEndAsync()
+                if (-not $verifyProcess.WaitForExit(30000)) {
+                    $verifyProcess.Kill()
+                    throw 'Staged cielon.exe --verify-package timed out'
+                }
+                if ($verifyProcess.ExitCode -ne 0) {
+                    throw "Staged cielon.exe --verify-package failed (exit $($verifyProcess.ExitCode)): $($verifyErr.Result)$($verifyOut.Result)"
+                }
+            } finally { $verifyProcess.Dispose() }
+        }
     }
     # Build the portable ZIP with .NET ZipFile rather than Compress-Archive:
     # Compress-Archive omits hidden files/directories, which would diverge from
@@ -322,7 +406,7 @@ try {
             if (Test-Path -LiteralPath $verifyDir) { Remove-Item -LiteralPath $verifyDir -Recurse -Force }
         }
     }
-    if (-not $beta) {
+    if (-not $beta -and -not $selfhostMode) {
         Copy-Item -LiteralPath $built -Destination "$stage.exe"
     }
     $iscc = Find-InnoSetupCompiler
@@ -334,7 +418,14 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Installer build failed' }
     $setup = Join-Path $out "cielon-$version-windows-$arch-setup.exe"
     if (-not (Test-Path -LiteralPath $setup)) { throw "Installer not produced: $setup" }
-    if (-not $beta) {
+    if ($selfhostMode) {
+        $zipLeaf = Split-Path $zipPath -Leaf
+        $setupLeaf = Split-Path $setup -Leaf
+        $zipHash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+        $setupHash = (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash.ToLowerInvariant()
+        $sums = "$zipHash  $zipLeaf`n$setupHash  $setupLeaf`n"
+        [IO.File]::WriteAllText((Join-Path $out 'SHA256SUMS'), $sums, [Text.UTF8Encoding]::new($false))
+    } elseif (-not $beta) {
         $file = Split-Path "$stage.exe" -Leaf
         $hash = (Get-FileHash -LiteralPath "$stage.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
         @{ version = $version; files = @{ $file = @{ sha256 = $hash } } } |
