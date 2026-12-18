@@ -704,12 +704,26 @@ pub fn command(version: &'static str) -> clap::Command {
     let command = Cli::command().version(version);
     #[cfg(feature = "community")]
     let command = command
-        .about("Cielon Community — local coding agents on this Mac")
+        .about(if cfg!(target_os = "macos") {
+            "Cielon Community — local coding agents on this Mac"
+        } else if cfg!(windows) {
+            "Cielon Community — local coding agents on this PC"
+        } else {
+            "Cielon Community — local coding agents on this computer"
+        })
         .mut_subcommand("login", |cmd| cmd.hide(true))
         .mut_subcommand("logout", |cmd| cmd.hide(true))
         .mut_subcommand("sync", |cmd| cmd.hide(true))
         .mut_subcommand("headless", |cmd| cmd.about("Run the Cielon engine without a window."))
-        .mut_subcommand("status", |cmd| cmd.about("Show this Mac's workspace, team, and engine status."));
+        .mut_subcommand("status", |cmd| {
+            cmd.about(if cfg!(target_os = "macos") {
+                "Show this Mac's workspace, team, and engine status."
+            } else if cfg!(windows) {
+                "Show this PC's workspace, team, and engine status."
+            } else {
+                "Show this computer's workspace, team, and engine status."
+            })
+        });
     command
 }
 

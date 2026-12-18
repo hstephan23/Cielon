@@ -26,7 +26,17 @@ struct About {
 }
 
 const ENGINE_STOP_PATIENCE: std::time::Duration = std::time::Duration::from_secs(8);
-const PRIVATE_MAC: bool = cfg!(all(feature = "selfhost", target_os = "macos"));
+const PRIVATE_SELFHOST: bool = cfg!(all(feature = "selfhost", any(target_os = "macos", windows)));
+
+#[cfg(all(feature = "selfhost", any(target_os = "macos", windows)))]
+fn is_private_desktop_install(install: &InstallKind) -> bool {
+    match install {
+        InstallKind::MacApp { .. } => cfg!(target_os = "macos"),
+        #[cfg(windows)]
+        InstallKind::WindowsPortable { .. } => true,
+        _ => false,
+    }
+}
 
 thread_local! {
     static ABOUT: Rc<About> = Rc::default();
@@ -88,7 +98,7 @@ impl Desktop {
                 Ok(false) => {}
                 Err(error) => eprintln!("zeron-zgx: updates: couldn't claim the beta channel: {error}"),
             }
-        } else if !PRIVATE_MAC {
+        } else if !PRIVATE_SELFHOST {
             match zeron_update::channel::release_claim_for_stable_build(&data_dir) {
                 Ok(true) => eprintln!("zeron-zgx: updates: this computer now gets stable updates"),
                 Ok(false) => {}
@@ -133,7 +143,7 @@ impl Desktop {
 
     fn status_heard(self: &Rc<Self>, status: UpdateStatus) {
         let succeeded = status.error.is_none();
-        if PRIVATE_MAC
+        if PRIVATE_SELFHOST
             && succeeded
             && !status.update_available
             && matches!(*self.flow.borrow(), Flow::Ready { .. } | Flow::Failed { .. })
@@ -148,7 +158,7 @@ impl Desktop {
     }
 
     fn download_if_needed(self: &Rc<Self>) {
-        if PRIVATE_MAC && crate::auth::signed_in().is_none() {
+        if PRIVATE_SELFHOST && crate::auth::signed_in().is_none() {
             return;
         }
         if !self.self_updating() {
@@ -222,13 +232,13 @@ impl Desktop {
     fn fields(&self, fields: &mut Vec<(&'static str, Value)>) {
         let status = self.status.borrow();
         let status = status.as_ref();
-        let channel = if PRIVATE_MAC {
+        let channel = if PRIVATE_SELFHOST {
             Channel::Stable
         } else {
             zeron_update::channel::read(&self.data_dir).channel
         };
         fields.push(("self_updating", Value::Bool(self.self_updating())));
-        fields.push(("channels", Value::Bool(!PRIVATE_MAC && self.install.follows_channels())));
+        fields.push(("channels", Value::Bool(!PRIVATE_SELFHOST && self.install.follows_channels())));
         fields.push(("channel", Value::from(channel.as_str())));
         if matches!(self.install, InstallKind::MacApp { .. }) {
             fields.push(("beta_minimum", Value::from(zeron_update::channel::BETA_MINIMUM_MACOS)));
@@ -261,8 +271,8 @@ impl Desktop {
 }
 
 async fn stage_update(edge: String, data_dir: PathBuf, install: InstallKind) -> Result<(String, PathBuf), String> {
-    #[cfg(all(feature = "selfhost", target_os = "macos"))]
-    let bearer = if matches!(install, InstallKind::MacApp { .. }) {
+    #[cfg(all(feature = "selfhost", any(target_os = "macos", windows)))]
+    let bearer = if is_private_desktop_install(&install) {
         Some(
             crate::auth::update_bearer()
                 .await
@@ -272,7 +282,7 @@ async fn stage_update(edge: String, data_dir: PathBuf, install: InstallKind) -> 
         None
     };
     on_tokio(async move {
-        #[cfg(all(feature = "selfhost", target_os = "macos"))]
+        #[cfg(all(feature = "selfhost", any(target_os = "macos", windows)))]
         if let Some(token) = bearer {
             return zeron_update::selfhost::stage_offer(&data_dir, &install, &token)
                 .await
@@ -286,7 +296,7 @@ async fn stage_update(edge: String, data_dir: PathBuf, install: InstallKind) -> 
     .unwrap_or_else(|| Err("the download stopped".into()))
 }
 
-#[cfg(all(feature = "selfhost", target_os = "macos"))]
+#[cfg(all(feature = "selfhost", any(target_os = "macos", windows)))]
 pub(crate) fn resume_private_update() {
     // The launch check can finish before the engine restores the team session.
     if let Some(desktop) = ABOUT.with(|a| a.desktop.borrow().clone())
@@ -400,7 +410,7 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     });
     let a = about.clone();
     host.action("about.channel", move |beta| {
-        if PRIVATE_MAC {
+        if PRIVATE_SELFHOST {
             return;
         }
         let Some(desktop) = a.desktop.borrow().clone() else { return };

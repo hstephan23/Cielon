@@ -16,7 +16,7 @@ pub mod windows;
 
 pub mod channel;
 pub mod desktop;
-#[cfg(all(feature = "selfhost", target_os = "macos"))]
+#[cfg(all(feature = "selfhost", any(target_os = "macos", windows)))]
 pub mod selfhost;
 #[cfg(all(feature = "community", target_os = "macos"))]
 mod community;
@@ -317,8 +317,8 @@ pub async fn fetch_latest_on(_edge_url: &str, _channel: Channel) -> anyhow::Resu
 #[cfg(not(all(feature = "community", target_os = "macos")))]
 pub async fn fetch_latest_on(edge_url: &str, channel: Channel) -> anyhow::Result<Manifest> {
     // Packaged self-hosted apps and their engines only follow the signed stable feed.
-    #[cfg(all(feature = "selfhost", target_os = "macos"))]
-    if matches!(detect_install(), InstallKind::MacApp { .. }) {
+    #[cfg(all(feature = "selfhost", any(target_os = "macos", windows)))]
+    if selfhost::is_desktop_install(&detect_install()) {
         return selfhost::latest().await;
     }
     let mut manifest = fetch_latest_from(&channel.base(&release_base(edge_url)?)).await?;
@@ -459,8 +459,9 @@ fn validate_release_override(value: &str) -> anyhow::Result<String> {
             && !(host == "github.com" && url.path().to_ascii_lowercase().starts_with("/zeronsh/")),
         "Refusing an upstream update feed for Cielon"
     );
-    let local_test_feed =
-        cfg!(debug_assertions) && url.scheme() == "http" && url.host_str() == Some("127.0.0.1");
+    let local_test_feed = cfg!(any(debug_assertions, test))
+        && url.scheme() == "http"
+        && url.host_str() == Some("127.0.0.1");
     anyhow::ensure!(
         local_test_feed || (url.scheme() == "https" && url.host_str().is_some()),
         "update feed must use HTTPS"

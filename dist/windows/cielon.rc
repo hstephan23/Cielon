@@ -1,1 +1,44 @@
 1 ICON "cielon.ico"
+
+#ifndef CIELON_VER_MAJOR
+#define CIELON_VER_MAJOR 0
+#endif
+#ifndef CIELON_VER_MINOR
+#define CIELON_VER_MINOR 0
+#endif
+#ifndef CIELON_VER_PATCH
+#define CIELON_VER_PATCH 0
+#endif
+#ifndef CIELON_VER_STR_RAW
+#define CIELON_VER_STR_RAW 0.0.0
+#endif
+#define CIELON_STR2(x) #x
+#define CIELON_STR(x) CIELON_STR2(x)
+
+1 VERSIONINFO
+FILEVERSION CIELON_VER_MAJOR,CIELON_VER_MINOR,CIELON_VER_PATCH,0
+PRODUCTVERSION CIELON_VER_MAJOR,CIELON_VER_MINOR,CIELON_VER_PATCH,0
+FILEFLAGSMASK 0x3fL
+FILEFLAGS 0x0L
+FILEOS 0x00040004L
+FILETYPE 0x00000001L
+FILESUBTYPE 0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName", "Cielon"
+            VALUE "FileDescription", "Cielon"
+            VALUE "FileVersion", CIELON_STR(CIELON_VER_STR_RAW)
+            VALUE "InternalName", "cielon.exe"
+            VALUE "OriginalFilename", "cielon.exe"
+            VALUE "ProductName", "Cielon"
+            VALUE "ProductVersion", CIELON_STR(CIELON_VER_STR_RAW)
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END

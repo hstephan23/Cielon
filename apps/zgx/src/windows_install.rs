@@ -57,6 +57,16 @@ pub fn complete_if_needed(argv: &[String]) -> Result<Option<PathBuf>, Failed> {
     let window = argv
         .get(1)
         .is_none_or(|arg| arg.starts_with("--") || arg.starts_with("cielon:") || arg.starts_with("zeron:"));
+    // Signed editions must never fall back to unsigned repair downloads.
+    if cfg!(any(feature = "selfhost", feature = "community")) {
+        let message = format!(
+            "Cielon {APP_VERSION} is missing its packaged files (beta\\{APP_VERSION}).\n\nReinstall Cielon using the installer to repair this installation."
+        );
+        if window {
+            show_missing_files(&message);
+        }
+        return Err(Failed(message));
+    }
     loop {
         match complete(&directory) {
             Ok(Completion::Complete | Completion::Installed) => return Ok(Some(version_dir)),

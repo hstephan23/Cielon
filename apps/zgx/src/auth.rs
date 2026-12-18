@@ -879,7 +879,7 @@ pub(crate) fn signed_in() -> Option<(String, Option<String>)> {
     })
 }
 
-#[cfg(all(feature = "selfhost", target_os = "macos"))]
+#[cfg(all(feature = "selfhost", any(target_os = "macos", windows)))]
 pub(crate) async fn update_bearer() -> Result<String, Outcome> {
     let auth = AUTH.with(Rc::clone);
     if !auth.signed_in() {
@@ -1091,7 +1091,7 @@ impl Auth {
         }
         engine::get().set_observed_org(observed_org);
         engine::get().session(now_remote_session);
-        #[cfg(all(feature = "selfhost", target_os = "macos"))]
+        #[cfg(all(feature = "selfhost", any(target_os = "macos", windows)))]
         if changed && now_signed_in {
             crate::about::resume_private_update();
         }

@@ -84,6 +84,7 @@ Filename: "{app}\cielon.exe"; Description: "{cm:LaunchProgram,Cielon}"; Flags: n
 [UninstallDelete]
 Type: files; Name: "{app}\cielon.exe.old"
 Type: files; Name: "{app}\.cielon-update-incoming.exe"
+Type: files; Name: "{app}\.cielon-incoming-*"
 Type: filesandordirs; Name: "{app}\.cielon-update-*"
 Type: files; Name: "{app}\.cielon-completing.lock"
 Type: files; Name: "{app}\cielon-version"
