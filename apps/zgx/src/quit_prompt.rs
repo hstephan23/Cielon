@@ -136,7 +136,8 @@ fn ask(words: &Words, working: usize) -> Choice {
         words.stop
     );
     let wide = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
-    let (text, caption) = (wide(&text), wide("Cielon"));
+    let caption = if cfg!(feature = "community") { "Cielon Community" } else { "Cielon" };
+    let (text, caption) = (wide(&text), wide(caption));
     let answer = unsafe {
         MessageBoxW(
             std::ptr::null_mut(),

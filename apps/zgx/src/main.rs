@@ -1706,6 +1706,14 @@ fn verify_packaged_resources() -> Result<(), Box<dyn std::error::Error>> {
         )
         .map_err(|err| err.to_string())?
         .ok_or_else(missing_bundled_ui_message)?;
+        if cfg!(feature = "beta") && manifest.engine_version.trim() != about::APP_VERSION {
+            return Err(format!(
+                "package-manifest.json engine_version {:?} does not match app version {:?}",
+                manifest.engine_version,
+                about::APP_VERSION
+            )
+            .into());
+        }
         windows_engine_helper_starts(
             &root,
             &manifest.engine_version,

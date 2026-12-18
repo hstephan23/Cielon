@@ -30,7 +30,9 @@ fn every_subcommand_s_help_is_the_shared_command_line_s() {
             .unwrap();
         assert!(out.status.success(), "{path:?}: {out:?}");
         assert_eq!(
-            String::from_utf8_lossy(&out.stdout).trim_end(),
+            String::from_utf8_lossy(&out.stdout)
+                .trim_end()
+                .replace("Usage: cielon.exe ", "Usage: cielon "),
             zeron_cli::help_for(version, &path).trim_end(),
             "cielon {} --help",
             path.join(" ")
