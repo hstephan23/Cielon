@@ -38,11 +38,25 @@ pub fn install(host: &ScriptHost) {
 }
 
 fn cache_dir() -> PathBuf {
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    let cache = if cfg!(target_os = "macos") {
-        home.map(|h| h.join("Library/Caches"))
+    let cache = if cfg!(windows) {
+        std::env::var_os("LOCALAPPDATA")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("USERPROFILE")
+                    .filter(|v| !v.is_empty())
+                    .map(|h| PathBuf::from(h).join("AppData").join("Local"))
+            })
+    } else if cfg!(target_os = "macos") {
+        std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .map(|h| h.join("Library/Caches"))
     } else {
-        std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from).or_else(|| home.map(|h| h.join(".cache")))
+        std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from).or_else(|| {
+            std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .map(|h| h.join(".cache"))
+        })
     };
     cache.unwrap_or_else(std::env::temp_dir).join("zeron-zgx/mermaid")
 }

@@ -285,11 +285,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     compile_ahead(&screen);
-    if matches!(screen, Screen::Intro | Screen::Onboarding | Screen::Main) {
-        engine::start_ahead();
-    }
-
-    heavier_text::start(zgx_script::app_data_dir(APP_ID).map(|dir| dir.join("script-state").join("app.luau")).as_deref());
+    let ran_primary = std::rc::Rc::new(std::cell::Cell::new(false));
     let mut application = Application::new();
     for font in fonts() {
         application = application.font(font?);
@@ -297,11 +293,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if cfg!(feature = "beta") {
         application = application
             .application_id(zeron_update::LAUNCHD_LABEL)?
-            .on_application_event(|event, _| {
-                if let zgx_desktop::ApplicationEvent::OpenUrls(urls) = event {
+            .on_application_event(|event, _| match event {
+                zgx_desktop::ApplicationEvent::OpenUrls(urls) => {
+                    links::activate();
                     for url in urls {
                         links::open(&url);
                     }
+                }
+                zgx_desktop::ApplicationEvent::Reopen => {
+                    links::activate();
                 }
             });
     }
@@ -312,7 +312,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Screen::Main => main_window(),
         Screen::Gallery | Screen::Fixture(_) => gallery_window(),
     };
+    let ran_primary_in_run = ran_primary.clone();
     application.window(options).run(move |cx| {
+        ran_primary_in_run.set(true);
+        heavier_text::start(zgx_script::app_data_dir(APP_ID).map(|dir| dir.join("script-state").join("app.luau")).as_deref());
+        if matches!(screen, Screen::Intro | Screen::Onboarding | Screen::Main) {
+            engine::start_ahead();
+        }
         match &screen {
             Screen::Intro => intro(cx, inspect),
             Screen::Onboarding => open(cx, "app.luau", inspect),
@@ -324,12 +330,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             links::open(url);
         }
     })?;
-    if !relaunch::asked() {
-        quit_prompt::after_quit();
+    if ran_primary.get() {
+        if !relaunch::asked() {
+            quit_prompt::after_quit();
+        }
+        zeron_voice::release_models();
+        about::install_on_quit();
+        relaunch::after_quit();
     }
-    zeron_voice::release_models();
-    about::install_on_quit();
-    relaunch::after_quit();
     Ok(())
 }
 
@@ -1603,26 +1611,130 @@ fn linux_engine_helper_starts_within(
     }
 }
 
-fn verify_packaged_resources() -> Result<(), Box<dyn std::error::Error>> {
-    let Some(ui) = bundled_ui() else {
-        return Err(missing_bundled_ui_message().into());
+#[cfg(windows)]
+fn windows_engine_helper_starts(
+    resource_root: &std::path::Path,
+    expected_engine_version: &str,
+    timeout: std::time::Duration,
+) -> Result<(), String> {
+    use std::io::Read as _;
+    use std::os::windows::process::CommandExt as _;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let expected_version = expected_engine_version.trim();
+    if expected_version.is_empty() {
+        return Err("package-manifest.json has an empty engine_version".into());
+    }
+    let engine = resource_root.join("engine").join("cielon.exe");
+    let mut child = std::process::Command::new(&engine)
+        .arg("--version")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .map_err(|err| format!("failed to launch {}: {err}", engine.display()))?;
+    let mut stdout_pipe = child
+        .stdout
+        .take()
+        .ok_or_else(|| format!("missing stdout pipe for {}", engine.display()))?;
+    let mut stderr_pipe = child
+        .stderr
+        .take()
+        .ok_or_else(|| format!("missing stderr pipe for {}", engine.display()))?;
+    let stdout_thread = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stdout_pipe.by_ref().take(4096).read_to_end(&mut buf);
+        buf
+    });
+    let stderr_thread = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stderr_pipe.by_ref().take(4096).read_to_end(&mut buf);
+        buf
+    });
+    let deadline = std::time::Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if std::time::Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("{} --version timed out", engine.display()));
+            }
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(25)),
+            Err(err) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("waiting for {} --version failed: {err}", engine.display()));
+            }
+        }
     };
-    #[cfg(target_os = "linux")]
+    let stdout = String::from_utf8_lossy(&stdout_thread.join().unwrap_or_default())
+        .trim()
+        .to_owned();
+    let stderr = String::from_utf8_lossy(&stderr_thread.join().unwrap_or_default())
+        .trim()
+        .to_owned();
+    let expected_cli = format!("cielon {expected_version}");
+    let expected_helper = format!("cielon-engine {expected_version}");
+    if status.success() && (stdout == expected_cli || stdout == expected_helper) {
+        return Ok(());
+    }
+    Err(if stderr.is_empty() {
+        format!(
+            "{} --version failed ({status}; got {stdout:?}, expected {expected_cli:?})",
+            engine.display()
+        )
+    } else {
+        format!(
+            "{} --version failed ({status}; expected {expected_cli:?}): {stderr}",
+            engine.display()
+        )
+    })
+}
+
+fn verify_packaged_resources() -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(windows)]
     {
-        let Some(root) = ui.parent() else {
-            return Err(missing_bundled_ui_message().into());
-        };
-        let manifest = zeron_update::verify_packaged_resources(
-            root,
+        let exe = std::env::current_exe()?;
+        let root = zeron_update::windows::install_directory_for(&exe, Some(about::APP_VERSION))
+            .map(|dir| dir.join("beta").join(about::APP_VERSION))
+            .or_else(|| bundled_ui().and_then(|ui| ui.parent().map(std::path::Path::to_path_buf)))
+            .ok_or_else(missing_bundled_ui_message)?;
+        let manifest = zeron_update::verify_windows_version_files(
+            &root,
             zeron_update::ManifestPolicy::Required,
         )
         .map_err(|err| err.to_string())?
         .ok_or_else(missing_bundled_ui_message)?;
-        linux_engine_helper_starts(root, &manifest.engine_version)?;
+        windows_engine_helper_starts(
+            &root,
+            &manifest.engine_version,
+            std::time::Duration::from_secs(10),
+        )?;
+        return Ok(());
     }
-    #[cfg(not(target_os = "linux"))]
-    let _ = ui;
-    Ok(())
+    #[cfg(not(windows))]
+    {
+        let Some(ui) = bundled_ui() else {
+            return Err(missing_bundled_ui_message().into());
+        };
+        #[cfg(target_os = "linux")]
+        {
+            let Some(root) = ui.parent() else {
+                return Err(missing_bundled_ui_message().into());
+            };
+            let manifest = zeron_update::verify_packaged_resources(
+                root,
+                zeron_update::ManifestPolicy::Required,
+            )
+            .map_err(|err| err.to_string())?
+            .ok_or_else(missing_bundled_ui_message)?;
+            linux_engine_helper_starts(root, &manifest.engine_version)?;
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = ui;
+        Ok(())
+    }
 }
 
 fn missing_bundled_ui_message() -> String {

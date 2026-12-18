@@ -9,7 +9,9 @@ fn production_dirs(var: &impl Fn(&str) -> Option<String>, home: &Path) -> Vec<Pa
     let mut dirs: Vec<PathBuf> = PRODUCTION_DATA.iter().map(|dir| home.join(dir)).collect();
     if cfg!(windows) {
         let local = var("LOCALAPPDATA").map(PathBuf::from).or_else(|| var("USERPROFILE").map(|p| Path::new(&p).join("AppData").join("Local")));
-        if let Some(local) = local { dirs.extend([local.join("Cielon"), local.join("Zeron")]); }
+        if let Some(local) = local {
+            dirs.extend([local.join("Cielon"), local.join("Cielon Community"), local.join("Zeron")]);
+        }
     }
     dirs
 }
@@ -67,12 +69,16 @@ impl Config {
 }
 
 pub fn build_of(bin: &Path) -> Option<String> {
-    let out = std::process::Command::new(bin)
-        .arg("--build-id")
+    let mut cmd = std::process::Command::new(bin);
+    cmd.arg("--build-id")
         .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output()
-        .ok()?;
+        .stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let out = cmd.output().ok()?;
     let id = String::from_utf8(out.stdout).ok()?.trim().to_owned();
     (out.status.success() && !id.is_empty() && !id.contains(' ')).then_some(id)
 }
@@ -86,7 +92,13 @@ pub fn started_build(config: &Config) -> Option<String> {
 impl Config {
     pub fn from_env(edge: &str, client: &str, callback_port: u16) -> Result<Self, Refusal> {
         let var = |key: &str| std::env::var(key).ok().filter(|v: &String| !v.trim().is_empty());
-        let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+        let home = if cfg!(windows) {
+            std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))
+        } else {
+            std::env::var_os("HOME")
+        }
+        .map(PathBuf::from)
+        .unwrap_or_default();
         let exe = std::env::current_exe().ok();
         let auth_mode = crate::auth::endpoint().auth_mode;
         Self::from_vars_with_mode(var, &home, exe.as_deref(), edge, client, auth_mode, callback_port)
@@ -151,6 +163,9 @@ impl Config {
         let port = zeron_cli::ipc_port_from(var("CIELON_IPC_PORT").as_deref());
         let data_dir = zeron_cli::paths::resolve_data_dir(|key| match key {
             "HOME" => Some(home.as_os_str().to_owned()),
+            "USERPROFILE" => var("USERPROFILE")
+                .map(Into::into)
+                .or_else(|| cfg!(windows).then(|| home.as_os_str().to_owned())),
             key => var(key).map(Into::into),
         });
         if cfg!(feature = "selfhost") {
@@ -160,6 +175,18 @@ impl Config {
             for reserved in [".cielon-app", ".cielon-community", ".zeron", ".comet-native"] {
                 if same_dir(&data_dir, &home.join(reserved)) {
                     return Err(format!("{} belongs to the main engine", data_dir.display()));
+                }
+            }
+            if cfg!(windows) {
+                let local = var("LOCALAPPDATA")
+                    .map(PathBuf::from)
+                    .or_else(|| (!home.as_os_str().is_empty()).then(|| home.join("AppData").join("Local")));
+                if let Some(local) = local {
+                    for reserved in ["Cielon Community", "Zeron"] {
+                        if same_dir(&data_dir, &local.join(reserved)) {
+                            return Err(format!("{} belongs to another Cielon edition", data_dir.display()));
+                        }
+                    }
                 }
             }
         }
@@ -437,6 +464,14 @@ fn dev_engine_command(
             .env("HOME", home)
             .env("CLAUDE_CONFIG_DIR", claude)
             .env("CODEX_HOME", codex);
+        if cfg!(windows) {
+            command.env("USERPROFILE", home);
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        command.creation_flags(0x0800_0000);
     }
     #[cfg(unix)]
     {
@@ -592,14 +627,19 @@ mod tests {
     #[cfg(feature = "community")]
     #[test]
     fn community_does_not_attach_to_a_team_engine() {
-        let home = Path::new("/Users/someone");
+        let home = Path::new(if cfg!(windows) { r"C:\Users\someone" } else { "/Users/someone" });
         let config = config_of(
             &[("CIELON_DATA_DIR", "/tmp/team"), ("CIELON_IPC_PORT", "27664")],
             home,
             None,
             &crate::auth::production().edge,
         ).unwrap();
-        assert_eq!((config.port, config.data_dir), (27674, home.join(".cielon-community")));
+        let expected_data = if cfg!(windows) {
+            home.join("AppData").join("Local").join("Cielon Community")
+        } else {
+            home.join(".cielon-community")
+        };
+        assert_eq!((config.port, config.data_dir), (27674, expected_data));
         assert_eq!((config.client.as_str(), config.callback_port), ("", 0));
     }
 
@@ -611,25 +651,37 @@ mod tests {
         let macos = dir.join("Cielon.app/Contents/MacOS");
         std::fs::create_dir_all(&macos).unwrap();
         let exe = macos.join("cielon");
-        std::fs::write(macos.join("Cielon Engine"), "").unwrap();
-        let home = Path::new("/Users/someone");
+        let engine_name = if cfg!(windows) { "cielon-engine.exe" } else { "Cielon Engine" };
+        std::fs::write(macos.join(engine_name), "").unwrap();
+        let home = Path::new(if cfg!(windows) { r"C:\Users\someone" } else { "/Users/someone" });
         let prod = crate::auth::production();
         let beta = config_of(&[], home, Some(&exe), &prod.edge).unwrap();
-        let (ipc, data, callback) = if cfg!(feature = "selfhost") {
-            assert!(config_of(&[("CIELON_DATA_DIR", "/Users/someone/.zeron")], home, Some(&exe), &prod.edge).is_err());
+        let (ipc, expected_data, callback) = if cfg!(feature = "selfhost") {
+            assert!(config_of(&[("CIELON_DATA_DIR", home.join(".zeron").to_str().unwrap())], home, Some(&exe), &prod.edge).is_err());
             assert!(config_of(&[("CIELON_IPC_PORT", "27654")], home, Some(&exe), &prod.edge).is_err());
-            (27664, ".cielon", 27642)
+            let data = if cfg!(windows) {
+                home.join("AppData").join("Local").join("Cielon")
+            } else {
+                home.join(".cielon")
+            };
+            (27664, data, 27642)
         } else {
-            (27684, ".cielon-app", 27661)
+            let data = if cfg!(windows) {
+                home.join("AppData").join("Local").join("Cielon")
+            } else {
+                home.join(".cielon-app")
+            };
+            (27684, data, 27661)
         };
-        assert_eq!((beta.port, beta.data_dir.clone()), (ipc, home.join(data)));
-        assert_eq!(beta.startable(), Some(macos.join("Cielon Engine").as_path()));
+        assert_eq!((beta.port, beta.data_dir.clone()), (ipc, expected_data));
+        assert_eq!(beta.startable(), Some(macos.join(engine_name).as_path()));
         assert_eq!((beta.edge.as_str(), beta.client.as_str(), beta.callback_port), (prod.edge.as_str(), prod.client.as_str(), callback));
         assert!(beta.follows_bundle());
-        let moved = config_of(&[("CIELON_DATA_DIR", "/tmp/z"), ("CIELON_IPC_PORT", "27700"), ("CIELON_ZGX_ENGINE_PORT", "1")], home, Some(&exe), &prod.edge).unwrap();
-        assert_eq!((moved.port, moved.data_dir), (27700, PathBuf::from("/tmp/z")));
+        let moved_path = std::env::temp_dir().join("zgx-moved-z");
+        let moved = config_of(&[("CIELON_DATA_DIR", moved_path.to_str().unwrap()), ("CIELON_IPC_PORT", "27700"), ("CIELON_ZGX_ENGINE_PORT", "1")], home, Some(&exe), &prod.edge).unwrap();
+        assert_eq!((moved.port, moved.data_dir), (27700, moved_path));
         assert!(config_of(&[("CIELON_IPC_PORT", "27881")], home, Some(&exe), &prod.edge).is_err());
-        assert!(config_of(&[("CIELON_DATA_DIR", "/Users/someone/.cielon-dev")], home, Some(&exe), &prod.edge).is_err());
+        assert!(config_of(&[("CIELON_DATA_DIR", home.join(".cielon-dev").to_str().unwrap())], home, Some(&exe), &prod.edge).is_err());
         assert!(config_of(&[], home, Some(&exe), "https://staging.zeron.sh").is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }

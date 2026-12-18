@@ -2,7 +2,11 @@ use zgx_desktop::WindowContext;
 use zgx_script::{ScriptHost, Value};
 
 pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
-    host.shared("system.popups_blur", !cfg!(windows));
+    #[cfg(windows)]
+    let popups_blur = windows::supports_popups_blur();
+    #[cfg(not(windows))]
+    let popups_blur = true;
+    host.shared("system.popups_blur", popups_blur);
     let shared = host.shared("system.reduced_transparency", false);
     #[cfg(windows)]
     {
@@ -33,6 +37,34 @@ mod windows {
 
     const KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
     const VALUE: &str = "EnableTransparency";
+
+    pub fn supports_popups_blur() -> bool {
+        use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ};
+        let subkey = wide(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion");
+        let value = wide("CurrentBuildNumber");
+        let mut buf = [0u16; 32];
+        let mut bytes = std::mem::size_of_val(&buf) as u32;
+        let status = unsafe {
+            RegGetValueW(
+                HKEY_LOCAL_MACHINE,
+                subkey.as_ptr(),
+                value.as_ptr(),
+                RRF_RT_REG_SZ,
+                std::ptr::null_mut(),
+                buf.as_mut_ptr().cast(),
+                &mut bytes,
+            )
+        };
+        if status != ERROR_SUCCESS {
+            return false;
+        }
+        let len = (bytes as usize / 2).min(buf.len());
+        let text = String::from_utf16_lossy(&buf[..len]);
+        text.trim_end_matches('\0')
+            .trim()
+            .parse::<u32>()
+            .is_ok_and(|build| build >= 22000)
+    }
 
     fn read(key: HKEY) -> bool {
         let value = wide(VALUE);

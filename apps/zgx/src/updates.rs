@@ -441,7 +441,7 @@ fn zeron_row(id: &str, d: &Device) -> Option<Value> {
     if !updating && !zeron.available && d.zeron_error.is_none() {
         return None;
     }
-    let can_apply = zeron.can_apply.unwrap_or(d.platform == "linux");
+    let can_apply = zeron.can_apply.unwrap_or(matches!(d.platform.as_str(), "linux" | "windows"));
     let phase = if updating {
         "installing"
     } else if d.zeron_error.is_some() {

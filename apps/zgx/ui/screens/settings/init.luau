@@ -1,5 +1,6 @@
 -- Settings' pages: General, Appearance, Notifications and Profile (yours, your account included); Providers (this Mac's agents), Devices and Projects (the folders
 
+local ds = require("@ds")
 local settings = require("@app/screens/shell/settings")
 local route = require("@app/screens/shell/route")
 local auth = require("@account/auth")
@@ -63,7 +64,9 @@ add(notifications, "bell", "Personal")
 add(voice, "microphone", "Personal")
 add(files, "folder", "Personal")
 add(shortcuts, "keyboard", "Personal")
-add(appshots, "gallery", "Personal")
+if ds.Locale.platform() ~= "windows" then
+	add(appshots, "gallery", "Personal")
+end
 add(profile, "user-rounded", "Personal")
 add(browser, "global", "Browser")
 add(browser_history, "clock-circle", "Browser")

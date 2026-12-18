@@ -9,7 +9,7 @@ fn scratch(name: &str) -> PathBuf {
 }
 
 fn cielon_in(dir: &Path) -> PathBuf {
-    let link = dir.join("cielon");
+    let link = dir.join(format!("cielon{}", std::env::consts::EXE_SUFFIX));
     std::fs::hard_link(env!("CARGO_BIN_EXE_zeron-zgx"), &link)
         .or_else(|_| std::fs::copy(env!("CARGO_BIN_EXE_zeron-zgx"), &link).map(|_| ()))
         .unwrap();

@@ -123,7 +123,7 @@ fn clicked(target: &str) {
 }
 
 #[cfg(target_os = "macos")]
-fn activate() {
+pub(crate) fn activate() {
     use objc::{class, msg_send, sel, sel_impl};
     unsafe {
         let app: *mut objc::runtime::Object = msg_send![class!(NSApplication), sharedApplication];
@@ -133,8 +133,37 @@ fn activate() {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
-fn activate() {}
+#[cfg(windows)]
+pub(crate) fn activate() {
+    use windows_sys::Win32::Foundation::{HWND, LPARAM};
+    use windows_sys::Win32::System::Threading::GetCurrentProcessId;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GW_OWNER, GetWindow, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+        SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindow,
+    };
+    unsafe extern "system" fn visit(hwnd: HWND, pid: LPARAM) -> i32 {
+        unsafe {
+            let mut owner_pid: u32 = 0;
+            GetWindowThreadProcessId(hwnd, &mut owner_pid);
+            if owner_pid != pid as u32 || !GetWindow(hwnd, GW_OWNER).is_null() {
+                return 1;
+            }
+            if IsWindowVisible(hwnd) == 0 && IsIconic(hwnd) == 0 {
+                return 1;
+            }
+            ShowWindow(hwnd, if IsIconic(hwnd) != 0 { SW_RESTORE } else { SW_SHOW });
+            let _ = SetForegroundWindow(hwnd);
+            0
+        }
+    }
+    let pid = unsafe { GetCurrentProcessId() };
+    unsafe {
+        EnumWindows(Some(visit), pid as LPARAM);
+    }
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+pub(crate) fn activate() {}
 
 fn tell(target: Target) {
     let seq = SEQ.with(|s| {

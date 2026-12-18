@@ -1645,7 +1645,7 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 				end
 			end,
 			on_click = function(e)
-				activate(key, e ~= nil and e.meta == true)
+				activate(key, e ~= nil and (e.meta == true or e.cmd == true))
 				if open:peek() and field then
 					field:focus()
 				end
