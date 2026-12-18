@@ -1040,7 +1040,43 @@ pub(crate) fn spawn_reaped(command: &mut std::process::Command) -> std::io::Resu
     Ok(pid)
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(any(windows, test))]
+pub(crate) fn explorer_select_arg(path: &Path) -> Option<String> {
+    let raw = path.to_str()?;
+    if raw.contains(['"', '\0']) {
+        return None;
+    }
+    let clean = if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        rest.to_owned()
+    } else {
+        raw.to_owned()
+    }
+    .replace('/', "\\");
+    Some(format!("/select,\"{clean}\""))
+}
+
+#[cfg(windows)]
+pub(crate) fn reveal_in_explorer(path: &Path) -> std::io::Result<()> {
+    use std::os::windows::process::CommandExt as _;
+    if let Some(arg) = explorer_select_arg(path)
+        && let Ok(mut child) = std::process::Command::new("explorer.exe").raw_arg(arg).spawn()
+    {
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+        return Ok(());
+    }
+    open::that_detached(path.parent().unwrap_or(path))
+}
+
+#[cfg(windows)]
+fn reveal_in_finder(path: &Path) -> std::io::Result<()> {
+    reveal_in_explorer(path)
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
 fn reveal_in_finder(path: &Path) -> std::io::Result<()> {
     open::that_detached(path.parent().unwrap_or(path))
 }
@@ -1299,5 +1335,25 @@ mod tests {
             assert!(inside(&dir, "away/hosts").is_err(), "a link out of the root is outside it");
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn explorer_select_arg_strips_verbatim_and_rejects_quotes_or_nul() {
+        use super::explorer_select_arg;
+        use std::path::Path;
+        assert_eq!(
+            explorer_select_arg(Path::new(r"\\?\C:\Users\O'Brien\My Repo\file.png")).as_deref(),
+            Some(r#"/select,"C:\Users\O'Brien\My Repo\file.png""#)
+        );
+        assert_eq!(
+            explorer_select_arg(Path::new(r"\\?\UNC\server\share\dir\a.txt")).as_deref(),
+            Some(r#"/select,"\\server\share\dir\a.txt""#)
+        );
+        assert_eq!(
+            explorer_select_arg(Path::new("C:/Users/alice/日本語.png")).as_deref(),
+            Some(r#"/select,"C:\Users\alice\日本語.png""#)
+        );
+        assert_eq!(explorer_select_arg(Path::new(r#"C:\bad"name\a.png"#)), None);
+        assert_eq!(explorer_select_arg(Path::new("C:\\bad\0name\\a.png")), None);
     }
 }

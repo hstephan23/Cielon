@@ -9,7 +9,7 @@ fn scratch(name: &str) -> PathBuf {
 }
 
 fn cielon_in(dir: &Path) -> PathBuf {
-    let link = dir.join("cielon");
+    let link = dir.join(format!("cielon{}", std::env::consts::EXE_SUFFIX));
     std::fs::hard_link(env!("CARGO_BIN_EXE_zeron-zgx"), &link)
         .or_else(|_| std::fs::copy(env!("CARGO_BIN_EXE_zeron-zgx"), &link).map(|_| ()))
         .unwrap();
@@ -30,7 +30,9 @@ fn every_subcommand_s_help_is_the_shared_command_line_s() {
             .unwrap();
         assert!(out.status.success(), "{path:?}: {out:?}");
         assert_eq!(
-            String::from_utf8_lossy(&out.stdout).trim_end(),
+            String::from_utf8_lossy(&out.stdout)
+                .trim_end()
+                .replace("Usage: cielon.exe ", "Usage: cielon "),
             zeron_cli::help_for(version, &path).trim_end(),
             "cielon {} --help",
             path.join(" ")

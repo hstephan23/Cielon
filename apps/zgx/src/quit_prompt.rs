@@ -123,7 +123,33 @@ fn ask(words: &Words, working: usize) -> Choice {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
+fn ask(words: &Words, working: usize) -> Choice {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        IDNO, MB_DEFBUTTON1, MB_ICONQUESTION, MB_SETFOREGROUND, MB_YESNO, MessageBoxW,
+    };
+    let text = format!(
+        "{}\n\n{}\n\nYes: {}\nNo: {}",
+        words.message(working),
+        words.detail,
+        words.keep,
+        words.stop
+    );
+    let wide = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
+    let caption = if cfg!(feature = "community") { "Cielon Community" } else { "Cielon" };
+    let (text, caption) = (wide(&text), wide(caption));
+    let answer = unsafe {
+        MessageBoxW(
+            std::ptr::null_mut(),
+            text.as_ptr(),
+            caption.as_ptr(),
+            MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON1 | MB_SETFOREGROUND,
+        )
+    };
+    if answer == IDNO { Choice::StopNow } else { Choice::KeepRunning }
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
 fn ask(_words: &Words, _working: usize) -> Choice {
     Choice::KeepRunning
 }

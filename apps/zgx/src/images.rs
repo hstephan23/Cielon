@@ -68,7 +68,12 @@ fn reveal_with(program: &str, path: &Path) -> std::io::Result<u32> {
     crate::files::spawn_reaped(std::process::Command::new(program).arg("-R").arg(path))
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
+fn reveal(path: &Path) -> std::io::Result<()> {
+    crate::files::reveal_in_explorer(path)
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
 fn reveal(path: &Path) -> std::io::Result<()> {
     open::that_detached(path.parent().unwrap_or(path))
 }
@@ -114,6 +119,7 @@ mod tests {
     #[test]
     fn only_absolute_paths_are_files_here() {
         assert!(path_of(&Value::record([("path", Value::from("assets/x.png"))])).is_err());
-        assert!(path_of(&Value::record([("path", Value::from("/tmp/x.png"))])).is_ok());
+        let sample = std::env::temp_dir().join("x.png");
+        assert!(path_of(&Value::record([("path", Value::from(sample.to_string_lossy().as_ref()))])).is_ok());
     }
 }
