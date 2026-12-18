@@ -3565,6 +3565,28 @@ pub(crate) fn tidy_stage(incoming: &Path) {
     }
 }
 
+pub(super) fn prune_stale_stages(directory: &Path) {
+    let Ok(entries) = std::fs::read_dir(directory) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if !name.to_string_lossy().starts_with(".cielon-update-") {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if !meta.is_dir() || super::is_reparse_point(&meta) {
+            continue;
+        }
+        if !stage_has_pending_recovery_markers(&path) && !super::process_runs_from(&path) {
+            let _ = std::fs::remove_dir_all(&path);
+        }
+    }
+}
+
 pub(super) fn commit_trial(incoming: &Path, directory: &Path, version: &str) -> anyhow::Result<()> {
     // Cache `InstallKind::WindowsPortable` while `.cielon-update-*\version`
     // still exists on disk (before `tidy` removes the staging folder).

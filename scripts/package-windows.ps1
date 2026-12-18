@@ -25,6 +25,9 @@ if ($selfhostMode) {
         throw 'CIELON_SELFHOST_UPDATE_PUBKEY (64 hex chars) is required for -Selfhost / CIELON_SELFHOST=1'
     }
     $ReleasesUrl = "$($env:CIELON_SELFHOST_INSTALL_ORIGIN.Trim().TrimEnd('/'))/updates"
+    if (-not $ZgxVersion -and $env:ZGX_VERSION) {
+        $ZgxVersion = $env:ZGX_VERSION.Trim()
+    }
     if (-not $ZgxVersion) {
         $versionFile = Join-Path $root 'edge/cielon-install/VERSION'
         if (Test-Path -LiteralPath $versionFile -PathType Leaf) {

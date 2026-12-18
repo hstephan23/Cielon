@@ -54,6 +54,8 @@ struct WindowsRelease {
     sha256: String,
     setup_bytes: u64,
     setup_sha256: String,
+    exe_sha256: String,
+    manifest_sha256: String,
     #[allow(dead_code)]
     signed: bool,
 }
@@ -126,6 +128,11 @@ fn valid_minimum_windows(value: &str) -> bool {
 }
 
 #[cfg(any(windows, test))]
+fn valid_sha256_hex(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+#[cfg(any(windows, test))]
 fn verify_windows(body: &[u8], key: &str) -> anyhow::Result<WindowsRelease> {
     let payload = verify_envelope(body, key)?;
     let release: WindowsRelease = serde_json::from_str(&payload)?;
@@ -136,12 +143,31 @@ fn verify_windows(body: &[u8], key: &str) -> anyhow::Result<WindowsRelease> {
             && release.manifest.engine_version.as_ref() == Some(version)
             && valid_minimum_windows(&release.minimum_windows)
             && (1..=1024 * 1024 * 1024).contains(&release.bytes)
-            && hex::decode(&release.sha256)?.len() == 32
+            && valid_sha256_hex(&release.sha256)
             && (1..=1024 * 1024 * 1024).contains(&release.setup_bytes)
-            && hex::decode(&release.setup_sha256)?.len() == 32,
+            && valid_sha256_hex(&release.setup_sha256)
+            && valid_sha256_hex(&release.exe_sha256)
+            && valid_sha256_hex(&release.manifest_sha256),
         "invalid Cielon Windows release"
     );
     Ok(release)
+}
+
+#[cfg(any(windows, test))]
+fn sha256_file_handle(file: &mut std::fs::File) -> anyhow::Result<String> {
+    use std::io::{Read as _, Seek as _, SeekFrom};
+    file.seek(SeekFrom::Start(0))?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        let count = file.read(&mut buf)?;
+        if count == 0 {
+            break;
+        }
+        hasher.update(&buf[..count]);
+    }
+    file.seek(SeekFrom::Start(0))?;
+    Ok(hex::encode(hasher.finalize()))
 }
 
 #[cfg(any(windows, test))]
@@ -320,6 +346,10 @@ pub(super) fn verify_windows_swap(
         "the installed app is already as new or newer"
     );
     ensure!(
+        sha256_file_handle(exe_file)? == release.exe_sha256,
+        "staged cielon.exe digest does not match signed release receipt"
+    );
+    ensure!(
         file_contains_key(exe_file, KEY)?,
         "staged cielon.exe does not embed the configured Cielon release verification key"
     );
@@ -330,6 +360,12 @@ pub(super) fn verify_windows_swap(
     let pkg_manifest = verify_windows_version_files(&version_dir, ManifestPolicy::Required)
         .map_err(|err| anyhow::anyhow!("staged package validation failed: {err}"))?
         .context("missing package-manifest.json in staged update")?;
+    let manifest_sha = sha256_real_file_hex_checked(&version_dir.join(PACKAGE_MANIFEST_FILE))
+        .map_err(|err| anyhow::anyhow!("hashing staged package-manifest.json failed: {err}"))?;
+    ensure!(
+        manifest_sha == release.manifest_sha256,
+        "staged package-manifest.json digest does not match signed release receipt"
+    );
     ensure!(
         pkg_manifest.engine_version.trim() == verified_version,
         "staged package-manifest.json engine_version does not match release version"
@@ -471,6 +507,7 @@ pub async fn stage_offer(
         .get(format!("{base}/{name}"))
         .bearer_auth(token)
         .timeout(Duration::from_secs(600));
+    windows::prune_stale_stages(directory);
     let temporary = tempfile::Builder::new()
         .prefix(".cielon-update-")
         .tempdir_in(directory)?;
@@ -559,6 +596,12 @@ async fn stage_windows_in(
     let pkg_manifest = verify_windows_version_files(&version_dir, ManifestPolicy::Required)
         .map_err(|err| anyhow::anyhow!("the package's beta\\{version} folder is incomplete: {err}"))?
         .context("missing package-manifest.json in downloaded update")?;
+    let manifest_sha = sha256_real_file_hex_checked(&version_dir.join(PACKAGE_MANIFEST_FILE))
+        .map_err(|err| anyhow::anyhow!("hashing package-manifest.json failed: {err}"))?;
+    ensure!(
+        manifest_sha == release.manifest_sha256,
+        "package-manifest.json digest does not match signed release metadata"
+    );
     ensure!(
         pkg_manifest.engine_version.trim() == version,
         "package-manifest.json engine_version ({}) does not match release version ({version})",
@@ -566,6 +609,12 @@ async fn stage_windows_in(
     );
     let unpacked_gui = unpacked.join("cielon.exe");
     ensure!(unpacked_gui.is_file(), "the package has no cielon.exe");
+    let exe_sha = sha256_real_file_hex_checked(&unpacked_gui)
+        .map_err(|err| anyhow::anyhow!("hashing cielon.exe failed: {err}"))?;
+    ensure!(
+        exe_sha == release.exe_sha256,
+        "extracted cielon.exe digest does not match signed release metadata"
+    );
     verify_embedded_key(&unpacked_gui, KEY)?;
     verify_embedded_key(&version_dir.join("engine").join("cielon.exe"), KEY)?;
     // Probe version and `--verify-package` while `cielon.exe` still sits beside
@@ -586,12 +635,6 @@ async fn stage_windows_in(
     ensure!(result.status.success(), "Cielon package validation failed");
     let staged = dir.join("cielon.exe");
     std::fs::rename(&unpacked_gui, &staged).context("moving staged cielon.exe into place")?;
-    let exe_sha = {
-        let mut f = std::fs::File::open(&staged)?;
-        let mut hasher = Sha256::new();
-        std::io::copy(&mut f, &mut hasher)?;
-        hex::encode(hasher.finalize())
-    };
     std::fs::write(dir.join("sha256"), exe_sha)?;
     std::fs::write(dir.join("version"), version)?;
     std::fs::write(
@@ -632,6 +675,8 @@ mod tests {
             "sha256": "a1".repeat(32),
             "setupBytes": 2048,
             "setupSha256": "b2".repeat(32),
+            "exeSha256": "c3".repeat(32),
+            "manifestSha256": "d4".repeat(32),
             "signed": true
         })
     }
@@ -679,7 +724,13 @@ mod tests {
         assert_eq!(release.manifest.version, "0.3.34");
         assert_eq!(release.edition, WINDOWS_EDITION);
         assert!(verify_windows(&body, KEY).is_err());
-        for (from, to) in [("0.3.34", "9.9.99"), ("a1a1", "c1c1"), ("b2b2", "d2d2")] {
+        for (from, to) in [
+            ("0.3.34", "9.9.99"),
+            ("a1a1", "e1e1"),
+            ("b2b2", "f2f2"),
+            ("c3c3", "0303"),
+            ("d4d4", "1414"),
+        ] {
             let changed = String::from_utf8_lossy(&body).replace(from, to);
             assert!(verify_windows(changed.as_bytes(), &key).is_err());
         }
@@ -693,7 +744,13 @@ mod tests {
             ("bytes", json!(0)),
             ("setupBytes", json!(0)),
             ("sha256", json!("")),
+            ("sha256", json!("A1".repeat(32))),
             ("setupSha256", json!("short")),
+            ("setupSha256", json!("B2".repeat(32))),
+            ("exeSha256", json!("")),
+            ("exeSha256", json!("C3".repeat(32))),
+            ("manifestSha256", json!("short")),
+            ("manifestSha256", json!("D4".repeat(32))),
             ("engineVersion", json!("0.1.0")),
             ("minimumWindows", json!(null)),
             ("minimumWindows", json!("win10")),
@@ -723,6 +780,11 @@ mod tests {
         content.extend_from_slice(b"tail");
         std::fs::write(&path, &content).unwrap();
         let mut file = std::fs::File::open(&path).unwrap();
+        assert_eq!(
+            sha256_file_handle(&mut file).unwrap(),
+            hex::encode(Sha256::digest(&content))
+        );
+        assert_eq!(file.stream_position().unwrap(), 0);
         assert!(file_contains_key(&mut file, &key).unwrap());
         assert_eq!(file.stream_position().unwrap(), 0);
         assert!(!file_contains_key(&mut file, &"f".repeat(64)).unwrap());
@@ -898,11 +960,26 @@ mod tests {
             .bearer_auth("fixture");
         let staged = stage_windows_in(stage.path(), &release, &receipt, request).await?;
         worker.join().unwrap()?;
-        // Tampering after the background download must leave the installed copy unchanged.
+        // Tampering with the receipt after staging must leave the installed copy unchanged.
         std::fs::write(stage.path().join(RECEIPT), b"{}")?;
         assert!(windows::apply(&staged, &install_dir, false).is_err());
         assert_eq!(windows::installed_version(&install_dir), before);
         std::fs::write(stage.path().join(RECEIPT), &receipt)?;
+        // Tampering with staged cielon.exe (even if updating the unsigned sha256 sidecar)
+        // must be rejected by the signed exeSha256 digest in release.json.
+        let orig_exe = std::fs::read(&staged)?;
+        let orig_sha = std::fs::read(stage.path().join("sha256"))?;
+        let mut tampered_exe = orig_exe.clone();
+        tampered_exe.push(0);
+        std::fs::write(&staged, &tampered_exe)?;
+        std::fs::write(
+            stage.path().join("sha256"),
+            hex::encode(Sha256::digest(&tampered_exe)),
+        )?;
+        assert!(windows::apply(&staged, &install_dir, false).is_err());
+        assert_eq!(windows::installed_version(&install_dir), before);
+        std::fs::write(&staged, &orig_exe)?;
+        std::fs::write(stage.path().join("sha256"), &orig_sha)?;
         let install = InstallKind::WindowsPortable {
             directory: install_dir.clone(),
         };
