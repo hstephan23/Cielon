@@ -4617,7 +4617,8 @@ mod tests {
         let result = stage(&base, &manifest, dir.path()).await;
         server.abort();
         let error = result.unwrap_err();
-        assert!(error.to_string().contains("checksum mismatch"), "{error:#}");
+        let chain = format!("{error:#}");
+        assert!(chain.contains("checksum mismatch"), "{chain}");
         assert_eq!(std::fs::read(&installed).unwrap(), b"existing installation");
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
