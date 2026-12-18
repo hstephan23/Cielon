@@ -1,9 +1,18 @@
-// Build, verify, sign, test, and publish a self-hosted Cielon for Mac release.
-// Works both on Apple Silicon GitHub Actions runners and locally on a release Mac.
+// Build, verify, sign, test, and publish self-hosted Cielon releases for
+// macOS (Apple Silicon) and Windows (x64).
 // Keep the private Ed25519 signing key off Cloudflare and out of source control.
 import { execFileSync } from "node:child_process";
 import { createHash, createPrivateKey, createPublicKey, sign, verify } from "node:crypto";
-import { appendFileSync, chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  chmodSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync
+} from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { strict as assert } from "node:assert";
@@ -11,13 +20,26 @@ import { strict as assert } from "node:assert";
 const here = import.meta.dirname;
 const root = resolve(here, "../..");
 const out = join(root, "target/package-zgx-selfhost");
-const templatePath = join(here, "install.rb.template");
-const installerPath = join(here, "install.rb");
-const releaseJsonPath = join(here, "release.json");
+const macTemplatePath = join(here, "install.rb.template");
+const macInstallerPath = join(here, "install.rb");
+const macReleaseJsonPath = join(here, "release.json");
+const winTemplatePath = join(here, "install.ps1.template");
+const winInstallerPath = join(here, "install.ps1");
+const winReleaseJsonPath = join(here, "release-windows-x86_64.json");
 const wranglerConfigPath = join(here, "wrangler.deploy.jsonc");
 
+const VALID_MODES = [
+  "plan",
+  "sign-macos",
+  "sign-windows",
+  "publish-bundle",
+  "verify-bundle",
+  "prepare",
+  "publish",
+  "verify"
+];
 const mode = process.argv[2] || "publish";
-assert(["publish", "prepare", "verify"].includes(mode), "Usage: node release.mjs <publish|prepare|verify>");
+assert(VALID_MODES.includes(mode), `Usage: node release.mjs <${VALID_MODES.join("|")}>`);
 
 const reqEnv = (name) => {
   const val = (process.env[name] || "").trim();
@@ -30,11 +52,21 @@ assert(origin.startsWith("https://"), "CIELON_INSTALL_ORIGIN must start with htt
 
 const read = (file) => readFileSync(file, "utf8");
 const digest = (file) => createHash("sha256").update(readFileSync(file)).digest("hex");
+const textDigest = (text) => createHash("sha256").update(text).digest("hex");
 const run = (file, args, options = {}) => execFileSync(file, args, {
   cwd: here,
   stdio: "inherit",
   ...options
 });
+
+const compareVersions = (a, b) => {
+  const pa = a.split(".").map(Number);
+  const pb = b.split(".").map(Number);
+  for (let i = 0; i < 3; i++) {
+    if (pa[i] !== pb[i]) return pa[i] - pb[i];
+  }
+  return 0;
+};
 
 const liveText = async (path, allowMissing = false) => {
   const response = await fetch(origin + path, { redirect: "error", signal: AbortSignal.timeout(20000) });
@@ -43,26 +75,151 @@ const liveText = async (path, allowMissing = false) => {
   return response.text();
 };
 
+function loadKeys() {
+  const keyFile = resolve(
+    process.env.CIELON_RELEASE_KEY_FILE || join(homedir(), ".config/cielon-release/ed25519.pem")
+  );
+  assert(existsSync(keyFile), `Missing Ed25519 private key at ${keyFile}`);
+  if (process.platform !== "win32") {
+    assert.equal(statSync(keyFile).mode & 0o077, 0, "Release key permissions must be owner-only (0600)");
+  }
+  const privateKey = createPrivateKey(readFileSync(keyFile));
+  const publicKey = createPublicKey(privateKey);
+  const pubkeyHex = Buffer.from(publicKey.export({ format: "jwk" }).x, "base64url").toString("hex");
+  assert.match(pubkeyHex, /^[0-9a-f]{64}$/);
+  return { privateKey, publicKey, pubkeyHex };
+}
+
+function verifyEnvelope(envelope, publicKey, label) {
+  assert(
+    envelope && typeof envelope.payload === "string" && typeof envelope.signature === "string",
+    `Malformed envelope for ${label}`
+  );
+  const ok = verify(
+    null,
+    Buffer.from(envelope.payload),
+    publicKey,
+    Buffer.from(envelope.signature, "hex")
+  );
+  assert(ok, `Ed25519 signature verification failed for ${label}`);
+  return JSON.parse(envelope.payload);
+}
+
+async function fetchLiveManifest(path, publicKey, allowMissing) {
+  const raw = await liveText(path, allowMissing);
+  if (!raw) return null;
+  const envelope = JSON.parse(raw);
+  return verifyEnvelope(envelope, publicKey, `live ${path}`);
+}
+
+function resolveVersion(liveMac, liveWin) {
+  const requested = (process.env.CIELON_RELEASE_VERSION || "").trim().replace(/^v/, "");
+  let version = requested;
+  if (!version) {
+    const candidates = [liveMac?.version, liveWin?.version].filter(Boolean);
+    assert(candidates.length > 0, "Set CIELON_RELEASE_VERSION when bootstrapping a new installer");
+    const highest = candidates.sort((a, b) => compareVersions(b, a))[0];
+    const [major, minor, patch] = highest.split(".");
+    version = `${major}.${minor}.${Number(patch) + 1}`;
+  }
+  assert.match(version, /^\d+\.\d+\.\d+$/, `Invalid stable release version: '${version}'`);
+  if (liveMac) {
+    assert(
+      compareVersions(version, liveMac.version) > 0,
+      `Release version ${version} must exceed live macOS version ${liveMac.version}`
+    );
+  }
+  if (liveWin) {
+    assert(
+      compareVersions(version, liveWin.version) > 0,
+      `Release version ${version} must exceed live Windows version ${liveWin.version}`
+    );
+  }
+  return version;
+}
+
+function assertNoLeftoverTokens(rendered, label) {
+  const leftover = (rendered.match(/__[A-Z0-9_]+__/g) || []).filter((t) => t !== "__FILE__");
+  assert.equal(leftover.length, 0, `Unreplaced template token(s) in ${label}: ${leftover.join(", ")}`);
+}
+
+function writeWranglerConfig({ workerName, edgeService, bucketName, teamOrgId, edgeUrl }) {
+  const wranglerConfig = {
+    name: workerName,
+    main: "index.mjs",
+    compatibility_date: "2026-07-01",
+    workers_dev: true,
+    preview_urls: false,
+    observability: { enabled: false },
+    services: [{ binding: "EDGE", service: edgeService }],
+    r2_buckets: [{ binding: "BUILDS", bucket_name: bucketName }],
+    vars: {
+      TEAM: teamOrgId,
+      EDGE_URL: edgeUrl,
+      INSTALL_ORIGIN: origin
+    },
+    rules: [
+      { type: "Text", globs: ["**/*.rb", "**/*.ps1", "**/*.svg"], fallthrough: true },
+      { type: "Data", globs: ["**/*.webp", "**/*.woff2", "**/*.ttf"], fallthrough: true }
+    ]
+  };
+  writeFileSync(wranglerConfigPath, JSON.stringify(wranglerConfig, null, 2) + "\n", { mode: 0o600 });
+  if (process.platform !== "win32") {
+    chmodSync(wranglerConfigPath, 0o600);
+  }
+}
+
+function wranglerBin() {
+  const name = process.platform === "win32" ? "wrangler.cmd" : "wrangler";
+  const local = join(root, "edge/node_modules/.bin", name);
+  return existsSync(local) ? local : name;
+}
+
+const cf = (...args) =>
+  run(wranglerBin(), [...args, "--config", wranglerConfigPath], {
+    shell: process.platform === "win32"
+  });
+
 async function verifyLive() {
-  const expected = JSON.parse(read(releaseJsonPath));
-  const { version } = JSON.parse(expected.payload);
-  const scriptHash = digest(installerPath);
-  const archive = `/updates/cielon-${version}-macos-arm64-app.tar.gz`;
-  // The install page, script and feed may reach different Workers during rollout.
-  // Retry the entire set without re-uploading the build.
+  const macExpected = JSON.parse(read(macReleaseJsonPath));
+  const { version } = JSON.parse(macExpected.payload);
+  const macScriptHash = digest(macInstallerPath);
+  const macArchive = `/updates/cielon-${version}-macos-arm64-app.tar.gz`;
+  const checkWindows = existsSync(winReleaseJsonPath) && existsSync(winInstallerPath);
+  const winExpected = checkWindows ? JSON.parse(read(winReleaseJsonPath)) : null;
+  const winVersion = winExpected ? JSON.parse(winExpected.payload).version : null;
+  const winScriptHash = checkWindows ? digest(winInstallerPath) : null;
+  const winArchive = winVersion ? `/updates/cielon-${winVersion}-windows-x86_64.zip` : null;
+
+  // The install page, scripts and feeds may reach different Workers during rollout.
   let consecutive = 0;
   for (let attempt = 0; attempt < 30; attempt++) {
     try {
-      assert.equal(createHash("sha256").update(await liveText("/install.rb")).digest("hex"), scriptHash);
-      assert.deepEqual(JSON.parse(await liveText("/updates/manifest.json")), expected);
-      assert((await liveText("/")).includes(scriptHash));
-      for (const path of ["/macos", archive]) {
+      const html = await liveText("/");
+      assert.equal(textDigest(await liveText("/install.rb")), macScriptHash);
+      assert.deepEqual(JSON.parse(await liveText("/updates/manifest.json")), macExpected);
+      assert(html.includes(macScriptHash), "Install page missing macOS script SHA-256");
+      const protectedPaths = ["/macos", macArchive];
+      if (checkWindows) {
+        assert.equal(textDigest(await liveText("/install.ps1")), winScriptHash);
+        assert.deepEqual(
+          JSON.parse(await liveText("/updates/manifest-windows-x86_64.json")),
+          winExpected
+        );
+        assert(html.includes(winScriptHash), "Install page missing Windows script SHA-256");
+        protectedPaths.push("/windows", winArchive);
+      }
+      for (const path of protectedPaths) {
         const response = await fetch(origin + path, { redirect: "error", signal: AbortSignal.timeout(20000) });
         await response.body?.cancel();
-        assert.equal(response.status, 401);
+        assert.equal(response.status, 401, `Expected 401 for unauthenticated ${path}, got ${response.status}`);
       }
       if (++consecutive === 2) {
-        console.log(`Verified the live Cielon installer and update feed for ${version}`);
+        console.log(
+          checkWindows
+            ? `Verified live Cielon installer and update feeds for macOS ${version} and Windows ${winVersion}`
+            : `Verified live Cielon macOS installer and update feed for ${version}`
+        );
         return;
       }
     } catch (error) {
@@ -79,6 +236,30 @@ if (mode === "verify") {
   process.exit(0);
 }
 
+const { privateKey, publicKey, pubkeyHex } = loadKeys();
+
+if (mode === "plan") {
+  const bootstrap = process.env.CIELON_BOOTSTRAP === "1";
+  const liveMac = await fetchLiveManifest("/updates/manifest.json", publicKey, bootstrap);
+  // Tolerate 404 on the Windows manifest for the very first Windows bootstrap release.
+  const liveWin = await fetchLiveManifest("/updates/manifest-windows-x86_64.json", publicKey, true);
+  const version = resolveVersion(liveMac, liveWin);
+  const plan = {
+    version,
+    pubkey: pubkeyHex,
+    live_mac_version: liveMac?.version || "",
+    live_mac_sha: liveMac?.sha256 || "",
+    live_win_version: liveWin?.version || "",
+    live_win_sha: liveWin?.sha256 || ""
+  };
+  if (process.env.GITHUB_OUTPUT) {
+    const lines = Object.entries(plan).map(([k, v]) => `${k}=${v}`);
+    appendFileSync(process.env.GITHUB_OUTPUT, lines.join("\n") + "\n");
+  }
+  console.log(JSON.stringify(plan, null, 2));
+  process.exit(0);
+}
+
 const edgeUrl = reqEnv("CIELON_DEFAULT_EDGE_URL").replace(/\/+$/, "");
 assert(edgeUrl.startsWith("https://"), "CIELON_DEFAULT_EDGE_URL must start with https://");
 const workosClientId = reqEnv("CIELON_DEFAULT_WORKOS_CLIENT_ID");
@@ -92,131 +273,35 @@ const edgeService = (process.env.CIELON_EDGE_SERVICE_NAME || "zeron-edge").trim(
 const callbackPort = (process.env.CIELON_SELFHOST_CALLBACK_PORT || "27642").trim();
 assert(/^\d+$/.test(callbackPort), "CIELON_SELFHOST_CALLBACK_PORT must be numeric");
 
-const keyFile = resolve(process.env.CIELON_RELEASE_KEY_FILE || join(homedir(), ".config/cielon-release/ed25519.pem"));
-assert(existsSync(keyFile), `Missing Ed25519 private key at ${keyFile}`);
-assert.equal(statSync(keyFile).mode & 0o077, 0, "Release key permissions must be owner-only (0600)");
-const privateKey = createPrivateKey(readFileSync(keyFile));
-const publicKey = createPublicKey(privateKey);
-const pubkeyHex = Buffer.from(publicKey.export({ format: "jwk" }).x, "base64url").toString("hex");
-assert.match(pubkeyHex, /^[0-9a-f]{64}$/);
-
-const wranglerBin = existsSync(join(root, "edge/node_modules/.bin/wrangler"))
-  ? join(root, "edge/node_modules/.bin/wrangler")
-  : "wrangler";
-const cf = (...args) => run(wranglerBin, [...args, "--config", wranglerConfigPath]);
-
-const compareVersions = (a, b) => {
-  const pa = a.split(".").map(Number);
-  const pb = b.split(".").map(Number);
-  for (let i = 0; i < 3; i++) {
-    if (pa[i] !== pb[i]) return pa[i] - pb[i];
-  }
-  return 0;
-};
-
-// Inspect currently live release and verify our signing key matches it before spending build time.
-const bootstrap = process.env.CIELON_BOOTSTRAP === "1";
-const liveManifestRaw = await liveText("/updates/manifest.json", bootstrap);
-let liveRelease = null;
-if (liveManifestRaw) {
-  const liveEnvelope = JSON.parse(liveManifestRaw);
-  const keyMatchesLive = verify(
-    null,
-    Buffer.from(liveEnvelope.payload),
-    publicKey,
-    Buffer.from(liveEnvelope.signature, "hex")
-  );
-  assert(
-    keyMatchesLive,
-    "Refusing to build: Ed25519 signing key does not match the live /updates/manifest.json signature"
-  );
-  liveRelease = JSON.parse(liveEnvelope.payload);
-  console.log(`Live release verified with matching key: ${liveRelease.version}`);
+function renderMacInstaller({ version, dmgSha256, dmgMiB }) {
+  const rendered = read(macTemplatePath)
+    .replaceAll("__VERSION__", version)
+    .replaceAll("__SHA__", dmgSha256)
+    .replaceAll("__SIZE_MIB__", String(dmgMiB))
+    .replaceAll("__DOWNLOAD_URL__", `${origin}/macos`)
+    .replaceAll("__WORKOS_CLIENT_ID__", workosClientId)
+    .replaceAll("__BUNDLE_ID__", bundleId)
+    .replaceAll("__CALLBACK_PORT__", callbackPort);
+  assertNoLeftoverTokens(rendered, "install.rb");
+  return rendered;
 }
 
-const requestedVersion = (process.env.CIELON_RELEASE_VERSION || "").trim().replace(/^v/, "");
-let version = requestedVersion;
-if (!version) {
-  assert(liveRelease, "Set CIELON_RELEASE_VERSION when bootstrapping a new installer");
-  const [major, minor, patch] = liveRelease.version.split(".");
-  version = `${major}.${minor}.${Number(patch) + 1}`;
+function renderWindowsInstaller({ version, setupSha256, setupMiB }) {
+  const rendered = read(winTemplatePath)
+    .replaceAll("__VERSION__", version)
+    .replaceAll("__SHA__", setupSha256)
+    .replaceAll("__SIZE_MIB__", String(setupMiB))
+    .replaceAll("__DOWNLOAD_URL__", `${origin}/windows`)
+    .replaceAll("__WORKOS_CLIENT_ID__", workosClientId)
+    .replaceAll("__CALLBACK_PORT__", callbackPort);
+  assertNoLeftoverTokens(rendered, "install.ps1");
+  return rendered;
 }
-assert.match(version, /^\d+\.\d+\.\d+$/, `Invalid stable release version: '${version}'`);
-if (liveRelease) {
-  assert(
-    compareVersions(version, liveRelease.version) > 0,
-    `Release version ${version} must exceed the currently live version ${liveRelease.version}`
-  );
-}
-console.log(`Target release version: ${version}`);
 
-const wranglerConfig = {
-  name: workerName,
-  main: "index.mjs",
-  compatibility_date: "2026-07-01",
-  workers_dev: true,
-  preview_urls: false,
-  observability: { enabled: false },
-  services: [{ binding: "EDGE", service: edgeService }],
-  r2_buckets: [{ binding: "BUILDS", bucket_name: bucketName }],
-  vars: {
-    TEAM: teamOrgId,
-    EDGE_URL: edgeUrl,
-    INSTALL_ORIGIN: origin
-  },
-  rules: [
-    { type: "Text", globs: ["**/*.rb", "**/*.svg"], fallthrough: true },
-    { type: "Data", globs: ["**/*.webp", "**/*.woff2", "**/*.ttf"], fallthrough: true }
-  ]
-};
-
-const work = mkdtempSync(join(tmpdir(), "cielon-release-"));
-writeFileSync(wranglerConfigPath, JSON.stringify(wranglerConfig, null, 2) + "\n", { mode: 0o600 });
-chmodSync(wranglerConfigPath, 0o600);
-
-try {
-  // Resolve the previously published app BEFORE building so R2 auth & upgrade baseline fail fast.
-  let previousApp = process.env.CIELON_OLD_APP ? resolve(process.env.CIELON_OLD_APP) : null;
-  if (!previousApp && liveRelease) {
-    const prevTar = join(work, "prev.tar.gz");
-    const prevDir = join(work, "prev");
-    const r2Key = `${bucketName}/macos/${liveRelease.sha256}.tar.gz`;
-    console.log(`Fetching previous live release ${liveRelease.version} from R2 for upgrade test...`);
-    cf("r2", "object", "get", r2Key, "--remote", "--file", prevTar);
-    assert.equal(digest(prevTar), liveRelease.sha256, "Previous R2 archive checksum mismatch");
-    run("/bin/mkdir", ["-p", prevDir]);
-    run("/usr/bin/tar", ["-xzf", prevTar, "-C", prevDir]);
-    previousApp = join(prevDir, "Cielon.app");
-  }
-  if (previousApp && liveRelease) {
-    const priorVersion = execFileSync(
-      "/usr/bin/plutil",
-      ["-extract", "CFBundleShortVersionString", "raw", join(previousApp, "Contents/Info.plist")],
-      { encoding: "utf8" }
-    ).trim();
-    assert.equal(priorVersion, liveRelease.version, `CIELON_OLD_APP version (${priorVersion}) != live (${liveRelease.version})`);
-    run("/usr/bin/codesign", ["--verify", "--deep", "--strict", previousApp]);
-  }
-
-  const buildEnv = {
-    ...process.env,
-    CIELON_SELFHOST: "1",
-    ZGX_VERSION: version,
-    ZGX_DMG: "1",
-    CIELON_DEFAULT_EDGE_URL: edgeUrl,
-    CIELON_DEFAULT_WORKOS_CLIENT_ID: workosClientId,
-    CIELON_SELFHOST_INSTALL_ORIGIN: origin,
-    CIELON_SELFHOST_UPDATE_PUBKEY: pubkeyHex,
-    CIELON_SELFHOST_BUNDLE_ID: bundleId,
-    CIELON_SELFHOST_APP_ID: appId,
-    CIELON_SELFHOST_FRAME_AUTOSAVE: frameAutosave
-  };
-
-  run(join(root, "scripts/package-zgx-macos.sh"), [], { cwd: root, env: buildEnv });
-
+function signMacArtifacts(version, work) {
   const dmg = join(out, `cielon-${version}-macos-arm64.dmg`);
   const archive = join(out, `cielon-${version}-macos-arm64-app.tar.gz`);
-  const unpackDir = join(work, "new");
+  const unpackDir = join(work, "new-mac");
   run("/bin/mkdir", ["-p", unpackDir]);
   run("/usr/bin/tar", ["-xzf", archive, "-C", unpackDir]);
   const app = join(unpackDir, "Cielon.app");
@@ -256,79 +341,309 @@ try {
     payload,
     signature: sign(null, Buffer.from(payload), privateKey).toString("hex")
   };
+  const rendered = renderMacInstaller({ version, dmgSha256, dmgMiB });
+  writeFileSync(macInstallerPath, rendered);
+  writeFileSync(macReleaseJsonPath, JSON.stringify(manifest, null, 2) + "\n");
+  return { dmg, archive, dmgSha256, sha256, bytes, dmgMiB, cdhash, manifest };
+}
 
-  const renderedInstaller = read(templatePath)
-    .replaceAll("__VERSION__", version)
-    .replaceAll("__SHA__", dmgSha256)
-    .replaceAll("__SIZE_MIB__", String(dmgMiB))
-    .replaceAll("__DOWNLOAD_URL__", `${origin}/macos`)
-    .replaceAll("__WORKOS_CLIENT_ID__", workosClientId)
-    .replaceAll("__BUNDLE_ID__", bundleId)
-    .replaceAll("__CALLBACK_PORT__", callbackPort);
-  const leftoverTokens = (renderedInstaller.match(/__[A-Z0-9_]+__/g) || []).filter((t) => t !== "__FILE__");
-  assert.equal(leftoverTokens.length, 0, `Unreplaced template token(s) in install.rb: ${leftoverTokens.join(", ")}`);
+function extractZipFiles(zipPath, destDir, files) {
+  if (process.platform === "win32") {
+    const script = [
+      "$ErrorActionPreference = 'Stop'",
+      "Add-Type -AssemblyName System.IO.Compression.FileSystem",
+      "$zip = [IO.Compression.ZipFile]::OpenRead($env:CIELON_ZIP)",
+      "try {",
+      "  foreach ($rel in ($env:CIELON_FILES -split '\\|')) {",
+      "    $norm = $rel.Replace('/', '\\')",
+      "    $entry = $zip.Entries | Where-Object { $_.FullName.Replace('/', '\\') -eq $norm } | Select-Object -First 1",
+      "    if (-not $entry) { throw \"Missing entry in ZIP: $rel\" }",
+      "    $outPath = Join-Path $env:CIELON_DEST $norm",
+      "    $parent = Split-Path $outPath -Parent",
+      "    if ($parent) { New-Item -ItemType Directory -Path $parent -Force | Out-Null }",
+      "    [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $outPath, $true)",
+      "  }",
+      "} finally { $zip.Dispose() }"
+    ].join("\n");
+    run("pwsh", ["-NoProfile", "-Command", script], {
+      env: { ...process.env, CIELON_ZIP: zipPath, CIELON_DEST: destDir, CIELON_FILES: files.join("|") }
+    });
+  } else {
+    const py = [
+      "import os, sys, zipfile",
+      "zp, dest, flist = sys.argv[1], sys.argv[2], sys.argv[3].split('|')",
+      "with zipfile.ZipFile(zp) as z:",
+      "  names = {n.replace('\\\\', '/'): n for n in z.namelist()}",
+      "  for rel in flist:",
+      "    if rel not in names: raise SystemExit(f'Missing entry in ZIP: {rel}')",
+      "    out = os.path.join(dest, rel)",
+      "    os.makedirs(os.path.dirname(out), exist_ok=True)",
+      "    with z.open(names[rel]) as src, open(out, 'wb') as dst: dst.write(src.read())"
+    ].join("\n");
+    run("python3", ["-c", py, zipPath, destDir, files.join("|")]);
+  }
+}
 
-  writeFileSync(installerPath, renderedInstaller);
-  writeFileSync(releaseJsonPath, JSON.stringify(manifest, null, 2) + "\n");
+function signWindowsArtifacts(version, work) {
+  const zipPath = join(out, `cielon-${version}-windows-x86_64.zip`);
+  const setupPath = join(out, `cielon-${version}-windows-x86_64-setup.exe`);
+  assert(existsSync(zipPath), `Missing Windows ZIP: ${zipPath}`);
+  assert(existsSync(setupPath), `Missing Windows setup installer: ${setupPath}`);
+  const unpackDir = join(work, "new-win");
+  const exeRel = "cielon.exe";
+  const manifestRel = `beta/${version}/package-manifest.json`;
+  const engineRel = `beta/${version}/engine/cielon.exe`;
+  extractZipFiles(zipPath, unpackDir, [exeRel, manifestRel, engineRel]);
+  const exePath = join(unpackDir, exeRel);
+  const manifestPath = join(unpackDir, manifestRel);
+  const enginePath = join(unpackDir, engineRel);
+  assert(readFileSync(exePath).includes(pubkeyHex), "Windows cielon.exe is missing embedded update public key");
+  assert(readFileSync(enginePath).includes(pubkeyHex), "Windows engine/cielon.exe is missing embedded update public key");
+  const pkgManifest = JSON.parse(read(manifestPath));
+  assert.equal(pkgManifest.engine_version, version, "package-manifest.json engine_version mismatch");
 
-  run(process.execPath, ["--test", "download.test.mjs"], { env: buildEnv });
-  run("/usr/bin/ruby", ["install_test.rb"], { env: { ...buildEnv, CIELON_DMG: dmg } });
-  cf("deploy", "--dry-run");
+  const sha256 = digest(zipPath);
+  const bytes = statSync(zipPath).size;
+  const setupSha256 = digest(setupPath);
+  const setupBytes = statSync(setupPath).size;
+  const exeSha256 = digest(exePath);
+  const manifestSha256 = digest(manifestPath);
+  const setupMiB = Math.round(setupBytes / 1048576);
+  const signed = process.env.CIELON_WINDOWS_SIGNED === "1";
 
-  if (previousApp) {
-    console.log(`Testing signed upgrade from ${liveRelease?.version || "previous"} to ${version}...`);
-    const output = execFileSync(
-      "cargo",
-      [
-        "test", "--locked", "-p", "zeron-update", "--features", "selfhost",
-        "--lib", "selfhost::tests::packaged_upgrade", "--", "--exact", "--ignored"
-      ],
-      {
-        cwd: root,
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "inherit"],
-        env: { ...buildEnv, CIELON_OLD_APP: previousApp, CIELON_SELFHOST_RELEASE_JSON: releaseJsonPath }
+  const payload = JSON.stringify({
+    edition: "selfhost-windows-x86_64",
+    version,
+    engineVersion: version,
+    minimumWindows: "10.0",
+    bytes,
+    sha256,
+    setupBytes,
+    setupSha256,
+    exeSha256,
+    manifestSha256,
+    signed
+  });
+  const manifest = {
+    payload,
+    signature: sign(null, Buffer.from(payload), privateKey).toString("hex")
+  };
+  const rendered = renderWindowsInstaller({ version, setupSha256, setupMiB });
+  writeFileSync(winInstallerPath, rendered);
+  writeFileSync(winReleaseJsonPath, JSON.stringify(manifest, null, 2) + "\n");
+  return { zipPath, setupPath, sha256, bytes, setupSha256, setupBytes, exeSha256, manifestSha256, setupMiB, signed };
+}
+
+const work = mkdtempSync(join(tmpdir(), "cielon-release-"));
+writeWranglerConfig({ workerName, edgeService, bucketName, teamOrgId, edgeUrl });
+
+try {
+  if (mode === "sign-windows") {
+    const version = reqEnv("CIELON_RELEASE_VERSION").replace(/^v/, "");
+    assert.match(version, /^\d+\.\d+\.\d+$/, `Invalid stable release version: '${version}'`);
+    const win = signWindowsArtifacts(version, work);
+    console.log(
+      `Signed Windows ${version}: zip=${win.sha256} setup=${win.setupSha256} exe=${win.exeSha256} manifest=${win.manifestSha256}`
+    );
+  } else if (mode === "publish-bundle" || mode === "verify-bundle") {
+    const macEnvelope = JSON.parse(read(macReleaseJsonPath));
+    const winEnvelope = JSON.parse(read(winReleaseJsonPath));
+    const macRelease = verifyEnvelope(macEnvelope, publicKey, "release.json");
+    const winRelease = verifyEnvelope(winEnvelope, publicKey, "release-windows-x86_64.json");
+    assert.equal(winRelease.edition, "selfhost-windows-x86_64", "Unexpected Windows release edition");
+    assert.equal(
+      macRelease.version,
+      winRelease.version,
+      `macOS (${macRelease.version}) and Windows (${winRelease.version}) versions must match`
+    );
+    const version = macRelease.version;
+    const liveMac = await fetchLiveManifest("/updates/manifest.json", publicKey, process.env.CIELON_BOOTSTRAP === "1");
+    const liveWin = await fetchLiveManifest("/updates/manifest-windows-x86_64.json", publicKey, true);
+    if (liveMac) {
+      assert(compareVersions(version, liveMac.version) > 0, `${version} must exceed live macOS ${liveMac.version}`);
+    }
+    if (liveWin) {
+      assert(compareVersions(version, liveWin.version) > 0, `${version} must exceed live Windows ${liveWin.version}`);
+    }
+
+    const macDmg = join(out, `cielon-${version}-macos-arm64.dmg`);
+    const macArchive = join(out, `cielon-${version}-macos-arm64-app.tar.gz`);
+    const winZip = join(out, `cielon-${version}-windows-x86_64.zip`);
+    const winSetup = join(out, `cielon-${version}-windows-x86_64-setup.exe`);
+    assert.equal(digest(macArchive), macRelease.sha256, "macOS archive SHA-256 mismatch");
+    assert.equal(statSync(macArchive).size, macRelease.bytes, "macOS archive byte size mismatch");
+    assert.equal(digest(macDmg), macRelease.dmgSha256, "macOS DMG SHA-256 mismatch");
+    assert.equal(digest(winZip), winRelease.sha256, "Windows ZIP SHA-256 mismatch");
+    assert.equal(statSync(winZip).size, winRelease.bytes, "Windows ZIP byte size mismatch");
+    assert.equal(digest(winSetup), winRelease.setupSha256, "Windows setup SHA-256 mismatch");
+    assert.equal(statSync(winSetup).size, winRelease.setupBytes, "Windows setup byte size mismatch");
+    assertNoLeftoverTokens(read(macInstallerPath), "install.rb");
+    assertNoLeftoverTokens(read(winInstallerPath), "install.ps1");
+    assert(read(macInstallerPath).includes(macRelease.dmgSha256), "install.rb missing DMG SHA-256");
+    assert(read(winInstallerPath).includes(winRelease.setupSha256), "install.ps1 missing setup SHA-256");
+
+    run(process.execPath, ["--test", "download.test.mjs"], {
+      env: { ...process.env, CIELON_SELFHOST_UPDATE_PUBKEY: pubkeyHex }
+    });
+    cf("deploy", "--dry-run");
+
+    if (mode === "publish-bundle") {
+      for (const [file, r2Key, hash, mime] of [
+        [macArchive, `${bucketName}/macos/${macRelease.sha256}.tar.gz`, macRelease.sha256, "application/gzip"],
+        [macDmg, `${bucketName}/macos/${macRelease.dmgSha256}.dmg`, macRelease.dmgSha256, "application/x-apple-diskimage"],
+        [winZip, `${bucketName}/windows/${winRelease.sha256}.zip`, winRelease.sha256, "application/zip"],
+        [winSetup, `${bucketName}/windows/${winRelease.setupSha256}-setup.exe`, winRelease.setupSha256, "application/octet-stream"]
+      ]) {
+        cf("r2", "object", "put", r2Key, "--remote", "--file", file,
+          "--content-type", mime, "--cache-control", "private, no-store");
+        const check = join(work, "roundtrip-" + hash.slice(0, 12));
+        cf("r2", "object", "get", r2Key, "--remote", "--file", check);
+        assert.equal(digest(check), hash, `R2 roundtrip verification failed for ${r2Key}`);
       }
-    );
-    process.stdout.write(output);
-    assert.match(output, /test result: ok\. 1 passed;/, "The packaged upgrade test did not run");
-  }
-
-  if (mode === "publish") {
-    for (const [file, suffix, hash, mime] of [
-      [archive, ".tar.gz", sha256, "application/gzip"],
-      [dmg, ".dmg", dmgSha256, "application/x-apple-diskimage"]
-    ]) {
-      const r2Key = `${bucketName}/macos/${hash}${suffix}`;
-      cf("r2", "object", "put", r2Key, "--remote", "--file", file,
-        "--content-type", mime, "--cache-control", "private, no-store");
-      const check = join(work, "roundtrip" + suffix);
-      cf("r2", "object", "get", r2Key, "--remote", "--file", check);
-      assert.equal(digest(check), hash, `R2 roundtrip verification failed for ${r2Key}`);
+      if (liveMac) {
+        const latestMac = JSON.parse(JSON.parse(await liveText("/updates/manifest.json")).payload).version;
+        assert.equal(latestMac, liveMac.version, "Another macOS release went live concurrently");
+      }
+      if (liveWin) {
+        const latestWin = JSON.parse(JSON.parse(await liveText("/updates/manifest-windows-x86_64.json")).payload).version;
+        assert.equal(latestWin, liveWin.version, "Another Windows release went live concurrently");
+      }
+      cf("deploy", "--message", `Cielon ${version} (macOS + Windows)`);
+      await verifyLive();
     }
-    if (liveRelease) {
-      const latestCheck = JSON.parse(JSON.parse(await liveText("/updates/manifest.json")).payload).version;
-      assert.equal(latestCheck, liveRelease.version, "Another release went live concurrently");
-    }
-    cf("deploy", "--message", `Cielon for Mac ${version}`);
-    await verifyLive();
-  }
 
-  if (process.env.GITHUB_STEP_SUMMARY) {
-    const modeLabel = mode === "publish" ? "Published" : "Dry run (not uploaded)";
-    appendFileSync(
-      process.env.GITHUB_STEP_SUMMARY,
-      [
-        `## Cielon for Mac \`${version}\` — ${modeLabel}`,
-        "",
-        `- **Installer:** ${origin}/`,
-        `- **Archive SHA-256:** \`${sha256}\` (${(bytes / 1048576).toFixed(1)} MiB)`,
-        `- **DMG SHA-256:** \`${dmgSha256}\` (${dmgMiB} MiB)`,
-        `- **CDHash:** \`${cdhash}\``,
-        `- **Bundle ID:** \`${bundleId}\``,
-        ""
-      ].join("\n")
-    );
+    if (process.env.GITHUB_STEP_SUMMARY) {
+      const modeLabel = mode === "publish-bundle" ? "Published" : "Dry run (not uploaded)";
+      appendFileSync(
+        process.env.GITHUB_STEP_SUMMARY,
+        [
+          `## Cielon \`${version}\` — ${modeLabel}`,
+          "",
+          `- **Installer:** ${origin}/`,
+          `- **macOS archive SHA-256:** \`${macRelease.sha256}\` (${(macRelease.bytes / 1048576).toFixed(1)} MiB)`,
+          `- **macOS DMG SHA-256:** \`${macRelease.dmgSha256}\` (${Math.round(statSync(macDmg).size / 1048576)} MiB)`,
+          `- **macOS CDHash:** \`${macRelease.cdhash}\``,
+          `- **Windows ZIP SHA-256:** \`${winRelease.sha256}\` (${(winRelease.bytes / 1048576).toFixed(1)} MiB)`,
+          `- **Windows setup SHA-256:** \`${winRelease.setupSha256}\` (${(winRelease.setupBytes / 1048576).toFixed(1)} MiB)`,
+          `- **Windows exe SHA-256:** \`${winRelease.exeSha256}\``,
+          `- **Windows manifest SHA-256:** \`${winRelease.manifestSha256}\``,
+          `- **Windows Authenticode signed:** \`${winRelease.signed}\``,
+          ""
+        ].join("\n")
+      );
+    }
+  } else {
+    // sign-macos, prepare, or publish (single-Mac workflow)
+    const bootstrap = process.env.CIELON_BOOTSTRAP === "1";
+    const liveRelease = await fetchLiveManifest("/updates/manifest.json", publicKey, bootstrap);
+    const liveWin = mode === "sign-macos"
+      ? await fetchLiveManifest("/updates/manifest-windows-x86_64.json", publicKey, true)
+      : null;
+    const version = resolveVersion(liveRelease, liveWin);
+    console.log(`Target release version: ${version}`);
+
+    let previousApp = process.env.CIELON_OLD_APP ? resolve(process.env.CIELON_OLD_APP) : null;
+    if (!previousApp && liveRelease) {
+      const prevTar = join(work, "prev.tar.gz");
+      const prevDir = join(work, "prev");
+      const r2Key = `${bucketName}/macos/${liveRelease.sha256}.tar.gz`;
+      console.log(`Fetching previous live release ${liveRelease.version} from R2 for upgrade test...`);
+      cf("r2", "object", "get", r2Key, "--remote", "--file", prevTar);
+      assert.equal(digest(prevTar), liveRelease.sha256, "Previous R2 archive checksum mismatch");
+      run("/bin/mkdir", ["-p", prevDir]);
+      run("/usr/bin/tar", ["-xzf", prevTar, "-C", prevDir]);
+      previousApp = join(prevDir, "Cielon.app");
+    }
+    if (previousApp && liveRelease) {
+      const priorVersion = execFileSync(
+        "/usr/bin/plutil",
+        ["-extract", "CFBundleShortVersionString", "raw", join(previousApp, "Contents/Info.plist")],
+        { encoding: "utf8" }
+      ).trim();
+      assert.equal(priorVersion, liveRelease.version, `CIELON_OLD_APP version (${priorVersion}) != live (${liveRelease.version})`);
+      run("/usr/bin/codesign", ["--verify", "--deep", "--strict", previousApp]);
+    }
+
+    const buildEnv = {
+      ...process.env,
+      CIELON_SELFHOST: "1",
+      ZGX_VERSION: version,
+      ZGX_DMG: "1",
+      CIELON_DEFAULT_EDGE_URL: edgeUrl,
+      CIELON_DEFAULT_WORKOS_CLIENT_ID: workosClientId,
+      CIELON_SELFHOST_INSTALL_ORIGIN: origin,
+      CIELON_SELFHOST_UPDATE_PUBKEY: pubkeyHex,
+      CIELON_SELFHOST_BUNDLE_ID: bundleId,
+      CIELON_SELFHOST_APP_ID: appId,
+      CIELON_SELFHOST_FRAME_AUTOSAVE: frameAutosave
+    };
+
+    run(join(root, "scripts/package-zgx-macos.sh"), [], { cwd: root, env: buildEnv });
+    const mac = signMacArtifacts(version, work);
+
+    if (mode !== "sign-macos") {
+      run(process.execPath, ["--test", "download.test.mjs"], { env: buildEnv });
+    }
+    run("/usr/bin/ruby", ["install_test.rb"], { env: { ...buildEnv, CIELON_DMG: mac.dmg } });
+    if (mode !== "sign-macos") {
+      cf("deploy", "--dry-run");
+    }
+
+    if (previousApp) {
+      console.log(`Testing signed upgrade from ${liveRelease?.version || "previous"} to ${version}...`);
+      const output = execFileSync(
+        "cargo",
+        [
+          "test", "--locked", "-p", "zeron-update", "--features", "selfhost",
+          "--lib", "selfhost::tests::packaged_upgrade", "--", "--exact", "--ignored"
+        ],
+        {
+          cwd: root,
+          encoding: "utf8",
+          stdio: ["ignore", "pipe", "inherit"],
+          env: { ...buildEnv, CIELON_OLD_APP: previousApp, CIELON_SELFHOST_RELEASE_JSON: macReleaseJsonPath }
+        }
+      );
+      process.stdout.write(output);
+      assert.match(output, /test result: ok\. 1 passed;/, "The packaged upgrade test did not run");
+    }
+
+    if (mode === "publish") {
+      for (const [file, suffix, hash, mime] of [
+        [mac.archive, ".tar.gz", mac.sha256, "application/gzip"],
+        [mac.dmg, ".dmg", mac.dmgSha256, "application/x-apple-diskimage"]
+      ]) {
+        const r2Key = `${bucketName}/macos/${hash}${suffix}`;
+        cf("r2", "object", "put", r2Key, "--remote", "--file", file,
+          "--content-type", mime, "--cache-control", "private, no-store");
+        const check = join(work, "roundtrip" + suffix);
+        cf("r2", "object", "get", r2Key, "--remote", "--file", check);
+        assert.equal(digest(check), hash, `R2 roundtrip verification failed for ${r2Key}`);
+      }
+      if (liveRelease) {
+        const latestCheck = JSON.parse(JSON.parse(await liveText("/updates/manifest.json")).payload).version;
+        assert.equal(latestCheck, liveRelease.version, "Another release went live concurrently");
+      }
+      cf("deploy", "--message", `Cielon for Mac ${version}`);
+      await verifyLive();
+    }
+
+    if (process.env.GITHUB_STEP_SUMMARY && mode !== "sign-macos") {
+      const modeLabel = mode === "publish" ? "Published" : "Dry run (not uploaded)";
+      appendFileSync(
+        process.env.GITHUB_STEP_SUMMARY,
+        [
+          `## Cielon for Mac \`${version}\` — ${modeLabel}`,
+          "",
+          `- **Installer:** ${origin}/`,
+          `- **Archive SHA-256:** \`${mac.sha256}\` (${(mac.bytes / 1048576).toFixed(1)} MiB)`,
+          `- **DMG SHA-256:** \`${mac.dmgSha256}\` (${mac.dmgMiB} MiB)`,
+          `- **CDHash:** \`${mac.cdhash}\``,
+          `- **Bundle ID:** \`${bundleId}\``,
+          ""
+        ].join("\n")
+      );
+    }
   }
 } finally {
   rmSync(wranglerConfigPath, { force: true });

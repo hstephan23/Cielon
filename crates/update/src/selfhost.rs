@@ -962,7 +962,11 @@ mod tests {
         worker.join().unwrap()?;
         // Tampering with the receipt after staging must leave the installed copy unchanged.
         std::fs::write(stage.path().join(RECEIPT), b"{}")?;
-        assert!(windows::apply(&staged, &install_dir, false).is_err());
+        let receipt_err = windows::apply_from_test(&staged, &install_dir).unwrap_err();
+        assert!(
+            format!("{receipt_err:#}").contains("missing field"),
+            "unexpected receipt tamper error: {receipt_err:#}"
+        );
         assert_eq!(windows::installed_version(&install_dir), before);
         std::fs::write(stage.path().join(RECEIPT), &receipt)?;
         // Tampering with staged cielon.exe (even if updating the unsigned sha256 sidecar)
@@ -976,14 +980,15 @@ mod tests {
             stage.path().join("sha256"),
             hex::encode(Sha256::digest(&tampered_exe)),
         )?;
-        assert!(windows::apply(&staged, &install_dir, false).is_err());
+        let exe_err = windows::apply_from_test(&staged, &install_dir).unwrap_err();
+        assert!(
+            format!("{exe_err:#}").contains("digest does not match signed release receipt"),
+            "unexpected exe tamper error: {exe_err:#}"
+        );
         assert_eq!(windows::installed_version(&install_dir), before);
         std::fs::write(&staged, &orig_exe)?;
         std::fs::write(stage.path().join("sha256"), &orig_sha)?;
-        let install = InstallKind::WindowsPortable {
-            directory: install_dir.clone(),
-        };
-        install.apply_desktop(&staged, false)?;
+        windows::apply_from_test(&staged, &install_dir)?;
         let _ = stage.keep();
         assert_eq!(
             windows::installed_version(&install_dir).as_deref(),
