@@ -58,20 +58,24 @@ pub struct CheckoutIdentity {
     pub git_dir: PathBuf,
 }
 
+pub(crate) fn user_home_dir() -> Option<PathBuf> {
+    zeron_harness::user_home_dir()
+}
+
 pub(crate) fn home_dir() -> PathBuf {
-    let variables = if cfg!(windows) {
-        ["USERPROFILE", "HOME"]
-    } else {
-        ["HOME", "USERPROFILE"]
-    };
-    variables
-        .into_iter()
-        .find_map(|name| {
-            std::env::var_os(name)
-                .filter(|value| !value.is_empty())
-                .map(PathBuf::from)
-        })
-        .unwrap_or_else(|| PathBuf::from("/"))
+    user_home_dir().unwrap_or_else(|| PathBuf::from("/"))
+}
+
+pub(crate) fn hide_console_window(cmd: &mut std::process::Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = cmd;
+    }
 }
 
 pub(crate) fn expand_home(cwd: &str) -> Result<String, &'static str> {

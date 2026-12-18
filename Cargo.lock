@@ -8666,6 +8666,7 @@ version = "0.3.36"
 dependencies = [
  "serde_json",
  "tempfile",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

@@ -383,7 +383,7 @@ pub(super) fn open(
     for (key, value) in [
         ("TERM", "xterm-256color"),
         ("COLORTERM", "truecolor"),
-        ("TERM_PROGRAM", "Zeron"),
+        ("TERM_PROGRAM", "Cielon"),
     ] {
         environment.insert(env_key(OsStr::new(key)), (key.into(), value.into()));
     }

@@ -1920,7 +1920,45 @@ fn login_openers(url_file: &Path) -> Option<PathBuf> {
     Some(dir)
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn login_openers(url_file: &Path) -> Option<PathBuf> {
+    let script = windows_login_opener_script(url_file)?;
+    let dir = url_file.parent()?.join("openers");
+    std::fs::create_dir_all(&dir).ok()?;
+    for name in ["open.cmd", "xdg-open.cmd"] {
+        std::fs::write(dir.join(name), &script).ok()?;
+    }
+    Some(dir)
+}
+
+#[cfg(any(windows, test))]
+fn windows_login_opener_script(url_file: &Path) -> Option<String> {
+    let dest = url_file.to_str()?;
+    if dest.contains(['"', '\r', '\n']) {
+        return None;
+    }
+    let dest = dest.replace('%', "%%");
+    Some(format!(
+        "@echo off\r\n\
+         set \"ZERON_LOGIN_URL_DEST={dest}\"\r\n\
+         :loop\r\n\
+         if \"%~1\"==\"\" exit /b 1\r\n\
+         setlocal DisableDelayedExpansion\r\n\
+         set \"ZERON_LOGIN_URL_ARG=%~1\"\r\n\
+         setlocal EnableDelayedExpansion\r\n\
+         if /i \"!ZERON_LOGIN_URL_ARG:~0,8!\"==\"https://\" goto record\r\n\
+         if /i \"!ZERON_LOGIN_URL_ARG:~0,7!\"==\"http://\" goto record\r\n\
+         endlocal\r\n\
+         endlocal\r\n\
+         shift\r\n\
+         goto loop\r\n\
+         :record\r\n\
+         >>\"!ZERON_LOGIN_URL_DEST!\" echo(!ZERON_LOGIN_URL_ARG!\r\n\
+         exit /b 0\r\n"
+    ))
+}
+
+#[cfg(not(any(unix, windows)))]
 fn login_openers(_url_file: &Path) -> Option<PathBuf> {
     None
 }
@@ -1929,7 +1967,7 @@ fn prepend_path(cmd: &mut Command, dir: &Path) {
     let current = cmd
         .as_std()
         .get_envs()
-        .find(|(k, _)| *k == "PATH")
+        .find(|(k, _)| k.to_str().is_some_and(|k| k.eq_ignore_ascii_case("PATH")))
         .and_then(|(_, v)| v.map(std::ffi::OsStr::to_os_string))
         .or_else(|| std::env::var_os("PATH"))
         .unwrap_or_default();
@@ -1968,7 +2006,41 @@ async fn report_lines(
 }
 
 fn shell_quote(word: &str) -> String {
-    if !word.is_empty()
+    shell_quote_for(word, cfg!(windows))
+}
+
+fn shell_quote_for(word: &str, windows: bool) -> String {
+    if windows {
+        if !word.is_empty()
+            && word
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_./=:@%+,\\".contains(&b))
+        {
+            word.to_owned()
+        } else {
+            let mut out = String::with_capacity(word.len() + 2);
+            out.push('"');
+            let mut backslashes = 0usize;
+            for ch in word.chars() {
+                match ch {
+                    '\\' => backslashes += 1,
+                    '"' => {
+                        out.extend(std::iter::repeat_n('\\', backslashes * 2 + 1));
+                        out.push('"');
+                        backslashes = 0;
+                    }
+                    _ => {
+                        out.extend(std::iter::repeat_n('\\', backslashes));
+                        out.push(ch);
+                        backslashes = 0;
+                    }
+                }
+            }
+            out.extend(std::iter::repeat_n('\\', backslashes * 2));
+            out.push('"');
+            out
+        }
+    } else if !word.is_empty()
         && word
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"-_./=:@%+,".contains(&b))
@@ -2517,6 +2589,10 @@ impl AcpHarness {
         self.registry_environment(&mut cmd);
         if let Some(browser) = browser {
             cmd.env("BROWSER", browser);
+        } else if self.spec.id == HarnessId::Antigravity
+            && let Ok(browser) = noop_browser()
+        {
+            cmd.env("BROWSER", browser);
         }
         for (key, value) in env {
             if key == "GEMINI_HOME"
@@ -2628,7 +2704,7 @@ impl AcpHarness {
             let mut cmd = Command::new(&exe);
             cmd.args(&args).args(extra);
             crate::compose_child_path(&mut cmd, &exe);
-            if let Some(home) = std::env::var_os("HOME") {
+            if let Some(home) = crate::executable::home_dir() {
                 cmd.current_dir(home);
             }
             self.registry_environment(&mut cmd);
@@ -2725,7 +2801,9 @@ impl AcpHarness {
         };
         match chosen {
             AuthMethod::Agent(id) => {
-                let home = std::env::var("HOME").unwrap_or_else(|_| "/".into());
+                let home = crate::executable::home_or_current_dir()
+                    .to_string_lossy()
+                    .into_owned();
                 let can_log_out = initialized.pointer("/agentCapabilities/auth/logout").is_some();
                 let pages = on_progress.clone();
                 let on_page = move |url: String| pages(SignInProgress::OpenBrowser(url));
@@ -2834,7 +2912,9 @@ impl AcpHarness {
 
     pub async fn registry_sign_in_state(&self) -> Result<RegistrySignIn, HarnessError> {
         let (mut child, client, mut incoming, initialized) = self.start_registry().await?;
-        let home = std::env::var("HOME").unwrap_or_else(|_| "/".into());
+        let home = crate::executable::home_or_current_dir()
+            .to_string_lossy()
+            .into_owned();
         let session = tokio::time::timeout(
             self.model_discovery_timeout * 3,
             request_draining(
@@ -2893,7 +2973,7 @@ impl AcpHarness {
         let mut cmd = Command::new(&exe);
         cmd.args(&args);
         crate::compose_child_path(&mut cmd, &exe);
-        if let Some(home) = std::env::var_os("HOME") {
+        if let Some(home) = crate::executable::home_dir() {
             cmd.current_dir(home);
         }
         self.registry_environment(&mut cmd);
@@ -2955,7 +3035,7 @@ impl AcpHarness {
                 let mut replaced = Command::new(&resolved);
                 replaced.args(&extra);
                 crate::compose_child_path(&mut replaced, &resolved);
-                if let Some(home) = std::env::var_os("HOME") {
+                if let Some(home) = crate::executable::home_dir() {
                     replaced.current_dir(home);
                 }
                 self.registry_environment(&mut replaced);
@@ -3267,7 +3347,11 @@ impl AcpHarness {
         if self.spec.id == HarnessId::Antigravity
             && let Some(parent) = executable.parent()
         {
-            let sibling = parent.join("localharness_external");
+            let sibling = parent.join(if cfg!(windows) {
+                "localharness_external.exe"
+            } else {
+                "localharness_external"
+            });
             if sibling.is_file() {
                 cmd.env("ANTIGRAVITY_HARNESS_PATH", sibling);
                 cmd.env("PYTHONUNBUFFERED", "1");
@@ -8627,6 +8711,28 @@ mod tests {
         for path in [r"C:\semi;colon\zeron.exe", r"C:\percent%s\zeron.exe"] {
             assert!(windows_noop_browser(Path::new(path)).is_err());
         }
+    }
+
+    #[test]
+    fn windows_login_opener_and_shell_quote_handle_spaces_and_special_chars() {
+        let script = windows_login_opener_script(Path::new(r"C:\Users\O'Brien\100%\browser-url"))
+            .expect("script");
+        assert!(script.contains(r#"set "ZERON_LOGIN_URL_DEST=C:\Users\O'Brien\100%%\browser-url""#));
+        assert!(script.contains("DisableDelayedExpansion"));
+        assert!(script.contains("EnableDelayedExpansion"));
+        assert!(script.contains(r#"if /i "!ZERON_LOGIN_URL_ARG:~0,8!"=="https://""#));
+        assert!(script.contains(r#"if /i "!ZERON_LOGIN_URL_ARG:~0,7!"=="http://""#));
+        assert!(script.contains(r#">>"!ZERON_LOGIN_URL_DEST!" echo(!ZERON_LOGIN_URL_ARG!"#));
+        assert!(windows_login_opener_script(Path::new("C:\\bad\"path\\url")).is_none());
+
+        assert_eq!(shell_quote_for(r"C:\bin\gemini.cmd", true), r"C:\bin\gemini.cmd");
+        assert_eq!(
+            shell_quote_for(r"C:\Program Files\nodejs\node.exe", true),
+            r#""C:\Program Files\nodejs\node.exe""#
+        );
+        assert_eq!(shell_quote_for(r"a b\", true), r#""a b\\""#);
+        assert_eq!(shell_quote_for(r"a'b", true), r#""a'b""#);
+        assert_eq!(shell_quote_for("a'b", false), "'a'\\''b'");
     }
 
     #[test]

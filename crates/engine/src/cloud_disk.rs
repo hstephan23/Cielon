@@ -68,7 +68,7 @@ pub fn machine_usage() -> Option<DiskUsage> {
 }
 
 fn home_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME").map(PathBuf::from)
+    crate::repos::user_home_dir()
 }
 
 static CAPACITY_GIB: AtomicU64 = AtomicU64::new(0);
@@ -283,12 +283,13 @@ fn is_cargo_target(path: &Path) -> bool {
 }
 
 fn git_tracks_anything_in(checkout: &Path, dir: &Path) -> bool {
-    let listed = std::process::Command::new("git")
-        .arg("-C")
+    let mut cmd = std::process::Command::new("git");
+    cmd.arg("-C")
         .arg(checkout)
         .args(["ls-files", "--"])
-        .arg(dir)
-        .output();
+        .arg(dir);
+    crate::repos::hide_console_window(&mut cmd);
+    let listed = cmd.output();
     match listed {
         Ok(out) if out.status.success() => !out.stdout.is_empty(),
         _ => true,

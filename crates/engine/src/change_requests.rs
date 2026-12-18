@@ -175,7 +175,7 @@ impl GitFingerprint {
             common.join("packed-refs"),
             "/etc/gitconfig".into(),
         ];
-        if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+        if let Some(home) = crate::repos::user_home_dir() {
             let xdg = std::env::var_os("XDG_CONFIG_HOME")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| home.join(".config"));

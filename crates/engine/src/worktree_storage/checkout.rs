@@ -7,8 +7,8 @@ fn text(p: &Path) -> Result<&str> {
 }
 
 fn git(dir: &Path, args: &[&str]) -> Result<String> {
-    let output = Command::new("git")
-        .current_dir(dir)
+    let mut cmd = Command::new("git");
+    cmd.current_dir(dir)
         .args([
             "-c",
             "core.hooksPath=/dev/null",
@@ -25,8 +25,9 @@ fn git(dir: &Path, args: &[&str]) -> Result<String> {
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_NO_LAZY_FETCH", "1")
         .env("GIT_TERMINAL_PROMPT", "0")
-        .stdin(Stdio::null())
-        .output()?;
+        .stdin(Stdio::null());
+    crate::repos::hide_console_window(&mut cmd);
+    let output = cmd.output()?;
     ensure!(
         output.status.success(),
         "Git refused {}: {}",

@@ -126,7 +126,7 @@ fn available(
         Method::Archive => archive,
         Method::Shell(_, shell) => has("sh") && has("curl") && has(shell),
         Method::Npm(..) => has("npm") && (platform == Platform::Windows || has("sh")),
-        Method::PowerShell(_) => has("powershell"),
+        Method::PowerShell(_) => has("powershell") || has("pwsh"),
         Method::Brew => has("brew") && has("sh"),
     }
 }
@@ -148,7 +148,26 @@ pub fn can_install(id: HarnessId) -> bool {
 }
 
 pub fn manual_command(id: HarnessId) -> Option<&'static str> {
+    manual_command_for(id, Platform::current())
+}
+
+fn manual_command_for(id: HarnessId, platform: Platform) -> Option<&'static str> {
     use HarnessId::*;
+    if platform == Platform::Windows {
+        return Some(match id {
+            ClaudeCode => "irm https://claude.ai/install.ps1 | iex",
+            Codex => "irm https://chatgpt.com/codex/install.ps1 | iex",
+            Cursor => "irm 'https://cursor.com/install?win32=true' | iex",
+            Opencode => "npm install -g @opencode/cli",
+            Pi => "npm install -g --ignore-scripts @earendil-works/pi-coding-agent",
+            Omp => "irm https://omp.sh/install.ps1 | iex",
+            Grok => "npm install -g @xai-official/grok",
+            Hermes => "irm https://hermes-agent.nousresearch.com/install.ps1 | iex",
+            Devin => "irm https://static.devin.ai/cli/setup.ps1 | iex",
+            Muse => "irm https://dev.meta.ai/install.ps1 | iex",
+            Fx | Antigravity | Mock | Registry(_) | Unrecognized(_) => return None,
+        });
+    }
     Some(match id {
         ClaudeCode => "curl -fsSL https://claude.ai/install.sh | bash",
         Codex => "npm install -g @openai/codex",
@@ -166,7 +185,30 @@ pub fn manual_command(id: HarnessId) -> Option<&'static str> {
 }
 
 fn cli_and_dir(id: HarnessId) -> (&'static str, &'static str) {
+    cli_and_dir_for(id, Platform::current())
+}
+
+fn cli_and_dir_for(id: HarnessId, platform: Platform) -> (&'static str, &'static str) {
     use HarnessId::*;
+    if platform == Platform::Windows {
+        return match id {
+            ClaudeCode => ("claude", r"%USERPROFILE%\.local\bin"),
+            Codex => ("codex", r"%USERPROFILE%\.local\bin or the npm global bin"),
+            Cursor => ("cursor-agent", r"%USERPROFILE%\.local\bin or %USERPROFILE%\.cursor\bin"),
+            Opencode => ("opencode", r"%USERPROFILE%\.opencode\bin or the npm global bin"),
+            Pi => ("pi", "the npm global bin"),
+            Omp => ("omp", r"%USERPROFILE%\.local\bin or %USERPROFILE%\.bun\bin"),
+            Grok => ("grok", r"%USERPROFILE%\.grok\bin or the npm global bin"),
+            Hermes => ("hermes", r"%USERPROFILE%\.local\bin or %USERPROFILE%\.hermes\bin"),
+            Devin => ("devin", r"%USERPROFILE%\.local\bin"),
+            Antigravity => ("antigravity", r"%LOCALAPPDATA%\Cielon\adapters"),
+            Muse => ("muse", r"%USERPROFILE%\.local\bin"),
+            Mock => ("mock", "PATH"),
+            Unrecognized(unknown) => (unknown.slug(), "PATH"),
+            Fx => ("fx", r"%USERPROFILE%\.local\bin"),
+            Registry(agent) => (agent.registry_id(), r"%LOCALAPPDATA%\Cielon\adapters"),
+        };
+    }
     match id {
         ClaudeCode => ("claude", "~/.local/bin"),
         Codex => ("codex", "~/.local/bin or the npm global bin"),
@@ -289,7 +331,10 @@ fn command(method: Method) -> Result<Command, HarnessError> {
     let missing = || HarnessError::Install("installer prerequisite is no longer available".into());
     let mut command = match method {
         Method::PowerShell(script) => {
-            let mut cmd = Command::new(resolve("powershell").ok_or_else(missing)?);
+            let shell = resolve("powershell")
+                .or_else(|| resolve("pwsh"))
+                .ok_or_else(missing)?;
+            let mut cmd = Command::new(shell);
             cmd.args([
                 "-NoProfile",
                 "-NonInteractive",
@@ -301,12 +346,15 @@ fn command(method: Method) -> Result<Command, HarnessError> {
             cmd
         }
         Method::Npm(package, ignore_scripts) if cfg!(windows) => {
-            let mut cmd = Command::new(resolve("npm").ok_or_else(missing)?);
-            cmd.args(["install", "-g"]);
-            if ignore_scripts {
-                cmd.arg("--ignore-scripts");
-            }
-            cmd.arg(package);
+            let npm = resolve("npm").ok_or_else(missing)?;
+            let (program, args) = crate::adapter_install::npm_global_install_plan(
+                &npm,
+                package,
+                ignore_scripts,
+                crate::executable::Platform::Windows,
+            )?;
+            let mut cmd = Command::new(program);
+            cmd.args(args);
             cmd
         }
         Method::Shell(script, _) => shell_command(script)?,
@@ -671,10 +719,26 @@ mod tests {
             assert_eq!(
                 manual_command(id).is_some(),
                 !matches!(id, HarnessId::Mock | HarnessId::Antigravity)
+                    && !(cfg!(windows) && id == HarnessId::Fx)
             );
             let (cli, dir) = cli_and_dir(id);
             assert!(!cli.is_empty() && !dir.is_empty());
         }
+        assert!(available(
+            Method::PowerShell("irm https://example.com/install.ps1 | iex"),
+            Platform::Windows,
+            &|name| name == "pwsh",
+            false,
+        ));
+        assert_eq!(
+            manual_command_for(HarnessId::ClaudeCode, Platform::Windows),
+            Some("irm https://claude.ai/install.ps1 | iex")
+        );
+        assert_eq!(manual_command_for(HarnessId::Fx, Platform::Windows), None);
+        assert_eq!(
+            cli_and_dir_for(HarnessId::ClaudeCode, Platform::Windows).1,
+            r"%USERPROFILE%\.local\bin"
+        );
         assert!(
             post_install(HarnessId::Mock)
                 .unwrap_err()

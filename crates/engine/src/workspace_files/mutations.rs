@@ -386,15 +386,80 @@ pub(super) fn revision(metadata: &std::fs::Metadata) -> String {
     hex(&hash.finalize())
 }
 
-pub(super) fn is_link(metadata: &std::fs::Metadata) -> bool {
+#[cfg(any(windows, test))]
+pub(super) fn is_link_reparse_tag(tag: u32) -> bool {
+    const IO_REPARSE_TAG_MOUNT_POINT: u32 = 0xA000_0003;
+    const IO_REPARSE_TAG_SYMLINK: u32 = 0xA000_000C;
+    const IO_REPARSE_TAG_NAME_SURROGATE_BIT: u32 = 0x2000_0000;
+    tag == IO_REPARSE_TAG_SYMLINK
+        || tag == IO_REPARSE_TAG_MOUNT_POINT
+        || (tag & IO_REPARSE_TAG_NAME_SURROGATE_BIT) != 0
+}
+
+#[cfg(windows)]
+fn reparse_tag(path: &Path) -> Option<u32> {
+    use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::io::{FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_ATTRIBUTE_TAG_INFO, FILE_FLAG_BACKUP_SEMANTICS,
+        FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        FileAttributeTagInfo, GetFileInformationByHandleEx, OPEN_EXISTING,
+    };
+    let wide: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let handle = unsafe {
+        CreateFileW(
+            wide.as_ptr(),
+            0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            std::ptr::null(),
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+            std::ptr::null_mut(),
+        )
+    };
+    if handle == INVALID_HANDLE_VALUE || handle.is_null() {
+        return None;
+    }
+    let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
+    let mut info = FILE_ATTRIBUTE_TAG_INFO {
+        FileAttributes: 0,
+        ReparseTag: 0,
+    };
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            std::os::windows::io::AsRawHandle::as_raw_handle(&handle),
+            FileAttributeTagInfo,
+            (&raw mut info).cast(),
+            std::mem::size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32,
+        )
+    };
+    (ok != 0).then_some(info.ReparseTag)
+}
+
+pub(super) fn is_link(path: &Path, metadata: &std::fs::Metadata) -> bool {
+    if metadata.file_type().is_symlink() {
+        return true;
+    }
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
-        return metadata.file_attributes() & 0x400 != 0;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0 {
+            return false;
+        }
+        // Fail closed when the reparse tag cannot be read; allow non-surrogate
+        // reparse points such as OneDrive Files On-Demand (`IO_REPARSE_TAG_CLOUD*`).
+        return reparse_tag(path).is_none_or(is_link_reparse_tag);
     }
     #[cfg(not(windows))]
     {
-        metadata.file_type().is_symlink()
+        let _ = path;
+        false
     }
 }
 
@@ -413,8 +478,9 @@ fn source(
     }
     let parent = WorkspaceRelativePath(relative.as_path().parent().unwrap_or(Path::new("")).into());
     checked_directory(root, &parent).map_err(domain_error)?;
-    let metadata = std::fs::symlink_metadata(root.join(relative.as_path())).map_err(io_error)?;
-    if is_link(&metadata) || !(metadata.is_file() || metadata.is_dir()) {
+    let entry_path = root.join(relative.as_path());
+    let metadata = std::fs::symlink_metadata(&entry_path).map_err(io_error)?;
+    if is_link(&entry_path, &metadata) || !(metadata.is_file() || metadata.is_dir()) {
         return Err((
             Reason::Unsupported,
             "Links and special files cannot be mutated".into(),
@@ -531,13 +597,19 @@ fn is_case_alias(root: &Path, source: &Path, destination: &Path) -> bool {
     if from == to || from.to_string_lossy().to_lowercase() != to.to_string_lossy().to_lowercase() {
         return false;
     }
+    let source_path = root.join(source);
+    let destination_path = root.join(destination);
     let (Ok(a), Ok(b)) = (
-        std::fs::symlink_metadata(root.join(source)),
-        std::fs::symlink_metadata(root.join(destination)),
+        std::fs::symlink_metadata(&source_path),
+        std::fs::symlink_metadata(&destination_path),
     ) else {
         return false;
     };
-    if a.dev() != b.dev() || a.ino() != b.ino() || is_link(&a) || is_link(&b) {
+    if a.dev() != b.dev()
+        || a.ino() != b.ino()
+        || is_link(&source_path, &a)
+        || is_link(&destination_path, &b)
+    {
         return false;
     }
     let Ok(entries) = std::fs::read_dir(root.join(source.parent().unwrap_or(Path::new("")))) else {
@@ -941,5 +1013,17 @@ mod tests {
         );
         assert!(root.join("a").exists());
         assert!(!outside.path().join("a").exists());
+    }
+
+    #[test]
+    fn reparse_tag_check_rejects_links_and_allows_onedrive_cloud_files() {
+        // Real symlinks, NTFS junctions/mount points, and WSL symlinks MUST be rejected.
+        assert!(is_link_reparse_tag(0xA000_000C)); // IO_REPARSE_TAG_SYMLINK
+        assert!(is_link_reparse_tag(0xA000_0003)); // IO_REPARSE_TAG_MOUNT_POINT
+        assert!(is_link_reparse_tag(0xA000_001D)); // IO_REPARSE_TAG_LX_SYMLINK
+        // OneDrive Files On-Demand cloud tags are non-surrogate data reparse points.
+        for tag in [0x9000_001A, 0x9000_101A, 0x9000_201A, 0x9000_F01A] {
+            assert!(!is_link_reparse_tag(tag), "cloud tag {tag:#x} must be allowed");
+        }
     }
 }

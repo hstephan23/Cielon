@@ -31,9 +31,9 @@ impl AgentAccounts {
             use std::os::unix::fs::PermissionsExt;
             let _ = std::fs::set_permissions(&url_file, std::fs::Permissions::from_mode(0o600));
         }
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         let browser = super::ensure_recording_browser(&self.inner.config.root_dir());
-        #[cfg(not(unix))]
+        #[cfg(not(any(unix, windows)))]
         let browser = None;
         let options = zeron_harness::acp::SignInOptions {
             browser,

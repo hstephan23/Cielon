@@ -26,7 +26,21 @@ pub fn data_dir() -> PathBuf {
 pub fn resolve_data_dir(mut env: impl FnMut(&str) -> Option<OsString>) -> PathBuf {
     // Do not inherit an enclosing agent session's private profile or migrate it.
     if cfg!(feature = "community") {
+        #[cfg(windows)]
+        let root = env("LOCALAPPDATA")
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| {
+                env("USERPROFILE")
+                    .filter(|value| !value.is_empty())
+                    .map(|home| PathBuf::from(home).join("AppData").join("Local"))
+            })
+            .expect("no user data directory; set LOCALAPPDATA or USERPROFILE");
+        #[cfg(windows)]
+        return root.join("Cielon Community");
+        #[cfg(not(windows))]
         let root = env("HOME").filter(|h| !h.is_empty()).expect("HOME not set");
+        #[cfg(not(windows))]
         return PathBuf::from(root).join(".cielon-community");
     }
     let explicit = env("CIELON_DATA_DIR")
