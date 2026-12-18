@@ -213,7 +213,7 @@ impl GitInputs {
         let resolved = std::fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf());
         let folder = resolved.as_path();
         inputs.stamps.push(("/etc/gitconfig".into(), stamp(Path::new("/etc/gitconfig"))));
-        if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+        if let Some(home) = crate::repos::user_home_dir() {
             inputs.stamps.push((home.join(".gitconfig"), stamp(&home.join(".gitconfig"))));
             let xdg = std::env::var_os("XDG_CONFIG_HOME")
                 .map(PathBuf::from)

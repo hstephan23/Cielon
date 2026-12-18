@@ -1412,11 +1412,10 @@ fn open_generated_file(
     root: &Path,
     relative: &Path,
 ) -> std::io::Result<(std::fs::File, Vec<std::fs::File>)> {
-    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    use std::os::windows::fs::OpenOptionsExt;
     const FILE_SHARE_READ: u32 = 1;
     const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x02000000;
     const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x00200000;
-    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
     let invalid = || std::io::Error::other("Invalid generated image path");
     let open_directory = |path: &Path| -> std::io::Result<std::fs::File> {
         let file = std::fs::OpenOptions::new()
@@ -1425,7 +1424,7 @@ fn open_generated_file(
             .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
             .open(path)?;
         let metadata = file.metadata()?;
-        if !metadata.is_dir() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        if !metadata.is_dir() || crate::workspace_files::mutations::handle_is_link(&file, &metadata) {
             return Err(invalid());
         }
         Ok(file)
@@ -1451,7 +1450,7 @@ fn open_generated_file(
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
         .open(&path)?;
     let metadata = file.metadata()?;
-    if !metadata.is_file() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+    if !metadata.is_file() || crate::workspace_files::mutations::handle_is_link(&file, &metadata) {
         return Err(invalid());
     }
     Ok((file, parents))

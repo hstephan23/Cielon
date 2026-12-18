@@ -586,6 +586,14 @@ pub fn preferred_node_dir() -> Option<&'static std::path::Path> {
     PREFERRED_NODE_DIR.get().map(std::path::PathBuf::as_path)
 }
 
+pub fn user_home_dir() -> Option<std::path::PathBuf> {
+    executable::home_dir()
+}
+
+pub fn user_home_or_current_dir() -> std::path::PathBuf {
+    executable::home_or_current_dir()
+}
+
 pub fn newest_node_dir() -> Option<(std::path::PathBuf, (u64, u64, u64))> {
     let name = if cfg!(windows) { "node.exe" } else { "node" };
     executable::node_manager_bins()

@@ -279,8 +279,42 @@ fn resolved(base: Option<&Path>, path: &str) -> Option<PathBuf> {
     Some(out.iter().collect())
 }
 
+pub fn path_starts_with(child: &Path, base: &Path) -> bool {
+    path_starts_with_for(child, base, cfg!(windows))
+}
+
 fn inside(cwd: &Path, path: &str) -> bool {
-    resolved(Some(cwd), path).is_some_and(|p| p.starts_with(cwd))
+    inside_for(cwd, path, cfg!(windows))
+}
+
+fn inside_for(cwd: &Path, path: &str, windows: bool) -> bool {
+    resolved(Some(cwd), path).is_some_and(|p| path_starts_with_for(&p, cwd, windows))
+}
+
+fn path_starts_with_for(child: &Path, base: &Path, windows: bool) -> bool {
+    if !windows {
+        return child.starts_with(base);
+    }
+    let strip_verbatim = |p: &Path| -> String {
+        let s = p.to_string_lossy().replace('/', "\\");
+        if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+            format!(r"\\{rest}")
+        } else if let Some(rest) = s.strip_prefix(r"\\?\") {
+            rest.to_owned()
+        } else {
+            s
+        }
+    };
+    let normalize = |p: &Path| -> Vec<String> {
+        strip_verbatim(p)
+            .split('\\')
+            .filter(|part| !part.is_empty())
+            .map(|part| part.to_ascii_lowercase())
+            .collect()
+    };
+    let child = normalize(child);
+    let base = normalize(base);
+    child.len() >= base.len() && child[..base.len()] == base[..]
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -515,13 +549,28 @@ fn executable(path: &Path) -> bool {
 }
 
 fn find(name: &str, path: &str) -> Option<PathBuf> {
-    let names: Vec<String> = if cfg!(windows) {
-        ["", ".exe", ".cmd", ".bat"].iter().map(|ext| format!("{name}{ext}")).collect()
+    find_for(name, path, cfg!(windows))
+}
+
+fn find_for(name: &str, path: &str, windows: bool) -> Option<PathBuf> {
+    let separator = if windows { ';' } else { ':' };
+    let names: Vec<String> = if windows {
+        [".exe", ".cmd", ".bat", ".com", ""].iter().map(|ext| format!("{name}{ext}")).collect()
     } else {
         vec![name.to_owned()]
     };
-    path.split(SEPARATOR)
-        .filter(|dir| Path::new(dir).is_absolute())
+    path.split(separator)
+        .filter(|dir| {
+            let p = Path::new(dir);
+            if windows {
+                let bytes = dir.as_bytes();
+                (bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && matches!(bytes[2], b'\\' | b'/'))
+                    || dir.starts_with(r"\\")
+                    || p.is_absolute()
+            } else {
+                p.is_absolute()
+            }
+        })
         .flat_map(|dir| names.iter().map(move |n| Path::new(dir).join(n)))
         .find(|p| executable(p))
 }
@@ -604,6 +653,7 @@ pub fn run_on(asked: &Json, allowed: &[String], path: &str, trusted: &dyn Fn(&Pa
         .map(|s| Duration::from_secs_f64(s.min(MAX_TIMEOUT.as_secs_f64())))
         .unwrap_or(DEFAULT_TIMEOUT);
     let mut child = command.spawn().map_err(|e| format!("\"{program}\" didn't start: {e}"))?;
+    let _job = ChildJob::adopt(&child);
     if let (Some(text), Some(mut pipe)) = (stdin, child.stdin.take()) {
         std::thread::spawn(move || {
             let _ = pipe.write_all(text.as_bytes());
@@ -639,5 +689,103 @@ pub fn run_on(asked: &Json, allowed: &[String], path: &str, trusted: &dyn Fn(&Pa
     }))
 }
 
+struct ChildJob(#[cfg(windows)] isize);
+
+impl ChildJob {
+    #[cfg(windows)]
+    fn adopt(child: &std::process::Child) -> Self {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::JobObjects::{
+            AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+            SetInformationJobObject,
+        };
+        unsafe {
+            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            if job.is_null() {
+                return Self(0);
+            }
+            let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            let ok = SetInformationJobObject(
+                job,
+                JobObjectExtendedLimitInformation,
+                (&raw const info).cast(),
+                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            ) != 0
+                && AssignProcessToJobObject(job, child.as_raw_handle() as _) != 0;
+            if !ok {
+                CloseHandle(job);
+                return Self(0);
+            }
+            Self(job as isize)
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn adopt(_child: &std::process::Child) -> Self {
+        Self()
+    }
+}
+
+#[cfg(windows)]
+impl Drop for ChildJob {
+    fn drop(&mut self) {
+        if self.0 != 0 {
+            unsafe { windows_sys::Win32::Foundation::CloseHandle(self.0 as _) };
+        }
+    }
+}
+
 #[cfg(all(test, unix))]
 mod tests;
+
+#[cfg(test)]
+mod platform_tests {
+    use super::*;
+
+    #[test]
+    fn windows_path_starts_with_handles_case_and_verbatim_prefixes() {
+        assert!(path_starts_with_for(
+            Path::new(r"\\?\C:\Users\Alice\Repo\sub"),
+            Path::new(r"c:\users\alice\repo"),
+            true
+        ));
+        assert!(path_starts_with_for(
+            Path::new(r"C:\Users\Alice\Repo"),
+            Path::new(r"\\?\c:\users\alice\repo"),
+            true
+        ));
+        assert!(!path_starts_with_for(
+            Path::new(r"C:\Users\Alice\Repo2\sub"),
+            Path::new(r"C:\Users\Alice\Repo"),
+            true
+        ));
+        assert!(path_starts_with_for(
+            Path::new(r"\\?\UNC\server\share\repo\sub"),
+            Path::new(r"\\server\share\repo"),
+            true
+        ));
+        assert!(!path_starts_with_for(
+            Path::new("/Users/alice/repo"),
+            Path::new("/users/alice/repo"),
+            false
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn windows_find_prefers_cmd_over_extensionless_shim() {
+        let dir = tempfile::tempdir().unwrap();
+        let bare = dir.path().join("npx");
+        let cmd = dir.path().join("npx.cmd");
+        std::fs::write(&bare, "#!/bin/sh\n").unwrap();
+        std::fs::write(&cmd, "@echo off\r\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&bare, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(&cmd, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(find_for("npx", &dir.path().to_string_lossy(), true), Some(cmd));
+        assert_eq!(find_for("npx", &dir.path().to_string_lossy(), false), Some(bare));
+    }
+}

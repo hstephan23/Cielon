@@ -144,22 +144,40 @@ fn find_npm_with(
     }
 }
 
+fn preferred_npm_in(dir: &Path, platform: crate::executable::Platform) -> Option<PathBuf> {
+    if platform == crate::executable::Platform::Windows {
+        return npm_cli_for_node(&dir.join("node.exe")).or_else(|| {
+            let cmd = dir.join("npm.cmd");
+            cmd.is_file().then_some(cmd)
+        });
+    }
+    let npm = dir.join("npm");
+    npm.is_file().then_some(npm)
+}
+
 pub(crate) fn find_npm() -> Option<PathBuf> {
-    if let Some(dir) = crate::preferred_node_dir() {
-        let npm = dir.join(if cfg!(windows) { "npm.cmd" } else { "npm" });
-        if npm.is_file() {
-            return Some(npm);
-        }
+    let platform = crate::executable::Platform::current();
+    if let Some(dir) = crate::preferred_node_dir()
+        && let Some(npm) = preferred_npm_in(dir, platform)
+    {
+        return Some(npm);
     }
     find_npm_with(
         &|key| std::env::var_os(key),
         crate::shell_env::user_path(),
-        crate::executable::Platform::current(),
+        platform,
     )
 }
 
 fn node_sibling_for_npm(npm: &Path, platform: crate::executable::Platform) -> Option<PathBuf> {
     if platform == crate::executable::Platform::Windows {
+        if let Some(sibling) = npm
+            .parent()
+            .map(|dir| dir.join("node.exe"))
+            .filter(|node| node.is_file())
+        {
+            return Some(sibling);
+        }
         npm.parent()?
             .parent()?
             .parent()?
@@ -341,10 +359,17 @@ pub(crate) fn node_version(node: &Path) -> Option<NodeVersion> {
     if let Some(known) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(node) {
         return *known;
     }
-    let version = std::process::Command::new(node)
+    let mut command = std::process::Command::new(node);
+    command
         .arg("--version")
         .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+    let version = command
         .output()
         .ok()
         .filter(|out| out.status.success())
@@ -556,6 +581,54 @@ pub(crate) async fn ensure_installed_shim(
     })
 }
 
+fn npm_program_and_prefix(
+    npm: &Path,
+    platform: crate::executable::Platform,
+) -> Result<(PathBuf, Vec<OsString>), HarnessError> {
+    if platform == crate::executable::Platform::Windows {
+        let node = node_sibling_for_npm(npm, platform).ok_or_else(|| {
+            HarnessError::NotInstalled(format!(
+                "node.exe beside the discovered npm CLI {}",
+                npm.display()
+            ))
+        })?;
+        let is_batch = npm
+            .extension()
+            .and_then(OsStr::to_str)
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat"));
+        let cli = if is_batch {
+            npm_cli_for_node(&node).ok_or_else(|| {
+                HarnessError::NotInstalled(format!(
+                    "npm-cli.js beside {} (discovered via {})",
+                    node.display(),
+                    npm.display()
+                ))
+            })?
+        } else {
+            npm.to_path_buf()
+        };
+        Ok((node, vec![cli.into_os_string()]))
+    } else {
+        Ok((npm.to_path_buf(), Vec::new()))
+    }
+}
+
+pub(crate) fn npm_global_install_plan(
+    npm: &Path,
+    package: &str,
+    ignore_scripts: bool,
+    platform: crate::executable::Platform,
+) -> Result<(PathBuf, Vec<OsString>), HarnessError> {
+    let (program, mut args) = npm_program_and_prefix(npm, platform)?;
+    args.push(OsString::from("install"));
+    args.push(OsString::from("-g"));
+    if ignore_scripts {
+        args.push(OsString::from("--ignore-scripts"));
+    }
+    args.push(OsString::from(package));
+    Ok((program, args))
+}
+
 fn npm_install_plan(
     npm: &Path,
     pin: &NpmPin,
@@ -563,17 +636,7 @@ fn npm_install_plan(
     platform: crate::executable::Platform,
     ignore_scripts: bool,
 ) -> Result<(PathBuf, Vec<OsString>), HarnessError> {
-    let (program, mut args) = if platform == crate::executable::Platform::Windows {
-        let node = node_sibling_for_npm(npm, platform).ok_or_else(|| {
-            HarnessError::NotInstalled(format!(
-                "node.exe beside the discovered npm CLI {}",
-                npm.display()
-            ))
-        })?;
-        (node, vec![npm.as_os_str().to_owned()])
-    } else {
-        (npm.to_path_buf(), Vec::new())
-    };
+    let (program, mut args) = npm_program_and_prefix(npm, platform)?;
     args.extend(
         [
             "install",
@@ -952,6 +1015,28 @@ mod tests {
             crate::executable::Platform::Windows,
         );
         assert_eq!(discovered, Some(npm.clone()));
+        assert_eq!(
+            preferred_npm_in(&node_root, crate::executable::Platform::Windows),
+            Some(npm.clone())
+        );
+        let (batch_program, batch_args) = npm_global_install_plan(
+            &node_root.join("npm.cmd"),
+            "@openai/codex",
+            true,
+            crate::executable::Platform::Windows,
+        )
+        .unwrap();
+        assert_eq!(batch_program, node);
+        assert_eq!(
+            batch_args,
+            vec![
+                npm.clone().into_os_string(),
+                OsString::from("install"),
+                OsString::from("-g"),
+                OsString::from("--ignore-scripts"),
+                OsString::from("@openai/codex"),
+            ]
+        );
 
         let cache = temp.path().join("cache's Ω & $(echo nope); ^ % !");
         let pin = NpmPin::parse("@scope/tool@1.2.3");

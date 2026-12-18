@@ -72,16 +72,76 @@ fn native_beside_npm_shim(shim: &std::path::Path) -> Option<PathBuf> {
 }
 
 fn config_root(env: &std::collections::BTreeMap<String, String>) -> PathBuf {
+    config_root_for(env, cfg!(windows))
+}
+
+fn config_root_for(env: &std::collections::BTreeMap<String, String>, windows: bool) -> PathBuf {
     if let Some(dir) = env.get("CLAUDE_CONFIG_DIR").filter(|d| !d.is_empty()) {
         return PathBuf::from(dir);
     }
-    if let Some(home) = env.get("HOME").filter(|h| !h.is_empty()) {
+    if windows {
+        if let Some(home) = env
+            .get("USERPROFILE")
+            .filter(|h| !h.is_empty())
+            .or_else(|| env.get("HOME").filter(|h| !h.is_empty()))
+        {
+            return PathBuf::from(home).join(".claude");
+        }
+    } else if let Some(home) = env.get("HOME").filter(|h| !h.is_empty()) {
         return PathBuf::from(home).join(".claude");
     }
     crate::model_context::root(
         "CLAUDE_CONFIG_DIR",
         crate::executable::home_or_current_dir().join(".claude"),
     )
+}
+
+#[cfg(any(windows, test))]
+fn git_bash_candidates(
+    env: &impl Fn(&str) -> Option<std::ffi::OsString>,
+    git_exe: Option<&std::path::Path>,
+) -> Vec<PathBuf> {
+    let mut candidates = Vec::new();
+    for var in ["ProgramFiles", "ProgramFiles(x86)"] {
+        if let Some(base) = env(var).filter(|v| !v.is_empty()) {
+            candidates.push(PathBuf::from(base).join("Git").join("bin").join("bash.exe"));
+        }
+    }
+    if let Some(local) = env("LOCALAPPDATA").filter(|v| !v.is_empty()) {
+        candidates.push(
+            PathBuf::from(local)
+                .join("Programs")
+                .join("Git")
+                .join("bin")
+                .join("bash.exe"),
+        );
+    }
+    if let Some(root) = git_exe
+        .and_then(std::path::Path::parent)
+        .and_then(std::path::Path::parent)
+    {
+        candidates.push(root.join("bin").join("bash.exe"));
+        candidates.push(root.join("usr").join("bin").join("bash.exe"));
+    }
+    candidates
+}
+
+#[cfg(windows)]
+fn ensure_git_bash_env(cmd: &mut Command, run_env: &std::collections::BTreeMap<String, String>) {
+    let already_set = run_env
+        .get("CLAUDE_CODE_GIT_BASH_PATH")
+        .is_some_and(|v| !v.trim().is_empty())
+        || std::env::var_os("CLAUDE_CODE_GIT_BASH_PATH").is_some_and(|v| !v.is_empty());
+    if already_set {
+        return;
+    }
+    let git_exe = crate::executable::find_on_paths("git", Vec::new());
+    if let Some(bash) = git_bash_candidates(&|key| std::env::var_os(key), git_exe.as_deref())
+        .into_iter()
+        .find(|path| path.is_file())
+    {
+        cmd.env("CLAUDE_CODE_GIT_BASH_PATH", bash);
+    }
 }
 
 fn managed_mcp_config() -> bool {
@@ -489,6 +549,8 @@ impl ClaudeHarness {
             cmd.env("CLAUDE_CODE_DISABLE_1M_CONTEXT", "1");
         }
         crate::apply_run_env(&mut cmd, &request.env);
+        #[cfg(windows)]
+        ensure_git_bash_env(&mut cmd, &request.env);
         if request.env.contains_key("ANTHROPIC_API_KEY") && request.env.contains_key("ANTHROPIC_BASE_URL") {
             cmd.env_remove("ANTHROPIC_AUTH_TOKEN");
             cmd.env_remove("CLAUDE_CODE_OAUTH_TOKEN");
@@ -701,6 +763,8 @@ impl ClaudeHarness {
         ]);
         cmd.env("CLAUDE_CODE_AUTO_CONNECT_IDE", "0")
             .env("CLAUDE_CODE_IDE_SKIP_AUTO_INSTALL", "1");
+        #[cfg(windows)]
+        ensure_git_bash_env(&mut cmd, &std::collections::BTreeMap::new());
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -3036,5 +3100,37 @@ mod mcp_injection_tests {
         let blocks = load_image_blocks(&paths).await;
         assert_eq!(blocks.len(), 1);
         assert_eq!(blocks[0].media_type, "image/png");
+    }
+
+    #[test]
+    fn windows_config_root_and_git_bash_candidates() {
+        let mut env = std::collections::BTreeMap::new();
+        env.insert("USERPROFILE".into(), r"C:\Users\alice".into());
+        env.insert("HOME".into(), "/c/Users/wrong".into());
+        assert_eq!(
+            config_root_for(&env, true),
+            PathBuf::from(r"C:\Users\alice").join(".claude")
+        );
+        env.remove("USERPROFILE");
+        assert_eq!(
+            config_root_for(&env, true),
+            PathBuf::from("/c/Users/wrong").join(".claude")
+        );
+        assert_eq!(
+            config_root_for(&env, false),
+            PathBuf::from("/c/Users/wrong").join(".claude")
+        );
+
+        let candidates = git_bash_candidates(
+            &|key| match key {
+                "ProgramFiles" => Some(r"C:\Program Files".into()),
+                "LOCALAPPDATA" => Some(r"C:\Users\alice\AppData\Local".into()),
+                _ => None,
+            },
+            Some(std::path::Path::new("D:/Tools/Git/cmd/git.exe")),
+        );
+        assert!(candidates.contains(&PathBuf::from(r"C:\Program Files").join("Git").join("bin").join("bash.exe")));
+        assert!(candidates.contains(&PathBuf::from(r"C:\Users\alice\AppData\Local").join("Programs").join("Git").join("bin").join("bash.exe")));
+        assert!(candidates.contains(&PathBuf::from("D:/Tools/Git").join("bin").join("bash.exe")));
     }
 }

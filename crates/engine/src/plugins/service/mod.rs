@@ -685,7 +685,12 @@ impl Ops for PluginOps {
                 }
                 let (allowed, hooks) = (self.plan.commands.clone(), self.hooks.clone());
                 self.runtime.spawn_blocking(move || {
-                    let trusted = |dir: &Path| hooks.folders().iter().any(|f| dir.starts_with(f));
+                    let trusted = |dir: &Path| {
+                        hooks
+                            .folders()
+                            .iter()
+                            .any(|f| zeron_plugin_guard::commands::path_starts_with(dir, Path::new(f)))
+                    };
                     done(commands::run_trusting(&args, &allowed, &trusted))
                 });
             }

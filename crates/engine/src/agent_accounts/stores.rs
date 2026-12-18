@@ -1084,7 +1084,7 @@ impl AgentAccounts {
             }
         };
         command.env("GROK_HOME", &home);
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         if let Some(noop) = ensure_noop_browser(&self.inner.config.root_dir()) {
             command.env("BROWSER", noop);
         }
@@ -1160,9 +1160,9 @@ impl AgentAccounts {
             cache,
             url_file,
         } = self.devin_login_dirs(&login_id)?;
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         let browser = ensure_recording_browser(&self.inner.config.root_dir());
-        #[cfg(not(unix))]
+        #[cfg(not(any(unix, windows)))]
         let browser = None;
         let options = zeron_harness::acp::SignInOptions {
             browser,
@@ -1171,6 +1171,7 @@ impl AgentAccounts {
                 ("XDG_DATA_HOME".into(), data.clone().into()),
                 ("XDG_CONFIG_HOME".into(), config.into()),
                 ("XDG_CACHE_HOME".into(), cache.into()),
+                ("APPDATA".into(), data.clone().into()),
                 ("ZERON_LOGIN_URL_FILE".into(), url_file.clone().into()),
             ],
             url_filter: Some(devin_login_url),

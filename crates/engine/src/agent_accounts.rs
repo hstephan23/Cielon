@@ -2101,7 +2101,7 @@ impl AgentAccounts {
             .stdin(zeron_harness::process::Stdio::null())
             .stdout(zeron_harness::process::Stdio::piped())
             .stderr(zeron_harness::process::Stdio::piped());
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         if let Some(noop_browser) = ensure_noop_browser(&self.inner.config.root_dir()) {
             command.env("BROWSER", noop_browser);
         }
@@ -2204,7 +2204,7 @@ impl AgentAccounts {
             .stdin(zeron_harness::process::Stdio::null())
             .stdout(zeron_harness::process::Stdio::piped())
             .stderr(zeron_harness::process::Stdio::piped());
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         if let Some(noop_browser) = ensure_noop_browser(&self.inner.config.root_dir()) {
             command.env("BROWSER", noop_browser);
         }
@@ -2312,7 +2312,7 @@ impl AgentAccounts {
             )
             .await?;
         command.env("GROK_HOME", &home);
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         if let Some(noop) = ensure_noop_browser(&self.inner.config.root_dir()) {
             command.env("BROWSER", noop);
         }
@@ -7267,6 +7267,38 @@ fn ensure_recording_browser(root: &Path) -> Option<PathBuf> {
     Some(path)
 }
 
+#[cfg(windows)]
+fn ensure_noop_browser(root: &Path) -> Option<PathBuf> {
+    const SCRIPT: &str = "@echo off\r\nexit /b 0\r\n";
+    let path = root.join(".noop-browser.cmd");
+    if std::fs::read_to_string(&path).ok().as_deref() != Some(SCRIPT) {
+        std::fs::write(&path, SCRIPT).ok()?;
+    }
+    Some(path)
+}
+
+#[cfg(any(windows, test))]
+fn windows_recording_browser_script() -> &'static str {
+    "@echo off\r\n\
+     setlocal DisableDelayedExpansion\r\n\
+     if \"%~1\"==\"\" exit /b 0\r\n\
+     if not defined ZERON_LOGIN_URL_FILE exit /b 0\r\n\
+     set \"ZERON_LOGIN_URL_ARG=%~1\"\r\n\
+     setlocal EnableDelayedExpansion\r\n\
+     >>\"!ZERON_LOGIN_URL_FILE!\" echo(!ZERON_LOGIN_URL_ARG!\r\n\
+     exit /b 0\r\n"
+}
+
+#[cfg(windows)]
+fn ensure_recording_browser(root: &Path) -> Option<PathBuf> {
+    let script = windows_recording_browser_script();
+    let path = root.join(".record-browser.cmd");
+    if std::fs::read_to_string(&path).ok().as_deref() != Some(script) {
+        std::fs::write(&path, script).ok()?;
+    }
+    Some(path)
+}
+
 fn scan_shim_event(output: &str, ev: &str) -> Option<serde_json::Value> {
     output.lines().find_map(|line| {
         let v: serde_json::Value = serde_json::from_str(line.trim()).ok()?;
@@ -10753,6 +10785,17 @@ sys.exit(0)
             assert!(path.metadata().unwrap().permissions().mode() & 0o111 != 0);
         }
         assert_eq!(ensure_noop_browser(root.path()), Some(path));
+    }
+
+    #[test]
+    fn windows_recording_browser_script_protects_query_metacharacters() {
+        let script = windows_recording_browser_script();
+        let disable_at = script.find("setlocal DisableDelayedExpansion").unwrap();
+        let arg_at = script.find("set \"ZERON_LOGIN_URL_ARG=%~1\"").unwrap();
+        let enable_at = script.find("setlocal EnableDelayedExpansion").unwrap();
+        assert!(disable_at < arg_at && arg_at < enable_at);
+        assert!(script.contains("ZERON_LOGIN_URL_FILE"));
+        assert!(script.contains(">>\"!ZERON_LOGIN_URL_FILE!\" echo(!ZERON_LOGIN_URL_ARG!"));
     }
 
     #[test]

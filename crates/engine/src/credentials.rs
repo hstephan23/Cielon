@@ -3203,6 +3203,7 @@ async fn configure_git_helper(home: &Path, store: &Path) -> bool {
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
+        crate::repos::hide_console_window(cmd.as_std_mut());
         cmd
     };
     let wanted = format!("\n{value}\n");
@@ -3331,7 +3332,7 @@ fn is_github_login(login: &str) -> bool {
 }
 
 async fn configure_git_identity(home: &Path, identity: &GitIdentity) {
-    let own_home = std::env::var_os("HOME").is_some_and(|own| Path::new(&own) == home);
+    let own_home = crate::repos::user_home_dir().is_some_and(|own| own == home);
     let xdg_config = std::env::var_os("XDG_CONFIG_HOME")
         .map(std::path::PathBuf::from)
         .filter(|dir| own_home || dir.starts_with(home))
@@ -3345,6 +3346,7 @@ async fn configure_git_identity(home: &Path, identity: &GitIdentity) {
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null());
+        crate::repos::hide_console_window(cmd.as_std_mut());
         cmd
     };
     let current = match git(&["config", "--global", "user.email"]).output().await {

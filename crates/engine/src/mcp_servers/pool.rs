@@ -3651,6 +3651,15 @@ fn resolve_stdio_executable(
     composed_path: Option<&OsStr>,
     cwd: Option<&str>,
 ) -> PathBuf {
+    resolve_stdio_executable_for(command, composed_path, cwd, cfg!(windows))
+}
+
+fn resolve_stdio_executable_for(
+    command: &str,
+    composed_path: Option<&OsStr>,
+    cwd: Option<&str>,
+    windows: bool,
+) -> PathBuf {
     let raw = Path::new(command);
     if raw.is_absolute() {
         return raw.to_path_buf();
@@ -3669,18 +3678,17 @@ fn resolve_stdio_executable(
             if dir.as_os_str().is_empty() {
                 continue;
             }
-            let direct = dir.join(command);
-            if is_runnable_file(&direct) {
-                return direct;
-            }
-            #[cfg(windows)]
-            if raw.extension().is_none() {
+            if windows && raw.extension().is_none() {
                 for ext in ["exe", "cmd", "bat", "com"] {
                     let with_ext = dir.join(format!("{command}.{ext}"));
                     if is_runnable_file(&with_ext) {
                         return with_ext;
                     }
                 }
+            }
+            let direct = dir.join(command);
+            if is_runnable_file(&direct) {
+                return direct;
             }
         }
     }
@@ -6307,5 +6315,27 @@ done
             .await
             .expect("candidate reply task must be aborted promptly on handshake cancellation")
             .unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn windows_stdio_resolution_prefers_cmd_over_extensionless_shim() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let bare = dir.path().join("npx");
+        let cmd = dir.path().join("npx.cmd");
+        std::fs::write(&bare, "#!/bin/sh\n").unwrap();
+        std::fs::write(&cmd, "@echo off\r\n").unwrap();
+        std::fs::set_permissions(&bare, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(&cmd, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = std::env::join_paths([dir.path()]).unwrap();
+        assert_eq!(
+            resolve_stdio_executable_for("npx", Some(&path), None, true),
+            cmd
+        );
+        assert_eq!(
+            resolve_stdio_executable_for("npx", Some(&path), None, false),
+            bare
+        );
     }
 }

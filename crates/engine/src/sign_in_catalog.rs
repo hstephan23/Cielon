@@ -52,6 +52,7 @@ async fn discover_with(exe: &Path, harness: HarnessId, env: Vec<(String, OsStrin
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
         .kill_on_drop(true);
+    crate::repos::hide_console_window(cmd.as_std_mut());
     let output = match tokio::time::timeout(DISCOVERY_LIMIT, cmd.output()).await {
         Ok(Ok(output)) => output,
         Ok(Err(error)) => {

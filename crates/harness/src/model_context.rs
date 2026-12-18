@@ -83,6 +83,15 @@ fn context_with(
                 config.join("opencode/opencode.json"),
                 config.join("opencode/opencode.jsonc"),
             ];
+            if cfg!(windows) {
+                let appdata = root("APPDATA", home.join("AppData/Roaming"));
+                let local_appdata = root("LOCALAPPDATA", home.join("AppData/Local"));
+                for base in [local_appdata, appdata] {
+                    files.push(base.join("opencode/auth.json"));
+                    files.push(base.join("opencode/opencode.json"));
+                    files.push(base.join("opencode/opencode.jsonc"));
+                }
+            }
             for dir in cwd.ancestors() {
                 for name in [
                     "opencode.json",
@@ -103,12 +112,19 @@ fn context_with(
             vec![root.join("auth.json"), root.join("config.toml")]
         }
         HarnessId::Hermes => {
-            let root = root("HERMES_HOME", home.join(".hermes"));
-            vec![
-                root.join("auth.json"),
-                root.join(".env"),
-                root.join("config.yaml"),
-            ]
+            let root_dir = root("HERMES_HOME", home.join(".hermes"));
+            let mut files = vec![
+                root_dir.join("auth.json"),
+                root_dir.join(".env"),
+                root_dir.join("config.yaml"),
+            ];
+            if cfg!(windows) {
+                let local_hermes = root("LOCALAPPDATA", home.join("AppData/Local")).join("hermes");
+                files.push(local_hermes.join("auth.json"));
+                files.push(local_hermes.join(".env"));
+                files.push(local_hermes.join("config.yaml"));
+            }
+            files
         }
         HarnessId::Pi => {
             vec![root("PI_CODING_AGENT_DIR", home.join(".pi/agent")).join("auth.json")]

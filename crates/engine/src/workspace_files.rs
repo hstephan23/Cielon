@@ -24,7 +24,7 @@ use zeron_rpc::RpcError;
 use crate::workspace_search::{IndexState, NameKinds, normalize_name_query};
 use crate::{Repos, WorkspaceHost, WorkspaceSearch};
 
-mod mutations;
+pub(crate) mod mutations;
 
 const MAX_RELATIVE_PATH_BYTES: usize = 4096;
 const MAX_RELATIVE_PATH_COMPONENTS: usize = 256;
@@ -1210,7 +1210,7 @@ fn list_directory_blocking(
             .as_ref()
             .is_some_and(|visible| !visible.contains(&path));
         entries.push(WorkspaceEntry {
-            mutation_revision: (!mutations::is_link(&metadata))
+            mutation_revision: (!mutations::is_link(&entry.path(), &metadata))
                 .then(|| mutations::revision(&metadata)),
             name: entry.file_name().to_string_lossy().into_owned(),
             path,
@@ -1784,7 +1784,7 @@ fn checked_file_metadata(
                 WorkspaceFilesError::Io(error.to_string())
             }
         })?;
-        if mutations::is_link(&metadata) {
+        if mutations::is_link(&current, &metadata) {
             let message = if index + 1 == components.len() {
                 "path is a symlink"
             } else {
@@ -2252,7 +2252,7 @@ fn checked_directory(
         current.push(component);
         let metadata = std::fs::symlink_metadata(&current)
             .map_err(|error| WorkspaceFilesError::Io(error.to_string()))?;
-        if mutations::is_link(&metadata) {
+        if mutations::is_link(&current, &metadata) {
             return Err(WorkspaceFilesError::Unsupported(
                 "symlink directories cannot be traversed".into(),
             ));
