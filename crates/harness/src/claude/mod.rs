@@ -80,7 +80,11 @@ fn config_root_for(env: &std::collections::BTreeMap<String, String>, windows: bo
         return PathBuf::from(dir);
     }
     if windows {
-        if let Some(home) = env.get("USERPROFILE").filter(|h| !h.is_empty()) {
+        if let Some(home) = env
+            .get("USERPROFILE")
+            .filter(|h| !h.is_empty())
+            .or_else(|| env.get("HOME").filter(|h| !h.is_empty()))
+        {
             return PathBuf::from(home).join(".claude");
         }
     } else if let Some(home) = env.get("HOME").filter(|h| !h.is_empty()) {
@@ -3106,6 +3110,11 @@ mod mcp_injection_tests {
         assert_eq!(
             config_root_for(&env, true),
             PathBuf::from(r"C:\Users\alice").join(".claude")
+        );
+        env.remove("USERPROFILE");
+        assert_eq!(
+            config_root_for(&env, true),
+            PathBuf::from("/c/Users/wrong").join(".claude")
         );
         assert_eq!(
             config_root_for(&env, false),
