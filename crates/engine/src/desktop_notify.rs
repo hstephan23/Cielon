@@ -170,10 +170,14 @@ impl Prefs {
                 .and_then(|v| v.as_bool())
                 .unwrap_or(true)
         };
+        let streamer_mode = value
+            .and_then(|v| v.get("streamerMode"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
         Self {
-            enabled: flag("notificationsEnabled"),
+            enabled: flag("notificationsEnabled") && !streamer_mode,
             background_only: flag("notificationsBackgroundOnly"),
-            agent_updates: flag("agentUpdateNotifications"),
+            agent_updates: flag("agentUpdateNotifications") && !streamer_mode,
         }
     }
 }
@@ -1249,5 +1253,54 @@ mod tests {
         assert_eq!(target1.chat_id, "c_shared_1");
         assert_eq!(target1.comment_id, None);
         assert_eq!(target1.org_id.as_deref(), Some("org_1"));
+    }
+
+    #[test]
+    fn streamer_mode_suppresses_desktop_notifications_without_overwriting_prefs() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("ui-settings.json"),
+            r#"{"notificationsEnabled": true, "agentUpdateNotifications": true, "streamerMode": true}"#,
+        )
+        .unwrap();
+        let prefs = Prefs::read(dir.path());
+        assert!(!prefs.enabled);
+        assert!(!prefs.agent_updates);
+
+        let posted = Arc::new(Mutex::new(Vec::<(String, String, Option<String>)>::new()));
+        let sink = posted.clone();
+        let mut notifier = Notifier::new(
+            dir.path().to_path_buf(),
+            "dev_1".into(),
+            ViewportFocus::default(),
+            Box::new(move |title, body, target| {
+                sink.lock().unwrap().push((
+                    title.to_owned(),
+                    body.to_owned(),
+                    target.map(str::to_owned),
+                ));
+            }),
+        );
+        let review_notif = zeron_proto::OrgNotification {
+            id: "n_stream_1".into(),
+            recipient_user_id: "u_owner".into(),
+            actor_user_id: "u_viewer".into(),
+            kind: "review_request".into(),
+            chat_id: Some("c_hidden".into()),
+            payload: serde_json::json!({ "bodyPreview": "Secret review" }),
+            created_at: 1000,
+            read_at: None,
+        };
+        notifier.org_notification(&review_notif, Some("u_owner"), Some("org_1"));
+        assert!(posted.lock().unwrap().is_empty());
+
+        std::fs::write(
+            dir.path().join("ui-settings.json"),
+            r#"{"notificationsEnabled": true, "agentUpdateNotifications": true, "streamerMode": false}"#,
+        )
+        .unwrap();
+        let restored = Prefs::read(dir.path());
+        assert!(restored.enabled);
+        assert!(restored.agent_updates);
     }
 }

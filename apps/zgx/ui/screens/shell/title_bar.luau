@@ -9,6 +9,7 @@ local boundary = require("@app/screens/shell/boundary")
 local locale = require("@ds/locale")
 local shell_view = require("@app/screens/shell/view")
 local updates = require("@app/screens/shell/updates")
+local streamer = require("@app/screens/shell/streamer")
 
 export type Props = {
 	collapsed: State<boolean>,
@@ -63,9 +64,14 @@ return function(props: Props): Node
 		id = "titlebar-actions",
 		items = "center",
 		gap = "$zeron.island.group",
-		ui.show(updates.shown, updates.Button {}),
+		streamer.Indicator(),
 		ui.show(function(): boolean
-			return auth.signed_in:get() and route.current:get().name == "session"
+			return not streamer.active:get() and updates.shown()
+		end, function(): Node
+			return updates.Button {}
+		end),
+		ui.show(function(): boolean
+			return not streamer.active:get() and auth.signed_in:get() and route.current:get().name == "session"
 		end, function(): Node?
 			local controls: any = boundary.load("@app/screens/chat/share_controls")
 			return if controls then controls.View() else nil

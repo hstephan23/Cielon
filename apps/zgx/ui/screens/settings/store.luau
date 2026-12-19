@@ -734,7 +734,7 @@ function M.resend(id: string)
 		if not still_in_scope() then
 			return
 		end
-		toast.show { title = ui.t("settings.store.invitation_resent"):get(), body = if PrivateText.hidden:peek() then nil else email, tone = "success" }
+		toast.show { title = ui.t("settings.store.invitation_resent"):get(), body = if PrivateText.is_hidden_peek() then nil else email, tone = "success" }
 		M.load_invitations()
 	end, function(err: any)
 		if not still_in_scope() then

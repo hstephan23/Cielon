@@ -1187,6 +1187,11 @@
       "projected": "本月预计",
       "open_graphs": "查看费用图表",
       "detail": "按 API 价格估算美元费用，含订阅覆盖的用量。"
+    },
+    "redact": {
+      "this_device": "此设备",
+      "remote_device": "远程设备",
+      "cloud": "云端"
     }
   },
   "settings": {
@@ -1231,7 +1236,8 @@
       "hide_emails": {
         "label": "隐藏电子邮件地址",
         "description": "在所有位置模糊显示，方便共享屏幕。点按即可查看。",
-        "terms": "屏幕共享 录屏 模糊 马赛克 隐私 遮盖 screen sharing recording blur blurred mosaic private censor redact"
+        "terms": "屏幕共享 录屏 模糊 马赛克 隐私 遮盖 screen sharing recording blur blurred mosaic private censor redact",
+        "streamer_enforced": "直播模式启用期间始终开启。"
       },
       "keep_chats_local": {
         "label": "将对话保留在此设备上",
@@ -1281,6 +1287,21 @@
         "label": "为每个新对话创建工作树",
         "description": "默认情况下，对话会共用已检出的文件。新工作树让每个对话都有独立的分支和文件夹。分别构建可能会占用更多磁盘空间。",
         "terms": "分支 检出 隔离 本地 文件夹 磁盘空间 git branch checkout isolated local folder disk space"
+      },
+      "streamer_mode": {
+        "label": "直播模式",
+        "description": "在屏幕共享或录屏时隐藏非演示对话、项目、个人资料、费用、通知和敏感设置。",
+        "description_key": "在屏幕共享或录屏时隐藏非演示对话、项目、个人资料、费用、通知和敏感设置（{key}）。",
+        "terms": "直播模式 隐私 屏幕共享 录屏 演示 隐藏对话 脱敏 模糊 streamer mode privacy obs"
+      },
+      "streamer_hide_indicator": {
+        "label": "隐藏直播模式指示器",
+        "description": "启用直播模式时保持标题栏完全简洁，不显示状态胶囊。"
+      },
+      "streamer_allowlist": {
+        "label": "直播模式白名单",
+        "summary": "已允许 {projects} 个项目、{chats} 个对话。",
+        "clear": "清空白名单"
       }
     },
     "storage": {
@@ -3402,7 +3423,8 @@
         "shell_reload": "重新启动 Cielon",
         "shell_reload_interface": "重新加载界面",
         "shell_dictate": "按住听写",
-        "shell_focus_composer": "聚焦输入框"
+        "shell_focus_composer": "聚焦输入框",
+        "shell_streamer_mode": "直播模式"
       },
       "group": {
         "sessions": "会话",
@@ -5332,6 +5354,38 @@
       "error_duplicate_command": "该命令已派发执行。",
       "error_policy_denied": "组织策略已禁用本地主机的临时驱动权限。",
       "error_reason_too_long": "原因过长（最多 500 个字符）。"
+    }
+  },
+  "streamer": {
+    "user_placeholder": "直播中",
+    "workspace_placeholder": "工作区",
+    "indicator": {
+      "label": "直播模式已开启",
+      "tooltip": "直播模式已开启 — 点击查看选项",
+      "short": "直播模式"
+    },
+    "palette": {
+      "turn_on": "开启直播模式",
+      "turn_off": "关闭直播模式…"
+    },
+    "menu": {
+      "keep_chat": "在直播模式中显示此对话",
+      "remove_chat": "在直播模式中隐藏此对话",
+      "keep_project": "在直播模式中显示此项目",
+      "remove_project": "在直播模式中隐藏此项目",
+      "hide_indicator": "隐藏标题栏指示器",
+      "settings": "直播模式设置…",
+      "turn_off": "关闭直播模式…"
+    },
+    "confirm_off": {
+      "title": "关闭直播模式？",
+      "body": "所有已隐藏的对话、项目、通知、账户信息和费用数据都将重新显示。",
+      "confirm": "关闭直播模式"
+    },
+    "settings_hidden": {
+      "title": "直播模式中已隐藏",
+      "body": "此设置页面包含账户、设备、账单或工作区敏感信息，在直播模式开启期间已隐藏。",
+      "go_general": "前往通用设置"
     }
   }
 }

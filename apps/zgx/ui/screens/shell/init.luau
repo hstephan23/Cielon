@@ -15,6 +15,7 @@ local MenuAt = require("@ds/menu_at")
 local prefs = require("@app/screens/settings/prefs")
 local fit = require("@app/screens/shell/fit")
 local keys = require("@app/screens/shell/keys")
+local streamer = require("@app/screens/shell/streamer")
 local host = require("@app/screens/settings/host")
 local appearance = require("@app/screens/shell/appearance")
 local motion = require("@ds/motion")
@@ -245,6 +246,9 @@ return function(): Node
 				add.open()
 			end
 		end
+	end
+	runs["shell.streamer_mode"] = function()
+		streamer.toggle()
 	end
 	runs["shell.reload"] = function()
 		host.invoke("app.relaunch")
@@ -505,10 +509,23 @@ return function(): Node
 					local c = chat()
 					for _, d in sessions.devices:get() do
 						if c and d.id == c.device then
-							return d.name, d.here or d.id == sessions.here:get()
+							local is_here = d.here or d.id == sessions.here:get()
+							return ds.redact.device(d.name, is_here, d.cloud), is_here
 						end
 					end
 					return nil, false
+				end
+				local function waiting_label(): string?
+					local c = chat()
+					if not c or c.status ~= "waiting" then
+						return nil
+					end
+					local names: { [string]: string } = {}
+					local here_id = sessions.here:get()
+					for _, d in sessions.devices:get() do
+						names[d.id] = ds.redact.device(d.name, d.here or d.id == here_id, d.cloud) or d.name
+					end
+					return activity.waiting_on(c, names)
 				end
 				local card = ui.ref()
 				return ui.div {
@@ -544,17 +561,7 @@ return function(): Node
 								local _, here = device()
 								return here
 							end,
-							waiting = function(): string?
-								local c = chat()
-								if not c or c.status ~= "waiting" then
-									return nil
-								end
-								local names: { [string]: string } = {}
-								for _, d in sessions.devices:get() do
-									names[d.id] = d.name
-								end
-								return activity.waiting_on(c, names)
-							end,
+							waiting = waiting_label,
 							project = function(): string?
 								local c = chat()
 								if not c or not c.project then
@@ -596,6 +603,7 @@ return function(): Node
 			boundary.screen(boundary.named("shell.boundary.screen.new_project"), "@app/screens/shell/add_project", function(AddProject): Node
 				return AddProject()
 			end),
+			streamer.ConfirmDialog(),
 			ui.show(auth.signed_in, function(): Node?
 				local switcher: any = boundary.load("@app/screens/shell/org_switcher")
 				return if switcher and switcher.Dialogs then switcher.Dialogs() else nil

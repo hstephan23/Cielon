@@ -4,7 +4,9 @@ local sessions = require("@account/sessions")
 local cloud = require("@account/cloud")
 local org_cloud = require("@account/org_cloud")
 local locale = require("@ds/locale")
+local redact = require("@ds/redact")
 local route = require("@app/screens/shell/route")
+local streamer = require("@app/screens/shell/streamer")
 local cloud_projects = require("@app/screens/shell/cloud_projects")
 local store = require("@app/screens/chat/store")
 local shared = require("@app/screens/chat/shared")
@@ -164,11 +166,12 @@ function M.bind(c: Choices)
 
 	local devices = ui.computed(function(): { any }
 		local out = {}
+		local streaming = streamer.active:get()
 		for _, d in computers() do
 			local up = online(d)
 			table.insert(out, {
 				value = d.id,
-				label = d.name,
+				label = redact.device(d.name, d.here, d.cloud) or d.name,
 				you = d.here or nil,
 				offline = not up or nil,
 				disabled = not up or nil,
@@ -182,7 +185,7 @@ function M.bind(c: Choices)
 			table.insert(out, { value = M.CLOUD, label = locale.s("chat.where.personal_cloud"), cloud = true })
 		end
 		if org_cloud_offered() then
-			local org_name = org_cloud.org_name()
+			local org_name = if streaming then nil else org_cloud.org_name()
 			local label = if org_name
 				then locale.s("chat.where.org_cloud_named", { org = org_name })
 				else locale.s("chat.where.org_cloud")
@@ -192,7 +195,7 @@ function M.bind(c: Choices)
 				label = label,
 				cloud = true,
 				disabled = cap_hit or nil,
-				description = if cap_hit then org_cloud.cap_hint() else nil,
+				description = if cap_hit and not streaming then org_cloud.cap_hint() else nil,
 			})
 		end
 		return out
@@ -215,6 +218,9 @@ function M.bind(c: Choices)
 		end
 		local listed: { [string]: boolean } = {}
 		for _, p in list do
+			if not streamer.project_visible(p.id) then
+				continue
+			end
 			local key = if lives_on_cloud(p) then cloud_projects.key(p) else nil
 			local group = if key then copies[key] else nil
 			if group then

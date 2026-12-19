@@ -85,7 +85,7 @@ ui.effect(function()
 	end
 end)
 ui.effect(function()
-	local hidden = PrivateText.hidden:get()
+	local hidden = PrivateText.is_hidden()
 	if out.hide_emails:peek() ~= hidden then
 		put(out.hide_emails, hidden)
 	end

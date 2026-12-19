@@ -4,6 +4,7 @@ local finish = require("@ds/decoration").glass
 local motion = require("@ds/motion")
 local ds = require("@ds")
 local route = require("@app/screens/shell/route")
+local streamer = require("@app/screens/shell/streamer")
 
 local M = {}
 
@@ -256,7 +257,7 @@ function M.View(props: { inset: boolean?, collapsed: State<boolean>? }?): Node
 					local out: { any } = {}
 					local grouped = false
 					for _, id in order:get() do
-						grouped = grouped or (pages[id] ~= nil and pages[id].group ~= nil)
+						grouped = grouped or (pages[id] ~= nil and not streamer.settings_page_hidden(id) and pages[id].group ~= nil)
 					end
 					if not grouped then
 						table.insert(out, { heading = ui.t("settings.shell.heading"):get() })
@@ -269,6 +270,9 @@ function M.View(props: { inset: boolean?, collapsed: State<boolean>? }?): Node
 						end
 						extras_in = true
 						for _, page in extra_pages() do
+							if streamer.settings_page_hidden(page.id) then
+								continue
+							end
 							if page.group and page.group ~= last then
 								table.insert(out, { heading = group_of(page.group) })
 							end
@@ -281,6 +285,9 @@ function M.View(props: { inset: boolean?, collapsed: State<boolean>? }?): Node
 						if page then
 							if page.group == EXTRAS_BEFORE then
 								add_extras()
+							end
+							if streamer.settings_page_hidden(id) then
+								continue
 							end
 							if page.group and page.group ~= last then
 								table.insert(out, { heading = group_of(page.group) })
@@ -359,10 +366,13 @@ function M.View(props: { inset: boolean?, collapsed: State<boolean>? }?): Node
 					ui.presence(function(): string
 						local id = route.current:get().page
 						if id and M.page(id) then
+							if streamer.settings_page_hidden(id) then
+								return `streamer-hidden:{id}`
+							end
 							return id
 						end
 						for _, first in order:get() do
-							if pages[first] then
+							if pages[first] and not streamer.settings_page_hidden(first) then
 								return first
 							end
 						end
@@ -370,6 +380,31 @@ function M.View(props: { inset: boolean?, collapsed: State<boolean>? }?): Node
 					end, function(id: string): Node
 						if id == "" then
 							return ui.div {}
+						end
+						if string.sub(id, 1, 16) == "streamer-hidden:" then
+							return ui.column {
+								id = "settings-streamer-hidden",
+								w_full = true,
+								py = "$space.8",
+								items = "center",
+								ds.EmptyState {
+									icon = "eye-closed",
+									title = ui.t("streamer.settings_hidden.title"),
+									body = ui.t("streamer.settings_hidden.body"),
+									action = {
+										label = ui.t("streamer.settings_hidden.go_general"),
+										on_click = function()
+											route.settings("general")
+										end,
+									},
+									secondary = {
+										label = ui.t("streamer.menu.turn_off"),
+										on_click = function()
+											streamer.request_disable()
+										end,
+									},
+								},
+							}
 						end
 						local page = M.page(id) :: Page
 						return ui.column {

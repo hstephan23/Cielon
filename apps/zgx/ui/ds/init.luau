@@ -73,6 +73,7 @@ return {
 	SessionCard = require("@self/session_card"),
 	FadeText = require("@self/fade_text"),
 	PrivateText = require("@self/private_text"),
+	redact = require("@self/redact"),
 	Tooltip = require("@self/tooltip"),
 	AccountRow = require("@self/account_row"),
 	Avatar = require("@self/avatar"),

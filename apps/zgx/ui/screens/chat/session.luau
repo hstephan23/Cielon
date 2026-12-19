@@ -12,6 +12,7 @@ local PointerOverlay = require("@app/screens/chat/pointer_overlay")
 local Reactions = require("@app/screens/chat/message_reactions")
 local store = require("@app/screens/chat/store")
 local route = require("@app/screens/shell/route")
+local streamer = require("@app/screens/shell/streamer")
 local lanes = require("@app/screens/chat/lanes")
 local TurnGlue = require("@app/screens/chat/turn_glue")
 local shared = require("@app/screens/chat/shared")
@@ -234,9 +235,20 @@ local function Session(id: Id?): Node
 				h_full = true,
 				min_h = 0,
 				pb = Dock.page_pad(),
-				Follow.Banner(which),
-				ControlGrants.Banner(which),
+				ui.show(function(): boolean
+					return not streamer.active:get()
+				end, function(): Node
+					return Follow.Banner(which)
+				end),
+				ui.show(function(): boolean
+					return not streamer.active:get()
+				end, function(): Node
+					return ControlGrants.Banner(which)
+				end),
 				ui.presence(function(): string?
+					if streamer.active:get() then
+						return nil
+					end
 					local share = multiplayer.share_for(which())
 					if share and share.role == "driver" and not multiplayer.is_read_only(share.chat_id) then
 						return share.host_kind
@@ -259,6 +271,9 @@ local function Session(id: Id?): Node
 					}
 				end),
 				ui.presence(function(): string?
+					if streamer.active:get() then
+						return nil
+					end
 					local id = which()
 					if not id then
 						return nil

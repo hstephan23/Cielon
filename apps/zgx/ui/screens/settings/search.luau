@@ -2,6 +2,7 @@
 
 local ds = require("@ds")
 local route = require("@app/screens/shell/route")
+local streamer = require("@app/screens/shell/streamer")
 
 local M = {}
 
@@ -95,6 +96,9 @@ function M.find(query: string): { Hit }
 	local hits: { Hit } = {}
 	local n = 0
 	for _, page in page_order do
+		if streamer.settings_page_hidden(page) then
+			continue
+		end
 		for _, e in pages[page] or {} do
 			n += 1
 			local score = 0
@@ -141,6 +145,7 @@ end
 
 M.hits = ui.computed(function(): { Hit }
 	M.revision:get()
+	streamer.active:get()
 	return M.find(M.query:get())
 end)
 

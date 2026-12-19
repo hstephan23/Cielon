@@ -5,6 +5,7 @@ local ReplyPicture = require("@self/reply_picture")
 local Markdown = require("@self/markdown")
 local FadeText = require("@self/fade_text")
 local locale = require("@self/locale")
+local redact = require("@self/redact")
 
 export type Attachment = { kind: "image" | "file" | "chat", name: string, src: string?, meta: string?, icon: string?, chat: string?, mark: string?, appshot: { app: string, title: string?, bundle: string? }? }
 export type Now = { attachments: { Attachment }?, here: boolean?, human_only: boolean? }
@@ -298,7 +299,16 @@ return ui.component(function(props: Props): Node
 					ref = body,
 					w_full = true,
 					shrink = 0,
-					Markdown { text = props.text, breaks = true, open = props.open, link_menu = props.link_menu, find = props.find, attached = attached_by_name(props.attachments) },
+					Markdown {
+						text = function(): string
+							return redact.text(props.text)
+						end,
+						breaks = true,
+						open = props.open,
+						link_menu = props.link_menu,
+						find = props.find,
+						attached = attached_by_name(props.attachments),
+					},
 				},
 			},
 			ui.show(

@@ -194,6 +194,16 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
         }
         async move { write_ui_settings(changes).map(|()| Value::Nil).map_err(|()| "failed".to_string()) }
     });
+    host.async_action("streamer.set", |on| {
+        let allowed = crate::plugins::preview::refuse("streamer.set");
+        let active = matches!(on, Value::Bool(true));
+        let mut changes = serde_json::Map::new();
+        changes.insert(STREAMER_MODE.into(), Json::Bool(active));
+        async move {
+            allowed?;
+            write_ui_settings(changes).map(|()| Value::Nil).map_err(|()| "failed".to_string())
+        }
+    });
     host.async_action("errors.get", |_| async {
         let (enabled, env_disabled) = crate::errors::status();
         Ok(Value::record([
@@ -358,6 +368,7 @@ async fn off_thread<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static
 const BANNERS: &str = "notificationsEnabled";
 const BACKGROUND_ONLY: &str = "notificationsBackgroundOnly";
 const AGENT_UPDATES: &str = "agentUpdateNotifications";
+const STREAMER_MODE: &str = "streamerMode";
 
 static SOUND_DONE: &[u8] = include_bytes!("../sounds/done.wav");
 static SOUND_REQUEST: &[u8] = include_bytes!("../sounds/request.wav");

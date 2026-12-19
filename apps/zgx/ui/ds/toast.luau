@@ -5,6 +5,7 @@ local Button = require("@self/button")
 local glass = require("@self/glass")
 local control = require("@self/control")
 local locale = require("@self/locale")
+local redact = require("@self/redact")
 
 local M = {}
 
@@ -17,6 +18,7 @@ export type Toast = {
 	duration: number?,
 	min_bottom: number?,
 	key: string?,
+	streamer_safe: boolean?,
 }
 
 local MAX = 4
@@ -82,7 +84,24 @@ local function kept_action(given: any, id: number): any
 	return { label = control.text(given.label) or "", run = run, value = given.value, keep = given.keep }
 end
 
+function M.clear_unsafe()
+	local kept = {}
+	for _, existing in toasts:peek() do
+		if existing.streamer_safe then
+			table.insert(kept, existing)
+		else
+			actions[`{FN}{existing.id}`] = nil
+		end
+	end
+	if #kept ~= #toasts:peek() then
+		toasts:set(kept)
+	end
+end
+
 function M.show(given: Toast): number
+	if redact.active:peek() and not given.streamer_safe then
+		return 0
+	end
 	local t = table.clone(given) :: any
 	t.title = control.text(given.title) or ""
 	t.body = control.text(given.body)
@@ -111,6 +130,7 @@ function M.show(given: Toast): number
 		action = kept_action(given.action, id),
 		duration = t.duration or DURATION[tone],
 		min_bottom = t.min_bottom,
+		streamer_safe = t.streamer_safe == true,
 		shown = ui.now(),
 	})
 	return id

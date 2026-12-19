@@ -16,6 +16,8 @@ local files_api = require("@app/screens/files/api")
 local templates = require("@app/screens/templates/state")
 local themes = require("@app/screens/themes/state")
 local keys = require("@app/screens/shell/keys")
+local streamer = require("@app/screens/shell/streamer")
+local redact = require("@ds/redact")
 local host = require("@app/screens/settings/host")
 
 local recent = ui.persist("shell_palette_recent", {} :: { string })
@@ -30,7 +32,7 @@ local function session_items(): { Item }
 	end
 	local devices: { [string]: string } = {}
 	for _, d in now.devices do
-		devices[d.id] = d.name
+		devices[d.id] = redact.device(d.name, d.here or d.id == now.here, d.cloud) or d.name
 	end
 	local pinned: { [string]: boolean } = {}
 	for _, id in now.places.pinned do
@@ -38,6 +40,9 @@ local function session_items(): { Item }
 	end
 	local out: { Item } = {}
 	local function add(c: sessions.Chat, archived: boolean)
+		if not streamer.chat_visible(c.id) then
+			return
+		end
 		local p = if c.project then projects[c.project] else nil
 		table.insert(out, {
 			id = `session:{c.id}`,
@@ -74,8 +79,10 @@ local function session_items(): { Item }
 	for _, c in now.chats do
 		add(c, false)
 	end
-	for _, c in now.archived or {} do
-		add(c, true)
+	if not streamer.active:get() then
+		for _, c in now.archived or {} do
+			add(c, true)
+		end
 	end
 	return out
 end
@@ -88,6 +95,9 @@ local function projects_page(): any
 		items = function(): { Item }
 			local out: { Item } = {}
 			for _, p in sessions.projects:get() do
+				if not streamer.project_visible(p.id) then
+					continue
+				end
 				table.insert(out, {
 					id = `project:{p.id}`,
 					label = p.name,
@@ -96,7 +106,7 @@ local function projects_page(): any
 					hue = (route.look(p.id) or { hue = route.hue(p.id) }).hue,
 					src = (route.look(p.id) or {}).src,
 					emoji = (route.look(p.id) or {}).emoji,
-					keywords = p.path,
+					keywords = redact.path(p.path),
 					verb = locale.s("shell.palette.start"),
 					run = function()
 						route.new_chat(p.id)
@@ -213,6 +223,7 @@ local LISTED: { [string]: boolean } = {
 	["shell.archive"] = true,
 	["shell.toggle_sidebar"] = true,
 	["shell.settings"] = true,
+	["shell.streamer_mode"] = true,
 	["shell.reload"] = true,
 	["shell.reload_interface"] = true,
 	["shell.palette"] = true,
@@ -442,6 +453,18 @@ local function root(): { Item }
 		local combo = keys.combo(id)
 		return if combo ~= "" then combo else nil
 	end
+	local streaming = streamer.active:get()
+	table.insert(out, {
+		id = "a-streamer-mode",
+		label = locale.s(if streaming then "streamer.palette.turn_off" else "streamer.palette.turn_on"),
+		section = locale.s("shell.palette.actions"),
+		icon = if streaming then "eye" else "eye-closed",
+		shortcut = key_of("shell.streamer_mode"),
+		keywords = "streamer mode privacy hide chats screen share recording obs demo redact",
+		run = function()
+			streamer.toggle()
+		end,
+	})
 	table.insert(out, {
 		id = "a-reload",
 		label = locale.s("shell.palette.reload_zeron"),
@@ -465,6 +488,9 @@ local function root(): { Item }
 		end,
 	})
 	for _, id in settings.pages:get() do
+		if streamer.settings_page_hidden(id) then
+			continue
+		end
 		local page = settings.page(id)
 		if page then
 			table.insert(out, {

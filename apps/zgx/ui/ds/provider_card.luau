@@ -1476,7 +1476,7 @@ function M.ResetsDialog(p: ResetsDialogProps): Node
 		title = locale.t("ds.provider_card.resets_title"),
 		body = function(): string
 			local a = p.account()
-			if not a or PrivateText.hidden:get() then
+			if not a or PrivateText.is_hidden() then
 				return locale.s("ds.provider_card.resets_body_hidden")
 			end
 			return locale.s("ds.provider_card.resets_body", { email = a.email })

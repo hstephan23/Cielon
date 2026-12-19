@@ -10,6 +10,7 @@ local ReplyPicture = require("@self/reply_picture")
 local FoldButton = require("@self/fold_button")
 local Tooltip = require("@self/tooltip")
 local motion = require("@self/motion")
+local redact = require("@self/redact")
 
 export type Kind = "exec" | "read" | "edit" | "write" | "search" | "glob" | "web" | "todo" | "agent" | "thought" | "cloud" | "git"
 export type Tool = {
@@ -140,7 +141,7 @@ local function summary(tools: { Tool }): string
 end
 
 local function line_of(t: Tool): string
-	return (string.gsub(t.target or "", "%s+", " "))
+	return redact.text((string.gsub(t.target or "", "%s+", " ")))
 end
 
 local function tool_pictures(now: () -> Tool, shown: ReplyPicture.Pictures): Node

@@ -1187,6 +1187,11 @@
       "projected": "Projected this month",
       "open_graphs": "View cost graphs",
       "detail": "USD at API rates, including usage covered by subscriptions."
+    },
+    "redact": {
+      "this_device": "This device",
+      "remote_device": "Remote device",
+      "cloud": "Cloud"
     }
   },
   "settings": {
@@ -1231,7 +1236,8 @@
       "hide_emails": {
         "label": "Hide email addresses",
         "description": "Blurred everywhere, for screen sharing. Click one to see it.",
-        "terms": "screen sharing recording blur blurred mosaic private censor redact"
+        "terms": "screen sharing recording blur blurred mosaic private censor redact",
+        "streamer_enforced": "Always enabled while Streamer Mode is active."
       },
       "keep_chats_local": {
         "label": "Keep chats on this device",
@@ -1281,6 +1287,21 @@
         "label": "Create a worktree for each new chat",
         "description": "By default, chats share the checked-out files. A new worktree gives each chat its own branch and folder. Separate builds can use extra disk space.",
         "terms": "git branch checkout isolated local folder disk space"
+      },
+      "streamer_mode": {
+        "label": "Streamer Mode",
+        "description": "Hide non-stream chats, projects, personal details, costs, notifications, and sensitive settings for screen sharing.",
+        "description_key": "Hide non-stream chats, projects, personal details, costs, notifications, and sensitive settings ({key}).",
+        "terms": "streamer mode privacy screen sharing recording obs demo hide chats redact blur"
+      },
+      "streamer_hide_indicator": {
+        "label": "Hide Streamer Mode indicator",
+        "description": "Keep the title bar completely clean while Streamer Mode is active."
+      },
+      "streamer_allowlist": {
+        "label": "Streamer Mode allowlist",
+        "summary": "{projects} allowlisted project(s), {chats} allowlisted chat(s).",
+        "clear": "Clear allowlist"
       }
     },
     "storage": {
@@ -3402,7 +3423,8 @@
         "shell_reload": "Reload Cielon",
         "shell_reload_interface": "Reload interface",
         "shell_dictate": "Hold to dictate",
-        "shell_focus_composer": "Focus composer"
+        "shell_focus_composer": "Focus composer",
+        "shell_streamer_mode": "Streamer Mode"
       },
       "group": {
         "sessions": "Sessions",
@@ -5332,6 +5354,38 @@
       "error_duplicate_command": "That command was already dispatched.",
       "error_policy_denied": "Temporary driving on local hosts is disabled by your organization’s policy.",
       "error_reason_too_long": "Reason is too long (maximum 500 characters)."
+    }
+  },
+  "streamer": {
+    "user_placeholder": "Streamer",
+    "workspace_placeholder": "Workspace",
+    "indicator": {
+      "label": "Streamer Mode active",
+      "tooltip": "Streamer Mode is active — click for options",
+      "short": "Streamer"
+    },
+    "palette": {
+      "turn_on": "Turn on Streamer Mode",
+      "turn_off": "Turn off Streamer Mode…"
+    },
+    "menu": {
+      "keep_chat": "Show chat in Streamer Mode",
+      "remove_chat": "Hide chat from Streamer Mode",
+      "keep_project": "Show project in Streamer Mode",
+      "remove_project": "Hide project from Streamer Mode",
+      "hide_indicator": "Hide title-bar indicator",
+      "settings": "Streamer Mode settings…",
+      "turn_off": "Turn off Streamer Mode…"
+    },
+    "confirm_off": {
+      "title": "Turn off Streamer Mode?",
+      "body": "All hidden chats, projects, notifications, account details, and cost readouts will become visible again.",
+      "confirm": "Turn off Streamer Mode"
+    },
+    "settings_hidden": {
+      "title": "Hidden in Streamer Mode",
+      "body": "This settings page contains account, device, billing, or workspace details and is hidden while Streamer Mode is active.",
+      "go_general": "Go to General"
     }
   }
 }

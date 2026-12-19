@@ -5,6 +5,15 @@ local locale = require("@self/locale")
 local M = {}
 
 M.hidden = ui.persist("private_text_hidden", true)
+M.forced = ui.shared("private_text_forced", false)
+
+function M.is_hidden(): boolean
+	return M.hidden:get() or M.forced:get()
+end
+
+function M.is_hidden_peek(): boolean
+	return M.hidden:peek() or M.forced:peek()
+end
 
 local ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789"
 local KEEP = "[@%.%-_+]"
@@ -82,7 +91,8 @@ local Hidden = ui.component(function(p: { props: Props, value: () -> string }): 
 	end
 	local box = box_of(props)
 	box.items = "center"
-	if props.reveal ~= false then
+	local locked = M.forced:peek()
+	if props.reveal ~= false and not locked then
 		box.role = "switch"
 		box.label = props.name or locale.t("ds.private_text.show_email")
 		box.checked = function(): boolean
@@ -130,10 +140,13 @@ function M.Text(props: Props): Node
 		end
 		return (given :: string?) or ""
 	end
-	return ui.presence(function(): boolean
-		return M.hidden:get()
-	end, function(hidden: boolean): Node
-		if hidden then
+	return ui.presence(function(): string
+		if M.forced:get() then
+			return "locked"
+		end
+		return if M.hidden:get() then "hidden" else "shown"
+	end, function(mode: string): Node
+		if mode ~= "shown" then
 			return Hidden { props = props, value = value }
 		end
 		local box = box_of(props)

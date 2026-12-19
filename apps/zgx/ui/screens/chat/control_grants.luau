@@ -11,6 +11,7 @@
 local auth = require("@account/auth")
 local multiplayer = require("@account/multiplayer")
 local settings_store = require("@app/screens/settings/store")
+local streamer = require("@app/screens/shell/streamer")
 local ds = require("@ds")
 local locale = require("@ds/locale")
 
@@ -364,6 +365,9 @@ function M.Banner(chat_id_fn: () -> string?): Node
 	end
 
 	local render_key = ui.computed(function(): string
+		if streamer.active:get() then
+			return ""
+		end
 		local id = chat_id_fn()
 		if not id or id == "" or not auth.signed_in:get() then
 			return ""

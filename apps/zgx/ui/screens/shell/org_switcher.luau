@@ -8,6 +8,7 @@ local locale = require("@ds/locale")
 local auth = require("@account/auth")
 local store = require("@app/screens/settings/store")
 local native_identity = require("@app/screens/settings/native_identity")
+local streamer = require("@app/screens/shell/streamer")
 
 local M = {}
 
@@ -197,6 +198,9 @@ ui.effect(function()
 	local link: any = app_link:get()
 	if type(link) == "table" and type(link.seq) == "number" and link.seq > last_join_seq and type(link.join) == "string" and link.join ~= "" then
 		last_join_seq = link.seq
+		if streamer.active:peek() then
+			return
+		end
 		join_input:set(link.join)
 		join_error:set(nil)
 		join_preview:set(nil)
@@ -205,7 +209,18 @@ ui.effect(function()
 	end
 	if type(link) == "table" and type(link.seq) == "number" and link.seq > last_pair_seq and type(link.pair) == "string" and link.pair ~= "" then
 		last_pair_seq = link.seq
+		if streamer.active:peek() then
+			return
+		end
 		native_identity.open_pair_join(link.pair)
+	end
+end)
+
+ui.effect(function()
+	if streamer.active:get() then
+		open:set(false)
+		creating:set(false)
+		joining:set(false)
 	end
 end)
 
@@ -352,6 +367,9 @@ end
 
 function M.View(): Node
 	local function active_name(): string
+		if streamer.active:get() then
+			return locale.s("streamer.workspace_placeholder")
+		end
 		local o = store.org:get()
 		if o and o.name ~= "" then
 			return o.name
@@ -362,6 +380,9 @@ function M.View(): Node
 		return ui.t("shell.org_switcher.no_org"):get()
 	end
 	local function toggle()
+		if streamer.active:peek() then
+			return
+		end
 		local next_open = not open:peek()
 		open:set(next_open)
 		if next_open then
@@ -410,39 +431,49 @@ function M.View(): Node
 			color = "$text.primary",
 		},
 		ui.show(function(): boolean
-			return store.org:get() == nil and auth.is_native:get()
-		end, ds.Badge {
-			ui.t("shell.org_switcher.local_badge"),
-			size = "sm",
-			tone = "neutral",
-		}),
+			return not streamer.active:get() and store.org:get() == nil and auth.is_native:get()
+		end, function(): Node
+			return ds.Badge {
+				ui.t("shell.org_switcher.local_badge"),
+				size = "sm",
+				tone = "neutral",
+			}
+		end),
 		ui.show(function(): boolean
 			local o = store.org:get()
-			return o ~= nil and o.role ~= nil
-		end, ds.Badge {
-			function(): string
-				local o = store.org:get()
-				return role_label(if o then o.role else nil)
-			end,
-			size = "sm",
-			tone = "neutral",
-		}),
+			return not streamer.active:get() and o ~= nil and o.role ~= nil
+		end, function(): Node
+			return ds.Badge {
+				function(): string
+					local o = store.org:get()
+					return role_label(if o then o.role else nil)
+				end,
+				size = "sm",
+				tone = "neutral",
+			}
+		end),
 		ui.show(function(): boolean
-			return #store.pending_invitations:get() > 0
-		end, ds.Badge {
-			function(): string
-				return tostring(#store.pending_invitations:get())
-			end,
-			size = "sm",
-			tone = "accent",
-			dot = true,
-			shape = "pill",
-		}),
-		ui.div {
-			shrink = 0,
-			color = "$text.tertiary",
-			Icon { name = "alt-arrow-down", size = 12 },
-		},
+			return not streamer.active:get() and #store.pending_invitations:get() > 0
+		end, function(): Node
+			return ds.Badge {
+				function(): string
+					return tostring(#store.pending_invitations:get())
+				end,
+				size = "sm",
+				tone = "accent",
+				dot = true,
+				shape = "pill",
+			}
+		end),
+		ui.show(function(): boolean
+			return not streamer.active:get()
+		end, function(): Node
+			return ui.div {
+				shrink = 0,
+				color = "$text.tertiary",
+				Icon { name = "alt-arrow-down", size = 12 },
+			}
+		end),
 	}
 
 	local menu = ui.menu(Menu.panel {

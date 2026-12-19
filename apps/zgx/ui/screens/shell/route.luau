@@ -4,6 +4,7 @@ local sessions = require("@account/sessions")
 local multiplayer = require("@account/multiplayer")
 local auth = require("@account/auth")
 local look = require("@app/screens/shell/project_look")
+local streamer = require("@app/screens/shell/streamer")
 
 local M = {}
 
@@ -139,13 +140,48 @@ ui.effect(function()
 		kept:set(path)
 	end
 end)
+local function back_steps(h: History): number?
+	if not streamer.active:get() then
+		return if h.at > 1 then 1 else nil
+	end
+	for i = h.at - 1, 1, -1 do
+		if streamer.route_path_allowed(h.entries[i]) then
+			return h.at - i
+		end
+	end
+	return nil
+end
+local function forward_steps(h: History): number?
+	if not streamer.active:get() then
+		return if h.at < #h.entries then 1 else nil
+	end
+	for i = h.at + 1, #h.entries do
+		if streamer.route_path_allowed(h.entries[i]) then
+			return i - h.at
+		end
+	end
+	return nil
+end
+
 function M.can_back(): boolean
 	made:get()
-	return router ~= nil and router.can_back:get()
+	if router == nil or not router.can_back:get() then
+		return false
+	end
+	if not streamer.active:get() then
+		return true
+	end
+	return back_steps(history:get()) ~= nil
 end
 function M.can_forward(): boolean
 	made:get()
-	return router ~= nil and router.can_forward:get()
+	if router == nil or not router.can_forward:get() then
+		return false
+	end
+	if not streamer.active:get() then
+		return true
+	end
+	return forward_steps(history:get()) ~= nil
 end
 
 local chosen = ui.persist("shell_project", nil :: string?)
@@ -299,6 +335,9 @@ M.look = look.by_id
 M.projects = steady(function(): { Choice }
 	local out: { Choice } = {}
 	for _, p in sessions.projects:get() do
+		if not streamer.project_visible(p.id) then
+			continue
+		end
 		local l = look.of(p)
 		table.insert(out, { value = p.id, label = p.name, hue = l.hue, src = l.src, emoji = l.emoji, project = p.id })
 	end
@@ -308,6 +347,9 @@ end)
 M.opening = nil :: ((id: string) -> ())?
 
 function M.open_session(id: string)
+	if streamer.active:peek() and not streamer.chat_visible_peek(id) then
+		return
+	end
 	local r = at()
 	if r.name == "session" and r.params.id == id then
 		return
@@ -355,6 +397,11 @@ ui.effect(function()
 	end
 	if r.name == "session" then
 		local id = r.params.id
+		if streamer.active:peek() and not streamer.chat_visible_peek(id) then
+			M.launched:set(true)
+			go("home", nil, true)
+			return
+		end
 		if multiplayer.share_for(id) ~= nil then
 			M.launched:set(true)
 			return
@@ -381,6 +428,9 @@ ui.effect(function()
 	M.launched:set(true)
 	local latest: sessions.Chat? = nil
 	for _, c in now.chats do
+		if streamer.active:peek() and not streamer.chat_visible_peek(c.id) then
+			continue
+		end
 		if latest == nil or c.updated > (latest :: sessions.Chat).updated then
 			latest = c
 		end
@@ -494,6 +544,9 @@ function M.new_chat(project: string?, device: string?)
 			end
 		end
 	end
+	if streamer.active:peek() and project and project ~= "none" and not streamer.project_visible_peek(project) then
+		project = nil
+	end
 	last_chat:set(nil)
 	local on: string? = nil
 	local unchosen = false
@@ -527,6 +580,9 @@ end
 local function reopened(): string
 	local list: any = (require :: any)("@app/screens/shell/settings")
 	local shown = settings_page:peek()
+	if shown and streamer.settings_page_hidden_peek(shown) then
+		return "general"
+	end
 	return if shown and list.page(shown) then shown else "general"
 end
 
@@ -609,6 +665,9 @@ ui.effect(function()
 	end
 	followed:set(l.seq)
 	if l.chat then
+		if streamer.active:peek() and not streamer.chat_visible_peek(l.chat) then
+			return
+		end
 		local comment_id = if type(l.comment) == "string" and l.comment ~= "" then l.comment else nil
 		local message_id = if type(l.message) == "string" and l.message ~= "" then l.message else nil
 		local org_id = if type(l.org) == "string" and l.org ~= "" then l.org else nil
@@ -657,14 +716,52 @@ function M.leave_settings()
 end
 
 function M.back()
-	if router then
+	if not router then
+		return
+	end
+	if not streamer.active:peek() then
 		router.back()
+		return
+	end
+	local h = history:peek()
+	local steps: number? = nil
+	for i = h.at - 1, 1, -1 do
+		if streamer.route_path_allowed(h.entries[i]) then
+			steps = h.at - i
+			break
+		end
+	end
+	if steps then
+		ui.batch(function()
+			for _ = 1, steps :: number do
+				router.back()
+			end
+		end)
 	end
 end
 
 function M.forward()
-	if router then
+	if not router then
+		return
+	end
+	if not streamer.active:peek() then
 		router.forward()
+		return
+	end
+	local h = history:peek()
+	local steps: number? = nil
+	for i = h.at + 1, #h.entries do
+		if streamer.route_path_allowed(h.entries[i]) then
+			steps = i - h.at
+			break
+		end
+	end
+	if steps then
+		ui.batch(function()
+			for _ = 1, steps :: number do
+				router.forward()
+			end
+		end)
 	end
 end
 

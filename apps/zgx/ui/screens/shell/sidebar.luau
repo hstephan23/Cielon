@@ -21,6 +21,7 @@ local locale = require("@ds/locale")
 local ds_session_row = require("@ds/session_row")
 local activity = require("@app/screens/shell/activity")
 local sidebar_status = require("@app/screens/shell/sidebar_status")
+local streamer = require("@app/screens/shell/streamer")
 
 export type Props = {
 	collapsed: State<boolean>,
@@ -175,9 +176,11 @@ local function devices(): ({ [string]: string }, string?)
 	local here: string? = nil
 	local here_id = sessions.here:get()
 	for _, d in sessions.devices:get() do
-		names[d.id] = d.name
-		if d.here or d.id == here_id then
-			here = d.name
+		local is_here = d.here or d.id == here_id
+		local shown = ds.redact.device(d.name, is_here, d.cloud) or d.name
+		names[d.id] = shown
+		if is_here then
+			here = shown
 		end
 	end
 	return names, here
@@ -337,7 +340,7 @@ local groups = ui.computed(function(): Groups
 	for _, p in all do
 		local first = oldest_checkout(p, all)
 		out.of[p.id] = first.id
-		if not seen[first.id] then
+		if not seen[first.id] and streamer.project_visible(first.id) then
 			seen[first.id] = true
 			local l = route.look(first.id) or { hue = route.hue(first.id) }
 			table.insert(out.list, { id = first.id, name = first.name, hue = l.hue, src = l.src, emoji = l.emoji, sessions = {} })
@@ -348,6 +351,9 @@ local groups = ui.computed(function(): Groups
 end)
 
 local shelf = ui.computed(function(): { any }
+	if streamer.active:get() then
+		return {}
+	end
 	local names = devices()
 	local of = groups:get().of
 	local out = {}
@@ -399,7 +405,7 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 	local just_group = if just then by[just] else nil
 	local listed: { [any]: boolean } = {}
 	for _, c in now.chats do
-		if not sharing.in_projects(c.id) then
+		if not sharing.in_projects(c.id) or not streamer.chat_visible(c.id) then
 			continue
 		end
 		local group = if c.project then by[c.project] else nil
@@ -408,13 +414,15 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 		end
 	end
 	local archived: { [any]: boolean } = {}
-	for _, c in now.archived or {} do
-		if not sharing.in_projects(c.id) then continue end
-		local group = if c.project then by[c.project] else nil
-		if group then
-			archived[group] = true
-			if not listed[group] and group ~= just_group then
-				group.empty = true
+	if not streamer.active:get() then
+		for _, c in now.archived or {} do
+			if not sharing.in_projects(c.id) then continue end
+			local group = if c.project then by[c.project] else nil
+			if group then
+				archived[group] = true
+				if not listed[group] and group ~= just_group then
+					group.empty = true
+				end
 			end
 		end
 	end
@@ -424,7 +432,7 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 		end
 	end
 	for _, c in now.chats do
-		if not sharing.in_projects(c.id) then
+		if not sharing.in_projects(c.id) or not streamer.chat_visible(c.id) then
 			continue
 		end
 		if just and not (just_group and c.project and by[c.project] == just_group) then
@@ -519,7 +527,7 @@ local function project_filter(): Node
 					local seen: { [string]: boolean } = {}
 					for _, p in all do
 						local first = oldest_checkout(p, all)
-						if not seen[first.id] then
+						if not seen[first.id] and streamer.project_visible(first.id) then
 							seen[first.id] = true
 							local l = route.look(first.id) or { hue = route.hue(first.id) }
 							table.insert(out, { value = first.id, label = first.name, hue = l.hue, src = l.src, emoji = l.emoji, project = first.id })
@@ -576,10 +584,13 @@ end
 
 type User = { id: string?, name: string }
 local function user(): User
+	if streamer.active:get() then
+		return { name = locale.s("streamer.user_placeholder") }
+	end
 	local u = auth.user:get()
 	if u then
 		local name = if u.first_name then (u.first_name :: string):match("^%s*(.-)%s*$") else nil
-		local fallback = if PrivateText.hidden:get()
+		local fallback = if PrivateText.is_hidden()
 			then locale.s("shell.sidebar.you")
 			elseif type(u.email) == "string" and u.email ~= "" then u.email
 			else locale.s("shell.sidebar.local")
@@ -790,7 +801,11 @@ local M = {}
 M.user = user
 M.account = {
 	on_user = function()
-		route.settings("profile")
+		if streamer.active:peek() then
+			route.settings("general")
+		else
+			route.settings("profile")
+		end
 	end,
 	user_open = function(): boolean
 		local c = route.current:get()
@@ -1110,6 +1125,7 @@ local function menu_of(wanted: { string }): { any }?
 	local one = if #ids == 1 then chats[1] else nil
 	local side = one ~= nil and is_side(one.id)
 	local pinned = all_in(ids, shared.places:peek().pinned)
+	local stream_kept = one ~= nil and streamer.is_chat_allowlisted_peek(one.id)
 	local all: { any } = {
 		one ~= nil and {
 			label = locale.s("common.rename"),
@@ -1124,6 +1140,13 @@ local function menu_of(wanted: { string }): { any }?
 			shortcut = if one then "cmd+shift+p" else nil,
 			on_select = function()
 				put(ids, if pinned then nil else "pinned")
+			end,
+		},
+		one ~= nil and not side and {
+			label = locale.s(if stream_kept then "streamer.menu.remove_chat" else "streamer.menu.keep_chat"),
+			icon = if stream_kept then "eye-closed" else "eye",
+			on_select = function()
+				streamer.toggle_chat_allowlist(ids[1])
 			end,
 		},
 		one ~= nil and {
@@ -1198,7 +1221,15 @@ local function project_menu(id: string): { any }?
 	if not p then
 		return nil
 	end
+	local stream_project_kept = streamer.is_project_allowlisted_peek(id)
 	return {
+		{
+			label = locale.s(if stream_project_kept then "streamer.menu.remove_project" else "streamer.menu.keep_project"),
+			icon = if stream_project_kept then "eye-closed" else "eye",
+			on_select = function()
+				streamer.toggle_project_allowlist(id)
+			end,
+		},
 		{
 			label = "Blind Comparison",
 			icon = "git-branch",
@@ -1548,6 +1579,9 @@ M.Sidebar = ui.component(function(props: Props): Node
 		end,
 		session_badge = function(id: string): Node
 			return ui.show(function(): boolean
+				if streamer.active:get() then
+					return false
+				end
 				local share = sharing.by_id:get()[id]
 				return share ~= nil and share.role == "owner"
 			end, function(): Node
@@ -1566,7 +1600,9 @@ M.Sidebar = ui.component(function(props: Props): Node
 				end),
 				project_filter(),
 				filter_notice(),
-				ui.show(auth.signed_in, function(): Node?
+				ui.show(function(): boolean
+					return not streamer.active:get() and auth.signed_in:get()
+				end, function(): Node?
 					local shared_sec: any = boundary.load("@app/screens/shell/shared_section")
 					return if shared_sec then shared_sec.View(has_local) else nil
 				end),

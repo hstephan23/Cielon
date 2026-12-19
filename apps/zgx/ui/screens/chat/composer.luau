@@ -18,6 +18,8 @@ local prefs = require("@app/screens/settings/prefs")
 local store = require("@app/screens/chat/store")
 local lanes = require("@app/screens/chat/lanes")
 local route = require("@app/screens/shell/route")
+local streamer = require("@app/screens/shell/streamer")
+local redact = require("@ds/redact")
 local keys = require("@app/screens/shell/keys")
 local art = require("@app/screens/shell/art")
 local shared = require("@app/screens/chat/shared")
@@ -737,7 +739,8 @@ local function Composer(): Node
 		if s and s.device and s.device ~= sessions.here:get() then
 			for _, d in sessions.devices:get() or {} do
 				if d.id == s.device then
-					host_unreachable, host = d.online == false, d.name
+					host_unreachable = d.online == false
+					host = redact.device(d.name, d.here or d.id == sessions.here:get(), d.cloud)
 					break
 				end
 			end
@@ -1135,6 +1138,7 @@ local function Composer(): Node
 			T.sent_here(req.message_id :: string)
 			own_notice:set(nil)
 			store.creating(req)
+			streamer.mark_created(chat_id, plan.project)
 			store.open(chat_id)
 			slide_to = chat_id
 			route.open_session(chat_id)
@@ -1205,6 +1209,7 @@ local function Composer(): Node
 				req.cwd = plan.cwd
 				req.worktree = plan.worktree
 				own_notice:set(nil)
+				streamer.mark_created(id, plan.project)
 				store.open(id)
 				slide_to = id
 				route.open_session(id)
@@ -1272,14 +1277,15 @@ local function Composer(): Node
 		local dev = (s :: any).device
 		local on: string? = nil
 		if dev then
+			local here_id = sessions.here:get()
 			for _, d in sessions.devices:get() do
 				if d.id == dev then
-					on = d.name
+					on = redact.device(d.name, d.here or d.id == here_id, d.cloud)
 					break
 				end
 			end
 			if on == nil and cloud.is_org_device(dev) then
-				local org_name = org_cloud.org_name()
+				local org_name = if streamer.active:get() then nil else org_cloud.org_name()
 				on = if org_name
 					then locale.s("chat.where.org_cloud_named", { org = org_name })
 					else locale.s("chat.where.org_cloud")
@@ -1356,9 +1362,15 @@ local function Composer(): Node
 		end
 	end)
 	local function origin_now(): ds.ComposerOrigin?
+		if streamer.active:get() then
+			return nil
+		end
 		return guest_origin:get()
 	end
 	local function usage_now(): ds.ComposerUsage?
+		if streamer.active:get() then
+			return nil
+		end
 		local s = open()
 		if not s or (s.context_tokens == nil and s.context_window == nil and s.api_usage == nil) then
 			return nil

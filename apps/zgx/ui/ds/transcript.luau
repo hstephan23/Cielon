@@ -19,6 +19,7 @@ local SelectionMenu = require("@self/selection_menu")
 local Rail = require("@self/rail")
 local motion = require("@self/motion")
 local locale = require("@self/locale")
+local redact = require("@self/redact")
 
 export type Tool = Activity.Tool
 export type Message = {
@@ -562,6 +563,9 @@ end
 
 local function author_line(row: State<Message>): Node
 	return ui.presence(function(): string?
+		if redact.active:get() then
+			return nil
+		end
 		local now = row:get()
 		if now.sender ~= nil or now.author_name == nil or now.author_name == "" then
 			return nil
@@ -994,10 +998,10 @@ local function blocks_of(list: () -> { Block }, m: Message, now: () -> Message, 
 			if n.streaming and draft then
 				local d = draft:get()
 				if d.id == m.id and d.part == b.id and d.part_text then
-					return d.part_text
+					return redact.text(d.part_text)
 				end
 			end
-			return brow:get().text or ""
+			return redact.text(brow:get().text or "")
 		end
 		local streaming = now().streaming == true
 		return Markdown {
@@ -1330,10 +1334,10 @@ local function reply(
 		if n.streaming and draft then
 			local d = draft:get()
 			if d.id == m.id then
-				return d.text
+				return redact.text(d.text)
 			end
 		end
-		return n.text
+		return redact.text(n.text)
 	end
 	local is_highlighted = if view and view.highlighted then view.highlighted else nil
 	return ui.column {

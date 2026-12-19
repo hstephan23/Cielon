@@ -3,6 +3,7 @@
 local host = require("@app/screens/settings/host")
 local sessions = require("@account/sessions")
 local prefs = require("@app/screens/settings/prefs")
+local streamer = require("@app/screens/shell/streamer")
 
 local M = {}
 
@@ -55,10 +56,11 @@ ui.effect(function()
 			moved = true
 		end
 		if was ~= nil then
-			if was.status ~= status and SOUND[status] then
+			local audible = not streamer.active:peek() or streamer.chat_visible_peek(c.id)
+			if audible and was.status ~= status and SOUND[status] then
 				ring = louder(ring, SOUND[status])
 			end
-			if c.turn ~= nil and c.turn ~= was.turn and c.turn_fresh ~= false and not busy(status) then
+			if audible and c.turn ~= nil and c.turn ~= was.turn and c.turn_fresh ~= false and not busy(status) then
 				waits[c.id] = { turn = c.turn, at = ui.now() + SETTLE }
 				moved = true
 			end
@@ -84,7 +86,8 @@ local function stand(upto: number)
 	for id, w in waits do
 		if w.at <= upto then
 			local now = seen:peek()[id]
-			if now and now.turn == w.turn and not busy(now.status) then
+			local audible = not streamer.active:peek() or streamer.chat_visible_peek(id)
+			if audible and now and now.turn == w.turn and not busy(now.status) then
 				ring = louder(ring, "done")
 			end
 		else

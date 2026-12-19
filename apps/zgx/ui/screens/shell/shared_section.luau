@@ -9,6 +9,7 @@ local sidebar_status = require("@app/screens/shell/sidebar_status")
 local chat_store = require("@app/screens/chat/store")
 local settings_store = require("@app/screens/settings/store")
 local boundary = require("@app/screens/shell/boundary")
+local streamer = require("@app/screens/shell/streamer")
 local ds = require("@ds")
 local badge = require("@ds/badge")
 local SessionRow = require("@ds/session_row")
@@ -409,7 +410,7 @@ function M.View(has_local: () -> boolean): Node
 	end
 
 	return ui.show(function(): boolean
-		return has_org() or has_shared_section()
+		return not streamer.active:get() and (has_org() or has_shared_section())
 	end, ui.column {
 		w_full = true,
 		gap = "$zeron.space.hair",

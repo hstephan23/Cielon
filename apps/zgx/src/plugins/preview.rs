@@ -58,6 +58,7 @@ pub const BLOCKED: &[&str] = &[
     "projects.clone",
     "projects.compare",
     "projects.delete",
+    "streamer.set",
     "github.disconnect",
     "github.forget",
     "engine.restart",

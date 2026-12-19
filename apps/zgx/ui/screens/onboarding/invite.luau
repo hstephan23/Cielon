@@ -83,7 +83,7 @@ return function(props: Props): Node
 			local first = answer.failed[1]
 			if first then
 				local why = if WHY[first.error] then first.error else "other"
-				local email = if PrivateText.hidden:peek() then nil else first.email
+				local email = if PrivateText.is_hidden_peek() then nil else first.email
 				problem:set({ why = why, email = email, more = #answer.failed - 1 })
 				Ando.trigger_shake(field_ref:peek())
 			end

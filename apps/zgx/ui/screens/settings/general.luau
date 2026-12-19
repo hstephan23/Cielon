@@ -8,6 +8,8 @@ local search = require("@app/screens/settings/search")
 local visits = require("@app/screens/settings/visits")
 local chat = require("@app/screens/chat/store")
 local language = require("@app/screens/language")
+local streamer = require("@app/screens/shell/streamer")
+local keys = require("@app/screens/shell/keys")
 
 local storage = require("@app/screens/settings/worktree_storage")
 
@@ -24,6 +26,8 @@ search.index(M.ID, ui.t("settings.general.title"), ui.t("settings.general.terms"
 	{ key = "escape_stops", title = ui.t("settings.general.escape_stops.label"), terms = ui.t("settings.general.escape_stops.terms") },
 	{ key = "close_panel", title = ui.t("settings.general.close_panel.label"), terms = ui.t("settings.general.close_panel.terms") },
 	{ key = "keep_running", title = ui.t("settings.general.keep_running.label"), terms = ui.t("settings.general.keep_running.terms") },
+	{ key = "streamer_mode", title = ui.t("settings.general.streamer_mode.label"), section = ui.t("settings.general.privacy"), terms = ui.t("settings.general.streamer_mode.terms") },
+	{ key = "streamer_hide_indicator", title = ui.t("settings.general.streamer_hide_indicator.label"), section = ui.t("settings.general.privacy"), terms = ui.t("settings.general.streamer_mode.terms") },
 	{ key = "hide_emails", title = ui.t("settings.general.hide_emails.label"), section = ui.t("settings.general.privacy"), terms = ui.t("settings.general.hide_emails.terms") },
 	{ key = "keep_chats_local", title = ui.t("settings.general.keep_chats_local.label"), section = ui.t("settings.general.privacy"), terms = ui.t("settings.general.keep_chats_local.terms") },
 	{ key = "error_reporting", title = ui.t("settings.general.error_reporting.label"), section = ui.t("settings.general.privacy"), terms = ui.t("settings.general.error_reporting.terms") },
@@ -314,10 +318,95 @@ function M.view(): Node
 		ds.Settings.Section {
 			title = ui.t("settings.general.privacy"),
 			ds.Settings.Group {
+				row("streamer_mode", {
+					label = ui.t("settings.general.streamer_mode.label"),
+					description = function(): string
+						local combo = keys.combo("shell.streamer_mode")
+						if combo ~= "" then
+							return ui.t("settings.general.streamer_mode.description_key", { key = ui.shortcut_text(combo) }):get()
+						end
+						return ui.t("settings.general.streamer_mode.description"):get()
+					end,
+					control = (function(): Node
+						local shown = ui.use_state(streamer.active:peek())
+						ui.effect(function()
+							local on = streamer.active:get()
+							if shown:peek() ~= on then
+								shown:set(on)
+							end
+						end)
+						return ds.Switch {
+							value = shown,
+							label = ui.t("settings.general.streamer_mode.label"),
+							on_change = function(on: boolean)
+								if on then
+									streamer.enable()
+								else
+									shown:set(true)
+									streamer.request_disable()
+								end
+							end,
+						}
+					end)(),
+				}),
+				row("streamer_hide_indicator", {
+					label = ui.t("settings.general.streamer_hide_indicator.label"),
+					description = ui.t("settings.general.streamer_hide_indicator.description"),
+					control = ds.Switch {
+						value = streamer.hide_indicator,
+						label = ui.t("settings.general.streamer_hide_indicator.label"),
+					},
+				}),
+				ui.show(function(): boolean
+					local p, c = streamer.allowlist_counts()
+					return p > 0 or c > 0
+				end, function(): Node
+					return row("streamer_allowlist", {
+						label = ui.t("settings.general.streamer_allowlist.label"),
+						description = function(): string
+							local p, c = streamer.allowlist_counts()
+							return ui.t("settings.general.streamer_allowlist.summary", { projects = p, chats = c }):get()
+						end,
+						control = ds.Button {
+							ui.t("settings.general.streamer_allowlist.clear"),
+							id = "settings-streamer-clear-allowlist",
+							size = "sm",
+							tone = "secondary",
+							on_click = function()
+								streamer.clear_allowlist()
+							end,
+						},
+					})
+				end),
 				row("hide_emails", {
 					label = ui.t("settings.general.hide_emails.label"),
-					description = ui.t("settings.general.hide_emails.description"),
-					control = ds.Switch { value = prefs.hide_emails, label = ui.t("settings.general.hide_emails.label") },
+					description = function(): string
+						if streamer.active:get() then
+							return ui.t("settings.general.hide_emails.streamer_enforced"):get()
+						end
+						return ui.t("settings.general.hide_emails.description"):get()
+					end,
+					control = (function(): Node
+						local shown = ui.use_state(streamer.active:peek() or prefs.hide_emails:peek())
+						ui.effect(function()
+							local on = streamer.active:get() or prefs.hide_emails:get()
+							if shown:peek() ~= on then
+								shown:set(on)
+							end
+						end)
+						return ds.Switch {
+							value = shown,
+							disabled = function(): boolean
+								return streamer.active:get()
+							end,
+							label = ui.t("settings.general.hide_emails.label"),
+							on_change = function(on: boolean)
+								if not streamer.active:peek() then
+									prefs.hide_emails:set(on)
+								end
+							end,
+						}
+					end)(),
 				}),
 				row("keep_chats_local", {
 					label = ui.t("settings.general.keep_chats_local.label"),

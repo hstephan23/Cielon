@@ -1,6 +1,7 @@
 --!strict
 
 local auth = require("@account/auth")
+local streamer = require("@app/screens/shell/streamer")
 local multiplayer = require("@account/multiplayer")
 local route = require("@app/screens/shell/route")
 local settings_store = require("@app/screens/settings/store")
@@ -402,6 +403,9 @@ function M.refresh()
 end
 
 function M.open()
+	if streamer.active:peek() then
+		return
+	end
 	if not auth.signed_in:peek() or not current_org_peek() then
 		return
 	end

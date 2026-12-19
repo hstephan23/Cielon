@@ -3,6 +3,7 @@ local Badge = require("@self/badge")
 local Icon = require("@self/icon")
 local Syntax = require("@self/syntax")
 local control = require("@self/control")
+local redact = require("@self/redact")
 
 local M = {}
 
@@ -659,7 +660,7 @@ local function call_header(now: () -> Tool, embedded: boolean): Node
 				return ui.text {
 					function(): string
 						local c = now().call
-						return if type(c) == "string" then c else ""
+						return if type(c) == "string" then redact.text(c) else ""
 					end,
 					literal = true,
 					wrap = true,
@@ -678,7 +679,7 @@ local function call_header(now: () -> Tool, embedded: boolean): Node
 					fade_overflow = true,
 					ui.presence(function(): string
 						local c = exec_call_text(now())
-						return if type(c) == "string" then c else ""
+						return if type(c) == "string" then redact.text(c) else ""
 					end, function(cmd: string): Node
 						return highlighted_node(cmd, if now().kind == "exec" then "shell" else nil, {
 							shrink = 0,
@@ -744,7 +745,7 @@ end
 
 local function output_view(source: () -> Source, tool: () -> Tool, affordance: () -> (string?, string?)): Node
 	local cleaned = ui.computed(function(): Clean
-		return M.clean(source().text or "")
+		return M.clean(redact.text(source().text or ""))
 	end)
 	local function whole(): string?
 		return whole_key(tool())
