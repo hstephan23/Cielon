@@ -4897,8 +4897,111 @@ fn session_update_events(
     }
 }
 
-fn usage_from_value(resp: &Value) -> Option<AgentEvent> {
-    let usage = resp.get("usage").or_else(|| resp.get("_meta"))?;
+pub(super) fn usage_from_object(
+    usage: &Value,
+    fallback_model: Option<&str>,
+    always_api: bool,
+) -> Option<AgentEvent> {
+    if !usage.is_object() {
+        return None;
+    }
+    let count = |keys: &[&str]| {
+        keys.iter()
+            .find_map(|k| usage.get(*k))
+            .and_then(Value::as_u64)
+    };
+    let input = count(&[
+        "inputTokens",
+        "input_tokens",
+        "promptTokens",
+        "prompt_tokens",
+    ]);
+    let output = count(&[
+        "outputTokens",
+        "output_tokens",
+        "completionTokens",
+        "completion_tokens",
+    ]);
+    let cache_read = count(&[
+        "cachedReadTokens",
+        "cacheReadTokens",
+        "cache_read_input_tokens",
+        "cache_read_tokens",
+        "cachedInputTokens",
+        "cached_input_tokens",
+        "cachedTokens",
+        "cached_tokens",
+        "cachedContentTokenCount",
+        "cached_prompt_tokens",
+    ]);
+    let cache_write = count(&[
+        "cachedWriteTokens",
+        "cacheWriteTokens",
+        "cache_creation_input_tokens",
+        "cache_write_tokens",
+        "cacheCreationInputTokens",
+    ]);
+    let thoughts = count(&["thoughtTokens", "thoughtsTokenCount", "thoughts_token_count"]);
+    let cost_nanos = ["costUsd", "costUSD", "cost_usd"]
+        .iter()
+        .find_map(|k| usage.get(*k))
+        .map(crate::api_usage::nanos)
+        .filter(|&n| n > 0)
+        .or_else(|| {
+            usage
+                .get("cost")
+                .and_then(|c| c.get("amount").or_else(|| c.get("usd")).or(Some(c)))
+                .map(crate::api_usage::nanos)
+                .filter(|&n| n > 0)
+        })
+        .unwrap_or(0);
+    let has_rich =
+        cache_read.is_some() || cache_write.is_some() || thoughts.is_some() || cost_nanos > 0;
+    let total_input = input.unwrap_or(0);
+    let total_output = output.unwrap_or(0).saturating_add(thoughts.unwrap_or(0));
+    if total_input == 0 && total_output == 0 && cache_read.unwrap_or(0) == 0 && cache_write.unwrap_or(0) == 0 {
+        return None;
+    }
+    let explicit_model = usage
+        .get("model")
+        .or_else(|| usage.get("modelId"))
+        .or_else(|| usage.get("model_id"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|m| !m.is_empty());
+    let model = explicit_model.or_else(|| fallback_model.map(str::trim).filter(|m| !m.is_empty()));
+    if always_api || has_rich || explicit_model.is_some() {
+        let read = cache_read.unwrap_or(0);
+        let write = cache_write.unwrap_or(0);
+        // When cached tokens exceed raw input, the provider reports disjoint buckets;
+        // otherwise cached tokens are a subset of inputTokens (OpenAI/Gemini style).
+        let uncached = if read.saturating_add(write) <= total_input {
+            total_input - read - write
+        } else {
+            total_input
+        };
+        return crate::api_usage::event(
+            model.unwrap_or_default(),
+            zeron_proto::ApiUsage {
+                input: uncached,
+                cache_read: read,
+                cache_write: write,
+                output: total_output,
+                cost_nanos,
+                ..Default::default()
+            },
+        );
+    }
+    Some(AgentEvent::Usage {
+        input_tokens: total_input,
+        output_tokens: total_output,
+    })
+}
+
+fn usage_events_from_value(resp: &Value, active_model: Option<&str>) -> Vec<AgentEvent> {
+    let Some(usage) = resp.get("usage").or_else(|| resp.get("_meta")) else {
+        return Vec::new();
+    };
     let count = |keys: &[&str]| {
         keys.iter()
             .find_map(|k| usage.get(*k))
@@ -4906,14 +5009,52 @@ fn usage_from_value(resp: &Value) -> Option<AgentEvent> {
     };
     let input = count(&["inputTokens", "input_tokens"]);
     let output = count(&["outputTokens", "output_tokens"]);
-    (input.is_some() || output.is_some()).then(|| AgentEvent::Usage {
-        input_tokens: input.unwrap_or(0),
-        output_tokens: output.unwrap_or(0),
-    })
+    let mut events = Vec::new();
+    let resp_model = resp
+        .get("model")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .or(active_model);
+    if let Some(ev @ AgentEvent::ApiUsage { .. }) = usage_from_object(usage, resp_model, false) {
+        events.push(ev);
+    }
+    if input.is_some() || output.is_some() {
+        events.push(AgentEvent::Usage {
+            input_tokens: input.unwrap_or(0),
+            output_tokens: output.unwrap_or(0),
+        });
+    }
+    events
 }
 
-fn usage_from_response(res: &Result<Value, HarnessError>) -> Option<AgentEvent> {
-    usage_from_value(res.as_ref().ok()?)
+fn usage_events_from_response(
+    res: &Result<Value, HarnessError>,
+    active_model: Option<&str>,
+) -> Vec<AgentEvent> {
+    match res.as_ref() {
+        Ok(resp) => usage_events_from_value(resp, active_model),
+        Err(_) => Vec::new(),
+    }
+}
+
+fn ccpa_usage_event(
+    report: ccpa_thoughts::UsageReport,
+    root_session_id: &str,
+) -> Option<AgentEvent> {
+    let ev = crate::api_usage::event(&report.model, report.usage)?;
+    if let Some(sid) = report.session_id.as_deref()
+        && !sid.is_empty()
+        && !root_session_id.is_empty()
+        && sid != root_session_id
+    {
+        Some(AgentEvent::Subagent {
+            parent_tool_use_id: format!("ccpa:{sid}"),
+            event: Box::new(ev),
+        })
+    } else {
+        Some(ev)
+    }
 }
 
 fn stop_outcome(
@@ -6293,7 +6434,7 @@ async fn select_session_config(
 
 async fn run_session(session: Session) {
     let Session {
-        guards,
+        mut guards,
         mut child,
         client,
         mut incoming,
@@ -6576,6 +6717,10 @@ async fn run_session(session: Session) {
         .thoughts_proxy
         .as_ref()
         .map(ccpa_thoughts::ThoughtsProxy::subscribe_activity);
+    let mut ccpa_usage = guards
+        .thoughts_proxy
+        .as_mut()
+        .and_then(ccpa_thoughts::ThoughtsProxy::take_usage_rx);
     let mut prompt_instructions = crate::PromptInstructions::new(
         harness,
         (!native_system_prompt)
@@ -6726,11 +6871,12 @@ async fn run_session(session: Session) {
                         if outcome.is_ok() && !cancelled_before_progress && prev_attached {
                             prompt_instructions.acknowledge_sent(true);
                         }
-                        if let Ok(ref resp) = outcome
-                            && let Some(usage) = usage_from_value(resp)
-                            && !send(&event_tx, usage).await
-                        {
-                            break $main;
+                        if let Ok(ref resp) = outcome {
+                            for usage in usage_events_from_value(resp, request.model.as_deref()) {
+                                if !send(&event_tx, usage).await {
+                                    break $main;
+                                }
+                            }
                         }
                         pending_steer_cutover = Some(PendingSteerCutover {
                             predecessor_rpc_id: prev_rpc_id,
@@ -7067,11 +7213,15 @@ async fn run_session(session: Session) {
                                 {
                                     prompt_instructions.acknowledge_sent(true);
                                 }
-                                if let Ok(ref resp) = outcome
-                                    && let Some(usage) = usage_from_value(resp)
-                                    && !send(&event_tx, usage).await
-                                {
-                                    consumer_gone = true;
+                                if let Ok(ref resp) = outcome {
+                                    for usage in
+                                        usage_events_from_value(resp, request.model.as_deref())
+                                    {
+                                        if !send(&event_tx, usage).await {
+                                            consumer_gone = true;
+                                            break;
+                                        }
+                                    }
                                 }
                             }
                             if !consumer_gone
@@ -7120,10 +7270,19 @@ async fn run_session(session: Session) {
                 {
                     break 'main;
                 }
-                if let Some(usage) = usage_from_response(&res)
-                    && !send(&event_tx, usage).await
-                {
-                    break 'main;
+                if let Some(rx) = ccpa_usage.as_mut() {
+                    while let Ok(report) = rx.try_recv() {
+                        if let Some(ev) = ccpa_usage_event(report, &session_id)
+                            && !send(&event_tx, ev).await
+                        {
+                            break 'main;
+                        }
+                    }
+                }
+                for usage in usage_events_from_response(&res, request.model.as_deref()) {
+                    if !send(&event_tx, usage).await {
+                        break 'main;
+                    }
                 }
                 let stopped = std::mem::take(&mut stopping);
                 queued_steers.retain(|p| !is_stopped_steer(p.turn_gen, stopped_through_gen));
@@ -7578,11 +7737,14 @@ async fn run_session(session: Session) {
                             {
                                 prompt_instructions.acknowledge_sent(true);
                             }
-                            if let Ok(ref resp) = outcome
-                                && let Some(usage) = usage_from_value(resp)
-                                && !send(&event_tx, usage).await
-                            {
-                                break 'main;
+                            if let Ok(ref resp) = outcome {
+                                for usage in
+                                    usage_events_from_value(resp, request.model.as_deref())
+                                {
+                                    if !send(&event_tx, usage).await {
+                                        break 'main;
+                                    }
+                                }
                             }
                         }
                         if !stopping
@@ -7609,7 +7771,14 @@ async fn run_session(session: Session) {
                             AgentEvent::AssistantMessageCompleted { assistant_message_id: prev },
                         )
                         .await;
-                        if let Some(usage) = usage_from_response(&res) {
+                        if let Some(rx) = ccpa_usage.as_mut() {
+                            while let Ok(report) = rx.try_recv() {
+                                if let Some(ev) = ccpa_usage_event(report, &session_id) {
+                                    let _ = send(&event_tx, ev).await;
+                                }
+                            }
+                        }
+                        for usage in usage_events_from_response(&res, request.model.as_deref()) {
                             let _ = send(&event_tx, usage).await;
                         }
                         let (status, error) = stop_outcome(&res, interrupted);
@@ -8476,6 +8645,26 @@ async fn run_session(session: Session) {
                     )
                     .await;
                     break 'main;
+                }
+            },
+
+            report = async {
+                match ccpa_usage.as_mut() {
+                    Some(rx) => rx.recv().await,
+                    None => std::future::pending().await,
+                }
+            }, if ccpa_usage.is_some() => {
+                match report {
+                    Some(report) => {
+                        if let Some(ev) = ccpa_usage_event(report, &session_id)
+                            && !send(&event_tx, ev).await
+                        {
+                            break 'main;
+                        }
+                    }
+                    None => {
+                        ccpa_usage = None;
+                    }
                 }
             },
 

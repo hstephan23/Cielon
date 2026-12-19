@@ -2965,6 +2965,118 @@ async fn api_usage_reaches_the_chat_list_without_reopening_a_completed_turn() {
 }
 
 #[tokio::test]
+async fn subagent_api_usage_is_recorded_separately_and_coarse_usage_does_not_double_count() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = assemble(
+        dir.path(),
+        Arc::new(ScriptedHarness {
+            script: vec![
+                AgentEvent::ToolCall {
+                    id: "spawn-1".into(),
+                    call: ToolCall::Unknown {
+                        name: "Agent: inspect".into(),
+                        input: Some(serde_json::json!({"model": "gemini-3.8-flash-high"})),
+                    },
+                },
+                AgentEvent::ToolCall {
+                    id: "spawn-2".into(),
+                    call: ToolCall::Unknown {
+                        name: "Agent: fallback".into(),
+                        input: Some(serde_json::json!({"model": "gemini-3.8-flash-high"})),
+                    },
+                },
+                // Parent rich ApiUsage should suppress the coarse Usage fallback below.
+                AgentEvent::ApiUsage {
+                    model: "gemini-4-neon-xhigh".into(),
+                    usage: zeron_proto::ApiUsage {
+                        input: 100,
+                        output: 10,
+                        cost_nanos: 450_000,
+                        ..Default::default()
+                    },
+                },
+                AgentEvent::Usage {
+                    input_tokens: 999_999,
+                    output_tokens: 999_999,
+                },
+                // Subagent 1 emits detailed ApiUsage + a duplicate coarse Usage (suppressed).
+                AgentEvent::Subagent {
+                    parent_tool_use_id: "spawn-1".into(),
+                    event: Box::new(AgentEvent::ApiUsage {
+                        model: "gemini-3.8-flash-high".into(),
+                        usage: zeron_proto::ApiUsage {
+                            input: 200,
+                            output: 20,
+                            cost_nanos: 225_000,
+                            ..Default::default()
+                        },
+                    }),
+                },
+                AgentEvent::Subagent {
+                    parent_tool_use_id: "spawn-1".into(),
+                    event: Box::new(AgentEvent::Usage {
+                        input_tokens: 888_888,
+                        output_tokens: 888_888,
+                    }),
+                },
+                // Subagent 2 only emits coarse Usage -> priced via its spawn model.
+                AgentEvent::Subagent {
+                    parent_tool_use_id: "spawn-2".into(),
+                    event: Box::new(AgentEvent::Usage {
+                        input_tokens: 100,
+                        output_tokens: 10,
+                    }),
+                },
+                done(DoneStatus::Completed),
+            ],
+            step_delay: Duration::from_millis(5),
+            hang_until_interrupt: false,
+        }),
+    );
+    core.workspace
+        .create_chat(CHAT, None, Some(&core.device_id), None, None)
+        .unwrap();
+    let chats = core.workspace.watch_chats();
+    let handle = core.doc_host.open(CHAT).unwrap();
+    queue_as_viewer(
+        handle.doc(),
+        "subagent-usage-run",
+        SessionCommandPayload::Run {
+            request: run_request("run with subagents"),
+            message_id: "subagent-usage-user".into(),
+        },
+    );
+    wait_for(
+        || {
+            chats.borrow().iter().any(|c| {
+                c.id == CHAT
+                    && c.api_usage
+                        .as_ref()
+                        .is_some_and(|u| u.models.len() == 2 && u.subagents.tokens() == 330)
+            })
+        },
+        "subagent usage recorded",
+    )
+    .await;
+    let usage = core
+        .workspace
+        .chat(CHAT)
+        .unwrap()
+        .unwrap()
+        .api_usage
+        .unwrap();
+    // spawn-1 (225_000) + spawn-2 (100*750 + 10*3750 = 112_500) = 337_500
+    assert_eq!(usage.subagents.tokens(), 330);
+    assert_eq!(usage.subagents.cost_nanos, 337_500);
+    assert_eq!(usage.models["gemini-4-neon-xhigh"].cost_nanos, 450_000);
+    assert_eq!(usage.models["gemini-3.8-flash-high"].cost_nanos, 337_500);
+    assert_eq!(
+        usage.months.values().map(|u| u.cost_nanos).sum::<u64>(),
+        787_500
+    );
+}
+
+#[tokio::test]
 async fn context_usage_settles_after_done_without_reopening_the_turn() {
     let dir = tempfile::tempdir().unwrap();
     let core = assemble(

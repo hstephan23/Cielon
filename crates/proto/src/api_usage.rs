@@ -42,6 +42,10 @@ impl ApiUsage {
             .saturating_add(self.output)
     }
 
+    pub fn is_zero(&self) -> bool {
+        self.tokens() == 0 && self.cost_nanos == 0 && self.unpriced_tokens == 0
+    }
+
     pub fn add_usage(&mut self, other: Self) {
         self.input = self.input.saturating_add(other.input);
         self.cache_read = self.cache_read.saturating_add(other.cache_read);
@@ -70,9 +74,17 @@ pub struct ChatUsage {
     /// UTC day (`YYYY-MM-DD`) of the usage report, retained for daily charts and forecasts.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub days: BTreeMap<String, ApiUsage>,
+    /// Subset of this chat's usage attributed to native subagents run inside its harness.
+    #[serde(default, skip_serializing_if = "ApiUsage::is_zero")]
+    pub subagents: ApiUsage,
 }
 
 impl ChatUsage {
+    pub fn record_subagent(&mut self, model: &str, usage: ApiUsage, at: DateTime<Utc>) {
+        self.record(model, usage, at);
+        self.subagents.add_usage(usage);
+    }
+
     pub fn record(&mut self, model: &str, usage: ApiUsage, at: DateTime<Utc>) {
         // Keep the registry field below the room's 16 KiB per-op limit,
         // including chats that cycle through many custom model identifiers.
@@ -123,6 +135,7 @@ mod tests {
         )
         .unwrap();
         assert!(legacy.days.is_empty());
+        assert!(legacy.subagents.is_zero());
         assert_eq!(legacy.months["2026-12"].cost_nanos, 500);
 
         let mut usage = legacy;
@@ -139,6 +152,26 @@ mod tests {
         assert_eq!(usage.days["2026-12-18"].output, 5);
         assert_eq!(usage.days["2026-12-18"].cost_nanos, 250);
         assert_eq!(usage.months["2026-12"].cost_nanos, 750);
+        assert!(usage.subagents.is_zero());
+
+        usage.record_subagent(
+            "gpt-6-mini",
+            ApiUsage {
+                input: 40,
+                output: 10,
+                cost_nanos: 120,
+                ..Default::default()
+            },
+            t,
+        );
+        assert_eq!(usage.subagents.tokens(), 50);
+        assert_eq!(usage.subagents.cost_nanos, 120);
+        assert_eq!(usage.models["gpt-6-mini"].cost_nanos, 120);
+        assert_eq!(usage.months["2026-12"].cost_nanos, 870);
+        assert_eq!(usage.days["2026-12-18"].cost_nanos, 370);
+        let round: ChatUsage =
+            serde_json::from_value(serde_json::to_value(&usage).unwrap()).unwrap();
+        assert_eq!(round, usage);
     }
 
     #[test]

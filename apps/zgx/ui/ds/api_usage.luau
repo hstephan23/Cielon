@@ -7,7 +7,15 @@ local locale = require("@self/locale")
 
 export type Summary = { tokens: number, usd: number, unpriced: number }
 export type Model = Summary & { model: string }
-export type Chat = Summary & { models: { Model }, input: number, read: number, write: number, output: number }
+export type Subagents = Summary & { chats: number }
+export type Chat = Summary & {
+	models: { Model },
+	input: number,
+	read: number,
+	write: number,
+	output: number,
+	subagents: Subagents?,
+}
 export type Month = Summary & { chats: number, projected_usd: number? }
 
 local M = {}
@@ -64,6 +72,10 @@ local function breakdown(chat: () -> Chat?, month: () -> Month?, open: State<boo
 		local m = month()
 		return m ~= nil and type(m.projected_usd) == "number" and m.projected_usd > 0
 	end
+	local function has_subagents(): boolean
+		local u = chat()
+		return u ~= nil and u.subagents ~= nil and u.subagents.tokens > 0
+	end
 	return ui.column {
 		id = "api-usage-breakdown",
 		w_full = true,
@@ -86,6 +98,47 @@ local function breakdown(chat: () -> Chat?, month: () -> Month?, open: State<boo
 			line("ds.api_usage.read", "api-usage-read", count("read")),
 			line("ds.api_usage.write", "api-usage-write", count("write")),
 			line("ds.api_usage.output", "api-usage-output", count("output")),
+			ui.show(
+				has_subagents,
+				ui.row {
+					w_full = true,
+					items = "center",
+					gap = "$space.2",
+					ui.text {
+						function(): string
+							local u = chat()
+							local s = if u then u.subagents else nil
+							if s and s.chats > 0 then
+								return locale.s("ds.api_usage.subagents_count", { count = math.floor(s.chats) })
+							end
+							return locale.s("ds.api_usage.subagents")
+						end,
+						grow = 1,
+						color = "$text.secondary",
+						text_size = "$font.size.sm",
+					},
+					ui.text {
+						function(): string
+							local u = chat()
+							return tokens(if u and u.subagents then u.subagents.tokens else 0)
+						end,
+						tabular = true,
+						color = "$text.tertiary",
+						text_size = "$font.size.xs",
+					},
+					ui.text {
+						function(): string
+							local u = chat()
+							return M.amount(if u then u.subagents else nil)
+						end,
+						id = "api-usage-subagents",
+						tabular = true,
+						color = "$text.primary",
+						text_size = "$font.size.sm",
+						weight = "$font.weight.medium",
+					},
+				}
+			),
 		},
 		rule(),
 		ui.text { locale.t("ds.api_usage.models"), text_size = "$font.size.xs", weight = "$font.weight.medium", color = "$text.tertiary" },

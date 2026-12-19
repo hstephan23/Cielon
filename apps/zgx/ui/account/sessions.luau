@@ -91,6 +91,9 @@ export type ApiCostChat = {
 	usd: number,
 	unpriced: number,
 	month_usd: number,
+	subagents_usd: number?,
+	subagents_tokens: number?,
+	subagent_chats: number?,
 }
 export type ApiCosts = {
 	today: string,
@@ -105,6 +108,7 @@ export type ApiCosts = {
 	unattributed_month_usd: number,
 	month_actual: ApiCostSummary,
 	all_time: ApiCostSummary & { months: number },
+	subagents: ApiCostSummary?,
 	daily_rate_usd: number,
 	projected_remaining_usd: number,
 	projected_month_usd: number,

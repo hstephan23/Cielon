@@ -7766,7 +7766,7 @@ fn session_value(chats: &Chats, open: &Open, offline: bool) -> Value {
         ("context", open.context.map(Value::Num).unwrap_or(Value::Nil)),
         ("context_tokens", open.context_usage.0.map(Value::Num).unwrap_or(Value::Nil)),
         ("context_window", open.context_usage.1.map(Value::Num).unwrap_or(Value::Nil)),
-        ("api_usage", crate::api_usage::chat(&chat["apiUsage"])),
+        ("api_usage", crate::api_usage::chat_with_subagents(&open.id, &chats.chats.borrow())),
         ("ask", ask),
         ("queue", Value::List(queue.into())),
         ("waiting", waiting_value(&open.waiting)),

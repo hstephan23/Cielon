@@ -948,6 +948,8 @@ return {
 	["ds.api_usage.output"] = "Output",
 	["ds.api_usage.read"] = "Cache reads",
 	["ds.api_usage.write"] = "Cache writes",
+	["ds.api_usage.subagents"] = "Subagents",
+	["ds.api_usage.subagents_count"] = "Subagents ({count})",
 	["ds.api_usage.models"] = "By model",
 	["ds.api_usage.other"] = "Other models",
 	["ds.api_usage.unpriced"] = "No price",

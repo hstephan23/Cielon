@@ -44,6 +44,7 @@ struct PendingSpawn {
 struct TailFinish {
     status: DoneStatus,
     output: String,
+    usage: Option<AgentEvent>,
 }
 
 struct SpawnedUnbound {
@@ -184,6 +185,15 @@ impl SubagentTracker {
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_owned(),
+            usage: update
+                .get("usage")
+                .and_then(|u| {
+                    super::usage_from_object(
+                        u,
+                        update.get("model").and_then(Value::as_str),
+                        false,
+                    )
+                }),
         };
         self.spawned_unbound.remove(sub_id);
         if let Some(tx) = self.tails.remove(sub_id) {
@@ -191,6 +201,9 @@ impl SubagentTracker {
         } else if let Some(parent) = self.bound.get(sub_id).cloned() {
             let event_tx = self.event_tx.clone();
             tokio::spawn(async move {
+                if let Some(usage) = finish.usage {
+                    let _ = event_tx.send(Ok(tag(&parent, usage))).await;
+                }
                 if !finish.output.is_empty() {
                     let _ = event_tx
                         .send(Ok(tag(
@@ -318,6 +331,21 @@ fn entry_events(entry: &Value) -> Vec<AgentEvent> {
                     call: grok_tool_call(name, &args),
                 });
             }
+            if let Some(usage) = entry.get("usage").and_then(|u| {
+                super::usage_from_object(u, entry.get("model").and_then(Value::as_str), false)
+            }) {
+                events.push(usage);
+            }
+        }
+        Some("usage") => {
+            let obj = entry.get("usage").unwrap_or(entry);
+            if let Some(usage) = super::usage_from_object(
+                obj,
+                entry.get("model").and_then(Value::as_str),
+                false,
+            ) {
+                events.push(usage);
+            }
         }
         Some("tool_result") => {
             if let Some(id) = entry
@@ -414,6 +442,7 @@ async fn tail_task(
 ) {
     let mut reader: Option<TailReader> = None;
     let mut emitted = false;
+    let mut emitted_usage = false;
     let pump = |reader: &mut Option<TailReader>| -> Vec<AgentEvent> {
         if reader.is_none() {
             *reader = locate_history(&root, &child_session_id).map(TailReader::new);
@@ -429,7 +458,11 @@ async fn tail_task(
 
     let finish = loop {
         for ev in pump(&mut reader) {
-            emitted = true;
+            if matches!(ev, AgentEvent::ApiUsage { .. } | AgentEvent::Usage { .. }) {
+                emitted_usage = true;
+            } else {
+                emitted = true;
+            }
             if event_tx
                 .send(Ok(tag(&parent_tool_use_id, ev)))
                 .await
@@ -446,6 +479,7 @@ async fn tail_task(
                 break fin.unwrap_or(TailFinish {
                     status: DoneStatus::Interrupted,
                     output: String::new(),
+                    usage: None,
                 });
             }
             _ = tokio::time::sleep(TAIL_POLL) => {}
@@ -455,7 +489,11 @@ async fn tail_task(
     for i in 0..DRAIN_POLLS {
         let events = pump(&mut reader);
         for ev in events.iter().cloned() {
-            emitted = true;
+            if matches!(ev, AgentEvent::ApiUsage { .. } | AgentEvent::Usage { .. }) {
+                emitted_usage = true;
+            } else {
+                emitted = true;
+            }
             if event_tx
                 .send(Ok(tag(&parent_tool_use_id, ev)))
                 .await
@@ -468,6 +506,15 @@ async fn tail_task(
             break;
         }
         tokio::time::sleep(DRAIN_POLL).await;
+    }
+    if !emitted_usage
+        && let Some(usage) = finish.usage
+        && event_tx
+            .send(Ok(tag(&parent_tool_use_id, usage)))
+            .await
+            .is_err()
+    {
+        return;
     }
     if !emitted && !finish.output.is_empty() {
         if event_tx
@@ -614,6 +661,38 @@ mod tests {
         let call = grok_tool_call("mystery_tool", &json!({"x": 1}));
         assert!(
             matches!(call, ToolCall::Unknown { name, input: Some(_) } if name == "mystery_tool")
+        );
+    }
+
+    #[test]
+    fn entry_events_extracts_usage_from_assistant_and_usage_records() {
+        let events = entry_events(&json!({
+            "type": "assistant",
+            "model": "grok-4",
+            "content": "Found 3 files.",
+            "usage": {
+                "prompt_tokens": 1200,
+                "cached_prompt_tokens": 800,
+                "completion_tokens": 40
+            }
+        }));
+        assert!(events.iter().any(|e| matches!(
+            e,
+            AgentEvent::ApiUsage { model, usage }
+                if model == "grok-4" && usage.input == 400 && usage.cache_read == 800 && usage.output == 40
+        )));
+
+        let raw = entry_events(&json!({
+            "type": "usage",
+            "input_tokens": 500,
+            "output_tokens": 25
+        }));
+        assert_eq!(
+            raw,
+            vec![AgentEvent::Usage {
+                input_tokens: 500,
+                output_tokens: 25
+            }]
         );
     }
 }

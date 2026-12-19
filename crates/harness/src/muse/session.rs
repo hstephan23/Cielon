@@ -263,6 +263,7 @@ impl Runner {
             self.set_model(&wanted)?;
             model = Some(wanted);
         }
+        self.norm.model = model.clone();
         self.started(model.unwrap_or_else(|| "default".into()))
             .await?;
         let lost_context = self.lost_context.take();
@@ -577,7 +578,15 @@ impl Runner {
                 let ours = turn.as_deref().is_none_or(|t| self.owns(t));
                 if self.active.is_none() || !ours {
                     if matches!(kind, "subagent" | "workflow") {
-                        self.norm.item(item);
+                        for event in self.norm.item(item) {
+                            if matches!(
+                                &event,
+                                AgentEvent::Subagent { event: inner, .. }
+                                    if matches!(inner.as_ref(), AgentEvent::ApiUsage { .. })
+                            ) {
+                                self.emit(event).await?;
+                            }
+                        }
                         self.publish_background();
                     }
                     return Ok(());
@@ -618,6 +627,9 @@ impl Runner {
                 }
             }
             "session/tokenUsage" if self.active.is_some() => {
+                if let Some(model) = params["modelId"].as_str().filter(|m| !m.is_empty()) {
+                    self.norm.model = Some(model.to_owned());
+                }
                 let usage = &params["usage"];
                 let input = params["promptTokens"]
                     .as_u64()

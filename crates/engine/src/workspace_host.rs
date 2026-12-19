@@ -1154,6 +1154,15 @@ impl WorkspaceHost {
         Ok(self.mutate(|doc| doc.record_api_usage(chat_id, model, delta, Utc::now()))?)
     }
 
+    pub(crate) fn record_subagent_api_usage(
+        &self,
+        chat_id: &str,
+        model: &str,
+        delta: zeron_proto::ApiUsage,
+    ) -> Result<bool, EngineError> {
+        Ok(self.mutate(|doc| doc.record_subagent_api_usage(chat_id, model, delta, Utc::now()))?)
+    }
+
     pub fn set_chat_activity(
         &self,
         chat_id: &str,

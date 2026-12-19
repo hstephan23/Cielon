@@ -444,11 +444,14 @@ test("API usage: per-chat estimate, cache counts and monthly total update indepe
 	expect(app:has('#api-usage-breakdown >> "<$0.01"')).to_be(true)
 	usage.api.unpriced = 1000
 	usage.api.models[2] = { model = "custom", tokens = 1000, usd = 0, unpriced = 1000 }
+	usage.api.subagents = { tokens = 3000, usd = 0.42, unpriced = 0, chats = 2 }
 	usage.month.usd = 25
 	usage.month.projected_usd = 48.5
 	app:set_state("test_place_usage", usage)
 	settle(app)
 	expect(app:text("#api-usage-total")).to_be("$1.24*")
+	expect(app:text("#api-usage-subagents")).to_be("$0.42")
+	expect(app:has('#api-usage-breakdown >> "Subagents (2)"')).to_be(true)
 	expect(app:text("#api-usage-month")).to_be("$25.00")
 	expect(app:text("#api-usage-projected")).to_be("~$48.50")
 	expect(app:has('#api-usage-breakdown >> "No price"')).to_be(true)

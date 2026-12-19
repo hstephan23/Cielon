@@ -6694,6 +6694,11 @@ async fn drive_run(
     let mut foreign_subagents: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut subagents: std::collections::HashMap<String, SubagentSink> =
         std::collections::HashMap::new();
+    let mut subagent_models: std::collections::HashMap<String, String> =
+        std::collections::HashMap::new();
+    let mut subagent_saw_api_usage: std::collections::HashSet<String> =
+        std::collections::HashSet::new();
+    let mut saw_top_level_api_usage = false;
     let mut last_subagent_activity: Option<tokio::time::Instant> = None;
 
     let mut final_completed_turn = None;
@@ -6929,9 +6934,13 @@ async fn drive_run(
                     Some(Ok(event)) => {
                         let started = matches!(event, AgentEvent::SessionStarted { .. });
                         crate::wake_trace::note_agent_event(started);
+                        let mut leaf = &event;
+                        while let AgentEvent::Subagent { event: inner, .. } = leaf {
+                            leaf = inner;
+                        }
                         let report = started
                             || matches!(
-                                event,
+                                leaf,
                                 AgentEvent::ContextUsage { .. }
                                     | AgentEvent::PlanUsage { .. }
                                     | AgentEvent::ApiUsage { .. }
@@ -7178,6 +7187,86 @@ async fn drive_run(
             event
         };
         self_scheduled.observe(&event, tokio::time::Instant::now());
+
+        if let AgentEvent::ToolCall { id, call } = &event
+            && let Some(model) = call.subagent_model()
+        {
+            subagent_models.insert(id.clone(), model.to_owned());
+        }
+
+        if let AgentEvent::Subagent {
+            parent_tool_use_id,
+            ..
+        } = &event
+        {
+            let mut leaf = &event;
+            while let AgentEvent::Subagent { event: inner, .. } = leaf {
+                leaf = inner;
+            }
+            match leaf {
+                AgentEvent::ApiUsage { model, usage } => {
+                    subagent_saw_api_usage.insert(parent_tool_use_id.clone());
+                    if usage.tokens() > 0 {
+                        if usage.unpriced_tokens > 0 {
+                            crate::api_usage_rates::nudge_if_unpriced();
+                        }
+                        if let Some(workspace) = inner.workspace()
+                            && let Err(err) =
+                                workspace.record_subagent_api_usage(&chat_id, model, *usage)
+                        {
+                            tracing::warn!(%chat_id, error = %err, "subagent API usage write failed");
+                        }
+                    }
+                    continue;
+                }
+                AgentEvent::Usage {
+                    input_tokens,
+                    output_tokens,
+                } => {
+                    let detailed_driver = matches!(
+                        harness_id,
+                        HarnessId::Codex
+                            | HarnessId::ClaudeCode
+                            | HarnessId::Pi
+                            | HarnessId::Omp
+                            | HarnessId::Opencode
+                            | HarnessId::Muse
+                    );
+                    if !detailed_driver && !subagent_saw_api_usage.contains(parent_tool_use_id) {
+                        let model = subagent_models
+                            .get(parent_tool_use_id)
+                            .cloned()
+                            .or_else(|| {
+                                lock(&inner.last_requests)
+                                    .get(&chat_id)
+                                    .and_then(|r| r.model.clone())
+                            })
+                            .unwrap_or_else(|| harness_id.as_str().to_owned());
+                        let usage = zeron_harness::api_usage::estimate(
+                            &model,
+                            zeron_proto::ApiUsage {
+                                input: *input_tokens,
+                                output: *output_tokens,
+                                ..Default::default()
+                            },
+                        );
+                        if usage.tokens() > 0 {
+                            if usage.unpriced_tokens > 0 {
+                                crate::api_usage_rates::nudge_if_unpriced();
+                            }
+                            if let Some(workspace) = inner.workspace()
+                                && let Err(err) =
+                                    workspace.record_subagent_api_usage(&chat_id, &model, usage)
+                            {
+                                tracing::warn!(%chat_id, error = %err, "subagent API usage write failed");
+                            }
+                        }
+                    }
+                    continue;
+                }
+                _ => {}
+            }
+        }
 
         if let AgentEvent::Subagent {
             parent_tool_use_id,
@@ -7463,19 +7552,23 @@ async fn drive_run(
         // Detailed drivers also emit the legacy turn summary. Only fall
         // back to that summary on adapters without per-request reports.
         let report = match &event {
-            AgentEvent::ApiUsage { model, usage } => Some((model.clone(), *usage)),
+            AgentEvent::ApiUsage { model, usage } => {
+                saw_top_level_api_usage = true;
+                Some((model.clone(), *usage))
+            }
             AgentEvent::Usage {
                 input_tokens,
                 output_tokens,
-            } if !matches!(
-                harness_id,
-                HarnessId::Codex
-                    | HarnessId::ClaudeCode
-                    | HarnessId::Pi
-                    | HarnessId::Omp
-                    | HarnessId::Opencode
-                    | HarnessId::Muse
-            ) =>
+            } if !saw_top_level_api_usage
+                && !matches!(
+                    harness_id,
+                    HarnessId::Codex
+                        | HarnessId::ClaudeCode
+                        | HarnessId::Pi
+                        | HarnessId::Omp
+                        | HarnessId::Opencode
+                        | HarnessId::Muse
+                ) =>
             {
                 let model = lock(&inner.last_requests)
                     .get(&chat_id)
@@ -8174,6 +8267,7 @@ async fn drive_run(
         }
 
         if let AgentEvent::Done { status, .. } = &event {
+            saw_top_level_api_usage = false;
             pending_decisions.clear_turn();
             let pending_pair = lock(&inner.runs)
                 .get(&chat_id)

@@ -268,6 +268,7 @@ pub(super) struct UsageMeter {
 }
 
 impl UsageMeter {
+    #[cfg(test)]
     pub fn report(&mut self, params: &Value, fallback: &str) -> Option<AgentEvent> {
         self.report_with_tier(params, fallback, crate::api_usage::ServiceTier::Standard)
     }

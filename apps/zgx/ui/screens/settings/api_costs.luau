@@ -772,13 +772,20 @@ function M.view(): Node
 						description = function(): string
 							local c = now:get()
 							local tok = ds.context_usage.grouped(c.tokens)
-							if c.month_usd > 0 then
-								return ui.t("settings.usage.api.chat_detail_month", {
+							local base = if c.month_usd > 0
+								then ui.t("settings.usage.api.chat_detail_month", {
 									tokens = tok,
 									month = M.format_usd(c.month_usd),
 								}):get()
+								else ui.t("ds.api_usage.tokens", { n = tok }):get()
+							if type(c.subagents_tokens) == "number" and c.subagents_tokens > 0 then
+								local sub = M.format_usd(c.subagents_usd or 0, nil, c.subagents_tokens)
+								return ui.t("settings.usage.api.chat_detail_subagents", {
+									base = base,
+									subagents = sub,
+								}):get()
 							end
-							return ui.t("ds.api_usage.tokens", { n = tok }):get()
+							return base
 						end,
 						badge = ui.show(
 							function(): boolean

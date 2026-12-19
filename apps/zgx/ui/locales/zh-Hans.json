@@ -1177,6 +1177,8 @@
       "output": "输出",
       "read": "缓存读取",
       "write": "缓存写入",
+      "subagents": "子代理",
+      "subagents_count": "子代理（{count}）",
       "models": "按模型统计",
       "other": "其他模型",
       "unpriced": "价格未知",
@@ -2584,6 +2586,7 @@
         "chats_description": "跨设备费用最高的对话，包含已归档对话。",
         "untitled_chat": "未命名对话",
         "chat_detail_month": "{tokens} 个词元 · 本月 {month}",
+        "chat_detail_subagents": "{base} · 子代理 {subagents}",
         "archived": "已归档"
       },
       "hours": "小型机器约 {n} 小时",

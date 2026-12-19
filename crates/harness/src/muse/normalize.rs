@@ -14,13 +14,19 @@ pub(super) struct Normalizer {
     announced: HashSet<String>,
     finished: HashSet<String>,
     pub running_subagents: HashSet<String>,
+    subagent_usage: HashMap<String, zeron_proto::ApiUsage>,
+    pub model: Option<String>,
 }
 
 impl Normalizer {
     pub fn reset(&mut self) {
         let running = std::mem::take(&mut self.running_subagents);
+        let subagent_usage = std::mem::take(&mut self.subagent_usage);
+        let model = self.model.take();
         *self = Self::default();
         self.running_subagents = running;
+        self.subagent_usage = subagent_usage;
+        self.model = model;
     }
 
     pub fn item(&mut self, item: &Value) -> Vec<AgentEvent> {
@@ -144,6 +150,46 @@ impl Normalizer {
         events
     }
 
+    fn item_usage(&mut self, id: &str, item: &Value) -> Option<AgentEvent> {
+        let usage = item.get("usage").filter(|u| u.is_object())?;
+        let input = usage["promptTokens"]
+            .as_u64()
+            .or_else(|| usage["inputTokens"].as_u64())
+            .unwrap_or(0);
+        let output = usage["outputTokens"].as_u64().unwrap_or(0);
+        let read = usage["cacheReadTokens"]
+            .as_u64()
+            .or_else(|| usage["cachedTokens"].as_u64())
+            .unwrap_or(0)
+            .min(input);
+        let write = usage["cacheWriteTokens"]
+            .as_u64()
+            .unwrap_or(0)
+            .min(input - read);
+        let cost_nanos = crate::api_usage::nanos(&item["cost"]["usd"])
+            .max(crate::api_usage::nanos(&usage["cost"]["usd"]));
+        let now = zeron_proto::ApiUsage {
+            input: input - read - write,
+            cache_read: read,
+            cache_write: write,
+            output,
+            cost_nanos,
+            ..Default::default()
+        };
+        let previous = self.subagent_usage.entry(id.to_owned()).or_default();
+        let delta = crate::api_usage::delta(now, *previous);
+        *previous = now;
+        let model = item["modelId"]
+            .as_str()
+            .filter(|m| !m.is_empty())
+            .or(self.model.as_deref())
+            .unwrap_or_default();
+        crate::api_usage::event(model, delta).map(|ev| AgentEvent::Subagent {
+            parent_tool_use_id: id.to_owned(),
+            event: Box::new(ev),
+        })
+    }
+
     fn subagent(&mut self, id: &str, item: &Value) -> Vec<AgentEvent> {
         let status = string(item, "status");
         let mut events = Vec::new();
@@ -162,6 +208,9 @@ impl Normalizer {
                     })),
                 },
             });
+        }
+        if let Some(usage) = self.item_usage(id, item) {
+            events.push(usage);
         }
         if status == "inProgress" {
             self.running_subagents.insert(id.into());
@@ -199,6 +248,9 @@ impl Normalizer {
                     input: None,
                 },
             });
+        }
+        if let Some(usage) = self.item_usage(id, item) {
+            events.push(usage);
         }
         if status == "inProgress" {
             self.running_subagents.insert(id.into());
@@ -557,6 +609,88 @@ mod tests {
             )
         );
         assert!(n.running_subagents.is_empty());
+    }
+
+    #[test]
+    fn subagent_usage_emits_cumulative_deltas_once_with_session_or_item_model() {
+        let mut n = Normalizer::default();
+        n.model = Some("muse-spark-1.3-contributor".into());
+        let rev4 = n.item(&item(
+            "sub-1",
+            "subagent",
+            4,
+            "inProgress",
+            json!({
+                "objective": "Count files",
+                "usage": {
+                    "inputTokens": 25642,
+                    "outputTokens": 16,
+                    "cacheReadTokens": 1000,
+                    "cacheWriteTokens": 200
+                }
+            }),
+        ));
+        assert!(rev4.iter().any(|e| matches!(
+            e,
+            AgentEvent::Subagent { parent_tool_use_id, event }
+                if parent_tool_use_id == "sub-1"
+                    && matches!(
+                        event.as_ref(),
+                        AgentEvent::ApiUsage { model, usage }
+                            if model == "muse-spark-1.3-contributor"
+                                && usage.input == 24442
+                                && usage.cache_read == 1000
+                                && usage.cache_write == 200
+                                && usage.output == 16
+                    )
+        )));
+        // Identical cumulative usage on rev 5 emits no duplicate ApiUsage.
+        let rev5 = n.item(&item(
+            "sub-1",
+            "subagent",
+            5,
+            "inProgress",
+            json!({
+                "objective": "Count files",
+                "usage": {
+                    "inputTokens": 25642,
+                    "outputTokens": 16,
+                    "cacheReadTokens": 1000,
+                    "cacheWriteTokens": 200
+                }
+            }),
+        ));
+        assert!(!rev5.iter().any(|e| matches!(
+            e,
+            AgentEvent::Subagent { event, .. } if matches!(event.as_ref(), AgentEvent::ApiUsage { .. })
+        )));
+        // Further delta after reset still diffs cleanly against the previous snapshot.
+        n.reset();
+        let rev6 = n.item(&item(
+            "sub-1",
+            "subagent",
+            6,
+            "completed",
+            json!({
+                "modelId": "gpt-6.2-sol",
+                "usage": {
+                    "inputTokens": 26642,
+                    "outputTokens": 26,
+                    "cacheReadTokens": 1000,
+                    "cacheWriteTokens": 200
+                },
+                "result": {"summary": "done"}
+            }),
+        ));
+        assert!(rev6.iter().any(|e| matches!(
+            e,
+            AgentEvent::Subagent { event, .. }
+                if matches!(
+                    event.as_ref(),
+                    AgentEvent::ApiUsage { model, usage }
+                        if model == "gpt-6.2-sol" && usage.input == 1000 && usage.output == 10
+                )
+        )));
     }
 
     #[test]

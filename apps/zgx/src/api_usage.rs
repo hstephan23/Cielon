@@ -1,6 +1,6 @@
 //! Both views read the same WatchChats rows. No transcript loads or extra
 //! subscriptions, including for chats on another device or in the archive.
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use chrono::{DateTime, Datelike, Duration, NaiveDate, Utc};
 use serde_json::Value as Json;
@@ -27,14 +27,15 @@ fn summary(usage: ApiUsage) -> Vec<(&'static str, Value)> {
     ]
 }
 
-pub fn chat(value: &Json) -> Value {
-    let Some(models) = value["models"].as_object() else {
-        return Value::Nil;
-    };
+fn chat_value(
+    models_map: BTreeMap<String, ApiUsage>,
+    subagents: ApiUsage,
+    delegated_chats: u32,
+) -> Value {
     let mut total = ApiUsage::default();
     let mut rows = Vec::new();
-    for (model, raw) in models {
-        if let Ok(usage) = serde_json::from_value::<ApiUsage>(raw.clone()) {
+    for (model, usage) in models_map {
+        if usage.tokens() > 0 {
             total.add_usage(usage);
             rows.push((model, usage));
         }
@@ -59,7 +60,88 @@ pub fn chat(value: &Json) -> Value {
         ("output", Value::Num(total.output as f64)),
         ("models", Value::List(models.into())),
     ]);
+    if subagents.tokens() > 0 {
+        let mut sub_fields = summary(subagents);
+        sub_fields.push(("chats", Value::Num(f64::from(delegated_chats))));
+        fields.push(("subagents", Value::record(sub_fields)));
+    }
     Value::record(fields)
+}
+
+fn parse_chat_models(value: &Json) -> (BTreeMap<String, ApiUsage>, ApiUsage) {
+    let mut out: BTreeMap<String, ApiUsage> = BTreeMap::new();
+    if let Some(models) = value["models"].as_object() {
+        for (model, raw) in models {
+            if let Ok(usage) = serde_json::from_value::<ApiUsage>(raw.clone())
+                && usage.tokens() > 0
+            {
+                out.entry(model.clone()).or_default().add_usage(usage);
+            }
+        }
+    }
+    let subagents = value
+        .get("subagents")
+        .and_then(|raw| serde_json::from_value::<ApiUsage>(raw.clone()).ok())
+        .unwrap_or_default();
+    (out, subagents)
+}
+
+pub fn chat(value: &Json) -> Value {
+    let (models, subagents) = parse_chat_models(value);
+    chat_value(models, subagents, 0)
+}
+
+/// Computes per-chat usage for `chat_id`, rolling up all descendant delegated
+/// subagent chats (`childKind == "subagent"`) into the parent's totals and
+/// `subagents` breakdown without double-counting nested native subagents.
+pub fn chat_with_subagents(chat_id: &str, chats: &HashMap<String, Json>) -> Value {
+    let mut models = BTreeMap::<String, ApiUsage>::new();
+    let mut subagents = ApiUsage::default();
+    let mut delegated_chats = 0u32;
+
+    if let Some(root) = chats.get(chat_id) {
+        let (root_models, root_subagents) = parse_chat_models(&root["apiUsage"]);
+        for (model, u) in root_models {
+            models.entry(model).or_default().add_usage(u);
+        }
+        subagents.add_usage(root_subagents);
+    }
+
+    // Index delegated subagent children by parentChatId and walk the subtree.
+    let mut by_parent: HashMap<&str, Vec<(&str, &Json)>> = HashMap::new();
+    for (id, row) in chats {
+        if row["childKind"].as_str() == Some("subagent")
+            && let Some(parent) = row["parentChatId"].as_str().filter(|p| !p.is_empty())
+        {
+            by_parent.entry(parent).or_default().push((id.as_str(), row));
+        }
+    }
+
+    let mut visited: HashSet<&str> = HashSet::from([chat_id]);
+    let mut stack: Vec<&str> = vec![chat_id];
+    while let Some(cur) = stack.pop() {
+        let Some(children) = by_parent.get(cur) else {
+            continue;
+        };
+        for &(child_id, row) in children {
+            if !visited.insert(child_id) {
+                continue;
+            }
+            stack.push(child_id);
+            let (child_models, _) = parse_chat_models(&row["apiUsage"]);
+            let mut child_total = ApiUsage::default();
+            for (model, u) in child_models {
+                child_total.add_usage(u);
+                models.entry(model).or_default().add_usage(u);
+            }
+            if child_total.tokens() > 0 {
+                subagents.add_usage(child_total);
+                delegated_chats = delegated_chats.saturating_add(1);
+            }
+        }
+    }
+
+    chat_value(models, subagents, delegated_chats)
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -85,12 +167,46 @@ impl Bucket {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct ChatSnapshot {
-    usage: ChatUsage,
-    lifetime: ApiUsage,
+struct ChatMeta {
     title: Option<String>,
     project: Option<String>,
     archived: bool,
+    parent_chat_id: Option<String>,
+    is_subagent: bool,
+}
+
+impl ChatMeta {
+    fn from_json(row: &Json) -> Self {
+        let title = row["title"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let project = row["spaceId"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let archived = row["archived"].as_bool().unwrap_or(false);
+        let parent_chat_id = row["parentChatId"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let is_subagent = row["childKind"].as_str() == Some("subagent");
+        Self {
+            title,
+            project,
+            archived,
+            parent_chat_id,
+            is_subagent,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ChatSnapshot {
+    usage: ChatUsage,
+    lifetime: ApiUsage,
+    meta: ChatMeta,
 }
 
 impl ChatSnapshot {
@@ -107,22 +223,10 @@ impl ChatSnapshot {
         if lifetime.tokens() == 0 {
             return None;
         }
-        let title = row["title"]
-            .as_str()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned);
-        let project = row["spaceId"]
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned);
-        let archived = row["archived"].as_bool().unwrap_or(false);
         Some(Self {
             usage,
             lifetime,
-            title,
-            project,
-            archived,
+            meta: ChatMeta::from_json(row),
         })
     }
 }
@@ -180,6 +284,7 @@ pub struct Tracker {
     today: NaiveDate,
     month_key: String,
     chats: HashMap<String, ChatSnapshot>,
+    chat_meta: HashMap<String, ChatMeta>,
     months: BTreeMap<String, Bucket>,
     days: BTreeMap<String, Bucket>,
     models: BTreeMap<String, Bucket>,
@@ -200,6 +305,19 @@ impl Tracker {
     }
 
     fn apply(&mut self, id: &str, chat: Option<&Json>) {
+        let next_meta = chat.map(ChatMeta::from_json);
+        let meta_changed = self.chat_meta.get(id) != next_meta.as_ref();
+        if meta_changed {
+            match next_meta {
+                Some(meta) => {
+                    self.chat_meta.insert(id.to_owned(), meta);
+                }
+                None => {
+                    self.chat_meta.remove(id);
+                }
+            }
+            self.cached = None;
+        }
         let next = chat.and_then(ChatSnapshot::from_json);
         if self.chats.get(id) == next.as_ref() {
             return;
@@ -496,12 +614,73 @@ impl Tracker {
             })
             .collect();
 
-        // Top chats breakdown across all chats (including archived).
-        let mut chat_rows: Vec<(&str, &ChatSnapshot)> = self
-            .chats
-            .iter()
-            .map(|(id, snap)| (id.as_str(), snap))
-            .collect();
+        // Top chats breakdown across all chats (including archived), rolling
+        // delegated subagent child chats up into their ancestor chat so each
+        // conversation reflects its full cost without double-counting.
+        #[derive(Default)]
+        struct RolledChat<'a> {
+            lifetime: ApiUsage,
+            month_nanos: u64,
+            subagents: ApiUsage,
+            subagent_chats: u32,
+            meta: Option<&'a ChatMeta>,
+        }
+
+        fn owner_of<'a>(start: &'a str, chat_meta: &'a HashMap<String, ChatMeta>) -> &'a str {
+            let mut cur = start;
+            let mut hops = 0usize;
+            while hops < 16 {
+                let Some(meta) = chat_meta.get(cur) else {
+                    break;
+                };
+                if !meta.is_subagent {
+                    break;
+                }
+                let Some(parent) = meta.parent_chat_id.as_deref() else {
+                    break;
+                };
+                if parent == cur || !chat_meta.contains_key(parent) {
+                    break;
+                }
+                cur = parent;
+                hops += 1;
+            }
+            cur
+        }
+
+        let mut rolled: HashMap<&str, RolledChat<'_>> = HashMap::new();
+        let mut global_subagents = ApiUsage::default();
+        let mut global_subagent_chats = 0u32;
+
+        for (id, snap) in &self.chats {
+            let owner = owner_of(id, &self.chat_meta);
+            let entry = rolled.entry(owner).or_insert_with(|| RolledChat {
+                meta: self.chat_meta.get(owner),
+                ..Default::default()
+            });
+            entry.lifetime.add_usage(snap.lifetime);
+            let month_nanos = snap
+                .usage
+                .months
+                .get(&self.month_key)
+                .map_or(0, |u| u.cost_nanos);
+            entry.month_nanos = entry.month_nanos.saturating_add(month_nanos);
+            if snap.meta.is_subagent {
+                global_subagents.add_usage(snap.lifetime);
+                global_subagent_chats = global_subagent_chats.saturating_add(1);
+                if owner != id.as_str() {
+                    entry.subagents.add_usage(snap.lifetime);
+                    entry.subagent_chats = entry.subagent_chats.saturating_add(1);
+                } else {
+                    entry.subagents.add_usage(snap.lifetime);
+                }
+            } else if snap.usage.subagents.tokens() > 0 {
+                global_subagents.add_usage(snap.usage.subagents);
+                entry.subagents.add_usage(snap.usage.subagents);
+            }
+        }
+
+        let mut chat_rows: Vec<(&str, RolledChat<'_>)> = rolled.into_iter().collect();
         chat_rows.sort_by(|a, b| {
             b.1.lifetime
                 .cost_nanos
@@ -512,33 +691,41 @@ impl Tracker {
         let chats_list: Vec<Value> = chat_rows
             .into_iter()
             .take(TOP_CHATS)
-            .map(|(id, snap)| {
-                let month_usd = snap
-                    .usage
-                    .months
-                    .get(&self.month_key)
-                    .map_or(0.0, |u| nanos_to_usd(u.cost_nanos));
-                let mut fields = summary(snap.lifetime);
+            .map(|(id, row)| {
+                let mut fields = summary(row.lifetime);
                 fields.extend([
                     ("id", Value::from(id)),
                     (
                         "title",
-                        snap.title
-                            .as_deref()
+                        row.meta
+                            .and_then(|m| m.title.as_deref())
                             .map_or(Value::Nil, Value::from),
                     ),
                     (
                         "project",
-                        snap.project
-                            .as_deref()
+                        row.meta
+                            .and_then(|m| m.project.as_deref())
                             .map_or(Value::Nil, Value::from),
                     ),
-                    ("archived", Value::Bool(snap.archived)),
-                    ("month_usd", Value::Num(month_usd)),
+                    ("archived", Value::Bool(row.meta.is_some_and(|m| m.archived))),
+                    ("month_usd", Value::Num(nanos_to_usd(row.month_nanos))),
                 ]);
+                if row.subagents.tokens() > 0 {
+                    fields.push(("subagents_usd", Value::Num(nanos_to_usd(row.subagents.cost_nanos))));
+                    fields.push(("subagents_tokens", Value::Num(row.subagents.tokens() as f64)));
+                    fields.push(("subagent_chats", Value::Num(f64::from(row.subagent_chats))));
+                }
                 Value::record(fields)
             })
             .collect();
+
+        let subagents_summary = if global_subagents.tokens() > 0 {
+            let mut fields = summary(global_subagents);
+            fields.push(("chats", Value::Num(f64::from(global_subagent_chats))));
+            Value::record(fields)
+        } else {
+            Value::Nil
+        };
 
         let all_time = {
             let mut fields = summary(self.total);
@@ -570,6 +757,7 @@ impl Tracker {
             ),
             ("month_actual", month_actual),
             ("all_time", all_time),
+            ("subagents", subagents_summary),
             ("daily_rate_usd", Value::Num(daily_rate_usd)),
             ("projected_remaining_usd", Value::Num(projected_remaining_usd)),
             ("projected_month_usd", Value::Num(projected_month_usd)),
@@ -742,5 +930,92 @@ mod tests {
         assert!((num(&costs, "daily_rate_usd") - 5.0).abs() < 1e-6);
         // $70 actual + 13 remaining days * $5 = $135 projected end of month.
         assert!((num(&costs, "projected_month_usd") - 135.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn chat_and_tracker_roll_up_delegated_and_native_subagents_without_double_counting() {
+        let now = "2026-12-18T12:00:00Z"
+            .parse::<DateTime<Utc>>()
+            .unwrap()
+            .timestamp();
+        let rows = vec![
+            json!({
+                "id": "parent",
+                "title": "Main task",
+                "apiUsage": {
+                    "models": {
+                        "gemini-4-neon": {"input": 100, "costNanos": 1_000_000_000u64},
+                        "gemini-3.8-flash": {"input": 50, "costNanos": 200_000_000u64}
+                    },
+                    "months": {"2026-12": {"input": 150, "costNanos": 1_200_000_000u64}},
+                    "subagents": {"input": 50, "costNanos": 200_000_000u64}
+                }
+            }),
+            json!({
+                "id": "sub-1",
+                "parentChatId": "parent",
+                "childKind": "subagent",
+                "title": "Subagent 1",
+                "apiUsage": {
+                    "models": {"gemini-3.8-flash": {"input": 200, "costNanos": 500_000_000u64}},
+                    "months": {"2026-12": {"input": 200, "costNanos": 500_000_000u64}},
+                    "subagents": {"input": 20, "costNanos": 50_000_000u64}
+                }
+            }),
+            json!({
+                "id": "sub-2",
+                "parentChatId": "sub-1",
+                "childKind": "subagent",
+                "title": "Nested subagent",
+                "apiUsage": {
+                    "models": {"claude-haiku-5-5": {"output": 80, "costNanos": 300_000_000u64}},
+                    "months": {"2026-12": {"output": 80, "costNanos": 300_000_000u64}}
+                }
+            }),
+            json!({
+                "id": "side-1",
+                "parentChatId": "parent",
+                "childKind": "side",
+                "title": "Side question",
+                "apiUsage": {
+                    "models": {"gemini-4-neon": {"input": 500, "costNanos": 4_000_000_000u64}},
+                    "months": {"2026-12": {"input": 500, "costNanos": 4_000_000_000u64}}
+                }
+            }),
+        ];
+        let map: HashMap<String, Json> = rows
+            .iter()
+            .map(|r| (r["id"].as_str().unwrap().to_owned(), r.clone()))
+            .collect();
+
+        // Parent composer rollup includes parent ($1.20) + sub-1 ($0.50) + sub-2 ($0.30) = $2.00,
+        // excludes side-1 ($4.00), and attributes $0.20 (native) + $0.50 + $0.30 = $1.00 to subagents.
+        let rolled = chat_with_subagents("parent", &map);
+        assert!((num(&rolled, "usd") - 2.0).abs() < 1e-6);
+        assert_eq!(num(&rolled, "tokens"), 430.0);
+        let sub = rolled.field("subagents").expect("subagents breakdown");
+        assert!((num(sub, "usd") - 1.0).abs() < 1e-6);
+        assert_eq!(num(sub, "tokens"), 330.0);
+        assert_eq!(num(sub, "chats"), 2.0);
+
+        // Global Tracker sums every chat once ($6.00), rolls sub-1 & sub-2 into parent in Top Chats,
+        // and reports $1.00 global subagents ($0.20 native + $0.50 + $0.30 delegated).
+        let mut tracker = Tracker::default();
+        let (monthly, costs) = tracker.values(now, &Json::Array(rows));
+        assert!((num(&monthly, "usd") - 6.0).abs() < 1e-6);
+        let global_sub = costs.field("subagents").expect("global subagents");
+        assert!((num(global_sub, "usd") - 1.0).abs() < 1e-6);
+        assert_eq!(num(global_sub, "chats"), 2.0);
+
+        let Some(Value::List(top_chats)) = costs.field("chats") else {
+            panic!("expected chats list");
+        };
+        assert_eq!(top_chats.len(), 2, "side-1 and parent (with sub-1 + sub-2 rolled in)");
+        assert_eq!(text(&top_chats[0], "id"), "side-1");
+        assert!((num(&top_chats[0], "usd") - 4.0).abs() < 1e-6);
+        assert_eq!(text(&top_chats[1], "id"), "parent");
+        assert!((num(&top_chats[1], "usd") - 2.0).abs() < 1e-6);
+        assert!((num(&top_chats[1], "subagents_usd") - 1.0).abs() < 1e-6);
+        assert_eq!(num(&top_chats[1], "subagent_chats"), 2.0);
     }
 }

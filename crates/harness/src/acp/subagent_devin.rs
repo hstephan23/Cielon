@@ -16,6 +16,7 @@ pub(crate) struct DevinTracker {
     pending: VecDeque<PendingSpawn>,
     bound: HashMap<String, String>,
     saw_text: HashSet<String>,
+    saw_usage: HashSet<String>,
     settled: HashSet<String>,
     tool_kinds: HashMap<String, String>,
 }
@@ -53,6 +54,16 @@ impl DevinTracker {
                 .cloned()
                 .unwrap_or_else(|| agent_id.to_owned());
             let mut events = Vec::new();
+            if !self.saw_usage.remove(agent_id) {
+                let usage_obj = completed.get("usage").unwrap_or(completed);
+                if let Some(usage) = super::usage_from_object(
+                    usage_obj,
+                    nonempty(completed, "model"),
+                    false,
+                ) {
+                    events.push(tag(&parent, usage));
+                }
+            }
             if !self.saw_text.remove(agent_id)
                 && let Some(summary) = nonempty(completed, "summary")
             {
@@ -97,7 +108,16 @@ impl DevinTracker {
             .get(child_id)
             .cloned()
             .unwrap_or_else(|| child_id.to_owned());
-        let events = map_update_with_kinds(update, &mut self.tool_kinds);
+        let mut events = map_update_with_kinds(update, &mut self.tool_kinds);
+        if let Some(usage_obj) = update
+            .get("usage")
+            .or_else(|| meta(update, "cognition.ai/subagent_context").and_then(|c| c.get("usage")))
+            && let Some(usage) =
+                super::usage_from_object(usage_obj, nonempty(update, "model"), false)
+        {
+            self.saw_usage.insert(child_id.to_owned());
+            events.push(usage);
+        }
         if events
             .iter()
             .any(|event| matches!(event, AgentEvent::TextDelta { .. }))
@@ -310,5 +330,48 @@ mod tests {
                     && matches!(event.as_ref(), AgentEvent::Done { status: DoneStatus::Interrupted, .. })
         ));
         assert!(tracker.finish_open(DoneStatus::Interrupted).is_empty());
+    }
+
+    #[test]
+    fn subagent_completed_forwards_usage_tagged_to_spawn() {
+        let mut tracker = DevinTracker::default();
+        tracker.map(&json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "spawn-u",
+            "rawInput": { "title": "Audit" },
+            "_meta": { "cognition.ai/inferenceToolName": "run_subagent" }
+        }));
+        tracker.map(&json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "agent-u",
+            "_meta": { "cognition.ai/subagent_started": {
+                "agentId": "agent-u", "title": "Audit"
+            }}
+        }));
+        let events = tracker.map(&json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "agent-u",
+            "_meta": { "cognition.ai/subagent_completed": {
+                "agentId": "agent-u",
+                "success": true,
+                "summary": "All good",
+                "model": "claude-sonnet-5",
+                "usage": {
+                    "inputTokens": 500,
+                    "cacheReadTokens": 200,
+                    "outputTokens": 50
+                }
+            }}
+        }));
+        assert!(events.iter().any(|ev| matches!(
+            ev,
+            AgentEvent::Subagent { parent_tool_use_id, event }
+                if parent_tool_use_id == "spawn-u"
+                    && matches!(
+                        event.as_ref(),
+                        AgentEvent::ApiUsage { model, usage }
+                            if model == "claude-sonnet-5" && usage.input == 300 && usage.cache_read == 200 && usage.output == 50
+                    )
+        )));
     }
 }

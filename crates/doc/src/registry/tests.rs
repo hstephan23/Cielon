@@ -20,7 +20,8 @@ fn api_usage_survives_registry_reload_and_archive_and_uses_the_report_month() {
     doc.record_api_usage("c", "first", usage, jan - chrono::Duration::seconds(1))
         .unwrap();
     doc.record_api_usage("c", "second", usage, jan).unwrap();
-    doc.record_api_usage("c", "first", usage, jan).unwrap();
+    doc.record_subagent_api_usage("c", "first", usage, jan)
+        .unwrap();
     doc.set_chat_archived("c", true).unwrap();
     let doc = RegistryDoc::from_bytes(&doc.to_bytes().unwrap(), "host").unwrap();
     let saved = doc.read_chats().unwrap().pop().unwrap().api_usage.unwrap();
@@ -30,6 +31,8 @@ fn api_usage_survives_registry_reload_and_archive_and_uses_the_report_month() {
     assert_eq!(saved.months["2027-01"].cost_nanos, 200);
     assert_eq!(saved.days["2026-12-31"].cost_nanos, 100);
     assert_eq!(saved.days["2027-01-01"].cost_nanos, 200);
+    assert_eq!(saved.subagents.cost_nanos, 100);
+    assert_eq!(saved.subagents.input, 4);
 }
 
 fn hlc(ms: i64) -> String {

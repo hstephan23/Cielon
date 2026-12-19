@@ -1592,6 +1592,11 @@ struct ChildRun {
     done: bool,
 }
 
+struct UnboundChild {
+    title: String,
+    feed: SessionFeed,
+}
+
 struct PendingSpawn {
     tool_part_id: String,
     description: String,
@@ -1940,7 +1945,7 @@ async fn run_session(session: Session) {
     let mut main_feed = SessionFeed::default();
     let mut children: HashMap<String, ChildRun> = HashMap::new();
     let mut pending_spawns: VecDeque<PendingSpawn> = VecDeque::new();
-    let mut unbound_children: HashMap<String, String> = HashMap::new();
+    let mut unbound_children: HashMap<String, UnboundChild> = HashMap::new();
     let mut queued_steers: VecDeque<QueuedSteer> = VecDeque::new();
     let mut steering_open = true;
     let mut interrupt_requested = false;
@@ -3143,7 +3148,7 @@ struct BusCtx<'a> {
     main_feed: &'a mut SessionFeed,
     children: &'a mut HashMap<String, ChildRun>,
     pending_spawns: &'a mut VecDeque<PendingSpawn>,
-    unbound_children: &'a mut HashMap<String, String>,
+    unbound_children: &'a mut HashMap<String, UnboundChild>,
     turn: &'a mut TurnState,
     pending_usage: &'a mut Option<AgentEvent>,
     context_windows: &'a HashMap<String, u64>,
@@ -3388,7 +3393,10 @@ async fn handle_bus_event(ctx: BusCtx<'_>) -> BusOutcome {
                 .and_then(Value::as_str)
                 .unwrap_or_default();
             if !bind_child(children, pending_spawns, child_id, title) {
-                unbound_children.insert(child_id.to_owned(), title.to_owned());
+                unbound_children.entry(child_id.to_owned()).or_insert_with(|| UnboundChild {
+                    title: title.to_owned(),
+                    feed: SessionFeed::default(),
+                });
             }
             BusOutcome::Continue
         }
@@ -3434,7 +3442,7 @@ async fn handle_bus_event(ctx: BusCtx<'_>) -> BusOutcome {
             if let Some(child) = children.get_mut(session) {
                 if role == "assistant"
                     && let Some(usage) = api_usage_event(&mut child.feed, message, info)
-                    && !send(event_tx, usage).await
+                    && !send(event_tx, tag(&child.parent_tool_use_id, usage)).await
                 {
                     return BusOutcome::ConsumerGone;
                 }
@@ -3450,6 +3458,19 @@ async fn handle_bus_event(ctx: BusCtx<'_>) -> BusOutcome {
                 let parent = child.parent_tool_use_id.clone();
                 let tagged = events.into_iter().map(|ev| tag(&parent, ev)).collect();
                 return forward(event_tx, tagged).await;
+            }
+            if let Some(unbound) = unbound_children.get_mut(session) {
+                if role == "assistant"
+                    && let Some(usage) = api_usage_event(&mut unbound.feed, message, info)
+                    && !send(event_tx, tag(session, usage)).await
+                {
+                    return BusOutcome::ConsumerGone;
+                }
+                unbound
+                    .feed
+                    .assistant_messages
+                    .entry(message.to_owned())
+                    .or_insert(role == "assistant");
             }
             BusOutcome::Continue
         }
@@ -3814,7 +3835,7 @@ fn replay_pending(
 type SpawnCtx<'a> = (
     &'a mut HashMap<String, ChildRun>,
     &'a mut VecDeque<PendingSpawn>,
-    &'a mut HashMap<String, String>,
+    &'a mut HashMap<String, UnboundChild>,
 );
 
 fn part_snapshot_events(
@@ -3975,7 +3996,7 @@ fn part_snapshot_events(
 fn register_spawn(
     children: &mut HashMap<String, ChildRun>,
     pending: &mut VecDeque<PendingSpawn>,
-    unbound: &mut HashMap<String, String>,
+    unbound: &mut HashMap<String, UnboundChild>,
     part: &Value,
     part_id: &str,
     input: &Value,
@@ -3992,12 +4013,15 @@ fn register_spawn(
         .and_then(Value::as_str)
         .unwrap_or_default();
     if !child_id.is_empty() && !children.contains_key(child_id) {
-        unbound.remove(child_id);
+        let feed = unbound
+            .remove(child_id)
+            .map(|u| u.feed)
+            .unwrap_or_default();
         children.insert(
             child_id.to_owned(),
             ChildRun {
                 parent_tool_use_id: part_id.to_owned(),
-                feed: SessionFeed::default(),
+                feed,
                 done: false,
             },
         );
@@ -4010,7 +4034,7 @@ fn register_spawn(
         .to_owned();
     let matched = unbound
         .iter()
-        .find(|(_, title)| !description.is_empty() && title.starts_with(&description))
+        .find(|(_, u)| !description.is_empty() && u.title.starts_with(&description))
         .map(|(id, _)| id.clone())
         .or_else(|| {
             (unbound.len() == 1)
@@ -4018,12 +4042,12 @@ fn register_spawn(
                 .flatten()
         });
     if let Some(id) = matched {
-        unbound.remove(&id);
+        let feed = unbound.remove(&id).map(|u| u.feed).unwrap_or_default();
         children.insert(
             id,
             ChildRun {
                 parent_tool_use_id: part_id.to_owned(),
-                feed: SessionFeed::default(),
+                feed,
                 done: false,
             },
         );
@@ -4950,6 +4974,47 @@ mod context_tests {
                 if usage.tokens() == 5 && usage.cost_nanos == 1_000_000));
         assert!(matches!(api_usage_event(&mut feed, "b", &info),
             Some(AgentEvent::ApiUsage { usage, .. }) if usage.tokens() == 249));
+    }
+
+    #[test]
+    fn unbound_child_feed_transfers_usage_watermark_on_bind_without_double_counting() {
+        let mut children: HashMap<String, ChildRun> = HashMap::new();
+        let mut pending: VecDeque<PendingSpawn> = VecDeque::new();
+        let mut unbound: HashMap<String, UnboundChild> = HashMap::new();
+        unbound.insert(
+            "ses_child".into(),
+            UnboundChild {
+                title: "Scan repo (@explore subagent)".into(),
+                feed: SessionFeed::default(),
+            },
+        );
+        let first_info = json!({
+            "modelID": "claude-sonnet-5",
+            "tokens": { "input": 100, "output": 20, "cache": { "read": 50, "write": 0 } }
+        });
+        let first = api_usage_event(&mut unbound.get_mut("ses_child").unwrap().feed, "m1", &first_info);
+        assert!(matches!(first, Some(AgentEvent::ApiUsage { usage, .. }) if usage.tokens() == 170));
+
+        register_spawn(
+            &mut children,
+            &mut pending,
+            &mut unbound,
+            &json!({ "id": "part_task", "state": {} }),
+            "part_task",
+            &json!({ "description": "Scan repo" }),
+        );
+        assert!(unbound.is_empty());
+        let child = children.get_mut("ses_child").expect("bound");
+        // Replaying the same cumulative message snapshot produces no duplicate usage.
+        assert_eq!(api_usage_event(&mut child.feed, "m1", &first_info), None);
+        let second_info = json!({
+            "modelID": "claude-sonnet-5",
+            "tokens": { "input": 100, "output": 35, "cache": { "read": 50, "write": 0 } }
+        });
+        assert!(matches!(
+            api_usage_event(&mut child.feed, "m1", &second_info),
+            Some(AgentEvent::ApiUsage { usage, .. }) if usage.output == 15 && usage.tokens() == 15
+        ));
     }
 
     #[test]

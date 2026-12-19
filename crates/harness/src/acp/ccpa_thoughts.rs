@@ -6,13 +6,15 @@ use std::time::Duration;
 use serde_json::{Map, Value};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{Mutex, watch};
+use tokio::sync::{Mutex, mpsc, watch};
 use tokio_util::sync::CancellationToken;
+use zeron_proto::ApiUsage;
 
 const PROD_CCPA_ENDPOINT: &str = "https://cloudcode-pa.googleapis.com";
 const DAILY_CCPA_ENDPOINT: &str = "https://daily-cloudcode-pa.googleapis.com";
 const MAX_HEADER_BYTES: usize = 64 * 1024;
 const MAX_BODY_BYTES: usize = 64 * 1024 * 1024;
+const MAX_USAGE_BUFFER_BYTES: usize = 4 * 1024 * 1024;
 const CLIENT_READ_TIMEOUT: Duration = Duration::from_secs(30);
 const UPSTREAM_READ_TIMEOUT: Duration = Duration::from_secs(300);
 const LOAD_CODE_ASSIST_TIMEOUT: Duration = Duration::from_secs(10);
@@ -21,10 +23,18 @@ pub(crate) const CCPA_BASE_URL_ENV: &str = "AGY_ACP_CCPA_BASE_URL";
 pub(crate) const CLOUD_CODE_URL_ENV: &str = "CLOUD_CODE_URL";
 const DISABLE_PROXY_ENV: &str = "ZERON_ANTIGRAVITY_THOUGHTS_PROXY";
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct UsageReport {
+    pub model: String,
+    pub usage: ApiUsage,
+    pub session_id: Option<String>,
+}
+
 pub(crate) struct ThoughtsProxy {
     base_url: String,
     shutdown: CancellationToken,
     activity: watch::Receiver<u64>,
+    usage_rx: Option<mpsc::UnboundedReceiver<UsageReport>>,
 }
 
 impl ThoughtsProxy {
@@ -34,6 +44,10 @@ impl ThoughtsProxy {
 
     pub(crate) fn subscribe_activity(&self) -> watch::Receiver<u64> {
         self.activity.clone()
+    }
+
+    pub(crate) fn take_usage_rx(&mut self) -> Option<mpsc::UnboundedReceiver<UsageReport>> {
+        self.usage_rx.take()
     }
 
     pub(crate) async fn start(
@@ -54,6 +68,7 @@ impl ThoughtsProxy {
         let base_url = format!("http://{addr}");
         let shutdown = CancellationToken::new();
         let (activity_tx, activity_rx) = watch::channel(0u64);
+        let (usage_tx, usage_rx) = mpsc::unbounded_channel();
         let client = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(30))
             .read_timeout(UPSTREAM_READ_TIMEOUT)
@@ -65,6 +80,7 @@ impl ThoughtsProxy {
             resolved_upstream: Mutex::new(None),
             skip_models: Mutex::new(HashSet::new()),
             activity: activity_tx,
+            usage: usage_tx,
         });
         let cancel = shutdown.clone();
         tokio::spawn(async move {
@@ -99,6 +115,7 @@ impl ThoughtsProxy {
             base_url,
             shutdown,
             activity: activity_rx,
+            usage_rx: Some(usage_rx),
         })
     }
 }
@@ -115,11 +132,16 @@ struct ProxyState {
     resolved_upstream: Mutex<Option<String>>,
     skip_models: Mutex<HashSet<String>>,
     activity: watch::Sender<u64>,
+    usage: mpsc::UnboundedSender<UsageReport>,
 }
 
 impl ProxyState {
     fn note_activity(&self) {
         self.activity.send_modify(|n| *n = n.wrapping_add(1));
+    }
+
+    fn note_usage(&self, report: UsageReport) {
+        let _ = self.usage.send(report);
     }
 }
 
@@ -393,6 +415,194 @@ fn is_generate_content_path(target: &str) -> bool {
     path.ends_with(":streamGenerateContent") || path.ends_with(":generateContent")
 }
 
+#[derive(Default)]
+struct RequestMeta {
+    model: Option<String>,
+    session_id: Option<String>,
+}
+
+fn extract_request_meta(body: &[u8]) -> RequestMeta {
+    let Ok(root) = serde_json::from_slice::<Value>(body) else {
+        return RequestMeta::default();
+    };
+    let model = root
+        .get("model")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let session_id = root
+        .get("user_prompt_id")
+        .or_else(|| root.get("userPromptId"))
+        .and_then(Value::as_str)
+        .map(|raw| raw.split_once("########").map_or(raw, |(id, _)| id))
+        .or_else(|| {
+            root.get("session_id")
+                .or_else(|| root.get("sessionId"))
+                .or_else(|| root.get("conversation_id"))
+                .or_else(|| root.get("conversationId"))
+                .or_else(|| root.pointer("/request/session_id"))
+                .or_else(|| root.pointer("/request/sessionId"))
+                .and_then(Value::as_str)
+        })
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    RequestMeta { model, session_id }
+}
+
+fn extract_usage_from_value(value: &Value) -> Option<(Option<String>, ApiUsage)> {
+    let inner = value.get("response").unwrap_or(value);
+    let meta = inner
+        .get("usageMetadata")
+        .or_else(|| inner.get("usage_metadata"))?;
+    let count = |keys: &[&str]| {
+        keys.iter()
+            .find_map(|k| meta.get(*k))
+            .and_then(Value::as_u64)
+            .unwrap_or(0)
+    };
+    let prompt = count(&["promptTokenCount", "prompt_token_count"])
+        .saturating_add(count(&["toolUsePromptTokenCount", "tool_use_prompt_token_count"]));
+    let cache_read =
+        count(&["cachedContentTokenCount", "cached_content_token_count"]).min(prompt);
+    let cache_write = count(&[
+        "cacheCreationTokenCount",
+        "cache_creation_token_count",
+        "cacheCreationInputTokens",
+    ])
+    .min(prompt - cache_read);
+    let candidates = count(&["candidatesTokenCount", "candidates_token_count"]);
+    let thoughts = count(&["thoughtsTokenCount", "thoughts_token_count"]);
+    let total = ["totalTokenCount", "total_token_count"]
+        .iter()
+        .find_map(|k| meta.get(*k))
+        .and_then(Value::as_u64);
+    let output = match total {
+        Some(t) if t > 0 && prompt.saturating_add(candidates) >= t => candidates,
+        Some(t) if t > 0 => candidates
+            .saturating_add(thoughts)
+            .min(t.saturating_sub(prompt)),
+        _ => candidates.saturating_add(thoughts),
+    };
+    let usage = ApiUsage {
+        input: prompt - cache_read - cache_write,
+        cache_read,
+        cache_write,
+        output,
+        ..Default::default()
+    };
+    if usage.tokens() == 0 {
+        return None;
+    }
+    let model = inner
+        .get("modelVersion")
+        .or_else(|| inner.get("model_version"))
+        .or_else(|| value.get("modelVersion"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    Some((model, usage))
+}
+
+struct UsageAccumulator {
+    sse: bool,
+    line_buf: Vec<u8>,
+    line_overflow: bool,
+    body_buf: Vec<u8>,
+    body_overflow: bool,
+    latest: Option<(Option<String>, ApiUsage)>,
+}
+
+impl UsageAccumulator {
+    fn new(sse: bool) -> Self {
+        Self {
+            sse,
+            line_buf: Vec::new(),
+            line_overflow: false,
+            body_buf: Vec::new(),
+            body_overflow: false,
+            latest: None,
+        }
+    }
+
+    fn push(&mut self, chunk: &[u8]) {
+        if self.sse {
+            for &b in chunk {
+                if b == b'\n' {
+                    if !self.line_overflow {
+                        self.process_sse_line();
+                    }
+                    self.line_buf.clear();
+                    self.line_overflow = false;
+                } else if !self.line_overflow {
+                    if self.line_buf.len() < MAX_USAGE_BUFFER_BYTES {
+                        self.line_buf.push(b);
+                    } else {
+                        self.line_buf.clear();
+                        self.line_overflow = true;
+                    }
+                }
+            }
+        } else if !self.body_overflow {
+            if self.body_buf.len().saturating_add(chunk.len()) <= MAX_USAGE_BUFFER_BYTES {
+                self.body_buf.extend_from_slice(chunk);
+            } else {
+                self.body_buf.clear();
+                self.body_overflow = true;
+            }
+        }
+    }
+
+    fn process_sse_line(&mut self) {
+        let Ok(line) = std::str::from_utf8(&self.line_buf) else {
+            return;
+        };
+        let trimmed = line.trim();
+        let Some(payload) = trimmed.strip_prefix("data:") else {
+            return;
+        };
+        let payload = payload.trim();
+        if payload.is_empty() || payload == "[DONE]" {
+            return;
+        }
+        if let Ok(val) = serde_json::from_str::<Value>(payload)
+            && let Some(found) = extract_usage_from_value(&val)
+        {
+            self.latest = Some(found);
+        }
+    }
+
+    fn finish(mut self, meta: RequestMeta) -> Option<UsageReport> {
+        if self.sse {
+            if !self.line_overflow && !self.line_buf.is_empty() {
+                self.process_sse_line();
+            }
+        } else if !self.body_overflow && !self.body_buf.is_empty() {
+            if let Ok(val) = serde_json::from_slice::<Value>(&self.body_buf) {
+                if let Some(items) = val.as_array() {
+                    for item in items {
+                        if let Some(found) = extract_usage_from_value(item) {
+                            self.latest = Some(found);
+                        }
+                    }
+                } else if let Some(found) = extract_usage_from_value(&val) {
+                    self.latest = Some(found);
+                }
+            }
+        }
+        let (resp_model, raw_usage) = self.latest?;
+        let model = meta.model.or(resp_model).unwrap_or_default();
+        let usage = crate::api_usage::estimate(&model, raw_usage);
+        Some(UsageReport {
+            model,
+            usage,
+            session_id: meta.session_id,
+        })
+    }
+}
+
 fn maybe_inject_include_thoughts(
     body: &[u8],
     skip_models: &HashSet<String>,
@@ -525,13 +735,22 @@ async fn stream_chunked_response(
     stream: &mut TcpStream,
     mut resp: reqwest::Response,
     state: &ProxyState,
+    meter: Option<(RequestMeta, bool)>,
 ) -> std::io::Result<()> {
     state.note_activity();
     let status = resp.status();
     let reason = status.canonical_reason().unwrap_or("OK");
     let mut head = format!("HTTP/1.1 {} {}\r\n", status.as_u16(), reason);
+    let mut is_sse = false;
     for (name, value) in resp.headers() {
         let name_str = name.as_str();
+        if name_str.eq_ignore_ascii_case("content-type")
+            && value
+                .to_str()
+                .is_ok_and(|v| v.to_ascii_lowercase().contains("text/event-stream"))
+        {
+            is_sse = true;
+        }
         if is_hop_by_hop_response_header(name_str) {
             continue;
         }
@@ -546,11 +765,18 @@ async fn stream_chunked_response(
     stream.write_all(head.as_bytes()).await?;
     stream.flush().await?;
 
+    let mut accumulator = meter
+        .filter(|_| status.is_success())
+        .map(|(meta, target_sse)| (meta, UsageAccumulator::new(is_sse || target_sse)));
+
     while let Some(chunk) = resp.chunk().await.map_err(std::io::Error::other)? {
         if chunk.is_empty() {
             continue;
         }
         state.note_activity();
+        if let Some((_, acc)) = accumulator.as_mut() {
+            acc.push(&chunk);
+        }
         let size_hdr = format!("{:x}\r\n", chunk.len());
         stream.write_all(size_hdr.as_bytes()).await?;
         stream.write_all(&chunk).await?;
@@ -558,7 +784,13 @@ async fn stream_chunked_response(
         stream.flush().await?;
     }
     stream.write_all(b"0\r\n\r\n").await?;
-    stream.flush().await
+    stream.flush().await?;
+    if let Some((meta, acc)) = accumulator
+        && let Some(report) = acc.finish(meta)
+    {
+        state.note_usage(report);
+    }
+    Ok(())
 }
 
 fn normalize_request_target(target: &str) -> &str {
@@ -606,7 +838,11 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<ProxyState>) -> std
     let target = normalize_request_target(&req.target);
     let url = format!("{upstream_base}{target}");
 
-    let injected = if req.method.eq_ignore_ascii_case("POST") && is_generate_content_path(target) {
+    let is_gen = req.method.eq_ignore_ascii_case("POST") && is_generate_content_path(target);
+    let target_sse = target.contains("alt=sse");
+    let request_meta = is_gen.then(|| extract_request_meta(&req.body));
+
+    let injected = if is_gen {
         let skip = state.skip_models.lock().await;
         maybe_inject_include_thoughts(&req.body, &skip)
     } else {
@@ -643,7 +879,13 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<ProxyState>) -> std
             }
             match send_upstream(&state.client, &req.method, &url, &req.headers, req.body).await {
                 Ok(retry_resp) => {
-                    return stream_chunked_response(&mut stream, retry_resp, &state).await;
+                    return stream_chunked_response(
+                        &mut stream,
+                        retry_resp,
+                        &state,
+                        request_meta.map(|m| (m, target_sse)),
+                    )
+                    .await;
                 }
                 Err(err) => {
                     let msg = format!("upstream CCPA retry failed: {err}");
@@ -656,7 +898,13 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<ProxyState>) -> std
         return write_buffered_response(&mut stream, status, &headers, &err_body).await;
     }
 
-    stream_chunked_response(&mut stream, resp, &state).await
+    stream_chunked_response(
+        &mut stream,
+        resp,
+        &state,
+        request_meta.map(|m| (m, target_sse)),
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -961,5 +1209,123 @@ mod tests {
             .expect("oversized trailer line must not hang")
             .unwrap();
         assert!(resp.starts_with("HTTP/1.1 413"), "unexpected response: {resp}");
+    }
+
+    #[tokio::test]
+    async fn proxy_meters_sse_and_json_usage_for_parent_and_subagent_calls() {
+        let upstream_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let upstream_addr = upstream_listener.local_addr().unwrap();
+
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = upstream_listener.accept().await else {
+                    break;
+                };
+                tokio::spawn(async move {
+                    let Some(req) = read_http_request(&mut sock).await.unwrap() else {
+                        return;
+                    };
+                    if req.target.contains("alt=sse") {
+                        // Two SSE chunks: intermediate + final usageMetadata. Only final counts.
+                        let sse = concat!(
+                            "data: {\"response\":{\"candidates\":[],\"usageMetadata\":{\"promptTokenCount\":1000,\"cachedContentTokenCount\":400,\"candidatesTokenCount\":10,\"thoughtsTokenCount\":5,\"totalTokenCount\":1015}}}\n\n",
+                            "data: {\"response\":{\"candidates\":[],\"modelVersion\":\"gemini-4-neon\",\"usageMetadata\":{\"promptTokenCount\":1000,\"cachedContentTokenCount\":400,\"candidatesTokenCount\":50,\"thoughtsTokenCount\":25,\"totalTokenCount\":1075}}}\n\n"
+                        );
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            sse.len(),
+                            sse
+                        );
+                        sock.write_all(resp.as_bytes()).await.unwrap();
+                    } else {
+                        // Non-streaming generateContent JSON response for a subagent call.
+                        let body = r#"{"response":{"modelVersion":"gemini-3.8-flash","usageMetadata":{"promptTokenCount":500,"cachedContentTokenCount":200,"candidatesTokenCount":40,"thoughtsTokenCount":10,"totalTokenCount":550}}}"#;
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        );
+                        sock.write_all(resp.as_bytes()).await.unwrap();
+                    }
+                });
+            }
+        });
+
+        let mut proxy = ThoughtsProxy::start_with_upstream(Some(format!("http://{upstream_addr}")))
+            .await
+            .unwrap();
+        let mut usage_rx = proxy.take_usage_rx().expect("usage rx");
+        let client = reqwest::Client::new();
+
+        // 1. Parent SSE call with cached input + thoughts tokens.
+        let r1 = client
+            .post(format!("{}/v1internal:streamGenerateContent?alt=sse", proxy.base_url()))
+            .json(&json!({
+                "project": "p1",
+                "model": "gemini-4-neon-xhigh",
+                "user_prompt_id": "conv-main########1",
+                "request": {"contents": []}
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r1.status(), 200);
+        let _ = r1.text().await.unwrap();
+        let rep1 = tokio::time::timeout(Duration::from_secs(2), usage_rx.recv())
+            .await
+            .unwrap()
+            .expect("parent usage report");
+        assert_eq!(rep1.model, "gemini-4-neon-xhigh");
+        assert_eq!(rep1.session_id.as_deref(), Some("conv-main"));
+        assert_eq!(rep1.usage.input, 600);
+        assert_eq!(rep1.usage.cache_read, 400);
+        assert_eq!(rep1.usage.output, 75);
+        assert_eq!(rep1.usage.unpriced_tokens, 0);
+        // 600*3000 + 400*150 + 75*15000 = 1_800_000 + 60_000 + 1_125_000 = 2_985_000.
+        assert_eq!(rep1.usage.cost_nanos, 2_985_000);
+
+        // 2. Subagent non-SSE call with different session_id and model.
+        let r2 = client
+            .post(format!("{}/v1internal:generateContent", proxy.base_url()))
+            .json(&json!({
+                "project": "p1",
+                "model": "gemini-3.8-flash-high",
+                "user_prompt_id": "conv-sub-1########0",
+                "request": {"contents": []}
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r2.status(), 200);
+        let _ = r2.text().await.unwrap();
+        let rep2 = tokio::time::timeout(Duration::from_secs(2), usage_rx.recv())
+            .await
+            .unwrap()
+            .expect("subagent usage report");
+        assert_eq!(rep2.model, "gemini-3.8-flash-high");
+        assert_eq!(rep2.session_id.as_deref(), Some("conv-sub-1"));
+        assert_eq!(rep2.usage.input, 300);
+        assert_eq!(rep2.usage.cache_read, 200);
+        assert_eq!(rep2.usage.output, 50);
+        assert_eq!(rep2.usage.unpriced_tokens, 0);
+        // 300*750 + 200*75 + 50*3750 = 225_000 + 15_000 + 187_500 = 427_500.
+        assert_eq!(rep2.usage.cost_nanos, 427_500);
+    }
+
+    #[test]
+    fn thoughts_already_counted_in_candidates_are_not_double_billed() {
+        let val = json!({
+            "response": {
+                "usageMetadata": {
+                    "promptTokenCount": 100,
+                    "candidatesTokenCount": 50,
+                    "thoughtsTokenCount": 20,
+                    "totalTokenCount": 150
+                }
+            }
+        });
+        let (_, usage) = extract_usage_from_value(&val).unwrap();
+        assert_eq!(usage.input, 100);
+        assert_eq!(usage.output, 50);
     }
 }

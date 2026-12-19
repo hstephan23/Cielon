@@ -1825,11 +1825,47 @@ async fn run_session(session: Session) {
                     && !nthread.is_empty()
                     && nthread != thread_id
                 {
-                    if method == "thread/tokenUsage/updated"
-                        && let Some(usage) = children.usage(&nthread, &params)
-                        && !send(&event_tx, usage).await
-                    {
-                        break 'main;
+                    match method.as_str() {
+                        "model/rerouted" => {
+                            if let Some(model) =
+                                params["toModel"].as_str().filter(|m| !m.is_empty())
+                            {
+                                children.set_model(&nthread, model);
+                            }
+                        }
+                        "thread/settings/updated" => {
+                            if let Some(settings) = params.get("threadSettings") {
+                                if let Some(model) =
+                                    settings["model"].as_str().filter(|m| !m.is_empty())
+                                {
+                                    children.set_model(&nthread, model);
+                                }
+                                if let Some(tier) = settings["serviceTier"].as_str() {
+                                    children.set_service_tier(
+                                        &nthread,
+                                        crate::api_usage::ServiceTier::parse(Some(tier)),
+                                    );
+                                }
+                            }
+                        }
+                        "thread/tokenUsage/updated" => {
+                            let model = live
+                                .model
+                                .as_deref()
+                                .or(settings_model.as_deref())
+                                .unwrap_or(&thread_mode.model);
+                            let tier = crate::api_usage::ServiceTier::parse(
+                                service_tier(&live)
+                                    .as_deref()
+                                    .or(active_service_tier.as_deref()),
+                            );
+                            if let Some(usage) = children.usage(&nthread, &params, model, tier)
+                                && !send(&event_tx, usage).await
+                            {
+                                break 'main;
+                            }
+                        }
+                        _ => {}
                     }
                     match route_child_notification(&method) {
                         ChildRoute::Parent => {

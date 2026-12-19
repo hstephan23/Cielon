@@ -515,6 +515,23 @@ async fn a_subagent_is_a_spawn_chip_with_its_result() {
     assert_eq!(chip.1, "Agent: Reply with exactly: Hello");
     assert!(!events.iter().any(|e| matches!(e,
         AgentEvent::ToolCall { call: ToolCall::Unknown { name, .. }, .. } if name == "subagent_spawn")));
+    let subagent_usage: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::Subagent {
+                parent_tool_use_id,
+                event,
+            } if parent_tool_use_id == &chip.0 => match event.as_ref() {
+                AgentEvent::ApiUsage { model, usage } => Some((model.as_str(), *usage)),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    assert_eq!(subagent_usage.len(), 1, "subagent usage emitted once across identical revisions");
+    assert_eq!(subagent_usage[0].0, "muse-spark-1.3-contributor");
+    assert_eq!(subagent_usage[0].1.input, 25642);
+    assert_eq!(subagent_usage[0].1.output, 16);
     assert_eq!(done(&events).0, DoneStatus::Completed);
     ends(stream, controls).await;
 }

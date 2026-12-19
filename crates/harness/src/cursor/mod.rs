@@ -1043,10 +1043,39 @@ fn map_shim_frame(frame: &Value, interrupted: bool) -> Vec<AgentEvent> {
                 _ => Vec::new(),
             }
         }
-        "usage" => vec![AgentEvent::Usage {
-            input_tokens: frame.get("input").and_then(Value::as_u64).unwrap_or(0),
-            output_tokens: frame.get("output").and_then(Value::as_u64).unwrap_or(0),
-        }],
+        "usage" => {
+            let input = frame.get("input").and_then(Value::as_u64).unwrap_or(0);
+            let output = frame.get("output").and_then(Value::as_u64).unwrap_or(0);
+            let cache_read = frame.get("cacheRead").and_then(Value::as_u64).unwrap_or(0);
+            let cache_write = frame.get("cacheWrite").and_then(Value::as_u64).unwrap_or(0);
+            let model = frame
+                .get("model")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|m| !m.is_empty());
+            let mut events = Vec::new();
+            if let Some(model) = model {
+                let read = cache_read.min(input);
+                let write = cache_write.min(input - read);
+                if let Some(ev) = crate::api_usage::event(
+                    model,
+                    zeron_proto::ApiUsage {
+                        input: input - read - write,
+                        cache_read: read,
+                        cache_write: write,
+                        output,
+                        ..Default::default()
+                    },
+                ) {
+                    events.push(tag(ev));
+                }
+            }
+            events.push(tag(AgentEvent::Usage {
+                input_tokens: input,
+                output_tokens: output,
+            }));
+            events
+        }
         "turn" => {
             let status = frame.get("status").and_then(Value::as_str).unwrap_or("");
             let error = frame
@@ -1178,5 +1207,27 @@ mod tests {
                 }),
             }]
         );
+
+        let sub_usage: Value = serde_json::from_str(
+            r#"{"ev":"usage","input":200,"output":40,"cacheRead":80,"model":"claude-sonnet-5","parent":"call_task_1"}"#,
+        )
+        .unwrap();
+        let events = map_shim_frame(&sub_usage, false);
+        assert!(events.iter().any(|e| matches!(
+            e,
+            AgentEvent::Subagent { parent_tool_use_id, event }
+                if parent_tool_use_id == "call_task_1"
+                    && matches!(
+                        event.as_ref(),
+                        AgentEvent::ApiUsage { model, usage }
+                            if model == "claude-sonnet-5" && usage.input == 120 && usage.cache_read == 80 && usage.output == 40
+                    )
+        )));
+        assert!(events.iter().any(|e| matches!(
+            e,
+            AgentEvent::Subagent { parent_tool_use_id, event }
+                if parent_tool_use_id == "call_task_1"
+                    && matches!(event.as_ref(), AgentEvent::Usage { input_tokens: 200, output_tokens: 40 })
+        )));
     }
 }

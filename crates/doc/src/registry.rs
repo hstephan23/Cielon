@@ -1476,6 +1476,29 @@ impl RegistryDoc {
         delta: zeron_proto::ApiUsage,
         at: DateTime<Utc>,
     ) -> Result<bool, DocError> {
+        self.record_api_usage_inner(chat_id, model, delta, at, false)
+    }
+
+    /// Records usage emitted by a native subagent running inside the chat's harness.
+    /// Counts toward the chat's model/month/day totals and its `subagents` subtotal.
+    pub fn record_subagent_api_usage(
+        &mut self,
+        chat_id: &str,
+        model: &str,
+        delta: zeron_proto::ApiUsage,
+        at: DateTime<Utc>,
+    ) -> Result<bool, DocError> {
+        self.record_api_usage_inner(chat_id, model, delta, at, true)
+    }
+
+    fn record_api_usage_inner(
+        &mut self,
+        chat_id: &str,
+        model: &str,
+        delta: zeron_proto::ApiUsage,
+        at: DateTime<Utc>,
+        subagent: bool,
+    ) -> Result<bool, DocError> {
         if delta.tokens() == 0 {
             return Ok(false);
         }
@@ -1486,7 +1509,11 @@ impl RegistryDoc {
             Some(value) if !value.is_null() => serde_json::from_value(value)?,
             _ => Default::default(),
         };
-        usage.record(model, delta, at);
+        if subagent {
+            usage.record_subagent(model, delta, at);
+        } else {
+            usage.record(model, delta, at);
+        }
         self.write(
             KIND_CHATS,
             chat_id,

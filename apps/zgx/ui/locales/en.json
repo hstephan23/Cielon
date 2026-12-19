@@ -1177,6 +1177,8 @@
       "output": "Output",
       "read": "Cache reads",
       "write": "Cache writes",
+      "subagents": "Subagents",
+      "subagents_count": "Subagents ({count})",
       "models": "By model",
       "other": "Other models",
       "unpriced": "No price",
@@ -2584,6 +2586,7 @@
         "chats_description": "Highest-spend chats across your devices, including archived chats.",
         "untitled_chat": "Untitled chat",
         "chat_detail_month": "{tokens} tokens · {month} this month",
+        "chat_detail_subagents": "{base} · {subagents} subagents",
         "archived": "Archived"
       },
       "hours": "about {n} small-machine hours",
