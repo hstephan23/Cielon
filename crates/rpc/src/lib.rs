@@ -38,6 +38,7 @@ pub mod methods {
     pub const STOP_VOICE_V2: &str = "StopVoiceV2";
     pub const CANCEL_VOICE_ATTEMPT_V2: &str = "CancelVoiceAttemptV2";
     pub const WATCH_PREVIEWS: &str = "WatchPreviews";
+    pub const BLIND_COMPARISON: &str = "BlindComparison";
     pub const LIST_HARNESSES: &str = "ListHarnesses";
     pub const CANCEL_INSTALL: &str = "CancelInstall";
     pub const INSTALL_HARNESS: &str = "InstallHarness";
@@ -389,7 +390,8 @@ pub mod methods {
 pub fn local_only(method: &str) -> bool {
     matches!(
         method,
-        methods::ACCESS_TOKEN
+        methods::BLIND_COMPARISON
+            | methods::ACCESS_TOKEN
             | methods::STEP_UP
             | methods::GET_BACKGROUND_SETTINGS
             | methods::SET_BACKGROUND_SETTINGS

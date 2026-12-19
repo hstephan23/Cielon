@@ -2848,3 +2848,34 @@ async fn a_discarded_warm_start_is_ended() {
     harness.discard_warm("chat-y#1").await;
     assert!(!warm_alive(launches(log.path())[0]));
 }
+
+#[tokio::test]
+async fn blind_comparison_is_ephemeral_sandboxed_and_rejects_substitution() {
+    for (model, prompt, expected) in [
+        ("comparison-fixture", "scenario:blind", true),
+        ("comparison-fixture", "scenario:blind-reroute", false),
+        ("unconfirmed", "scenario:blind", false),
+    ] {
+        let (controls, _steer, token) = controls("No");
+        let mut req = request(prompt);
+        req.model = Some(model.into());
+        req.auto_approve = false;
+        req.access = AccessMode::AutoAcceptEdits;
+        req.zeron_mcp_only = true;
+        req.disable_native_subagents = true;
+        req.system_instructions = Some(zeron_harness::codex::BLIND_INSTRUCTIONS.into());
+        let mut stream = harness().run(req, controls).await.unwrap();
+        let success = tokio::time::timeout(Duration::from_secs(10), async {
+            while let Some(event) = stream.next().await {
+                match event.unwrap() {
+                    AgentEvent::Done { status, .. } => return status == DoneStatus::Completed,
+                    AgentEvent::Error { .. } => return false,
+                    _ => {}
+                }
+            }
+            panic!("no terminal event");
+        }).await.unwrap();
+        token.cancel();
+        assert_eq!(success, expected, "{model} {prompt}");
+    }
+}

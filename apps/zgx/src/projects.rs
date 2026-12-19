@@ -4,6 +4,22 @@ use zgx_script::{ScriptHost, Value};
 use crate::{auth::text, engine};
 
 pub fn install(host: &ScriptHost) {
+    host.async_action("projects.compare", |arg| {
+        let allowed = crate::plugins::preview::refuse("projects.compare");
+        let org = engine::get().active_org();
+        async move {
+            allowed?;
+            let mut params = json!({});
+            for key in ["space", "op", "id", "prompt", "first", "second", "choice"] {
+                params[key] = json!(field(&arg, key));
+            }
+            let response = engine::get().call("BlindComparison", params).await?;
+            if engine::get().active_org() != org {
+                return Err("Workspace changed".into());
+            }
+            Ok(value(&response))
+        }
+    });
     host.async_action("projects.folders", |arg| async move {
         let mut params = json!({});
         if let Some(path) = field(&arg, "path") {

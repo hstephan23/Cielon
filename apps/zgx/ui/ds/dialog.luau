@@ -24,7 +24,7 @@ export type DialogProps = {
 	body: (string | Message | () -> string)?,
 	tone: ("default" | "danger")?,
 	icon: Icon.Name?,
-	size: ("sm" | "md" | "lg")?,
+	size: ("sm" | "md" | "lg" | "wide")?,
 	framed: boolean?,
 	close_button: boolean?,
 	title_trail: Node?,

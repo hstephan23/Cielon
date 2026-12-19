@@ -38,6 +38,7 @@ for _, module in {
 end
 
 local seen_told: string? = nil
+local compare_used = ui.shared("chat.compare_used", false)
 local fork_modal_used = ui.shared("chat.fork_modal_used", false)
 local propose_modal_used = ui.shared("chat.propose_modal_used", false)
 local inbox_modal_used = ui.shared("shell.inbox_modal_used", false)
@@ -598,6 +599,13 @@ return function(): Node
 			ui.show(auth.signed_in, function(): Node?
 				local switcher: any = boundary.load("@app/screens/shell/org_switcher")
 				return if switcher and switcher.Dialogs then switcher.Dialogs() else nil
+			end),
+			ui.presence(function(): string?
+				return if compare_used:get() then "comparison" else nil
+			end, function(): Node
+				return boundary.screen("Blind Comparison", "@app/screens/chat/comparison", function(modal): Node
+					return modal.Modal()
+				end)
 			end),
 			ui.presence(function(): string?
 				return if fork_modal_used:get() then "fork" else nil

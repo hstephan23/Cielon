@@ -6371,6 +6371,23 @@ impl RpcService for EngineRpc {
                         .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&descriptors)
             }
+            methods::BLIND_COMPARISON => {
+                if !zeron_rpc::caller().is_local() {
+                    return Err(RpcError::Failed("Local comparisons only".into()));
+                }
+                let p: crate::blind_comparison::Params = parse_params(params)?;
+                let space = self.local_project_action_space(&p.space)?;
+                let owner = match self.engine_info.workspace_scope {
+                    WorkspaceScope::Local => "local".to_owned(),
+                    _ => self.org_sync.current_user_id()
+                        .ok_or_else(|| RpcError::Failed("Sign in to compare".into()))?,
+                };
+                let result = crate::blind_comparison::handle(
+                    self.repos.data_dir().join("comparisons"), self.registry.clone(),
+                    owner, space.path.into(), p,
+                ).await.map_err(|_| RpcError::Failed("Comparison unavailable".into()))?;
+                RpcReply::value(&result)
+            }
             methods::LIST_MODELS => {
                 let p: ListModelsParams = parse_params(params)?;
                 if p.force {

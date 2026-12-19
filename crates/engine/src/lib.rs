@@ -11,6 +11,7 @@ use zeron_sync::DocsStore;
 pub mod acp_registry;
 pub mod agent_accounts;
 pub mod api_usage_rates;
+mod blind_comparison;
 
 pub fn build_id() -> &'static str {
     static ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();

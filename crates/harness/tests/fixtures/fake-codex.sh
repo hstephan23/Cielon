@@ -93,6 +93,8 @@ if has "$line" '"method":"thread/resume"'; then
   else
     emit "{\"id\":$(rid "$line"),\"result\":{\"thread\":{\"id\":\"th-resumed\"}}}"
   fi
+elif has "$line" '"method":"thread/start"' && has "$line" '"model":"comparison-fixture"'; then
+  emit "{\"id\":$(rid "$line"),\"result\":{\"model\":\"comparison-fixture\",\"thread\":{\"id\":\"th-1\"}}}"
 elif has "$line" '"method":"thread/start"'; then
   emit "{\"id\":$(rid "$line"),\"result\":{\"thread\":{\"id\":\"th-1\"}}}"
 else
@@ -195,6 +197,20 @@ case "$turnline" in
   emit '{"method":"item/started","params":{"item":{"type":"imageView","id":"exec-view-1","path":"/Users/me/Documents/Codex/mockup.png"},"threadId":"th-1","turnId":"t-1","startedAtMs":1792848136768},"emittedAtMs":1792848136769}'
   emit '{"method":"item/completed","params":{"item":{"type":"imageView","id":"exec-view-1","path":"/Users/me/Documents/Codex/mockup.png"},"threadId":"th-1","turnId":"t-1","completedAtMs":1792848136769},"emittedAtMs":1792848136772}'
   emit '{"method":"item/agentMessage/delta","params":{"threadId":"th-1","itemId":"m1","delta":"The preview is above."}}'
+  emit '{"method":"turn/completed","params":{"threadId":"th-1","turn":{"id":"t-1","status":"completed"}}}'
+  ;;
+
+*scenario:blind*)
+  for want in '"ephemeral":true' '"mcp_servers.test.enabled":false' '"agents.enabled":false' '"sandbox":"workspace-write"' '"approvalPolicy":"never"'; do
+    has "$thread_line" "$want" || { fail_turn "$tid" "missing thread restriction"; exit 0; }
+  done
+  for want in '"type":"workspaceWrite"' '"networkAccess":false' '"excludeSlashTmp":true' '"excludeTmpdirEnvVar":true' '"approvalPolicy":"never"' '"model":"comparison-fixture"'; do
+    has "$turnline" "$want" || { fail_turn "$tid" "missing turn restriction"; exit 0; }
+  done
+  emit "{\"id\":$tid,\"result\":{\"turn\":{\"id\":\"t-1\"}}}"
+  if has "$turnline" 'reroute'; then
+    emit '{"method":"model/rerouted","params":{"threadId":"th-1","toModel":"other"}}'
+  fi
   emit '{"method":"turn/completed","params":{"threadId":"th-1","turn":{"id":"t-1","status":"completed"}}}'
   ;;
 

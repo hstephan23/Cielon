@@ -409,6 +409,13 @@ fn service_tier(request: &RunRequest) -> Option<String> {
         .map(str::to_owned)
 }
 
+// system_instructions is engine-only (skipped on the wire).
+pub const BLIND_INSTRUCTIONS: &str = "Implement the task in this checkout and run relevant tests. Do not commit, identify yourself, or include model, provider or attribution details in files or output.";
+
+fn blind_run(request: &RunRequest) -> bool {
+    request.system_instructions.as_deref() == Some(BLIND_INSTRUCTIONS)
+}
+
 fn run_access(request: &RunRequest) -> AccessMode {
     if request.auto_approve {
         AccessMode::FullAccess
@@ -926,6 +933,9 @@ impl CodexHarness {
         warm: Option<AppServer>,
     ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
         let native = command_request(&request.prompt, "")?;
+        if blind_run(&request) && native.is_some() {
+            return Err(HarnessError::Protocol("Comparison requires a coding prompt".into()));
+        }
         if native
             .as_ref()
             .is_some_and(|(method, _)| *method == "thread/compact/start")
@@ -953,7 +963,8 @@ impl CodexHarness {
             None => spawn_app_server(&exe, &request)?,
         };
         let (event_tx, event_rx) = mpsc::channel::<Result<AgentEvent, HarnessError>>(256);
-        tokio::spawn(run_session(Session {
+        let private = blind_run(&request);
+        let session = run_session(Session {
             title_only,
             idle,
             initialized,
@@ -967,7 +978,13 @@ impl CodexHarness {
             interrupt_grace: self.interrupt_grace,
             kill_grace: self.kill_grace,
             stderr_tail,
-        }));
+        });
+        if private {
+            use tracing::instrument::WithSubscriber;
+            tokio::spawn(session.with_subscriber(tracing::subscriber::NoSubscriber::default()));
+        } else {
+            tokio::spawn(session);
+        }
 
         Ok(futures::stream::unfold(event_rx, |mut rx| async move {
             rx.recv().await.map(|ev| (ev, rx))
@@ -1010,10 +1027,13 @@ fn spawn_app_server(exe: &Path, request: &RunRequest) -> Result<AppServer, Harne
     let stderr_tail = crate::StderrTail::default();
     if let Some(stderr) = child.stderr.take() {
         let tail = stderr_tail.clone();
+        let private = blind_run(request);
         tokio::spawn(async move {
             let mut lines = crate::lossy_lines::lossy_lines(stderr);
             while let Ok(Some(line)) = lines.next_line().await {
-                tracing::debug!(target: "zeron_harness::codex", "stderr: {line}");
+                if !private {
+                    tracing::debug!(target: "zeron_harness::codex", "stderr: {line}");
+                }
                 tail.push(&line);
             }
             tail.close();
@@ -1358,11 +1378,23 @@ async fn run_session(session: Session) {
     let request_input = Arc::new(request_input);
 
     let (approval_policy, sandbox) = permissions(run_access(&request), title_only);
-    let reviewer = |live: &RunRequest| approvals_reviewer(run_access(live), title_only);
+    let blind = blind_run(&request);
+    let reviewer = |live: &RunRequest| approvals_reviewer(run_access(live), title_only || blind);
+    let approval_policy = if blind { "never" } else { approval_policy };
     let start_tier = service_tier(&request);
 
     let start_params = {
         let mut p = serde_json::Map::new();
+        if blind {
+            p.insert("ephemeral".into(), true.into());
+            p.insert("config".into(), json!({
+                "features.memories": false, "features.browser_use": false,
+                "features.computer_use": false, "features.js_repl": false,
+                "web_search": "disabled", "sandbox_workspace_write.network_access": false,
+                "sandbox_workspace_write.exclude_tmpdir_env_var": true,
+                "sandbox_workspace_write.exclude_slash_tmp": true
+            }));
+        }
         if title_only {
             p.insert("baseInstructions".into(), crate::TITLE_INSTRUCTIONS.into());
             p.insert(
@@ -1635,6 +1667,9 @@ async fn run_session(session: Session) {
                 .request("thread/start", Value::Object(start_params.clone()))
                 .await?
         };
+        if blind && thread["model"].as_str() != request.model.as_deref() {
+            return Err(HarnessError::Protocol("Comparison model unavailable".into()));
+        }
         let thread_id = thread["thread"]["id"].as_str().unwrap_or("").to_owned();
         let mut children = subagents::Subagents::new(thread_id.clone());
         children.restore(&thread["thread"]);
@@ -1691,7 +1726,15 @@ async fn run_session(session: Session) {
         p.insert("input".into(), prompt_input(text));
         let (approval_policy, sandbox) = permissions(run_access(live), title_only);
         p.insert("approvalPolicy".into(), approval_policy.into());
-        p.insert("sandboxPolicy".into(), sandbox_policy_value(sandbox));
+        if blind {
+            p.insert("approvalPolicy".into(), "never".into());
+            p.insert("sandboxPolicy".into(), json!({
+                "type": "workspaceWrite", "networkAccess": false,
+                "excludeTmpdirEnvVar": true, "excludeSlashTmp": true
+            }));
+        } else {
+            p.insert("sandboxPolicy".into(), sandbox_policy_value(sandbox));
+        }
         if let Some(reviewer) = reviewer(live) {
             p.insert("approvalsReviewer".into(), reviewer.into());
         }
@@ -2049,6 +2092,10 @@ async fn run_session(session: Session) {
 
                     "model/rerouted" => {
                         if params["threadId"].as_str() == Some(&thread_id) {
+                            if blind {
+                                let _ = send(&event_tx, AgentEvent::Error { message: "Model rerouted".into() }).await;
+                                break 'main;
+                            }
                             meter.model = params["toModel"].as_str().map(str::to_owned);
                         }
                     }
@@ -2059,6 +2106,10 @@ async fn run_session(session: Session) {
                             if let Some(model) =
                                 settings["model"].as_str().filter(|m| !m.is_empty())
                             {
+                                if blind && request.model.as_deref() != Some(model) {
+                                    let _ = send(&event_tx, AgentEvent::Error { message: "Model changed".into() }).await;
+                                    break 'main;
+                                }
                                 settings_model = Some(model.to_owned());
                             }
                             if let Some(tier) = settings.get("serviceTier") {

@@ -56,6 +56,7 @@ pub const BLOCKED: &[&str] = &[
     "sessions.delete",
     "sessions.remove_device",
     "projects.clone",
+    "projects.compare",
     "projects.delete",
     "github.disconnect",
     "github.forget",

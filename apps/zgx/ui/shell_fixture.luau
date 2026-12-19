@@ -785,6 +785,10 @@ local function answer(value: any): any
 		end,
 	}
 end
+local comparisons = require("@app/screens/chat/comparison")
+comparisons.call = function(args)
+	return answer(if args.op == "history" then { history = {} } else { models = {} })
+end
 local HOMES = { mac = "/Users/me", box = "/home/me" }
 projects_stub.folders = function(device: string, path: string?): any
 	note(`folders:{device}:{path or "~"}`)

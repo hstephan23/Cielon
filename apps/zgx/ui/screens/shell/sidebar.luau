@@ -1200,6 +1200,14 @@ local function project_menu(id: string): { any }?
 	end
 	return {
 		{
+			label = "Blind Comparison",
+			icon = "git-branch",
+			on_select = function()
+				local modal = boundary.load("@app/screens/chat/comparison")
+				if modal then modal.open_for(checkout_here(id) or id, p.name) end
+			end,
+		},
+		{
 			label = locale.s("shell.sidebar.menu.edit_project"),
 			icon = "pen",
 			on_select = function()
