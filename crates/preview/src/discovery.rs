@@ -1,9 +1,11 @@
 use std::{
     collections::{HashMap, HashSet},
-    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
+    net::SocketAddr,
     path::{Path, PathBuf},
     time::Duration,
 };
+#[cfg(not(windows))]
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use zeron_proto::ORIGIN_ENV;
 
@@ -2708,6 +2710,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn windows_discovery_reads_self_and_tracks_child_listener() {
+        use std::net::{IpAddr, Ipv4Addr};
         let pid = std::process::id();
         let (table, mine) = windows::process_table().expect("process table readable");
         assert!(mine.contains(&pid), "current process belongs to current user");
