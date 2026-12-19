@@ -170,8 +170,10 @@ pub fn set_app_bundle_id(id: &str) {
     }
     #[cfg(windows)]
     {
-        let _ = APP_BUNDLE_ID.set(cleaned.clone());
-        windows::set_process_aumid(&cleaned);
+        if !cleaned.contains(['\\', '/']) {
+            let _ = APP_BUNDLE_ID.set(cleaned.clone());
+            windows::set_process_aumid(&cleaned);
+        }
     }
     #[cfg(not(any(target_os = "macos", windows)))]
     let _ = cleaned;
@@ -198,13 +200,40 @@ pub(crate) fn current_app_icon_path() -> Option<PathBuf> {
 
 #[cfg(any(windows, test))]
 mod windows_toast {
+    use std::path::{Path, PathBuf};
+
     pub(crate) const DEFAULT_AUMID: &str = "dev.cielon.app";
 
     pub(crate) fn resolve_aumid(configured: Option<&str>) -> &str {
         configured
             .map(str::trim)
-            .filter(|id| !id.is_empty())
+            .filter(|id| !id.is_empty() && !id.contains(['\\', '/']))
             .unwrap_or(DEFAULT_AUMID)
+    }
+
+    pub(crate) fn should_use_protocol_activation(aumid: &str, protocol_registered: bool) -> bool {
+        !aumid.ends_with(".community") && protocol_registered
+    }
+
+    pub(crate) fn resolve_icon_uri_path(path: &Path) -> Option<PathBuf> {
+        let ext = path.extension().and_then(|e| e.to_str())?;
+        if ext.eq_ignore_ascii_case("ico") || ext.eq_ignore_ascii_case("png") {
+            Some(path.to_path_buf())
+        } else if ext.eq_ignore_ascii_case("exe") {
+            Some(path.with_file_name("cielon.ico"))
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn strip_verbatim_windows_path(raw: &str) -> String {
+        if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+            format!(r"\\{rest}")
+        } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
+            rest.to_owned()
+        } else {
+            raw.to_owned()
+        }
     }
 
     pub(crate) fn display_name_for_aumid(aumid: &str) -> &'static str {
@@ -609,6 +638,7 @@ fn post_impl(_title: &str, _body: &str, _target: Option<&str>) {}
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     #[test]
     fn windows_toast_xml_escapes_strips_controls_and_selects_activation_mode() {
@@ -638,8 +668,56 @@ mod tests {
         assert_eq!(windows_toast::resolve_aumid(None), "dev.cielon.app");
         assert_eq!(windows_toast::resolve_aumid(Some("  ")), "dev.cielon.app");
         assert_eq!(
+            windows_toast::resolve_aumid(Some(r"bad\aumid")),
+            "dev.cielon.app"
+        );
+        assert_eq!(
+            windows_toast::resolve_aumid(Some("bad/aumid")),
+            "dev.cielon.app"
+        );
+        assert_eq!(
             windows_toast::resolve_aumid(Some("com.example.cielon")),
             "com.example.cielon"
+        );
+        assert!(windows_toast::should_use_protocol_activation(
+            "dev.cielon.selfhost",
+            true
+        ));
+        assert!(!windows_toast::should_use_protocol_activation(
+            "dev.cielon.selfhost",
+            false
+        ));
+        assert!(!windows_toast::should_use_protocol_activation(
+            "dev.cielon.community",
+            true
+        ));
+        assert_eq!(
+            windows_toast::resolve_icon_uri_path(Path::new("/app/cielon.ico")),
+            Some(PathBuf::from("/app/cielon.ico"))
+        );
+        assert_eq!(
+            windows_toast::resolve_icon_uri_path(Path::new("/app/icon.PNG")),
+            Some(PathBuf::from("/app/icon.PNG"))
+        );
+        assert_eq!(
+            windows_toast::resolve_icon_uri_path(Path::new("/app/cielon.exe")),
+            Some(PathBuf::from("/app/cielon.ico"))
+        );
+        assert_eq!(
+            windows_toast::resolve_icon_uri_path(Path::new("/app/readme.txt")),
+            None
+        );
+        assert_eq!(
+            windows_toast::strip_verbatim_windows_path(r"\\?\UNC\server\share\cielon.ico"),
+            r"\\server\share\cielon.ico"
+        );
+        assert_eq!(
+            windows_toast::strip_verbatim_windows_path(r"\\?\C:\Users\me\cielon.ico"),
+            r"C:\Users\me\cielon.ico"
+        );
+        assert_eq!(
+            windows_toast::strip_verbatim_windows_path(r"C:\Users\me\cielon.ico"),
+            r"C:\Users\me\cielon.ico"
         );
         assert_eq!(
             windows_toast::display_name_for_aumid("dev.cielon.app"),

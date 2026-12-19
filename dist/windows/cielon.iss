@@ -63,6 +63,7 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 
 [Files]
 Source: "{#PackageDir}\cielon.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#PackageDir}\cielon.ico"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PackageDir}\cielon-update.json"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PackageDir}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PackageDir}\THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
@@ -81,7 +82,7 @@ Root: HKCU; Subkey: "Software\Classes\cielon"; ValueType: string; ValueName: "UR
 Root: HKCU; Subkey: "Software\Classes\cielon\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: """{app}\cielon.exe"",0"
 Root: HKCU; Subkey: "Software\Classes\cielon\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\cielon.exe"" ""%1"""
 Root: HKCU; Subkey: "Software\Classes\AppUserModelId\{#AppUserModelId}"; ValueType: string; ValueName: "DisplayName"; ValueData: "Cielon"; Flags: uninsdeletekey
-Root: HKCU; Subkey: "Software\Classes\AppUserModelId\{#AppUserModelId}"; ValueType: string; ValueName: "IconUri"; ValueData: "{app}\cielon.exe"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\AppUserModelId\{#AppUserModelId}"; ValueType: string; ValueName: "IconUri"; ValueData: "{app}\cielon.ico"; Flags: uninsdeletekey
 
 [Run]
 Filename: "{app}\cielon.exe"; Description: "{cm:LaunchProgram,Cielon}"; Flags: nowait postinstall skipifsilent

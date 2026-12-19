@@ -8,8 +8,9 @@ use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
 use windows::Win32::Foundation::{ERROR_SUCCESS, RPC_E_CHANGED_MODE, S_FALSE, S_OK};
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
 use windows::Win32::System::Registry::{
-    HKEY, HKEY_CLASSES_ROOT, HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_OPTION_NON_VOLATILE,
-    REG_SZ, RegCloseKey, RegCreateKeyExW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
+    HKEY, HKEY_CLASSES_ROOT, HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_EXPAND_SZ,
+    REG_OPTION_NON_VOLATILE, REG_SZ, REG_VALUE_TYPE, RegCloseKey, RegCreateKeyExW, RegOpenKeyExW,
+    RegQueryValueExW, RegSetValueExW,
 };
 use windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
 use windows::core::{HSTRING, IInspectable, PCWSTR, Ref, w};
@@ -103,10 +104,11 @@ fn show_toast(
     req: &ToastRequest,
     active_toasts: &mut VecDeque<ToastNotification>,
 ) -> windows::core::Result<()> {
+    let use_protocol = windows_toast::should_use_protocol_activation(aumid, cielon_protocol_registered());
     let protocol_url = req
         .target
         .as_deref()
-        .filter(|_| cielon_protocol_registered())
+        .filter(|_| use_protocol)
         .map(crate::link);
     let xml = windows_toast::build_toast_xml(&req.title, &req.body, protocol_url.as_deref());
     let doc = XmlDocument::new()?;
@@ -142,8 +144,7 @@ fn to_wide(text: &str) -> Vec<u16> {
 }
 
 fn strip_verbatim(path: &Path) -> String {
-    let raw = path.to_string_lossy();
-    raw.strip_prefix(r"\\?\").unwrap_or(&raw).to_owned()
+    windows_toast::strip_verbatim_windows_path(&path.to_string_lossy())
 }
 
 fn ensure_aumid_registered(aumid: &str, icon_path: Option<&Path>) -> Result<(), String> {
@@ -168,8 +169,11 @@ fn ensure_aumid_registered(aumid: &str, icon_path: Option<&Path>) -> Result<(), 
     }
     let display = windows_toast::display_name_for_aumid(aumid);
     let display_result = set_reg_sz(key, w!("DisplayName"), display);
-    let icon_result = match icon_path.filter(|p| p.is_file()) {
-        Some(path) => set_reg_sz(key, w!("IconUri"), &strip_verbatim(path)),
+    let resolved_icon = icon_path
+        .and_then(windows_toast::resolve_icon_uri_path)
+        .filter(|p| p.is_file());
+    let icon_result = match resolved_icon {
+        Some(path) => set_reg_sz(key, w!("IconUri"), &strip_verbatim(&path)),
         None => Ok(()),
     };
     unsafe {
@@ -214,12 +218,13 @@ fn reg_default_value_present(root: HKEY, subkey: PCWSTR) -> bool {
         return false;
     }
     let mut buf = vec![0u8; size as usize];
+    let mut val_type = REG_VALUE_TYPE::default();
     let query = unsafe {
         RegQueryValueExW(
             key,
             PCWSTR::null(),
             None,
-            None,
+            Some(&mut val_type),
             Some(buf.as_mut_ptr()),
             Some(&mut size),
         )
@@ -227,7 +232,10 @@ fn reg_default_value_present(root: HKEY, subkey: PCWSTR) -> bool {
     unsafe {
         let _ = RegCloseKey(key);
     }
-    if query != ERROR_SUCCESS || size < 2 {
+    if query != ERROR_SUCCESS
+        || size < 2
+        || (val_type != REG_SZ && val_type != REG_EXPAND_SZ)
+    {
         return false;
     }
     let units = size as usize / 2;
