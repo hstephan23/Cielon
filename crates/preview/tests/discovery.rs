@@ -29,8 +29,38 @@ fn unique(name: &str) -> String {
 fn launch(cwd: &Path, http: bool, chat: Option<&str>) -> Child {
     launch_from(cwd, http, chat.map(chat_origin))
 }
+fn python_command() -> std::process::Command {
+    static BIN: std::sync::OnceLock<(&'static str, &'static [&'static str])> =
+        std::sync::OnceLock::new();
+    let (program, args) = BIN.get_or_init(|| {
+        #[cfg(windows)]
+        let candidates: &[(&str, &[&str])] = &[
+            ("python", &[]),
+            ("python3", &[]),
+            ("py", &["-3"]),
+        ];
+        #[cfg(not(windows))]
+        let candidates: &[(&str, &[&str])] = &[("python3", &[]), ("python", &[])];
+        for &(program, args) in candidates {
+            if std::process::Command::new(program)
+                .args(args)
+                .arg("--version")
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success())
+            {
+                return (program, args);
+            }
+        }
+        panic!("no working python interpreter found");
+    });
+    let mut command = std::process::Command::new(program);
+    command.args(*args);
+    command
+}
 fn launch_from(cwd: &Path, http: bool, origin: Option<String>) -> Child {
-    let mut command = std::process::Command::new("python3");
+    let mut command = python_command();
     command.env_remove(ORIGIN_ENV);
     if let Some(origin) = origin {
         command.env(ORIGIN_ENV, origin);
@@ -151,7 +181,7 @@ async fn a_discovered_server_is_probed_once_not_every_cycle() {
         log = log.display().to_string()
     );
     let server = Child(
-        std::process::Command::new("python3")
+        python_command()
             .args(["-c", &script])
             .env(ORIGIN_ENV, chat_origin(&chat))
             .current_dir(&app)
@@ -224,7 +254,7 @@ c.sendall(b'HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK'
         connections = connections.display().to_string(),
     );
     let mut callback = Child(
-        std::process::Command::new("python3")
+        python_command()
             .args([
                 "-c",
                 &script,

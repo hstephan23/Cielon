@@ -44,7 +44,7 @@ const TEST_RUNNER_PACKAGES: &[&str] = &[
 ];
 const LAUNCHERS: &[&str] = &[
     "node", "nodejs", "npx", "bunx", "pnpx", "tsx", "ts-node", "env", "uv", "poetry", "pipenv",
-    "exec", "x", "dlx", "run", "sh", "bash", "zsh",
+    "exec", "x", "dlx", "run", "sh", "bash", "zsh", "pwsh", "powershell", "cmd",
 ];
 
 fn program_name(word: &str) -> String {
@@ -74,10 +74,22 @@ fn is_rust_test_binary(program: &str) -> bool {
     let hashed = path
         .file_name()
         .and_then(|n| n.to_str())
-        .map(|n| n.strip_suffix(".exe").unwrap_or(n))
+        .map(strip_exe_suffix)
         .and_then(|n| n.rsplit_once('-'))
         .is_some_and(|(_, hash)| hash.len() == 16 && hash.chars().all(|c| c.is_ascii_hexdigit()));
     hashed || path.components().any(|c| c.as_os_str() == "target")
+}
+
+fn is_cmd_switch(arg: &str) -> bool {
+    let Some(rest) = arg.strip_prefix('/') else {
+        return false;
+    };
+    let lower = rest.to_ascii_lowercase();
+    matches!(lower.as_str(), "c" | "k" | "d" | "s" | "q" | "a" | "u" | "r")
+        || lower.starts_with("e:")
+        || lower.starts_with("v:")
+        || lower.starts_with("t:")
+        || lower.starts_with("f:")
 }
 
 pub fn is_test_command(args: &[String]) -> bool {
@@ -100,11 +112,21 @@ pub fn is_test_command(args: &[String]) -> bool {
     {
         return true;
     }
+    let mut after_cmd = false;
     let words: Vec<&str> = args
         .iter()
         .map(String::as_str)
         .take_while(|arg| *arg != "--")
-        .filter(|arg| !arg.starts_with('-') && !arg.starts_with('+'))
+        .filter(|arg| {
+            if arg.starts_with('-') || arg.starts_with('+') {
+                return false;
+            }
+            if after_cmd && is_cmd_switch(arg) {
+                return false;
+            }
+            after_cmd = program_name(arg) == "cmd";
+            true
+        })
         .collect();
     let names: Vec<String> = words.iter().map(|word| program_name(word)).collect();
     let script = |name: Option<&String>| {
@@ -149,6 +171,14 @@ pub fn is_test_command(args: &[String]) -> bool {
 
 impl Listener {
     pub fn belongs_to(&self, root: &Path) -> bool {
+        #[cfg(windows)]
+        {
+            return match (self.cwd.to_str(), root.to_str()) {
+                (Some(cwd), Some(root)) => windows_path_starts_with(cwd, root),
+                _ => self.cwd.starts_with(root),
+            };
+        }
+        #[cfg(not(windows))]
         self.cwd.starts_with(root)
     }
 
@@ -185,7 +215,7 @@ pub fn framework(args: &[String]) -> (&'static str, u8) {
         ("miniflare", "Miniflare"),
     ] {
         if args.iter().any(|arg| {
-            let arg = arg.to_lowercase();
+            let arg = arg.replace('\\', "/").to_lowercase();
             Path::new(&arg).file_stem().and_then(|s| s.to_str()) == Some(needle)
                 || arg.contains(&format!("/{needle}/"))
                 || arg.starts_with(&format!("{needle}-server"))
@@ -194,9 +224,8 @@ pub fn framework(args: &[String]) -> (&'static str, u8) {
         }
     }
     if args.first().is_some_and(|s| {
-        Path::new(s)
-            .file_name()
-            .is_some_and(|n| n == "node" || n == "bun" || n == "deno")
+        let normalized = s.replace('\\', "/");
+        matches!(program_name(&normalized).as_str(), "node" | "bun" | "deno")
     }) {
         ("Node HTTP server", 50)
     } else {
@@ -493,17 +522,186 @@ impl Origins {
     }
 }
 
+fn strip_exe_suffix(name: &str) -> &str {
+    let bytes = name.as_bytes();
+    if bytes.len() >= 4 && bytes[bytes.len() - 4..].eq_ignore_ascii_case(b".exe") {
+        &name[..bytes.len() - 4]
+    } else {
+        name
+    }
+}
+
+#[cfg(any(windows, test))]
+fn normalize_windows_path(path: &str) -> String {
+    let stripped = if let Some(rest) = path.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = path.strip_prefix(r"\\?\") {
+        rest.to_owned()
+    } else {
+        path.to_owned()
+    };
+    let mut normalized = stripped.replace('/', "\\").to_lowercase();
+    while normalized.len() > 1 && normalized.ends_with('\\') {
+        let bytes = normalized.as_bytes();
+        // Keep drive root like "c:\" intact.
+        if bytes.len() == 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+            break;
+        }
+        normalized.pop();
+    }
+    normalized
+}
+
+#[cfg(any(windows, test))]
+fn windows_path_starts_with(path: &str, root: &str) -> bool {
+    let path = normalize_windows_path(path);
+    let root = normalize_windows_path(root);
+    if root.is_empty() {
+        return false;
+    }
+    if path == root {
+        return true;
+    }
+    if root.ends_with('\\') {
+        path.starts_with(&root)
+    } else {
+        path.strip_prefix(&root)
+            .is_some_and(|rest| rest.starts_with('\\'))
+    }
+}
+
+#[cfg(any(windows, test))]
+fn split_windows_command_line(cmd: &str) -> Vec<String> {
+    let chars: Vec<char> = cmd.chars().collect();
+    let len = chars.len();
+    let mut i = 0;
+    let mut args = Vec::new();
+    while i < len && (chars[i] == ' ' || chars[i] == '\t') {
+        i += 1;
+    }
+    if i >= len {
+        return args;
+    }
+
+    // Parse argv[0] using CommandLineToArgvW rules: quotes toggle without backslash escaping.
+    let mut first = String::new();
+    let mut in_quotes = false;
+    while i < len {
+        let ch = chars[i];
+        if ch == '"' {
+            in_quotes = !in_quotes;
+            i += 1;
+        } else if !in_quotes && (ch == ' ' || ch == '\t') {
+            break;
+        } else {
+            first.push(ch);
+            i += 1;
+        }
+    }
+    args.push(first);
+
+    // Parse argv[1..] using Microsoft CRT / CommandLineToArgvW backslash-before-quote rules.
+    while i < len {
+        while i < len && (chars[i] == ' ' || chars[i] == '\t') {
+            i += 1;
+        }
+        if i >= len {
+            break;
+        }
+        let mut arg = String::new();
+        let mut in_quotes = false;
+        while i < len {
+            let mut backslashes = 0;
+            while i < len && chars[i] == '\\' {
+                backslashes += 1;
+                i += 1;
+            }
+            if i < len && chars[i] == '"' {
+                for _ in 0..(backslashes / 2) {
+                    arg.push('\\');
+                }
+                if backslashes % 2 == 1 {
+                    arg.push('"');
+                    i += 1;
+                } else if in_quotes && i + 1 < len && chars[i + 1] == '"' {
+                    arg.push('"');
+                    i += 2;
+                } else {
+                    in_quotes = !in_quotes;
+                    i += 1;
+                }
+                continue;
+            }
+            for _ in 0..backslashes {
+                arg.push('\\');
+            }
+            if i >= len || (!in_quotes && (chars[i] == ' ' || chars[i] == '\t')) {
+                break;
+            }
+            arg.push(chars[i]);
+            i += 1;
+        }
+        args.push(arg);
+    }
+    args
+}
+
+#[cfg(any(windows, test))]
+fn decode_windows_env_block(units: &[u16]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for entry in units.split(|&u| u == 0) {
+        if entry.is_empty() {
+            break;
+        }
+        let text = String::from_utf16_lossy(entry);
+        out.extend_from_slice(text.as_bytes());
+        out.push(0);
+    }
+    out
+}
+
+#[cfg(any(windows, test))]
+fn filetime_to_unix_ms(low: u32, high: u32) -> u64 {
+    const WINDOWS_TO_UNIX_EPOCH_100NS: u64 = 116_444_736_000_000_000;
+    let ticks = ((high as u64) << 32) | (low as u64);
+    ticks
+        .checked_sub(WINDOWS_TO_UNIX_EPOCH_100NS)
+        .map_or(0, |since_unix| since_unix / 10_000)
+}
+
+fn has_variable_in(environment: &[u8], name: &str, case_insensitive: bool) -> bool {
+    environment.split(|b| *b == 0).any(|entry| {
+        let Some(eq) = entry.iter().position(|b| *b == b'=') else {
+            return false;
+        };
+        let key = &entry[..eq];
+        if case_insensitive {
+            key.eq_ignore_ascii_case(name.as_bytes())
+        } else {
+            key == name.as_bytes()
+        }
+    })
+}
+
 fn has_variable(environment: &[u8], name: &str) -> bool {
-    let prefix = format!("{name}=");
-    environment.split(|b| *b == 0).any(|entry| entry.starts_with(prefix.as_bytes()))
+    has_variable_in(environment, name, cfg!(windows))
+}
+
+fn origin_marker_in(environment: &[u8], case_insensitive: bool) -> Option<String> {
+    environment.split(|b| *b == 0).find_map(|entry| {
+        let eq = entry.iter().position(|b| *b == b'=')?;
+        let key = &entry[..eq];
+        let matched = if case_insensitive {
+            key.eq_ignore_ascii_case(ORIGIN_ENV.as_bytes())
+        } else {
+            key == ORIGIN_ENV.as_bytes()
+        };
+        matched.then(|| String::from_utf8_lossy(&entry[eq + 1..]).into_owned())
+    })
 }
 
 fn origin_marker(environment: &[u8]) -> Option<String> {
-    let prefix = format!("{ORIGIN_ENV}=");
-    environment
-        .split(|b| *b == 0)
-        .find_map(|entry| entry.strip_prefix(prefix.as_bytes()))
-        .map(|value| String::from_utf8_lossy(value).into_owned())
+    origin_marker_in(environment, cfg!(windows))
 }
 
 #[cfg(target_os = "linux")]
@@ -1243,19 +1441,657 @@ mod libproc {
     }
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(windows)]
+mod windows {
+    use super::{
+        Listener, Origins, Owned, Process, decode_windows_env_block, filetime_to_unix_ms,
+        split_windows_command_line,
+    };
+    use std::{
+        collections::{HashMap, HashSet},
+        ffi::c_void,
+        net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
+        path::PathBuf,
+    };
+    use windows_sys::Win32::{
+        Foundation::{
+            CloseHandle, ERROR_INSUFFICIENT_BUFFER, FILETIME, HANDLE, INVALID_HANDLE_VALUE,
+            STILL_ACTIVE,
+        },
+        NetworkManagement::IpHelper::{
+            GetExtendedTcpTable, MIB_TCP_STATE_LISTEN, MIB_TCP6ROW_OWNER_PID,
+            MIB_TCP6TABLE_OWNER_PID, MIB_TCPROW_OWNER_PID, MIB_TCPTABLE_OWNER_PID,
+            TCP_TABLE_OWNER_PID_LISTENER,
+        },
+        Networking::WinSock::{AF_INET, AF_INET6},
+        Security::{EqualSid, GetTokenInformation, TOKEN_QUERY, TOKEN_USER, TokenUser},
+        System::{
+            Diagnostics::{
+                Debug::ReadProcessMemory,
+                ToolHelp::{
+                    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+                    TH32CS_SNAPPROCESS,
+                },
+            },
+            Memory::{MEM_COMMIT, MEMORY_BASIC_INFORMATION, PAGE_GUARD, PAGE_NOACCESS, VirtualQueryEx},
+            Threading::{
+                GetCurrentProcess, GetExitCodeProcess, GetProcessTimes, OpenProcess,
+                OpenProcessToken, PROCESS_QUERY_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
+                PROCESS_VM_READ,
+            },
+        },
+    };
+
+    const PROCESS_BASIC_INFORMATION_CLASS: u32 = 0;
+    const RTL_USER_PROC_PARAMS_NORMALIZED: u32 = 1;
+    const MAX_UNICODE_STRING_BYTES: usize = 64 * 1024;
+    const MAX_ENV_BYTES: usize = 512 * 1024;
+
+    #[cfg(target_pointer_width = "64")]
+    const PEB_PROCESS_PARAMETERS_OFFSET: usize = 0x20;
+    #[cfg(target_pointer_width = "32")]
+    const PEB_PROCESS_PARAMETERS_OFFSET: usize = 0x10;
+
+    const PARAMS_FLAGS_OFFSET: usize = 0x08;
+    #[cfg(target_pointer_width = "64")]
+    const PARAMS_CURRENT_DIR_DOS_PATH_OFFSET: usize = 0x38;
+    #[cfg(target_pointer_width = "32")]
+    const PARAMS_CURRENT_DIR_DOS_PATH_OFFSET: usize = 0x24;
+    #[cfg(target_pointer_width = "64")]
+    const PARAMS_COMMAND_LINE_OFFSET: usize = 0x70;
+    #[cfg(target_pointer_width = "32")]
+    const PARAMS_COMMAND_LINE_OFFSET: usize = 0x40;
+    #[cfg(target_pointer_width = "64")]
+    const PARAMS_ENV_PTR_OFFSET: usize = 0x80;
+    #[cfg(target_pointer_width = "32")]
+    const PARAMS_ENV_PTR_OFFSET: usize = 0x48;
+    #[cfg(target_pointer_width = "64")]
+    const PARAMS_ENV_SIZE_OFFSET: usize = 0x3F0;
+    #[cfg(target_pointer_width = "32")]
+    const PARAMS_ENV_SIZE_OFFSET: usize = 0x290;
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct ProcessBasicInformation {
+        exit_status: i32,
+        peb_base_address: usize,
+        affinity_mask: usize,
+        base_priority: i32,
+        unique_process_id: usize,
+        inherited_from_unique_process_id: usize,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct UnicodeString {
+        length: u16,
+        maximum_length: u16,
+        buffer: usize,
+    }
+
+    #[link(name = "ntdll")]
+    unsafe extern "system" {
+        fn NtQueryInformationProcess(
+            process_handle: HANDLE,
+            process_information_class: u32,
+            process_information: *mut c_void,
+            process_information_length: u32,
+            return_length: *mut u32,
+        ) -> i32;
+    }
+
+    struct OwnedHandle(HANDLE);
+
+    impl OwnedHandle {
+        fn new(handle: HANDLE) -> Option<Self> {
+            if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+                None
+            } else {
+                Some(Self(handle))
+            }
+        }
+
+        fn as_raw(&self) -> HANDLE {
+            self.0
+        }
+    }
+
+    impl Drop for OwnedHandle {
+        fn drop(&mut self) {
+            unsafe {
+                CloseHandle(self.0);
+            }
+        }
+    }
+
+    fn process_started_at(handle: HANDLE) -> Option<u64> {
+        let mut creation = FILETIME::default();
+        let mut exit = FILETIME::default();
+        let mut kernel = FILETIME::default();
+        let mut user = FILETIME::default();
+        let ok = unsafe {
+            GetProcessTimes(handle, &mut creation, &mut exit, &mut kernel, &mut user) != 0
+        };
+        if !ok {
+            return None;
+        }
+        let started = filetime_to_unix_ms(creation.dwLowDateTime, creation.dwHighDateTime);
+        (started > 0).then_some(started)
+    }
+
+    fn current_user_sid() -> Option<Vec<u64>> {
+        let mut raw_token: HANDLE = std::ptr::null_mut();
+        let opened = unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut raw_token) != 0 };
+        if !opened {
+            return None;
+        }
+        let token = OwnedHandle::new(raw_token)?;
+        token_user_buffer(token.as_raw())
+    }
+
+    fn token_user_buffer(token: HANDLE) -> Option<Vec<u64>> {
+        let mut needed: u32 = 0;
+        unsafe {
+            GetTokenInformation(token, TokenUser, std::ptr::null_mut(), 0, &mut needed);
+        }
+        if needed < std::mem::size_of::<TOKEN_USER>() as u32 {
+            return None;
+        }
+        let mut buffer = vec![0u64; (needed as usize).div_ceil(8)];
+        let ok = unsafe {
+            GetTokenInformation(
+                token,
+                TokenUser,
+                buffer.as_mut_ptr().cast(),
+                (buffer.len() * 8) as u32,
+                &mut needed,
+            ) != 0
+        };
+        ok.then_some(buffer)
+    }
+
+    fn same_user(process: HANDLE, my_sid: *mut c_void) -> bool {
+        let mut raw_token: HANDLE = std::ptr::null_mut();
+        if unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut raw_token) == 0 } {
+            return false;
+        }
+        let Some(token) = OwnedHandle::new(raw_token) else {
+            return false;
+        };
+        let Some(buffer) = token_user_buffer(token.as_raw()) else {
+            return false;
+        };
+        let user = unsafe { &*(buffer.as_ptr().cast::<TOKEN_USER>()) };
+        unsafe { EqualSid(user.User.Sid, my_sid) != 0 }
+    }
+
+    pub fn same_process(pid: u32, started_at: u64) -> bool {
+        if pid == 0 || started_at == 0 {
+            return false;
+        }
+        let Some(handle) = OwnedHandle::new(unsafe {
+            OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid)
+        }) else {
+            return false;
+        };
+        let mut exit_code: u32 = 0;
+        if unsafe { GetExitCodeProcess(handle.as_raw(), &mut exit_code) == 0 } {
+            return false;
+        }
+        if exit_code != STILL_ACTIVE as u32 {
+            return false;
+        }
+        process_started_at(handle.as_raw()) == Some(started_at)
+    }
+
+    pub fn process_table() -> Option<(HashMap<u32, Process>, HashSet<u32>)> {
+        let my_sid_buf = current_user_sid()?;
+        let my_sid = unsafe { (*(my_sid_buf.as_ptr().cast::<TOKEN_USER>())).User.Sid };
+        let snapshot = OwnedHandle::new(unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) })?;
+        let mut entry = PROCESSENTRY32W {
+            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        let mut table = HashMap::new();
+        let mut mine = HashSet::new();
+        let mut has_entry = unsafe { Process32FirstW(snapshot.as_raw(), &mut entry) != 0 };
+        while has_entry {
+            let pid = entry.th32ProcessID;
+            if pid > 0 {
+                let mut started_at = 0;
+                if let Some(handle) = OwnedHandle::new(unsafe {
+                    OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid)
+                }) {
+                    started_at = process_started_at(handle.as_raw()).unwrap_or(0);
+                    if same_user(handle.as_raw(), my_sid) {
+                        mine.insert(pid);
+                    }
+                }
+                table.insert(
+                    pid,
+                    Process {
+                        parent: entry.th32ParentProcessID,
+                        started_at,
+                    },
+                );
+            }
+            entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+            has_entry = unsafe { Process32NextW(snapshot.as_raw(), &mut entry) != 0 };
+        }
+        // Guard against recycled parent PIDs creating false ancestor links.
+        let snapshot_rows: Vec<(u32, u32, u64)> = table
+            .iter()
+            .map(|(&pid, p)| (pid, p.parent, p.started_at))
+            .collect();
+        for (pid, parent, child_started) in snapshot_rows {
+            if parent > 0 && child_started > 0 {
+                if let Some(parent_proc) = table.get(&parent) {
+                    if parent_proc.started_at > child_started.saturating_add(100) {
+                        if let Some(child) = table.get_mut(&pid) {
+                            child.parent = 0;
+                        }
+                    }
+                }
+            }
+        }
+        Some((table, mine))
+    }
+
+    fn fetch_tcp_table(family: u32) -> Option<Vec<u64>> {
+        let mut size: u32 = 16 * 1024;
+        for _ in 0..8 {
+            let mut buffer = vec![0u64; (size as usize).div_ceil(8)];
+            let mut byte_len = (buffer.len() * 8) as u32;
+            let status = unsafe {
+                GetExtendedTcpTable(
+                    buffer.as_mut_ptr().cast(),
+                    &mut byte_len,
+                    0,
+                    family,
+                    TCP_TABLE_OWNER_PID_LISTENER,
+                    0,
+                )
+            };
+            if status == 0 {
+                return Some(buffer);
+            }
+            if status == ERROR_INSUFFICIENT_BUFFER {
+                size = byte_len.saturating_add(4096);
+                continue;
+            }
+            return None;
+        }
+        None
+    }
+
+    fn listening_sockets(only: Option<&HashSet<u32>>) -> Option<Vec<(u32, SocketAddr)>> {
+        let mut result = Vec::new();
+        let mut v4_pid_ports = HashSet::new();
+        let mut tables = 0;
+
+        if let Some(buffer) = fetch_tcp_table(AF_INET as u32) {
+            tables += 1;
+            let byte_len = buffer.len() * 8;
+            if byte_len >= std::mem::size_of::<u32>() {
+                let table = buffer.as_ptr().cast::<MIB_TCPTABLE_OWNER_PID>();
+                let count = unsafe { (*table).dwNumEntries as usize };
+                let row_offset = std::mem::offset_of!(MIB_TCPTABLE_OWNER_PID, table);
+                if row_offset
+                    .checked_add(count.checked_mul(std::mem::size_of::<MIB_TCPROW_OWNER_PID>())?)
+                    .is_some_and(|end| end <= byte_len)
+                {
+                    let rows = unsafe {
+                        std::slice::from_raw_parts(std::ptr::addr_of!((*table).table).cast::<MIB_TCPROW_OWNER_PID>(), count)
+                    };
+                    for row in rows {
+                        if row.dwState != MIB_TCP_STATE_LISTEN as u32 {
+                            continue;
+                        }
+                        let pid = row.dwOwningPid;
+                        if only.is_some_and(|set| !set.contains(&pid)) {
+                            continue;
+                        }
+                        let port = u16::from_be(row.dwLocalPort as u16);
+                        let ip = Ipv4Addr::from(row.dwLocalAddr.to_ne_bytes());
+                        let mapped = if ip.is_unspecified() {
+                            Ipv4Addr::LOCALHOST
+                        } else if ip.is_loopback() {
+                            ip
+                        } else {
+                            continue;
+                        };
+                        v4_pid_ports.insert((pid, port));
+                        result.push((pid, SocketAddr::new(mapped.into(), port)));
+                    }
+                }
+            }
+        }
+
+        if let Some(buffer) = fetch_tcp_table(AF_INET6 as u32) {
+            tables += 1;
+            let byte_len = buffer.len() * 8;
+            if byte_len >= std::mem::size_of::<u32>() {
+                let table = buffer.as_ptr().cast::<MIB_TCP6TABLE_OWNER_PID>();
+                let count = unsafe { (*table).dwNumEntries as usize };
+                let row_offset = std::mem::offset_of!(MIB_TCP6TABLE_OWNER_PID, table);
+                if row_offset
+                    .checked_add(count.checked_mul(std::mem::size_of::<MIB_TCP6ROW_OWNER_PID>())?)
+                    .is_some_and(|end| end <= byte_len)
+                {
+                    let rows = unsafe {
+                        std::slice::from_raw_parts(std::ptr::addr_of!((*table).table).cast::<MIB_TCP6ROW_OWNER_PID>(), count)
+                    };
+                    for row in rows {
+                        if row.dwState != MIB_TCP_STATE_LISTEN as u32 {
+                            continue;
+                        }
+                        let pid = row.dwOwningPid;
+                        if only.is_some_and(|set| !set.contains(&pid)) {
+                            continue;
+                        }
+                        let port = u16::from_be(row.dwLocalPort as u16);
+                        let ip = Ipv6Addr::from(row.ucLocalAddr);
+                        if ip.is_unspecified() {
+                            result.push((pid, SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), port)));
+                            // Dual-stack sockets on Windows often appear only under AF_INET6 ::.
+                            if !v4_pid_ports.contains(&(pid, port)) {
+                                result.push((pid, SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port)));
+                            }
+                        } else if ip.is_loopback() {
+                            result.push((pid, SocketAddr::new(IpAddr::V6(ip), port)));
+                        } else if let Some(v4) = ip.to_ipv4_mapped() {
+                            if v4.is_unspecified() {
+                                result.push((pid, SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port)));
+                            } else if v4.is_loopback() {
+                                result.push((pid, SocketAddr::new(IpAddr::V4(v4), port)));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if tables == 0 {
+            return None;
+        }
+        Some(result)
+    }
+
+    fn read_memory(handle: HANDLE, address: usize, out: &mut [u8]) -> Option<usize> {
+        if address == 0 || out.is_empty() {
+            return None;
+        }
+        let mut bytes_read: usize = 0;
+        let ok = unsafe {
+            ReadProcessMemory(
+                handle,
+                address as *const c_void,
+                out.as_mut_ptr().cast(),
+                out.len(),
+                &mut bytes_read,
+            ) != 0
+        };
+        ok.then_some(bytes_read)
+    }
+
+    fn read_usize(handle: HANDLE, address: usize) -> Option<usize> {
+        let mut bytes = [0u8; std::mem::size_of::<usize>()];
+        let read = read_memory(handle, address, &mut bytes)?;
+        (read == bytes.len()).then(|| usize::from_ne_bytes(bytes))
+    }
+
+    fn read_unicode_string(handle: HANDLE, us: UnicodeString) -> Option<String> {
+        let byte_len = (us.length as usize).min(MAX_UNICODE_STRING_BYTES) & !1;
+        if us.buffer == 0 || byte_len == 0 {
+            return None;
+        }
+        let mut bytes = vec![0u8; byte_len];
+        let read = read_memory(handle, us.buffer, &mut bytes)?;
+        let even = read & !1;
+        if even == 0 {
+            return None;
+        }
+        let units: Vec<u16> = bytes[..even]
+            .chunks_exact(2)
+            .map(|chunk| u16::from_ne_bytes([chunk[0], chunk[1]]))
+            .collect();
+        Some(String::from_utf16_lossy(&units))
+    }
+
+    fn read_environment_at(handle: HANDLE, env_ptr: usize, env_size_hint: usize) -> Option<Vec<u8>> {
+        if env_ptr == 0 {
+            return None;
+        }
+        let mut mbi = MEMORY_BASIC_INFORMATION::default();
+        let queried = unsafe {
+            VirtualQueryEx(
+                handle,
+                env_ptr as *const c_void,
+                &mut mbi,
+                std::mem::size_of::<MEMORY_BASIC_INFORMATION>(),
+            )
+        };
+        if queried == 0 {
+            return None;
+        }
+        if mbi.State != MEM_COMMIT || (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) != 0 {
+            return None;
+        }
+        let region_end = (mbi.BaseAddress as usize).checked_add(mbi.RegionSize)?;
+        let region_remaining = region_end.checked_sub(env_ptr)?;
+        let mut to_read = region_remaining.min(MAX_ENV_BYTES);
+        if env_size_hint > 0 {
+            to_read = to_read.min(env_size_hint);
+        }
+        to_read &= !1;
+        if to_read < 2 {
+            return None;
+        }
+        let mut bytes = vec![0u8; to_read];
+        let read = read_memory(handle, env_ptr, &mut bytes)?;
+        let even = read & !1;
+        if even < 2 {
+            return None;
+        }
+        let units: Vec<u16> = bytes[..even]
+            .chunks_exact(2)
+            .map(|chunk| u16::from_ne_bytes([chunk[0], chunk[1]]))
+            .collect();
+        let decoded = decode_windows_env_block(&units);
+        (!decoded.is_empty()).then_some(decoded)
+    }
+
+    #[derive(Default)]
+    pub struct PebInfo {
+        pub cwd: Option<PathBuf>,
+        pub args: Option<Vec<String>>,
+        pub env: Option<Vec<u8>>,
+    }
+
+    pub fn read_peb(pid: u32, need_cwd: bool, need_args: bool, need_env: bool) -> Option<PebInfo> {
+        let handle = OwnedHandle::new(unsafe {
+            OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, 0, pid)
+        })?;
+        let mut pbi = ProcessBasicInformation::default();
+        let mut ret_len: u32 = 0;
+        let status = unsafe {
+            NtQueryInformationProcess(
+                handle.as_raw(),
+                PROCESS_BASIC_INFORMATION_CLASS,
+                (&mut pbi as *mut ProcessBasicInformation).cast(),
+                std::mem::size_of::<ProcessBasicInformation>() as u32,
+                &mut ret_len,
+            )
+        };
+        if status < 0 || pbi.peb_base_address == 0 {
+            return None;
+        }
+        let params_ptr = read_usize(handle.as_raw(), pbi.peb_base_address + PEB_PROCESS_PARAMETERS_OFFSET)?;
+        if params_ptr == 0 {
+            return None;
+        }
+        let header_len = PARAMS_ENV_PTR_OFFSET + std::mem::size_of::<usize>();
+        let mut header = vec![0u8; header_len];
+        let read = read_memory(handle.as_raw(), params_ptr, &mut header)?;
+        if read < header_len {
+            return None;
+        }
+        let flags = u32::from_ne_bytes(header[PARAMS_FLAGS_OFFSET..PARAMS_FLAGS_OFFSET + 4].try_into().ok()?);
+        if (flags & RTL_USER_PROC_PARAMS_NORMALIZED) == 0 {
+            return None;
+        }
+        let unicode_at = |offset: usize| -> UnicodeString {
+            unsafe { std::ptr::read_unaligned(header.as_ptr().add(offset).cast::<UnicodeString>()) }
+        };
+        let mut info = PebInfo::default();
+        if need_cwd {
+            let cwd_us = unicode_at(PARAMS_CURRENT_DIR_DOS_PATH_OFFSET);
+            info.cwd = read_unicode_string(handle.as_raw(), cwd_us).map(PathBuf::from);
+        }
+        if need_args {
+            let cmd_us = unicode_at(PARAMS_COMMAND_LINE_OFFSET);
+            info.args = read_unicode_string(handle.as_raw(), cmd_us)
+                .map(|cmd| split_windows_command_line(&cmd));
+        }
+        if need_env {
+            let env_ptr = usize::from_ne_bytes(
+                header[PARAMS_ENV_PTR_OFFSET..PARAMS_ENV_PTR_OFFSET + std::mem::size_of::<usize>()]
+                    .try_into()
+                    .ok()?,
+            );
+            let env_size_hint = read_usize(handle.as_raw(), params_ptr + PARAMS_ENV_SIZE_OFFSET)
+                .unwrap_or(0);
+            info.env = read_environment_at(handle.as_raw(), env_ptr, env_size_hint);
+        }
+        Some(info)
+    }
+
+    pub fn environment(pid: u32) -> Option<Vec<u8>> {
+        read_peb(pid, false, false, true)?.env
+    }
+
+    pub fn arguments(pid: u32) -> Option<Vec<String>> {
+        read_peb(pid, false, true, false)?.args
+    }
+
+    pub fn same_process(pid: u32, started_at: u64) -> bool {
+        if pid == 0 || started_at == 0 {
+            return false;
+        }
+        let Some(handle) = OwnedHandle::new(unsafe {
+            OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid)
+        }) else {
+            return false;
+        };
+        let mut exit_code: u32 = 0;
+        if unsafe { GetExitCodeProcess(handle.as_raw(), &mut exit_code) == 0 } {
+            return false;
+        }
+        if exit_code != STILL_ACTIVE as u32 {
+            return false;
+        }
+        process_started_at(handle.as_raw()) == Some(started_at)
+    }
+
+    pub fn owned(origins: &mut Origins, accept: &dyn Fn(&str) -> bool) -> Option<Owned> {
+        let (processes, mine) = process_table()?;
+        Some(origins.owned(processes, &mine, accept, environment))
+    }
+
+    pub fn owned_listeners(origins: &mut Origins, owned: &Owned) -> Option<Vec<Listener>> {
+        if owned.is_empty() {
+            return Some(Vec::new());
+        }
+        let sockets = listening_sockets(Some(&owned.pids))?;
+        Some(collect_listeners(origins, sockets, &owned.processes))
+    }
+
+    pub fn listeners(origins: &mut Origins) -> Option<Vec<Listener>> {
+        let sockets = listening_sockets(None)?;
+        if sockets.is_empty() {
+            return Some(Vec::new());
+        }
+        let (processes, _) = process_table()?;
+        Some(collect_listeners(origins, sockets, &processes))
+    }
+
+    fn collect_listeners(
+        origins: &mut Origins,
+        sockets: Vec<(u32, SocketAddr)>,
+        processes: &HashMap<u32, Process>,
+    ) -> Vec<Listener> {
+        let mut by_pid: HashMap<u32, Vec<SocketAddr>> = HashMap::new();
+        for (pid, address) in sockets {
+            by_pid.entry(pid).or_default().push(address);
+        }
+        let mut result = Vec::new();
+        let mut cached_envs: HashMap<u32, Option<Vec<u8>>> = HashMap::new();
+        let mut cached_args: HashMap<u32, Option<Vec<String>>> = HashMap::new();
+        for (pid, addresses) in by_pid {
+            let Some(process) = processes.get(&pid) else {
+                continue;
+            };
+            let Some(info) = read_peb(pid, true, true, true) else {
+                continue;
+            };
+            let Some(cwd) = info.cwd.and_then(|cwd| std::fs::canonicalize(cwd).ok()) else {
+                continue;
+            };
+            let Some(args) = info.args else {
+                continue;
+            };
+            cached_args.insert(pid, Some(args.clone()));
+            cached_envs.insert(pid, info.env);
+            for address in addresses {
+                result.push(Listener {
+                    pid,
+                    parent: process.parent,
+                    cwd: cwd.clone(),
+                    args: args.clone(),
+                    started_at: process.started_at,
+                    address,
+                    zeron_owned: false,
+                    origin: None,
+                    chat_id: None,
+                    signing_in: false,
+                    test_run: false,
+                });
+            }
+        }
+        origins.attribute(
+            &mut result,
+            processes,
+            |pid| match cached_envs.get(&pid) {
+                Some(env) => env.clone(),
+                None => environment(pid),
+            },
+            |pid| match cached_args.get(&pid) {
+                Some(args) => args.clone(),
+                None => arguments(pid),
+            },
+        );
+        result.sort_by_key(|l| (l.address, l.pid));
+        result.dedup_by_key(|l| (l.address, l.pid));
+        result
+    }
+}
+
+#[cfg(windows)]
+pub use windows::{listeners, owned, owned_listeners, same_process};
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 pub fn listeners(_origins: &mut Origins) -> Option<Vec<Listener>> {
     Some(Vec::new())
 }
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 pub fn owned(_origins: &mut Origins, _accept: &dyn Fn(&str) -> bool) -> Option<Owned> {
     Some(Owned::default())
 }
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 pub fn owned_listeners(_origins: &mut Origins, _owned: &Owned) -> Option<Vec<Listener>> {
     Some(Vec::new())
 }
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 pub fn same_process(_pid: u32, _started_at: u64) -> bool {
     false
 }
@@ -1888,6 +2724,156 @@ mod tests {
         let b: Vec<_> = lsof_listeners(&mut Origins::default()).unwrap().into_iter().map(|l| (l.address, l.pid, l.parent, l.cwd, l.args, l.started_at)).collect();
         assert_eq!(a, b);
     }
+    #[cfg(windows)]
+    #[test]
+    fn windows_discovery_reads_self_and_tracks_child_listener() {
+        let pid = std::process::id();
+        let (table, mine) = windows::process_table().expect("process table readable");
+        assert!(mine.contains(&pid), "current process belongs to current user");
+        let me = table[&pid];
+        assert!(me.started_at > 0);
+        assert!(same_process(pid, me.started_at));
+        assert!(!same_process(pid, me.started_at + 1000));
+        assert!(!same_process(pid, 0));
+
+        let info = windows::read_peb(pid, true, true, true).expect("own PEB readable");
+        let cwd = info.cwd.expect("own cwd").canonicalize().unwrap();
+        assert_eq!(cwd, std::env::current_dir().unwrap().canonicalize().unwrap());
+        assert!(!info.args.expect("own args").is_empty());
+        let env = info.env.expect("own env");
+        assert!(has_variable_in(&env, "PATH", true));
+
+        let v4 = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let any = std::net::TcpListener::bind("0.0.0.0:0").unwrap();
+        let v6 = std::net::TcpListener::bind("[::1]:0").unwrap();
+        let expected_v4 = v4.local_addr().unwrap();
+        let expected_any = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), any.local_addr().unwrap().port());
+        let expected_v6 = v6.local_addr().unwrap();
+
+        let mut origins = Origins::default();
+        let found = listeners(&mut origins).expect("windows listeners readable");
+        for expected in [expected_v4, expected_any, expected_v6] {
+            assert!(
+                found.iter().any(|l| l.pid == pid && l.address == expected),
+                "expected {expected} for pid {pid}, got {:?}",
+                found.iter().filter(|l| l.pid == pid).map(|l| l.address).collect::<Vec<_>>()
+            );
+        }
+
+        let origin = format!("chat:win-peb-{}", std::process::id());
+        let child = std::process::Command::new("cmd.exe")
+            .args(["/D", "/C", "ping -n 30 127.0.0.1 >nul"])
+            .env(ORIGIN_ENV, &origin)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let child_pid = child.id();
+        struct Kill(std::process::Child);
+        impl Drop for Kill {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let guard = Kill(child);
+        let child_env = windows::environment(child_pid).expect("child env readable");
+        assert_eq!(origin_marker_in(&child_env, true).as_deref(), Some(origin.as_str()));
+        let child_table = windows::process_table().unwrap().0;
+        let child_started = child_table[&child_pid].started_at;
+        assert!(same_process(child_pid, child_started));
+        drop(guard);
+        assert!(!same_process(child_pid, child_started));
+    }
+
+    #[test]
+    fn split_windows_command_line_handles_crt_quoting() {
+        assert_eq!(split_windows_command_line(""), Vec::<String>::new());
+        assert_eq!(split_windows_command_line("   \t  "), Vec::<String>::new());
+        assert_eq!(
+            split_windows_command_line(r#""C:\Program Files\nodejs\node.exe" server.js --port 3000"#),
+            vec![r"C:\Program Files\nodejs\node.exe", "server.js", "--port", "3000"]
+        );
+        assert_eq!(
+            split_windows_command_line(r#"node "a b" "c\"d" "e\\" f\\g "h""i" """#),
+            vec!["node", "a b", r#"c"d"#, r"e\", r"f\\g", r#"h"i"#, ""]
+        );
+        assert_eq!(
+            split_windows_command_line(r#"app.exe a\\\b "a\\\"b" a\\\\"b c""#),
+            vec!["app.exe", r"a\\\b", r#"a\"b"#, r"a\\b c"]
+        );
+    }
+
+    #[test]
+    fn decode_windows_env_block_handles_utf16_and_double_nul() {
+        let mut units: Vec<u16> = "PATH=C:\\Windows\0zeron_origin=chat:win\0EMPTY=\0\0JUNK=1"
+            .encode_utf16()
+            .collect();
+        let decoded = decode_windows_env_block(&units);
+        assert_eq!(origin_marker_in(&decoded, true).as_deref(), Some("chat:win"));
+        assert_eq!(origin_marker_in(&decoded, false), None);
+        assert!(has_variable_in(&decoded, "EMPTY", true));
+        assert!(!has_variable_in(&decoded, "JUNK", true));
+        units.clear();
+        assert!(decode_windows_env_block(&units).is_empty());
+    }
+
+    #[test]
+    fn filetime_to_unix_ms_converts_epoch_and_guards_pre_epoch() {
+        assert_eq!(filetime_to_unix_ms(0, 0), 0);
+        // 1970-01-01T00:00:00Z in 100ns ticks since 1601-01-01.
+        let epoch: u64 = 116_444_736_000_000_000;
+        assert_eq!(filetime_to_unix_ms(epoch as u32, (epoch >> 32) as u32), 0);
+        let later = epoch + 1_700_000_000_123 * 10_000;
+        assert_eq!(
+            filetime_to_unix_ms(later as u32, (later >> 32) as u32),
+            1_700_000_000_123
+        );
+    }
+
+    #[test]
+    fn windows_framework_and_test_runner_rules() {
+        let words = |args: &[&str]| args.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert_eq!(
+            framework(&words(&[r"C:\Program Files\nodejs\NODE.EXE", r"C:\app\node_modules\vite\bin\vite.js"])),
+            ("Vite", 100)
+        );
+        assert_eq!(
+            framework(&words(&[r"C:\Program Files\nodejs\NODE.EXE", r"C:\app\server.js"])),
+            ("Node HTTP server", 50)
+        );
+        assert_eq!(
+            framework(&words(&[r"C:\Users\me\.bun\bin\bun.exe", "server.ts"])),
+            ("Node HTTP server", 50)
+        );
+        assert_eq!(
+            framework(&words(&[r"C:\deno\deno.EXE", "serve.ts"])),
+            ("Node HTTP server", 50)
+        );
+        assert!(is_test_command(&words(&["pwsh", "-c", "vitest", "run"])));
+        assert!(is_test_command(&words(&["powershell", "-Command", "pytest"])));
+        assert!(is_test_command(&words(&["cmd", "/c", "jest"])));
+        assert!(is_test_command(&words(&["cmd", "/D", "/S", "/C", "vitest", "run"])));
+        assert!(is_test_command(&words(&["cmd", "/c", "npm", "test"])));
+        assert_eq!(strip_exe_suffix("app-0123456789abcdef.EXE"), "app-0123456789abcdef");
+        assert_eq!(strip_exe_suffix("app-0123456789abcdef.exe"), "app-0123456789abcdef");
+        assert_eq!(strip_exe_suffix("app"), "app");
+    }
+
+    #[test]
+    fn windows_paths_and_env_names_are_case_insensitive() {
+        assert!(windows_path_starts_with(r"\\?\C:\Users\Me\App\sub", r"c:/users/me/app"));
+        assert!(windows_path_starts_with(r"C:\Users\Me\App\", r"C:\Users\Me\App"));
+        assert!(windows_path_starts_with(r"\\?\UNC\server\share\dir", r"\\SERVER\Share"));
+        assert!(windows_path_starts_with(r"C:\foo", r"C:\"));
+        assert!(!windows_path_starts_with(r"C:\Users\Me\App2", r"C:\Users\Me\App"));
+        assert!(!windows_path_starts_with(r"C:\Users\Me\App", ""));
+        let env = environment(&["Zeron_Origin=chat:mixed", "zeron_login_url_file=C:\\tmp\\u"]);
+        assert_eq!(origin_marker_in(&env, true).as_deref(), Some("chat:mixed"));
+        assert!(has_variable_in(&env, SIGN_IN_ENV, true));
+        assert!(!has_variable_in(&env, SIGN_IN_ENV, false));
+    }
+
     #[tokio::test]
     async fn requires_an_http_response() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
