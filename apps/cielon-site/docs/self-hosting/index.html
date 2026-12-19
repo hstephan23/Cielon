@@ -1,0 +1,242 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Self-Hosting Edge &amp; Cloud · Cielon Docs</title>
+  <meta name="description" content="Deploy a minimal AUTH_MODE=native Teams Edge or full WorkOS + Vault + Cloud stack with Boat, GCP GCE, or GCP Firecracker KVM microVMs.">
+  <meta name="theme-color" content="#0e0e15">
+  <link rel="canonical" href="https://cielon.dev/docs/self-hosting">
+  <meta property="og:title" content="Self-Hosting Edge &amp; Cloud · Cielon Docs">
+  <meta property="og:description" content="Deploy a minimal AUTH_MODE=native Teams Edge or full WorkOS + Vault + Cloud stack with Boat, GCP GCE, or GCP Firecracker KVM microVMs.">
+  <meta property="og:type" content="article">
+  <meta property="og:url" content="https://cielon.dev/docs/self-hosting">
+  <meta property="og:image" content="https://cielon.dev/assets/social.jpg">
+  <link rel="icon" href="/assets/cielon.svg" type="image/svg+xml">
+  <script src="/appearance.js"></script>
+  <link rel="stylesheet" href="/docs/docs.css">
+  <script src="/docs/docs.js" defer></script>
+</head>
+<body>
+  <svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="search" viewBox="0 0 24 24"><circle cx="10" cy="10" r="6.6"/><path d="m15 15 6 6"/></symbol>
+    <symbol id="close" viewBox="0 0 24 24"><path d="m5 5 14 14M5 19 19 5"/></symbol>
+    <symbol id="menu-icon" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
+    <symbol id="arrow" viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7"/></symbol>
+    <symbol id="external" viewBox="0 0 24 24"><path d="M5 19 19 5M6 5h13v13"/></symbol>
+    <symbol id="copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></symbol>
+    <symbol id="check" viewBox="0 0 24 24"><path d="m4 12 5 5 11-11"/></symbol>
+    <symbol id="switch" viewBox="0 0 24 24"><path d="m7 10 5-5 5 5M7 14l5 5 5-5"/></symbol>
+    <symbol id="edit" viewBox="0 0 24 24"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></symbol>
+  </svg>
+  <a class="skip" href="#content">Skip to content</a>
+  <header class="mast">
+    <div class="mast-inner">
+      <div class="mast-left">
+        <button type="button" id="drawer-toggle" class="drawer-toggle" aria-controls="docs-sidebar" aria-expanded="false" aria-label="Toggle documentation navigation"><svg class="icon" aria-hidden="true"><use href="#menu-icon"/></svg></button>
+        <a href="/" class="brand" aria-label="Cielon home"><img src="/assets/cielon.svg" width="34" height="34" alt="">Cielon</a>
+        <span class="brand-sep" aria-hidden="true"></span>
+        <a href="/docs" class="brand-sub">Docs</a>
+        <nav class="mast-nav" aria-label="Primary">
+          <a href="/docs" aria-current="page">Guides</a>
+          <a href="/community">Community</a>
+          <a href="/#changelog">Changelog</a>
+          <a href="https://github.com/hstephan23/Cielon/blob/main/ARCHITECTURE.md" target="_blank" rel="noopener">Architecture</a>
+        </nav>
+      </div>
+      <div class="mast-tools">
+        <button type="button" class="search-btn" data-open-search aria-keyshortcuts="Meta+K Control+K /">
+          <svg class="icon" aria-hidden="true"><use href="#search"/></svg>
+          <span class="search-label">Search docs…</span>
+          <kbd>⌘ K</kbd>
+        </button>
+        <a class="git-link" href="https://github.com/hstephan23/Cielon" target="_blank" rel="noopener" aria-label="Cielon on GitHub"><img src="/assets/marks/github.svg" width="19" height="19" alt=""></a>
+        <a class="button primary" href="/community">Install Mac <svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
+      </div>
+    </div>
+  </header>
+  <div id="drawer-backdrop" class="drawer-backdrop" hidden></div>
+  <div class="docs-shell">
+    <aside id="docs-sidebar" class="sidebar" aria-label="Documentation navigation">
+    <div class="sidebar-group">
+      <ul><li><a href="/docs">Overview</a></li></ul>
+    </div>
+    <div class="sidebar-group">
+      <div class="sidebar-heading">Start Here</div>
+      <ul><li><a href="/docs/getting-started">Getting Started</a></li></ul>
+    </div><div class="sidebar-group">
+      <div class="sidebar-heading">Core Workspace</div>
+      <ul><li><a href="/docs/agents">AI Coding Agents</a></li><li><a href="/docs/workspace">Workspace &amp; Shortcuts</a></li></ul>
+    </div><div class="sidebar-group">
+      <div class="sidebar-heading">Collaborate</div>
+      <ul><li><a href="/docs/multiplayer">Multiplayer &amp; Sharing</a></li><li><a href="/docs/accountless-teams">Accountless Teams</a></li></ul>
+    </div><div class="sidebar-group">
+      <div class="sidebar-heading">Customize</div>
+      <ul><li><a href="/docs/customization">Customization</a></li></ul>
+    </div><div class="sidebar-group">
+      <div class="sidebar-heading">Cloud &amp; Costs</div>
+      <ul><li><a href="/docs/cloud-and-usage">Cloud &amp; API Usage</a></li></ul>
+    </div><div class="sidebar-group">
+      <div class="sidebar-heading">CLI &amp; Automation</div>
+      <ul><li><a href="/docs/cli-and-mcp">CLI, MCP &amp; Headless</a></li></ul>
+    </div><div class="sidebar-group">
+      <div class="sidebar-heading">Self-Hosting</div>
+      <ul><li><a href="/docs/self-hosting" aria-current="page">Self-Hosting Edge &amp; Cloud</a></li></ul>
+    </div>
+    <div class="sidebar-divider" aria-hidden="true"></div>
+    <div class="sidebar-group">
+      <div class="sidebar-heading">Engineering & Source</div>
+      <ul>
+        <li><a href="https://github.com/hstephan23/Cielon/blob/main/docs/README.md" target="_blank" rel="noopener">Full Repo Docs Index</a></li>
+        <li><a href="https://github.com/hstephan23/Cielon/blob/main/ARCHITECTURE.md" target="_blank" rel="noopener">Architecture</a></li>
+        <li><a href="https://github.com/hstephan23/Cielon/blob/main/CONTRIBUTORS.md" target="_blank" rel="noopener">Contributing</a></li>
+        <li><a href="https://github.com/hstephan23/Cielon/blob/main/apps/zgx/docs/plugins.md" target="_blank" rel="noopener">Plugin API Spec</a></li>
+        <li><a href="https://github.com/hstephan23/Cielon/blob/main/apps/zgx/docs/templates.md" target="_blank" rel="noopener">Template Spec</a></li>
+      </ul>
+    </div>
+  </aside>
+    <main id="content" class="doc-main">
+      <div class="doc-eyebrow">
+        <span>Self-Hosting</span>
+        <span class="dot" aria-hidden="true">·</span>
+        <span class="read-time">4 min read</span>
+      </div>
+      <article class="prose">
+        <h1>Self-Hosting Edge &amp; Cloud</h1>
+<p>Cielon's backend runs on <strong>Cloudflare Workers + SQLite Durable Objects + R2</strong> with zero external database servers (no Postgres or Redis required). You can self-host at two levels:</p>
+<ul><li><strong>Profile A — Minimal Accountless Teams Edge (<code>AUTH_MODE=native</code>):</strong> Just one Cloudflare Worker + R2 bucket. Supports accountless Ed25519 teams, multiplayer sharing, Team Notes, Consented Request Control, Fork &amp; Propose, E2EE device pairing, remote terminals, previews, and mobile sync — <strong>with no WorkOS account, no Vault Worker, and no Cloud VMs required</strong>.</li><li><strong>Profile B — Full Team &amp; Cloud Deployment (<code>AUTH_MODE=workos</code> or <code>hybrid</code>):</strong> Adds WorkOS authentication, the separate <code>zeron-vault</code> credential Worker, Cloud sandboxes (<code>boat</code>, <code>gcp</code>, or <code>gcp-microvm</code> Firecracker KVM microVMs), and optional private macOS release hosting (<code>edge/cielon-install</code>).</li></ul>
+<hr>
+<h2 id="prerequisites-local-verification">Prerequisites &amp; local verification<a class="heading-anchor" href="#prerequisites-local-verification" aria-label="Link to Prerequisites &amp; local verification">#</a></h2>
+<p>Install dependencies for both Workers from the repository root:</p>
+<div class="code-block"><div class="code-head"><span class="code-lang">sh</span><button type="button" class="copy-btn" aria-label="Copy code"><svg class="icon" aria-hidden="true"><use href="#copy"/></svg><span>Copy</span></button></div><pre><code class="language-sh">(cd edge &amp;&amp; npm ci)
+(cd edge/vault &amp;&amp; npm ci)</code></pre></div>
+<p>Verify local packaging and run the unit tests before creating your private Wrangler config:</p>
+<div class="code-block"><div class="code-head"><span class="code-lang">sh</span><button type="button" class="copy-btn" aria-label="Copy code"><svg class="icon" aria-hidden="true"><use href="#copy"/></svg><span>Copy</span></button></div><pre><code class="language-sh">(cd edge &amp;&amp; npm run build &amp;&amp; npm test)
+(cd edge/vault &amp;&amp; npm run build)</code></pre></div>
+<aside class="callout callout-important" role="note"><div class="callout-title">Important</div><p>The checked-in <code>edge/wrangler.jsonc</code> and <code>edge/vault/wrangler.jsonc</code> are strictly for local development and dry runs. Create your own private, untracked Wrangler configs (e.g., <code>edge/wrangler.prod.jsonc</code> and <code>edge/vault/wrangler.prod.jsonc</code>) with your own Cloudflare account, custom domain routes, R2 bucket names, and secrets — and never commit credentials or private keys to Git.</p></aside>
+<hr>
+<h2 id="profile-a-minimal-accountless-teams-edge-authmodenative">Profile A: Minimal Accountless Teams Edge (<code>AUTH_MODE=native</code>)<a class="heading-anchor" href="#profile-a-minimal-accountless-teams-edge-authmodenative" aria-label="Link to Profile A: Minimal Accountless Teams Edge (AUTH_MODE=native)">#</a></h2>
+<p>This is the fastest way for a team using <strong>Cielon Community</strong> (or source builds) to run their own private sync and multiplayer server.</p>
+<h3 id="1-create-an-r2-bucket">1. Create an R2 bucket<a class="heading-anchor" href="#1-create-an-r2-bucket" aria-label="Link to 1. Create an R2 bucket">#</a></h3>
+<div class="code-block"><div class="code-head"><span class="code-lang">sh</span><button type="button" class="copy-btn" aria-label="Copy code"><svg class="icon" aria-hidden="true"><use href="#copy"/></svg><span>Copy</span></button></div><pre><code class="language-sh">cd edge
+npx wrangler r2 bucket create cielon-blobs</code></pre></div>
+<h3 id="2-generate-an-es256-signing-key-pair">2. Generate an ES256 signing key pair<a class="heading-anchor" href="#2-generate-an-es256-signing-key-pair" aria-label="Link to 2. Generate an ES256 signing key pair">#</a></h3>
+<p>Edge signs short-lived (15-minute) user JWTs after verifying a device's Ed25519 challenge signature. Generate a P-256 (ES256) JWK pair locally with Node.js 22+:</p>
+<div class="code-block"><div class="code-head"><span class="code-lang">sh</span><button type="button" class="copy-btn" aria-label="Copy code"><svg class="icon" aria-hidden="true"><use href="#copy"/></svg><span>Copy</span></button></div><pre><code class="language-sh">node -e '
+const { generateKeyPairSync } = require(&quot;node:crypto&quot;);
+const { privateKey, publicKey } = generateKeyPairSync(&quot;ec&quot;, { namedCurve: &quot;P-256&quot; });
+console.log(&quot;PRIVATE:&quot;, JSON.stringify(privateKey.export({ format: &quot;jwk&quot; })));
+console.log(&quot;PUBLIC: &quot;, JSON.stringify(publicKey.export({ format: &quot;jwk&quot; })));
+'</code></pre></div>
+<h3 id="3-configure-your-private-wranglernativejsonc">3. Configure your private <code>wrangler.native.jsonc</code><a class="heading-anchor" href="#3-configure-your-private-wranglernativejsonc" aria-label="Link to 3. Configure your private wrangler.native.jsonc">#</a></h3>
+<p>Start from <code>edge/wrangler.jsonc</code>, keep <code>compatibility_flags: [&quot;nodejs_compat&quot;]</code>, <code>alias: { &quot;loro-crdt&quot;: &quot;loro-crdt/base64&quot; }</code>, and bind:</p>
+<ul><li><strong>Route:</strong> Your custom HTTPS domain (e.g., <code>edge.yourcompany.com</code>)</li><li><strong>Durable Objects (SQLite migrations <code>v1</code>–<code>v8</code>):</strong> <code>SESSION_ROOMS</code> (<code>SessionRoom</code>), <code>DEVICE_ROOMS</code> (<code>DeviceRoom</code>), <code>REGISTRY_ROOMS</code> (<code>RegistryRoom</code>), <code>CHAT_ROOMS</code> (<code>ChatRoom</code>), <code>PREVIEW_ROOMS</code> (<code>PreviewRoom</code>), <code>USER_DIRECTORY</code> (<code>UserDirectory</code>), <code>ORG_ROOMS</code> (<code>OrgRoom</code>)</li><li><strong>R2 Bucket:</strong> <code>BLOBS</code> → <code>cielon-blobs</code></li><li><strong>Vars:</strong><div class="code-block"><div class="code-head"><span class="code-lang">jsonc</span><button type="button" class="copy-btn" aria-label="Copy code"><svg class="icon" aria-hidden="true"><use href="#copy"/></svg><span>Copy</span></button></div><pre><code class="language-jsonc">&quot;vars&quot;: {
+  &quot;AUTH_MODE&quot;: &quot;native&quot;,
+  &quot;CHAT_RELAY_LAYER&quot;: &quot;1&quot;,
+  &quot;ALLOW_OPEN_TEAM_CREATION&quot;: &quot;false&quot;,
+  &quot;ORG_MULTIPLAYER_ACCESS&quot;: &quot;everyone&quot;,
+  &quot;ORG_DRIVING_ACCESS&quot;: &quot;everyone&quot;
+}</code></pre></div></li></ul>
+<h3 id="4-set-secrets-and-deploy">4. Set secrets and deploy<a class="heading-anchor" href="#4-set-secrets-and-deploy" aria-label="Link to 4. Set secrets and deploy">#</a></h3>
+<div class="code-block"><div class="code-head"><span class="code-lang">sh</span><button type="button" class="copy-btn" aria-label="Copy code"><svg class="icon" aria-hidden="true"><use href="#copy"/></svg><span>Copy</span></button></div><pre><code class="language-sh">cd edge
+npx wrangler secret put USER_JWT_PRIVATE_KEY --config wrangler.native.jsonc
+npx wrangler secret put USER_JWT_PUBLIC_KEY  --config wrangler.native.jsonc
+
+# Required when ALLOW_OPEN_TEAM_CREATION is &quot;false&quot; (password-gated team creation):
+npx wrangler secret put SERVER_JOIN_SECRET   --config wrangler.native.jsonc
+
+npx wrangler deploy --config wrangler.native.jsonc</code></pre></div>
+<h3 id="5-connect-from-cielon-community">5. Connect from Cielon Community<a class="heading-anchor" href="#5-connect-from-cielon-community" aria-label="Link to 5. Connect from Cielon Community">#</a></h3>
+<p>In Cielon, open the sidebar switcher → <strong>Create organization…</strong>, enter your organization name, your <code>SERVER_JOIN_SECRET</code> in <strong>Server password</strong>, and <code>https://edge.yourcompany.com</code> in <strong>Server URL</strong>. Invite teammates with a shareable invite link — they automatically connect to your server without needing the creation password.</p>
+<h3 id="access-control-quota-variables">Access control &amp; quota variables<a class="heading-anchor" href="#access-control-quota-variables" aria-label="Link to Access control &amp; quota variables">#</a></h3>
+<div class="table-wrap"><table><thead><tr><th>Variable / Secret</th><th>Purpose</th></tr></thead><tbody><tr><td><code>ALLOW_OPEN_TEAM_CREATION</code></td><td>Set to <code>&quot;false&quot;</code> to require <code>SERVER_JOIN_SECRET</code> when creating a new team (unset or <code>&quot;true&quot;</code> allows open creation).</td></tr><tr><td><code>SERVER_JOIN_SECRET</code></td><td>Secret password verified in constant time via <code>X-Cielon-Server-Secret</code> / <code>serverSecret</code> on <code>POST /auth/orgs</code>.</td></tr><tr><td><code>ORG_MULTIPLAYER_ACCESS</code> / <code>ORG_DRIVING_ACCESS</code> / <code>ORG_CATALOG_ACCESS</code></td><td><code>&quot;everyone&quot;</code>, comma/space-separated org or user IDs, or <code>&quot;none&quot;</code> to disable.</td></tr><tr><td><code>ATTACHMENT_QUOTA_BYTES</code> / <code>ATTACHMENT_QUOTA_OBJECTS</code></td><td>Per-account attachment limits (defaults: <code>1 GiB</code> and <code>500</code> objects).</td></tr><tr><td><code>APNS_KEY_P8</code>, <code>APNS_KEY_ID</code>, <code>APNS_TEAM_ID</code>, <code>APNS_TOPIC</code></td><td>Optional Apple Push Notification service credentials for iOS wake notifications.</td></tr></tbody></table></div>
+<hr>
+<h2 id="profile-b-full-team-cloud-self-host-authmodeworkos-or-hybrid">Profile B: Full Team &amp; Cloud Self-Host (<code>AUTH_MODE=workos</code> or <code>hybrid</code>)<a class="heading-anchor" href="#profile-b-full-team-cloud-self-host-authmodeworkos-or-hybrid" aria-label="Link to Profile B: Full Team &amp; Cloud Self-Host (AUTH_MODE=workos or hybrid)">#</a></h2>
+<p>To enable WorkOS SSO/email organizations, encrypted provider credential vaults, and hosted Cloud sandboxes:</p>
+<h3 id="1-deploy-the-credential-vault-first-edgevault">1. Deploy the Credential Vault first (<code>edge/vault/</code>)<a class="heading-anchor" href="#1-deploy-the-credential-vault-first-edgevault" aria-label="Link to 1. Deploy the Credential Vault first (edge/vault/)">#</a></h3>
+<p>Edge connects to <code>zeron-vault</code> over a <strong>service binding</strong> (<code>VAULT</code>, entrypoint <code>VaultApi</code>) with zero public HTTP routes. Always deploy Vault <strong>before</strong> Edge.</p>
+<ol><li>Create a GitHub App (Device Flow on, Expire user authorization tokens on, Webhooks off; Repository permissions: Contents R/W, Pull requests R/W, Workflows R/W; no account permissions) and download its private key PEM.</li><li>Generate and back up a 32-byte AES-256-GCM key encryption key (<code>VAULT_KEK</code>) offline — losing it renders stored Vault credentials unreadable.</li><li>Configure your private Vault Wrangler config with its three SQLite Durable Objects (<code>VAULT_DEVICES</code>, <code>VAULT_ACCOUNTS</code>, <code>VAULT_CONNECTIONS</code>) and upload secrets:<div class="code-block"><div class="code-head"><span class="code-lang">sh</span><button type="button" class="copy-btn" aria-label="Copy code"><svg class="icon" aria-hidden="true"><use href="#copy"/></svg><span>Copy</span></button></div><pre><code class="language-sh">cd edge/vault
+openssl rand -base64 32 | npx wrangler secret put VAULT_KEK --config wrangler.prod.jsonc
+npx wrangler secret put GITHUB_APP_CLIENT_ID      --config wrangler.prod.jsonc
+npx wrangler secret put GITHUB_APP_CLIENT_SECRET  --config wrangler.prod.jsonc
+npx wrangler secret put GITHUB_APP_PRIVATE_KEY    --config wrangler.prod.jsonc &lt; app.private-key.pem
+npx wrangler secret put GITHUB_APP_SLUG           --config wrangler.prod.jsonc
+# Optional: Google OAuth credentials for Antigravity refreshes
+npx wrangler secret put ANTIGRAVITY_OAUTH_CLIENT_ID     --config wrangler.prod.jsonc
+npx wrangler secret put ANTIGRAVITY_OAUTH_CLIENT_SECRET --config wrangler.prod.jsonc
+npx wrangler deploy --config wrangler.prod.jsonc</code></pre></div><p>See <a href="https://github.com/hstephan23/Cielon/blob/main/edge/vault/README.md" target="_blank" rel="noopener"><code>edge/vault/README.md</code></a> for zero-downtime <code>VAULT_KEK</code> rotation (<code>VAULT_KEK_PREVIOUS</code>).</p></li></ol>
+<h3 id="2-deploy-the-full-edge-worker-edge">2. Deploy the full Edge Worker (<code>edge/</code>)<a class="heading-anchor" href="#2-deploy-the-full-edge-worker-edge" aria-label="Link to 2. Deploy the full Edge Worker (edge/)">#</a></h3>
+<p>Include all 12 Durable Object bindings (<code>v1</code>–<code>v10</code>), all 6 Workflows (<code>CLOUD_PROVISION</code>, <code>CLOUD_WAKE</code>, <code>CLOUD_SLEEP</code>, <code>CLOUD_DELETE</code>, <code>ACCOUNT_PURGE</code>, <code>ORG_PURGE</code>), R2 buckets (<code>BLOBS</code>, <code>RELEASES</code>, <code>CARD_IMAGES</code>), the <code>VAULT</code> service binding, D1 <code>ERRORS_DB</code> (apply <code>edge/migrations/</code>), and optional <code>BROWSER</code> / <code>ASSETS</code> / rate limits.</p>
+<ul><li><strong>Subdomain isolation:</strong> Route the admin SPA (<code>apps/admin-web</code>, built via <code>npm run admin-assets</code>) to a dedicated <code>admin.&lt;domain&gt;</code> host and public member cards to <code>pages.&lt;domain&gt;</code>.</li><li><strong>Auth secrets:</strong> <code>WORKOS_CLIENT_ID</code>, <code>WORKOS_API_KEY</code>, <code>WORKOS_WEBHOOK_SECRET</code> (plus <code>USER_JWT_PRIVATE_KEY</code> / <code>USER_JWT_PUBLIC_KEY</code> if using <code>AUTH_MODE=hybrid</code>).</li><li><strong>Cloud control plane secrets &amp; vars:</strong><ul><li><code>RUNNER_JWT_PRIVATE_KEY</code> &amp; <code>RUNNER_JWT_PUBLIC_KEY</code> (ES256 JWK pair for session runner tokens)</li><li><code>CLOUD_ACCESS</code> &amp; <code>ORG_CLOUD_ACCESS</code> (<code>&quot;everyone&quot;</code> or allowlisted IDs)</li><li><code>SANDBOX_PROVIDER</code>: <code>&quot;boat&quot;</code>, <code>&quot;gcp&quot;</code>, or <code>&quot;gcp-microvm&quot;</code></li><li>Optional tuning: <code>CLOUD_MACHINE</code> (<code>small|default|large|xlarge</code>), <code>CLOUD_IDLE_MINUTES</code> (default <code>20</code>), <code>CLOUD_MAX_AWAKE</code> (default <code>5</code>), <code>CLOUD_MAX_SESSIONS</code> (default <code>50</code>), <code>CLOUD_REPO_MIRROR_URL</code>.</li></ul></li></ul>
+<hr>
+<h2 id="cloud-sandbox-providers-boat-gcp-gce-gcp-firecracker-microvms">Cloud Sandbox Providers: Boat, GCP GCE &amp; GCP Firecracker microVMs<a class="heading-anchor" href="#cloud-sandbox-providers-boat-gcp-gce-gcp-firecracker-microvms" aria-label="Link to Cloud Sandbox Providers: Boat, GCP GCE &amp; GCP Firecracker microVMs">#</a></h2>
+<h3 id="option-1-boatdev-sandboxproviderboat">Option 1: Boat.dev (<code>SANDBOX_PROVIDER=&quot;boat&quot;</code>)<a class="heading-anchor" href="#option-1-boatdev-sandboxproviderboat" aria-label="Link to Option 1: Boat.dev (SANDBOX_PROVIDER=&quot;boat&quot;)">#</a></h3>
+<p>Set <code>BOAT_API_KEY</code> as a Worker secret (and optionally <code>BOAT_API_BASE</code>, defaulting to <code>https://boat.dev/api/v1</code>).</p>
+<h3 id="option-2-gcp-shielded-gce-vms-sandboxprovidergcp">Option 2: GCP Shielded GCE VMs (<code>SANDBOX_PROVIDER=&quot;gcp&quot;</code>)<a class="heading-anchor" href="#option-2-gcp-shielded-gce-vms-sandboxprovidergcp" aria-label="Link to Option 2: GCP Shielded GCE VMs (SANDBOX_PROVIDER=&quot;gcp&quot;)">#</a></h3>
+<p>Runs isolated Shielded Ubuntu 24.04 VMs inside a private VPC with zero public IPs, outbound Cloud NAT (Endpoint-Independent Mapping enabled for WebRTC P2P terminals), deny-inbound and deny-lateral firewalls, and fast ACPI S3 RAM suspend/resume:</p>
+<ol><li><strong>Provision private VPC, NAT, firewalls &amp; least-privilege service account:</strong><div class="code-block"><div class="code-head"><span class="code-lang">sh</span><button type="button" class="copy-btn" aria-label="Copy code"><svg class="icon" aria-hidden="true"><use href="#copy"/></svg><span>Copy</span></button></div><pre><code class="language-sh">./scripts/gcp-cloud-setup.sh</code></pre></div></li><li><strong>Bake the <code>cielon-cloud-base</code> image</strong> (pre-installs headless <code>cielon-engine</code>, Node 22, <code>gh</code>, agent CLIs, and early metadata bootstrap):<div class="code-block"><div class="code-head"><span class="code-lang">sh</span><button type="button" class="copy-btn" aria-label="Copy code"><svg class="icon" aria-hidden="true"><use href="#copy"/></svg><span>Copy</span></button></div><pre><code class="language-sh">./scripts/gcp-bake-image.sh</code></pre></div></li><li><strong>Configure Edge:</strong> Set <code>SANDBOX_PROVIDER=&quot;gcp&quot;</code>, <code>GCP_PROJECT_ID</code>, <code>GCP_SUBNETWORK</code>, <code>GCP_ZONE</code>, <code>GCP_IMAGE=&quot;family/cielon-cloud-base&quot;</code>, <code>GCP_SLEEP_MODE=&quot;suspend&quot;</code>, and secret <code>GCP_SERVICE_ACCOUNT_KEY</code> (service account JSON).</li><li><strong>Optional speedups:</strong> Enable a warm standby pool with <code>CLOUD_POOL_SIZE</code> (up to <code>20</code>, <code>CLOUD_POOL_MODE=&quot;suspended&quot;</code> or <code>&quot;running&quot;</code>), and sync hot repositories as shallow GCS bundles using <code>scripts/gcp-repo-mirror-sync.sh</code> + <code>CLOUD_REPO_MIRROR_URL</code>.</li></ol>
+<h3 id="option-3-gcp-firecracker-kvm-microvms-sandboxprovidergcp-microvm">Option 3: GCP Firecracker KVM microVMs (<code>SANDBOX_PROVIDER=&quot;gcp-microvm&quot;</code>)<a class="heading-anchor" href="#option-3-gcp-firecracker-kvm-microvms-sandboxprovidergcp-microvm" aria-label="Link to Option 3: GCP Firecracker KVM microVMs (SANDBOX_PROVIDER=&quot;gcp-microvm&quot;)">#</a></h3>
+<p>Runs lightweight <strong>Firecracker KVM microVMs</strong> managed by the Rust host daemon <a href="https://github.com/hstephan23/Cielon/tree/main/crates/microvm-host" target="_blank" rel="noopener"><code>crates/microvm-host</code></a> (<code>cielon-microvm-host</code>) on a dedicated GCP KVM host (nested-virt <code>n2-standard-16</code> with <code>enable-vmx</code> or bare-metal <code>c3-standard-192-metal</code> with NVMe Local SSDs).</p>
+<p>Key architecture highlights:</p>
+<ul><li><strong>O(1) storage &amp; snapshots:</strong> LVM thinpool snapshots on NVMe (<code>cielon-vg/thinpool</code>) with full Firecracker memory + vmstate snapshot suspend/resume.</li><li><strong>Strict host firewalling:</strong> Deterministic <code>/30</code> TAP interfaces (<code>172.24.0.0/16</code>) governed by <code>nftables</code> (<code>table inet cielon_microvm</code>) that allow outbound NAT while dropping guest→GCE metadata (<code>169.254.169.254</code>), microVM-to-microVM lateral traffic, and host VPC neighbors.</li><li><strong>MMDS v2 bootstrap &amp; private control plane:</strong> Guests receive session credentials via Firecracker MMDS v2 (<code>169.254.169.254/latest/meta-data/cielon-session-env</code>). Edge signs every host API call with HMAC-SHA256 (<code>GCP_MICROVM_AUTH_SECRET</code>, ±120s replay window) over a private <strong>Cloudflare Workers VPC</strong> (<code>GCP_MICROVM_VPC</code>) or <code>cloudflared</code> tunnel (<code>GCP_MICROVM_HOST_URL</code>) — zero public IP required on the KVM host.</li></ul>
+<p>Setup workflow:</p>
+<div class="code-block"><div class="code-head"><span class="code-lang">sh</span><button type="button" class="copy-btn" aria-label="Copy code"><svg class="icon" aria-hidden="true"><use href="#copy"/></svg><span>Copy</span></button></div><pre><code class="language-sh"># 1. Provision private VPC, IAP SSH rule, KVM host VM, Firecracker + LVM thinpool + systemd units
+./scripts/gcp-microvm-setup.sh
+
+# 2. On the Linux KVM host (as root), bake vmlinux + Ubuntu 24.04 ext4 rootfs into LVM thin base
+sudo ./scripts/gcp-microvm-bake.sh
+
+# 3. Verify KVM, Firecracker, kernel, and rootfs readiness on the host
+cielon-microvm-host check</code></pre></div>
+<p>Then set <code>SANDBOX_PROVIDER=&quot;gcp-microvm&quot;</code>, secret <code>GCP_MICROVM_AUTH_SECRET</code> (matching <code>/etc/cielon-microvm/env</code> on the host), and bind <code>GCP_MICROVM_VPC</code> or set <code>GCP_MICROVM_HOST_URL</code> on your Edge Worker.</p>
+<hr>
+<h2 id="self-hosted-macos-builds-private-installer">Self-hosted macOS builds &amp; private installer<a class="heading-anchor" href="#self-hosted-macos-builds-private-installer" aria-label="Link to Self-hosted macOS builds &amp; private installer">#</a></h2>
+<p>To distribute signed desktop builds pre-wired to your self-hosted Edge:</p>
+<ul><li>Build with <code>--features selfhost</code> and compile-time env vars <code>CIELON_DEFAULT_EDGE_URL</code>, <code>CIELON_DEFAULT_WORKOS_CLIENT_ID</code>, <code>CIELON_SELFHOST_INSTALL_ORIGIN</code>, and <code>CIELON_SELFHOST_UPDATE_PUBKEY</code> (plus optional <code>CIELON_SELFHOST_BUNDLE_ID</code>).</li><li>Deploy <code>edge/cielon-install/</code> (private R2 bucket + service binding to your Edge Worker) and configure <code>.github/workflows/mac-team-release.yml</code> as documented in <a href="https://github.com/hstephan23/Cielon/blob/main/edge/cielon-install/README.md" target="_blank" rel="noopener"><code>edge/cielon-install/README.md</code></a>.</li></ul>
+      </article>
+      <div class="doc-meta-foot">
+        <a href="https://github.com/hstephan23/Cielon/blob/main/docs/guides/self-hosting.md" target="_blank" rel="noopener"><svg class="icon" aria-hidden="true"><use href="#edit"/></svg> Edit this page on GitHub</a>
+        <a href="https://github.com/hstephan23/Cielon/issues" target="_blank" rel="noopener">Report a doc issue <svg class="icon" aria-hidden="true"><use href="#external"/></svg></a>
+      </div>
+      <nav class="pager" aria-label="Adjacent guides">
+    <a class="pager-card prev" href="/docs/cli-and-mcp"><span>← Previous</span><strong>CLI, MCP &amp; Headless</strong></a>
+    <div></div>
+  </nav>
+    </main>
+    <aside class="toc" aria-label="On this page">
+        <div class="toc-title">On this page</div>
+        <ul><li class="toc-h2"><a href="#prerequisites-local-verification">Prerequisites &amp; local verification</a></li><li class="toc-h2"><a href="#profile-a-minimal-accountless-teams-edge-authmodenative">Profile A: Minimal Accountless Teams Edge (AUTH_MODE=native)</a></li><li class="toc-h3"><a href="#1-create-an-r2-bucket">1. Create an R2 bucket</a></li><li class="toc-h3"><a href="#2-generate-an-es256-signing-key-pair">2. Generate an ES256 signing key pair</a></li><li class="toc-h3"><a href="#3-configure-your-private-wranglernativejsonc">3. Configure your private wrangler.native.jsonc</a></li><li class="toc-h3"><a href="#4-set-secrets-and-deploy">4. Set secrets and deploy</a></li><li class="toc-h3"><a href="#5-connect-from-cielon-community">5. Connect from Cielon Community</a></li><li class="toc-h3"><a href="#access-control-quota-variables">Access control &amp; quota variables</a></li><li class="toc-h2"><a href="#profile-b-full-team-cloud-self-host-authmodeworkos-or-hybrid">Profile B: Full Team &amp; Cloud Self-Host (AUTH_MODE=workos or hybrid)</a></li><li class="toc-h3"><a href="#1-deploy-the-credential-vault-first-edgevault">1. Deploy the Credential Vault first (edge/vault/)</a></li><li class="toc-h3"><a href="#2-deploy-the-full-edge-worker-edge">2. Deploy the full Edge Worker (edge/)</a></li><li class="toc-h2"><a href="#cloud-sandbox-providers-boat-gcp-gce-gcp-firecracker-microvms">Cloud Sandbox Providers: Boat, GCP GCE &amp; GCP Firecracker microVMs</a></li><li class="toc-h3"><a href="#option-1-boatdev-sandboxproviderboat">Option 1: Boat.dev (SANDBOX_PROVIDER=&quot;boat&quot;)</a></li><li class="toc-h3"><a href="#option-2-gcp-shielded-gce-vms-sandboxprovidergcp">Option 2: GCP Shielded GCE VMs (SANDBOX_PROVIDER=&quot;gcp&quot;)</a></li><li class="toc-h3"><a href="#option-3-gcp-firecracker-kvm-microvms-sandboxprovidergcp-microvm">Option 3: GCP Firecracker KVM microVMs (SANDBOX_PROVIDER=&quot;gcp-microvm&quot;)</a></li><li class="toc-h2"><a href="#self-hosted-macos-builds-private-installer">Self-hosted macOS builds &amp; private installer</a></li></ul>
+      </aside>
+  </div>
+  <footer class="site-foot">
+    <div class="site-foot-inner">
+      <a href="/" class="brand"><img src="/assets/cielon.svg" width="30" height="30" alt="">Cielon</a>
+      <a href="/docs">Documentation</a>
+      <a href="/community">Community for Mac</a>
+      <a href="https://github.com/hstephan23/Cielon" target="_blank" rel="noopener">GitHub</a>
+      <a href="https://github.com/hstephan23/Cielon/blob/main/LICENSE" target="_blank" rel="noopener">MIT License</a>
+    </div>
+  </footer>
+  <div class="theme-dock" aria-label="Website appearance" role="region">
+    <div id="docs-theme-menu" class="theme-menu" role="group" aria-label="Choose a theme" hidden>
+      <button type="button" data-theme-choice="sunset" aria-pressed="true"><span class="swatch sunset"></span>Sunset<svg class="icon check" aria-hidden="true"><use href="#check"/></svg></button>
+      <button type="button" data-theme-choice="midnight" aria-pressed="false"><span class="swatch midnight"></span>Midnight<svg class="icon check" aria-hidden="true"><use href="#check"/></svg></button>
+      <button type="button" data-theme-choice="daylight" aria-pressed="false"><span class="swatch daylight"></span>Daylight<svg class="icon check" aria-hidden="true"><use href="#check"/></svg></button>
+      <button type="button" data-theme-choice="obsidian" aria-pressed="false"><span class="swatch obsidian"></span>Obsidian<svg class="icon check" aria-hidden="true"><use href="#check"/></svg></button>
+    </div>
+    <button type="button" id="docs-theme-toggle" class="theme-pill" aria-expanded="false" aria-controls="docs-theme-menu">
+      <span class="swatch sunset"></span><span class="theme-label">Sunset</span><svg class="icon" aria-hidden="true"><use href="#switch"/></svg>
+    </button>
+  </div>
+  <dialog id="docs-search" aria-label="Search Cielon documentation">
+    <div class="search-bar">
+      <svg class="icon" aria-hidden="true"><use href="#search"/></svg>
+      <input type="search" autocomplete="off" placeholder="Search guides, commands, settings…" aria-label="Search documentation">
+      <button type="button" class="search-close" aria-label="Close search"><svg class="icon" aria-hidden="true"><use href="#close"/></svg></button>
+    </div>
+    <ul class="search-results" role="listbox" aria-label="Search results"></ul>
+    <p class="search-empty" hidden>No matching pages or sections. Try “agents”, “request control”, or “self-hosting”.</p>
+    <div class="search-foot"><span>↑ ↓ Navigate</span><span>↵ Open</span><span>Esc Close</span></div>
+  </dialog>
+</body>
+</html>

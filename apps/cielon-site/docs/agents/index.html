@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AI Coding Agents · Cielon Docs</title>
+  <meta name="description" content="12 built-in coding agents (native &amp; ACP), switching agents mid-thread, explicit CLI installs, ACP Registry, and multi-account slots.">
+  <meta name="theme-color" content="#0e0e15">
+  <link rel="canonical" href="https://cielon.dev/docs/agents">
+  <meta property="og:title" content="AI Coding Agents · Cielon Docs">
+  <meta property="og:description" content="12 built-in coding agents (native &amp; ACP), switching agents mid-thread, explicit CLI installs, ACP Registry, and multi-account slots.">
+  <meta property="og:type" content="article">
+  <meta property="og:url" content="https://cielon.dev/docs/agents">
+  <meta property="og:image" content="https://cielon.dev/assets/social.jpg">
+  <link rel="icon" href="/assets/cielon.svg" type="image/svg+xml">
+  <script src="/appearance.js"></script>
+  <link rel="stylesheet" href="/docs/docs.css">
+  <script src="/docs/docs.js" defer></script>
+</head>
+<body>
+  <svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="search" viewBox="0 0 24 24"><circle cx="10" cy="10" r="6.6"/><path d="m15 15 6 6"/></symbol>
+    <symbol id="close" viewBox="0 0 24 24"><path d="m5 5 14 14M5 19 19 5"/></symbol>
+    <symbol id="menu-icon" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
+    <symbol id="arrow" viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7"/></symbol>
+    <symbol id="external" viewBox="0 0 24 24"><path d="M5 19 19 5M6 5h13v13"/></symbol>
+    <symbol id="copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></symbol>
+    <symbol id="check" viewBox="0 0 24 24"><path d="m4 12 5 5 11-11"/></symbol>
+    <symbol id="switch" viewBox="0 0 24 24"><path d="m7 10 5-5 5 5M7 14l5 5 5-5"/></symbol>
+    <symbol id="edit" viewBox="0 0 24 24"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></symbol>
+  </svg>
+  <a class="skip" href="#content">Skip to content</a>
+  <header class="mast">
+    <div class="mast-inner">
+      <div class="mast-left">
+        <button type="button" id="drawer-toggle" class="drawer-toggle" aria-controls="docs-sidebar" aria-expanded="false" aria-label="Toggle documentation navigation"><svg class="icon" aria-hidden="true"><use href="#menu-icon"/></svg></button>
+        <a href="/" class="brand" aria-label="Cielon home"><img src="/assets/cielon.svg" width="34" height="34" alt="">Cielon</a>
+        <span class="brand-sep" aria-hidden="true"></span>
+        <a href="/docs" class="brand-sub">Docs</a>
+        <nav class="mast-nav" aria-label="Primary">
+          <a href="/docs" aria-current="page">Guides</a>
+          <a href="/community">Community</a>
+          <a href="/#changelog">Changelog</a>
+          <a href="https://github.com/hstephan23/Cielon/blob/main/ARCHITECTURE.md" target="_blank" rel="noopener">Architecture</a>
+        </nav>
+      </div>
+      <div class="mast-tools">
+        <button type="button" class="search-btn" data-open-search aria-keyshortcuts="Meta+K Control+K /">
+          <svg class="icon" aria-hidden="true"><use href="#search"/></svg>
+          <span class="search-label">Search docs…</span>
+          <kbd>⌘ K</kbd>
+        </button>
+        <a class="git-link" href="https://github.com/hstephan23/Cielon" target="_blank" rel="noopener" aria-label="Cielon on GitHub"><img src="/assets/marks/github.svg" width="19" height="19" alt=""></a>
+        <a class="button primary" href="/community">Install Mac <svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
+      </div>
+    </div>
+  </header>
+  <div id="drawer-backdrop" class="drawer-backdrop" hidden></div>
+  <div class="docs-shell">
+    <aside id="docs-sidebar" class="sidebar" aria-label="Documentation navigation">
+    <div class="sidebar-group">
+      <ul><li><a href="/docs">Overview</a></li></ul>
+    </div>
+    <div class="sidebar-group">
+      <div class="sidebar-heading">Start Here</div>
+      <ul><li><a href="/docs/getting-started">Getting Started</a></li></ul>
+    </div><div class="sidebar-group">
+      <div class="sidebar-heading">Core Workspace</div>
+      <ul><li><a href="/docs/agents" aria-current="page">AI Coding Agents</a></li><li><a href="/docs/workspace">Workspace &amp; Shortcuts</a></li></ul>
+    </div><div class="sidebar-group">
+      <div class="sidebar-heading">Collaborate</div>
+      <ul><li><a href="/docs/multiplayer">Multiplayer &amp; Sharing</a></li><li><a href="/docs/accountless-teams">Accountless Teams</a></li></ul>
+    </div><div class="sidebar-group">
+      <div class="sidebar-heading">Customize</div>
+      <ul><li><a href="/docs/customization">Customization</a></li></ul>
+    </div><div class="sidebar-group">
+      <div class="sidebar-heading">Cloud &amp; Costs</div>
+      <ul><li><a href="/docs/cloud-and-usage">Cloud &amp; API Usage</a></li></ul>
+    </div><div class="sidebar-group">
+      <div class="sidebar-heading">CLI &amp; Automation</div>
+      <ul><li><a href="/docs/cli-and-mcp">CLI, MCP &amp; Headless</a></li></ul>
+    </div><div class="sidebar-group">
+      <div class="sidebar-heading">Self-Hosting</div>
+      <ul><li><a href="/docs/self-hosting">Self-Hosting Edge &amp; Cloud</a></li></ul>
+    </div>
+    <div class="sidebar-divider" aria-hidden="true"></div>
+    <div class="sidebar-group">
+      <div class="sidebar-heading">Engineering & Source</div>
+      <ul>
+        <li><a href="https://github.com/hstephan23/Cielon/blob/main/docs/README.md" target="_blank" rel="noopener">Full Repo Docs Index</a></li>
+        <li><a href="https://github.com/hstephan23/Cielon/blob/main/ARCHITECTURE.md" target="_blank" rel="noopener">Architecture</a></li>
+        <li><a href="https://github.com/hstephan23/Cielon/blob/main/CONTRIBUTORS.md" target="_blank" rel="noopener">Contributing</a></li>
+        <li><a href="https://github.com/hstephan23/Cielon/blob/main/apps/zgx/docs/plugins.md" target="_blank" rel="noopener">Plugin API Spec</a></li>
+        <li><a href="https://github.com/hstephan23/Cielon/blob/main/apps/zgx/docs/templates.md" target="_blank" rel="noopener">Template Spec</a></li>
+      </ul>
+    </div>
+  </aside>
+    <main id="content" class="doc-main">
+      <div class="doc-eyebrow">
+        <span>Core Workspace</span>
+        <span class="dot" aria-hidden="true">·</span>
+        <span class="read-time">4 min read</span>
+      </div>
+      <article class="prose">
+        <h1>AI Coding Agents</h1>
+<p>Cielon gives you one unified workspace for <strong>12 built-in coding agents</strong> plus dynamic <strong>ACP Registry</strong> and custom local ACP agents. You keep your existing agent accounts, CLI configurations, and subscriptions — and you can switch agents mid-thread while carrying earlier conversation context forward.</p>
+<h2 id="supported-built-in-agents">Supported built-in agents<a class="heading-anchor" href="#supported-built-in-agents" aria-label="Link to Supported built-in agents">#</a></h2>
+<p>Cielon drives each agent through a dedicated native driver or its shared Agent Client Protocol (ACP) driver.</p>
+<h3 id="native-drivers-7">Native drivers (7)<a class="heading-anchor" href="#native-drivers-7" aria-label="Link to Native drivers (7)">#</a></h3>
+<div class="table-wrap"><table><thead><tr><th>Agent</th><th>CLI / Transport</th><th>Executable override</th><th>Auth &amp; rate-limit probes</th></tr></thead><tbody><tr><td><strong>Claude Code</strong></td><td><code>claude</code> (stream-json)</td><td><code>CLAUDE_CODE_EXECUTABLE</code></td><td>Claude OAuth or API key (including custom gateway/base URL). Displays 5h Session &amp; 7d Week meters, or gateway monthly credits.</td></tr><tr><td><strong>Codex</strong></td><td><code>codex app-server</code> (JSON-RPC)</td><td><code>CODEX_EXECUTABLE</code></td><td>ChatGPT OAuth or OpenAI API key. Displays Session/Week/Month limits, plan label, and speed-tier pricing (<code>Fast</code> / <code>Ultrafast</code> / <code>Flex</code>).</td></tr><tr><td><strong>Cursor</strong></td><td><code>cursor-agent</code> via bundled <code>@cursor/sdk</code> shim</td><td><code>CURSOR_SDK_SHIM_EXECUTABLE</code></td><td>Cursor CLI auth with usage probe.</td></tr><tr><td><strong>OpenCode</strong></td><td><code>opencode serve</code> (local HTTP/SSE)</td><td><code>OPENCODE_EXECUTABLE</code></td><td>Multi-provider API keys and OAuth (<code>auth.json</code>: Anthropic, OpenAI, Copilot, etc.) with keyed usage probes.</td></tr><tr><td><strong>Pi</strong></td><td><code>pi --mode rpc --no-themes</code></td><td><code>PI_EXECUTABLE</code></td><td>Multi-provider API keys and OAuth (<code>auth.json</code>, including GitHub Copilot) with keyed usage probes.</td></tr><tr><td><strong>Oh My Pi</strong></td><td><code>omp --mode rpc-ui --allow-home</code></td><td><code>OMP_EXECUTABLE</code></td><td>CLI-managed authentication.</td></tr><tr><td><strong>Muse Code</strong></td><td><code>muse serve</code> (MSP JSON-RPC 2.0)</td><td><code>MUSE_EXECUTABLE</code></td><td>Cielon account store; isolates inherited <code>META_API_KEY</code> and disables background auto-update.</td></tr></tbody></table></div>
+<h3 id="built-in-acp-drivers-5">Built-in ACP drivers (5)<a class="heading-anchor" href="#built-in-acp-drivers-5" aria-label="Link to Built-in ACP drivers (5)">#</a></h3>
+<div class="table-wrap"><table><thead><tr><th>Agent</th><th>Command</th><th>Executable override</th><th>Auth &amp; rate-limit probes</th></tr></thead><tbody><tr><td><strong>Devin</strong></td><td><code>devin acp</code></td><td><code>DEVIN_EXECUTABLE</code></td><td>Devin login or API key; seat and credit usage probe.</td></tr><tr><td><strong>Grok</strong></td><td><code>grok --no-auto-update agent --no-leader stdio</code></td><td><code>GROK_EXECUTABLE</code></td><td>xAI OIDC OAuth with token refresh; credit usage probe.</td></tr><tr><td><strong>Hermes</strong></td><td><code>hermes acp</code></td><td><code>HERMES_EXECUTABLE</code></td><td>Nous Portal / multi-provider API keys; keyed usage probe. <em>(May require Hermes' ACP Python extra.)</em></td></tr><tr><td><strong>fx</strong></td><td><code>fx acp</code></td><td><code>FX_EXECUTABLE</code></td><td>CLI-managed (<code>fx login</code> / <code>fx setup</code>). <em>(Unix one-click installer; manual setup on Windows.)</em></td></tr><tr><td><strong>Antigravity</strong></td><td><code>agy_acp_server</code></td><td><code>ANTIGRAVITY_ACP_EXECUTABLE</code></td><td>Google OAuth; per-model-group Session &amp; Week meters (<code>Gemini</code>, <code>Claude &amp; GPT</code>) and tier badge.</td></tr></tbody></table></div>
+<hr>
+<h2 id="installing-and-updating-agent-clis">Installing and updating agent CLIs<a class="heading-anchor" href="#installing-and-updating-agent-clis" aria-label="Link to Installing and updating agent CLIs">#</a></h2>
+<p>Cielon <strong>never</strong> downloads or installs an agent CLI automatically when detecting what is on your computer.</p>
+<ol><li>Open <strong>Settings → Providers</strong> (choose the target device at the top if you are connected to multiple devices or Cloud).</li><li>Click <strong>Install</strong> next to any built-in agent to run that vendor's official installer on the selected device.<ul><li>Installers run non-interactively (<code>CI=1</code>, <code>NONINTERACTIVE=1</code>, 15-minute timeout, redacted output, no <code>sudo</code> elevation).</li><li>For Antigravity, Cielon downloads the verified Google-hosted release from the ACP registry (with a bundled archive pin as fallback).</li><li>For the full command table across Unix and Windows, see <a href="https://github.com/hstephan23/Cielon/blob/main/crates/harness/README.md" target="_blank" rel="noopener">Explicit agent installation</a>.</li></ul></li><li>Sign in to the agent from <strong>Settings → Providers</strong> or via the agent's own CLI.</li></ol>
+<h3 id="update-policies">Update policies<a class="heading-anchor" href="#update-policies" aria-label="Link to Update policies">#</a></h3>
+<p>Each installed agent can be configured with an individual update policy in <strong>Settings → Providers</strong>:</p>
+<ul><li><strong>Notify</strong> <em>(default)</em> — Alerts you when a newer CLI version is available.</li><li><strong>Auto when idle</strong> — Updates automatically once no turns are active (or in the background when the vendor installer preserves running binaries).</li><li><strong>Off</strong> — Never checks or applies CLI updates automatically.</li></ul>
+<hr>
+<h2 id="multi-account-switching-provider-options">Multi-account switching &amp; provider options<a class="heading-anchor" href="#multi-account-switching-provider-options" aria-label="Link to Multi-account switching &amp; provider options">#</a></h2>
+<p>Many harnesses support multiple saved credential slots in <strong>Settings → Providers</strong> (for example, switching between a personal subscription and a work API key or gateway). Additional per-agent options where supported include:</p>
+<ul><li><strong>Native subagents toggle</strong> (e.g., Claude Code) — Turn off an agent's built-in subagent tools to route delegation through Cielon's <code>create_chats</code> side-chat workflow instead.</li><li><strong>Only Cielon's MCP servers</strong> (Claude Code, Codex, Pi) — Prevents the harness from loading external machine-wide MCP servers outside those managed by Cielon.</li><li><strong>Code / Plan mode &amp; Reasoning effort</strong> — Select directly from the composer pickers before or between turns.</li></ul>
+<hr>
+<h2 id="switching-agents-mid-thread">Switching agents mid-thread<a class="heading-anchor" href="#switching-agents-mid-thread" aria-label="Link to Switching agents mid-thread">#</a></h2>
+<p>You do not need to open a new thread to get a second opinion or switch strengths — for example, drafting an implementation with Claude Code and reviewing or testing edge cases with Codex or Antigravity.</p>
+<ol><li>Open the model picker (<code>⌘/</code> on macOS, <code>Ctrl+/</code> on Linux/Windows) in the composer.</li><li>Choose any available agent and model.</li><li>Send your next prompt. Cielon passes the earlier conversation context to the newly selected agent so work continues seamlessly in the same thread.</li></ol>
+<aside class="callout callout-note" role="note"><div class="callout-title">Note</div><p>Live background processes or agent-internal tool connections opened by the previous agent do not transfer across harnesses and may need to be reopened by the new agent.</p></aside>
+<hr>
+<h2 id="adding-acp-registry-custom-agents">Adding ACP Registry &amp; custom agents<a class="heading-anchor" href="#adding-acp-registry-custom-agents" aria-label="Link to Adding ACP Registry &amp; custom agents">#</a></h2>
+<p>Beyond the 12 built-in drivers, Cielon supports any agent speaking the <strong>Agent Client Protocol (ACP)</strong>:</p>
+<h3 id="from-the-acp-registry">From the ACP Registry<a class="heading-anchor" href="#from-the-acp-registry" aria-label="Link to From the ACP Registry">#</a></h3>
+<ol><li>Go to <strong>Settings → Providers → Add another agent</strong>.</li><li>Browse the live <a href="https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json" target="_blank" rel="noopener">ACP Registry</a> (built-in agents are automatically deduplicated).</li><li>Install supported distributions:<ul><li><strong>Binary archives</strong> (verified against the registry SHA-256 digest when published)</li><li><strong><code>npx</code></strong> packages (pinned to an exact version with <code>--ignore-scripts</code>)</li><li><strong><code>uvx</code></strong> packages (pinned to an exact PyPI version)</li></ul></li></ol>
+<p>Registry agents appear in the picker under <code>acp.&lt;registry_id&gt;</code> on the devices where you installed them.</p>
+<h3 id="run-your-own-custom-acp-agent">Run your own custom ACP agent<a class="heading-anchor" href="#run-your-own-custom-acp-agent" aria-label="Link to Run your own custom ACP agent">#</a></h3>
+<p>In <strong>Settings → Providers → Add another agent → Run your own agent</strong>, specify:</p>
+<ul><li><strong>Name</strong> — Display label in the model picker</li><li><strong>Command &amp; arguments</strong> — Any local executable that speaks ACP over stdio</li><li><strong>Environment variables</strong> — Stored strictly locally on this device and never synced to other devices or Edge</li></ul>
+<hr>
+<h2 id="testing-offline-with-the-mock-agent">Testing offline with the Mock agent<a class="heading-anchor" href="#testing-offline-with-the-mock-agent" aria-label="Link to Testing offline with the Mock agent">#</a></h2>
+<p>To test Cielon's interface, streaming markdown, subagents, todos, or multiplayer flows without consuming real tokens or connecting to the internet, launch with the simulated Mock harness:</p>
+<div class="code-block"><div class="code-head"><span class="code-lang">sh</span><button type="button" class="copy-btn" aria-label="Copy code"><svg class="icon" aria-hidden="true"><use href="#copy"/></svg><span>Copy</span></button></div><pre><code class="language-sh">ZERON_ZGX_MOCK=1 cargo run --release -- main</code></pre></div>
+<p>Optional engine knobs for shaping simulated runs:</p>
+<div class="table-wrap"><table><thead><tr><th>Environment variable</th><th>Effect</th></tr></thead><tbody><tr><td><code>ZERON_HARNESS=mock</code></td><td>Enables the Mock harness directly on a standalone/headless engine</td></tr><tr><td><code>ZERON_MOCK_DELAY_MS=900</code></td><td>Slows streaming output to inspect live transitions</td></tr><tr><td><code>ZERON_MOCK_THINKING=1</code></td><td>Emits markdown-heavy thinking blocks</td></tr><tr><td><code>ZERON_MOCK_SUBAGENT=1</code></td><td>Spawns simulated subagent transcripts</td></tr><tr><td><code>ZERON_MOCK_TODO=1</code></td><td>Works through an 8-item checklist in the todo panel</td></tr><tr><td><code>ZERON_MOCK_BACKGROUND=1</code></td><td>Leaves 3 simulated background processes running in the composer tray</td></tr></tbody></table></div>
+      </article>
+      <div class="doc-meta-foot">
+        <a href="https://github.com/hstephan23/Cielon/blob/main/docs/guides/agents.md" target="_blank" rel="noopener"><svg class="icon" aria-hidden="true"><use href="#edit"/></svg> Edit this page on GitHub</a>
+        <a href="https://github.com/hstephan23/Cielon/issues" target="_blank" rel="noopener">Report a doc issue <svg class="icon" aria-hidden="true"><use href="#external"/></svg></a>
+      </div>
+      <nav class="pager" aria-label="Adjacent guides">
+    <a class="pager-card prev" href="/docs/getting-started"><span>← Previous</span><strong>Getting Started</strong></a>
+    <a class="pager-card next" href="/docs/workspace"><span>Next →</span><strong>Workspace &amp; Shortcuts</strong></a>
+  </nav>
+    </main>
+    <aside class="toc" aria-label="On this page">
+        <div class="toc-title">On this page</div>
+        <ul><li class="toc-h2"><a href="#supported-built-in-agents">Supported built-in agents</a></li><li class="toc-h3"><a href="#native-drivers-7">Native drivers (7)</a></li><li class="toc-h3"><a href="#built-in-acp-drivers-5">Built-in ACP drivers (5)</a></li><li class="toc-h2"><a href="#installing-and-updating-agent-clis">Installing and updating agent CLIs</a></li><li class="toc-h3"><a href="#update-policies">Update policies</a></li><li class="toc-h2"><a href="#multi-account-switching-provider-options">Multi-account switching &amp; provider options</a></li><li class="toc-h2"><a href="#switching-agents-mid-thread">Switching agents mid-thread</a></li><li class="toc-h2"><a href="#adding-acp-registry-custom-agents">Adding ACP Registry &amp; custom agents</a></li><li class="toc-h3"><a href="#from-the-acp-registry">From the ACP Registry</a></li><li class="toc-h3"><a href="#run-your-own-custom-acp-agent">Run your own custom ACP agent</a></li><li class="toc-h2"><a href="#testing-offline-with-the-mock-agent">Testing offline with the Mock agent</a></li></ul>
+      </aside>
+  </div>
+  <footer class="site-foot">
+    <div class="site-foot-inner">
+      <a href="/" class="brand"><img src="/assets/cielon.svg" width="30" height="30" alt="">Cielon</a>
+      <a href="/docs">Documentation</a>
+      <a href="/community">Community for Mac</a>
+      <a href="https://github.com/hstephan23/Cielon" target="_blank" rel="noopener">GitHub</a>
+      <a href="https://github.com/hstephan23/Cielon/blob/main/LICENSE" target="_blank" rel="noopener">MIT License</a>
+    </div>
+  </footer>
+  <div class="theme-dock" aria-label="Website appearance" role="region">
+    <div id="docs-theme-menu" class="theme-menu" role="group" aria-label="Choose a theme" hidden>
+      <button type="button" data-theme-choice="sunset" aria-pressed="true"><span class="swatch sunset"></span>Sunset<svg class="icon check" aria-hidden="true"><use href="#check"/></svg></button>
+      <button type="button" data-theme-choice="midnight" aria-pressed="false"><span class="swatch midnight"></span>Midnight<svg class="icon check" aria-hidden="true"><use href="#check"/></svg></button>
+      <button type="button" data-theme-choice="daylight" aria-pressed="false"><span class="swatch daylight"></span>Daylight<svg class="icon check" aria-hidden="true"><use href="#check"/></svg></button>
+      <button type="button" data-theme-choice="obsidian" aria-pressed="false"><span class="swatch obsidian"></span>Obsidian<svg class="icon check" aria-hidden="true"><use href="#check"/></svg></button>
+    </div>
+    <button type="button" id="docs-theme-toggle" class="theme-pill" aria-expanded="false" aria-controls="docs-theme-menu">
+      <span class="swatch sunset"></span><span class="theme-label">Sunset</span><svg class="icon" aria-hidden="true"><use href="#switch"/></svg>
+    </button>
+  </div>
+  <dialog id="docs-search" aria-label="Search Cielon documentation">
+    <div class="search-bar">
+      <svg class="icon" aria-hidden="true"><use href="#search"/></svg>
+      <input type="search" autocomplete="off" placeholder="Search guides, commands, settings…" aria-label="Search documentation">
+      <button type="button" class="search-close" aria-label="Close search"><svg class="icon" aria-hidden="true"><use href="#close"/></svg></button>
+    </div>
+    <ul class="search-results" role="listbox" aria-label="Search results"></ul>
+    <p class="search-empty" hidden>No matching pages or sections. Try “agents”, “request control”, or “self-hosting”.</p>
+    <div class="search-foot"><span>↑ ↓ Navigate</span><span>↵ Open</span><span>Esc Close</span></div>
+  </dialog>
+</body>
+</html>

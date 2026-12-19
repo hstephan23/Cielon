@@ -10,7 +10,7 @@ Cielon 是 [Zeron](https://github.com/zeronsh/zeron) 的独立分支。感谢 Wi
 
 *[English](README.md) | 简体中文 | [한국어](README.ko.md) | [日本語](README.ja.md) | [Español](README.es.md)*
 
-[cielon.dev](https://cielon.dev) · [构建 Mac 版 Cielon Community](community/README.md#build-a-local-preview)
+[cielon.dev](https://cielon.dev) · [文档](https://cielon.dev/docs)（[仓库内](docs/README.md)） · [安装 Mac 版 Cielon Community](https://cielon.dev/community) · [从源码构建](community/README.md#build-a-local-preview)
 
 ## 如何在会话中协作
 

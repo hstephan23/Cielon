@@ -71,6 +71,8 @@ test('keeps the static homepage if storage is missing or corrupt and passes othe
     assert.equal(await res.text(), 'built-in site')
   }
   assert.equal(await (await worker.fetch(new Request(origin + '/site.css'), { ASSETS })).text(), 'built-in site')
+  assert.equal(await (await worker.fetch(new Request(origin + '/docs'), { ASSETS })).text(), 'built-in site')
+  assert.equal(await (await worker.fetch(new Request(origin + '/docs/getting-started'), { ASSETS })).text(), 'built-in site')
 })
 
 // Public response from /updates/manifest.json, kept as a verification fixture.

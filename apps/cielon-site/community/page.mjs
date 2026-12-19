@@ -887,12 +887,13 @@ export async function renderCommunityPage(release, installerScript, origin = SIT
         <img src="/assets/cielon.svg" width="38" height="38" alt="">Cielon
       </a>
       <div class="nav-tools">
+        <a class="nav-link" href="/docs">Docs</a>
         <a class="nav-link" href="#steps">Setup</a>
         <a class="nav-link" href="#details">Details</a>
         <a class="git-link" href="https://github.com/${communityRepo}" aria-label="Cielon source on GitHub">
           <svg class="icon fill" aria-hidden="true"><use href="#github"/></svg>
         </a>
-        <a class="button glass small" href="${EDGE_URL}">Self-host Edge <svg class="icon" aria-hidden="true"><use href="#external"/></svg></a>
+        <a class="button glass small" href="/docs/self-hosting">Self-host Edge</a>
       </div>
     </div>
   </header>
@@ -978,7 +979,7 @@ export async function renderCommunityPage(release, installerScript, origin = SIT
             <span class="note-icon" aria-hidden="true"><svg class="icon"><use href="#archive"/></svg></span>
             <div>
               <h3>Accountless teams &amp; isolated profile</h3>
-              <p>Installs as <strong>Cielon Community.app</strong> (<code>dev.cielon.community</code>) with its own <code>~/.cielon-community</code> profile, leaving any Team <code>Cielon.app</code> untouched. Personal chats stay strictly local; create teams on <code>edge.cielon.dev</code> with a server password, join via invite links, or <a href="${EDGE_URL}">self-host Cielon Edge</a>.</p>
+              <p>Installs as <strong>Cielon Community.app</strong> (<code>dev.cielon.community</code>) with its own <code>~/.cielon-community</code> profile, leaving any Team <code>Cielon.app</code> untouched. Personal chats stay strictly local; create teams on <code>edge.cielon.dev</code> with a server password, join via invite links, or <a href="/docs/self-hosting">self-host Cielon Edge</a>.</p>
             </div>
           </li>
           <li>
@@ -999,9 +1000,10 @@ export async function renderCommunityPage(release, installerScript, origin = SIT
         <img src="/assets/cielon.svg" width="38" height="38" alt="">Cielon
       </a>
       <a href="/">cielon.dev</a>
+      <a href="/docs">Docs</a>
       <a href="https://github.com/${communityRepo}">GitHub</a>
       ${release ? '<a href="/community/install.rb">Review installer</a>' : ''}
-      <a href="${EDGE_URL}">Self-host Edge</a>
+      <a href="/docs/self-hosting">Self-host Edge</a>
       <a href="${TEAM_INSTALLER_URL}">Private team installer</a>
       <a href="https://github.com/${communityRepo}/blob/main/LICENSE">MIT License</a>
     </div>

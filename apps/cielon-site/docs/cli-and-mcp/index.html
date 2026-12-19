@@ -1,0 +1,257 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CLI, MCP &amp; Headless · Cielon Docs</title>
+  <meta name="description" content="Complete cielon CLI reference, Linux headless daemon, cielon tool &amp; cielon mcp fast-path commands, external MCP pool, and mobile companions.">
+  <meta name="theme-color" content="#0e0e15">
+  <link rel="canonical" href="https://cielon.dev/docs/cli-and-mcp">
+  <meta property="og:title" content="CLI, MCP &amp; Headless · Cielon Docs">
+  <meta property="og:description" content="Complete cielon CLI reference, Linux headless daemon, cielon tool &amp; cielon mcp fast-path commands, external MCP pool, and mobile companions.">
+  <meta property="og:type" content="article">
+  <meta property="og:url" content="https://cielon.dev/docs/cli-and-mcp">
+  <meta property="og:image" content="https://cielon.dev/assets/social.jpg">
+  <link rel="icon" href="/assets/cielon.svg" type="image/svg+xml">
+  <script src="/appearance.js"></script>
+  <link rel="stylesheet" href="/docs/docs.css">
+  <script src="/docs/docs.js" defer></script>
+</head>
+<body>
+  <svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="search" viewBox="0 0 24 24"><circle cx="10" cy="10" r="6.6"/><path d="m15 15 6 6"/></symbol>
+    <symbol id="close" viewBox="0 0 24 24"><path d="m5 5 14 14M5 19 19 5"/></symbol>
+    <symbol id="menu-icon" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
+    <symbol id="arrow" viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7"/></symbol>
+    <symbol id="external" viewBox="0 0 24 24"><path d="M5 19 19 5M6 5h13v13"/></symbol>
+    <symbol id="copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></symbol>
+    <symbol id="check" viewBox="0 0 24 24"><path d="m4 12 5 5 11-11"/></symbol>
+    <symbol id="switch" viewBox="0 0 24 24"><path d="m7 10 5-5 5 5M7 14l5 5 5-5"/></symbol>
+    <symbol id="edit" viewBox="0 0 24 24"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></symbol>
+  </svg>
+  <a class="skip" href="#content">Skip to content</a>
+  <header class="mast">
+    <div class="mast-inner">
+      <div class="mast-left">
+        <button type="button" id="drawer-toggle" class="drawer-toggle" aria-controls="docs-sidebar" aria-expanded="false" aria-label="Toggle documentation navigation"><svg class="icon" aria-hidden="true"><use href="#menu-icon"/></svg></button>
+        <a href="/" class="brand" aria-label="Cielon home"><img src="/assets/cielon.svg" width="34" height="34" alt="">Cielon</a>
+        <span class="brand-sep" aria-hidden="true"></span>
+        <a href="/docs" class="brand-sub">Docs</a>
+        <nav class="mast-nav" aria-label="Primary">
+          <a href="/docs" aria-current="page">Guides</a>
+          <a href="/community">Community</a>
+          <a href="/#changelog">Changelog</a>
+          <a href="https://github.com/hstephan23/Cielon/blob/main/ARCHITECTURE.md" target="_blank" rel="noopener">Architecture</a>
+        </nav>
+      </div>
+      <div class="mast-tools">
+        <button type="button" class="search-btn" data-open-search aria-keyshortcuts="Meta+K Control+K /">
+          <svg class="icon" aria-hidden="true"><use href="#search"/></svg>
+          <span class="search-label">Search docs…</span>
+          <kbd>⌘ K</kbd>
+        </button>
+        <a class="git-link" href="https://github.com/hstephan23/Cielon" target="_blank" rel="noopener" aria-label="Cielon on GitHub"><img src="/assets/marks/github.svg" width="19" height="19" alt=""></a>
+        <a class="button primary" href="/community">Install Mac <svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
+      </div>
+    </div>
+  </header>
+  <div id="drawer-backdrop" class="drawer-backdrop" hidden></div>
+  <div class="docs-shell">
+    <aside id="docs-sidebar" class="sidebar" aria-label="Documentation navigation">
+    <div class="sidebar-group">
+      <ul><li><a href="/docs">Overview</a></li></ul>
+    </div>
+    <div class="sidebar-group">
+      <div class="sidebar-heading">Start Here</div>
+      <ul><li><a href="/docs/getting-started">Getting Started</a></li></ul>
+    </div><div class="sidebar-group">
+      <div class="sidebar-heading">Core Workspace</div>
+      <ul><li><a href="/docs/agents">AI Coding Agents</a></li><li><a href="/docs/workspace">Workspace &amp; Shortcuts</a></li></ul>
+    </div><div class="sidebar-group">
+      <div class="sidebar-heading">Collaborate</div>
+      <ul><li><a href="/docs/multiplayer">Multiplayer &amp; Sharing</a></li><li><a href="/docs/accountless-teams">Accountless Teams</a></li></ul>
+    </div><div class="sidebar-group">
+      <div class="sidebar-heading">Customize</div>
+      <ul><li><a href="/docs/customization">Customization</a></li></ul>
+    </div><div class="sidebar-group">
+      <div class="sidebar-heading">Cloud &amp; Costs</div>
+      <ul><li><a href="/docs/cloud-and-usage">Cloud &amp; API Usage</a></li></ul>
+    </div><div class="sidebar-group">
+      <div class="sidebar-heading">CLI &amp; Automation</div>
+      <ul><li><a href="/docs/cli-and-mcp" aria-current="page">CLI, MCP &amp; Headless</a></li></ul>
+    </div><div class="sidebar-group">
+      <div class="sidebar-heading">Self-Hosting</div>
+      <ul><li><a href="/docs/self-hosting">Self-Hosting Edge &amp; Cloud</a></li></ul>
+    </div>
+    <div class="sidebar-divider" aria-hidden="true"></div>
+    <div class="sidebar-group">
+      <div class="sidebar-heading">Engineering & Source</div>
+      <ul>
+        <li><a href="https://github.com/hstephan23/Cielon/blob/main/docs/README.md" target="_blank" rel="noopener">Full Repo Docs Index</a></li>
+        <li><a href="https://github.com/hstephan23/Cielon/blob/main/ARCHITECTURE.md" target="_blank" rel="noopener">Architecture</a></li>
+        <li><a href="https://github.com/hstephan23/Cielon/blob/main/CONTRIBUTORS.md" target="_blank" rel="noopener">Contributing</a></li>
+        <li><a href="https://github.com/hstephan23/Cielon/blob/main/apps/zgx/docs/plugins.md" target="_blank" rel="noopener">Plugin API Spec</a></li>
+        <li><a href="https://github.com/hstephan23/Cielon/blob/main/apps/zgx/docs/templates.md" target="_blank" rel="noopener">Template Spec</a></li>
+      </ul>
+    </div>
+  </aside>
+    <main id="content" class="doc-main">
+      <div class="doc-eyebrow">
+        <span>CLI &amp; Automation</span>
+        <span class="dot" aria-hidden="true">·</span>
+        <span class="read-time">3 min read</span>
+      </div>
+      <article class="prose">
+        <h1>CLI, MCP &amp; Headless Mode</h1>
+<p>Every packaged Cielon install ships the <code>cielon</code> CLI alongside the desktop app, and the standalone <code>apps/zeron</code> binary runs the full engine headless with zero windowing dependencies.</p>
+<hr>
+<h2 id="cielon-cli-command-reference"><code>cielon</code> CLI command reference<a class="heading-anchor" href="#cielon-cli-command-reference" aria-label="Link to cielon CLI command reference">#</a></h2>
+<p>Global flag: <code>--org &lt;ORG_ID&gt;</code> targets a specific running organization engine daemon. Launch the desktop window in safe mode with <code>cielon --safe-mode</code>, or open a deep link with <code>cielon &lt;cielon://...&gt;</code>.</p>
+<h3 id="engine-status-updates">Engine, status &amp; updates<a class="heading-anchor" href="#engine-status-updates" aria-label="Link to Engine, status &amp; updates">#</a></h3>
+<div class="table-wrap"><table><thead><tr><th>Command</th><th>Purpose</th></tr></thead><tbody><tr><td><code>cielon headless</code></td><td>Run the engine without a desktop window (serves localhost IPC; joins Edge rooms when synced or in a native team).</td></tr><tr><td><code>cielon status</code></td><td>Show active workspace scope (<code>Local</code>, <code>Synced</code>, <code>Development</code>), authentication state, and engine health.</td></tr><tr><td><code>cielon sync</code></td><td>Live sync diagnostics: per-room connection states, ack ages, and rejoin/probe/resync counters.</td></tr><tr><td><code>cielon login</code> / <code>cielon logout</code></td><td>Sign in or out of WorkOS <code>session.json</code> while the engine is stopped <em>(not available in Community; use <code>cielon team</code>)</em>.</td></tr><tr><td><code>cielon update [--check]</code></td><td>Check for or apply signed updates (<code>--check</code> exits with code <code>1</code> if an update is available).</td></tr></tbody></table></div>
+<h3 id="background-daemon-launchd-systemd">Background daemon (<code>launchd</code> / <code>systemd</code>)<a class="heading-anchor" href="#background-daemon-launchd-systemd" aria-label="Link to Background daemon (launchd / systemd)">#</a></h3>
+<p>Manage an always-on headless engine on macOS (<code>~/Library/LaunchAgents/</code>) or Linux (<code>~/.config/systemd/user/cielon.service</code> with optional <code>~/.cielon-app/env</code>):</p>
+<div class="code-block"><div class="code-head"><span class="code-lang">sh</span><button type="button" class="copy-btn" aria-label="Copy code"><svg class="icon" aria-hidden="true"><use href="#copy"/></svg><span>Copy</span></button></div><pre><code class="language-sh">cielon daemon install
+cielon daemon start
+cielon daemon status
+cielon daemon restart
+cielon daemon stop
+cielon daemon uninstall</code></pre></div>
+<p><em>(Windows background service installation is not yet supported; run <code>cielon headless</code> directly or via Task Scheduler.)</em></p>
+<h3 id="accountless-teams-identity-pairing">Accountless teams, identity &amp; pairing<a class="heading-anchor" href="#accountless-teams-identity-pairing" aria-label="Link to Accountless teams, identity &amp; pairing">#</a></h3>
+<div class="code-block"><div class="code-head"><span class="code-lang">sh</span><button type="button" class="copy-btn" aria-label="Copy code"><svg class="icon" aria-hidden="true"><use href="#copy"/></svg><span>Copy</span></button></div><pre><code class="language-sh"># Local Ed25519 identity
+cielon identity show [--json]
+cielon identity set-name &quot;Alex&quot; [--title &quot;Staff Engineer&quot;]
+cielon identity recovery-key
+cielon identity restore &lt;CLN-REC-...&gt;
+cielon identity devices [--edge &lt;url&gt;] [--json]
+cielon identity revoke-device &lt;device_id&gt; [--edge &lt;url&gt;]
+
+# Accountless teams
+cielon team list [--json]
+cielon team create &quot;&lt;name&gt;&quot; [--edge &lt;url&gt;] [--server-secret &lt;password&gt;] [--json]
+cielon team join &lt;invite-code-or-url&gt; [--edge &lt;url&gt;] [--name &quot;&lt;display&gt;&quot;] [--preview] [--json]
+cielon team invite &lt;org_id&gt; [--role member|admin] [--max-uses &lt;n&gt;] [--expires-hours &lt;h&gt; | --never-expires] [--require-approval] [--json]
+cielon team invites &lt;org_id&gt; [--json]
+cielon team revoke-invite &lt;org_id&gt; &lt;invite_id&gt;
+cielon team requests &lt;org_id&gt; [--json]
+cielon team approve &lt;org_id&gt; &lt;request_id&gt;
+cielon team deny &lt;org_id&gt; &lt;request_id&gt;
+cielon team remove &lt;org_id&gt;
+
+# Zero-knowledge E2EE device pairing &amp; team bookmarks
+cielon pair start [--edge &lt;url&gt;] [--full] [--yes] [--json]
+cielon pair join &lt;code&gt; [--edge &lt;url&gt;] [--name &quot;&lt;device&gt;&quot;] [--json]
+cielon pair sync-teams [--edge &lt;url&gt;] [--json]</code></pre></div>
+<h3 id="plugins-templates">Plugins &amp; templates<a class="heading-anchor" href="#plugins-templates" aria-label="Link to Plugins &amp; templates">#</a></h3>
+<div class="code-block"><div class="code-head"><span class="code-lang">sh</span><button type="button" class="copy-btn" aria-label="Copy code"><svg class="icon" aria-hidden="true"><use href="#copy"/></svg><span>Copy</span></button></div><pre><code class="language-sh">cielon plugin new &lt;id&gt; [--name &quot;&lt;name&gt;&quot;] [--permission &lt;perm&gt;...]
+cielon plugin sign &lt;target&gt;
+cielon plugin verify &lt;path&gt;
+cielon plugin list
+cielon plugin export &lt;id&gt; [--to &lt;path&gt;]
+
+cielon template list
+cielon template use &lt;id&gt;             # `cielon template use zeron` restores default UI even while closed
+cielon template create &lt;id&gt; [--name &quot;&lt;name&gt;&quot;] [--from &lt;id&gt;]
+cielon template status &lt;id&gt;
+cielon template delete &lt;id&gt;</code></pre></div>
+<hr>
+<h2 id="running-headless-on-a-linux-vps">Running headless on a Linux VPS<a class="heading-anchor" href="#running-headless-on-a-linux-vps" aria-label="Link to Running headless on a Linux VPS">#</a></h2>
+<p>Run a headless Cielon engine on a remote server so agents continue working when your laptop sleeps, then drive it from your laptop or phone:</p>
+<div class="code-block"><div class="code-head"><span class="code-lang">sh</span><button type="button" class="copy-btn" aria-label="Copy code"><svg class="icon" aria-hidden="true"><use href="#copy"/></svg><span>Copy</span></button></div><pre><code class="language-sh"># From source, using an isolated data dir and port:
+CIELON_DATA_DIR=&quot;$HOME/.cielon-headless&quot; \
+CIELON_IPC_PORT=27700 \
+  cargo run -p zeron --bin cielon -- headless</code></pre></div>
+<p>For a permanent server setup:</p>
+<ol><li>Install the <code>cielon</code> binary on your Linux host.</li><li>Pair it with your accountless team identity (<code>cielon pair join &lt;code&gt; --name &quot;build-box&quot;</code>) or sign in to your WorkOS deployment (<code>cielon login</code>).</li><li>Install and start the user service with <code>cielon daemon install &amp;&amp; cielon daemon start</code>.</li><li>Enable lingering if you want the <code>systemd --user</code> service to stay active after SSH logout:<div class="code-block"><div class="code-head"><span class="code-lang">sh</span><button type="button" class="copy-btn" aria-label="Copy code"><svg class="icon" aria-hidden="true"><use href="#copy"/></svg><span>Copy</span></button></div><pre><code class="language-sh">sudo loginctl enable-linger &quot;$USER&quot;</code></pre></div></li></ol>
+<hr>
+<h2 id="managing-external-mcp-servers">Managing external MCP servers<a class="heading-anchor" href="#managing-external-mcp-servers" aria-label="Link to Managing external MCP servers">#</a></h2>
+<p>Cielon maintains a unified external MCP server pool that all your coding agents can call without configuring each harness separately:</p>
+<div class="code-block"><div class="code-head"><span class="code-lang">sh</span><button type="button" class="copy-btn" aria-label="Copy code"><svg class="icon" aria-hidden="true"><use href="#copy"/></svg><span>Copy</span></button></div><pre><code class="language-sh">cielon mcp list [--json]
+
+# Add a preset, remote HTTP/OAuth server, or local stdio command:
+cielon mcp add &lt;preset&gt;
+cielon mcp add --url https://mcp.example.com --name my-server --auth oauth
+cielon mcp add --command npx --name filesystem -- -y @modelcontextprotocol/server-filesystem /path
+
+# Manage auth &amp; state:
+cielon mcp sign-in &lt;server&gt;
+cielon mcp sign-out &lt;server&gt;
+cielon mcp on &lt;server&gt;
+cielon mcp off &lt;server&gt;
+cielon mcp remove &lt;server&gt;</code></pre></div>
+<hr>
+<h2 id="fast-path-agent-cli-cielon-tool-cielon-mcp">Fast-path agent CLI: <code>cielon tool</code> &amp; <code>cielon mcp</code><a class="heading-anchor" href="#fast-path-agent-cli-cielon-tool-cielon-mcp" aria-label="Link to Fast-path agent CLI: cielon tool &amp; cielon mcp">#</a></h2>
+<p>Inside an agent session, Cielon injects a per-run loopback endpoint (<code>ZERON_RUN_FILE</code> pointing to a Unix socket or <code>127.0.0.1</code> HTTP server with a per-run bearer token). Agents can invoke Cielon's built-in tools and connected external MCP servers directly from their shell — fast and stateless, without booting a separate MCP process:</p>
+<h3 id="cielon-built-in-tools-cielon-tool">Cielon built-in tools (<code>cielon tool</code>)<a class="heading-anchor" href="#cielon-built-in-tools-cielon-tool" aria-label="Link to Cielon built-in tools (cielon tool)">#</a></h3>
+<div class="code-block"><div class="code-head"><span class="code-lang">sh</span><button type="button" class="copy-btn" aria-label="Copy code"><svg class="icon" aria-hidden="true"><use href="#copy"/></svg><span>Copy</span></button></div><pre><code class="language-sh">cielon tool list [--search &lt;query&gt;] [--json]
+cielon tool schema &lt;tool_name&gt; [--json]
+cielon tool call &lt;tool_name&gt; '&lt;json&gt;'
+cielon tool call &lt;tool_name&gt; --stdin &lt;&lt;'JSON'
+{ &quot;title&quot;: &quot;System overview&quot;, &quot;script&quot;: &quot;...&quot; }
+JSON</code></pre></div>
+<h3 id="connected-external-mcp-servers-cielon-mcp">Connected external MCP servers (<code>cielon mcp</code>)<a class="heading-anchor" href="#connected-external-mcp-servers-cielon-mcp" aria-label="Link to Connected external MCP servers (cielon mcp)">#</a></h3>
+<div class="code-block"><div class="code-head"><span class="code-lang">sh</span><button type="button" class="copy-btn" aria-label="Copy code"><svg class="icon" aria-hidden="true"><use href="#copy"/></svg><span>Copy</span></button></div><pre><code class="language-sh">cielon mcp servers [--json]
+cielon mcp tools [&lt;server&gt;] [--search &lt;query&gt;] [--refresh] [--json]
+cielon mcp schema &lt;server&gt; &lt;tool&gt; [--json]
+cielon mcp call &lt;server&gt; &lt;tool&gt; --stdin &lt;&lt;'JSON'
+{ &quot;query&quot;: &quot;open issues&quot; }
+JSON</code></pre></div>
+<p>Running bare <code>cielon mcp</code> (with no subcommand) starts Cielon's stdio MCP server for traditional MCP clients.</p>
+<h3 id="built-in-cielon-tool-categories">Built-in Cielon tool categories<a class="heading-anchor" href="#built-in-cielon-tool-categories" aria-label="Link to Built-in Cielon tool categories">#</a></h3>
+<div class="table-wrap"><table><thead><tr><th>Category</th><th>Tools</th></tr></thead><tbody><tr><td><strong>Session &amp; Delegation</strong></td><td><code>whoami</code>, <code>list_devices</code>, <code>device_stats</code>, <code>list_projects</code>, <code>list_harnesses</code>, <code>list_models</code>, <code>list_chats</code>, <code>get_chat</code>, <code>create_chat</code>, <code>create_chats</code>, <code>read_chat</code>, <code>send_message</code>, <code>send_messages</code>, <code>wait_for_turn</code>, <code>interrupt_chat</code>, <code>respond_to_input</code>, <code>archive_chat</code>, <code>wait_on_background</code>, <code>task_status</code>, <code>cancel_task</code></td></tr><tr><td><strong>Rich Visuals &amp; Images</strong></td><td><code>show_visual</code> (sandboxed Luau UI, charts, tables, 2D canvas, interactive 3D scenes &amp; GLSL shaders), <code>show_image</code></td></tr><tr><td><strong>Remote Commands</strong></td><td><code>run_command</code>, <code>command_output</code>, <code>stop_command</code>, <code>list_commands</code></td></tr><tr><td><strong>Plugins, Templates &amp; Themes</strong></td><td><code>create_plugin</code>, <code>list_plugins</code>, <code>plugin_status</code>, <code>install_plugin</code>, <code>update_plugin</code>, <code>export_plugin</code>, <code>list_templates</code>, <code>create_template</code>, <code>use_template</code>, <code>template_status</code>, <code>delete_template</code>, <code>export_template</code>, <code>import_template</code>, <code>describe_app</code>, <code>describe_elements</code>, <code>list_themes</code>, <code>get_theme</code>, <code>create_theme</code>, <code>update_theme</code>, <code>delete_theme</code>, <code>use_theme</code></td></tr><tr><td><strong>External MCP &amp; Multiplayer</strong></td><td><code>list_mcp_servers</code>, <code>request_mcp_change</code>, <code>mcp_tools</code>, <code>mcp_call</code>, <code>list_shared_chats</code>, <code>get_org_policies</code></td></tr></tbody></table></div>
+<p>For protocol details, IPC token rotation, and <code>ZERON_SIDE_CHATS_ONLY</code>, see <a href="https://github.com/hstephan23/Cielon/blob/main/docs/mcp.md" target="_blank" rel="noopener">Cielon MCP Server Internals</a>.</p>
+<hr>
+<h2 id="key-environment-variables">Key environment variables<a class="heading-anchor" href="#key-environment-variables" aria-label="Link to Key environment variables">#</a></h2>
+<div class="table-wrap"><table><thead><tr><th>Variable</th><th>Purpose</th></tr></thead><tbody><tr><td><code>CIELON_DATA_DIR</code></td><td>Override profile &amp; store directory (ignored in Community, which pins <code>~/.cielon-community</code>)</td></tr><tr><td><code>CIELON_IPC_PORT</code></td><td>Override loopback IPC port (defaults: <code>27684</code> Standard, <code>27674</code> Community, <code>27664</code> Self-hosted, <code>27881</code> Dev)</td></tr><tr><td><code>CIELON_EDGE_URL</code></td><td>Target Cielon Edge server URL (default <code>https://edge.cielon.dev</code>)</td></tr><tr><td><code>CIELON_AUTH_MODE</code></td><td>Authentication mode (<code>native</code>, <code>workos</code>, or <code>dev</code>)</td></tr><tr><td><code>CIELON_EDGE_TOKEN</code></td><td>Explicit development bearer token (enables <code>dev</code> mode against a local test Edge)</td></tr><tr><td><code>CIELON_MODEL_RATES_URL</code></td><td>Custom <code>models.dev</code> JSON URL, or <code>off</code> to disable network rate fetches</td></tr><tr><td><code>CIELON_ZGX_ENGINE_PORT</code> / <code>_DATA</code> / <code>_HOME</code></td><td>Run a throwaway engine during desktop development</td></tr><tr><td><code>ZERON_ZGX_MOCK=1</code></td><td>Enable the simulated Mock agent in the desktop model picker</td></tr></tbody></table></div>
+<hr>
+<h2 id="mobile-companion-apps-ios-android">Mobile companion apps (iOS &amp; Android)<a class="heading-anchor" href="#mobile-companion-apps-ios-android" aria-label="Link to Mobile companion apps (iOS &amp; Android)">#</a></h2>
+<p>Cielon includes native <strong>iOS</strong> (Swift / UIKit in <code>apps/ios/</code>) and <strong>Android</strong> (Kotlin / Jetpack Compose in <code>apps/android/</code>) clients built on a shared Rust mobile core (<code>crates/mobile</code> via UniFFI).</p>
+<ul><li>Phones act as <strong>peer devices</strong> over your Cielon Edge: no agent runs on the phone, while Rust handles CRDT sync, markdown layout, virtualization, and terminal emulation (<code>zeron-term</code> + <code>zeron-term-link</code>).</li><li>From your phone you can browse projects and threads, stream transcripts live, queue prompts or steers, answer approvals/questions, inspect subagents and side chats, and attach to host terminals.</li><li>See <a href="https://github.com/hstephan23/Cielon/blob/main/apps/ios/README.md" target="_blank" rel="noopener">Cielon for iOS</a> and <a href="https://github.com/hstephan23/Cielon/blob/main/apps/android/README.md" target="_blank" rel="noopener">Cielon for Android</a> for Xcode and Gradle build steps.</li></ul>
+      </article>
+      <div class="doc-meta-foot">
+        <a href="https://github.com/hstephan23/Cielon/blob/main/docs/guides/cli-and-mcp.md" target="_blank" rel="noopener"><svg class="icon" aria-hidden="true"><use href="#edit"/></svg> Edit this page on GitHub</a>
+        <a href="https://github.com/hstephan23/Cielon/issues" target="_blank" rel="noopener">Report a doc issue <svg class="icon" aria-hidden="true"><use href="#external"/></svg></a>
+      </div>
+      <nav class="pager" aria-label="Adjacent guides">
+    <a class="pager-card prev" href="/docs/cloud-and-usage"><span>← Previous</span><strong>Cloud &amp; API Usage</strong></a>
+    <a class="pager-card next" href="/docs/self-hosting"><span>Next →</span><strong>Self-Hosting Edge &amp; Cloud</strong></a>
+  </nav>
+    </main>
+    <aside class="toc" aria-label="On this page">
+        <div class="toc-title">On this page</div>
+        <ul><li class="toc-h2"><a href="#cielon-cli-command-reference">cielon CLI command reference</a></li><li class="toc-h3"><a href="#engine-status-updates">Engine, status &amp; updates</a></li><li class="toc-h3"><a href="#background-daemon-launchd-systemd">Background daemon (launchd / systemd)</a></li><li class="toc-h3"><a href="#accountless-teams-identity-pairing">Accountless teams, identity &amp; pairing</a></li><li class="toc-h3"><a href="#plugins-templates">Plugins &amp; templates</a></li><li class="toc-h2"><a href="#running-headless-on-a-linux-vps">Running headless on a Linux VPS</a></li><li class="toc-h2"><a href="#managing-external-mcp-servers">Managing external MCP servers</a></li><li class="toc-h2"><a href="#fast-path-agent-cli-cielon-tool-cielon-mcp">Fast-path agent CLI: cielon tool &amp; cielon mcp</a></li><li class="toc-h3"><a href="#cielon-built-in-tools-cielon-tool">Cielon built-in tools (cielon tool)</a></li><li class="toc-h3"><a href="#connected-external-mcp-servers-cielon-mcp">Connected external MCP servers (cielon mcp)</a></li><li class="toc-h3"><a href="#built-in-cielon-tool-categories">Built-in Cielon tool categories</a></li><li class="toc-h2"><a href="#key-environment-variables">Key environment variables</a></li><li class="toc-h2"><a href="#mobile-companion-apps-ios-android">Mobile companion apps (iOS &amp; Android)</a></li></ul>
+      </aside>
+  </div>
+  <footer class="site-foot">
+    <div class="site-foot-inner">
+      <a href="/" class="brand"><img src="/assets/cielon.svg" width="30" height="30" alt="">Cielon</a>
+      <a href="/docs">Documentation</a>
+      <a href="/community">Community for Mac</a>
+      <a href="https://github.com/hstephan23/Cielon" target="_blank" rel="noopener">GitHub</a>
+      <a href="https://github.com/hstephan23/Cielon/blob/main/LICENSE" target="_blank" rel="noopener">MIT License</a>
+    </div>
+  </footer>
+  <div class="theme-dock" aria-label="Website appearance" role="region">
+    <div id="docs-theme-menu" class="theme-menu" role="group" aria-label="Choose a theme" hidden>
+      <button type="button" data-theme-choice="sunset" aria-pressed="true"><span class="swatch sunset"></span>Sunset<svg class="icon check" aria-hidden="true"><use href="#check"/></svg></button>
+      <button type="button" data-theme-choice="midnight" aria-pressed="false"><span class="swatch midnight"></span>Midnight<svg class="icon check" aria-hidden="true"><use href="#check"/></svg></button>
+      <button type="button" data-theme-choice="daylight" aria-pressed="false"><span class="swatch daylight"></span>Daylight<svg class="icon check" aria-hidden="true"><use href="#check"/></svg></button>
+      <button type="button" data-theme-choice="obsidian" aria-pressed="false"><span class="swatch obsidian"></span>Obsidian<svg class="icon check" aria-hidden="true"><use href="#check"/></svg></button>
+    </div>
+    <button type="button" id="docs-theme-toggle" class="theme-pill" aria-expanded="false" aria-controls="docs-theme-menu">
+      <span class="swatch sunset"></span><span class="theme-label">Sunset</span><svg class="icon" aria-hidden="true"><use href="#switch"/></svg>
+    </button>
+  </div>
+  <dialog id="docs-search" aria-label="Search Cielon documentation">
+    <div class="search-bar">
+      <svg class="icon" aria-hidden="true"><use href="#search"/></svg>
+      <input type="search" autocomplete="off" placeholder="Search guides, commands, settings…" aria-label="Search documentation">
+      <button type="button" class="search-close" aria-label="Close search"><svg class="icon" aria-hidden="true"><use href="#close"/></svg></button>
+    </div>
+    <ul class="search-results" role="listbox" aria-label="Search results"></ul>
+    <p class="search-empty" hidden>No matching pages or sections. Try “agents”, “request control”, or “self-hosting”.</p>
+    <div class="search-foot"><span>↑ ↓ Navigate</span><span>↵ Open</span><span>Esc Close</span></div>
+  </dialog>
+</body>
+</html>

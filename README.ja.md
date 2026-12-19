@@ -10,7 +10,7 @@ Cielon は [Zeron](https://github.com/zeronsh/zeron) から派生し、独立し
 
 *[English](README.md) | [简体中文](README.zh-CN.md) | [한국어](README.ko.md) | 日本語 | [Español](README.es.md)*
 
-[cielon.dev](https://cielon.dev) · [Mac 版 Cielon Community をビルド](community/README.md#build-a-local-preview)
+[cielon.dev](https://cielon.dev) · [ドキュメント](https://cielon.dev/docs) ([リポジトリ内](docs/README.md)) · [Mac 版 Cielon Community をインストール](https://cielon.dev/community) · [ソースからビルド](community/README.md#build-a-local-preview)
 
 ## セッションを共有して作業する
 

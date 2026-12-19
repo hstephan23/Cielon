@@ -1,0 +1,938 @@
+[
+  {
+    "title": "Getting Started",
+    "section": "",
+    "category": "Start Here",
+    "url": "/docs/getting-started",
+    "snippet": "Editions (Community, Team, Self-Hosted, Source), Apple Silicon Mac install, building from source, and Personal Local mode.",
+    "text": "Cielon is a local-first, open-source desktop workspace for working with AI coding agents. You can start completely locally without creating an account, switch agents inside the same conversation thread, and optionally collaborate with teammates or follow sessions from another device. Cielon is built from the same codebase in four configurations. Installed editions use isolated bundle identifiers, data directories, settings folders, and loopback ports so you can keep them side by side without conflicts. Aspect Community Standard / Team Private Self-Hosted Source / Dev Build Platforms Apple silicon Mac (macOS 13+) macOS 13+ (Apple silicon), Linux, Windows Apple silicon Mac (macOS 13+) macOS, Linux, Windows App name & bundle ID Cielon Community.app (dev.cielon.community) Cielon.app (dev.cielon.app) Cielon.app (dev.cielon.selfhost or custom) zeron-zgx + cielon-engine Profile data directory ~/.cielon-community ~/.cielon-app (%LOCALAPPDATA%\\Cielon on Windows) ~/.cielon ~/.cielon-dev Loopback IPC port 27674 27684 27664 27881 Default collaboration Personal (Local) + Accountless Ed25519 Teams WorkOS Team or Accountless Teams Self-hosted WorkOS Edge Local-only by default Hosted Cloud runners"
+  },
+  {
+    "title": "Getting Started",
+    "section": "Choose an edition",
+    "category": "Start Here",
+    "url": "/docs/getting-started#choose-an-edition",
+    "snippet": "Cielon is built from the same codebase in four configurations. Installed editions use isolated bundle identifiers, data directories, settings folders, and loopb…",
+    "text": "Cielon is built from the same codebase in four configurations. Installed editions use isolated bundle identifiers, data directories, settings folders, and loopback ports so you can keep them side by side without conflicts. Aspect Community Standard / Team Private Self-Hosted Source / Dev Build Platforms Apple silicon Mac (macOS 13+) macOS 13+ (Apple silicon), Linux, Windows Apple silicon Mac (macOS 13+) macOS, Linux, Windows App name & bundle ID Cielon Community.app (dev.cielon.community) Cielon.app (dev.cielon.app) Cielon.app (dev.cielon.selfhost or custom) zeron-zgx + cielon-engine Profile d"
+  },
+  {
+    "title": "Getting Started",
+    "section": "Install Cielon Community on Mac",
+    "category": "Start Here",
+    "url": "/docs/getting-started#install-cielon-community-on-mac",
+    "snippet": "Pre-built Cielon Community releases target Apple silicon Macs running macOS 13 or later (arm64). Visit cielon.dev/community and copy the SHA-256 pinned Terminal…",
+    "text": "Pre-built Cielon Community releases target Apple silicon Macs running macOS 13 or later (arm64). Visit cielon.dev/community and copy the SHA-256 pinned Terminal install command. Paste it into Terminal and press Enter. The Ruby installer (/community/install.rb) runs without sudo, downloads the matching DMG from GitHub Releases, verifies the DMG SHA-256, CFBundleIdentifier (dev.cielon.community), code signature, CDHash, and package manifest, and installs Cielon Community.app into /Applications (or ~/Applications). Launch Cielon Community from Applications. Why the Terminal installer? Ad hoc sign"
+  },
+  {
+    "title": "Getting Started",
+    "section": "Automatic updates",
+    "category": "Start Here",
+    "url": "/docs/getting-started#automatic-updates",
+    "snippet": "Cielon Community checks the latest stable GitHub Release (cielon-community-macos-arm64.json) without account credentials, verifies the Ed25519 signature against…",
+    "text": "Cielon Community checks the latest stable GitHub Release (cielon-community-macos-arm64.json) without account credentials, verifies the Ed25519 signature against the compiled-in public key, validates the archive digest, bundle identity, code directory hash, and package contents, and swaps the bundle atomically on restart or quit."
+  },
+  {
+    "title": "Getting Started",
+    "section": "Coexistence with Team or dev builds",
+    "category": "Start Here",
+    "url": "/docs/getting-started#coexistence-with-team-or-dev-builds",
+    "snippet": "Community keeps its profile in ~/.cielon-community, its UI settings in ~/Library/Application Support/cielon-community, and its loopback engine on port 27674. It…",
+    "text": "Community keeps its profile in ~/.cielon-community, its UI settings in ~/Library/Application Support/cielon-community, and its loopback engine on port 27674. It leaves cielon:// URL handlers registered to the standard app untouched, so you can safely install Community alongside Team or source builds."
+  },
+  {
+    "title": "Getting Started",
+    "section": "Build from source",
+    "category": "Start Here",
+    "url": "/docs/getting-started#build-from-source",
+    "snippet": "Source builds run on macOS (Apple silicon, macOS 13+), Linux (x86_64, aarch64), and Windows (x86_64, arm64).",
+    "text": "Source builds run on macOS (Apple silicon, macOS 13+), Linux (x86_64, aarch64), and Windows (x86_64, arm64)."
+  },
+  {
+    "title": "Getting Started",
+    "section": "Prerequisites",
+    "category": "Start Here",
+    "url": "/docs/getting-started#prerequisites",
+    "snippet": "Install Rust 1.85+ (edition 2024; pinned automatically by rust-toolchain.toml), plus your platform dependencies: macOS: Xcode Command Line Tools and Zig 0.16 (b…",
+    "text": "Install Rust 1.85+ (edition 2024; pinned automatically by rust-toolchain.toml), plus your platform dependencies: macOS: Xcode Command Line Tools and Zig 0.16 (brew install zig@0.16, used to build Ghostty for the companion terminal; cached in ~/Library/Caches/zgx-ghostty after the first ~6-minute build). Set ZIG=/path/to/zig if installed elsewhere. Linux (Debian/Ubuntu): Windows: MSVC Rust toolchain, Visual Studio C++ Build Tools, Windows SDK, CMake, and Git for Windows (ARM64 also needs LLVM/clang on PATH). See the Windows development reference."
+  },
+  {
+    "title": "Getting Started",
+    "section": "Clone, build, and launch",
+    "category": "Start Here",
+    "url": "/docs/getting-started#clone-build-and-launch",
+    "snippet": "Cielon uses two Cargo workspaces: the root workspace builds the Rust engine (cielon-engine, internal package name zeron), and apps/zgx builds the desktop interf…",
+    "text": "Cielon uses two Cargo workspaces: the root workspace builds the Rust engine (cielon-engine, internal package name zeron), and apps/zgx builds the desktop interface. Useful launch flags during development: Development builds default to ~/.cielon-dev on port 27881 and refuse to attach to installed production profiles or ports (27684, 27674, 27664) unless you explicitly pass CIELON_ZGX_ENGINE_PRODUCTION=1."
+  },
+  {
+    "title": "Getting Started",
+    "section": "Build a local Mac Community package",
+    "category": "Start Here",
+    "url": "/docs/getting-started#build-a-local-mac-community-package",
+    "snippet": "On an Apple silicon Mac with Python 3 and dmgbuild installed: For Linux and Windows packaging scripts, see scripts/package-linux.sh and scripts/package-windows.…",
+    "text": "On an Apple silicon Mac with Python 3 and dmgbuild installed: For Linux and Windows packaging scripts, see scripts/package-linux.sh and scripts/package-windows.ps1."
+  },
+  {
+    "title": "Getting Started",
+    "section": "First launch & Personal (Local) mode",
+    "category": "Start Here",
+    "url": "/docs/getting-started#first-launch-personal-local-mode",
+    "snippet": "On first launch, choose Get started on this Mac (or Skip sign-in) to enter Personal (Local) mode. Your projects, transcripts, run journals, and uploaded attachm…",
+    "text": "On first launch, choose Get started on this Mac (or Skip sign-in) to enter Personal (Local) mode. Your projects, transcripts, run journals, and uploaded attachments stay in {data_dir}/profiles/local/ and no online sync transports open. Pick your initial Appearance (light/dark, frosted glass or opaque, and template such as Cielon v3 or Cielon Liquid). Connect one or more AI coding agents under Settings → Providers (or detect CLIs already installed on your machine). Add a local folder as a Space (⌘⇧N / Ctrl+Shift+N), pick an agent and model (⌘/ / Ctrl+/), and start your first session (⌘N / Ctrl+"
+  },
+  {
+    "title": "Getting Started",
+    "section": "Next steps",
+    "category": "Start Here",
+    "url": "/docs/getting-started#next-steps",
+    "snippet": "Configure your coding agents in AI Coding Agents Learn split panes, terminals, dictation, and shortcuts in Workspace & Shortcuts Share a session safely with tea…",
+    "text": "Configure your coding agents in AI Coding Agents Learn split panes, terminals, dictation, and shortcuts in Workspace & Shortcuts Share a session safely with teammates in Multiplayer & Sharing or Accountless Teams Run Cielon on an always-on Linux server in CLI, MCP & Headless"
+  },
+  {
+    "title": "AI Coding Agents",
+    "section": "",
+    "category": "Core Workspace",
+    "url": "/docs/agents",
+    "snippet": "12 built-in coding agents (native & ACP), switching agents mid-thread, explicit CLI installs, ACP Registry, and multi-account slots.",
+    "text": "Cielon gives you one unified workspace for 12 built-in coding agents plus dynamic ACP Registry and custom local ACP agents. You keep your existing agent accounts, CLI configurations, and subscriptions — and you can switch agents mid-thread while carrying earlier conversation context forward. Cielon drives each agent through a dedicated native driver or its shared Agent Client Protocol (ACP) driver. Agent CLI / Transport Executable override Auth & rate-limit probes Claude Code claude (stream-json) CLAUDE_CODE_EXECUTABLE Claude OAuth or API key (including custom gateway/base URL). Displays 5h Session & 7d Week meters, or gateway monthly credits. Codex codex app-server (JSON-RPC) CODEX_EXECUTABLE ChatGPT OAuth or OpenAI API key. Displays Session/Week/Month limits, plan label, and speed-tier pricing (Fast / Ultrafast / Flex). Cursor cursor-agent via bundled @cursor/sdk shim CURSOR_SDK_SHIM_EXECUTABLE Cursor CLI auth with usage probe. OpenCode opencode serve (local HTTP/SSE) OPENCODE_EXECUTABLE Multi-provider API keys and OAuth (auth.json: Anthropic, OpenAI, Copilot, etc.) with keyed usage probes. Pi pi --mode rpc --no-themes PI_EXECUTABLE Multi-provider API keys and OAuth (auth.json, i"
+  },
+  {
+    "title": "AI Coding Agents",
+    "section": "Supported built-in agents",
+    "category": "Core Workspace",
+    "url": "/docs/agents#supported-built-in-agents",
+    "snippet": "Cielon drives each agent through a dedicated native driver or its shared Agent Client Protocol (ACP) driver.",
+    "text": "Cielon drives each agent through a dedicated native driver or its shared Agent Client Protocol (ACP) driver."
+  },
+  {
+    "title": "AI Coding Agents",
+    "section": "Native drivers (7)",
+    "category": "Core Workspace",
+    "url": "/docs/agents#native-drivers-7",
+    "snippet": "Agent CLI / Transport Executable override Auth & rate-limit probes Claude Code claude (stream-json) CLAUDE_CODE_EXECUTABLE Claude OAuth or API key (including cu…",
+    "text": "Agent CLI / Transport Executable override Auth & rate-limit probes Claude Code claude (stream-json) CLAUDE_CODE_EXECUTABLE Claude OAuth or API key (including custom gateway/base URL). Displays 5h Session & 7d Week meters, or gateway monthly credits. Codex codex app-server (JSON-RPC) CODEX_EXECUTABLE ChatGPT OAuth or OpenAI API key. Displays Session/Week/Month limits, plan label, and speed-tier pricing (Fast / Ultrafast / Flex). Cursor cursor-agent via bundled @cursor/sdk shim CURSOR_SDK_SHIM_EXECUTABLE Cursor CLI auth with usage probe. OpenCode opencode serve (local HTTP/SSE) OPENCODE_EXECUTAB"
+  },
+  {
+    "title": "AI Coding Agents",
+    "section": "Built-in ACP drivers (5)",
+    "category": "Core Workspace",
+    "url": "/docs/agents#built-in-acp-drivers-5",
+    "snippet": "Agent Command Executable override Auth & rate-limit probes Devin devin acp DEVIN_EXECUTABLE Devin login or API key; seat and credit usage probe. Grok grok --no-…",
+    "text": "Agent Command Executable override Auth & rate-limit probes Devin devin acp DEVIN_EXECUTABLE Devin login or API key; seat and credit usage probe. Grok grok --no-auto-update agent --no-leader stdio GROK_EXECUTABLE xAI OIDC OAuth with token refresh; credit usage probe. Hermes hermes acp HERMES_EXECUTABLE Nous Portal / multi-provider API keys; keyed usage probe. (May require Hermes' ACP Python extra.) fx fx acp FX_EXECUTABLE CLI-managed (fx login / fx setup). (Unix one-click installer; manual setup on Windows.) Antigravity agy_acp_server ANTIGRAVITY_ACP_EXECUTABLE Google OAuth; per-model-group Ses"
+  },
+  {
+    "title": "AI Coding Agents",
+    "section": "Installing and updating agent CLIs",
+    "category": "Core Workspace",
+    "url": "/docs/agents#installing-and-updating-agent-clis",
+    "snippet": "Cielon never downloads or installs an agent CLI automatically when detecting what is on your computer. Open Settings → Providers (choose the target device at th…",
+    "text": "Cielon never downloads or installs an agent CLI automatically when detecting what is on your computer. Open Settings → Providers (choose the target device at the top if you are connected to multiple devices or Cloud). Installers run non-interactively (CI=1, NONINTERACTIVE=1, 15-minute timeout, redacted output, no sudo elevation). For Antigravity, Cielon downloads the verified Google-hosted release from the ACP registry (with a bundled archive pin as fallback). For the full command table across Unix and Windows, see Explicit agent installation. Click Install next to any built-in agent to run th"
+  },
+  {
+    "title": "AI Coding Agents",
+    "section": "Update policies",
+    "category": "Core Workspace",
+    "url": "/docs/agents#update-policies",
+    "snippet": "Each installed agent can be configured with an individual update policy in Settings → Providers: Notify (default) — Alerts you when a newer CLI version is avail…",
+    "text": "Each installed agent can be configured with an individual update policy in Settings → Providers: Notify (default) — Alerts you when a newer CLI version is available. Auto when idle — Updates automatically once no turns are active (or in the background when the vendor installer preserves running binaries). Off — Never checks or applies CLI updates automatically."
+  },
+  {
+    "title": "AI Coding Agents",
+    "section": "Multi-account switching & provider options",
+    "category": "Core Workspace",
+    "url": "/docs/agents#multi-account-switching-provider-options",
+    "snippet": "Many harnesses support multiple saved credential slots in Settings → Providers (for example, switching between a personal subscription and a work API key or gat…",
+    "text": "Many harnesses support multiple saved credential slots in Settings → Providers (for example, switching between a personal subscription and a work API key or gateway). Additional per-agent options where supported include: Native subagents toggle (e.g., Claude Code) — Turn off an agent's built-in subagent tools to route delegation through Cielon's create_chats side-chat workflow instead. Only Cielon's MCP servers (Claude Code, Codex, Pi) — Prevents the harness from loading external machine-wide MCP servers outside those managed by Cielon. Code / Plan mode & Reasoning effort — Select directly fro"
+  },
+  {
+    "title": "AI Coding Agents",
+    "section": "Switching agents mid-thread",
+    "category": "Core Workspace",
+    "url": "/docs/agents#switching-agents-mid-thread",
+    "snippet": "You do not need to open a new thread to get a second opinion or switch strengths — for example, drafting an implementation with Claude Code and reviewing or tes…",
+    "text": "You do not need to open a new thread to get a second opinion or switch strengths — for example, drafting an implementation with Claude Code and reviewing or testing edge cases with Codex or Antigravity. Open the model picker (⌘/ on macOS, Ctrl+/ on Linux/Windows) in the composer. Choose any available agent and model. Send your next prompt. Cielon passes the earlier conversation context to the newly selected agent so work continues seamlessly in the same thread. Live background processes or agent-internal tool connections opened by the previous agent do not transfer across harnesses and may nee"
+  },
+  {
+    "title": "AI Coding Agents",
+    "section": "Adding ACP Registry & custom agents",
+    "category": "Core Workspace",
+    "url": "/docs/agents#adding-acp-registry-custom-agents",
+    "snippet": "Beyond the 12 built-in drivers, Cielon supports any agent speaking the Agent Client Protocol (ACP):",
+    "text": "Beyond the 12 built-in drivers, Cielon supports any agent speaking the Agent Client Protocol (ACP):"
+  },
+  {
+    "title": "AI Coding Agents",
+    "section": "From the ACP Registry",
+    "category": "Core Workspace",
+    "url": "/docs/agents#from-the-acp-registry",
+    "snippet": "Go to Settings → Providers → Add another agent. Browse the live ACP Registry (built-in agents are automatically deduplicated). Binary archives (verified against…",
+    "text": "Go to Settings → Providers → Add another agent. Browse the live ACP Registry (built-in agents are automatically deduplicated). Binary archives (verified against the registry SHA-256 digest when published) npx packages (pinned to an exact version with --ignore-scripts) uvx packages (pinned to an exact PyPI version) Install supported distributions: Registry agents appear in the picker under acp.<registry_id> on the devices where you installed them."
+  },
+  {
+    "title": "AI Coding Agents",
+    "section": "Run your own custom ACP agent",
+    "category": "Core Workspace",
+    "url": "/docs/agents#run-your-own-custom-acp-agent",
+    "snippet": "In Settings → Providers → Add another agent → Run your own agent, specify: Name — Display label in the model picker Command & arguments — Any local executable t…",
+    "text": "In Settings → Providers → Add another agent → Run your own agent, specify: Name — Display label in the model picker Command & arguments — Any local executable that speaks ACP over stdio Environment variables — Stored strictly locally on this device and never synced to other devices or Edge"
+  },
+  {
+    "title": "AI Coding Agents",
+    "section": "Testing offline with the Mock agent",
+    "category": "Core Workspace",
+    "url": "/docs/agents#testing-offline-with-the-mock-agent",
+    "snippet": "To test Cielon's interface, streaming markdown, subagents, todos, or multiplayer flows without consuming real tokens or connecting to the internet, launch with …",
+    "text": "To test Cielon's interface, streaming markdown, subagents, todos, or multiplayer flows without consuming real tokens or connecting to the internet, launch with the simulated Mock harness: Optional engine knobs for shaping simulated runs: Environment variable Effect ZERON_HARNESS=mock Enables the Mock harness directly on a standalone/headless engine ZERON_MOCK_DELAY_MS=900 Slows streaming output to inspect live transitions ZERON_MOCK_THINKING=1 Emits markdown-heavy thinking blocks ZERON_MOCK_SUBAGENT=1 Spawns simulated subagent transcripts ZERON_MOCK_TODO=1 Works through an 8-item checklist in "
+  },
+  {
+    "title": "Workspace & Shortcuts",
+    "section": "",
+    "category": "Core Workspace",
+    "url": "/docs/workspace",
+    "snippet": "Spaces, Ribbon Horizon home, split chats (up to 6 panes), composer completions, Ghostty terminals, browser annotations, dictation, Appshots, and shortcuts.",
+    "text": "Cielon's desktop interface is built on zgx (a GPU-rendered Rust host running a hot-reloading Luau UI). Everything is organized around fast navigation across multiple repositories, simultaneous agent threads, and an integrated companion panel for files, Git, terminals, browser tabs, and live previews. Spaces: Each project in the sidebar is a space — a (device, folder) pair. In project view, Cielon automatically groups clones and Git worktrees of the same repository together using the repository's root commit identity (so renaming a folder or changing remote URL spellings does not split your project). Ribbon Horizon home: Opening a new chat presents a centered floating composer framed by twin opposing agent marquees that smoothly part as soon as you type or attach files (respecting reduced-motion preferences and compact window sizes). Project Actions: Attach named shell commands to any project under Project Actions — run them from the chat title bar, or designate one action to run automatically whenever Cielon creates a new Git worktree. See Project Actions. In Cielon v3 and Cielon Liquid, you can monitor and steer multiple sessions side by side: Drag any session from the sidebar — o"
+  },
+  {
+    "title": "Workspace & Shortcuts",
+    "section": "Spaces & the Ribbon Horizon home",
+    "category": "Core Workspace",
+    "url": "/docs/workspace#spaces-the-ribbon-horizon-home",
+    "snippet": "Spaces: Each project in the sidebar is a space — a (device, folder) pair. In project view, Cielon automatically groups clones and Git worktrees of the same repo…",
+    "text": "Spaces: Each project in the sidebar is a space — a (device, folder) pair. In project view, Cielon automatically groups clones and Git worktrees of the same repository together using the repository's root commit identity (so renaming a folder or changing remote URL spellings does not split your project). Ribbon Horizon home: Opening a new chat presents a centered floating composer framed by twin opposing agent marquees that smoothly part as soon as you type or attach files (respecting reduced-motion preferences and compact window sizes). Project Actions: Attach named shell commands to any proje"
+  },
+  {
+    "title": "Workspace & Shortcuts",
+    "section": "Split chats (up to 6 panes)",
+    "category": "Core Workspace",
+    "url": "/docs/workspace#split-chats-up-to-6-panes",
+    "snippet": "In Cielon v3 and Cielon Liquid, you can monitor and steer multiple sessions side by side: Drag any session from the sidebar — or drag a pane header — onto the t…",
+    "text": "In Cielon v3 and Cielon Liquid, you can monitor and steer multiple sessions side by side: Drag any session from the sidebar — or drag a pane header — onto the top, bottom, left, or right edge of an open chat to split the workspace. Arrange up to 6 panes simultaneously in recursive horizontal and vertical splits. Drag dividers to resize proportionally, or reset to even proportions; layouts persist per tab. Prefer a classic single-chat view with no cards? Switch to Cielon v2 in Settings → Templates."
+  },
+  {
+    "title": "Workspace & Shortcuts",
+    "section": "The Composer",
+    "category": "Core Workspace",
+    "url": "/docs/workspace#the-composer",
+    "snippet": "The composer adapts smoothly between a compact single-line pill and an expanded multi-line editor, preserving unsent drafts and attachments per chat.",
+    "text": "The composer adapts smoothly between a compact single-line pill and an expanded multi-line editor, preserving unsent drafts and attachments per chat."
+  },
+  {
+    "title": "Workspace & Shortcuts",
+    "section": "Mentions, commands, and skills",
+    "category": "Core Workspace",
+    "url": "/docs/workspace#mentions-commands-and-skills",
+    "snippet": "Prefix What it completes @ Workspace files (fuzzy search via fff-search), links to other chats, carried attachments, and — inside an organization — teammates pl…",
+    "text": "Prefix What it completes @ Workspace files (fuzzy search via fff-search), links to other chats, carried attachments, and — inside an organization — teammates plus @cielon. Mentioning a teammate without @cielon sends an inline Thread discussion message without prompting the agent. / Agent-supplied slash commands and skills, plus built-in Cielon commands: /model, /new, /resume, /settings, and in-chat /files, /terminal, /rename, /stop (prefixed cielon:<name> if an agent defines the same name). $ Harness skills (when skill completions are enabled)."
+  },
+  {
+    "title": "Workspace & Shortcuts",
+    "section": "Sending, steering, and queueing",
+    "category": "Core Workspace",
+    "url": "/docs/workspace#sending-steering-and-queueing",
+    "snippet": "Idle session: Sends your prompt immediately to the active agent. Busy session (Steer): For agents that support live steering, sending redirects the agent at the…",
+    "text": "Idle session: Sends your prompt immediately to the active agent. Busy session (Steer): For agents that support live steering, sending redirects the agent at the next step boundary through its steering mailbox. Busy session (Queue): Add follow-up messages to the shared message queue tray. You can edit queued items, force-send immediately, or cancel before dispatch. Questions & approvals: When an agent requests permission or asks a structured question, an inline approval/question card rises directly inside the composer."
+  },
+  {
+    "title": "Workspace & Shortcuts",
+    "section": "Companion panel",
+    "category": "Core Workspace",
+    "url": "/docs/workspace#companion-panel",
+    "snippet": "Press ⌘R (Ctrl+R) to toggle the per-session companion panel on the right. Its tab bar adapts to your active session: Files (⌘E): Browse the workspace file tree …",
+    "text": "Press ⌘R (Ctrl+R) to toggle the per-session companion panel on the right. Its tab bar adapts to your active session: Files (⌘E): Browse the workspace file tree (local or remote over the relay), view syntax-highlighted source with line numbers, inspect diffs, and edit files inline. Git & GitHub (built-in plugins): Review working-tree changes, stage/discard hunks, commit, switch branches, inspect history graphs, and view pull request status and details without leaving the chat. Terminals (⌘J): Persistent session-scoped PTYs with a 1 MB replay buffer (closing the app never kills your terminal). R"
+  },
+  {
+    "title": "Workspace & Shortcuts",
+    "section": "On-device dictation",
+    "category": "Core Workspace",
+    "url": "/docs/workspace#on-device-dictation",
+    "snippet": "Cielon includes fully local, offline speech-to-text dictation powered by GGUF models via transcribe_cpp (requires AVX2 on x86_64). No audio leaves your machine.…",
+    "text": "Cielon includes fully local, offline speech-to-text dictation powered by GGUF models via transcribe_cpp (requires AVX2 on x86_64). No audio leaves your machine. Parakeet Ultra (parakeet-ultra-q8, ~740 MB download, ~1.15 GB RAM) — Fast, high-accuracy transcription across 25 European languages. Cohere Transcribe (cohere-transcribe-q5, ~1.77 GB + 27 MB language-ID model, ~2.8 GB RAM) — Supports 14 languages including Chinese, Japanese, Korean, Arabic, and Vietnamese. Open Settings → Voice and download a model: Choose your microphone and how long the model stays warm in RAM (instant, 15s, 1m, 5m, "
+  },
+  {
+    "title": "Workspace & Shortcuts",
+    "section": "Appshots (macOS)",
+    "category": "Core Workspace",
+    "url": "/docs/workspace#appshots-macos",
+    "snippet": "Appshots lets you snap the frontmost window of another macOS app — capturing both a high-resolution PNG screenshot and its Accessibility UI text tree — and atta…",
+    "text": "Appshots lets you snap the frontmost window of another macOS app — capturing both a high-resolution PNG screenshot and its Accessibility UI text tree — and attach it directly to a Cielon chat. Open Settings → Appshots and grant macOS Screen Recording and Accessibility permissions. Press Ctrl+Option+Space (customizable) from any other application. Choose whether Appshots attaches to the current, last-used, or a new session."
+  },
+  {
+    "title": "Workspace & Shortcuts",
+    "section": "Managed worktree storage",
+    "category": "Core Workspace",
+    "url": "/docs/workspace#managed-worktree-storage",
+    "snippet": "Running parallel chats on isolated Git worktrees (Branch → Checkout → Worktree, or automatically via Settings → General → Git → Create a worktree for each new c…",
+    "text": "Running parallel chats on isolated Git worktrees (Branch → Checkout → Worktree, or automatically via Settings → General → Git → Create a worktree for each new chat) keeps branches clean while preventing disk bloat. In Settings → General → Worktree storage: Manage new worktrees (opt-in) enforces a soft 40 GB device build-cache budget (clearing idle intermediates after 48 hours or when free disk space drops below 2% / 2 GB) and optionally shares compiler outputs via local sccache. Hibernate archived worktrees safely stages clean, merged, archived checkouts idle for 7 days with a 24-hour undo win"
+  },
+  {
+    "title": "Workspace & Shortcuts",
+    "section": "Keyboard shortcuts",
+    "category": "Core Workspace",
+    "url": "/docs/workspace#keyboard-shortcuts",
+    "snippet": "Every shortcut can be customized in Settings → Shortcuts (with live conflict detection, per-row reset, and Restore Defaults). Below, ⌘ maps to Ctrl on Linux and…",
+    "text": "Every shortcut can be customized in Settings → Shortcuts (with live conflict detection, per-row reset, and Restore Defaults). Below, ⌘ maps to Ctrl on Linux and Windows."
+  },
+  {
+    "title": "Workspace & Shortcuts",
+    "section": "Sessions",
+    "category": "Core Workspace",
+    "url": "/docs/workspace#sessions",
+    "snippet": "Action Default shortcut New chat ⌘ N New project (space) ⌘ ⇧ N Choose model / agent ⌘ / Focus composer ⌘ L Pin / unpin session ⌘ ⇧ P Archive session ⌘ ⇧ A",
+    "text": "Action Default shortcut New chat ⌘ N New project (space) ⌘ ⇧ N Choose model / agent ⌘ / Focus composer ⌘ L Pin / unpin session ⌘ ⇧ P Archive session ⌘ ⇧ A"
+  },
+  {
+    "title": "Workspace & Shortcuts",
+    "section": "Panels & Browser",
+    "category": "Core Workspace",
+    "url": "/docs/workspace#panels-browser",
+    "snippet": "Action Default shortcut Toggle sidebar ⌘ B Toggle companion panel ⌘ R Toggle Files tab ⌘ E Toggle Terminal tab ⌘ J New Browser tab ⌘ T Reload Browser page ⌘ ⇧ R…",
+    "text": "Action Default shortcut Toggle sidebar ⌘ B Toggle companion panel ⌘ R Toggle Files tab ⌘ E Toggle Terminal tab ⌘ J New Browser tab ⌘ T Reload Browser page ⌘ ⇧ R Annotate browser element ⌘ ⇧ I"
+  },
+  {
+    "title": "Workspace & Shortcuts",
+    "section": "Navigation & App",
+    "category": "Core Workspace",
+    "url": "/docs/workspace#navigation-app",
+    "snippet": "Action Default shortcut Command palette / Search ⌘ K Next / previous session Ctrl Tab / Ctrl ⇧ Tab Jump to session 1–9 ⌘ 1 … ⌘ 9 Settings ⌘ , Find ⌘ F Hold to d…",
+    "text": "Action Default shortcut Command palette / Search ⌘ K Next / previous session Ctrl Tab / Ctrl ⇧ Tab Jump to session 1–9 ⌘ 1 … ⌘ 9 Settings ⌘ , Find ⌘ F Hold to dictate ⌘ D Close window / tab ⌘ W Capture Appshot (macOS, global) Ctrl ⌥ Space Additional actions — including Open Location, Check for Updates, Reload Cielon, and Reload interface — are available to bind in Settings → Shortcuts."
+  },
+  {
+    "title": "Multiplayer & Sharing",
+    "section": "",
+    "category": "Collaborate",
+    "url": "/docs/multiplayer",
+    "snippet": "Viewer-first sharing, Team Notes & Review in composer, Consented Request Control, Fork & Propose, Catch me up, and Local vs. Cloud security.",
+    "text": "Cielon is designed so you can pull up a chair beside a teammate working with an AI coding agent — read the full thread, leave human-only comments, suggest fixes, or take temporary turns driving — without ever surrendering control of your computer or your agent approvals. Every personal session starts 100% private (even from organization admins) until you explicitly share it. Shared sessions use three roles: Role What they can see and do Owner Full control of the thread, host device, share roster, Driver grants, Freeze / Make private, and all local approval requests. Viewer (default) Read the complete transcript, inspect diffs/attachments/shared previews, write Team Notes, fork privately, and request temporary control. Cannot send prompts to the agent. Driver Everything a Viewer can do, plus send prompts to the coding agent in the shared thread (subject to host security rules below). You always invite teammates — or the entire organization (Org Viewers) — as Viewers first. Promoting someone to Driver is a separate, deliberate step. Org admins can also control whether org-wide sharing is allowed (Allow org-wide session sharing) in Settings → Organization. Freeze: Switches the shared "
+  },
+  {
+    "title": "Multiplayer & Sharing",
+    "section": "Roles & the Viewer-first model",
+    "category": "Collaborate",
+    "url": "/docs/multiplayer#roles-the-viewer-first-model",
+    "snippet": "Shared sessions use three roles: Role What they can see and do Owner Full control of the thread, host device, share roster, Driver grants, Freeze / Make private…",
+    "text": "Shared sessions use three roles: Role What they can see and do Owner Full control of the thread, host device, share roster, Driver grants, Freeze / Make private, and all local approval requests. Viewer (default) Read the complete transcript, inspect diffs/attachments/shared previews, write Team Notes, fork privately, and request temporary control. Cannot send prompts to the agent. Driver Everything a Viewer can do, plus send prompts to the coding agent in the shared thread (subject to host security rules below)."
+  },
+  {
+    "title": "Multiplayer & Sharing",
+    "section": "Viewer-first invitation rule",
+    "category": "Collaborate",
+    "url": "/docs/multiplayer#viewer-first-invitation-rule",
+    "snippet": "You always invite teammates — or the entire organization (Org Viewers) — as Viewers first. Promoting someone to Driver is a separate, deliberate step. Org admin…",
+    "text": "You always invite teammates — or the entire organization (Org Viewers) — as Viewers first. Promoting someone to Driver is a separate, deliberate step. Org admins can also control whether org-wide sharing is allowed (Allow org-wide session sharing) in Settings → Organization."
+  },
+  {
+    "title": "Multiplayer & Sharing",
+    "section": "Freezing & unsharing",
+    "category": "Collaborate",
+    "url": "/docs/multiplayer#freezing-unsharing",
+    "snippet": "Freeze: Switches the shared session to read-only history and Team Notes, blocks new agent turns and proposals, and immediately terminates any active temporary c…",
+    "text": "Freeze: Switches the shared session to read-only history and Team Notes, blocks new agent turns and proposals, and immediately terminates any active temporary control grants. Make private: Immediately revokes all guest access (fail-closed) and returns the thread to private ownership."
+  },
+  {
+    "title": "Multiplayer & Sharing",
+    "section": "Pre-send routing: Agent vs. Thread discussion vs. Team Notes",
+    "category": "Collaborate",
+    "url": "/docs/multiplayer#pre-send-routing-agent-vs-thread-discussion-vs-team-notes",
+    "snippet": "On any shared thread, the composer clearly labels where your message will go before you press Send: Agent (Agent, Agent · Queue, Agent · Steer, Agent · Wait) — …",
+    "text": "On any shared thread, the composer clearly labels where your message will go before you press Send: Agent (Agent, Agent · Queue, Agent · Steer, Agent · Wait) — Dispatched to the coding agent (available to Owners, Drivers, or Viewers with an active control grant). Thread discussion — When you @mention a teammate in the composer without @cielon, the message posts inline as a human discussion note without triggering an agent turn. (Note: inline thread text may still appear in context on a future agent turn. Add @cielon to invoke the agent.) Team Note — Lives in the Team Notes panel and inline com"
+  },
+  {
+    "title": "Multiplayer & Sharing",
+    "section": "Team Notes & \"Review in composer\"",
+    "category": "Collaborate",
+    "url": "/docs/multiplayer#team-notes-review-in-composer",
+    "snippet": "Team Notes keep code-review conversations strictly between humans until you decide to act on them: Rich anchors: Anchor a note to a specific transcript message,…",
+    "text": "Team Notes keep code-review conversations strictly between humans until you decide to act on them: Rich anchors: Anchor a note to a specific transcript message, a code range (Code · path:lines), a diff hunk (Diff · path:lines), or a live shared preview (Preview · target, with staleness detection if the file or preview revision changes). @mention auto-invite: If the Owner @mentions an organization teammate who does not yet have access, Cielon warns that sending will grant them Viewer access to the thread. Non-owners can prompt the Owner to invite them. Review lifecycle: Mark notes with Notify f"
+  },
+  {
+    "title": "Multiplayer & Sharing",
+    "section": "Consented Request Control",
+    "category": "Collaborate",
+    "url": "/docs/multiplayer#consented-request-control",
+    "snippet": "Instead of making a teammate a permanent Driver, a Viewer can click Request control (optionally adding a short reason) to ask the Owner for temporary driving ac…",
+    "text": "Instead of making a teammate a permanent Driver, a Viewer can click Request control (optionally adding a short reason) to ask the Owner for temporary driving access in one of three scopes: Scope How it works 1 turn Allows exactly one approved agent prompt, then automatically reverts to Viewer. Never unlocks direct device, file, or terminal access. 15 minutes Server-clock-enforced 15-minute driving window; automatically expires back to Viewer when the clock runs out. This session Stays active until the Owner clicks Revoke or the requester clicks Release control."
+  },
+  {
+    "title": "Multiplayer & Sharing",
+    "section": "Safety & automatic revocation",
+    "category": "Collaborate",
+    "url": "/docs/multiplayer#safety-automatic-revocation",
+    "snippet": "Only the Owner can Approve or Decline a control request. Either the Owner or the Requester can Revoke / Release control instantly. On a Local machine, approving…",
+    "text": "Only the Owner can Approve or Decline a control request. Either the Owner or the Requester can Revoke / Release control instantly. On a Local machine, approving requires both the org policy Allow remote drivers on local devices and explicit Owner confirmation that approvals remain owner-only. On a Cloud session, approving automatically isolates the session from the Owner's other devices (Isolated reach). Active grants automatically terminate if the session is frozen, org policy disables local drivers, the host changes, or a new grant supersedes it."
+  },
+  {
+    "title": "Multiplayer & Sharing",
+    "section": "Fork & Propose",
+    "category": "Collaborate",
+    "url": "/docs/multiplayer#fork-propose",
+    "snippet": "When a teammate wants to explore an idea privately without disturbing the shared thread: Fork: Click Fork on the session (or up to a specific message) to spin o…",
+    "text": "When a teammate wants to explore an idea privately without disturbing the shared thread: Fork: Click Fork on the session (or up to a specific message) to spin off a completely private copy into your own Local project (with optional branch + Git worktree) or Cloud sandbox (Personal Cloud / Org Cloud). Explore privately: Run agents, edit files, and run tests in your private fork. Nothing is shared back automatically. Propose back: Click Propose back to cherry-pick up to 20 diff items or change notes (up to 96 KB total; unsafe or out-of-workspace paths are automatically skipped), add a title, exp"
+  },
+  {
+    "title": "Multiplayer & Sharing",
+    "section": "Catch me up, Follow, Point & Guest Origin Bar",
+    "category": "Collaborate",
+    "url": "/docs/multiplayer#catch-me-up-follow-point-guest-origin-bar",
+    "snippet": "Catch me up: Generated 100% locally from the loaded transcript and Team Notes — no AI model call and zero private notes leaked. Groups unseen activity since you…",
+    "text": "Catch me up: Generated 100% locally from the loaded transcript and Team Notes — no AI model call and zero private notes leaked. Groups unseen activity since your last visit into Decisions, Work done, and Questions still open with deep links. Follow & Point: Click a teammate's presence badge to Follow their scroll, message, file, or preview view in real time (scroll or press Esc to detach), or use Point to highlight elements together on a shared live preview. Personal Inbox: Collects all @mentions, invites, review requests, proposals, pending approvals, and control requests across your organiza"
+  },
+  {
+    "title": "Multiplayer & Sharing",
+    "section": "Local vs. Cloud security boundaries",
+    "category": "Collaborate",
+    "url": "/docs/multiplayer#local-vs-cloud-security-boundaries",
+    "snippet": "Cielon enforces strict, server-backed security boundaries depending on where the shared session runs: Host type AI account & billing Direct guest file / termina…",
+    "text": "Cielon enforces strict, server-backed security boundaries depending on where the shared session runs: Host type AI account & billing Direct guest file / terminal access Tool & command approvals Local computer Runs on the Owner's machine using the Owner's AI account. Requires org policy Allow remote drivers on local devices + Owner confirmation. Always disabled (server hard-enforces no direct peer file or terminal access for guests). Owner-only (hard-enforced by Edge; guests can never answer approval prompts). Personal Cloud Runs in the creator's Cloud sandbox using the creator's credits & AI a"
+  },
+  {
+    "title": "Accountless Teams",
+    "section": "",
+    "category": "Collaborate",
+    "url": "/docs/accountless-teams",
+    "snippet": "Ed25519 cryptographic identities, shareable invite links, promoting local chats, recovery keys, E2EE device pairing, and multi-edge routing.",
+    "text": "Accountless Teams (native organizations) let you collaborate with teammates and sync across your own devices without creating an account, email login, or WorkOS organization. Every installation generates a local Ed25519 cryptographic identity and authenticates via signed challenges against edge.cielon.dev or any self-hosted Cielon Edge server. Accountless Teams are built into Cielon Community, standard desktop builds, headless servers, and mobile clients. Local Ed25519 identity: When you first create or join a team, Cielon generates a 32-byte Ed25519 root key and a per-device Ed25519 keypair stored in {data_dir}/native-identity.json (your display name lives in native-profile.json, and your team list in teams.json). Deterministic ID: Your identity ID has the format cid_<26 base32 chars> derived from your public key (SHA-256(\"cielon-id:v1:\" || root_pubkey)). No email address or password is ever sent to a server. Zero exposure of personal chats: Joining or creating a team exposes zero of your Personal (Local) chats. Local sessions remain isolated in {data_dir}/profiles/local/ unless you explicitly share/promote one. Primary (full) holds the root seed — it can pair additional devices, "
+  },
+  {
+    "title": "Accountless Teams",
+    "section": "How cryptographic identity works",
+    "category": "Collaborate",
+    "url": "/docs/accountless-teams#how-cryptographic-identity-works",
+    "snippet": "Local Ed25519 identity: When you first create or join a team, Cielon generates a 32-byte Ed25519 root key and a per-device Ed25519 keypair stored in {data_dir}/…",
+    "text": "Local Ed25519 identity: When you first create or join a team, Cielon generates a 32-byte Ed25519 root key and a per-device Ed25519 keypair stored in {data_dir}/native-identity.json (your display name lives in native-profile.json, and your team list in teams.json). Deterministic ID: Your identity ID has the format cid_<26 base32 chars> derived from your public key (SHA-256(\"cielon-id:v1:\" || root_pubkey)). No email address or password is ever sent to a server. Zero exposure of personal chats: Joining or creating a team exposes zero of your Personal (Local) chats. Local sessions remain isolated "
+  },
+  {
+    "title": "Accountless Teams",
+    "section": "Create a team",
+    "category": "Collaborate",
+    "url": "/docs/accountless-teams#create-a-team",
+    "snippet": "",
+    "text": ""
+  },
+  {
+    "title": "Accountless Teams",
+    "section": "In the desktop app",
+    "category": "Collaborate",
+    "url": "/docs/accountless-teams#in-the-desktop-app",
+    "snippet": "Click the organization switcher at the top of the sidebar (starts on Personal (Local)) and choose Create organization… — or click Share on any personal chat and…",
+    "text": "Click the organization switcher at the top of the sidebar (starts on Personal (Local)) and choose Create organization… — or click Share on any personal chat and choose Create & share. Organization name (1–80 characters) Server password (required when connecting to a password-gated Edge such as https://edge.cielon.dev; optional on open self-hosted servers) Server URL (optional) — leave blank for https://edge.cielon.dev, or enter your own self-hosted Edge URL (e.g., https://edge.yourcompany.com). Enter: Confirm. Cielon creates the organization, enrolls this device as an Admin, and opens a dedica"
+  },
+  {
+    "title": "Accountless Teams",
+    "section": "From the CLI",
+    "category": "Collaborate",
+    "url": "/docs/accountless-teams#from-the-cli",
+    "snippet": "",
+    "text": ""
+  },
+  {
+    "title": "Accountless Teams",
+    "section": "Invite teammates & join a team",
+    "category": "Collaborate",
+    "url": "/docs/accountless-teams#invite-teammates-join-a-team",
+    "snippet": "Joining an existing team via an invite link or code never requires the server creation password.",
+    "text": "Joining an existing team via an invite link or code never requires the server creation password."
+  },
+  {
+    "title": "Accountless Teams",
+    "section": "Create an invite link (Admins)",
+    "category": "Collaborate",
+    "url": "/docs/accountless-teams#create-an-invite-link-admins",
+    "snippet": "Desktop: Open Settings → Members → Shareable invite links → Create invite link. Choose Role (Member or Admin), optional Max uses (up to 1,000), and whether to R…",
+    "text": "Desktop: Open Settings → Members → Shareable invite links → Create invite link. Choose Role (Member or Admin), optional Max uses (up to 1,000), and whether to Require approval before joining → Generate link. CLI: Invite codes look like CLN-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX (120 bits of entropy, stored SHA-256-hashed on Edge) and can be shared either as raw codes or as deep links (cielon://join?edge=...&code=CLN-...). Admins can list and revoke active links anytime (cielon team invites <org_id>, cielon team revoke-invite <org_id> <invite_id>)."
+  },
+  {
+    "title": "Accountless Teams",
+    "section": "Join with an invite",
+    "category": "Collaborate",
+    "url": "/docs/accountless-teams#join-with-an-invite",
+    "snippet": "Desktop: Open the sidebar switcher → Join with invite code… (or open a cielon://join?... link), paste the code or link, and click Preview to inspect the team na…",
+    "text": "Desktop: Open the sidebar switcher → Join with invite code… (or open a cielon://join?... link), paste the code or link, and click Preview to inspect the team name, member count, role, and server URL (custom servers display a clear notice). Enter your display name and click Join team. CLI:"
+  },
+  {
+    "title": "Accountless Teams",
+    "section": "Approval-gated joins",
+    "category": "Collaborate",
+    "url": "/docs/accountless-teams#approval-gated-joins",
+    "snippet": "When an invite requires approval, applicants wait until an Admin approves them under Settings → Members → Pending join requests (or via CLI: cielon team request…",
+    "text": "When an invite requires approval, applicants wait until an Admin approves them under Settings → Members → Pending join requests (or via CLI: cielon team requests <org_id>, cielon team approve <org_id> <request_id>, cielon team deny <org_id> <request_id>). Pending applicants cannot read the team roster or any shared sessions."
+  },
+  {
+    "title": "Accountless Teams",
+    "section": "Promote a local chat to a team",
+    "category": "Collaborate",
+    "url": "/docs/accountless-teams#promote-a-local-chat-to-a-team",
+    "snippet": "You can start working privately in Personal (Local) mode and bring a thread into a team whenever you want a review: Click Share on the personal chat. In Share p…",
+    "text": "You can start working privately in Personal (Local) mode and bring a thread into a team whenever you want a review: Click Share on the personal chat. In Share personal chat to a team, pick an existing team (Move to team) or create one inline (Create & share). Idle chat: Moves the chat into the team's workspace ready to share with Viewers. Turn currently running: Keeps your active local turn undisturbed and shares a snapshot copy into the team. What happens depends on whether the agent is currently running:"
+  },
+  {
+    "title": "Accountless Teams",
+    "section": "Recovery keys",
+    "category": "Collaborate",
+    "url": "/docs/accountless-teams#recovery-keys",
+    "snippet": "Because there is no central password reset, back up your Recovery Key as soon as you create an identity you plan to rely on. Format: CLN-REC-XXXX-... (your 32-b…",
+    "text": "Because there is no central password reset, back up your Recovery Key as soon as you create an identity you plan to rely on. Format: CLN-REC-XXXX-... (your 32-byte Ed25519 root seed + 2-byte SHA-256 checksum). Export: Settings → Profile → Cielon Identity → Recovery Key → Export key… (or cielon identity recovery-key). Store it in a password manager — treat it like a master password. Restore on a fresh machine: Settings → Profile → Cielon Identity → Restore… (or cielon identity restore <CLN-REC-...>). Store your Recovery Key safely. Nobody — including the Edge operator — can recover an accountle"
+  },
+  {
+    "title": "Accountless Teams",
+    "section": "Zero-knowledge E2EE device pairing",
+    "category": "Collaborate",
+    "url": "/docs/accountless-teams#zero-knowledge-e2ee-device-pairing",
+    "snippet": "Pair a second computer, Linux server, or phone without typing your recovery key. Pairing uses an ephemeral X25519 key exchange + HKDF-SHA256 + AES-256-GCM relay…",
+    "text": "Pair a second computer, Linux server, or phone without typing your recovery key. Pairing uses an ephemeral X25519 key exchange + HKDF-SHA256 + AES-256-GCM relayed through Edge so the server never sees plaintext keys or team bookmarks (sessions expire after 5 minutes). On an existing Primary device: Open Settings → Profile → Multi-Device Pairing → Pair a new device… (or cielon pair start). You get an 8-character code (XXXX-XXXX) and a cielon://pair?... deep link. On the new device: Open Settings → Profile → Link this device… (or cielon pair join <CODE> --name \"Work Laptop\"). Verify the 6-digit "
+  },
+  {
+    "title": "Accountless Teams",
+    "section": "Encrypted team bookmarks & device revocation",
+    "category": "Collaborate",
+    "url": "/docs/accountless-teams#encrypted-team-bookmarks-device-revocation",
+    "snippet": "Encrypted Team Bookmarks: Primary devices can sync their list of teams (teams.json) end-to-end encrypted (AES-256-GCM keyed from your root seed) via Settings → …",
+    "text": "Encrypted Team Bookmarks: Primary devices can sync their list of teams (teams.json) end-to-end encrypted (AES-256-GCM keyed from your root seed) via Settings → Profile → Encrypted Team Bookmarks → Sync now or cielon pair sync-teams. Revoking a lost device: From any Primary device, open Settings → Profile, locate the device, and click Revoke (or run cielon identity devices and cielon identity revoke-device <device_id>). Revocation is root-signed and immediately closes active sessions for that device."
+  },
+  {
+    "title": "Accountless Teams",
+    "section": "Multi-Edge routing & per-org daemons",
+    "category": "Collaborate",
+    "url": "/docs/accountless-teams#multi-edge-routing-per-org-daemons",
+    "snippet": "A single Cielon installation (including Community) can belong to multiple teams hosted on different Edge servers at the same time — for example: Personal (Local…",
+    "text": "A single Cielon installation (including Community) can belong to multiple teams hosted on different Edge servers at the same time — for example: Personal (Local) — completely offline on your machine Team A on https://edge.cielon.dev Team B on your company's self-hosted https://edge.internal.example.com Switching organizations in the sidebar never kills running agents in another organization. Cielon spawns an isolated detached engine daemon per active organization (bound to an ephemeral loopback port, idle exit after 15 minutes when no turns, PTYs, or remote teammates are active), keeping SQLit"
+  },
+  {
+    "title": "Customization",
+    "section": "",
+    "category": "Customize",
+    "url": "/docs/customization",
+    "snippet": "Templates (v3, v2, Cielon Liquid), Safe Mode, preview consent, 19 built-in themes + VS Code import, WCAG contrast hardening, and signed plugins.",
+    "text": "Cielon separates layout (Templates), colors (Themes), and extensions (Plugins) into clean layers — so you can switch themes without changing layout, preview custom interfaces safely, and extend Cielon with signed plugins. A template is a folder of Luau UI files (app.luau, screens/, ds/, assets/) laid over Cielon's built-in interface in <data>/templates/.live/. Any file a template omits automatically inherits Cielon's own copy, and edits hot-reload in place without losing state. Open Settings → Templates to switch between the three built-in templates: Cielon v3 (zeron, default) — Inset rounded cards under the title bar with split chats (up to 6 panes side by side). Cielon v2 (zeron-v2) — Classic single-page layout (one chat at a time, no cards). Bundled and updated automatically with Cielon. Cielon Liquid (cielon-liquid) — The v3 multi-pane layout styled with glass panels and a refractive composer that follows light and dark schemes. With Frosted glass enabled, open Settings → Appearance → Cielon Liquid: Glass presets: Choose Crystal (bright edge, clear tint), Frosted (soft neutral tint), Smoked (denser slate tint), or Solid (disables glass effects). Adaptive contrast: Automatically"
+  },
+  {
+    "title": "Customization",
+    "section": "Templates & Cielon Liquid",
+    "category": "Customize",
+    "url": "/docs/customization#templates-cielon-liquid",
+    "snippet": "A template is a folder of Luau UI files (app.luau, screens/, ds/, assets/) laid over Cielon's built-in interface in <data>/templates/.live/. Any file a template…",
+    "text": "A template is a folder of Luau UI files (app.luau, screens/, ds/, assets/) laid over Cielon's built-in interface in <data>/templates/.live/. Any file a template omits automatically inherits Cielon's own copy, and edits hot-reload in place without losing state. Open Settings → Templates to switch between the three built-in templates: Cielon v3 (zeron, default) — Inset rounded cards under the title bar with split chats (up to 6 panes side by side). Cielon v2 (zeron-v2) — Classic single-page layout (one chat at a time, no cards). Bundled and updated automatically with Cielon. Cielon Liquid (cielo"
+  },
+  {
+    "title": "Customization",
+    "section": "Tuning Cielon Liquid",
+    "category": "Customize",
+    "url": "/docs/customization#tuning-cielon-liquid",
+    "snippet": "With Frosted glass enabled, open Settings → Appearance → Cielon Liquid: Glass presets: Choose Crystal (bright edge, clear tint), Frosted (soft neutral tint), Sm…",
+    "text": "With Frosted glass enabled, open Settings → Appearance → Cielon Liquid: Glass presets: Choose Crystal (bright edge, clear tint), Frosted (soft neutral tint), Smoked (denser slate tint), or Solid (disables glass effects). Adaptive contrast: Automatically raises surface opacity whenever text might become hard to read, calculated from the light/dark scheme, background dimming, and blur — without inspecting your desktop wallpaper. OS Reduced Transparency and High Contrast settings always take priority. Glass only: Shows your desktop directly through the window. Turn it off to bring back the twilig"
+  },
+  {
+    "title": "Customization",
+    "section": "Safe Mode & automatic fallback",
+    "category": "Customize",
+    "url": "/docs/customization#safe-mode-automatic-fallback",
+    "snippet": "A broken template can never lock you out of Cielon: Per-file fallback: If one Luau file fails to load or render, Cielon swaps just that file back to its built-i…",
+    "text": "A broken template can never lock you out of Cielon: Per-file fallback: If one Luau file fails to load or render, Cielon swaps just that file back to its built-in copy and reports the error. Protected surfaces: Templates can never override screens/plugins/, screens/templates/, account/, .luaurc, or the permission consent window (ui/consent.luau). Choosing View → Use Cielon v3 from the menu bar Holding Option (⌥) / Alt while launching Cielon Running cielon --safe-mode (or cielon template use zeron while closed) Clicking Revert on a preview toast (Automatic) Two consecutive launch crashes under a"
+  },
+  {
+    "title": "Customization",
+    "section": "Preview & consent security model",
+    "category": "Customize",
+    "url": "/docs/customization#preview-consent-security-model",
+    "snippet": "Templates created or switched by an AI agent (via MCP tools), modified after being kept, or imported from a third party start in restricted preview mode (shown …",
+    "text": "Templates created or switched by an AI agent (via MCP tools), modified after being kept, or imported from a third party start in restricted preview mode (shown under a \"Previewing <name>\" toast with Keep and Revert). While previewing, Cielon blocks spawning external programs, using plugin capabilities or account tokens, opening web pages/links/remote images, mutating files/chats/projects/agent accounts, and sending prompts to agents. Clicking Keep opens Cielon's own isolated consent window — no agent, plugin, or IPC call can keep a template on your behalf. For authoring templates (including th"
+  },
+  {
+    "title": "Customization",
+    "section": "Themes",
+    "category": "Customize",
+    "url": "/docs/customization#themes",
+    "snippet": "Themes are data-only color palettes completely separate from templates — they cannot run code and work across every template (v3, v2, Liquid, or custom). Choose…",
+    "text": "Themes are data-only color palettes completely separate from templates — they cannot run code and work across every template (v3, v2, Liquid, or custom). Choose separate Light and Dark themes in Settings → Themes or Settings → Appearance (stored device-locally in theme-library.json and theme-choice.json)."
+  },
+  {
+    "title": "Customization",
+    "section": "19 built-in theme families (29 variants)",
+    "category": "Customize",
+    "url": "/docs/customization#19-built-in-theme-families-29-variants",
+    "snippet": "Cielon ships with: Cielon (Light / Dark), VS Code Default (Light+ / Dark+), Catppuccin (Latte / Mocha), Tokyo Night (Light / Dark), Dracula, GitHub (Light / Dar…",
+    "text": "Cielon ships with: Cielon (Light / Dark), VS Code Default (Light+ / Dark+), Catppuccin (Latte / Mocha), Tokyo Night (Light / Dark), Dracula, GitHub (Light / Dark), Ayu (Light / Dark / Mirage), Gruvbox (Light / Dark), Rosé Pine (Dawn / Moon), Nord, One Dark Pro, Atom One Dark, Night Owl (Light / Dark), Winter is Coming (Light / Dark Blue), Palenight, SynthWave '84, Shades of Purple, Cobalt2, and Andromeda."
+  },
+  {
+    "title": "Customization",
+    "section": "Importing VS Code themes",
+    "category": "Customize",
+    "url": "/docs/customization#importing-vs-code-themes",
+    "snippet": "In Settings → Themes, import any VS Code .json or .jsonc color theme file (via file picker, drag-and-drop, or asking an agent via create_theme { vscode }). Ciel…",
+    "text": "In Settings → Themes, import any VS Code .json or .jsonc color theme file (via file picker, drag-and-drop, or asking an agent via create_theme { vscode }). Cielon resolves include chains, colors, tokenColors, and semanticTokenColors into a compiled theme family."
+  },
+  {
+    "title": "Customization",
+    "section": "Automatic WCAG contrast hardening",
+    "category": "Customize",
+    "url": "/docs/customization#automatic-wcag-contrast-hardening",
+    "snippet": "Cielon automatically ensures every built-in, imported, or agent-created theme stays legible without overwriting your original source palette: Primary text, mute…",
+    "text": "Cielon automatically ensures every built-in, imported, or agent-created theme stays legible without overwriting your original source palette: Primary text, muted text, tone inks, and syntax colors (except comments & punctuation) are hardened to at least 4.5:1 contrast against their surfaces. Faint text, tone fills, accent primary, comments, and punctuation are hardened to at least 3.0:1. Inspect any adjusted roles in the mapping review (get_theme's adjusted list)."
+  },
+  {
+    "title": "Customization",
+    "section": "Frosted vs. Opaque surfaces",
+    "category": "Customize",
+    "url": "/docs/customization#frosted-vs-opaque-surfaces",
+    "snippet": "Your Frosted glass preference in Settings → Appearance is independent of light/dark appearance, theme family, and accent override — and automatically drops to o…",
+    "text": "Your Frosted glass preference in Settings → Appearance is independent of light/dark appearance, theme family, and accent override — and automatically drops to opaque when OS Reduce Transparency is enabled. For the palette JSON schema and agent MCP theme tools, see the Theme Authoring Reference."
+  },
+  {
+    "title": "Customization",
+    "section": "Plugins",
+    "category": "Customize",
+    "url": "/docs/customization#plugins",
+    "snippet": "Plugins add sidebar badges, companion panel tabs, custom pages, new-chat visuals, and optional headless background services (service.luau). They live in <data>/…",
+    "text": "Plugins add sidebar badges, companion panel tabs, custom pages, new-chat visuals, and optional headless background services (service.luau). They live in <data>/plugins/<id>/ with a zeron-plugin.json manifest and init.luau."
+  },
+  {
+    "title": "Customization",
+    "section": "Built-in plugins (3)",
+    "category": "Customize",
+    "url": "/docs/customization#built-in-plugins-3",
+    "snippet": "Plugin What it provides git Companion Git tab with working-tree diffs, staging/discarding, commits, branch switching, and commit history graph (runs a headless …",
+    "text": "Plugin What it provides git Companion Git tab with working-tree diffs, staging/discarding, commits, branch switching, and commit history graph (runs a headless service.luau on the checkout's host device). github Pull request status badges in the sidebar and a dedicated PR tab in chats (uses gh and git). parallax-scenes 14 animated member-card parallax scenes behind the new-chat view (violet-dusk, aurora, blossom, lighthouse, canyon, lotus, icebergs, wheat, volcano, terraces, surf, saturnine, rooftops, station, plus shuffle and configurable motion depth)."
+  },
+  {
+    "title": "Customization",
+    "section": "Ed25519 signing, verification & consent",
+    "category": "Customize",
+    "url": "/docs/customization#ed25519-signing-verification-consent",
+    "snippet": "Cryptographic attribution: Each device generates an Ed25519 plugin signing key registered to your account on Edge. The engine verifies plugin signatures and ser…",
+    "text": "Cryptographic attribution: Each device generates an Ed25519 plugin signing key registered to your account on Edge. The engine verifies plugin signatures and serves immutable snapshots to the desktop UI (by Cielon, by you, Made on one of your devices, by @username, Unverified, or blocked if Changed since you allowed it). Isolated consent window: Installing a third-party .zeron-plugin bundle (from file, URL, GitHub release, or git repo), installing via an agent, requesting privileged permissions (commands, native, service, devices, ui.replace, accounts.switch, models.set, messages.send), or upgr"
+  },
+  {
+    "title": "Customization",
+    "section": "Localization",
+    "category": "Customize",
+    "url": "/docs/customization#localization",
+    "snippet": "Cielon formats interface copy using ICU MessageFormat catalogs (apps/zgx/ui/locales/, including en.json and zh-Hans.json). See the i18n guide for adding or upda…",
+    "text": "Cielon formats interface copy using ICU MessageFormat catalogs (apps/zgx/ui/locales/, including en.json and zh-Hans.json). See the i18n guide for adding or updating translations."
+  },
+  {
+    "title": "Cloud & API Usage",
+    "section": "",
+    "category": "Cloud & Costs",
+    "url": "/docs/cloud-and-usage",
+    "snippet": "Estimated API cost tracking, past & future cost graphs, models.dev rate fallback, Personal & Org Cloud sandboxes, and credit metering.",
+    "text": "Cielon tracks your estimated AI API spend locally across every chat — including subscription-backed and Community/Local sessions — and pairs it with Cloud sandboxes and credit metering on Team and self-hosted Cloud deployments. Whenever an agent completes a turn and reports token usage, Cielon records four disjoint token buckets (input, cache_read, cache_write, output) and calculates estimated USD cost on the chat's registry row. Each request is priced at the time it runs so future model price changes never retroactively alter historical totals: Provider-reported cost — Used first whenever an agent reports an exact model-specific USD cost. Built-in list rates — Compiled-in pricing for Anthropic Claude, OpenAI / Codex (including Fast, Ultrafast, and Flex speed tiers plus >272k long-context rates), and Google Gemini / Antigravity (including Gemini 4 / Helium). Built-in rates and speed-tier multipliers always take precedence. Cached models.dev fallback — For newly released models not yet in the built-in table, Cielon fetches a daily ETag-cached snapshot from https://models.dev/api.json into {data_dir}/model-rates/models-dev-v1.json (24-hour TTL). You can point to a custom mirror or di"
+  },
+  {
+    "title": "Cloud & API Usage",
+    "section": "Estimated API cost tracking",
+    "category": "Cloud & Costs",
+    "url": "/docs/cloud-and-usage#estimated-api-cost-tracking",
+    "snippet": "Whenever an agent completes a turn and reports token usage, Cielon records four disjoint token buckets (input, cache_read, cache_write, output) and calculates e…",
+    "text": "Whenever an agent completes a turn and reports token usage, Cielon records four disjoint token buckets (input, cache_read, cache_write, output) and calculates estimated USD cost on the chat's registry row."
+  },
+  {
+    "title": "Cloud & API Usage",
+    "section": "How pricing is resolved",
+    "category": "Cloud & Costs",
+    "url": "/docs/cloud-and-usage#how-pricing-is-resolved",
+    "snippet": "Each request is priced at the time it runs so future model price changes never retroactively alter historical totals: Provider-reported cost — Used first whenev…",
+    "text": "Each request is priced at the time it runs so future model price changes never retroactively alter historical totals: Provider-reported cost — Used first whenever an agent reports an exact model-specific USD cost. Built-in list rates — Compiled-in pricing for Anthropic Claude, OpenAI / Codex (including Fast, Ultrafast, and Flex speed tiers plus >272k long-context rates), and Google Gemini / Antigravity (including Gemini 4 / Helium). Built-in rates and speed-tier multipliers always take precedence. Cached models.dev fallback — For newly released models not yet in the built-in table, Cielon fetc"
+  },
+  {
+    "title": "Cloud & API Usage",
+    "section": "In the composer",
+    "category": "Cloud & Costs",
+    "url": "/docs/cloud-and-usage#in-the-composer",
+    "snippet": "Chat owners see a compact Est. $X.XX chip beside the model picker after the first usage report (hidden for multiplayer guests, who see the Guest Origin Bar inst…",
+    "text": "Chat owners see a compact Est. $X.XX chip beside the model picker after the first usage report (hidden for multiplayer guests, who see the Guest Origin Bar instead). Click the chip to open the Estimated API cost popover showing: Current chat total plus Uncached input, Cache reads, Cache writes, Output, and By model All chats this month (UTC) and Projected this month View cost graphs shortcut directly to Settings → Usage"
+  },
+  {
+    "title": "Cloud & API Usage",
+    "section": "Past & future API cost graphs (Settings → Usage)",
+    "category": "Cloud & Costs",
+    "url": "/docs/cloud-and-usage#past-future-api-cost-graphs-settings-usage",
+    "snippet": "Open Settings → Usage (available in all editions, including Community and Personal Local mode): Summary cards: This month (actual), Projected month-end, Daily b…",
+    "text": "Open Settings → Usage (available in all editions, including Community and Personal Local mode): Summary cards: This month (actual), Projected month-end, Daily burn rate (rolling 30 / 14 / 7 UTC-day average when daily records are complete, falling back to month-to-date pace), Projected next 3 months, Annualized run rate, and All recorded past spend. Monthly (6m + 3m) Monthly (12m + 6m) This month (daily) Daily (±14d) Daily (±30d) Interactive cost graph: Switch Chart mode between Per period bars and Cumulative totals across five time windows: Breakdowns: Spend by model (top 12 models with tokens"
+  },
+  {
+    "title": "Cloud & API Usage",
+    "section": "Cloud sandboxes",
+    "category": "Cloud & Costs",
+    "url": "/docs/cloud-and-usage#cloud-sandboxes",
+    "snippet": "On Team and self-hosted Cloud deployments, Cloud lets you run any GitHub-backed project in its own hosted Linux sandbox instead of on your laptop. Your laptop c…",
+    "text": "On Team and self-hosted Cloud deployments, Cloud lets you run any GitHub-backed project in its own hosted Linux sandbox instead of on your laptop. Your laptop can close or go offline while the agent keeps working, and you can follow or steer the session from desktop or mobile."
+  },
+  {
+    "title": "Cloud & API Usage",
+    "section": "How a Cloud session works",
+    "category": "Cloud & Costs",
+    "url": "/docs/cloud-and-usage#how-a-cloud-session-works",
+    "snippet": "Opt-in setup: Enable Cloud in Settings → Cloud, install the Cielon GitHub App on the repositories you want Cloud to reach, and connect provider credentials for …",
+    "text": "Opt-in setup: Enable Cloud in Settings → Cloud, install the Cielon GitHub App on the repositories you want Cloud to reach, and connect provider credentials for Cloud under Settings → Providers (with Cloud selected in the device switcher). Start a Cloud session: Pick Cloud in the composer's device menu on any project whose origin remote maps to an accessible GitHub repository, select the branch, and choose an agent configured for Cloud. Dedicated machine per session: Edge provisions an isolated sandbox running a standard headless cielon-engine, clones the selected branch with a short-lived (1-h"
+  },
+  {
+    "title": "Cloud & API Usage",
+    "section": "Personal Cloud vs. Org Cloud",
+    "category": "Cloud & Costs",
+    "url": "/docs/cloud-and-usage#personal-cloud-vs-org-cloud",
+    "snippet": "Personal Cloud: Uses your personal Cloud credits and personal Cloud provider connections. Promoting a teammate to Driver (or approving temporary control) automa…",
+    "text": "Personal Cloud: Uses your personal Cloud credits and personal Cloud provider connections. Promoting a teammate to Driver (or approving temporary control) automatically isolates the session (reach = isolated) from your other devices. Org Cloud: Uses pooled organization Cloud credits (subject to optional per-member monthly caps set by org admins) and Org Vault connections. Drivers on Org Cloud automatically receive full companion parity (files, diffs, terminals, previews, and agent control), and the session isolates from the creator's other devices."
+  },
+  {
+    "title": "Cloud & API Usage",
+    "section": "Cloud machine sizes & credit metering",
+    "category": "Cloud & Costs",
+    "url": "/docs/cloud-and-usage#cloud-machine-sizes-credit-metering",
+    "snippet": "1 credit = 1 minute of a small machine. When Cloud is enabled, Settings → Usage displays your credit balance, awake machines, daily usage chart (7d, 30d, This m…",
+    "text": "1 credit = 1 minute of a small machine. When Cloud is enabled, Settings → Usage displays your credit balance, awake machines, daily usage chart (7d, 30d, This month, Last month, 90d), machine states (Awake, Starting, Sleeping, Stopping, Error, Expired), disk usage, and org member breakdown. Profile vCPU Memory Disk Credit multiplier small 2 vCPU 4 GiB 52 GiB 0.5× default 4 vCPU 8 GiB 52 GiB 1.0× large 8 vCPU 16 GiB 112 GiB 2.0× xlarge 16 vCPU 32 GiB 252 GiB 5.56×"
+  },
+  {
+    "title": "Cloud & API Usage",
+    "section": "Cloud sandbox providers (Operators)",
+    "category": "Cloud & Costs",
+    "url": "/docs/cloud-and-usage#cloud-sandbox-providers-operators",
+    "snippet": "Cielon Edge runs behind a provider-neutral sandbox interface (SANDBOX_PROVIDER) supporting three production backends: Provider (SANDBOX_PROVIDER) How it runs Hi…",
+    "text": "Cielon Edge runs behind a provider-neutral sandbox interface (SANDBOX_PROVIDER) supporting three production backends: Provider (SANDBOX_PROVIDER) How it runs Highlights boat (default) Managed Boat.dev sandboxes Fastest setup; requires only BOAT_API_KEY. gcp Shielded GCE VMs in a private VPC Zero public IPs, outbound Cloud NAT (with EIM for WebRTC P2P terminals), pre-baked cielon-cloud-base image, ACPI S3 RAM suspend/resume (2–5s wake), optional CloudPool warm standby pool, and regional GCS git bundle mirror. gcp-microvm Firecracker KVM microVMs via cielon-microvm-host Dedicated GCP KVM host (n"
+  },
+  {
+    "title": "CLI, MCP & Headless",
+    "section": "",
+    "category": "CLI & Automation",
+    "url": "/docs/cli-and-mcp",
+    "snippet": "Complete cielon CLI reference, Linux headless daemon, cielon tool & cielon mcp fast-path commands, external MCP pool, and mobile companions.",
+    "text": "Every packaged Cielon install ships the cielon CLI alongside the desktop app, and the standalone apps/zeron binary runs the full engine headless with zero windowing dependencies. Global flag: --org <ORG_ID> targets a specific running organization engine daemon. Launch the desktop window in safe mode with cielon --safe-mode, or open a deep link with cielon <cielon://...>. Command Purpose cielon headless Run the engine without a desktop window (serves localhost IPC; joins Edge rooms when synced or in a native team). cielon status Show active workspace scope (Local, Synced, Development), authentication state, and engine health. cielon sync Live sync diagnostics: per-room connection states, ack ages, and rejoin/probe/resync counters. cielon login / cielon logout Sign in or out of WorkOS session.json while the engine is stopped (not available in Community; use cielon team). cielon update [--check] Check for or apply signed updates (--check exits with code 1 if an update is available). Manage an always-on headless engine on macOS (~/Library/LaunchAgents/) or Linux (~/.config/systemd/user/cielon.service with optional ~/.cielon-app/env): (Windows background service installation is not yet "
+  },
+  {
+    "title": "CLI, MCP & Headless",
+    "section": "cielon CLI command reference",
+    "category": "CLI & Automation",
+    "url": "/docs/cli-and-mcp#cielon-cli-command-reference",
+    "snippet": "Global flag: --org <ORG_ID> targets a specific running organization engine daemon. Launch the desktop window in safe mode with cielon --safe-mode, or open a dee…",
+    "text": "Global flag: --org <ORG_ID> targets a specific running organization engine daemon. Launch the desktop window in safe mode with cielon --safe-mode, or open a deep link with cielon <cielon://...>."
+  },
+  {
+    "title": "CLI, MCP & Headless",
+    "section": "Engine, status & updates",
+    "category": "CLI & Automation",
+    "url": "/docs/cli-and-mcp#engine-status-updates",
+    "snippet": "Command Purpose cielon headless Run the engine without a desktop window (serves localhost IPC; joins Edge rooms when synced or in a native team). cielon status …",
+    "text": "Command Purpose cielon headless Run the engine without a desktop window (serves localhost IPC; joins Edge rooms when synced or in a native team). cielon status Show active workspace scope (Local, Synced, Development), authentication state, and engine health. cielon sync Live sync diagnostics: per-room connection states, ack ages, and rejoin/probe/resync counters. cielon login / cielon logout Sign in or out of WorkOS session.json while the engine is stopped (not available in Community; use cielon team). cielon update [--check] Check for or apply signed updates (--check exits with code 1 if an u"
+  },
+  {
+    "title": "CLI, MCP & Headless",
+    "section": "Background daemon (launchd / systemd)",
+    "category": "CLI & Automation",
+    "url": "/docs/cli-and-mcp#background-daemon-launchd-systemd",
+    "snippet": "Manage an always-on headless engine on macOS (~/Library/LaunchAgents/) or Linux (~/.config/systemd/user/cielon.service with optional ~/.cielon-app/env): (Window…",
+    "text": "Manage an always-on headless engine on macOS (~/Library/LaunchAgents/) or Linux (~/.config/systemd/user/cielon.service with optional ~/.cielon-app/env): (Windows background service installation is not yet supported; run cielon headless directly or via Task Scheduler.)"
+  },
+  {
+    "title": "CLI, MCP & Headless",
+    "section": "Accountless teams, identity & pairing",
+    "category": "CLI & Automation",
+    "url": "/docs/cli-and-mcp#accountless-teams-identity-pairing",
+    "snippet": "",
+    "text": ""
+  },
+  {
+    "title": "CLI, MCP & Headless",
+    "section": "Plugins & templates",
+    "category": "CLI & Automation",
+    "url": "/docs/cli-and-mcp#plugins-templates",
+    "snippet": "",
+    "text": ""
+  },
+  {
+    "title": "CLI, MCP & Headless",
+    "section": "Running headless on a Linux VPS",
+    "category": "CLI & Automation",
+    "url": "/docs/cli-and-mcp#running-headless-on-a-linux-vps",
+    "snippet": "Run a headless Cielon engine on a remote server so agents continue working when your laptop sleeps, then drive it from your laptop or phone: For a permanent ser…",
+    "text": "Run a headless Cielon engine on a remote server so agents continue working when your laptop sleeps, then drive it from your laptop or phone: For a permanent server setup: Install the cielon binary on your Linux host. Pair it with your accountless team identity (cielon pair join <code> --name \"build-box\") or sign in to your WorkOS deployment (cielon login). Install and start the user service with cielon daemon install && cielon daemon start. Enable lingering if you want the systemd --user service to stay active after SSH logout:"
+  },
+  {
+    "title": "CLI, MCP & Headless",
+    "section": "Managing external MCP servers",
+    "category": "CLI & Automation",
+    "url": "/docs/cli-and-mcp#managing-external-mcp-servers",
+    "snippet": "Cielon maintains a unified external MCP server pool that all your coding agents can call without configuring each harness separately:",
+    "text": "Cielon maintains a unified external MCP server pool that all your coding agents can call without configuring each harness separately:"
+  },
+  {
+    "title": "CLI, MCP & Headless",
+    "section": "Fast-path agent CLI: cielon tool & cielon mcp",
+    "category": "CLI & Automation",
+    "url": "/docs/cli-and-mcp#fast-path-agent-cli-cielon-tool-cielon-mcp",
+    "snippet": "Inside an agent session, Cielon injects a per-run loopback endpoint (ZERON_RUN_FILE pointing to a Unix socket or 127.0.0.1 HTTP server with a per-run bearer tok…",
+    "text": "Inside an agent session, Cielon injects a per-run loopback endpoint (ZERON_RUN_FILE pointing to a Unix socket or 127.0.0.1 HTTP server with a per-run bearer token). Agents can invoke Cielon's built-in tools and connected external MCP servers directly from their shell — fast and stateless, without booting a separate MCP process:"
+  },
+  {
+    "title": "CLI, MCP & Headless",
+    "section": "Cielon built-in tools (cielon tool)",
+    "category": "CLI & Automation",
+    "url": "/docs/cli-and-mcp#cielon-built-in-tools-cielon-tool",
+    "snippet": "",
+    "text": ""
+  },
+  {
+    "title": "CLI, MCP & Headless",
+    "section": "Connected external MCP servers (cielon mcp)",
+    "category": "CLI & Automation",
+    "url": "/docs/cli-and-mcp#connected-external-mcp-servers-cielon-mcp",
+    "snippet": "Running bare cielon mcp (with no subcommand) starts Cielon's stdio MCP server for traditional MCP clients.",
+    "text": "Running bare cielon mcp (with no subcommand) starts Cielon's stdio MCP server for traditional MCP clients."
+  },
+  {
+    "title": "CLI, MCP & Headless",
+    "section": "Built-in Cielon tool categories",
+    "category": "CLI & Automation",
+    "url": "/docs/cli-and-mcp#built-in-cielon-tool-categories",
+    "snippet": "Category Tools Session & Delegation whoami, list_devices, device_stats, list_projects, list_harnesses, list_models, list_chats, get_chat, create_chat, create_ch…",
+    "text": "Category Tools Session & Delegation whoami, list_devices, device_stats, list_projects, list_harnesses, list_models, list_chats, get_chat, create_chat, create_chats, read_chat, send_message, send_messages, wait_for_turn, interrupt_chat, respond_to_input, archive_chat, wait_on_background, task_status, cancel_task Rich Visuals & Images show_visual (sandboxed Luau UI, charts, tables, 2D canvas, interactive 3D scenes & GLSL shaders), show_image Remote Commands run_command, command_output, stop_command, list_commands Plugins, Templates & Themes create_plugin, list_plugins, plugin_status, install_plu"
+  },
+  {
+    "title": "CLI, MCP & Headless",
+    "section": "Key environment variables",
+    "category": "CLI & Automation",
+    "url": "/docs/cli-and-mcp#key-environment-variables",
+    "snippet": "Variable Purpose CIELON_DATA_DIR Override profile & store directory (ignored in Community, which pins ~/.cielon-community) CIELON_IPC_PORT Override loopback IPC…",
+    "text": "Variable Purpose CIELON_DATA_DIR Override profile & store directory (ignored in Community, which pins ~/.cielon-community) CIELON_IPC_PORT Override loopback IPC port (defaults: 27684 Standard, 27674 Community, 27664 Self-hosted, 27881 Dev) CIELON_EDGE_URL Target Cielon Edge server URL (default https://edge.cielon.dev) CIELON_AUTH_MODE Authentication mode (native, workos, or dev) CIELON_EDGE_TOKEN Explicit development bearer token (enables dev mode against a local test Edge) CIELON_MODEL_RATES_URL Custom models.dev JSON URL, or off to disable network rate fetches CIELON_ZGX_ENGINE_PORT / _DATA "
+  },
+  {
+    "title": "CLI, MCP & Headless",
+    "section": "Mobile companion apps (iOS & Android)",
+    "category": "CLI & Automation",
+    "url": "/docs/cli-and-mcp#mobile-companion-apps-ios-android",
+    "snippet": "Cielon includes native iOS (Swift / UIKit in apps/ios/) and Android (Kotlin / Jetpack Compose in apps/android/) clients built on a shared Rust mobile core (crat…",
+    "text": "Cielon includes native iOS (Swift / UIKit in apps/ios/) and Android (Kotlin / Jetpack Compose in apps/android/) clients built on a shared Rust mobile core (crates/mobile via UniFFI). Phones act as peer devices over your Cielon Edge: no agent runs on the phone, while Rust handles CRDT sync, markdown layout, virtualization, and terminal emulation (zeron-term + zeron-term-link). From your phone you can browse projects and threads, stream transcripts live, queue prompts or steers, answer approvals/questions, inspect subagents and side chats, and attach to host terminals. See Cielon for iOS and Cie"
+  },
+  {
+    "title": "Self-Hosting Edge & Cloud",
+    "section": "",
+    "category": "Self-Hosting",
+    "url": "/docs/self-hosting",
+    "snippet": "Deploy a minimal AUTH_MODE=native Teams Edge or full WorkOS + Vault + Cloud stack with Boat, GCP GCE, or GCP Firecracker KVM microVMs.",
+    "text": "Cielon's backend runs on Cloudflare Workers + SQLite Durable Objects + R2 with zero external database servers (no Postgres or Redis required). You can self-host at two levels: Profile A — Minimal Accountless Teams Edge (AUTH_MODE=native): Just one Cloudflare Worker + R2 bucket. Supports accountless Ed25519 teams, multiplayer sharing, Team Notes, Consented Request Control, Fork & Propose, E2EE device pairing, remote terminals, previews, and mobile sync — with no WorkOS account, no Vault Worker, and no Cloud VMs required. Profile B — Full Team & Cloud Deployment (AUTH_MODE=workos or hybrid): Adds WorkOS authentication, the separate zeron-vault credential Worker, Cloud sandboxes (boat, gcp, or gcp-microvm Firecracker KVM microVMs), and optional private macOS release hosting (edge/cielon-install). Install dependencies for both Workers from the repository root: Verify local packaging and run the unit tests before creating your private Wrangler config: The checked-in edge/wrangler.jsonc and edge/vault/wrangler.jsonc are strictly for local development and dry runs. Create your own private, untracked Wrangler configs (e.g., edge/wrangler.prod.jsonc and edge/vault/wrangler.prod.jsonc) with "
+  },
+  {
+    "title": "Self-Hosting Edge & Cloud",
+    "section": "Prerequisites & local verification",
+    "category": "Self-Hosting",
+    "url": "/docs/self-hosting#prerequisites-local-verification",
+    "snippet": "Install dependencies for both Workers from the repository root: Verify local packaging and run the unit tests before creating your private Wrangler config: The …",
+    "text": "Install dependencies for both Workers from the repository root: Verify local packaging and run the unit tests before creating your private Wrangler config: The checked-in edge/wrangler.jsonc and edge/vault/wrangler.jsonc are strictly for local development and dry runs. Create your own private, untracked Wrangler configs (e.g., edge/wrangler.prod.jsonc and edge/vault/wrangler.prod.jsonc) with your own Cloudflare account, custom domain routes, R2 bucket names, and secrets — and never commit credentials or private keys to Git."
+  },
+  {
+    "title": "Self-Hosting Edge & Cloud",
+    "section": "Profile A: Minimal Accountless Teams Edge (AUTH_MODE=native)",
+    "category": "Self-Hosting",
+    "url": "/docs/self-hosting#profile-a-minimal-accountless-teams-edge-authmodenative",
+    "snippet": "This is the fastest way for a team using Cielon Community (or source builds) to run their own private sync and multiplayer server.",
+    "text": "This is the fastest way for a team using Cielon Community (or source builds) to run their own private sync and multiplayer server."
+  },
+  {
+    "title": "Self-Hosting Edge & Cloud",
+    "section": "1. Create an R2 bucket",
+    "category": "Self-Hosting",
+    "url": "/docs/self-hosting#1-create-an-r2-bucket",
+    "snippet": "",
+    "text": ""
+  },
+  {
+    "title": "Self-Hosting Edge & Cloud",
+    "section": "2. Generate an ES256 signing key pair",
+    "category": "Self-Hosting",
+    "url": "/docs/self-hosting#2-generate-an-es256-signing-key-pair",
+    "snippet": "Edge signs short-lived (15-minute) user JWTs after verifying a device's Ed25519 challenge signature. Generate a P-256 (ES256) JWK pair locally with Node.js 22+:",
+    "text": "Edge signs short-lived (15-minute) user JWTs after verifying a device's Ed25519 challenge signature. Generate a P-256 (ES256) JWK pair locally with Node.js 22+:"
+  },
+  {
+    "title": "Self-Hosting Edge & Cloud",
+    "section": "3. Configure your private wrangler.native.jsonc",
+    "category": "Self-Hosting",
+    "url": "/docs/self-hosting#3-configure-your-private-wranglernativejsonc",
+    "snippet": "Start from edge/wrangler.jsonc, keep compatibility_flags: [\"nodejs_compat\"], alias: { \"loro-crdt\": \"loro-crdt/base64\" }, and bind: Route: Your custom HTTPS doma…",
+    "text": "Start from edge/wrangler.jsonc, keep compatibility_flags: [\"nodejs_compat\"], alias: { \"loro-crdt\": \"loro-crdt/base64\" }, and bind: Route: Your custom HTTPS domain (e.g., edge.yourcompany.com) Durable Objects (SQLite migrations v1–v8): SESSION_ROOMS (SessionRoom), DEVICE_ROOMS (DeviceRoom), REGISTRY_ROOMS (RegistryRoom), CHAT_ROOMS (ChatRoom), PREVIEW_ROOMS (PreviewRoom), USER_DIRECTORY (UserDirectory), ORG_ROOMS (OrgRoom) R2 Bucket: BLOBS → cielon-blobs Vars:"
+  },
+  {
+    "title": "Self-Hosting Edge & Cloud",
+    "section": "4. Set secrets and deploy",
+    "category": "Self-Hosting",
+    "url": "/docs/self-hosting#4-set-secrets-and-deploy",
+    "snippet": "",
+    "text": ""
+  },
+  {
+    "title": "Self-Hosting Edge & Cloud",
+    "section": "5. Connect from Cielon Community",
+    "category": "Self-Hosting",
+    "url": "/docs/self-hosting#5-connect-from-cielon-community",
+    "snippet": "In Cielon, open the sidebar switcher → Create organization…, enter your organization name, your SERVER_JOIN_SECRET in Server password, and https://edge.yourcomp…",
+    "text": "In Cielon, open the sidebar switcher → Create organization…, enter your organization name, your SERVER_JOIN_SECRET in Server password, and https://edge.yourcompany.com in Server URL. Invite teammates with a shareable invite link — they automatically connect to your server without needing the creation password."
+  },
+  {
+    "title": "Self-Hosting Edge & Cloud",
+    "section": "Access control & quota variables",
+    "category": "Self-Hosting",
+    "url": "/docs/self-hosting#access-control-quota-variables",
+    "snippet": "Variable / Secret Purpose ALLOW_OPEN_TEAM_CREATION Set to \"false\" to require SERVER_JOIN_SECRET when creating a new team (unset or \"true\" allows open creation).…",
+    "text": "Variable / Secret Purpose ALLOW_OPEN_TEAM_CREATION Set to \"false\" to require SERVER_JOIN_SECRET when creating a new team (unset or \"true\" allows open creation). SERVER_JOIN_SECRET Secret password verified in constant time via X-Cielon-Server-Secret / serverSecret on POST /auth/orgs. ORG_MULTIPLAYER_ACCESS / ORG_DRIVING_ACCESS / ORG_CATALOG_ACCESS \"everyone\", comma/space-separated org or user IDs, or \"none\" to disable. ATTACHMENT_QUOTA_BYTES / ATTACHMENT_QUOTA_OBJECTS Per-account attachment limits (defaults: 1 GiB and 500 objects). APNS_KEY_P8, APNS_KEY_ID, APNS_TEAM_ID, APNS_TOPIC Optional App"
+  },
+  {
+    "title": "Self-Hosting Edge & Cloud",
+    "section": "Profile B: Full Team & Cloud Self-Host (AUTH_MODE=workos or hybrid)",
+    "category": "Self-Hosting",
+    "url": "/docs/self-hosting#profile-b-full-team-cloud-self-host-authmodeworkos-or-hybrid",
+    "snippet": "To enable WorkOS SSO/email organizations, encrypted provider credential vaults, and hosted Cloud sandboxes:",
+    "text": "To enable WorkOS SSO/email organizations, encrypted provider credential vaults, and hosted Cloud sandboxes:"
+  },
+  {
+    "title": "Self-Hosting Edge & Cloud",
+    "section": "1. Deploy the Credential Vault first (edge/vault/)",
+    "category": "Self-Hosting",
+    "url": "/docs/self-hosting#1-deploy-the-credential-vault-first-edgevault",
+    "snippet": "Edge connects to zeron-vault over a service binding (VAULT, entrypoint VaultApi) with zero public HTTP routes. Always deploy Vault before Edge. Create a GitHub …",
+    "text": "Edge connects to zeron-vault over a service binding (VAULT, entrypoint VaultApi) with zero public HTTP routes. Always deploy Vault before Edge. Create a GitHub App (Device Flow on, Expire user authorization tokens on, Webhooks off; Repository permissions: Contents R/W, Pull requests R/W, Workflows R/W; no account permissions) and download its private key PEM. Generate and back up a 32-byte AES-256-GCM key encryption key (VAULT_KEK) offline — losing it renders stored Vault credentials unreadable. Configure your private Vault Wrangler config with its three SQLite Durable Objects (VAULT_DEVICES, "
+  },
+  {
+    "title": "Self-Hosting Edge & Cloud",
+    "section": "2. Deploy the full Edge Worker (edge/)",
+    "category": "Self-Hosting",
+    "url": "/docs/self-hosting#2-deploy-the-full-edge-worker-edge",
+    "snippet": "Include all 12 Durable Object bindings (v1–v10), all 6 Workflows (CLOUD_PROVISION, CLOUD_WAKE, CLOUD_SLEEP, CLOUD_DELETE, ACCOUNT_PURGE, ORG_PURGE), R2 buckets …",
+    "text": "Include all 12 Durable Object bindings (v1–v10), all 6 Workflows (CLOUD_PROVISION, CLOUD_WAKE, CLOUD_SLEEP, CLOUD_DELETE, ACCOUNT_PURGE, ORG_PURGE), R2 buckets (BLOBS, RELEASES, CARD_IMAGES), the VAULT service binding, D1 ERRORS_DB (apply edge/migrations/), and optional BROWSER / ASSETS / rate limits. Subdomain isolation: Route the admin SPA (apps/admin-web, built via npm run admin-assets) to a dedicated admin.<domain> host and public member cards to pages.<domain>. Auth secrets: WORKOS_CLIENT_ID, WORKOS_API_KEY, WORKOS_WEBHOOK_SECRET (plus USER_JWT_PRIVATE_KEY / USER_JWT_PUBLIC_KEY if using A"
+  },
+  {
+    "title": "Self-Hosting Edge & Cloud",
+    "section": "Cloud Sandbox Providers: Boat, GCP GCE & GCP Firecracker microVMs",
+    "category": "Self-Hosting",
+    "url": "/docs/self-hosting#cloud-sandbox-providers-boat-gcp-gce-gcp-firecracker-microvms",
+    "snippet": "",
+    "text": ""
+  },
+  {
+    "title": "Self-Hosting Edge & Cloud",
+    "section": "Option 1: Boat.dev (SANDBOX_PROVIDER=\"boat\")",
+    "category": "Self-Hosting",
+    "url": "/docs/self-hosting#option-1-boatdev-sandboxproviderboat",
+    "snippet": "Set BOAT_API_KEY as a Worker secret (and optionally BOAT_API_BASE, defaulting to https://boat.dev/api/v1).",
+    "text": "Set BOAT_API_KEY as a Worker secret (and optionally BOAT_API_BASE, defaulting to https://boat.dev/api/v1)."
+  },
+  {
+    "title": "Self-Hosting Edge & Cloud",
+    "section": "Option 2: GCP Shielded GCE VMs (SANDBOX_PROVIDER=\"gcp\")",
+    "category": "Self-Hosting",
+    "url": "/docs/self-hosting#option-2-gcp-shielded-gce-vms-sandboxprovidergcp",
+    "snippet": "Runs isolated Shielded Ubuntu 24.04 VMs inside a private VPC with zero public IPs, outbound Cloud NAT (Endpoint-Independent Mapping enabled for WebRTC P2P termi…",
+    "text": "Runs isolated Shielded Ubuntu 24.04 VMs inside a private VPC with zero public IPs, outbound Cloud NAT (Endpoint-Independent Mapping enabled for WebRTC P2P terminals), deny-inbound and deny-lateral firewalls, and fast ACPI S3 RAM suspend/resume: Provision private VPC, NAT, firewalls & least-privilege service account: Bake the cielon-cloud-base image (pre-installs headless cielon-engine, Node 22, gh, agent CLIs, and early metadata bootstrap): Configure Edge: Set SANDBOX_PROVIDER=\"gcp\", GCP_PROJECT_ID, GCP_SUBNETWORK, GCP_ZONE, GCP_IMAGE=\"family/cielon-cloud-base\", GCP_SLEEP_MODE=\"suspend\", and s"
+  },
+  {
+    "title": "Self-Hosting Edge & Cloud",
+    "section": "Option 3: GCP Firecracker KVM microVMs (SANDBOX_PROVIDER=\"gcp-microvm\")",
+    "category": "Self-Hosting",
+    "url": "/docs/self-hosting#option-3-gcp-firecracker-kvm-microvms-sandboxprovidergcp-microvm",
+    "snippet": "Runs lightweight Firecracker KVM microVMs managed by the Rust host daemon crates/microvm-host (cielon-microvm-host) on a dedicated GCP KVM host (nested-virt n2-…",
+    "text": "Runs lightweight Firecracker KVM microVMs managed by the Rust host daemon crates/microvm-host (cielon-microvm-host) on a dedicated GCP KVM host (nested-virt n2-standard-16 with enable-vmx or bare-metal c3-standard-192-metal with NVMe Local SSDs). Key architecture highlights: O(1) storage & snapshots: LVM thinpool snapshots on NVMe (cielon-vg/thinpool) with full Firecracker memory + vmstate snapshot suspend/resume. Strict host firewalling: Deterministic /30 TAP interfaces (172.24.0.0/16) governed by nftables (table inet cielon_microvm) that allow outbound NAT while dropping guest→GCE metadata ("
+  },
+  {
+    "title": "Self-Hosting Edge & Cloud",
+    "section": "Self-hosted macOS builds & private installer",
+    "category": "Self-Hosting",
+    "url": "/docs/self-hosting#self-hosted-macos-builds-private-installer",
+    "snippet": "To distribute signed desktop builds pre-wired to your self-hosted Edge: Build with --features selfhost and compile-time env vars CIELON_DEFAULT_EDGE_URL, CIELON…",
+    "text": "To distribute signed desktop builds pre-wired to your self-hosted Edge: Build with --features selfhost and compile-time env vars CIELON_DEFAULT_EDGE_URL, CIELON_DEFAULT_WORKOS_CLIENT_ID, CIELON_SELFHOST_INSTALL_ORIGIN, and CIELON_SELFHOST_UPDATE_PUBKEY (plus optional CIELON_SELFHOST_BUNDLE_ID). Deploy edge/cielon-install/ (private R2 bucket + service binding to your Edge Worker) and configure .github/workflows/mac-team-release.yml as documented in edge/cielon-install/README.md."
+  }
+]

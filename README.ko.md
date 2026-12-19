@@ -10,7 +10,7 @@ Cielon은 [Zeron](https://github.com/zeronsh/zeron)을 포크해 독립적으로
 
 *[English](README.md) | [简体中文](README.zh-CN.md) | 한국어 | [日本語](README.ja.md) | [Español](README.es.md)*
 
-[cielon.dev](https://cielon.dev) · [Mac용 Cielon Community 빌드](community/README.md#build-a-local-preview)
+[cielon.dev](https://cielon.dev) · [문서](https://cielon.dev/docs) ([저장소](docs/README.md)) · [Mac용 Cielon Community 설치](https://cielon.dev/community) · [소스에서 빌드](community/README.md#build-a-local-preview)
 
 ## 세션을 공유하고 협업하는 방법
 

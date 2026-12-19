@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Accountless Teams · Cielon Docs</title>
+  <meta name="description" content="Ed25519 cryptographic identities, shareable invite links, promoting local chats, recovery keys, E2EE device pairing, and multi-edge routing.">
+  <meta name="theme-color" content="#0e0e15">
+  <link rel="canonical" href="https://cielon.dev/docs/accountless-teams">
+  <meta property="og:title" content="Accountless Teams · Cielon Docs">
+  <meta property="og:description" content="Ed25519 cryptographic identities, shareable invite links, promoting local chats, recovery keys, E2EE device pairing, and multi-edge routing.">
+  <meta property="og:type" content="article">
+  <meta property="og:url" content="https://cielon.dev/docs/accountless-teams">
+  <meta property="og:image" content="https://cielon.dev/assets/social.jpg">
+  <link rel="icon" href="/assets/cielon.svg" type="image/svg+xml">
+  <script src="/appearance.js"></script>
+  <link rel="stylesheet" href="/docs/docs.css">
+  <script src="/docs/docs.js" defer></script>
+</head>
+<body>
+  <svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="search" viewBox="0 0 24 24"><circle cx="10" cy="10" r="6.6"/><path d="m15 15 6 6"/></symbol>
+    <symbol id="close" viewBox="0 0 24 24"><path d="m5 5 14 14M5 19 19 5"/></symbol>
+    <symbol id="menu-icon" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
+    <symbol id="arrow" viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7"/></symbol>
+    <symbol id="external" viewBox="0 0 24 24"><path d="M5 19 19 5M6 5h13v13"/></symbol>
+    <symbol id="copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></symbol>
+    <symbol id="check" viewBox="0 0 24 24"><path d="m4 12 5 5 11-11"/></symbol>
+    <symbol id="switch" viewBox="0 0 24 24"><path d="m7 10 5-5 5 5M7 14l5 5 5-5"/></symbol>
+    <symbol id="edit" viewBox="0 0 24 24"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></symbol>
+  </svg>
+  <a class="skip" href="#content">Skip to content</a>
+  <header class="mast">
+    <div class="mast-inner">
+      <div class="mast-left">
+        <button type="button" id="drawer-toggle" class="drawer-toggle" aria-controls="docs-sidebar" aria-expanded="false" aria-label="Toggle documentation navigation"><svg class="icon" aria-hidden="true"><use href="#menu-icon"/></svg></button>
+        <a href="/" class="brand" aria-label="Cielon home"><img src="/assets/cielon.svg" width="34" height="34" alt="">Cielon</a>
+        <span class="brand-sep" aria-hidden="true"></span>
+        <a href="/docs" class="brand-sub">Docs</a>
+        <nav class="mast-nav" aria-label="Primary">
+          <a href="/docs" aria-current="page">Guides</a>
+          <a href="/community">Community</a>
+          <a href="/#changelog">Changelog</a>
+          <a href="https://github.com/hstephan23/Cielon/blob/main/ARCHITECTURE.md" target="_blank" rel="noopener">Architecture</a>
+        </nav>
+      </div>
+      <div class="mast-tools">
+        <button type="button" class="search-btn" data-open-search aria-keyshortcuts="Meta+K Control+K /">
+          <svg class="icon" aria-hidden="true"><use href="#search"/></svg>
+          <span class="search-label">Search docs…</span>
+          <kbd>⌘ K</kbd>
+        </button>
+        <a class="git-link" href="https://github.com/hstephan23/Cielon" target="_blank" rel="noopener" aria-label="Cielon on GitHub"><img src="/assets/marks/github.svg" width="19" height="19" alt=""></a>
+        <a class="button primary" href="/community">Install Mac <svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
+      </div>
+    </div>
+  </header>
+  <div id="drawer-backdrop" class="drawer-backdrop" hidden></div>
+  <div class="docs-shell">
+    <aside id="docs-sidebar" class="sidebar" aria-label="Documentation navigation">
+    <div class="sidebar-group">
+      <ul><li><a href="/docs">Overview</a></li></ul>
+    </div>
+    <div class="sidebar-group">
+      <div class="sidebar-heading">Start Here</div>
+      <ul><li><a href="/docs/getting-started">Getting Started</a></li></ul>
+    </div><div class="sidebar-group">
+      <div class="sidebar-heading">Core Workspace</div>
+      <ul><li><a href="/docs/agents">AI Coding Agents</a></li><li><a href="/docs/workspace">Workspace &amp; Shortcuts</a></li></ul>
+    </div><div class="sidebar-group">
+      <div class="sidebar-heading">Collaborate</div>
+      <ul><li><a href="/docs/multiplayer">Multiplayer &amp; Sharing</a></li><li><a href="/docs/accountless-teams" aria-current="page">Accountless Teams</a></li></ul>
+    </div><div class="sidebar-group">
+      <div class="sidebar-heading">Customize</div>
+      <ul><li><a href="/docs/customization">Customization</a></li></ul>
+    </div><div class="sidebar-group">
+      <div class="sidebar-heading">Cloud &amp; Costs</div>
+      <ul><li><a href="/docs/cloud-and-usage">Cloud &amp; API Usage</a></li></ul>
+    </div><div class="sidebar-group">
+      <div class="sidebar-heading">CLI &amp; Automation</div>
+      <ul><li><a href="/docs/cli-and-mcp">CLI, MCP &amp; Headless</a></li></ul>
+    </div><div class="sidebar-group">
+      <div class="sidebar-heading">Self-Hosting</div>
+      <ul><li><a href="/docs/self-hosting">Self-Hosting Edge &amp; Cloud</a></li></ul>
+    </div>
+    <div class="sidebar-divider" aria-hidden="true"></div>
+    <div class="sidebar-group">
+      <div class="sidebar-heading">Engineering & Source</div>
+      <ul>
+        <li><a href="https://github.com/hstephan23/Cielon/blob/main/docs/README.md" target="_blank" rel="noopener">Full Repo Docs Index</a></li>
+        <li><a href="https://github.com/hstephan23/Cielon/blob/main/ARCHITECTURE.md" target="_blank" rel="noopener">Architecture</a></li>
+        <li><a href="https://github.com/hstephan23/Cielon/blob/main/CONTRIBUTORS.md" target="_blank" rel="noopener">Contributing</a></li>
+        <li><a href="https://github.com/hstephan23/Cielon/blob/main/apps/zgx/docs/plugins.md" target="_blank" rel="noopener">Plugin API Spec</a></li>
+        <li><a href="https://github.com/hstephan23/Cielon/blob/main/apps/zgx/docs/templates.md" target="_blank" rel="noopener">Template Spec</a></li>
+      </ul>
+    </div>
+  </aside>
+    <main id="content" class="doc-main">
+      <div class="doc-eyebrow">
+        <span>Collaborate</span>
+        <span class="dot" aria-hidden="true">·</span>
+        <span class="read-time">5 min read</span>
+      </div>
+      <article class="prose">
+        <h1>Accountless Teams</h1>
+<p>Accountless Teams (native organizations) let you collaborate with teammates and sync across your own devices <strong>without creating an account, email login, or WorkOS organization</strong>. Every installation generates a local <strong>Ed25519 cryptographic identity</strong> and authenticates via signed challenges against <code>edge.cielon.dev</code> or any self-hosted Cielon Edge server.</p>
+<p>Accountless Teams are built into <strong>Cielon Community</strong>, standard desktop builds, headless servers, and mobile clients.</p>
+<hr>
+<h2 id="how-cryptographic-identity-works">How cryptographic identity works<a class="heading-anchor" href="#how-cryptographic-identity-works" aria-label="Link to How cryptographic identity works">#</a></h2>
+<ul><li><strong>Local Ed25519 identity:</strong> When you first create or join a team, Cielon generates a 32-byte Ed25519 root key and a per-device Ed25519 keypair stored in <code>{data_dir}/native-identity.json</code> (your display name lives in <code>native-profile.json</code>, and your team list in <code>teams.json</code>).</li><li><strong>Deterministic ID:</strong> Your identity ID has the format <code>cid_&lt;26 base32 chars&gt;</code> derived from your public key (<code>SHA-256(&quot;cielon-id:v1:&quot; || root_pubkey)</code>). No email address or password is ever sent to a server.</li><li><strong>Zero exposure of personal chats:</strong> Joining or creating a team exposes <strong>zero</strong> of your <strong>Personal (Local)</strong> chats. Local sessions remain isolated in <code>{data_dir}/profiles/local/</code> unless you explicitly share/promote one.</li><li><strong>Primary vs. Delegate devices:</strong><ul><li><strong>Primary (<code>full</code>)</strong> holds the root seed — it can pair additional devices, sync encrypted team bookmarks, export your recovery key, and revoke lost devices.</li><li><strong>Delegate (<code>delegate</code>)</strong> holds only its own device key plus a root-signed delegation certificate (<code>DeviceDelegationCert</code>) — it can participate in teams normally without holding the root seed.</li></ul></li></ul>
+<hr>
+<h2 id="create-a-team">Create a team<a class="heading-anchor" href="#create-a-team" aria-label="Link to Create a team">#</a></h2>
+<h3 id="in-the-desktop-app">In the desktop app<a class="heading-anchor" href="#in-the-desktop-app" aria-label="Link to In the desktop app">#</a></h3>
+<ol><li>Click the organization switcher at the top of the sidebar (starts on <strong>Personal (Local)</strong>) and choose <strong>Create organization…</strong> — or click <strong>Share</strong> on any personal chat and choose <strong>Create &amp; share</strong>.</li><li>Enter:<ul><li><strong>Organization name</strong> (1–80 characters)</li><li><strong>Server password</strong> <em>(required when connecting to a password-gated Edge such as <code>https://edge.cielon.dev</code>; optional on open self-hosted servers)</em></li><li><strong>Server URL (optional)</strong> — leave blank for <code>https://edge.cielon.dev</code>, or enter your own self-hosted Edge URL (e.g., <code>https://edge.yourcompany.com</code>).</li></ul></li><li>Confirm. Cielon creates the organization, enrolls this device as an Admin, and opens a dedicated per-org engine daemon.</li></ol>
+<h3 id="from-the-cli">From the CLI<a class="heading-anchor" href="#from-the-cli" aria-label="Link to From the CLI">#</a></h3>
+<div class="code-block"><div class="code-head"><span class="code-lang">sh</span><button type="button" class="copy-btn" aria-label="Copy code"><svg class="icon" aria-hidden="true"><use href="#copy"/></svg><span>Copy</span></button></div><pre><code class="language-sh">cielon team create &quot;Checkout Team&quot; \
+  --edge https://edge.cielon.dev \
+  --server-secret &quot;$YOUR_EDGE_PASSWORD&quot;</code></pre></div>
+<hr>
+<h2 id="invite-teammates-join-a-team">Invite teammates &amp; join a team<a class="heading-anchor" href="#invite-teammates-join-a-team" aria-label="Link to Invite teammates &amp; join a team">#</a></h2>
+<p>Joining an existing team via an invite link or code <strong>never</strong> requires the server creation password.</p>
+<h3 id="create-an-invite-link-admins">Create an invite link (Admins)<a class="heading-anchor" href="#create-an-invite-link-admins" aria-label="Link to Create an invite link (Admins)">#</a></h3>
+<ul><li><strong>Desktop:</strong> Open <strong>Settings → Members → Shareable invite links → Create invite link</strong>. Choose <strong>Role</strong> (<code>Member</code> or <code>Admin</code>), optional <strong>Max uses</strong> (up to 1,000), and whether to <strong>Require approval</strong> before joining → <strong>Generate link</strong>.</li><li><strong>CLI:</strong><div class="code-block"><div class="code-head"><span class="code-lang">sh</span><button type="button" class="copy-btn" aria-label="Copy code"><svg class="icon" aria-hidden="true"><use href="#copy"/></svg><span>Copy</span></button></div><pre><code class="language-sh">cielon team invite &lt;org_id&gt; --role member --max-uses 10 --expires-hours 168
+# Approval-gated invite that never expires:
+cielon team invite &lt;org_id&gt; --role member --require-approval --never-expires</code></pre></div></li></ul>
+<p>Invite codes look like <code>CLN-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX</code> (120 bits of entropy, stored SHA-256-hashed on Edge) and can be shared either as raw codes or as deep links (<code>cielon://join?edge=...&amp;code=CLN-...</code>). Admins can list and revoke active links anytime (<code>cielon team invites &lt;org_id&gt;</code>, <code>cielon team revoke-invite &lt;org_id&gt; &lt;invite_id&gt;</code>).</p>
+<h3 id="join-with-an-invite">Join with an invite<a class="heading-anchor" href="#join-with-an-invite" aria-label="Link to Join with an invite">#</a></h3>
+<ul><li><strong>Desktop:</strong> Open the sidebar switcher → <strong>Join with invite code…</strong> (or open a <code>cielon://join?...</code> link), paste the code or link, and click <strong>Preview</strong> to inspect the team name, member count, role, and server URL (custom servers display a clear notice). Enter your display name and click <strong>Join team</strong>.</li><li><strong>CLI:</strong><div class="code-block"><div class="code-head"><span class="code-lang">sh</span><button type="button" class="copy-btn" aria-label="Copy code"><svg class="icon" aria-hidden="true"><use href="#copy"/></svg><span>Copy</span></button></div><pre><code class="language-sh">cielon team join &quot;CLN-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX&quot; --name &quot;Maya&quot;
+# Preview before joining:
+cielon team join &quot;cielon://join?edge=...&quot; --preview</code></pre></div></li></ul>
+<h3 id="approval-gated-joins">Approval-gated joins<a class="heading-anchor" href="#approval-gated-joins" aria-label="Link to Approval-gated joins">#</a></h3>
+<p>When an invite requires approval, applicants wait until an Admin approves them under <strong>Settings → Members → Pending join requests</strong> (or via CLI: <code>cielon team requests &lt;org_id&gt;</code>, <code>cielon team approve &lt;org_id&gt; &lt;request_id&gt;</code>, <code>cielon team deny &lt;org_id&gt; &lt;request_id&gt;</code>). Pending applicants cannot read the team roster or any shared sessions.</p>
+<hr>
+<h2 id="promote-a-local-chat-to-a-team">Promote a local chat to a team<a class="heading-anchor" href="#promote-a-local-chat-to-a-team" aria-label="Link to Promote a local chat to a team">#</a></h2>
+<p>You can start working privately in <strong>Personal (Local)</strong> mode and bring a thread into a team whenever you want a review:</p>
+<ol><li>Click <strong>Share</strong> on the personal chat.</li><li>In <strong>Share personal chat to a team</strong>, pick an existing team (<strong>Move to team</strong>) or create one inline (<strong>Create &amp; share</strong>).</li><li>What happens depends on whether the agent is currently running:<ul><li><strong>Idle chat:</strong> Moves the chat into the team's workspace ready to share with Viewers.</li><li><strong>Turn currently running:</strong> Keeps your active local turn undisturbed and shares a <strong>snapshot copy</strong> into the team.</li></ul></li></ol>
+<hr>
+<h2 id="recovery-keys">Recovery keys<a class="heading-anchor" href="#recovery-keys" aria-label="Link to Recovery keys">#</a></h2>
+<p>Because there is no central password reset, back up your <strong>Recovery Key</strong> as soon as you create an identity you plan to rely on.</p>
+<ul><li><strong>Format:</strong> <code>CLN-REC-XXXX-...</code> (your 32-byte Ed25519 root seed + 2-byte SHA-256 checksum).</li><li><strong>Export:</strong> <strong>Settings → Profile → Cielon Identity → Recovery Key → Export key…</strong> (or <code>cielon identity recovery-key</code>). Store it in a password manager — treat it like a master password.</li><li><strong>Restore on a fresh machine:</strong> <strong>Settings → Profile → Cielon Identity → Restore…</strong> (or <code>cielon identity restore &lt;CLN-REC-...&gt;</code>).</li></ul>
+<aside class="callout callout-warning" role="note"><div class="callout-title">Warning</div><p><strong>Store your Recovery Key safely.</strong> Nobody — including the Edge operator — can recover an accountless Ed25519 identity if you lose every authorized device and do not have your <code>CLN-REC-...</code> recovery key.</p></aside>
+<hr>
+<h2 id="zero-knowledge-e2ee-device-pairing">Zero-knowledge E2EE device pairing<a class="heading-anchor" href="#zero-knowledge-e2ee-device-pairing" aria-label="Link to Zero-knowledge E2EE device pairing">#</a></h2>
+<p>Pair a second computer, Linux server, or phone without typing your recovery key. Pairing uses an ephemeral <strong>X25519</strong> key exchange + <strong>HKDF-SHA256</strong> + <strong>AES-256-GCM</strong> relayed through Edge so the server never sees plaintext keys or team bookmarks (sessions expire after 5 minutes).</p>
+<ol><li><strong>On an existing Primary device:</strong> Open <strong>Settings → Profile → Multi-Device Pairing → Pair a new device…</strong> (or <code>cielon pair start</code>). You get an 8-character code (<code>XXXX-XXXX</code>) and a <code>cielon://pair?...</code> deep link.</li><li><strong>On the new device:</strong> Open <strong>Settings → Profile → Link this device…</strong> (or <code>cielon pair join &lt;CODE&gt; --name &quot;Work Laptop&quot;</code>).</li><li><strong>Verify the 6-digit code (SAS):</strong> Both devices independently derive the same 6-digit verification code (<code>XXX XXX</code>) from the pairing handshake. Confirm the digits match visually before approving.</li><li><strong>Approve:</strong> On the existing device, optionally toggle <strong>Trust as primary device</strong> (grants full root seed; leave off for a <code>Delegate</code> device) and click <strong>Approve device</strong>. The new device automatically receives its delegation certificate, display name, and team list.</li></ol>
+<h3 id="encrypted-team-bookmarks-device-revocation">Encrypted team bookmarks &amp; device revocation<a class="heading-anchor" href="#encrypted-team-bookmarks-device-revocation" aria-label="Link to Encrypted team bookmarks &amp; device revocation">#</a></h3>
+<ul><li><strong>Encrypted Team Bookmarks:</strong> Primary devices can sync their list of teams (<code>teams.json</code>) end-to-end encrypted (<code>AES-256-GCM</code> keyed from your root seed) via <strong>Settings → Profile → Encrypted Team Bookmarks → Sync now</strong> or <code>cielon pair sync-teams</code>.</li><li><strong>Revoking a lost device:</strong> From any Primary device, open <strong>Settings → Profile</strong>, locate the device, and click <strong>Revoke</strong> (or run <code>cielon identity devices</code> and <code>cielon identity revoke-device &lt;device_id&gt;</code>). Revocation is root-signed and immediately closes active sessions for that device.</li></ul>
+<hr>
+<h2 id="multi-edge-routing-per-org-daemons">Multi-Edge routing &amp; per-org daemons<a class="heading-anchor" href="#multi-edge-routing-per-org-daemons" aria-label="Link to Multi-Edge routing &amp; per-org daemons">#</a></h2>
+<p>A single Cielon installation (including Community) can belong to multiple teams hosted on <strong>different Edge servers</strong> at the same time — for example:</p>
+<ul><li><strong>Personal (Local)</strong> — completely offline on your machine</li><li><strong>Team A</strong> on <code>https://edge.cielon.dev</code></li><li><strong>Team B</strong> on your company's self-hosted <code>https://edge.internal.example.com</code></li></ul>
+<p>Switching organizations in the sidebar never kills running agents in another organization. Cielon spawns an isolated detached engine daemon per active organization (bound to an ephemeral loopback port, idle exit after 15 minutes when no turns, PTYs, or remote teammates are active), keeping SQLite stores, Loro docs, tokens, and Edge endpoints strictly separated under <code>{data_dir}/orgs/{org_id}/{user_id}/</code>.</p>
+<p>Want to run your own server for accountless teams? See <strong><a href="/docs/self-hosting">Self-Hosting Edge &amp; Cloud</a></strong>.</p>
+      </article>
+      <div class="doc-meta-foot">
+        <a href="https://github.com/hstephan23/Cielon/blob/main/docs/guides/accountless-teams.md" target="_blank" rel="noopener"><svg class="icon" aria-hidden="true"><use href="#edit"/></svg> Edit this page on GitHub</a>
+        <a href="https://github.com/hstephan23/Cielon/issues" target="_blank" rel="noopener">Report a doc issue <svg class="icon" aria-hidden="true"><use href="#external"/></svg></a>
+      </div>
+      <nav class="pager" aria-label="Adjacent guides">
+    <a class="pager-card prev" href="/docs/multiplayer"><span>← Previous</span><strong>Multiplayer &amp; Sharing</strong></a>
+    <a class="pager-card next" href="/docs/customization"><span>Next →</span><strong>Customization</strong></a>
+  </nav>
+    </main>
+    <aside class="toc" aria-label="On this page">
+        <div class="toc-title">On this page</div>
+        <ul><li class="toc-h2"><a href="#how-cryptographic-identity-works">How cryptographic identity works</a></li><li class="toc-h2"><a href="#create-a-team">Create a team</a></li><li class="toc-h3"><a href="#in-the-desktop-app">In the desktop app</a></li><li class="toc-h3"><a href="#from-the-cli">From the CLI</a></li><li class="toc-h2"><a href="#invite-teammates-join-a-team">Invite teammates &amp; join a team</a></li><li class="toc-h3"><a href="#create-an-invite-link-admins">Create an invite link (Admins)</a></li><li class="toc-h3"><a href="#join-with-an-invite">Join with an invite</a></li><li class="toc-h3"><a href="#approval-gated-joins">Approval-gated joins</a></li><li class="toc-h2"><a href="#promote-a-local-chat-to-a-team">Promote a local chat to a team</a></li><li class="toc-h2"><a href="#recovery-keys">Recovery keys</a></li><li class="toc-h2"><a href="#zero-knowledge-e2ee-device-pairing">Zero-knowledge E2EE device pairing</a></li><li class="toc-h3"><a href="#encrypted-team-bookmarks-device-revocation">Encrypted team bookmarks &amp; device revocation</a></li><li class="toc-h2"><a href="#multi-edge-routing-per-org-daemons">Multi-Edge routing &amp; per-org daemons</a></li></ul>
+      </aside>
+  </div>
+  <footer class="site-foot">
+    <div class="site-foot-inner">
+      <a href="/" class="brand"><img src="/assets/cielon.svg" width="30" height="30" alt="">Cielon</a>
+      <a href="/docs">Documentation</a>
+      <a href="/community">Community for Mac</a>
+      <a href="https://github.com/hstephan23/Cielon" target="_blank" rel="noopener">GitHub</a>
+      <a href="https://github.com/hstephan23/Cielon/blob/main/LICENSE" target="_blank" rel="noopener">MIT License</a>
+    </div>
+  </footer>
+  <div class="theme-dock" aria-label="Website appearance" role="region">
+    <div id="docs-theme-menu" class="theme-menu" role="group" aria-label="Choose a theme" hidden>
+      <button type="button" data-theme-choice="sunset" aria-pressed="true"><span class="swatch sunset"></span>Sunset<svg class="icon check" aria-hidden="true"><use href="#check"/></svg></button>
+      <button type="button" data-theme-choice="midnight" aria-pressed="false"><span class="swatch midnight"></span>Midnight<svg class="icon check" aria-hidden="true"><use href="#check"/></svg></button>
+      <button type="button" data-theme-choice="daylight" aria-pressed="false"><span class="swatch daylight"></span>Daylight<svg class="icon check" aria-hidden="true"><use href="#check"/></svg></button>
+      <button type="button" data-theme-choice="obsidian" aria-pressed="false"><span class="swatch obsidian"></span>Obsidian<svg class="icon check" aria-hidden="true"><use href="#check"/></svg></button>
+    </div>
+    <button type="button" id="docs-theme-toggle" class="theme-pill" aria-expanded="false" aria-controls="docs-theme-menu">
+      <span class="swatch sunset"></span><span class="theme-label">Sunset</span><svg class="icon" aria-hidden="true"><use href="#switch"/></svg>
+    </button>
+  </div>
+  <dialog id="docs-search" aria-label="Search Cielon documentation">
+    <div class="search-bar">
+      <svg class="icon" aria-hidden="true"><use href="#search"/></svg>
+      <input type="search" autocomplete="off" placeholder="Search guides, commands, settings…" aria-label="Search documentation">
+      <button type="button" class="search-close" aria-label="Close search"><svg class="icon" aria-hidden="true"><use href="#close"/></svg></button>
+    </div>
+    <ul class="search-results" role="listbox" aria-label="Search results"></ul>
+    <p class="search-empty" hidden>No matching pages or sections. Try “agents”, “request control”, or “self-hosting”.</p>
+    <div class="search-foot"><span>↑ ↓ Navigate</span><span>↵ Open</span><span>Esc Close</span></div>
+  </dialog>
+</body>
+</html>

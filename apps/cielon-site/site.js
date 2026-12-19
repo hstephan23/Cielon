@@ -276,6 +276,32 @@
       } else one('.mast .brand').focus({ preventScroll: true })
     },
   }))
+  commands.push(
+    {
+      label: 'Documentation & Guides',
+      group: 'Docs',
+      icon: 'book',
+      run: () => {
+        location.href = '/docs'
+      },
+    },
+    {
+      label: 'Self-Hosting Edge & Cloud',
+      group: 'Docs',
+      icon: 'book',
+      run: () => {
+        location.href = '/docs/self-hosting'
+      },
+    },
+    {
+      label: 'Install Cielon Community for Mac',
+      group: 'Install',
+      icon: 'down',
+      run: () => {
+        location.href = '/community'
+      },
+    },
+  )
   for (const b of all('[data-choice]')) {
     commands.push({
       label: b.textContent.trim(),

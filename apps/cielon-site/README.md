@@ -33,6 +33,22 @@ The generated files `motion.js` and `marks.css` are included. To rebuild after c
 
 The portable files `cielon-preview.html` and `cielon-404.html` can be opened directly from disk. Keep them together for the return link. The builder includes the Three.js and font licenses in the standalone HTML.
 
+## Documentation (`/docs`)
+
+The `/docs` portal on `cielon.dev` is statically generated directly from [`docs/guides/*.md`](../../docs/guides/) so repository documentation and web documentation stay in sync with zero runtime dependencies.
+
+- Source guides live in `docs/guides/*.md`.
+- Styling and client search/theme behavior live in `docs/docs.css` and `docs/docs.js`.
+- `docs-build.mjs` compiles the guides into `docs/index.html`, `docs/<slug>/index.html`, and `docs/search-index.json`, verifying every relative repository link along the way.
+
+After editing any guide under `docs/guides/`, regenerate and verify from the repository root:
+
+```sh
+node apps/cielon-site/docs-build.mjs
+node apps/cielon-site/docs-build.mjs --check
+node --test apps/cielon-site/docs-build.test.mjs
+```
+
 ## Mac Community and Team releases
 
 The homepage reads the signed Team manifest from the `cielon-install` Worker

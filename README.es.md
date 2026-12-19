@@ -10,7 +10,7 @@ Cielon es un proyecto independiente derivado de [Zeron](https://github.com/zeron
 
 *[English](README.md) | [简体中文](README.zh-CN.md) | [한국어](README.ko.md) | [日本語](README.ja.md) | Español*
 
-[cielon.dev](https://cielon.dev) · [Compilar Cielon Community para Mac](community/README.md#build-a-local-preview)
+[cielon.dev](https://cielon.dev) · [Documentación](https://cielon.dev/docs) ([en el repo](docs/README.md)) · [Instalar Cielon Community para Mac](https://cielon.dev/community) · [Compilar desde el código fuente](community/README.md#build-a-local-preview)
 
 ## Cómo funciona una sesión compartida
 
