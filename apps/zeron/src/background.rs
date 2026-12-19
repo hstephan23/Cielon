@@ -7,6 +7,13 @@ pub fn run() -> anyhow::Result<()> {
     let config = crate::engine_config_from_env();
     zeron_engine::desktop_notify::enable();
     let app = std::env::var_os(zeron_engine::managed::APP_ENV).map(PathBuf::from);
+    #[cfg(windows)]
+    {
+        zeron_notify::set_app_bundle_id(zeron_update::LAUNCHD_LABEL);
+        if let Some(exe) = app.as_deref() {
+            zeron_notify::set_app_icon_path(exe);
+        }
+    }
     if let Some(id) = app.as_deref().and_then(zeron_notify::bundle_id_of) {
         zeron_notify::set_app_bundle_id(&id);
     }
@@ -30,7 +37,27 @@ fn open_in_app(app: Option<&Path>, target: &str) {
             tracing::warn!(error = %err, "couldn't open the app for a clicked banner");
         }
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    {
+        let launched = app
+            .filter(|exe| exe.is_file())
+            .map(|exe| std::process::Command::new(exe).arg(&link).spawn());
+        match launched {
+            Some(Ok(_child)) => {}
+            Some(Err(err)) => {
+                tracing::warn!(error = %err, "couldn't open the app for a clicked toast; falling back to protocol handler");
+                if let Err(fallback_err) = open::that_detached(&link) {
+                    tracing::warn!(error = %fallback_err, "couldn't open protocol handler for a clicked toast");
+                }
+            }
+            None => {
+                if let Err(err) = open::that_detached(&link) {
+                    tracing::warn!(error = %err, "couldn't open protocol handler for a clicked toast");
+                }
+            }
+        }
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
     let _ = (app, link);
 }
 

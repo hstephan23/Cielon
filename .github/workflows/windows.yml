@@ -39,7 +39,7 @@ jobs:
       - name: Build tests
         run: >-
           cargo nextest run --config-file scripts/ci/nextest.toml --no-run --release --locked
-          -p zeron-harness -p zeron -p zeron-update -p zeron-proto -p zeron-engine -p zeron-voice-media
+          -p zeron-harness -p zeron -p zeron-update -p zeron-notify -p zeron-proto -p zeron-engine -p zeron-voice-media
           --features zeron-harness/native-fixture
           --lib --bins
           --test codex_availability --test windows_native --test opencode --test cursor_shim --test pi_rpc
@@ -50,13 +50,13 @@ jobs:
           RUST_BACKTRACE: '1'
         run: >-
           cargo nextest run --config-file scripts/ci/nextest.toml --release --locked --no-fail-fast
-          -p zeron-harness -p zeron -p zeron-update -p zeron-proto -p zeron-engine -p zeron-voice-media
+          -p zeron-harness -p zeron -p zeron-update -p zeron-notify -p zeron-proto -p zeron-engine -p zeron-voice-media
           --features zeron-harness/native-fixture
           --lib --bins
           --test codex_availability --test windows_native --test opencode --test cursor_shim --test pi_rpc
           --test background_engine --test noop_browser
           --test worktree_on_run --test codex_catalog --test codex_login_resolution --test auth
-          -E "package(zeron-harness) | package(zeron) | package(zeron-update) | (package(zeron-voice-media) & kind(lib)) | (package(zeron-proto) & test(device_paths)) | (package(zeron-engine) & (kind(lib) | binary_id(zeron-engine::codex_catalog) | binary_id(zeron-engine::codex_login_resolution) | binary_id(zeron-engine::auth) | (binary_id(zeron-engine::worktree_on_run) & test(worktree_location_))))"
+          -E "package(zeron-harness) | package(zeron) | package(zeron-update) | package(zeron-notify) | (package(zeron-voice-media) & kind(lib)) | (package(zeron-proto) & test(device_paths)) | (package(zeron-engine) & (kind(lib) | binary_id(zeron-engine::codex_catalog) | binary_id(zeron-engine::codex_login_resolution) | binary_id(zeron-engine::auth) | (binary_id(zeron-engine::worktree_on_run) & test(worktree_location_))))"
       - name: Compiler cache stats
         if: always()
         run: |

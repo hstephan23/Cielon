@@ -247,6 +247,7 @@ jobs:
           CIELON_DEFAULT_WORKOS_CLIENT_ID: ${{ secrets.CIELON_DEFAULT_WORKOS_CLIENT_ID }}
           CIELON_SELFHOST_INSTALL_ORIGIN: ${{ secrets.CIELON_INSTALL_ORIGIN }}
           CIELON_SELFHOST_UPDATE_PUBKEY: ${{ needs.plan.outputs.pubkey }}
+          CIELON_SELFHOST_BUNDLE_ID: ${{ secrets.CIELON_SELFHOST_BUNDLE_ID }}
         run: ./scripts/package-windows.ps1 -Selfhost -ZgxVersion $env:ZGX_VERSION
 
       - name: Sign Windows release manifest and render install.ps1

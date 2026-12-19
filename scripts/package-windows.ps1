@@ -413,8 +413,13 @@ try {
         Copy-Item -LiteralPath $built -Destination "$stage.exe"
     }
     $iscc = Find-InnoSetupCompiler
+    $aumid = if ($selfhostMode) {
+        if ($env:CIELON_SELFHOST_BUNDLE_ID) { $env:CIELON_SELFHOST_BUNDLE_ID.Trim() } else { 'dev.cielon.selfhost' }
+    } else {
+        'dev.cielon.app'
+    }
     $zgxDefines = if ($ZgxVersion) { @('/DZgx=1', "/DFileVersion=$(($version -split '-')[0])") } else { @() }
-    & $iscc /Qp "/DAppVersion=$version" "/DArch=$arch" @zgxDefines `
+    & $iscc /Qp "/DAppVersion=$version" "/DArch=$arch" "/DAppUserModelId=$aumid" @zgxDefines `
         "/DPackageDir=$([IO.Path]::GetFullPath($stage))" `
         "/DOutputDir=$([IO.Path]::GetFullPath($out))" `
         ([IO.Path]::GetFullPath((Join-Path $root 'dist/windows/cielon.iss')))
