@@ -858,7 +858,38 @@ mod tests {
         assert_eq!(planned.settling_until, Some(at(t0, 2) + PROBE_SETTLE));
         assert!(PROBE_SETTLE > SCAN_CADENCE, "never the scan right after the first sighting");
     }
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    fn python_command() -> std::process::Command {
+        static BIN: std::sync::OnceLock<(&'static str, &'static [&'static str])> =
+            std::sync::OnceLock::new();
+        let (program, args) = BIN.get_or_init(|| {
+            #[cfg(windows)]
+            let candidates: &[(&str, &[&str])] = &[
+                ("python", &[]),
+                ("python3", &[]),
+                ("py", &["-3"]),
+            ];
+            #[cfg(not(windows))]
+            let candidates: &[(&str, &[&str])] = &[("python3", &[]), ("python", &[])];
+            for &(program, args) in candidates {
+                if std::process::Command::new(program)
+                    .args(args)
+                    .arg("--version")
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status()
+                    .is_ok_and(|s| s.success())
+                {
+                    return (program, args);
+                }
+            }
+            panic!("no working python interpreter found");
+        });
+        let mut command = std::process::Command::new(program);
+        command.args(*args);
+        command
+    }
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     #[test]
     fn a_chats_server_is_found_and_nothing_alive_parks_the_scan() {
         let folder = tempfile::tempdir().unwrap();
@@ -883,7 +914,7 @@ mod tests {
                 let _ = self.0.wait();
             }
         }
-        let mut child = std::process::Command::new("python3")
+        let mut child = python_command()
             .args([
                 "-c",
                 "import socket,sys,time\ns=socket.socket()\ns.bind(('127.0.0.1',0))\ns.listen()\nprint(s.getsockname()[1],flush=True)\ntime.sleep(60)",
