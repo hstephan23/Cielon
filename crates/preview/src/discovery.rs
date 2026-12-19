@@ -1625,25 +1625,6 @@ mod windows {
         unsafe { EqualSid(user.User.Sid, my_sid) != 0 }
     }
 
-    pub fn same_process(pid: u32, started_at: u64) -> bool {
-        if pid == 0 || started_at == 0 {
-            return false;
-        }
-        let Some(handle) = OwnedHandle::new(unsafe {
-            OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid)
-        }) else {
-            return false;
-        };
-        let mut exit_code: u32 = 0;
-        if unsafe { GetExitCodeProcess(handle.as_raw(), &mut exit_code) == 0 } {
-            return false;
-        }
-        if exit_code != STILL_ACTIVE as u32 {
-            return false;
-        }
-        process_started_at(handle.as_raw()) == Some(started_at)
-    }
-
     pub fn process_table() -> Option<(HashMap<u32, Process>, HashSet<u32>)> {
         let my_sid_buf = current_user_sid()?;
         let my_sid = unsafe { (*(my_sid_buf.as_ptr().cast::<TOKEN_USER>())).User.Sid };
@@ -2777,7 +2758,17 @@ mod tests {
             }
         }
         let guard = Kill(child);
-        let child_env = windows::environment(child_pid).expect("child env readable");
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        let child_env = loop {
+            if let Some(env) = windows::environment(child_pid) {
+                break env;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "child env readable within 2s"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        };
         assert_eq!(origin_marker_in(&child_env, true).as_deref(), Some(origin.as_str()));
         let child_table = windows::process_table().unwrap().0;
         let child_started = child_table[&child_pid].started_at;
