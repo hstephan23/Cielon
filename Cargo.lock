@@ -8682,6 +8682,7 @@ dependencies = [
  "objc",
  "sha2",
  "tracing",
+ "windows 0.62.2",
 ]
 
 [[package]]

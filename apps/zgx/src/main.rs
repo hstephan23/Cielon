@@ -285,6 +285,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     compile_ahead(&screen);
+    #[cfg(windows)]
+    {
+        zeron_notify::set_app_bundle_id(zeron_update::LAUNCHD_LABEL);
+        if let Ok(exe) = std::env::current_exe() {
+            zeron_notify::set_app_icon_path(&exe);
+        }
+    }
     let ran_primary = std::rc::Rc::new(std::cell::Cell::new(false));
     let mut application = Application::new();
     for font in fonts() {

@@ -17,6 +17,7 @@ if (-not $match.Success) { throw "Unexpected installer name: $Setup" }
 $version = $match.Groups[1].Value
 $uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{4EC26754-27DF-454B-A848-09E6CB167FAB}_is1'
 $protocolKey = 'HKCU:\Software\Classes\cielon'
+$aumidKey = 'HKCU:\Software\Classes\AppUserModelId\dev.cielon.app'
 $shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'Cielon.lnk'
 $root = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [IO.Path]::GetTempPath() }
 $dir = Join-Path $root "cielon installer test $([guid]::NewGuid().ToString('N'))"
@@ -53,7 +54,7 @@ $log = Join-Path $root 'cielon-setup.log'
 Invoke-Checked $Setup @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=`"$dir`"", "/LOG=`"$log`"") 'Setup'
 if ((Get-ZeronRegistration) -ne $neighbor) { throw "Setup changed Zeron's registration" }
 $exe = Join-Path $dir 'cielon.exe'
-foreach ($file in @('cielon.exe', 'cielon-update.json', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'licenses/fonts', 'unins000.exe')) {
+foreach ($file in @('cielon.exe', 'cielon.ico', 'cielon-update.json', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'licenses/fonts', 'unins000.exe')) {
     if (-not (Test-Path -LiteralPath (Join-Path $dir $file))) { throw "Installed file missing: $file" }
 }
 Write-Output 'PASS: installed files'
@@ -87,8 +88,12 @@ $installed = [IO.Path]::GetFullPath($entry.InstallLocation).TrimEnd('\')
 if ($installed -ne [IO.Path]::GetFullPath($dir).TrimEnd('\')) { throw "InstallLocation is '$installed'" }
 $command = (Get-ItemProperty -LiteralPath "$protocolKey\shell\open\command").'(default)'
 if ($command -ne "`"$exe`" `"%1`"") { throw "cielon:// handler is '$command'" }
+$aumid = Get-ItemProperty -LiteralPath $aumidKey
+if ($aumid.DisplayName -ne 'Cielon') { throw "AUMID DisplayName is '$($aumid.DisplayName)'" }
+$expectedIcon = Join-Path $dir 'cielon.ico'
+if ($aumid.IconUri -ne $expectedIcon) { throw "AUMID IconUri is '$($aumid.IconUri)', expected '$expectedIcon'" }
 if (-not (Test-Path -LiteralPath $shortcut)) { throw "Start menu shortcut missing: $shortcut" }
-Write-Output 'PASS: uninstall entry, cielon:// handler, Start menu shortcut'
+Write-Output 'PASS: uninstall entry, cielon:// handler, AUMID registration, Start menu shortcut'
 
 Set-Content -LiteralPath (Join-Path $dir 'cielon.exe.old') -Value 'previous image'
 New-Item -ItemType Directory -Path (Join-Path $dir '.cielon-update-test') | Out-Null
@@ -101,6 +106,7 @@ foreach ($leftover in @('cielon.exe.old', '.cielon-update-test', 'cielon-update.
     Wait-Until { -not (Test-Path -LiteralPath (Join-Path $dir $leftover)) } "$leftover to be removed"
 }
 if (Test-Path -LiteralPath $protocolKey) { throw 'cielon:// handler survived uninstall' }
+if (Test-Path -LiteralPath $aumidKey) { throw 'AUMID registration survived uninstall' }
 if (Test-Path -LiteralPath $shortcut) { throw 'Start menu shortcut survived uninstall' }
 Write-Output 'PASS: uninstall removes the install, update leftovers, and registrations'
 if ((Get-ZeronRegistration) -ne $neighbor) { throw "Uninstall changed Zeron's registration" }

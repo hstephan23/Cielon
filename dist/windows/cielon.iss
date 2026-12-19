@@ -13,6 +13,9 @@
 #ifndef FileVersion
   #define FileVersion AppVersion
 #endif
+#ifndef AppUserModelId
+  #define AppUserModelId "dev.cielon.app"
+#endif
 
 #if Arch == "aarch64"
   #define ArchAllowed "arm64"
@@ -60,6 +63,7 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 
 [Files]
 Source: "{#PackageDir}\cielon.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#PackageDir}\cielon.ico"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PackageDir}\cielon-update.json"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PackageDir}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PackageDir}\THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
@@ -69,7 +73,7 @@ Source: "{#PackageDir}\beta\*"; DestDir: "{app}\beta"; Flags: ignoreversion recu
 #endif
 
 [Icons]
-Name: "{autoprograms}\Cielon"; Filename: "{app}\cielon.exe"
+Name: "{autoprograms}\Cielon"; Filename: "{app}\cielon.exe"; AppUserModelID: "{#AppUserModelId}"
 Name: "{autodesktop}\Cielon"; Filename: "{app}\cielon.exe"; Tasks: desktopicon
 
 [Registry]
@@ -77,6 +81,8 @@ Root: HKCU; Subkey: "Software\Classes\cielon"; ValueType: string; ValueName: "";
 Root: HKCU; Subkey: "Software\Classes\cielon"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
 Root: HKCU; Subkey: "Software\Classes\cielon\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: """{app}\cielon.exe"",0"
 Root: HKCU; Subkey: "Software\Classes\cielon\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\cielon.exe"" ""%1"""
+Root: HKCU; Subkey: "Software\Classes\AppUserModelId\{#AppUserModelId}"; ValueType: string; ValueName: "DisplayName"; ValueData: "Cielon"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\AppUserModelId\{#AppUserModelId}"; ValueType: string; ValueName: "IconUri"; ValueData: "{app}\cielon.ico"; Flags: uninsdeletekey
 
 [Run]
 Filename: "{app}\cielon.exe"; Description: "{cm:LaunchProgram,Cielon}"; Flags: nowait postinstall skipifsilent

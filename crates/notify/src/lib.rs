@@ -2,8 +2,15 @@
 
 
 pub mod links;
+#[cfg(windows)]
+mod windows;
 
+use std::path::Path;
+#[cfg(windows)]
+use std::path::PathBuf;
 use std::sync::Mutex;
+#[cfg(windows)]
+use std::sync::OnceLock;
 
 const DISABLE_ENV: &str = "ZERON_DISABLE_NOTIFICATIONS";
 
@@ -136,7 +143,7 @@ pub fn on_click(handler: impl Fn(String) + Send + 'static) {
     on_main(|| unsafe { macos::install_delegate() });
 }
 
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
 fn clicked(target: String) {
     if let Some(handler) = CLICK
         .lock()
@@ -147,13 +154,165 @@ fn clicked(target: String) {
     }
 }
 
+#[cfg(windows)]
+static APP_BUNDLE_ID: OnceLock<String> = OnceLock::new();
+#[cfg(windows)]
+static APP_ICON_PATH: OnceLock<PathBuf> = OnceLock::new();
+
 pub fn set_app_bundle_id(id: &str) {
+    let cleaned = id.replace('\0', "").trim().to_owned();
+    if cleaned.is_empty() {
+        return;
+    }
     #[cfg(target_os = "macos")]
     {
-        let _ = macos::APP_BUNDLE_ID.set(id.replace('\0', ""));
+        let _ = macos::APP_BUNDLE_ID.set(cleaned.clone());
     }
-    #[cfg(not(target_os = "macos"))]
-    let _ = id;
+    #[cfg(windows)]
+    {
+        if !cleaned.contains(['\\', '/']) {
+            let _ = APP_BUNDLE_ID.set(cleaned.clone());
+            windows::set_process_aumid(&cleaned);
+        }
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    let _ = cleaned;
+}
+
+pub fn set_app_icon_path(path: &Path) {
+    #[cfg(windows)]
+    if !path.as_os_str().is_empty() {
+        let _ = APP_ICON_PATH.set(path.to_path_buf());
+    }
+    #[cfg(not(windows))]
+    let _ = path;
+}
+
+#[cfg(windows)]
+pub(crate) fn current_app_bundle_id() -> &'static str {
+    windows_toast::resolve_aumid(APP_BUNDLE_ID.get().map(String::as_str))
+}
+
+#[cfg(windows)]
+pub(crate) fn current_app_icon_path() -> Option<PathBuf> {
+    APP_ICON_PATH.get().cloned()
+}
+
+#[cfg(any(windows, test))]
+mod windows_toast {
+    use std::path::{Path, PathBuf};
+
+    pub(crate) const DEFAULT_AUMID: &str = "dev.cielon.app";
+
+    pub(crate) fn resolve_aumid(configured: Option<&str>) -> &str {
+        configured
+            .map(str::trim)
+            .filter(|id| !id.is_empty() && !id.contains(['\\', '/']))
+            .unwrap_or(DEFAULT_AUMID)
+    }
+
+    pub(crate) fn should_use_protocol_activation(aumid: &str, protocol_registered: bool) -> bool {
+        !aumid.ends_with(".community") && protocol_registered
+    }
+
+    pub(crate) fn resolve_icon_uri_path(path: &Path) -> Option<PathBuf> {
+        let ext = path.extension().and_then(|e| e.to_str())?;
+        if ext.eq_ignore_ascii_case("ico") || ext.eq_ignore_ascii_case("png") {
+            Some(path.to_path_buf())
+        } else if ext.eq_ignore_ascii_case("exe") {
+            Some(path.with_file_name("cielon.ico"))
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn strip_verbatim_windows_path(raw: &str) -> String {
+        if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+            format!(r"\\{rest}")
+        } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
+            rest.to_owned()
+        } else {
+            raw.to_owned()
+        }
+    }
+
+    pub(crate) fn display_name_for_aumid(aumid: &str) -> &'static str {
+        if aumid.ends_with(".community") {
+            "Cielon Community"
+        } else {
+            "Cielon"
+        }
+    }
+
+    pub(crate) fn aumid_registry_subkey(aumid: &str) -> String {
+        format!(r"Software\Classes\AppUserModelId\{aumid}")
+    }
+
+    pub(crate) fn strip_xml_control_chars(text: &str) -> String {
+        text.chars()
+            .filter(|&c| {
+                !matches!(
+                    c,
+                    '\u{0000}'..='\u{0008}'
+                        | '\u{000B}'
+                        | '\u{000C}'
+                        | '\u{000E}'..='\u{001F}'
+                        | '\u{FFFE}'
+                        | '\u{FFFF}'
+                )
+            })
+            .collect()
+    }
+
+    pub(crate) fn xml_escape(text: &str) -> String {
+        let mut out = String::with_capacity(text.len());
+        for c in text.chars() {
+            match c {
+                '&' => out.push_str("&amp;"),
+                '<' => out.push_str("&lt;"),
+                '>' => out.push_str("&gt;"),
+                '"' => out.push_str("&quot;"),
+                '\'' => out.push_str("&apos;"),
+                _ => out.push(c),
+            }
+        }
+        out
+    }
+
+    pub(crate) fn build_toast_xml(
+        title: &str,
+        body: &str,
+        protocol_launch: Option<&str>,
+    ) -> String {
+        let clean_title = strip_xml_control_chars(title);
+        let display_title = if clean_title.is_empty() {
+            "Cielon"
+        } else {
+            clean_title.as_str()
+        };
+        let clean_body = strip_xml_control_chars(body);
+        let open_tag = match protocol_launch {
+            Some(url) => {
+                let clean_url = strip_xml_control_chars(url);
+                format!(
+                    r#"<toast activationType="protocol" launch="{}">"#,
+                    xml_escape(&clean_url)
+                )
+            }
+            None => "<toast>".to_owned(),
+        };
+        let title_xml = xml_escape(display_title);
+        if clean_body.is_empty() {
+            format!(
+                r#"{open_tag}<visual><binding template="ToastGeneric"><text>{title_xml}</text></binding></visual></toast>"#
+            )
+        } else {
+            let body_xml = xml_escape(&clean_body);
+            format!(
+                r#"{open_tag}<visual><binding template="ToastGeneric"><text>{title_xml}</text><text>{body_xml}</text></binding></visual></toast>"#
+            )
+        }
+    }
 }
 
 pub fn bundle_id_of(app: &std::path::Path) -> Option<String> {
@@ -468,12 +627,111 @@ fn post_impl(title: &str, body: &str, _target: Option<&str>) {
     });
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(windows)]
+fn post_impl(title: &str, body: &str, target: Option<&str>) {
+    windows::post(title, body, target);
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 fn post_impl(_title: &str, _body: &str, _target: Option<&str>) {}
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
+
+    #[test]
+    fn windows_toast_xml_escapes_strips_controls_and_selects_activation_mode() {
+        let protocol = windows_toast::build_toast_xml(
+            "Build <ok> & \"done\"",
+            "Say 'hi'\u{0000}\u{0007}\u{000B}\u{000C}\u{001F}\u{FFFF}\nnext",
+            Some("cielon://notification/chat-1?a=1&b=2"),
+        );
+        assert_eq!(
+            protocol,
+            "<toast activationType=\"protocol\" launch=\"cielon://notification/chat-1?a=1&amp;b=2\"><visual><binding template=\"ToastGeneric\"><text>Build &lt;ok&gt; &amp; &quot;done&quot;</text><text>Say &apos;hi&apos;\nnext</text></binding></visual></toast>"
+        );
+
+        let in_process = windows_toast::build_toast_xml("Ready", "", None);
+        assert_eq!(
+            in_process,
+            "<toast><visual><binding template=\"ToastGeneric\"><text>Ready</text></binding></visual></toast>"
+        );
+        assert!(!in_process.contains("activationType"));
+
+        let empty_title = windows_toast::build_toast_xml("\u{0000}\u{0001}", "Body", None);
+        assert!(empty_title.contains("<text>Cielon</text><text>Body</text>"));
+    }
+
+    #[test]
+    fn windows_aumid_resolution_and_display_name() {
+        assert_eq!(windows_toast::resolve_aumid(None), "dev.cielon.app");
+        assert_eq!(windows_toast::resolve_aumid(Some("  ")), "dev.cielon.app");
+        assert_eq!(
+            windows_toast::resolve_aumid(Some(r"bad\aumid")),
+            "dev.cielon.app"
+        );
+        assert_eq!(
+            windows_toast::resolve_aumid(Some("bad/aumid")),
+            "dev.cielon.app"
+        );
+        assert_eq!(
+            windows_toast::resolve_aumid(Some("com.example.cielon")),
+            "com.example.cielon"
+        );
+        assert!(windows_toast::should_use_protocol_activation(
+            "dev.cielon.selfhost",
+            true
+        ));
+        assert!(!windows_toast::should_use_protocol_activation(
+            "dev.cielon.selfhost",
+            false
+        ));
+        assert!(!windows_toast::should_use_protocol_activation(
+            "dev.cielon.community",
+            true
+        ));
+        assert_eq!(
+            windows_toast::resolve_icon_uri_path(Path::new("/app/cielon.ico")),
+            Some(PathBuf::from("/app/cielon.ico"))
+        );
+        assert_eq!(
+            windows_toast::resolve_icon_uri_path(Path::new("/app/icon.PNG")),
+            Some(PathBuf::from("/app/icon.PNG"))
+        );
+        assert_eq!(
+            windows_toast::resolve_icon_uri_path(Path::new("/app/cielon.exe")),
+            Some(PathBuf::from("/app/cielon.ico"))
+        );
+        assert_eq!(
+            windows_toast::resolve_icon_uri_path(Path::new("/app/readme.txt")),
+            None
+        );
+        assert_eq!(
+            windows_toast::strip_verbatim_windows_path(r"\\?\UNC\server\share\cielon.ico"),
+            r"\\server\share\cielon.ico"
+        );
+        assert_eq!(
+            windows_toast::strip_verbatim_windows_path(r"\\?\C:\Users\me\cielon.ico"),
+            r"C:\Users\me\cielon.ico"
+        );
+        assert_eq!(
+            windows_toast::strip_verbatim_windows_path(r"C:\Users\me\cielon.ico"),
+            r"C:\Users\me\cielon.ico"
+        );
+        assert_eq!(
+            windows_toast::display_name_for_aumid("dev.cielon.app"),
+            "Cielon"
+        );
+        assert_eq!(
+            windows_toast::display_name_for_aumid("dev.cielon.community"),
+            "Cielon Community"
+        );
+        assert_eq!(
+            windows_toast::aumid_registry_subkey("com.example.cielon"),
+            r"Software\Classes\AppUserModelId\com.example.cielon"
+        );
+    }
 
     #[test]
     fn applescript_escaping() {

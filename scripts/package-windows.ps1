@@ -257,6 +257,7 @@ try {
     if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
     New-Item -ItemType Directory -Force -Path $stage | Out-Null
     Copy-Item -LiteralPath $built -Destination (Join-Path $stage 'cielon.exe')
+    Copy-Item -LiteralPath (Join-Path $root 'dist/windows/cielon.ico') -Destination (Join-Path $stage 'cielon.ico')
     @{ releases_url = $ReleasesUrl } | ConvertTo-Json | Set-Content -Encoding utf8NoBOM -LiteralPath (Join-Path $stage 'cielon-update.json')
     Copy-Item -LiteralPath 'LICENSE','THIRD_PARTY_NOTICES.md' -Destination $stage
     $licenses = Join-Path $stage 'licenses/fonts'
@@ -413,8 +414,13 @@ try {
         Copy-Item -LiteralPath $built -Destination "$stage.exe"
     }
     $iscc = Find-InnoSetupCompiler
+    $aumid = if ($selfhostMode) {
+        if ($env:CIELON_SELFHOST_BUNDLE_ID) { $env:CIELON_SELFHOST_BUNDLE_ID.Trim() } else { 'dev.cielon.selfhost' }
+    } else {
+        'dev.cielon.app'
+    }
     $zgxDefines = if ($ZgxVersion) { @('/DZgx=1', "/DFileVersion=$(($version -split '-')[0])") } else { @() }
-    & $iscc /Qp "/DAppVersion=$version" "/DArch=$arch" @zgxDefines `
+    & $iscc /Qp "/DAppVersion=$version" "/DArch=$arch" "/DAppUserModelId=$aumid" @zgxDefines `
         "/DPackageDir=$([IO.Path]::GetFullPath($stage))" `
         "/DOutputDir=$([IO.Path]::GetFullPath($out))" `
         ([IO.Path]::GetFullPath((Join-Path $root 'dist/windows/cielon.iss')))

@@ -6660,6 +6660,7 @@ dependencies = [
  "objc",
  "sha2",
  "tracing",
+ "windows",
 ]
 
 [[package]]
