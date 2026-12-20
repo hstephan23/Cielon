@@ -1357,8 +1357,9 @@ local function Composer(): Node
 		return GuestOrigin.resolve(session_id:get(), store.session:get())
 	end)
 	ui.effect(function()
-		if guest_origin:get() ~= nil then
-			GuestOrigin.ensure_members()
+		local origin = guest_origin:get()
+		if origin ~= nil then
+			GuestOrigin.ensure_members(origin.owner_id)
 		end
 	end)
 	local function origin_now(): ds.ComposerOrigin?

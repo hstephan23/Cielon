@@ -292,8 +292,8 @@ function M.Tab(props: { session: any, key: string?, tab: any?, inline: boolean?,
 	local note_refs: { [string]: Ref } = {}
 
 	ui.effect(function()
-		if auth.signed_in:get() and #settings_store.members:peek() == 0 then
-			settings_store.load_members()
+		if auth.signed_in:get() then
+			settings_store.ensure_members(30)
 		end
 	end)
 
@@ -445,21 +445,7 @@ function M.Tab(props: { session: any, key: string?, tab: any?, inline: boolean?,
 	local mention_index = ui.use_state(1)
 
 	local function ensure_members_loaded()
-		if #settings_store.members:peek() > 0 or not auth.signed_in:peek() then
-			return
-		end
-		local st = settings_store.status:peek()
-		if settings_store.org:peek() == nil then
-			if st.orgs ~= "loading" then
-				settings_store.load_orgs(function(ok: boolean)
-					if ok and #settings_store.members:peek() == 0 and settings_store.status:peek().members ~= "loading" then
-						settings_store.load_members()
-					end
-				end)
-			end
-		elseif st.members ~= "loading" then
-			settings_store.load_members()
-		end
+		settings_store.ensure_members(30)
 	end
 
 	local mention_query = ui.computed(function(): string?

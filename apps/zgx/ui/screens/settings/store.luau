@@ -128,6 +128,9 @@ end)
 
 local latest: { [string]: number } = {}
 local org_gen = 0
+local MEMBERS_TTL_SECS = 60
+local members_loaded_at = ui.state("settings_members_loaded_at", 0)
+local members_in_flight = false
 
 local function bump_latest(what: string)
 	latest[what] = (latest[what] or 0) + 1
@@ -400,23 +403,73 @@ end
 
 function M.load_members()
 	local o = M.org:peek()
-	if not o then
+	local id = if o then o.organization_id else org_id()
+	if not id then
 		return
 	end
 	local current = ask("members")
+	members_in_flight = true
 	if #M.members:peek() == 0 then
 		set_status("members", "loading")
 	end
-	host.call("account.members", o.organization_id):after(function(list: any)
+	host.call("account.members", id):after(function(list: any)
 		if current() then
-			M.members:set(list)
+			members_in_flight = false
+			members_loaded_at:set(os.time())
+			M.members:set(if type(list) == "table" then list else {})
 			set_status("members", "ready")
 		end
 	end, function()
 		if current() then
+			members_in_flight = false
 			set_status("members", "failed")
 		end
 	end)
+end
+
+function M.ensure_members(max_age_secs: number?)
+	if not auth.signed_in:peek() then
+		return
+	end
+	local o = M.org:peek()
+	local id = if o then o.organization_id else org_id()
+	if not id then
+		if M.status:peek().orgs ~= "loading" then
+			M.load_orgs(function(ok: boolean)
+				if ok then
+					M.ensure_members(max_age_secs)
+				end
+			end)
+		end
+		return
+	end
+	if members_in_flight then
+		return
+	end
+	local ttl = max_age_secs or MEMBERS_TTL_SECS
+	local empty = #M.members:peek() == 0
+	local failed_before = M.status:peek().members == "failed"
+	local loaded_at = members_loaded_at:peek()
+	local stale = loaded_at == 0 or (os.time() - loaded_at) >= ttl
+	if empty or failed_before or stale then
+		M.load_members()
+	end
+end
+
+function M.ensure_member_known(user_id: string?)
+	if not user_id or user_id == "" or not auth.signed_in:peek() then
+		return
+	end
+	local me: any = auth.user:peek()
+	if me and me.id == user_id then
+		return
+	end
+	for _, m in M.members:peek() do
+		if m.user_id == user_id or m.id == user_id then
+			return
+		end
+	end
+	M.ensure_members(10)
 end
 
 function M.load_invitations()
@@ -827,6 +880,8 @@ end
 
 local function clear_org_scope()
 	org_gen += 1
+	members_loaded_at:set(0)
+	members_in_flight = false
 	bump_latest("org")
 	bump_latest("members")
 	bump_latest("invitations")
@@ -1134,6 +1189,8 @@ end
 
 function M.forget()
 	org_gen += 1
+	members_loaded_at:set(0)
+	members_in_flight = false
 	for _, key in { "me", "card", "orgs", "org", "members", "invitations", "invite_links", "join_requests", "pending_invitations", "policies", "switch_org" } do
 		bump_latest(key)
 	end

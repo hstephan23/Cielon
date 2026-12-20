@@ -2475,6 +2475,9 @@ impl DocHost {
                                 }
                             }
                         }
+                        if let Some(relay_state) = lock(&handle.relay).clone() {
+                            host.refresh_relay_mode(&handle, &relay_state);
+                        }
                     }
                 }
             });
@@ -6503,8 +6506,20 @@ impl DocHost {
         Ok(())
     }
 
+    pub(crate) fn is_non_owner_local_share(&self, chat_id: &str) -> bool {
+        self.org_sync()
+            .and_then(|o| o.share_for(chat_id))
+            .is_some_and(|s| {
+                s.role != zeron_proto::ShareRole::Owner
+                    && s.host_kind == zeron_proto::SessionHostKind::Local
+            })
+    }
+
     fn nudge_remote_host(&self, chat_id: &str) {
-        if self.inner.config.edge.is_none() || self.remote_host_for(chat_id).is_none() {
+        if self.inner.config.edge.is_none()
+            || self.remote_host_for(chat_id).is_none()
+            || self.is_non_owner_local_share(chat_id)
+        {
             return;
         }
         if let Err(err) = self.inner.store.schedule_sync_job(chat_id, "remote-wake") {
@@ -6552,6 +6567,12 @@ impl DocHost {
                 tracing::debug!(chat = %chat, command = %entry.id, error = %err, "command author REST registration failed");
             }
             if !transfers.is_empty() && !host.deliver_attachments(&chat, &transfers).await {
+                return;
+            }
+            // Edge hard-blocks direct DeviceRoom peer RPC to non-owner
+            // local-host shared sessions; the command is already persisted in
+            // the CRDT doc and chat2 wakes the local host server-side.
+            if host.is_non_owner_local_share(&chat) {
                 return;
             }
             let mut wake = zeron_sync::wake::subscribe();
@@ -6657,6 +6678,9 @@ impl DocHost {
         chat_id: &str,
         entry: &SessionCommandEntry,
     ) -> Result<&'static str, String> {
+        if self.is_non_owner_local_share(chat_id) {
+            return Err("direct device-room relay is disabled for local shared sessions".into());
+        }
         let shared_driver = self
             .org_sync()
             .and_then(|o| o.share_for(chat_id))

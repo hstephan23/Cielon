@@ -126,6 +126,16 @@ async fn deliver(weak: std::sync::Weak<DocHostInner>, chat: &str) {
             tokio::time::sleep(backoff).await;
             continue;
         };
+        if host.is_non_owner_local_share(chat) {
+            // Edge refuses direct /device/{target}/nudge from non-owners on
+            // local shared hosts; chat-room wakes the host server-side when
+            // synced rows land.
+            let _ = host
+                .inner
+                .store
+                .complete_sync_job(chat, "remote-wake", version);
+            return;
+        }
         let rows_flushed = host.inner.store.has_pending_chat_updates(chat).ok() == Some(false);
         let sent = async {
             let bearer = edge.bearer().await?;
@@ -505,6 +515,112 @@ mod tests {
         .expect("wake was not recovered after restart");
         assert!(attempts.load(Ordering::SeqCst) > attempts_before);
         restarted.shutdown_workers().await;
+        server.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn non_owner_local_share_skips_direct_nudge_and_completes_remote_wake() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let edge = format!("http://{}", listener.local_addr().unwrap());
+        let nudges = Arc::new(AtomicUsize::new(0));
+        let nudges_seen = nudges.clone();
+        let server = tokio::spawn(async move {
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let nudges_seen = nudges_seen.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0; 4096];
+                    let _ = stream.read(&mut buf).await;
+                    nudges_seen.fetch_add(1, Ordering::SeqCst);
+                    let _ = stream
+                        .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                        .await;
+                });
+            }
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(DocsStore::open(dir.path()).unwrap());
+        let workspace = WorkspaceHost::open(
+            store.clone(),
+            crate::workspace_host::WorkspaceHostConfig {
+                device_id: "guest-mac".into(),
+                device_name: "Guest Mac".into(),
+                platform: "macos".into(),
+                org_id: "org-1".into(),
+                user_id: "u-guest".into(),
+                edge: None,
+                local_only: false,
+            },
+        )
+        .unwrap();
+        let org_sync = crate::org_sync::OrgSync::new(
+            zeron_proto::WorkspaceScope::Synced,
+            None,
+            "guest-mac".into(),
+        );
+        org_sync.seed_shares_for_test(vec![zeron_proto::ShareSummary {
+            chat_id: "local-shared".into(),
+            root_chat_id: "local-shared".into(),
+            org_id: "org-1".into(),
+            owner_user_id: "u-owner".into(),
+            host_device_id: "win-local-host".into(),
+            host_kind: zeron_proto::SessionHostKind::Local,
+            space_id: None,
+            repo_id: None,
+            github_repo: None,
+            branch: None,
+            title: "Local Shared".into(),
+            org_role: zeron_proto::OrgShareRole::None,
+            local_terminal_opt_in: false,
+            local_write_opt_in: false,
+            owner_only_approvals: true,
+            frozen: false,
+            acl_version: 2,
+            updated_at: 100,
+            role: zeron_proto::ShareRole::Driver,
+            members: Vec::new(),
+            supports_control_grants: true,
+        }]);
+
+        // Pre-seed a stale remote-wake job to prove deliver() retires it without
+        // sending a doomed POST /device/{target}/nudge.
+        store.schedule_sync_job("local-shared", "remote-wake").unwrap();
+
+        let host = DocHost::new(
+            store.clone(),
+            DocHostConfig {
+                device_id: "guest-mac".into(),
+                default_harness: HarnessId::Mock,
+                edge: Some(EdgeConfig::with_static_token(&edge, "test")),
+            },
+        );
+        host.set_org_sync(org_sync);
+        host.set_workspace(workspace);
+
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while store
+                .sync_job_version("local-shared", "remote-wake")
+                .unwrap()
+                .is_some()
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("stale remote-wake job for non-owner local share should complete without hitting edge");
+
+        // Scheduling a new nudge must be a no-op too.
+        host.nudge_remote_host("local-shared");
+        assert!(
+            store
+                .sync_job_version("local-shared", "remote-wake")
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(nudges.load(Ordering::SeqCst), 0);
+
+        host.shutdown_workers().await;
         server.abort();
     }
 }

@@ -410,9 +410,7 @@ function M.open()
 		return
 	end
 	modal_used:set(true)
-	if #settings_store.members:peek() == 0 then
-		settings_store.load_members()
-	end
+	settings_store.ensure_members(30)
 	open:set(true)
 	load_page(false)
 end

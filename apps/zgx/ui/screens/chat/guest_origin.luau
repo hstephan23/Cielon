@@ -22,21 +22,14 @@ local function host_info(host_kind: string?, cloud_fallback: boolean?): (string,
 	return locale.s("multiplayer.host.local"), "laptop"
 end
 
-function M.ensure_members()
-	if not auth.signed_in:peek() or #settings_store.members:peek() > 0 then
+function M.ensure_members(owner_id: string?)
+	if not auth.signed_in:peek() then
 		return
 	end
-	local status = settings_store.status:peek()
-	if settings_store.org:peek() == nil then
-		if status.orgs ~= "loading" then
-			settings_store.load_orgs(function(ok: boolean)
-				if ok and #settings_store.members:peek() == 0 and settings_store.status:peek().members ~= "loading" then
-					settings_store.load_members()
-				end
-			end)
-		end
-	elseif status.members ~= "loading" then
-		settings_store.load_members()
+	if owner_id and owner_id ~= "" then
+		settings_store.ensure_member_known(owner_id)
+	else
+		settings_store.ensure_members(30)
 	end
 end
 

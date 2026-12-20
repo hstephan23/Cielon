@@ -417,13 +417,7 @@ impl DocHost {
     }
 
     pub(super) fn refresh_relay_mode(&self, handle: &Arc<ChatDocHandle>, state: &ChatRelayState) {
-        let Some(workspace) = self.workspace() else {
-            return;
-        };
         let chat_id = &handle.chat_id;
-        let Ok(Some(chat)) = workspace.chat(chat_id) else {
-            return;
-        };
         let (answer, socketless, room_dirty) = lock(&handle.chat2).as_ref().map_or(
             (None, false, false),
             |client| (client.relay_answer(), client.socketless(), client.room_relay_dirty()),
@@ -434,6 +428,37 @@ impl DocHost {
             state.room_offered.store(false, Ordering::Release);
         }
         let offered = state.room_offered.load(Ordering::Acquire);
+
+        let workspace = self.workspace();
+        let workspace_chat = workspace
+            .as_ref()
+            .and_then(|ws| ws.chat(chat_id).ok().flatten());
+        let Some(chat) = workspace_chat else {
+            let Some(share) = self.org_sync().and_then(|o| o.share_for(chat_id)) else {
+                return;
+            };
+            let host_device = (!share.host_device_id.is_empty()).then_some(share.host_device_id);
+            if host_device.as_deref() == Some(self.inner.config.device_id.as_str()) {
+                return;
+            }
+            state.hosting.store(false, Ordering::Release);
+            if state.relaying.swap(false, Ordering::AcqRel) {
+                state.mode_epoch.fetch_add(1, Ordering::AcqRel);
+                *lock(&state.heal_version) = Some(handle.doc.doc().oplog_vv());
+            }
+            // Teammate-owned shared chats live in org_sync rather than the
+            // guest's personal workspace registry, so we cannot check host
+            // device capabilities via workspace.read_devices(). Keep pushes on
+            // stored rows (FRAME.push wakes the host server-side across all
+            // host versions) while advertising relay-gen awareness and the host
+            // device so reopen ask_host() directs syncReq to the host.
+            state.relay.set_hello(offered, false);
+            state.relay.set_queue_pushes(false);
+            state.relay.set_policy(RelayPolicy { confirm_queue: false });
+            state.relay.set_host(host_device);
+            return;
+        };
+        let workspace = workspace.expect("workspace_chat came from workspace");
         let is_host = workspace.is_host(chat_id);
         let mut generation = chat.room_gen.unwrap_or(1);
         let size = handle_size(handle);
@@ -2395,5 +2420,108 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn guest_shared_chat_sets_relay_host_and_directs_sync_req() {
+        use tokio::sync::mpsc;
+        use zeron_sync::chat_frames::{decode, frame_type};
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(zeron_sync::DocsStore::open(dir.path()).unwrap());
+        let host = DocHost::new(
+            store.clone(),
+            crate::doc_host::DocHostConfig {
+                device_id: "guest-mac".into(),
+                default_harness: zeron_proto::HarnessId::Mock,
+                edge: None,
+            },
+        );
+        let workspace = crate::workspace_host::WorkspaceHost::open(
+            store.clone(),
+            crate::workspace_host::WorkspaceHostConfig {
+                device_id: "guest-mac".into(),
+                device_name: "Guest Mac".into(),
+                platform: "macos".into(),
+                org_id: "org-1".into(),
+                user_id: "u-guest".into(),
+                edge: None,
+                local_only: false,
+            },
+        )
+        .unwrap();
+        host.set_workspace(workspace);
+
+        let org_sync = crate::org_sync::OrgSync::new(
+            zeron_proto::WorkspaceScope::Synced,
+            None,
+            "guest-mac".into(),
+        );
+        org_sync.seed_shares_for_test(vec![zeron_proto::ShareSummary {
+            chat_id: "shared-from-win".into(),
+            root_chat_id: "shared-from-win".into(),
+            org_id: "org-1".into(),
+            owner_user_id: "u-win".into(),
+            host_device_id: "win-host-device".into(),
+            host_kind: zeron_proto::SessionHostKind::Local,
+            space_id: None,
+            repo_id: None,
+            github_repo: None,
+            branch: None,
+            title: "Windows Shared".into(),
+            org_role: zeron_proto::OrgShareRole::None,
+            local_terminal_opt_in: false,
+            local_write_opt_in: false,
+            owner_only_approvals: true,
+            frozen: false,
+            acl_version: 2,
+            updated_at: 100,
+            role: zeron_proto::ShareRole::Driver,
+            members: Vec::new(),
+            supports_control_grants: true,
+        }]);
+        host.set_org_sync(org_sync);
+
+        // Chat is NOT in the guest's personal workspace registry.
+        assert!(host.workspace().unwrap().chat("shared-from-win").unwrap().is_none());
+
+        let handle = host.open_local("shared-from-win").unwrap();
+        let sink = Arc::new(crate::chat2_host::EngineChatSink::for_handle(
+            &handle.doc,
+            store.clone(),
+            "shared-from-win",
+            Arc::downgrade(&handle),
+        ));
+        let state = ChatRelayState::new(RelayHandle::spawn(
+            "guest-mac",
+            sink,
+            RelayPolicy::default(),
+        ));
+        host.refresh_relay_mode(&handle, &state);
+
+        assert!(!state.is_hosting());
+        assert!(!state.relaying());
+        assert!(!state.relay.queue_pushes());
+
+        // Verify ask_host() actually emits a syncReq directed to "win-host-device".
+        let (tx, mut rx) = mpsc::channel::<Vec<u8>>(16);
+        state.relay.room_up(tx);
+        let _ticket = state.relay.ask_host();
+
+        let sync_req_target = tokio::time::timeout(Duration::from_secs(2), async {
+            while let Some(raw) = rx.recv().await {
+                if let Some(frame) = decode(&raw)
+                    && frame.kind == frame_type::SYNC_REQ
+                {
+                    return frame.header["to"].as_str().map(str::to_string);
+                }
+            }
+            None
+        })
+        .await
+        .expect("timed out waiting for directed syncReq");
+        assert_eq!(sync_req_target.as_deref(), Some("win-host-device"));
+
+        host.shutdown_workers().await;
     }
 }

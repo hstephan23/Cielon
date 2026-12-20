@@ -6568,4 +6568,113 @@ return ui.row {{
             .get("c_owner")
             .is_some_and(|v| v.removed && !v.last_non_owner));
     }
+
+    #[test]
+    fn settings_store_ensure_members_refreshes_stale_and_unknown_members() {
+        use zgx_script::{ScriptHost, testing::TestApp};
+
+        let src = include_str!("../ui/screens/settings/store.luau");
+        let start = src
+            .find("function M.load_members()")
+            .expect("load_members start");
+        let end = src[start..]
+            .find("\nfunction M.load_invitations()")
+            .expect("load_members end");
+        let fn_src = &src[start..start + end];
+
+        let script = format!(
+            r#"
+local now = 1000
+local orig_time = os.time
+local os = setmetatable({{ time = function() return now end }}, {{ __index = os }})
+
+local fetches = 0
+local server_members = {{
+    {{ id = "m1", user_id = "u_me", name = "Harrison" }},
+}}
+local M = {{
+    org = ui.state("test_org", nil),
+    members = ui.state("test_members", {{}}),
+    status = ui.state("test_status", {{}}),
+}}
+local auth = {{
+    signed_in = ui.state("test_signed_in", true),
+    account = ui.state("test_account", {{ organization_id = "org_1" }}),
+    user = ui.state("test_user", {{ id = "u_me" }}),
+}}
+local function org_id()
+    return auth.account:peek().organization_id
+end
+local function set_status(k, v)
+    M.status:set_key(k, v)
+end
+local seq = 0
+local function ask(_)
+    seq += 1
+    local mine = seq
+    return function() return seq == mine end
+end
+local host = {{
+    call = function(name, oid)
+        assert(name == "account.members" and oid == "org_1")
+        fetches += 1
+        local snap = table.clone(server_members)
+        return {{
+            after = function(_, ok)
+                ok(snap)
+            end,
+        }}
+    end,
+}}
+local MEMBERS_TTL_SECS = 60
+local members_loaded_at = ui.state("test_members_loaded_at", 0)
+local members_in_flight = false
+{fn_src}
+
+-- First ensure_members works even when M.org is nil (falls back to auth.account.organization_id).
+M.ensure_members(30)
+local after_first = fetches
+
+-- Within TTL, a second call is skipped.
+now = 1015
+M.ensure_members(30)
+local after_fresh = fetches
+
+-- A brand-new teammate joins; ensure_member_known refreshes after the 10s cooldown.
+table.insert(server_members, {{ id = "m2", user_id = "u_new", name = "Everyday Distance", username = "everydaydistance" }})
+M.ensure_member_known("u_new")
+local after_unknown = fetches
+local count_after_unknown = #M.members:peek()
+
+-- Past the 30s TTL, ensure_members(30) refreshes again.
+now = 1050
+M.ensure_members(30)
+local after_stale = fetches
+
+ui.state("probe_members", {{
+    after_first = after_first,
+    after_fresh = after_fresh,
+    after_unknown = after_unknown,
+    count_after_unknown = count_after_unknown,
+    after_stale = after_stale,
+}})
+return ui.text {{ "ok" }}
+"#
+        );
+
+        let app = TestApp::new(|runtime| ScriptHost::inline(runtime, "members_refresh_probe", &script));
+        assert_eq!(app.error(), None);
+        let probe = app
+            .host
+            .states()
+            .into_iter()
+            .find(|(name, _)| name == "probe_members" || name.ends_with("::probe_members"))
+            .map(|(_, val)| val)
+            .expect("probe_members state");
+        assert_eq!(probe.field("after_first").and_then(Value::as_f64), Some(1.0));
+        assert_eq!(probe.field("after_fresh").and_then(Value::as_f64), Some(1.0));
+        assert_eq!(probe.field("after_unknown").and_then(Value::as_f64), Some(2.0));
+        assert_eq!(probe.field("count_after_unknown").and_then(Value::as_f64), Some(2.0));
+        assert_eq!(probe.field("after_stale").and_then(Value::as_f64), Some(3.0));
+    }
 }

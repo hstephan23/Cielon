@@ -162,9 +162,7 @@ function M.View(): Node
 
 	ui.effect(function()
 		if auth.signed_in:get() and auth_org_get() ~= nil then
-			if #settings_store.members:peek() == 0 then
-				settings_store.load_members()
-			end
+			settings_store.ensure_members()
 			if not settings_store.org:peek() then
 				settings_store.load_org()
 			end
@@ -309,9 +307,7 @@ function M.View(): Node
 		if not settings_store.policies:peek() then
 			settings_store.load_policies()
 		end
-		if #settings_store.members:peek() == 0 then
-			settings_store.load_members()
-		end
+		settings_store.ensure_members(15)
 		local id = chat_id:peek()
 		if id and id ~= "" then
 			pcall(multiplayer.get_share, id)

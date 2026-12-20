@@ -310,23 +310,14 @@ function M.bind(b: Bind): { [string]: any }
 		end)
 	end)
 	ui.effect(function()
-		if not auth.signed_in:get() or not at_typed:get() then
+		if not auth.signed_in:get() then
 			return
 		end
-		if #settings_store.members:peek() > 0 then
-			return
-		end
-		local st = settings_store.status:peek()
-		if settings_store.org:peek() == nil then
-			if st.orgs ~= "loading" then
-				settings_store.load_orgs(function(ok: boolean)
-					if ok and #settings_store.members:peek() == 0 and settings_store.status:peek().members ~= "loading" then
-						settings_store.load_members()
-					end
-				end)
-			end
-		elseif st.members ~= "loading" then
-			settings_store.load_members()
+		local _account = auth.account:get()
+		if at_typed:get() then
+			settings_store.ensure_members(30)
+		else
+			settings_store.ensure_members()
 		end
 	end)
 	local base_sections = {}

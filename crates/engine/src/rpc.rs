@@ -2380,6 +2380,34 @@ impl EngineRpc {
             .await
     }
 
+    fn is_blocked_local_share_target(&self, target: &str, chat_id: Option<&str>) -> bool {
+        if let Some(cid) = chat_id {
+            return self.doc_host.is_non_owner_local_share(cid);
+        }
+        if target == self.doc_host.device_id()
+            || self
+                .workspace
+                .read_devices()
+                .unwrap_or_default()
+                .iter()
+                .any(|d| d.id == target)
+        {
+            return false;
+        }
+        let mut saw_target = false;
+        for share in self.org_sync.shares_snapshot() {
+            if share.host_device_id == target {
+                saw_target = true;
+                if share.role == zeron_proto::ShareRole::Owner
+                    || share.host_kind != zeron_proto::SessionHostKind::Local
+                {
+                    return false;
+                }
+            }
+        }
+        saw_target
+    }
+
     async fn forward_for_chat(
         &self,
         target: &str,
@@ -2387,6 +2415,11 @@ impl EngineRpc {
         method: &str,
         params: serde_json::Value,
     ) -> Result<RpcReply, RpcError> {
+        if self.is_blocked_local_share_target(target, chat_id) {
+            return Err(RpcError::PermissionDenied(
+                "Direct device access is disabled for local shared sessions.".into(),
+            ));
+        }
         let Some(links) = &self.links else {
             return Err(RpcError::Failed(format!(
                 "cannot reach device {target}: remote routing unavailable (offline)"
@@ -2512,6 +2545,13 @@ impl EngineRpc {
     }
 
     async fn follow_commands(self, chat: String, device: Option<String>) {
+        if device
+            .as_deref()
+            .is_some_and(|target| self.is_blocked_local_share_target(target, Some(&chat)))
+        {
+            self.sessions.retain_commands(&chat, &device, |_| false);
+            return;
+        }
         const COMMANDS_UNREACHABLE: Duration = Duration::from_secs(120);
         const REDIAL: Duration = Duration::from_secs(3);
         let heartbeat_every =
@@ -2532,6 +2572,11 @@ impl EngineRpc {
                 {
                     Ok(RpcReply::Stream(stream)) => Ok(stream),
                     Ok(RpcReply::Value(_)) => Err(()),
+                    Err(RpcError::PermissionDenied(error)) => {
+                        tracing::debug!(%chat, %target, %error, "commands' device denied peer access; stopping follower");
+                        self.sessions.retain_commands(&chat, &device, |_| false);
+                        return;
+                    }
                     Err(error) => {
                         tracing::debug!(%chat, %target, %error, "commands' device not followed yet");
                         Err(())
@@ -4590,6 +4635,8 @@ fn chat_control_grants_stream(
     struct State {
         handle: std::sync::Arc<crate::ChatDocHandle>,
         org_sync: crate::org_sync::OrgSync,
+        shares_rx: watch::Receiver<Vec<zeron_proto::ShareSummary>>,
+        was_shared: bool,
         local_updates: tokio::sync::broadcast::Receiver<(String, ControlGrant)>,
         ws_events: Option<tokio::sync::broadcast::Receiver<ChatEvent>>,
         grants: HashMap<String, ControlGrant>,
@@ -4604,12 +4651,22 @@ fn chat_control_grants_stream(
         emitted_init: bool,
     }
 
+    fn request_sync_if_shared(st: &State) {
+        if st.ws_connected && st.org_sync.share_for(st.handle.chat_id()).is_some() {
+            let _ = st.handle.chat2_request_control_grants(if st.synced {
+                st.reconciled_seq
+            } else {
+                0
+            });
+        }
+    }
+
     let mut grants = HashMap::new();
     let mut head_seq = initial_head;
     let mut reconciled_seq = if initial_synced { initial_head } else { 0 };
-    let share_supports = org_sync
-        .share_for(handle.chat_id())
-        .is_some_and(|s| s.supports_control_grants);
+    let initial_share = org_sync.share_for(handle.chat_id());
+    let was_shared = initial_share.is_some();
+    let share_supports = initial_share.is_some_and(|s| s.supports_control_grants);
     let mut supports_control_grants = initial_supports || share_supports;
 
     for grant in org_sync.cached_control_grants(handle.chat_id()) {
@@ -4646,11 +4703,14 @@ fn chat_control_grants_stream(
         synced = false;
     }
     let local_updates = org_sync.subscribe_control_grant_updates();
+    let shares_rx = org_sync.watch_shares();
 
     futures::stream::unfold(
         State {
             handle,
             org_sync,
+            shares_rx,
+            was_shared,
             local_updates,
             ws_events,
             grants,
@@ -4684,13 +4744,7 @@ fn chat_control_grants_stream(
                         error: st.error.clone(),
                     };
                     st.last_emitted = Some(snapshot.clone());
-                    if st.ws_connected {
-                        let _ = st.handle.chat2_request_control_grants(if st.synced {
-                            st.reconciled_seq
-                        } else {
-                            0
-                        });
-                    }
+                    request_sync_if_shared(&st);
                     let val = serde_json::to_value(&snapshot).ok()?;
                     return Some((val, st));
                 }
@@ -4701,16 +4755,19 @@ fn chat_control_grants_stream(
                     Local(
                         Result<(String, ControlGrant), tokio::sync::broadcast::error::RecvError>,
                     ),
+                    Shares(Result<(), watch::error::RecvError>),
                 }
 
                 let wake = match st.ws_events.as_mut() {
                     Some(rx) => tokio::select! {
                         ev = rx.recv() => Wake::Ws(ev),
                         ev = st.local_updates.recv() => Wake::Local(ev),
+                        ev = st.shares_rx.changed() => Wake::Shares(ev),
                     },
                     None => tokio::select! {
                         rx = st.handle.wait_chat2_events() => Wake::Attached(rx),
                         ev = st.local_updates.recv() => Wake::Local(ev),
+                        ev = st.shares_rx.changed() => Wake::Shares(ev),
                     },
                 };
 
@@ -4728,11 +4785,7 @@ fn chat_control_grants_stream(
                         let (conn_state, conn_err) = st.handle.chat2_connection_state();
                         if conn_state == SubscriptionState::Ready {
                             st.ws_connected = true;
-                            let _ = st.handle.chat2_request_control_grants(if st.synced {
-                                st.reconciled_seq
-                            } else {
-                                0
-                            });
+                            request_sync_if_shared(&st);
                         } else if conn_state == SubscriptionState::Failed {
                             st.state = SubscriptionState::Failed;
                             st.error = conn_err;
@@ -4800,11 +4853,7 @@ fn chat_control_grants_stream(
                     }
                     Wake::Ws(Ok(ChatEvent::Connected)) => {
                         st.ws_connected = true;
-                        let _ = st.handle.chat2_request_control_grants(if st.synced {
-                            st.reconciled_seq
-                        } else {
-                            0
-                        });
+                        request_sync_if_shared(&st);
                         continue;
                     }
                     Wake::Ws(Ok(ChatEvent::Disconnected)) => {
@@ -4844,13 +4893,7 @@ fn chat_control_grants_stream(
                             st.head_seq = st.head_seq.max(g.watermark());
                             merge_grant_into(&mut st.grants, g);
                         }
-                        if st.ws_connected {
-                            let _ = st.handle.chat2_request_control_grants(if st.synced {
-                                st.reconciled_seq
-                            } else {
-                                0
-                            });
-                        }
+                        request_sync_if_shared(&st);
                     }
                     Wake::Ws(Err(tokio::sync::broadcast::error::RecvError::Closed)) => {
                         st.ws_events = None;
@@ -4867,6 +4910,36 @@ fn chat_control_grants_stream(
                         continue;
                     }
                     Wake::Local(Err(tokio::sync::broadcast::error::RecvError::Closed)) => {
+                        return None;
+                    }
+                    Wake::Shares(Ok(())) => {
+                        st.shares_rx.borrow_and_update();
+                        match st.org_sync.share_for(st.handle.chat_id()) {
+                            Some(share) => {
+                                st.supports_control_grants = share.supports_control_grants;
+                                if !st.was_shared {
+                                    st.was_shared = true;
+                                    st.synced = false;
+                                    request_sync_if_shared(&st);
+                                }
+                            }
+                            None => {
+                                if st.was_shared {
+                                    st.was_shared = false;
+                                    st.synced = false;
+                                    st.grants.clear();
+                                    st.head_seq = 0;
+                                    st.reconciled_seq = 0;
+                                    st.supports_control_grants = false;
+                                    st.state = SubscriptionState::Ready;
+                                    st.error = None;
+                                } else {
+                                    continue;
+                                }
+                            }
+                        }
+                    }
+                    Wake::Shares(Err(_)) => {
                         return None;
                     }
                 }
@@ -9901,9 +9974,8 @@ impl RpcService for EngineRpc {
                 let p: ChatParams = parse_params(params)?;
                 let handle = self.doc_host.open(&p.chat_id).map_err(engine_rpc_error)?;
                 let org_sync = self.org_sync.clone();
-                let share_supports = org_sync
-                    .share_for(&p.chat_id)
-                    .is_some_and(|s| s.supports_control_grants);
+                let share = org_sync.share_for(&p.chat_id);
+                let share_supports = share.as_ref().is_some_and(|s| s.supports_control_grants);
                 let (
                     initial_head,
                     initial_supports,
@@ -9911,14 +9983,14 @@ impl RpcService for EngineRpc {
                     initial_state,
                     initial_error,
                     initial_synced,
-                ) = if !org_sync.has_edge() {
+                ) = if !org_sync.has_edge() || share.is_none() {
                     (
                         0,
                         share_supports,
                         Vec::new(),
                         zeron_proto::SubscriptionState::Ready,
                         None,
-                        true,
+                        !org_sync.has_edge(),
                     )
                 } else {
                     match org_sync.fetch_control_grants(&p.chat_id, 0).await {
@@ -12971,6 +13043,219 @@ mod cold_open_tests {
         .await
         .expect("child delegations and fork trigger POST /org/org-1/shares/children");
 
+        core.shutdown().await;
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn non_owner_local_share_blocks_device_room_forward_without_dialing() {
+        let temp = tempfile::tempdir().unwrap();
+        let core = crate::EngineCore::assemble_with_profile(
+            crate::EngineProfile::local(temp.path()).unwrap(),
+            std::sync::Arc::new(crate::HarnessRegistry::new()),
+            zeron_proto::HarnessId::Codex,
+            None,
+        )
+        .unwrap();
+        let local_dev = core.device_id.clone();
+        core.org_sync.seed_shares_for_test(vec![
+            zeron_proto::ShareSummary {
+                chat_id: "shared-local".into(),
+                root_chat_id: "shared-local".into(),
+                org_id: "org-1".into(),
+                owner_user_id: "u-owner".into(),
+                host_device_id: "win-local-host".into(),
+                host_kind: zeron_proto::SessionHostKind::Local,
+                space_id: None,
+                repo_id: None,
+                github_repo: None,
+                branch: None,
+                title: "Local Shared".into(),
+                org_role: zeron_proto::OrgShareRole::None,
+                local_terminal_opt_in: false,
+                local_write_opt_in: false,
+                owner_only_approvals: true,
+                frozen: false,
+                acl_version: 2,
+                updated_at: 100,
+                role: zeron_proto::ShareRole::Driver,
+                members: Vec::new(),
+                supports_control_grants: true,
+            },
+            zeron_proto::ShareSummary {
+                chat_id: "shared-cloud".into(),
+                root_chat_id: "shared-cloud".into(),
+                org_id: "org-1".into(),
+                owner_user_id: "u-owner".into(),
+                host_device_id: "cloud-host-1".into(),
+                host_kind: zeron_proto::SessionHostKind::PersonalCloud,
+                space_id: None,
+                repo_id: None,
+                github_repo: None,
+                branch: None,
+                title: "Cloud Shared".into(),
+                org_role: zeron_proto::OrgShareRole::None,
+                local_terminal_opt_in: false,
+                local_write_opt_in: false,
+                owner_only_approvals: false,
+                frozen: false,
+                acl_version: 2,
+                updated_at: 100,
+                role: zeron_proto::ShareRole::Driver,
+                members: Vec::new(),
+                supports_control_grants: true,
+            },
+        ]);
+
+        let rpc = core.rpc_service();
+        assert!(rpc.is_blocked_local_share_target("win-local-host", Some("shared-local")));
+        assert!(rpc.is_blocked_local_share_target("win-local-host", None));
+        assert!(!rpc.is_blocked_local_share_target("cloud-host-1", Some("shared-cloud")));
+        assert!(!rpc.is_blocked_local_share_target("cloud-host-1", None));
+        assert!(!rpc.is_blocked_local_share_target(&local_dev, None));
+
+        // forward_for_chat fails immediately with PermissionDenied even before
+        // checking offline peer links.
+        let denied = rpc
+            .forward_for_chat(
+                "win-local-host",
+                Some("shared-local"),
+                methods::WATCH_BACKGROUND_COMMANDS,
+                serde_json::json!({ "chatId": "shared-local" }),
+            )
+            .await;
+        assert!(matches!(denied, Err(RpcError::PermissionDenied(_))));
+
+        // Cloud share is NOT permission-denied (reaches offline link check instead).
+        let cloud_res = rpc
+            .forward_for_chat(
+                "cloud-host-1",
+                Some("shared-cloud"),
+                methods::WATCH_BACKGROUND_COMMANDS,
+                serde_json::json!({ "chatId": "shared-cloud" }),
+            )
+            .await;
+        assert!(matches!(cloud_res, Err(RpcError::Failed(_))));
+
+        core.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn watch_chat_control_grants_skips_fetch_for_unshared_chat_and_reacts_on_share() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let grant_fetches = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let fetches_seen = grant_fetches.clone();
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let fetches_seen = fetches_seen.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let n = socket.read(&mut buf).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    if req.contains("/control-grants") {
+                        fetches_seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    }
+                    let resp = "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nContent-Length: 23\r\nConnection: close\r\n\r\n{\"error\":\"forbidden\"}";
+                    let _ = socket.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let temp = tempfile::tempdir().unwrap();
+        let edge = crate::EdgeConfig::with_static_token(format!("http://{addr}"), "tok-1")
+            .with_device("dev-host")
+            .with_org(Some("org-1".into()));
+        let core = crate::EngineCore::assemble(
+            temp.path(),
+            std::sync::Arc::new(crate::default_registry()),
+            HarnessId::Mock,
+            Some(edge),
+        )
+        .unwrap();
+        let local_dev = core.device_id.clone();
+        core.workspace
+            .create_chat("private-chat", None, Some(&local_dev), None, None)
+            .unwrap();
+        core.org_sync.seed_shares_for_test(Vec::new());
+
+        let rpc = core.rpc_service();
+        let RpcReply::Stream(mut stream) = rpc
+            .handle(
+                methods::WATCH_CHAT_CONTROL_GRANTS,
+                serde_json::json!({ "chatId": "private-chat" }),
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("expected WatchChatControlGrants stream");
+        };
+
+        let init: zeron_proto::ControlGrantsFeedSnapshot =
+            serde_json::from_value(stream.next().await.unwrap()).unwrap();
+        assert_eq!(init.state, zeron_proto::SubscriptionState::Ready);
+        assert!(!init.supports_control_grants);
+        assert!(init.grants.is_empty());
+        assert_eq!(
+            grant_fetches.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "unshared chat must not hit /control-grants"
+        );
+
+        // Once the chat becomes shared, the stream updates supports_control_grants
+        // cleanly, and clears back on unshare.
+        core.org_sync.seed_shares_for_test(vec![zeron_proto::ShareSummary {
+            chat_id: "private-chat".into(),
+            root_chat_id: "private-chat".into(),
+            org_id: "org-1".into(),
+            owner_user_id: "u1".into(),
+            host_device_id: local_dev.clone(),
+            host_kind: zeron_proto::SessionHostKind::Local,
+            space_id: None,
+            repo_id: None,
+            github_repo: None,
+            branch: None,
+            title: "Now Shared".into(),
+            org_role: zeron_proto::OrgShareRole::Viewer,
+            local_terminal_opt_in: false,
+            local_write_opt_in: false,
+            owner_only_approvals: true,
+            frozen: false,
+            acl_version: 1,
+            updated_at: 100,
+            role: zeron_proto::ShareRole::Owner,
+            members: Vec::new(),
+            supports_control_grants: true,
+        }]);
+        let shared_snap: zeron_proto::ControlGrantsFeedSnapshot = serde_json::from_value(
+            tokio::time::timeout(Duration::from_secs(2), stream.next())
+                .await
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(shared_snap.supports_control_grants);
+
+        core.org_sync.seed_shares_for_test(Vec::new());
+        let unshared_snap: zeron_proto::ControlGrantsFeedSnapshot = serde_json::from_value(
+            tokio::time::timeout(Duration::from_secs(2), stream.next())
+                .await
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(!unshared_snap.supports_control_grants);
+        assert!(unshared_snap.grants.is_empty());
+
+        drop(stream);
         core.shutdown().await;
         server.abort();
     }

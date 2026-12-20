@@ -223,14 +223,14 @@ function M.View(has_local: () -> boolean): Node
 	local list_height = ui.use_state(0)
 
 	ui.effect(function()
-		if not auth.signed_in:get() or #multiplayer.sidebar_shares:get() == 0 then return end
-		local org = settings_store.org:get()
-		if #settings_store.members:peek() > 0 then return end
-		local status = settings_store.status:peek()
-		if not org then
-			if status.orgs ~= "loading" then settings_store.load_orgs() end
-		elseif status.members ~= "loading" then
-			settings_store.load_members()
+		local shares = multiplayer.sidebar_shares:get()
+		if not auth.signed_in:get() or #shares == 0 then return end
+		local _org = settings_store.org:get()
+		settings_store.ensure_members(30)
+		for _, s in shares do
+			if s.owner_user_id and s.owner_user_id ~= "" then
+				settings_store.ensure_member_known(s.owner_user_id)
+			end
 		end
 	end)
 
