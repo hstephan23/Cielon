@@ -474,7 +474,9 @@ function M.Row(props: RowProps): Node
 			items = "center",
 			shrink = 0,
 			color = "$text.tertiary",
-			if props.value then ui.text { props.value, literal = true, text_size = "$font.size.md", color = "$text.secondary" } else nil,
+			if props.value
+				then ui.text { props.value, literal = true, text_size = "$font.size.md", color = "$text.secondary" }
+				else props.control,
 			ui.div { y = -0.5, x = CHEVRON * (1 - 15 / 24), Icon { name = "alt-arrow-right", size = CHEVRON } },
 		}
 	end

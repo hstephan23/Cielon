@@ -1172,6 +1172,8 @@
       "title": "预估 API 费用",
       "estimate": "约 {amount}",
       "chat": "当前对话",
+      "total": "总计",
+      "main_agent": "主智能体",
       "tokens": "{n} 个词元",
       "input": "未缓存输入",
       "output": "输出",
@@ -2607,7 +2609,7 @@
         "chats_description": "跨设备费用最高的对话，包含已归档对话。",
         "untitled_chat": "未命名对话",
         "chat_detail_month": "{tokens} 个词元 · 本月 {month}",
-        "chat_detail_subagents": "{base} · 子代理 {subagents}",
+        "chat_detail_subagents": "{base} · 含子代理 {subagents}",
         "archived": "已归档"
       },
       "hours": "小型机器约 {n} 小时",

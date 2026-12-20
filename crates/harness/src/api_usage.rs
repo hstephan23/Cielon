@@ -88,18 +88,7 @@ pub(crate) fn event_with_tier(
     })
 }
 
-fn normalize_model_name(model: &str) -> String {
-    let owned = model.trim().to_ascii_lowercase();
-    let mut name = owned.rsplit('/').next().unwrap_or_default();
-    name = name.strip_suffix("[1m]").unwrap_or(name);
-    for suffix in [
-        "-xhigh", "-high", "-medium", "-low", "-minimal", "-none", "-max",
-    ] {
-        if let Some(stem) = name.strip_suffix(suffix) {
-            name = stem;
-            break;
-        }
-    }
+fn strip_release_tags(mut name: &str) -> &str {
     name = name.strip_suffix("-cyber-permissive").unwrap_or(name);
     name = name.strip_suffix("-preview").unwrap_or(name);
     if let Some((stem, date)) = name.rsplit_once('-')
@@ -109,7 +98,15 @@ fn normalize_model_name(model: &str) -> String {
         name = stem;
     }
     name = name.strip_suffix("-preview").unwrap_or(name);
-    name.to_owned()
+    name
+}
+
+fn normalize_model_name(model: &str) -> String {
+    let canonical = zeron_proto::api_usage::canonical_model_id(model);
+    let base = canonical.rsplit('/').next().unwrap_or_default();
+    let stripped = strip_release_tags(base);
+    let recanon = zeron_proto::api_usage::canonical_model_id(stripped);
+    strip_release_tags(recanon.rsplit('/').next().unwrap_or_default()).to_owned()
 }
 
 fn service_tier_multiplier(name: &str, tier: ServiceTier, prompt_tokens: u64) -> (u64, u64) {

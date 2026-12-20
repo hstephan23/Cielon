@@ -1172,6 +1172,8 @@
       "title": "Estimated API cost",
       "estimate": "Est. {amount}",
       "chat": "This chat",
+      "total": "Total",
+      "main_agent": "Main agent",
       "tokens": "{n} tokens",
       "input": "Uncached input",
       "output": "Output",
@@ -2607,7 +2609,7 @@
         "chats_description": "Highest-spend chats across your devices, including archived chats.",
         "untitled_chat": "Untitled chat",
         "chat_detail_month": "{tokens} tokens · {month} this month",
-        "chat_detail_subagents": "{base} · {subagents} subagents",
+        "chat_detail_subagents": "{base} · incl. {subagents} subagents",
         "archived": "Archived"
       },
       "hours": "about {n} small-machine hours",

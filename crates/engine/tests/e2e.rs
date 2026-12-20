@@ -3068,8 +3068,8 @@ async fn subagent_api_usage_is_recorded_separately_and_coarse_usage_does_not_dou
     // spawn-1 (225_000) + spawn-2 (100*750 + 10*3750 = 112_500) = 337_500
     assert_eq!(usage.subagents.tokens(), 330);
     assert_eq!(usage.subagents.cost_nanos, 337_500);
-    assert_eq!(usage.models["gemini-4-neon-xhigh"].cost_nanos, 450_000);
-    assert_eq!(usage.models["gemini-3.8-flash-high"].cost_nanos, 337_500);
+    assert_eq!(usage.models["gemini-4-neon"].cost_nanos, 450_000);
+    assert_eq!(usage.models["gemini-3.8-flash"].cost_nanos, 337_500);
     assert_eq!(
         usage.months.values().map(|u| u.cost_nanos).sum::<u64>(),
         787_500

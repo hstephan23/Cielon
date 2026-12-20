@@ -19,6 +19,19 @@ fn nanos_to_usd(nanos: u64) -> f64 {
     nanos as f64 / NANOS_PER_USD
 }
 
+fn model_group_key(model: &str) -> String {
+    let canonical = zeron_proto::api_usage::canonical_model_id(model);
+    if canonical.is_empty()
+        || canonical.len() > 96
+        || model.chars().any(char::is_control)
+        || canonical.chars().any(char::is_control)
+    {
+        "other".to_owned()
+    } else {
+        canonical
+    }
+}
+
 fn summary(usage: ApiUsage) -> Vec<(&'static str, Value)> {
     vec![
         ("tokens", Value::Num(usage.tokens() as f64)),
@@ -61,6 +74,9 @@ fn chat_value(
         ("models", Value::List(models.into())),
     ]);
     if subagents.tokens() > 0 {
+        let mut main = total;
+        main.sub_usage(subagents);
+        fields.push(("main", Value::record(summary(main))));
         let mut sub_fields = summary(subagents);
         sub_fields.push(("chats", Value::Num(f64::from(delegated_chats))));
         fields.push(("subagents", Value::record(sub_fields)));
@@ -75,7 +91,9 @@ fn parse_chat_models(value: &Json) -> (BTreeMap<String, ApiUsage>, ApiUsage) {
             if let Ok(usage) = serde_json::from_value::<ApiUsage>(raw.clone())
                 && usage.tokens() > 0
             {
-                out.entry(model.clone()).or_default().add_usage(usage);
+                out.entry(model_group_key(model))
+                    .or_default()
+                    .add_usage(usage);
             }
         }
     }
@@ -216,7 +234,16 @@ impl ChatSnapshot {
             return None;
         }
         let mut usage: ChatUsage = serde_json::from_value(raw.clone()).ok()?;
-        usage.models.retain(|_, u| u.tokens() > 0);
+        let mut grouped_models = BTreeMap::<String, ApiUsage>::new();
+        for (model, u) in std::mem::take(&mut usage.models) {
+            if u.tokens() > 0 {
+                grouped_models
+                    .entry(model_group_key(&model))
+                    .or_default()
+                    .add_usage(u);
+            }
+        }
+        usage.models = grouped_models;
         usage.months.retain(|_, u| u.tokens() > 0);
         usage.days.retain(|_, u| u.tokens() > 0);
         let lifetime = lifetime_usage(&usage);
@@ -989,10 +1016,14 @@ mod tests {
             .collect();
 
         // Parent composer rollup includes parent ($1.20) + sub-1 ($0.50) + sub-2 ($0.30) = $2.00,
-        // excludes side-1 ($4.00), and attributes $0.20 (native) + $0.50 + $0.30 = $1.00 to subagents.
+        // excludes side-1 ($4.00), attributes $0.20 (native) + $0.50 + $0.30 = $1.00 to subagents,
+        // and reports $1.00 (100 tokens) for the main agent so main + subagents == total.
         let rolled = chat_with_subagents("parent", &map);
         assert!((num(&rolled, "usd") - 2.0).abs() < 1e-6);
         assert_eq!(num(&rolled, "tokens"), 430.0);
+        let main = rolled.field("main").expect("main agent breakdown");
+        assert!((num(main, "usd") - 1.0).abs() < 1e-6);
+        assert_eq!(num(main, "tokens"), 100.0);
         let sub = rolled.field("subagents").expect("subagents breakdown");
         assert!((num(sub, "usd") - 1.0).abs() < 1e-6);
         assert_eq!(num(sub, "tokens"), 330.0);
@@ -1017,5 +1048,81 @@ mod tests {
         assert!((num(&top_chats[1], "usd") - 2.0).abs() < 1e-6);
         assert!((num(&top_chats[1], "subagents_usd") - 1.0).abs() < 1e-6);
         assert_eq!(num(&top_chats[1], "subagent_chats"), 2.0);
+    }
+
+    #[test]
+    fn tracker_and_chat_group_models_across_thinking_approaches_without_double_counting_chats() {
+        let now = "2026-12-20T04:40:00Z"
+            .parse::<DateTime<Utc>>()
+            .unwrap()
+            .timestamp();
+        let rows = vec![
+            // Single chat that used both base and -xhigh thinking levels: counts as 1 chat for gemini-4-neon.
+            json!({
+                "id": "c1",
+                "title": "Mixed effort chat",
+                "apiUsage": {
+                    "models": {
+                        "gemini-4-neon": {"input": 1000, "costNanos": 10_000_000_000u64},
+                        "gemini-4-neon-xhigh": {"input": 500, "costNanos": 5_000_000_000u64}
+                    },
+                    "months": {"2026-12": {"input": 1500, "costNanos": 15_000_000_000u64}}
+                }
+            }),
+            json!({
+                "id": "c2",
+                "title": "Helium medium",
+                "apiUsage": {
+                    "models": {
+                        "gemini-helium-medium": {"input": 400, "costNanos": 4_000_000_000u64}
+                    },
+                    "months": {"2026-12": {"input": 400, "costNanos": 4_000_000_000u64}}
+                }
+            }),
+            json!({
+                "id": "c3",
+                "title": "Helium xhigh and neon high",
+                "apiUsage": {
+                    "models": {
+                        "gemini-helium-xhigh": {"input": 200, "costNanos": 1_000_000_000u64},
+                        "google/gemini-4-neon-high": {"input": 100, "costNanos": 5_000_000_000u64}
+                    },
+                    "months": {"2026-12": {"input": 300, "costNanos": 6_000_000_000u64}}
+                }
+            }),
+        ];
+
+        // Per-chat popover merges gemini-4-neon + gemini-4-neon-xhigh into one model row.
+        let map: HashMap<String, Json> = rows
+            .iter()
+            .map(|r| (r["id"].as_str().unwrap().to_owned(), r.clone()))
+            .collect();
+        let c1 = chat_with_subagents("c1", &map);
+        let Some(Value::List(c1_models)) = c1.field("models") else {
+            panic!("expected models list");
+        };
+        assert_eq!(c1_models.len(), 1);
+        assert_eq!(text(&c1_models[0], "model"), "gemini-4-neon");
+        assert_eq!(num(&c1_models[0], "tokens"), 1500.0);
+        assert!((num(&c1_models[0], "usd") - 15.0).abs() < 1e-6);
+
+        // Settings -> Usage Spend by model groups all variants and preserves unique chat counts.
+        let mut tracker = Tracker::default();
+        let (_, costs) = tracker.values(now, &Json::Array(rows));
+        let Some(Value::List(models)) = costs.field("models") else {
+            panic!("expected models list");
+        };
+        assert_eq!(models.len(), 2);
+        assert_eq!(text(&models[0], "model"), "gemini-4-neon");
+        assert_eq!(num(&models[0], "tokens"), 1600.0);
+        assert!((num(&models[0], "usd") - 20.0).abs() < 1e-6);
+        assert_eq!(num(&models[0], "chats"), 2.0, "c1 (counted once) + c3");
+        assert!((num(&models[0], "share") - 0.8).abs() < 1e-6);
+
+        assert_eq!(text(&models[1], "model"), "gemini-helium");
+        assert_eq!(num(&models[1], "tokens"), 600.0);
+        assert!((num(&models[1], "usd") - 5.0).abs() < 1e-6);
+        assert_eq!(num(&models[1], "chats"), 2.0, "c2 + c3");
+        assert!((num(&models[1], "share") - 0.2).abs() < 1e-6);
     }
 }

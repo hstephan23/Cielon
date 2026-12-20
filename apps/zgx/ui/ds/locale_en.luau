@@ -946,6 +946,8 @@ return {
 	["ds.api_usage.title"] = "Estimated API cost",
 	["ds.api_usage.estimate"] = "Est. {amount}",
 	["ds.api_usage.chat"] = "This chat",
+	["ds.api_usage.total"] = "Total",
+	["ds.api_usage.main_agent"] = "Main agent",
 	["ds.api_usage.tokens"] = "{n} tokens",
 	["ds.api_usage.input"] = "Uncached input",
 	["ds.api_usage.output"] = "Output",

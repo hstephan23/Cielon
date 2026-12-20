@@ -14,6 +14,7 @@ export type Chat = Summary & {
 	read: number,
 	write: number,
 	output: number,
+	main: Summary?,
 	subagents: Subagents?,
 }
 export type Month = Summary & { chats: number, projected_usd: number? }
@@ -76,6 +77,20 @@ local function breakdown(chat: () -> Chat?, month: () -> Month?, open: State<boo
 		local u = chat()
 		return u ~= nil and u.subagents ~= nil and u.subagents.tokens > 0
 	end
+	local function main_summary(): Summary?
+		local u = chat()
+		if not u or not u.subagents or u.subagents.tokens <= 0 then
+			return nil
+		end
+		if u.main then
+			return u.main
+		end
+		return {
+			tokens = math.max(0, u.tokens - u.subagents.tokens),
+			usd = math.max(0, u.usd - u.subagents.usd),
+			unpriced = math.max(0, u.unpriced - u.subagents.unpriced),
+		}
+	end
 	return ui.column {
 		id = "api-usage-breakdown",
 		w_full = true,
@@ -83,7 +98,9 @@ local function breakdown(chat: () -> Chat?, month: () -> Month?, open: State<boo
 		ui.text { locale.t("ds.api_usage.title"), text_size = "$font.size.xs", weight = "$font.weight.medium", color = "$text.tertiary" },
 		ui.row {
 			w_full = true, items = "center", gap = "$space.2",
-			ui.text { locale.t("ds.api_usage.chat"), text_size = "$font.size.md", weight = "$font.weight.medium", color = "$text.primary" },
+			ui.text { function(): string
+				return if has_subagents() then locale.s("ds.api_usage.total") else locale.s("ds.api_usage.chat")
+			end, text_size = "$font.size.md", weight = "$font.weight.medium", color = "$text.primary" },
 			ui.text { function(): string
 				local u = chat()
 				return tokens(if u then u.tokens else 0)
@@ -92,14 +109,41 @@ local function breakdown(chat: () -> Chat?, month: () -> Month?, open: State<boo
 				return M.amount(chat())
 			end, id = "api-usage-total", tabular = true, text_size = "$font.size.md", weight = "$font.weight.medium", color = "$text.primary" },
 		},
-		ui.column {
-			gap = "$space.1",
-			line("ds.api_usage.input", "api-usage-input", count("input")),
-			line("ds.api_usage.read", "api-usage-read", count("read")),
-			line("ds.api_usage.write", "api-usage-write", count("write")),
-			line("ds.api_usage.output", "api-usage-output", count("output")),
-			ui.show(
-				has_subagents,
+		ui.show(
+			has_subagents,
+			ui.column {
+				w_full = true,
+				gap = "$space.1",
+				ui.row {
+					w_full = true,
+					items = "center",
+					gap = "$space.2",
+					ui.text {
+						locale.t("ds.api_usage.main_agent"),
+						grow = 1,
+						color = "$text.secondary",
+						text_size = "$font.size.sm",
+					},
+					ui.text {
+						function(): string
+							local m = main_summary()
+							return tokens(if m then m.tokens else 0)
+						end,
+						tabular = true,
+						color = "$text.tertiary",
+						text_size = "$font.size.xs",
+					},
+					ui.text {
+						function(): string
+							return M.amount(main_summary())
+						end,
+						id = "api-usage-main",
+						tabular = true,
+						color = "$text.primary",
+						text_size = "$font.size.sm",
+						weight = "$font.weight.medium",
+					},
+				},
 				ui.row {
 					w_full = true,
 					items = "center",
@@ -137,8 +181,16 @@ local function breakdown(chat: () -> Chat?, month: () -> Month?, open: State<boo
 						text_size = "$font.size.sm",
 						weight = "$font.weight.medium",
 					},
-				}
-			),
+				},
+			}
+		),
+		ui.show(has_subagents, rule()),
+		ui.column {
+			gap = "$space.1",
+			line("ds.api_usage.input", "api-usage-input", count("input")),
+			line("ds.api_usage.read", "api-usage-read", count("read")),
+			line("ds.api_usage.write", "api-usage-write", count("write")),
+			line("ds.api_usage.output", "api-usage-output", count("output")),
 		},
 		rule(),
 		ui.text { locale.t("ds.api_usage.models"), text_size = "$font.size.xs", weight = "$font.weight.medium", color = "$text.tertiary" },
