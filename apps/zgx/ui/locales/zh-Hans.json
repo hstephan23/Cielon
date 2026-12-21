@@ -5050,6 +5050,7 @@
     },
     "share": {
       "button": "共享",
+      "session_heading": "实时协作",
       "org_access": "组织访问权限",
       "org_none": "仅限受邀人员",
       "org_none_desc": "关闭组织访问权限，保留单独邀请。",

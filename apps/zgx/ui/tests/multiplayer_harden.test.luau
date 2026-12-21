@@ -156,7 +156,9 @@ test("multiplayer-harden: fork_modal ignores stale completions across close, reo
 	-- Open Fork modal for sh_direct_viewer, hold fork_chat, then close modal before completion
 	app:click("#shared-row-sh_direct_viewer")
 	app:frames(20)
-	app:click("#titlebar >> #share-fork-btn")
+	app:click("#titlebar >> #share-popover-trigger")
+	app:frames(15)
+	app:click("#share-fork-btn")
 	app:frames(20)
 	expect(app:state("screens/chat/fork_modal.luau::chat_fork_modal_open")).to_be(true)
 
@@ -170,7 +172,9 @@ test("multiplayer-harden: fork_modal ignores stale completions across close, reo
 	app:frames(10)
 	app:click("#shared-row-sh_org_cloud_driver")
 	app:frames(20)
-	app:click("#titlebar >> #share-fork-btn")
+	app:click("#titlebar >> #share-popover-trigger")
+	app:frames(15)
+	app:click("#share-fork-btn")
 	app:frames(20)
 	app:fill('#fork-title-field >> role:textbox', "Keep my title draft")
 	app:frames(5)

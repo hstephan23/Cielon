@@ -166,7 +166,9 @@ test("multiplayer-m4: composer device picker and fork modal select Personal vs O
 	-- Fork modal shows Personal vs Org Cloud scope picker and submits selected scope.
 	app:click("#shared-row-sh_org_cloud_driver")
 	app:frames(20)
-	app:click("#titlebar >> #share-fork-btn")
+	app:click("#titlebar >> #share-popover-trigger")
+	app:frames(15)
+	app:click("#share-fork-btn")
 	app:frames(20)
 	expect(app:has("#fork-target-segmented")).to_be(true)
 	app:click('#fork-target-segmented >> role:radio "Cloud"')

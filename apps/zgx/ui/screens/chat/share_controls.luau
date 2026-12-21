@@ -668,198 +668,305 @@ function M.View(): Node
 			return out
 		end)
 
+		local function can_open_door(): boolean
+			local id = chat_id:get()
+			if not id or id == "" then
+				return false
+			end
+			local s = share:get()
+			return s ~= nil and s.frozen ~= true and (s.role == "owner" or s.role == "driver")
+		end
+
+		local function can_fork(): boolean
+			if not features:get().driving then
+				return false
+			end
+			local id = chat_id:get()
+			if not id or id == "" then
+				return false
+			end
+			local active_share = share:get()
+			if active_share then
+				return multiplayer.has_audience(active_share)
+			end
+			local sess = chat_store.session:get()
+			return sess ~= nil and sess.id == id and sess.shared == true
+		end
+
 		return ui.popover(Menu.panel {
 			id = "share-popover",
 			open = popover_open,
 			anchor = anchor_node,
 			placement = { side = "bottom", align = "end", offset = 6 },
 			w = POPOVER_W,
-			ui.div {
-				id = "share-execution",
-				w_full = true,
-				p = "$space.2",
-				ui.text {
-					function(): string
-						local pending = pending_driver:get()
-						if pending then
-							return locale.s("multiplayer.share.local_warning", { name = pending.name })
-						end
-						local host = resolved_host_kind()
-						if host == "org_cloud" then
-							return locale.s("multiplayer.share.org_hint")
-						elseif host == "personal_cloud" then
-							return locale.s("multiplayer.share.personal_hint")
-						end
-						return locale.s("multiplayer.share.local_hint")
-					end,
-					wrap = true,
-					literal = true,
-					w_full = true,
-					text_size = "$font.size.sm",
-					color = "$text.secondary",
-				},
-			},
-			ui.show(function(): boolean
-				return pending_driver:get() ~= nil
-			end, ui.row {
-				id = "share-driver-warning",
-				gap = "$space.2",
-				p = "$space.2",
-				ds.Button {
-					id = "share-driver-cancel",
-					size = "sm",
-					tone = "secondary",
-					on_click = function() pending_driver:set(nil) end,
-					locale.t("common.cancel"),
-				},
-				ds.Button {
-					id = "share-driver-confirm",
-					size = "sm",
-					on_click = confirm_driver,
-					locale.t("multiplayer.share.confirm_driver"),
-				},
-			}),
-			Menu.Rule {},
-			ui.show(function(): boolean
-				local s = share:get()
-				return features:get().multiplayer or (s ~= nil and s.org_role ~= "none")
-			end, Menu.Group {
-				heading = locale.t("multiplayer.share.org_access"),
-				ui.presence(function(): string
-					local whole_org = whole_org_allowed()
-					local f = features:get()
-					local s = share:get()
-					local cur_org_role = if s then s.org_role else "none"
-					return `{resolved_host_kind()}:{tostring(drivers_allowed())}:{tostring(whole_org)}:{tostring(f.multiplayer)}:{tostring(f.driving)}:{cur_org_role}`
-				end, function(): Node
-					local whole_org = whole_org_allowed()
-					local f = features:get()
-					local s = share:get()
-					local cur_org_role = if s then s.org_role else "none"
-					local viewer_disabled = not whole_org
-					local viewer_desc = if viewer_disabled
-						then locale.t("multiplayer.policy.whole_org_disabled")
-						else locale.t("multiplayer.share.org_viewer_desc")
-					local driver_desc = if not whole_org
-						then locale.t("multiplayer.policy.whole_org_disabled")
-						else locale.t("multiplayer.share.org_driver_desc")
-					local rows: { Node } = {
-						org_row(
-							"share-org-none",
-							"none",
-							locale.t("multiplayer.share.org_none"),
-							locale.t("multiplayer.share.org_none_desc"),
-							false
-						),
-					}
-					if f.multiplayer then
-						table.insert(rows, org_row(
-							"share-org-viewer",
-							"viewer",
-							locale.t("multiplayer.share.org_viewer"),
-							viewer_desc,
-							viewer_disabled
-						))
-						if f.driving and cur_org_role ~= "none" and drivers_allowed() then
-							table.insert(rows, org_row(
-								"share-org-driver",
-								"driver",
-								locale.t("multiplayer.share.org_driver"),
-								driver_desc,
-								viewer_disabled
-							))
-						end
-					elseif cur_org_role ~= "none" then
-						table.insert(rows, ui.div {
-							id = "share-org-existing-status",
-							px = "$space.2",
-							py = "$space.1",
-							ui.text {
-								if cur_org_role == "driver"
-									then locale.t("multiplayer.share.org_driver")
-									else locale.t("multiplayer.share.org_viewer"),
-								text_size = "$font.size.xs",
-								color = "$text.tertiary",
-							},
-						})
-					end
-					return ui.column {
-						w_full = true,
-						table.unpack(rows),
-					}
-				end),
-			}),
-			ui.show(function(): boolean
-				local has_people = #current_members:get() > 0 or #addable_members:get() > 0
-				local has_org = features:get().multiplayer or (share:get() ~= nil and (share:get() :: multiplayer.ShareSummary).org_role ~= "none")
-				return has_people and has_org
-			end, Menu.Rule {}),
-			ui.show(function(): boolean
-				return #current_members:get() > 0 or #addable_members:get() > 0
-			end, Menu.Group {
-				heading = locale.t("multiplayer.share.people_heading"),
-				ui.each(current_members, member_row, {
-					key = function(m: multiplayer.ShareMember): string
-						local f = features:get()
-						return `{m.user_id}:{m.role}:{resolved_host_kind()}:{tostring(f.multiplayer)}:{tostring(f.driving)}`
-					end,
-				}),
-				ui.each(addable_members, invite_candidate_row, {
-					key = function(m: any): string
-						local f = features:get()
-						return `{multiplayer.member_user_id(m) or ""}:{resolved_host_kind()}:{tostring(f.multiplayer)}:{tostring(f.driving)}`
-					end,
-				}),
-			}),
-			ui.show(function(): boolean
-				return notice:get() ~= nil
-			end, ui.div {
-				id = "share-popover-error",
-				px = "$space.2",
-				py = "$space.1",
-				ui.text {
-					function(): any
-						return notice:get() or ""
-					end,
-					text_size = "$font.size.xs",
-					color = "$zeron.destructive.ink",
-				},
-			}),
 			ui.show(function(): boolean
 				return share:get() ~= nil
-			end, Menu.Rule {}),
-			ui.show(function(): boolean
-				return share:get() ~= nil
-			end, Menu.Row {
-				id = "share-stop-btn",
-				icon = "eye-closed",
-				label = locale.t("multiplayer.share.stop_sharing"),
-				description = locale.t("multiplayer.share.private_desc"),
-				danger = true,
-				on_click = function()
-					local id = chat_id:peek()
-					if not id then
-						return
-					end
-					local req_org = auth_org_peek()
-					local req_chat = id
-					notice:set(nil)
-					multiplayer
-						.unshare(id)
-						:after(function()
-							if not same_scope(req_org, req_chat) then
-								return
-							end
+			end, function(): Node
+				return Menu.Group {
+					heading = locale.t("multiplayer.share.session_heading"),
+					ui.show(can_open_door, function(): Node
+						return Menu.Row {
+							id = "share-menu-open-door",
+							icon = "hand-shake",
+							label = locale.t("multiplayer.open_door.button"),
+							description = locale.t("multiplayer.open_door.tooltip"),
+							checked = function(): boolean
+								return multiplayer.is_open_door_mine(chat_id:get())
+							end,
+							on_click = function()
+								local id = chat_id:peek()
+								if id and id ~= "" then
+									local on = multiplayer.open_doors:peek()[id] == true
+									multiplayer.set_open_door(id, not on)
+								end
+							end,
+						}
+					end),
+					ui.show(function(): boolean
+						return Typing.can_toggle_share_draft(chat_id:get())
+					end, function(): Node
+						return Menu.Row {
+							id = "share-menu-share-draft",
+							icon = "eye",
+							label = locale.t("multiplayer.typing_draft.share"),
+							description = locale.t("multiplayer.typing_draft.private_tooltip"),
+							checked = function(): boolean
+								return Typing.is_sharing_draft(chat_id:get())
+							end,
+							on_click = function()
+								local id = chat_id:peek()
+								if id and id ~= "" then
+									local shared_mod: any = boundary.load("@app/screens/chat/shared")
+									local current_draft = if shared_mod and shared_mod.text then shared_mod.text:peek() else nil
+									Typing.toggle_share_draft(id, current_draft)
+								end
+							end,
+						}
+					end),
+					Menu.Row {
+						id = "share-menu-catch-up",
+						icon = "clock-circle",
+						label = locale.t("multiplayer.catch_up.button"),
+						on_click = function()
 							popover_open:set(false)
-							ds.toast.show { title = locale.s("multiplayer.share.private_done"), tone = "success", min_bottom = 120 }
-						end, function(err: any)
-							if not same_scope(req_org, req_chat) then
+							local id = chat_id:peek()
+							if id and id ~= "" then
+								CatchUp.open(id)
+							end
+						end,
+					},
+					ui.show(can_fork, function(): Node
+						return Menu.Row {
+							id = "share-fork-btn",
+							icon = "git-branch",
+							label = locale.t("multiplayer.fork.button"),
+							on_click = function()
+								popover_open:set(false)
+								local id = chat_id:peek()
+								if id and id ~= "" then
+									open_fork_modal(id)
+								end
+							end,
+						}
+					end),
+				}
+			end),
+			ui.show(function(): boolean
+				return share:get() ~= nil and can_manage:get()
+			end, function(): Node
+				return Menu.Rule {}
+			end),
+			ui.show(can_manage, function(): Node
+				return ui.column {
+					w_full = true,
+					ui.div {
+						id = "share-execution",
+						w_full = true,
+						p = "$space.2",
+						ui.text {
+							function(): string
+								local pending = pending_driver:get()
+								if pending then
+									return locale.s("multiplayer.share.local_warning", { name = pending.name })
+								end
+								local host = resolved_host_kind()
+								if host == "org_cloud" then
+									return locale.s("multiplayer.share.org_hint")
+								elseif host == "personal_cloud" then
+									return locale.s("multiplayer.share.personal_hint")
+								end
+								return locale.s("multiplayer.share.local_hint")
+							end,
+							wrap = true,
+							literal = true,
+							w_full = true,
+							text_size = "$font.size.sm",
+							color = "$text.secondary",
+						},
+					},
+					ui.show(function(): boolean
+						return pending_driver:get() ~= nil
+					end, ui.row {
+						id = "share-driver-warning",
+						gap = "$space.2",
+						p = "$space.2",
+						ds.Button {
+							id = "share-driver-cancel",
+							size = "sm",
+							tone = "secondary",
+							on_click = function() pending_driver:set(nil) end,
+							locale.t("common.cancel"),
+						},
+						ds.Button {
+							id = "share-driver-confirm",
+							size = "sm",
+							on_click = confirm_driver,
+							locale.t("multiplayer.share.confirm_driver"),
+						},
+					}),
+					Menu.Rule {},
+					ui.show(function(): boolean
+						local s = share:get()
+						return features:get().multiplayer or (s ~= nil and s.org_role ~= "none")
+					end, Menu.Group {
+						heading = locale.t("multiplayer.share.org_access"),
+						ui.presence(function(): string
+							local whole_org = whole_org_allowed()
+							local f = features:get()
+							local s = share:get()
+							local cur_org_role = if s then s.org_role else "none"
+							return `{resolved_host_kind()}:{tostring(drivers_allowed())}:{tostring(whole_org)}:{tostring(f.multiplayer)}:{tostring(f.driving)}:{cur_org_role}`
+						end, function(): Node
+							local whole_org = whole_org_allowed()
+							local f = features:get()
+							local s = share:get()
+							local cur_org_role = if s then s.org_role else "none"
+							local viewer_disabled = not whole_org
+							local viewer_desc = if viewer_disabled
+								then locale.t("multiplayer.policy.whole_org_disabled")
+								else locale.t("multiplayer.share.org_viewer_desc")
+							local driver_desc = if not whole_org
+								then locale.t("multiplayer.policy.whole_org_disabled")
+								else locale.t("multiplayer.share.org_driver_desc")
+							local rows: { Node } = {
+								org_row(
+									"share-org-none",
+									"none",
+									locale.t("multiplayer.share.org_none"),
+									locale.t("multiplayer.share.org_none_desc"),
+									false
+								),
+							}
+							if f.multiplayer then
+								table.insert(rows, org_row(
+									"share-org-viewer",
+									"viewer",
+									locale.t("multiplayer.share.org_viewer"),
+									viewer_desc,
+									viewer_disabled
+								))
+								if f.driving and cur_org_role ~= "none" and drivers_allowed() then
+									table.insert(rows, org_row(
+										"share-org-driver",
+										"driver",
+										locale.t("multiplayer.share.org_driver"),
+										driver_desc,
+										viewer_disabled
+									))
+								end
+							elseif cur_org_role ~= "none" then
+								table.insert(rows, ui.div {
+									id = "share-org-existing-status",
+									px = "$space.2",
+									py = "$space.1",
+									ui.text {
+										if cur_org_role == "driver"
+											then locale.t("multiplayer.share.org_driver")
+											else locale.t("multiplayer.share.org_viewer"),
+										text_size = "$font.size.xs",
+										color = "$text.tertiary",
+									},
+								})
+							end
+							return ui.column {
+								w_full = true,
+								table.unpack(rows),
+							}
+						end),
+					}),
+					ui.show(function(): boolean
+						local has_people = #current_members:get() > 0 or #addable_members:get() > 0
+						local has_org = features:get().multiplayer or (share:get() ~= nil and (share:get() :: multiplayer.ShareSummary).org_role ~= "none")
+						return has_people and has_org
+					end, Menu.Rule {}),
+					ui.show(function(): boolean
+						return #current_members:get() > 0 or #addable_members:get() > 0
+					end, Menu.Group {
+						heading = locale.t("multiplayer.share.people_heading"),
+						ui.each(current_members, member_row, {
+							key = function(m: multiplayer.ShareMember): string
+								local f = features:get()
+								return `{m.user_id}:{m.role}:{resolved_host_kind()}:{tostring(f.multiplayer)}:{tostring(f.driving)}`
+							end,
+						}),
+						ui.each(addable_members, invite_candidate_row, {
+							key = function(m: any): string
+								local f = features:get()
+								return `{multiplayer.member_user_id(m) or ""}:{resolved_host_kind()}:{tostring(f.multiplayer)}:{tostring(f.driving)}`
+							end,
+						}),
+					}),
+					ui.show(function(): boolean
+						return notice:get() ~= nil
+					end, ui.div {
+						id = "share-popover-error",
+						px = "$space.2",
+						py = "$space.1",
+						ui.text {
+							function(): any
+								return notice:get() or ""
+							end,
+							text_size = "$font.size.xs",
+							color = "$zeron.destructive.ink",
+						},
+					}),
+					ui.show(function(): boolean
+						return share:get() ~= nil
+					end, Menu.Rule {}),
+					ui.show(function(): boolean
+						return share:get() ~= nil
+					end, Menu.Row {
+						id = "share-stop-btn",
+						icon = "eye-closed",
+						label = locale.t("multiplayer.share.stop_sharing"),
+						description = locale.t("multiplayer.share.private_desc"),
+						danger = true,
+						on_click = function()
+							local id = chat_id:peek()
+							if not id then
 								return
 							end
-							notice:set(error_message(err))
-						end)
-				end,
-			}),
+							local req_org = auth_org_peek()
+							local req_chat = id
+							notice:set(nil)
+							multiplayer
+								.unshare(id)
+								:after(function()
+									if not same_scope(req_org, req_chat) then
+										return
+									end
+									popover_open:set(false)
+									ds.toast.show { title = locale.s("multiplayer.share.private_done"), tone = "success", min_bottom = 120 }
+								end, function(err: any)
+									if not same_scope(req_org, req_chat) then
+										return
+									end
+									notice:set(error_message(err))
+								end)
+						end,
+					}),
+				}
+			end),
 		})
 	end
 
@@ -1200,96 +1307,41 @@ function M.View(): Node
 				return false
 			end
 			local s = share:get()
-			return s ~= nil and s.frozen ~= true and (s.role == "owner" or s.role == "driver")
-		end, ds.Button {
-			id = "share-open-door-btn",
-			label = locale.t("multiplayer.open_door.button"),
-			tooltip = locale.s("multiplayer.open_door.tooltip"),
-			tooltip_side = "bottom",
-			size = "xs",
-			tone = function(): any
-				return if multiplayer.is_open_door_mine(chat_id:get()) then "secondary" else "ghost"
-			end,
-			on_click = function()
-				local id = chat_id:peek()
-				if id and id ~= "" then
-					local on = multiplayer.open_doors:peek()[id] == true
-					multiplayer.set_open_door(id, not on)
-				end
-			end,
-			ui.row {
-				items = "center",
-				gap = "$space.1",
-				ui.show(function(): boolean
-					return multiplayer.is_open_door_mine(chat_id:get())
-				end, ds.Dot {
-					tone = "success",
-					pulse = true,
-					size = 6,
-				}, ds.Icon {
-					name = "hand-shake",
-					size = 14,
-				}),
-				ui.show(show_labels, ui.text {
-					locale.t("multiplayer.open_door.button"),
-					text_size = "$font.size.xs",
-					weight = "$font.weight.medium",
-					color = function(): string
-						return if multiplayer.is_open_door_mine(chat_id:get()) then "$zeron.tone.success.ink" else "$text.primary"
-					end,
-				}),
-			},
-		}),
-		ui.show(function(): boolean
-			local id = chat_id:get()
-			return Typing.can_toggle_share_draft(id) and (show_labels() or Typing.is_sharing_draft(id))
-		end, ds.Button {
-			id = "share-draft-btn",
-			label = function(): string
-				return locale.s(if Typing.is_sharing_draft(chat_id:get()) then "multiplayer.typing_draft.sharing" else "multiplayer.typing_draft.share")
-			end,
-			tooltip = function(): string
-				return locale.s(if Typing.is_sharing_draft(chat_id:get()) then "multiplayer.typing_draft.sharing_tooltip" else "multiplayer.typing_draft.private_tooltip")
-			end,
-			tooltip_side = "bottom",
-			size = "xs",
-			tone = function(): any
-				return if Typing.is_sharing_draft(chat_id:get()) then "secondary" else "ghost"
-			end,
-			on_click = function()
-				local id = chat_id:peek()
-				if id and id ~= "" then
-					local shared_mod: any = boundary.load("@app/screens/chat/shared")
-					local current_draft = if shared_mod and shared_mod.text then shared_mod.text:peek() else nil
-					Typing.toggle_share_draft(id, current_draft)
-				end
-			end,
-			ui.row {
-				items = "center",
-				gap = "$space.1",
-				ui.show(function(): boolean
-					return Typing.is_sharing_draft(chat_id:get())
-				end, ds.Dot {
-					tone = "success",
-					pulse = true,
-					size = 6,
-				}, ds.Icon {
-					name = "eye-closed",
-					size = 13,
-				}),
-				ui.show(show_labels, ui.text {
-					function(): string
-						return locale.s(if Typing.is_sharing_draft(chat_id:get()) then "multiplayer.typing_draft.sharing" else "multiplayer.typing_draft.share")
-					end,
-					literal = true,
-					text_size = "$font.size.xs",
-					weight = "$font.weight.medium",
-					color = function(): string
-						return if Typing.is_sharing_draft(chat_id:get()) then "$zeron.tone.success.ink" else "$text.primary"
-					end,
-				}),
-			},
-		}),
+			return s ~= nil
+				and s.frozen ~= true
+				and (s.role == "owner" or s.role == "driver")
+				and multiplayer.is_open_door_mine(id)
+		end, function(): Node
+			return ds.Button {
+				id = "share-open-door-btn",
+				label = locale.t("multiplayer.open_door.button"),
+				tooltip = locale.s("multiplayer.open_door.tooltip"),
+				tooltip_side = "bottom",
+				size = "xs",
+				tone = "secondary",
+				on_click = function()
+					local id = chat_id:peek()
+					if id and id ~= "" then
+						multiplayer.set_open_door(id, false)
+					end
+				end,
+				ui.row {
+					items = "center",
+					gap = "$space.1",
+					ds.Dot {
+						tone = "success",
+						pulse = true,
+						size = 6,
+					},
+					ui.show(show_labels, ui.text {
+						locale.t("multiplayer.open_door.button"),
+						text_size = "$font.size.xs",
+						weight = "$font.weight.medium",
+						color = "$zeron.tone.success.ink",
+					}),
+				},
+			}
+		end),
 		ui.show(function(): boolean
 			return not is_personal_local:get()
 		end, ds.Button {
@@ -1396,7 +1448,7 @@ function M.View(): Node
 			if not id or id == "" then
 				return false
 			end
-			return share:get() ~= nil
+			return share:get() ~= nil and CatchUp.unseen_count(id) > 0
 		end, ds.Button {
 			id = "share-catch-up-btn",
 			label = locale.t("multiplayer.catch_up.button"),
@@ -1463,42 +1515,8 @@ function M.View(): Node
 			},
 		}),
 		ui.show(function(): boolean
-			if not features:get().driving then
-				return false
-			end
-			local id = chat_id:get()
-			if not id or id == "" then
-				return false
-			end
-			local active_share = share:get()
-			if active_share then return multiplayer.has_audience(active_share) end
-			local sess = chat_store.session:get()
-			return sess ~= nil and sess.id == id and sess.shared == true
-		end, ds.Button {
-			id = "share-fork-btn",
-			label = locale.t("multiplayer.fork.button"),
-			tooltip = locale.s("multiplayer.fork.button"),
-			tooltip_side = "bottom",
-			size = "xs",
-			tone = "ghost",
-			on_click = function()
-				local id = chat_id:peek()
-				if id and id ~= "" then
-					open_fork_modal(id)
-				end
-			end,
-			ui.row {
-				items = "center",
-				gap = "$space.1",
-				ds.Icon { name = "git-branch", size = 14 },
-				ui.show(show_labels, ui.text {
-					locale.t("multiplayer.fork.button"),
-					text_size = "$font.size.xs",
-					weight = "$font.weight.medium",
-				}),
-			},
-		}),
-		ui.show(can_manage, function(): Node
+			return can_manage:get() or share:get() ~= nil
+		end, function(): Node
 			local trigger = ds.Button {
 				id = "share-popover-trigger",
 				size = "xs",
@@ -1510,7 +1528,7 @@ function M.View(): Node
 						if is_personal_local:peek() then
 							promote_error:set(nil)
 							settings_store.load_orgs()
-						else
+						elseif can_manage:peek() then
 							ensure_org_data()
 						end
 					end

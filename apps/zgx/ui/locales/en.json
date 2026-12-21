@@ -5050,6 +5050,7 @@
     },
     "share": {
       "button": "Share",
+      "session_heading": "Live session",
       "org_access": "Organization access",
       "org_none": "Invited people only",
       "org_none_desc": "Keep individual invitations only.",

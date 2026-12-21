@@ -58,7 +58,7 @@ test("multiplayer-m2: tabs, updates and sharing controls stay separate as the pa
 
 	separate("#session-tabs-scroll", "#updates-button")
 	separate("#updates-button", "#titlebar-share-controls")
-	separate("#share-fork-btn", "#share-popover-trigger")
+	separate("#share-team-notes-btn", "#share-popover-trigger")
 	app:click("#updates-button")
 	app:frames(15)
 	expect(app:has('role:button "Update · Codex"')).to_be(true)

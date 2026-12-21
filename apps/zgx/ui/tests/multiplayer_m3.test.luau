@@ -111,18 +111,27 @@ end)
 test("multiplayer-m3: Fork button appears in viewer banner and share controls and submits Local and Cloud forks", function()
 	local app = mount_signed_in(true)
 
-	-- Driver session shows titlebar Fork button
+	-- Driver session exposes Fork inside the Share popover (not cluttering the idle titlebar)
 	app:click("#shared-row-sh_org_cloud_driver")
 	app:frames(20)
-	expect(app:has("#titlebar >> #share-fork-btn")).to_be(true)
+	expect(app:has("#titlebar >> #share-fork-btn")).to_be(false)
+	app:click("#titlebar >> #share-popover-trigger")
+	app:frames(15)
+	expect(app:has("#share-fork-btn")).to_be(true)
+	app:key("Escape")
+	app:frames(10)
 	expect(app:has("#session-readonly-banner")).to_be(false)
 
-	-- Viewer session shows Fork button in both readonly banner and titlebar
+	-- Viewer session shows Fork in readonly banner and inside the Share popover
 	app:click("#shared-row-sh_direct_viewer")
 	app:frames(20)
 	expect(app:has("#session-readonly-banner")).to_be(true)
 	expect(app:has('#session-readonly-banner >> role:button "Fork"')).to_be(true)
-	expect(app:has("#titlebar >> #share-fork-btn")).to_be(true)
+	app:click("#titlebar >> #share-popover-trigger")
+	app:frames(15)
+	expect(app:has("#share-fork-btn")).to_be(true)
+	app:key("Escape")
+	app:frames(10)
 
 	-- Open Fork modal from viewer readonly banner
 	app:click('#session-readonly-banner >> role:button "Fork"')
@@ -173,10 +182,12 @@ test("multiplayer-m3: Fork button appears in viewer banner and share controls an
 	expect(app:state("shell_route_path")).to_be("/session/fork_1")
 	expect(app:has("#session-readonly-banner")).to_be(false)
 
-	-- Open shared Driver session again and fork to Cloud via titlebar Fork button
+	-- Open shared Driver session again and fork to Cloud via Share popover Fork action
 	app:click("#shared-row-sh_org_cloud_driver")
 	app:frames(20)
-	app:click("#titlebar >> #share-fork-btn")
+	app:click("#titlebar >> #share-popover-trigger")
+	app:frames(15)
+	app:click("#share-fork-btn")
 	app:frames(20)
 	expect(app:state("screens/chat/fork_modal.luau::chat_fork_modal_open")).to_be(true)
 	expect(string.find(app:tree('role:dialog "Fork session"'), "hidden", 1, true) == nil).to_be(true)

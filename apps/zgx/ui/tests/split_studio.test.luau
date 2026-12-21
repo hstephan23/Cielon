@@ -520,11 +520,17 @@ test("split studio: ambient Open door toggles from titlebar, badges sidebar, and
 	local sh_id = "sh_org_cloud_driver"
 	app:click(`#shared-row-{sh_id}`)
 	app:frames(30)
-	expect(app:has("#share-open-door-btn")).to_be(true)
+	-- Idle titlebar stays clean: Open door pill is hidden until turned on via Share popover
+	expect(app:has("#share-open-door-btn")).to_be(false)
+	expect(app:has("#share-popover-trigger")).to_be(true)
 
-	-- Toggle Open door ON -> broadcasts open_door = true and badges the sidebar row
-	app:click("#share-open-door-btn")
+	-- Toggle Open door ON from Share popover -> broadcasts open_door = true, shows active titlebar pill, and badges sidebar
+	app:click("#share-popover-trigger")
+	app:frames(15)
+	app:click("#share-menu-open-door")
 	app:frames(30)
+	app:key("Escape")
+	app:frames(10)
 	local sent: { any } = (app:state("multiplayer_stub_presence_sent") :: any) or {}
 	local saw_open_door = false
 	for _, entry in sent do
@@ -533,6 +539,7 @@ test("split studio: ambient Open door toggles from titlebar, badges sidebar, and
 		end
 	end
 	expect(saw_open_door).to_be(true)
+	expect(app:has("#share-open-door-btn")).to_be(true)
 	expect(app:has(`#shared-open-door-{sh_id}`)).to_be(true)
 
 	-- Switch to solo chat a1 -> Open-door shared row shows 1-click quick-split button
@@ -547,10 +554,12 @@ test("split studio: ambient Open door toggles from titlebar, badges sidebar, and
 	expect(app:has("#split-pane-a1")).to_be(true)
 	expect(app:has(`#split-pane-{sh_id}`)).to_be(true)
 	expect(app:has(`#split-open-door-{sh_id}`)).to_be(true)
+	expect(app:has("#share-open-door-btn")).to_be(true)
 
-	-- Toggle Open door OFF -> badge clears from both sidebar and pane header
+	-- Click the active Open door pill in the titlebar -> closes door and clears pill, sidebar badge, and pane header
 	app:click("#share-open-door-btn")
 	app:frames(30)
+	expect(app:has("#share-open-door-btn")).to_be(false)
 	expect(app:has(`#shared-open-door-{sh_id}`)).to_be(false)
 	expect(app:has(`#split-open-door-{sh_id}`)).to_be(false)
 	expect(app:error()).to_be_nil()
@@ -676,7 +685,8 @@ test("split studio: composer emits typing privately by default, Share draft and 
 	local sh_id = "sh_org_cloud_driver"
 	app:click(`#shared-row-{sh_id}`)
 	app:frames(30)
-	expect(app:has("#share-draft-btn")).to_be(true)
+	-- Share draft stays out of the top titlebar; available inline above composer & in Share popover
+	expect(app:has("#share-draft-btn")).to_be(false)
 
 	-- Typing with Share draft OFF and Open door OFF emits state="typing" WITHOUT leaking draft text
 	app:type('#shell-page >> role:textbox "Message"', "Private thinking draft")
@@ -698,18 +708,22 @@ test("split studio: composer emits typing privately by default, Share draft and 
 	expect(last2.state).to_be("typing")
 	expect(last2.typing_draft).to_be("Private thinking draft")
 
-	-- Click header Share draft button to pause -> immediately clears remote draft (typing_draft = false)
-	app:click("#share-draft-btn")
+	-- Open Share popover and toggle Share draft off -> immediately clears remote draft (typing_draft = false)
+	app:click("#share-popover-trigger")
+	app:frames(15)
+	app:click("#share-menu-share-draft")
 	app:frames(30)
 	local sent3: { any } = (app:state("multiplayer_stub_presence_sent") :: any) or {}
 	local last3 = sent3[#sent3]
 	expect(last3.chat_id).to_be(sh_id)
 	expect(last3.typing_draft).to_be(false)
 
-	-- Clear override and enable Open door -> typing automatically shares live draft while Open door is on
+	-- Clear override and enable Open door from Share popover -> typing automatically shares live draft while Open door is on
 	app:set_state("chat_typing_share_draft", {})
-	app:click("#share-open-door-btn")
+	app:click("#share-menu-open-door")
 	app:frames(30)
+	app:key("Escape")
+	app:frames(10)
 	local sent4: { any } = (app:state("multiplayer_stub_presence_sent") :: any) or {}
 	local saw_auto_draft = false
 	for i = #sent3 + 1, #sent4 do
@@ -720,7 +734,7 @@ test("split studio: composer emits typing privately by default, Share draft and 
 	end
 	expect(saw_auto_draft).to_be(true)
 
-	-- Toggling Open door OFF immediately clears remote draft again
+	-- Toggling Open door OFF via the active titlebar pill immediately clears remote draft again
 	app:click("#share-open-door-btn")
 	app:frames(30)
 	local sent5: { any } = (app:state("multiplayer_stub_presence_sent") :: any) or {}
