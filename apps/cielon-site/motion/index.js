@@ -1,4 +1,4 @@
-import { getScene } from './scene.js'
+import { createSceneLoader } from './scene.js'
 
 const area = document.querySelector('#sharing')
 if (area && window.IntersectionObserver && window.ResizeObserver && Element.prototype.animate)
@@ -17,23 +17,106 @@ function startMotion() {
     label: el.querySelector('span'),
   }))
   let scene,
+    loader,
+    idleId = 0,
+    idleIsTimer = false,
+    lastScroll = 0,
+    listeningScroll = false,
     visible = false,
     first = !disabled()
-  let ready = false,
-    headingPending = first
+  let headingPending = first
   const enabled = () => !disabled() && !document.hidden && visible
 
-  function prepare() {
-    if (ready || disabled() || document.hidden) return
-    ready = true
-    try {
-      scene = getScene(stage, tiles, () => {
+  function noteScroll() {
+    lastScroll = performance.now()
+  }
+
+  function setScrollWatch(on) {
+    if (on === listeningScroll) return
+    listeningScroll = on
+    if (on) window.addEventListener('scroll', noteScroll, { passive: true })
+    else window.removeEventListener('scroll', noteScroll)
+  }
+
+  function clearIdle() {
+    if (!idleId) return
+    if (!idleIsTimer && window.cancelIdleCallback) cancelIdleCallback(idleId)
+    else clearTimeout(idleId)
+    idleId = 0
+    idleIsTimer = false
+  }
+
+  function ensureLoader() {
+    if (!loader) {
+      loader = createSceneLoader(stage, tiles, () => {
         scene = null
       })
-    } catch {
-      // Static art remains in the document if hardware acceleration is unavailable.
-      scene = null
     }
+    return loader
+  }
+
+  function scheduleIdleStep() {
+    if (idleId || disabled() || document.hidden || loader?.done) return
+    setScrollWatch(true)
+    const waitScroll = loader?.finalizing
+    const sinceScroll = performance.now() - lastScroll
+    if (waitScroll && sinceScroll < 140) {
+      idleIsTimer = true
+      idleId = setTimeout(() => {
+        idleId = 0
+        idleIsTimer = false
+        scheduleIdleStep()
+      }, 140 - sinceScroll)
+      return
+    }
+    const run = (deadline) => {
+      idleId = 0
+      idleIsTimer = false
+      if (disabled() || document.hidden || !loader || loader.done) {
+        if (loader?.done) setScrollWatch(false)
+        return
+      }
+      if (
+        (loader.finalizing && performance.now() - lastScroll < 140) ||
+        (deadline && !deadline.didTimeout && deadline.timeRemaining() < 6)
+      ) {
+        scheduleIdleStep()
+        return
+      }
+      loader.advance()
+      if (loader.done) {
+        setScrollWatch(false)
+        scene = loader.scene
+        if (enabled()) scene?.setActive(true)
+      } else {
+        scheduleIdleStep()
+      }
+    }
+    if (window.requestIdleCallback) {
+      idleIsTimer = false
+      idleId = requestIdleCallback(run)
+    } else {
+      idleIsTimer = true
+      idleId = setTimeout(run, 90)
+    }
+  }
+
+  function prepare(immediate = false) {
+    if (disabled() || document.hidden) return
+    const current = ensureLoader()
+    if (current.done) {
+      setScrollWatch(false)
+      scene = current.scene
+      return
+    }
+    if (immediate) {
+      clearIdle()
+      setScrollWatch(false)
+      scene = current.flush()
+      return
+    }
+    lastScroll = performance.now()
+    scheduleIdleStep()
   }
 
   function rise(el, delay, distance = 16) {
@@ -106,13 +189,19 @@ function startMotion() {
     replay.hidden = disabled()
     if (disabled()) first = headingPending = false
     if (enabled()) {
-      prepare()
+      prepare(true)
       scene?.setActive(true)
       if (first) {
         first = false
         sequence(true)
       }
     } else {
+      if (disabled() || document.hidden) {
+        clearIdle()
+        setScrollWatch(false)
+      } else if (loader && !loader.done) {
+        scheduleIdleStep()
+      }
       scene?.setActive(false)
       for (const tile of tiles) tile.el.classList.remove('engaged')
       for (const animation of area.getAnimations({ subtree: true })) animation.cancel()

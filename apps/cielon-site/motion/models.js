@@ -90,44 +90,44 @@ function rr(w, h, r) {
   s.closePath()
   return s
 }
-function extrude(g, shape, d, b, m, ...a) {
+function extrude(g, shape, d, b, m, x = 0, y = 0, z = 0, curveSegments = 10, bevelSegments = 3) {
   const geo = new T.ExtrudeGeometry(shape, {
     steps: 1,
     depth: d,
-    curveSegments: 28,
+    curveSegments,
     bevelEnabled: true,
-    bevelSegments: 8,
+    bevelSegments,
     bevelSize: b,
     bevelThickness: b,
   })
   geo.translate(0, 0, -d / 2)
-  return mesh(g, geo, m, ...a)
+  return mesh(g, geo, m, x, y, z)
 }
 function plate(g, w, h, r, d, b, m, ...p) {
   return extrude(g, rr(w, h, r), d, b, m, ...p)
 }
 function pipe(g, pts, rad, m) {
   const path = new T.CatmullRomCurve3(pts.map((x) => new T.Vector3(...x)))
-  return mesh(g, new T.TubeGeometry(path, 76, rad, 32, false), m)
+  return mesh(g, new T.TubeGeometry(path, 36, rad, 16, false), m)
 }
 function orb(g, r, m, ...p) {
-  return mesh(g, new T.SphereGeometry(r, 60, 40), m, ...p)
+  return mesh(g, new T.SphereGeometry(r, 28, 20), m, ...p)
 }
 function ring(g, r, b, m, ...p) {
-  return mesh(g, new T.TorusGeometry(r, b, 32, 80), m, ...p)
+  return mesh(g, new T.TorusGeometry(r, b, 16, 40), m, ...p)
 }
 function inlay(g, a, b, c, d, r, m) {
-  const k = plate(
+  const k = extrude(
     g,
-    Math.hypot(c - a, d - b),
-    r,
-    r / 2,
+    rr(Math.hypot(c - a, d - b), r, r / 2),
     0.009,
     r * 0.22,
     m,
     (a + c) / 2,
     (b + d) / 2,
     0.0,
+    4,
+    2,
   )
   k.rotation.z = Math.atan2(d - b, c - a)
   return k
@@ -283,7 +283,7 @@ export const icons = {
     // The ring sits behind the pointer, centered on the click.
     const halo = mesh(
       g,
-      new T.RingGeometry(0.33, 0.362, 56),
+      new T.RingGeometry(0.33, 0.362, 36),
       new T.MeshBasicMaterial({ color: 0xc7d9ff, transparent: true }),
       -0.466,
       0.909,
@@ -308,8 +308,8 @@ export const icons = {
       [-0.4, -0.046, 0],
       [-0.4, 0.27, 0],
     ]
-    for (let i = 0; i <= 26; i++) {
-      const a = Math.PI * (1 - i / 26)
+    for (let i = 0; i <= 16; i++) {
+      const a = Math.PI * (1 - i / 16)
       points.push([0.4 * Math.cos(a), 0.42 + 0.4 * Math.sin(a), 0])
     }
     points.push([0.4, 0.27, 0], [0.4, -0.38, 0])

@@ -401,26 +401,6 @@
     }
   })
 
-  const hero = one('.hero')
-  const pane = one('.pane')
-  let frame = 0,
-    inView = true
-  function paintScroll() {
-    frame = 0
-    const rect = hero.getBoundingClientRect()
-    const t = still() ? 0 : Math.max(0, Math.min(1, -rect.top / (rect.height * 0.61)))
-    pane.style.setProperty('--arrive', String(t))
-  }
-  function onScroll() {
-    if (!frame && inView && !still()) frame = requestAnimationFrame(paintScroll)
-  }
-  new IntersectionObserver(([entry]) => {
-    inView = entry.isIntersecting
-    hero.classList.toggle('out-of-view', !inView)
-    onScroll()
-  }).observe(hero)
-  window.addEventListener('scroll', onScroll, { passive: true })
-  window.addEventListener('resize', onScroll)
   function motionState() {
     motionToggle.hidden = reduce.matches
     motionToggle.setAttribute('aria-label', still() ? 'Resume animations' : 'Pause animations')
@@ -429,7 +409,6 @@
       all('.metal').forEach((el) => el.getAnimations?.().forEach((animation) => animation.cancel()))
       playback(false)
     }
-    paintScroll()
     document.dispatchEvent(new Event('cielon-motion'))
   }
   motionToggle.addEventListener('click', () => {

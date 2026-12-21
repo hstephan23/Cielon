@@ -98,16 +98,17 @@
             </defs>
             <ellipse id="uptrack" cx="343" cy="303" rx="382" ry="138" pathLength="100" transform="rotate(-36 343 303)" stroke="url(#trail)"/>
             <ellipse id="downtrack" cx="343" cy="303" rx="358" ry="142" pathLength="100" transform="rotate(29 343 303)" stroke="url(#trail)"/>
-            <use href="#uptrack" class="glint"/>
-            <use href="#downtrack" class="glint"/>
+            <g transform="translate(343 303) rotate(-36) scale(1 .3613)">
+              <g class="glint"><path d="M382 0A382 382 0 0 1 381.1 26.6" stroke="#fff6" stroke-width="10"/><path d="M382 0A382 382 0 0 1 381.1 26.6" stroke="white" stroke-width="3.4"/></g>
+            </g>
+            <g transform="translate(343 303) rotate(29) scale(1 .3966)">
+              <g class="glint glint-b"><path d="M358 0A358 358 0 0 1 357 26.2" stroke="#fff6" stroke-width="10"/><path d="M358 0A358 358 0 0 1 357 26.2" stroke="white" stroke-width="3.4"/></g>
+            </g>
             <g fill="white">
               <circle cx="166" cy="121" r="2.5"/><circle cx="582" cy="491" r="2"/>
               <circle cx="395" cy="91" r="2"/><circle cx="278" cy="505" r="2"/>
             </g>
           </svg>
-          <div class="satellite claude"><img width="64" height="64" src="assets/marks/claude.svg" alt=""></div>
-          <div class="satellite codex"><img width="64" height="64" src="assets/marks/openai.svg" alt=""></div>
-          <div class="satellite cursor"><img width="64" height="64" src="assets/marks/cursor.svg" alt=""></div>
           <div class="perspective">
             <div class="pane">
               <div class="chrome"><span class="traffic"><i></i><i></i><i></i></span><b>Checkout retries</b><svg class="icon" aria-hidden="true"><use href="#members"/></svg></div>
@@ -124,6 +125,9 @@
               </div>
             </div>
           </div>
+          <div class="satellite claude"><img width="64" height="64" src="assets/marks/claude.svg" alt=""></div>
+          <div class="satellite codex"><img width="64" height="64" src="assets/marks/openai.svg" alt=""></div>
+          <div class="satellite cursor"><img width="64" height="64" src="assets/marks/cursor.svg" alt=""></div>
         </div>
       </div>
     </section>

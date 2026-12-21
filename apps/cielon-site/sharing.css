@@ -24,9 +24,8 @@
 @media (min-width: 76.25em) { :root { --access-width: min(1638px, 100% - 136px); } }
 
 .interactive .mast {
-  position: sticky;
+  position: fixed;
   inset: 0 0 auto;
-  margin-bottom: -64px;
   background: var(--graphite);
   border-bottom: 1px solid #ffffff0d;
 }
