@@ -947,17 +947,17 @@ describe("PR Review Dashboard, Settings, ChatGPT & GitHub Connections, PrReviewe
       totalTokens: 110_000
     });
 
-    // gpt-6.2-sol: $1.75/1M uncached input, $0.175/1M cached input, $14.00/1M output
-    // 40k * 1.75 + 60k * 0.175 + 10k * 14 = 0.07 + 0.0105 + 0.14 = $0.2205
-    expect(estimateLlmCostUsd("gpt-6.2-sol", parsed!)).toBeCloseTo(0.2205, 6);
+    // gpt-6.2-sol: $2.00/1M uncached input, $0.10/1M cached input, $10.00/1M output
+    // 40k * 2.00 + 60k * 0.10 + 10k * 10 = 0.08 + 0.006 + 0.10 = $0.186
+    expect(estimateLlmCostUsd("gpt-6.2-sol", parsed!)).toBeCloseTo(0.186, 6);
 
-    // gpt-6.2-astra: $2.50/1M uncached input, $0.25/1M cached input, $20.00/1M output
-    // 40k * 2.50 + 60k * 0.25 + 10k * 20 = 0.10 + 0.015 + 0.20 = $0.315
-    expect(estimateLlmCostUsd("gpt-6.2-astra", parsed!)).toBeCloseTo(0.315, 6);
+    // gpt-6.2-astra: $8.00/1M uncached input, $0.40/1M cached input, $40.00/1M output
+    // 40k * 8.00 + 60k * 0.40 + 10k * 40 = 0.32 + 0.024 + 0.40 = $0.744
+    expect(estimateLlmCostUsd("gpt-6.2-astra", parsed!)).toBeCloseTo(0.744, 6);
 
-    // gpt-6-luna: $0.40/1M uncached input, $0.04/1M cached input, $2.00/1M output
-    // 40k * 0.40 + 60k * 0.04 + 10k * 2.0 = 0.016 + 0.0024 + 0.02 = $0.0384
-    expect(estimateLlmCostUsd("gpt-6-luna", parsed!)).toBeCloseTo(0.0384, 6);
+    // gpt-6-luna: $0.10/1M uncached input, $0.01/1M cached input, $0.50/1M output
+    // 40k * 0.10 + 60k * 0.01 + 10k * 0.5 = 0.004 + 0.0006 + 0.005 = $0.0096
+    expect(estimateLlmCostUsd("gpt-6-luna", parsed!)).toBeCloseTo(0.0096, 6);
   });
 
   it("prevents an in-flight GitHub token refresh from resurrecting a concurrently disconnected account", async () => {

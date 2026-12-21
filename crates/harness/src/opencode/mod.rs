@@ -2653,11 +2653,27 @@ async fn create_session(
 
 fn api_usage_event(feed: &mut SessionFeed, message: &str, info: &Value) -> Option<AgentEvent> {
     let tokens = info.get("tokens")?;
+    let input = tokens["input"].as_u64().unwrap_or(0);
+    let cache_read = tokens["cache"]["read"].as_u64().unwrap_or(0);
+    let cache_write = tokens["cache"]["write"].as_u64().unwrap_or(0);
+    let raw_output = tokens["output"].as_u64().unwrap_or(0);
+    let reasoning = tokens["reasoning"].as_u64().unwrap_or(0);
+    let prompt = input.saturating_add(cache_read).saturating_add(cache_write);
+    // OpenCode reports `tokens.reasoning` separately from `tokens.output`;
+    // guard with `tokens.total` when present so providers that already fold
+    // reasoning into `output` are never double-counted.
+    let output = match tokens["total"].as_u64().filter(|&t| t > 0) {
+        Some(t) if prompt.saturating_add(raw_output) >= t => raw_output,
+        Some(t) => raw_output
+            .saturating_add(reasoning)
+            .min(t.saturating_sub(prompt)),
+        None => raw_output.saturating_add(reasoning),
+    };
     let now = zeron_proto::ApiUsage {
-        input: tokens["input"].as_u64().unwrap_or(0),
-        output: tokens["output"].as_u64().unwrap_or(0),
-        cache_read: tokens["cache"]["read"].as_u64().unwrap_or(0),
-        cache_write: tokens["cache"]["write"].as_u64().unwrap_or(0),
+        input,
+        output,
+        cache_read,
+        cache_write,
         cost_nanos: crate::api_usage::nanos(&info["cost"]),
         ..Default::default()
     };
@@ -4974,6 +4990,35 @@ mod context_tests {
                 if usage.tokens() == 5 && usage.cost_nanos == 1_000_000));
         assert!(matches!(api_usage_event(&mut feed, "b", &info),
             Some(AgentEvent::ApiUsage { usage, .. }) if usage.tokens() == 249));
+
+        // Disjoint reasoning tokens are billed at output rate when provider cost is 0.
+        let reasoning_info = json!({
+            "modelID": "claude-sonnet-5",
+            "cost": 0,
+            "tokens": {"input": 1000, "output": 100, "reasoning": 400, "total": 1500, "cache": {"read": 0, "write": 0}}
+        });
+        let Some(AgentEvent::ApiUsage { usage, .. }) =
+            api_usage_event(&mut feed, "c", &reasoning_info)
+        else {
+            panic!("missing reasoning report");
+        };
+        assert_eq!(usage.input, 1000);
+        assert_eq!(usage.output, 500);
+        // claude-sonnet-5: 1000*2000 + 500*10000 = 7_000_000
+        assert_eq!(usage.cost_nanos, 7_000_000);
+
+        // When `total` shows `output` already includes `reasoning`, do not double-count.
+        let inclusive_info = json!({
+            "modelID": "claude-sonnet-5",
+            "cost": 0,
+            "tokens": {"input": 1000, "output": 500, "reasoning": 400, "total": 1500, "cache": {"read": 0, "write": 0}}
+        });
+        let Some(AgentEvent::ApiUsage { usage, .. }) =
+            api_usage_event(&mut feed, "d", &inclusive_info)
+        else {
+            panic!("missing inclusive reasoning report");
+        };
+        assert_eq!(usage.output, 500);
     }
 
     #[test]

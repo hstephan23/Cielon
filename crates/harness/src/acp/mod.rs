@@ -4915,12 +4915,16 @@ pub(super) fn usage_from_object(
         "input_tokens",
         "promptTokens",
         "prompt_tokens",
+        "promptTokenCount",
+        "prompt_token_count",
     ]);
     let output = count(&[
         "outputTokens",
         "output_tokens",
         "completionTokens",
         "completion_tokens",
+        "candidatesTokenCount",
+        "candidates_token_count",
     ]);
     let cache_read = count(&[
         "cachedReadTokens",
@@ -4941,7 +4945,15 @@ pub(super) fn usage_from_object(
         "cache_write_tokens",
         "cacheCreationInputTokens",
     ]);
-    let thoughts = count(&["thoughtTokens", "thoughtsTokenCount", "thoughts_token_count"]);
+    let acp_thoughts = count(&["thoughtTokens"]);
+    let gemini_thoughts = count(&["thoughtsTokenCount", "thoughts_token_count"]);
+    let thoughts = acp_thoughts.or(gemini_thoughts);
+    let total_tokens = count(&[
+        "totalTokens",
+        "total_tokens",
+        "totalTokenCount",
+        "total_token_count",
+    ]);
     let cost_nanos = ["costUsd", "costUSD", "cost_usd"]
         .iter()
         .find_map(|k| usage.get(*k))
@@ -4957,11 +4969,67 @@ pub(super) fn usage_from_object(
         .unwrap_or(0);
     let has_rich =
         cache_read.is_some() || cache_write.is_some() || thoughts.is_some() || cost_nanos > 0;
-    let total_input = input.unwrap_or(0);
-    let total_output = output.unwrap_or(0).saturating_add(thoughts.unwrap_or(0));
-    if total_input == 0 && total_output == 0 && cache_read.unwrap_or(0) == 0 && cache_write.unwrap_or(0) == 0 {
+    let raw_in = input.unwrap_or(0);
+    let read = cache_read.unwrap_or(0);
+    let write = cache_write.unwrap_or(0);
+    let cached = read.saturating_add(write);
+    let raw_out = output.unwrap_or(0);
+    let raw_thoughts = thoughts.unwrap_or(0);
+    if raw_in == 0 && raw_out == 0 && raw_thoughts == 0 && cached == 0 {
         return None;
     }
+    // Resolve whether `inputTokens` already includes cached tokens (OpenAI/Gemini
+    // raw style) vs is disjoint (Antigravity ACP / Anthropic style), and whether
+    // `outputTokens` already includes `thoughtTokens` (ACP style) vs excludes it
+    // (raw Gemini `candidatesTokenCount` + `thoughtsTokenCount`).
+    let (uncached, total_output) = match total_tokens.filter(|&t| t > 0) {
+        Some(t) => {
+            let inclusive_in_out = raw_in.saturating_add(raw_out);
+            let disjoint_in_out = raw_in.saturating_add(cached).saturating_add(raw_out);
+            let inclusive_in_out_thoughts = inclusive_in_out.saturating_add(raw_thoughts);
+            let disjoint_in_out_thoughts = disjoint_in_out.saturating_add(raw_thoughts);
+            let tie_prefers_gemini_thoughts =
+                gemini_thoughts.is_some() && raw_thoughts > 0 && raw_thoughts == cached;
+            if cached <= raw_in && inclusive_in_out == t {
+                (raw_in - cached, raw_out)
+            } else if cached > 0 && disjoint_in_out == t && !tie_prefers_gemini_thoughts {
+                (raw_in, raw_out)
+            } else if cached <= raw_in && raw_thoughts > 0 && inclusive_in_out_thoughts == t {
+                (raw_in - cached, raw_out.saturating_add(raw_thoughts))
+            } else if cached > 0 && raw_thoughts > 0 && disjoint_in_out_thoughts == t {
+                (raw_in, raw_out.saturating_add(raw_thoughts))
+            } else {
+                let disjoint = cached > raw_in || inclusive_in_out_thoughts < t;
+                let uncached = if disjoint { raw_in } else { raw_in - cached };
+                let prompt_total = if disjoint {
+                    raw_in.saturating_add(cached)
+                } else {
+                    raw_in
+                };
+                let out = if prompt_total.saturating_add(raw_out) >= t {
+                    raw_out
+                } else {
+                    raw_out
+                        .saturating_add(raw_thoughts)
+                        .min(t.saturating_sub(prompt_total))
+                };
+                (uncached, out)
+            }
+        }
+        None => {
+            let uncached = if cached <= raw_in {
+                raw_in - cached
+            } else {
+                raw_in
+            };
+            let out = if gemini_thoughts.is_some() || raw_thoughts > raw_out {
+                raw_out.saturating_add(raw_thoughts)
+            } else {
+                raw_out
+            };
+            (uncached, out)
+        }
+    };
     let explicit_model = usage
         .get("model")
         .or_else(|| usage.get("modelId"))
@@ -4971,15 +5039,6 @@ pub(super) fn usage_from_object(
         .filter(|m| !m.is_empty());
     let model = explicit_model.or_else(|| fallback_model.map(str::trim).filter(|m| !m.is_empty()));
     if always_api || has_rich || explicit_model.is_some() {
-        let read = cache_read.unwrap_or(0);
-        let write = cache_write.unwrap_or(0);
-        // When cached tokens exceed raw input, the provider reports disjoint buckets;
-        // otherwise cached tokens are a subset of inputTokens (OpenAI/Gemini style).
-        let uncached = if read.saturating_add(write) <= total_input {
-            total_input - read - write
-        } else {
-            total_input
-        };
         return crate::api_usage::event(
             model.unwrap_or_default(),
             zeron_proto::ApiUsage {
@@ -4993,12 +5052,16 @@ pub(super) fn usage_from_object(
         );
     }
     Some(AgentEvent::Usage {
-        input_tokens: total_input,
+        input_tokens: raw_in,
         output_tokens: total_output,
     })
 }
 
-fn usage_events_from_value(resp: &Value, active_model: Option<&str>) -> Vec<AgentEvent> {
+fn usage_events_from_value(
+    resp: &Value,
+    active_model: Option<&str>,
+    include_api_usage: bool,
+) -> Vec<AgentEvent> {
     let Some(usage) = resp.get("usage").or_else(|| resp.get("_meta")) else {
         return Vec::new();
     };
@@ -5010,14 +5073,17 @@ fn usage_events_from_value(resp: &Value, active_model: Option<&str>) -> Vec<Agen
     let input = count(&["inputTokens", "input_tokens"]);
     let output = count(&["outputTokens", "output_tokens"]);
     let mut events = Vec::new();
-    let resp_model = resp
-        .get("model")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|m| !m.is_empty())
-        .or(active_model);
-    if let Some(ev @ AgentEvent::ApiUsage { .. }) = usage_from_object(usage, resp_model, false) {
-        events.push(ev);
+    if include_api_usage {
+        let resp_model = resp
+            .get("model")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+            .or(active_model);
+        if let Some(ev @ AgentEvent::ApiUsage { .. }) = usage_from_object(usage, resp_model, false)
+        {
+            events.push(ev);
+        }
     }
     if input.is_some() || output.is_some() {
         events.push(AgentEvent::Usage {
@@ -5031,29 +5097,37 @@ fn usage_events_from_value(resp: &Value, active_model: Option<&str>) -> Vec<Agen
 fn usage_events_from_response(
     res: &Result<Value, HarnessError>,
     active_model: Option<&str>,
+    include_api_usage: bool,
 ) -> Vec<AgentEvent> {
     match res.as_ref() {
-        Ok(resp) => usage_events_from_value(resp, active_model),
+        Ok(resp) => usage_events_from_value(resp, active_model, include_api_usage),
         Err(_) => Vec::new(),
     }
 }
 
+/// Converts a CCPA proxy usage report into an [`AgentEvent`] and returns
+/// whether it represents a main-agent call (used to suppress duplicate turn-end
+/// `ApiUsage` emission from the ACP `session/prompt` response).
 fn ccpa_usage_event(
     report: ccpa_thoughts::UsageReport,
     root_session_id: &str,
-) -> Option<AgentEvent> {
+) -> Option<(AgentEvent, bool)> {
     let ev = crate::api_usage::event(&report.model, report.usage)?;
-    if let Some(sid) = report.session_id.as_deref()
+    if !report.is_auxiliary
+        && let Some(sid) = report.session_id.as_deref()
         && !sid.is_empty()
         && !root_session_id.is_empty()
         && sid != root_session_id
     {
-        Some(AgentEvent::Subagent {
-            parent_tool_use_id: format!("ccpa:{sid}"),
-            event: Box::new(ev),
-        })
+        Some((
+            AgentEvent::Subagent {
+                parent_tool_use_id: format!("ccpa:{sid}"),
+                event: Box::new(ev),
+            },
+            false,
+        ))
     } else {
-        Some(ev)
+        Some((ev, !report.is_auxiliary))
     }
 }
 
@@ -6721,6 +6795,8 @@ async fn run_session(session: Session) {
         .thoughts_proxy
         .as_mut()
         .and_then(ccpa_thoughts::ThoughtsProxy::take_usage_rx);
+    let mut turn_saw_main_ccpa_usage = false;
+    let mut session_saw_main_ccpa_usage = false;
     let mut prompt_instructions = crate::PromptInstructions::new(
         harness,
         (!native_system_prompt)
@@ -6872,7 +6948,13 @@ async fn run_session(session: Session) {
                             prompt_instructions.acknowledge_sent(true);
                         }
                         if let Ok(ref resp) = outcome {
-                            for usage in usage_events_from_value(resp, request.model.as_deref()) {
+                            let include_api =
+                                !(turn_saw_main_ccpa_usage || session_saw_main_ccpa_usage);
+                            for usage in usage_events_from_value(
+                                resp,
+                                request.model.as_deref(),
+                                include_api,
+                            ) {
                                 if !send(&event_tx, usage).await {
                                     break $main;
                                 }
@@ -7214,9 +7296,13 @@ async fn run_session(session: Session) {
                                     prompt_instructions.acknowledge_sent(true);
                                 }
                                 if let Ok(ref resp) = outcome {
-                                    for usage in
-                                        usage_events_from_value(resp, request.model.as_deref())
-                                    {
+                                    let include_api = !(turn_saw_main_ccpa_usage
+                                        || session_saw_main_ccpa_usage);
+                                    for usage in usage_events_from_value(
+                                        resp,
+                                        request.model.as_deref(),
+                                        include_api,
+                                    ) {
                                         if !send(&event_tx, usage).await {
                                             consumer_gone = true;
                                             break;
@@ -7272,14 +7358,27 @@ async fn run_session(session: Session) {
                 }
                 if let Some(rx) = ccpa_usage.as_mut() {
                     while let Ok(report) = rx.try_recv() {
-                        if let Some(ev) = ccpa_usage_event(report, &session_id)
-                            && !send(&event_tx, ev).await
-                        {
-                            break 'main;
+                        if let Some((ev, is_main)) = ccpa_usage_event(report, &session_id) {
+                            if is_main {
+                                turn_saw_main_ccpa_usage = true;
+                                session_saw_main_ccpa_usage = true;
+                            }
+                            if !send(&event_tx, ev).await {
+                                break 'main;
+                            }
                         }
                     }
                 }
-                for usage in usage_events_from_response(&res, request.model.as_deref()) {
+                let skip_response_api = turn_saw_main_ccpa_usage
+                    || (session_saw_main_ccpa_usage && !superseded_prompts.is_empty());
+                if superseded_prompts.is_empty() {
+                    turn_saw_main_ccpa_usage = false;
+                }
+                for usage in usage_events_from_response(
+                    &res,
+                    request.model.as_deref(),
+                    !skip_response_api,
+                ) {
                     if !send(&event_tx, usage).await {
                         break 'main;
                     }
@@ -7738,9 +7837,13 @@ async fn run_session(session: Session) {
                                 prompt_instructions.acknowledge_sent(true);
                             }
                             if let Ok(ref resp) = outcome {
-                                for usage in
-                                    usage_events_from_value(resp, request.model.as_deref())
-                                {
+                                let include_api =
+                                    !(turn_saw_main_ccpa_usage || session_saw_main_ccpa_usage);
+                                for usage in usage_events_from_value(
+                                    resp,
+                                    request.model.as_deref(),
+                                    include_api,
+                                ) {
                                     if !send(&event_tx, usage).await {
                                         break 'main;
                                     }
@@ -7773,12 +7876,20 @@ async fn run_session(session: Session) {
                         .await;
                         if let Some(rx) = ccpa_usage.as_mut() {
                             while let Ok(report) = rx.try_recv() {
-                                if let Some(ev) = ccpa_usage_event(report, &session_id) {
+                                if let Some((ev, is_main)) = ccpa_usage_event(report, &session_id) {
+                                    if is_main {
+                                        turn_saw_main_ccpa_usage = true;
+                                    }
                                     let _ = send(&event_tx, ev).await;
                                 }
                             }
                         }
-                        for usage in usage_events_from_response(&res, request.model.as_deref()) {
+                        let include_api = !std::mem::take(&mut turn_saw_main_ccpa_usage);
+                        for usage in usage_events_from_response(
+                            &res,
+                            request.model.as_deref(),
+                            include_api,
+                        ) {
                             let _ = send(&event_tx, usage).await;
                         }
                         let (status, error) = stop_outcome(&res, interrupted);
@@ -8656,10 +8767,14 @@ async fn run_session(session: Session) {
             }, if ccpa_usage.is_some() => {
                 match report {
                     Some(report) => {
-                        if let Some(ev) = ccpa_usage_event(report, &session_id)
-                            && !send(&event_tx, ev).await
-                        {
-                            break 'main;
+                        if let Some((ev, is_main)) = ccpa_usage_event(report, &session_id) {
+                            if is_main {
+                                turn_saw_main_ccpa_usage = true;
+                                session_saw_main_ccpa_usage = true;
+                            }
+                            if !send(&event_tx, ev).await {
+                                break 'main;
+                            }
                         }
                     }
                     None => {
@@ -11103,6 +11218,190 @@ mod mcp_injection_tests {
         assert!(!is_turn_progress_event(&AgentEvent::AssistantMessageCompleted {
             assistant_message_id: "m1".into(),
         }));
+    }
+
+    #[test]
+    fn usage_from_object_handles_disjoint_input_and_inclusive_thoughts_via_total_tokens() {
+        // Antigravity ACP: disjoint inputTokens + cachedReadTokens, outputTokens includes thoughtTokens.
+        // Case 1: high cache (cachedReadTokens > inputTokens)
+        let ev = usage_from_object(
+            &json!({
+                "inputTokens": 16710,
+                "outputTokens": 526,
+                "cachedReadTokens": 19614,
+                "cachedWriteTokens": 0,
+                "thoughtTokens": 468,
+                "totalTokens": 36850
+            }),
+            Some("gemini-4-neon"),
+            false,
+        )
+        .unwrap();
+        assert!(matches!(
+            ev,
+            AgentEvent::ApiUsage { ref model, usage }
+                if model == "gemini-4-neon"
+                    && usage.input == 16710
+                    && usage.cache_read == 19614
+                    && usage.output == 526
+        ));
+
+        // Case 2: low cache (cachedReadTokens <= inputTokens) — must NOT subtract cache from disjoint input.
+        let low_cache = usage_from_object(
+            &json!({
+                "inputTokens": 10000,
+                "outputTokens": 500,
+                "cachedReadTokens": 4000,
+                "cachedWriteTokens": 0,
+                "thoughtTokens": 300,
+                "totalTokens": 14500
+            }),
+            Some("gemini-4-neon"),
+            false,
+        )
+        .unwrap();
+        assert!(matches!(
+            low_cache,
+            AgentEvent::ApiUsage { usage, .. }
+                if usage.input == 10000 && usage.cache_read == 4000 && usage.output == 500
+        ));
+
+        // Case 3: zero cache with thoughtTokens included in outputTokens.
+        let zero_cache = usage_from_object(
+            &json!({
+                "inputTokens": 11608,
+                "outputTokens": 455,
+                "cachedReadTokens": 0,
+                "thoughtTokens": 412,
+                "totalTokens": 12063
+            }),
+            Some("gemini-4-neon"),
+            false,
+        )
+        .unwrap();
+        assert!(matches!(
+            zero_cache,
+            AgentEvent::ApiUsage { usage, .. }
+                if usage.input == 11608 && usage.cache_read == 0 && usage.output == 455
+        ));
+
+        // Case 4: raw Gemini usageMetadata (inclusive prompt + separate thoughtsTokenCount).
+        let raw_gemini = usage_from_object(
+            &json!({
+                "promptTokenCount": 1000,
+                "cachedContentTokenCount": 400,
+                "outputTokens": 50,
+                "thoughtsTokenCount": 25,
+                "totalTokenCount": 1075
+            }),
+            Some("gemini-4-neon"),
+            false,
+        )
+        .unwrap();
+        assert!(matches!(
+            raw_gemini,
+            AgentEvent::ApiUsage { usage, .. }
+                if usage.input == 600 && usage.cache_read == 400 && usage.output == 75
+        ));
+
+        // Case 5: OpenAI-style inclusive prompt_tokens + inclusive completion_tokens.
+        let openai = usage_from_object(
+            &json!({
+                "prompt_tokens": 1200,
+                "cached_prompt_tokens": 800,
+                "completion_tokens": 40,
+                "thoughtTokens": 10,
+                "total_tokens": 1240
+            }),
+            Some("gpt-6.3-astra"),
+            false,
+        )
+        .unwrap();
+        assert!(matches!(
+            openai,
+            AgentEvent::ApiUsage { usage, .. }
+                if usage.input == 400 && usage.cache_read == 800 && usage.output == 40
+        ));
+    }
+
+    #[test]
+    fn ccpa_usage_event_attributes_main_subagent_and_auxiliary_and_suppresses_duplicate_prompt_api_usage() {
+        let usage = zeron_proto::ApiUsage {
+            input: 1000,
+            cache_read: 500,
+            output: 50,
+            ..Default::default()
+        };
+        let root = "1f7e97cf-57e8-4584-aa47-9e7e18c9f135";
+
+        // Main agent request -> top-level ApiUsage with is_main = true.
+        let (main_ev, is_main) = ccpa_usage_event(
+            ccpa_thoughts::UsageReport {
+                model: "gemini-4-neon".into(),
+                usage,
+                session_id: Some(root.into()),
+                is_auxiliary: false,
+            },
+            root,
+        )
+        .unwrap();
+        assert!(is_main);
+        assert!(matches!(main_ev, AgentEvent::ApiUsage { .. }));
+
+        // Subagent request -> AgentEvent::Subagent(ApiUsage) with is_main = false.
+        let (sub_ev, sub_is_main) = ccpa_usage_event(
+            ccpa_thoughts::UsageReport {
+                model: "gemini-4-neon".into(),
+                usage,
+                session_id: Some("44fcc191-a5de-49d2-86b9-64652c0f5047".into()),
+                is_auxiliary: false,
+            },
+            root,
+        )
+        .unwrap();
+        assert!(!sub_is_main);
+        assert!(matches!(
+            sub_ev,
+            AgentEvent::Subagent { ref parent_tool_use_id, .. }
+                if parent_tool_use_id == "ccpa:44fcc191-a5de-49d2-86b9-64652c0f5047"
+        ));
+
+        // Checkpoint / auxiliary request -> top-level ApiUsage (NOT Subagent) with is_main = false.
+        let (aux_ev, aux_is_main) = ccpa_usage_event(
+            ccpa_thoughts::UsageReport {
+                model: "gemini-3.5-flash-lite".into(),
+                usage,
+                session_id: None,
+                is_auxiliary: true,
+            },
+            root,
+        )
+        .unwrap();
+        assert!(!aux_is_main);
+        assert!(matches!(aux_ev, AgentEvent::ApiUsage { .. }));
+
+        // When CCPA already metered the turn, prompt response emits only legacy Usage (no duplicate ApiUsage).
+        let resp = json!({
+            "usage": {
+                "inputTokens": 1000,
+                "outputTokens": 50,
+                "cachedReadTokens": 500,
+                "thoughtTokens": 30,
+                "totalTokens": 1550
+            }
+        });
+        let suppressed = usage_events_from_value(&resp, Some("gemini-4-neon"), false);
+        assert_eq!(
+            suppressed,
+            vec![AgentEvent::Usage {
+                input_tokens: 1000,
+                output_tokens: 50
+            }]
+        );
+        let fallback = usage_events_from_value(&resp, Some("gemini-4-neon"), true);
+        assert_eq!(fallback.len(), 2);
+        assert!(matches!(fallback[0], AgentEvent::ApiUsage { .. }));
+        assert!(matches!(fallback[1], AgentEvent::Usage { .. }));
     }
 }
 

@@ -45,34 +45,55 @@ const DEFAULT_PRICING: ModelPricingRate = {
 
 /**
  * Per-1M-token USD reference pricing for Codex & OpenAI models.
+ * Aligned with official OpenAI list rates (`crates/harness/src/api_usage.rs`).
  * Used both for OpenAI API billing tracking and estimated API-equivalent value
  * when running through ChatGPT OAuth subscriptions.
  */
 const MODEL_PRICING_RULES: readonly { readonly match: (id: string) => boolean; readonly rate: ModelPricingRate }[] = [
   // Codex 6.x high-capability Astra tier
   {
-    match: (id) => id.includes("astra"),
-    rate: { inputPer1M: 2.5, cachedInputPer1M: 0.25, outputPer1M: 20.0 }
+    match: (id) => id.includes("6.3-astra") || id.includes("6.2-astra"),
+    rate: { inputPer1M: 8.0, cachedInputPer1M: 0.4, outputPer1M: 40.0 }
   },
-  // Codex 6.x everyday coding Sol tier
+  {
+    match: (id) => id.includes("astra"),
+    rate: { inputPer1M: 10.0, cachedInputPer1M: 1.0, outputPer1M: 50.0 }
+  },
+  // Codex 6.x / 5.6 everyday coding Sol tier
+  {
+    match: (id) => id.includes("6.2-sol") || id.includes("6.1-sol"),
+    rate: { inputPer1M: 2.0, cachedInputPer1M: 0.1, outputPer1M: 10.0 }
+  },
+  {
+    match: (id) => id.includes("5.6-sol"),
+    rate: { inputPer1M: 5.0, cachedInputPer1M: 0.5, outputPer1M: 30.0 }
+  },
   {
     match: (id) => id.includes("sol"),
-    rate: { inputPer1M: 1.75, cachedInputPer1M: 0.175, outputPer1M: 14.0 }
+    rate: { inputPer1M: 2.0, cachedInputPer1M: 0.2, outputPer1M: 10.0 }
   },
-  // Codex 6.1 Terra tier
+  // Codex 6.1 / 5.6 Terra tier
   {
-    match: (id) => id.includes("terra"),
+    match: (id) => id.includes("5.6-terra"),
     rate: { inputPer1M: 2.0, cachedInputPer1M: 0.2, outputPer1M: 12.0 }
   },
-  // Codex Luna fast/affordable tier
+  {
+    match: (id) => id.includes("terra"),
+    rate: { inputPer1M: 1.0, cachedInputPer1M: 0.05, outputPer1M: 5.0 }
+  },
+  // Codex 6 / 5.6 Luna fast/affordable tier
+  {
+    match: (id) => id.includes("5.6-luna"),
+    rate: { inputPer1M: 0.2, cachedInputPer1M: 0.02, outputPer1M: 1.2 }
+  },
   {
     match: (id) => id.includes("luna"),
-    rate: { inputPer1M: 0.4, cachedInputPer1M: 0.04, outputPer1M: 2.0 }
+    rate: { inputPer1M: 0.1, cachedInputPer1M: 0.01, outputPer1M: 0.5 }
   },
   // Mini / nano models
   {
     match: (id) => id.includes("nano"),
-    rate: { inputPer1M: 0.1, cachedInputPer1M: 0.01, outputPer1M: 0.4 }
+    rate: { inputPer1M: 0.2, cachedInputPer1M: 0.02, outputPer1M: 1.25 }
   },
   {
     match: (id) => id.includes("mini"),
@@ -84,6 +105,14 @@ const MODEL_PRICING_RULES: readonly { readonly match: (id: string) => boolean; r
     rate: { inputPer1M: 2.0, cachedInputPer1M: 0.5, outputPer1M: 8.0 }
   },
   // GPT-5.x / Codex 5.x models
+  {
+    match: (id) => id.startsWith("gpt-5.5"),
+    rate: { inputPer1M: 5.0, cachedInputPer1M: 0.5, outputPer1M: 30.0 }
+  },
+  {
+    match: (id) => id.startsWith("gpt-5.3-codex") || id.startsWith("gpt-5.2"),
+    rate: { inputPer1M: 1.75, cachedInputPer1M: 0.175, outputPer1M: 14.0 }
+  },
   {
     match: (id) => id.startsWith("gpt-5"),
     rate: { inputPer1M: 2.5, cachedInputPer1M: 0.25, outputPer1M: 15.0 }

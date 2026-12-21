@@ -89,6 +89,11 @@ fn strip_context_window_suffix(name: &str) -> &str {
             return stem;
         }
     }
+    if let Some(stem) = name.strip_suffix("-tiered")
+        && stem.starts_with("gemini-")
+    {
+        return stem;
+    }
     name
 }
 
@@ -435,6 +440,8 @@ mod tests {
             ("gemini-helium", "gemini-helium"),
             ("gemini-helium-medium", "gemini-helium"),
             ("gemini-helium-xhigh", "gemini-helium"),
+            ("gemini-4-hydrogen-tiered-high", "gemini-4-hydrogen"),
+            ("gemini-4-hydrogen-tiered", "gemini-4-hydrogen"),
             ("gemini-3.8-flash-high", "gemini-3.8-flash"),
             ("claude-opus-4-6-thinking", "claude-opus-4-6"),
             ("claude-opus-4-6-no-thinking", "claude-opus-4-6"),

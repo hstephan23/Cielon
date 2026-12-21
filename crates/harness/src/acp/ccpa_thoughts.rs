@@ -1,8 +1,11 @@
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
+use std::io::{Read, Write};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use flate2::{Compression, read::GzDecoder, write::GzEncoder};
 use serde_json::{Map, Value};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
@@ -28,6 +31,9 @@ pub(crate) struct UsageReport {
     pub model: String,
     pub usage: ApiUsage,
     pub session_id: Option<String>,
+    /// True for non-agent auxiliary requests (e.g. Antigravity `checkpoint`
+    /// title/summary generation) that belong to the root chat, not a subagent.
+    pub is_auxiliary: bool,
 }
 
 pub(crate) struct ThoughtsProxy {
@@ -419,6 +425,25 @@ fn is_generate_content_path(target: &str) -> bool {
 struct RequestMeta {
     model: Option<String>,
     session_id: Option<String>,
+    is_auxiliary: bool,
+}
+
+fn is_numeric_session_hash(raw: &str) -> bool {
+    raw.parse::<i64>().is_ok()
+}
+
+fn session_id_from_request_id(request_id: &str) -> Option<&str> {
+    // Antigravity formats agent/subagent requestIds as:
+    //   `agent/<conversation_uuid>/<timestamp_ms>/<trajectory_uuid>/<step>`
+    // whereas auxiliary calls use two-part IDs such as `checkpoint/<uuid>`.
+    let mut parts = request_id.split('/');
+    let prefix = parts.next()?;
+    let conv_id = parts.next()?.trim();
+    let _third = parts.next()?;
+    if prefix.eq_ignore_ascii_case("checkpoint") || conv_id.is_empty() {
+        return None;
+    }
+    Some(conv_id)
 }
 
 fn extract_request_meta(body: &[u8]) -> RequestMeta {
@@ -431,24 +456,65 @@ fn extract_request_meta(body: &[u8]) -> RequestMeta {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
-    let session_id = root
-        .get("user_prompt_id")
-        .or_else(|| root.get("userPromptId"))
+    let request_type = root
+        .get("requestType")
+        .or_else(|| root.get("request_type"))
         .and_then(Value::as_str)
-        .map(|raw| raw.split_once("########").map_or(raw, |(id, _)| id))
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let request_id = root
+        .get("requestId")
+        .or_else(|| root.get("request_id"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let is_checkpoint = request_type.is_some_and(|t| t.eq_ignore_ascii_case("checkpoint"))
+        || request_id.is_some_and(|id| id.starts_with("checkpoint/"));
+    if is_checkpoint {
+        return RequestMeta {
+            model,
+            session_id: None,
+            is_auxiliary: true,
+        };
+    }
+
+    let session_id = request_id
+        .and_then(session_id_from_request_id)
+        .or_else(|| {
+            root.get("user_prompt_id")
+                .or_else(|| root.get("userPromptId"))
+                .and_then(Value::as_str)
+                .map(|raw| raw.split_once("########").map_or(raw, |(id, _)| id))
+        })
         .or_else(|| {
             root.get("session_id")
                 .or_else(|| root.get("sessionId"))
                 .or_else(|| root.get("conversation_id"))
                 .or_else(|| root.get("conversationId"))
-                .or_else(|| root.pointer("/request/session_id"))
+                .and_then(Value::as_str)
+        })
+        .or_else(|| {
+            root.pointer("/request/session_id")
                 .or_else(|| root.pointer("/request/sessionId"))
                 .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !is_numeric_session_hash(s))
         })
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
-    RequestMeta { model, session_id }
+
+    let is_auxiliary = session_id.is_none()
+        && request_type.is_some_and(|t| {
+            !t.eq_ignore_ascii_case("agent") && !t.eq_ignore_ascii_case("subagent")
+        });
+
+    RequestMeta {
+        model,
+        session_id,
+        is_auxiliary,
+    }
 }
 
 fn extract_usage_from_value(value: &Value) -> Option<(Option<String>, ApiUsage)> {
@@ -599,6 +665,7 @@ impl UsageAccumulator {
             model,
             usage,
             session_id: meta.session_id,
+            is_auxiliary: meta.is_auxiliary,
         })
     }
 }
@@ -783,14 +850,39 @@ async fn stream_chunked_response(
         stream.write_all(b"\r\n").await?;
         stream.flush().await?;
     }
-    stream.write_all(b"0\r\n\r\n").await?;
-    stream.flush().await?;
+    // Deliver usage BEFORE writing the final HTTP chunk terminator so the
+    // report is already queued in `usage_rx` before the client observes EOF
+    // and emits its ACP `session/prompt` completion response.
     if let Some((meta, acc)) = accumulator
         && let Some(report) = acc.finish(meta)
     {
         state.note_usage(report);
     }
+    stream.write_all(b"0\r\n\r\n").await?;
+    stream.flush().await?;
     Ok(())
+}
+
+fn is_gzip_request(headers: &[(String, String)], body: &[u8]) -> bool {
+    headers.iter().any(|(name, value)| {
+        name.eq_ignore_ascii_case("content-encoding")
+            && value
+                .split(',')
+                .any(|part| part.trim().eq_ignore_ascii_case("gzip"))
+    }) || body.starts_with(&[0x1f, 0x8b])
+}
+
+fn decompress_gzip_bounded(body: &[u8], limit: usize) -> Option<Vec<u8>> {
+    let mut decoder = GzDecoder::new(body).take((limit as u64).saturating_add(1));
+    let mut out = Vec::new();
+    decoder.read_to_end(&mut out).ok()?;
+    (out.len() <= limit).then_some(out)
+}
+
+fn compress_gzip(body: &[u8]) -> Option<Vec<u8>> {
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+    encoder.write_all(body).ok()?;
+    encoder.finish().ok()
 }
 
 fn normalize_request_target(target: &str) -> &str {
@@ -840,16 +932,28 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<ProxyState>) -> std
 
     let is_gen = req.method.eq_ignore_ascii_case("POST") && is_generate_content_path(target);
     let target_sse = target.contains("alt=sse");
-    let request_meta = is_gen.then(|| extract_request_meta(&req.body));
+    let req_is_gzip = is_gen && is_gzip_request(&req.headers, &req.body);
+    let plain_body: Cow<'_, [u8]> = if req_is_gzip {
+        decompress_gzip_bounded(&req.body, MAX_BODY_BYTES)
+            .map(Cow::Owned)
+            .unwrap_or(Cow::Borrowed(&req.body))
+    } else {
+        Cow::Borrowed(&req.body)
+    };
+    let request_meta = is_gen.then(|| extract_request_meta(&plain_body));
 
     let injected = if is_gen {
         let skip = state.skip_models.lock().await;
-        maybe_inject_include_thoughts(&req.body, &skip)
+        maybe_inject_include_thoughts(&plain_body, &skip)
     } else {
         None
     };
 
     let (send_body, injected_model) = match injected {
+        Some((modified, model)) if req_is_gzip => match compress_gzip(&modified) {
+            Some(recompressed) => (recompressed, Some(model)),
+            None => (req.body.clone(), None),
+        },
         Some((modified, model)) => (modified, Some(model)),
         None => (req.body.clone(), None),
     };
@@ -1327,5 +1431,123 @@ mod tests {
         let (_, usage) = extract_usage_from_value(&val).unwrap();
         assert_eq!(usage.input, 100);
         assert_eq!(usage.output, 50);
+    }
+
+    #[test]
+    fn extracts_antigravity_request_id_conversation_and_marks_checkpoints_auxiliary() {
+        let main_body = serde_json::to_vec(&json!({
+            "model": "gemini-4-neon-high",
+            "requestId": "agent/1f7e97cf-57e8-4584-aa47-9e7e18c9f135/1797868875785/686c41a0/1",
+            "requestType": "agent",
+            "request": { "sessionId": "4129745074480855000", "contents": [] }
+        }))
+        .unwrap();
+        let main_meta = extract_request_meta(&main_body);
+        assert_eq!(main_meta.model.as_deref(), Some("gemini-4-neon-high"));
+        assert_eq!(
+            main_meta.session_id.as_deref(),
+            Some("1f7e97cf-57e8-4584-aa47-9e7e18c9f135")
+        );
+        assert!(!main_meta.is_auxiliary);
+
+        let sub_body = serde_json::to_vec(&json!({
+            "model": "gemini-4-neon-high",
+            "requestId": "agent/44fcc191-a5de-49d2-86b9-64652c0f5047/1797868884079/fcbce1e2/1",
+            "requestType": "agent",
+            "request": { "sessionId": "-6195283604280817235", "contents": [] }
+        }))
+        .unwrap();
+        let sub_meta = extract_request_meta(&sub_body);
+        assert_eq!(
+            sub_meta.session_id.as_deref(),
+            Some("44fcc191-a5de-49d2-86b9-64652c0f5047")
+        );
+        assert!(!sub_meta.is_auxiliary);
+
+        let ckpt_body = serde_json::to_vec(&json!({
+            "model": "gemini-3.5-flash-lite",
+            "requestId": "checkpoint/d8cd4473-989a-45c8-8bcb-784bf86e8e3c",
+            "requestType": "checkpoint",
+            "request": { "sessionId": "4129745074480855000", "contents": [] }
+        }))
+        .unwrap();
+        let ckpt_meta = extract_request_meta(&ckpt_body);
+        assert_eq!(ckpt_meta.model.as_deref(), Some("gemini-3.5-flash-lite"));
+        assert_eq!(ckpt_meta.session_id, None);
+        assert!(ckpt_meta.is_auxiliary);
+
+        // Numeric /request/sessionId alone must not be compared against ACP UUIDs.
+        let numeric_only = serde_json::to_vec(&json!({
+            "model": "gemini-4-neon",
+            "request": { "sessionId": "4129745074480855000", "contents": [] }
+        }))
+        .unwrap();
+        assert_eq!(extract_request_meta(&numeric_only).session_id, None);
+    }
+
+    #[tokio::test]
+    async fn proxy_handles_gzipped_request_bodies_for_thoughts_and_usage() {
+        let upstream_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let upstream_addr = upstream_listener.local_addr().unwrap();
+        let seen_include_thoughts: Arc<Mutex<Option<bool>>> = Arc::new(Mutex::new(None));
+        let seen_clone = seen_include_thoughts.clone();
+
+        tokio::spawn(async move {
+            let Ok((mut sock, _)) = upstream_listener.accept().await else {
+                return;
+            };
+            let Some(req) = read_http_request(&mut sock).await.unwrap() else {
+                return;
+            };
+            let plain = decompress_gzip_bounded(&req.body, MAX_BODY_BYTES)
+                .expect("upstream body remains gzip-encoded");
+            let val: Value = serde_json::from_slice(&plain).unwrap();
+            *seen_clone.lock().await = val
+                .pointer("/request/generationConfig/thinkingConfig/includeThoughts")
+                .and_then(Value::as_bool);
+            let sse = "data: {\"response\":{\"modelVersion\":\"gemini-4-neon\",\"usageMetadata\":{\"promptTokenCount\":2000,\"cachedContentTokenCount\":1000,\"candidatesTokenCount\":40,\"thoughtsTokenCount\":60,\"totalTokenCount\":2100}}}\n\n";
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                sse.len(),
+                sse
+            );
+            sock.write_all(resp.as_bytes()).await.unwrap();
+        });
+
+        let mut proxy = ThoughtsProxy::start_with_upstream(Some(format!("http://{upstream_addr}")))
+            .await
+            .unwrap();
+        let mut usage_rx = proxy.take_usage_rx().expect("usage rx");
+
+        let raw = serde_json::to_vec(&json!({
+            "model": "gemini-4-neon-xhigh",
+            "requestId": "agent/root-conv-1/1797868875785/traj-1/1",
+            "requestType": "agent",
+            "request": { "sessionId": "4129745074480855000", "contents": [] }
+        }))
+        .unwrap();
+        let gz = compress_gzip(&raw).unwrap();
+        let resp = reqwest::Client::new()
+            .post(format!("{}/v1internal:streamGenerateContent?alt=sse", proxy.base_url()))
+            .header("content-type", "application/json")
+            .header("content-encoding", "gzip")
+            .body(gz)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 200);
+        let _ = resp.text().await.unwrap();
+
+        assert_eq!(*seen_include_thoughts.lock().await, Some(true));
+        let rep = tokio::time::timeout(Duration::from_secs(2), usage_rx.recv())
+            .await
+            .unwrap()
+            .expect("gzipped usage report");
+        assert_eq!(rep.model, "gemini-4-neon-xhigh");
+        assert_eq!(rep.session_id.as_deref(), Some("root-conv-1"));
+        assert!(!rep.is_auxiliary);
+        assert_eq!(rep.usage.input, 1000);
+        assert_eq!(rep.usage.cache_read, 1000);
+        assert_eq!(rep.usage.output, 100);
     }
 }

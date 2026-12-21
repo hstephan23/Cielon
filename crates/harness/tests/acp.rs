@@ -5054,6 +5054,178 @@ for raw in sys.stdin:
 
 #[cfg(unix)]
 #[tokio::test]
+async fn antigravity_ccpa_usage_separates_main_subagent_checkpoint_without_double_counting_prompt_usage() {
+    let mock_ccpa = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mock_ccpa_addr = mock_ccpa.local_addr().unwrap();
+    let mock_ccpa_task = tokio::spawn(async move {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        loop {
+            let Ok((mut stream, _)) = mock_ccpa.accept().await else {
+                break;
+            };
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 16 * 1024];
+                let n = stream.read(&mut buf).await.unwrap_or(0);
+                let text = String::from_utf8_lossy(&buf[..n]);
+                let body = if text.contains("checkpoint/") {
+                    "data: {\"response\":{\"modelVersion\":\"gemini-3.5-flash-lite\",\"usageMetadata\":{\"promptTokenCount\":164,\"candidatesTokenCount\":5,\"totalTokenCount\":169}}}\n\n"
+                } else if text.contains("agent/sub-conv-1/") {
+                    "data: {\"response\":{\"modelVersion\":\"gemini-4-hydrogen-tiered-high\",\"usageMetadata\":{\"promptTokenCount\":5000,\"cachedContentTokenCount\":3000,\"candidatesTokenCount\":60,\"thoughtsTokenCount\":200,\"totalTokenCount\":5260}}}\n\n"
+                } else {
+                    "data: {\"response\":{\"modelVersion\":\"gemini-4-neon\",\"usageMetadata\":{\"promptTokenCount\":36324,\"cachedContentTokenCount\":19614,\"candidatesTokenCount\":58,\"thoughtsTokenCount\":468,\"totalTokenCount\":36850}}}\n\n"
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+                let _ = stream.flush().await;
+            });
+        }
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    let script = write_executable_script(
+        &dir,
+        "fake-agy-ccpa-usage.py",
+        r#"#!/usr/bin/env python3
+import json, os, sys, urllib.request
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+base = os.environ["AGY_ACP_CCPA_BASE_URL"].rstrip("/")
+
+def post(payload):
+    req = urllib.request.Request(
+        f"{base}/v1internal:streamGenerateContent?alt=sse",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=5) as resp:
+        resp.read()
+
+for raw in sys.stdin:
+    msg = json.loads(raw)
+    mid = msg.get("id")
+    method = msg.get("method")
+    if method == "initialize":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 1, "agentCapabilities": {}}})
+    elif method == "session/new":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": "agy-pricing"}})
+    elif method == "session/prompt":
+        post({
+            "model": "gemini-3.5-flash-lite",
+            "requestId": "checkpoint/d8cd4473",
+            "requestType": "checkpoint",
+            "request": {"sessionId": "4129745074480855000", "contents": []},
+        })
+        post({
+            "model": "gemini-4-neon-high",
+            "requestId": "agent/agy-pricing/1797868875785/traj-main/1",
+            "requestType": "agent",
+            "request": {"sessionId": "4129745074480855000", "contents": []},
+        })
+        post({
+            "model": "gemini-4-hydrogen-tiered-high",
+            "requestId": "agent/sub-conv-1/1797868884079/traj-sub/1",
+            "requestType": "agent",
+            "request": {"sessionId": "-6195283604280817235", "contents": []},
+        })
+        send({"jsonrpc": "2.0", "id": mid, "result": {
+            "stopReason": "end_turn",
+            "usage": {
+                "inputTokens": 16710,
+                "outputTokens": 526,
+                "cachedReadTokens": 19614,
+                "cachedWriteTokens": 0,
+                "thoughtTokens": 468,
+                "totalTokens": 36850
+            }
+        }})
+"#,
+    );
+
+    let harness = AcpHarness::antigravity().with_executable(&script);
+    let (controls, steer_tx, _token) = controls();
+    drop(steer_tx);
+    let mut req = request("test pricing");
+    req.model = Some("gemini-4-neon".into());
+    req.env.insert(
+        "AGY_ACP_CCPA_BASE_URL".into(),
+        format!("http://{mock_ccpa_addr}"),
+    );
+    let mut stream = harness.run(req, controls).await.unwrap();
+    let mut events = Vec::new();
+    while let Some(item) = tokio::time::timeout(Duration::from_secs(10), stream.next())
+        .await
+        .expect("turn settled")
+    {
+        let ev = item.expect("event");
+        let is_done = matches!(ev, AgentEvent::Done { .. });
+        events.push(ev);
+        if is_done {
+            break;
+        }
+    }
+    mock_ccpa_task.abort();
+
+    let top_api: Vec<(&str, zeron_proto::ApiUsage)> = events
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::ApiUsage { model, usage } => Some((model.as_str(), *usage)),
+            _ => None,
+        })
+        .collect();
+    // Exactly 2 top-level ApiUsage reports: checkpoint + main agent (no duplicate from ACP prompt response).
+    assert_eq!(top_api.len(), 2, "expected checkpoint + main only, got {top_api:?}");
+    let main_usage = top_api
+        .iter()
+        .find(|(m, _)| *m == "gemini-4-neon-high")
+        .expect("main agent usage")
+        .1;
+    assert_eq!(main_usage.input, 16710);
+    assert_eq!(main_usage.cache_read, 19614);
+    assert_eq!(main_usage.output, 526);
+    assert_eq!(main_usage.unpriced_tokens, 0);
+
+    let ckpt_usage = top_api
+        .iter()
+        .find(|(m, _)| *m == "gemini-3.5-flash-lite")
+        .expect("checkpoint usage attributed to root chat, not subagents")
+        .1;
+    assert_eq!(ckpt_usage.input, 164);
+    assert_eq!(ckpt_usage.output, 5);
+
+    let sub_api: Vec<(&str, &str, zeron_proto::ApiUsage)> = events
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::Subagent {
+                parent_tool_use_id,
+                event,
+            } => match event.as_ref() {
+                AgentEvent::ApiUsage { model, usage } => {
+                    Some((parent_tool_use_id.as_str(), model.as_str(), *usage))
+                }
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sub_api.len(), 1, "expected exactly 1 subagent report, got {sub_api:?}");
+    assert_eq!(sub_api[0].0, "ccpa:sub-conv-1");
+    assert_eq!(sub_api[0].1, "gemini-4-hydrogen-tiered-high");
+    assert_eq!(sub_api[0].2.input, 2000);
+    assert_eq!(sub_api[0].2.cache_read, 3000);
+    assert_eq!(sub_api[0].2.output, 260);
+    assert_eq!(sub_api[0].2.unpriced_tokens, 0);
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn delayed_in_progress_tool_call_update_after_tombstone_wrap_never_reopens_tool() {
     let dir = tempfile::tempdir().unwrap();
     let script = write_executable_script(

@@ -191,6 +191,8 @@ fn static_rates(
         "gemini-4-carbon" | "gemini-4-argon" => (4000, 200, 20000, false),
         "gemini-4-neon" => (3000, 150, 15000, false),
         "gemini-helium" | "gemini-4-helium" | "gemini-4-hydrogen" => (1500, 75, 7500, false),
+        // Nano Banana 3 image generation ($1.50/1M input, $30/1M image output ≈ $0.0336 per 1K image).
+        "gemini-nano-banana-3" => (1500, 1500, 30000, false),
         // Gemini 3.8 / 3.7 / 3.6 Flash (introductory rate through 2026-12-31;
         // standard rate is $1.50 / $0.15 / $7.50 starting 2027-01-01).
         "gemini-3.8-flash" | "gemini-3.7-flash" | "gemini-3.6-flash" => (750, 75, 3750, false),
@@ -379,6 +381,30 @@ mod tests {
             },
         );
         assert_eq!(hydrogen.cost_nanos, 22_500_000);
+        let hydrogen_tiered = estimate(
+            "gemini-4-hydrogen-tiered-high",
+            ApiUsage {
+                input: 10_000,
+                cache_read: 20_000,
+                output: 1_000,
+                ..Default::default()
+            },
+        );
+        assert_eq!(hydrogen_tiered.unpriced_tokens, 0);
+        // 10k*1500 + 20k*75 + 1k*7500 = 24_000_000
+        assert_eq!(hydrogen_tiered.cost_nanos, 24_000_000);
+
+        let nano_banana = estimate(
+            "gemini-nano-banana-3",
+            ApiUsage {
+                input: 1_000,
+                output: 1_120,
+                ..Default::default()
+            },
+        );
+        assert_eq!(nano_banana.unpriced_tokens, 0);
+        // 1k*1500 + 1120*30000 = 35_100_000 ($0.0351)
+        assert_eq!(nano_banana.cost_nanos, 35_100_000);
 
         let helium = estimate(
             "gemini-helium-xhigh",
