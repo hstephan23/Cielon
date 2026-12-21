@@ -19,9 +19,11 @@ return function(props: Props): Node
 	local name = ui.state("onboarding_org_name", "")
 	local saving = ui.state("onboarding_org_saving", false)
 	local failed = ui.state("onboarding_org_failed", nil :: string?)
-	name:set("")
-	saving:set(false)
-	failed:set(nil)
+	state.once_a_visit("init:org", function()
+		name:set("")
+		saving:set(false)
+		failed:set(nil)
+	end)
 
 	local glimm = Ando.create_glimm("org_glimm")
 	local title_ref = ui.ref()
@@ -128,18 +130,18 @@ return function(props: Props): Node
 		return 0.62
 	end)
 
-	local entered = false
 	ui.effect(function()
-		if not known:get() or entered then
+		if not known:get() then
 			return
 		end
-		entered = true
-		ui.after(0, function()
-			Ando.stagger_enter({
-				{ ref = title_ref, delay = 0, dist = 16, blur = 8 },
-				{ ref = row_ref, delay = Ando.STAGGER_BLOCK, dist = 16, blur = 8 },
-				{ ref = meta_ref, delay = Ando.STAGGER_BLOCK * 2, dist = 10, blur = 6 },
-			})
+		state.once_a_visit("enter:org", function()
+			ui.after(0, function()
+				Ando.stagger_enter({
+					{ ref = title_ref, delay = 0, dist = 16, blur = 8 },
+					{ ref = row_ref, delay = Ando.STAGGER_BLOCK, dist = 16, blur = 8 },
+					{ ref = meta_ref, delay = Ando.STAGGER_BLOCK * 2, dist = 10, blur = 6 },
+				})
+			end)
 		end)
 	end)
 

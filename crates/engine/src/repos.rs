@@ -137,6 +137,29 @@ struct ReposInner {
     github_avatar_pages: std::sync::Mutex<HashSet<String>>,
     workspace_search: WorkspaceSearch,
     trunk_roots: std::sync::Mutex<HashMap<String, String>>,
+    land_locks: std::sync::Mutex<HashMap<PathBuf, std::sync::Arc<tokio::sync::Mutex<()>>>>,
+}
+
+#[derive(Debug, Clone)]
+pub enum LandOutcome {
+    Landed {
+        commit_sha: String,
+        diff_added: Option<u32>,
+        diff_removed: Option<u32>,
+    },
+    Conflict {
+        files: Vec<String>,
+        details: String,
+    },
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportedBundle {
+    pub head_sha: String,
+    pub bundle_base64: String,
+    pub diff_added: Option<u32>,
+    pub diff_removed: Option<u32>,
 }
 
 #[derive(Clone)]
@@ -197,6 +220,7 @@ impl Repos {
                 trunk_roots: std::sync::Mutex::new(HashMap::new()),
                 github_avatar_pages: std::sync::Mutex::new(HashSet::new()),
                 workspace_search: WorkspaceSearch::new(),
+                land_locks: std::sync::Mutex::new(HashMap::new()),
             }),
         }
     }
@@ -1495,6 +1519,278 @@ impl Repos {
             tracing::warn!(%error, "Managed branch needs review");
         }
         self.current_branch(worktree_path).await
+    }
+
+    pub async fn create_navigator_worktree(
+        &self,
+        repo_path: &Path,
+        branch: &str,
+    ) -> Result<(Worktree, Option<String>), EngineError> {
+        let wt = self.create_worktree(repo_path, branch).await?;
+        let managed_id = self
+            .storage()
+            .register_ephemeral(repo_path, Path::new(&wt.path), &wt.branch, branch)
+            .await
+            .ok();
+        Ok((wt, managed_id))
+    }
+
+    fn land_lock(&self, repo: &Path) -> std::sync::Arc<tokio::sync::Mutex<()>> {
+        let canonical = repo.canonicalize().unwrap_or_else(|_| repo.to_path_buf());
+        let mut locks = self
+            .inner
+            .land_locks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        locks
+            .entry(canonical)
+            .or_insert_with(|| std::sync::Arc::new(tokio::sync::Mutex::new(())))
+            .clone()
+    }
+
+    /// Commits any unstaged/untracked changes in an isolated worker worktree so
+    /// landing and bundle export never silently drop edits.
+    pub async fn commit_all_if_dirty(
+        &self,
+        worktree_path: &Path,
+        message: &str,
+    ) -> Result<String, EngineError> {
+        let status = self
+            .git(&["status", "--porcelain=v1"], Some(worktree_path))
+            .await?;
+        if !status.trim().is_empty() {
+            self.git(&["add", "-A"], Some(worktree_path)).await?;
+            self.git(
+                &[
+                    "-c",
+                    "user.name=Cielon Navigator",
+                    "-c",
+                    "user.email=navigator@cielon.local",
+                    "commit",
+                    "--no-verify",
+                    "-m",
+                    message,
+                ],
+                Some(worktree_path),
+            )
+            .await?;
+        }
+        self.head_sha(worktree_path)
+            .await?
+            .ok_or_else(|| EngineError::Other("worktree has no HEAD commit".into()))
+    }
+
+    /// Returns `(lines_added, lines_removed)` between `base` and `head` via `git diff --numstat`.
+    pub async fn diff_shortstat(
+        &self,
+        repo_path: &Path,
+        base: &str,
+        head: &str,
+    ) -> (Option<u32>, Option<u32>) {
+        let range = format!("{base}..{head}");
+        let Ok(out) = self
+            .git(&["diff", "--numstat", &range], Some(repo_path))
+            .await
+        else {
+            return (None, None);
+        };
+        let mut added: u32 = 0;
+        let mut removed: u32 = 0;
+        let mut any = false;
+        for line in out.lines() {
+            let mut cols = line.split('\t');
+            let (Some(a), Some(r)) = (cols.next(), cols.next()) else {
+                continue;
+            };
+            if let (Ok(a), Ok(r)) = (a.parse::<u32>(), r.parse::<u32>()) {
+                added = added.saturating_add(a);
+                removed = removed.saturating_add(r);
+                any = true;
+            }
+        }
+        if any {
+            (Some(added), Some(removed))
+        } else {
+            (Some(0), Some(0))
+        }
+    }
+
+    /// Engine-owned merge/squash landing of a verified worker branch or imported ref into `target_cwd`.
+    /// Never leaves `target_cwd` in a conflicted/dirty merge state on failure.
+    pub async fn land_branch(
+        &self,
+        target_cwd: &Path,
+        source_ref: &str,
+        mode: zeron_proto::LandMode,
+        commit_msg: &str,
+    ) -> Result<LandOutcome, EngineError> {
+        let lock = self.land_lock(target_cwd);
+        let _guard = lock.lock().await;
+        let before_head = self
+            .head_sha(target_cwd)
+            .await?
+            .ok_or_else(|| EngineError::Other("target checkout has no HEAD commit".into()))?;
+
+        let merge_result = match mode {
+            zeron_proto::LandMode::Merge => {
+                self.git(
+                    &[
+                        "-c",
+                        "user.name=Cielon Navigator",
+                        "-c",
+                        "user.email=navigator@cielon.local",
+                        "merge",
+                        "--no-ff",
+                        "-m",
+                        commit_msg,
+                        source_ref,
+                    ],
+                    Some(target_cwd),
+                )
+                .await
+            }
+            zeron_proto::LandMode::Squash => {
+                match self
+                    .git(&["merge", "--squash", source_ref], Some(target_cwd))
+                    .await
+                {
+                    Ok(_) => {
+                        let staged = self
+                            .git(&["diff", "--cached", "--name-only"], Some(target_cwd))
+                            .await
+                            .unwrap_or_default();
+                        if staged.trim().is_empty() {
+                            Ok(String::new())
+                        } else {
+                            self.git(
+                                &[
+                                    "-c",
+                                    "user.name=Cielon Navigator",
+                                    "-c",
+                                    "user.email=navigator@cielon.local",
+                                    "commit",
+                                    "--no-verify",
+                                    "-m",
+                                    commit_msg,
+                                ],
+                                Some(target_cwd),
+                            )
+                            .await
+                        }
+                    }
+                    Err(err) => Err(err),
+                }
+            }
+        };
+
+        if let Err(err) = merge_result {
+            let files: Vec<String> = self
+                .git(&["diff", "--name-only", "--diff-filter=U"], Some(target_cwd))
+                .await
+                .unwrap_or_default()
+                .lines()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .collect();
+            let _ = self.git(&["merge", "--abort"], Some(target_cwd)).await;
+            let _ = self.git(&["reset", "--merge", "HEAD"], Some(target_cwd)).await;
+            if !files.is_empty() {
+                return Ok(LandOutcome::Conflict {
+                    files,
+                    details: err.to_string(),
+                });
+            }
+            return Err(err);
+        }
+
+        let after_head = self
+            .head_sha(target_cwd)
+            .await?
+            .unwrap_or_else(|| before_head.clone());
+        let (diff_added, diff_removed) = self
+            .diff_shortstat(target_cwd, &before_head, &after_head)
+            .await;
+        Ok(LandOutcome::Landed {
+            commit_sha: after_head,
+            diff_added,
+            diff_removed,
+        })
+    }
+
+    /// Exports a verified git bundle (capped at 8 MiB) from a remote or Cloud worker checkout.
+    pub async fn export_git_bundle(
+        &self,
+        worktree_path: &Path,
+        base: Option<&str>,
+        commit_message: &str,
+    ) -> Result<ExportedBundle, EngineError> {
+        use base64::Engine as _;
+        const MAX_BUNDLE_BYTES: usize = 8 * 1024 * 1024;
+        let head_sha = self.commit_all_if_dirty(worktree_path, commit_message).await?;
+        let tmp = tempfile::NamedTempFile::new()
+            .map_err(|e| EngineError::Other(format!("temp bundle file: {e}")))?;
+        let tmp_path = tmp.path().to_string_lossy().to_string();
+        let range = base
+            .filter(|b| !b.trim().is_empty())
+            .map(|b| format!("{b}..HEAD"))
+            .unwrap_or_else(|| "HEAD".to_string());
+        if self
+            .git(&["bundle", "create", &tmp_path, &range], Some(worktree_path))
+            .await
+            .is_err()
+        {
+            self.git(&["bundle", "create", &tmp_path, "HEAD"], Some(worktree_path))
+                .await?;
+        }
+        let bytes = tokio::fs::read(tmp.path())
+            .await
+            .map_err(|e| EngineError::Other(format!("read bundle: {e}")))?;
+        if bytes.len() > MAX_BUNDLE_BYTES {
+            return Err(EngineError::Other(format!(
+                "git bundle is {} bytes (over 8 MiB limit); push a remote branch instead",
+                bytes.len()
+            )));
+        }
+        let (diff_added, diff_removed) = match base.filter(|b| !b.trim().is_empty()) {
+            Some(b) => self.diff_shortstat(worktree_path, b, &head_sha).await,
+            None => (None, None),
+        };
+        Ok(ExportedBundle {
+            head_sha,
+            bundle_base64: base64::engine::general_purpose::STANDARD.encode(&bytes),
+            diff_added,
+            diff_removed,
+        })
+    }
+
+    /// Imports a base64 git bundle into a temporary local ref `refs/cielon/nav-import/<task_id>`.
+    pub async fn import_git_bundle(
+        &self,
+        target_cwd: &Path,
+        task_id: &str,
+        bundle_base64: &str,
+    ) -> Result<String, EngineError> {
+        use base64::Engine as _;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(bundle_base64)
+            .map_err(|e| EngineError::Other(format!("invalid bundle base64: {e}")))?;
+        let tmp = tempfile::NamedTempFile::new()
+            .map_err(|e| EngineError::Other(format!("temp bundle file: {e}")))?;
+        tokio::fs::write(tmp.path(), &bytes)
+            .await
+            .map_err(|e| EngineError::Other(format!("write bundle: {e}")))?;
+        let safe_id: String = task_id
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' })
+            .take(48)
+            .collect();
+        let ref_name = format!("refs/cielon/nav-import/{safe_id}");
+        let refspec = format!("HEAD:{ref_name}");
+        let tmp_path = tmp.path().to_string_lossy().to_string();
+        self.git(&["fetch", "--force", &tmp_path, &refspec], Some(target_cwd))
+            .await?;
+        Ok(ref_name)
     }
 
     pub async fn delete_worktree(

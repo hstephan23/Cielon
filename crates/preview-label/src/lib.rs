@@ -13,7 +13,17 @@ fn secret_flag(flag: &str) -> bool {
 
 pub fn process_label(args: &[String]) -> String {
     fn base(path: &str) -> &str {
-        path.rsplit('/').next().unwrap_or(path)
+        path.rsplit(['/', '\\']).next().unwrap_or(path)
+    }
+    fn strip_exe(name: &str) -> &str {
+        let Some(start) = name.len().checked_sub(4) else {
+            return name;
+        };
+        if name.get(start..).is_some_and(|s| s.eq_ignore_ascii_case(".exe")) {
+            &name[..start]
+        } else {
+            name
+        }
     }
     fn plain(word: &str, extra: &str) -> bool {
         !word.is_empty()
@@ -25,11 +35,11 @@ pub fn process_label(args: &[String]) -> String {
     let Some(first) = args.first() else {
         return String::new();
     };
-    let program = base(first);
+    let program = strip_exe(base(first));
     if !plain(program, "") {
         return String::new();
     }
-    if first.contains("/deps/")
+    if (first.contains("/deps/") || first.contains("\\deps\\"))
         && let Some((name, hash)) = program.rsplit_once('-')
         && hash.len() == 16
         && hash.bytes().all(|b| b.is_ascii_hexdigit())
@@ -77,13 +87,18 @@ pub fn process_label(args: &[String]) -> String {
             return program.to_string();
         }
         return match words().next() {
-            Some(script) if script.contains("node_modules/") => {
-                let after = script.rsplit("node_modules/").next().unwrap_or(script);
+            Some(script) if script.contains("node_modules/") || script.contains("node_modules\\") => {
+                let normalized = script.replace('\\', "/");
+                let after = normalized
+                    .rsplit("node_modules/")
+                    .next()
+                    .unwrap_or(&normalized);
                 let after = after.strip_prefix(".bin/").unwrap_or(after);
                 let package = if after.starts_with('@') {
                     after.splitn(3, '/').take(2).collect::<Vec<_>>().join("/")
                 } else {
-                    after.split('/').next().unwrap_or(after).to_string()
+                    let name = after.split('/').next().unwrap_or(after);
+                    strip_exe(name).to_string()
                 };
                 if plain(&package, "@/") { package } else { program.to_string() }
             }
@@ -137,6 +152,7 @@ pub fn shown_command(args: &[String]) -> Vec<String> {
             }
             if let Some((name, _)) = arg.split_once('=')
                 && !name.contains('/')
+                && !name.contains('\\')
                 && secret_flag(name)
             {
                 return format!("{name}=…");
@@ -214,6 +230,47 @@ mod tests {
         assert_eq!(
             shown_command(&args).join(" "),
             "serve --token … API_KEY=… --port 1 https://…@host/x"
+        );
+    }
+
+    #[test]
+    fn windows_paths_and_exe_suffixes_produce_clean_labels() {
+        let label = |a: &[&str]| process_label(&a.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(
+            label(&[r"C:\Program Files\nodejs\node.exe", r"C:\app\server.js", "--port", "3000"]),
+            "node server.js"
+        );
+        assert_eq!(
+            label(&[r"C:\Program Files\nodejs\NODE.EXE", r"C:\app\node_modules\.bin\vite.exe"]),
+            "vite"
+        );
+        assert_eq!(
+            label(&[r"C:\Program Files\nodejs\node.exe", r"C:\app\node_modules\.bin\vite.EXE"]),
+            "vite"
+        );
+        assert_eq!(
+            label(&[r"C:\Program Files\nodejs\node.exe", r"C:\app\node_modules\@scope\cli\bin\run.js"]),
+            "@scope/cli"
+        );
+        assert_eq!(
+            label(&[r"C:\Python312\python.exe", "-m", "http.server", "8000"]),
+            "python -m http.server"
+        );
+        assert_eq!(
+            label(&[r"C:\Users\me\.cargo\bin\cargo.exe", "test", "-p", "x"]),
+            "cargo test"
+        );
+        assert_eq!(
+            label(&[r"C:\w\target\debug\deps\zeron_engine-0123456789abcdef.exe", "--x"]),
+            "cargo test zeron_engine"
+        );
+        assert_eq!(
+            label(&[r"C:\Users\me\app\server.EXE", "--port", "3000"]),
+            "server"
+        );
+        assert_eq!(
+            label(&[r"C:\Program Files\nodejs\node.exe", "--token=s3cr3t", r"C:\app\server.js"]),
+            "node server.js"
         );
     }
 }

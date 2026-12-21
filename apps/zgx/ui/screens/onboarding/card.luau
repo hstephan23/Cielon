@@ -132,15 +132,12 @@ return function(props: Props): Node
 		end
 	end)
 
-	local entered = false
 	ui.after(0, function()
-		if entered then
-			return
-		end
-		entered = true
-		Ando.stagger_enter({
-			{ ref = cta_ref, delay = Ando.STAGGER_BLOCK, dist = 12, blur = 6 },
-		})
+		state.once_a_visit("enter:card", function()
+			Ando.stagger_enter({
+				{ ref = cta_ref, delay = Ando.STAGGER_BLOCK, dist = 12, blur = 6 },
+			})
+		end)
 	end)
 
 	local asked = 0

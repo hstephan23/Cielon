@@ -444,7 +444,7 @@ function M.Banner(chat_id_fn: () -> string?): Node
 						gap = "$space.2",
 						p = "$space.2",
 						rounded = "$radius.md",
-						bg = "$bg.surface",
+						bg = "$surface.raised",
 						border = 1,
 						border_color = "$border.subtle",
 						ui.row {
@@ -538,7 +538,7 @@ function M.Banner(chat_id_fn: () -> string?): Node
 								end,
 								ui.row {
 									items = "center",
-									gap = "$space.1_5",
+									gap = "$zeron.space.tight",
 									ds.Icon {
 										name = function(): any
 											return if confirm_checked:get() then "check-circle" else "shield-check"
@@ -585,7 +585,7 @@ function M.Banner(chat_id_fn: () -> string?): Node
 						px = "$space.3",
 						py = "$space.2",
 						rounded = "$radius.md",
-						bg = "$bg.surface",
+						bg = "$surface.raised",
 						border = 1,
 						border_color = "$border.subtle",
 						ui.row {
@@ -760,9 +760,9 @@ function M.Banner(chat_id_fn: () -> string?): Node
 		end
 
 		local border_tok = if tone == "success"
-			then "$zeron.tone.success.border"
-			elseif tone == "warning" then "$zeron.tone.warning.border"
-			elseif tone == "info" then "$zeron.tone.info.border"
+			then "$zeron.tone.success.edge"
+			elseif tone == "warning" then "$zeron.tone.warning.edge"
+			elseif tone == "info" then "$zeron.tone.info.edge"
 			else "$border.subtle"
 		local ink_tok = if tone == "success"
 			then "$zeron.tone.success.ink"
@@ -784,7 +784,7 @@ function M.Banner(chat_id_fn: () -> string?): Node
 				px = "$space.3",
 				py = "$space.2",
 				rounded = "$radius.md",
-				bg = "$bg.surface",
+				bg = "$surface.raised",
 				border = 1,
 				border_color = border_tok,
 				ui.row {
@@ -796,7 +796,7 @@ function M.Banner(chat_id_fn: () -> string?): Node
 					ui.column {
 						grow = 1,
 						min_w = 0,
-						gap = "$space.0_5",
+						gap = "$zeron.space.hair",
 						ui.text {
 							title_text,
 							literal = true,
@@ -967,7 +967,7 @@ function M.Modal(): Node
 			ui.column {
 				w_full = true,
 				items = "start",
-				gap = "$space.0_5",
+				gap = "$zeron.space.hair",
 				ui.row {
 					w_full = true,
 					items = "center",
@@ -1023,9 +1023,9 @@ function M.Modal(): Node
 				w_full = true,
 				p = "$space.2",
 				rounded = "$radius.md",
-				bg = "$bg.surface",
+				bg = "$surface.raised",
 				border = 1,
-				border_color = "$zeron.tone.warning.border",
+				border_color = "$zeron.tone.warning.edge",
 				ui.text {
 					function(): string
 						return blocker_reason() or ""

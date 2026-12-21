@@ -13,6 +13,7 @@ use zeron_proto::{
 
 #[derive(Default)]
 struct Seen {
+    prewarm_started: Vec<String>,
     prewarms: Vec<(String, RunRequest)>,
     discarded: Vec<String>,
     runs: Vec<(String, RunRequest)>,
@@ -35,6 +36,7 @@ struct WarmFixture {
     parked: Mutex<std::collections::HashMap<String, RunRequest>>,
     prewarms: bool,
     launch: Duration,
+    launch_gate: Option<Arc<tokio::sync::Notify>>,
 }
 
 fn reply(prompt: &str) -> BoxStream<'static, Result<AgentEvent, HarnessError>> {
@@ -98,7 +100,16 @@ impl Harness for WarmFixture {
         self.prewarms
     }
     async fn prewarm(&self, key: &str, request: RunRequest) -> Result<(), HarnessError> {
-        tokio::time::sleep(self.launch).await;
+        self.seen
+            .lock()
+            .unwrap()
+            .prewarm_started
+            .push(key.to_owned());
+        if let Some(gate) = &self.launch_gate {
+            gate.notified().await;
+        } else {
+            tokio::time::sleep(self.launch).await;
+        }
         let mut seen = self.seen.lock().unwrap();
         seen.prewarms.push((key.to_owned(), request.clone()));
         if !request.prompt.is_empty() {
@@ -206,6 +217,7 @@ struct Rig {
 struct Options {
     prewarms: bool,
     launch: Duration,
+    launch_gate: Option<Arc<tokio::sync::Notify>>,
 }
 
 impl Default for Options {
@@ -213,6 +225,7 @@ impl Default for Options {
         Self {
             prewarms: true,
             launch: Duration::ZERO,
+            launch_gate: None,
         }
     }
 }
@@ -233,6 +246,7 @@ fn assemble(data: &std::path::Path, seen: &Arc<Mutex<Seen>>, options: &Options) 
             parked: Mutex::default(),
             prewarms: options.prewarms,
             launch: options.launch,
+            launch_gate: options.launch_gate.clone(),
         }));
     }
     let core = EngineCore::assemble(data, Arc::new(registry), HarnessId::Mock, None)
@@ -535,20 +549,22 @@ async fn a_stop_ends_it() {
 
 #[tokio::test]
 async fn a_stop_during_its_launch_ends_what_it_made() {
+    let release = Arc::new(tokio::sync::Notify::new());
     let rig = Arc::new(rig_with(Options {
-        launch: Duration::from_millis(400),
+        launch_gate: Some(release.clone()),
         ..Default::default()
     }));
     let warming = {
         let rig = rig.clone();
         tokio::spawn(async move { rig.warm(CHAT, "mock-1", false).await })
     };
-    wait_for("the ask registered", || {
-        !rig.core.sessions.warm_chats().is_empty()
+    wait_for("prewarm entered", || {
+        !rig.seen.lock().unwrap().prewarm_started.is_empty()
     })
     .await;
     rig.rpc("WarmStop", serde_json::json!({ "chatId": CHAT }))
         .await;
+    release.notify_one();
     assert_eq!(warming.await.unwrap()["outcome"], "unsupported");
     let seen = rig.seen.lock().unwrap();
     assert_eq!(seen.prewarms.len(), 1);

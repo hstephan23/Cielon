@@ -1005,7 +1005,7 @@ ui.command {
 	id = "cloud_stub.probe_m4",
 	title = "Record device and signed-out helper checks for M4 tests",
 	run = function()
-		ui.state("cloud_stub_m4_probe", nil :: any):set({
+		ui.state("cloud_stub_m4_state", nil :: any):set({
 			on_cloud = cloud.on_device("cloud-123"),
 			on_org = cloud.on_device("org-cloud-123"),
 			on_mac = cloud.on_device("mac"),

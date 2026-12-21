@@ -7,7 +7,7 @@ publish.workspace = true
 
 [features]
 selfhost = ["zeron-update/selfhost"]
-community = []
+community = ["zeron-update/community"]
 
 [dependencies]
 zeron-launch.workspace = true

@@ -26,13 +26,11 @@ pub fn install(data_dir: &Path) -> anyhow::Result<()> {
     let env = captured_env();
     if cfg!(target_os = "macos") {
         let plist = launchd_plist_path()?;
+        let contents = render_launchd_plist(&exe, &env, &data_dir.join("daemon.log"))?;
         std::fs::create_dir_all(plist.parent().expect("LaunchAgents parent"))?;
         std::fs::create_dir_all(data_dir)?;
         let _ = run_quiet("launchctl", &["bootout", &launchd_service_target()?]);
-        std::fs::write(
-            &plist,
-            render_launchd_plist(&exe, &env, &data_dir.join("daemon.log")),
-        )?;
+        write_private_file(&plist, &contents)?;
         run(
             "launchctl",
             &["bootstrap", &launchd_domain()?, &plist.to_string_lossy()],
@@ -43,8 +41,9 @@ pub fn install(data_dir: &Path) -> anyhow::Result<()> {
         );
     } else if cfg!(target_os = "linux") {
         let unit = systemd_unit_path()?;
+        let contents = render_systemd_unit(&exe, &env)?;
         std::fs::create_dir_all(unit.parent().expect("systemd user dir"))?;
-        std::fs::write(&unit, render_systemd_unit(&exe, &env))?;
+        write_private_file(&unit, &contents)?;
         run("systemctl", &["--user", "daemon-reload"])?;
         run("systemctl", &["--user", "enable", "--now", SYSTEMD_UNIT])?;
         println!("Installed and started {SYSTEMD_UNIT} ({}).", unit.display());
@@ -198,46 +197,110 @@ fn captured_env() -> Vec<(String, String)> {
         .collect()
 }
 
-fn render_systemd_unit(exe: &Path, env: &[(String, String)]) -> String {
+fn write_private_file(path: &Path, contents: &str) -> anyhow::Result<()> {
+    use std::io::Write as _;
+    let dir = path.parent().context("service file has no parent directory")?;
+    let name = path
+        .file_name()
+        .context("service file has no file name")?
+        .to_string_lossy();
+    let tmp = dir.join(format!(".{name}.tmp-{}", std::process::id()));
+    let _ = std::fs::remove_file(&tmp);
+    let result = (|| -> std::io::Result<()> {
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            opts.mode(0o600);
+        }
+        let mut file = opts.open(&tmp)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        }
+        file.write_all(contents.as_bytes())?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&tmp, path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result.with_context(|| format!("writing {}", path.display()))
+}
+
+fn validate_no_newlines(label: &str, value: &str) -> anyhow::Result<()> {
+    if value.contains(['\n', '\r', '\0']) {
+        bail!("{label} cannot contain newline or NUL characters");
+    }
+    Ok(())
+}
+
+fn escape_systemd_quoted(value: &str) -> String {
+    value
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('%', "%%")
+}
+
+fn render_systemd_unit(exe: &Path, env: &[(String, String)]) -> anyhow::Result<String> {
+    let exe_str = exe.to_string_lossy();
+    validate_no_newlines("executable path", &exe_str)?;
     let mut unit = String::from(
         "[Unit]\nDescription=Cielon headless engine\nAfter=network-online.target\nStartLimitIntervalSec=60\nStartLimitBurst=5\n\n[Service]\n",
     );
     for (key, value) in env {
-        let value = value.replace('\\', "\\\\").replace('"', "\\\"");
+        validate_no_newlines("environment variable name", key)?;
+        validate_no_newlines(&format!("environment variable {key}"), value)?;
+        let value = escape_systemd_quoted(value);
         unit.push_str(&format!("Environment=\"{key}={value}\"\n"));
     }
+    let data_folder = crate::paths::UNIX_DATA_FOLDER;
     unit.push_str(&format!(
-        "ExecStart={} headless\nRestart=on-failure\nRestartSec=5\nEnvironmentFile=-%h/.cielon-app/env\n\n[Install]\nWantedBy=default.target\n",
+        "ExecStart=\"{}\" headless\nRestart=on-failure\nRestartSec=5\nEnvironmentFile=-%h/{data_folder}/env\n\n[Install]\nWantedBy=default.target\n",
         systemd_exec_path(exe)
     ));
-    unit
+    Ok(unit)
 }
 
 fn systemd_exec_path(exe: &Path) -> String {
-    exec_path_for(exe, std::env::var_os("HOME").map(PathBuf::from).as_deref())
+    exec_path_for(exe, std::env::var_os("HOME").filter(|v| !v.is_empty()).map(PathBuf::from).as_deref())
 }
 
 fn exec_path_for(exe: &Path, home: Option<&Path>) -> String {
+    let data_folder = crate::paths::UNIX_DATA_FOLDER;
     let installed = home
-        .map(|home| home.join(".cielon-app/app"))
+        .map(|home| home.join(data_folder).join("app"))
         .is_some_and(|app_root| exe.starts_with(app_root));
     if installed {
-        "%h/.cielon-app/app/current/cielon".to_string()
+        format!("%h/{data_folder}/app/current/cielon")
     } else {
-        format!("{}", exe.display())
+        escape_systemd_quoted(&exe.to_string_lossy())
     }
 }
 
-fn render_launchd_plist(exe: &Path, env: &[(String, String)], log: &Path) -> String {
+fn render_launchd_plist(
+    exe: &Path,
+    env: &[(String, String)],
+    log: &Path,
+) -> anyhow::Result<String> {
+    let exe_str = exe.to_string_lossy();
+    let log_str = log.to_string_lossy();
+    validate_no_newlines("executable path", &exe_str)?;
+    validate_no_newlines("daemon log path", &log_str)?;
     let mut env_dict = String::new();
     for (key, value) in env {
+        validate_no_newlines("environment variable name", key)?;
+        validate_no_newlines(&format!("environment variable {key}"), value)?;
         env_dict.push_str(&format!(
             "      <key>{}</key><string>{}</string>\n",
             xml_escape(key),
             xml_escape(value)
         ));
     }
-    format!(
+    Ok(format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -263,10 +326,10 @@ fn render_launchd_plist(exe: &Path, env: &[(String, String)], log: &Path) -> Str
 </plist>
 "#,
         label = LAUNCHD_LABEL,
-        exe = xml_escape(&exe.to_string_lossy()),
+        exe = xml_escape(&exe_str),
         env_dict = env_dict,
-        log = xml_escape(&log.to_string_lossy()),
-    )
+        log = xml_escape(&log_str),
+    ))
 }
 
 fn xml_escape(input: &str) -> String {
@@ -278,6 +341,7 @@ fn xml_escape(input: &str) -> String {
 
 fn home_dir() -> anyhow::Result<PathBuf> {
     std::env::var_os("HOME")
+        .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .context("HOME not set")
 }
@@ -288,11 +352,23 @@ fn launchd_plist_path() -> anyhow::Result<PathBuf> {
         .join(format!("{LAUNCHD_LABEL}.plist")))
 }
 
-fn systemd_unit_path() -> anyhow::Result<PathBuf> {
-    let config = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .unwrap_or(home_dir()?.join(".config"));
+fn systemd_unit_path_from(
+    xdg_config_home: Option<&std::ffi::OsStr>,
+    home: Option<&std::ffi::OsStr>,
+) -> anyhow::Result<PathBuf> {
+    let config = match xdg_config_home.filter(|v| !v.is_empty()) {
+        Some(dir) => PathBuf::from(dir),
+        None => PathBuf::from(home.filter(|v| !v.is_empty()).context("HOME not set")?)
+            .join(".config"),
+    };
     Ok(config.join("systemd/user").join(SYSTEMD_UNIT))
+}
+
+fn systemd_unit_path() -> anyhow::Result<PathBuf> {
+    systemd_unit_path_from(
+        std::env::var_os("XDG_CONFIG_HOME").as_deref(),
+        std::env::var_os("HOME").as_deref(),
+    )
 }
 
 fn launchd_domain() -> anyhow::Result<String> {
@@ -346,21 +422,97 @@ mod tests {
             Path::new("/usr/local/bin/cielon"),
             &[
                 ("PATH".into(), "/usr/bin:/bin".into()),
-                ("CIELON_EDGE_URL".into(), "https://edge.example".into()),
+                ("CIELON_EDGE_URL".into(), "https://edge.example/%2Fpath".into()),
                 ("RUST_LOG".into(), "info,zeron=\"debug\"".into()),
             ],
-        );
-        assert!(unit.contains("ExecStart=/usr/local/bin/cielon headless\n"));
+        )
+        .unwrap();
+        assert!(unit.contains("ExecStart=\"/usr/local/bin/cielon\" headless\n"));
         assert!(unit.contains("Environment=\"PATH=/usr/bin:/bin\"\n"));
-        assert!(unit.contains("Environment=\"CIELON_EDGE_URL=https://edge.example\"\n"));
+        assert!(unit.contains("Environment=\"CIELON_EDGE_URL=https://edge.example/%%2Fpath\"\n"));
         assert!(unit.contains("Environment=\"RUST_LOG=info,zeron=\\\"debug\\\"\"\n"));
         assert!(unit.contains("StartLimitIntervalSec=60\n"));
         assert!(unit.contains("StartLimitBurst=5\n"));
         assert!(unit.contains("Restart=on-failure"));
         assert!(!unit.contains("session.json"));
         assert!(!unit.contains("ConditionPathExists"));
-        assert!(unit.contains("EnvironmentFile=-%h/.cielon-app/env"));
+        assert!(unit.contains(&format!(
+            "EnvironmentFile=-%h/{}/env",
+            crate::paths::UNIX_DATA_FOLDER
+        )));
         assert!(unit.contains("WantedBy=default.target"));
+    }
+
+    #[test]
+    fn systemd_unit_quotes_exec_start_and_rejects_newlines() {
+        let spaced = render_systemd_unit(
+            Path::new("/opt/my dir/100%/cielon"),
+            &[("CIELON_EDGE_TOKEN".into(), "tok%h".into())],
+        )
+        .unwrap();
+        assert!(spaced.contains("ExecStart=\"/opt/my dir/100%%/cielon\" headless\n"));
+        assert!(spaced.contains("Environment=\"CIELON_EDGE_TOKEN=tok%%h\"\n"));
+
+        for bad in ["line1\nExecStartPost=/bin/sh", "line1\rline2"] {
+            assert!(
+                render_systemd_unit(
+                    Path::new("/usr/local/bin/cielon"),
+                    &[("CIELON_EDGE_TOKEN".into(), bad.into())],
+                )
+                .is_err()
+            );
+            assert!(
+                render_launchd_plist(
+                    Path::new("/usr/local/bin/cielon"),
+                    &[("CIELON_EDGE_TOKEN".into(), bad.into())],
+                    Path::new("/tmp/daemon.log"),
+                )
+                .is_err()
+            );
+        }
+        assert!(render_systemd_unit(Path::new("/tmp/a\nb/cielon"), &[]).is_err());
+    }
+
+    #[test]
+    fn systemd_unit_path_ignores_empty_xdg_config_home() {
+        use std::ffi::OsStr;
+        let expected = PathBuf::from("/home/u")
+            .join(".config")
+            .join("systemd/user")
+            .join(SYSTEMD_UNIT);
+        assert_eq!(
+            systemd_unit_path_from(Some(OsStr::new("")), Some(OsStr::new("/home/u"))).unwrap(),
+            expected
+        );
+        assert_eq!(
+            systemd_unit_path_from(None, Some(OsStr::new("/home/u"))).unwrap(),
+            expected
+        );
+        assert_eq!(
+            systemd_unit_path_from(Some(OsStr::new("/custom/cfg")), Some(OsStr::new("/home/u")))
+                .unwrap(),
+            PathBuf::from("/custom/cfg")
+                .join("systemd/user")
+                .join(SYSTEMD_UNIT)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_private_file_enforces_0600_permissions() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cielon.service");
+        std::fs::write(&path, "old").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        write_private_file(&path, "Environment=\"CIELON_EDGE_TOKEN=secret\"\n").unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "Environment=\"CIELON_EDGE_TOKEN=secret\"\n"
+        );
     }
 
     #[test]
@@ -375,12 +527,11 @@ mod tests {
 
     #[test]
     fn installed_exe_uses_the_current_symlink() {
+        let folder = crate::paths::UNIX_DATA_FOLDER;
+        let installed = PathBuf::from("/home/u").join(folder).join("app/0.3.0/cielon");
         assert_eq!(
-            exec_path_for(
-                Path::new("/home/u/.cielon-app/app/0.3.0/cielon"),
-                Some(Path::new("/home/u")),
-            ),
-            "%h/.cielon-app/app/current/cielon"
+            exec_path_for(&installed, Some(Path::new("/home/u"))),
+            format!("%h/{folder}/app/current/cielon")
         );
         assert_eq!(
             exec_path_for(
@@ -397,7 +548,8 @@ mod tests {
             Path::new("/Users/x/cielon & co/cielon"),
             &[("CIELON_EDGE_URL".into(), "https://e?a=1&b=2".into())],
             Path::new("/Users/x/.cielon-app/daemon.log"),
-        );
+        )
+        .unwrap();
         assert!(plist.contains(&format!(
             "<key>Label</key><string>{}</string>",
             zeron_update::LAUNCHD_LABEL

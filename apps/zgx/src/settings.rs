@@ -25,6 +25,15 @@ const ENGINE_METHODS: &[&str] = &[
     "GetBackgroundSettings",
     "SetBackgroundSettings",
     "SetViewportFocus",
+    "GetNavigatorSettings",
+    "SetNavigatorSettings",
+    "ListCrew",
+    "GetMissionBoard",
+    "UpsertMissionBoard",
+    "LandMissionTask",
+    "DiscardMissionTask",
+    "ContinueNavigator",
+    "RestoreMissionWorktree",
 ];
 
 pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {

@@ -645,6 +645,8 @@ mod tests {
             child_kind: None,
             sleep: None,
             api_usage: None,
+            kind: Default::default(),
+            navigator: None,
         }
     }
 

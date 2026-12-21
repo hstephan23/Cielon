@@ -917,7 +917,8 @@ pub fn resolve_space_in(spaces: &[Space], key: &str) -> anyhow::Result<Space> {
 }
 
 pub fn short(id: &str) -> &str {
-    &id[..id.len().min(8)]
+    let end = id.char_indices().nth(8).map_or(id.len(), |(i, _)| i);
+    &id[..end]
 }
 
 #[cfg(test)]
@@ -1097,6 +1098,8 @@ mod tests {
             last_seen_at: None,
             room_gen: None,
             api_usage: None,
+            kind: zeron_proto::ChatKind::Standard,
+            navigator: None,
             sleep: None,
         }
     }
@@ -1174,5 +1177,15 @@ mod tests {
         assert_eq!(resolve_space_in(&spaces, "comet-ios").unwrap().id, "s2");
         assert_eq!(resolve_space_in(&spaces, "comet").unwrap().id, "s1");
         assert!(resolve_space_in(&spaces, "GitHub").is_err());
+    }
+
+    #[test]
+    fn short_handles_multibyte_utf8_without_panicking() {
+        assert_eq!(short(""), "");
+        assert_eq!(short("abc"), "abc");
+        assert_eq!(short("1234567890"), "12345678");
+        assert_eq!(short("aéééé"), "aéééé");
+        assert_eq!(short("🚀🎉🔥✨🌟🎯💡🧠extra"), "🚀🎉🔥✨🌟🎯💡🧠");
+        assert_eq!(short("日本語チャットID長い"), "日本語チャットI");
     }
 }

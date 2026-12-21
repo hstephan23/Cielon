@@ -12,6 +12,7 @@ use crate::chat_frames::{self as wire, WireFrame, frame_type};
 
 const SYNC_FRAGMENT: usize = 64 * 1024;
 const SYNC_WINDOW: usize = 512 * 1024;
+const MAX_SYNC_BYTES: usize = 64 * 1024 * 1024;
 const SYNC_STALL: Duration = Duration::from_secs(60);
 const EXPORT_TTL: Duration = Duration::from_secs(60);
 const EXPORT_CAP: usize = 4;
@@ -239,6 +240,7 @@ struct Round {
     peer: String,
     last_progress: Instant,
     xfer: String,
+    total: usize,
     buf: Vec<u8>,
     version: Vec<u8>,
     host_ask: u64,
@@ -342,7 +344,10 @@ impl Driver {
                     self.read_queue_again();
                 }
             }
-            Input::Host(host) => self.host = host,
+            Input::Host(host) => {
+                self.host = host;
+                self.want_host_answer(now);
+            }
             Input::ReadQueue => self.send_queue_req(),
             Input::AskPeers => {
                 self.fruitless = 0;
@@ -507,6 +512,7 @@ impl Driver {
             peer: peer.clone(),
             last_progress: now,
             xfer: String::new(),
+            total: 0,
             buf: Vec::new(),
             version: version.clone(),
             host_ask,
@@ -520,7 +526,10 @@ impl Driver {
             return;
         }
         if let Some(xfer) = frame.header["xfer"].as_str().filter(|x| !x.is_empty()) {
-            let offset = frame.header["offset"].as_u64().unwrap_or(0) as usize;
+            let Ok(offset) = usize::try_from(frame.header["offset"].as_u64().unwrap_or(0)) else {
+                self.direct(&from, frame_type::SYNC_DATA, json!({ "xfer": "", "offset": 0, "total": 0, "gone": true }), &[]);
+                return;
+            };
             if self.exports.contains_key(xfer) {
                 self.send_window(&from, xfer, offset);
             } else {
@@ -567,10 +576,19 @@ impl Driver {
         };
         *kept = Instant::now();
         let total = bytes.len();
-        let end = (offset + SYNC_WINDOW).min(total);
+        if offset >= total {
+            self.direct(
+                to,
+                frame_type::SYNC_DATA,
+                json!({ "xfer": "", "offset": 0, "total": 0, "gone": true }),
+                &[],
+            );
+            return;
+        }
+        let end = offset.saturating_add(SYNC_WINDOW).min(total);
         let chunks: Vec<(usize, Vec<u8>)> = (offset..end)
             .step_by(SYNC_FRAGMENT)
-            .map(|at| (at, bytes[at..(at + SYNC_FRAGMENT).min(end)].to_vec()))
+            .map(|at| (at, bytes[at..at.saturating_add(SYNC_FRAGMENT).min(end)].to_vec()))
             .collect();
         for (at, chunk) in chunks {
             self.direct(to, frame_type::SYNC_DATA, json!({ "xfer": xfer, "offset": at, "total": total }), &chunk);
@@ -578,9 +596,6 @@ impl Driver {
     }
 
     fn sync_data(&mut self, from: String, frame: WireFrame, now: Instant) {
-        let xfer = frame.header["xfer"].as_str().unwrap_or("").to_string();
-        let offset = frame.header["offset"].as_u64().unwrap_or(0) as usize;
-        let total = frame.header["total"].as_u64().unwrap_or(0) as usize;
         let gone = frame.header["gone"].as_bool() == Some(true);
         let in_round = self.round.as_ref().is_some_and(|r| r.peer == from);
         if gone {
@@ -592,6 +607,53 @@ impl Driver {
                 }
                 if self.stalls < MAX_STALLS {
                     self.want = Some((from, now + if no_doc { GAP_GRACE } else { Duration::ZERO }));
+                }
+            }
+            return;
+        }
+        let xfer = frame.header["xfer"].as_str().unwrap_or("").to_string();
+        let Ok(offset) = usize::try_from(frame.header["offset"].as_u64().unwrap_or(0)) else {
+            if in_round {
+                self.round = None;
+                self.want = Some((from, now + GAP_GRACE));
+            }
+            return;
+        };
+        let Ok(total) = usize::try_from(frame.header["total"].as_u64().unwrap_or(0)) else {
+            if in_round {
+                self.round = None;
+                self.want = Some((from, now + GAP_GRACE));
+            }
+            return;
+        };
+        if total > MAX_SYNC_BYTES || frame.payload.len() > MAX_SYNC_BYTES {
+            tracing::warn!(
+                peer = %from,
+                total,
+                payload = frame.payload.len(),
+                "chat relay: sync payload exceeds cap"
+            );
+            if in_round {
+                self.round = None;
+                self.stalls += 1;
+                if self.stalls < MAX_STALLS {
+                    self.want = Some((from, now + GAP_GRACE));
+                }
+            }
+            return;
+        }
+        if total > 0 && frame.payload.is_empty() {
+            tracing::warn!(
+                peer = %from,
+                total,
+                offset,
+                "chat relay: empty sync payload with non-zero total"
+            );
+            if in_round {
+                self.round = None;
+                self.stalls += 1;
+                if self.stalls < MAX_STALLS {
+                    self.want = Some((from, now + GAP_GRACE));
                 }
             }
             return;
@@ -612,9 +674,15 @@ impl Driver {
         let round = self.round.as_mut().expect("just checked");
         if offset == 0 && round.xfer.is_empty() {
             round.xfer = xfer.clone();
-            round.buf.reserve_exact(total.min(64 * 1024 * 1024));
+            round.total = total;
+            round.buf.reserve(total.min(SYNC_WINDOW));
         }
-        if round.xfer != xfer || offset != round.buf.len() {
+        if round.xfer != xfer
+            || offset != round.buf.len()
+            || total != round.total
+            || round.buf.len().saturating_add(frame.payload.len()) > round.total
+            || round.buf.len().saturating_add(frame.payload.len()) > MAX_SYNC_BYTES
+        {
             self.round = None;
             self.want = Some((from, now + GAP_GRACE));
             return;
@@ -623,7 +691,7 @@ impl Driver {
         round.last_progress = now;
         self.stalls = 0;
         let received = round.buf.len();
-        if received >= total {
+        if received >= round.total {
             let blob = std::mem::take(&mut round.buf);
             self.sink.relay_import(&blob, true);
             let _ = self.events.send(RelayEvent::Applied);

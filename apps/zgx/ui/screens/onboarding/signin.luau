@@ -126,9 +126,11 @@ function M.screen(props: Props?): Node
 	local pill_focused = ui.state("signin_pill_focused", true)
 	local pill_touched = ui.state("signin_pill_touched", false)
 
-	menu_open:set(false)
-	pill_focused:set(true)
-	pill_touched:set(false)
+	state.once_a_visit("init:signin", function()
+		menu_open:set(false)
+		pill_focused:set(true)
+		pill_touched:set(false)
+	end)
 
 	local glimm = Ando.create_glimm("signin_glimm")
 	local pill_wrap_ref = ui.ref()
@@ -258,18 +260,15 @@ function M.screen(props: Props?): Node
 		end
 	end)
 
-	local entered = false
 	local function run_entrance()
-		if entered then
-			return
-		end
-		entered = true
-		Ando.stagger_enter({
-			{ ref = title_ref, delay = 0, dist = 16, blur = 8 },
-			{ ref = control_ref, delay = Ando.STAGGER_BLOCK, dist = 16, blur = 8 },
-			{ ref = cta_ref, delay = Ando.STAGGER_BLOCK + 70, dist = 14, blur = 6 },
-			{ ref = footer_links_ref, delay = Ando.STAGGER_BLOCK * 2 + 40, dist = 12, blur = 6 },
-		})
+		state.once_a_visit("enter:signin", function()
+			Ando.stagger_enter({
+				{ ref = title_ref, delay = 0, dist = 16, blur = 8 },
+				{ ref = control_ref, delay = Ando.STAGGER_BLOCK, dist = 16, blur = 8 },
+				{ ref = cta_ref, delay = Ando.STAGGER_BLOCK + 70, dist = 14, blur = 6 },
+				{ ref = footer_links_ref, delay = Ando.STAGGER_BLOCK * 2 + 40, dist = 12, blur = 6 },
+			})
+		end)
 	end
 
 	-- Exact Ando input-ring color state (#51a6f5 focus blue -> #75db84 valid green -> #fb2c36 danger red)

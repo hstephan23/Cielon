@@ -1,8 +1,11 @@
-import { env, runInDurableObject } from "cloudflare:test";
+import { SELF, env, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { decodeFrame, encodeFrame, FRAME, type Frame } from "../../src/chat-frames";
 import { getMeta, headSeq, setMeta } from "../../src/chat-log";
-import { AUTH_USER_HEADER } from "../../src/env";
+import { AUTH_ORG_HEADER, AUTH_USER_HEADER } from "../../src/env";
+import { hasRelayQueue, queueLength } from "../../src/chat-relay";
+import { pendingChatWake } from "../../src/chat-wakes";
+import { seedDriverHost } from "./cloud-helpers";
 
 const user = "regressions-owner";
 const room = (name: string) => env.CHAT_ROOMS.get(env.CHAT_ROOMS.idFromName(`chat2/${name}`));
@@ -152,6 +155,159 @@ describe("relay layer regressions", () => {
     viewer.sendFrame(FRAME.enqueue, { batchId: "m1" }, bytes(2));
     await viewer.nextOf(FRAME.queued);
     expect(await old.nextOf(FRAME.row, 1000)).not.toBe("timeout");
+  });
+
+  it("chatHost queries owner RegistryRoom and handleDelivered fails closed for non-owner guests", async () => {
+    const name = crypto.randomUUID();
+    const orgId = `org_${crypto.randomUUID().slice(0, 8)}`;
+    const ownerId = `owner_${crypto.randomUUID().slice(0, 8)}`;
+    const guestId = `guest_${crypto.randomUUID().slice(0, 8)}`;
+    await withEnv(name, { CHAT_RELAY_LAYER: "1" });
+
+    // Seed OrgRoom share so ownerId owns the chat and guestId is a driver.
+    const hostDevice = "cloud-owner-host";
+    const ownerTok = `${ownerId}@${orgId}`;
+    await seedDriverHost(orgId, ownerId, name, hostDevice);
+    const putViewer = await SELF.fetch(`https://edge.test/org/${orgId}/shares/${name}`, {
+      method: "PUT",
+      headers: { authorization: `Bearer ${ownerTok}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        hostKind: "personal_cloud",
+        hostDeviceId: hostDevice,
+        members: [{ userId: guestId, role: "viewer" }]
+      })
+    });
+    expect(putViewer.status).toBe(200);
+    await putViewer.body?.cancel();
+    const putDriver = await SELF.fetch(`https://edge.test/org/${orgId}/shares/${name}`, {
+      method: "PUT",
+      headers: { authorization: `Bearer ${ownerTok}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        hostKind: "personal_cloud",
+        hostDeviceId: hostDevice,
+        members: [{ userId: guestId, role: "driver" }]
+      })
+    });
+    expect(putDriver.status).toBe(200);
+    await putDriver.body?.cancel();
+
+    const connectAs = async (uid: string, device: string, relay = true, extraHello: Record<string, unknown> = {}) => {
+      const response = await room(name).fetch(`https://chat/ws?device=${device}&chatId=${name}`, {
+        headers: {
+          [AUTH_USER_HEADER]: uid,
+          [AUTH_ORG_HEADER]: orgId,
+          upgrade: "websocket"
+        }
+      });
+      expect(response.status).toBe(101);
+      const socket = response.webSocket!;
+      socket.accept();
+      socket.binaryType = "arraybuffer";
+      const frames: Frame[] = [];
+      const waiters: Array<() => void> = [];
+      socket.addEventListener("message", event => {
+        const frame = decodeFrame(new Uint8Array(event.data as ArrayBuffer));
+        if (frame) frames.push(frame);
+        waiters.splice(0).forEach(wake => wake());
+      });
+      const nextOf = async (type: Frame["type"], ms = 3000): Promise<Frame | "timeout"> => {
+        const deadline = Date.now() + ms;
+        for (;;) {
+          const index = frames.findIndex(f => f.type === type);
+          if (index >= 0) return frames.splice(index, 1)[0]!;
+          const left = deadline - Date.now();
+          if (left <= 0) return "timeout";
+          await Promise.race([
+            new Promise<void>(resolve => waiters.push(resolve)),
+            new Promise<void>(resolve => setTimeout(resolve, left))
+          ]);
+        }
+      };
+      const sendFrame = (type: Frame["type"], header: Record<string, unknown>, payload?: Uint8Array) => {
+        const frame = encodeFrame(type, header, payload);
+        socket.send(frame.buffer.slice(frame.byteOffset, frame.byteOffset + frame.byteLength) as ArrayBuffer);
+      };
+      sendFrame(FRAME.hello, { cursor: 0, device, ...(relay ? { relay: 1 } : {}), ...extraHello });
+      expect(await nextOf(FRAME.state)).not.toBe("timeout");
+      return { socket, sendFrame, nextOf };
+    };
+
+    const queueCount = () =>
+      runInDurableObject(room(name), (_instance, state) =>
+        hasRelayQueue(state.storage.sql) ? queueLength(state.storage.sql) : 0
+      );
+
+    // Owner enqueues batch "m1".
+    const ownerSender = await connectAs(ownerId, "owner-phone", true);
+    ownerSender.sendFrame(FRAME.enqueue, { batchId: "m1" }, bytes(5));
+    expect(await ownerSender.nextOf(FRAME.queued)).not.toBe("timeout");
+    expect(await queueCount()).toBe(1);
+
+    // 1) Owner's registry has NO chat row (host === null): guest's delivered MUST fail closed (not delete m1!).
+    const guest = await connectAs(guestId, "guest-dev", true);
+    guest.sendFrame(FRAME.delivered, { batchIds: ["m1"] });
+    guest.sendFrame(FRAME.probe, {});
+    expect(await guest.nextOf(FRAME.probeOk)).not.toBe("timeout");
+    await new Promise(resolve => setTimeout(resolve, 100));
+    expect(await queueCount()).toBe(1);
+
+    // 2) Guest poisons their OWN RegistryRoom claiming guest-dev hosts the chat: MUST STILL fail closed!
+    const guestRegistry = env.REGISTRY_ROOMS.get(env.REGISTRY_ROOMS.idFromName(`reg1/${orgId}/${guestId}`));
+    await runInDurableObject(guestRegistry, (_instance, state) => {
+      state.storage.sql.exec(
+        "INSERT INTO rows (kind, id, seq, deleted, del_hlc, fields, clocks) VALUES ('chats', ?, 1, 0, NULL, ?, '{}')",
+        name,
+        JSON.stringify({ deviceId: "guest-dev" })
+      );
+    });
+    guest.sendFrame(FRAME.delivered, { batchIds: ["m1"] });
+    guest.sendFrame(FRAME.probe, {});
+    expect(await guest.nextOf(FRAME.probeOk)).not.toBe("timeout");
+    await new Promise(resolve => setTimeout(resolve, 100));
+    expect(await queueCount()).toBe(1);
+
+    // 3) Owner's RegistryRoom records hostDevice; guest spoofing device=hostDevice STILL cannot retire m1!
+    const ownerRegistry = env.REGISTRY_ROOMS.get(env.REGISTRY_ROOMS.idFromName(`reg1/${orgId}/${ownerId}`));
+    await runInDurableObject(ownerRegistry, (_instance, state) => {
+      state.storage.sql.exec(
+        "INSERT INTO rows (kind, id, seq, deleted, del_hlc, fields, clocks) VALUES ('chats', ?, 1, 0, NULL, ?, '{}') ON CONFLICT(kind, id) DO UPDATE SET fields = excluded.fields",
+        name,
+        JSON.stringify({ deviceId: hostDevice })
+      );
+    });
+    const guestSpoof = await connectAs(guestId, hostDevice, true);
+    guestSpoof.sendFrame(FRAME.delivered, { batchIds: ["m1"] });
+    guestSpoof.sendFrame(FRAME.probe, {});
+    expect(await guestSpoof.nextOf(FRAME.probeOk)).not.toBe("timeout");
+    await new Promise(resolve => setTimeout(resolve, 100));
+    expect(await queueCount()).toBe(1);
+
+    // 4) Genuine owner on hostDevice retires m1 cleanly.
+    const ownerHost = await connectAs(ownerId, hostDevice, true);
+    ownerHost.sendFrame(FRAME.delivered, { batchIds: ["m1"] });
+    await expect.poll(() => queueCount()).toBe(0);
+    ownerHost.socket.close();
+    await expect
+      .poll(() =>
+        runInDurableObject(room(name), (_instance, state) =>
+          state.getWebSockets().filter(ws => {
+            const s = ws.deserializeAttachment() as { userId?: string; device?: string } | null;
+            return s?.userId === ownerId && s?.device === hostDevice;
+          }).length
+        )
+      )
+      .toBe(0);
+
+    // 5) Non-relay guest connecting with gen: 3 (no hostDevice hint) wakes OWNER's host from OWNER's registry,
+    // even though guest's own registry still points to "guest-dev" and guestSpoof is spoofing hostDevice!
+    const guestLegacy = await connectAs(guestId, "guest-legacy", false, { gen: 3 });
+    await expect
+      .poll(() =>
+        runInDurableObject(room(name), (_instance, state) => pendingChatWake(state.storage.sql))
+      )
+      .toMatchObject({ host_device: hostDevice, user_id: ownerId });
+
+    for (const c of [ownerSender, guest, guestSpoof, guestLegacy]) c.socket.close();
   });
 });
 

@@ -59,7 +59,7 @@ test("multiplayer-m5: org_catalog store phases, stale cross-org reply cancellati
 
 	app:command("org_catalog_stub.probe_badges")
 	app:frames(5)
-	local out_probe = app:state("org_catalog_stub_probe") :: any
+	local out_probe = app:state("org_catalog_stub_badges") :: any
 	expect(out_probe.focus_verified).to_be(false)
 	expect(out_probe.airy_verified).to_be(false)
 	expect(out_probe.dracula_verified).to_be(false)
@@ -103,7 +103,7 @@ test("multiplayer-m5: org_catalog store phases, stale cross-org reply cancellati
 
 	app:command("org_catalog_stub.probe_badges")
 	app:frames(5)
-	local cleared_probe = app:state("org_catalog_stub_probe") :: any
+	local cleared_probe = app:state("org_catalog_stub_badges") :: any
 	expect(cleared_probe.focus_verified).to_be(false)
 	expect(cleared_probe.ping_verified).to_be(false)
 	expect(cleared_probe.linear_verified).to_be(false)
@@ -220,7 +220,7 @@ test("multiplayer-m5: settings org catalog renders signed-out state, keys, filte
 
 	app:command("org_catalog_stub.probe_badges")
 	app:frames(5)
-	local after_revoke = app:state("org_catalog_stub_probe") :: any
+	local after_revoke = app:state("org_catalog_stub_badges") :: any
 	expect(after_revoke.ping_verified).to_be(false)
 	expect(after_revoke.ping_revoked).to_be(true)
 	expect(after_revoke.focus_verified).to_be(true)

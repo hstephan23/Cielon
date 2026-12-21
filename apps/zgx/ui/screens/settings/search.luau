@@ -9,6 +9,7 @@ local M = {}
 export type Words = string | Message
 export type Row = { key: string, title: Words, section: Words?, terms: Words?, tab: string?, hidden: (() -> boolean)? }
 export type Hit = {
+	id: string?,
 	page: string,
 	key: string?,
 	tab: string?,
@@ -107,7 +108,7 @@ function M.find(query: string): { Hit }
 		if streamer.settings_page_hidden(page) then
 			continue
 		end
-		for _, e in pages[page] or {} do
+		for entry_idx, e in pages[page] or {} do
 			n += 1
 			if e.hidden and e.hidden() then
 				continue
@@ -135,6 +136,7 @@ function M.find(query: string): { Hit }
 					score += EXACT
 				end
 				table.insert(hits, {
+					id = `{e.page}:{entry_idx}:{e.tab or ""}:{e.key or ""}:{title}`,
 					page = e.page,
 					key = e.key,
 					tab = e.tab,
@@ -152,7 +154,7 @@ function M.find(query: string): { Hit }
 end
 
 local function id_of(h: Hit): string
-	return `{h.page}:{h.tab or ""}:{h.key or ""}`
+	return h.id or `{h.page}:{h.tab or ""}:{h.key or ""}:{h.title}:{h.where}`
 end
 
 M.hits = ui.computed(function(): { Hit }

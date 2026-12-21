@@ -26,6 +26,26 @@ pub struct Listener {
 
 pub const SIGN_IN_ENV: &str = "ZERON_LOGIN_URL_FILE";
 
+/// Synthetic origin marker for a SIP-stripped shell directly spawned by this engine on macOS,
+/// whose `ZERON_ORIGIN` environment variable is hidden by SIP (`KERN_PROCARGS2` strips env).
+pub(crate) const SIP_ENGINE_SHELL_ORIGIN: &str = "sip-shell";
+
+enum EnvRead {
+    Present(Vec<u8>),
+    Empty { sip_shell: bool },
+    Unreadable,
+}
+
+impl From<Option<Vec<u8>>> for EnvRead {
+    fn from(value: Option<Vec<u8>>) -> Self {
+        match value {
+            Some(env) if !env.is_empty() => Self::Present(env),
+            Some(_) => Self::Empty { sip_shell: false },
+            None => Self::Unreadable,
+        }
+    }
+}
+
 const TEST_RUNNERS: &[&str] = &[
     "vitest",
     "jest",
@@ -106,9 +126,10 @@ pub fn is_test_command(args: &[String]) -> bool {
     {
         return true;
     }
-    if Path::new(program)
-        .file_name()
-        .and_then(|n| n.to_str())
+    if program
+        .rsplit(['/', '\\'])
+        .next()
+        .map(strip_exe_suffix)
         .and_then(|n| n.strip_suffix(".test"))
         .is_some_and(|stem| !stem.is_empty())
     {
@@ -335,11 +356,21 @@ impl Owned {
 }
 
 impl Origins {
-    fn resolve(
+    pub fn has_pending_retries(&self) -> bool {
+        self.unreadable
+            .values()
+            .any(|&tries| tries < UNREADABLE_TRIES)
+    }
+
+    pub fn clear_unreadable(&mut self) {
+        self.unreadable.clear();
+    }
+
+    fn resolve_env(
         &mut self,
         pid: u32,
         processes: &HashMap<u32, Process>,
-        read: &mut impl FnMut(u32) -> Option<Vec<u8>>,
+        read: &mut impl FnMut(u32) -> EnvRead,
     ) -> (Option<String>, bool) {
         let engine = std::process::id();
         let mut pid = pid;
@@ -355,12 +386,18 @@ impl Origins {
             let (marker, sign_in) = match self.markers.get(&key) {
                 Some(marker) => marker.clone(),
                 None => match read(pid) {
-                    Some(environment) if !environment.is_empty() => {
-                        let marker = (origin_marker(&environment), has_variable(&environment, SIGN_IN_ENV));
+                    EnvRead::Present(environment) => {
+                        let marker = (
+                            origin_marker(&environment),
+                            has_variable(&environment, SIGN_IN_ENV),
+                        );
                         self.markers.insert(key, marker.clone());
                         marker
                     }
-                    _ => (None, false),
+                    EnvRead::Empty { sip_shell: true } if process.parent == engine => {
+                        (Some(SIP_ENGINE_SHELL_ORIGIN.to_owned()), false)
+                    }
+                    EnvRead::Empty { .. } | EnvRead::Unreadable => (None, false),
                 },
             };
             signing_in |= sign_in;
@@ -375,12 +412,41 @@ impl Origins {
         (None, signing_in)
     }
 
+    #[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
     fn owned(
         &mut self,
         processes: HashMap<u32, Process>,
         mine: &HashSet<u32>,
         accept: &dyn Fn(&str) -> bool,
         mut read: impl FnMut(u32) -> Option<Vec<u8>>,
+    ) -> Owned {
+        self.owned_env_in(
+            processes,
+            mine,
+            accept,
+            |pid| EnvRead::from(read(pid)),
+            |_| true,
+        )
+    }
+
+    #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+    fn owned_env(
+        &mut self,
+        processes: HashMap<u32, Process>,
+        mine: &HashSet<u32>,
+        accept: &dyn Fn(&str) -> bool,
+        read: impl FnMut(u32) -> EnvRead,
+    ) -> Owned {
+        self.owned_env_in(processes, mine, accept, read, |_| true)
+    }
+
+    fn owned_env_in(
+        &mut self,
+        processes: HashMap<u32, Process>,
+        mine: &HashSet<u32>,
+        accept: &dyn Fn(&str) -> bool,
+        mut read: impl FnMut(u32) -> EnvRead,
+        mut accept_sip_shell: impl FnMut(u32) -> bool,
     ) -> Owned {
         let engine = std::process::id();
         let mut roots = HashSet::new();
@@ -393,14 +459,18 @@ impl Origins {
                 Some((marker, _)) => marker.clone(),
                 None if self.unreadable.get(&key).is_some_and(|n| *n >= UNREADABLE_TRIES) => continue,
                 None => match read(pid) {
-                    Some(environment) if !environment.is_empty() => {
+                    EnvRead::Present(environment) => {
                         let marker = origin_marker(&environment);
                         let sign_in = has_variable(&environment, SIGN_IN_ENV);
                         self.markers.insert(key, (marker.clone(), sign_in));
                         self.unreadable.remove(&key);
                         marker
                     }
-                    Some(_) => {
+                    EnvRead::Empty { sip_shell: true } if process.parent == engine => {
+                        self.unreadable.remove(&key);
+                        Some(SIP_ENGINE_SHELL_ORIGIN.to_owned())
+                    }
+                    EnvRead::Empty { .. } => {
                         let tries = self.unreadable.entry(key).or_default();
                         *tries += 1;
                         if *tries >= UNREADABLE_TRIES {
@@ -409,13 +479,19 @@ impl Origins {
                         }
                         continue;
                     }
-                    None => {
+                    EnvRead::Unreadable => {
                         *self.unreadable.entry(key).or_default() += 1;
                         continue;
                     }
                 },
             };
-            if marker.as_deref().is_some_and(accept) {
+            if marker.as_deref().is_some_and(|m| {
+                if m == SIP_ENGINE_SHELL_ORIGIN {
+                    accept_sip_shell(pid)
+                } else {
+                    accept(m)
+                }
+            }) {
                 roots.insert(pid);
             }
         }
@@ -499,15 +575,26 @@ impl Origins {
         false
     }
 
+    #[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
     fn attribute(
         &mut self,
         listeners: &mut [Listener],
         processes: &HashMap<u32, Process>,
         mut read: impl FnMut(u32) -> Option<Vec<u8>>,
+        arguments: impl FnMut(u32) -> Option<Vec<String>>,
+    ) {
+        self.attribute_env(listeners, processes, |pid| EnvRead::from(read(pid)), arguments);
+    }
+
+    fn attribute_env(
+        &mut self,
+        listeners: &mut [Listener],
+        processes: &HashMap<u32, Process>,
+        mut read: impl FnMut(u32) -> EnvRead,
         mut arguments: impl FnMut(u32) -> Option<Vec<String>>,
     ) {
         for listener in listeners.iter_mut() {
-            let (origin, signing_in) = self.resolve(listener.pid, processes, &mut read);
+            let (origin, signing_in) = self.resolve_env(listener.pid, processes, &mut read);
             listener.signing_in = signing_in;
             listener.zeron_owned = origin.is_some();
             listener.origin = origin.filter(|origin| !origin.is_empty());
@@ -744,6 +831,20 @@ pub fn same_process(pid: u32, started_at: u64) -> bool {
     linux_started_at(&fields, boot, ticks) == started_at
 }
 
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn current_process_started_at() -> u64 {
+    let pid = std::process::id();
+    let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+        return 0;
+    };
+    let Some((_, tail)) = stat.rsplit_once(") ") else {
+        return 0;
+    };
+    let fields: Vec<_> = tail.split_whitespace().collect();
+    let (boot, ticks) = linux_clock();
+    linux_started_at(&fields, boot, ticks)
+}
+
 #[cfg(target_os = "linux")]
 pub fn listeners(origins: &mut Origins) -> Option<Vec<Listener>> {
     linux_listeners(origins, None)
@@ -950,6 +1051,11 @@ pub fn same_process(pid: u32, started_at: u64) -> bool {
     libproc::started_at(pid).is_some_and(|at| at == started_at)
 }
 
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) fn current_process_started_at() -> u64 {
+    libproc::started_at(std::process::id()).unwrap_or(0)
+}
+
 #[cfg(target_os = "macos")]
 pub fn listeners(origins: &mut Origins) -> Option<Vec<Listener>> {
     let Some(sockets) = libproc::listening_sockets(None) else {
@@ -967,7 +1073,31 @@ pub fn listeners(origins: &mut Origins) -> Option<Vec<Listener>> {
 pub fn owned(origins: &mut Origins, accept: &dyn Fn(&str) -> bool) -> Option<Owned> {
     let processes = libproc::process_table()?;
     let mine: HashSet<u32> = libproc::pids(unsafe { libc::geteuid() }).into_iter().collect();
-    Some(origins.owned(processes, &mine, accept, environment))
+    Some(origins.owned_env(processes, &mine, accept, read_env))
+}
+
+#[cfg(target_os = "macos")]
+pub fn owned_for_roots(
+    origins: &mut Origins,
+    accept: &dyn Fn(&str) -> bool,
+    roots: &[PathBuf],
+) -> Option<Owned> {
+    let processes = libproc::process_table()?;
+    let mine: HashSet<u32> = libproc::pids(unsafe { libc::geteuid() }).into_iter().collect();
+    Some(origins.owned_env_in(processes, &mine, accept, read_env, |pid| {
+        libproc::cwd(pid)
+            .and_then(|cwd| std::fs::canonicalize(cwd).ok())
+            .is_some_and(|cwd| roots.iter().any(|root| cwd.starts_with(root)))
+    }))
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn owned_for_roots(
+    origins: &mut Origins,
+    accept: &dyn Fn(&str) -> bool,
+    _roots: &[PathBuf],
+) -> Option<Owned> {
+    owned(origins, accept)
 }
 
 #[cfg(target_os = "macos")]
@@ -1025,7 +1155,7 @@ fn macos_listeners(
             });
         }
     }
-    origins.attribute(&mut result, processes, environment, libproc::arguments);
+    origins.attribute_env(&mut result, processes, read_env, libproc::arguments);
     result.sort_by_key(|l| (l.address, l.pid));
     result.dedup_by_key(|l| (l.address, l.pid));
     result
@@ -1066,8 +1196,41 @@ fn command_output(program: &str, args: &[&str], timeout: Duration) -> Option<Vec
 }
 
 #[cfg(target_os = "macos")]
-fn environment(pid: u32) -> Option<Vec<u8>> {
-    procargs(pid).and_then(|buffer| procargs_environment(&buffer))
+fn read_env(pid: u32) -> EnvRead {
+    let Some(buffer) = procargs(pid) else {
+        return EnvRead::Unreadable;
+    };
+    match procargs_environment(&buffer) {
+        Some(env) if !env.is_empty() => EnvRead::Present(env),
+        Some(_) => {
+            let sip_shell = procargs_exec_path(&buffer)
+                .as_deref()
+                .is_some_and(is_sip_shell_path);
+            EnvRead::Empty { sip_shell }
+        }
+        None => EnvRead::Unreadable,
+    }
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn is_sip_shell_path(exec_path: &str) -> bool {
+    matches!(
+        exec_path,
+        "/bin/sh"
+            | "/bin/bash"
+            | "/bin/zsh"
+            | "/bin/dash"
+            | "/bin/ksh"
+            | "/bin/csh"
+            | "/bin/tcsh"
+    )
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn procargs_exec_path(buffer: &[u8]) -> Option<String> {
+    let rest = buffer.get(4..)?;
+    let end = rest.iter().position(|b| *b == 0)?;
+    (!rest[..end].is_empty()).then(|| String::from_utf8_lossy(&rest[..end]).into_owned())
 }
 
 #[cfg(target_os = "macos")]
@@ -1226,7 +1389,7 @@ fn lsof_listeners(origins: &mut Origins) -> Option<Vec<Listener>> {
             });
         }
     }
-    origins.attribute(&mut result, &processes, environment, |pid| commands.get(&pid).cloned());
+    origins.attribute_env(&mut result, &processes, read_env, |pid| commands.get(&pid).cloned());
     result.sort_by_key(|l| (l.address, l.pid));
     result.dedup_by_key(|l| (l.address, l.pid));
     Some(result)
@@ -1891,10 +2054,29 @@ mod windows {
         pub env: Option<Vec<u8>>,
     }
 
-    pub fn read_peb(pid: u32, need_cwd: bool, need_args: bool, need_env: bool) -> Option<PebInfo> {
+    fn read_peb_checked(
+        pid: u32,
+        expected_started_at: Option<u64>,
+        my_sid: Option<*mut c_void>,
+        need_cwd: bool,
+        need_args: bool,
+        need_env: bool,
+    ) -> Option<PebInfo> {
         let handle = OwnedHandle::new(unsafe {
             OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, 0, pid)
         })?;
+        if let Some(sid) = my_sid
+            && !same_user(handle.as_raw(), sid)
+        {
+            return None;
+        }
+        let started_before = process_started_at(handle.as_raw());
+        if let Some(expected) = expected_started_at
+            && expected > 0
+            && started_before != Some(expected)
+        {
+            return None;
+        }
         let mut pbi = ProcessBasicInformation::default();
         let mut ret_len: u32 = 0;
         let status = unsafe {
@@ -1946,15 +2128,46 @@ mod windows {
                 .unwrap_or(0);
             info.env = read_environment_at(handle.as_raw(), env_ptr, env_size_hint);
         }
+        // Re-verify creation time after PEB reads so recycled PIDs cannot be misattributed.
+        let started_after = process_started_at(handle.as_raw());
+        if let Some(expected) = expected_started_at
+            && expected > 0
+            && started_after != Some(expected)
+        {
+            return None;
+        }
+        if started_before.is_some() && started_after != started_before {
+            return None;
+        }
         Some(info)
     }
 
-    pub fn environment(pid: u32) -> Option<Vec<u8>> {
-        read_peb(pid, false, false, true)?.env
+    #[cfg(test)]
+    pub fn read_peb(pid: u32, need_cwd: bool, need_args: bool, need_env: bool) -> Option<PebInfo> {
+        read_peb_checked(pid, None, None, need_cwd, need_args, need_env)
     }
 
-    pub fn arguments(pid: u32) -> Option<Vec<String>> {
-        read_peb(pid, false, true, false)?.args
+    #[cfg(test)]
+    pub fn read_peb_for(
+        pid: u32,
+        expected_started_at: u64,
+        need_cwd: bool,
+        need_args: bool,
+        need_env: bool,
+    ) -> Option<PebInfo> {
+        read_peb_checked(
+            pid,
+            Some(expected_started_at),
+            None,
+            need_cwd,
+            need_args,
+            need_env,
+        )
+    }
+
+    #[cfg(test)]
+    pub fn environment(pid: u32) -> Option<Vec<u8>> {
+        read_peb(pid, false, false, true)?.env
     }
 
     pub fn same_process(pid: u32, started_at: u64) -> bool {
@@ -1976,17 +2189,45 @@ mod windows {
         process_started_at(handle.as_raw()) == Some(started_at)
     }
 
+    #[cfg(test)]
+    pub fn current_process_started_at() -> u64 {
+        process_started_at(unsafe { GetCurrentProcess() }).unwrap_or(0)
+    }
+
     pub fn owned(origins: &mut Origins, accept: &dyn Fn(&str) -> bool) -> Option<Owned> {
+        let my_sid_buf = current_user_sid()?;
+        let my_sid = unsafe { (*(my_sid_buf.as_ptr().cast::<TOKEN_USER>())).User.Sid };
         let (processes, mine) = process_table()?;
-        Some(origins.owned(processes, &mine, accept, environment))
+        let started: HashMap<u32, u64> = processes
+            .iter()
+            .map(|(&pid, proc_info)| (pid, proc_info.started_at))
+            .collect();
+        Some(origins.owned(processes, &mine, accept, |pid| {
+            read_peb_checked(
+                pid,
+                started.get(&pid).copied(),
+                Some(my_sid),
+                false,
+                false,
+                true,
+            )?
+            .env
+        }))
     }
 
     pub fn owned_listeners(origins: &mut Origins, owned: &Owned) -> Option<Vec<Listener>> {
         if owned.is_empty() {
             return Some(Vec::new());
         }
+        let my_sid_buf = current_user_sid()?;
+        let my_sid = unsafe { (*(my_sid_buf.as_ptr().cast::<TOKEN_USER>())).User.Sid };
         let sockets = listening_sockets(Some(&owned.pids))?;
-        Some(collect_listeners(origins, sockets, &owned.processes))
+        Some(collect_listeners(
+            origins,
+            sockets,
+            &owned.processes,
+            Some(my_sid),
+        ))
     }
 
     pub fn listeners(origins: &mut Origins) -> Option<Vec<Listener>> {
@@ -1994,14 +2235,24 @@ mod windows {
         if sockets.is_empty() {
             return Some(Vec::new());
         }
-        let (processes, _) = process_table()?;
-        Some(collect_listeners(origins, sockets, &processes))
+        let my_sid_buf = current_user_sid()?;
+        let my_sid = unsafe { (*(my_sid_buf.as_ptr().cast::<TOKEN_USER>())).User.Sid };
+        let (processes, mine) = process_table()?;
+        let sockets: Vec<(u32, SocketAddr)> = sockets
+            .into_iter()
+            .filter(|(pid, _)| mine.contains(pid))
+            .collect();
+        if sockets.is_empty() {
+            return Some(Vec::new());
+        }
+        Some(collect_listeners(origins, sockets, &processes, Some(my_sid)))
     }
 
     fn collect_listeners(
         origins: &mut Origins,
         sockets: Vec<(u32, SocketAddr)>,
         processes: &HashMap<u32, Process>,
+        my_sid: Option<*mut c_void>,
     ) -> Vec<Listener> {
         let mut by_pid: HashMap<u32, Vec<SocketAddr>> = HashMap::new();
         for (pid, address) in sockets {
@@ -2014,7 +2265,9 @@ mod windows {
             let Some(process) = processes.get(&pid) else {
                 continue;
             };
-            let Some(info) = read_peb(pid, true, true, true) else {
+            let Some(info) =
+                read_peb_checked(pid, Some(process.started_at), my_sid, true, true, true)
+            else {
                 continue;
             };
             let Some(cwd) = info.cwd.and_then(|cwd| std::fs::canonicalize(cwd).ok()) else {
@@ -2046,11 +2299,27 @@ mod windows {
             processes,
             |pid| match cached_envs.get(&pid) {
                 Some(env) => env.clone(),
-                None => environment(pid),
+                None => read_peb_checked(
+                    pid,
+                    processes.get(&pid).map(|p| p.started_at),
+                    my_sid,
+                    false,
+                    false,
+                    true,
+                )
+                .and_then(|info| info.env),
             },
             |pid| match cached_args.get(&pid) {
                 Some(args) => args.clone(),
-                None => arguments(pid),
+                None => read_peb_checked(
+                    pid,
+                    processes.get(&pid).map(|p| p.started_at),
+                    my_sid,
+                    false,
+                    true,
+                    false,
+                )
+                .and_then(|info| info.args),
             },
         );
         result.sort_by_key(|l| (l.address, l.pid));
@@ -2061,6 +2330,8 @@ mod windows {
 
 #[cfg(windows)]
 pub use windows::{listeners, owned, owned_listeners, same_process};
+#[cfg(all(test, windows))]
+pub(crate) use windows::current_process_started_at;
 
 #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 pub fn listeners(_origins: &mut Origins) -> Option<Vec<Listener>> {
@@ -2077,6 +2348,10 @@ pub fn owned_listeners(_origins: &mut Origins, _owned: &Owned) -> Option<Vec<Lis
 #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 pub fn same_process(_pid: u32, _started_at: u64) -> bool {
     false
+}
+#[cfg(all(test, not(any(target_os = "macos", target_os = "linux", windows))))]
+pub(crate) fn current_process_started_at() -> u64 {
+    0
 }
 
 #[cfg(test)]
@@ -2721,6 +2996,14 @@ mod tests {
         assert!(!same_process(pid, 0));
 
         let info = windows::read_peb(pid, true, true, true).expect("own PEB readable");
+        assert!(
+            windows::read_peb_for(pid, me.started_at, true, false, false).is_some(),
+            "matching creation time passes PID-reuse guard"
+        );
+        assert!(
+            windows::read_peb_for(pid, me.started_at + 1000, true, false, false).is_none(),
+            "mismatched creation time rejects recycled PID"
+        );
         let cwd = info.cwd.expect("own cwd").canonicalize().unwrap();
         assert_eq!(cwd, std::env::current_dir().unwrap().canonicalize().unwrap());
         assert!(!info.args.expect("own args").is_empty());
@@ -2849,6 +3132,16 @@ mod tests {
         assert!(is_test_command(&words(&["cmd", "/c", "jest"])));
         assert!(is_test_command(&words(&["cmd", "/D", "/S", "/C", "vitest", "run"])));
         assert!(is_test_command(&words(&["cmd", "/c", "npm", "test"])));
+        assert!(is_test_command(&words(&[
+            r"C:\Users\me\AppData\Local\Temp\go-build2214\b001\server.test.exe",
+            "-test.v",
+        ])));
+        assert!(is_test_command(&words(&[
+            r"C:\Temp\api.test.EXE",
+            "-test.run",
+            "TestServer",
+        ])));
+        assert!(!is_test_command(&words(&[r"C:\work\.test.exe"])));
         assert_eq!(strip_exe_suffix("app-0123456789abcdef.EXE"), "app-0123456789abcdef");
         assert_eq!(strip_exe_suffix("app-0123456789abcdef.exe"), "app-0123456789abcdef");
         assert_eq!(strip_exe_suffix("app"), "app");
@@ -2866,6 +3159,113 @@ mod tests {
         assert_eq!(origin_marker_in(&env, true).as_deref(), Some("chat:mixed"));
         assert!(has_variable_in(&env, SIGN_IN_ENV, true));
         assert!(!has_variable_in(&env, SIGN_IN_ENV, false));
+    }
+
+    #[test]
+    fn origins_has_pending_retries_clears_once_settled_or_readable() {
+        let p = |parent, started_at| Process { parent, started_at };
+        let processes: HashMap<u32, Process> = [(200, p(1, 2)), (300, p(1, 3))].into();
+        let mine: HashSet<u32> = processes.keys().copied().collect();
+        let accept = |origin: &str| origin == "chat:a";
+        let readable = std::cell::Cell::new(false);
+        let read = |pid: u32| match pid {
+            200 if readable.get() => Some(environment(&["ZERON_ORIGIN=chat:a"])),
+            200 => Some(Vec::new()),
+            _ => None,
+        };
+        let mut origins = Origins::default();
+        assert!(!origins.has_pending_retries());
+
+        let owned = origins.owned(processes.clone(), &mine, &accept, read);
+        assert!(owned.is_empty());
+        assert!(origins.has_pending_retries(), "try 1 leaves pending retries");
+
+        readable.set(true);
+        let owned = origins.owned(processes.clone(), &mine, &accept, read);
+        assert!(owned.pids.contains(&200));
+        assert!(origins.has_pending_retries(), "pid 300 still on try 2 < UNREADABLE_TRIES");
+
+        let _ = origins.owned(processes.clone(), &mine, &accept, read);
+        assert!(
+            !origins.has_pending_retries(),
+            "pid 300 reached UNREADABLE_TRIES so scanner can settle"
+        );
+    }
+
+    #[test]
+    fn sip_stripped_engine_shell_attributes_scrubbed_descendants_without_catching_unrelated_shells()
+    {
+        let engine = std::process::id();
+        let p = |parent, started_at| Process { parent, started_at };
+        let processes: HashMap<u32, Process> = [
+            // Direct engine child: SIP-stripped /bin/sh -> scrubbed server.
+            (100, p(engine, 1)),
+            (101, p(100, 2)),
+            // Direct engine child: SIP-stripped /bin/sh -> child with explicit foreign marker.
+            (110, p(engine, 3)),
+            (111, p(110, 4)),
+            // Unrelated user terminal shell (parent != engine) -> server.
+            (200, p(1, 5)),
+            (201, p(200, 6)),
+            // Engine -> marked agent -> intermediate SIP shell -> scrubbed server.
+            (300, p(engine, 7)),
+            (301, p(300, 8)),
+            (302, p(301, 9)),
+            // Direct engine child: non-SIP unmarked process (e.g. user's python).
+            (400, p(engine, 10)),
+        ]
+        .into();
+        let mine: HashSet<u32> = processes.keys().copied().collect();
+        let accept = |origin: &str| origin == "chat:a";
+        let read = |pid: u32| match pid {
+            100 | 110 | 200 | 301 => EnvRead::Empty { sip_shell: true },
+            101 | 201 | 302 | 400 => EnvRead::Present(environment(&["__CF_USER=1"])),
+            111 => EnvRead::Present(environment(&["ZERON_ORIGIN=chat:foreign"])),
+            300 => EnvRead::Present(environment(&["ZERON_ORIGIN=chat:a"])),
+            _ => EnvRead::Unreadable,
+        };
+
+        let mut origins = Origins::default();
+        let owned = origins.owned_env(processes.clone(), &mine, &accept, read);
+        assert!(owned.pids.contains(&101), "scrubbed child of engine SIP shell is owned");
+        assert!(owned.pids.contains(&302), "scrubbed child under agent -> SIP shell is owned");
+        assert!(!owned.pids.contains(&201), "unrelated user SIP shell is never owned");
+        assert!(!owned.pids.contains(&400), "unmarked non-SIP engine child is never owned");
+
+        let mut listeners: Vec<Listener> =
+            [101, 111, 201, 302, 400].into_iter().map(listener_of).collect();
+        origins.attribute_env(&mut listeners, &processes, read, |_| None);
+
+        assert!(listeners[0].zeron_owned);
+        assert_eq!(listeners[0].origin.as_deref(), Some(SIP_ENGINE_SHELL_ORIGIN));
+
+        assert!(listeners[1].zeron_owned);
+        assert_eq!(
+            listeners[1].origin.as_deref(),
+            Some("chat:foreign"),
+            "explicit child marker overrides SIP shell fallback"
+        );
+
+        assert!(!listeners[2].zeron_owned, "unrelated SIP shell is not zeron_owned");
+        assert!(listeners[3].zeron_owned);
+        assert_eq!(
+            listeners[3].origin.as_deref(),
+            Some("chat:a"),
+            "walks through intermediate SIP shell to marked agent"
+        );
+        assert!(!listeners[4].zeron_owned, "unmarked non-SIP engine child is not zeron_owned");
+    }
+
+    #[test]
+    fn procargs_exec_path_and_sip_shell_detection() {
+        let mut buffer = 2i32.to_ne_bytes().to_vec();
+        buffer.extend_from_slice(b"/bin/bash\0\0\0sh\0-c\0");
+        assert_eq!(procargs_exec_path(&buffer).as_deref(), Some("/bin/bash"));
+        assert!(is_sip_shell_path("/bin/bash"));
+        assert!(is_sip_shell_path("/bin/sh"));
+        assert!(is_sip_shell_path("/bin/zsh"));
+        assert!(!is_sip_shell_path("/usr/bin/python3"));
+        assert!(!is_sip_shell_path("/opt/homebrew/bin/zsh"));
     }
 
     #[tokio::test]

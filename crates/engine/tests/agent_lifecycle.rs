@@ -571,8 +571,8 @@ async fn a_run_s_zeron_tools_come_from_the_engine_on_a_token_that_dies_with_it()
         let instructions = rig.ledger.instructions.lock().unwrap()[0]
             .clone()
             .expect("CLI-first runs carry compact CLI instructions");
-        assert!(instructions.contains("zeron tool list"), "{instructions}");
-        assert!(instructions.contains("zeron mcp"), "{instructions}");
+        assert!(instructions.contains("cielon tool list"), "{instructions}");
+        assert!(instructions.contains("cielon mcp"), "{instructions}");
 
         let run_file_path = rig.ledger.envs.lock().unwrap()[0]
             .get(zeron_proto::McpServer::RUN_FILE_ENV)

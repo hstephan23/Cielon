@@ -182,6 +182,7 @@ struct CoreState {
     held: Vec<HeldSend>,
     kept: HashMap<String, Vec<String>>,
     context_usage: Option<ContextUsage>,
+    mission_board: Option<zeron_proto::MissionBoard>,
     echoes: HashMap<String, Arc<Entry>>,
     setup_placeholder: Option<Arc<Entry>>,
     pending: Vec<PendingSend>,
@@ -192,6 +193,8 @@ struct CoreState {
     transfer_progress: Option<f64>,
     hydrated: bool,
     comment_cache: CommentCache,
+    local_presence_open_door: Option<bool>,
+    local_presence_typing_draft: Option<String>,
     transcript_revision: u64,
     composer_revision: u64,
 }
@@ -268,6 +271,7 @@ impl SessionCore {
                         kept
                     }),
                 context_usage: None,
+                mission_board: None,
                 echoes: HashMap::new(),
                 setup_placeholder: None,
                 pending: Vec::new(),
@@ -278,6 +282,8 @@ impl SessionCore {
                 transfer_progress: None,
                 hydrated: false,
                 comment_cache: CommentCache::default(),
+                local_presence_open_door: None,
+                local_presence_typing_draft: None,
                 transcript_revision: 0,
                 composer_revision: 0,
             }),
@@ -385,7 +391,7 @@ impl SessionCore {
                 on_multiplayer,
                 cancel: client.cancel.clone(),
                 relay_layer: client.config.relay_layer,
-                route: self.relay_route(client, &meta.device_id, meta.room_gen),
+                route: self.relay_route(client, &meta),
                 journaled: self.journaled.load(Ordering::Acquire),
                 path: client.path_gate(),
             },
@@ -403,21 +409,22 @@ impl SessionCore {
     fn relay_route(
         &self,
         client: &Arc<ClientInner>,
-        device_id: &str,
-        generation: u32,
+        meta: &crate::client::ResolvedChatMeta,
     ) -> crate::live::room::RelayRoute {
         use zeron_proto::relay_gen::CHAT_RELAY_CAPABILITY;
         let workspace = client.workspace.snapshot();
-        let device = workspace.device(device_id);
+        let device = workspace.device(&meta.device_id);
         let host_online = device.is_some_and(|d| d.online);
         let on_screen = self.view_attached();
         crate::live::room::RelayRoute {
-            generation,
-            host: device_id.to_owned(),
-            host_reads_queue: device
-                .is_some_and(|d| d.capabilities.iter().any(|c| c == CHAT_RELAY_CAPABILITY)),
+            generation: meta.room_gen,
+            host: meta.device_id.clone(),
+            host_reads_queue: !meta.teammate_share
+                && device
+                    .is_some_and(|d| d.capabilities.iter().any(|c| c == CHAT_RELAY_CAPABILITY)),
             on_screen,
             host_online,
+            teammate_share: meta.teammate_share,
         }
     }
 
@@ -426,7 +433,7 @@ impl SessionCore {
         let Some(meta) = client.resolve_chat_meta(&self.chat_id) else {
             return;
         };
-        room.set_route(&self.relay_route(client, &meta.device_id, meta.room_gen));
+        room.set_route(&self.relay_route(client, &meta));
     }
 
     pub(crate) fn flush(&self) {
@@ -534,7 +541,9 @@ impl SessionCore {
             .as_ref()
             .map_or(zeron_proto::ShareRole::Owner, |m| m.share_role);
         let frozen = meta.as_ref().is_some_and(|m| m.frozen);
-        let read_only = frozen || share_role.is_read_only();
+        let read_only = meta
+            .as_ref()
+            .is_some_and(crate::client::ResolvedChatMeta::is_read_only);
         let host_kind = meta
             .as_ref()
             .map_or(zeron_proto::SessionHostKind::Unknown, |m| m.host_kind);
@@ -546,7 +555,7 @@ impl SessionCore {
             Demo(Vec<zeron_proto::SessionComment>),
             CachedOnly,
         }
-        let (presence, comment_source, comments_state) = if let Some(room) = self.room() {
+        let (mut presence, comment_source, comments_state) = if let Some(room) = self.room() {
             let (head_seq, comments) = room.comments_snapshot();
             (
                 room.presence_snapshot(),
@@ -573,6 +582,13 @@ impl SessionCore {
         let mut ran_uploads: Vec<String> = Vec::new();
         {
             let mut st = lock(&self.state);
+            apply_local_presence_overlay(
+                &mut presence,
+                client.credentials.user_id(),
+                &client.config.device_id,
+                st.local_presence_open_door,
+                st.local_presence_typing_draft.as_deref(),
+            );
             let comments = match comment_source {
                 CommentSource::Room { head_seq, comments } => {
                     st.comment_cache.merge(head_seq, comments);
@@ -591,6 +607,7 @@ impl SessionCore {
             }
             if dirty.meta {
                 st.context_usage = self.doc.context_usage();
+                st.mission_board = self.doc.mission_board();
             }
             let held = matches!(machine, MachineWait::Updating | MachineWait::Slow);
             let echoes_changed =
@@ -672,7 +689,7 @@ impl SessionCore {
         let meta = client.resolve_chat_meta(&self.chat_id);
         let read_only = meta
             .as_ref()
-            .is_some_and(|m| m.frozen || m.share_role.is_read_only());
+            .is_some_and(crate::client::ResolvedChatMeta::is_read_only);
         let snapshot = self.snapshot();
         let degraded = client.chat_delivery_degraded(&self.chat_id);
         let room = client.room_state(&self.chat_id);
@@ -761,14 +778,25 @@ impl SessionCore {
         }
         let attached_at = self.attached_at_ms.load(Ordering::Acquire);
         let room = self.room();
+        let base_generation = row.map_or_else(|| meta.map_or(1, |m| m.room_gen), |r| r.room_gen);
+        let generation = if room.as_ref().is_some_and(|room| room.relayed()) {
+            base_generation.max(zeron_proto::relay_gen::RELAY_ROOM_GEN)
+        } else {
+            base_generation
+        };
+        let host_online = if meta.is_some_and(|m| m.teammate_share) && device.is_none() {
+            true
+        } else {
+            device.is_some_and(|d| d.online)
+        };
         snapshot::transcript_load(snapshot::LoadInputs {
             has_content: false,
             has_messages: meta.is_some_and(|m| m.has_messages),
             network: client.network_online()
                 && client.connectivity().state != ConnectivityState::Offline,
-            generation: row.map_or_else(|| meta.map_or(1, |m| m.room_gen), |r| r.room_gen),
+            generation,
             room_answered: room.is_some_and(|room| room.answered()),
-            host_online: device.is_some_and(|d| d.online),
+            host_online,
             waited_too_long: self.view_attached()
                 && attached_at > 0
                 && now_ms() - attached_at >= LOAD_PATIENCE_MS,
@@ -1319,6 +1347,7 @@ fn build_snapshot(
         working_since_ms: live.working_since_ms,
         pending: st.pending.clone(),
         context_usage: st.context_usage,
+        mission_board: st.mission_board.clone(),
         hydrated: st.hydrated,
         restored_at_ms: live.restored_at_ms,
         delta: SnapshotDelta::default(),
@@ -1468,19 +1497,126 @@ impl SessionHandle {
     }
 
     pub fn is_read_only(&self) -> bool {
-        self.is_frozen() || self.share_role().is_read_only()
+        self.core
+            .client()
+            .ok()
+            .and_then(|c| c.resolve_chat_meta(&self.core.chat_id))
+            .map_or_else(
+                || self.snapshot().read_only,
+                |m| m.is_read_only(),
+            )
+    }
+
+    pub fn supports_control_grants(&self) -> bool {
+        self.core
+            .client()
+            .ok()
+            .and_then(|c| c.resolve_chat_meta(&self.core.chat_id))
+            .is_some_and(|m| m.supports_control_grants)
+    }
+
+    pub fn has_active_control_grant(&self) -> bool {
+        self.core
+            .client()
+            .ok()
+            .and_then(|c| c.resolve_chat_meta(&self.core.chat_id))
+            .is_some_and(|m| !m.frozen && m.supports_control_grants && m.has_active_control_grant)
+    }
+
+    pub fn active_control_grant(&self) -> Option<zeron_proto::ControlGrant> {
+        self.core
+            .client()
+            .ok()
+            .and_then(|c| c.active_control_grant(&self.core.chat_id))
+    }
+
+    pub fn control_grants(&self) -> Vec<zeron_proto::ControlGrant> {
+        self.core
+            .client()
+            .ok()
+            .map(|c| c.control_grants(&self.core.chat_id))
+            .unwrap_or_default()
+    }
+
+    pub fn merge_control_grants(&self, grants: Vec<zeron_proto::ControlGrant>) -> bool {
+        self.core
+            .client()
+            .ok()
+            .is_some_and(|c| c.merge_control_grants(&self.core.chat_id, grants))
+    }
+
+    pub async fn refresh_control_grants(&self) -> Result<Vec<zeron_proto::ControlGrant>> {
+        let client = self.core.client()?;
+        if client.is_demo() {
+            return Ok(client.control_grants(&self.core.chat_id));
+        }
+        let Some(live) = client.live() else {
+            return Err(ClientError::Storage("signed out".into()));
+        };
+        let token = client.tokens.bearer().await?;
+        let url = format!(
+            "{}/chat2/{}/control-grants?afterSeq=0",
+            live.edge.trim_end_matches('/'),
+            crate::live::urls::encode(&self.core.chat_id)
+        );
+        let response = crate::auth::http()
+            .get(url)
+            .bearer_auth(token)
+            .send()
+            .await
+            .map_err(|e| ClientError::Network(e.to_string()))?;
+        let status = response.status();
+        let text = response
+            .text()
+            .await
+            .map_err(|e| ClientError::Network(e.to_string()))?;
+        if !status.is_success() {
+            let detail = text.trim();
+            let msg = if detail.is_empty() {
+                format!("fetch control grants failed HTTP {status}")
+            } else {
+                format!("fetch control grants failed HTTP {status}: {detail}")
+            };
+            return Err(ClientError::HostError(msg));
+        }
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct ControlGrantsResp {
+            #[serde(default)]
+            grants: Vec<zeron_proto::ControlGrant>,
+            #[serde(default)]
+            active_grant: Option<zeron_proto::ControlGrant>,
+        }
+        let mut parsed: ControlGrantsResp =
+            serde_json::from_str(&text).map_err(|e| ClientError::HostError(e.to_string()))?;
+        if let Some(active) = parsed.active_grant.take() {
+            parsed.grants.push(active);
+        }
+        client.merge_control_grants(&self.core.chat_id, parsed.grants);
+        Ok(client.control_grants(&self.core.chat_id))
     }
 
     pub fn presence(&self) -> Vec<zeron_proto::PresenceMember> {
-        if let Some(room) = self.core.room() {
+        let mut members = if let Some(room) = self.core.room() {
             room.presence_snapshot()
         } else if let Ok(client) = self.core.client()
             && let Some(demo) = client.demo()
         {
             demo.multiplayer_state_for(&self.core.chat_id).0
         } else {
-            self.snapshot().presence.clone()
+            return self.snapshot().presence.clone();
+        };
+        if let Ok(client) = self.core.client() {
+            let st = lock(&self.core.state);
+            apply_local_presence_overlay(
+                &mut members,
+                client.credentials.user_id(),
+                &client.config.device_id,
+                st.local_presence_open_door,
+                st.local_presence_typing_draft.as_deref(),
+            );
         }
+        members
     }
 
     pub fn comments(&self) -> Vec<zeron_proto::SessionComment> {
@@ -1672,15 +1808,51 @@ impl SessionHandle {
     }
 
     pub async fn set_presence(&self, state: zeron_proto::PresenceState) -> Result<()> {
+        self.set_presence_update(state, None, None).await
+    }
+
+    pub async fn set_presence_update(
+        &self,
+        state: zeron_proto::PresenceState,
+        open_door: Option<bool>,
+        typing_draft: Option<Option<String>>,
+    ) -> Result<()> {
         let client = self.core.client()?;
+        let sanitized_draft = match typing_draft {
+            Some(Some(raw)) => Some(sanitize_typing_draft(&raw)),
+            Some(None) => Some(None),
+            None => None,
+        };
+        {
+            let mut st = lock(&self.core.state);
+            if state == zeron_proto::PresenceState::Left {
+                st.local_presence_open_door = None;
+                st.local_presence_typing_draft = None;
+            } else {
+                match open_door {
+                    Some(true) => st.local_presence_open_door = Some(true),
+                    Some(false) => st.local_presence_open_door = None,
+                    None => {}
+                }
+                if state != zeron_proto::PresenceState::Typing {
+                    st.local_presence_typing_draft = None;
+                } else {
+                    st.local_presence_typing_draft = match &sanitized_draft {
+                        Some(Some(clean)) => Some(clean.clone()),
+                        Some(None) | None => None,
+                    };
+                }
+            }
+        }
         if let Some(demo) = client.demo() {
             demo.set_presence(&self.core.chat_id, state)?;
             self.core.refresh();
             return Ok(());
         }
         if let Some(room) = self.core.room() {
-            room.send_presence_state(state);
+            room.send_presence_update(state, open_door, sanitized_draft);
         }
+        self.core.refresh();
         Ok(())
     }
 
@@ -2326,6 +2498,55 @@ impl SessionHandle {
     }
 }
 
+fn sanitize_typing_draft(raw: &str) -> Option<String> {
+    const MAX_TYPING_DRAFT_CHARS: usize = 240;
+    let mut out = String::new();
+    let mut last_space = true;
+    for ch in raw.chars() {
+        if ch.is_control() && !ch.is_whitespace() {
+            continue;
+        }
+        if ch.is_whitespace() {
+            if !last_space {
+                out.push(' ');
+                last_space = true;
+            }
+            continue;
+        }
+        out.push(ch);
+        last_space = false;
+        if out.chars().count() >= MAX_TYPING_DRAFT_CHARS {
+            break;
+        }
+    }
+    let trimmed = out.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+fn apply_local_presence_overlay(
+    members: &mut [zeron_proto::PresenceMember],
+    user_id: &str,
+    device_id: &str,
+    open_door: Option<bool>,
+    typing_draft: Option<&str>,
+) {
+    for member in members {
+        if member.device_id == device_id
+            && (user_id.is_empty() || member.user_id == user_id)
+            && member.state != zeron_proto::PresenceState::Left
+        {
+            if member.open_door.is_none() {
+                member.open_door = open_door;
+            }
+            if member.typing_draft.is_none()
+                && member.state == zeron_proto::PresenceState::Typing
+            {
+                member.typing_draft = typing_draft.map(str::to_owned);
+            }
+        }
+    }
+}
+
 fn parse_comment_response(
     status: reqwest::StatusCode,
     text: &str,
@@ -2371,6 +2592,7 @@ mod setup_placeholder_tests {
             held: Vec::new(),
             kept: HashMap::new(),
             context_usage: None,
+            mission_board: None,
             echoes: HashMap::new(),
             setup_placeholder: None,
             pending: Vec::new(),
@@ -2381,6 +2603,8 @@ mod setup_placeholder_tests {
             transfer_progress: None,
             hydrated: true,
             comment_cache: CommentCache::default(),
+            local_presence_open_door: None,
+            local_presence_typing_draft: None,
             transcript_revision: 0,
             composer_revision: 0,
         };

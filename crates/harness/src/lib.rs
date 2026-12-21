@@ -888,6 +888,14 @@ pub(crate) async fn shutdown_agent(
     }
 }
 
+pub(crate) struct AbortOnDrop(pub(crate) tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 pub(crate) async fn shutdown_child(child: &mut process::Child, kill_grace: std::time::Duration) {
     let pid = child.id();
     end_child(child, kill_grace).await;
@@ -1232,6 +1240,22 @@ mod stderr_tests {
         let snapshot = tail.snapshot().unwrap();
         assert!(snapshot.len() <= 1400);
         assert!(snapshot.ends_with("last stderr line"));
+    }
+
+    #[tokio::test]
+    async fn abort_on_drop_cancels_background_task() {
+        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+        let guard = super::AbortOnDrop(tokio::spawn(async move {
+            let _tx = tx;
+            std::future::pending::<()>().await;
+        }));
+        drop(guard);
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_secs(2), rx)
+                .await
+                .expect("task aborted promptly")
+                .is_err()
+        );
     }
 
     #[test]

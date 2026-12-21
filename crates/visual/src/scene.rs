@@ -7,6 +7,8 @@ use crate::node::{parse_color, value_text};
 use crate::style::{Color, TextSize, Token};
 
 pub const MAX_FACES: usize = 500_000;
+pub const MAX_TEXTURES: usize = 64;
+pub const MAX_TEXTURE_BYTES: usize = 128 * 1024 * 1024;
 const MAX_ITEMS: usize = 20_000;
 
 pub type V3 = [f32; 3];
@@ -57,13 +59,16 @@ pub struct Sprite {
 }
 
 fn rotation_of(value: Value) -> mlua::Result<[V3; 3]> {
-    let [x, y, z] = match value {
+    let angles = match value {
         Value::Nil => return Ok([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]),
         Value::Integer(n) => [0.0, n as f32, 0.0],
         Value::Number(n) => [0.0, n as f32, 0.0],
         other => v3(other, "rotate")?,
+    };
+    if angles.iter().any(|a| !a.is_finite()) {
+        return Err(lua_error("rotate is NaN or infinite"));
     }
-    .map(f32::to_radians);
+    let [x, y, z] = angles.map(f32::to_radians);
     let (sx, cx, sy, cy, sz, cz) = (x.sin(), x.cos(), y.sin(), y.cos(), z.sin(), z.cos());
     Ok([
         [cz * cy, cz * sy * sx - sz * cx, cz * sy * cx + sz * sx],
@@ -249,10 +254,17 @@ fn cross(a: V3, b: V3) -> V3 {
 }
 pub(crate) fn normalize(a: V3) -> V3 {
     let len = dot(a, a).sqrt();
-    if len < 1e-9 {
+    if !len.is_finite() || len < 1e-9 {
         [0.0, 1.0, 0.0]
     } else {
         scale(a, 1.0 / len)
+    }
+}
+
+fn texture_data_len(data: &TextureData) -> usize {
+    match data {
+        TextureData::Encoded(bytes) => bytes.len(),
+        TextureData::Rgba { pixels, .. } => pixels.len(),
     }
 }
 
@@ -272,17 +284,39 @@ impl Scene {
         }
     }
 
-    fn texture_index(&mut self, key: String, data: impl FnOnce() -> TextureData) -> u32 {
+    fn texture_index(
+        &mut self,
+        key: String,
+        data: impl FnOnce() -> TextureData,
+    ) -> mlua::Result<u32> {
         if let Some(i) = self.textures.iter().position(|t| t.key == key) {
-            return i as u32;
+            return Ok(i as u32);
         }
-        self.textures.push(TextureSource { key, data: data() });
-        (self.textures.len() - 1) as u32
+        if self.textures.len() >= MAX_TEXTURES {
+            return Err(lua_error(format!(
+                "a scene uses at most {MAX_TEXTURES} textures"
+            )));
+        }
+        let data = data();
+        let existing_bytes: usize = self
+            .textures
+            .iter()
+            .map(|t| texture_data_len(&t.data))
+            .fold(0usize, usize::saturating_add);
+        let new_bytes = texture_data_len(&data);
+        if existing_bytes.saturating_add(new_bytes) > MAX_TEXTURE_BYTES {
+            return Err(lua_error(format!(
+                "a scene's textures exceed the {} MiB limit",
+                MAX_TEXTURE_BYTES / (1024 * 1024)
+            )));
+        }
+        self.textures.push(TextureSource { key, data });
+        Ok((self.textures.len() - 1) as u32)
     }
 
     fn asset_texture(&mut self, name: &str) -> mlua::Result<u32> {
         let bytes = self.assets.require(name).map_err(lua_error)?;
-        Ok(self.texture_index(format!("asset:{name}"), || TextureData::Encoded(bytes)))
+        self.texture_index(format!("asset:{name}"), || TextureData::Encoded(bytes))
     }
 
     fn model(&self, name: &str) -> mlua::Result<Arc<crate::model::Model>> {
@@ -333,6 +367,9 @@ impl Scene {
                 "a scene draws at most {MAX_FACES} faces"
             )));
         }
+        if !(3..=4).contains(&corners.len()) {
+            return Err(lua_error("a scene face must have 3 or 4 corners"));
+        }
         if corners.iter().flatten().any(|c| !c.is_finite()) {
             return Err(lua_error("a scene vertex is NaN or infinite"));
         }
@@ -373,6 +410,9 @@ impl Scene {
         normals: &[V3],
         color: Color,
     ) -> mlua::Result<()> {
+        if normals.iter().flatten().any(|c| !c.is_finite()) {
+            return Err(lua_error("a scene normal is NaN or infinite"));
+        }
         let outward = normals.iter().fold([0.0; 3], |acc, n| add(acc, *n));
         self.face(corners, color, Some(outward), false)?;
         let mut n = [[0.0; 3]; 4];
@@ -646,13 +686,13 @@ fn material_of(options: &Table) -> mlua::Result<Material> {
 
 fn material_over(mut m: Material, options: &Table) -> mlua::Result<Material> {
     let number = |key: &str| options.raw_get::<Option<f32>>(key);
-    if let Some(v) = number("roughness")? {
+    if let Some(v) = number("roughness")?.filter(|v| v.is_finite()) {
         m.roughness = v.clamp(0.02, 1.0);
     }
-    if let Some(v) = number("metal")? {
+    if let Some(v) = number("metal")?.filter(|v| v.is_finite()) {
         m.metalness = v.clamp(0.0, 1.0);
     }
-    if let Some(v) = number("glow")? {
+    if let Some(v) = number("glow")?.filter(|v| v.is_finite()) {
         m.glow = v.clamp(0.0, 8.0);
     }
     match options.raw_get::<Value>("glass")? {
@@ -661,13 +701,13 @@ fn material_over(mut m: Material, options: &Table) -> mlua::Result<Material> {
             m.roughness = m.roughness.min(0.08);
         }
         Value::Integer(n) => m.glass = (n as f32).clamp(0.0, 1.0),
-        Value::Number(n) => m.glass = (n as f32).clamp(0.0, 1.0),
+        Value::Number(n) if n.is_finite() => m.glass = (n as f32).clamp(0.0, 1.0),
         _ => {}
     }
-    if let Some(v) = number("ior")? {
+    if let Some(v) = number("ior")?.filter(|v| v.is_finite()) {
         m.ior = v.clamp(1.0, 3.0);
     }
-    if let Some(v) = number("dispersion")? {
+    if let Some(v) = number("dispersion")?.filter(|v| v.is_finite()) {
         m.dispersion = v.clamp(0.0, 1.0);
     }
     Ok(m)
@@ -1131,18 +1171,30 @@ impl UserData for Scene {
                 Value::Nil => [0.0; 3],
                 other => v3(other, "model at")?,
             };
+            if at.iter().any(|c| !c.is_finite()) {
+                return Err(lua_error("model at is NaN or infinite"));
+            }
             let mut size = match o.raw_get::<Value>("scale")? {
                 Value::Nil => [1.0; 3],
                 Value::Integer(n) => [n as f32; 3],
                 Value::Number(n) => [n as f32; 3],
                 other => v3(other, "model scale")?,
             };
+            if size.iter().any(|c| !c.is_finite()) {
+                return Err(lua_error("model scale is NaN or infinite"));
+            }
             let (lo, hi) = model.bounds;
             let mut origin = [0.0; 3];
             if let Some(fit) = o.raw_get::<Option<f32>>("fit")? {
+                if !fit.is_finite() {
+                    return Err(lua_error("model fit is NaN or infinite"));
+                }
                 let extent = (0..3).map(|i| hi[i] - lo[i]).fold(1e-6f32, f32::max);
                 size = scale(size, fit.abs() / extent);
                 origin = scale(add(lo, hi), 0.5);
+            }
+            if size.iter().any(|c| !c.is_finite()) {
+                return Err(lua_error("model scale is NaN or infinite"));
             }
             let turn = rotation_of(o.raw_get("rotate")?)?;
             let color = scene_color(o.raw_get::<Value>("color")?)?;
@@ -1155,22 +1207,37 @@ impl UserData for Scene {
                 )
             };
             let orient = |n: V3| {
-                rotate(
-                    &turn,
-                    normalize([n[0] / size[0], n[1] / size[1], n[2] / size[2]]),
-                )
+                let scaled = if size.iter().all(|s| s.abs() >= 1e-9) {
+                    [n[0] / size[0], n[1] / size[1], n[2] / size[2]]
+                } else {
+                    [
+                        n[0] * size[1] * size[2],
+                        n[1] * size[0] * size[2],
+                        n[2] * size[0] * size[1],
+                    ]
+                };
+                rotate(&turn, normalize(scaled))
             };
             let mut images: Vec<Option<u32>> = vec![None; model.images.len()];
             for tri in &model.triangles {
                 let source = &model.materials[tri.material];
                 s.material = material_over(source.material, &o)?;
-                s.texture = texture.or_else(|| {
-                    let image = source.texture.filter(|i| *i < images.len())?;
-                    Some(*images[image].get_or_insert_with(|| {
-                        let data = model.images[image].clone();
-                        s.texture_index(format!("model:{name}:{image}"), || data)
-                    }))
-                });
+                s.texture = match texture {
+                    Some(tex) => Some(tex),
+                    None => match source.texture.filter(|i| *i < images.len()) {
+                        Some(image) => Some(match images[image] {
+                            Some(idx) => idx,
+                            None => {
+                                let data = model.images[image].clone();
+                                let idx =
+                                    s.texture_index(format!("model:{name}:{image}"), || data)?;
+                                images[image] = Some(idx);
+                                idx
+                            }
+                        }),
+                        None => None,
+                    },
+                };
                 if tri.uvs.is_none() {
                     s.texture = None;
                 }
@@ -1449,5 +1516,133 @@ mod tests {
         assert_eq!(mid.token, Token::Chart(1));
         assert_eq!(mid.mix.unwrap().0, Token::Chart(2));
         assert!((mid.mix.unwrap().1 - 0.5).abs() < 1e-5);
+    }
+
+    #[test]
+    fn normalize_guards_non_finite_and_zero_vectors() {
+        assert_eq!(normalize([0.0, 0.0, 0.0]), [0.0, 1.0, 0.0]);
+        assert_eq!(normalize([f32::NAN, 1.0, 0.0]), [0.0, 1.0, 0.0]);
+        assert_eq!(normalize([f32::INFINITY, 0.0, 0.0]), [0.0, 1.0, 0.0]);
+        assert_eq!(normalize([f32::NEG_INFINITY, 0.0, 0.0]), [0.0, 1.0, 0.0]);
+    }
+
+    fn triangle_glb_with_normals() -> Arc<[u8]> {
+        let positions: [f32; 9] = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+        let normals: [f32; 9] = [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0];
+        let mut bin: Vec<u8> = positions
+            .iter()
+            .chain(normals.iter())
+            .flat_map(|f| f.to_le_bytes())
+            .collect();
+        while !bin.len().is_multiple_of(4) {
+            bin.push(0);
+        }
+        let json = format!(
+            r#"{{"asset":{{"version":"2.0"}},"scene":0,"scenes":[{{"nodes":[0]}}],
+            "nodes":[{{"mesh":0}}],
+            "meshes":[{{"primitives":[{{"attributes":{{"POSITION":0,"NORMAL":1}}}}]}}],
+            "accessors":[
+                {{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}},
+                {{"bufferView":1,"componentType":5126,"count":3,"type":"VEC3"}}
+            ],
+            "bufferViews":[
+                {{"buffer":0,"byteOffset":0,"byteLength":36}},
+                {{"buffer":0,"byteOffset":36,"byteLength":36}}
+            ],
+            "buffers":[{{"byteLength":{}}}]}}"#,
+            bin.len()
+        );
+        let mut json_bytes = json.into_bytes();
+        while !json_bytes.len().is_multiple_of(4) {
+            json_bytes.push(b' ');
+        }
+        let total = 12 + 8 + json_bytes.len() + 8 + bin.len();
+        let mut glb = Vec::with_capacity(total);
+        glb.extend_from_slice(b"glTF");
+        glb.extend_from_slice(&2u32.to_le_bytes());
+        glb.extend_from_slice(&(total as u32).to_le_bytes());
+        glb.extend_from_slice(&(json_bytes.len() as u32).to_le_bytes());
+        glb.extend_from_slice(b"JSON");
+        glb.extend_from_slice(&json_bytes);
+        glb.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+        glb.extend_from_slice(b"BIN\0");
+        glb.extend_from_slice(&bin);
+        glb.into()
+    }
+
+    #[test]
+    fn model_zero_scale_produces_finite_normals_and_non_finite_scale_is_rejected() {
+        let assets = crate::Assets::new(
+            [("tri.glb".to_owned(), triangle_glb_with_normals())]
+                .into_iter()
+                .collect(),
+        );
+        for scale_expr in ["0", "{ 1, 0, 1 }", "{ 0, 0, 0 }"] {
+            let script = format!(
+                r#"return ui.scene {{ height = 200, draw = function(s)
+                    s:model {{ asset = "tri.glb", scale = {scale_expr} }}
+                end }}"#
+            );
+            let mut visual = crate::Visual::load(&script, 1)
+                .unwrap()
+                .with_assets(assets.clone());
+            let tree = visual.render().unwrap();
+            let crate::NodeKind::Scene(node) = tree.kind else {
+                panic!("expected scene")
+            };
+            let scene = visual.draw_scene(node.draw, 0.0).unwrap();
+            assert_eq!(scene.face_count(), 1);
+            for face in scene.face_views() {
+                assert!(face.normal.iter().all(|c| c.is_finite()), "{scale_expr}");
+                if let Some(normals) = face.normals {
+                    assert!(
+                        normals.iter().flatten().all(|c| c.is_finite()),
+                        "{scale_expr}: {normals:?}"
+                    );
+                }
+            }
+        }
+        for bad_opt in ["scale = 0/0", "scale = { 1, 1/0, 1 }", "fit = 0/0", "rotate = 0/0"] {
+            let script = format!(
+                r#"return ui.scene {{ height = 200, draw = function(s)
+                    s:model {{ asset = "tri.glb", {bad_opt} }}
+                end }}"#
+            );
+            let mut visual = crate::Visual::load(&script, 1)
+                .unwrap()
+                .with_assets(assets.clone());
+            let tree = visual.render().unwrap();
+            let crate::NodeKind::Scene(node) = tree.kind else {
+                panic!("expected scene")
+            };
+            let err = visual.draw_scene(node.draw, 0.0).unwrap_err();
+            assert!(
+                err.message.contains("NaN or infinite"),
+                "{bad_opt}: {}",
+                err.message
+            );
+        }
+    }
+
+    #[test]
+    fn scene_textures_count_is_capped() {
+        let mut s = Scene::default();
+        let px: Arc<[u8]> = vec![255, 255, 255, 255].into();
+        for i in 0..MAX_TEXTURES {
+            s.texture_index(format!("t:{i}"), || TextureData::Rgba {
+                width: 1,
+                height: 1,
+                pixels: px.clone(),
+            })
+            .unwrap();
+        }
+        assert!(
+            s.texture_index("overflow".into(), || TextureData::Rgba {
+                width: 1,
+                height: 1,
+                pixels: px.clone(),
+            })
+            .is_err()
+        );
     }
 }

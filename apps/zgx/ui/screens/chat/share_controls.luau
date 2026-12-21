@@ -927,7 +927,7 @@ function M.View(): Node
 								return notice:get() or ""
 							end,
 							text_size = "$font.size.xs",
-							color = "$zeron.destructive.ink",
+							color = "$zeron.tone.danger.ink",
 						},
 					}),
 					ui.show(function(): boolean
@@ -1008,70 +1008,94 @@ function M.View(): Node
 				ui.show(function(): boolean
 					return #followable_teammates:get() > 0
 				end, function(): Node
-					local rows: { Node } = {}
-					local cid = chat_id:get()
-					for _, tm in followable_teammates:get() do
-						local safe_dev = string.gsub(tm.device_id, "[^A-Za-z0-9_%-]", "_")
-						local btn_id = if tm.device_id ~= ""
-							then `presence-follow-btn-{tm.user_id}-{safe_dev}`
-							else `presence-follow-btn-{tm.user_id}`
-						local is_active = Follow.is_following_target(cid, tm.user_id, tm.device_id)
-						table.insert(rows, ui.row {
-							id = `presence-follow-row-{tm.user_id}-{safe_dev}`,
+					return ui.each(followable_teammates, function(_tm: Follow.TeammateDevice, _i: number, tm_state: State<Follow.TeammateDevice>): Node
+						local initial = tm_state:peek()
+						local safe_dev = string.gsub(initial.device_id, "[^A-Za-z0-9_%-]", "_")
+						local btn_id = if initial.device_id ~= ""
+							then `presence-follow-btn-{initial.user_id}-{safe_dev}`
+							else `presence-follow-btn-{initial.user_id}`
+						local function is_active(): boolean
+							local cur = tm_state:get()
+							return Follow.is_following_target(chat_id:get(), cur.user_id, cur.device_id)
+						end
+						local function is_active_peek(): boolean
+							local cur = tm_state:peek()
+							local f = Follow.following:peek()
+							return f ~= nil
+								and f.chat_id == chat_id:peek()
+								and f.user_id == cur.user_id
+								and f.device_id == (cur.device_id or "")
+						end
+						return ui.row {
+							id = `presence-follow-row-{initial.user_id}-{safe_dev}`,
 							w_full = true,
 							items = "center",
 							gap = "$space.2",
 							px = "$space.1",
 							py = "$space.1",
 							rounded = "$radius.md",
-							bg = if is_active then "$zeron.tone.accent.wash" else "#00000000",
+							bg = function(): string
+								return if is_active() then "$zeron.tone.accent.wash" else "#00000000"
+							end,
 							ds.Avatar {
-								seed = tm.user_id,
+								seed = initial.user_id,
 								size = 20,
-								src = tm.avatar_url,
-								label = tm.name,
+								src = initial.avatar_url,
+								label = initial.name,
 							},
 							ui.column {
 								grow = 1,
 								min_w = 0,
 								ds.FadeText {
-									tm.name,
+									function(): string
+										return tm_state:get().name
+									end,
 									literal = true,
 									text_size = "$font.size.sm",
 									weight = "$font.weight.medium",
 									color = "$text.primary",
 								},
-								if tm.multi_device and tm.device_id ~= ""
-									then ui.text {
-										locale.s("multiplayer.follow.device_label", { device = tm.device_id }),
+								ui.show(function(): boolean
+									local cur = tm_state:get()
+									return cur.multi_device and cur.device_id ~= ""
+								end, function(): Node
+									return ui.text {
+										function(): string
+											return locale.s("multiplayer.follow.device_label", { device = tm_state:get().device_id })
+										end,
 										literal = true,
 										text_size = "$font.size.xs",
 										color = "$text.tertiary",
 										truncate = true,
 									}
-									else nil,
+								end),
 							},
 							ds.Button {
 								id = btn_id,
 								size = "xs",
-								tone = if is_active then "secondary" else "primary",
+								tone = function(): any
+									return if is_active() then "secondary" else "primary"
+								end :: any,
 								on_click = function()
-									if is_active then
+									if is_active_peek() then
 										Follow.stop("menu")
 									else
-										Follow.follow(chat_id:peek(), tm)
+										Follow.follow(chat_id:peek(), tm_state:peek())
 									end
 									follow_popover_open:set(false)
 								end,
-								if is_active then locale.t("multiplayer.follow.stop") else locale.t("multiplayer.follow.button"),
+								function(): string
+									return if is_active() then locale.s("multiplayer.follow.stop") else locale.s("multiplayer.follow.button")
+								end,
 							},
-						})
-					end
-					return ui.column {
+						}
+					end, {
+						key = function(tm: Follow.TeammateDevice): string
+							return `{tm.user_id}:{tm.device_id}:{tm.avatar_url or ""}`
+						end,
 						w_full = true,
 						gap = "$space.1",
-						table.unpack(rows),
-					}
+					})
 				end),
 			},
 		})
@@ -1268,12 +1292,20 @@ function M.View(): Node
 				on_click = function()
 					follow_popover_open:set(not follow_popover_open:peek())
 				end,
-				ds.AvatarStack {
-					people = presence_people:get(),
-					size = 20,
-					max = 4,
-					label = locale.s("multiplayer.presence.stack_label"),
-				},
+				ui.presence(function(): string?
+					local keys = {}
+					for _, p in presence_people:get() do
+						table.insert(keys, `{p.id}:{p.name}:{p.src or ""}`)
+					end
+					return if #keys > 0 then table.concat(keys, "|") else nil
+				end, function(): Node
+					return ds.AvatarStack {
+						people = presence_people:peek(),
+						size = 20,
+						max = 4,
+						label = locale.s("multiplayer.presence.stack_label"),
+					}
+				end),
 			}
 			return ui.row {
 				id = "presence-stack",

@@ -1749,6 +1749,9 @@
         "allow": "启用文本截取"
       }
     },
+    "navigator": {
+      "title": "Navigator"
+    },
     "providers": {
       "title": "提供方",
       "terms": "提供方 智能体 命令行 安装 启用 停用 账户 登录 harnesses agents cli claude code codex cursor devin grok hermes pi opencode antigravity muse omp oh my pi install enable disable accounts sign in login",
@@ -2805,6 +2808,14 @@
         "sessions_description": "在手机或另一台电脑上接着聊。",
         "sign_in": "登录"
       },
+      "local_only": {
+        "title": "Cielon",
+        "title_community": "Cielon 社区版",
+        "description": "你的工作区保存在此设备上。你可以在“提供方”中管理各个编码智能体。",
+        "label": "本地工作区",
+        "description_community": "无需登录 Cielon。使用侧边栏切换器即可创建或加入免账号团队。",
+        "description_edition": "无需登录 Cielon。此版本不提供团队共享和设备同步功能。"
+      },
       "keys": {
         "label": "签名密钥",
         "terms": "密钥 签名 插件 模板 安全 撤销 指纹 设备 keys signing plugins templates revoke fingerprint",
@@ -3334,7 +3345,8 @@
         "edit_project": "编辑项目…",
         "open_in_split": "在分屏中打开",
         "open_many_in_split": "在分屏中打开 {n} 个对话",
-        "open_project_in_split": "在分屏中打开活跃对话"
+        "open_project_in_split": "在分屏中打开活跃对话",
+        "blind_comparison": "盲测对比"
       },
       "project": {
         "rename_title": "重命名项目",
@@ -4075,6 +4087,55 @@
       "other": "其他",
       "failed": "无法回复该子代理",
       "stop_failed": "无法停止该子代理"
+    },
+    "comparison": {
+      "title_project": "盲测对比 · {name}",
+      "previous": "上一页",
+      "next": "下一页",
+      "elapsed_s": "{seconds} 秒",
+      "time_unavailable": "耗时不可用",
+      "cost_unavailable": "费用不可用",
+      "tokens": "{n} tokens",
+      "tokens_unavailable": "Token 数不可用",
+      "stats": "{elapsed} · {tokens} · {cost}",
+      "copy_patch": "拷贝补丁",
+      "no_tests": "未检测到测试命令",
+      "test_commands": "测试命令 · {commands}",
+      "waiting_changes": "正在等待更改…",
+      "no_changes": "未记录到更改",
+      "vote_tie": "平局",
+      "vote_choose": "选择 {choice}",
+      "your_vote": "你的投票 · {vote}",
+      "no_patch_applied": "未应用任何补丁。",
+      "blind_notice": "在投票前会隐藏可识别来源的信息。投票后不可更改。",
+      "both_must_complete": "两次运行都完成后才能投票。请开始新的对比以重试。",
+      "history_and_new": "历史记录与新建",
+      "refresh_result": "刷新结果",
+      "cancel_runs": "取消运行",
+      "choose_model": "选择模型",
+      "history": "历史记录",
+      "reopen": "重新打开对比",
+      "form_note": "两次本地 Codex 运行将分别基于项目最新的 Git 提交副本执行，不包含未提交的更改。仅限工作区写入、离线工具、无需批准。可能产生模型费用。",
+      "first_model": "第一个模型",
+      "second_model": "第二个模型",
+      "shared_task": "共享任务",
+      "shared_task_placeholder": "描述要进行的更改以及要运行的测试…",
+      "start": "开始对比",
+      "refresh": "刷新",
+      "state": {
+        "running": "运行中",
+        "complete": "已完成",
+        "failed": "失败",
+        "canceled": "已取消",
+        "interrupted": "已中断"
+      },
+      "error": {
+        "catalog": "请启用 Codex 并登录以加载可用模型。",
+        "history": "请在此设备上打开项目并检查引擎连接。",
+        "start": "请确认项目已有 Git 提交且两个模型均可用。重试前请刷新历史记录。",
+        "refresh": "无法刷新此结果。请从历史记录重新打开以查看已保存的状态。",
+        "two_models": "至少需要两个可用模型。"
+      }
     }
   },
   "panel": {

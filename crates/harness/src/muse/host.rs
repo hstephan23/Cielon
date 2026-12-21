@@ -204,6 +204,7 @@ impl Host {
     }
 
     pub async fn shutdown(&mut self, grace: Duration) {
+        self.transport.close_input_for_teardown();
         self.child.shutdown(grace).await;
     }
 }

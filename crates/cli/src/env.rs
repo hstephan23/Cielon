@@ -30,11 +30,65 @@ pub const DEFAULT_CALLBACK_PORT: u16 = if cfg!(feature = "selfhost") {
     27661
 };
 
+fn is_loopback_authority(authority: &str) -> bool {
+    let after_host = if let Some(rest) = authority.strip_prefix("[::1]") {
+        rest
+    } else if let Some(rest) = authority.strip_prefix("127.0.0.1") {
+        rest
+    } else if authority
+        .as_bytes()
+        .get(..9)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"localhost"))
+    {
+        &authority[9..]
+    } else {
+        return false;
+    };
+    if after_host.is_empty() {
+        return true;
+    }
+    match after_host.strip_prefix(':') {
+        Some(port) => {
+            !port.is_empty()
+                && port.bytes().all(|b| b.is_ascii_digit())
+                && port.parse::<u16>().is_ok()
+        }
+        None => false,
+    }
+}
+
+pub(crate) fn validate_remote_url(text: &str) -> Result<String, String> {
+    let url = text.trim();
+    if url.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err("an address has no spaces".into());
+    }
+    let (is_http, rest) = if let Some(rest) = url.strip_prefix("https://") {
+        (false, rest)
+    } else if let Some(rest) = url.strip_prefix("http://") {
+        (true, rest)
+    } else {
+        return Err("give an https:// address".into());
+    };
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..authority_end];
+    if authority.is_empty() || authority.starts_with(':') {
+        return Err("the address has no host".into());
+    }
+    if authority.contains('@') {
+        return Err("credentials in URLs are not allowed".into());
+    }
+    if authority.contains('\\') {
+        return Err("the address has an invalid host".into());
+    }
+    if is_http && !is_loopback_authority(authority) {
+        return Err("use https:// (plain http:// only to this computer)".into());
+    }
+    Ok(url.to_owned())
+}
+
 #[cfg(feature = "community")]
-fn is_valid_community_edge(url: &str) -> bool {
-    url.starts_with("https://")
-        || url.starts_with("http://127.0.0.1")
-        || url.starts_with("http://localhost")
+pub(crate) fn is_valid_community_edge(url: &str) -> bool {
+    validate_remote_url(url).is_ok()
 }
 
 #[cfg(feature = "community")]
@@ -235,5 +289,75 @@ mod tests {
             ),
             DEFAULT_IPC_PORT,
         );
+    }
+
+    #[test]
+    fn community_edge_rejects_loopback_prefix_and_userinfo_bypasses() {
+        assert!(is_valid_community_edge("https://edge.cielon.dev"));
+        assert!(is_valid_community_edge("http://localhost:8787"));
+        assert!(is_valid_community_edge("http://127.0.0.1:8787/api"));
+        assert!(is_valid_community_edge("http://[::1]:8787"));
+        for bad in [
+            "http://localhost.evil.example",
+            "http://127.0.0.1.evil.example",
+            "http://127.0.0.10",
+            "http://localhost:80@evil.example",
+            "http://localhost@evil.example",
+            "http://127.0.0.1:80@evil.example/api",
+            "http://[::1]:80@evil.example",
+            "https://user:pass@edge.cielon.dev",
+            "http://localhost:/",
+            "http://localhost:99999",
+            "http://localhost\\@evil.example",
+        ] {
+            assert!(!is_valid_community_edge(bad), "accepted {bad}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod url_tests {
+    use super::*;
+
+    #[test]
+    fn validate_remote_url_enforces_exact_loopback_and_rejects_userinfo() {
+        for ok in [
+            "https://edge.cielon.dev",
+            "https://edge.cielon.dev/path?email=a@b",
+            "http://localhost",
+            "http://localhost/",
+            "http://localhost:3000/mcp",
+            "http://localhost?a=1",
+            "http://localhost#frag",
+            "http://127.0.0.1",
+            "http://127.0.0.1:8787/mcp",
+            "http://[::1]",
+            "http://[::1]:8080/mcp",
+        ] {
+            assert!(validate_remote_url(ok).is_ok(), "rejected valid URL {ok}");
+        }
+        for bad in [
+            "http://localhost.evil.example",
+            "http://127.0.0.1.evil.example",
+            "http://127.0.0.10:80",
+            "http://localhost:80@evil.example",
+            "http://localhost:80@evil.example/mcp",
+            "http://localhost@evil.example",
+            "http://127.0.0.1:80@evil.example",
+            "http://[::1]:80@evil.example",
+            "https://user:pass@evil.example",
+            "http://localhost:/",
+            "http://localhost:abc",
+            "http://localhost:65536",
+            "http://localhost\\evil.example",
+            "http://localhost\\@evil.example",
+            "http://evil.example",
+            "https://",
+            "https://:443",
+            "https://#frag",
+            "ftp://localhost",
+        ] {
+            assert!(validate_remote_url(bad).is_err(), "accepted invalid URL {bad}");
+        }
     }
 }

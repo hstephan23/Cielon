@@ -138,6 +138,8 @@ impl Visual {
         });
 
         let globals = lua.globals();
+        globals.raw_set("loadstring", Value::Nil)?;
+        globals.raw_set("require", Value::Nil)?;
         let logs: Rc<RefCell<Vec<String>>> = Rc::default();
         let sink = logs.clone();
         globals.set(
@@ -163,9 +165,15 @@ impl Visual {
                 if let Some(o) = options {
                     format.prefix = o.get::<Option<String>>("prefix")?.unwrap_or_default();
                     format.unit = o.get::<Option<String>>("unit")?.unwrap_or_default();
-                    format.decimals = o
-                        .get::<Option<f64>>("decimals")?
-                        .map(|d| d.clamp(0.0, 6.0) as u8);
+                    format.decimals = match o.get::<Option<f64>>("decimals")? {
+                        Some(d) if d.is_finite() => Some(d.clamp(0.0, 6.0) as u8),
+                        Some(_) => {
+                            return Err(mlua::Error::RuntimeError(
+                                "ui.fmt decimals must be a finite number".into(),
+                            ));
+                        }
+                        None => None,
+                    };
                 }
                 Ok(format.format(value))
             })?,

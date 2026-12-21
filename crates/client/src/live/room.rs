@@ -240,6 +240,7 @@ pub(crate) struct RelayRoute {
     pub host_reads_queue: bool,
     pub on_screen: bool,
     pub host_online: bool,
+    pub teammate_share: bool,
 }
 
 const DEFER_PATIENCE: Duration = Duration::from_secs(8);
@@ -1531,19 +1532,66 @@ pub(crate) struct RoomStatus {
 
 impl RoomRelay {
     fn apply_route(&self, route: &RelayRoute) -> bool {
-        if lock(&self.applied).as_ref() == Some(route) {
+        let mut applied = lock(&self.applied);
+        if applied.as_ref() == Some(route) {
             return false;
         }
-        *lock(&self.applied) = Some(route.clone());
-        let relayed = route.generation >= RELAY_ROOM_GEN;
+        *applied = Some(route.clone());
+        let offered = self.room_offered.load(Ordering::Acquire);
+        self.apply_effective(route, offered);
+        true
+    }
+
+    fn observe_room(&self, answer: Option<bool>, socketless: bool) -> bool {
+        let next = if let Some(offered) = answer {
+            offered
+        } else if socketless {
+            false
+        } else {
+            return false;
+        };
+        let applied = lock(&self.applied);
+        let prev = self.room_offered.swap(next, Ordering::AcqRel);
+        if prev == next {
+            return false;
+        }
+        let Some(route) = applied.as_ref() else {
+            return false;
+        };
+        if !route.teammate_share {
+            return false;
+        }
+        self.apply_effective(route, next);
+        true
+    }
+
+    fn apply_effective(&self, route: &RelayRoute, offered: bool) {
+        let relayed = if route.teammate_share {
+            offered
+        } else {
+            route.generation >= RELAY_ROOM_GEN
+        };
         self.relayed.store(relayed, Ordering::Release);
         *lock(&self.host) = route.host.clone();
-        self.handle.set_host(Some(route.host.clone()));
+        let host = (!route.host.is_empty()).then(|| route.host.clone());
+        self.handle.set_host(host);
         self.handle.set_hello(relayed, false);
-        self.handle.set_queue_pushes(relayed && route.host_reads_queue);
-        self.defer_checkpoint
-            .store(relayed && (!route.on_screen || route.host_online), Ordering::Release);
-        true
+        if route.teammate_share {
+            // Teammate-owned shared chats live in org sync rather than the
+            // guest's personal workspace registry, so we cannot verify host
+            // device capabilities via workspace.device(). Keep pushes on stored
+            // rows while advertising relay-gen awareness and the host device so
+            // ask_host() directs syncReq to the host.
+            self.handle.set_queue_pushes(false);
+            self.handle.set_policy(RelayPolicy {
+                confirm_queue: false,
+            });
+            self.defer_checkpoint.store(false, Ordering::Release);
+        } else {
+            self.handle.set_queue_pushes(relayed && route.host_reads_queue);
+            self.defer_checkpoint
+                .store(relayed && (!route.on_screen || route.host_online), Ordering::Release);
+        }
     }
 }
 
@@ -1555,13 +1603,14 @@ pub(crate) struct Room {
     pub(crate) persister: Arc<Persister>,
     cancel: CancellationToken,
     local_updates: Option<loro::Subscription>,
-    relay: Option<RoomRelay>,
+    relay: Option<Arc<RoomRelay>>,
 }
 
 struct RoomRelay {
     handle: RelayHandle,
     host: Arc<Mutex<String>>,
     relayed: Arc<AtomicBool>,
+    room_offered: AtomicBool,
     defer_checkpoint: Arc<AtomicBool>,
     deferred_since: Mutex<Option<std::time::Instant>>,
     applied: Mutex<Option<RelayRoute>>,
@@ -1611,7 +1660,9 @@ impl Room {
                 .unwrap_or(false),
         ));
         let relayed = Arc::new(AtomicBool::new(
-            deps.relay_layer && deps.route.generation >= RELAY_ROOM_GEN,
+            deps.relay_layer
+                && !deps.route.teammate_share
+                && deps.route.generation >= RELAY_ROOM_GEN,
         ));
         let sink = Arc::new(ViewerSink {
             doc: Arc::downgrade(doc),
@@ -1630,14 +1681,15 @@ impl Room {
             let handle = RelayHandle::spawn(&deps.device_id, sink.clone(), RelayPolicy::default());
             handle.set_serve_host_only(true);
             let host = Arc::new(Mutex::new(deps.route.host.clone()));
-            RoomRelay {
+            Arc::new(RoomRelay {
                 handle,
                 host,
                 relayed,
+                room_offered: AtomicBool::new(false),
                 defer_checkpoint: sink.defer_checkpoint.clone(),
                 deferred_since: Mutex::new(None),
                 applied: Mutex::new(None),
-            }
+            })
         });
         if let Some(relay) = &relay {
             relay.apply_route(&deps.route);
@@ -1684,21 +1736,37 @@ impl Room {
 
     pub(crate) fn set_route(&self, route: &RelayRoute) {
         let Some(relay) = &self.relay else { return };
-        if relay.apply_route(route) && self.sink.barrier.blocked.load(Ordering::Acquire) {
+        let mut changed = relay.apply_route(route);
+        let client_relay = {
+            let guard = lock(&self.slot);
+            if let Some(client) = guard.client.as_ref() {
+                let mut since = lock(&relay.deferred_since);
+                if route.on_screen && client.checkpoint_deferred() {
+                    let at = *since.get_or_insert_with(std::time::Instant::now);
+                    if !route.host_online || at.elapsed() >= DEFER_PATIENCE {
+                        client.read_deferred_checkpoint();
+                        *since = None;
+                    }
+                } else {
+                    *since = None;
+                }
+                Some((client.relay_answer(), client.socketless()))
+            } else {
+                None
+            }
+        };
+        if let Some((answer, socketless)) = client_relay {
+            changed |= relay.observe_room(answer, socketless);
+        }
+        if changed && self.sink.barrier.blocked.load(Ordering::Acquire) {
             self.sink.barrier.wake.notify_one();
         }
-        let guard = lock(&self.slot);
-        let Some(client) = guard.client.as_ref() else { return };
-        let mut since = lock(&relay.deferred_since);
-        if route.on_screen && client.checkpoint_deferred() {
-            let at = *since.get_or_insert_with(std::time::Instant::now);
-            if !route.host_online || at.elapsed() >= DEFER_PATIENCE {
-                client.read_deferred_checkpoint();
-                *since = None;
-            }
-        } else {
-            *since = None;
-        }
+    }
+
+    pub(crate) fn relayed(&self) -> bool {
+        self.relay
+            .as_ref()
+            .is_some_and(|relay| relay.relayed.load(Ordering::Acquire))
     }
 
 
@@ -1719,6 +1787,7 @@ impl Room {
             relay: deps.relay_layer,
         });
         let relay = self.relay.as_ref().map(|relay| relay.handle.clone());
+        let room_relay = self.relay.clone();
         let weak = Arc::downgrade(self);
         let cancel = self.cancel.clone();
         let device_id = deps.device_id.clone();
@@ -1769,6 +1838,7 @@ impl Room {
                 backoff = (backoff * 2).min(JOIN_RETRY_CAP);
             };
             let events = client.events();
+            let initial_relay = (client.relay_answer(), client.socketless());
             let room_status = {
                 let Some(room) = weak.upgrade() else { return };
                 let mut slot = lock(&room.slot);
@@ -1786,9 +1856,15 @@ impl Room {
                 sink.release_checkpoint_barrier_locked(&slot);
                 room.status.clone()
             };
+            if let Some(relay) = room_relay.as_ref()
+                && relay.observe_room(initial_relay.0, initial_relay.1)
+                && sink.barrier.blocked.load(Ordering::Acquire)
+            {
+                sink.barrier.wake.notify_one();
+            }
             on_status();
             on_multiplayer();
-            run_room_event_loop(
+            run_room_event_loop_with_relay(
                 sink,
                 room_status,
                 cancel,
@@ -1797,6 +1873,7 @@ impl Room {
                 on_applied,
                 on_status,
                 on_multiplayer,
+                room_relay,
             )
             .await;
         });
@@ -1865,11 +1942,16 @@ impl Room {
         }
     }
 
-    pub(crate) fn send_presence_state(&self, state: zeron_proto::PresenceState) {
+    pub(crate) fn send_presence_update(
+        &self,
+        state: zeron_proto::PresenceState,
+        open_door: Option<bool>,
+        typing_draft: Option<Option<String>>,
+    ) {
         let mut guard = lock(&self.slot);
         guard.desired_presence = Some(state);
         if let Some(client) = &guard.client {
-            client.send_presence_state(state);
+            client.send_presence_update_full(state, None, None, open_door, typing_draft);
         }
     }
 
@@ -1904,7 +1986,33 @@ impl Drop for Room {
     }
 }
 
+#[cfg(test)]
 async fn run_room_event_loop(
+    sink: Arc<ViewerSink>,
+    status: Arc<RoomStatus>,
+    cancel: CancellationToken,
+    events: broadcast::Receiver<ChatEvent>,
+    poster: Arc<dyn CheckpointPoster>,
+    on_applied: Arc<dyn Fn() + Send + Sync>,
+    on_status: Arc<dyn Fn() + Send + Sync>,
+    on_multiplayer: Arc<dyn Fn() + Send + Sync>,
+) {
+    run_room_event_loop_with_relay(
+        sink,
+        status,
+        cancel,
+        events,
+        poster,
+        on_applied,
+        on_status,
+        on_multiplayer,
+        None,
+    )
+    .await;
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_room_event_loop_with_relay(
     sink: Arc<ViewerSink>,
     status: Arc<RoomStatus>,
     cancel: CancellationToken,
@@ -1913,7 +2021,25 @@ async fn run_room_event_loop(
     on_applied: Arc<dyn Fn() + Send + Sync>,
     on_status: Arc<dyn Fn() + Send + Sync>,
     on_multiplayer: Arc<dyn Fn() + Send + Sync>,
+    relay: Option<Arc<RoomRelay>>,
 ) {
+    let observe_relay = |sink: &ViewerSink, relay: Option<&Arc<RoomRelay>>| -> bool {
+        let Some(relay) = relay else {
+            return false;
+        };
+        let info = lock(&sink.slot)
+            .client
+            .as_ref()
+            .map(|c| (c.relay_answer(), c.socketless()));
+        let Some((answer, socketless)) = info else {
+            return false;
+        };
+        let changed = relay.observe_room(answer, socketless);
+        if changed && sink.barrier.blocked.load(Ordering::Acquire) {
+            sink.barrier.wake.notify_one();
+        }
+        changed
+    };
     let mut pending_backoff = VIEWER_PENDING_RETRY_BASE;
     let mut pending_retry_at: Option<tokio::time::Instant> = None;
     let mut checkpoint_backoff = VIEWER_CHECKPOINT_RETRY_BASE;
@@ -2069,6 +2195,7 @@ async fn run_room_event_loop(
                     Ok(ChatEvent::Connected) => {
                         status.connected.store(true, Ordering::Release);
                         *lock(&status.last_failure) = None;
+                        observe_relay(&sink, relay.as_ref());
                         drain_pending(&sink, &mut pending_retry_at, &mut pending_backoff, false);
                         start_checkpoint(
                             &sink,
@@ -2093,6 +2220,7 @@ async fn run_room_event_loop(
                     Ok(ChatEvent::CaughtUp { .. }) => {
                         status.connected.store(true, Ordering::Release);
                         status.caught_up.store(true, Ordering::Release);
+                        observe_relay(&sink, relay.as_ref());
                         drain_pending(&sink, &mut pending_retry_at, &mut pending_backoff, false);
                         start_checkpoint(
                             &sink,
@@ -2130,11 +2258,13 @@ async fn run_room_event_loop(
                         on_multiplayer();
                     }
                     Ok(ChatEvent::StateChanged { .. }) => {
+                        observe_relay(&sink, relay.as_ref());
                         on_status();
                         on_multiplayer();
                     }
                     Ok(_) => {}
                     Err(broadcast::error::RecvError::Lagged(_)) => {
+                        let relay_changed = observe_relay(&sink, relay.as_ref());
                         drain_pending(&sink, &mut pending_retry_at, &mut pending_backoff, false);
                         start_checkpoint(
                             &sink,
@@ -2152,6 +2282,9 @@ async fn run_room_event_loop(
                                     client.send_presence_state(state);
                                 }
                             }
+                        }
+                        if relay_changed {
+                            on_status();
                         }
                         on_applied();
                         on_multiplayer();
@@ -2331,6 +2464,7 @@ mod tests {
             handle: handle.clone(),
             host: Arc::new(Mutex::new(String::new())),
             relayed: Arc::new(AtomicBool::new(false)),
+            room_offered: AtomicBool::new(false),
             defer_checkpoint: sink.defer_checkpoint.clone(),
             deferred_since: Mutex::new(None),
             applied: Mutex::new(None),
@@ -2341,6 +2475,7 @@ mod tests {
             host_reads_queue: true,
             on_screen: true,
             host_online: true,
+            teammate_share: false,
         };
         relay.apply_route(&route);
         assert!(relay.relayed.load(Ordering::Acquire));
@@ -2356,6 +2491,71 @@ mod tests {
         relay.apply_route(&RelayRoute { generation: 2, ..route });
         assert!(!relay.relayed.load(Ordering::Acquire));
         assert!(!relay.defer_checkpoint.load(Ordering::Acquire));
+    }
+
+    #[tokio::test]
+    async fn teammate_share_observes_room_relay_offer_and_directs_sync_req() {
+        use tokio::sync::mpsc;
+        use zeron_sync::chat_frames::{decode, frame_type};
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(DocsStore::open(dir.path()).unwrap());
+        let doc = Arc::new(SessionDoc::from_doc(loro::LoroDoc::new()));
+        let sink = Arc::new(sink(store, &doc, "shared-chat"));
+        let handle = RelayHandle::spawn("ios-guest", sink.clone(), RelayPolicy::default());
+        let relay = RoomRelay {
+            handle: handle.clone(),
+            host: Arc::new(Mutex::new(String::new())),
+            relayed: Arc::new(AtomicBool::new(false)),
+            room_offered: AtomicBool::new(false),
+            defer_checkpoint: sink.defer_checkpoint.clone(),
+            deferred_since: Mutex::new(None),
+            applied: Mutex::new(None),
+        };
+        let route = RelayRoute {
+            generation: 2,
+            host: "win-host-device".into(),
+            host_reads_queue: false,
+            on_screen: true,
+            host_online: false,
+            teammate_share: true,
+        };
+        assert!(relay.apply_route(&route));
+        assert!(!relay.relayed.load(Ordering::Acquire));
+        assert!(!relay.handle.queue_pushes());
+        assert!(!relay.defer_checkpoint.load(Ordering::Acquire));
+
+        // Room offers relay mode -> teammate share dynamically enables relayed state
+        // while keeping pushes on stored rows and directing syncReq to the host.
+        assert!(relay.observe_room(Some(true), false));
+        assert!(relay.relayed.load(Ordering::Acquire));
+        assert!(!relay.handle.queue_pushes());
+        assert!(!relay.defer_checkpoint.load(Ordering::Acquire));
+
+        let (tx, mut rx) = mpsc::channel::<Vec<u8>>(16);
+        relay.handle.room_up(tx);
+        let _ticket = relay.handle.ask_host();
+        let sync_req_target = tokio::time::timeout(Duration::from_secs(2), async {
+            while let Some(raw) = rx.recv().await {
+                if let Some(frame) = decode(&raw)
+                    && frame.kind == frame_type::SYNC_REQ
+                {
+                    return frame.header["to"].as_str().map(str::to_string);
+                }
+            }
+            None
+        })
+        .await
+        .expect("timed out waiting for directed syncReq");
+        assert_eq!(sync_req_target.as_deref(), Some("win-host-device"));
+
+        // Room withdraws relay offer or falls back to socketless -> relayed turns off.
+        assert!(relay.observe_room(Some(false), false));
+        assert!(!relay.relayed.load(Ordering::Acquire));
+        assert!(relay.observe_room(Some(true), false));
+        assert!(relay.relayed.load(Ordering::Acquire));
+        assert!(relay.observe_room(None, true));
+        assert!(!relay.relayed.load(Ordering::Acquire));
     }
 
     #[test]

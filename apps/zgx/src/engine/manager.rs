@@ -168,24 +168,41 @@ impl Config {
                 .or_else(|| cfg!(windows).then(|| home.as_os_str().to_owned())),
             key => var(key).map(Into::into),
         });
-        if cfg!(feature = "selfhost") {
-            if matches!(port, 27654 | 27655 | 27674 | 27684) {
-                return Err(format!("port {port} belongs to the main engine"));
+        let (reserved_ports, reserved_dirs, reserved_win_dirs): (&[u16], &[&str], &[&str]) = if cfg!(feature = "selfhost") {
+            (
+                &[27654, 27655, 27674, 27684],
+                &[".cielon-app", ".cielon-community", ".zeron", ".comet-native"],
+                &["Cielon Community", "Zeron"],
+            )
+        } else if cfg!(feature = "community") {
+            (
+                &[27654, 27655, 27664, 27684],
+                &[".cielon-app", ".cielon", ".zeron", ".comet-native"],
+                &["Cielon", "Zeron"],
+            )
+        } else {
+            (
+                &[27654, 27655, 27664, 27674],
+                &[".cielon", ".cielon-community", ".zeron", ".comet-native"],
+                &["Cielon Community", "Zeron"],
+            )
+        };
+        if reserved_ports.contains(&port) {
+            return Err(format!("port {port} belongs to another Cielon edition"));
+        }
+        for reserved in reserved_dirs {
+            if same_dir(&data_dir, &home.join(reserved)) {
+                return Err(format!("{} belongs to another Cielon edition", data_dir.display()));
             }
-            for reserved in [".cielon-app", ".cielon-community", ".zeron", ".comet-native"] {
-                if same_dir(&data_dir, &home.join(reserved)) {
-                    return Err(format!("{} belongs to the main engine", data_dir.display()));
-                }
-            }
-            if cfg!(windows) {
-                let local = var("LOCALAPPDATA")
-                    .map(PathBuf::from)
-                    .or_else(|| (!home.as_os_str().is_empty()).then(|| home.join("AppData").join("Local")));
-                if let Some(local) = local {
-                    for reserved in ["Cielon Community", "Zeron"] {
-                        if same_dir(&data_dir, &local.join(reserved)) {
-                            return Err(format!("{} belongs to another Cielon edition", data_dir.display()));
-                        }
+        }
+        if cfg!(windows) {
+            let local = var("LOCALAPPDATA")
+                .map(PathBuf::from)
+                .or_else(|| (!home.as_os_str().is_empty()).then(|| home.join("AppData").join("Local")));
+            if let Some(local) = local {
+                for reserved in reserved_win_dirs {
+                    if same_dir(&data_dir, &local.join(reserved)) {
+                        return Err(format!("{} belongs to another Cielon edition", data_dir.display()));
                     }
                 }
             }
@@ -289,13 +306,19 @@ fn same_dir(a: &Path, b: &Path) -> bool {
 
 pub struct Spawner {
     last: Option<Instant>,
+    org_last: std::collections::HashMap<String, (Instant, bool)>,
     said_missing: bool,
     said_held: bool,
 }
 
 impl Spawner {
     pub fn new() -> Self {
-        Self { last: None, said_missing: false, said_held: false }
+        Self {
+            last: None,
+            org_last: std::collections::HashMap::new(),
+            said_missing: false,
+            said_held: false,
+        }
     }
 
     pub fn held(&self) -> bool {
@@ -304,6 +327,39 @@ impl Spawner {
 
     pub fn starting(&self) -> bool {
         self.last.is_some_and(|at| at.elapsed() < SPAWN_SPACING)
+    }
+
+    pub fn starting_org(&self, org_id: &str) -> bool {
+        self.org_last
+            .get(org_id)
+            .is_some_and(|&(at, ok)| ok && at.elapsed() < SPAWN_SPACING)
+    }
+
+    pub fn record_org_spawn(&mut self, org_id: &str) {
+        self.org_last.insert(org_id.to_owned(), (Instant::now(), true));
+    }
+
+    pub fn start_org_if_due(
+        &mut self,
+        config: &Config,
+        org_id: &str,
+        profile_root: &Path,
+        idle_exit_secs: u64,
+    ) -> bool {
+        if !config.spawn || config.startable().is_none() {
+            return false;
+        }
+        if self.org_last.get(org_id).is_some_and(|&(at, _)| at.elapsed() < SPAWN_SPACING) {
+            return false;
+        }
+        if crate::engine::descriptor::profile_held(profile_root)
+            || zeron_launch::data_dir_held(&config.data_dir)
+        {
+            return false;
+        }
+        let ok = spawn_org(config, org_id, idle_exit_secs).is_ok();
+        self.org_last.insert(org_id.to_owned(), (Instant::now(), ok));
+        ok
     }
 
     pub fn start_if_due(&mut self, config: &Config) -> bool {
@@ -372,6 +428,24 @@ pub fn team_edge_url(data_dir: &Path, org_id: &str) -> Option<String> {
     })
 }
 
+fn org_auth_overrides(config: &Config, org_id: Option<&str>) -> (String, Option<String>, Option<String>) {
+    let custom_edge = org_id.and_then(|org| team_edge_url(&config.data_dir, org));
+    let distinct_edge = custom_edge
+        .as_deref()
+        .is_some_and(|edge| edge != config.edge.trim().trim_end_matches('/'));
+    let effective_edge = custom_edge.unwrap_or_else(|| config.edge.clone());
+    if distinct_edge {
+        let auth_mode = config
+            .auth_mode
+            .as_deref()
+            .filter(|m| m.eq_ignore_ascii_case("native"))
+            .map(str::to_owned);
+        return (effective_edge, None, auth_mode);
+    }
+    let client = (!config.client.is_empty()).then(|| config.client.clone());
+    (effective_edge, client, config.auth_mode.clone())
+}
+
 fn launch_detached(
     config: &Config,
     port: u16,
@@ -379,16 +453,14 @@ fn launch_detached(
     idle_exit_secs: Option<u64>,
 ) -> std::io::Result<()> {
     let exe = std::env::current_exe()?;
-    let effective_edge = org_id
-        .and_then(|org| team_edge_url(&config.data_dir, org))
-        .unwrap_or_else(|| config.edge.clone());
+    let (effective_edge, effective_client, effective_auth_mode) = org_auth_overrides(config, org_id);
     let child = zeron_launch::launch(
         &zeron_launch::LaunchConfig {
             data_dir: config.data_dir.clone(),
             ipc_port: port,
             edge_url: effective_edge,
-            workos_client_id: (!config.client.is_empty()).then(|| config.client.clone()),
-            auth_mode: config.auth_mode.clone(),
+            workos_client_id: effective_client,
+            auth_mode: effective_auth_mode,
             edge_token: None,
             org_id: org_id.map(str::to_owned),
             idle_exit_secs,
@@ -407,9 +479,7 @@ fn dev_engine_command(
     idle_exit_secs: Option<u64>,
 ) -> std::io::Result<std::process::Command> {
     std::fs::create_dir_all(&config.data_dir)?;
-    let effective_edge = org_id
-        .and_then(|org| team_edge_url(&config.data_dir, org))
-        .unwrap_or_else(|| config.edge.clone());
+    let (effective_edge, effective_client, effective_auth_mode) = org_auth_overrides(config, org_id);
     let mut command = std::process::Command::new(bin);
     command
         .env("CIELON_DATA_DIR", &config.data_dir)
@@ -419,7 +489,7 @@ fn dev_engine_command(
         .env_remove("ZERON_EDGE_TOKEN")
         .env_remove("ZERON_AUTH_MODE")
         .env("CIELON_EDGE_URL", &effective_edge)
-        .env("CIELON_WORKOS_CLIENT_ID", &config.client)
+        .env("CIELON_WORKOS_CLIENT_ID", effective_client.as_deref().unwrap_or(""))
         .env("CIELON_CALLBACK_PORT", config.callback_port.to_string())
         .env_remove("CIELON_APP")
         .env_remove("CIELON_MANAGED_ENGINE")
@@ -427,7 +497,7 @@ fn dev_engine_command(
         .env_remove("CIELON_EDGE_TOKEN")
         .env_remove("CIELON_IPC_TOKEN")
         .env_remove("CIELON_IPC_TOKEN_FILE");
-    match &config.auth_mode {
+    match &effective_auth_mode {
         Some(mode) if !mode.trim().is_empty() => {
             command.env("CIELON_AUTH_MODE", mode);
         }
@@ -832,5 +902,64 @@ mod tests {
         assert_eq!(envs.get("ZERON_EDGE_URL").and_then(|v| v.as_deref()), None);
         assert_eq!(envs.get("CIELON_EDGE_URL").and_then(|v| v.as_deref()), Some("https://edge.acme.internal"));
         assert_eq!(envs.get("CIELON_AUTH_MODE").and_then(|v| v.as_deref()), Some("native"));
+    }
+
+    #[test]
+    fn org_daemon_for_distinct_team_edge_omits_primary_workos_auth() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::write(
+            data_dir.join("teams.json"),
+            r#"{"defaultEdgeUrl":"https://edge.cielon.com","teams":[{"orgId":"org_custom","name":"Acme","edgeUrl":"https://edge.acme.internal/"}]}"#,
+        )
+        .unwrap();
+        let bin = dir.path().join("cielon-engine");
+        let config = Config {
+            port: 27871,
+            data_dir: data_dir.clone(),
+            bin: Some(bin.clone()),
+            home: None,
+            spawn: true,
+            edge: "https://edge.cielon.com".into(),
+            client: "client_workos_primary".into(),
+            auth_mode: Some("workos".into()),
+            callback_port: 27872,
+            managed: false,
+        };
+        let cmd = dev_engine_command(&config, &bin, 0, Some("org_custom"), Some(SECONDARY_IDLE_EXIT_SECS)).unwrap();
+        let envs: std::collections::HashMap<_, _> = cmd
+            .get_envs()
+            .filter_map(|(k, v)| Some((k.to_str()?.to_string(), v.and_then(|s| s.to_str()).map(str::to_string))))
+            .collect();
+        assert_eq!(envs.get("CIELON_EDGE_URL").and_then(|v| v.as_deref()), Some("https://edge.acme.internal"));
+        assert_eq!(envs.get("CIELON_WORKOS_CLIENT_ID").and_then(|v| v.as_deref()), Some(""));
+        assert_eq!(envs.get("CIELON_AUTH_MODE").and_then(|v| v.as_deref()), None);
+    }
+
+    #[test]
+    fn org_spawner_respects_cooldown_per_org() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        let profile_root = data_dir.join("profiles/org_a");
+        std::fs::create_dir_all(&profile_root).unwrap();
+        let config = Config {
+            port: 1,
+            data_dir,
+            bin: Some(dir.path().join("missing-engine")),
+            home: None,
+            spawn: true,
+            edge: String::new(),
+            client: String::new(),
+            auth_mode: None,
+            callback_port: 0,
+            managed: false,
+        };
+        let mut spawner = Spawner::new();
+        assert!(!spawner.start_org_if_due(&config, "org_a", &profile_root, SECONDARY_IDLE_EXIT_SECS));
+        assert!(!spawner.starting_org("org_a"), "failed spawn must not trigger fast 100ms polling");
+        // Cooldown prevents repeated spawn attempts within SPAWN_SPACING.
+        assert!(spawner.org_last.contains_key("org_a"));
+        assert!(!spawner.start_org_if_due(&config, "org_a", &profile_root, SECONDARY_IDLE_EXIT_SECS));
     }
 }

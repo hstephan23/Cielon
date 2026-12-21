@@ -2,7 +2,9 @@
 
 local finish = require("@ds/decoration").glass
 local ds = require("@ds")
+local auth = require("@account/auth")
 local multiplayer = require("@account/multiplayer")
+local settings_store = require("@app/screens/settings/store")
 local MentionAccess = require("@app/screens/chat/mention_access")
 local SendDestination = require("@app/screens/chat/send_destination")
 local GuestOrigin = require("@app/screens/chat/guest_origin")
@@ -25,6 +27,7 @@ local keys = require("@app/screens/shell/keys")
 local art = require("@app/screens/shell/art")
 local shared = require("@app/screens/chat/shared")
 local sessions = require("@account/sessions")
+local navigator = require("@account/navigator")
 local cloud = require("@account/cloud")
 local org_cloud = require("@account/org_cloud")
 local locale = require("@ds/locale")
@@ -719,8 +722,22 @@ local function Composer(): Node
 			end
 		end
 	end)
+	local mention_atoms = ui.computed(function(): { any }
+		local list = shared.atoms:get()
+		local out: { any } = {}
+		for _, atom in list do
+			local d = if type(atom) == "table" then atom.data else nil
+			if type(d) == "table" and (d.kind == "person" or d.kind == "agent") then
+				table.insert(out, { data = d })
+			end
+		end
+		return out
+	end)
 	local access_plan = ui.computed(function(): MentionAccess.Plan?
-		return MentionAccess.plan(session_id:get(), MentionAccess.picked(shared.atoms:get()), store.session:get())
+		if not auth.signed_in:get() or not settings_store.features:get().multiplayer then
+			return nil
+		end
+		return MentionAccess.plan(session_id:get(), MentionAccess.picked(mention_atoms:get()), store.session:get())
 	end)
 	local notice = ui.computed(function(): any
 		local mine = own_notice:get()
@@ -1148,6 +1165,7 @@ local function Composer(): Node
 			store.open(chat_id)
 			slide_to = chat_id
 			route.open_session(chat_id)
+			local is_nav = navigator.new_kind:peek() == "navigator"
 			sessions
 				.create({
 					id = chat_id,
@@ -1156,6 +1174,8 @@ local function Composer(): Node
 					cloud = true,
 					cloud_scope = plan.cloud_scope,
 					reach = reach:peek(),
+					kind = if is_nav then "navigator" else nil,
+					navigator = if is_nav then navigator.new_config() else nil,
 				})
 				:after(function(made: any)
 					local cwd = if type(made) == "table" then made.cwd else nil
@@ -1186,7 +1206,8 @@ local function Composer(): Node
 		req.project = plan.project
 		req.device = plan.device
 		req.branch = plan.branch
-		local warmed = warm.take()
+		local is_nav = navigator.new_kind:peek() == "navigator"
+		local warmed = if is_nav then nil else warm.take()
 		sessions
 			.create({
 				id = warmed,
@@ -1195,6 +1216,8 @@ local function Composer(): Node
 				branch = plan.branch,
 				cwd = if plan.worktree then nil else plan.cwd,
 				cloud = plan.cloud,
+				kind = if is_nav then "navigator" else nil,
+				navigator = if is_nav then navigator.new_config() else nil,
 			})
 			:after(function(made: any)
 				local id = if plan.cloud and type(made) == "table" then made.id else made
@@ -1334,12 +1357,6 @@ local function Composer(): Node
 	local prev_typing_chat: string? = nil
 	ui.effect(function()
 		local id = session_id:get()
-		local raw = shared.text:get()
-		local disabled = is_disabled()
-		local is_viewer = viewer()
-		local is_editing = editing:get() ~= nil
-		local is_hidden = lens_hides_composer()
-		local _sharing = Typing.is_sharing_draft(id)
 		if prev_typing_chat and prev_typing_chat ~= id then
 			Typing.stop(prev_typing_chat)
 		end
@@ -1347,8 +1364,34 @@ local function Composer(): Node
 		if not id or id == "" then
 			return
 		end
+		if streamer.active:get() or not Typing.can_toggle_share_draft(id) then
+			Typing.stop(id)
+			return
+		end
+		local disabled = is_disabled()
+		local is_viewer = viewer()
+		local is_editing = editing:get() ~= nil
+		local is_hidden = lens_hides_composer()
 		local can_type = not disabled and not is_viewer and not is_editing and not is_hidden
-		Typing.on_draft_change(id, raw, can_type)
+		if not can_type then
+			Typing.stop(id)
+			return
+		end
+		local sharing = Typing.is_sharing_draft(id)
+		local _len = Draft.size(shared.text)
+		if not Draft.has_text(shared.text) then
+			Typing.stop(id)
+			return
+		end
+		if not sharing then
+			Typing.on_draft_change(id, ".", true)
+			return
+		end
+		local sample = Draft.sub(shared.text, 1, 1024)
+		if string.find(sample, "%S") == nil then
+			sample = shared.text:get()
+		end
+		Typing.on_draft_change(id, sample, true)
 	end)
 	ui.on_cleanup(function()
 		if prev_typing_chat then
@@ -1356,10 +1399,22 @@ local function Composer(): Node
 			prev_typing_chat = nil
 		end
 	end)
+	local draft_route_kind = ui.computed(function(): string
+		if string.match(Draft.sub(shared.text, 1, 32), "^%s*/") ~= nil then
+			return "slash"
+		end
+		if Draft.holds(shared.text, "@") then
+			return "at"
+		end
+		return ""
+	end)
 	local destination = ui.computed(function(): ds.ComposerDestination?
 		local id = session_id:get()
 		local s = open()
-		local raw = shared.text:get()
+		local rk = draft_route_kind:get()
+		local is_slash = rk == "slash"
+		local has_at = rk == "at"
+		local raw = if is_slash or has_at then shared.text:get() else ""
 		local quotes = shared.quotes:get()
 		local pick = if id then shared.picks:get()[id] else nil
 		local reconfigures = SendDestination.reconfigures(
@@ -1371,7 +1426,7 @@ local function Composer(): Node
 			chat_id = id,
 			session = s or store.session:get(),
 			text = raw,
-			atoms = shared.atoms:get(),
+			atoms = mention_atoms:get(),
 			quotes = quotes,
 			running = running:get(),
 			running_mode = prefs.send_while_running:get(),
@@ -1380,7 +1435,7 @@ local function Composer(): Node
 			disabled = is_disabled(),
 			asking = asks.question:get() ~= nil or asks.approval:get() ~= nil,
 			editing = editing:get() ~= nil,
-			local_command = completions.command_of(raw) ~= nil,
+			local_command = is_slash and completions.command_of(raw) ~= nil,
 			access_plan = access_plan:get(),
 		}
 	end)
@@ -1557,11 +1612,18 @@ local function Composer(): Node
 				if editing:get() ~= nil then
 					return true
 				end
-				local raw = shared.text:get()
-				if completions.command_of(raw) ~= nil then
+				local atoms = mention_atoms:get()
+				local rk = draft_route_kind:get()
+				local is_slash = rk == "slash"
+				local has_at = rk == "at"
+				if not is_slash and not has_at and #atoms == 0 then
+					return false
+				end
+				local raw = if is_slash or has_at then shared.text:get() else ""
+				if is_slash and completions.command_of(raw) ~= nil then
 					return true
 				end
-				return SendDestination.is_human_only(raw, shared.atoms:get(), shared.quotes:get())
+				return SendDestination.is_human_only(raw, atoms, shared.quotes:get())
 			end,
 			on_escape = function(): boolean
 				local splits: any = require("@app/screens/shell/boundary").load("@app/screens/shell/split")
@@ -1912,13 +1974,15 @@ local function Composer(): Node
 					DOCK
 				),
 				ui.show(function(): boolean
-					return not route.needs_project:get() and route.current:get().name ~= "plugin" and not lens_hides_composer()
+					return not streamer.active:get() and not route.needs_project:get() and route.current:get().name ~= "plugin" and not lens_hides_composer()
 				end, Typing.Bar(function(): string?
 					return session_id:get()
 				end, function(): string
-					return shared.text:get()
+					return shared.text:peek()
 				end, function(): boolean
 					return not is_disabled() and not viewer() and not new_chat()
+				end, function(): boolean
+					return Draft.has_text(shared.text)
 				end)),
 				ui.div {
 					id = "chat-composer",

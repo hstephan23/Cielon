@@ -1,4 +1,4 @@
-use loro::{ExportMode, LoroDoc, LoroError, LoroList, LoroMap, LoroText, LoroValue, ToJson};
+use loro::{ContainerTrait, ExportMode, LoroDoc, LoroError, LoroList, LoroMap, LoroText, LoroValue, ToJson};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -723,6 +723,33 @@ impl SessionDoc {
     pub fn mark_was_shared(&self) -> Result<(), DocError> {
         if !self.was_shared() {
             self.doc.get_map("meta").insert("wasShared", true)?;
+            self.commit();
+        }
+        Ok(())
+    }
+
+    pub fn mission_board(&self) -> Option<zeron_proto::MissionBoard> {
+        let Some(loro::ValueOrContainer::Value(LoroValue::String(raw))) =
+            self.doc.get_map("meta").get("missionBoard")
+        else {
+            return None;
+        };
+        serde_json::from_str(&raw).ok()
+    }
+
+    pub fn set_mission_board(&self, board: &zeron_proto::MissionBoard) -> Result<(), DocError> {
+        if self.mission_board().as_ref() != Some(board) {
+            self.doc
+                .get_map("meta")
+                .insert("missionBoard", serde_json::to_string(board)?)?;
+            self.commit();
+        }
+        Ok(())
+    }
+
+    pub fn clear_mission_board(&self) -> Result<(), DocError> {
+        if self.mission_board().is_some() {
+            self.doc.get_map("meta").delete("missionBoard")?;
             self.commit();
         }
         Ok(())
@@ -2045,12 +2072,65 @@ pub fn join_continuation_entries(entries: Vec<SessionMessageEntry>) -> Vec<Sessi
     out
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SegmentHandle {
+    pub entry_id: String,
+    pub container_id: Option<loro::ContainerID>,
+}
+
 pub struct SegmentWriter<'a> {
     doc: &'a SessionDoc,
-    entry_index: usize,
+    entry_id: Option<String>,
+    container_id: Option<loro::ContainerID>,
+    fallback_index: Option<usize>,
     written: Vec<MessagePart>,
     created_at: i64,
     duration_from: i64,
+}
+
+fn resolve_entry_map(
+    doc: &SessionDoc,
+    container_id: Option<&loro::ContainerID>,
+    entry_id: Option<&str>,
+    fallback_index: Option<usize>,
+) -> Option<LoroMap> {
+    if let Some(cid) = container_id
+        && let Some(map) = doc.doc.try_get_map(cid)
+    {
+        let id_matches = match (entry_id, map.get("id")) {
+            (Some(expected), Some(loro::ValueOrContainer::Value(LoroValue::String(actual)))) => {
+                actual.as_str() == expected
+            }
+            (None, _) => true,
+            _ => false,
+        };
+        if id_matches {
+            return Some(map);
+        }
+    }
+    let messages = doc.doc.get_list("messages");
+    if let Some(expected) = entry_id {
+        for i in (0..messages.len()).rev() {
+            if let Some(loro::ValueOrContainer::Container(loro::Container::Map(map))) =
+                messages.get(i)
+                && matches!(
+                    map.get("id"),
+                    Some(loro::ValueOrContainer::Value(LoroValue::String(s)))
+                        if s.as_str() == expected
+                )
+            {
+                return Some(map);
+            }
+        }
+        return None;
+    }
+    if let Some(idx) = fallback_index
+        && let Some(loro::ValueOrContainer::Container(loro::Container::Map(map))) =
+            messages.get(idx)
+    {
+        return Some(map);
+    }
+    None
 }
 
 impl<'a> SegmentWriter<'a> {
@@ -2061,8 +2141,8 @@ impl<'a> SegmentWriter<'a> {
         created_at: i64,
     ) -> Result<Self, DocError> {
         let messages = doc.doc.get_list("messages");
-        let entry_index = messages.len();
         let map = messages.push_container(LoroMap::new())?;
+        let container_id = map.id();
         write_entry_scalar_fields(
             &map,
             &SessionMessageEntry {
@@ -2083,7 +2163,9 @@ impl<'a> SegmentWriter<'a> {
         doc.commit();
         Ok(Self {
             doc,
-            entry_index,
+            entry_id: Some(entry_id.into()),
+            container_id: Some(container_id),
+            fallback_index: None,
             written: Vec::new(),
             created_at,
             duration_from: created_at,
@@ -2096,35 +2178,113 @@ impl<'a> SegmentWriter<'a> {
         }
     }
 
-    pub fn resume(doc: &'a SessionDoc, entry_index: usize, written: Vec<MessagePart>) -> Self {
-        let created_at = match doc.doc.get_list("messages").get(entry_index) {
-            Some(loro::ValueOrContainer::Container(loro::Container::Map(map))) => {
-                match map.get("createdAt") {
-                    Some(loro::ValueOrContainer::Value(LoroValue::I64(ms))) => ms,
-                    _ => 0,
-                }
-            }
-            _ => 0,
-        };
+    pub fn resume_handle(
+        doc: &'a SessionDoc,
+        handle: SegmentHandle,
+        written: Vec<MessagePart>,
+    ) -> Self {
+        let map = resolve_entry_map(
+            doc,
+            handle.container_id.as_ref(),
+            Some(handle.entry_id.as_str()),
+            None,
+        );
+        let created_at = map
+            .as_ref()
+            .and_then(|m| match m.get("createdAt") {
+                Some(loro::ValueOrContainer::Value(LoroValue::I64(ms))) => Some(ms),
+                _ => None,
+            })
+            .unwrap_or(0);
+        let container_id = handle.container_id.or_else(|| map.as_ref().map(|m| m.id()));
         Self {
             doc,
-            entry_index,
+            entry_id: Some(handle.entry_id),
+            container_id,
+            fallback_index: None,
             written,
             created_at,
             duration_from: created_at,
         }
     }
 
+    pub fn resume(doc: &'a SessionDoc, entry_index: usize, written: Vec<MessagePart>) -> Self {
+        let (entry_id, container_id, created_at) =
+            match doc.doc.get_list("messages").get(entry_index) {
+                Some(loro::ValueOrContainer::Container(loro::Container::Map(map))) => {
+                    let entry_id = match map.get("id") {
+                        Some(loro::ValueOrContainer::Value(LoroValue::String(s))) => {
+                            Some(s.to_string())
+                        }
+                        _ => None,
+                    };
+                    let created_at = match map.get("createdAt") {
+                        Some(loro::ValueOrContainer::Value(LoroValue::I64(ms))) => ms,
+                        _ => 0,
+                    };
+                    (entry_id, Some(map.id()), created_at)
+                }
+                _ => (None, None, 0),
+            };
+        Self {
+            doc,
+            entry_id,
+            container_id,
+            fallback_index: Some(entry_index),
+            written,
+            created_at,
+            duration_from: created_at,
+        }
+    }
+
+    fn current_entry_index(&self) -> usize {
+        let messages = self.doc.doc.get_list("messages");
+        for i in (0..messages.len()).rev() {
+            if let Some(loro::ValueOrContainer::Container(loro::Container::Map(map))) =
+                messages.get(i)
+            {
+                if self
+                    .container_id
+                    .as_ref()
+                    .is_some_and(|cid| map.id() == *cid)
+                {
+                    return i;
+                }
+                if let Some(expected) = self.entry_id.as_deref()
+                    && matches!(
+                        map.get("id"),
+                        Some(loro::ValueOrContainer::Value(LoroValue::String(s)))
+                            if s.as_str() == expected
+                    )
+                {
+                    return i;
+                }
+            }
+        }
+        self.fallback_index.unwrap_or(0)
+    }
+
     pub fn into_state(self) -> (usize, Vec<MessagePart>) {
-        (self.entry_index, self.written)
+        let idx = self.current_entry_index();
+        (idx, self.written)
+    }
+
+    pub fn into_handle_state(self) -> (SegmentHandle, Vec<MessagePart>) {
+        let handle = SegmentHandle {
+            entry_id: self.entry_id.unwrap_or_default(),
+            container_id: self.container_id,
+        };
+        (handle, self.written)
     }
 
     fn entry_map(&self) -> Result<LoroMap, DocError> {
-        let messages = self.doc.doc.get_list("messages");
-        match messages.get(self.entry_index) {
-            Some(loro::ValueOrContainer::Container(loro::Container::Map(map))) => Ok(map),
-            _ => Err(DocError::Schema("streaming entry map missing".into())),
-        }
+        resolve_entry_map(
+            self.doc,
+            self.container_id.as_ref(),
+            self.entry_id.as_deref(),
+            self.fallback_index,
+        )
+        .ok_or_else(|| DocError::Schema("streaming entry map missing".into()))
     }
 
     fn parts_list(&self) -> Result<LoroList, DocError> {
@@ -2198,15 +2358,7 @@ impl<'a> SegmentWriter<'a> {
         Ok(())
     }
 
-    pub fn finish(self, folded: &[MessagePart], status: MessageStatus) -> Result<(), DocError> {
-        self.finish_returning_state(folded, status).map(|_| ())
-    }
-
-    pub fn finish_returning_state(
-        mut self,
-        folded: &[MessagePart],
-        status: MessageStatus,
-    ) -> Result<(usize, Vec<MessagePart>), DocError> {
+    fn finish_inner(&mut self, folded: &[MessagePart], status: MessageStatus) -> Result<(), DocError> {
         self.sync(folded)?;
         let map = self.entry_map()?;
         map.insert("status", status_str(status))?;
@@ -2218,7 +2370,29 @@ impl<'a> SegmentWriter<'a> {
             map.insert("durationMs", (now - self.duration_from).max(0))?;
         }
         self.doc.commit();
-        Ok((self.entry_index, self.written))
+        Ok(())
+    }
+
+    pub fn finish(mut self, folded: &[MessagePart], status: MessageStatus) -> Result<(), DocError> {
+        self.finish_inner(folded, status)
+    }
+
+    pub fn finish_returning_state(
+        mut self,
+        folded: &[MessagePart],
+        status: MessageStatus,
+    ) -> Result<(usize, Vec<MessagePart>), DocError> {
+        self.finish_inner(folded, status)?;
+        Ok(self.into_state())
+    }
+
+    pub fn finish_returning_handle_state(
+        mut self,
+        folded: &[MessagePart],
+        status: MessageStatus,
+    ) -> Result<(SegmentHandle, Vec<MessagePart>), DocError> {
+        self.finish_inner(folded, status)?;
+        Ok(self.into_handle_state())
     }
 }
 
@@ -4034,5 +4208,110 @@ mod multiplayer_doc_m3_tests {
         let non_human_json = serde_json::to_value(&msgs[0]).unwrap();
         assert!(!msgs[0].human_only);
         assert!(non_human_json.get("humanOnly").is_none());
+    }
+
+    #[test]
+    fn segment_writer_survives_concurrent_insert_ahead_without_corrupting_inserted_entry() {
+        let doc = SessionDoc::init("chat-seg-shift").unwrap();
+        let mut writer = SegmentWriter::begin(&doc, "assistant-1", "dev-host", 10).unwrap();
+        writer
+            .sync(&[MessagePart::Text {
+                id: "t0".into(),
+                text: "hello ".into(),
+            }])
+            .unwrap();
+
+        // Insert a message ahead of the active streaming assistant entry, shifting its list index from 0 -> 1.
+        doc.insert_message_before_last(
+            1,
+            &SessionMessageEntry {
+                id: "user-inserted".into(),
+                role: MessageRole::User,
+                parts: vec![MessagePart::Text {
+                    id: "u0".into(),
+                    text: "earlier user prompt".into(),
+                }],
+                created_at: 5,
+                device_id: "dev-peer".into(),
+                status: Some(MessageStatus::Complete),
+                continuation_of: None,
+                duration_ms: None,
+                author_user_id: None,
+                author_name: None,
+                human_only: false,
+            },
+        )
+        .unwrap();
+
+        // Both active sync and resume_handle must target "assistant-1", never "user-inserted".
+        writer
+            .sync(&[MessagePart::Text {
+                id: "t0".into(),
+                text: "hello world".into(),
+            }])
+            .unwrap();
+        let (handle, written) = writer.into_handle_state();
+
+        // Shift index again (1 -> 2) before resuming via handle.
+        doc.insert_message_before_last(
+            2,
+            &SessionMessageEntry {
+                id: "system-inserted".into(),
+                role: MessageRole::System,
+                parts: vec![MessagePart::Text {
+                    id: "s0".into(),
+                    text: "notice".into(),
+                }],
+                created_at: 1,
+                device_id: "dev-peer".into(),
+                status: Some(MessageStatus::Complete),
+                continuation_of: None,
+                duration_ms: None,
+                author_user_id: None,
+                author_name: None,
+                human_only: false,
+            },
+        )
+        .unwrap();
+
+        SegmentWriter::resume_handle(&doc, handle, written)
+            .finish(
+                &[MessagePart::Text {
+                    id: "t0".into(),
+                    text: "hello world!".into(),
+                }],
+                MessageStatus::Complete,
+            )
+            .unwrap();
+
+        let entries = doc.read_entries().unwrap();
+        assert_eq!(entries.len(), 3);
+        assert_eq!(entries[0].id, "system-inserted");
+        assert_eq!(
+            entries[0].parts,
+            vec![MessagePart::Text {
+                id: "s0".into(),
+                text: "notice".into(),
+            }]
+        );
+        assert_eq!(entries[1].id, "user-inserted");
+        assert_eq!(entries[1].role, MessageRole::User);
+        assert_eq!(
+            entries[1].parts,
+            vec![MessagePart::Text {
+                id: "u0".into(),
+                text: "earlier user prompt".into(),
+            }]
+        );
+        assert_eq!(entries[2].id, "assistant-1");
+        assert_eq!(entries[2].role, MessageRole::Assistant);
+        assert_eq!(entries[2].status, Some(MessageStatus::Complete));
+        assert_eq!(
+            entries[2].parts,
+            vec![MessagePart::Text {
+                id: "t0".into(),
+                text: "hello world!".into(),
+            }]
+        );
     }
 }

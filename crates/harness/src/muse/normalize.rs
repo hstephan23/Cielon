@@ -178,13 +178,25 @@ impl Normalizer {
         };
         let previous = self.subagent_usage.entry(id.to_owned()).or_default();
         let delta = crate::api_usage::delta(now, *previous);
-        *previous = now;
         let model = item["modelId"]
             .as_str()
             .filter(|m| !m.is_empty())
             .or(self.model.as_deref())
             .unwrap_or_default();
-        crate::api_usage::event(model, delta).map(|ev| AgentEvent::Subagent {
+        let event = crate::api_usage::event(model, delta);
+        let billed_cost = match &event {
+            Some(AgentEvent::ApiUsage { usage, .. }) => usage.cost_nanos,
+            _ => 0,
+        };
+        previous.input = previous.input.max(now.input);
+        previous.output = previous.output.max(now.output);
+        previous.cache_read = previous.cache_read.max(now.cache_read);
+        previous.cache_write = previous.cache_write.max(now.cache_write);
+        previous.cost_nanos = previous
+            .cost_nanos
+            .saturating_add(billed_cost)
+            .max(now.cost_nanos);
+        event.map(|ev| AgentEvent::Subagent {
             parent_tool_use_id: id.to_owned(),
             event: Box::new(ev),
         })
@@ -691,6 +703,71 @@ mod tests {
                         if model == "gpt-6.2-sol" && usage.input == 1000 && usage.output == 10
                 )
         )));
+
+        // An empty `usage: {}` snapshot must NOT reset watermarks downward, and late `cost.usd`
+        // must not double-count previously estimated cost.
+        let mut late = Normalizer::default();
+        late.model = Some("claude-sonnet-5".into());
+        let first = late.item(&item(
+            "sub-late",
+            "subagent",
+            1,
+            "inProgress",
+            json!({
+                "objective": "Scan",
+                "usage": {"inputTokens": 1000, "outputTokens": 100}
+            }),
+        ));
+        let first_cost = first
+            .iter()
+            .find_map(|e| match e {
+                AgentEvent::Subagent { event, .. } => match event.as_ref() {
+                    AgentEvent::ApiUsage { usage, .. } => Some(usage.cost_nanos),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .expect("first estimated cost");
+        assert_eq!(first_cost, 3_000_000);
+
+        let empty = late.item(&item(
+            "sub-late",
+            "subagent",
+            2,
+            "inProgress",
+            json!({"objective": "Scan", "usage": {}}),
+        ));
+        assert!(!empty.iter().any(|e| matches!(
+            e,
+            AgentEvent::Subagent { event, .. } if matches!(event.as_ref(), AgentEvent::ApiUsage { .. })
+        )));
+
+        let final_rev = late.item(&item(
+            "sub-late",
+            "subagent",
+            3,
+            "completed",
+            json!({
+                "objective": "Scan",
+                "cost": {"usd": 0.0035},
+                "usage": {"inputTokens": 1000, "outputTokens": 150},
+                "result": {"summary": "ok"}
+            }),
+        ));
+        let second = final_rev
+            .iter()
+            .find_map(|e| match e {
+                AgentEvent::Subagent { event, .. } => match event.as_ref() {
+                    AgentEvent::ApiUsage { usage, .. } => Some(*usage),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .expect("second delta");
+        assert_eq!(second.input, 0);
+        assert_eq!(second.output, 50);
+        assert_eq!(second.cost_nanos, 500_000);
+        assert_eq!(first_cost + second.cost_nanos, 3_500_000);
     }
 
     #[test]

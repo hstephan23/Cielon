@@ -274,6 +274,7 @@ impl CodexHarness {
         let mut child = crate::process::spawn_agent(&mut cmd).map_err(|e| {
             crate::executable::spawn_error(e, cwd, || crate::executable::binary_hint(&exe))
         })?;
+        let _child_guard = crate::process::registry::Guard::new(child.id());
         let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
             shutdown_child(&mut child, self.kill_grace).await;
             return Err(HarnessError::Protocol("codex child has no stdio".into()));
@@ -321,6 +322,7 @@ impl CodexHarness {
         let mut child = crate::process::spawn_agent(&mut cmd).map_err(|e| {
             crate::executable::spawn_error(e, None, || crate::executable::binary_hint(&exe))
         })?;
+        let _child_guard = crate::process::registry::Guard::new(child.id());
         let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
             shutdown_child(&mut child, self.kill_grace).await;
             return Err(HarnessError::Protocol("codex child has no stdio".into()));
@@ -409,6 +411,23 @@ fn service_tier(request: &RunRequest) -> Option<String> {
         .map(str::to_owned)
 }
 
+fn requested_service_tier(request: &RunRequest) -> Option<crate::api_usage::ServiceTier> {
+    request
+        .model_options
+        .get("serviceTier")
+        .and_then(Value::as_str)
+        .map(|t| crate::api_usage::ServiceTier::parse(Some(t)))
+}
+
+fn effective_service_tier(
+    active: Option<crate::api_usage::ServiceTier>,
+    request: &RunRequest,
+) -> crate::api_usage::ServiceTier {
+    active
+        .or_else(|| requested_service_tier(request))
+        .unwrap_or_default()
+}
+
 // system_instructions is engine-only (skipped on the wire).
 pub const BLIND_INSTRUCTIONS: &str = "Implement the task in this checkout and run relevant tests. Do not commit, identify yourself, or include model, provider or attribution details in files or output.";
 
@@ -422,6 +441,16 @@ fn run_access(request: &RunRequest) -> AccessMode {
     } else {
         request.access
     }
+}
+
+fn effective_permissions(request: &RunRequest, title_only: bool) -> (&'static str, SandboxLevel) {
+    let (approval_policy, sandbox) = permissions(run_access(request), title_only);
+    let sandbox = if request.sandbox == SandboxLevel::ReadOnly {
+        SandboxLevel::ReadOnly
+    } else {
+        sandbox
+    };
+    (approval_policy, sandbox)
 }
 
 fn permissions(access: AccessMode, title_only: bool) -> (&'static str, SandboxLevel) {
@@ -717,6 +746,7 @@ impl Harness for CodexHarness {
             && to_effort(live.reasoning) == to_effort(next.reasoning)
             && service_tier(live) == service_tier(next)
             && run_access(live) == run_access(next)
+            && live.sandbox == next.sandbox
             && live.plan == next.plan
             && live.code_mode == next.code_mode
             && live.zeron_mcp_only == next.zeron_mcp_only
@@ -955,6 +985,7 @@ impl CodexHarness {
         let initialized = warm.is_some();
         let AppServer {
             child,
+            child_guard,
             client,
             incoming,
             stderr_tail,
@@ -970,6 +1001,7 @@ impl CodexHarness {
             initialized,
             executable: exe,
             child,
+            child_guard,
             client,
             incoming,
             event_tx,
@@ -995,6 +1027,7 @@ impl CodexHarness {
 
 struct AppServer {
     child: Child,
+    child_guard: crate::process::registry::Guard,
     client: RpcClient,
     incoming: mpsc::Receiver<Incoming>,
     stderr_tail: crate::StderrTail,
@@ -1016,6 +1049,7 @@ fn spawn_app_server(exe: &Path, request: &RunRequest) -> Result<AppServer, Harne
         let cwd = (!request.cwd.is_empty()).then(|| Path::new(&request.cwd));
         crate::executable::spawn_error(e, cwd, || crate::executable::binary_hint(exe))
     })?;
+    let child_guard = crate::process::registry::Guard::new(child.id());
     let stdin = child
         .stdin
         .take()
@@ -1042,6 +1076,7 @@ fn spawn_app_server(exe: &Path, request: &RunRequest) -> Result<AppServer, Harne
     let (client, incoming) = RpcClient::new(stdin, stdout);
     Ok(AppServer {
         child,
+        child_guard,
         client,
         incoming,
         stderr_tail,
@@ -1179,6 +1214,7 @@ struct Session {
     idle: bool,
     initialized: bool,
     child: Child,
+    child_guard: crate::process::registry::Guard,
     client: RpcClient,
     incoming: mpsc::Receiver<Incoming>,
     event_tx: mpsc::Sender<Result<AgentEvent, HarnessError>>,
@@ -1323,7 +1359,25 @@ fn command_request(
     }
 }
 
-async fn start_turn(client: &RpcClient, params: Value) -> Result<String, HarnessError> {
+type RpcFuture = futures::future::BoxFuture<'static, Result<Value, HarnessError>>;
+
+enum PendingTurnRpc {
+    InitialStart {
+        fut: RpcFuture,
+    },
+    Steer {
+        expected: String,
+        client_id: String,
+        text: String,
+        fut: RpcFuture,
+    },
+    SteerNewTurn {
+        fut: RpcFuture,
+        steered_emitted: bool,
+    },
+}
+
+fn start_turn_now(client: &RpcClient, params: Value) -> Result<RpcFuture, HarnessError> {
     let text = params
         .pointer("/input/0/text")
         .and_then(Value::as_str)
@@ -1340,14 +1394,13 @@ async fn start_turn(client: &RpcClient, params: Value) -> Result<String, Harness
         ));
     }
     let (method, params) = native.unwrap_or(("turn/start", params));
-    let started = client.request(method, params).await?;
-    Ok(started["turn"]["id"].as_str().unwrap_or("").to_owned())
+    Ok(client.request_now(method, params))
 }
 
 struct ThreadMode {
     model: String,
     effort: Option<String>,
-    service_tier: Option<String>,
+    service_tier: Option<crate::api_usage::ServiceTier>,
     plan: bool,
 }
 
@@ -1358,6 +1411,7 @@ async fn run_session(session: Session) {
         idle,
         initialized,
         mut child,
+        mut child_guard,
         mut client,
         mut incoming,
         event_tx,
@@ -1377,7 +1431,7 @@ async fn run_session(session: Session) {
     } = controls;
     let request_input = Arc::new(request_input);
 
-    let (approval_policy, sandbox) = permissions(run_access(&request), title_only);
+    let (approval_policy, sandbox) = effective_permissions(&request, title_only);
     let blind = blind_run(&request);
     let reviewer = |live: &RunRequest| approvals_reviewer(run_access(live), title_only || blind);
     let approval_policy = if blind { "never" } else { approval_policy };
@@ -1530,6 +1584,7 @@ async fn run_session(session: Session) {
             );
             client.close_stdin_for_teardown();
             shutdown_child(&mut child, kill_grace).await;
+            child_guard.forget();
             tokio::select! {
                 _ = tokio::time::sleep(STARTUP_RETRY_DELAYS[attempt]) => {}
                 _ = interrupt.cancelled() => {
@@ -1548,6 +1603,7 @@ async fn run_session(session: Session) {
             match spawn_app_server(&executable, &request) {
                 Ok(next) => {
                     child = next.child;
+                    child_guard = next.child_guard;
                     client = next.client;
                     incoming = next.incoming;
                     stderr_tail = next.stderr_tail;
@@ -1680,7 +1736,9 @@ async fn run_session(session: Session) {
         let thread_mode = ThreadMode {
             model: thread["model"].as_str().unwrap_or_default().to_owned(),
             effort: thread["reasoningEffort"].as_str().map(str::to_owned),
-            service_tier: thread["serviceTier"].as_str().map(str::to_owned),
+            service_tier: thread
+                .get("serviceTier")
+                .map(|v| crate::api_usage::ServiceTier::parse(v.as_str())),
             plan: thread.pointer("/collaborationMode/mode") == Some(&json!("plan")),
         };
         Ok::<_, HarnessError>((thread_id, children, voice_context, restore_notice, thread_mode))
@@ -1724,7 +1782,7 @@ async fn run_session(session: Session) {
         let mut p = serde_json::Map::new();
         p.insert("threadId".into(), Value::String(thread_id.clone()));
         p.insert("input".into(), prompt_input(text));
-        let (approval_policy, sandbox) = permissions(run_access(live), title_only);
+        let (approval_policy, sandbox) = effective_permissions(live, title_only);
         p.insert("approvalPolicy".into(), approval_policy.into());
         if blind {
             p.insert("approvalPolicy".into(), "never".into());
@@ -1803,9 +1861,10 @@ async fn run_session(session: Session) {
             controls,
         )
     });
+    let mut pending_rpc: Option<PendingTurnRpc> = None;
     if !idle {
-        match start_turn(&client, turn_params(&live, &request.prompt)).await {
-            Ok(id) => router.adopt_started(id),
+        match start_turn_now(&client, turn_params(&live, &request.prompt)) {
+            Ok(fut) => pending_rpc = Some(PendingTurnRpc::InitialStart { fut }),
             Err(e) => {
                 let error = setup_failure(e, &client, &mut child, &stderr_tail).await;
                 let _ = event_tx
@@ -1828,7 +1887,7 @@ async fn run_session(session: Session) {
     let mut pending_usage: Option<AgentEvent> = None;
     let mut meter = normalize::UsageMeter::default();
     let mut settings_model: Option<String> = None;
-    let mut active_service_tier = thread_mode.service_tier.clone();
+    let mut active_service_tier = thread_mode.service_tier;
     let mut held_error: Option<String> = None;
     let mut rate_limits: Option<Value> = None;
     let request_slots = Arc::new(tokio::sync::Semaphore::new(MAX_PENDING_SERVER_REQUESTS));
@@ -1850,7 +1909,7 @@ async fn run_session(session: Session) {
         .flatten()
         .is_some();
     let mut done_after_interrupt = false;
-    let mut escalation: Option<tokio::task::JoinHandle<()>> = None;
+    let mut escalation: Option<crate::AbortOnDrop> = None;
     #[cfg_attr(not(unix), allow(unused_mut))]
     let mut torn_down: Vec<crate::process::Tracked> = Vec::new();
 
@@ -1883,10 +1942,10 @@ async fn run_session(session: Session) {
                                 {
                                     children.set_model(&nthread, model);
                                 }
-                                if let Some(tier) = settings["serviceTier"].as_str() {
+                                if let Some(tier) = settings.get("serviceTier") {
                                     children.set_service_tier(
                                         &nthread,
-                                        crate::api_usage::ServiceTier::parse(Some(tier)),
+                                        crate::api_usage::ServiceTier::parse(tier.as_str()),
                                     );
                                 }
                             }
@@ -1897,11 +1956,7 @@ async fn run_session(session: Session) {
                                 .as_deref()
                                 .or(settings_model.as_deref())
                                 .unwrap_or(&thread_mode.model);
-                            let tier = crate::api_usage::ServiceTier::parse(
-                                service_tier(&live)
-                                    .as_deref()
-                                    .or(active_service_tier.as_deref()),
-                            );
+                            let tier = effective_service_tier(active_service_tier, &live);
                             if let Some(usage) = children.usage(&nthread, &params, model, tier)
                                 && !send(&event_tx, usage).await
                             {
@@ -1932,6 +1987,12 @@ async fn run_session(session: Session) {
                         }
                         if done_current && !id.is_empty() && !router.is_completed(&id) {
                             done_current = false;
+                            if let Some(PendingTurnRpc::SteerNewTurn {
+                                steered_emitted, ..
+                            }) = pending_rpc.as_mut()
+                            {
+                                *steered_emitted = true;
+                            }
                             let (prev, next) = rotate(&mut assistant_message_id);
                             if !send(&event_tx, AgentEvent::Steered {
                                 assistant_message_id: Some(prev),
@@ -2113,7 +2174,8 @@ async fn run_session(session: Session) {
                                 settings_model = Some(model.to_owned());
                             }
                             if let Some(tier) = settings.get("serviceTier") {
-                                active_service_tier = tier.as_str().map(str::to_owned);
+                                active_service_tier =
+                                    Some(crate::api_usage::ServiceTier::parse(tier.as_str()));
                             }
                         }
                     }
@@ -2126,11 +2188,7 @@ async fn run_session(session: Session) {
                             .as_deref()
                             .or(settings_model.as_deref())
                             .unwrap_or(&thread_mode.model);
-                        let tier = crate::api_usage::ServiceTier::parse(
-                            service_tier(&live)
-                                .as_deref()
-                                .or(active_service_tier.as_deref()),
-                        );
+                        let tier = effective_service_tier(active_service_tier, &live);
                         if !done_current && router.settles(turn_id)
                             && let Some(usage) = meter.report_with_tier(&params, model, tier)
                             && !send(&event_tx, usage).await { break 'main; }
@@ -2221,24 +2279,36 @@ async fn run_session(session: Session) {
                             break 'main;
                         }
                         current_native = false;
-                        if let Some((text, config)) = queued_steers.pop_front() {
+                        if pending_rpc.is_none()
+                            && let Some((text, config)) = queued_steers.pop_front()
+                        {
                             if let Some(next) = config {
+                                if requested_service_tier(&next) != requested_service_tier(&live) {
+                                    active_service_tier = None;
+                                }
                                 live = *next;
                             }
-                            current_native = command_request(&text, &thread_id).ok().flatten().is_some();
-                            if !steer_as_new_turn(
-                                &client,
-                                turn_params(&live, &text),
-                                &mut router,
-                                &event_tx,
-                                &mut assistant_message_id,
-                                &mut done_current,
-                            )
-                            .await
-                            {
-                                break 'main;
+                            current_native =
+                                command_request(&text, &thread_id).ok().flatten().is_some();
+                            match start_turn_now(&client, turn_params(&live, &text)) {
+                                Ok(fut) => {
+                                    pending_rpc = Some(PendingTurnRpc::SteerNewTurn {
+                                        fut,
+                                        steered_emitted: false,
+                                    });
+                                }
+                                Err(e) => {
+                                    let _ = send(
+                                        &event_tx,
+                                        AgentEvent::Error {
+                                            message: format!("Steering failed: {e}"),
+                                        },
+                                    )
+                                    .await;
+                                    break 'main;
+                                }
                             }
-                        } else if !steering_open {
+                        } else if !steering_open && pending_rpc.is_none() {
                             break 'main;
                         }
                     }
@@ -2260,12 +2330,16 @@ async fn run_session(session: Session) {
                         }
                         done_current = true;
                         if std::mem::take(&mut stopping) && !interrupted {
+                            current_native = false;
                             if !send(&event_tx, AgentEvent::Done {
                                 status: DoneStatus::Interrupted,
                                 result: None,
                                 error: None,
                                 session_id: Some(thread_id.clone()),
                             }).await {
+                                break 'main;
+                            }
+                            if !steering_open && pending_rpc.is_none() {
                                 break 'main;
                             }
                             continue 'main;
@@ -2309,12 +2383,16 @@ async fn run_session(session: Session) {
                         pruning = Some(id.clone());
                         publish_background(&turn, &open_commands, router.active.as_deref(), pruning.as_deref());
                         if std::mem::take(&mut stopping) && !interrupted {
+                            current_native = false;
                             if !send(&event_tx, AgentEvent::Done {
                                 status: DoneStatus::Interrupted,
                                 result: None,
                                 error: None,
                                 session_id: Some(thread_id.clone()),
                             }).await {
+                                break 'main;
+                            }
+                            if !steering_open && pending_rpc.is_none() {
                                 break 'main;
                             }
                             continue 'main;
@@ -2374,9 +2452,139 @@ async fn run_session(session: Session) {
                 Some(Incoming::Eof) | None => break 'main,
             },
 
+            rpc_res = async {
+                match pending_rpc.as_mut().expect("guarded by if") {
+                    PendingTurnRpc::InitialStart { fut }
+                    | PendingTurnRpc::Steer { fut, .. }
+                    | PendingTurnRpc::SteerNewTurn { fut, .. } => fut.as_mut().await,
+                }
+            }, if pending_rpc.is_some() => {
+                let rpc = pending_rpc.take().expect("guarded by if");
+                match (rpc, rpc_res) {
+                    (PendingTurnRpc::InitialStart { .. }, Ok(started)) => {
+                        let id = started["turn"]["id"].as_str().unwrap_or("").to_owned();
+                        router.adopt_started(id);
+                    }
+                    (PendingTurnRpc::InitialStart { .. }, Err(e)) => {
+                        let error = setup_failure(e, &client, &mut child, &stderr_tail).await;
+                        done_current = true;
+                        let _ = event_tx
+                            .send(Ok(AgentEvent::Done {
+                                status: DoneStatus::Errored,
+                                result: None,
+                                error: Some(error),
+                                session_id: Some(thread_id.clone()),
+                            }))
+                            .await;
+                        break 'main;
+                    }
+                    (PendingTurnRpc::Steer { client_id, .. }, Ok(_)) => {
+                        accepted_steers.push_back(client_id);
+                    }
+                    (PendingTurnRpc::Steer { expected, text, .. }, Err(e)) => {
+                        tracing::debug!(
+                            target: "zeron_harness::codex",
+                            "turn/steer rejected (queued as next turn): {e}"
+                        );
+                        if interrupted || stopping {
+                        } else if router.active.as_deref() == Some(expected.as_str())
+                            && !router.is_completed(&expected)
+                        {
+                            queued_steers.push_back((text, None));
+                        } else {
+                            current_native =
+                                command_request(&text, &thread_id).ok().flatten().is_some();
+                            match start_turn_now(&client, turn_params(&live, &text)) {
+                                Ok(fut) => {
+                                    pending_rpc = Some(PendingTurnRpc::SteerNewTurn {
+                                        fut,
+                                        steered_emitted: false,
+                                    });
+                                }
+                                Err(e) => {
+                                    let _ = send(
+                                        &event_tx,
+                                        AgentEvent::Error {
+                                            message: format!("Steering failed: {e}"),
+                                        },
+                                    )
+                                    .await;
+                                    break 'main;
+                                }
+                            }
+                        }
+                    }
+                    (PendingTurnRpc::SteerNewTurn { steered_emitted, .. }, Ok(started)) => {
+                        let id = started["turn"]["id"].as_str().unwrap_or("").to_owned();
+                        router.adopt_started(id);
+                        if !steered_emitted {
+                            done_current = false;
+                            let (prev, next) = rotate(&mut assistant_message_id);
+                            if !send(
+                                &event_tx,
+                                AgentEvent::Steered {
+                                    assistant_message_id: Some(prev),
+                                    next_assistant_message_id: Some(next),
+                                },
+                            )
+                            .await
+                            {
+                                break 'main;
+                            }
+                        }
+                    }
+                    (PendingTurnRpc::SteerNewTurn { .. }, Err(e)) => {
+                        let _ = send(
+                            &event_tx,
+                            AgentEvent::Error {
+                                message: format!("Steering failed: {e}"),
+                            },
+                        )
+                        .await;
+                        break 'main;
+                    }
+                }
+                if pending_rpc.is_none() && done_current && router.active.is_none() {
+                    if !interrupted
+                        && !stopping
+                        && let Some((text, config)) = queued_steers.pop_front()
+                    {
+                        if let Some(next) = config {
+                            if requested_service_tier(&next) != requested_service_tier(&live) {
+                                active_service_tier = None;
+                            }
+                            live = *next;
+                        }
+                        current_native =
+                            command_request(&text, &thread_id).ok().flatten().is_some();
+                        match start_turn_now(&client, turn_params(&live, &text)) {
+                            Ok(fut) => {
+                                pending_rpc = Some(PendingTurnRpc::SteerNewTurn {
+                                    fut,
+                                    steered_emitted: false,
+                                });
+                            }
+                            Err(e) => {
+                                let _ = send(
+                                    &event_tx,
+                                    AgentEvent::Error {
+                                        message: format!("Steering failed: {e}"),
+                                    },
+                                )
+                                .await;
+                                break 'main;
+                            }
+                        }
+                    } else if !steering_open {
+                        break 'main;
+                    }
+                }
+            },
+
             action = recovery.ready(), if recovery.pending() => {
                 if done_current || current_native || stopping || interrupted
                     || !router.announced || interrupt.is_cancelled() || turn.stop_pending()
+                    || pending_rpc.is_some()
                     || !incoming.is_empty() || !steering.is_empty() || !queued_steers.is_empty()
                     || !accepted_steers.is_empty() || !open_commands.is_empty()
                     || request_slots.available_permits() != MAX_PENDING_SERVER_REQUESTS
@@ -2397,7 +2605,7 @@ async fn run_session(session: Session) {
                 }
             },
 
-            steer = steering.recv(), if steering_open && !interrupted => match steer {
+            steer = steering.recv(), if steering_open && !interrupted && pending_rpc.is_none() => match steer {
                 Some(msg) => {
                     recovery.progress();
                     let text = msg.prompt;
@@ -2411,6 +2619,9 @@ async fn run_session(session: Session) {
                         continue 'main;
                     }
                     if let Some(next) = msg.config {
+                        if requested_service_tier(&next) != requested_service_tier(&live) {
+                            active_service_tier = None;
+                        }
                         live = *next;
                     }
                     if let Some(expected) = router.active.clone() {
@@ -2421,37 +2632,42 @@ async fn run_session(session: Session) {
                             "clientUserMessageId": client_id,
                             "input": prompt_input(&text),
                         });
-                        match client.request("turn/steer", steer_params).await {
-                            Ok(_) => accepted_steers.push_back(client_id),
-                            Err(e) => {
-                                tracing::debug!(
-                                    target: "zeron_harness::codex",
-                                    "turn/steer rejected (queued as next turn): {e}"
-                                );
-                                if router.active.as_deref() == Some(expected.as_str())
-                                    && !router.is_completed(&expected)
-                                {
-                                    queued_steers.push_back((text, None));
-                                } else {
-                                    current_native = command_request(&text, &thread_id).ok().flatten().is_some();
-                                    if !steer_as_new_turn(
-                                        &client, turn_params(&live, &text), &mut router, &event_tx,
-                                        &mut assistant_message_id, &mut done_current,
-                                    ).await { break 'main; }
-                                }
-                            }
-                        }
+                        let fut = client.request_now("turn/steer", steer_params);
+                        pending_rpc = Some(PendingTurnRpc::Steer {
+                            expected,
+                            client_id,
+                            text,
+                            fut,
+                        });
                     } else {
                         current_native = command_request(&text, &thread_id).ok().flatten().is_some();
-                        if !steer_as_new_turn(
-                            &client, turn_params(&live, &text), &mut router, &event_tx,
-                            &mut assistant_message_id, &mut done_current,
-                        ).await { break 'main; }
+                        match start_turn_now(&client, turn_params(&live, &text)) {
+                            Ok(fut) => {
+                                pending_rpc = Some(PendingTurnRpc::SteerNewTurn {
+                                    fut,
+                                    steered_emitted: false,
+                                });
+                            }
+                            Err(e) => {
+                                let _ = send(
+                                    &event_tx,
+                                    AgentEvent::Error {
+                                        message: format!("Steering failed: {e}"),
+                                    },
+                                )
+                                .await;
+                                break 'main;
+                            }
+                        }
                     }
                 }
                 None => {
                     steering_open = false;
-                    if done_current && router.active.is_none() && queued_steers.is_empty() {
+                    if done_current
+                        && router.active.is_none()
+                        && queued_steers.is_empty()
+                        && pending_rpc.is_none()
+                    {
                         break 'main;
                     }
                 }
@@ -2460,6 +2676,9 @@ async fn run_session(session: Session) {
             _ = turn.stop_requested(), if !interrupted => {
                 recovery.progress();
                 queued_steers.clear();
+                if matches!(pending_rpc, Some(PendingTurnRpc::Steer { .. })) {
+                    pending_rpc = None;
+                }
                 match router.active.clone() {
                     Some(active) if !done_current => {
                         stopping = true;
@@ -2468,6 +2687,10 @@ async fn run_session(session: Session) {
                         } else {
                             stop_when_announced = true;
                         }
+                    }
+                    _ if pending_rpc.is_some() => {
+                        stopping = true;
+                        stop_when_announced = true;
                     }
                     _ => {
                         done_current = true;
@@ -2528,12 +2751,12 @@ async fn run_session(session: Session) {
                         }
                     });
                     if let Some(pid) = crate::process::signal_target(&child) {
-                        escalation = Some(tokio::spawn(async move {
+                        escalation = Some(crate::AbortOnDrop(tokio::spawn(async move {
                             tokio::time::sleep(interrupt_grace).await;
                             send_signal(&pid, Signal::Term);
                             tokio::time::sleep(kill_grace).await;
                             send_signal(&pid, Signal::Kill);
-                        }));
+                        })));
                     }
                 } else {
                     break 'main;
@@ -2582,6 +2805,8 @@ async fn run_session(session: Session) {
         }
     }
 
+    drop(escalation.take());
+
     if !event_tx.is_closed() {
         if interrupted && !done_after_interrupt {
             let _ = event_tx
@@ -2611,9 +2836,7 @@ async fn run_session(session: Session) {
 
     client.close_stdin_for_teardown();
     crate::shutdown_agent(&mut child, torn_down, kill_grace).await;
-    if let Some(handle) = escalation {
-        handle.abort();
-    }
+    child_guard.forget();
 }
 
 const COMMAND_EXIT_GRACE: Duration = Duration::from_secs(3);
@@ -2764,41 +2987,6 @@ fn send_turn_interrupt(client: &RpcClient, thread_id: &str, turn: String) {
             tracing::warn!(target: "zeron_harness::codex", "turn/interrupt failed: {e}");
         }
     });
-}
-
-async fn steer_as_new_turn(
-    client: &RpcClient,
-    params: Value,
-    router: &mut TurnRouter,
-    event_tx: &mpsc::Sender<Result<AgentEvent, HarnessError>>,
-    assistant_message_id: &mut String,
-    done_current: &mut bool,
-) -> bool {
-    match start_turn(client, params).await {
-        Ok(id) => {
-            router.adopt_started(id);
-            *done_current = false;
-            let (prev, next) = rotate(assistant_message_id);
-            send(
-                event_tx,
-                AgentEvent::Steered {
-                    assistant_message_id: Some(prev),
-                    next_assistant_message_id: Some(next),
-                },
-            )
-            .await
-        }
-        Err(e) => {
-            let _ = send(
-                event_tx,
-                AgentEvent::Error {
-                    message: format!("Steering failed: {e}"),
-                },
-            )
-            .await;
-            false
-        }
-    }
 }
 
 type RequestInputFn = Box<
@@ -3688,5 +3876,54 @@ mod skill_discovery_tests {
         assert_eq!(skills.len(), 2);
         assert_ne!(skills[0].path, skills[1].path);
         assert!(!skills[1].enabled);
+    }
+
+    #[test]
+    fn effective_service_tier_maps_default_and_prefers_authoritative_server_tier() {
+        use crate::api_usage::ServiceTier;
+
+        let mut req = RunRequest {
+            prompt: "hi".into(),
+            harness: Some(HarnessId::Codex),
+            model: Some("gpt-6.3-astra".into()),
+            reasoning: None,
+            model_options: Default::default(),
+            cwd: "/tmp".into(),
+            sandbox: SandboxLevel::WorkspaceWrite,
+            auto_approve: false,
+            access: AccessMode::Auto,
+            plan: false,
+            code_mode: false,
+            zeron_mcp_only: false,
+            resume: None,
+            attachments: vec![],
+            worktree: None,
+            mcp: None,
+            extra_mcp: vec![],
+            env: Default::default(),
+            system_instructions: None,
+            disable_native_subagents: false,
+        };
+        assert_eq!(requested_service_tier(&req), None);
+        assert_eq!(effective_service_tier(None, &req), ServiceTier::Standard);
+
+        req.model_options
+            .insert("serviceTier".into(), Value::String("default".into()));
+        assert_eq!(
+            requested_service_tier(&req),
+            Some(ServiceTier::Standard),
+            "default maps explicitly to Some(ServiceTier::Standard)"
+        );
+        assert_eq!(service_tier(&req), None, "wire serviceTier omits default");
+
+        req.model_options
+            .insert("serviceTier".into(), Value::String("fast".into()));
+        assert_eq!(requested_service_tier(&req), Some(ServiceTier::Fast));
+        assert_eq!(effective_service_tier(None, &req), ServiceTier::Fast);
+        // Authoritative server tier (e.g. thread/settings/updated serviceTier: null) wins over request.
+        assert_eq!(
+            effective_service_tier(Some(ServiceTier::Standard), &req),
+            ServiceTier::Standard
+        );
     }
 }

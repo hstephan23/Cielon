@@ -136,7 +136,9 @@ fn record(
     let start = super::proc_table::start_time(pid);
     if let Some(origin) = origin {
         if let Some(start) = start {
-            state.active_origins.retain(|(p, _, _)| *p != pid);
+            state
+                .active_origins
+                .retain(|(p, s, _)| *p != pid && super::still_same(*p, Some(*s)));
             state.active_origins.push((pid, start, origin));
         } else {
             tracing::warn!(
@@ -181,6 +183,26 @@ pub(crate) fn forget(pid: u32) {
     }
     #[cfg(not(unix))]
     let _ = pid;
+}
+
+pub(crate) struct Guard(Option<u32>);
+
+impl Guard {
+    pub(crate) fn new(pid: Option<u32>) -> Self {
+        Self(pid)
+    }
+
+    pub(crate) fn forget(&mut self) {
+        if let Some(pid) = self.0.take() {
+            forget(pid);
+        }
+    }
+}
+
+impl Drop for Guard {
+    fn drop(&mut self) {
+        self.forget();
+    }
 }
 
 #[cfg(unix)]
@@ -245,13 +267,21 @@ pub fn authorize_peer_pid_for_chat(peer_pid: u32, chat_id: &str) -> bool {
 }
 
 #[cfg(unix)]
-fn write_ledgers(state: &mut State) {
-    let Some(engine) = this_engine() else {
-        return;
-    };
+fn prune_dead(state: &mut State) {
     state
         .agents
         .retain(|agent| super::still_same(agent.pid, Some(agent.start)));
+    state
+        .active_origins
+        .retain(|(pid, start, _)| super::still_same(*pid, Some(*start)));
+}
+
+#[cfg(unix)]
+fn write_ledgers(state: &mut State) {
+    prune_dead(state);
+    let Some(engine) = this_engine() else {
+        return;
+    };
     let ledger = Ledger {
         engine,
         agents: state.agents.clone(),
@@ -318,9 +348,7 @@ impl Drop for Attachment {
             if let Some(index) = state.dirs.iter().position(|dir| *dir == self.dir) {
                 state.dirs.remove(index);
             }
-            state
-                .agents
-                .retain(|agent| super::still_same(agent.pid, Some(agent.start)));
+            prune_dead(&mut state);
             if state.agents.is_empty()
                 && !state.dirs.contains(&self.dir)
                 && let Some(engine) = this_engine()
@@ -934,5 +962,23 @@ mod tests {
         let _ = pgid_spoof.wait();
         child_a.shutdown(Duration::from_millis(100)).await;
         child_b.shutdown(Duration::from_millis(100)).await;
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn write_ledgers_prunes_dead_and_reused_active_origins() {
+        let me = std::process::id() as i32;
+        let my_start = super::super::proc_table::start_time(me).expect("own start time");
+        let mut local = State {
+            dirs: Vec::new(),
+            agents: Vec::new(),
+            active_origins: vec![
+                (me, my_start, "live-chat".into()),
+                (me, my_start.wrapping_add(1), "reused-pid".into()),
+                (i32::MAX, 1, "dead-pid".into()),
+            ],
+        };
+        write_ledgers(&mut local);
+        assert_eq!(local.active_origins, vec![(me, my_start, "live-chat".into())]);
     }
 }

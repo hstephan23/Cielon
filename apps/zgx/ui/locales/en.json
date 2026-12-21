@@ -1749,6 +1749,9 @@
         "allow": "Enable text capture"
       }
     },
+    "navigator": {
+      "title": "Navigator"
+    },
     "providers": {
       "title": "Providers",
       "terms": "harnesses agents cli claude code codex cursor devin grok hermes pi opencode antigravity muse omp oh my pi install enable disable accounts sign in login",
@@ -2805,6 +2808,14 @@
         "sessions_description": "Pick up any chat on your phone or another computer.",
         "sign_in": "Sign in"
       },
+      "local_only": {
+        "title": "Cielon",
+        "title_community": "Cielon Community",
+        "description": "Your workspace lives on this device. You can manage individual coding agents in Providers.",
+        "label": "Local workspace",
+        "description_community": "No Cielon sign-in is needed. Use the sidebar switcher to create or join an accountless team.",
+        "description_edition": "No Cielon sign-in is needed. Team sharing and device sync are unavailable in this edition."
+      },
       "keys": {
         "label": "Signing keys",
         "terms": "keys signing plugins templates security revoke fingerprint devices",
@@ -3334,7 +3345,8 @@
         "edit_project": "Edit project…",
         "open_in_split": "Open in split",
         "open_many_in_split": "Open {n} chats in split",
-        "open_project_in_split": "Open active chats in split"
+        "open_project_in_split": "Open active chats in split",
+        "blind_comparison": "Blind Comparison"
       },
       "project": {
         "rename_title": "Rename project",
@@ -4075,6 +4087,55 @@
       "other": "Something else",
       "failed": "Couldn't answer that subagent",
       "stop_failed": "Couldn't stop that subagent"
+    },
+    "comparison": {
+      "title_project": "Blind Comparison · {name}",
+      "previous": "Previous",
+      "next": "Next",
+      "elapsed_s": "{seconds} s",
+      "time_unavailable": "Time unavailable",
+      "cost_unavailable": "Cost unavailable",
+      "tokens": "{n} tokens",
+      "tokens_unavailable": "Tokens unavailable",
+      "stats": "{elapsed} · {tokens} · {cost}",
+      "copy_patch": "Copy patch",
+      "no_tests": "No test commands observed",
+      "test_commands": "Test commands · {commands}",
+      "waiting_changes": "Waiting for changes…",
+      "no_changes": "No changes recorded",
+      "vote_tie": "Tie",
+      "vote_choose": "Choose {choice}",
+      "your_vote": "Your vote · {vote}",
+      "no_patch_applied": "No patch was applied.",
+      "blind_notice": "Identifying lines are hidden until you vote. Your choice is final.",
+      "both_must_complete": "Both runs must complete to vote. Start a new comparison to retry.",
+      "history_and_new": "History & new",
+      "refresh_result": "Refresh result",
+      "cancel_runs": "Cancel runs",
+      "choose_model": "Choose model",
+      "history": "History",
+      "reopen": "Reopen comparison",
+      "form_note": "Two local Codex runs use separate copies of the project’s latest Git commit. Uncommitted edits are excluded. Workspace writes only, offline tools, no approvals. Model charges may apply.",
+      "first_model": "First model",
+      "second_model": "Second model",
+      "shared_task": "Shared task",
+      "shared_task_placeholder": "Describe the change and tests to run…",
+      "start": "Start comparison",
+      "refresh": "Refresh",
+      "state": {
+        "running": "Running",
+        "complete": "Complete",
+        "failed": "Failed",
+        "canceled": "Canceled",
+        "interrupted": "Interrupted"
+      },
+      "error": {
+        "catalog": "Enable Codex and sign in to load available models.",
+        "history": "Open a project on this device and check the engine connection.",
+        "start": "Check the project has a Git commit and both models are available. Refresh history before retrying.",
+        "refresh": "Could not refresh this result. Reopen it from history to check its saved state.",
+        "two_models": "Two available models are required."
+      }
     }
   },
   "panel": {

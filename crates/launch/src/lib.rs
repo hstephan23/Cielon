@@ -78,7 +78,7 @@ pub struct LaunchConfig {
     pub idle_exit_secs: Option<u64>,
 }
 
-pub fn launch(config: &LaunchConfig, app_exe: &Path) -> std::io::Result<Child> {
+fn launch_command(config: &LaunchConfig, app_exe: &Path) -> Command {
     let mut command = engine_command(app_exe);
     command
         .env(MANAGED_ENV, "1")
@@ -88,6 +88,10 @@ pub fn launch(config: &LaunchConfig, app_exe: &Path) -> std::io::Result<Child> {
         .env_remove("ZERON_EDGE_URL")
         .env_remove("ZERON_WORKOS_CLIENT_ID")
         .env_remove("ZERON_EDGE_TOKEN")
+        .env_remove("CIELON_IPC_TOKEN")
+        .env_remove("CIELON_IPC_TOKEN_FILE")
+        .env_remove("ZERON_ORIGIN")
+        .env_remove("ZERON_DEV_BUILTIN_PLUGINS")
         .env("CIELON_EDGE_URL", &config.edge_url)
         .env(
             "CIELON_WORKOS_CLIENT_ID",
@@ -117,6 +121,11 @@ pub fn launch(config: &LaunchConfig, app_exe: &Path) -> std::io::Result<Child> {
         Some(secs) => command.env("ZERON_IDLE_EXIT_SECS", secs.to_string()),
         None => command.env_remove("ZERON_IDLE_EXIT_SECS"),
     };
+    command
+}
+
+pub fn launch(config: &LaunchConfig, app_exe: &Path) -> std::io::Result<Child> {
+    let mut command = launch_command(config, app_exe);
     spawn_detached(&mut command)
 }
 
@@ -517,5 +526,32 @@ mod tests {
 
         drop(lock_a);
         assert!(list_active_descriptors(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn launch_command_strips_sensitive_and_dev_env_vars() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("cielon");
+        std::fs::write(&app, "").unwrap();
+        let config = LaunchConfig {
+            data_dir: dir.path().join("data"),
+            ipc_port: 27684,
+            edge_url: "https://edge.cielon.dev".into(),
+            ..LaunchConfig::default()
+        };
+        let command = launch_command(&config, &app);
+        let envs: Vec<_> = command.get_envs().collect();
+        for key in [
+            "CIELON_IPC_TOKEN",
+            "CIELON_IPC_TOKEN_FILE",
+            "ZERON_ORIGIN",
+            "ZERON_DEV_BUILTIN_PLUGINS",
+        ] {
+            assert!(
+                envs.iter()
+                    .any(|(k, v)| *k == std::ffi::OsStr::new(key) && v.is_none()),
+                "expected {key} to be explicitly removed in launch_command"
+            );
+        }
     }
 }

@@ -44,7 +44,8 @@ impl Router {
             .ok_or_else(|| anyhow::anyhow!("invalid preview CONNECT"))?;
         let port = self.catalog.snapshot().proxy_port;
         anyhow::ensure!(
-            authority.port_u16() == Some(port)
+            !authority.as_str().contains('@')
+                && authority.port_u16() == Some(port)
                 && self
                     .catalog
                     .by_hostname(&authority.host().to_ascii_lowercase())
@@ -84,11 +85,7 @@ impl Router {
             .and_then(|h| h.to_str().ok())
             .ok_or_else(|| anyhow::anyhow!("missing preview hostname"))?
             .to_ascii_lowercase();
-        let authority: hyper::http::uri::Authority = host.parse()?;
-        anyhow::ensure!(
-            authority.port_u16().unwrap_or(80) == self.catalog.snapshot().proxy_port,
-            "incorrect preview proxy port"
-        );
+        let authority = parse_host_authority(&host, self.catalog.snapshot().proxy_port)?;
         let service = self.catalog.by_hostname(authority.host()).ok_or_else(|| {
             anyhow::anyhow!(
                 "This preview is not running. Start the project's dev server and try again."
@@ -251,6 +248,38 @@ fn error(message: String) -> Response<Body> {
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     response
 }
+fn parse_host_authority(
+    host: &str,
+    expected_port: u16,
+) -> anyhow::Result<hyper::http::uri::Authority> {
+    anyhow::ensure!(!host.contains('@'), "invalid preview hostname");
+    let authority: hyper::http::uri::Authority = host.parse()?;
+    anyhow::ensure!(
+        authority.port_u16().unwrap_or(80) == expected_port,
+        "incorrect preview proxy port"
+    );
+    Ok(authority)
+}
+
+fn ipv6_unavailable(error: &std::io::Error) -> bool {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Networking::WinSock::{
+            WSAEADDRNOTAVAIL, WSAEAFNOSUPPORT, WSAEPROTONOSUPPORT,
+        };
+        if matches!(
+            error.raw_os_error(),
+            Some(WSAEAFNOSUPPORT | WSAEPROTONOSUPPORT | WSAEADDRNOTAVAIL)
+        ) {
+            return true;
+        }
+    }
+    matches!(
+        error.raw_os_error(),
+        Some(libc::EAFNOSUPPORT | libc::EPROTONOSUPPORT | libc::EADDRNOTAVAIL)
+    )
+}
+
 pub async fn serve(
     router: Router,
     port: u16,
@@ -261,11 +290,7 @@ pub async fn serve(
     let mut sockets = vec![v4];
     match TcpListener::bind((std::net::Ipv6Addr::LOCALHOST, port)).await {
         Ok(v6) => sockets.push(v6),
-        Err(error)
-            if matches!(
-                error.raw_os_error(),
-                Some(libc::EAFNOSUPPORT | libc::EPROTONOSUPPORT | libc::EADDRNOTAVAIL)
-            ) => {}
+        Err(error) if ipv6_unavailable(&error) => {}
         Err(error) => return Err(error.into()),
     }
     let slots = Arc::new(tokio::sync::Semaphore::new(128));
@@ -294,4 +319,133 @@ pub async fn serve(
         }));
     }
     Ok((port, listeners))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        discovery::Listener,
+        mux::{self, BoxIo, Connector},
+    };
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[test]
+    fn host_header_with_userinfo_is_rejected() {
+        assert!(parse_host_authority("evil.com@foo.localhost:27690", 27690).is_err());
+        assert!(parse_host_authority("user:pass@foo.localhost:27690", 27690).is_err());
+        assert!(parse_host_authority("@foo.localhost:27690", 27690).is_err());
+        let ok = parse_host_authority("foo.localhost:27690", 27690).unwrap();
+        assert_eq!(ok.host(), "foo.localhost");
+        assert_eq!(ok.port_u16(), Some(27690));
+    }
+
+    #[test]
+    fn ipv6_unavailable_recognizes_platform_error_codes() {
+        for code in [
+            libc::EAFNOSUPPORT,
+            libc::EPROTONOSUPPORT,
+            libc::EADDRNOTAVAIL,
+        ] {
+            assert!(ipv6_unavailable(&std::io::Error::from_raw_os_error(code)));
+        }
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::Networking::WinSock::{
+                WSAEADDRNOTAVAIL, WSAEAFNOSUPPORT, WSAEPROTONOSUPPORT,
+            };
+            for code in [WSAEAFNOSUPPORT, WSAEPROTONOSUPPORT, WSAEADDRNOTAVAIL] {
+                assert!(ipv6_unavailable(&std::io::Error::from_raw_os_error(code)));
+            }
+        }
+        assert!(!ipv6_unavailable(&std::io::Error::new(
+            std::io::ErrorKind::AddrInUse,
+            "in use"
+        )));
+    }
+
+    #[tokio::test]
+    async fn proxy_rejects_host_header_with_userinfo() {
+        struct RecordingConnector(Arc<AtomicBool>);
+        #[async_trait::async_trait]
+        impl Connector for RecordingConnector {
+            async fn connect(&self, _service: &str) -> anyhow::Result<BoxIo> {
+                self.0.store(true, Ordering::SeqCst);
+                anyhow::bail!("should never be dialed")
+            }
+        }
+
+        let temp = tempfile::tempdir().unwrap();
+        let catalog = Catalog::open(
+            temp.path().join("names.json"),
+            "local".into(),
+            "Laptop".into(),
+        )
+        .unwrap();
+        catalog
+            .replace_local(vec![(
+                "/work/foo".into(),
+                Listener {
+                    pid: 1,
+                    parent: 1,
+                    cwd: "/work/foo".into(),
+                    args: vec!["node".into(), "vite".into()],
+                    started_at: 1,
+                    address: ([127, 0, 0, 1], 4000).into(),
+                    zeron_owned: true,
+                    origin: Some("chat:chat".into()),
+                    chat_id: Some("chat".into()),
+                    signing_in: false,
+                    test_run: false,
+                },
+            )])
+            .unwrap();
+        let hostname = catalog.snapshot().services[0].hostname.clone();
+        let dialed = Arc::new(AtomicBool::new(false));
+        let connector: Arc<dyn Connector> = Arc::new(RecordingConnector(dialed.clone()));
+        let stop = CancellationToken::new();
+        let local = mux::local(connector.clone(), stop.clone()).unwrap();
+        let (peers, _) = Peers::new("local".into(), connector, stop.clone());
+        let (port, _listeners) = serve(
+            Router {
+                catalog: catalog.clone(),
+                local,
+                peers,
+            },
+            0,
+            stop.clone(),
+        )
+        .await
+        .unwrap();
+        catalog.set_proxy_status(port, None);
+
+        for bad_host in [
+            format!("evil.com@{hostname}:{port}"),
+            "evil.com@foo.localhost:27690".to_owned(),
+        ] {
+            let mut socket =
+                tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port))
+                    .await
+                    .unwrap();
+            socket
+                .write_all(
+                    format!("GET / HTTP/1.1\r\nHost: {bad_host}\r\nConnection: close\r\n\r\n")
+                        .as_bytes(),
+                )
+                .await
+                .unwrap();
+            let mut reply = String::new();
+            socket.read_to_string(&mut reply).await.unwrap();
+            assert!(
+                reply.starts_with("HTTP/1.1 502"),
+                "expected 502 for Host {bad_host:?}, got: {reply:?}"
+            );
+        }
+        assert!(
+            !dialed.load(Ordering::SeqCst),
+            "rejected userinfo Host must never dial upstream"
+        );
+        stop.cancel();
+    }
 }

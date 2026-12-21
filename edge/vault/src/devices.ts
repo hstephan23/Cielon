@@ -1,5 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-import type { EnrollDeviceRequest, VaultDeviceView, VaultProviderId, VaultResult } from "./api";
+import type { EnrollDeviceRequest, VaultDeviceView, VaultProviderId, VaultResult, VaultScope } from "./api";
 import { fromBase64Url, utf8 } from "./encoding";
 import type { Env } from "./env";
 import { isPurged, purgedFailure, wipe } from "./purge";
@@ -146,7 +146,12 @@ export class VaultDevices extends DurableObject<Env> {
     return ok(this.disabledFlag());
   }
 
-  async enroll(userId: string, orgId: string, request: EnrollDeviceRequest): Promise<VaultResult<null>> {
+  async enroll(
+    userId: string,
+    orgId: string,
+    request: EnrollDeviceRequest,
+    options?: { readonly scope?: VaultScope; readonly isAdmin?: boolean }
+  ): Promise<VaultResult<null>> {
     const owner = this.claim(userId);
     if (owner) return owner;
     if (this.disabledFlag()) return fail("disabled", "the vault is disabled for this user");
@@ -173,8 +178,20 @@ export class VaultDevices extends DurableObject<Env> {
     const now = Date.now();
     const existing = this.device(request.deviceId);
     const ownerUserId = request.ownerUserId ?? null;
-    if (existing && existing.owner_user_id !== null && existing.owner_user_id !== ownerUserId) {
-      return fail("forbidden", "device belongs to another user");
+    const isOrg = options?.scope === "org";
+    const isAdmin = options?.isAdmin ?? !isOrg;
+    if (existing) {
+      if (existing.revoked_at !== null && !isAdmin) {
+        return fail("device_revoked", "device was revoked; enroll a new device");
+      }
+      if (existing.owner_user_id !== null && existing.owner_user_id !== ownerUserId) {
+        return fail("forbidden", "device belongs to another user");
+      }
+      if (existing.owner_user_id === null && !isAdmin) {
+        if (ownerUserId !== null || existing.kind !== request.kind || existing.public_key !== request.publicKey) {
+          return fail("forbidden", "cannot modify or claim an unowned device");
+        }
+      }
     }
     const sameKey = existing?.public_key === request.publicKey;
     const revokedKey = this.sql

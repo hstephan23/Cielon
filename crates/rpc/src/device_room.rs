@@ -671,7 +671,23 @@ impl DeviceLink {
     async fn connect_seen(url: &str) -> Result<(Self, Option<String>), RpcError> {
         let (ws, headers) = zeron_sync::dial::connect_ws_with_headers(url)
             .await
-            .map_err(|e| RpcError::Transport(format!("device room unreachable: {e}")))?;
+            .map_err(|e| match e {
+                tokio_tungstenite::tungstenite::Error::Http(resp)
+                    if resp.status() == tokio_tungstenite::tungstenite::http::StatusCode::FORBIDDEN =>
+                {
+                    let detail = resp
+                        .body()
+                        .as_deref()
+                        .and_then(|b| std::str::from_utf8(b).ok())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    RpcError::PermissionDenied(match detail {
+                        Some(body) => format!("device room access denied (403): {body}"),
+                        None => "device room access denied (403)".to_string(),
+                    })
+                }
+                other => RpcError::Transport(format!("device room unreachable: {other}")),
+            })?;
         let stamped = headers
             .get("x-zeron-caller-device")
             .and_then(|v| v.to_str().ok())
@@ -1041,6 +1057,10 @@ impl LinkCache {
                     tracing::info!(device = %device_id, chat = ?chat_id, "peer: connected via device room");
                     return Ok(link.client());
                 }
+                Err(err @ RpcError::PermissionDenied(_)) => {
+                    tracing::debug!(device = %device_id, chat = ?chat_id, attempt, error = %err, "peer: dial denied; not retrying");
+                    return Err(err);
+                }
                 Err(err) => {
                     tracing::debug!(device = %device_id, chat = ?chat_id, attempt, error = %err, "peer: dial attempt failed");
                     last_err = Some(err);
@@ -1205,8 +1225,11 @@ impl LinkCache {
             .map_err(|_| {
                 RpcError::Transport(format!("peer {device_id}: readiness check timed out"))
             })?
-            .map_err(|e| {
-                RpcError::Transport(format!("peer {device_id}: readiness check failed: {e}"))
+            .map_err(|e| match e {
+                RpcError::PermissionDenied(msg) => RpcError::PermissionDenied(msg),
+                other => {
+                    RpcError::Transport(format!("peer {device_id}: readiness check failed: {other}"))
+                }
             })?;
         Ok(link)
     }
@@ -1688,5 +1711,61 @@ mod tests {
             ),
             "wss://edge.example/device/dev-1/ws?role=client&connId=conn-1&token=tok&scope=org"
         );
+    }
+
+    #[tokio::test]
+    async fn http_403_maps_to_permission_denied_without_retrying() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let server_attempts = attempts.clone();
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                server_attempts.fetch_add(1, Ordering::SeqCst);
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let _ = stream.read(&mut buf).await;
+                    let _ = stream
+                        .write_all(
+                            b"HTTP/1.1 403 Forbidden\r\nContent-Length: 9\r\nConnection: close\r\n\r\nforbidden",
+                        )
+                        .await;
+                    let _ = stream.shutdown().await;
+                });
+            }
+        });
+
+        let ws_url = format!("ws://{addr}/device/dev-1/ws?role=client&token=tok");
+        let direct = DeviceLink::connect_seen(&ws_url).await;
+        assert!(
+            matches!(direct, Err(RpcError::PermissionDenied(ref msg)) if msg.contains("forbidden")),
+            "expected PermissionDenied on 403, got {:?}",
+            direct.err()
+        );
+        assert_eq!(attempts.load(Ordering::SeqCst), 1);
+
+        let cache = LinkCache::new(LinkCacheConfig::new(
+            format!("http://{addr}"),
+            Arc::new(StaticToken("tok".into())),
+        ));
+        let cached = cache.client_for_chat("dev-1", Some("chat-1")).await;
+        assert!(
+            matches!(cached, Err(RpcError::PermissionDenied(_))),
+            "expected PermissionDenied from LinkCache on 403, got {:?}",
+            cached.err()
+        );
+        assert_eq!(
+            attempts.load(Ordering::SeqCst),
+            2,
+            "LinkCache must not retry DIAL_ATTEMPTS times on 403 PermissionDenied"
+        );
+
+        server.abort();
     }
 }

@@ -334,7 +334,15 @@ fn edge_handler(state: Arc<Mutex<Edge>>) -> impl FnMut(&Req) -> (u16, Value) + S
                     sorted, providers,
                     "providers are signed sorted and distinct"
                 );
-                assert!(!providers.iter().any(|p| p == "github"));
+                if providers.iter().any(|p| p == "github") {
+                    let Some(repo) = b["repo"].as_str().filter(|r| !r.is_empty()) else {
+                        return (
+                            400,
+                            json!({"error": "bad_request", "message": "repo required"}),
+                        );
+                    };
+                    edge.github_repos.push(repo.into());
+                }
                 if ts <= edge.last_grant_ts {
                     return (401, json!({"error": "stale"}));
                 }
@@ -968,7 +976,14 @@ async fn a_boot_fetches_what_the_first_run_will_ask_for() {
     let broker = rig.broker(identity, "http://127.0.0.1:9");
     broker.start();
     let requests = |provider: &str| {
-        rig.state.lock().unwrap().grant_requests.get(provider).copied().unwrap_or(0)
+        let edge = rig.state.lock().unwrap();
+        let single = edge.grant_requests.get(provider).copied().unwrap_or(0);
+        let batched = edge
+            .batches
+            .iter()
+            .filter(|batch| batch.iter().any(|p| p == provider))
+            .count();
+        single + batched
     };
     for _ in 0..500 {
         if requests("claude") == 1 && requests("codex") == 1 {
@@ -978,6 +993,11 @@ async fn a_boot_fetches_what_the_first_run_will_ask_for() {
     }
     assert_eq!(requests("claude"), 1, "fetched without a run asking");
     assert_eq!(requests("codex"), 1, "either agent may be the one to run");
+    assert_eq!(
+        rig.state.lock().unwrap().batches.len(),
+        1,
+        "boot batches grants in a single signed round trip"
+    );
     assert!(broker.credential(HarnessId::ClaudeCode).await.is_some());
     assert_eq!(requests("claude"), 1);
     broker.shutdown();

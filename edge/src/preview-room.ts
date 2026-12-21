@@ -138,9 +138,32 @@ export class PreviewRoom {
     if (!ID.test(device)) return new Response("Invalid device", { status: 400 });
     const scopedChatId = request.headers.get(PREVIEW_CHAT_ID_HEADER) ?? undefined;
     const publisher = request.headers.get(PREVIEW_PUBLISHER_HEADER) === "1";
-    const existing = this.sockets().find(
-      ws => this.info(ws).device === device && (!scopedChatId || this.info(ws).userId === headerUserId)
-    );
+    if (scopedChatId) {
+      const colliding = this.sockets().filter(ws => {
+        const peer = this.info(ws);
+        return peer.device === device && (peer.userId !== headerUserId || Boolean(peer.publisher) !== publisher);
+      });
+      if (publisher) {
+        for (const ws of colliding) {
+          const peer = this.info(ws);
+          if (peer.publisher) return new Response("Device ID already in use", { status: 409 });
+          ws.serializeAttachment({ ...peer, device: "" });
+          ws.close(1008, "Device ID reserved for publisher");
+        }
+      } else {
+        if (colliding.length > 0) return new Response("Device ID already in use", { status: 409 });
+        const hasCatalog = this.state.storage.sql
+          .exec("SELECT 1 FROM preview_catalog WHERE device = ? LIMIT 1", device)
+          .toArray().length > 0;
+        if (hasCatalog) return new Response("Device ID already in use", { status: 409 });
+      }
+    }
+    const existing = this.sockets().find(ws => {
+      const peer = this.info(ws);
+      if (peer.device !== device) return false;
+      if (!scopedChatId) return true;
+      return peer.userId === headerUserId && Boolean(peer.publisher) === publisher;
+    });
     const signIn = request.headers.get(PREVIEW_SIGN_IN_HEADER) === "1";
     if (!previewAdmits(this.sockets().length, !!existing, signIn)) return new Response("Device limit reached", { status: 429 });
     if (existing) { existing.serializeAttachment({ ...this.info(existing), device: "" }); existing.close(1000, "Device reconnected"); }
@@ -167,7 +190,9 @@ export class PreviewRoom {
       this.broadcast({ type: "catalog", device, services: [] }, server);
     }
     for (const other of publisher ? [] : this.sockets()) {
-      const peer = this.info(other).device;
+      const otherInfo = this.info(other);
+      const peer = otherInfo.device;
+      if (scopedChatId && !otherInfo.publisher) continue;
       if (peer && peer !== device) {
         const services = scopedChatId
           ? this.catalog(peer).filter(s => s.chatId === scopedChatId)
@@ -208,14 +233,28 @@ export class PreviewRoom {
         ws.close(1008, "A Cloud machine only answers preview requests");
         return;
       }
-      const target = this.sockets().find(peer => this.info(peer).device === value.to);
+      const target = info.chatId
+        ? this.sockets().find(peer => {
+            const p = this.info(peer);
+            if (p.device !== value.to) return false;
+            return info.publisher ? !p.publisher : Boolean(p.publisher);
+          })
+        : this.sockets().find(peer => this.info(peer).device === value.to);
       if (target) {
         const peer = this.info(target);
         if (peer.publisher && !(peer.peers ?? []).includes(info.device)) {
           target.serializeAttachment({ ...peer, peers: [...(peer.peers ?? []), info.device].slice(-32) });
         }
         this.send(target, { type: "signal", from: info.device, signal });
-      } else this.send(ws, { type: "gone", device: value.to });
+      } else if (
+        info.chatId &&
+        !info.publisher &&
+        this.sockets().some(peer => this.info(peer).device === value.to && !this.info(peer).publisher)
+      ) {
+        ws.close(1008, "Viewers may only signal the preview publisher");
+      } else {
+        this.send(ws, { type: "gone", device: value.to });
+      }
     } else { ws.close(1008, "Unsupported preview message"); }
   }
   async webSocketClose(ws: WebSocket): Promise<void> { await this.remove(ws); }
@@ -246,7 +285,17 @@ export class PreviewRoom {
     const info = this.info(ws);
     if (!info?.device || isPurged(this.state.storage.sql)) return;
     const device = info.device; ws.serializeAttachment({ ...info, device: "" });
-    this.state.storage.sql.exec("DELETE FROM preview_catalog WHERE device = ?", device);
-    this.broadcast({ type: "gone", device }, ws);
+    if (!info.chatId || info.publisher) {
+      this.state.storage.sql.exec("DELETE FROM preview_catalog WHERE device = ?", device);
+      this.broadcast({ type: "gone", device }, ws);
+    } else {
+      for (const sock of this.sockets()) {
+        const peer = this.info(sock);
+        if (peer.publisher && peer.peers?.includes(device)) {
+          sock.serializeAttachment({ ...peer, peers: peer.peers.filter(p => p !== device) });
+          this.send(sock, { type: "gone", device });
+        }
+      }
+    }
   }
 }

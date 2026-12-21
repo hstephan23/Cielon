@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use serde_json::Value;
 use zeron_proto::AgentEvent;
@@ -21,6 +21,13 @@ struct PendingUsage {
     fallback_tier: crate::api_usage::ServiceTier,
 }
 
+struct PendingChildSpawn {
+    grandchild: String,
+    spawn_id: String,
+    model: Option<String>,
+    service_tier: Option<crate::api_usage::ServiceTier>,
+}
+
 #[derive(Default)]
 struct ChildMeter {
     meter: super::normalize::UsageMeter,
@@ -32,6 +39,7 @@ pub(super) struct Subagents {
     spawns: HashMap<String, String>,
     pending: HashMap<String, Pending>,
     pending_usage: HashMap<String, Vec<PendingUsage>>,
+    pending_spawns: HashMap<String, Vec<PendingChildSpawn>>,
     pending_bytes: usize,
     warned_overflow: bool,
     streams: HashMap<String, ChildStream>,
@@ -47,6 +55,7 @@ impl Subagents {
             spawns: HashMap::new(),
             pending: HashMap::new(),
             pending_usage: HashMap::new(),
+            pending_spawns: HashMap::new(),
             pending_bytes: 0,
             warned_overflow: false,
             streams: HashMap::new(),
@@ -134,18 +143,83 @@ impl Subagents {
             .map(|ev| tag(&owner, ev))
     }
 
+    fn seed_child_meter(
+        &mut self,
+        child: &str,
+        model: Option<&str>,
+        tier: Option<crate::api_usage::ServiceTier>,
+    ) {
+        if let Some(model) = model.filter(|m| !m.is_empty()) {
+            self.meters
+                .entry(child.to_owned())
+                .or_default()
+                .meter
+                .model
+                .get_or_insert_with(|| model.to_owned());
+        }
+        if let Some(tier) = tier {
+            self.meters
+                .entry(child.to_owned())
+                .or_default()
+                .service_tier
+                .get_or_insert(tier);
+        }
+    }
+
     pub(super) fn notification(
         &mut self,
         child: &str,
         method: &str,
         params: &Value,
     ) -> Vec<AgentEvent> {
+        let mut drained = Vec::new();
+        if matches!(method, "item/started" | "item/completed")
+            && let Some(item) = params.get("item")
+            && let Some(grandchild) = spawn_child(item)
+            && grandchild != self.root
+            && grandchild != child
+        {
+            let call = item
+                .get("id")
+                .and_then(Value::as_str)
+                .filter(|id| !id.is_empty())
+                .unwrap_or(grandchild)
+                .to_owned();
+            let model = item
+                .get("model")
+                .and_then(Value::as_str)
+                .filter(|m| !m.is_empty())
+                .map(str::to_owned);
+            let tier = item
+                .get("serviceTier")
+                .or_else(|| item.get("service_tier"))
+                .and_then(Value::as_str)
+                .map(|t| crate::api_usage::ServiceTier::parse(Some(t)));
+            if self.spawns.contains_key(child) {
+                self.seed_child_meter(grandchild, model.as_deref(), tier);
+                drained = self.bind(grandchild, &call);
+            } else if self.pending_spawns.len() < MAX_PENDING_USAGE_CHILDREN
+                || self.pending_spawns.contains_key(child)
+            {
+                let queue = self.pending_spawns.entry(child.to_owned()).or_default();
+                if queue.len() < MAX_PENDING_USAGE_PER_CHILD {
+                    queue.push(PendingChildSpawn {
+                        grandchild: grandchild.to_owned(),
+                        spawn_id: call,
+                        model,
+                        service_tier: tier,
+                    });
+                }
+            }
+        }
         let events = self
             .streams
             .entry(child.to_owned())
             .or_default()
             .map(child, method, params);
-        self.route(child, events)
+        let mut out = self.route(child, events);
+        out.extend(drained);
+        out
     }
 
     pub(super) fn parent_item(&mut self, phase: Phase, item: &Value) -> Vec<AgentEvent> {
@@ -171,25 +245,13 @@ impl Subagents {
         let mut item = std::borrow::Cow::Borrowed(item);
         let mut buffered = Vec::new();
         if let Some(child) = child {
-            if let Some(model) = item.get("model").and_then(Value::as_str)
-                && !model.is_empty()
-            {
-                self.meters
-                    .entry(child.to_owned())
-                    .or_default()
-                    .meter
-                    .model = Some(model.to_owned());
-            }
-            if let Some(tier) = item
+            let model = item.get("model").and_then(Value::as_str);
+            let tier = item
                 .get("serviceTier")
                 .or_else(|| item.get("service_tier"))
                 .and_then(Value::as_str)
-            {
-                self.meters
-                    .entry(child.to_owned())
-                    .or_default()
-                    .service_tier = Some(crate::api_usage::ServiceTier::parse(Some(tier)));
-            }
+                .map(|t| crate::api_usage::ServiceTier::parse(Some(t)));
+            self.seed_child_meter(child, model, tier);
             let call = item
                 .get("id")
                 .and_then(Value::as_str)
@@ -217,29 +279,43 @@ impl Subagents {
     }
 
     pub(super) fn bind(&mut self, child: &str, spawn: &str) -> Vec<AgentEvent> {
-        if child.is_empty() || child == self.root || spawn.is_empty() {
-            return Vec::new();
-        }
-        let owner = self
-            .spawns
-            .entry(child.to_owned())
-            .or_insert_with(|| spawn.to_owned())
-            .clone();
+        let mut queue = VecDeque::new();
+        queue.push_back((child.to_owned(), spawn.to_owned()));
         let mut drained = Vec::new();
-        if let Some(pending) = self.pending.remove(child) {
-            self.pending_bytes -= pending.bytes;
-            drained.extend(pending.events.into_iter().map(|e| tag(&owner, e)));
-        }
-        if let Some(pending_usage) = self.pending_usage.remove(child) {
-            let entry = self.meters.entry(child.to_owned()).or_default();
-            for item in pending_usage {
-                let tier = entry.service_tier.unwrap_or(item.fallback_tier);
-                if let Some(ev) =
-                    entry
-                        .meter
-                        .report_with_tier(&item.params, &item.fallback_model, tier)
-                {
-                    drained.push(tag(&owner, ev));
+        while let Some((child, spawn)) = queue.pop_front() {
+            if child.is_empty() || child == self.root || spawn.is_empty() {
+                continue;
+            }
+            let owner = self
+                .spawns
+                .entry(child.clone())
+                .or_insert_with(|| spawn)
+                .clone();
+            if let Some(pending) = self.pending.remove(&child) {
+                self.pending_bytes -= pending.bytes;
+                drained.extend(pending.events.into_iter().map(|e| tag(&owner, e)));
+            }
+            if let Some(pending_usage) = self.pending_usage.remove(&child) {
+                let entry = self.meters.entry(child.clone()).or_default();
+                for item in pending_usage {
+                    let tier = entry.service_tier.unwrap_or(item.fallback_tier);
+                    if let Some(ev) =
+                        entry
+                            .meter
+                            .report_with_tier(&item.params, &item.fallback_model, tier)
+                    {
+                        drained.push(tag(&owner, ev));
+                    }
+                }
+            }
+            if let Some(nested) = self.pending_spawns.remove(&child) {
+                for item in nested {
+                    self.seed_child_meter(
+                        &item.grandchild,
+                        item.model.as_deref(),
+                        item.service_tier,
+                    );
+                    queue.push_back((item.grandchild, item.spawn_id));
                 }
             }
         }
@@ -268,6 +344,26 @@ impl Subagents {
             pending.events.push(event);
         }
         Vec::new()
+    }
+}
+
+fn spawn_child(item: &Value) -> Option<&str> {
+    if matches!(item_type(item), "subAgentActivity" | "sub_agent_activity") {
+        let path = item.get("agentPath").and_then(Value::as_str).unwrap_or("");
+        if matches!(path, "/" | "/root") {
+            return None;
+        }
+        if !matches!(
+            item.get("kind").and_then(Value::as_str),
+            Some("started" | "spawned")
+        ) {
+            return None;
+        }
+        item.get("agentThreadId")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+    } else {
+        collab_spawn_child(item)
     }
 }
 
@@ -455,5 +551,198 @@ mod tests {
             children.route("alpha", vec![text("ok")]),
             vec![tag("spawn", text("ok"))]
         );
+    }
+
+    #[test]
+    fn parent_item_does_not_clobber_rerouted_child_model_or_service_tier() {
+        use crate::api_usage::ServiceTier;
+
+        let mut children = Subagents::new("root".into());
+        let spawn_item = serde_json::json!({
+            "type": "subAgentActivity",
+            "agentPath": "/root/helper",
+            "agentThreadId": "child",
+            "kind": "spawned",
+            "id": "spawn-1",
+            "model": "gpt-6.3-astra",
+            "serviceTier": "fast"
+        });
+        children.parent_item(Phase::Started, &spawn_item);
+
+        // Server reroutes child model and resets serviceTier to null (Standard).
+        children.set_model("child", "gpt-6.2-sol");
+        children.set_service_tier("child", ServiceTier::parse(None));
+
+        // Later Phase::Completed spawn item carries the original model/tier and must NOT overwrite.
+        children.parent_item(Phase::Completed, &spawn_item);
+
+        let params = serde_json::json!({"tokenUsage": {
+            "last": {"inputTokens": 30, "outputTokens": 5},
+            "total": {"totalTokens": 35}
+        }});
+        assert!(matches!(
+            children.usage("child", &params, "gpt-6.3-astra", ServiceTier::Fast),
+            Some(AgentEvent::Subagent { event, .. })
+                if matches!(
+                    event.as_ref(),
+                    AgentEvent::ApiUsage { model, usage }
+                        if model == "gpt-6.2-sol" && usage.cost_nanos == 110_000
+                )
+        ));
+    }
+
+    #[test]
+    fn nested_depth_two_subagent_binds_and_meters_usage_and_events() {
+        use crate::api_usage::ServiceTier;
+
+        let mut children = Subagents::new("root".into());
+        children.parent_item(
+            Phase::Completed,
+            &serde_json::json!({
+                "type": "collabAgentToolCall",
+                "tool": "spawnAgent",
+                "id": "spawn-1",
+                "status": "completed",
+                "receiverThreadIds": ["child-1"]
+            }),
+        );
+
+        // Early grandchild usage arrives before child-1 emits its spawn item.
+        let early = serde_json::json!({"tokenUsage": {
+            "last": {"inputTokens": 30, "outputTokens": 5},
+            "total": {"totalTokens": 35}
+        }});
+        assert_eq!(
+            children.usage("child-2", &early, "gpt-6.3-astra", ServiceTier::Standard),
+            None
+        );
+
+        // child-1 spawns child-2 (depth 2).
+        let spawn_events = children.notification(
+            "child-1",
+            "item/completed",
+            &serde_json::json!({
+                "threadId": "child-1",
+                "item": {
+                    "type": "collabAgentToolCall",
+                    "tool": "spawnAgent",
+                    "id": "spawn-2",
+                    "status": "completed",
+                    "receiverThreadIds": ["child-2"],
+                    "model": "gpt-6.2-sol"
+                }
+            }),
+        );
+        assert!(spawn_events.iter().any(|ev| matches!(
+            ev,
+            AgentEvent::Subagent { parent_tool_use_id, event }
+                if parent_tool_use_id == "spawn-2"
+                    && matches!(
+                        event.as_ref(),
+                        AgentEvent::ApiUsage { model, usage }
+                            if model == "gpt-6.2-sol" && usage.cost_nanos == 110_000
+                    )
+        )));
+
+        // Subsequent grandchild text and usage are routed and metered under spawn-2.
+        let text_events = children.notification(
+            "child-2",
+            "item/agentMessage/delta",
+            &serde_json::json!({
+                "threadId": "child-2",
+                "itemId": "msg-2",
+                "delta": "from grandchild"
+            }),
+        );
+        assert_eq!(text_events, vec![tag("spawn-2", text("from grandchild"))]);
+
+        let next = serde_json::json!({"tokenUsage": {
+            "last": {"inputTokens": 10, "outputTokens": 2},
+            "total": {"totalTokens": 47}
+        }});
+        assert!(matches!(
+            children.usage("child-2", &next, "gpt-6.3-astra", ServiceTier::Standard),
+            Some(AgentEvent::Subagent { parent_tool_use_id, event })
+                if parent_tool_use_id == "spawn-2"
+                    && matches!(
+                        event.as_ref(),
+                        AgentEvent::ApiUsage { model, usage }
+                            if model == "gpt-6.2-sol" && usage.input == 10 && usage.output == 2
+                    )
+        ));
+    }
+
+    #[test]
+    fn out_of_order_nested_subagent_waits_for_parent_binding_and_ignores_unrelated_threads() {
+        use crate::api_usage::ServiceTier;
+
+        let mut children = Subagents::new("root".into());
+        let usage = serde_json::json!({"tokenUsage": {
+            "last": {"inputTokens": 30, "outputTokens": 5},
+            "total": {"totalTokens": 35}
+        }});
+
+        // Unrelated thread spawns a grandchild: must NEVER bind or bill.
+        children.notification(
+            "foreign-child",
+            "item/completed",
+            &serde_json::json!({
+                "threadId": "foreign-child",
+                "item": {
+                    "type": "subAgentActivity",
+                    "agentPath": "/other/child/grand",
+                    "agentThreadId": "foreign-grand",
+                    "kind": "spawned",
+                    "id": "foreign-spawn"
+                }
+            }),
+        );
+        assert_eq!(
+            children.usage("foreign-grand", &usage, "gpt-6.2-sol", ServiceTier::Standard),
+            None
+        );
+
+        // Our child spawns our grandchild BEFORE root binds our child.
+        children.notification(
+            "child-b",
+            "item/completed",
+            &serde_json::json!({
+                "threadId": "child-b",
+                "item": {
+                    "type": "collabAgentToolCall",
+                    "tool": "spawnAgent",
+                    "id": "spawn-b2",
+                    "status": "completed",
+                    "receiverThreadIds": ["grand-b"],
+                    "model": "gpt-6.2-sol"
+                }
+            }),
+        );
+        assert_eq!(
+            children.usage("grand-b", &usage, "gpt-6.3-astra", ServiceTier::Standard),
+            None
+        );
+
+        // Once root binds child-b, grand-b cascades to bound and drains its buffered usage.
+        let drained = children.parent_item(
+            Phase::Completed,
+            &serde_json::json!({
+                "type": "collabAgentToolCall",
+                "tool": "spawnAgent",
+                "id": "spawn-b1",
+                "status": "completed",
+                "receiverThreadIds": ["child-b"]
+            }),
+        );
+        assert!(drained.iter().any(|ev| matches!(
+            ev,
+            AgentEvent::Subagent { parent_tool_use_id, event }
+                if parent_tool_use_id == "spawn-b2"
+                    && matches!(
+                        event.as_ref(),
+                        AgentEvent::ApiUsage { model, usage }
+                            if model == "gpt-6.2-sol" && usage.cost_nanos == 110_000
+                    )
+        )));
     }
 }

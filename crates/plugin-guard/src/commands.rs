@@ -19,6 +19,7 @@ pub fn valid_name(name: &str) -> bool {
     let bytes = name.as_bytes();
     (1..=64).contains(&bytes.len())
         && bytes[0].is_ascii_alphanumeric()
+        && !name.ends_with('.')
         && bytes.iter().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'+' | b'-'))
 }
 
@@ -60,12 +61,14 @@ pub fn held_to_its_own_rules(program: &str) -> bool {
 
 pub fn normalized(program: &str) -> String {
     let lower = program.to_ascii_lowercase();
+    let mut trimmed = lower.trim_end_matches(['.', ' ']);
     for ext in [".exe", ".cmd", ".bat", ".com"] {
-        if let Some(stem) = lower.strip_suffix(ext) {
-            return stem.to_owned();
+        if let Some(stem) = trimmed.strip_suffix(ext) {
+            trimmed = stem.trim_end_matches(['.', ' ']);
+            break;
         }
     }
-    lower
+    trimmed.to_owned()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -167,7 +170,20 @@ fn git_index_path(value: &str) -> bool {
         && path.parent().is_some_and(|dir| dir.join("HEAD").is_file())
 }
 
-pub const GIT_HARDENED: &[(&str, &str)] = &[("core.fsmonitor", "false"), ("protocol.ext.allow", "never"), ("core.pager", "cat")];
+pub const GIT_HARDENED: &[(&str, &str)] = &[
+    ("core.fsmonitor", "false"),
+    ("protocol.ext.allow", "never"),
+    ("core.pager", "cat"),
+    ("core.sshCommand", "/bin/false"),
+    ("core.askPass", ""),
+    ("credential.helper", ""),
+    ("diff.external", ""),
+    ("core.gitProxy", ""),
+    ("gpg.program", ""),
+    ("gpg.ssh.program", ""),
+    ("core.alternateRefsCommand", ""),
+    ("core.attributesFile", "/dev/null"),
+];
 
 pub const GIT_NO_HOOKS: (&str, &str) = ("core.hooksPath", "/dev/null");
 
@@ -224,6 +240,8 @@ const GIT_REFUSED_LONG: &[&str] = &[
     "exec-path",
     "export-marks",
     "import-marks",
+    "unsafe-paths",
+    "build-fake-ancestor",
 ];
 
 fn git_refused_short(command: &str) -> &'static [char] {
@@ -279,8 +297,56 @@ fn resolved(base: Option<&Path>, path: &str) -> Option<PathBuf> {
     Some(out.iter().collect())
 }
 
+fn has_parent_dir(path: &Path, windows: bool) -> bool {
+    if windows {
+        let s = path.to_string_lossy().replace('/', "\\");
+        s.split('\\').any(|part| part == "..")
+    } else {
+        path.components().any(|c| matches!(c, Component::ParentDir))
+    }
+}
+
+fn canonicalize_allowing_missing_tail(path: &Path) -> Option<PathBuf> {
+    if let Ok(canon) = std::fs::canonicalize(path) {
+        return Some(canon);
+    }
+    if path.symlink_metadata().is_ok_and(|m| m.file_type().is_symlink()) {
+        return None;
+    }
+    let mut tail = Vec::new();
+    let mut cur = path;
+    loop {
+        let file_name = cur.file_name()?;
+        if file_name == ".." {
+            return None;
+        }
+        if file_name != "." {
+            tail.push(file_name.to_os_string());
+        }
+        cur = cur.parent()?;
+        if let Ok(mut canon) = std::fs::canonicalize(cur) {
+            for part in tail.into_iter().rev() {
+                canon.push(part);
+            }
+            return Some(canon);
+        }
+        if cur.symlink_metadata().is_ok_and(|m| m.file_type().is_symlink()) {
+            return None;
+        }
+    }
+}
+
 pub fn path_starts_with(child: &Path, base: &Path) -> bool {
-    path_starts_with_for(child, base, cfg!(windows))
+    if has_parent_dir(child, cfg!(windows)) || has_parent_dir(base, cfg!(windows)) {
+        return false;
+    }
+    let canon_base = canonicalize_allowing_missing_tail(base);
+    let canon_child = canonicalize_allowing_missing_tail(child);
+    match (canon_child, canon_base) {
+        (Some(c), Some(b)) => path_starts_with_for(&c, &b, cfg!(windows)),
+        (None, Some(_)) => false,
+        _ => path_starts_with_for(child, base, cfg!(windows)),
+    }
 }
 
 fn inside(cwd: &Path, path: &str) -> bool {
@@ -288,10 +354,27 @@ fn inside(cwd: &Path, path: &str) -> bool {
 }
 
 fn inside_for(cwd: &Path, path: &str, windows: bool) -> bool {
+    if let Ok(canon_cwd) = std::fs::canonicalize(cwd) {
+        let joined = if Path::new(path).is_absolute() {
+            PathBuf::from(path)
+        } else {
+            canon_cwd.join(path)
+        };
+        let Some(canon_target) = canonicalize_allowing_missing_tail(&joined) else {
+            return false;
+        };
+        return path_starts_with_for(&canon_target, &canon_cwd, windows);
+    }
+    if has_parent_dir(cwd, windows) {
+        return false;
+    }
     resolved(Some(cwd), path).is_some_and(|p| path_starts_with_for(&p, cwd, windows))
 }
 
 fn path_starts_with_for(child: &Path, base: &Path, windows: bool) -> bool {
+    if has_parent_dir(child, windows) || has_parent_dir(base, windows) {
+        return false;
+    }
     if !windows {
         return child.starts_with(base);
     }
@@ -332,8 +415,31 @@ impl GitRun {
     }
 }
 
+fn resolve_dir(base: Option<&Path>, dir: &str) -> Option<PathBuf> {
+    if let Some(base) = base
+        && let Ok(canon_base) = std::fs::canonicalize(base)
+    {
+        let joined = if Path::new(dir).is_absolute() {
+            PathBuf::from(dir)
+        } else {
+            canon_base.join(dir)
+        };
+        return canonicalize_allowing_missing_tail(&joined);
+    }
+    let lexical = resolved(base, dir)?;
+    if lexical.is_absolute()
+        && let Some(canon) = canonicalize_allowing_missing_tail(&lexical)
+    {
+        return Some(canon);
+    }
+    Some(lexical)
+}
+
 pub fn git_args(args: &[String], cwd: Option<&Path>) -> Result<GitRun, String> {
-    let mut run = GitRun { dir: cwd.map(Path::to_path_buf), ..GitRun::default() };
+    let mut run = GitRun {
+        dir: cwd.map(|p| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())),
+        ..GitRun::default()
+    };
     let refuse = |why: String| Err(format!("Cielon doesn't run git that way: {why}"));
     let check_dir = |flag: &str, dir: &str| -> Result<(), String> {
         match cwd {
@@ -377,10 +483,24 @@ pub fn git_args(args: &[String], cwd: Option<&Path>) -> Result<GitRun, String> {
                         }
                     }
                 };
-                check_dir(flag, value)?;
                 if flag == "-C" {
-                    run.dir = resolved(run.dir.as_deref(), value);
+                    if cwd.is_none() && run.dir.is_none() && !Path::new(value).is_absolute() {
+                        return refuse(format!("{flag} {value} needs a whole path, or the run a cwd"));
+                    }
+                    let Some(next) = resolve_dir(run.dir.as_deref(), value) else {
+                        return refuse(format!("{flag} {value} is outside the run's folder"));
+                    };
+                    if let Some(cwd) = cwd
+                        && !path_starts_with(&next, cwd)
+                    {
+                        return Err(format!(
+                            "Cielon doesn't run git that way: {flag} {value} is outside the run's folder ({})",
+                            cwd.display()
+                        ));
+                    }
+                    run.dir = Some(next);
                 } else {
+                    check_dir(flag, value)?;
                     run.elsewhere = true;
                 }
             }
@@ -449,17 +569,163 @@ pub fn git_args(args: &[String], cwd: Option<&Path>) -> Result<GitRun, String> {
     match command {
         "bisect" if words.first() == Some(&"run") => Err("Cielon doesn't run git that way: git bisect run runs a program".into()),
         "submodule" if words.contains(&"foreach") => Err("Cielon doesn't run git that way: git submodule foreach runs a program".into()),
+        "merge-file" => {
+            validate_git_merge_file(rest)?;
+            Ok(run)
+        }
         "config" => {
-            let all: Vec<&str> = rest.iter().map(String::as_str).collect();
-            let reads = all.iter().any(|a| {
-                matches!(*a, "--get" | "--get-all" | "--get-regexp" | "--get-urlmatch" | "--get-color" | "--get-colorbool" | "-l" | "--list")
-            }) || matches!(words.first(), Some(&"get") | Some(&"list"));
-            let writes = all.iter().any(|a| {
-                matches!(*a, "--add" | "--unset" | "--unset-all" | "--replace-all" | "--rename-section" | "--remove-section" | "-e" | "--edit")
-            }) || matches!(words.first(), Some(&"set") | Some(&"unset") | Some(&"rename-section") | Some(&"remove-section") | Some(&"edit"));
-            if reads && !writes { Ok(run) } else { refuse("a plugin reads git's config, never writes it".into()) }
+            validate_git_config(rest, run.dir.as_deref())?;
+            Ok(run)
         }
         _ => Ok(run),
+    }
+}
+
+fn validate_git_merge_file(rest: &[String]) -> Result<(), String> {
+    let mut has_stdout = false;
+    let mut k = 0;
+    while k < rest.len() {
+        let arg = rest[k].as_str();
+        k += 1;
+        if arg == "--" || arg == "--end-of-options" {
+            break;
+        }
+        if matches!(arg, "-L" | "--marker-size" | "--diff-algorithm") {
+            k += 1;
+            continue;
+        }
+        if arg.starts_with("-L") {
+            continue;
+        }
+        if arg == "--stdout" {
+            has_stdout = true;
+            continue;
+        }
+        if let Some(cluster) = arg.strip_prefix('-').filter(|c| !c.is_empty() && !c.starts_with('-')) {
+            for ch in cluster.chars() {
+                if ch == 'L' {
+                    break;
+                }
+                if ch == 'p' {
+                    has_stdout = true;
+                }
+            }
+        }
+    }
+    if has_stdout {
+        Ok(())
+    } else {
+        Err("Cielon doesn't run git that way: git merge-file must write to stdout (-p / --stdout), never overwrite files in place".into())
+    }
+}
+
+fn validate_git_config(rest: &[String], cwd: Option<&Path>) -> Result<(), String> {
+    let refuse = |why: &str| Err(format!("Cielon doesn't run git that way: {why}"));
+    let mut mode: Option<&str> = None;
+    let mut subcommand = false;
+    let mut k = 0;
+    if let Some(first) = rest.first().map(String::as_str)
+        && matches!(first, "get" | "list")
+    {
+        mode = Some(first);
+        subcommand = true;
+        k = 1;
+    }
+    let mut positionals: Vec<&str> = Vec::new();
+    let mut options_ended = false;
+    while k < rest.len() {
+        let arg = rest[k].as_str();
+        k += 1;
+        if options_ended {
+            positionals.push(arg);
+            continue;
+        }
+        if arg == "--" || arg == "--end-of-options" {
+            options_ended = true;
+            continue;
+        }
+        if let Some(long) = arg.strip_prefix("--") {
+            let (name, attached) = match long.split_once('=') {
+                Some((n, v)) => (n, Some(v)),
+                None => (long, None),
+            };
+            match name {
+                "get" | "get-all" | "get-regexp" | "list" if !subcommand && attached.is_none() => {
+                    if mode.is_some() {
+                        return refuse("a plugin reads git's config with one read mode at a time");
+                    }
+                    mode = Some(arg);
+                }
+                "local" | "global" | "system" | "worktree" | "includes" | "no-includes"
+                | "show-origin" | "show-scope" | "null" | "name-only" | "bool" | "int"
+                | "bool-or-int" | "path" | "expiry-date" | "fixed-value" | "all" | "regexp"
+                | "show-names" | "no-type"
+                    if attached.is_none() => {}
+                "type" | "default" | "value" | "url" => {
+                    if attached.is_none() {
+                        if k >= rest.len() {
+                            return refuse("git config option is missing its value");
+                        }
+                        k += 1;
+                    }
+                }
+                "file" => {
+                    let path = match attached {
+                        Some(v) => v,
+                        None => {
+                            let Some(v) = rest.get(k).map(String::as_str) else {
+                                return refuse("git config --file needs a path");
+                            };
+                            k += 1;
+                            v
+                        }
+                    };
+                    if !cwd.is_some_and(|base| inside(base, path)) {
+                        return refuse("git config --file must stay inside the run's folder");
+                    }
+                }
+                _ => return refuse("a plugin reads git's config, never writes it"),
+            }
+            continue;
+        }
+        if let Some(cluster) = arg.strip_prefix('-').filter(|c| !c.is_empty()) {
+            for (idx, ch) in cluster.char_indices() {
+                match ch {
+                    'l' if !subcommand => {
+                        if mode.is_some() {
+                            return refuse("a plugin reads git's config with one read mode at a time");
+                        }
+                        mode = Some("-l");
+                    }
+                    'z' => {}
+                    'f' => {
+                        let rest_of_arg = &cluster[idx + ch.len_utf8()..];
+                        let path = if !rest_of_arg.is_empty() {
+                            rest_of_arg
+                        } else {
+                            let Some(v) = rest.get(k).map(String::as_str) else {
+                                return refuse("git config -f needs a path");
+                            };
+                            k += 1;
+                            v
+                        };
+                        if !cwd.is_some_and(|base| inside(base, path)) {
+                            return refuse("git config -f must stay inside the run's folder");
+                        }
+                        break;
+                    }
+                    _ => return refuse("a plugin reads git's config, never writes it"),
+                }
+            }
+            continue;
+        }
+        positionals.push(arg);
+    }
+    match mode {
+        Some("--list" | "-l" | "list") if positionals.is_empty() => Ok(()),
+        Some("--get" | "--get-all" | "--get-regexp") if (1..=2).contains(&positionals.len()) => Ok(()),
+        Some("get") if positionals.len() == 1 => Ok(()),
+        _ => refuse("a plugin reads git's config, never writes it"),
     }
 }
 
@@ -470,6 +736,10 @@ const GH_COMMANDS: &[&str] = &[
 ];
 
 pub fn gh_args(args: &[String]) -> Result<(), String> {
+    gh_args_in(args, None)
+}
+
+fn gh_args_in(args: &[String], cwd: Option<&Path>) -> Result<(), String> {
     let refuse = |why: &str| Err(format!("Cielon doesn't run gh that way: {why}"));
     let words: Vec<&str> = args.iter().map(String::as_str).filter(|a| !a.starts_with('-')).collect();
     let Some(&command) = words.first() else {
@@ -500,10 +770,106 @@ pub fn gh_args(args: &[String]) -> Result<(), String> {
                 return refuse("a plugin reads gh's settings (never a token), never changes them");
             }
         }
-        "repo" if matches!(sub, "clone" | "fork") && args.iter().any(|a| a == "--") => {
+        "repo" if words.iter().any(|w| matches!(*w, "clone" | "fork")) && args.iter().any(|a| a == "--") => {
             return refuse("git's own flags can't be passed through gh");
         }
+        "gist" if words.contains(&"clone") && args.iter().any(|a| a == "--") => {
+            return refuse("git's own flags can't be passed through gh");
+        }
+        "release" | "run" if words.contains(&"download") => {
+            validate_gh_download(args, cwd)?;
+        }
         _ => {}
+    }
+    Ok(())
+}
+
+fn validate_gh_download(args: &[String], cwd: Option<&Path>) -> Result<(), String> {
+    let refuse = |why: &str| Err(format!("Cielon doesn't run gh that way: {why}"));
+    let check_dest = |flag: &str, path: &str, allow_stdout: bool| -> Result<(), String> {
+        if allow_stdout && path == "-" {
+            return Ok(());
+        }
+        if path.is_empty() {
+            return refuse("download destination is empty");
+        }
+        if cwd.is_some_and(|base| inside(base, path)) {
+            Ok(())
+        } else {
+            Err(format!(
+                "Cielon doesn't run gh that way: {flag} {path} must stay inside the run's folder"
+            ))
+        }
+    };
+    let mut k = 0;
+    while k < args.len() {
+        let arg = args[k].as_str();
+        k += 1;
+        if arg == "--" {
+            break;
+        }
+        if let Some(long) = arg.strip_prefix("--") {
+            let (name, attached) = match long.split_once('=') {
+                Some((n, v)) => (n, Some(v)),
+                None => (long, None),
+            };
+            match name {
+                "clobber" => {
+                    return refuse("gh download cannot overwrite existing files (--clobber)");
+                }
+                "output" => {
+                    let path = match attached {
+                        Some(v) => v,
+                        None => {
+                            let Some(v) = args.get(k).map(String::as_str) else {
+                                return refuse("--output needs a path");
+                            };
+                            k += 1;
+                            v
+                        }
+                    };
+                    check_dest("--output", path, true)?;
+                }
+                "dir" => {
+                    let path = match attached {
+                        Some(v) => v,
+                        None => {
+                            let Some(v) = args.get(k).map(String::as_str) else {
+                                return refuse("--dir needs a folder");
+                            };
+                            k += 1;
+                            v
+                        }
+                    };
+                    check_dest("--dir", path, false)?;
+                }
+                _ => {}
+            }
+            continue;
+        }
+        if let Some(cluster) = arg.strip_prefix('-').filter(|c| !c.is_empty()) {
+            for (idx, ch) in cluster.char_indices() {
+                match ch {
+                    'O' | 'D' => {
+                        let rest_of_arg = &cluster[idx + ch.len_utf8()..];
+                        let path = if !rest_of_arg.is_empty() {
+                            rest_of_arg
+                        } else {
+                            let Some(v) = args.get(k).map(String::as_str) else {
+                                return refuse("gh download flag needs a path");
+                            };
+                            k += 1;
+                            v
+                        };
+                        let flag = if ch == 'O' { "-O" } else { "-D" };
+                        check_dest(flag, path, ch == 'O')?;
+                        break;
+                    }
+                    'R' | 'p' | 'A' | 'n' => break,
+                    _ => {}
+                }
+            }
+        }
     }
     Ok(())
 }
@@ -606,7 +972,12 @@ pub fn run_on(asked: &Json, allowed: &[String], path: &str, trusted: &dyn Fn(&Pa
             if !dir.is_absolute() || !dir.is_dir() {
                 return Err(format!("There's no folder {cwd} on this device"));
             }
-            Some(dir.to_path_buf())
+            let canonical = std::fs::canonicalize(dir)
+                .map_err(|_| format!("There's no folder {cwd} on this device"))?;
+            if !canonical.is_dir() {
+                return Err(format!("There's no folder {cwd} on this device"));
+            }
+            Some(canonical)
         }
         None => None,
     };
@@ -624,7 +995,7 @@ pub fn run_on(asked: &Json, allowed: &[String], path: &str, trusted: &dyn Fn(&Pa
         false
     };
     if is(Family::Gh) {
-        gh_args(&args)?;
+        gh_args_in(&args, cwd.as_deref())?;
     }
 
     let mut command = Command::new(&found);
@@ -640,6 +1011,11 @@ pub fn run_on(asked: &Json, allowed: &[String], path: &str, trusted: &dyn Fn(&Pa
     if let Some(cwd) = &cwd {
         command.current_dir(cwd);
     }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -653,28 +1029,33 @@ pub fn run_on(asked: &Json, allowed: &[String], path: &str, trusted: &dyn Fn(&Pa
         .map(|s| Duration::from_secs_f64(s.min(MAX_TIMEOUT.as_secs_f64())))
         .unwrap_or(DEFAULT_TIMEOUT);
     let mut child = command.spawn().map_err(|e| format!("\"{program}\" didn't start: {e}"))?;
-    let _job = ChildJob::adopt(&child);
+    let mut job = ChildJob::adopt(&child);
     if let (Some(text), Some(mut pipe)) = (stdin, child.stdin.take()) {
         std::thread::spawn(move || {
             let _ = pipe.write_all(text.as_bytes());
         });
     }
     let read = |pipe: Option<Box<dyn Read + Send>>| {
-        std::thread::spawn(move || {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let handle = std::thread::spawn(move || {
             let mut bytes = Vec::new();
             if let Some(pipe) = pipe {
                 let _ = pipe.take(MAX_OUTPUT).read_to_end(&mut bytes);
             }
-            String::from_utf8_lossy(&bytes).into_owned()
-        })
+            let _ = tx.send(String::from_utf8_lossy(&bytes).into_owned());
+        });
+        (handle, rx)
     };
-    let out = read(child.stdout.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
-    let err = read(child.stderr.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
+    let (out_handle, out_rx) = read(child.stdout.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
+    let (err_handle, err_rx) = read(child.stderr.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
     let start = Instant::now();
-    let status = loop {
+    let mut timed_out = false;
+    let mut status = loop {
         match child.try_wait().map_err(|e| e.to_string())? {
             Some(status) => break status.code().unwrap_or(-1),
             None if start.elapsed() >= timeout => {
+                timed_out = true;
+                job.kill_group();
                 let _ = child.kill();
                 let _ = child.wait();
                 break -1;
@@ -682,14 +1063,62 @@ pub fn run_on(asked: &Json, allowed: &[String], path: &str, trusted: &dyn Fn(&Pa
             None => std::thread::sleep(Duration::from_millis(10)),
         }
     };
+    let drain = |rx: std::sync::mpsc::Receiver<String>,
+                 handle: std::thread::JoinHandle<()>,
+                 job: &mut ChildJob,
+                 timed_out: &mut bool|
+     -> String {
+        let rem = if *timed_out {
+            Duration::from_millis(500)
+        } else {
+            timeout
+                .saturating_sub(start.elapsed())
+                .max(Duration::from_millis(25))
+        };
+        match rx.recv_timeout(rem) {
+            Ok(text) => {
+                let _ = handle.join();
+                text
+            }
+            Err(_) => {
+                *timed_out = true;
+                job.kill_group();
+                let text = rx.recv_timeout(Duration::from_millis(500)).unwrap_or_default();
+                if handle.is_finished() {
+                    let _ = handle.join();
+                }
+                text
+            }
+        }
+    };
+    let stdout = drain(out_rx, out_handle, &mut job, &mut timed_out);
+    let stderr = drain(err_rx, err_handle, &mut job, &mut timed_out);
+    if timed_out {
+        status = -1;
+    } else {
+        job.disarm();
+    }
     Ok(json!({
         "status": status,
-        "stdout": out.join().unwrap_or_default(),
-        "stderr": err.join().unwrap_or_default(),
+        "stdout": stdout,
+        "stderr": stderr,
     }))
 }
 
-struct ChildJob(#[cfg(windows)] isize);
+#[cfg(unix)]
+unsafe extern "C" {
+    fn killpg(pgrp: std::ffi::c_int, sig: std::ffi::c_int) -> std::ffi::c_int;
+}
+
+#[cfg(unix)]
+const SIGKILL: std::ffi::c_int = 9;
+
+struct ChildJob {
+    #[cfg(windows)]
+    handle: isize,
+    #[cfg(unix)]
+    pgid: std::ffi::c_int,
+}
 
 impl ChildJob {
     #[cfg(windows)]
@@ -704,7 +1133,7 @@ impl ChildJob {
         unsafe {
             let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
             if job.is_null() {
-                return Self(0);
+                return Self { handle: 0 };
             }
             let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
             info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
@@ -717,24 +1146,54 @@ impl ChildJob {
                 && AssignProcessToJobObject(job, child.as_raw_handle() as _) != 0;
             if !ok {
                 CloseHandle(job);
-                return Self(0);
+                return Self { handle: 0 };
             }
-            Self(job as isize)
+            Self { handle: job as isize }
         }
     }
 
-    #[cfg(not(windows))]
+    #[cfg(unix)]
+    fn adopt(child: &std::process::Child) -> Self {
+        let pgid = std::ffi::c_int::try_from(child.id())
+            .ok()
+            .filter(|&pid| pid > 0)
+            .unwrap_or(0);
+        Self { pgid }
+    }
+
+    #[cfg(not(any(windows, unix)))]
     fn adopt(_child: &std::process::Child) -> Self {
-        Self()
+        Self {}
+    }
+
+    fn kill_group(&mut self) {
+        #[cfg(unix)]
+        if self.pgid > 0 {
+            unsafe {
+                killpg(self.pgid, SIGKILL);
+            }
+            self.pgid = 0;
+        }
+        #[cfg(windows)]
+        if self.handle != 0 {
+            unsafe {
+                windows_sys::Win32::Foundation::CloseHandle(self.handle as _);
+            }
+            self.handle = 0;
+        }
+    }
+
+    fn disarm(&mut self) {
+        #[cfg(unix)]
+        {
+            self.pgid = 0;
+        }
     }
 }
 
-#[cfg(windows)]
 impl Drop for ChildJob {
     fn drop(&mut self) {
-        if self.0 != 0 {
-            unsafe { windows_sys::Win32::Foundation::CloseHandle(self.0 as _) };
-        }
+        self.kill_group();
     }
 }
 
@@ -772,6 +1231,16 @@ mod platform_tests {
             Path::new("/users/alice/repo"),
             false
         ));
+        assert!(!path_starts_with_for(
+            Path::new("/Users/alice/repo/../evil"),
+            Path::new("/Users/alice/repo"),
+            false
+        ));
+        assert!(!path_starts_with_for(
+            Path::new(r"C:\Users\Alice\Repo\..\Evil"),
+            Path::new(r"C:\Users\Alice\Repo"),
+            true
+        ));
     }
 
     #[cfg(unix)]
@@ -787,5 +1256,24 @@ mod platform_tests {
         std::fs::set_permissions(&cmd, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert_eq!(find_for("npx", &dir.path().to_string_lossy(), true), Some(cmd));
         assert_eq!(find_for("npx", &dir.path().to_string_lossy(), false), Some(bare));
+    }
+
+    #[test]
+    fn trailing_dots_cannot_bypass_name_validation_or_classification() {
+        for bad in ["cmd.exe.", "git.exe.", "git.", "sh..", "gh.cmd."] {
+            assert!(!valid_name(bad), "{bad} must be rejected by valid_name");
+        }
+        for ok in ["cmd.exe", "git.exe", "python3.12", "g++"] {
+            assert!(valid_name(ok), "{ok} should remain valid");
+        }
+        assert_eq!(normalized("cmd.exe."), "cmd");
+        assert_eq!(normalized("cmd.exe..."), "cmd");
+        assert_eq!(normalized("git.exe."), "git");
+        assert_eq!(normalized("gh.cmd."), "gh");
+        assert_eq!(normalized("powershell.exe. "), "powershell");
+        assert!(full_control("cmd.exe."));
+        assert!(full_control("powershell.exe.."));
+        assert!(held_to_its_own_rules("git.exe."));
+        assert!(held_to_its_own_rules("gh.bat."));
     }
 }

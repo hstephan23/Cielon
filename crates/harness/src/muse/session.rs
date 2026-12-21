@@ -92,7 +92,7 @@ impl Runner {
             norm: Normalizer::default(),
             active: None,
             joined: HashSet::new(),
-            first: false,
+            first: true,
             interrupting: false,
             error: None,
             pending: HashMap::new(),
@@ -300,7 +300,6 @@ impl Runner {
             .submit(&prompt, &attachments, "queue", instructions_attached)
             .await?;
         self.active = Some(turn);
-        self.first = true;
         for frame in backlog {
             self.frame(frame).await?;
         }
@@ -377,6 +376,7 @@ impl Runner {
             self.request.model_options = next.model_options.clone();
             if model_changed && let Some(model) = self.model().map(str::to_owned) {
                 self.set_model(&model)?;
+                self.norm.model = Some(model);
             }
         }
         let (delivered, instructions_attached) = if self.read_only {
@@ -502,7 +502,10 @@ impl Runner {
                 if absorbed.is_empty() || self.owns(&absorbed) {
                     return Ok(());
                 }
-                if string(&ack, "disposition") != "queued" && self.active.as_deref() == Some(&turn)
+                if self.active.is_none() {
+                    self.begin(absorbed);
+                } else if string(&ack, "disposition") != "queued"
+                    && self.active.as_deref() == Some(&turn)
                 {
                     self.active = Some(absorbed);
                 } else {
@@ -630,50 +633,8 @@ impl Runner {
                 if let Some(model) = params["modelId"].as_str().filter(|m| !m.is_empty()) {
                     self.norm.model = Some(model.to_owned());
                 }
-                let usage = &params["usage"];
-                let input = params["promptTokens"]
-                    .as_u64()
-                    .or_else(|| usage["inputTokens"].as_u64())
-                    .unwrap_or(0);
-                let output = usage["outputTokens"].as_u64().unwrap_or(0);
-                let read = usage["cacheReadTokens"]
-                    .as_u64()
-                    .or_else(|| usage["cachedTokens"].as_u64())
-                    .unwrap_or(0)
-                    .min(input);
-                let write = usage["cacheWriteTokens"]
-                    .as_u64()
-                    .unwrap_or(0)
-                    .min(input - read);
-                let cumulative = &params["cumulative"];
-                let cost = &cumulative["cost"];
-                let nanos = crate::api_usage::nanos(&cost["usd"]);
-                let total = cumulative["totalTokens"].as_u64();
-                let previous = self.cumulative_usage;
-                self.cumulative_usage = total.map(|n| (n, nanos));
-                let count = input.saturating_add(output);
-                // A resumed session's first cumulative cost can include older turns.
-                let cost_nanos = match (total, previous) {
-                    _ if cost["partial"] == true => 0,
-                    (Some(n), _) if n == count => nanos,
-                    (Some(n), Some((before, paid))) if n.saturating_sub(before) == count => {
-                        nanos.saturating_sub(paid)
-                    }
-                    _ => 0,
-                };
-                if (total.is_none() || previous.map(|p| p.0) != total)
-                    && let Some(report) = crate::api_usage::event(
-                        params["modelId"].as_str().unwrap_or_default(),
-                        zeron_proto::ApiUsage {
-                            input: input - read - write,
-                            cache_read: read,
-                            cache_write: write,
-                            output,
-                            cost_nanos,
-                            ..Default::default()
-                        },
-                    )
-                {
+                let (report, input, output) = token_usage_event(&mut self.cumulative_usage, &params);
+                if let Some(report) = report {
                     self.emit(report).await?;
                 }
                 self.emit(AgentEvent::Usage {
@@ -885,6 +846,90 @@ impl Runner {
     }
 }
 
+fn token_usage_event(
+    cumulative_usage: &mut Option<(u64, u64)>,
+    params: &Value,
+) -> (Option<AgentEvent>, u64, u64) {
+    let usage = &params["usage"];
+    let input = params["promptTokens"]
+        .as_u64()
+        .or_else(|| usage["inputTokens"].as_u64())
+        .unwrap_or(0);
+    let output = usage["outputTokens"].as_u64().unwrap_or(0);
+    let read = usage["cacheReadTokens"]
+        .as_u64()
+        .or_else(|| usage["cachedTokens"].as_u64())
+        .unwrap_or(0)
+        .min(input);
+    let write = usage["cacheWriteTokens"]
+        .as_u64()
+        .unwrap_or(0)
+        .min(input - read);
+    let cumulative = &params["cumulative"];
+    let cost = &cumulative["cost"];
+    let partial = cost["partial"] == true;
+    let nanos = crate::api_usage::nanos(&cost["usd"]);
+    let total = cumulative["totalTokens"].as_u64();
+    let previous = *cumulative_usage;
+    let count = input.saturating_add(output);
+    // A resumed session's first cumulative cost can include older turns.
+    // When `partial` is false and the provider supplies an authoritative
+    // cumulative USD total matching this step's token delta, apply the
+    // remaining delta directly (even when 0 because earlier list-rate
+    // estimates already met or exceeded `nanos`) instead of re-estimating.
+    let known_cost = if partial || nanos == 0 {
+        None
+    } else {
+        match (total, previous) {
+            (Some(n), None) if n == count => Some(nanos),
+            (Some(n), Some((before, paid))) if n.saturating_sub(before) == count => {
+                Some(nanos.saturating_sub(paid))
+            }
+            _ => None,
+        }
+    };
+    let model = params["modelId"].as_str().unwrap_or_default();
+    let mut billed_cost = 0u64;
+    let api_event = if total.is_none_or(|n| previous.is_none_or(|(p, _)| n > p)) {
+        let base = zeron_proto::ApiUsage {
+            input: input - read - write,
+            cache_read: read,
+            cache_write: write,
+            output,
+            cost_nanos: known_cost.unwrap_or(0),
+            ..Default::default()
+        };
+        let report = match known_cost {
+            Some(0) => (base.tokens() > 0).then(|| AgentEvent::ApiUsage {
+                model: model.trim().to_owned(),
+                usage: base,
+            }),
+            _ => crate::api_usage::event(model, base),
+        };
+        if let Some(AgentEvent::ApiUsage { usage, .. }) = &report {
+            billed_cost = usage.cost_nanos;
+        }
+        report
+    } else {
+        None
+    };
+    if let Some(n) = total {
+        let next_total = previous.map_or(n, |(p, _)| p.max(n));
+        let next_paid = match previous {
+            None => billed_cost.max(nanos),
+            Some((_, p)) => p
+                .saturating_add(billed_cost)
+                .max(if !partial && api_event.is_some() {
+                    nanos
+                } else {
+                    p
+                }),
+        };
+        *cumulative_usage = Some((next_total, next_paid));
+    }
+    (api_event, input, output)
+}
+
 fn approval_question(params: &Value, stage: Option<&Value>) -> UserInputQuestion {
     let subject = &params["subject"];
     match string(subject, "kind") {
@@ -1074,6 +1119,96 @@ mod tests {
             Some("image/jpeg")
         );
         assert_eq!(media_type(Path::new("a.svg"), b"<svg"), None);
+    }
+
+    #[test]
+    fn token_usage_partial_zero_cost_does_not_double_count_final_cumulative_cost() {
+        let cost_of = |ev: Option<AgentEvent>| match ev {
+            Some(AgentEvent::ApiUsage { usage, .. }) => usage.cost_nanos,
+            other => panic!("expected ApiUsage, got {other:?}"),
+        };
+
+        // 1) partial:true zero-cost estimates step 1 at list rate ($0.003),
+        // then partial:false cumulative $0.005 bills only the remaining $0.002.
+        let mut wm = None;
+        let (first, _, _) = token_usage_event(
+            &mut wm,
+            &json!({
+                "modelId": "claude-sonnet-5",
+                "usage": {"inputTokens": 1000, "outputTokens": 100},
+                "cumulative": {"totalTokens": 1100, "cost": {"partial": true, "usd": 0}}
+            }),
+        );
+        let first_cost = cost_of(first);
+        assert_eq!(first_cost, 3_000_000);
+
+        // Duplicate finalized snapshot with identical totalTokens emits nothing
+        // and does not inflate the paid watermark above what was billed.
+        let (dup, _, _) = token_usage_event(
+            &mut wm,
+            &json!({
+                "modelId": "claude-sonnet-5",
+                "usage": {"inputTokens": 1000, "outputTokens": 100},
+                "cumulative": {"totalTokens": 1100, "cost": {"partial": false, "usd": 0.0035}}
+            }),
+        );
+        assert_eq!(dup, None);
+
+        let (second, _, _) = token_usage_event(
+            &mut wm,
+            &json!({
+                "modelId": "claude-sonnet-5",
+                "usage": {"inputTokens": 500, "outputTokens": 100},
+                "cumulative": {"totalTokens": 1700, "cost": {"partial": false, "usd": 0.005}}
+            }),
+        );
+        let second_cost = cost_of(second);
+        assert_eq!(second_cost, 2_000_000);
+        assert_eq!(first_cost + second_cost, 5_000_000);
+
+        // 2) If final cumulative USD ($0.0025) is <= prior list-rate estimate ($0.003),
+        // step 2 must NOT re-trigger list-rate estimation; it emits 0 extra cost.
+        let mut lower = None;
+        let (s1, _, _) = token_usage_event(
+            &mut lower,
+            &json!({
+                "modelId": "claude-sonnet-5",
+                "usage": {"inputTokens": 1000, "outputTokens": 100},
+                "cumulative": {"totalTokens": 1100, "cost": {"partial": true, "usd": 0}}
+            }),
+        );
+        assert_eq!(cost_of(s1), 3_000_000);
+        let (s2, _, _) = token_usage_event(
+            &mut lower,
+            &json!({
+                "modelId": "claude-sonnet-5",
+                "usage": {"inputTokens": 500, "outputTokens": 100},
+                "cumulative": {"totalTokens": 1700, "cost": {"partial": false, "usd": 0.0025}}
+            }),
+        );
+        assert_eq!(cost_of(s2), 0);
+        assert_eq!(lower, Some((1700, 3_000_000)));
+
+        // 3) Resumed session anchors cumulative paid watermark without billing old turns.
+        let mut resumed = None;
+        let (r1, _, _) = token_usage_event(
+            &mut resumed,
+            &json!({
+                "modelId": "claude-sonnet-5",
+                "usage": {"inputTokens": 500, "outputTokens": 100},
+                "cumulative": {"totalTokens": 50600, "cost": {"partial": false, "usd": 0.25}}
+            }),
+        );
+        assert_eq!(cost_of(r1), 2_000_000);
+        let (r2, _, _) = token_usage_event(
+            &mut resumed,
+            &json!({
+                "modelId": "claude-sonnet-5",
+                "usage": {"inputTokens": 500, "outputTokens": 100},
+                "cumulative": {"totalTokens": 51200, "cost": {"partial": false, "usd": 0.252}}
+            }),
+        );
+        assert_eq!(cost_of(r2), 2_000_000);
     }
 }
 

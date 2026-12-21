@@ -180,6 +180,7 @@ export const handleVaultRoute = async (
       orgId,
       kind: auth.kind,
       scope: "org",
+      isAdmin: access.isAdmin,
       ...(auth.deviceId ? { deviceId: auth.deviceId } : {})
     };
   } else {

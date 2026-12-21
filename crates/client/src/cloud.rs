@@ -614,6 +614,8 @@ impl Client {
             parent_chat_id: None,
             child_kind: None,
             api_usage: None,
+            kind: Default::default(),
+            navigator: None,
             sleep: None,
         };
         self.inner.registry_write(|doc| doc.upsert_chat(&chat))?;

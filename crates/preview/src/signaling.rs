@@ -53,6 +53,31 @@ impl Config {
     }
 }
 pub type PeerSighting = Arc<dyn Fn(&str, Option<&str>) + Send + Sync>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SightingAction {
+    Allow,
+    /// Revoke any existing non-org peer connection for this device before promoting it to Org.
+    ResetThenAllow,
+    Reject,
+}
+
+pub(crate) trait RoomPeers: Send + Sync {
+    fn on_catalog(&self, device: &str, room: &RoomTarget) -> SightingAction;
+    fn on_signal(&self, device: &str, room: &RoomTarget) -> SightingAction;
+    fn promote_org(&self, device: &str);
+    fn on_gone(&self, device: &str, room: &RoomTarget) -> bool;
+    fn on_room_closed(&self, room: &RoomTarget) -> Vec<String>;
+}
+
+#[derive(Debug)]
+struct AccessRevoked;
+impl std::fmt::Display for AccessRevoked {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("preview access revoked")
+    }
+}
+impl std::error::Error for AccessRevoked {}
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 enum Incoming {
@@ -166,6 +191,36 @@ pub async fn run_room(
         signing_in,
         resting,
         peer_sighting,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn run_room_tracked(
+    config: Config,
+    room: RoomTarget,
+    catalog: Catalog,
+    peers: Peers,
+    outgoing: mpsc::Receiver<OutgoingSignal>,
+    stop: CancellationToken,
+    wake: Arc<Notify>,
+    signing_in: SigningIn,
+    room_peers: Arc<dyn RoomPeers>,
+) {
+    let (_awake, resting) = watch::channel(false);
+    run_room_unless_resting(
+        config,
+        room,
+        catalog,
+        peers,
+        outgoing,
+        stop,
+        wake,
+        signing_in,
+        resting,
+        None,
+        Some(room_peers),
     )
     .await
 }
@@ -196,6 +251,7 @@ async fn run_signing_in_unless_resting(
         signing_in,
         resting,
         None,
+        None,
     )
     .await
 }
@@ -212,7 +268,9 @@ async fn run_room_unless_resting(
     signing_in: SigningIn,
     mut resting: watch::Receiver<bool>,
     peer_sighting: Option<PeerSighting>,
+    room_peers: Option<Arc<dyn RoomPeers>>,
 ) {
+    let mut seen_in_room = std::collections::HashSet::<String>::new();
     loop {
         if *resting.borrow() {
             tokio::select! {
@@ -221,37 +279,64 @@ async fn run_room_unless_resting(
             }
             continue;
         }
-        let connected = connect(
-            &config,
-            &room,
-            &catalog,
-            &peers,
-            &mut outgoing,
-            &wake,
-            signing_in(),
-            peer_sighting.as_ref(),
-        );
-        let mut rest = resting.clone();
-        let refused = tokio::select! {
-            _ = stop.cancelled() => break,
-            _ = resting_is(&mut rest, true) => false,
-            result = connected => {
-                let refused = result.as_ref().is_err_and(credentials_refused);
-                if let Err(error) = result { tracing::debug!(%error, chat_id = ?room.chat_id(), "preview coordinator disconnected"); }
-                refused
+        let refused = {
+            let connected = connect(
+                &config,
+                &room,
+                &catalog,
+                &peers,
+                &mut outgoing,
+                &wake,
+                signing_in(),
+                peer_sighting.as_ref(),
+                room_peers.as_deref(),
+                &mut seen_in_room,
+            );
+            let mut rest = resting.clone();
+            tokio::select! {
+                _ = stop.cancelled() => break,
+                _ = resting_is(&mut rest, true) => false,
+                result = connected => {
+                    let refused = result.as_ref().is_err_and(credentials_refused);
+                    if let Err(error) = result { tracing::debug!(%error, chat_id = ?room.chat_id(), "preview coordinator disconnected"); }
+                    refused
+                }
             }
         };
         match &room {
             RoomTarget::Org => {
-                catalog.clear_remote();
-                if refused || *resting.borrow() || config.tokens.token().await.is_err() {
+                catalog.clear_org_remote();
+                if *resting.borrow() {
+                    if let Some(tracker) = room_peers.as_deref() {
+                        let _ = tracker.on_room_closed(&room);
+                    }
                     peers.clear().await;
+                } else if refused || config.tokens.token().await.is_err() {
+                    if let Some(tracker) = room_peers.as_deref() {
+                        for device in tracker.on_room_closed(&room) {
+                            peers.remove(&device).await;
+                        }
+                        peers.clear_unopened().await;
+                    } else {
+                        peers.clear().await;
+                    }
                 } else {
                     peers.clear_unopened().await;
                 }
             }
             RoomTarget::SharedChat { chat_id, .. } => {
-                catalog.clear_remote_for_chat(chat_id);
+                catalog.clear_shared_remote(chat_id);
+                if let Some(tracker) = room_peers.as_deref() {
+                    for device in tracker.on_room_closed(&room) {
+                        peers.remove(&device).await;
+                    }
+                } else {
+                    for device in seen_in_room.drain() {
+                        if !catalog.has_remote_device(&device) {
+                            peers.remove(&device).await;
+                        }
+                    }
+                }
                 if *resting.borrow() {
                     peers.clear().await;
                 } else {
@@ -259,6 +344,7 @@ async fn run_room_unless_resting(
                 }
             }
         }
+        seen_in_room.clear();
         while outgoing.try_recv().is_ok() {}
         let retry_delay = if refused && room.is_shared_chat() {
             Duration::from_secs(30)
@@ -274,16 +360,37 @@ async fn run_room_unless_resting(
     }
     match &room {
         RoomTarget::Org => {
-            catalog.clear_remote();
-            peers.clear().await;
+            catalog.clear_org_remote();
+            if let Some(tracker) = room_peers.as_deref() {
+                for device in tracker.on_room_closed(&room) {
+                    peers.remove(&device).await;
+                }
+                peers.clear_unopened().await;
+            } else {
+                peers.clear().await;
+            }
         }
         RoomTarget::SharedChat { chat_id, .. } => {
-            catalog.clear_remote_for_chat(chat_id);
+            catalog.clear_shared_remote(chat_id);
+            if let Some(tracker) = room_peers.as_deref() {
+                for device in tracker.on_room_closed(&room) {
+                    peers.remove(&device).await;
+                }
+            } else {
+                for device in seen_in_room.drain() {
+                    if !catalog.has_remote_device(&device) {
+                        peers.remove(&device).await;
+                    }
+                }
+            }
         }
     }
 }
 
 fn credentials_refused(error: &anyhow::Error) -> bool {
+    if error.downcast_ref::<AccessRevoked>().is_some() {
+        return true;
+    }
     matches!(
         error.downcast_ref::<tokio_tungstenite::tungstenite::Error>(),
         Some(tokio_tungstenite::tungstenite::Error::Http(response))
@@ -338,6 +445,8 @@ async fn connect(
     wake: &Notify,
     signing_in: bool,
     peer_sighting: Option<&PeerSighting>,
+    room_peers: Option<&dyn RoomPeers>,
+    seen_in_room: &mut std::collections::HashSet<String>,
 ) -> anyhow::Result<()> {
     let token = config.tokens.token().await?;
     let url = coordinator_url(config, room, catalog.device_id(), signing_in)?;
@@ -404,6 +513,17 @@ async fn connect(
                                 if let Some(sighting) = peer_sighting {
                                     sighting(&device, room.chat_id());
                                 }
+                                if let Some(tracker) = room_peers {
+                                    match tracker.on_catalog(&device, room) {
+                                        SightingAction::Allow => {}
+                                        SightingAction::ResetThenAllow => {
+                                            peers.remove(&device).await;
+                                            tracker.promote_org(&device);
+                                        }
+                                        SightingAction::Reject => continue,
+                                    }
+                                }
+                                seen_in_room.insert(device.clone());
                                 match room {
                                     RoomTarget::Org => catalog.set_remote(&device, services)?,
                                     RoomTarget::SharedChat { chat_id, .. } => {
@@ -412,13 +532,23 @@ async fn connect(
                                 }
                             }
                             Incoming::Gone { device } => {
+                                seen_in_room.remove(&device);
                                 match room {
                                     RoomTarget::Org => catalog.remove_remote(&device),
                                     RoomTarget::SharedChat { chat_id, .. } => {
                                         catalog.remove_remote_for_chat(chat_id, &device)
                                     }
                                 }
-                                if !catalog.has_remote_device(&device) {
+                                let revoked = match room_peers {
+                                    Some(tracker) => tracker.on_gone(&device, room),
+                                    None => {
+                                        room.is_shared_chat()
+                                            && !catalog.has_remote_device(&device)
+                                    }
+                                };
+                                if revoked {
+                                    peers.remove(&device).await;
+                                } else if !catalog.has_remote_device(&device) {
                                     peers.gone(&device).await;
                                 }
                             }
@@ -426,6 +556,24 @@ async fn connect(
                                 if let Some(sighting) = peer_sighting {
                                     sighting(&from, room.chat_id());
                                 }
+                                if let Some(tracker) = room_peers {
+                                    match tracker.on_signal(&from, room) {
+                                        SightingAction::Allow => {}
+                                        SightingAction::ResetThenAllow => {
+                                            peers.remove(&from).await;
+                                            tracker.promote_org(&from);
+                                        }
+                                        SightingAction::Reject => {
+                                            tracing::debug!(
+                                                peer = %from,
+                                                chat_id = ?room.chat_id(),
+                                                "ignoring preview signal from unauthorized room"
+                                            );
+                                            continue;
+                                        }
+                                    }
+                                }
+                                seen_in_room.insert(from.clone());
                                 anyhow::ensure!(negotiations.len() < 16, "too many concurrent preview negotiations");
                                 let peers = peers.clone();
                                 negotiations.spawn(async move { if let Err(error) = peers.signal(&from, signal).await { tracing::debug!(%error, "preview negotiation failed"); } });
@@ -433,7 +581,15 @@ async fn connect(
                         }
                     }
                     Message::Ping(bytes) => write.send(Message::Pong(bytes)).await?,
-                    Message::Close(_) => anyhow::bail!("preview coordinator closed"),
+                    Message::Close(frame) => {
+                        if frame
+                            .as_ref()
+                            .is_some_and(|frame| u16::from(frame.code) == 4403)
+                        {
+                            return Err(AccessRevoked.into());
+                        }
+                        anyhow::bail!("preview coordinator closed")
+                    }
                     Message::Binary(_) => anyhow::bail!("application traffic is not allowed on preview signaling"),
                     _ => {}
                 }
@@ -464,6 +620,7 @@ mod tests {
         };
         assert!(credentials_refused(&refusal(401)));
         assert!(credentials_refused(&refusal(403)));
+        assert!(credentials_refused(&AccessRevoked.into()));
         assert!(!credentials_refused(&refusal(429)), "the device limit");
         assert!(!credentials_refused(&refusal(503)));
         assert!(!credentials_refused(&anyhow::anyhow!("preview coordinator closed")));

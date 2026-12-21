@@ -427,9 +427,9 @@ impl Parser {
                 let camera: Option<Table> = props.get("camera")?;
                 let (mut yaw, mut pitch, mut zoom) = (0.6, 0.45, 1.0);
                 if let Some(camera) = camera {
-                    yaw = camera.get::<Option<f64>>("yaw")?.unwrap_or(yaw);
-                    pitch = camera.get::<Option<f64>>("pitch")?.unwrap_or(pitch);
-                    zoom = camera.get::<Option<f64>>("zoom")?.unwrap_or(zoom);
+                    yaw = finite_table_number(&camera, "yaw", &props)?.unwrap_or(yaw);
+                    pitch = finite_table_number(&camera, "pitch", &props)?.unwrap_or(pitch);
+                    zoom = finite_table_number(&camera, "zoom", &props)?.unwrap_or(zoom);
                 }
                 NodeKind::Scene(SceneNode {
                     height: props.height()?,
@@ -458,7 +458,15 @@ impl Parser {
                     "transparent",
                 ])?;
                 let code = match props.table.raw_get::<Value>("code")? {
-                    Value::String(code) => code.to_string_lossy(),
+                    Value::String(code) => {
+                        if code.as_bytes().len() > crate::shader::MAX_SHADER_BYTES {
+                            return Err(props.error(&format!(
+                                "'code' is at most {} bytes",
+                                crate::shader::MAX_SHADER_BYTES
+                            )));
+                        }
+                        code.to_string_lossy()
+                    }
                     Value::Nil => {
                         return Err(props.error(
                             "needs code: GLSL defining void mainImage(out vec4 fragColor, in \
@@ -470,32 +478,40 @@ impl Parser {
                 let mut buffers = Vec::new();
                 if let Some(table) = props.get::<Option<Table>>("buffers")? {
                     for value in table.sequence_values::<Value>() {
+                        if buffers.len() >= crate::shader::MAX_BUFFERS {
+                            return Err(props.error(&format!(
+                                "takes at most {} buffers",
+                                crate::shader::MAX_BUFFERS
+                            )));
+                        }
                         match value? {
-                            Value::String(code) => buffers.push(code.to_string_lossy()),
+                            Value::String(code) => {
+                                if code.as_bytes().len() > crate::shader::MAX_SHADER_BYTES {
+                                    return Err(props.error(&format!(
+                                        "each shader buffer is at most {} bytes",
+                                        crate::shader::MAX_SHADER_BYTES
+                                    )));
+                                }
+                                buffers.push(code.to_string_lossy());
+                            }
                             _ => return Err(props.error("'buffers' is a list of GLSL strings")),
                         }
                     }
                 }
-                if buffers.len() > crate::shader::MAX_BUFFERS {
-                    return Err(props.error(&format!(
-                        "takes at most {} buffers",
-                        crate::shader::MAX_BUFFERS
-                    )));
-                }
                 let mut textures = Vec::new();
                 if let Some(table) = props.get::<Option<Table>>("textures")? {
                     for value in table.sequence_values::<Value>() {
+                        if textures.len() >= crate::shader::MAX_TEXTURES {
+                            return Err(props.error(&format!(
+                                "takes at most {} textures",
+                                crate::shader::MAX_TEXTURES
+                            )));
+                        }
                         match value? {
                             Value::String(name) => textures.push(name.to_string_lossy()),
                             _ => return Err(props.error("'textures' is a list of asset names")),
                         }
                     }
-                }
-                if textures.len() > crate::shader::MAX_TEXTURES {
-                    return Err(props.error(&format!(
-                        "takes at most {} textures",
-                        crate::shader::MAX_TEXTURES
-                    )));
                 }
                 let blend = match (props.string("blend")?, props.bool("transparent")?) {
                     (Some(name), _) => crate::shader::Blend::parse(&name).ok_or_else(|| {
@@ -508,6 +524,12 @@ impl Parser {
                 let mut inputs = Vec::new();
                 if let Some(table) = props.get::<Option<Table>>("inputs")? {
                     for pair in table.pairs::<String, f64>() {
+                        if inputs.len() >= crate::shader::MAX_INPUTS {
+                            return Err(props.error(&format!(
+                                "takes at most {} inputs",
+                                crate::shader::MAX_INPUTS
+                            )));
+                        }
                         let (name, value) =
                             pair.map_err(|_| props.error("'inputs' maps names to numbers"))?;
                         if !crate::shader::valid_input_name(&name) {
@@ -515,22 +537,21 @@ impl Parser {
                                 props.error(&format!("input '{name}' is not a usable GLSL name"))
                             );
                         }
+                        if !value.is_finite() {
+                            return Err(
+                                props.error(&format!("input '{name}' must be a finite number"))
+                            );
+                        }
                         inputs.push((name, value as f32));
                     }
-                }
-                if inputs.len() > crate::shader::MAX_INPUTS {
-                    return Err(props.error(&format!(
-                        "takes at most {} inputs",
-                        crate::shader::MAX_INPUTS
-                    )));
                 }
                 inputs.sort_by(|a, b| a.0.cmp(&b.0));
                 let camera: Option<Table> = props.get("camera")?;
                 let (mut yaw, mut pitch, mut zoom) = (0.0, 0.0, 1.0);
                 if let Some(camera) = camera {
-                    yaw = camera.get::<Option<f64>>("yaw")?.unwrap_or(yaw);
-                    pitch = camera.get::<Option<f64>>("pitch")?.unwrap_or(pitch);
-                    zoom = camera.get::<Option<f64>>("zoom")?.unwrap_or(zoom);
+                    yaw = finite_table_number(&camera, "yaw", &props)?.unwrap_or(yaw);
+                    pitch = finite_table_number(&camera, "pitch", &props)?.unwrap_or(pitch);
+                    zoom = finite_table_number(&camera, "zoom", &props)?.unwrap_or(zoom);
                 }
                 NodeKind::Shader(ShaderNode {
                     height: props.height()?,
@@ -597,13 +618,25 @@ impl Parser {
                     "decimals",
                 ])?;
                 let min = props.number("min")?.unwrap_or(0.0);
-                let max = props.number("max")?.unwrap_or(1.0).max(min + f64::EPSILON);
+                let max_raw = props.number("max")?.unwrap_or(1.0);
+                let max = if max_raw <= min {
+                    let next = min + f64::EPSILON;
+                    if next.is_finite() && next > min {
+                        next
+                    } else {
+                        min
+                    }
+                } else {
+                    max_raw
+                };
+                let value = props.number("value")?.unwrap_or(min).clamp(min, max);
+                let step = props.number("step")?.unwrap_or(0.0).max(0.0);
                 NodeKind::Slider {
                     label: props.string("label")?,
-                    value: props.number("value")?.unwrap_or(min).clamp(min, max),
+                    value,
                     min,
                     max,
-                    step: props.number("step")?.unwrap_or(0.0).max(0.0),
+                    step,
                     on_change: self.required_function(&props, "on_change")?,
                     format: props.format()?,
                 }
@@ -711,7 +744,11 @@ impl Parser {
                         Some(a) => Align::parse(&a)?,
                         None => Align::Start,
                     },
-                    width: t.get::<Option<f64>>("width")?.map(|w| w as f32),
+                    width: match t.get::<Option<f64>>("width")? {
+                        Some(w) if w.is_finite() => Some(w.clamp(0.0, 2000.0) as f32),
+                        Some(_) => return Err(props.error("column 'width' must be a finite number")),
+                        None => None,
+                    },
                 },
                 other => Column {
                     label: value_text(&other),
@@ -813,9 +850,17 @@ fn chart(props: &Props) -> Result<Chart, VisualError> {
         let values = match s.get::<Option<Table>>("values")? {
             Some(values) => {
                 let len = values.raw_len();
-                (1..=len)
-                    .map(|i| values.raw_get::<Option<f64>>(i))
-                    .collect::<Result<Vec<_>, _>>()?
+                let mut out = Vec::with_capacity(len.min(20_001));
+                for i in 1..=len {
+                    let v = values.raw_get::<Option<f64>>(i)?;
+                    if let Some(n) = v
+                        && !n.is_finite()
+                    {
+                        return Err(props.error("series values must be finite numbers"));
+                    }
+                    out.push(v);
+                }
+                out
             }
             None => Vec::new(),
         };
@@ -823,6 +868,9 @@ fn chart(props: &Props) -> Result<Chart, VisualError> {
         for point in s.get::<Option<Vec<Table>>>("points")?.unwrap_or_default() {
             let px: f64 = point.raw_get(1).or_else(|_| point.get("x"))?;
             let py: f64 = point.raw_get(2).or_else(|_| point.get("y"))?;
+            if !px.is_finite() || !py.is_finite() {
+                return Err(props.error("series points must be finite numbers"));
+            }
             points.push((px, py));
         }
         if values.len() + points.len() > 20_000 {
@@ -911,7 +959,13 @@ impl Props<'_> {
     }
 
     fn number(&self, name: &str) -> Result<Option<f64>, VisualError> {
-        self.get(name)
+        let value: Option<f64> = self.get(name)?;
+        if let Some(v) = value
+            && !v.is_finite()
+        {
+            return Err(self.error(&format!("'{name}' must be a finite number")));
+        }
+        Ok(value)
     }
 
     fn bool(&self, name: &str) -> Result<Option<bool>, VisualError> {
@@ -990,6 +1044,22 @@ impl Props<'_> {
     }
 }
 
+fn finite_table_number(
+    table: &Table,
+    name: &str,
+    props: &Props,
+) -> Result<Option<f64>, VisualError> {
+    let value: Option<f64> = table
+        .get(name)
+        .map_err(|e| props.error(&format!("'{name}': {}", short_error(&e))))?;
+    if let Some(v) = value
+        && !v.is_finite()
+    {
+        return Err(props.error(&format!("'{name}' must be a finite number")));
+    }
+    Ok(value)
+}
+
 pub(crate) fn parse_color(value: Value) -> Result<Option<Color>, VisualError> {
     Ok(match value {
         Value::Nil => None,
@@ -997,21 +1067,23 @@ pub(crate) fn parse_color(value: Value) -> Result<Option<Color>, VisualError> {
         Value::Table(t) if t.raw_get::<Option<bool>>("__color")?.unwrap_or(false) => {
             let token = Token::parse(&t.raw_get::<String>("token")?)?;
             let mix = match t.raw_get::<Option<String>>("mix")? {
-                Some(other) => Some((
-                    Token::parse(&other)?,
-                    t.raw_get::<Option<f64>>("t")?
-                        .unwrap_or(0.5)
-                        .clamp(0.0, 1.0) as f32,
-                )),
+                Some(other) => {
+                    let amount = t.raw_get::<Option<f64>>("t")?.unwrap_or(0.5);
+                    if !amount.is_finite() {
+                        return Err(VisualError::script("color mix 't' must be a finite number"));
+                    }
+                    Some((Token::parse(&other)?, amount.clamp(0.0, 1.0) as f32))
+                }
                 None => None,
             };
+            let alpha = t.raw_get::<Option<f64>>("alpha")?.unwrap_or(1.0);
+            if !alpha.is_finite() {
+                return Err(VisualError::script("color 'alpha' must be a finite number"));
+            }
             Some(Color {
                 token,
                 mix,
-                alpha: t
-                    .raw_get::<Option<f64>>("alpha")?
-                    .unwrap_or(1.0)
-                    .clamp(0.0, 1.0) as f32,
+                alpha: alpha.clamp(0.0, 1.0) as f32,
             })
         }
         other => {

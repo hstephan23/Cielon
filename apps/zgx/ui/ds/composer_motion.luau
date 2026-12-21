@@ -143,8 +143,7 @@ function M.editor_height(shown: Layout.Geometry, dest: Layout.Geometry, pending:
 end
 
 function M.editor_width(shown: Layout.Geometry, dest: Layout.Geometry, live_width: number?): number?
-	if math.abs(shown.text.left - dest.text.left) <= 0.01
-		and math.abs(shown.text.right - dest.text.right) <= 0.01 then
+	if shown.text.left == dest.text.left and shown.text.right == dest.text.right then
 		return nil
 	end
 	local width = if live_width and live_width > 0 then live_width else dest.width

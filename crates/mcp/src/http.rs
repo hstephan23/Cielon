@@ -528,11 +528,35 @@ fn sweep_dead_token_dirs(base: &std::path::Path) {
 }
 
 #[cfg(unix)]
+fn resolve_temp_base(dir: PathBuf) -> PathBuf {
+    #[cfg(target_os = "macos")]
+    {
+        if dir == std::path::Path::new("/tmp") {
+            return PathBuf::from("/private/tmp");
+        }
+    }
+    std::fs::canonicalize(&dir).unwrap_or(dir)
+}
+
+#[cfg(unix)]
+fn short_socket_fallback_dir() -> PathBuf {
+    #[cfg(target_os = "macos")]
+    {
+        PathBuf::from("/private/tmp")
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let fallback = PathBuf::from("/tmp");
+        std::fs::canonicalize(&fallback).unwrap_or(fallback)
+    }
+}
+
+#[cfg(unix)]
 fn verified_grant_root() -> Option<(PathBuf, Arc<std::os::fd::OwnedFd>)> {
     use std::os::fd::AsRawFd as _;
     use std::os::unix::fs::DirBuilderExt;
     let euid = unsafe { libc::geteuid() };
-    let root = std::env::temp_dir().join(format!("{TOKEN_DIR_PREFIX}u{euid}"));
+    let root = resolve_temp_base(std::env::temp_dir()).join(format!("{TOKEN_DIR_PREFIX}u{euid}"));
     let mut b = std::fs::DirBuilder::new();
     b.mode(0o700);
     let _ = b.create(&root);
@@ -556,7 +580,7 @@ fn create_private_token_dir() -> std::io::Result<TokenDirGuard> {
             sweep_dead_token_dirs_fd(root_fd.as_raw_fd());
             (root, root_fd)
         } else {
-            let tmp = std::env::temp_dir();
+            let tmp = resolve_temp_base(std::env::temp_dir());
             let tmp_fd = open_dir_nofollow(&tmp).ok_or_else(|| {
                 std::io::Error::other("could not open temporary directory for grant storage")
             })?;
@@ -750,19 +774,27 @@ impl Drop for SocketDirGuard {
 
 #[cfg(unix)]
 fn bind_private_unix_socket() -> std::io::Result<(tokio::net::UnixListener, SocketDirGuard)> {
-    use std::os::fd::{AsRawFd as _, FromRawFd as _};
     let short_id = &uuid::Uuid::new_v4().simple().to_string()[..12];
     let dir_name_str = format!("zm-{}-{short_id}", std::process::id());
-    let temp = std::env::temp_dir();
+    let temp = resolve_temp_base(std::env::temp_dir());
     let candidate = temp.join(&dir_name_str).join("s");
     let base = if candidate.as_os_str().len() < 96 {
         temp
     } else {
-        PathBuf::from("/tmp")
+        short_socket_fallback_dir()
     };
-    let parent_fd = open_dir_nofollow(&base)
+    bind_private_unix_socket_in(&base, &dir_name_str)
+}
+
+#[cfg(unix)]
+fn bind_private_unix_socket_in(
+    base: &std::path::Path,
+    dir_name_str: &str,
+) -> std::io::Result<(tokio::net::UnixListener, SocketDirGuard)> {
+    use std::os::fd::{AsRawFd as _, FromRawFd as _};
+    let parent_fd = open_dir_nofollow(base)
         .ok_or_else(|| std::io::Error::other("could not open socket parent directory"))?;
-    let dir_name = std::ffi::CString::new(dir_name_str.as_str())
+    let dir_name = std::ffi::CString::new(dir_name_str)
         .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid dir name"))?;
     let sock_name = std::ffi::CString::new("s").expect("static socket name");
     if unsafe { libc::mkdirat(parent_fd.as_raw_fd(), dir_name.as_ptr(), 0o700) } != 0 {
@@ -789,7 +821,7 @@ fn bind_private_unix_socket() -> std::io::Result<(tokio::net::UnixListener, Sock
         let _ = unsafe { libc::unlinkat(parent_fd.as_raw_fd(), dir_name.as_ptr(), libc::AT_REMOVEDIR) };
         return Err(err);
     }
-    let path = base.join(&dir_name_str).join("s");
+    let path = base.join(dir_name_str).join("s");
     let listener = match tokio::net::UnixListener::bind(&path) {
         Ok(l) => l,
         Err(err) => {
@@ -2130,6 +2162,14 @@ async fn handle_pool(
     peer_pid: Option<u32>,
     request: Request<hyper::body::Incoming>,
 ) -> Response<Body> {
+    if !grant.origin.allows_external_pool_calls() {
+        return json_response(
+            StatusCode::FORBIDDEN,
+            &json!({
+                "error": "external MCP tools cannot be invoked through Zeron's pooled endpoint in restricted access mode; use the directly attached approval-gated MCP server tool"
+            }),
+        );
+    }
     let Some(pool) = inner.pool.clone() else {
         return json_response(
             StatusCode::NOT_FOUND,
@@ -2215,14 +2255,6 @@ async fn handle_pool(
             }
         }
         (Method::POST, "/mcp/pool/call") => {
-            if !grant.origin.allows_external_pool_calls() {
-                return json_response(
-                    StatusCode::FORBIDDEN,
-                    &json!({
-                        "error": "external MCP tools cannot be invoked through Zeron's pooled endpoint in restricted access mode; use the directly attached approval-gated MCP server tool"
-                    }),
-                );
-            }
             let body = match read_json_body_for_grant(&grant, request).await {
                 Ok(v) => v,
                 Err(resp) => return resp,

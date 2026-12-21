@@ -6,6 +6,9 @@ local shared = require("@app/screens/chat/shared")
 local Dock = require("@app/screens/chat/dock")
 local Placement = require("@app/screens/chat/composer_place")
 local EmptyState = require("@ds/empty_state")
+local ds = require("@ds")
+local navigator = require("@account/navigator")
+local AvatarPicker = require("@app/screens/chat/navigator_avatar_picker")
 local motion = require("@ds/motion")
 local route = require("@app/screens/shell/route")
 local boundary = require("@app/screens/shell/boundary")
@@ -233,10 +236,33 @@ local function first_project(): Node
 	}
 end
 
+local home_pane_w = ui.state("chat_home_pane_w", 960)
+local home_pane_h = ui.state("chat_home_pane_h", 680)
+local home_headline_entered = ui.state("chat_home_headline_entered", false)
+
 local Home = ui.component(function(): Node
 	local zone = shared.drop_zone("home")
-	local pane_w = ui.use_state(960)
-	local pane_h = ui.use_state(680)
+	local pane_w = home_pane_w
+	local pane_h = home_pane_h
+	local headline_entered = home_headline_entered
+	local picking_avatar = ui.use_state(false)
+	local threads_state = ui.use_state(tostring(navigator.new_max_concurrent:peek() or 0))
+	local worker_access_state = ui.use_state(navigator.new_worker_access:peek() or "")
+
+	ui.effect(function()
+		local n = navigator.new_max_concurrent:get() or 0
+		local s = tostring(n)
+		if threads_state:peek() ~= s then
+			threads_state:set(s)
+		end
+	end)
+
+	ui.effect(function()
+		local wa = navigator.new_worker_access:get() or ""
+		if worker_access_state:peek() ~= wa then
+			worker_access_state:set(wa)
+		end
+	end)
 
 	local on_home = ui.computed(function(): boolean
 		return route.current:get().name == "home"
@@ -271,33 +297,44 @@ local Home = ui.component(function(): Node
 		local h = pane_h:get()
 		local tall = shared.dock_h:get()
 		if tall <= 0 then
-			tall = Dock.REST
+			tall = 148
 		end
-		local offset = Placement.new_offset(h, Dock.REST, tall, Dock.GAP, Dock.hero_offset())
+		local rest = math.min(tall, 160)
+		local offset = Placement.new_offset(h, rest, tall, Dock.GAP, Dock.hero_offset())
 		return h / 2 + offset
 	end
 
 	local function composer_bottom(): number
 		local tall = shared.dock_h:get()
 		if tall <= 0 then
-			tall = 108
+			tall = 148
 		end
 		return composer_top() + math.max(tall, 96)
 	end
 
 	local top_ribbon_y = ui.computed(function(): number
 		local ctop = composer_top()
-		return math.max(52, math.floor(ctop - 252))
+		return math.max(40, math.floor(ctop - 252))
 	end)
 
 	local bot_ribbon_y = ui.computed(function(): number
 		local h = pane_h:get()
 		local cbot = composer_bottom()
-		return math.min(h - (CARD_H + 34), math.floor(cbot + 72))
+		local extra = if navigator.new_kind:get() == "navigator" then 96 else 72
+		return math.min(h - (CARD_H + 34), math.floor(cbot + extra))
 	end)
 
 	local headline_top = ui.computed(function(): number
-		return math.max(48, math.floor(composer_top() - 94))
+		local lift = if navigator.new_kind:get() == "navigator" then 106 else 94
+		return math.max(36, math.floor(composer_top() - lift))
+	end)
+
+	local switcher_top = ui.computed(function(): number
+		return math.max(82, math.floor(composer_top() - 44))
+	end)
+
+	local nav_controls_top = ui.computed(function(): number
+		return math.floor(composer_bottom() + 14)
 	end)
 
 	local ribbon_opacity = motion.tween(part, { from = 0.94, to = 0.14, duration = 360, ease = "outQuad" })
@@ -377,9 +414,45 @@ local Home = ui.component(function(): Node
 				end,
 				px = "$space.6",
 				justify = "center",
+				items = "center",
+				gap = "$space.3",
 				pointer_events = "none",
 				y = headline_y,
 				opacity = headline_opacity,
+				ui.show(function(): boolean
+					return navigator.new_kind:get() == "navigator"
+				end, function(): Node
+					return ui.div {
+						id = "home-navigator-logo",
+						p = "$zeron.space.hair",
+						shrink = 0,
+						rounded = "$radius.xl",
+						bg = "$surface.raised",
+						border = 1,
+						border_color = function(): string
+							return if picking_avatar:get() then "$accent" else "$border"
+						end,
+						cursor = "pointer",
+						pointer_events = "auto",
+						tooltip = "Change Navigator icon",
+						on_click = function()
+							picking_avatar:set(not picking_avatar:peek())
+						end,
+						ui.presence(function(): string
+							local av = navigator.new_avatar:get()
+							local chosen = if type(av) == "string" and av ~= "" and av ~= "random" then av else nil
+							return navigator.avatar_src(chosen, "navigator-home-preview")
+						end, function(src: string): Node
+							return ui.image {
+								src = src,
+								w = 44,
+								h = 44,
+								fit = "cover",
+								rounded = "$radius.lg",
+							}
+						end),
+					}
+				end),
 				ui.text {
 					ui.t("chat.home.headline"),
 					text_size = ui.raw(28, "Ribbon Horizon centered New Chat display heading"),
@@ -389,6 +462,10 @@ local Home = ui.component(function(): Node
 					color = "$text.primary",
 					align = "center",
 					on_mount = function(el: Element)
+						if headline_entered:peek() then
+							return
+						end
+						headline_entered:set(true)
 						if not motion.reduced_now() then
 							anime.animate(el, {
 								opacity = { 0, 1 },
@@ -400,6 +477,197 @@ local Home = ui.component(function(): Node
 							})
 						end
 					end,
+				},
+			}
+		end),
+		-- Clear, non-overlapping Chat | Navigator pill switcher directly above the Composer
+		ui.show(show_headline, function()
+			return ui.row {
+				id = "home-kind-switch",
+				absolute = true,
+				left = 0,
+				right = 0,
+				top = function()
+					return switcher_top:get()
+				end,
+				px = "$space.6",
+				justify = "center",
+				pointer_events = "none",
+				ui.div {
+					pointer_events = "auto",
+					ds.Segmented {
+						id = "home-kind-segmented",
+						value = navigator.new_kind :: any,
+						options = {
+							{ value = "standard", label = "Chat" },
+							{ value = "navigator", label = "Navigator" },
+						},
+					},
+				},
+			}
+		end),
+		-- Navigator crew, reviewer, and avatar icon controls cleanly below the Composer
+		ui.show(function(): boolean
+			return show_headline:get() and navigator.new_kind:get() == "navigator"
+		end, function()
+			return ui.row {
+				id = "home-navigator-controls",
+				absolute = true,
+				left = 0,
+				right = 0,
+				top = function()
+					return nav_controls_top:get()
+				end,
+				px = "$space.6",
+				justify = "center",
+				pointer_events = "none",
+				ui.column {
+					items = "center",
+					gap = "$space.2",
+					pointer_events = "auto",
+					ui.row {
+						items = "center",
+						justify = "center",
+						flex_wrap = true,
+						gap = "$space.2",
+						ds.Dropdown {
+							value = navigator.new_crew :: any,
+							label = "Crew preset",
+							tone = "chip",
+							search = false,
+							items = function(): { any }
+								local items = {}
+								for _, p in navigator.presets:get() do
+									table.insert(items, { value = p.id, label = p.name })
+								end
+								return items
+							end,
+							on_choose = function(v: string)
+								navigator.select_new_crew(v)
+							end,
+						},
+						ds.Dropdown {
+							value = threads_state :: any,
+							tone = "chip",
+							search = false,
+							items = {
+								{ value = "0", label = "Threads: Auto" },
+								{ value = "2", label = "2 threads" },
+								{ value = "4", label = "4 threads" },
+								{ value = "6", label = "6 threads" },
+								{ value = "8", label = "8 threads" },
+								{ value = "12", label = "12 threads" },
+							},
+							on_choose = function(v: string)
+								navigator.new_max_concurrent:set(tonumber(v) or 0)
+							end,
+						},
+						ds.Dropdown {
+							value = worker_access_state :: any,
+							tone = "chip",
+							search = false,
+							say = function(): string
+								local explicit = worker_access_state:get() or ""
+								if explicit ~= "" then
+									return `Workers: {navigator.access_label(explicit)}`
+								end
+								local preset = navigator.preset_by_id(navigator.new_crew:get())
+								local eff = navigator.effective_worker_access_policy(nil, preset)
+								return `Workers: {navigator.access_label(eff)}`
+							end,
+							items = {
+								{ value = "", label = "Crew default", description = "Follows selected Crew & Navigator setting" },
+								{ value = "inherit", label = "Match Navigator", description = "Follows the chat's live Access pill" },
+								{ value = "supervised", label = "Supervised" },
+								{ value = "auto-accept-edits", label = "Auto-accept edits" },
+								{ value = "auto", label = "Auto" },
+								{ value = "full-access", label = "Full access" },
+							},
+							on_choose = function(v: string)
+								navigator.new_worker_access:set(v)
+							end,
+						},
+						ds.Button {
+							size = "xs",
+							tone = function()
+								return if navigator.effective_new_reviewer() then "primary" else "secondary"
+							end :: any,
+							on_click = function()
+								local eff = navigator.effective_new_reviewer()
+								navigator.new_reviewer:set(if eff then "off" else "on")
+							end,
+							function(): string
+								return if navigator.effective_new_reviewer() then "Reviewer: On" else "Reviewer: Off"
+							end,
+						},
+						ds.Button {
+							size = "xs",
+							tone = function()
+								return if picking_avatar:get() then "primary" else "secondary"
+							end :: any,
+							on_click = function()
+								picking_avatar:set(not picking_avatar:peek())
+							end,
+							ui.row {
+								items = "center",
+								gap = "$space.1",
+								ui.presence(function(): string
+									local av = navigator.new_avatar:get()
+									return if av and av ~= "" and av ~= "random" then navigator.avatar_src(av, nil) else ""
+								end, function(src: string): Node
+									if src == "" then
+										return ds.Icon { name = "star", size = 12, color = "$accent" }
+									end
+									return ui.image { src = src, w = 18, h = 18, fit = "cover", rounded = "$radius.full" }
+								end),
+								ui.text {
+									function(): string
+										return `Icon: {navigator.avatar_label(navigator.new_avatar:get())}`
+									end,
+									literal = true,
+									text_size = "$font.size.xs",
+								},
+							},
+						},
+						ds.Button {
+							id = "home-navigator-configure",
+							size = "xs",
+							tone = "ghost",
+							on_click = function()
+								navigator.open_crew_settings(navigator.new_crew:peek())
+							end,
+							ui.row {
+								items = "center",
+								gap = "$space.1",
+								ds.Icon { name = "tuning", size = 12 },
+								ui.text { "Configure", literal = true, text_size = "$font.size.xs" },
+							},
+						},
+					},
+					ui.show(picking_avatar, function()
+						return ui.column {
+							id = "home-avatar-picker",
+							w = ui.raw(360, "compact floating Navigator avatar picker popover"),
+							p = "$space.3",
+							rounded = "$radius.lg",
+							bg = "$surface.overlay",
+							border = 1,
+							border_color = "$border",
+							shadow = "$shadow.lg",
+							AvatarPicker.Picker {
+								value = function(): string?
+									local av = navigator.new_avatar:get()
+									return if av == "random" then nil else av
+								end,
+								include_random = true,
+								compact = true,
+								on_select = function(id: string?)
+									navigator.new_avatar:set(id or "random")
+									picking_avatar:set(false)
+								end,
+							},
+						}
+					end),
 				},
 			}
 		end),

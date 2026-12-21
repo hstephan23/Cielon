@@ -1,10 +1,13 @@
 local ds = require("@ds")
+local auth = require("@account/auth")
 local multiplayer = require("@account/multiplayer")
+local settings_store = require("@app/screens/settings/store")
 local MentionAccess = require("@app/screens/chat/mention_access")
 local SendDestination = require("@app/screens/chat/send_destination")
 local GuestOrigin = require("@app/screens/chat/guest_origin")
 local Comments = require("@app/screens/chat/thread_comments")
 local ControlGrants = require("@app/screens/chat/control_grants")
+local Typing = require("@app/screens/chat/typing")
 local TeamNotes = require("@app/screens/panel/team_notes")
 local Draft = require("@ds/draft_text")
 local Dictation = require("@app/screens/chat/dictation")
@@ -15,6 +18,8 @@ local prefs = require("@app/screens/settings/prefs")
 local store = require("@app/screens/chat/store")
 local lanes = require("@app/screens/chat/lanes")
 local route = require("@app/screens/shell/route")
+local streamer = require("@app/screens/shell/streamer")
+local redact = require("@ds/redact")
 local keys = require("@app/screens/shell/keys")
 local art = require("@app/screens/shell/art")
 local shared = require("@app/screens/chat/shared")
@@ -698,8 +703,22 @@ local function Composer(): Node
 			end
 		end
 	end)
+	local mention_atoms = ui.computed(function(): { any }
+		local list = shared.atoms:get()
+		local out: { any } = {}
+		for _, atom in list do
+			local d = if type(atom) == "table" then atom.data else nil
+			if type(d) == "table" and (d.kind == "person" or d.kind == "agent") then
+				table.insert(out, { data = d })
+			end
+		end
+		return out
+	end)
 	local access_plan = ui.computed(function(): MentionAccess.Plan?
-		return MentionAccess.plan(session_id:get(), MentionAccess.picked(shared.atoms:get()), store.session:get())
+		if not auth.signed_in:get() or not settings_store.features:get().multiplayer then
+			return nil
+		end
+		return MentionAccess.plan(session_id:get(), MentionAccess.picked(mention_atoms:get()), store.session:get())
 	end)
 	local notice = ui.computed(function(): any
 		local mine = own_notice:get()
@@ -723,7 +742,8 @@ local function Composer(): Node
 		if s and s.device and s.device ~= sessions.here:get() then
 			for _, d in sessions.devices:get() or {} do
 				if d.id == s.device then
-					host_unreachable, host = d.online == false, d.name
+					host_unreachable = d.online == false
+					host = redact.device(d.name, d.here or d.id == sessions.here:get(), d.cloud)
 					break
 				end
 			end
@@ -917,6 +937,7 @@ local function Composer(): Node
 		local id = session_id:peek()
 		own_notice:set(nil)
 		if id then
+			Typing.stop(id)
 			local pick = shared.picks:peek()[id]
 			local req: { [string]: any } = { session = id, text = text_out, attachments = attachments, appshots = Appshots.of_cargo(carried) }
 			if mention_info.human_only then
@@ -1114,6 +1135,7 @@ local function Composer(): Node
 			T.sent_here(req.message_id :: string)
 			own_notice:set(nil)
 			store.creating(req)
+			streamer.mark_created(chat_id, plan.project)
 			store.open(chat_id)
 			slide_to = chat_id
 			route.open_session(chat_id)
@@ -1184,6 +1206,7 @@ local function Composer(): Node
 				req.cwd = plan.cwd
 				req.worktree = plan.worktree
 				own_notice:set(nil)
+				streamer.mark_created(id, plan.project)
 				store.open(id)
 				slide_to = id
 				route.open_session(id)
@@ -1251,14 +1274,15 @@ local function Composer(): Node
 		local dev = (s :: any).device
 		local on: string? = nil
 		if dev then
+			local here_id = sessions.here:get()
 			for _, d in sessions.devices:get() do
 				if d.id == dev then
-					on = d.name
+					on = redact.device(d.name, d.here or d.id == here_id, d.cloud)
 					break
 				end
 			end
 			if on == nil and cloud.is_org_device(dev) then
-				local org_name = org_cloud.org_name()
+				local org_name = if streamer.active:get() then nil else org_cloud.org_name()
 				on = if org_name
 					then locale.s("chat.where.org_cloud_named", { org = org_name })
 					else locale.s("chat.where.org_cloud")
@@ -1297,10 +1321,66 @@ local function Composer(): Node
 		end
 		return multiplayer.is_composer_blocked(id, s)
 	end
+
+	local prev_typing_chat: string? = nil
+	ui.effect(function()
+		local id = session_id:get()
+		if prev_typing_chat and prev_typing_chat ~= id then
+			Typing.stop(prev_typing_chat)
+		end
+		prev_typing_chat = id
+		if not id or id == "" then
+			return
+		end
+		if streamer.active:get() or not Typing.can_toggle_share_draft(id) then
+			Typing.stop(id)
+			return
+		end
+		local disabled = is_disabled()
+		local is_viewer = viewer()
+		local is_editing = editing:get() ~= nil
+		if disabled or is_viewer or is_editing then
+			Typing.stop(id)
+			return
+		end
+		local sharing = Typing.is_sharing_draft(id)
+		local _len = Draft.size(shared.text)
+		if not Draft.has_text(shared.text) then
+			Typing.stop(id)
+			return
+		end
+		if not sharing then
+			Typing.on_draft_change(id, ".", true)
+			return
+		end
+		local sample = Draft.sub(shared.text, 1, 1024)
+		if string.find(sample, "%S") == nil then
+			sample = shared.text:get()
+		end
+		Typing.on_draft_change(id, sample, true)
+	end)
+	ui.on_cleanup(function()
+		if prev_typing_chat then
+			Typing.stop(prev_typing_chat)
+			prev_typing_chat = nil
+		end
+	end)
+	local draft_route_kind = ui.computed(function(): string
+		if string.match(Draft.sub(shared.text, 1, 32), "^%s*/") ~= nil then
+			return "slash"
+		end
+		if Draft.holds(shared.text, "@") then
+			return "at"
+		end
+		return ""
+	end)
 	local destination = ui.computed(function(): ds.ComposerDestination?
 		local id = session_id:get()
 		local s = open()
-		local raw = shared.text:get()
+		local rk = draft_route_kind:get()
+		local is_slash = rk == "slash"
+		local has_at = rk == "at"
+		local raw = if is_slash or has_at then shared.text:get() else ""
 		local quotes = shared.quotes:get()
 		local pick = if id then shared.picks:get()[id] else nil
 		local reconfigures = SendDestination.reconfigures(
@@ -1312,7 +1392,7 @@ local function Composer(): Node
 			chat_id = id,
 			session = s or store.session:get(),
 			text = raw,
-			atoms = shared.atoms:get(),
+			atoms = mention_atoms:get(),
 			quotes = quotes,
 			running = running:get(),
 			running_mode = prefs.send_while_running:get(),
@@ -1321,7 +1401,7 @@ local function Composer(): Node
 			disabled = is_disabled(),
 			asking = asks.question:get() ~= nil or asks.approval:get() ~= nil,
 			editing = editing:get() ~= nil,
-			local_command = completions.command_of(raw) ~= nil,
+			local_command = is_slash and completions.command_of(raw) ~= nil,
 			access_plan = access_plan:get(),
 		}
 	end)
@@ -1330,14 +1410,21 @@ local function Composer(): Node
 		return GuestOrigin.resolve(session_id:get(), store.session:get())
 	end)
 	ui.effect(function()
-		if guest_origin:get() ~= nil then
-			GuestOrigin.ensure_members()
+		local origin = guest_origin:get()
+		if origin ~= nil then
+			GuestOrigin.ensure_members(origin.owner_id)
 		end
 	end)
 	local function origin_now(): ds.ComposerOrigin?
+		if streamer.active:get() then
+			return nil
+		end
 		return guest_origin:get()
 	end
 	local function usage_now(): ds.ComposerUsage?
+		if streamer.active:get() then
+			return nil
+		end
 		local s = open()
 		if not s or (s.context_tokens == nil and s.context_window == nil and s.api_usage == nil) then
 			return nil
@@ -1495,11 +1582,18 @@ local function Composer(): Node
 				if editing:get() ~= nil then
 					return true
 				end
-				local raw = shared.text:get()
-				if completions.command_of(raw) ~= nil then
+				local atoms = mention_atoms:get()
+				local rk = draft_route_kind:get()
+				local is_slash = rk == "slash"
+				local has_at = rk == "at"
+				if not is_slash and not has_at and #atoms == 0 then
+					return false
+				end
+				local raw = if is_slash or has_at then shared.text:get() else ""
+				if is_slash and completions.command_of(raw) ~= nil then
 					return true
 				end
-				return SendDestination.is_human_only(raw, shared.atoms:get(), shared.quotes:get())
+				return SendDestination.is_human_only(raw, atoms, shared.quotes:get())
 			end,
 			on_escape = store.escape,
 			queue = shown_queue,
@@ -1834,40 +1928,55 @@ local function Composer(): Node
 				local at = Placement.new_offset(page.height or 0, rest, tall, FOOT, Dock.hero_offset())
 				return at + hold:get()
 			end,
-			ui.div {
-				id = "chat-composer",
-				hook = "chat.composer",
-				provide = { session = session_id },
+			ui.column {
 				w_full = true,
-				pointer_events = "auto",
+				pointer_events = "none",
 				max_w = ui.spring(
 					ui.computed(function(): number
 						return Dock.measure(viewer())
 					end),
 					DOCK
 				),
-
-				on_file_hover = composer_zone.on_file_hover,
-				on_file_drop = composer_zone.on_file_drop,
-				drop_when = composer_zone.drop_when,
-				on_drag_over = composer_zone.on_drag_over,
-				on_drag_leave = composer_zone.on_drag_leave,
-				on_hover = composer_zone.on_hover,
-				on_drop = composer_zone.on_drop,
 				ui.show(function(): boolean
-					return not route.needs_project:get() and route.current:get().name ~= "plugin"
-				end, TeamNotes.with_viewer_input(function(): string?
+					return not streamer.active:get() and not route.needs_project:get() and route.current:get().name ~= "plugin"
+				end, Typing.Bar(function(): string?
 					return session_id:get()
-				end, viewer, store.messages, composer(), function(size)
-					if size.h > 0 then
-						shared.dock_h:set(size.h)
-						shared.dock_target:set(size.h)
-					end
-				end, {
-					origin = origin_now,
-					usage = usage_now,
-					toolbar_id = "inline-comment-toolbar",
-				})),
+				end, function(): string
+					return shared.text:peek()
+				end, function(): boolean
+					return not is_disabled() and not viewer() and not new_chat()
+				end, function(): boolean
+					return Draft.has_text(shared.text)
+				end)),
+				ui.div {
+					id = "chat-composer",
+					hook = "chat.composer",
+					provide = { session = session_id },
+					w_full = true,
+					pointer_events = "auto",
+
+					on_file_hover = composer_zone.on_file_hover,
+					on_file_drop = composer_zone.on_file_drop,
+					drop_when = composer_zone.drop_when,
+					on_drag_over = composer_zone.on_drag_over,
+					on_drag_leave = composer_zone.on_drag_leave,
+					on_hover = composer_zone.on_hover,
+					on_drop = composer_zone.on_drop,
+					ui.show(function(): boolean
+						return not route.needs_project:get() and route.current:get().name ~= "plugin"
+					end, TeamNotes.with_viewer_input(function(): string?
+						return session_id:get()
+					end, viewer, store.messages, composer(), function(size)
+						if size.h > 0 then
+							shared.dock_h:set(size.h)
+							shared.dock_target:set(size.h)
+						end
+					end, {
+						origin = origin_now,
+						usage = usage_now,
+						toolbar_id = "inline-comment-toolbar",
+					})),
+				},
 			},
 		},
 		DropOverlay { shown = shared.carrying, id = "chat-drop" },

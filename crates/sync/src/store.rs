@@ -121,6 +121,8 @@ const MIGRATIONS: &[&str] = &[
     "UPDATE sidecar_blobs
      SET rev = rev + 1, pending_rev = rev + 1
      WHERE pending_body IS NOT NULL AND pending_rev IS NULL;",
+    "ADD COLUMN IF MISSING processed_commands outcome_status TEXT",
+    "ADD COLUMN IF MISSING processed_commands outcome_resolution TEXT",
 ];
 
 const STORE_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -1668,14 +1670,14 @@ impl DocsStore {
     }
 
     fn is_processed_blocking(&self, command_id: &str) -> Result<bool, StoreError> {
-        let hit = self
-            .conn()
-            .query_row(
+        let hit = self.retry_conn(|conn| {
+            conn.query_row(
                 "SELECT 1 FROM processed_commands WHERE command_id = ?1",
                 params![command_id],
                 |_| Ok(()),
             )
-            .optional()?;
+            .optional()
+        })?;
         Ok(hit.is_some())
     }
 
@@ -1691,6 +1693,56 @@ impl DocsStore {
             )
         })?;
         Ok(changed > 0)
+    }
+
+    pub fn record_processed_outcome(
+        &self,
+        command_id: &str,
+        status: &str,
+        resolution: Option<&str>,
+    ) -> Result<(), StoreError> {
+        store_blocking(|| self.record_processed_outcome_blocking(command_id, status, resolution))
+    }
+
+    fn record_processed_outcome_blocking(
+        &self,
+        command_id: &str,
+        status: &str,
+        resolution: Option<&str>,
+    ) -> Result<(), StoreError> {
+        self.retry_conn(|conn| {
+            conn.execute(
+                "INSERT INTO processed_commands (command_id, processed_at, outcome_status, outcome_resolution)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(command_id) DO UPDATE SET
+                     outcome_status = excluded.outcome_status,
+                     outcome_resolution = excluded.outcome_resolution",
+                params![command_id, now_ms(), status, resolution],
+            )
+        })?;
+        Ok(())
+    }
+
+    pub fn processed_outcome(
+        &self,
+        command_id: &str,
+    ) -> Result<Option<Option<(String, Option<String>)>>, StoreError> {
+        store_blocking(|| self.processed_outcome_blocking(command_id))
+    }
+
+    fn processed_outcome_blocking(
+        &self,
+        command_id: &str,
+    ) -> Result<Option<Option<(String, Option<String>)>>, StoreError> {
+        let row: Option<(Option<String>, Option<String>)> = self.retry_conn(|conn| {
+            conn.query_row(
+                "SELECT outcome_status, outcome_resolution FROM processed_commands WHERE command_id = ?1",
+                params![command_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+        })?;
+        Ok(row.map(|(status, resolution)| status.map(|s| (s, resolution))))
     }
 
     fn invalidate_failed_publication(
@@ -2580,6 +2632,50 @@ mod tests {
         );
         assert!(store.is_processed("cmd-1").unwrap());
         assert!(!store.mark_processed("cmd-1").unwrap());
+    }
+
+    #[test]
+    fn processed_outcome_round_trips_and_distinguishes_crashed_from_resolved() {
+        let dir = tempfile::tempdir().unwrap();
+        {
+            let store = DocsStore::open(dir.path()).unwrap();
+            assert_eq!(store.processed_outcome("cmd-missing").unwrap(), None);
+
+            assert!(store.mark_processed("cmd-crashed").unwrap());
+            assert_eq!(store.processed_outcome("cmd-crashed").unwrap(), Some(None));
+
+            assert!(store.mark_processed("cmd-applied").unwrap());
+            store
+                .record_processed_outcome("cmd-applied", "applied", None)
+                .unwrap();
+            assert_eq!(
+                store.processed_outcome("cmd-applied").unwrap(),
+                Some(Some(("applied".into(), None)))
+            );
+
+            store
+                .record_processed_outcome("cmd-rejected", "rejected", Some("denied"))
+                .unwrap();
+            assert!(store.is_processed("cmd-rejected").unwrap());
+            assert_eq!(
+                store.processed_outcome("cmd-rejected").unwrap(),
+                Some(Some(("rejected".into(), Some("denied".into()))))
+            );
+        }
+
+        let reopened = DocsStore::open(dir.path()).unwrap();
+        assert_eq!(
+            reopened.processed_outcome("cmd-crashed").unwrap(),
+            Some(None)
+        );
+        assert_eq!(
+            reopened.processed_outcome("cmd-applied").unwrap(),
+            Some(Some(("applied".into(), None)))
+        );
+        assert_eq!(
+            reopened.processed_outcome("cmd-rejected").unwrap(),
+            Some(Some(("rejected".into(), Some("denied".into()))))
+        );
     }
 }
 

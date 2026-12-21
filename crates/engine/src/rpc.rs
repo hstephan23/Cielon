@@ -1,5 +1,6 @@
 mod agent_gate;
 mod device_stats;
+mod navigator;
 mod remote_plugins;
 pub(crate) mod shared_peer_gate;
 mod voice_chat;
@@ -622,6 +623,8 @@ struct ReadAttachmentChunkParams {
     path: String,
     #[serde(default)]
     offset: u64,
+    #[serde(default)]
+    chat_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -757,6 +760,12 @@ enum MutateParams {
         cloud_reach: Option<zeron_proto::CloudReach>,
         #[serde(default, alias = "scope")]
         cloud_scope: Option<zeron_proto::CloudScope>,
+        #[serde(default, deserialize_with = "zeron_proto::lenient_chat_kind")]
+        kind: zeron_proto::ChatKind,
+        #[serde(default)]
+        navigator: Option<zeron_proto::NavigatorConfig>,
+        #[serde(default)]
+        isolation: Option<zeron_proto::TaskIsolation>,
     },
     #[serde(rename_all = "camelCase")]
     CreateSpace {
@@ -808,6 +817,14 @@ enum MutateParams {
     },
     #[serde(rename_all = "camelCase")]
     SetChatConfig { chat_id: String, config: ChatConfig },
+    #[serde(rename_all = "camelCase")]
+    SetChatNavigator {
+        chat_id: String,
+        #[serde(default, deserialize_with = "zeron_proto::lenient_chat_kind")]
+        kind: zeron_proto::ChatKind,
+        #[serde(default)]
+        navigator: Option<zeron_proto::NavigatorConfig>,
+    },
     #[serde(rename_all = "camelCase")]
     DeleteChat { chat_id: String },
     #[serde(rename_all = "camelCase")]
@@ -1761,6 +1778,8 @@ impl EngineRpc {
             parent_chat_id: None,
             child_kind: None,
             api_usage: None,
+            kind: Default::default(),
+            navigator: None,
             sleep: None,
         };
 
@@ -2433,6 +2452,7 @@ impl EngineRpc {
                     | methods::WATCH_CHECKOUT_CHANGE_REQUEST
                     | methods::WATCH_WORKSPACE_GIT_STATUS
                     | methods::WATCH_HARNESS_UPDATES
+                    | methods::WATCH_BACKGROUND_COMMANDS
             ) {
                 let rx = match client.subscribe_checked(method, params).await {
                     Ok(rx) => rx,
@@ -2731,12 +2751,33 @@ impl EngineRpc {
                 cloud: _,
                 cloud_reach: _,
                 cloud_scope: _,
+                kind,
+                navigator,
+                isolation: _,
             } => {
                 tracing::debug!(target: "first_word", chat = %chat_id, "create chat");
                 let parent_chat_id = parent_chat_id
                     .filter(|parent| !zeron_proto::voice::is_orchestrator_chat(parent));
+                let navigator = match (kind, navigator) {
+                    (zeron_proto::ChatKind::Navigator, nav_opt) => {
+                        let s = self.navigator_store().settings();
+                        let mut nav = nav_opt.unwrap_or_else(|| zeron_proto::NavigatorConfig {
+                            crew_preset_id: Some(s.default_crew_preset_id.clone()),
+                            worker_access: None,
+                            require_reviewer: None,
+                            ..Default::default()
+                        });
+                        nav.avatar = Some(zeron_proto::pick_navigator_avatar(
+                            &chat_id,
+                            nav.avatar.as_deref(),
+                            s.default_avatar.as_deref(),
+                        ));
+                        Some(nav)
+                    }
+                    (_, nav) => nav,
+                };
                 self.workspace
-                    .create_chat_hosted(
+                    .create_chat_hosted_with_kind(
                         &chat_id,
                         space_id.as_deref(),
                         device_id.as_deref(),
@@ -2745,6 +2786,8 @@ impl EngineRpc {
                         cwd,
                         parent_chat_id,
                         child_kind,
+                        kind,
+                        navigator,
                     )
                     .map_err(failed)?;
                 if let Some(branch) = branch.as_deref().filter(|b| !b.is_empty()) {
@@ -2898,6 +2941,15 @@ impl EngineRpc {
                     .map_err(failed)
                     .map(drop)
             }
+            MutateParams::SetChatNavigator {
+                chat_id,
+                kind,
+                navigator,
+            } => self
+                .workspace
+                .set_chat_navigator(&chat_id, kind, navigator.as_ref())
+                .map_err(failed)
+                .map(drop),
             MutateParams::DeleteChat { chat_id } => {
                 let root_scope = self
                     .workspace
@@ -4609,6 +4661,19 @@ fn chat_control_grants_stream(
             .unwrap_or(0)
     }
 
+    fn next_expiry_instant(
+        grants: &HashMap<String, ControlGrant>,
+    ) -> Option<tokio::time::Instant> {
+        let now = current_now_ms();
+        let earliest_ms = grants
+            .values()
+            .filter(|g| g.is_active_at(now))
+            .filter_map(|g| g.expires_at)
+            .min()?;
+        let wait_ms = earliest_ms.saturating_sub(now).saturating_add(1).max(1) as u64;
+        Some(tokio::time::Instant::now() + std::time::Duration::from_millis(wait_ms))
+    }
+
     fn compute_active_grant(
         org_sync: &crate::org_sync::OrgSync,
         chat_id: &str,
@@ -4756,18 +4821,28 @@ fn chat_control_grants_stream(
                         Result<(String, ControlGrant), tokio::sync::broadcast::error::RecvError>,
                     ),
                     Shares(Result<(), watch::error::RecvError>),
+                    Expiry,
                 }
 
+                let expiry_at = next_expiry_instant(&st.grants);
+                let expiry_sleep = async move {
+                    match expiry_at {
+                        Some(at) => tokio::time::sleep_until(at).await,
+                        None => std::future::pending().await,
+                    }
+                };
                 let wake = match st.ws_events.as_mut() {
                     Some(rx) => tokio::select! {
                         ev = rx.recv() => Wake::Ws(ev),
                         ev = st.local_updates.recv() => Wake::Local(ev),
                         ev = st.shares_rx.changed() => Wake::Shares(ev),
+                        _ = expiry_sleep => Wake::Expiry,
                     },
                     None => tokio::select! {
                         rx = st.handle.wait_chat2_events() => Wake::Attached(rx),
                         ev = st.local_updates.recv() => Wake::Local(ev),
                         ev = st.shares_rx.changed() => Wake::Shares(ev),
+                        _ = expiry_sleep => Wake::Expiry,
                     },
                 };
 
@@ -4942,6 +5017,7 @@ fn chat_control_grants_stream(
                     Wake::Shares(Err(_)) => {
                         return None;
                     }
+                    Wake::Expiry => {}
                 }
 
                 if let Some(share) = st.org_sync.share_for(st.handle.chat_id()) {
@@ -6004,6 +6080,7 @@ impl EngineRpc {
                     .map_err(|e| RpcError::Failed(e.to_string()))?
                     .filter(|child| child.parent_chat_id.as_deref() == Some(p.chat_id.as_str()))
                     .ok_or_else(|| RpcError::Failed("That chat isn't a child of this one".into()))?;
+                self.check_navigator_guardrails_on_register(&p.chat_id, &child.id)?;
                 let sessions = self.workspace.merged_sessions(&self.sessions.watch_sessions());
                 let title = [p.title.as_deref(), child.title.as_deref()]
                     .into_iter()
@@ -7048,6 +7125,20 @@ impl RpcService for EngineRpc {
             | methods::LIST_DELEGATED_TASKS
             | methods::GET_ASYNC_DELEGATION
             | methods::SET_ASYNC_DELEGATION => self.delegation(method, params),
+            methods::GET_NAVIGATOR_SETTINGS
+            | methods::SET_NAVIGATOR_SETTINGS
+            | methods::LIST_CREW
+            | methods::GET_MISSION_BOARD
+            | methods::WATCH_MISSION_BOARD
+            | methods::UPSERT_MISSION_BOARD
+            | methods::LAND_MISSION_TASK
+            | methods::DISCARD_MISSION_TASK
+            | methods::CONTINUE_NAVIGATOR
+            | methods::RESTORE_MISSION_WORKTREE
+            | methods::EXPORT_GIT_BUNDLE => self
+                .handle_navigator(method, params)
+                .await?
+                .ok_or_else(|| RpcError::UnknownMethod(method.to_string())),
             methods::STOP_WAITING => {
                 let p: StopWaitingParams = parse_params(params)?;
                 let stopped = self.sessions.stop_waiting(&p.chat_id);
@@ -7440,7 +7531,92 @@ impl RpcService for EngineRpc {
                 RpcReply::value(&self.harness_updates()?.set_policy(p.harness, p.policy))
             }
             methods::MUTATE => {
-                let p: MutateParams = parse_params(params)?;
+                let mut p: MutateParams = parse_params(params)?;
+                let mut provisioned_worktree_id: Option<String> = None;
+                let mut provisioned_base_commit: Option<String> = None;
+                let archive_sweep = match &p {
+                    MutateParams::SetChatArchived { chat_id, archived: true } => Some(chat_id.clone()),
+                    _ => None,
+                };
+                // Adaptive worktree isolation for Navigator writing workers on the host device.
+                if let MutateParams::CreateChat {
+                    space_id,
+                    device_id,
+                    config,
+                    branch,
+                    cwd,
+                    parent_chat_id,
+                    cloud,
+                    isolation,
+                    ..
+                } = &mut p
+                    && !*cloud
+                    && device_id
+                        .as_deref()
+                        .is_none_or(|d| d == self.doc_host.device_id())
+                {
+                    let is_read_only = config
+                        .as_ref()
+                        .is_some_and(|c| c.sandbox == zeron_proto::SandboxLevel::ReadOnly);
+                    let wants_worktree = match isolation {
+                        Some(zeron_proto::TaskIsolation::Worktree) => true,
+                        Some(zeron_proto::TaskIsolation::Auto) if !is_read_only => {
+                            parent_chat_id.as_deref().is_some_and(|parent_id| {
+                                let open_writers = self
+                                    .sessions
+                                    .delegations()
+                                    .held_for(parent_id)
+                                    .into_iter()
+                                    .filter(|t| t.is_open())
+                                    .count();
+                                open_writers >= 1
+                            })
+                        }
+                        _ => false,
+                    };
+                    if wants_worktree {
+                        let base_dir = cwd.clone().or_else(|| {
+                            space_id
+                                .as_deref()
+                                .and_then(|sid| self.workspace.space(sid).ok().flatten())
+                                .map(|s| s.path)
+                        });
+                        if let Some(repo_dir) = base_dir
+                            && self.repos.is_repo(std::path::Path::new(&repo_dir)).await
+                        {
+                            let base_branch = branch
+                                .clone()
+                                .filter(|b| !b.trim().is_empty())
+                                .or_else(|| None);
+                            let base_ref = match base_branch {
+                                Some(b) => b,
+                                None => self
+                                    .repos
+                                    .current_branch(std::path::Path::new(&repo_dir))
+                                    .await
+                                    .unwrap_or_else(|_| "HEAD".into()),
+                            };
+                            provisioned_base_commit = self
+                                .repos
+                                .head_sha(std::path::Path::new(&repo_dir))
+                                .await
+                                .ok()
+                                .flatten();
+                            if let Ok((wt, managed_id)) = self
+                                .repos
+                                .create_navigator_worktree(
+                                    std::path::Path::new(&repo_dir),
+                                    &base_ref,
+                                )
+                                .await
+                            {
+                                *cwd = Some(wt.path);
+                                *branch = Some(wt.branch);
+                                provisioned_worktree_id = managed_id;
+                            }
+                        }
+                    }
+                }
                 if let MutateParams::CreateChat {
                     chat_id,
                     space_id,
@@ -7453,6 +7629,9 @@ impl RpcService for EngineRpc {
                     cloud,
                     cloud_reach,
                     cloud_scope,
+                    kind,
+                    navigator,
+                    ..
                 } = &p
                 {
                     let cloud_scope = cloud_scope.unwrap_or_default();
@@ -7474,6 +7653,21 @@ impl RpcService for EngineRpc {
                     .await?
                     {
                     if host.row_written {
+                        if *kind == zeron_proto::ChatKind::Navigator || navigator.is_some() {
+                            let s = self.navigator_store().settings();
+                            let mut nav = navigator.clone().unwrap_or_else(|| zeron_proto::NavigatorConfig {
+                                crew_preset_id: Some(s.default_crew_preset_id.clone()),
+                                worker_access: None,
+                                require_reviewer: None,
+                                ..Default::default()
+                            });
+                            nav.avatar = Some(zeron_proto::pick_navigator_avatar(
+                                chat_id,
+                                nav.avatar.as_deref(),
+                                s.default_avatar.as_deref(),
+                            ));
+                            let _ = self.workspace.set_chat_navigator(chat_id, *kind, Some(&nav));
+                        }
                         if let Some(parent) = parent_chat_id.as_deref() {
                             self.org_sync.register_share_child(chat_id, parent, None);
                         }
@@ -7483,8 +7677,25 @@ impl RpcService for EngineRpc {
                     }
                     let failed = |e: crate::EngineError| RpcError::Failed(e.to_string());
                     let cwd = host.cwd.clone().or_else(|| cwd.clone());
+                    let resolved_nav = if *kind == zeron_proto::ChatKind::Navigator {
+                        let s = self.navigator_store().settings();
+                        let mut nav = navigator.clone().unwrap_or_else(|| zeron_proto::NavigatorConfig {
+                            crew_preset_id: Some(s.default_crew_preset_id.clone()),
+                            worker_access: None,
+                            require_reviewer: None,
+                            ..Default::default()
+                        });
+                        nav.avatar = Some(zeron_proto::pick_navigator_avatar(
+                            chat_id,
+                            nav.avatar.as_deref(),
+                            s.default_avatar.as_deref(),
+                        ));
+                        Some(nav)
+                    } else {
+                        navigator.clone()
+                    };
                     self.workspace
-                        .create_chat_hosted(
+                        .create_chat_hosted_with_kind(
                             chat_id,
                             space_id.as_deref(),
                             device_id.as_deref(),
@@ -7493,6 +7704,8 @@ impl RpcService for EngineRpc {
                             cwd.clone(),
                             parent_chat_id.clone(),
                             *child_kind,
+                            *kind,
+                            resolved_nav,
                         )
                         .map_err(failed)?;
                     if let Some(branch) = branch.as_deref().filter(|b| !b.is_empty()) {
@@ -7518,6 +7731,9 @@ impl RpcService for EngineRpc {
                     _ => None,
                 };
                 self.mutate(p)?;
+                if let Some(archived_id) = archive_sweep {
+                    self.sweep_navigator_worktrees_on_archive(&archived_id).await;
+                }
                 if let Some((chat_id, parent_chat_id)) = created
                     && let Ok(Some(chat)) = self.workspace.chat(&chat_id)
                 {
@@ -7527,7 +7743,12 @@ impl RpcService for EngineRpc {
                     // The caller's first send needs the host before the chat list
                     // catches up, or its files are uploaded to the wrong device.
                     return RpcReply::value(&serde_json::json!({
-                        "ok": true, "deviceId": chat.device_id, "cwd": chat.cwd,
+                        "ok": true,
+                        "deviceId": chat.device_id,
+                        "cwd": chat.cwd,
+                        "branch": chat.branch,
+                        "worktreeId": provisioned_worktree_id,
+                        "baseCommit": provisioned_base_commit,
                     }));
                 }
                 if sidebar_pins {
@@ -8702,7 +8923,7 @@ impl RpcService for EngineRpc {
                 let p: SubscribeTerminalParams = parse_params(params)?;
                 let rx = self
                     .terminals
-                    .subscribe_viewer(&p.terminal_id, p.after_seq, !p.host_replies)
+                    .subscribe_viewer_bounded(&p.terminal_id, p.after_seq, !p.host_replies)
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 let stream = futures::stream::unfold(rx, |mut rx| async move {
                     let event = rx.recv().await?;
@@ -8948,7 +9169,22 @@ impl RpcService for EngineRpc {
                 let p: ReadAttachmentChunkParams = parse_params(params)?;
                 let roots: Vec<std::path::PathBuf> =
                     if let Some(grant) = zeron_rpc::caller().peer_grant() {
-                        vec![self.shared_checkout_root(grant)?]
+                        let chat_id = p.chat_id.as_deref().ok_or_else(|| {
+                            RpcError::PermissionDenied(
+                                "ReadAttachmentChunk requires chatId in shared session".into(),
+                            )
+                        })?;
+                        self.ensure_shared_chat_scope(chat_id, grant)?;
+                        let checkout_root = self.shared_checkout_root(grant)?;
+                        let mut shared_roots = vec![checkout_root.clone()];
+                        if let Ok(Some(host_chat)) = self.workspace.chat(&grant.chat_id)
+                            && let Some(raw_cwd) = host_chat.cwd.as_deref().map(str::trim)
+                            && !raw_cwd.is_empty()
+                            && std::fs::canonicalize(raw_cwd).ok().as_ref() == Some(&checkout_root)
+                        {
+                            shared_roots.push(std::path::PathBuf::from(raw_cwd));
+                        }
+                        shared_roots
                     } else {
                         self.workspace
                             .read_chats()
@@ -14355,6 +14591,8 @@ mod m3_tests {
             parent_chat_id: None,
             child_kind: None,
             api_usage: None,
+            kind: Default::default(),
+            navigator: None,
             sleep: None,
         };
         core.workspace.import_chat_row(&src_chat).unwrap();

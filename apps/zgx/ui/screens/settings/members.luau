@@ -521,7 +521,7 @@ local function dialogs(): Node
 				on_click = function()
 					local existing = link_created:peek()
 					if existing then
-						ui.clipboard.set(existing.inviteUrl)
+						ui.clipboard.write(existing.inviteUrl)
 						require("@ds/toast").show { title = ui.t("settings.members.link_copied"):get(), tone = "success" }
 						link_dialog_open:set(false)
 						return
@@ -609,7 +609,7 @@ local function dialogs(): Node
 							on_click = function()
 								local c = link_created:peek()
 								if c then
-									ui.clipboard.set(c.code)
+									ui.clipboard.write(c.code)
 									require("@ds/toast").show { title = ui.t("settings.members.code_copied"):get(), tone = "success" }
 								end
 							end,

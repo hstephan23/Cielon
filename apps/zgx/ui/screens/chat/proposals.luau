@@ -1231,7 +1231,8 @@ function M.Modal(): Node
 							p = "$space.2",
 							rounded = "$radius.md",
 							bg = "$surface.sunken",
-							border = "$border.subtle",
+							border = 1,
+							border_color = "$border.subtle",
 							ds.Button {
 								id = `propose-candidate-{item.id}`,
 								size = "xs",
@@ -1292,7 +1293,8 @@ function M.Modal(): Node
 					p = "$space.3",
 					rounded = "$radius.lg",
 					bg = "$surface.raised",
-					border = "$border.subtle",
+					border = 1,
+					border_color = "$border.subtle",
 					ui.row {
 						w_full = true,
 						items = "center",
@@ -1374,7 +1376,8 @@ function M.Modal(): Node
 							p = "$space.2",
 							rounded = "$radius.md",
 							bg = "$surface.sunken",
-							border = "$border.subtle",
+							border = 1,
+							border_color = "$border.subtle",
 							ui.text {
 								if ch.kind == "diff" then (ch.file_path or "") else (ch.title or locale.s("multiplayer.propose.kind_note")),
 								text_size = "$font.size.xs",
@@ -1648,8 +1651,9 @@ M.Panel = ui.component(function(props: { session: string?, messages: any? }): No
 				gap = "$space.2",
 				p = "$space.3",
 				rounded = "$radius.lg",
-				bg = if is_highlighted then "$zeron.accent.bg" else "$surface.raised",
-				border = if is_highlighted then "$zeron.accent.border" else "$border.subtle",
+				bg = if is_highlighted then "$zeron.tone.accent.wash" else "$surface.raised",
+				border = 1,
+				border_color = if is_highlighted then "$zeron.tone.accent.edge" else "$border.subtle",
 				-- Header: title + status badge + author attribution
 				ui.row {
 					w_full = true,
@@ -1737,7 +1741,8 @@ M.Panel = ui.component(function(props: { session: string?, messages: any? }): No
 							p = "$space.2",
 							rounded = "$radius.md",
 							bg = "$surface.sunken",
-							border = "$border.subtle",
+							border = 1,
+							border_color = "$border.subtle",
 							ui.row {
 								w_full = true,
 								items = "center",
@@ -1858,7 +1863,7 @@ M.Panel = ui.component(function(props: { session: string?, messages: any? }): No
 						id = `proposal-error-{proposal.id}`,
 						err_msg,
 						text_size = "$font.size.xs",
-						color = "$zeron.destructive.ink",
+						color = "$zeron.tone.danger.ink",
 						wrap = true,
 					}
 					else nil,

@@ -1,0 +1,1287 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cielon · Live Studio Split & Multiplayer</title>
+<style>
+@font-face{font-family:Geist;src:url(../../apps/zgx/fonts/Geist.ttf);font-weight:400}
+@font-face{font-family:Geist;src:url(../../apps/zgx/fonts/Geist-Medium.ttf);font-weight:500}
+@font-face{font-family:Geist;src:url(../../apps/zgx/fonts/Geist-SemiBold.ttf);font-weight:600 800}
+@font-face{font-family:Mono;src:url(../../apps/zgx/fonts/GeistMono.ttf);font-weight:400}
+@font-face{font-family:Mono;src:url(../../apps/zgx/fonts/GeistMono-Medium.ttf);font-weight:500 700}
+@font-face{font-family:Instrument;src:url(../../apps/zgx/fonts/InstrumentSerif-Regular.ttf)}
+
+/* Authentic Cielon Liquid + Zeron tokens (liquid.luau, zeron-dark.json, zeron-light.json) */
+:root{
+ color-scheme:dark;
+ --canvas:#08090d;
+ --page-ink:#ededef;
+ --page-sub:rgba(237,237,239,.62);
+ --page-line:rgba(255,255,255,.10);
+ --page-chip:rgba(255,255,255,.055);
+
+ --win-bg:#070b1a;
+ --veil:rgba(3,6,20,.26);
+ --bar-ink:#eef2ff;
+ --bar-sub:rgba(238,242,255,.64);
+ --bar-hover:rgba(235,243,255,.11);
+ --bar-pressed:rgba(235,243,255,.18);
+ --sidebar-bg:rgba(10,17,40,.72);
+ --inset-bg:rgba(6,11,29,.74);
+ --inset-active:rgba(8,14,35,.80);
+ --inset-edge:rgba(238,243,255,.16);
+ --inset-focus:rgba(227,237,255,.38);
+ --rim-top:rgba(245,250,255,.22);
+ --rim-left:rgba(245,250,255,.11);
+ --composer-bg:rgba(10,20,44,.76);
+ --composer-edge:rgba(238,243,255,.20);
+ --bubble-bg:rgba(199,219,255,.12);
+ --surface-raised:rgba(232,235,255,.07);
+ --surface-sunken:rgba(0,0,0,.28);
+ --hover:rgba(235,243,255,.08);
+ --selected-bg:rgba(237,243,255,.13);
+ --selected-edge:rgba(238,243,255,.22);
+ --border:rgba(231,239,255,.11);
+ --border-subtle:rgba(245,247,255,.07);
+ --pane-blur:24px;
+ --pane-sat:120%;
+
+ --ink:#ffffff;
+ --ink-2:#eff3ff;
+ --ink-3:rgba(225,233,255,.74);
+ --ink-4:rgba(212,222,244,.52);
+
+ --accent:#9277b0;
+ --accent-ink:#c4b5fd;
+ --accent-wash:rgba(146,119,176,.22);
+ --accent-edge:rgba(196,181,253,.38);
+
+ --ok:#34d399;
+ --ok-ink:#6ee7b7;
+ --ok-wash:rgba(52,211,153,.14);
+ --ok-edge:rgba(52,211,153,.32);
+
+ --warn:#fbbf24;
+ --warn-ink:#fcd34d;
+ --warn-wash:rgba(251,191,36,.14);
+ --warn-edge:rgba(251,191,36,.32);
+
+ --bad:#f87171;
+ --bad-ink:#fca5a5;
+ --bad-wash:rgba(248,113,113,.14);
+ --bad-edge:rgba(248,113,113,.32);
+
+ --info:#60a5fa;
+ --info-ink:#93c5fd;
+ --info-wash:rgba(96,165,250,.14);
+ --info-edge:rgba(96,165,250,.30);
+
+ --primary-bg:#ececee;
+ --primary-hover:#ffffff;
+ --primary-ink:#0b0b0c;
+
+ --syn-kw:#c4b5fd;
+ --syn-fn:#93c5fd;
+ --syn-str:#86efac;
+ --syn-prop:#fecdd3;
+ --syn-com:rgba(237,237,239,.46);
+ --diff-add-bg:rgba(52,211,153,.13);
+ --diff-add-ink:#6ee7b7;
+ --diff-del-bg:rgba(248,113,113,.13);
+ --diff-del-ink:#fca5a5;
+ --shadow-win:0 28px 72px -22px rgba(0,0,0,.76);
+}
+
+:root[data-tone="light"]{
+ color-scheme:light;
+ --canvas:#eceef3;
+ --page-ink:#1b1b1d;
+ --page-sub:rgba(27,27,29,.62);
+ --page-line:rgba(22,28,66,.12);
+ --page-chip:rgba(22,28,66,.05);
+
+ --win-bg:#dce5f4;
+ --veil:rgba(228,236,248,.62);
+ --bar-ink:#161a3a;
+ --bar-sub:rgba(22,26,58,.64);
+ --bar-hover:rgba(22,28,66,.07);
+ --bar-pressed:rgba(22,28,66,.12);
+ --sidebar-bg:rgba(244,247,255,.76);
+ --inset-bg:rgba(247,249,255,.80);
+ --inset-active:rgba(255,255,255,.86);
+ --inset-edge:rgba(255,255,255,.85);
+ --inset-focus:rgba(122,85,196,.44);
+ --rim-top:rgba(255,255,255,.94);
+ --rim-left:rgba(255,255,255,.64);
+ --composer-bg:rgba(250,252,255,.86);
+ --composer-edge:rgba(22,28,66,.13);
+ --bubble-bg:rgba(255,255,255,.72);
+ --surface-raised:rgba(255,255,255,.60);
+ --surface-sunken:rgba(22,28,66,.048);
+ --hover:rgba(22,28,66,.055);
+ --selected-bg:rgba(255,255,255,.80);
+ --selected-edge:rgba(22,28,66,.14);
+ --border:rgba(22,28,66,.12);
+ --border-subtle:rgba(22,28,66,.075);
+ --pane-blur:24px;
+ --pane-sat:114%;
+
+ --ink:#0b1024;
+ --ink-2:#202641;
+ --ink-3:rgba(32,38,65,.72);
+ --ink-4:rgba(37,48,82,.52);
+
+ --accent:#7a55c4;
+ --accent-ink:#5b3ba0;
+ --accent-wash:rgba(122,85,196,.11);
+ --accent-edge:rgba(122,85,196,.28);
+
+ --ok:#059669;
+ --ok-ink:#047857;
+ --ok-wash:rgba(5,150,105,.10);
+ --ok-edge:rgba(5,150,105,.26);
+
+ --warn:#d97706;
+ --warn-ink:#9a5204;
+ --warn-wash:rgba(217,119,6,.12);
+ --warn-edge:rgba(217,119,6,.28);
+
+ --bad:#dc2626;
+ --bad-ink:#b91c1c;
+ --bad-wash:rgba(220,38,38,.10);
+ --bad-edge:rgba(220,38,38,.26);
+
+ --info:#2563eb;
+ --info-ink:#1d4ed8;
+ --info-wash:rgba(37,99,235,.10);
+ --info-edge:rgba(37,99,235,.26);
+
+ --primary-bg:#1b1b1d;
+ --primary-hover:#2d2d31;
+ --primary-ink:#ffffff;
+
+ --syn-kw:#6d28d9;
+ --syn-fn:#1d4ed8;
+ --syn-str:#15803d;
+ --syn-prop:#be123c;
+ --syn-com:rgba(27,27,29,.48);
+ --diff-add-bg:rgba(5,150,105,.11);
+ --diff-add-ink:#047857;
+ --diff-del-bg:rgba(220,38,38,.10);
+ --diff-del-ink:#b91c1c;
+ --shadow-win:0 24px 58px -18px rgba(15,23,54,.24);
+}
+
+/* Backdrop: Glass only (neutral desktop blur) */
+:root[data-backdrop="clear"]{
+ --win-bg:#0d1016;
+ --sidebar-bg:rgba(16,18,23,.74);
+ --inset-bg:rgba(10,12,17,.78);
+ --inset-active:rgba(13,16,22,.84);
+ --composer-bg:rgba(16,19,24,.82);
+ --inset-edge:rgba(255,255,255,.13);
+ --rim-top:rgba(255,255,255,.14);
+}
+:root[data-backdrop="clear"][data-tone="light"]{
+ --win-bg:#e7eaf0;
+ --bar-ink:#1b1b1d;
+ --bar-sub:rgba(27,27,29,.60);
+ --sidebar-bg:rgba(247,248,251,.78);
+ --inset-bg:rgba(248,249,250,.82);
+ --inset-active:rgba(255,255,255,.88);
+ --composer-bg:rgba(251,252,253,.88);
+ --inset-edge:rgba(0,0,0,.11);
+}
+
+/* Glass Presets: Crystal / Frosted / Smoked / Solid */
+:root[data-glass="Crystal"]{
+ --sidebar-bg:rgba(10,17,40,.52);
+ --inset-bg:rgba(6,11,29,.58);
+ --inset-active:rgba(8,14,35,.64);
+ --composer-bg:rgba(10,20,44,.62);
+ --inset-edge:rgba(238,243,255,.30);
+ --rim-top:rgba(255,255,255,.36);
+}
+:root[data-glass="Crystal"][data-backdrop="clear"]{
+ --sidebar-bg:rgba(16,18,23,.52);
+ --inset-bg:rgba(10,12,17,.58);
+ --inset-active:rgba(14,17,24,.64);
+}
+:root[data-glass="Crystal"][data-tone="light"]{
+ --sidebar-bg:rgba(245,248,255,.60);
+ --inset-bg:rgba(248,250,255,.66);
+ --inset-active:rgba(255,255,255,.74);
+ --inset-edge:rgba(255,255,255,.95);
+}
+:root[data-glass="Smoked"]{
+ --sidebar-bg:rgba(15,19,32,.86);
+ --inset-bg:rgba(12,15,26,.88);
+ --inset-active:rgba(15,19,32,.91);
+ --composer-bg:rgba(15,19,32,.92);
+ --pane-sat:94%;
+}
+:root[data-glass="Smoked"][data-tone="light"]{
+ --sidebar-bg:rgba(232,237,246,.88);
+ --inset-bg:rgba(239,242,248,.90);
+ --inset-active:rgba(246,248,252,.94);
+}
+:root[data-glass="Solid"]{
+ --win-bg:#0e0e10;
+ --bar-ink:#949496;
+ --bar-sub:rgba(237,237,239,.56);
+ --sidebar-bg:#141417;
+ --inset-bg:#121215;
+ --inset-active:#16161a;
+ --composer-bg:#18181b;
+ --inset-edge:rgba(255,255,255,.08);
+ --rim-top:transparent;
+ --rim-left:transparent;
+ --ink:#ededef;
+ --ink-2:rgba(237,237,239,.84);
+ --ink-3:rgba(237,237,239,.66);
+ --ink-4:rgba(237,237,239,.48);
+ --pane-blur:0px;
+}
+:root[data-glass="Solid"][data-tone="light"]{
+ --win-bg:#f3f3f5;
+ --bar-ink:#6a6a6b;
+ --bar-sub:rgba(27,27,29,.56);
+ --sidebar-bg:#f6f6f7;
+ --inset-bg:#ffffff;
+ --inset-active:#ffffff;
+ --composer-bg:#ffffff;
+ --inset-edge:rgba(0,0,0,.11);
+ --rim-top:transparent;
+ --rim-left:transparent;
+ --ink:#1b1b1d;
+ --ink-2:rgba(27,27,29,.84);
+ --ink-3:rgba(27,27,29,.64);
+ --ink-4:rgba(27,27,29,.48);
+ --pane-blur:0px;
+}
+
+*{box-sizing:border-box}
+body{margin:0;background:var(--canvas);color:var(--page-ink);font:13px/1.48 Geist,system-ui,-apple-system,sans-serif;-webkit-font-smoothing:antialiased}
+button,input,textarea{font:inherit;color:inherit}
+button{cursor:pointer;border:0;background:transparent;border-radius:7px;min-height:26px;display:inline-flex;align-items:center;justify-content:center;gap:5px;padding:3px 8px;text-align:inherit;transition:background-color .12s,color .12s,border-color .12s;line-height:1.3}
+button:hover{background:var(--hover)}
+button:active{transform:translateY(.5px)}
+:focus-visible{outline:2px solid var(--accent-ink);outline-offset:2px}
+h1,h2,h3,p{margin:0}
+h1,h2,h3{font-weight:600;letter-spacing:-.025em;line-height:1.25}
+b,strong{font-weight:600}
+small,.xs{font-size:11px;line-height:1.4}
+.sm{font-size:12px;line-height:1.45}
+.muted{color:var(--ink-3)}
+.faint{color:var(--ink-4)}
+.mono,code{font:11.5px/1.55 Mono,ui-monospace,monospace;overflow-wrap:anywhere}
+code{background:var(--surface-raised);border:1px solid var(--border-subtle);padding:1px 5px;border-radius:5px}
+
+svg.i{display:inline-block;width:13.5px;height:13.5px;fill:none;stroke:currentColor;stroke-width:1.65;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.agent-icon{width:14px;height:14px;flex:none;object-fit:contain}
+:root[data-tone="dark"] .agent-icon.codex,:root[data-tone="dark"] .c-mark{filter:brightness(0) invert(1)}
+
+/* Outer Study Chrome */
+.study{max-width:1380px;margin:0 auto;padding:0 22px 20px}
+.switcher{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 0;flex-wrap:wrap}
+.brand{display:flex;align-items:center;gap:8px;font-size:15px;font-weight:600;letter-spacing:-.02em}
+.brand img{width:20px;height:20px}
+.brand small{font-size:12px;font-weight:400;color:var(--page-sub);padding-left:10px;border-left:1px solid var(--page-line)}
+.nav-tabs{display:flex;align-items:center;gap:3px;flex-wrap:wrap;background:var(--page-chip);border:1px solid var(--page-line);padding:3px;border-radius:10px}
+.nav-tabs button{min-height:28px;padding:4px 11px;font-size:12px;font-weight:500;color:var(--page-sub);border-radius:7px}
+.nav-tabs button:hover{color:var(--page-ink);background:var(--page-chip)}
+.nav-tabs button[aria-pressed=true]{background:var(--page-ink);color:var(--canvas);font-weight:600}
+.top-ctrl{display:flex;align-items:center;gap:5px}
+.top-ctrl button{min-height:28px;padding:4px 9px;font-size:12px;color:var(--page-sub);border:1px solid var(--page-line);background:var(--page-chip)}
+.top-ctrl button:hover{color:var(--page-ink)}
+
+/* Footer study bar */
+.study-foot{padding:11px 2px 0;display:flex;flex-direction:column;gap:7px}
+.foot-row{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.ctrl-strip{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12px;color:var(--page-sub)}
+.ctrl-strip strong{color:var(--page-ink);font-weight:500;font-size:11.5px}
+.seg{display:inline-flex;align-items:center;gap:2px;background:var(--page-chip);border:1px solid var(--page-line);padding:2px;border-radius:8px}
+.seg button{min-height:23px;padding:2px 8px;font-size:11.5px;color:var(--page-sub);border-radius:6px}
+.seg button:hover{color:var(--page-ink)}
+.seg button[aria-pressed=true]{background:var(--page-ink);color:var(--canvas);font-weight:600}
+.ctrl-btn{min-height:25px;padding:2px 9px;font-size:11.5px;color:var(--page-ink);background:var(--page-chip);border:1px solid var(--page-line);border-radius:7px}
+.ctrl-btn[aria-pressed=true]{background:var(--accent-wash);border-color:var(--accent-edge);color:var(--accent-ink)}
+.foot-note{font-size:11.5px;color:var(--page-sub)}
+
+/* Simulated Cielon Desktop Window */
+#app{
+ position:relative;isolation:isolate;overflow:hidden;
+ border-radius:18px;background:var(--win-bg);color:var(--ink);
+ border:1px solid var(--inset-edge);box-shadow:var(--shadow-win);
+}
+#app::before{
+ content:"";position:absolute;inset:0;z-index:-2;
+ background:url(../../apps/zgx/ui/templates/cielon-liquid/assets/art/glass-sky.webp) center 50%/cover;
+}
+#app::after{content:"";position:absolute;inset:0;z-index:-1;background:var(--veil)}
+:root[data-tone="light"] #app::after{
+ background:linear-gradient(180deg,rgba(235,241,252,.76) 0%,rgba(229,237,250,.52) 48%,rgba(236,241,250,.70) 100%);
+}
+:root[data-backdrop="clear"] #app::before{
+ background:
+  radial-gradient(ellipse 56% 52% at 18% 24%,rgba(116,145,182,.55),transparent 70%),
+  radial-gradient(ellipse 52% 54% at 68% 55%,rgba(170,186,208,.48),transparent 72%),
+  radial-gradient(ellipse 44% 48% at 88% 18%,rgba(84,76,128,.50),transparent 70%),
+  linear-gradient(180deg,#182032,#10141f);
+ filter:blur(26px) saturate(1.06);transform:scale(1.08);
+}
+:root[data-backdrop="clear"] #app::after{background:rgba(6,8,13,.22)}
+:root[data-backdrop="clear"][data-tone="light"] #app::before{
+ background:
+  radial-gradient(ellipse 56% 52% at 20% 24%,rgba(188,207,232,.72),transparent 70%),
+  radial-gradient(ellipse 52% 54% at 72% 56%,rgba(218,214,238,.66),transparent 72%),
+  linear-gradient(180deg,#edf1f7,#e3e8f1);
+ filter:blur(24px);transform:scale(1.08);
+}
+:root[data-backdrop="clear"][data-tone="light"] #app::after{background:rgba(244,246,251,.20)}
+:root[data-glass="Solid"] #app::before,:root[data-glass="Solid"] #app::after{background:none;filter:none;transform:none}
+
+/* Utilities */
+.row{display:flex;align-items:center;gap:7px;min-width:0}
+.col{display:flex;flex-direction:column;gap:7px;min-width:0}
+.between{justify-content:space-between}
+.wrap{flex-wrap:wrap}
+.grow{flex:1;min-width:0}
+.trunc{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+.btn-primary{background:var(--primary-bg);color:var(--primary-ink);font-weight:600;font-size:12px;padding:5px 12px;border-radius:8px;min-height:28px}
+.btn-primary:hover{background:var(--primary-hover)}
+.btn-sec{background:var(--surface-raised);color:var(--ink-2);border:1px solid var(--border);font-weight:500;font-size:11.5px;padding:4px 9px;border-radius:7px;min-height:26px}
+.btn-sec:hover{background:var(--hover);border-color:var(--inset-focus);color:var(--ink)}
+.btn-ghost{color:var(--ink-3);font-size:11.5px;padding:3px 7px;border-radius:6px;min-height:24px}
+.btn-ghost:hover{background:var(--hover);color:var(--ink)}
+.btn-accent{background:var(--accent-wash);color:var(--accent-ink);border:1px solid var(--accent-edge);font-weight:500;font-size:11.5px;padding:3px 9px;border-radius:7px}
+
+.pill{display:inline-flex;align-items:center;gap:4px;font-size:10.5px;font-weight:500;line-height:1;padding:3px 7px;border-radius:999px;white-space:nowrap;border:1px solid transparent}
+.pill .i{width:10.5px;height:10.5px}
+.pill.neutral{background:var(--surface-raised);color:var(--ink-3);border-color:var(--border-subtle)}
+.pill.accent{background:var(--accent-wash);color:var(--accent-ink);border-color:var(--accent-edge)}
+.pill.ok{background:var(--ok-wash);color:var(--ok-ink);border-color:var(--ok-edge)}
+.pill.warn{background:var(--warn-wash);color:var(--warn-ink);border-color:var(--warn-edge)}
+.pill.bad{background:var(--bad-wash);color:var(--bad-ink);border-color:var(--bad-edge)}
+.pill.info{background:var(--info-wash);color:var(--info-ink);border-color:var(--info-edge)}
+
+.dot{width:6px;height:6px;border-radius:50%;flex:none;display:inline-block}
+.dot.ok{background:var(--ok)}
+.dot.warn{background:var(--warn)}
+.dot.accent{background:var(--accent-ink)}
+.dot.pulse{box-shadow:0 0 0 3px var(--ok-wash);animation:breathe 2.6s ease-in-out infinite}
+.dot.accent.pulse{box-shadow:0 0 0 3px var(--accent-wash)}
+@keyframes breathe{0%,100%{opacity:1}50%{opacity:.55}}
+
+/* Generative Wave Avatars (ds/avatar.luau) */
+.wav{
+ width:20px;height:20px;border-radius:50%;flex:none;display:inline-grid;place-items:center;
+ position:relative;overflow:hidden;box-shadow:inset 0 0 0 1px rgba(255,255,255,.24);
+ font-size:9.5px;font-weight:600;color:rgba(255,255,255,.95);text-shadow:0 1px 2px rgba(0,0,0,.38);
+}
+.wav.sm{width:18px;height:18px;font-size:9px}
+.wav.md{width:22px;height:22px;font-size:10px}
+.wav.sam{background:radial-gradient(circle at 26% 24%,#fbbf24,transparent 58%),radial-gradient(circle at 78% 72%,#ea580c,transparent 62%),linear-gradient(135deg,#9a3412,#f59e0b)}
+.wav.jules{background:radial-gradient(circle at 24% 28%,#5eead4,transparent 56%),radial-gradient(circle at 76% 74%,#0284c7,transparent 60%),linear-gradient(135deg,#0f766e,#38bdf8)}
+.wav.nia{background:radial-gradient(circle at 28% 24%,#f0abfc,transparent 56%),radial-gradient(circle at 76% 76%,#7c3aed,transparent 62%),linear-gradient(135deg,#6d28d9,#e879f9)}
+.wav.maya{background:radial-gradient(circle at 26% 26%,#a5b4fc,transparent 58%),radial-gradient(circle at 76% 74%,#6366f1,transparent 60%),linear-gradient(135deg,#4338ca,#c4b5fd)}
+.wav.ring-ok{box-shadow:0 0 0 2px var(--ok),inset 0 0 0 1px rgba(255,255,255,.24)}
+.wav.ring-accent{box-shadow:0 0 0 2px var(--accent-ink),inset 0 0 0 1px rgba(255,255,255,.24)}
+.av-stack{display:inline-flex;align-items:center}
+.av-stack .wav+.wav{margin-left:-6px;box-shadow:0 0 0 1.5px var(--win-bg),inset 0 0 0 1px rgba(255,255,255,.22)}
+
+/* Title bar (38-42px) */
+.titlebar{
+ min-height:42px;padding:5px 12px;
+ display:flex;align-items:center;justify-content:space-between;gap:10px;
+ color:var(--bar-ink);font-size:12.5px;flex-wrap:wrap;
+}
+.tb-left{display:flex;align-items:center;gap:8px;min-width:0}
+.traffic{display:flex;gap:6px;margin-right:4px;flex:none}
+.traffic i{width:11px;height:11px;border-radius:50%;background:#ff5f57;box-shadow:inset 0 0 0 .5px rgba(0,0,0,.18)}
+.traffic i+i{background:#febc2e}
+.traffic i+i+i{background:#28c840}
+.tb-btn{color:var(--bar-ink);min-height:26px;padding:3px 8px;border-radius:7px;font-size:12px;font-weight:500}
+.tb-btn:hover{background:var(--bar-hover);color:var(--bar-ink)}
+.tb-btn[aria-pressed=true]{background:var(--bar-pressed);color:var(--bar-ink)}
+.tb-seg{display:inline-flex;align-items:center;gap:2px;padding:2px;border-radius:8px;background:var(--bar-hover);border:1px solid var(--border-subtle)}
+.tb-seg button{min-height:22px;padding:2px 8px;font-size:11.5px;color:var(--bar-sub);border-radius:6px;font-weight:500}
+.tb-seg button:hover{color:var(--bar-ink);background:transparent}
+.tb-seg button[aria-pressed=true]{background:var(--selected-bg);color:var(--bar-ink);box-shadow:inset 0 0 0 1px var(--selected-edge)}
+.tb-actions{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
+.tb-sep{width:1px;height:14px;background:var(--border);margin:0 2px}
+
+.door-pill{
+ display:inline-flex;align-items:center;gap:6px;padding:3px 9px;min-height:26px;border-radius:999px;
+ font-size:11.5px;font-weight:500;color:var(--bar-ink);
+ background:var(--surface-raised);border:1px solid var(--border);
+}
+.door-pill.open{background:var(--ok-wash);border-color:var(--ok-edge);color:var(--ok-ink)}
+
+/* Glass Inset Pane */
+.glass-pane{
+ position:relative;min-width:0;overflow:hidden;
+ border-radius:17px;
+ border:1px solid var(--inset-edge);
+ background:var(--inset-bg);
+ backdrop-filter:blur(var(--pane-blur)) saturate(var(--pane-sat));
+ -webkit-backdrop-filter:blur(var(--pane-blur)) saturate(var(--pane-sat));
+ box-shadow:inset 0 1px 0 var(--rim-top),inset 1px 0 0 var(--rim-left);
+ display:flex;flex-direction:column;
+}
+.glass-pane.sidebar-pane{background:var(--sidebar-bg)}
+.glass-pane.focused{
+ background:var(--inset-active);
+ border-color:var(--inset-focus);
+ box-shadow:inset 0 1px 0 var(--rim-top),inset 1px 0 0 var(--rim-left),0 12px 36px -16px rgba(0,0,0,.45);
+}
+
+/* Workspace Shell + Live Split Layouts (split.luau) */
+.ws-shell{display:grid;grid-template-columns:minmax(0,1fr);gap:7px;padding:0 8px 8px;min-height:640px}
+.ws-shell.with-sb{grid-template-columns:232px minmax(0,1fr)}
+
+/* 1+2 Split: Your active chat on left, 2 live teammate panes stacked on right */
+.split-12{
+ display:grid;
+ grid-template-columns:minmax(0,1.08fr) minmax(0,.92fr);
+ grid-template-rows:minmax(0,1.04fr) minmax(0,.96fr);
+ gap:7px;min-height:640px;
+}
+.split-12 .slot-main{grid-column:1;grid-row:1/3}
+.split-12 .slot-tr{grid-column:2;grid-row:1}
+.split-12 .slot-br{grid-column:2;grid-row:2}
+
+/* 2x2 Liquid Studio Wall: 4 live panes side by side */
+.split-22{
+ display:grid;
+ grid-template-columns:repeat(2,minmax(0,1fr));
+ grid-template-rows:repeat(2,minmax(0,1fr));
+ gap:7px;min-height:640px;
+}
+
+/* Zoomed Live Pairing (1 focused session + right Companion Panel) */
+.split-zoom{
+ display:grid;
+ grid-template-columns:minmax(0,1.25fr) minmax(300px,.75fr);
+ gap:7px;min-height:640px;
+}
+
+/* Compact Sidebar (when toggled open via ⌘B) */
+.sidebar{padding:10px 8px;gap:10px}
+.sb-head{display:flex;align-items:center;justify-content:space-between;padding:2px 8px;font-size:11px;font-weight:500;color:var(--ink-4)}
+.sb-sec{display:flex;flex-direction:column;gap:2px}
+.sb-row{
+ width:100%;display:flex;align-items:center;gap:8px;padding:6px 8px;border-radius:9px;
+ text-align:left;min-height:38px;
+}
+.sb-row:hover{background:var(--hover)}
+.sb-row[aria-pressed=true]{background:var(--selected-bg);box-shadow:inset 0 0 0 1px var(--selected-edge)}
+.sb-row .body{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px}
+.sb-row .t{font-size:12px;font-weight:500;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sb-row .m{font-size:10.5px;color:var(--ink-4);display:flex;align-items:center;gap:5px}
+.sb-pin{font-size:10px;padding:2px 6px;border-radius:6px;background:var(--surface-raised);color:var(--ink-3);border:1px solid var(--border-subtle);flex:none}
+.sb-row:hover .sb-pin{border-color:var(--accent-edge);color:var(--accent-ink)}
+.sb-pin.on{background:var(--accent-wash);border-color:var(--accent-edge);color:var(--accent-ink)}
+.sb-rule{height:1px;background:var(--border-subtle);margin:2px 6px}
+.sb-foot{margin-top:auto;padding:8px 8px 2px;border-top:1px solid var(--border-subtle);font-size:11px;color:var(--ink-4);display:flex;align-items:center;justify-content:space-between}
+
+/* Split Pane Chrome: Minimal, airy, alive */
+.pane-bar{
+ display:flex;align-items:center;justify-content:space-between;gap:8px;
+ padding:9px 12px;border-bottom:1px solid var(--border-subtle);flex:none;
+}
+.pane-id{display:flex;align-items:center;gap:8px;min-width:0}
+.pane-title{font-size:12.5px;font-weight:600;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pane-branch{font:11px/1 Mono,monospace;color:var(--ink-4);white-space:nowrap}
+.pane-ctrl{display:flex;align-items:center;gap:4px;flex:none}
+.lens-seg{
+ display:inline-flex;align-items:center;gap:1px;padding:2px;border-radius:7px;
+ background:var(--surface-sunken);border:1px solid var(--border-subtle);
+}
+.lens-seg button{min-height:20px;padding:1px 7px;font-size:11px;color:var(--ink-3);border-radius:5px;font-weight:500}
+.lens-seg button:hover{color:var(--ink);background:transparent}
+.lens-seg button[aria-pressed=true]{background:var(--selected-bg);color:var(--ink)}
+.pane-icon-btn{width:24px;height:24px;padding:0;color:var(--ink-3);border-radius:6px}
+.pane-icon-btn:hover{background:var(--hover);color:var(--ink)}
+.pane-icon-btn[aria-pressed=true]{background:var(--accent-wash);color:var(--accent-ink)}
+
+/* Live Ambient Footer inside each Studio Tile */
+.pane-pulse{
+ display:flex;align-items:center;justify-content:space-between;gap:8px;
+ padding:7px 12px;border-top:1px solid var(--border-subtle);
+ font-size:11.5px;color:var(--ink-3);flex:none;background:rgba(0,0,0,.04);
+}
+:root[data-tone="light"] .pane-pulse{background:rgba(255,255,255,.32)}
+
+/* Stage inside Live Preview / Live Diff / Checklist tiles */
+.tile-stage{
+ flex:1;padding:14px 16px;display:flex;flex-direction:column;justify-content:center;
+ align-items:center;min-height:0;overflow:auto;position:relative;gap:10px;
+}
+.tile-stage.top{justify-content:flex-start;align-items:stretch}
+
+/* Crisp Live Receipt Preview inside Sam's Pane (interactive click-to-Point!) */
+.live-browser{
+ width:100%;max-width:340px;border-radius:12px;overflow:hidden;
+ border:1px solid var(--border);background:var(--surface-sunken);
+ box-shadow:0 14px 36px -14px rgba(0,0,0,.42);
+}
+.lb-chrome{
+ display:flex;align-items:center;justify-content:space-between;gap:6px;
+ padding:6px 10px;background:var(--surface-raised);border-bottom:1px solid var(--border-subtle);
+ font-size:10.5px;color:var(--ink-3);
+}
+.lb-body{padding:14px;display:grid;place-items:center}
+.receipt{
+ width:100%;background:#fcfbf7;color:#1f332c;border-radius:8px;
+ padding:14px 16px;font-size:12px;display:flex;flex-direction:column;gap:7px;
+ box-shadow:0 6px 20px -8px rgba(0,0,0,.28),0 0 0 1px rgba(0,0,0,.06);
+}
+.receipt .wm{font:400 23px/1 Instrument,Georgia,serif;letter-spacing:-.5px}
+.receipt .stamp{border:1px solid #3c7356;color:#275a40;font:600 9px/1 Mono,monospace;letter-spacing:.12em;padding:3px 6px;border-radius:3px;transform:rotate(-5deg)}
+.receipt .dash{border-top:1px dashed rgba(31,51,44,.22);margin:1px 0}
+.receipt .pay-target{
+ width:100%;display:block;text-align:left;background:#e2efe3;color:#174130;
+ border-radius:7px;padding:8px 10px;position:relative;margin-top:2px;
+ border:1.5px solid transparent;transition:border-color .14s,box-shadow .14s;
+}
+.receipt .pay-target:hover{border-color:#7a55c4}
+.receipt .pay-target.pointed{border-color:#7a55c4;box-shadow:0 0 0 4px rgba(122,85,196,.18)}
+.cursor-tag{
+ position:absolute;display:inline-flex;align-items:center;gap:3px;
+ font-size:10px;font-weight:600;padding:2px 7px;border-radius:2px 8px 8px 8px;
+ color:#fff;box-shadow:0 3px 10px rgba(0,0,0,.32);pointer-events:none;
+}
+.cursor-tag.sam{right:8px;top:-9px;background:#d97706}
+.cursor-tag.maya{right:10px;bottom:-9px;background:#7a55c4}
+.cursor-tag .i{width:9.5px;height:9.5px}
+
+/* Code / Streaming Diff Card */
+.code-box{
+ width:100%;border-radius:10px;border:1px solid var(--border);background:var(--surface-sunken);
+ overflow:hidden;font-family:Mono,monospace;font-size:11.5px;
+}
+.code-head{
+ display:flex;align-items:center;justify-content:space-between;gap:8px;
+ padding:6px 10px;background:var(--surface-raised);border-bottom:1px solid var(--border-subtle);
+ font-family:Geist,sans-serif;font-size:11.5px;color:var(--ink-2);
+}
+.code-lines{padding:6px 0;overflow-x:auto}
+.cl{display:flex;gap:10px;padding:1.5px 10px;line-height:1.65;white-space:pre}
+.cl .ln{width:20px;text-align:right;color:var(--ink-4);user-select:none;flex:none}
+.cl.hunk{color:var(--accent-ink);font-size:11px;padding-block:3px}
+.cl.del{background:var(--diff-del-bg);color:var(--diff-del-ink)}
+.cl.add{background:var(--diff-add-bg);color:var(--diff-add-ink)}
+.cl.pointed{outline:1.5px solid var(--accent-ink);outline-offset:-1px}
+.kw{color:var(--syn-kw)}.fn{color:var(--syn-fn)}.str{color:var(--syn-str)}.prop{color:var(--syn-prop)}.com{color:var(--syn-com)}
+
+/* Live Release Progress Card (Nia's 4th tile in 2x2 Studio Wall) */
+.check-card{
+ width:100%;max-width:340px;padding:14px 16px;border-radius:12px;
+ background:var(--surface-raised);border:1px solid var(--border);
+ display:flex;flex-direction:column;gap:10px;
+}
+.bar-track{height:5px;border-radius:99px;background:var(--surface-sunken);overflow:hidden;display:flex;gap:3px}
+.bar-seg{flex:1;border-radius:99px;background:var(--ok)}
+.bar-seg.wait{background:var(--border)}
+
+/* Transcript & Refractive Composer */
+.follow-strip{
+ display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;
+ padding:6px 12px;background:var(--accent-wash);border-bottom:1px solid var(--accent-edge);
+ font-size:11.5px;
+}
+.transcript{flex:1;padding:14px 16px;display:flex;flex-direction:column;gap:12px;overflow-y:auto;min-height:0}
+.msg-user{
+ align-self:flex-end;max-width:88%;
+ background:var(--bubble-bg);border:1px solid var(--border);
+ border-radius:15px 15px 5px 15px;padding:8px 12px;font-size:12.5px;line-height:1.5;color:var(--ink);
+}
+.msg-agent{display:flex;flex-direction:column;gap:8px}
+.msg-agent .head{display:flex;align-items:center;gap:6px;font-size:11.5px;color:var(--ink-3)}
+.msg-agent .prose{font-size:13px;line-height:1.55;color:var(--ink)}
+.msg-discuss{
+ padding:8px 11px;border-radius:10px;
+ background:var(--info-wash);border:1px solid var(--info-edge);
+ font-size:12px;display:flex;flex-direction:column;gap:3px;
+}
+.msg-discuss .head{display:flex;align-items:center;justify-content:space-between;font-size:11px;color:var(--info-ink)}
+.tool-fold{align-self:flex-start;padding:2px 6px;font-size:11.5px;color:var(--ink-3);gap:5px}
+.tool-log{margin-left:8px;padding-left:10px;border-left:1px solid var(--border);display:flex;flex-direction:column;gap:4px;font-size:11.5px;color:var(--ink-3)}
+
+.composer-wrap{padding:6px 12px 10px;margin-top:auto}
+.composer-box{
+ border-radius:15px;background:var(--composer-bg);border:1px solid var(--composer-edge);
+ box-shadow:inset 0 1px 0 var(--rim-top),0 8px 22px -12px rgba(0,0,0,.35);
+ padding:8px 11px 7px;display:flex;flex-direction:column;gap:6px;
+}
+.composer-box textarea{
+ width:100%;border:0;background:transparent;resize:none;min-height:32px;max-height:84px;
+ font-size:12.5px;line-height:1.45;color:var(--ink);
+}
+.composer-box textarea::placeholder{color:var(--ink-4)}
+.composer-box textarea:focus{outline:none}
+.composer-foot{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap}
+.origin-pill{
+ display:inline-flex;align-items:center;gap:5px;font-size:10.5px;color:var(--ink-3);
+ background:var(--surface-raised);border:1px solid var(--border-subtle);
+ padding:2px 8px 2px 4px;border-radius:999px;
+}
+
+/* Supporting Views (Project map, Compare) */
+.solo-view{padding:0 8px 8px;min-height:620px;display:grid}
+.map-hero{padding:16px 20px;border-bottom:1px solid var(--border-subtle);display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;background:linear-gradient(100deg,var(--accent-wash),transparent 60%)}
+.map-grid{display:grid;grid-template-columns:minmax(0,1fr) 292px;flex:1}
+.map-canvas{padding:18px;display:flex;flex-direction:column;gap:16px;justify-content:space-between}
+.map-nodes{display:grid;grid-template-columns:minmax(0,1fr) 72px minmax(0,1fr);align-items:center}
+.map-sources{display:grid;gap:14px}
+.m-node{width:100%;display:flex;flex-direction:column;align-items:stretch;gap:6px;padding:12px 13px;border-radius:11px;text-align:left;background:var(--surface-raised);border:1px solid var(--border)}
+.m-node .pill{align-self:flex-start}
+.m-node[aria-pressed=true]{background:var(--selected-bg);border-color:var(--accent-edge);box-shadow:0 0 0 1px var(--accent-edge)}
+.map-paths{width:100%;height:150px;overflow:visible;color:var(--accent-ink)}
+.map-paths path{fill:none;stroke:currentColor;stroke-width:1.6;vector-effect:non-scaling-stroke}
+.map-inspect{padding:16px;border-left:1px solid var(--border-subtle);display:flex;flex-direction:column;gap:12px}
+.small-conn{display:none}
+
+.cmp-wrap{padding:18px 22px;display:flex;flex-direction:column;gap:16px;flex:1}
+.cmp-cols{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.cmp-card{padding:16px;border-radius:12px;background:var(--surface-raised);border:1px solid var(--border);display:flex;flex-direction:column;gap:14px}
+.cmp-badge{width:24px;height:24px;border-radius:7px;background:var(--primary-bg);color:var(--primary-ink);display:grid;place-items:center;font-weight:600;font-size:12px}
+.trace{display:grid;grid-template-columns:minmax(0,1fr) 72px minmax(0,1fr);align-items:center;gap:8px}
+.trace .step{padding:10px 8px;border-radius:8px;background:var(--surface-sunken);border:1px solid var(--border-subtle);text-align:center}
+.trace .step b{display:block;font:600 12.5px/1.5 Mono,monospace}
+.trace .edge{text-align:center;font-size:11px;color:var(--ink-3);display:grid;gap:4px}
+.trace .line{height:1.5px;background:var(--ink-4);position:relative}
+.trace .line::after{content:"";position:absolute;right:0;top:-3px;width:6px;height:6px;border:solid var(--ink-4);border-width:1.5px 1.5px 0 0;transform:rotate(45deg)}
+
+#status{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(100%)}
+
+/* Responsive */
+@media(max-width:980px){
+ .study{padding:0 12px 16px}
+ .ws-shell.with-sb{grid-template-columns:minmax(0,1fr)}
+ .split-12,.split-22,.split-zoom{grid-template-columns:minmax(0,1fr);grid-template-rows:auto;min-height:0}
+ .split-12 .slot-main,.split-12 .slot-tr,.split-12 .slot-br{grid-column:auto;grid-row:auto}
+ .map-grid,.cmp-cols{grid-template-columns:1fr}
+ .map-inspect{border-left:0;border-top:1px solid var(--border-subtle)}
+}
+@media(max-width:680px){
+ .brand small,.traffic,.pane-branch{display:none}
+ .map-nodes{grid-template-columns:1fr}
+ .map-paths{display:none}
+ .small-conn{display:flex;align-items:center;justify-content:center;gap:6px;padding:8px;font-size:11.5px;color:var(--ink-3)}
+}
+@media(max-width:460px){
+ .study{padding:0 8px 12px}
+ .nav-tabs{width:100%;justify-content:space-between}
+ .nav-tabs button{flex:1;padding:4px 6px}
+ .tile-stage{padding:10px}
+ .receipt{padding:12px}
+}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+@media(prefers-reduced-transparency:reduce),(prefers-contrast:more){
+ :root[data-glass] #app::before,:root[data-glass] #app::after{background:none!important;filter:none!important}
+ .glass-pane{backdrop-filter:none!important;-webkit-backdrop-filter:none!important}
+}
+</style>
+</head>
+<body>
+<div class="study">
+ <header class="switcher">
+  <div class="brand"><img src="../../dist/icon/cielon-mark-solid-ink.svg" alt="" class="c-mark">Cielon <small>Live Studio Split</small></div>
+  <nav class="nav-tabs" aria-label="Workspace studies"></nav>
+  <div class="top-ctrl" id="top-controls"></div>
+ </header>
+ <main id="app" aria-label="Simulated Cielon Liquid workspace"></main>
+ <footer class="study-foot" id="study-foot"></footer>
+ <span role="status" id="status"></span>
+</div>
+<script>
+'use strict';
+const $=q=>document.querySelector(q)
+const strokes={
+ sidebar:'M3 5q0-2 2-2h14q2 0 2 2v14q0 2-2 2H5q-2 0-2-2ZM9 3v18',
+ split12:'M3 4h18v16H3zM12 4v16M12 12h9',
+ grid22:'M3 4h18v16H3zM12 4v16M3 12h18',
+ expand:'M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7',
+ shrink:'M4 14h6v6M20 10h-6V4M14 10l7-7M10 14l-7 7',
+ back:'M19 12H5m6 6-6-6 6-6',
+ arrow:'M5 12h14m-6-6 6 6-6 6',
+ point:'M4 3l5 18 3-7 7-3Z',
+ signal:'M12 12m-2 0a2 2 0 1 0 4 0 2 2 0 1 0-4 0M7.8 7.8a6 6 0 0 0 0 8.4M16.2 7.8a6 6 0 0 1 0 8.4',
+ chat:'M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2Z',
+ screen:'M2 5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2ZM8 21h8M12 17v4',
+ file:'M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8ZM14 2v6h6',
+ branch:'M6 3v12M18 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6ZM6 21a3 3 0 1 0 0-6 3 3 0 0 0 0 6ZM18 9a9 9 0 0 1-9 9',
+ door:'M13 4H6a2 2 0 0 0-2 2v14h16V6a2 2 0 0 0-2-2h-1M10 12h.01M13 4v16',
+ map:'M9 4h6v5H9zM2 15h7v5H2zM15 15h7v5h-7zM12 9v3H5v3M12 12h7v3',
+ compare:'M3 4h7v16H3zM14 4h7v16h-7z',
+ tick:'M22 11.08V12a10 10 0 1 1-5.93-9.14M22 4 12 14.01l-3-3',
+ clock:'M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20ZM12 6v6l4 2',
+ warn:'M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0ZM12 9v4M12 17h.01',
+ cross:'M18 6 6 18M6 6l12 12',
+ send:'M22 2 11 13M22 2l-7 20-4-9-9-4Z',
+ sun:'M12 17a5 5 0 1 0 0-10 5 5 0 0 0 0 10ZM12 1v2M12 21v2M4.22 4.22l1.42 1.42M18.36 18.36l1.42 1.42M1 12h2M21 12h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42',
+ moon:'M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79Z',
+ restart:'M3 12a9 9 0 1 0 2.6-6.3L3 8M3 3v5h5',
+ down:'M6 9l6 6 6-6',
+ right:'M9 18l6-6-6-6',
+ folder:'M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2Z',
+ lock:'M5 11h14v10H5zM8 11V7a4 4 0 1 1 8 0v4',
+ shield:'M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10ZM9 12l2 2 4-4',
+ spark:'M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8Z'
+}
+const ic=k=>`<svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="${strokes[k]||strokes.chat}"/></svg>`
+const btn=(act,label,cls='',pressed)=>`<button type="button" data-act="${act}" class="${cls}"${pressed===undefined?'':` aria-pressed="${pressed}"`}>${label}</button>`
+const wav=(who,cls='sm')=>`<span class="wav ${who} ${cls}" aria-hidden="true">${who[0].toUpperCase()}</span>`
+const agentMark=k=>`<img alt="" class="agent-icon ${k}" src="../../apps/zgx/ui/assets/icons/${k==='codex'?'openai':'claude'}-mark.svg">`
+const pill=(tone,content)=>`<span class="pill ${tone}">${content}</span>`
+const esc=t=>String(t).replace(/[&<>"]/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[m]))
+
+const navTitles={studio:'Live Studio',map:'Project map',compare:'Compare'}
+const navIcons={studio:'grid22',map:'map',compare:'compare'}
+
+/* Live sessions available in the Split Studio (zero separate "Team" page!) */
+const panes={
+ mine:{
+  id:'mine',title:'Payment tests',owner:'Maya',ownerKey:'maya',role:'owner',host:'Local',
+  branch:'test/timeout',agent:'codex',agentName:'Codex',
+  pulse:'Timeout test passed · Waiting on restart case',
+  userAsk:'What happens if a payment succeeds but the response gets lost?',
+  agentReply:'Both retry attempts reused the same payment key and returned pay_042 while the app stayed running. Next: verify key persistence across a full restart.',
+  toolSummary:'Ran 4 commands · 1 retry recovered',
+  toolLog:['First run failed — test server still booting','Retry passed — 1 charge recorded (pay_042)']
+ },
+ sam:{
+  id:'sam',title:'Receipt preview',owner:'Sam',ownerKey:'sam',role:'viewer',host:'Local',
+  branch:'ui/receipt',agent:'codex',agentName:'Codex',
+  pulse:'Sam is comparing receipt vs checkout.ts',
+  userAsk:'Show pay_042 clearly on the receipt confirmation after a timeout retry.',
+  agentReply:'Updated the confirmation block and started live preview on localhost:3000/orders/1042. Waiting on restart-key behavior from fix/retry.',
+  discuss:'“Can you glance at pay_042 here? Does it still read right after a retry?”'
+ },
+ jules:{
+  id:'jules',title:'Retry policy',owner:'Jules',ownerKey:'jules',role:'driver',host:'Org Cloud',
+  branch:'fix/retry',agent:'claude',agentName:'Claude Code',
+  pulse:'Claude Code editing src/checkout.ts · Open door',
+  userAsk:'Persist order.paymentKey on the order record before the first charge call.',
+  agentReply:'Switched retry() from newKey() to order.paymentKey and drafted the order schema migration. Jump in as Driver if you want to steer the restart test.'
+ },
+ nia:{
+  id:'nia',title:'Release checks',owner:'Nia',ownerKey:'nia',role:'viewer',host:'Personal Cloud',
+  branch:'release',agent:'claude',agentName:'Claude Code',
+  pulse:'2 of 3 release gates passing',
+  userAsk:'Track receipt layout, lost-response retry, and restart retry before v1.8.',
+  agentReply:'Receipt layout and lost-response retry are green. Restart retry is queued behind fix/retry.'
+ }
+}
+
+const initial=()=>({
+ mode:'1+2', /* '1+2' | '2x2' | 'zoom' */
+ zoomed:'sam', /* which pane is zoomed when mode==='zoom' */
+ focused:'mine',
+ sidebar:false, /* collapsed by default so Studio Split fills the Liquid glass canvas */
+ openDoor:true,
+ lens:{mine:'chat',sam:'preview',jules:'diff',nia:'preview'},
+ followingSam:false,
+ samAt:'preview', /* 'preview' | 'diff' */
+ pointingSam:false,
+ pointingJules:false,
+ toolOpen:false,
+ drafts:{mine:'Also try restarting the app between attempts.',sam:'',jules:'',nia:''},
+ extra:{mine:[],sam:[],jules:[],nia:[]},
+ /* Supporting views */
+ source:1,kind:'wait',sharedFolder:false,
+ scenario:0,changed:false
+})
+
+let s=initial()
+let view='studio'
+let tone=matchMedia('(prefers-color-scheme: light)').matches?'light':'dark'
+let glass='Frosted'
+let backdrop='sky'
+const presets=['Crystal','Frosted','Smoked','Solid']
+
+function applyHash(){
+ const h=location.hash.slice(1)
+ if(Object.hasOwn(navTitles,h))view=h
+ else view='studio'
+}
+applyHash()
+
+function receiptPreview(opts={}){
+ const pointed=opts.pointed
+ const samCursor=opts.samHere?`<span class="cursor-tag sam">${ic('point')}Sam</span>`:''
+ const mayaCursor=pointed?`<span class="cursor-tag maya">${ic('point')}Maya</span>`:''
+ return `<div class="live-browser">
+  <div class="lb-chrome">
+   <span class="row trunc" style="gap:5px">${ic('screen')}<span class="mono trunc">localhost:3000/orders/1042</span></span>
+   <span class="row" style="gap:4px"><span class="dot ok pulse"></span><span class="xs">Live</span></span>
+  </div>
+  <div class="lb-body">
+   <div class="receipt">
+    <div class="row between"><span class="wm">Morrow</span><span class="stamp">PAID</span></div>
+    <div class="dash"></div>
+    <div class="row between"><b>Order #1042</b><span class="mono" style="opacity:.65">1 item</span></div>
+    <div class="row between"><span>Everyday tote</span><span>$42.00</span></div>
+    <div class="row between"><span>Delivery</span><span>Free</span></div>
+    <div class="dash"></div>
+    <div class="row between"><strong>Total</strong><strong>$42.00</strong></div>
+    <button type="button" class="pay-target${pointed?' pointed':''}" data-act="point-sam" title="Click to point live on Sam's preview">
+     <b>Payment received</b><br><span class="mono">pay_042</span>${samCursor}${mayaCursor}
+    </button>
+   </div>
+  </div>
+ </div>`
+}
+
+function checkoutDiff(opts={}){
+ const badge=opts.who?pill(opts.who==='Sam'?'warn':'ok',ic('point')+opts.who+' here'):pill('accent',ic('spark')+'Live edit')
+ return `<div class="code-box">
+  <div class="code-head"><span class="row">${ic('file')}<b>src/checkout.ts</b><span class="xs faint mono">+1 −1</span></span>${badge}</div>
+  <div class="code-lines">
+   <div class="cl hunk"><span class="ln"></span>@@ -40,5 +40,5 @@ retryPayment(order)</div>
+   <div class="cl"><span class="ln">41</span><span><span class="kw">export function</span> <span class="fn">retry</span>(order) {</span></div>
+   <div class="cl del"><span class="ln">−</span><span>  <span class="kw">const</span> key = <span class="fn">newKey</span>()</span></div>
+   <div class="cl add${opts.pointed?' pointed':''}" style="cursor:pointer" data-act="point-jules" title="Click to point live at line 42"><span class="ln">+</span><span>  <span class="kw">const</span> key = order.<span class="prop">paymentKey</span></span></div>
+   <div class="cl"><span class="ln">43</span><span>  <span class="kw">return</span> <span class="fn">charge</span>(order, key)</span></div>
+   <div class="cl"><span class="ln">44</span><span>}</span></div>
+  </div>
+ </div>`
+}
+
+function niaChecklist(){
+ return `<div class="check-card">
+  <div class="row between"><b>Release v1.8 gates</b><span class="mono xs muted">2 / 3</span></div>
+  <div class="bar-track"><span class="bar-seg"></span><span class="bar-seg"></span><span class="bar-seg wait"></span></div>
+  <div class="col" style="gap:6px;font-size:12px">
+   <span class="row" style="color:var(--ok-ink)">${ic('tick')}<span>Receipt confirmation layout</span></span>
+   <span class="row" style="color:var(--ok-ink)">${ic('tick')}<span>Lost-response payment retry</span></span>
+   <span class="row muted">${ic('clock')}<span>App-restart key persistence (fix/retry)</span></span>
+  </div>
+ </div>`
+}
+
+function renderSidebar(){
+ const activeIds=s.mode==='2x2'?['mine','sam','jules','nia']:s.mode==='1+2'?['mine','sam','jules']:[s.zoomed]
+ const item=(p,isShared)=>{
+  const inSplit=activeIds.includes(p.id)
+  return `<button type="button" class="sb-row" data-act="zoom-${p.id}" aria-pressed="${s.mode==='zoom'&&s.zoomed===p.id}">
+   ${isShared?wav(p.ownerKey,'sm'):agentMark(p.agent)}
+   <span class="body">
+    <span class="t">${p.title}</span>
+    <span class="m"><span class="mono trunc">${p.branch}</span></span>
+   </span>
+   <span class="sb-pin${inSplit?' on':''}">${inSplit?'In split':'Open'}</span>
+  </button>`
+ }
+ return `<aside class="glass-pane sidebar-pane sidebar" aria-label="Workspace sidebar">
+  <div class="sb-sec">
+   <div class="sb-head"><span>Your session</span>${s.openDoor?'<span class="dot ok pulse" title="Open door"></span>':''}</div>
+   ${item(panes.mine,false)}
+  </div>
+  <div class="sb-rule"></div>
+  <div class="sb-sec">
+   <div class="sb-head"><span>Live on your team</span><span>3</span></div>
+   ${item(panes.sam,true)}
+   ${item(panes.jules,true)}
+   ${item(panes.nia,true)}
+  </div>
+  <div class="sb-foot">
+   <span class="row" style="gap:5px">${ic('folder')}Storefront</span>
+   <span class="xs faint">⌘B</span>
+  </div>
+ </aside>`
+}
+
+function paneHeader(p,opts={}){
+ const isMine=p.id==='mine'
+ const lens=s.lens[p.id]
+ const lenses=p.id==='mine'?[['chat','Chat'],['diff','Diff']]:p.id==='sam'?[['preview','Preview'],['diff','Diff'],['chat','Chat']]:p.id==='jules'?[['diff','Diff'],['chat','Chat']]:[['preview','Gates'],['chat','Chat']]
+ const followChip=p.id==='sam'?btn('follow-sam',`<span class="dot ${s.followingSam?'accent':'ok'} pulse"></span>`+(s.followingSam?'Following':'Follow'),'btn-ghost',s.followingSam):''
+ const expandBtn=opts.zoomed?btn('unzoom',ic('shrink'),'pane-icon-btn'):btn('zoom-'+p.id,ic('expand'),'pane-icon-btn')
+ return `<div class="pane-bar">
+  <div class="pane-id">
+   ${isMine?agentMark(p.agent):wav(p.ownerKey,'sm '+(p.id==='jules'?'ring-ok':''))}
+   <span class="pane-title">${p.title}</span>
+   <span class="pane-branch">${p.branch}</span>
+   ${isMine?`<button type="button" data-act="toggle-door" class="pill ${s.openDoor?'ok':'neutral'}" aria-pressed="${s.openDoor}">${ic('door')}${s.openDoor?'Open door':'Private'}</button>`:p.role==='driver'?pill('ok','Driver'):''}
+  </div>
+  <div class="pane-ctrl">
+   ${followChip}
+   <div class="lens-seg" role="group" aria-label="Pane view">
+    ${lenses.map(([k,l])=>btn(`lens-${p.id}-${k}`,l,'',lens===k)).join('')}
+   </div>
+   ${expandBtn}
+  </div>
+ </div>`
+}
+
+function renderMineBody(){
+ const p=panes.mine
+ if(s.lens.mine==='diff'){
+  return `<div class="tile-stage">${checkoutDiff({})}</div>`
+ }
+ const extra=(s.extra.mine||[]).map(t=>`<div class="msg-user">${esc(t)}</div>
+  <div class="msg-agent"><div class="head">${agentMark('codex')}<b>Codex</b><span class="xs faint">Simulated</span></div>
+  <div class="prose">Added restart test case against <code>order.paymentKey</code>; verifying <code>pay_042</code> survives restart.</div></div>`).join('')
+ return `<div class="transcript">
+  <div class="msg-user">${esc(p.userAsk)}</div>
+  <div class="col" style="gap:5px">
+   <button type="button" class="tool-fold" data-act="toggle-tool" aria-expanded="${s.toolOpen}">${ic(s.toolOpen?'down':'right')}${pill('warn',ic('warn')+'1 retry')}<span>${p.toolSummary}</span></button>
+   ${s.toolOpen?`<div class="tool-log">${p.toolLog.map(l=>`<span class="mono">${esc(l)}</span>`).join('')}</div>`:''}
+  </div>
+  <div class="msg-agent">
+   <div class="head">${agentMark(p.agent)}<b>${p.agentName}</b><span class="xs faint">Done</span></div>
+   <div class="prose">${esc(p.agentReply).replace('pay_042','<code>pay_042</code>')}</div>
+  </div>
+  ${extra}
+ </div>
+ <div class="composer-wrap">
+  <div class="composer-box">
+   <textarea rows="2" data-draft="mine" aria-label="Prompt for Payment tests" placeholder="Steer Codex or ask a follow-up…">${esc(s.drafts.mine||'')}</textarea>
+   <div class="composer-foot">
+    <span class="origin-pill">${agentMark('codex')}<span>Codex · Local · ${s.openDoor?'Open door':'Private'}</span></span>
+    ${btn('send-mine',ic('send')+'Send','btn-primary')}
+   </div>
+  </div>
+ </div>`
+}
+
+function renderTeammatePane(p,slotCls='',isZoom=false){
+ const lens=s.lens[p.id]
+ const isSam=p.id==='sam'
+ const isJules=p.id==='jules'
+ const followBar=isSam&&s.followingSam?`<div class="follow-strip">
+  <span class="row" style="gap:6px"><span class="dot accent pulse"></span><b>Following Sam</b><span class="muted">· Press Esc to detach</span></span>
+  ${btn('follow-sam','Stop','btn-sec')}
+ </div>`:''
+
+ let body=''
+ if(lens==='preview'){
+  if(isSam){
+   body=`<div class="tile-stage">
+    ${receiptPreview({pointed:s.pointingSam,samHere:s.samAt==='preview'})}
+   </div>
+   <div class="pane-pulse">
+    <span class="row trunc" style="gap:6px"><span class="dot ${s.pointingSam?'accent':'ok'}"></span><span class="trunc">${s.pointingSam?'Pointing at pay_042 (Sam sees your cursor)':s.samAt==='diff'?'Sam moved to checkout.ts — click Follow to sync':'Click pay_042 to point live without taking control'}</span></span>
+    ${btn('point-sam',ic('point')+(s.pointingSam?'Clear':'Point'),'btn-sec',s.pointingSam)}
+   </div>`
+  }else{
+   body=`<div class="tile-stage">${niaChecklist()}</div>
+   <div class="pane-pulse"><span class="row trunc" style="gap:6px"><span class="dot ok"></span><span class="trunc">${p.pulse}</span></span><span class="xs faint">${p.host}</span></div>`
+  }
+ }else if(lens==='diff'){
+  const pointed=isJules?s.pointingJules:s.pointingSam
+  body=`<div class="tile-stage">
+   ${checkoutDiff({who:isSam&&s.samAt==='diff'?'Sam':isJules?'Jules':null,pointed})}
+  </div>
+  <div class="pane-pulse">
+   <span class="row trunc" style="gap:6px"><span class="dot ok pulse"></span><span class="trunc">${isJules?'Claude Code editing checkout.ts · Click line 42 to point':'Sam viewing src/checkout.ts'}</span></span>
+   ${isSam?btn('lens-sam-preview',ic('back')+'Receipt','btn-sec'):btn('point-jules',ic('point')+(s.pointingJules?'Clear':'Point'),'btn-sec',s.pointingJules)}
+  </div>`
+ }else{
+  const extra=(s.extra[p.id]||[]).map(m=>m.agent?
+   `<div class="msg-user">${esc(m.text)}</div><div class="msg-agent"><div class="head">${agentMark(p.agent)}<b>${p.agentName}</b></div><div class="prose">Queued restart verification on <code>fix/retry</code>.</div></div>`:
+   `<div class="msg-discuss"><div class="head"><span><b>Maya</b> · Thread discussion</span><span>Doesn’t prompt agent</span></div><div>${esc(m.text)}</div></div>`
+  ).join('')
+  const draft=s.drafts[p.id]||''
+  const isDriver=p.role==='driver'
+  body=`<div class="transcript">
+   <div class="msg-user">${esc(p.userAsk)}</div>
+   <div class="msg-agent">
+    <div class="head">${agentMark(p.agent)}<b>${p.agentName}</b><span class="xs faint">${p.owner}’s session</span></div>
+    <div class="prose">${esc(p.agentReply).replace(/pay_042/g,'<code>pay_042</code>').replace(/order\.paymentKey/g,'<code>order.paymentKey</code>')}</div>
+   </div>
+   ${p.discuss?`<div class="msg-discuss"><div class="head"><span><b>${p.owner}</b> · @maya</span><span>Live thread</span></div><div>${esc(p.discuss).replace('pay_042','<code>pay_042</code>')}</div></div>`:''}
+   ${extra}
+  </div>
+  <div class="composer-wrap">
+   <div class="composer-box">
+    <textarea rows="1" data-draft="${p.id}" placeholder="${isDriver?'Prompt Claude Code, or @jules to talk…':'Drop a quick note to @'+p.owner.toLowerCase()+' (never prompts agent)…'}">${esc(draft)}</textarea>
+    <div class="composer-foot">
+     <span class="origin-pill">${wav(p.ownerKey,'sm')}<span>From ${p.owner} · ${p.host} · <b>${isDriver?'Driver':'Viewer'}</b></span></span>
+     ${btn('send-'+p.id,ic('send')+(isDriver?'Send':'Post'),'btn-primary')}
+    </div>
+   </div>
+  </div>`
+ }
+
+ return `<section class="glass-pane ${slotCls}${s.focused===p.id?' focused':''}" data-pane="${p.id}">
+  ${paneHeader(p,{zoomed:isZoom})}
+  ${followBar}
+  ${body}
+ </section>`
+}
+
+function renderZoomed(id){
+ const p=panes[id]
+ if(id==='mine'){
+  return `<div class="split-zoom">
+   <section class="glass-pane focused">${paneHeader(p,{zoomed:true})}${renderMineBody()}</section>
+   <aside class="glass-pane">
+    <div class="pane-bar"><span class="pane-title">Live Diff</span><span class="pane-branch">test/timeout</span></div>
+    <div class="tile-stage">${checkoutDiff({})}</div>
+    <div class="pane-pulse"><span>Companion panel · Press Esc to return to Studio split</span></div>
+   </aside>
+  </div>`
+ }
+ /* Zoomed teammate session: Chat on left + Live Preview/Diff Companion Panel on right! */
+ const savedLens=s.lens[id]
+ s.lens[id]='chat'
+ const leftChat=renderTeammatePane(p,'focused',true)
+ s.lens[id]=savedLens
+ const rightMode=id==='sam'&&s.samAt==='diff'?'diff':id==='jules'?'diff':'preview'
+ const rightPane=`<aside class="glass-pane">
+  <div class="pane-bar">
+   <span class="pane-title">${rightMode==='diff'?'Live Diff':'Live Preview'}</span>
+   <div class="pane-ctrl">
+    ${id==='sam'?`<div class="lens-seg">${btn('sam-at-preview','Preview','',s.samAt==='preview')}${btn('sam-at-diff','Diff','',s.samAt==='diff')}</div>`:''}
+    ${btn('unzoom',ic('back')+'Split','btn-sec')}
+   </div>
+  </div>
+  <div class="tile-stage">
+   ${rightMode==='diff'?checkoutDiff({who:p.owner,pointed:id==='sam'?s.pointingSam:s.pointingJules}):id==='sam'?receiptPreview({pointed:s.pointingSam,samHere:s.samAt==='preview'}):niaChecklist()}
+  </div>
+  <div class="pane-pulse">
+   <span>${rightMode==='diff'?'Click line 42 to point live, or press Esc to return to Studio split':id==='sam'?'Click pay_042 to point live, or press Esc to return to Studio split':'Press Esc to zoom back out to your Studio split'}</span>
+   ${id==='sam'?btn('point-sam',ic('point')+(s.pointingSam?'Clear':'Point'),'btn-sec',s.pointingSam):''}
+  </div>
+ </aside>`
+ return `<div class="split-zoom">${leftChat}${rightPane}</div>`
+}
+
+function renderStudio(){
+ const tbRight=`
+  <div class="tb-seg" role="group" aria-label="Split arrangement">
+   ${btn('mode-1+2',ic('split12')+'1 + 2 Split','',s.mode==='1+2')}
+   ${btn('mode-2x2',ic('grid22')+'2 × 2 Studio','',s.mode==='2x2')}
+  </div>
+ `
+ const tb=`<div class="titlebar">
+  <div class="tb-left">
+   <span class="traffic" aria-hidden="true"><i></i><i></i><i></i></span>
+   ${btn('toggle-sb',ic('sidebar'),'tb-btn',s.sidebar)}
+   <span class="row" style="gap:6px">
+    <span class="sub" style="color:var(--bar-sub)">Storefront</span>
+    <span style="color:var(--bar-sub)">/</span>
+    <strong>${s.mode==='zoom'?panes[s.zoomed].title:'Live Studio'}</strong>
+    <span class="av-stack" style="margin-left:4px" title="Live in your split">${wav('sam','sm')}${wav('jules','sm')}${s.mode==='2x2'?wav('nia','sm'):''}</span>
+   </span>
+  </div>
+  <div class="tb-actions">${tbRight}</div>
+ </div>`
+
+ let stage=''
+ if(s.mode==='zoom'){
+  stage=renderZoomed(s.zoomed)
+ }else if(s.mode==='1+2'){
+  stage=`<div class="split-12">
+   <section class="glass-pane slot-main${s.focused==='mine'?' focused':''}" data-pane="mine">
+    ${paneHeader(panes.mine)}
+    ${renderMineBody()}
+   </section>
+   ${renderTeammatePane(panes.sam,'slot-tr')}
+   ${renderTeammatePane(panes.jules,'slot-br')}
+  </div>`
+ }else{
+  stage=`<div class="split-22">
+   <section class="glass-pane${s.focused==='mine'?' focused':''}" data-pane="mine">
+    ${paneHeader(panes.mine)}
+    ${renderMineBody()}
+   </section>
+   ${renderTeammatePane(panes.sam)}
+   ${renderTeammatePane(panes.jules)}
+   ${renderTeammatePane(panes.nia)}
+  </div>`
+ }
+
+ return tb+`<div class="ws-shell${s.sidebar?' with-sb':''}">${s.sidebar?renderSidebar():''}${stage}</div>`
+}
+
+function renderMap(){
+ const wait=s.kind==='wait',shared=!wait&&s.sharedFolder
+ const bFor=i=>s.sharedFolder&&(i===1||i===2)?'main':['','fix/retry','ui/receipt'][i]
+ const info=shared?[
+  ['One shared folder','Both chats use the same working directory. A turn diff alone cannot identify who made the edit.','This device · main','select-1'],
+  ['Retry policy','Uses the same checkout folder as Receipt preview. Inspect structured tool edits before attributing changes.','Shared folder · main','go-studio'],
+  ['Receipt preview','Shares a working copy with Retry policy. Keep shared-checkout warnings distinct from worktree conflicts.','Shared folder · main','go-studio']
+ ][s.source]:[
+  wait?['Waiting on both chats','Release checks is waiting on Retry policy and Receipt preview.','Waiting 12m','go-studio']:['Two worktrees, one path','Both branches modified checkout.ts. Inspect before merging.','checkout.ts','select-1'],
+  wait?['Retry policy','Should order.paymentKey survive an app restart?','Claude Code','go-studio']:['Retry policy','Updates paymentKey storage on the order.','fix/retry · checkout.ts','go-studio'],
+  wait?['Receipt preview','Confirming pay_042 display after retry.','Codex','go-studio']:['Receipt preview','Updates receipt confirmation block.','ui/receipt · checkout.ts','go-studio']
+ ][s.source]
+ const node=(i,name,badge,sub)=>`<button type="button" class="m-node" data-act="select-${i}" aria-pressed="${s.source===i}">
+  <span class="row" style="gap:7px">${i?agentMark(i===1?'claude':'codex'):ic(wait?'clock':'file')}<b class="sm">${name}</b></span>
+  ${badge}<span class="xs faint mono">${sub}</span>
+ </button>`
+ return `<div class="titlebar">
+  <div class="tb-left"><span class="traffic" aria-hidden="true"><i></i><i></i><i></i></span><strong>Storefront / Project map</strong></div>
+  <div class="tb-actions">${btn('go-studio',ic('back')+'Back to split','tb-btn')}</div>
+ </div>
+ <div class="solo-view"><section class="glass-pane">
+  <div class="map-hero">
+   <div class="col" style="gap:2px"><h1 style="font-size:17px">${wait?'Two chats feeding into release':shared?'Two chats, one shared checkout':'One file path in two worktrees'}</h1><span class="sm muted">${wait?'Temporary overlay — Escape returns straight to your Live Studio split.':shared?'Both chats see the same working tree; author is unknown.':'Separate worktrees edited checkout.ts.'}</span></div>
+   <div class="seg">${btn('kind-wait',ic('map')+'Waiting on','',wait)}${btn('kind-files',ic('branch')+'Shared files','',!wait)}</div>
+  </div>
+  <div class="map-grid">
+   <div class="map-canvas">
+    <div class="map-nodes">
+     <div class="map-sources">
+      ${node(1,'Retry policy',wait?pill('warn','Question'):shared?pill('neutral','Shared folder'):pill('neutral','checkout.ts'),bFor(1))}
+      ${node(2,'Receipt preview',wait?pill('warn','Approval'):shared?pill('neutral','Shared folder'):pill('neutral','checkout.ts'),bFor(2))}
+     </div>
+     <svg class="map-paths" viewBox="0 0 100 160" preserveAspectRatio="none" aria-hidden="true"><path opacity=".65" d="M0 36 C50 36,50 80,100 80 M0 124 C50 124,50 80,100 80"/></svg>
+     <div class="small-conn">${ic('down')}${wait?'Both feed into':shared?'Both see':'Both touched'}</div>
+     ${node(0,wait?'Release checks':'checkout.ts',wait?pill('accent','Waiting on 2'):shared?pill('warn','Author unknown'):pill('accent','2 worktrees'),wait?'Waiting 12m':shared?'1 checkout · main':'Same repo')}
+    </div>
+    <span class="xs muted">Temporary overlay — never replaces your split layout or loses drafts.</span>
+   </div>
+   <aside class="map-inspect">
+    <span class="xs faint" style="text-transform:uppercase;letter-spacing:.06em">${wait?'Selected chat':shared?'Shared checkout':'Selected overlap'}</span>
+    <h2 style="font-size:16px">${info[0]}</h2>
+    <span class="xs muted mono">${info[2]}</span>
+    <p class="sm muted" style="line-height:1.55">${info[1]}</p>
+    ${btn(info[3],'Open in Live Studio '+ic('arrow'),'btn-primary')}
+   </aside>
+  </div>
+ </section></div>`
+}
+
+function renderCompare(){
+ const restart=s.scenario===1
+ const side=a=>{
+  const stale=!a&&s.changed,miss=!a&&restart
+  const tone=stale?'warn':miss?'bad':'ok'
+  return `<section class="cmp-card">
+   <div class="row between"><span class="row"><span class="cmp-badge">${a?'A':'B'}</span><b>${a?'Order storage':'App memory'}</b></span>${pill(tone,ic(stale?'clock':miss?'cross':'tick')+(stale?'Stale':miss?'Failed':'Passed'))}</div>
+   <div class="trace">
+    <div class="step"><span class="xs faint">Attempt 1</span><b>${stale?'—':'pay_042'}</b></div>
+    <div class="edge"><span>${restart?'Restart':'Timeout'}</span><span class="line"></span></div>
+    <div class="step"><span class="xs faint">Retry</span><b style="color:${stale?'var(--ink-4)':miss?'var(--bad-ink)':'var(--ok-ink)'}">${stale?'—':miss?'pay_043':'pay_042'}</b></div>
+   </div>
+   <p class="sm muted">${stale?'Patch B changed after verification. Re-run check on rev 2.':miss?'In-memory key was lost on restart and issued a second charge.':a?'Order persisted paymentKey across both attempts.':'Key stayed in memory while the app stayed open.'}</p>
+   <span class="mono xs faint">${a?'Patch A · rev 1':stale?'Patch B · rev 2 (checked rev 1)':'Patch B · rev 1'} · ${restart?'retry_restart':'retry_timeout'}</span>
+  </section>`
+ }
+ return `<div class="titlebar">
+  <div class="tb-left"><span class="traffic" aria-hidden="true"><i></i><i></i><i></i></span><strong>Storefront / Blind Comparison</strong></div>
+  <div class="tb-actions">${pill('neutral',ic('lock')+'Owner-local')}</div>
+ </div>
+ <div class="solo-view"><section class="glass-pane"><div class="cmp-wrap">
+  <div class="row between wrap">
+   <div class="col" style="gap:2px"><h1 style="font-size:17px">Can a retry charge the customer twice?</h1><span class="sm muted">Verify both frozen final patches against one chosen check before voting.</span></div>
+   <div class="row" style="gap:6px"><div class="seg">${btn('case-0','Lost response','',!restart)}${btn('case-1','App restart','',restart)}</div>${btn('edit',s.changed?'Restore B':'Simulate edit to B','btn-sec')}</div>
+  </div>
+  <div class="cmp-cols">${side(true)}${side(false)}</div>
+ </div></section></div>`
+}
+
+function renderFooter(){
+ const glassBar=`<div class="ctrl-strip">
+  <strong>Cielon Liquid</strong>
+  <div class="seg">${presets.map(p=>btn('glass-'+p,p,'',glass===p)).join('')}</div>
+  <div class="seg">
+   ${btn('backdrop-sky','Twilight sky','',backdrop==='sky'&&glass!=='Solid')}
+   ${btn('backdrop-clear','Glass only','',backdrop==='clear'&&glass!=='Solid')}
+  </div>
+ </div>`
+ let ctx=''
+ if(view==='studio'){
+  ctx=`<div class="ctrl-strip">
+   <strong>Live simulation</strong>
+   ${btn('sim-sam-move',s.samAt==='preview'?'Move Sam to checkout.ts':'Move Sam back to receipt','ctrl-btn',s.samAt==='diff')}
+   <span class="foot-note">Click <code>pay_042</code> or line 42 to point live · Click ⤢ on any tile to zoom in · Esc zooms back out</span>
+  </div>`
+ }else if(view==='map'&&s.kind==='files'){
+  ctx=`<div class="ctrl-strip"><strong>Checkout</strong><div class="seg">${btn('split-folders','Separate worktrees','',!s.sharedFolder)}${btn('same-folder','Shared folder','',s.sharedFolder)}</div></div>`
+ }else{
+  ctx=`<span class="foot-note">Press Esc to return to Live Studio.</span>`
+ }
+ return `<div class="foot-row">${glassBar}<span class="foot-note">Sample data · Local preview</span></div><div class="foot-row">${ctx}</div>`
+}
+
+function render(){
+ document.documentElement.dataset.tone=tone
+ document.documentElement.dataset.glass=glass
+ document.documentElement.dataset.backdrop=backdrop
+ $('nav').innerHTML=Object.keys(navTitles).map(k=>btn('go-'+k,ic(navIcons[k])+navTitles[k],'',view===k)).join('')
+ $('#top-controls').innerHTML=btn('appearance',ic(tone==='dark'?'sun':'moon')+(tone==='dark'?'Light':'Dark'))+btn('reset',ic('restart')+'Reset')
+ $('#app').innerHTML=({studio:renderStudio,map:renderMap,compare:renderCompare})[view]()
+ $('#study-foot').innerHTML=renderFooter()
+}
+
+function go(v){view=v;history.replaceState(null,'','#'+v)}
+
+document.addEventListener('input',e=>{
+ if(e.target.matches('[data-draft]'))s.drafts[e.target.dataset.draft]=e.target.value
+})
+
+document.addEventListener('click',e=>{
+ const paneEl=e.target.closest('[data-pane]')
+ if(paneEl&&!e.target.closest('[data-act]')){
+  const id=paneEl.dataset.pane
+  if(s.focused!==id){s.focused=id;render()}
+  return
+ }
+ const el=e.target.closest('[data-act]')
+ if(!el)return
+ const a=el.dataset.act
+ if(a.startsWith('go-')){go(a.slice(3))}
+ else if(a==='toggle-sb'){s.sidebar=!s.sidebar}
+ else if(a==='toggle-door'){s.openDoor=!s.openDoor}
+ else if(a.startsWith('mode-')){s.mode=a.slice(5)}
+ else if(a.startsWith('zoom-')){s.zoomed=a.slice(5);s.focused=s.zoomed;s.mode='zoom'}
+ else if(a==='unzoom'){s.mode='1+2'}
+ else if(a.startsWith('lens-')){
+  const [,id,k]=a.split('-')
+  s.lens[id]=k;s.focused=id
+  if(id==='sam'&&k!==s.samAt)s.followingSam=false
+ }else if(a==='follow-sam'){
+  s.followingSam=!s.followingSam
+  if(s.followingSam){s.lens.sam=s.samAt;s.focused='sam'}
+ }else if(a==='sim-sam-move'){
+  s.samAt=s.samAt==='preview'?'diff':'preview'
+  if(s.followingSam)s.lens.sam=s.samAt
+ }else if(a==='sam-at-preview'){s.samAt='preview'}
+ else if(a==='sam-at-diff'){s.samAt='diff'}
+ else if(a==='point-sam'){s.pointingSam=!s.pointingSam;s.focused='sam'}
+ else if(a==='point-jules'){s.pointingJules=!s.pointingJules;s.focused='jules'}
+ else if(a==='toggle-tool'){s.toolOpen=!s.toolOpen}
+ else if(a.startsWith('send-')){
+  const id=a.slice(5),txt=(s.drafts[id]||'').trim()
+  if(txt){
+   if(id==='mine'){s.extra.mine.push(txt)}
+   else{
+    const isDriver=panes[id].role==='driver'&&!/@\w+/.test(txt)
+    s.extra[id].push({text:txt,agent:isDriver})
+   }
+   s.drafts[id]=''
+  }
+ }else if(a.startsWith('glass-')){glass=a.slice(6)}
+ else if(a.startsWith('backdrop-')){backdrop=a.slice(9);if(glass==='Solid')glass='Frosted'}
+ else if(a==='appearance'){tone=tone==='dark'?'light':'dark'}
+ else if(a==='reset'){s=initial();glass='Frosted';backdrop='sky'}
+ else if(a.startsWith('select-')){s.source=Number(a.slice(7))}
+ else if(a.startsWith('kind-')){s.kind=a.slice(5)}
+ else if(a==='same-folder'||a==='split-folders'){s.sharedFolder=a==='same-folder';s.source=0}
+ else if(a.startsWith('case-')){s.scenario=Number(a.slice(5))}
+ else if(a==='edit'){s.changed=!s.changed}
+ render()
+})
+
+document.addEventListener('keydown',e=>{
+ if(e.key!=='Escape'||e.repeat)return
+ if(view!=='studio'){go('studio');render();return}
+ if(s.followingSam){s.followingSam=false;render();return}
+ if(s.pointingSam||s.pointingJules){s.pointingSam=false;s.pointingJules=false;render();return}
+ if(s.mode==='zoom'){s.mode='1+2';render();return}
+})
+
+window.addEventListener('hashchange',()=>{applyHash();render()})
+render()
+</script>
+</body>
+</html>

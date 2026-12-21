@@ -233,6 +233,10 @@ fn try_text_append(prev: &SessionMessageEntry, next: &SessionMessageEntry) -> Op
         || prev.device_id != next.device_id
         || prev.status != next.status
         || prev.continuation_of != next.continuation_of
+        || prev.duration_ms != next.duration_ms
+        || prev.author_user_id != next.author_user_id
+        || prev.author_name != next.author_name
+        || prev.human_only != next.human_only
         || prev.parts.len() != next.parts.len()
     {
         return None;
@@ -271,6 +275,9 @@ fn try_part_patches(prev: &SessionMessageEntry, next: &SessionMessageEntry) -> O
         || prev.status != next.status
         || prev.continuation_of != next.continuation_of
         || prev.duration_ms != next.duration_ms
+        || prev.author_user_id != next.author_user_id
+        || prev.author_name != next.author_name
+        || prev.human_only != next.human_only
         || next.parts.len() < prev.parts.len()
     {
         return None;
@@ -1185,5 +1192,70 @@ mod context_update_tests {
         let at = then.iter().position(|e| e.id == "e30").unwrap();
         then[at] = entry("e30", "grew more");
         check(&now, &then, 8);
+    }
+
+    #[test]
+    fn metadata_changes_emit_upsert_instead_of_text_append_or_part_patch() {
+        let base = SessionMessageEntry {
+            id: "m1".into(),
+            role: crate::schema::MessageRole::Assistant,
+            parts: vec![MessagePart::Text {
+                id: "t0".into(),
+                text: "hello".into(),
+            }],
+            created_at: 1,
+            device_id: "dev".into(),
+            status: Some(crate::parts::MessageStatus::Streaming),
+            continuation_of: None,
+            duration_ms: None,
+            author_user_id: None,
+            author_name: None,
+            human_only: false,
+        };
+        let opts = DiffOptions { part_patches: true };
+
+        let mut with_duration = base.clone();
+        with_duration.duration_ms = Some(420);
+        with_duration.parts = vec![MessagePart::Text {
+            id: "t0".into(),
+            text: "hello world".into(),
+        }];
+        let frame = diff_transcript_with(&[base.clone()], &[with_duration.clone()], opts);
+        let TranscriptFrame::Delta { upsert, append, parts, .. } = frame else {
+            panic!("expected delta");
+        };
+        assert_eq!(upsert.len(), 1);
+        assert!(append.is_empty() && parts.is_empty());
+        assert_eq!(upsert[0].entry.duration_ms, Some(420));
+
+        let mut with_uid = base.clone();
+        with_uid.author_user_id = Some("u-1".into());
+        let TranscriptFrame::Delta { upsert, append, parts, .. } =
+            diff_transcript_with(&[base.clone()], &[with_uid], opts)
+        else {
+            panic!("expected delta");
+        };
+        assert_eq!(upsert.len(), 1);
+        assert!(append.is_empty() && parts.is_empty());
+
+        let mut with_name = base.clone();
+        with_name.author_name = Some("Grace".into());
+        let TranscriptFrame::Delta { upsert, append, parts, .. } =
+            diff_transcript_with(&[base.clone()], &[with_name], opts)
+        else {
+            panic!("expected delta");
+        };
+        assert_eq!(upsert.len(), 1);
+        assert!(append.is_empty() && parts.is_empty());
+
+        let mut with_human = base.clone();
+        with_human.human_only = true;
+        let TranscriptFrame::Delta { upsert, append, parts, .. } =
+            diff_transcript_with(&[base], &[with_human], opts)
+        else {
+            panic!("expected delta");
+        };
+        assert_eq!(upsert.len(), 1);
+        assert!(append.is_empty() && parts.is_empty());
     }
 }

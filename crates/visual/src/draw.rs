@@ -94,6 +94,20 @@ fn to_lua(error: VisualError) -> mlua::Error {
     lua_error(error.to_string())
 }
 
+fn finite_f32(value: f32, what: &str) -> mlua::Result<f32> {
+    if !value.is_finite() {
+        return Err(lua_error(format!("{what} is NaN or infinite")));
+    }
+    Ok(value)
+}
+
+fn finite_f64(value: f64, what: &str) -> mlua::Result<f64> {
+    if !value.is_finite() {
+        return Err(lua_error(format!("{what} is NaN or infinite")));
+    }
+    Ok(value)
+}
+
 #[derive(Default)]
 pub(crate) struct Paint {
     pub fill: Option<Color>,
@@ -136,16 +150,18 @@ impl Paint {
             }
         }
         if let Some(alpha) = options.raw_get::<Option<f64>>("alpha")? {
+            let alpha = finite_f64(alpha, "alpha")?;
             paint.fill = paint.fill.map(|c| c.with_alpha(alpha as f32));
             paint.stroke = paint.stroke.map(|c| c.with_alpha(alpha as f32));
         }
-        paint.width = options
-            .raw_get::<Option<f64>>("width")?
-            .unwrap_or(1.0)
-            .clamp(0.25, 32.0) as f32;
-        paint.dash = options
-            .raw_get::<Option<f64>>("dash")?
-            .map(|d| d.clamp(1.0, 64.0) as f32);
+        paint.width = match options.raw_get::<Option<f64>>("width")? {
+            Some(w) => finite_f64(w, "width")?.clamp(0.25, 32.0) as f32,
+            None => 1.0,
+        };
+        paint.dash = match options.raw_get::<Option<f64>>("dash")? {
+            Some(d) => Some(finite_f64(d, "dash")?.clamp(1.0, 64.0) as f32),
+            None => None,
+        };
         Ok(paint)
     }
 }
@@ -213,7 +229,12 @@ impl Graphics {
 fn rect_points(x: f32, y: f32, w: f32, h: f32, radius: f32) -> Vec<[f32; 2]> {
     let (x, w) = if w < 0.0 { (x + w, -w) } else { (x, w) };
     let (y, h) = if h < 0.0 { (y + h, -h) } else { (y, h) };
-    let r = radius.clamp(0.0, w.min(h) / 2.0);
+    let max_r = (w.min(h) / 2.0).max(0.0);
+    let r = if radius.is_finite() && max_r.is_finite() {
+        radius.clamp(0.0, max_r)
+    } else {
+        0.0
+    };
     if r < 0.25 {
         return vec![[x, y], [x + w, y], [x + w, y + h], [x, y + h]];
     }
@@ -250,6 +271,12 @@ impl UserData for Graphics {
         methods.add_method_mut(
             "line",
             |_, g, (x1, y1, x2, y2, options): (f32, f32, f32, f32, Option<Table>)| {
+                let (x1, y1, x2, y2) = (
+                    finite_f32(x1, "line x1")?,
+                    finite_f32(y1, "line y1")?,
+                    finite_f32(x2, "line x2")?,
+                    finite_f32(y2, "line y2")?,
+                );
                 let paint = Paint::parse(options, false)?;
                 g.push(DrawCmd::Stroke {
                     points: vec![[x1, y1], [x2, y2]],
@@ -288,8 +315,17 @@ impl UserData for Graphics {
         methods.add_method_mut(
             "rect",
             |_, g, (x, y, w, h, options): (f32, f32, f32, f32, Option<Table>)| {
+                let (x, y, w, h) = (
+                    finite_f32(x, "rect x")?,
+                    finite_f32(y, "rect y")?,
+                    finite_f32(w, "rect width")?,
+                    finite_f32(h, "rect height")?,
+                );
                 let radius = match &options {
-                    Some(o) => o.raw_get::<Option<f32>>("radius")?.unwrap_or(0.0),
+                    Some(o) => finite_f32(
+                        o.raw_get::<Option<f32>>("radius")?.unwrap_or(0.0),
+                        "rect radius",
+                    )?,
                     None => 0.0,
                 };
                 let paint = Paint::parse(options, true)?;
@@ -299,6 +335,11 @@ impl UserData for Graphics {
         methods.add_method_mut(
             "circle",
             |_, g, (x, y, r, options): (f32, f32, f32, Option<Table>)| {
+                let (x, y, r) = (
+                    finite_f32(x, "circle x")?,
+                    finite_f32(y, "circle y")?,
+                    finite_f32(r, "circle radius")?,
+                );
                 let paint = Paint::parse(options, true)?;
                 let mut pts = arc_points(x, y, r.abs(), 0.0, std::f32::consts::TAU);
                 pts.pop();
@@ -308,8 +349,18 @@ impl UserData for Graphics {
         methods.add_method_mut(
             "arc",
             |_, g, (x, y, r, a0, a1, options): (f32, f32, f32, f32, f32, Option<Table>)| {
+                let (x, y, r, a0, a1) = (
+                    finite_f32(x, "arc x")?,
+                    finite_f32(y, "arc y")?,
+                    finite_f32(r, "arc radius")?,
+                    finite_f32(a0, "arc start angle")?,
+                    finite_f32(a1, "arc end angle")?,
+                );
                 let inner = match &options {
-                    Some(o) => o.raw_get::<Option<f32>>("inner")?,
+                    Some(o) => match o.raw_get::<Option<f32>>("inner")? {
+                        Some(v) => Some(finite_f32(v, "arc inner radius")?),
+                        None => None,
+                    },
                     None => None,
                 };
                 let sector = inner.is_some()
@@ -342,6 +393,7 @@ impl UserData for Graphics {
         methods.add_method_mut(
             "text",
             |_, g, (x, y, text, options): (f32, f32, Value, Option<Table>)| {
+                let (x, y) = (finite_f32(x, "text x")?, finite_f32(y, "text y")?);
                 let mut draw = DrawText {
                     x,
                     y,
@@ -359,7 +411,9 @@ impl UserData for Graphics {
                     }
                     match o.raw_get::<Value>("weight")? {
                         Value::Integer(n) => draw.weight = Weight::from_number(n as f64),
-                        Value::Number(n) => draw.weight = Weight::from_number(n),
+                        Value::Number(n) => {
+                            draw.weight = Weight::from_number(finite_f64(n, "text weight")?)
+                        }
                         Value::String(s) => {
                             draw.weight = Weight::parse(&s.to_string_lossy()).map_err(to_lua)?
                         }

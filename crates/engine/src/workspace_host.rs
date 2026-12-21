@@ -879,6 +879,34 @@ impl WorkspaceHost {
         parent_chat_id: Option<String>,
         child_kind: Option<zeron_proto::ChildKind>,
     ) -> Result<(), EngineError> {
+        self.create_chat_hosted_with_kind(
+            chat_id,
+            space_id,
+            device_id,
+            host,
+            config,
+            cwd,
+            parent_chat_id,
+            child_kind,
+            zeron_proto::ChatKind::Standard,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_chat_hosted_with_kind(
+        &self,
+        chat_id: &str,
+        space_id: Option<&str>,
+        device_id: Option<&str>,
+        host: Option<&str>,
+        config: Option<ChatConfig>,
+        cwd: Option<String>,
+        parent_chat_id: Option<String>,
+        child_kind: Option<zeron_proto::ChildKind>,
+        kind: zeron_proto::ChatKind,
+        navigator: Option<zeron_proto::NavigatorConfig>,
+    ) -> Result<(), EngineError> {
         if self.read(|doc| doc.chat(chat_id))?.is_some() {
             return Ok(());
         }
@@ -935,6 +963,8 @@ impl WorkspaceHost {
                 child_kind: child_kind.filter(|_| parent.is_some()),
                 parent_chat_id: parent,
                 api_usage: None,
+                kind,
+                navigator: navigator.map(Box::new),
                 sleep: None,
             })
         })?;
@@ -1194,6 +1224,15 @@ impl WorkspaceHost {
 
     pub fn set_chat_config(&self, chat_id: &str, config: &ChatConfig) -> Result<bool, EngineError> {
         Ok(self.mutate(|doc| doc.set_chat_config(chat_id, config))?)
+    }
+
+    pub fn set_chat_navigator(
+        &self,
+        chat_id: &str,
+        kind: zeron_proto::ChatKind,
+        navigator: Option<&zeron_proto::NavigatorConfig>,
+    ) -> Result<bool, EngineError> {
+        Ok(self.mutate(|doc| doc.set_chat_navigator(chat_id, kind, navigator))?)
     }
 
     pub fn delete_chat(&self, chat_id: &str) -> Result<bool, EngineError> {

@@ -22,6 +22,11 @@ import { runnerChatGate } from "./runner-access";
 
 const ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 
+const sha256Hex = async (input: string): Promise<string> => {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(input));
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+};
+
 const stripPreviewInternalHeaders = (headers: Headers): void => {
   headers.delete(AUTH_USER_HEADER);
   headers.delete(USER_ID_HEADER);
@@ -82,12 +87,27 @@ export async function previewRoute(
     const runner = auth.kind === "runner";
     const explicitDevice = runner ? (auth.deviceId ?? "") : url.searchParams.get("device");
     let device: string;
-    if (explicitDevice !== null) {
-      if (!ID_RE.test(explicitDevice)) return new Response("Invalid device", { status: 400 });
-      device = explicitDevice;
+    if (isPublisher) {
+      if (explicitDevice !== null) {
+        if (!ID_RE.test(explicitDevice)) return new Response("Invalid device", { status: 400 });
+        device = explicitDevice;
+      } else {
+        const safeUser = auth.userId.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 64) || "peer";
+        device = `${safeUser}_${crypto.randomUUID().slice(0, 8)}`;
+      }
     } else {
-      const safeUser = auth.userId.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 64) || "peer";
-      device = `${safeUser}_${crypto.randomUUID().slice(0, 8)}`;
+      if (explicitDevice !== null && !ID_RE.test(explicitDevice)) {
+        return new Response("Invalid device", { status: 400 });
+      }
+      // Namespace non-publisher viewer identities per authenticated user so a viewer
+      // can never collide with the publisher's or another user's device ID.
+      const userHash = (await sha256Hex(auth.userId)).slice(0, 16);
+      const rawSuffix = explicitDevice ?? crypto.randomUUID().replace(/-/g, "").slice(0, 16);
+      const suffix =
+        rawSuffix.length <= 80
+          ? rawSuffix
+          : `${rawSuffix.slice(0, 63)}_${(await sha256Hex(rawSuffix)).slice(0, 16)}`;
+      device = `viewer_${userHash}_${suffix}`;
     }
     url.pathname = "/ws";
     url.search = `?device=${encodeURIComponent(device)}`;

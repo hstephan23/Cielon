@@ -38,7 +38,8 @@ import { runnerRefusal } from "./runner-policy";
 import { handleOnboardingRoute } from "./onboarding-routes";
 import { handlePluginKeyRoute } from "./plugin-keys";
 import { handleVaultRoute } from "./vault-routes";
-import { callUserDirectory, handleUserDirectoryRoute, UserDirectory } from "./user-directory";
+import { handleUserDirectoryRoute, UserDirectory } from "./user-directory";
+import { checkNativeDeviceNotRevoked } from "./native-auth-routes";
 import { handleAdminDashboard, isAdminHost } from "./admin-ui";
 import { handlePublicPagesHost, isPublicPagesHost } from "./public-pages";
 import { PrReviewer } from "./pr-reviewer-do";
@@ -130,19 +131,8 @@ const routeFetch = async (request: Request, env: Env, ctx: ExecutionContext, url
     const auth = await authenticate(env, request);
     if (!auth) return json({ error: "unauthenticated" }, 401);
 
-    if (
-      auth.authMethod === "native" &&
-      auth.nativeDeviceId &&
-      env.USER_DIRECTORY &&
-      request.headers.get("upgrade")?.toLowerCase() === "websocket"
-    ) {
-      const revoked = await callUserDirectory(
-        env,
-        (d) => d.isNativeDeviceRevoked(auth.userId, auth.nativeDeviceId!),
-        { safeToRetry: true }
-      );
-      if (revoked) return json({ error: "device_revoked", message: "This device has been revoked." }, 401);
-    }
+    const revoked = await checkNativeDeviceNotRevoked(env, auth);
+    if (revoked) return revoked;
 
     const refused = runnerRefusal(auth, request.method, url);
     if (refused) return json({ error: "forbidden", message: refused }, 403);

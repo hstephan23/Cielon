@@ -1140,8 +1140,7 @@ return ui.component(function(props: Props): Node
 	local editor_width = ui.computed(function(): Length
 		local g = frame_geometry:get()
 		local dest = transition.destination:get()
-		local live = if math.abs(g.text.left - dest.text.left) > 0.01
-			or math.abs(g.text.right - dest.text.right) > 0.01
+		local live = if g.text.left ~= dest.text.left or g.text.right ~= dest.text.right
 			then pill_w:get()
 			else nil
 		return ComposerMotion.editor_width(g, dest, live) or "100%"
@@ -2621,7 +2620,7 @@ return ui.component(function(props: Props): Node
 					pb = "$zeron.space.tight",
 					gap = "$space.2",
 					items = "center",
-					Icon { name = "danger-triangle", size = 12, color = "$zeron.destructive.ink" },
+					Icon { name = "danger-triangle", size = 12, color = "$zeron.tone.danger.ink" },
 					ui.text {
 						id = "composer-review-link-warning-text",
 						function(): string
@@ -2633,7 +2632,7 @@ return ui.component(function(props: Props): Node
 						min_w = 0,
 						wrap = true,
 						text_size = "$font.size.xs",
-						color = "$zeron.destructive.ink",
+						color = "$zeron.tone.danger.ink",
 					},
 					ui.show(function(): boolean
 						local r = get_review()

@@ -22,17 +22,14 @@ return function(props: Props): Node
 		return 0.25
 	end)
 
-	local entered = false
 	ui.after(0, function()
-		if entered then
-			return
-		end
-		entered = true
-		Ando.stagger_enter({
-			{ ref = title_ref, delay = 0, dist = 16, blur = 8 },
-			{ ref = picker_ref, delay = Ando.STAGGER_BLOCK, dist = 14, blur = 8 },
-			{ ref = cta_ref, delay = Ando.STAGGER_BLOCK * 2, dist = 12, blur = 6 },
-		})
+		state.once_a_visit("enter:appearance", function()
+			Ando.stagger_enter({
+				{ ref = title_ref, delay = 0, dist = 16, blur = 8 },
+				{ ref = picker_ref, delay = Ando.STAGGER_BLOCK, dist = 14, blur = 8 },
+				{ ref = cta_ref, delay = Ando.STAGGER_BLOCK * 2, dist = 12, blur = 6 },
+			})
+		end)
 	end)
 
 	return ui.overlay {

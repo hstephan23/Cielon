@@ -1,5 +1,5 @@
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpStream, ToSocketAddrs};
+use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -19,6 +19,34 @@ fn is_valid_header_value(val: &str) -> bool {
     !val.is_empty()
         && val.len() <= MAX_HEADER_VALUE_LEN
         && val.bytes().all(|b| (0x21..=0x7E).contains(&b))
+}
+
+fn is_valid_token(val: &str) -> bool {
+    !val.is_empty() && val.bytes().all(|b| (0x21..=0x7E).contains(&b))
+}
+
+fn is_valid_request_path(path: &str) -> bool {
+    path.starts_with('/') && path.bytes().all(|b| (0x21..=0x7E).contains(&b))
+}
+
+fn connect_loopback(
+    addrs: &[SocketAddr],
+    deadline: Option<std::time::Instant>,
+) -> std::io::Result<TcpStream> {
+    let mut last_err = None;
+    for addr in addrs {
+        let timeout = match deadline {
+            Some(dl) => remaining_until(dl)?.min(CONNECT_TIMEOUT),
+            None => CONNECT_TIMEOUT,
+        };
+        match TcpStream::connect_timeout(addr, timeout) {
+            Ok(stream) => return Ok(stream),
+            Err(err) => last_err = Some(err),
+        }
+    }
+    Err(last_err.unwrap_or_else(|| {
+        std::io::Error::other("could not resolve loopback MCP endpoint")
+    }))
 }
 
 #[derive(Clone, Default)]
@@ -56,8 +84,13 @@ fn read_token_from_env() -> anyhow::Result<String> {
             return Ok(token);
         }
     }
-    std::env::var(zeron_proto::McpServer::TOKEN_ENV)
-        .map_err(|_| anyhow::anyhow!("{} is not set", zeron_proto::McpServer::TOKEN_ENV))
+    let token = std::env::var(zeron_proto::McpServer::TOKEN_ENV)
+        .map_err(|_| anyhow::anyhow!("{} is not set", zeron_proto::McpServer::TOKEN_ENV))?;
+    let token = token.trim().to_owned();
+    if token.is_empty() {
+        anyhow::bail!("{} is empty", zeron_proto::McpServer::TOKEN_ENV);
+    }
+    Ok(token)
 }
 
 impl Endpoint {
@@ -82,6 +115,12 @@ impl Endpoint {
         if host != "127.0.0.1" && host != "localhost" {
             anyhow::bail!("refusing a non-loopback MCP endpoint: {url}");
         }
+        if !is_valid_request_path(path) {
+            anyhow::bail!("invalid MCP endpoint path");
+        }
+        if !is_valid_token(&token) {
+            anyhow::bail!("invalid MCP bearer token");
+        }
         Ok(Self {
             host: host.to_owned(),
             port: port.parse()?,
@@ -105,6 +144,7 @@ impl Endpoint {
             .clone()
     }
 
+    #[cfg(test)]
     fn current_session_id(&self) -> Option<String> {
         self.session_snapshot().session_id
     }
@@ -154,7 +194,11 @@ impl Endpoint {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(body.to_owned());
     }
 
-    fn recover_expired_session(&self, expired_sid: Option<&str>) -> bool {
+    fn recover_expired_session(
+        &self,
+        expired_sid: Option<&str>,
+        caller_deadline: Option<std::time::Instant>,
+    ) -> bool {
         let _guard = self
             .reinit_lock
             .lock()
@@ -174,7 +218,8 @@ impl Endpoint {
         let init_id = serde_json::from_str::<Value>(&init_body)
             .ok()
             .and_then(|v| v.get("id").cloned());
-        let deadline = std::time::Instant::now() + HANDSHAKE_TIMEOUT;
+        let default_deadline = std::time::Instant::now() + HANDSHAKE_TIMEOUT;
+        let deadline = caller_deadline.map_or(default_deadline, |dl| dl.min(default_deadline));
 
         let reply = match self.post_raw(&init_body, None, None, &[], Some(deadline)) {
             Ok(r) if r.status == 200 => r,
@@ -249,6 +294,7 @@ impl Endpoint {
 
     fn post(&self, body: &str, extra: &[(&str, String)]) -> std::io::Result<Reply> {
         self.post_with_deadline(body, extra, None, false)
+            .map(|(reply, _)| reply)
     }
 
     fn post_with_deadline(
@@ -257,7 +303,7 @@ impl Endpoint {
         extra: &[(&str, String)],
         deadline: Option<std::time::Instant>,
         is_initialize: bool,
-    ) -> std::io::Result<Reply> {
+    ) -> std::io::Result<(Reply, Option<String>)> {
         let snap = self.session_snapshot();
         let has_session_override = extra
             .iter()
@@ -271,11 +317,12 @@ impl Endpoint {
         let ver = (!has_version_override && !is_initialize)
             .then_some(snap.protocol_version.as_deref())
             .flatten();
+        let sent_session = sid.map(str::to_owned);
         let reply = self.post_raw(body, sid, ver, extra, deadline)?;
         if let Some(ref new_sid) = reply.session_id {
             self.set_session_id_if_gen(new_sid.clone(), snap.generation, is_initialize);
         }
-        Ok(reply)
+        Ok((reply, sent_session))
     }
 
     fn post_raw(
@@ -286,18 +333,20 @@ impl Endpoint {
         extra: &[(&str, String)],
         deadline: Option<std::time::Instant>,
     ) -> std::io::Result<Reply> {
-        let connect_timeout = match deadline {
-            Some(dl) => {
-                let rem = remaining_until(dl)?;
-                rem.min(CONNECT_TIMEOUT)
-            }
-            None => CONNECT_TIMEOUT,
-        };
-        let addr = (self.host.as_str(), self.port)
-            .to_socket_addrs()?
-            .next()
-            .ok_or_else(|| std::io::Error::other("could not resolve loopback MCP endpoint"))?;
-        let stream = TcpStream::connect_timeout(&addr, connect_timeout)?;
+        if !is_valid_request_path(&self.path) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "invalid MCP endpoint path",
+            ));
+        }
+        if !is_valid_token(&self.token) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "invalid MCP bearer token",
+            ));
+        }
+        let addrs: Vec<SocketAddr> = (self.host.as_str(), self.port).to_socket_addrs()?.collect();
+        let stream = connect_loopback(&addrs, deadline)?;
         let _ = stream.set_nodelay(true);
         let write_timeout = match deadline {
             Some(dl) => remaining_until(dl)?.min(WRITE_TIMEOUT),
@@ -916,18 +965,18 @@ fn forward_request_with_deadline(
 
     let snap = endpoint.session_snapshot();
     if !is_initialize && snap.needs_reinit {
-        let _ = endpoint.recover_expired_session(snap.session_id.as_deref());
+        let _ = endpoint.recover_expired_session(snap.session_id.as_deref(), effective_deadline);
     }
 
-    let sent_session = endpoint.current_session_id();
-    let mut send_once = || -> std::io::Result<u16> {
-        let reply = endpoint.post_with_deadline(line, &[], effective_deadline, is_initialize)?;
+    let mut dispatch_reply = |reply: Reply| -> std::io::Result<u16> {
         let status = reply.status;
-        if status == 404 && !is_initialize && (sent_session.is_some() || endpoint.session_snapshot().needs_reinit) {
+        let ok_status = (200..300).contains(&status);
+        if !ok_status && matches!(status, 401 | 403 | 502) {
             return Ok(status);
         }
         messages_until_deadline(reply, stop_on_id, effective_deadline, |message| {
             if is_initialize
+                && ok_status
                 && let Some(version) = message
                     .get("result")
                     .and_then(|r| r.get("protocolVersion"))
@@ -935,32 +984,40 @@ fn forward_request_with_deadline(
             {
                 endpoint.set_protocol_version(version.to_owned());
             }
-            if message.get("id") == Some(&id) && message.get("method").is_none() {
+            let is_answer = message.get("id") == Some(&id) && message.get("method").is_none();
+            if is_answer {
                 answered = true;
-                succeeded = (200..300).contains(&status) && message.get("result").is_some();
+                succeeded = ok_status && message.get("result").is_some();
             }
-            write_line(out, &message);
+            if ok_status || is_answer {
+                write_line(out, &message);
+            }
         })?;
         Ok(status)
     };
 
-    let mut result = send_once();
+    let mut sent_session: Option<String> = None;
+    let mut result = endpoint
+        .post_with_deadline(line, &[], effective_deadline, is_initialize)
+        .and_then(|(reply, wire_sid)| {
+            sent_session = wire_sid;
+            if reply.status == 404
+                && !is_initialize
+                && (sent_session.is_some() || endpoint.session_snapshot().needs_reinit)
+            {
+                return Ok(404);
+            }
+            dispatch_reply(reply)
+        });
+
     if let Ok(404) = result
         && !is_initialize
         && (sent_session.is_some() || endpoint.session_snapshot().needs_reinit)
-        && endpoint.recover_expired_session(sent_session.as_deref())
+        && endpoint.recover_expired_session(sent_session.as_deref(), effective_deadline)
     {
-        result = endpoint.post(line, &[]).and_then(|reply| {
-            let status = reply.status;
-            messages(reply, |message| {
-                if message.get("id") == Some(&id) && message.get("method").is_none() {
-                    answered = true;
-                    succeeded = (200..300).contains(&status) && message.get("result").is_some();
-                }
-                write_line(out, &message);
-            })
-            .map(|()| status)
-        });
+        result = endpoint
+            .post_with_deadline(line, &[], effective_deadline, false)
+            .and_then(|(reply, _)| dispatch_reply(reply));
     }
 
     if !answered {
@@ -1092,7 +1149,9 @@ fn run_stdio<R: BufRead>(
                     let dl = handshake_deadline
                         .take()
                         .unwrap_or_else(|| std::time::Instant::now() + handshake_timeout);
-                    let notif_res = endpoint.post_with_deadline(&body, &[], Some(dl), false);
+                    let notif_res = endpoint
+                        .post_with_deadline(&body, &[], Some(dl), false)
+                        .map(|(reply, _)| reply);
                     let handshake_err = match notif_res {
                         Ok(reply) if (200..300).contains(&reply.status) => {
                             messages_until_deadline(reply, None, Some(dl), |_| {})
@@ -1746,6 +1805,119 @@ mod tests {
                 ],
                 "tools/list must never be forwarded after truncated SSE initialized"
             );
+        }
+    }
+
+    #[test]
+    fn rejects_crlf_and_control_chars_in_token_and_path() {
+        for bad_tok in [
+            "",
+            "tok\r\nX-Evil: 1",
+            "tok\n",
+            "tok\r",
+            "tok\0x",
+            "tok with space",
+        ] {
+            assert!(
+                Endpoint::parse("http://127.0.0.1:4321/mcp", bad_tok.into()).is_err(),
+                "token {bad_tok:?} must be rejected"
+            );
+        }
+        for bad_url in [
+            "http://127.0.0.1:4321/mcp\r\nX-Evil: 1",
+            "http://127.0.0.1:4321/mcp\n",
+            "http://127.0.0.1:4321/mcp HTTP/1.1",
+            "http://127.0.0.1:4321/mcp\0x",
+        ] {
+            assert!(
+                Endpoint::parse(bad_url, "tok".into()).is_err(),
+                "url {bad_url:?} must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn connect_loopback_falls_through_refused_address_to_live_endpoint() {
+        let dead = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let dead_addr = dead.local_addr().unwrap();
+        drop(dead);
+
+        let live = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let live_addr = live.local_addr().unwrap();
+        let acceptor = std::thread::spawn(move || live.accept().is_ok());
+
+        let stream = connect_loopback(&[dead_addr, live_addr], None).unwrap();
+        assert_eq!(stream.peer_addr().unwrap(), live_addr);
+        drop(stream);
+        assert!(acceptor.join().unwrap());
+    }
+
+    #[test]
+    fn http_401_403_502_error_bodies_do_not_emit_double_jsonrpc_frames() {
+        struct SharedVec(Arc<Mutex<Vec<u8>>>);
+        impl Write for SharedVec {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        for (status, reason) in [
+            (401u16, "Unauthorized"),
+            (403, "Forbidden"),
+            (502, "Bad Gateway"),
+        ] {
+            let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let srv = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut line = String::new();
+                let mut len = 0usize;
+                reader.read_line(&mut line).unwrap();
+                loop {
+                    line.clear();
+                    if reader.read_line(&mut line).unwrap() == 0 || line.trim().is_empty() {
+                        break;
+                    }
+                    if let Some((k, v)) = line.split_once(':')
+                        && k.trim().eq_ignore_ascii_case("content-length")
+                    {
+                        len = v.trim().parse().unwrap_or(0);
+                    }
+                }
+                let mut body = vec![0u8; len];
+                if len > 0 {
+                    reader.read_exact(&mut body).unwrap();
+                }
+                let err_body = r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32603,"message":"raw"}}"#;
+                let resp = format!(
+                    "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{err_body}",
+                    err_body.len()
+                );
+                stream.write_all(resp.as_bytes()).unwrap();
+            });
+            let ep = Endpoint::parse(&format!("http://127.0.0.1:{port}/mcp"), "tok".into()).unwrap();
+            let buf = Arc::new(Mutex::new(Vec::<u8>::new()));
+            let out: Out = Arc::new(Mutex::new(Box::new(SharedVec(buf.clone()))));
+            forward_request(
+                &ep,
+                &out,
+                json!(7),
+                "tools/call",
+                r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"whoami"}}"#,
+            );
+            srv.join().unwrap();
+
+            let written = String::from_utf8(buf.lock().unwrap().clone()).unwrap();
+            let lines: Vec<&str> = written.lines().collect();
+            assert_eq!(lines.len(), 1, "HTTP {status} must emit exactly one JSON-RPC frame: {written}");
+            let frame: Value = serde_json::from_str(lines[0]).unwrap();
+            assert_eq!(frame["id"], 7);
+            assert!(frame.get("error").is_some());
         }
     }
 }

@@ -53,6 +53,8 @@ fn chat() -> Chat {
         parent_chat_id: None,
         child_kind: None,
         api_usage: None,
+        kind: Default::default(),
+        navigator: None,
         sleep: None,
     }
 }

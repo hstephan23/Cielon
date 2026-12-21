@@ -1455,10 +1455,13 @@ impl Engine {
         }
         let trial_config = config.clone();
         let trial_token_dir = token_dir.clone();
-        let idle_probes = Arc::new(std::sync::Mutex::new(None::<(
-            crate::sessions::SessionsEngine,
-            crate::terminals::Terminals,
-        )>));
+        struct IdleProbes {
+            sessions: crate::sessions::SessionsEngine,
+            terminals: crate::terminals::Terminals,
+            commands: crate::commands::Commands,
+            doc_host: crate::doc_host::DocHost,
+        }
+        let idle_probes = Arc::new(std::sync::Mutex::new(None::<IdleProbes>));
         let boot_idle_probes = idle_probes.clone();
         let boot = engine.spawn_boot(
             config.clone(),
@@ -1468,10 +1471,12 @@ impl Engine {
             move |runtime| {
                 *boot_idle_probes
                     .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((
-                    runtime.core().sessions.clone(),
-                    runtime.core().terminals.clone(),
-                ));
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(IdleProbes {
+                    sessions: runtime.core().sessions.clone(),
+                    terminals: runtime.core().terminals.clone(),
+                    commands: runtime.core().commands.clone(),
+                    doc_host: runtime.core().doc_host.clone(),
+                });
                 if let Some(updater) = runtime.core().updater() {
                     updater.restart_when_superseded();
                 }
@@ -1486,6 +1491,7 @@ impl Engine {
         );
 
         let idle_exit_secs = crate::effective_idle_exit_secs(&config);
+        let idle_descriptor_dir = descriptor_dir.clone();
         let mut auth_state = engine.auth.watch_state();
         let mut assembly = engine.state();
         let synced = engine.workspace_scope == WorkspaceScope::Synced;
@@ -1501,12 +1507,21 @@ impl Engine {
                 idle_exit_secs.unwrap_or(1),
                 activity.clone(),
                 move || {
+                    idle_descriptor_dir
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .clone()
+                },
+                move || {
                     let guard = idle_probes
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
                     match guard.as_ref() {
-                        Some((sessions, terminals)) => {
-                            sessions.active_count() == 0 && !terminals.any_open()
+                        Some(probes) => {
+                            !probes.sessions.any_active()
+                                && !probes.terminals.any_open()
+                                && probes.commands.running() == 0
+                                && !probes.doc_host.has_waiting_commands()
                         }
                         None => false,
                     }

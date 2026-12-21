@@ -1,4 +1,4 @@
-import { SELF } from "cloudflare:test";
+import { SELF, env, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { decodeFrame, encodeFrame, FRAME, type Frame } from "../../src/chat-frames";
 import { signWorkOsPayload } from "../../src/user-directory";
@@ -498,5 +498,148 @@ describe("Multiplayer Follow & Ephemeral Live Pointers (Milestone 4)", () => {
       sender.socket.close();
       receiver.socket.close();
     }
+  });
+
+  it("preserves openDoor and typingDraft across hello backfill, pointer sweep, DO hibernation, and refresh heartbeats", async () => {
+    const orgId = newId("org");
+    const ownerId = newUserId("owner");
+    const viewerId = newUserId("viewer");
+    await seedOrg(orgId, [
+      { userId: ownerId, role: "admin" },
+      { userId: viewerId, role: "member" }
+    ]);
+    const ownerTok = bearerOf(ownerId, orgId);
+    const viewerTok = bearerOf(viewerId, orgId);
+    const chatId = newId("chat_opendoor");
+
+    expect(
+      (
+        await api("PUT", `/org/${orgId}/shares/${chatId}`, ownerTok, {
+          hostDeviceId: "dev-owner",
+          hostKind: "org_cloud",
+          title: "Open door & typingDraft regression",
+          orgRole: "none",
+          members: [{ userId: viewerId, role: "viewer" }]
+        })
+      ).status
+    ).toBe(200);
+
+    const ownerWs = await connectChatWs(chatId, ownerTok, "dev-owner");
+    // Owner sets openDoor: true, typingDraft, and a short-lived 500ms pointer.
+    ownerWs.sendFrame(
+      FRAME.presence,
+      { state: "typing", at: Date.now() },
+      enc.encode(
+        JSON.stringify({
+          openDoor: true,
+          typingDraft: "checking edge presence fix",
+          pointer: {
+            kind: "preview",
+            targetId: "svc_web",
+            x: 0.5,
+            y: 0.5,
+            seq: 1,
+            ttlMs: 500
+          }
+        })
+      )
+    );
+
+    // (a) Joining peer receives existing peer's openDoor and typingDraft in hello backfill!
+    const joiner1 = await connectChatWs(chatId, viewerTok, "dev-join-1");
+    const helloPresence1 = await joiner1.nextOf(FRAME.presence);
+    expect(helloPresence1.header).toMatchObject({
+      userId: ownerId,
+      device: "dev-owner",
+      state: "typing"
+    });
+    expect(parsePresencePayload(helloPresence1)).toMatchObject({
+      openDoor: true,
+      typingDraft: "checking edge presence fix"
+    });
+
+    // (b) Wait for short-lived pointer to expire so sweepPresence runs -> openDoor and typingDraft survive!
+    await new Promise((r) => setTimeout(r, 600));
+    const joiner2 = await connectChatWs(chatId, viewerTok, "dev-join-2");
+    const helloPresence2 = await joiner2.nextOf(FRAME.presence);
+    expect(helloPresence2.header).toMatchObject({
+      userId: ownerId,
+      device: "dev-owner",
+      state: "typing"
+    });
+    const body2 = parsePresencePayload(helloPresence2);
+    expect(body2.openDoor).toBe(true);
+    expect(body2.typingDraft).toBe("checking edge presence fix");
+    expect(body2.pointer).toBeUndefined();
+
+    // GET /stats also reports openDoor and typingDraft accurately.
+    const statsRes = await api("GET", `/chat2/${chatId}/stats`, ownerTok);
+    expect(statsRes.status).toBe(200);
+    const stats = (await statsRes.json()) as { presenceMembers?: Array<Record<string, unknown>> };
+    expect(stats.presenceMembers).toEqual([
+      expect.objectContaining({
+        userId: ownerId,
+        deviceId: "dev-owner",
+        openDoor: true,
+        typingDraft: "checking edge presence fix"
+      })
+    ]);
+
+    // (c) Simulate DO hibernation (clear in-memory presence maps, preserving only serialized WS attachments).
+    const chatRoom = env.CHAT_ROOMS.get(env.CHAT_ROOMS.idFromName(`chat2/${chatId}`));
+    await runInDurableObject(chatRoom, (instance) => {
+      const target = instance as unknown as {
+        presence: Map<string, number>;
+        presenceMembers: Map<string, unknown>;
+        presenceHighWater: Map<string, unknown>;
+        presenceAnnounced: Set<WebSocket>;
+      };
+      target.presence.clear();
+      target.presenceMembers.clear();
+      target.presenceHighWater.clear();
+      target.presenceAnnounced.clear();
+    });
+
+    const joinerAfterHibernate = await connectChatWs(chatId, viewerTok, "dev-join-3");
+    const helloAfterHibernate = await joinerAfterHibernate.nextOf(FRAME.presence);
+    expect(helloAfterHibernate.header).toMatchObject({
+      userId: ownerId,
+      device: "dev-owner",
+      state: "typing"
+    });
+    expect(parsePresencePayload(helloAfterHibernate)).toMatchObject({
+      openDoor: true
+    });
+
+    // (d) 15s openDoor refresh heartbeat (state unchanged, openDoor still true) is NOT silently dropped!
+    ownerWs.sendFrame(
+      FRAME.presence,
+      { state: "viewing", at: Date.now() },
+      enc.encode(JSON.stringify({ openDoor: true }))
+    );
+    const switchToViewing = await joinerAfterHibernate.nextOf(FRAME.presence);
+    expect(switchToViewing.header.state).toBe("viewing");
+    expect(parsePresencePayload(switchToViewing).openDoor).toBe(true);
+
+    // Send a second identical refresh heartbeat while already viewing + openDoor: true.
+    const refreshAt = Date.now() + 15_000;
+    ownerWs.sendFrame(
+      FRAME.presence,
+      { state: "viewing", at: refreshAt },
+      enc.encode(JSON.stringify({ openDoor: true }))
+    );
+    const heartbeatRx = await joinerAfterHibernate.nextOf(FRAME.presence);
+    expect(heartbeatRx.header).toMatchObject({
+      userId: ownerId,
+      device: "dev-owner",
+      state: "viewing",
+      at: refreshAt
+    });
+    expect(parsePresencePayload(heartbeatRx)).toMatchObject({ openDoor: true });
+
+    ownerWs.socket.close();
+    joiner1.socket.close();
+    joiner2.socket.close();
+    joinerAfterHibernate.socket.close();
   });
 });

@@ -42,7 +42,6 @@ M.HIDDEN_SETTINGS_PAGES = {
 	archived = true,
 	notifications = true,
 	providers = true,
-	activity = true,
 	projects = true,
 	browser_history = true,
 	appshots = true,
@@ -428,6 +427,14 @@ function M.enable()
 		if inbox and inbox.close then
 			inbox.close()
 		end
+		local follow: any = boundary.load("@app/screens/chat/follow")
+		if follow and follow.stop then
+			follow.stop("streamer")
+		end
+		local comparison: any = boundary.load("@app/screens/chat/comparison")
+		if comparison and comparison.close then
+			comparison.close()
+		end
 		M.active:set(true)
 	end)
 end
@@ -575,6 +582,10 @@ local IndicatorInner = ui.component(function(): Node
 			end,
 			on_click = function()
 				menu_open:set(false)
+				local general: any = boundary.load("@app/screens/settings/general")
+				if general and general.tab then
+					general.tab:set("privacy")
+				end
 				local route: any = boundary.load("@app/screens/shell/route")
 				if route then
 					route.settings("general")

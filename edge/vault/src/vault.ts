@@ -152,13 +152,21 @@ export class Vault implements VaultRpc {
       if (body.ownerUserId !== undefined && !isId(body.ownerUserId)) return fail("bad_request", "malformed ownerUserId");
       const ownerUserId =
         scope === "org" && body.kind === "laptop" ? (body.ownerUserId ?? caller.userId) : body.ownerUserId;
-      const result = await devicesStub(this.env, principalId, scope).enroll(principalId, caller.orgId, {
-        deviceId: body.deviceId,
-        kind: body.kind,
-        publicKey: body.publicKey,
-        ...(body.parentId !== undefined ? { parentId: body.parentId } : {}),
-        ...(ownerUserId !== undefined ? { ownerUserId } : {})
-      });
+      const result = await devicesStub(this.env, principalId, scope).enroll(
+        principalId,
+        caller.orgId,
+        {
+          deviceId: body.deviceId,
+          kind: body.kind,
+          publicKey: body.publicKey,
+          ...(body.parentId !== undefined ? { parentId: body.parentId } : {}),
+          ...(ownerUserId !== undefined ? { ownerUserId } : {})
+        },
+        {
+          scope,
+          isAdmin: scope === "personal" ? true : caller.isAdmin === true
+        }
+      );
       if (!result.ok) return result;
       return this.view(principalId, scope);
     });

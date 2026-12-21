@@ -556,14 +556,16 @@ local function signed_out(narrow: () -> boolean): Node
 	local community = ui.shared("cielon.community", false):get()
 	if community or ui.shared("cielon.local_only", false):get() then
 		return ds.Settings.Page {
-			title = if community then "Cielon Community" else "Cielon",
-			description = "Your workspace lives on this device. You can manage individual coding agents in Providers.",
+			title = if community then ui.t("settings.profile.local_only.title_community") else ui.t("settings.profile.local_only.title"),
+			description = ui.t("settings.profile.local_only.description"),
 			ds.Settings.Section {
 				ds.Settings.Group {
 					ds.Settings.Row {
 						icon = "user-rounded",
-						label = "Local workspace",
-						description = if community then "No Cielon sign-in is needed. Use the sidebar switcher to create or join an accountless team." else "No Cielon sign-in is needed. Team sharing and device sync are unavailable in this edition.",
+						label = ui.t("settings.profile.local_only.label"),
+						description = if community
+							then ui.t("settings.profile.local_only.description_community")
+							else ui.t("settings.profile.local_only.description_edition"),
 					},
 				},
 			},

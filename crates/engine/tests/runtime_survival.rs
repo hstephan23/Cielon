@@ -559,11 +559,25 @@ async fn stop_cancels_sends_held_for_the_stopped_turn() {
         || {
             rig.ledger.kills.load(Ordering::SeqCst) == 1
                 && status(&rig.core) == Some(SessionStatus::Idle)
-                && queued(&rig).is_empty()
         },
-        "the stop to cancel the held send",
+        "the stop to settle",
     )
     .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        queued(&rig),
+        ["held before the stop"],
+        "a send held for the stopped turn stays paused in the queue"
+    );
+    assert!(
+        !rig.ledger
+            .prompts
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(p, _)| p.contains("held before the stop")),
+        "a send held for the stopped turn must not auto-run after the Stop"
+    );
     rig.core
         .doc_host
         .queue_command(
@@ -574,28 +588,24 @@ async fn stop_cancels_sends_held_for_the_stopped_turn() {
             },
         )
         .unwrap();
+    settle(&rig, 3).await;
     wait_for(
-        || {
-            rig.ledger
-                .prompts
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|(p, _)| p == "after the stop")
-        },
-        "the next message to run",
+        || queued(&rig).is_empty(),
+        "the paused queue row to drain once a new send resumes the queue",
     )
     .await;
-    settle(&rig, 2).await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert!(
-        !rig.ledger
-            .prompts
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|(p, _)| p.contains("held before the stop")),
-        "a send held for the stopped turn ran after the Stop"
+    let prompts: Vec<String> = rig
+        .ledger
+        .prompts
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(p, _)| p.clone())
+        .collect();
+    assert_eq!(
+        prompts,
+        vec!["wait: first", "after the stop", "held before the stop"],
+        "the new send runs ahead of the paused row, which then drains once resumed"
     );
     rig.core.sessions.shutdown().await;
 }

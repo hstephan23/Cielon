@@ -1,3 +1,6 @@
+#[cfg(all(feature = "community", feature = "selfhost"))]
+compile_error!("features `community` and `selfhost` are mutually exclusive");
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -2410,7 +2413,23 @@ fn install_lock_path(app_root: &Path) -> PathBuf {
 }
 
 #[cfg(unix)]
-fn try_lock_install_root_checked(app_root: &Path) -> std::io::Result<Option<std::fs::File>> {
+struct InstallLock(std::fs::File);
+
+#[cfg(unix)]
+impl Drop for InstallLock {
+    fn drop(&mut self) {
+        use std::os::unix::io::AsRawFd as _;
+        loop {
+            let rc = unsafe { libc::flock(self.0.as_raw_fd(), libc::LOCK_UN) };
+            if rc == 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
+                break;
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+fn try_lock_install_root_checked(app_root: &Path) -> std::io::Result<Option<InstallLock>> {
     use std::os::unix::io::AsRawFd as _;
     let lock_path = install_lock_path(app_root);
     let file = std::fs::OpenOptions::new()
@@ -2421,7 +2440,7 @@ fn try_lock_install_root_checked(app_root: &Path) -> std::io::Result<Option<std:
     loop {
         let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
         if rc == 0 {
-            return Ok(Some(file));
+            return Ok(Some(InstallLock(file)));
         }
         let err = std::io::Error::last_os_error();
         if err.kind() == std::io::ErrorKind::Interrupted {
@@ -2435,7 +2454,7 @@ fn try_lock_install_root_checked(app_root: &Path) -> std::io::Result<Option<std:
 }
 
 #[cfg(unix)]
-fn try_lock_install_root(app_root: &Path) -> Option<std::fs::File> {
+fn try_lock_install_root(app_root: &Path) -> Option<InstallLock> {
     try_lock_install_root_checked(app_root).ok().flatten()
 }
 
@@ -2937,7 +2956,13 @@ pub(crate) fn swap_mac_bundles(incoming: &Path, bundle: &Path) -> anyhow::Result
         let parent = bundle.parent().context("app bundle has no parent directory")?;
         let name = bundle.file_name().context("app bundle has no name")?.to_string_lossy();
         let retired = parent.join(format!(".{name}.old-{}", std::process::id()));
-        let _ = std::fs::rename(incoming, &retired);
+        if retired.exists() && !process_runs_from(&retired) {
+            let _ = std::fs::remove_dir_all(&retired);
+        }
+        if std::fs::rename(incoming, &retired).is_err() {
+            let fallback = parent.join(format!(".{name}.old-{}-{}", std::process::id(), now_ms()));
+            let _ = std::fs::rename(incoming, &fallback);
+        }
         Ok(())
     }
     #[cfg(not(target_os = "macos"))]
@@ -2960,6 +2985,9 @@ pub fn apply_mac_app(staged: &Path, bundle: &Path) -> anyhow::Result<()> {
     let fresh = parent.join(format!(".{name}.new-{pid}"));
     let old = parent.join(format!(".{name}.old-{pid}"));
     let _ = std::fs::remove_dir_all(&fresh);
+    if !process_runs_from(&old) {
+        let _ = std::fs::remove_dir_all(&old);
+    }
     if let Err(err) = run(
         "ditto",
         &[&staged.to_string_lossy(), &fresh.to_string_lossy()],
@@ -2977,14 +3005,9 @@ pub fn apply_mac_app(staged: &Path, bundle: &Path) -> anyhow::Result<()> {
         let _ = std::fs::remove_dir_all(&fresh);
         return Err(err);
     }
-    if let Err(err) = std::fs::rename(bundle, &old) {
+    if let Err(err) = swap_mac_bundles(&fresh, bundle) {
         let _ = std::fs::remove_dir_all(&fresh);
-        return Err(err).context("moving the current app aside");
-    }
-    if let Err(err) = std::fs::rename(&fresh, bundle) {
-        let _ = std::fs::rename(&old, bundle);
-        let _ = std::fs::remove_dir_all(&fresh);
-        return Err(err).context("installing the new app bundle");
+        return Err(err);
     }
     prune_retired_mac_bundles(bundle);
     Ok(())
@@ -3690,13 +3713,22 @@ async fn prepare_this_install(
         InstallKind::WindowsPortable { directory } => {
             let from = windows::installed_version(&directory)
                 .unwrap_or_else(|| current_version().to_owned());
-            if !version_newer(&manifest.version, &from) {
-                return Ok(None);
+            match offer(manifest, &from, manifest.channel, Some(current_version()), None) {
+                Offer::Newer | Offer::Switch => {}
+                Offer::Held(why) => bail!(why),
+                Offer::Current => return Ok(None),
             }
-            let download = artifact_size(edge_url, manifest, &windows::artifact(&manifest.version))
+            let is_package = windows::uses_package(manifest, &directory);
+            let file = windows::stage_artifact(manifest, &directory);
+            let download = artifact_size(edge_url, manifest, &file)
                 .await
                 .unwrap_or(transaction::UNKNOWN_ARTIFACT_BYTES);
-            if let Err(why) = transaction::ensure_room(data_dir, &directory, download) {
+            let headroom = if is_package {
+                download.saturating_mul(2)
+            } else {
+                download
+            };
+            if let Err(why) = transaction::ensure_room(data_dir, &directory, headroom) {
                 bail!(why);
             }
             let incoming = windows::stage(edge_url, manifest, &directory).await?;
@@ -3961,7 +3993,14 @@ impl SupersededRestart {
         quiescent: impl Fn() -> bool,
         restart: impl FnOnce() -> anyhow::Result<()>,
     ) {
-        if !version_newer(installed, running) || self.attempted.as_deref() == Some(installed) {
+        let same_version = match (parse_version(installed), parse_version(running)) {
+            (Some(i), Some(r)) => i == r,
+            _ => installed.trim() == running.trim(),
+        };
+        if same_version
+            || parse_version(installed).is_none()
+            || self.attempted.as_deref() == Some(installed)
+        {
             self.waiting = false;
             return;
         }
@@ -3972,19 +4011,25 @@ impl SupersededRestart {
                 tracing::info!(
                     installed,
                     running,
-                    "newer version installed; restart deferred: sessions or terminals active, or waiting for the app"
+                    "different version installed; restart deferred: sessions or terminals active, or waiting for the app"
                 );
             }
             return;
         }
-        self.attempted = Some(installed.to_owned());
         tracing::info!(
             installed,
             running,
-            "newer version installed; restarting service"
+            "different version installed; restarting service"
         );
-        if let Err(err) = restart() {
-            tracing::warn!(error = %err, "service restart failed — restart the engine to finish the update");
+        match restart() {
+            Ok(()) => {
+                self.attempted = Some(installed.to_owned());
+                self.waiting = false;
+            }
+            Err(err) => {
+                self.waiting = true;
+                tracing::warn!(error = %err, "service restart failed — restart the engine to finish the update");
+            }
         }
     }
 }
@@ -4552,12 +4597,26 @@ mod tests {
                 Some(Path::new("/home/u")),
                 "linux",
             ),
-            if cfg!(feature = "community") {
+            if cfg!(feature = "community") || cfg!(feature = "selfhost") {
                 InstallKind::Unmanaged
             } else {
                 InstallKind::Managed {
                     app_root: PathBuf::from("/home/u/.cielon-app/app"),
                 }
+            }
+        );
+        assert_eq!(
+            detect_install_from_for_os(
+                Path::new("/home/u/.cielon/app/0.1.1/zeron"),
+                Some(Path::new("/home/u")),
+                "linux",
+            ),
+            if cfg!(feature = "selfhost") && !cfg!(feature = "community") {
+                InstallKind::Managed {
+                    app_root: PathBuf::from("/home/u/.cielon/app"),
+                }
+            } else {
+                InstallKind::Unmanaged
             }
         );
         assert_eq!(
@@ -4878,6 +4937,26 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn install_lock_drop_unlocks_even_with_duplicated_fd() {
+        let tmp = tempfile::tempdir().unwrap();
+        let app_root = tmp.path().join("app");
+        std::fs::create_dir_all(&app_root).unwrap();
+
+        let held = try_lock_install_root(&app_root).expect("acquire install lock");
+        let dup = held.0.try_clone().expect("duplicate descriptor");
+        assert!(try_lock_install_root(&app_root).is_none());
+        drop(held);
+
+        let reacquired =
+            try_lock_install_root(&app_root).expect("reacquire after drop despite duplicated fd");
+        drop(dup);
+        assert!(try_lock_install_root(&app_root).is_none());
+        drop(reacquired);
+        assert!(try_lock_install_root(&app_root).is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn apply_headless_refuses_when_install_lock_is_held() {
         let tmp = tempfile::tempdir().unwrap();
         let app_root = tmp.path().join("app");
@@ -5007,7 +5086,6 @@ mod tests {
         };
         let mut superseded = SupersededRestart::default();
         superseded.poll_installed("0.2.0", "0.2.0", || true, restart);
-        superseded.poll_installed("0.1.9", "0.2.0", || true, restart);
         assert_eq!(restarts.get(), 0);
         superseded.poll_installed("0.2.1", "0.2.0", || false, restart);
         assert_eq!(restarts.get(), 0);
@@ -5016,6 +5094,33 @@ mod tests {
         assert_eq!(restarts.get(), 1);
         superseded.poll_installed("0.2.2", "0.2.0", || true, restart);
         assert_eq!(restarts.get(), 2);
+        superseded.poll_installed("0.1.9", "0.2.0", || true, restart);
+        assert_eq!(restarts.get(), 3);
+    }
+
+    #[test]
+    fn superseded_service_retries_after_transient_restart_error() {
+        let attempts = std::cell::Cell::new(0);
+        let mut superseded = SupersededRestart::default();
+        superseded.poll_installed("0.2.1", "0.2.0", || true, || {
+            attempts.set(attempts.get() + 1);
+            bail!("temporary restart failure")
+        });
+        assert_eq!(attempts.get(), 1);
+        assert!(superseded.waiting);
+
+        superseded.poll_installed("0.2.1", "0.2.0", || true, || {
+            attempts.set(attempts.get() + 1);
+            Ok(())
+        });
+        assert_eq!(attempts.get(), 2);
+        assert!(!superseded.waiting);
+
+        superseded.poll_installed("0.2.1", "0.2.0", || true, || {
+            attempts.set(attempts.get() + 1);
+            Ok(())
+        });
+        assert_eq!(attempts.get(), 2);
     }
 
     #[test]
@@ -5030,6 +5135,7 @@ mod tests {
         };
         assert_eq!(attempts("0.2.137-beta.19", "0.2.137-beta.18"), 1);
         assert_eq!(attempts("0.2.137", "0.2.137-beta.19"), 1);
+        assert_eq!(attempts("0.2.136", "0.2.137-beta.19"), 1);
         assert_eq!(attempts("0.2.137-beta.18", "0.2.137-beta.18"), 0);
         assert_eq!(attempts("0.2.137", "0.2.137"), 0);
     }

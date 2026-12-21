@@ -135,9 +135,13 @@ const connectChatWs = async (chatId: string, token: string, device: string) => {
       await new Promise<void>((resolve) => waiters.push(resolve));
     }
   };
+  const waitForClosed = async () => {
+    await expect.poll(() => closed).toBeDefined();
+    return closed!;
+  };
   sendFrame(FRAME.hello, { cursor: 0, device });
   const state = await nextOf(FRAME.state);
-  return { ws, state, frames, sendFrame, nextOf, getClosed: () => closed };
+  return { ws, state, frames, sendFrame, nextOf, getClosed: () => closed, waitForClosed };
 };
 
 interface DeviceSocket {
@@ -959,5 +963,218 @@ describe("Milestone 3 — Live Co-Driving, Tiered Host Boundaries & Session Prev
     });
     expect(directPush.status).toBe(200);
     expect(await directPush.json()).toMatchObject({ configured: true, targets: 1 });
+  });
+
+  it("isolates shared-chat viewer device IDs, blocks catalog DoS & signaling hijack, and rejects viewer-to-viewer signaling", async () => {
+    const orgId = newId("org");
+    const ownerId = newUserId("owner");
+    const viewerAId = newUserId("viewera");
+    const viewerBId = newUserId("viewerb");
+
+    await seedOrg(orgId, [
+      { userId: ownerId, role: "admin" },
+      { userId: viewerAId, role: "member" },
+      { userId: viewerBId, role: "member" }
+    ]);
+
+    const ownerTok = bearerOf(ownerId, orgId);
+    const viewerATok = bearerOf(viewerAId, orgId);
+    const viewerBTok = bearerOf(viewerBId, orgId);
+    const chatId = newId("prevsec");
+
+    await seedDriverHost(orgId, ownerId, chatId, "cloud-prevsec-1");
+    expect(
+      (
+        await api("PUT", `/org/${orgId}/shares/${chatId}`, ownerTok, {
+          hostKind: "personal_cloud",
+          hostDeviceId: "cloud-prevsec-1",
+          members: [
+            { userId: viewerAId, role: "viewer" },
+            { userId: viewerBId, role: "viewer" }
+          ]
+        })
+      ).status
+    ).toBe(200);
+
+    // Owner publishes a catalog on device "host-pub".
+    const publisher = await dialPreview(`/preview/chat/${chatId}/ws?device=host-pub&role=publisher`, ownerTok);
+    expect(publisher.status).toBe(101);
+    const publishedSvc = sampleService("host-pub", "svc-live", chatId, 3001);
+    publisher.ws!.send(JSON.stringify({ type: "catalog", services: [publishedSvc] }));
+
+    // Viewer A attempts to spoof the publisher's device ID ("host-pub")!
+    const spoofViewer = await dialPreview(`/preview/chat/${chatId}/ws?device=host-pub`, viewerATok);
+    expect(spoofViewer.status).toBe(101);
+    const spoofCatalog = await spoofViewer.nextMessage(
+      (m) => m.type === "catalog" && m.device === "host-pub"
+    );
+    expect(spoofCatalog.services).toEqual([publishedSvc]);
+
+    // Viewer B connects with the same query param ("host-pub"): receives ONLY publisher's catalog, NEVER viewer A's device ID!
+    const viewerB = await dialPreview(`/preview/chat/${chatId}/ws?device=host-pub`, viewerBTok);
+    expect(viewerB.status).toBe(101);
+    const viewerBCatalog = await viewerB.nextMessage(
+      (m) => m.type === "catalog" && m.device === "host-pub"
+    );
+    expect(viewerBCatalog.services).toEqual([publishedSvc]);
+    await new Promise((r) => setTimeout(r, 80));
+    expect(viewerB.messages.filter((m) => m.type === "catalog" && m.device !== "host-pub")).toEqual([]);
+
+    // Viewer A disconnects: must NOT delete publisher's catalog or broadcast "gone" for "host-pub" to Viewer B!
+    const previewRoom = env.PREVIEW_ROOMS.get(env.PREVIEW_ROOMS.idFromName(`preview-chat1/${chatId}`));
+    spoofViewer.ws!.close();
+    await expect
+      .poll(() =>
+        runInDurableObject(previewRoom, (_inst, state) => state.getWebSockets(`peer-user:${viewerAId}`).length)
+      )
+      .toBe(0);
+    await new Promise((r) => setTimeout(r, 80));
+    expect(viewerB.messages.some((m) => m.type === "gone")).toBe(false);
+
+    // A fresh Viewer A reconnects and STILL receives the publisher's intact catalog!
+    const viewerA = await dialPreview(`/preview/chat/${chatId}/ws?device=viewer-dev`, viewerATok);
+    expect(viewerA.status).toBe(101);
+    const intactCatalog = await viewerA.nextMessage(
+      (m) => m.type === "catalog" && m.device === "host-pub"
+    );
+    expect(intactCatalog.services).toEqual([publishedSvc]);
+    await new Promise((r) => setTimeout(r, 80));
+    // Must not leak viewerB's device ID in catalog backfill.
+    expect(viewerA.messages.filter((m) => m.type === "catalog" && m.device !== "host-pub")).toEqual([]);
+
+    // Viewer A signals publisher "host-pub" -> publisher receives signal (not viewerB!), and reply reaches Viewer A.
+    viewerA.ws!.send(
+      JSON.stringify({ type: "signal", to: "host-pub", signal: { kind: "connect", session: "sess_1" } })
+    );
+    const pubSignal = await publisher.nextMessage((m) => m.type === "signal");
+    expect(pubSignal.signal).toEqual({ kind: "connect", session: "sess_1" });
+    const viewerAServerDevice = pubSignal.from as string;
+    expect(viewerAServerDevice).not.toBe("host-pub");
+    expect(viewerAServerDevice.startsWith("viewer_")).toBe(true);
+    expect(viewerB.messages.some((m) => m.type === "signal")).toBe(false);
+
+    const sampleOffer = {
+      kind: "offer",
+      session: "sess_1",
+      sdp: { type: "offer", sdp: "v=0\r\na=fingerprint:sha-256 AA:BB\r\n" }
+    };
+    publisher.ws!.send(JSON.stringify({ type: "signal", to: viewerAServerDevice, signal: sampleOffer }));
+    const rxOffer = await viewerA.nextMessage((m) => m.type === "signal");
+    expect(rxOffer).toEqual({ type: "signal", from: "host-pub", signal: sampleOffer });
+
+    // Viewer B attempts viewer-to-viewer signaling directly targeting Viewer A's internal device ID -> closed 1008, Viewer A gets nothing!
+    viewerB.ws!.send(
+      JSON.stringify({ type: "signal", to: viewerAServerDevice, signal: { kind: "connect", session: "hijack_1" } })
+    );
+    expect((await viewerB.waitForClosed()).code).toBe(1008);
+    await new Promise((r) => setTimeout(r, 80));
+    expect(viewerA.messages.some((m) => m.type === "signal")).toBe(false);
+
+    // Defense in depth: direct DO connection attempting to spoof publisher's device ID is rejected with 409.
+    const directSpoof = await previewRoom.fetch("https://preview/ws?device=host-pub", {
+      headers: {
+        upgrade: "websocket",
+        [AUTH_USER_HEADER]: viewerBId,
+        [USER_ID_HEADER]: viewerBId,
+        [PREVIEW_CHAT_ID_HEADER]: chatId
+      }
+    });
+    expect(directSpoof.status).toBe(409);
+
+    viewerA.ws!.close();
+    publisher.ws!.close();
+  });
+
+  it("disabling allowWholeOrgShare immediately revokes existing whole-org drivers from ChatRoom, PreviewRoom, and future access", async () => {
+    const orgId = newId("org");
+    const adminId = newUserId("admin");
+    const ownerId = newUserId("owner");
+    const wholeOrgUserId = newUserId("wholeorg");
+    const explicitViewerId = newUserId("explicit");
+
+    await seedOrg(orgId, [
+      { userId: adminId, role: "admin" },
+      { userId: ownerId, role: "member" },
+      { userId: wholeOrgUserId, role: "member" },
+      { userId: explicitViewerId, role: "member" }
+    ]);
+
+    const adminTok = bearerOf(adminId, orgId);
+    const ownerTok = bearerOf(ownerId, orgId);
+    const wholeOrgTok = bearerOf(wholeOrgUserId, orgId);
+    const explicitTok = bearerOf(explicitViewerId, orgId);
+    const chatId = newId("wholeorg_chat");
+
+    await seedDriverHost(orgId, ownerId, chatId, "cloud-wo-1");
+    // Step 1: share as whole-org viewer + explicit viewer, then promote whole-org to driver.
+    expect(
+      (
+        await api("PUT", `/org/${orgId}/shares/${chatId}`, ownerTok, {
+          hostKind: "personal_cloud",
+          hostDeviceId: "cloud-wo-1",
+          orgRole: "viewer",
+          members: [{ userId: explicitViewerId, role: "viewer" }]
+        })
+      ).status
+    ).toBe(200);
+    expect(
+      (
+        await api("PUT", `/org/${orgId}/shares/${chatId}`, ownerTok, {
+          hostKind: "personal_cloud",
+          hostDeviceId: "cloud-wo-1",
+          orgRole: "driver",
+          members: [{ userId: explicitViewerId, role: "viewer" }]
+        })
+      ).status
+    ).toBe(200);
+
+    // Connect live ChatRoom, PreviewRoom, and OrgRoom sockets for whole-org driver and explicit viewer.
+    const wholeOrgChat = await connectChatWs(chatId, wholeOrgTok, "wo-chat-dev");
+    expect(wholeOrgChat.state.header).toMatchObject({ role: "driver" });
+    const explicitChat = await connectChatWs(chatId, explicitTok, "exp-chat-dev");
+    expect(explicitChat.state.header).toMatchObject({ role: "viewer" });
+
+    const publisher = await dialPreview(`/preview/chat/${chatId}/ws?device=cloud-wo-1&role=publisher`, ownerTok);
+    expect(publisher.status).toBe(101);
+    const wholeOrgPreview = await dialPreview(`/preview/chat/${chatId}/ws?device=wo-prev`, wholeOrgTok);
+    expect(wholeOrgPreview.status).toBe(101);
+    const explicitPreview = await dialPreview(`/preview/chat/${chatId}/ws?device=exp-prev`, explicitTok);
+    expect(explicitPreview.status).toBe(101);
+
+    // Admin disables allowWholeOrgShare policy.
+    const patchRes = await api("PATCH", `/org/${orgId}/policies`, adminTok, { allowWholeOrgShare: false });
+    expect(patchRes.status).toBe(200);
+
+    // Existing whole-org driver sockets are immediately evicted with 4403 from both ChatRoom and PreviewRoom.
+    expect((await wholeOrgChat.waitForClosed()).code).toBe(4403);
+    expect((await wholeOrgPreview.waitForClosed()).code).toBe(4403);
+
+    // Explicit member sockets remain connected and unaffected.
+    expect(explicitChat.getClosed()).toBeUndefined();
+    expect(explicitPreview.getClosed()).toBeUndefined();
+
+    // Future ChatRoom HTTP, ChatRoom WS, and PreviewRoom WS requests from whole-org user are rejected with 403.
+    expect((await api("GET", `/chat2/${chatId}/stats`, wholeOrgTok)).status).toBe(403);
+    expect((await dialPreview(`/preview/chat/${chatId}/ws?device=wo-retry`, wholeOrgTok)).status).toBe(403);
+    expect(
+      (
+        await SELF.fetch(`https://edge.test/chat2/${chatId}/ws?device=wo-retry&chatId=${chatId}`, {
+          headers: { authorization: `Bearer ${wholeOrgTok}`, upgrade: "websocket" }
+        })
+      ).status
+    ).toBe(403);
+
+    // Even if a legacy DB row still has org_role='driver' while allowWholeOrgShare=false, access stays denied!
+    const orgRoom = env.ORG_ROOMS.get(env.ORG_ROOMS.idFromName(`org1/${orgId}`));
+    await runInDurableObject(orgRoom, (_inst, state) => {
+      state.storage.sql.exec("UPDATE shares SET org_role = 'driver' WHERE chat_id = ?", chatId);
+    });
+    expect((await api("GET", `/chat2/${chatId}/stats`, wholeOrgTok)).status).toBe(403);
+    expect((await dialPreview(`/preview/chat/${chatId}/ws?device=wo-legacy`, wholeOrgTok)).status).toBe(403);
+    expect((await api("GET", `/chat2/${chatId}/stats`, explicitTok)).status).toBe(200);
+
+    explicitChat.ws.close();
+    explicitPreview.ws!.close();
+    publisher.ws!.close();
   });
 });

@@ -117,6 +117,7 @@ local TITLE_KEYS: { [string]: { string } } = {
 	shortcuts = { "Shortcuts", "settings.shortcuts.title" },
 	appshots = { "Appshots", "settings.appshots.title" },
 	providers = { "Providers", "settings.providers.title" },
+	navigator = { "Navigator", "settings.navigator.title" },
 	mcp = { "MCP", "settings.mcp.title" },
 	devices = { "Devices", "settings.devices.title" },
 	projects = { "Projects", "settings.projects.title" },
@@ -258,7 +259,13 @@ function M.View(props: { inset: boolean?, collapsed: State<boolean>? }?): Node
 				value = ui.computed(function(): string?
 					local id = route.current:get().page
 					local page = if id then M.page(id) else nil
-					return if page and page.parent then page.parent else id
+					if page then
+						return if page.parent then page.parent else id
+					end
+					if id and string.sub(id, 1, 7) == "plugin-" and M.page("plugins") and not streamer.settings_page_hidden("plugins") then
+						return "plugins"
+					end
+					return id
 				end) :: any,
 				on_choose = function(id: string)
 					if id == BACK then

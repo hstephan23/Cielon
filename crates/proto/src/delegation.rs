@@ -134,6 +134,7 @@ const QUOTED: &str = "[Quoted Zeron delegated ";
 pub enum WakeKind {
     Results,
     Question,
+    Anomaly,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -160,6 +161,7 @@ pub fn wake_message(notice: &WakeNotice, body: &str) -> String {
     let kind = match notice.kind {
         WakeKind::Results => "results",
         WakeKind::Question => "question",
+        WakeKind::Anomaly => "anomaly",
     };
     let head = serde_json::to_string(notice).unwrap_or_default();
     format!("{PREFIX}{kind} {head}]\n\n{}", quote_wakes(body))

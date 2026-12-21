@@ -230,6 +230,13 @@ local LISTED: { [string]: boolean } = {
 	["shell.new_project"] = true,
 	["shell.archive"] = true,
 	["shell.toggle_sidebar"] = true,
+	["shell.split_zoom"] = true,
+	["shell.split_studio"] = true,
+	["shell.split_grid"] = true,
+	["shell.split_columns"] = true,
+	["shell.split_lens_chat"] = true,
+	["shell.split_lens_files"] = true,
+	["shell.split_lens_preview"] = true,
 	["shell.settings"] = true,
 	["shell.streamer_mode"] = true,
 	["shell.reload"] = true,
@@ -461,6 +468,16 @@ local function root(): { Item }
 		local combo = keys.combo(id)
 		return if combo ~= "" then combo else nil
 	end
+	local function title_of(id: string): string
+		local k = keys.get(id)
+		return if k then keys.title(k) else id
+	end
+	local function set_focused_lens(lens: string)
+		local focused = splits.focused:peek()
+		if focused and #splits.members:peek() >= 2 then
+			splits.set_lens(focused, lens)
+		end
+	end
 	local streaming = streamer.active:get()
 	table.insert(out, {
 		id = "a-streamer-mode",
@@ -473,6 +490,27 @@ local function root(): { Item }
 			streamer.toggle()
 		end,
 	})
+	for _, entry in
+		{
+			{ id = "shell.split_zoom", icon = "expand-arrows", keywords = "split pane zoom focus fullscreen", run = function() splits.toggle_zoom() end },
+			{ id = "shell.split_studio", icon = "split-columns", keywords = "split layout studio 1+2 panes", run = function() splits.arrange("studio") end },
+			{ id = "shell.split_grid", icon = "split-columns", keywords = "split layout grid 2x2 panes", run = function() splits.arrange("grid") end },
+			{ id = "shell.split_columns", icon = "split-columns", keywords = "split layout columns side by side panes", run = function() splits.arrange("columns") end },
+			{ id = "shell.split_lens_chat", icon = "chat-round-line", keywords = "split pane lens chat conversation", run = function() set_focused_lens("chat") end },
+			{ id = "shell.split_lens_files", icon = "folder-with-files", keywords = "split pane lens files editor", run = function() set_focused_lens("files") end },
+			{ id = "shell.split_lens_preview", icon = "eye", keywords = "split pane lens preview browser", run = function() set_focused_lens("preview") end },
+		} :: { { id: string, icon: string, keywords: string, run: () -> () } }
+	do
+		table.insert(out, {
+			id = `a-{entry.id}`,
+			label = title_of(entry.id),
+			section = locale.s("shell.palette.actions"),
+			icon = entry.icon,
+			shortcut = key_of(entry.id),
+			keywords = entry.keywords,
+			run = entry.run,
+		})
+	end
 	table.insert(out, {
 		id = "a-reload",
 		label = locale.s("shell.palette.reload_zeron"),

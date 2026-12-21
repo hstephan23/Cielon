@@ -424,7 +424,7 @@ local function pair_start_dialog(): Node
 				end
 				local sess = pair_session:peek()
 				if sess and type(sess.shortCode) == "string" then
-					ui.clipboard.set(sess.shortCode)
+					ui.clipboard.write(sess.shortCode)
 					toast.show { title = ui.t("settings.profile.native.pair_code_copied"):get(), tone = "success" }
 				end
 			end,
@@ -457,7 +457,7 @@ local function pair_start_dialog(): Node
 						on_click = function()
 							local sess = pair_session:peek()
 							if sess and type(sess.pairUrl) == "string" then
-								ui.clipboard.set(sess.pairUrl)
+								ui.clipboard.write(sess.pairUrl)
 								toast.show { title = ui.t("settings.profile.native.pair_link_copied"):get(), tone = "success" }
 							end
 						end,
@@ -595,7 +595,7 @@ function M.sections(): Node
 							local u = auth.user:peek()
 							local cid = (s and s.userId) or (u and u.id)
 							if type(cid) == "string" and cid ~= "" then
-								ui.clipboard.set(cid)
+								ui.clipboard.write(cid)
 								toast.show { title = ui.t("settings.profile.native.id_copied"):get(), tone = "success" }
 							end
 						end,
@@ -683,7 +683,7 @@ function M.sections(): Node
 			confirm = {
 				label = ui.t("settings.profile.native.copy_recovery_key"),
 				on_click = function()
-					ui.clipboard.set(exported_key:peek())
+					ui.clipboard.write(exported_key:peek())
 					toast.show { title = ui.t("settings.profile.native.recovery_copied"):get(), tone = "success" }
 				end,
 			},

@@ -97,6 +97,24 @@ impl Transport {
             loop {
                 let chunk = match reader.fill_buf().await {
                     Ok([]) => {
+                        if !skipping && !bytes.iter().all(u8::is_ascii_whitespace) {
+                            match parse_frame(&bytes).map(|frame| chunks.accept(frame)) {
+                                Some(Ok(None)) => {}
+                                Some(Ok(Some(frame))) => {
+                                    if tx.send(Ok(frame)).await.is_err() {
+                                        break;
+                                    }
+                                }
+                                Some(Err(e)) => {
+                                    let _ = tx.send(Err(HarnessError::Protocol(e))).await;
+                                    break;
+                                }
+                                None => tracing::warn!(
+                                    target: "zeron_harness::pi",
+                                    "unparseable {label} RPC line skipped"
+                                ),
+                            }
+                        }
                         let _ = tx
                             .send(Err(HarnessError::Protocol(format!(
                                 "{label} stdout closed"
@@ -467,5 +485,20 @@ mod tests {
                 .map(|f| state.accept(f))
                 .any(|r| r.is_err())
         );
+    }
+
+    #[tokio::test]
+    async fn unterminated_final_frame_is_flushed_on_eof() {
+        let (host, mut peer) = tokio::io::duplex(4096);
+        let (read, write) = tokio::io::split(host);
+        let mut transport = Transport::new("Pi", write, read);
+        peer.write_all(br#"{"type":"agent_end"}"#).await.unwrap();
+        peer.shutdown().await.unwrap();
+        drop(peer);
+        assert_eq!(
+            transport.incoming.recv().await.unwrap().unwrap(),
+            json!({"type":"agent_end"})
+        );
+        assert!(transport.incoming.recv().await.unwrap().is_err());
     }
 }

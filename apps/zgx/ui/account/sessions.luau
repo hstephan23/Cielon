@@ -93,6 +93,7 @@ export type ApiCostChat = {
 	month_usd: number,
 	subagents_usd: number?,
 	subagents_tokens: number?,
+	subagents_unpriced: number?,
 	subagent_chats: number?,
 }
 export type ApiCosts = {

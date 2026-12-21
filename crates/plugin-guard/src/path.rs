@@ -64,8 +64,8 @@ pub fn fold(rel: &str) -> String {
         .collect();
     unified
         .split('/')
-        .filter(|part| !part.is_empty() && *part != ".")
         .map(|part| part.trim_end_matches(['.', ' ']))
+        .filter(|part| !part.is_empty() && *part != ".")
         .collect::<Vec<_>>()
         .join("/")
 }
@@ -139,5 +139,14 @@ mod tests {
         }
         assert_eq!(fold("\u{212a}"), "k");
         assert_ne!(fold("screens/plugin/page.luau"), protected);
+    }
+
+    #[test]
+    fn folding_trims_before_filtering_so_dot_space_segments_never_create_leading_slashes() {
+        assert_eq!(fold(". /a"), "a");
+        assert_eq!(fold(". /screens/plugins/page.luau"), "screens/plugins/page.luau");
+        assert_eq!(fold("screens/. /plugins/page.luau"), "screens/plugins/page.luau");
+        assert_eq!(fold("   /a"), "a");
+        assert_eq!(fold(".luaurc."), ".luaurc");
     }
 }

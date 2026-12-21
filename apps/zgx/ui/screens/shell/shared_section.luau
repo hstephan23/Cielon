@@ -16,6 +16,7 @@ local ContextMenu = require("@ds/context_menu")
 local badge = require("@ds/badge")
 local SessionRow = require("@ds/session_row")
 local People = require("@ds/people")
+local Tooltip = require("@ds/tooltip")
 local locale = require("@ds/locale")
 
 local M = {}
@@ -196,7 +197,7 @@ function M.OwnerBadge(id: string): Node
 	return ui.row {
 		id = `shared-row-{id}`,
 		shrink = 0, items = "center", gap = "$space.1",
-		label = audience, tooltip = ui.text { audience, literal = true },
+		label = audience, tooltip = Tooltip { audience },
 		ui.show(function(): boolean
 			return #participants:get() == 0
 		end, ds.Icon {

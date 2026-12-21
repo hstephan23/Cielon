@@ -946,6 +946,7 @@ struct Open {
     context_usage: (Option<f64>, Option<f64>),
     queue: Vec<Json>,
     waiting: Vec<Json>,
+    mission: Option<Json>,
     forked_from: Option<Json>,
     session_seen: Json,
     session_running_seen: bool,
@@ -3537,8 +3538,29 @@ impl View {
                 view.publish_messages();
             }
         });
+        let weak = Rc::downgrade(self);
+        let mission = rpc.watch("WatchMissionBoard", json!({ "chatId": id }), move |item| {
+            if let Some(view) = weak.upgrade()
+                && view.generation.get() == generation
+            {
+                let next = (!item["board"].is_null()).then(|| item["board"].clone());
+                let changed = if let Some(open) = view.open.borrow_mut().as_mut() {
+                    if open.mission != next {
+                        open.mission = next;
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                };
+                if changed {
+                    view.publish_session();
+                }
+            }
+        });
         if let Some(open) = self.open.borrow_mut().as_mut() {
-            open.watches = vec![transcript, queue, waiting];
+            open.watches = vec![transcript, queue, waiting, mission];
         }
     }
 
@@ -7776,6 +7798,22 @@ fn session_value(chats: &Chats, open: &Open, offline: bool) -> Value {
         ("frozen", Value::Bool(share.as_ref().is_some_and(|s| s.frozen))),
         ("todos", todos(open)),
         ("tasks", Value::List(tasks.into())),
+        ("kind", s(&chat["kind"])),
+        (
+            "navigator",
+            if chat["navigator"].is_null() {
+                Value::Nil
+            } else {
+                crate::plugins::json_value(&chat["navigator"])
+            },
+        ),
+        (
+            "mission",
+            match &open.mission {
+                Some(board) => crate::plugins::json_value(board),
+                None => Value::Nil,
+            },
+        ),
     ];
     if let Some(at) = stream_heard {
         fields.push(("stream_heard", Value::Num(at as f64)));

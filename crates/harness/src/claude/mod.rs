@@ -21,7 +21,7 @@ use tokio::sync::mpsc;
 
 use zeron_proto::{
     AccessMode, AgentEvent, DoneStatus, HarnessId, McpServer, Model, ReasoningLevel, RunRequest,
-    SlashCommand, SteeringMode, UserInputAnswer, UserInputQuestion,
+    SandboxLevel, SlashCommand, SteeringMode, UserInputAnswer, UserInputQuestion,
 };
 
 use crate::approval::{self, Action};
@@ -602,13 +602,20 @@ impl ClaudeHarness {
             {
                 cmd.args(["--append-system-prompt", WAIT_ON_BACKGROUND_NOTE]);
             }
+            let mut disallowed: Vec<&str> = Vec::new();
             if request.disable_native_subagents
                 || request
                     .mcp
                     .as_ref()
                     .is_some_and(|mcp| mcp.side_chats_only())
             {
-                cmd.arg("--disallowedTools=Agent,Task,Workflow");
+                disallowed.extend(["Agent", "Task", "Workflow"]);
+            }
+            if request.sandbox == SandboxLevel::ReadOnly {
+                disallowed.extend(EDIT_TOOLS);
+            }
+            if !disallowed.is_empty() {
+                cmd.arg(format!("--disallowedTools={}", disallowed.join(",")));
             }
         }
         if !request.cwd.is_empty() {
@@ -962,6 +969,7 @@ impl Harness for ClaudeHarness {
             && Self::launch_args(live) == Self::launch_args(next)
             && caps_context_at_200k(live) == caps_context_at_200k(next)
             && access(live) == access(next)
+            && live.sandbox == next.sandbox
             && live.system_instructions == next.system_instructions
             && live.disable_native_subagents == next.disable_native_subagents
     }
@@ -1222,6 +1230,7 @@ fn launches_alike(warm: &RunRequest, request: &RunRequest) -> bool {
             == request.mcp.as_ref().is_some_and(|m| m.side_chats_only())
         && warm.system_instructions == request.system_instructions
         && warm.disable_native_subagents == request.disable_native_subagents
+        && warm.sandbox == request.sandbox
         && warm.zeron_mcp_only == request.zeron_mcp_only
 }
 
@@ -1561,6 +1570,7 @@ async fn run_session(session: Session) {
         std::collections::HashMap::new();
     let mut cli_mode: Option<String> = None;
     const STOP_SETTLE: Duration = Duration::from_secs(3);
+    const STOP_FALLBACK: Duration = Duration::from_secs(12);
     let mut stops_sent = 0u64;
     let mut stopping: Option<String> = None;
     let mut stop_settle_at: Option<tokio::time::Instant> = None;
@@ -1572,7 +1582,7 @@ async fn run_session(session: Session) {
     let mut held_done: Option<AgentEvent> = None;
     let mut last_frame_at = tokio::time::Instant::now();
     let mut done_after_interrupt = false;
-    let mut escalation: Option<tokio::task::JoinHandle<()>> = None;
+    let mut escalation: Option<crate::AbortOnDrop> = None;
     #[cfg_attr(not(unix), allow(unused_mut))]
     let mut torn_down: Vec<crate::process::Tracked> = Vec::new();
     let claude_root = config_root(&launched.env);
@@ -1768,12 +1778,17 @@ async fn run_session(session: Session) {
                         }
                         turn_open = false;
                     }
-                    if matches!(frame, Frame::Result(_))
+                    if let Frame::Result(res) = &frame
                         && !interrupted
                         && stopping.is_none()
                         && !active_since_stop
                         && stop_done_at.is_some_and(|at| at.elapsed() < STOP_SETTLE)
                     {
+                        for ev in norm.api_usage(res) {
+                            if event_tx.send(Ok(ev)).await.is_err() {
+                                break 'main;
+                            }
+                        }
                         tracing::debug!(
                             target: "zeron_harness::claude",
                             "late result of a stopped turn dropped"
@@ -1870,7 +1885,7 @@ async fn run_session(session: Session) {
                 }
             },
 
-            steer = steering.recv(), if steering_open && !interrupted => match steer {
+            steer = steering.recv(), if steering_open && !interrupted && stopping.is_none() => match steer {
                 Some(msg) => {
                     active_since_stop = true;
                     let mut switch_mode = !turn_open
@@ -1930,7 +1945,8 @@ async fn run_session(session: Session) {
                 pending_steers.clear();
                 commands.cancel_waiting();
                 stopping = Some(id.clone());
-                stop_settle_at = None;
+                let fallback = tokio::time::Instant::now() + STOP_FALLBACK;
+                stop_settle_at = Some(stop_settle_at.map_or(fallback, |existing| existing.min(fallback)));
                 stop_done_at = None;
                 if !stdin.line(wire::stop_turn_request_line(&id)) {
                     break 'main;
@@ -1986,14 +2002,14 @@ async fn run_session(session: Session) {
                 stdin.line(wire::interrupt_request_line("int_1"));
                 if let Some(pid) = crate::process::signal_target(&child) {
                     let lock_dir = lock_dir.clone();
-                    escalation = Some(tokio::spawn(async move {
+                    escalation = Some(crate::AbortOnDrop(tokio::spawn(async move {
                         tokio::time::sleep(interrupt_grace).await;
                         refresh_lock::settle(&lock_dir, refresh_lock::SETTLE_MAX).await;
                         send_signal(&pid, Signal::Term);
                         tokio::time::sleep(kill_grace).await;
                         refresh_lock::settle(&lock_dir, refresh_lock::SETTLE_MAX).await;
                         send_signal(&pid, Signal::Kill);
-                    }));
+                    })));
                 }
             },
 
@@ -2030,6 +2046,8 @@ async fn run_session(session: Session) {
             _ = event_tx.closed() => break 'main,
         }
     }
+
+    drop(escalation.take());
 
     if let Some(done) = held_done.take()
         && !event_tx.is_closed()
@@ -2079,9 +2097,6 @@ async fn run_session(session: Session) {
     stdin.close_for_teardown();
     child.shutdown_with(torn_down, kill_grace).await;
     turn.set_agent_pid(None);
-    if let Some(handle) = escalation {
-        handle.abort();
-    }
 }
 
 #[derive(Default)]
@@ -2177,6 +2192,19 @@ fn handle_control_request(
             &req.request_id,
             serde_json::json!({
                 "behavior": "deny", "message": "Tools are disabled for title generation"
+            }),
+        );
+        let _ = stdin_tx.send(StdinMsg::Line(line));
+        return;
+    }
+    if config.sandbox == SandboxLevel::ReadOnly
+        && EDIT_TOOLS.contains(&req.request.tool_name.as_str())
+    {
+        let line = control_response_line(
+            &req.request_id,
+            serde_json::json!({
+                "behavior": "deny",
+                "message": "Direct file edits are disabled in read-only Navigator mode; delegate code edits to a worker chat."
             }),
         );
         let _ = stdin_tx.send(StdinMsg::Line(line));

@@ -24,18 +24,39 @@ impl HostTerminals for Terminals {
     }
 }
 
+pub type PeerGuard = std::sync::Arc<dyn Fn(&str) -> bool + Send + Sync>;
+
 pub struct Service {
     terminals: Terminals,
+    allow_peer: Option<PeerGuard>,
 }
 
 impl Service {
     pub fn new(terminals: Terminals) -> Self {
-        Self { terminals }
+        Self {
+            terminals,
+            allow_peer: None,
+        }
+    }
+
+    pub fn with_peer_guard(terminals: Terminals, allow_peer: PeerGuard) -> Self {
+        Self {
+            terminals,
+            allow_peer: Some(allow_peer),
+        }
+    }
+
+    fn allows(&self, peer: Option<&str>) -> bool {
+        peer_allowed(peer)
+            && self
+                .allow_peer
+                .as_ref()
+                .is_none_or(|allow| peer.is_some_and(|p| allow(p)))
     }
 }
 
 fn peer_allowed(peer: Option<&str>) -> bool {
-    peer.is_some_and(|peer| !zeron_proto::is_cloud_device(peer, ""))
+    peer.is_some_and(|peer| !peer.is_empty() && !zeron_proto::is_cloud_device(peer, ""))
 }
 
 #[async_trait::async_trait]
@@ -49,7 +70,7 @@ impl zeron_preview::mux::Connector for Service {
         service: &str,
     ) -> anyhow::Result<zeron_preview::mux::BoxIo> {
         anyhow::ensure!(
-            peer_allowed(peer),
+            self.allows(peer),
             "terminals here are only reachable from the owner's devices"
         );
         let terminal_id = service
@@ -260,14 +281,22 @@ mod tests {
         terminals.close(id).unwrap();
     }
 
-    #[test]
-    fn only_the_owners_own_devices_may_attach() {
+    #[tokio::test]
+    async fn only_the_owners_own_devices_may_attach() {
         assert!(peer_allowed(Some("laptop-device")));
         assert!(!peer_allowed(None), "no anonymous links");
+        assert!(!peer_allowed(Some("")), "no empty device ids");
         assert!(
             !peer_allowed(Some(&format!("{}abc", zeron_proto::CLOUD_DEVICE_PREFIX))),
             "a Cloud machine must not reach a shell here"
         );
+        let guarded = Service::with_peer_guard(
+            Terminals::new(),
+            std::sync::Arc::new(|peer| peer == "owner-laptop"),
+        );
+        assert!(guarded.allows(Some("owner-laptop")));
+        assert!(!guarded.allows(Some("shared-chat-guest")));
+        assert!(!guarded.allows(None));
     }
 
     #[tokio::test]

@@ -150,7 +150,24 @@ pub fn evaluate_command(
         && let Some(turn_id) = &based_on.turn_id
     {
         let is_current = cx.current_turn_id == Some(turn_id.as_str());
-        if !is_current && (cx.turn_is_past)(turn_id) {
+        let caused_by_earlier_prompt = cx.current_turn_id.is_some_and(|cur| {
+            let entry_pos = cx.entries.iter().position(|c| c.id == entry.id);
+            cx.entries.iter().enumerate().any(|(idx, other)| {
+                let earlier = entry_pos.is_some_and(|pos| idx < pos)
+                    && (other.issued_at <= entry.issued_at
+                        || other.issued_by == entry.issued_by);
+                earlier
+                    && match &other.payload {
+                        SessionCommandPayload::Run { message_id, .. } => message_id == cur,
+                        SessionCommandPayload::Steer {
+                            message_id: Some(message_id),
+                            ..
+                        } => message_id == cur,
+                        _ => false,
+                    }
+            })
+        });
+        if !is_current && !caused_by_earlier_prompt && (cx.turn_is_past)(turn_id) {
             return CommandDisposition::Superseded;
         }
     }
@@ -296,6 +313,30 @@ mod tests {
         assert_eq!(evaluate_command(&e, &cx1), CommandDisposition::Superseded);
         let cx2 = cx(&entries, &NEVER, &past, 2_000, Some("turn-1"));
         assert_eq!(evaluate_command(&e, &cx2), CommandDisposition::Execute);
+    }
+
+    #[test]
+    fn interrupt_not_superseded_when_earlier_prompt_advanced_current_turn() {
+        let prior_run = entry(
+            "r1",
+            SessionCommandPayload::Run {
+                request: run_request(),
+                message_id: "m-steer".into(),
+            },
+            1_000,
+        );
+        let mut stop = entry("i1", SessionCommandPayload::Interrupt {}, 1_005);
+        stop.based_on = Some(CommandBasedOn {
+            turn_id: Some("a0".into()),
+            frontier: None,
+        });
+        let entries = vec![prior_run, stop.clone()];
+        let past = |id: &str| id == "a0";
+        let context = cx(&entries, &NEVER, &past, 2_000, Some("m-steer"));
+        assert_eq!(
+            evaluate_command(&stop, &context),
+            CommandDisposition::Execute
+        );
     }
 
     #[test]

@@ -390,6 +390,8 @@ impl zeron_rpc::RpcService for ForkHostService {
             parent_chat_id: None,
             child_kind: None,
             api_usage: None,
+            kind: Default::default(),
+            navigator: None,
             sleep: None,
         };
         let res = ForkChatResult {
@@ -466,6 +468,8 @@ async fn live_fork_chat_relays_fork_rpc_and_registers_personal_chat() {
             parent_chat_id: None,
             child_kind: None,
             api_usage: None,
+            kind: Default::default(),
+            navigator: None,
             sleep: None,
         })
         .unwrap();

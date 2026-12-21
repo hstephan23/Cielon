@@ -21,6 +21,7 @@ local prefs = require("@app/screens/settings/prefs")
 local locale = require("@ds/locale")
 local sessions = require("@account/sessions")
 local route = require("@app/screens/shell/route")
+local streamer = require("@app/screens/shell/streamer")
 local Where = require("@app/screens/chat/where")
 local Dock = require("@app/screens/chat/dock")
 local CloudTray = require("@app/screens/chat/cloud_tray")
@@ -370,12 +371,32 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 	}
 	if not split then
 		ui.effect(function()
-			local raw = draft:get()
+			if streamer.active:get() or not Typing.can_toggle_share_draft(chat) then
+				Typing.stop(chat)
+				return
+			end
 			local s = session:get()
 			local blocked = multiplayer.is_composer_blocked(chat, s)
 			local is_editing = editing:get() ~= nil
-			local _sharing = Typing.is_sharing_draft(chat)
-			Typing.on_draft_change(chat, raw, not blocked and not is_editing)
+			if blocked or is_editing then
+				Typing.stop(chat)
+				return
+			end
+			local sharing = Typing.is_sharing_draft(chat)
+			local _len = Draft.size(draft)
+			if not Draft.has_text(draft) then
+				Typing.stop(chat)
+				return
+			end
+			if not sharing then
+				Typing.on_draft_change(chat, ".", true)
+				return
+			end
+			local sample = Draft.sub(draft, 1, 1024)
+			if string.find(sample, "%S") == nil then
+				sample = draft:get()
+			end
+			Typing.on_draft_change(chat, sample, true)
 		end)
 		ui.on_cleanup(function()
 			Typing.stop(chat)
@@ -707,6 +728,9 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		end
 	end)
 	local function origin_now(): ds.ComposerOrigin?
+		if streamer.active:get() then
+			return nil
+		end
 		return guest_origin:get()
 	end
 	local dictation = Dictation.bind(draft, function(): string
@@ -833,6 +857,9 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		on_account = accounts.on_account,
 		on_accounts_open = accounts.on_accounts_open,
 		usage = function(): any
+			if streamer.active:get() then
+				return nil
+			end
 			local s = session:get()
 			if not s or (s.context_tokens == nil and s.context_window == nil and s.api_usage == nil) then
 				return nil
@@ -1600,10 +1627,13 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 								return chat
 							end,
 							if not split then function(): string
-								return lane_draft:get()
+								return lane_draft:peek()
 							end else nil,
 							if not split then function(): boolean
 								return not viewer() and not multiplayer.is_composer_blocked(chat, view.session:get())
+							end else nil,
+							if not split then function(): boolean
+								return Draft.has_text(lane_draft)
 							end else nil
 						),
 						composer = TeamNotes.with_viewer_input(
@@ -1614,12 +1644,15 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 							nil,
 							{
 								origin = function(): ds.ComposerOrigin?
-									if lanes.unsent:get()[chat] ~= nil then
+									if streamer.active:get() or lanes.unsent:get()[chat] ~= nil then
 										return nil
 									end
 									return GuestOrigin.resolve(chat, view.session:get())
 								end,
 								usage = function(): ds.ComposerUsage?
+									if streamer.active:get() then
+										return nil
+									end
 									local s = view.session:get()
 									if not s or (s.context_tokens == nil and s.context_window == nil and s.api_usage == nil) then
 										return nil

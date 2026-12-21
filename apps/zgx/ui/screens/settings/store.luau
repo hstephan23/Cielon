@@ -99,6 +99,10 @@ function M.state(what: string): string
 	return M.status:get()[what] or "loading"
 end
 
+local function peek_state(what: string): string
+	return M.status:peek()[what] or "loading"
+end
+
 local function org_id(): string?
 	local a = auth.account:peek() :: any
 	return a.organization_id
@@ -350,11 +354,11 @@ end
 
 function M.load_org(force: boolean?)
 	local existing = M.org:peek()
-	if not force and M.state("org") == "ready" and existing and existing.organization_id == org_id() then
-		if M.state("members") ~= "ready" then
+	if not force and peek_state("org") == "ready" and existing and existing.organization_id == org_id() then
+		if peek_state("members") ~= "ready" then
 			M.load_members()
 		end
-		if M.state("invitations") ~= "ready" then
+		if peek_state("invitations") ~= "ready" then
 			if existing.role == "admin" then
 				M.load_invitations()
 				M.load_invite_links()
@@ -429,17 +433,17 @@ function M.load_members()
 	end)
 end
 
-function M.ensure_members(max_age_secs: number?)
+function M.ensure_members(max_age_secs: number?, after_orgs_load: boolean?)
 	if not auth.signed_in:peek() then
 		return
 	end
 	local o = M.org:peek()
 	local id = if o then o.organization_id else org_id()
 	if not id then
-		if M.status:peek().orgs ~= "loading" then
+		if not after_orgs_load and M.status:peek().orgs ~= "loading" then
 			M.load_orgs(function(ok: boolean)
-				if ok then
-					M.ensure_members(max_age_secs)
+				if ok and (M.org:peek() ~= nil or org_id() ~= nil) then
+					M.ensure_members(max_age_secs, true)
 				end
 			end)
 		end

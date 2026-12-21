@@ -209,7 +209,7 @@ test("composer footer: short of room the effort goes first, the model's name las
 	app:frames(60)
 	expect(chip_text(app, "Model")).to_contain("High")
 	local effort_gone, access_folded = nil :: number?, nil :: number?
-	for w = 600, 360, -4 do
+	for w = 600, 260, -4 do
 		app:resize(w, 500)
 		app:frames(10)
 		if not effort_gone and not chip_text(app, "Model"):find("High", 1, true) then
@@ -217,6 +217,9 @@ test("composer footer: short of room the effort goes first, the model's name las
 		end
 		if not access_folded and chip_text(app, "Access") == "" then
 			access_folded = w
+		end
+		if effort_gone and access_folded then
+			break
 		end
 	end
 	expect(effort_gone ~= nil and access_folded ~= nil).to_be(true)

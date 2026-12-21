@@ -11,6 +11,10 @@ fn action(params: &Value) -> Option<Action> {
     }
 }
 
+pub(super) fn is_edit_action(params: &Value) -> bool {
+    matches!(action(params), Some(Action::Edit))
+}
+
 pub(super) fn allowed_without_asking(access: AccessMode, params: &Value) -> bool {
     if access == AccessMode::Auto {
         return false;

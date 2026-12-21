@@ -72,6 +72,13 @@ export const runnerRefusal = (auth: Verified, method: string, url: URL): string 
       if (parts[2] === "shares" && parts[3] === "children" && parts.length === 4 && method === "POST") {
         return undefined;
       }
+      if (
+        parts[2] === "shares" &&
+        parts[4] === "pending-decision" &&
+        ((parts.length === 5 && method === "POST") || (parts.length === 6 && method === "DELETE"))
+      ) {
+        return undefined;
+      }
       if (parts[2] === "signing-keys" && parts.length === 3 && method === "GET") {
         if (!isOrgCloudDevice(auth.deviceId)) return "personal cloud runners cannot access organization catalog";
         return undefined;

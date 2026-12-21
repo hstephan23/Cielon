@@ -3501,38 +3501,78 @@ impl AcpHarness {
             }
         };
         let discovery = async {
-            let init = client
-                .request("initialize", initialize_params(self.spec.id))
-                .await?;
-            let mut commands = scan_available_commands(&init);
+            let mut saw_commands_update = false;
+            let mut commands = Vec::new();
+            let drain_one =
+                |inc: Incoming, commands: &mut Vec<SlashCommand>, saw: &mut bool| match inc {
+                    Incoming::Notification { method, params } if method == "session/update" => {
+                        let update = params.get("update").cloned().unwrap_or(Value::Null);
+                        if update.get("sessionUpdate").and_then(Value::as_str)
+                            == Some("available_commands_update")
+                        {
+                            *commands = parse_commands(update.get("availableCommands"));
+                            *saw = true;
+                        }
+                    }
+                    Incoming::Request { id, .. } => {
+                        client.respond_error(&id, -32601, "unsupported during discovery");
+                    }
+                    _ => {}
+                };
+            let mut init_fut = client.request_now("initialize", initialize_params(self.spec.id));
+            let init = loop {
+                tokio::select! {
+                    res = &mut init_fut => break res?,
+                    inc = incoming.recv() => match inc {
+                        Some(inc) => drain_one(inc, &mut commands, &mut saw_commands_update),
+                        None => {
+                            return Err(HarnessError::Protocol(
+                                "initialize: agent exited during command discovery".into(),
+                            ));
+                        }
+                    },
+                }
+            };
+            while let Ok(inc) = incoming.try_recv() {
+                drain_one(inc, &mut commands, &mut saw_commands_update);
+            }
+            if !saw_commands_update {
+                commands = scan_available_commands(&init);
+            }
             {
                 let cwd = cwd
                     .map(std::path::Path::to_path_buf)
                     .unwrap_or_else(crate::executable::home_or_current_dir);
-                let session = client
-                    .request("session/new", json!({ "cwd": cwd, "mcpServers": [] }))
-                    .await;
-                if session.is_ok() {
+                let mut session_fut =
+                    client.request_now("session/new", json!({ "cwd": cwd, "mcpServers": [] }));
+                let session = loop {
+                    tokio::select! {
+                        res = &mut session_fut => break res,
+                        inc = incoming.recv() => match inc {
+                            Some(inc) => drain_one(inc, &mut commands, &mut saw_commands_update),
+                            None => {
+                                break Err(HarnessError::Protocol(
+                                    "session/new: agent exited during command discovery".into(),
+                                ));
+                            }
+                        },
+                    }
+                };
+                while let Ok(inc) = incoming.try_recv() {
+                    drain_one(inc, &mut commands, &mut saw_commands_update);
+                }
+                if session.is_ok() && !saw_commands_update {
                     let deadline = tokio::time::sleep(Duration::from_secs(2));
                     tokio::pin!(deadline);
                     loop {
                         tokio::select! {
                             inc = incoming.recv() => match inc {
-                                Some(Incoming::Notification { method, params })
-                                    if method == "session/update" =>
-                                {
-                                    let update = params.get("update").cloned().unwrap_or(Value::Null);
-                                    if update.get("sessionUpdate").and_then(Value::as_str)
-                                        == Some("available_commands_update")
-                                    {
-                                        commands = parse_commands(update.get("availableCommands"));
+                                Some(inc) => {
+                                    drain_one(inc, &mut commands, &mut saw_commands_update);
+                                    if saw_commands_update {
                                         break;
                                     }
                                 }
-                                Some(Incoming::Request { id, .. }) => {
-                                    client.respond_error(&id, -32601, "unsupported during discovery");
-                                }
-                                Some(_) => {}
                                 None => break,
                             },
                             _ = &mut deadline => break,
@@ -3946,6 +3986,7 @@ impl Harness for AcpHarness {
             && crate::same_model_options(&live.model_options, &next.model_options)
             && live.cwd == next.cwd
             && live.access == next.access
+            && live.sandbox == next.sandbox
             && live.plan == next.plan
             && live.system_instructions == next.system_instructions
             && live.mcp == next.mcp
@@ -5062,6 +5103,9 @@ fn usage_events_from_value(
     active_model: Option<&str>,
     include_api_usage: bool,
 ) -> Vec<AgentEvent> {
+    if !include_api_usage {
+        return Vec::new();
+    }
     let Some(usage) = resp.get("usage").or_else(|| resp.get("_meta")) else {
         return Vec::new();
     };
@@ -5073,17 +5117,14 @@ fn usage_events_from_value(
     let input = count(&["inputTokens", "input_tokens"]);
     let output = count(&["outputTokens", "output_tokens"]);
     let mut events = Vec::new();
-    if include_api_usage {
-        let resp_model = resp
-            .get("model")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|m| !m.is_empty())
-            .or(active_model);
-        if let Some(ev @ AgentEvent::ApiUsage { .. }) = usage_from_object(usage, resp_model, false)
-        {
-            events.push(ev);
-        }
+    let resp_model = resp
+        .get("model")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .or(active_model);
+    if let Some(ev @ AgentEvent::ApiUsage { .. }) = usage_from_object(usage, resp_model, false) {
+        events.push(ev);
     }
     if input.is_some() || output.is_some() {
         events.push(AgentEvent::Usage {
@@ -5419,6 +5460,7 @@ fn handle_server_request_live(
     session_id: &str,
     questions: &mut PendingQuestions,
     access: AccessMode,
+    sandbox: zeron_proto::SandboxLevel,
     agent_name: &str,
 ) -> Vec<AgentEvent> {
     if params
@@ -5434,6 +5476,10 @@ fn handle_server_request_live(
     }
     let options = permission_options(params);
     if !is_user_question(&options) {
+        if sandbox == zeron_proto::SandboxLevel::ReadOnly && permission::is_edit_action(params) {
+            client.respond(&id, permission::outcome(&options, false));
+            return Vec::new();
+        }
         if access.is_full_access() {
             return handle_server_request(client, id, method, params);
         }
@@ -7271,6 +7317,7 @@ async fn run_session(session: Session) {
                                     &session_id,
                                     &mut questions,
                                     access,
+                                    request.sandbox,
                                     agent_name,
                                 ) {
                                     if !send(&event_tx, ev).await {
@@ -7395,6 +7442,7 @@ async fn run_session(session: Session) {
                     // Any superseded RPC that never answered before the replacement
                     // completed must not pin quiet!() false forever.
                     superseded_prompts.clear();
+                    turn_saw_main_ccpa_usage = false;
                     let (status, mut error) = stop_outcome(&res, interrupted || stopped);
                     if !interrupted
                         && auth_method.is_some()
@@ -7795,6 +7843,7 @@ async fn run_session(session: Session) {
                             &session_id,
                             &mut questions,
                             access,
+                            request.sandbox,
                             agent_name,
                         ) {
                             if !send(&event_tx, ev).await {
@@ -7879,16 +7928,18 @@ async fn run_session(session: Session) {
                                 if let Some((ev, is_main)) = ccpa_usage_event(report, &session_id) {
                                     if is_main {
                                         turn_saw_main_ccpa_usage = true;
+                                        session_saw_main_ccpa_usage = true;
                                     }
                                     let _ = send(&event_tx, ev).await;
                                 }
                             }
                         }
-                        let include_api = !std::mem::take(&mut turn_saw_main_ccpa_usage);
+                        let skip_response_api = turn_saw_main_ccpa_usage
+                            || (session_saw_main_ccpa_usage && !superseded_prompts.is_empty());
                         for usage in usage_events_from_response(
                             &res,
                             request.model.as_deref(),
-                            include_api,
+                            !skip_response_api,
                         ) {
                             let _ = send(&event_tx, usage).await;
                         }
@@ -7976,7 +8027,7 @@ async fn run_session(session: Session) {
                                         &params,
                                         &request_input,
                                 &session_id, &mut questions,
-                                access, agent_name,
+                                access, request.sandbox, agent_name,
                                     ) {
                                         if !send(&event_tx, ev).await {
                                             consumer_gone = true;
@@ -8605,6 +8656,20 @@ async fn run_session(session: Session) {
                         && g != turn_gen
                     {
                         if g > turn_gen {
+                            note_stopped_gen(&mut stopped_through_gen, g);
+                            filter_queues_after_stop(
+                                target_gen,
+                                &turn_control,
+                                &mut queued_steers,
+                                &mut steer_backlog,
+                                &mut steering_call,
+                                &mut deferred,
+                                &mut deferred_check_deadline,
+                                &mut released,
+                            );
+                            if queued_steers.is_empty() {
+                                preempt_pending = false;
+                            }
                             continue 'main;
                         }
                         note_stopped_gen(&mut stopped_through_gen, g);
@@ -11380,7 +11445,9 @@ mod mcp_injection_tests {
         assert!(!aux_is_main);
         assert!(matches!(aux_ev, AgentEvent::ApiUsage { .. }));
 
-        // When CCPA already metered the turn, prompt response emits only legacy Usage (no duplicate ApiUsage).
+        // When CCPA already metered the turn/session, prompt response suppresses both
+        // ApiUsage and fallback legacy Usage so sessions.rs cannot double-count before
+        // the next turn's CCPA report arrives.
         let resp = json!({
             "usage": {
                 "inputTokens": 1000,
@@ -11391,12 +11458,9 @@ mod mcp_injection_tests {
             }
         });
         let suppressed = usage_events_from_value(&resp, Some("gemini-4-neon"), false);
-        assert_eq!(
-            suppressed,
-            vec![AgentEvent::Usage {
-                input_tokens: 1000,
-                output_tokens: 50
-            }]
+        assert!(
+            suppressed.is_empty(),
+            "expected no fallback usage when CCPA metered: {suppressed:?}"
         );
         let fallback = usage_events_from_value(&resp, Some("gemini-4-neon"), true);
         assert_eq!(fallback.len(), 2);

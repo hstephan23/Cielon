@@ -2473,18 +2473,25 @@ impl DocHost {
                     for handle in handles {
                         match host.org_read_only_override(&handle.chat_id) {
                             Some(ro) => {
+                                let grant_writable = host.has_active_control_grant(&handle.chat_id);
                                 let was_cached = host.is_chat2_read_only_cached(&handle.chat_id);
                                 let client_was_ro = lock(&handle.chat2)
                                     .as_ref()
                                     .map(zeron_sync::ChatClient::is_read_only);
-                                host.set_chat2_read_only_cached(&handle.chat_id, ro);
                                 if let Some(client) = lock(&handle.chat2).as_ref() {
+                                    client.set_control_grant_writable(grant_writable);
                                     client.set_read_only(ro);
+                                    host.set_chat2_read_only_cached(
+                                        &handle.chat_id,
+                                        client.is_read_only(),
+                                    );
                                     if was_cached != ro
                                         || client_was_ro.is_some_and(|prev| prev != ro)
                                     {
                                         client.redial();
                                     }
+                                } else {
+                                    host.set_chat2_read_only_cached(&handle.chat_id, ro);
                                 }
                             }
                             None => {
@@ -2495,6 +2502,7 @@ impl DocHost {
                                 if was_cached || client_was_ro {
                                     host.set_chat2_read_only_cached(&handle.chat_id, false);
                                     if let Some(client) = lock(&handle.chat2).as_ref() {
+                                        client.set_control_grant_writable(false);
                                         client.set_read_only(false);
                                         client.redial();
                                     }
@@ -2516,6 +2524,27 @@ impl DocHost {
 
     pub fn edge_config(&self) -> Option<EdgeConfig> {
         self.inner.config.edge.clone()
+    }
+
+    fn has_active_control_grant(&self, chat_id: &str) -> bool {
+        let Some(org_sync) = self.org_sync() else {
+            return false;
+        };
+        if let Some(share) = org_sync.share_for(chat_id) {
+            return !share.frozen
+                && share.supports_control_grants
+                && org_sync.has_active_control_grant_for_current_user(&share.chat_id);
+        }
+        if let Some(ws) = self.workspace()
+            && let Ok(Some(chat)) = ws.chat(chat_id)
+            && let Some(parent) = chat.parent_chat_id.as_deref()
+            && let Some(parent_share) = org_sync.share_for(parent)
+        {
+            return !parent_share.frozen
+                && parent_share.supports_control_grants
+                && org_sync.has_active_control_grant_for_current_user(&parent_share.chat_id);
+        }
+        false
     }
 
     fn org_read_only_override(&self, chat_id: &str) -> Option<bool> {
@@ -2613,15 +2642,7 @@ impl DocHost {
         }
         if let Some(handle) = lock(&self.inner.handles).get(chat_id).cloned() {
             handle.chat2_merge_control_grants(grant.watermark(), None, vec![grant]);
-            let writable = self
-                .org_sync()
-                .is_some_and(|o| {
-                    o.share_for(chat_id).is_some_and(|s| {
-                        !s.frozen
-                            && s.supports_control_grants
-                            && o.has_active_control_grant_for_current_user(&s.chat_id)
-                    })
-                });
+            let writable = self.has_active_control_grant(chat_id);
             handle.set_control_grant_writable(writable);
             if let Some(client) = lock(&handle.chat2).as_ref() {
                 self.set_chat2_read_only_cached(chat_id, client.is_read_only());
@@ -3847,12 +3868,18 @@ impl DocHost {
                         let initial_client_read_only = {
                             let mut client_slot = lock(&handle.chat2);
                             if host.inner.edge_disconnected.load(Ordering::Acquire) || cancel.is_cancelled() { return; }
+                            client.set_control_grant_writable(host.has_active_control_grant(&chat));
                             if let Some((desired_state, desired_vp, desired_door)) = lock(&handle.desired_presence).clone() {
+                                let announce_state = if desired_state == zeron_proto::PresenceState::Typing {
+                                    zeron_proto::PresenceState::Viewing
+                                } else {
+                                    desired_state
+                                };
                                 client.send_presence_update_with_door(
-                                    desired_state,
+                                    announce_state,
                                     desired_vp.map(Some),
                                     None,
-                                    desired_door,
+                                    Some(desired_door.unwrap_or(false)),
                                 );
                             }
                             let ro = client.is_read_only();
@@ -3997,11 +4024,7 @@ impl DocHost {
                                             if let Some(org) = host.org_sync() {
                                                 org.record_control_grant_update(&chat, grant);
                                                 if let Some(handle) = weak.upgrade() {
-                                                    let writable = org.share_for(&chat).is_some_and(|s| {
-                                                        !s.frozen
-                                                            && s.supports_control_grants
-                                                            && org.has_active_control_grant_for_current_user(&s.chat_id)
-                                                    });
+                                                    let writable = host.has_active_control_grant(&chat);
                                                     handle.set_control_grant_writable(writable);
                                                     if let Some(client) = lock(&handle.chat2).as_ref() {
                                                         host.set_chat2_read_only_cached(&chat, client.is_read_only());
@@ -4015,11 +4038,7 @@ impl DocHost {
                                                     org.record_control_grant_update(&chat, grant);
                                                 }
                                                 if let Some(handle) = weak.upgrade() {
-                                                    let writable = org.share_for(&chat).is_some_and(|s| {
-                                                        !s.frozen
-                                                            && s.supports_control_grants
-                                                            && org.has_active_control_grant_for_current_user(&s.chat_id)
-                                                    });
+                                                    let writable = host.has_active_control_grant(&chat);
                                                     handle.set_control_grant_writable(writable);
                                                     if let Some(client) = lock(&handle.chat2).as_ref() {
                                                         host.set_chat2_read_only_cached(&chat, client.is_read_only());
@@ -5150,10 +5169,40 @@ impl DocHost {
         }
         let id = new_id();
         let now = now_ms();
-        let based_on = handle.doc.read_entries_shared()?.last().map(|m| CommandBasedOn {
-            turn_id: Some(m.id.clone()),
-            frontier: None,
-        });
+        let based_on = if matches!(payload, SessionCommandPayload::Interrupt {}) {
+            let has_pending_prompt = handle.doc.read_commands().ok().is_some_and(|cmds| {
+                cmds.iter().any(|c| {
+                    c.status == SessionCommandStatus::Pending
+                        && matches!(
+                            c.payload,
+                            SessionCommandPayload::Run { .. } | SessionCommandPayload::Steer { .. }
+                        )
+                })
+            });
+            if has_pending_prompt {
+                None
+            } else {
+                handle
+                    .doc
+                    .read_entries_shared()?
+                    .iter()
+                    .rev()
+                    .find(|m| !m.human_only)
+                    .filter(|m| {
+                        m.role == MessageRole::Assistant
+                            && m.status == Some(MessageStatus::Streaming)
+                    })
+                    .map(|m| CommandBasedOn {
+                        turn_id: Some(m.id.clone()),
+                        frontier: None,
+                    })
+            }
+        } else {
+            handle.doc.read_entries_shared()?.last().map(|m| CommandBasedOn {
+                turn_id: Some(m.id.clone()),
+                frontier: None,
+            })
+        };
         let is_message = matches!(
             payload,
             SessionCommandPayload::Run { .. }
@@ -6092,6 +6141,25 @@ impl DocHost {
         .map_err(EngineError::PermissionDenied)
     }
 
+    pub fn mission_board(
+        &self,
+        chat_id: &str,
+    ) -> Result<Option<zeron_proto::MissionBoard>, EngineError> {
+        let handle = self.open(chat_id)?;
+        Ok(handle.doc.mission_board())
+    }
+
+    pub fn set_mission_board(
+        &self,
+        chat_id: &str,
+        board: &zeron_proto::MissionBoard,
+    ) -> Result<(), EngineError> {
+        let handle = self.open(chat_id)?;
+        handle.doc.set_mission_board(board)?;
+        self.persist(&handle, false);
+        Ok(())
+    }
+
     pub(crate) async fn deliver_wake(
         &self,
         chat_id: &str,
@@ -6593,13 +6661,13 @@ impl DocHost {
             {
                 tracing::debug!(chat = %chat, command = %entry.id, error = %err, "command author REST registration failed");
             }
-            if !transfers.is_empty() && !host.deliver_attachments(&chat, &transfers).await {
-                return;
-            }
             // Edge hard-blocks direct DeviceRoom peer RPC to non-owner
             // local-host shared sessions; the command is already persisted in
             // the CRDT doc and chat2 wakes the local host server-side.
             if host.is_non_owner_local_share(&chat) {
+                return;
+            }
+            if !transfers.is_empty() && !host.deliver_attachments(&chat, &transfers).await {
                 return;
             }
             let mut wake = zeron_sync::wake::subscribe();
@@ -6651,15 +6719,21 @@ impl DocHost {
         chat: &str,
         transfers: &[crate::uploads::AttachmentTransfer],
     ) -> bool {
+        if self.is_non_owner_local_share(chat) {
+            return false;
+        }
         let mut wake = zeron_sync::wake::subscribe();
         let mut online = zeron_sync::wake::subscribe_online();
         let mut backoff = TRANSFER_BACKOFF_BASE;
         let deadline = tokio::time::Instant::now() + ATTACHMENT_WAIT_MAX;
         loop {
+            if self.is_non_owner_local_share(chat) {
+                return false;
+            }
             let Some(target) = self.remote_host_for(chat) else {
                 return true;
             };
-            match self.push_attachments(&target, transfers).await {
+            match self.push_attachments(chat, &target, transfers).await {
                 Ok(()) => {
                     tracing::info!(chat = %chat, device = %target,
                         count = transfers.len(), "queued attachments delivered");
@@ -6934,20 +7008,33 @@ impl DocHost {
             None
         };
         let commands = handle.doc.read_commands()?;
-        let messages = handle.doc.read_entries_shared().unwrap_or_default();
-        let current_turn_id = messages.last().map(|m| m.id.clone());
-        let turn_is_past = |turn_id: &str| messages.iter().any(|m| m.id == turn_id);
-        let is_processed = |id: &str| self.inner.store.is_processed(id).unwrap_or(false);
-        let disposition = evaluate_command(
-            &entry,
-            &EvaluationContext {
-                is_processed: &is_processed,
-                now_ms: now_ms(),
-                entries: &commands,
-                current_turn_id: current_turn_id.as_deref(),
-                turn_is_past: &turn_is_past,
-            },
-        );
+        let disposition = {
+            let messages = handle.doc.read_entries_shared().unwrap_or_default();
+            let (current_turn_id, turn_is_past) =
+                interrupt_turn_context(&entry, &commands, &messages);
+            let is_processed = |id: &str| match self.inner.store.is_processed(id) {
+                Ok(processed) => processed,
+                Err(err) => {
+                    tracing::error!(
+                        chat = %chat_id,
+                        command = %id,
+                        error = %err,
+                        "processed-ledger read failed; failing closed"
+                    );
+                    true
+                }
+            };
+            evaluate_command(
+                &entry,
+                &EvaluationContext {
+                    is_processed: &is_processed,
+                    now_ms: now_ms(),
+                    entries: &commands,
+                    current_turn_id,
+                    turn_is_past: &turn_is_past,
+                },
+            )
+        };
         if matches!(disposition, CommandDisposition::Skip) {
             return Ok("duplicate");
         }
@@ -6960,16 +7047,49 @@ impl DocHost {
             Ok(false) => Ok("duplicate"),
             Ok(true) => match disposition {
                 CommandDisposition::Skip => Ok("duplicate"),
-                CommandDisposition::Expired => Ok("expired"),
-                CommandDisposition::Superseded => Ok("superseded"),
+                CommandDisposition::Expired => {
+                    self.record_relayed_outcome(
+                        &handle,
+                        &entry.id,
+                        SessionCommandStatus::Expired,
+                        None,
+                    );
+                    Ok("expired")
+                }
+                CommandDisposition::Superseded => {
+                    self.record_relayed_outcome(
+                        &handle,
+                        &entry.id,
+                        SessionCommandStatus::Superseded,
+                        None,
+                    );
+                    Ok("superseded")
+                }
                 CommandDisposition::Execute => match {
                     if _prompt_guard.is_some() {
                         self.await_earlier_controls(&handle, &entry.id).await;
                     }
                     self.execute(&sessions, &handle, &entry).await
                 } {
-                    Ok(_) => Ok("executed"),
-                    Err(err) => Err(err),
+                    Ok((status, resolution)) => {
+                        self.record_relayed_outcome(
+                            &handle,
+                            &entry.id,
+                            status,
+                            resolution.as_deref(),
+                        );
+                        Ok("executed")
+                    }
+                    Err(err) => {
+                        let msg = err.to_string();
+                        self.record_relayed_outcome(
+                            &handle,
+                            &entry.id,
+                            SessionCommandStatus::Rejected,
+                            Some(msg.as_str()),
+                        );
+                        Err(err)
+                    }
                 },
             },
         };
@@ -6979,6 +7099,7 @@ impl DocHost {
 
     async fn push_attachments(
         &self,
+        chat_id: &str,
         target: &str,
         transfers: &[crate::uploads::AttachmentTransfer],
     ) -> Result<(), TransferError> {
@@ -6989,8 +7110,13 @@ impl DocHost {
         let Some(uploads) = self.inner.uploads.get() else {
             return Err(Permanent("uploads not wired".into()));
         };
+        let shared_driver = self
+            .org_sync()
+            .and_then(|o| o.share_for(chat_id))
+            .is_some_and(|s| s.role != zeron_proto::ShareRole::Owner);
+        let dial_chat = shared_driver.then_some(chat_id);
         let client = links
-            .client(target)
+            .client_for_chat(target, dial_chat)
             .await
             .map_err(|e| Transient(format!("peer link: {e}")))?;
         for transfer in transfers {
@@ -7015,14 +7141,14 @@ impl DocHost {
                 let call = client.call(zeron_rpc::methods::UPLOAD_CHUNK, params);
                 match tokio::time::timeout(TRANSFER_CHUNK_TIMEOUT, call).await {
                     Err(_) => {
-                        links.invalidate(target);
+                        links.invalidate_chat(target, dial_chat);
                         return Err(Transient("chunk push timed out; peer link suspect".into()));
                     }
                     Ok(Err(zeron_rpc::RpcError::Failed(err))) => {
                         return Err(Permanent(format!("host refused chunk: {err}")));
                     }
                     Ok(Err(err)) => {
-                        links.invalidate(target);
+                        links.invalidate_chat(target, dial_chat);
                         return Err(Transient(format!("chunk push failed: {err}")));
                     }
                     Ok(Ok(_)) => {}
@@ -7041,14 +7167,14 @@ impl DocHost {
             let call = client.call(zeron_rpc::methods::UPLOAD_COMMIT, params);
             match tokio::time::timeout(TRANSFER_COMMIT_TIMEOUT, call).await {
                 Err(_) => {
-                    links.invalidate(target);
+                    links.invalidate_chat(target, dial_chat);
                     return Err(Transient("commit timed out; peer link suspect".into()));
                 }
                 Ok(Err(zeron_rpc::RpcError::Failed(err))) => {
                     return Err(Permanent(format!("host refused commit: {err}")));
                 }
                 Ok(Err(err)) => {
-                    links.invalidate(target);
+                    links.invalidate_chat(target, dial_chat);
                     return Err(Transient(format!("commit failed: {err}")));
                 }
                 Ok(Ok(_)) => {}
@@ -7511,7 +7637,6 @@ impl DocHost {
                     return;
                 }
             };
-            let is_processed = |id: &str| self.inner.store.is_processed(id).unwrap_or(false);
             let still_pending = |id: &str| {
                 handle.doc.read_commands().is_ok_and(|now| {
                     now.iter()
@@ -7519,23 +7644,61 @@ impl DocHost {
                 })
             };
             for c in &commands {
-                if c.status == SessionCommandStatus::Pending
-                    && !skipped.contains(&c.id)
-                    && is_processed(&c.id)
-                    && !lock(&self.inner.executing).contains(&c.id)
-                    && still_pending(&c.id)
-                {
-                    tracing::warn!(chat = %handle.chat_id, command = %c.id,
-                        "command consumed but never resolved (crash mid-execute?); rejecting");
-                    self.resolve_command(
-                        handle,
-                        &c.id,
-                        SessionCommandStatus::Rejected,
-                        Some("interrupted before completion — retry to send again"),
-                    );
+                if c.status != SessionCommandStatus::Pending || skipped.contains(&c.id) {
+                    continue;
+                }
+                let outcome = match self.inner.store.processed_outcome(&c.id) {
+                    Ok(Some(outcome)) => outcome,
+                    Ok(None) => continue,
+                    Err(err) => {
+                        tracing::error!(
+                            chat = %handle.chat_id,
+                            command = %c.id,
+                            error = %err,
+                            "processed-ledger read failed; halting drain"
+                        );
+                        return;
+                    }
+                };
+                if !lock(&self.inner.executing).contains(&c.id) && still_pending(&c.id) {
+                    match outcome
+                        .and_then(|(s, r)| parse_command_status(&s).map(|status| (status, r)))
+                    {
+                        Some((status, resolution)) => {
+                            tracing::info!(
+                                chat = %handle.chat_id,
+                                command = %c.id,
+                                ?status,
+                                "reconciling already-processed command outcome into CRDT"
+                            );
+                            self.resolve_command(handle, &c.id, status, resolution.as_deref());
+                        }
+                        None => {
+                            tracing::warn!(chat = %handle.chat_id, command = %c.id,
+                                "command consumed but never resolved (crash mid-execute?); rejecting");
+                            self.resolve_command(
+                                handle,
+                                &c.id,
+                                SessionCommandStatus::Rejected,
+                                Some("interrupted before completion — retry to send again"),
+                            );
+                        }
+                    }
                     skipped.insert(c.id.clone());
                 }
             }
+            let is_processed = |id: &str| match self.inner.store.is_processed(id) {
+                Ok(processed) => processed,
+                Err(err) => {
+                    tracing::error!(
+                        chat = %handle.chat_id,
+                        command = %id,
+                        error = %err,
+                        "processed-ledger read failed; failing closed"
+                    );
+                    true
+                }
+            };
             let Some(entry) = commands
                 .iter()
                 .find(|c| {
@@ -7557,19 +7720,21 @@ impl DocHost {
                 }
                 return;
             };
-            let messages = handle.doc.read_entries_shared().unwrap_or_default();
-            let current_turn_id = messages.last().map(|m| m.id.clone());
-            let turn_is_past = |turn_id: &str| messages.iter().any(|m| m.id == turn_id);
-            let disposition = evaluate_command(
-                &entry,
-                &EvaluationContext {
-                    is_processed: &is_processed,
-                    now_ms: now_ms(),
-                    entries: &commands,
-                    current_turn_id: current_turn_id.as_deref(),
-                    turn_is_past: &turn_is_past,
-                },
-            );
+            let disposition = {
+                let messages = handle.doc.read_entries_shared().unwrap_or_default();
+                let (current_turn_id, turn_is_past) =
+                    interrupt_turn_context(&entry, &commands, &messages);
+                evaluate_command(
+                    &entry,
+                    &EvaluationContext {
+                        is_processed: &is_processed,
+                        now_ms: now_ms(),
+                        entries: &commands,
+                        current_turn_id,
+                        turn_is_past: &turn_is_past,
+                    },
+                )
+            };
             if matches!(disposition, CommandDisposition::Execute) {
                 let missing = self.missing_attachments(&entry);
                 if !missing.is_empty() {
@@ -7586,11 +7751,19 @@ impl DocHost {
                         skipped.insert(entry.id.clone());
                         continue;
                     }
-                    if let Err(err) = self.inner.store.mark_processed(&entry.id) {
-                        tracing::error!(chat = %handle.chat_id, error = %err,
-                            "processed-ledger write failed; halting drain");
-                        lock(&self.inner.executing).remove(&entry.id);
-                        return;
+                    match self.inner.store.mark_processed(&entry.id) {
+                        Ok(true) => {}
+                        Ok(false) => {
+                            lock(&self.inner.executing).remove(&entry.id);
+                            skipped.insert(entry.id.clone());
+                            continue;
+                        }
+                        Err(err) => {
+                            tracing::error!(chat = %handle.chat_id, error = %err,
+                                "processed-ledger write failed; halting drain");
+                            lock(&self.inner.executing).remove(&entry.id);
+                            return;
+                        }
                     }
                     tracing::warn!(chat = %handle.chat_id, command = %entry.id,
                         "command rejected: attachments never arrived");
@@ -7609,10 +7782,18 @@ impl DocHost {
                 skipped.insert(entry.id.clone());
                 continue;
             }
-            if let Err(err) = self.inner.store.mark_processed(&entry.id) {
-                tracing::error!(chat = %handle.chat_id, error = %err, "processed-ledger write failed; halting drain");
-                lock(&self.inner.executing).remove(&entry.id);
-                return;
+            match self.inner.store.mark_processed(&entry.id) {
+                Ok(true) => {}
+                Ok(false) => {
+                    lock(&self.inner.executing).remove(&entry.id);
+                    skipped.insert(entry.id.clone());
+                    continue;
+                }
+                Err(err) => {
+                    tracing::error!(chat = %handle.chat_id, error = %err, "processed-ledger write failed; halting drain");
+                    lock(&self.inner.executing).remove(&entry.id);
+                    return;
+                }
             }
             match disposition {
                 CommandDisposition::Skip => {
@@ -7777,6 +7958,18 @@ impl DocHost {
         status: SessionCommandStatus,
         resolution: Option<&str>,
     ) {
+        if let Err(err) = self.inner.store.record_processed_outcome(
+            command_id,
+            command_status_str(status),
+            resolution,
+        ) {
+            tracing::warn!(
+                chat = %handle.chat_id,
+                command = %command_id,
+                error = %err,
+                "processed-outcome write failed"
+            );
+        }
         if let Err(err) = handle
             .doc
             .set_command_status(command_id, status, resolution)
@@ -7788,6 +7981,30 @@ impl DocHost {
                 "command outcome write failed"
             );
         }
+    }
+
+    fn record_relayed_outcome(
+        &self,
+        handle: &ChatDocHandle,
+        command_id: &str,
+        status: SessionCommandStatus,
+        resolution: Option<&str>,
+    ) {
+        if let Err(err) = self.inner.store.record_processed_outcome(
+            command_id,
+            command_status_str(status),
+            resolution,
+        ) {
+            tracing::warn!(
+                chat = %handle.chat_id,
+                command = %command_id,
+                error = %err,
+                "relayed processed-outcome write failed"
+            );
+        }
+        let _ = handle
+            .doc
+            .set_command_status(command_id, status, resolution);
     }
 
     fn cancelled_by_stop(
@@ -8412,7 +8629,14 @@ impl DocHost {
                     Some(message_id.clone()),
                 )
                 .await?;
-                handle.queue_paused.store(false, Ordering::Release);
+                let was_paused = handle.queue_paused.swap(false, Ordering::AcqRel);
+                if was_paused && !sessions.turn_in_flight(chat_id) {
+                    let host = self.clone();
+                    let handle = handle.clone();
+                    self.spawn_worker(async move {
+                        host.drain_queue(&handle).await;
+                    });
+                }
                 Ok((SessionCommandStatus::Applied, None))
             }
             SessionCommandPayload::Steer { prompt, message_id } => {
@@ -9164,6 +9388,83 @@ impl DocHost {
             lock(&handle.chat2).take();
         }
     }
+}
+
+fn command_status_str(status: SessionCommandStatus) -> &'static str {
+    match status {
+        SessionCommandStatus::Pending => "pending",
+        SessionCommandStatus::Applied => "applied",
+        SessionCommandStatus::Rejected => "rejected",
+        SessionCommandStatus::Expired => "expired",
+        SessionCommandStatus::Superseded => "superseded",
+        SessionCommandStatus::Cancelled => "cancelled",
+    }
+}
+
+fn parse_command_status(raw: &str) -> Option<SessionCommandStatus> {
+    match raw {
+        "pending" => Some(SessionCommandStatus::Pending),
+        "applied" => Some(SessionCommandStatus::Applied),
+        "rejected" => Some(SessionCommandStatus::Rejected),
+        "expired" => Some(SessionCommandStatus::Expired),
+        "superseded" => Some(SessionCommandStatus::Superseded),
+        "cancelled" => Some(SessionCommandStatus::Cancelled),
+        _ => None,
+    }
+}
+
+fn command_message_id(payload: &SessionCommandPayload) -> Option<&str> {
+    match payload {
+        SessionCommandPayload::Run { message_id, .. } => Some(message_id.as_str()),
+        SessionCommandPayload::Steer { message_id, .. } => message_id.as_deref(),
+        _ => None,
+    }
+}
+
+fn interrupt_turn_context<'a>(
+    entry: &SessionCommandEntry,
+    commands: &[SessionCommandEntry],
+    messages: &'a [Arc<SessionMessageEntry>],
+) -> (Option<&'a str>, impl Fn(&str) -> bool + 'a) {
+    let entry_pos = commands.iter().position(|c| c.id == entry.id);
+    let earlier_prompt_ids: HashSet<String> = commands
+        .iter()
+        .enumerate()
+        .filter(|(idx, other)| {
+            if other.id == entry.id {
+                return false;
+            }
+            let before_entry = match entry_pos {
+                Some(pos) => *idx < pos,
+                None => other.issued_at <= entry.issued_at || other.issued_by == entry.issued_by,
+            };
+            before_entry
+                && (other.issued_at <= entry.issued_at || other.issued_by == entry.issued_by)
+        })
+        .filter_map(|(_, other)| command_message_id(&other.payload).map(str::to_string))
+        .collect();
+
+    let current_turn_id = messages
+        .iter()
+        .rev()
+        .find(|m| !m.human_only)
+        .map(|m| m.id.as_str());
+
+    let turn_is_past = move |turn_id: &str| -> bool {
+        let Some(idx) = messages.iter().position(|m| m.id == turn_id) else {
+            return false;
+        };
+        let target = &messages[idx];
+        if target.status == Some(MessageStatus::Streaming) {
+            return false;
+        }
+        messages[idx + 1..].iter().any(|m| {
+            !m.human_only
+                && m.role == MessageRole::User
+                && !earlier_prompt_ids.contains(&m.id)
+        })
+    };
+    (current_turn_id, turn_is_past)
 }
 
 fn threshold_checkpoint_due(row_bytes: u64, row_count: u64, snapshot_bytes: u64) -> bool {

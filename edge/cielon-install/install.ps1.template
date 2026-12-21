@@ -23,10 +23,10 @@ function Test-CielonPlatform {
 }
 
 function Assert-CielonNotRunning([string]$InstallDir) {
-    $guiPath = (Join-Path $InstallDir 'cielon.exe').ToLowerInvariant()
-    $running = @(Get-Process -Name 'cielon' -ErrorAction SilentlyContinue | Where-Object {
+    $prefix = ($InstallDir.TrimEnd('\', '/') + '\').ToLowerInvariant()
+    $running = @(Get-Process -ErrorAction SilentlyContinue | Where-Object {
         try {
-            $_.Path -and $_.Path.ToLowerInvariant() -ceq $guiPath
+            $_.Path -and $_.Path.Replace('/', '\').ToLowerInvariant().StartsWith($prefix, [StringComparison]::Ordinal)
         } catch {
             $false
         }

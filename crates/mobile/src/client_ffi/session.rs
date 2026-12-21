@@ -469,6 +469,14 @@ impl SessionHandle {
         self.inner.dismiss_restored_note();
     }
 
+    pub fn mission_board_json(&self) -> Option<String> {
+        self.inner
+            .snapshot()
+            .mission_board
+            .as_ref()
+            .and_then(|board| serde_json::to_string(board).ok())
+    }
+
     pub fn message_text(&self, entry_id: String) -> Option<String> {
         let snap = self.inner.snapshot();
         let entry = snap.entry(&entry_id)?;

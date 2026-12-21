@@ -12,12 +12,19 @@ require("@app/screens/panel/lanes_seen")
 local Files = require("@app/screens/files")
 local FilePaths = require("@app/screens/files/paths")
 local shell_view: any = nil
+local chat_store: any = nil
 do
 	local ok, found = pcall(function()
 		return (require :: any)("@app/screens/shell/view")
 	end)
 	if ok then
 		shell_view = found
+	end
+	local ok_c, found_c = pcall(function()
+		return (require :: any)("@app/screens/chat/store")
+	end)
+	if ok_c then
+		chat_store = found_c
 	end
 end
 
@@ -220,6 +227,14 @@ end
 
 function M.toggle_notes(): boolean
 	return toggle_kind("notes")
+end
+
+function M.show_mission(): boolean
+	return show_kind("mission")
+end
+
+function M.toggle_mission(): boolean
+	return toggle_kind("mission")
 end
 
 function M.show_terminal(): boolean
@@ -489,6 +504,9 @@ local function title_of(tab: Tab): (string, boolean)
 	if tab.kind == "notes" then
 		return ui.t("panel.tab.notes"):get(), false
 	end
+	if tab.kind == "mission" then
+		return "Mission", false
+	end
 	if tab.kind == "browser" then
 		local t = if Browser then Browser.title(tab) else nil
 		return if t and t ~= "" then t else ui.t("panel.tab.browser"):get(), false
@@ -560,6 +578,26 @@ M.Panel = ui.component(function(props: Props): Node
 
 	local asking = ui.use_state(false)
 	local asked = ui.use_state(nil :: { key: string, id: string, title: string, why: string }?)
+	local nav_opened: { [string]: boolean } = {}
+	ui.effect(function()
+		local cur_session = if chat_store then chat_store.session:get() else nil
+		if cur_session and cur_session.kind == "navigator" and type(cur_session.id) == "string" and not nav_opened[cur_session.id] then
+			nav_opened[cur_session.id] = true
+			local k = `chat:{cur_session.id}`
+			local existing = state.of(k).tabs
+			local has_mission = false
+			for _, t in existing do
+				if t.kind == "mission" then
+					has_mission = true
+					break
+				end
+			end
+			if not has_mission then
+				state.open(k, "mission")
+			end
+			set_panel(true)
+		end
+	end)
 	ui.effect(function()
 		if not asking:get() and asked:peek() then
 			asked:set(nil)
@@ -653,6 +691,19 @@ M.Panel = ui.component(function(props: Props): Node
 				end)
 			elseif tab.kind == "plugin" then Icon { name = (tab.icon or "widget") :: any, size = 14 }
 			elseif tab.kind == "notes" then Icon { name = "chat-round-line", size = 14 }
+			elseif tab.kind == "mission" then ui.presence(function(): string
+					local s = if chat_store then chat_store.session:get() else nil
+					if s and s.id then
+						local nav = require("@account/navigator") :: any
+						return nav.avatar_src(s.navigator and s.navigator.avatar, s.id)
+					end
+					return ""
+				end, function(src: string): Node
+					if src == "" then
+						return Icon { name = "star", size = 14, color = "$accent" }
+					end
+					return ui.image { src = src, w = 18, h = 18, fit = "cover", rounded = "$radius.full" }
+				end)
 			elseif (tab.kind == "side_chat" or tab.kind == "subagent") and Lanes then Icon { name = Lanes.icon(tab) :: any, size = 14 }
 			else ui.presence(function(): string
 				if tab.kind == "files" then
@@ -1104,6 +1155,19 @@ M.Panel = ui.component(function(props: Props): Node
 	local function body(k: string, tab: Tab): Node
 		if (tab.kind == "side_chat" or tab.kind == "subagent") and Lanes then
 			return Lanes.Tab { tab = tab }
+		end
+		if tab.kind == "mission" then
+			local Mission: any = (require :: any)("@app/screens/shell/boundary").load("@app/screens/panel/mission")
+			if Mission and Mission.Tab then
+				return Mission.Tab { session = session, key = k, tab = tab }
+			end
+			return ds.EmptyState {
+				icon = "star",
+				size = "sm",
+				fill = true,
+				title = "Mission Board",
+				body = "Mission Board unavailable.",
+			}
 		end
 		if tab.kind == "notes" then
 			local TeamNotes: any = (require :: any)("@app/screens/shell/boundary").load("@app/screens/panel/team_notes")

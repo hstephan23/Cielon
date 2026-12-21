@@ -14,6 +14,7 @@ local appearance = require("@app/screens/settings/appearance")
 local notifications = require("@app/screens/settings/notifications")
 local profile = require("@app/screens/settings/profile")
 local providers = require("@app/screens/settings/providers")
+local navigator_page = require("@app/screens/settings/navigator")
 local mcp_page = require("@app/screens/settings/mcp")
 local projects_page = require("@app/screens/settings/projects")
 local browser = require("@app/screens/settings/browser")
@@ -67,6 +68,7 @@ end
 
 -- Workspace (Cloud is inserted before Projects via settings.extra; Archived sits at the end)
 add(providers, "widget", "Workspace", nil, before_workspace_tail())
+add(navigator_page, "star", "Workspace", nil, before_workspace_tail())
 add(mcp_page, "remote-server", "Workspace", true, before_workspace_tail())
 add(projects_page, "folder-with-files", "Workspace", nil, before_workspace_tail())
 

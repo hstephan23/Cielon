@@ -1,4 +1,8 @@
 use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
+use std::sync::{Mutex, PoisonError};
+use std::task::{Poll, Waker};
+use std::thread::ThreadId;
 
 use zgx_script::{ScriptHost, Shared, Value};
 
@@ -30,7 +34,7 @@ pub fn parse(url: &str) -> Option<(Target, Option<String>)> {
     if trimmed.starts_with("cielon://pair") || trimmed.starts_with("zeron://pair") {
         return Some((Target::PairDevice { input: trimmed.to_string() }, None));
     }
-    if let Some(target) = zeron_notify::link_target(url) {
+    if let Some(target) = zeron_notify::link_target(trimmed) {
         if target == zeron_notify::AGENT_UPDATES_TARGET {
             return Some((Target::Settings("providers"), None));
         }
@@ -45,7 +49,7 @@ pub fn parse(url: &str) -> Option<(Target, Option<String>)> {
             None,
         ));
     }
-    let link = zeron_notify::links::parse_conversation_link(url).ok()?;
+    let link = zeron_notify::links::parse_conversation_link(trimmed).ok()?;
     Some((
         Target::Chat {
             id: link.chat_id,
@@ -71,6 +75,105 @@ fn org_allowed(expected_org: Option<&str>, access: &crate::auth::OrgAccess) -> b
     }
 }
 
+struct ClickInbox {
+    pending: VecDeque<String>,
+    wakers: Vec<(u64, Waker)>,
+    next_listener: u64,
+    ui_thread: Option<ThreadId>,
+}
+
+impl ClickInbox {
+    const fn new() -> Self {
+        Self {
+            pending: VecDeque::new(),
+            wakers: Vec::new(),
+            next_listener: 0,
+            ui_thread: None,
+        }
+    }
+}
+
+static INBOX: Mutex<ClickInbox> = Mutex::new(ClickInbox::new());
+
+fn register_ui_thread() {
+    let mut inbox = INBOX.lock().unwrap_or_else(PoisonError::into_inner);
+    inbox.ui_thread = Some(std::thread::current().id());
+}
+
+fn enqueue_if_off_ui_thread(url: &str) -> bool {
+    let wakers = {
+        let mut inbox = INBOX.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(ui_thread) = inbox.ui_thread else {
+            return false;
+        };
+        if ui_thread == std::thread::current().id() {
+            return false;
+        }
+        inbox.pending.push_back(url.to_string());
+        std::mem::take(&mut inbox.wakers)
+    };
+    for (_, waker) in wakers {
+        waker.wake();
+    }
+    true
+}
+
+fn drain_pending_on_ui() {
+    loop {
+        let urls: Vec<String> = {
+            let mut inbox = INBOX.lock().unwrap_or_else(PoisonError::into_inner);
+            if inbox.pending.is_empty() {
+                return;
+            }
+            inbox.pending.drain(..).collect()
+        };
+        for url in urls {
+            open_on_ui(&url);
+        }
+    }
+}
+
+fn wait_for_pending(listener_id: u64) -> impl std::future::Future<Output = Vec<String>> {
+    std::future::poll_fn(move |cx| {
+        let mut inbox = INBOX.lock().unwrap_or_else(PoisonError::into_inner);
+        if !inbox.pending.is_empty() {
+            return Poll::Ready(inbox.pending.drain(..).collect());
+        }
+        if let Some((_, slot)) = inbox
+            .wakers
+            .iter_mut()
+            .find(|(existing, _)| *existing == listener_id)
+        {
+            slot.clone_from(cx.waker());
+        } else {
+            inbox.wakers.push((listener_id, cx.waker().clone()));
+        }
+        Poll::Pending
+    })
+}
+
+async fn pump_pending_clicks() {
+    let listener_id = {
+        let mut inbox = INBOX.lock().unwrap_or_else(PoisonError::into_inner);
+        inbox.next_listener = inbox.next_listener.wrapping_add(1);
+        inbox.next_listener
+    };
+    struct Unregister(u64);
+    impl Drop for Unregister {
+        fn drop(&mut self) {
+            let mut inbox = INBOX.lock().unwrap_or_else(PoisonError::into_inner);
+            inbox.wakers.retain(|(id, _)| *id != self.0);
+        }
+    }
+    let _unregister = Unregister(listener_id);
+    loop {
+        let urls = wait_for_pending(listener_id).await;
+        for url in urls {
+            open_on_ui(&url);
+        }
+    }
+}
+
 thread_local! {
     static WINDOWS: RefCell<Vec<Shared>> = const { RefCell::new(Vec::new()) };
     static SEQ: Cell<u64> = const { Cell::new(0) };
@@ -78,11 +181,21 @@ thread_local! {
 }
 
 pub fn install(host: &ScriptHost) {
+    register_ui_thread();
+    drain_pending_on_ui();
     let last = LAST.with(|l| l.borrow().clone());
     WINDOWS.with(|w| w.borrow_mut().push(host.shared("app.link", last)));
+    crate::engine::get().spawn(pump_pending_clicks());
 }
 
 pub fn open(url: &str) {
+    if enqueue_if_off_ui_thread(url) {
+        return;
+    }
+    open_on_ui(url);
+}
+
+fn open_on_ui(url: &str) {
     let access = crate::auth::org_access();
     open_with_access(url, &access);
 }
@@ -112,6 +225,7 @@ fn open_with_access(url: &str, access: &crate::auth::OrgAccess) {
 }
 
 pub fn take_banner_clicks() {
+    register_ui_thread();
     zeron_notify::on_click(|target| {
         activate();
         clicked(&target);
@@ -205,6 +319,23 @@ fn tell(target: Target) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    static TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    fn reset_test_state() {
+        let mut inbox = INBOX.lock().unwrap_or_else(PoisonError::into_inner);
+        inbox.pending.clear();
+        inbox.wakers.clear();
+        inbox.ui_thread = None;
+        WINDOWS.with(|w| w.borrow_mut().clear());
+        SEQ.with(|s| s.set(0));
+        LAST.with(|l| *l.borrow_mut() = Value::record([("seq", Value::from(0.0))]));
+        crate::auth::set_test_session(crate::auth::OrgAccess::Restoring, false);
+    }
 
     fn last() -> (
         Option<String>,
@@ -232,14 +363,19 @@ mod tests {
 
     #[test]
     fn a_clicked_banner_opens_its_chat() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+        reset_test_state();
         clicked("chat-42");
         assert_eq!(last(), (Some("chat-42".into()), None, None, None, None));
         clicked(zeron_notify::AGENT_UPDATES_TARGET);
         assert_eq!(last(), (None, None, None, None, Some("providers".into())));
+        reset_test_state();
     }
 
     #[test]
     fn mention_banner_threads_comment_message_and_org() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+        reset_test_state();
         let encoded = zeron_notify::encode_notification_target(&zeron_notify::NotificationTarget {
             chat_id: "sh_1".into(),
             comment_id: Some("c_99".into()),
@@ -301,10 +437,13 @@ mod tests {
                 None,
             )
         );
+        reset_test_state();
     }
 
     #[test]
     fn cold_start_open_with_window_installed_respects_auth_restoring_vs_signed_out() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+        reset_test_state();
         let dir = std::env::temp_dir().join(format!(
             "zeron_links_cold_start_{}_{:?}",
             std::process::id(),
@@ -376,9 +515,108 @@ mod tests {
         open(&other_url);
         assert_eq!(last().0.as_deref(), Some("sh_cold"));
 
-        // Reset test state cleanly.
-        crate::auth::set_test_session(crate::auth::OrgAccess::Restoring, false);
-        WINDOWS.with(|w| w.borrow_mut().clear());
+        reset_test_state();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cross_thread_banner_clicks_wake_and_deliver_to_ui_window() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+        reset_test_state();
+        let dir = std::env::temp_dir().join(format!(
+            "zeron_links_cross_thread_{}_{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        let script = dir.join("empty.luau");
+        std::fs::write(
+            &script,
+            "local l = ui.shared(\"app.link\", { seq = 0 })\nreturn ui.div { ui.text(function() local v = l:get(); return (v.chat or \"\") .. \"|\" .. (v.comment or \"\") .. \"|\" .. (v.org or \"\") end) }\n",
+        )
+        .unwrap();
+
+        let mut app = zgx_script::testing::TestApp::new(|runtime| {
+            let host = ScriptHost::new(runtime, script.clone());
+            install(&host);
+            host
+        });
+        crate::auth::set_test_session(
+            crate::auth::OrgAccess::SignedIn(Some("org_win".into())),
+            false,
+        );
+
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let mut executor = zgx::task::LocalExecutor::with_wake({
+            let wakes = wakes.clone();
+            move || {
+                wakes.fetch_add(1, Ordering::Relaxed);
+            }
+        });
+        executor.spawn(pump_pending_clicks());
+        executor.tick();
+        let wakes_before = wakes.load(Ordering::Relaxed);
+
+        // Simulate a Windows WinRT MTA threadpool callback invoking `clicked` off the UI thread.
+        let allowed_target = zeron_notify::encode_notification_target(&zeron_notify::NotificationTarget {
+            chat_id: "sh_mta".into(),
+            comment_id: Some("c_mta".into()),
+            message_id: Some("m_mta".into()),
+            org_id: Some("org_win".into()),
+        });
+        let blocked_target = zeron_notify::encode_notification_target(&zeron_notify::NotificationTarget {
+            chat_id: "sh_wrong_org".into(),
+            comment_id: Some("c_wrong".into()),
+            message_id: None,
+            org_id: Some("org_other".into()),
+        });
+        std::thread::spawn(move || {
+            clicked(&allowed_target);
+            clicked(&blocked_target);
+        })
+        .join()
+        .unwrap();
+
+        assert!(
+            wakes.load(Ordering::Relaxed) > wakes_before,
+            "cross-thread click must wake the UI executor"
+        );
+        executor.tick();
+        app.frames(2);
+
+        // Allowed click reached the UI window; wrong-org click was rejected against UI-thread auth.
+        assert!(app.tree().contains("sh_mta|c_mta|org_win"), "{}", app.tree());
+        assert_eq!(
+            last(),
+            (
+                Some("sh_mta".into()),
+                Some("c_mta".into()),
+                Some("m_mta".into()),
+                Some("org_win".into()),
+                None,
+            )
+        );
+
+        // Also verify cold-start cross-thread clicks arriving before install() are drained on install().
+        drop(executor);
+        drop(app);
+        reset_test_state();
+        register_ui_thread();
+        std::thread::spawn(|| {
+            clicked("chat-pre-install");
+        })
+        .join()
+        .unwrap();
+        let mut app2 = zgx_script::testing::TestApp::new(|runtime| {
+            let host = ScriptHost::new(runtime, script.clone());
+            install(&host);
+            host
+        });
+        app2.frames(2);
+        assert!(app2.tree().contains("chat-pre-install||"), "{}", app2.tree());
+        assert_eq!(last().0.as_deref(), Some("chat-pre-install"));
+
+        reset_test_state();
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -392,6 +630,18 @@ mod tests {
                     comment: None,
                     message: None,
                     org: None,
+                },
+                None
+            ))
+        );
+        assert_eq!(
+            parse("  \t cielon://notification/chat-1?comment=c1&message=m1&org=org_1 \n "),
+            Some((
+                Target::Chat {
+                    id: "chat-1".into(),
+                    comment: Some("c1".into()),
+                    message: Some("m1".into()),
+                    org: Some("org_1".into()),
                 },
                 None
             ))
@@ -425,9 +675,30 @@ mod tests {
                 Some("abc".into())
             ))
         );
+        assert_eq!(
+            parse(&format!("  {link}\r\n")),
+            Some((
+                Target::Chat {
+                    id: "c 1".into(),
+                    comment: None,
+                    message: None,
+                    org: None,
+                },
+                Some("abc".into())
+            ))
+        );
         assert_eq!(parse("https://example.com"), None);
         assert_eq!(parse("zeron://open/chat/id"), None);
         assert_eq!(parse("cielon://notification/chat-1?org="), None);
+        assert_eq!(
+            parse("  https://cielon.dev/join?code=CLN-TEST  "),
+            Some((
+                Target::JoinTeam {
+                    input: "https://cielon.dev/join?code=CLN-TEST".into(),
+                },
+                None
+            ))
+        );
         assert_eq!(
             parse("cielon://join?edge=https%3A%2F%2Fedge.acme.internal&code=CLN-ABCD-EFGH-JKLM-NPQR-STUV-WXYZ"),
             Some((

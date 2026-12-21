@@ -740,6 +740,7 @@ impl Tracker {
                 if row.subagents.tokens() > 0 {
                     fields.push(("subagents_usd", Value::Num(nanos_to_usd(row.subagents.cost_nanos))));
                     fields.push(("subagents_tokens", Value::Num(row.subagents.tokens() as f64)));
+                    fields.push(("subagents_unpriced", Value::Num(row.subagents.unpriced_tokens as f64)));
                     fields.push(("subagent_chats", Value::Num(f64::from(row.subagent_chats))));
                 }
                 Value::record(fields)

@@ -36,7 +36,7 @@ test("multiplayer-m4: cloud.on_device, is_org_device, and signed-out nil org hel
 	app:command("cloud_stub.probe_m4")
 	app:frames(5)
 
-	local probe = app:state("cloud_stub_m4_probe") :: any
+	local probe = app:state("cloud_stub_m4_state") :: any
 	expect(probe.on_cloud).to_be(true)
 	expect(probe.on_org).to_be(true)
 	expect(probe.on_mac).to_be(false)

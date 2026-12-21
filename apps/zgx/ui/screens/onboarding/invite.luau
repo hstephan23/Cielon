@@ -32,8 +32,10 @@ return function(props: Props): Node
 	local sent = state.invited
 	local sending = ui.state("onboarding_invite_sending", false)
 	local problem = ui.use_state(nil :: Problem?)
-	emails:set({})
-	sending:set(false)
+	state.once_a_visit("init:invite", function()
+		emails:set({})
+		sending:set(false)
+	end)
 
 	local glimm = Ando.create_glimm("invite_glimm")
 	local title_ref = ui.ref()
@@ -139,17 +141,14 @@ return function(props: Props): Node
 		return 0.72
 	end)
 
-	local entered = false
 	ui.after(0, function()
-		if entered then
-			return
-		end
-		entered = true
-		Ando.stagger_enter({
-			{ ref = title_ref, delay = 0, dist = 16, blur = 8 },
-			{ ref = field_ref, delay = Ando.STAGGER_BLOCK, dist = 14, blur = 8 },
-			{ ref = cta_ref, delay = Ando.STAGGER_BLOCK * 2, dist = 12, blur = 6 },
-		})
+		state.once_a_visit("enter:invite", function()
+			Ando.stagger_enter({
+				{ ref = title_ref, delay = 0, dist = 16, blur = 8 },
+				{ ref = field_ref, delay = Ando.STAGGER_BLOCK, dist = 14, blur = 8 },
+				{ ref = cta_ref, delay = Ando.STAGGER_BLOCK * 2, dist = 12, blur = 6 },
+			})
+		end)
 	end)
 
 	return ui.overlay {

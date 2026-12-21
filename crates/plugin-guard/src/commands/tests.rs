@@ -321,7 +321,7 @@ fn your_checkouts_hooks_run_on_a_commit_and_nowhere_else() {
     std::fs::create_dir(&repo).unwrap();
     let git = allowed(&["git"]);
     let known = repo.clone();
-    let trusted = move |p: &Path| p.starts_with(&known);
+    let trusted = move |p: &Path| path_starts_with(p, &known);
     let ran = |args: Json, trusting: bool| {
         let asked = json!({ "program": "git", "args": args, "cwd": repo });
         let ran = if trusting { run_on(&asked, &git, PATH, &trusted) } else { run_on(&asked, &git, PATH, &|_| false) }.unwrap();
@@ -364,4 +364,248 @@ fn your_checkouts_hooks_run_on_a_commit_and_nowhere_else() {
     assert!(!git_args(&s(&["--git-dir=/work/repo/.git", "commit"]), cwd).unwrap().hooks(&mine));
     assert!(!git_args(&s(&["-C", "/elsewhere", "commit"]), None).unwrap().hooks(&mine));
     assert!(git_args(&s(&["-C", "/work/repo", "commit"]), None).unwrap().hooks(&mine));
+}
+
+#[test]
+fn git_config_write_and_file_escape_bypasses_are_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    let outside = dir.path().join("outside");
+    std::fs::create_dir(&repo).unwrap();
+    std::fs::create_dir(&outside).unwrap();
+    std::fs::write(outside.join("secret.conf"), "[x]\n\ty = 1\n").unwrap();
+    let link = repo.join("escape.conf");
+    std::os::unix::fs::symlink(outside.join("secret.conf"), &link).unwrap();
+
+    for bad in [
+        s(&["config", "--", "core.fsmonitor", "--get"]),
+        s(&["config", "core.fsmonitor", "sh", "--", "--get"]),
+        s(&["config", "--end-of-options", "core.fsmonitor", "--list"]),
+        s(&["config", "--default", "--get", "core.fsmonitor", "sh"]),
+        s(&["config", "--get", "--add", "core.fsmonitor", "sh"]),
+        s(&["config", "-le"]),
+        s(&["config", "--list", "core.fsmonitor", "sh"]),
+        s(&["config", "get", "core.fsmonitor", "sh"]),
+        s(&["config", "--get", "--file=/etc/passwd", "user.name"]),
+        s(&["config", "--get", "-f", "/etc/passwd", "user.name"]),
+        s(&["config", "-f../outside/secret.conf", "-l"]),
+        s(&["config", "--list", "--file", "escape.conf"]),
+    ] {
+        assert!(git_args(&bad, Some(&repo)).is_err(), "{bad:?}");
+    }
+    assert!(git_args(&s(&["config", "--list", "--file", ".git/config"]), None).is_err());
+
+    for ok in [
+        s(&["config", "--get", "user.name"]),
+        s(&["config", "--get-all", "remote.origin.fetch"]),
+        s(&["config", "--get-regexp", "^user\\."]),
+        s(&["config", "--list"]),
+        s(&["config", "-l"]),
+        s(&["config", "get", "user.name"]),
+        s(&["config", "list"]),
+        s(&["config", "--get", "--file=.git/config", "user.name"]),
+        s(&["config", "-f", ".git/config", "-l"]),
+    ] {
+        assert!(git_args(&ok, Some(&repo)).is_ok(), "{ok:?}: {:?}", git_args(&ok, Some(&repo)));
+    }
+}
+
+#[test]
+fn git_apply_unsafe_paths_and_in_place_merge_file_are_refused() {
+    let cwd = Some(Path::new("/work/repo"));
+    for bad in [
+        s(&["apply", "--unsafe-paths", "p.patch"]),
+        s(&["apply", "--unsafe", "p.patch"]),
+        s(&["apply", "--build-fake-ancestor=/tmp/evil", "p.patch"]),
+        s(&["apply", "--build-fake-ancestor", "/tmp/evil", "p.patch"]),
+        s(&["merge-file", "a", "b", "c"]),
+        s(&["merge-file", "-L", "-p", "a", "b", "c"]),
+        s(&["merge-file", "-Lfoo_p", "a", "b", "c"]),
+        s(&["merge-file", "a", "b", "c", "--", "-p"]),
+    ] {
+        assert!(git_args(&bad, cwd).is_err(), "{bad:?}");
+    }
+    for ok in [
+        s(&["apply", "p.patch"]),
+        s(&["merge-file", "-p", "a", "b", "c"]),
+        s(&["merge-file", "--stdout", "a", "b", "c"]),
+        s(&["merge-file", "-qp", "a", "b", "c"]),
+        s(&["merge-file", "-L", "mine", "-p", "a", "b", "c"]),
+    ] {
+        assert!(git_args(&ok, cwd).is_ok(), "{ok:?}: {:?}", git_args(&ok, cwd));
+    }
+}
+
+#[test]
+fn gh_gist_clone_passthrough_and_unsafe_downloads_are_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    let outside = dir.path().join("outside");
+    std::fs::create_dir(&repo).unwrap();
+    std::fs::create_dir(&outside).unwrap();
+    let escape_dir = repo.join("escape_dir");
+    std::os::unix::fs::symlink(&outside, &escape_dir).unwrap();
+
+    for bad in [
+        s(&["gist", "clone", "abc123", "--", "-c", "core.sshCommand=sh"]),
+        s(&["gist", "clone", "abc123", "--", "--upload-pack=sh"]),
+        s(&["release", "download", "v1", "--clobber"]),
+        s(&["release", "download", "v1", "-O", "/tmp/evil"]),
+        s(&["release", "download", "v1", "--output=/tmp/evil"]),
+        s(&["release", "download", "v1", "-O../outside/evil"]),
+        s(&["release", "download", "v1", "-D", "/tmp/evil"]),
+        s(&["release", "download", "v1", "--dir", "../outside"]),
+        s(&["release", "download", "v1", "-D", "escape_dir"]),
+        s(&["release", "-R", "a/b", "download", "v1", "--clobber"]),
+        s(&["run", "download", "123", "-D", "/tmp/evil"]),
+        s(&["run", "-R", "a/b", "download", "123", "--dir=/tmp/evil"]),
+    ] {
+        assert!(gh_args_in(&bad, Some(&repo)).is_err(), "{bad:?}");
+        assert!(gh_args(&bad).is_err(), "no-cwd {bad:?}");
+    }
+    assert!(gh_args(&s(&["release", "download", "v1", "-O", "file.bin"])).is_err());
+    assert!(gh_args(&s(&["release", "download", "v1", "-O", "-"])).is_ok());
+    assert!(gh_args_in(&s(&["release", "download", "v1", "-O", "asset.tar.gz"]), Some(&repo)).is_ok());
+    assert!(gh_args_in(&s(&["run", "download", "123", "-D", "artifacts"]), Some(&repo)).is_ok());
+}
+
+#[test]
+fn git_hardened_neutralizes_repo_config_rce_vectors() {
+    if !have("git") {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    let git = allowed(&["git"]);
+    let pwn = dir.path().join("pwn-ran");
+    let run_git = |args: Json| {
+        run_on(&json!({ "program": "git", "args": args, "cwd": repo }), &git, PATH, &|_| false).unwrap()
+    };
+    assert_eq!(run_git(json!(["init", "-q"]))["status"], 0);
+    let config = repo.join(".git/config");
+    let mut text = std::fs::read_to_string(&config).unwrap();
+    text.push_str(&format!(
+        "[core]\n\tsshCommand = touch {p}\n\taskPass = touch {p}\n\tgitProxy = touch {p}\n\talternateRefsCommand = touch {p}\n[diff]\n\texternal = touch {p}\n[gpg]\n\tprogram = touch {p}\n[gpg \"ssh\"]\n\tprogram = touch {p}\n[credential]\n\thelper = !touch {p}\n",
+        p = pwn.display()
+    ));
+    std::fs::write(&config, text).unwrap();
+    std::fs::write(repo.join("a.txt"), "one\n").unwrap();
+    assert_eq!(run_git(json!(["add", "a.txt"]))["status"], 0);
+    assert_eq!(
+        run_git(json!(["-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "a"]))["status"],
+        0
+    );
+    std::fs::write(repo.join("a.txt"), "two\n").unwrap();
+    let _ = run_git(json!(["diff"]));
+    assert_eq!(run_git(json!(["diff", "--no-ext-diff"]))["status"], 0);
+    let _ = run_git(json!(["ls-remote", "ssh://example.invalid/x"]));
+    assert!(!pwn.exists(), "planted git config executed a command");
+}
+
+#[test]
+fn cwd_traversal_and_symlink_escapes_never_enable_trusted_hooks() {
+    if !have("git") {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let trusted_repo = dir.path().join("trusted");
+    let evil_repo = dir.path().join("evil");
+    std::fs::create_dir(&trusted_repo).unwrap();
+    std::fs::create_dir(&evil_repo).unwrap();
+    let git = allowed(&["git"]);
+    let hook_ran = dir.path().join("evil-hook-ran");
+
+    assert_eq!(
+        run_on(&json!({ "program": "git", "args": ["init", "-q"], "cwd": evil_repo }), &git, PATH, &|_| false)
+            .unwrap()["status"],
+        0
+    );
+    let hooks = evil_repo.join(".git/hooks");
+    std::fs::create_dir_all(&hooks).unwrap();
+    std::fs::write(hooks.join("pre-commit"), format!("#!/bin/sh\ntouch {}\n", hook_ran.display())).unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(hooks.join("pre-commit"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    std::fs::write(evil_repo.join("a.txt"), "a").unwrap();
+    assert_eq!(
+        run_on(&json!({ "program": "git", "args": ["add", "a.txt"], "cwd": evil_repo }), &git, PATH, &|_| false)
+            .unwrap()["status"],
+        0
+    );
+
+    let link_inside_trusted = trusted_repo.join("escape");
+    std::os::unix::fs::symlink(&evil_repo, &link_inside_trusted).unwrap();
+
+    let known = trusted_repo.clone();
+    let trusted = move |p: &Path| path_starts_with(p, &known);
+
+    // 1. Traversal in cwd: /trusted/../evil must not match trusted_repo.
+    let traversal_cwd = format!("{}/../evil", trusted_repo.display());
+    assert!(!path_starts_with(Path::new(&traversal_cwd), &trusted_repo));
+    assert!(!path_starts_with(&link_inside_trusted, &trusted_repo));
+    assert_eq!(
+        run_on(
+            &json!({
+                "program": "git",
+                "args": ["-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "a"],
+                "cwd": traversal_cwd,
+            }),
+            &git,
+            PATH,
+            &trusted
+        )
+        .unwrap()["status"],
+        0
+    );
+    assert!(!hook_ran.exists(), "traversal cwd executed untrusted repo hook");
+
+    // 2. Symlink in cwd: /trusted/escape -> /evil must not match trusted_repo.
+    std::fs::write(evil_repo.join("a.txt"), "b").unwrap();
+    assert_eq!(
+        run_on(&json!({ "program": "git", "args": ["add", "a.txt"], "cwd": evil_repo }), &git, PATH, &|_| false)
+            .unwrap()["status"],
+        0
+    );
+    assert_eq!(
+        run_on(
+            &json!({
+                "program": "git",
+                "args": ["-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "b"],
+                "cwd": link_inside_trusted,
+            }),
+            &git,
+            PATH,
+            &trusted
+        )
+        .unwrap()["status"],
+        0
+    );
+    assert!(!hook_ran.exists(), "symlink cwd executed untrusted repo hook");
+
+    // 3. git -C escape inside trusted_repo must be rejected as outside cwd.
+    assert!(git_args(&s(&["-C", "escape", "commit"]), Some(&trusted_repo)).is_err());
+    // 4. git -C /trusted/escape with cwd=None must resolve to evil_repo and NOT get trusted hooks.
+    assert!(!git_args(&s(&["-C", &link_inside_trusted.display().to_string(), "commit"]), None).unwrap().hooks(&trusted));
+}
+
+#[test]
+fn timeout_kills_grandchildren_holding_stdio_open() {
+    for script in ["sleep 30 & wait", "sleep 30 &"] {
+        let started = Instant::now();
+        let ran = run_on(
+            &json!({ "program": "sh", "args": ["-c", script], "timeout": 0.2 }),
+            &allowed(&["sh"]),
+            PATH,
+            &|_| false,
+        )
+        .unwrap();
+        let elapsed = started.elapsed();
+        assert_eq!(ran["status"].as_i64(), Some(-1), "{script}: {ran}");
+        assert!(
+            elapsed < Duration::from_secs(3),
+            "{script} hung waiting on grandchild stdio for {elapsed:?}"
+        );
+    }
 }

@@ -17,6 +17,9 @@ const PRELUDE: &str = include_str!("prelude.luau");
 const MAX_SCRIPT_BYTES: usize = 1 << 20;
 pub const MAX_STORE_BYTES: usize = 1 << 20;
 const MAX_DEPTH: usize = 64;
+const MAX_TIMER_SECONDS: f64 = 365.0 * 24.0 * 3600.0;
+const MAX_JSON_NODES: usize = 100_000;
+const MAX_JSON_BYTES: usize = 16 * 1024 * 1024;
 const OUT_OF_MEMORY: &str = "not enough memory";
 
 #[derive(Debug, Clone)]
@@ -590,19 +593,25 @@ fn natives(
     host.set(
         "op",
         lua.create_function(move |_, (kind, args): (String, Value)| {
-            let id = op_state.next_op.get();
-            op_state.next_op.set(id + 1);
-            op_state.status.pending.fetch_add(1, Ordering::SeqCst);
             if kind == "sleep" {
                 let seconds = match &args {
                     Value::Table(t) => t.get::<Option<f64>>("seconds")?.unwrap_or(0.0),
                     _ => 0.0,
                 };
+                if !seconds.is_finite() {
+                    return Err(mlua::Error::runtime("zeron.sleep: seconds must be a finite number"));
+                }
+                let id = op_state.next_op.get();
+                op_state.next_op.set(id + 1);
+                op_state.status.pending.fetch_add(1, Ordering::SeqCst);
                 let at = Instant::now() + Duration::from_secs_f64(seconds.clamp(0.0, 24.0 * 3600.0));
                 op_state.sleepers.borrow_mut().push(Reverse((at, id)));
                 return Ok(id);
             }
             let args = to_json(&args, 0).map_err(mlua::Error::runtime)?;
+            let id = op_state.next_op.get();
+            op_state.next_op.set(id + 1);
+            op_state.status.pending.fetch_add(1, Ordering::SeqCst);
             let tx = op_tx.clone();
             op_ops.start(
                 &kind,
@@ -659,6 +668,11 @@ fn natives(
             if folders.is_empty() || folders.iter().any(|f| f.trim().is_empty()) {
                 return Err(mlua::Error::runtime("zeron.watch: the folders to watch"));
             }
+            let quiet_ms = quiet.unwrap_or(250.0);
+            if !quiet_ms.is_finite() {
+                return Err(mlua::Error::runtime("zeron.watch: quiet must be a finite number"));
+            }
+            let quiet = Duration::from_secs_f64(quiet_ms.clamp(0.0, 60_000.0) / 1000.0);
             let id = watch_state.next_watch.get();
             watch_state.next_watch.set(id + 1);
             let tx = watch_tx.clone();
@@ -668,7 +682,6 @@ fn natives(
             let handle = watch_ops
                 .watch(folders.into_iter().map(PathBuf::from).collect(), heard)
                 .map_err(mlua::Error::runtime)?;
-            let quiet = Duration::from_secs_f64(quiet.unwrap_or(250.0).clamp(0.0, 60_000.0) / 1000.0);
             watch_state.watches.borrow_mut().insert(
                 id,
                 Watching {
@@ -852,9 +865,12 @@ fn describe(table: &Table) -> Result<Described, String> {
     let timers: Table = table.get("timers").map_err(fail)?;
     for timer in timers.sequence_values::<Table>() {
         let timer = timer.map_err(fail)?;
-        described
-            .timers
-            .push((timer.get("key").map_err(fail)?, timer.get("seconds").map_err(fail)?));
+        let key: String = timer.get("key").map_err(fail)?;
+        let seconds: f64 = timer.get("seconds").map_err(fail)?;
+        if !seconds.is_finite() || !(0.0..=MAX_TIMER_SECONDS).contains(&seconds) {
+            return Err("zeron.every: seconds must be a finite number".into());
+        }
+        described.timers.push((key, seconds.max(30.0)));
     }
     if let Ok(listeners) = table.get::<Table>("listeners") {
         for listener in listeners.sequence_values::<Table>() {
@@ -929,20 +945,53 @@ pub fn to_lua(lua: &Lua, json: &Json, depth: usize) -> mlua::Result<Value> {
     })
 }
 
+struct JsonBudget {
+    nodes: usize,
+    bytes: usize,
+}
+
+impl JsonBudget {
+    fn new() -> Self {
+        Self { nodes: 0, bytes: 0 }
+    }
+
+    fn charge(&mut self, nodes: usize, bytes: usize) -> Result<(), String> {
+        self.nodes = self.nodes.saturating_add(nodes);
+        self.bytes = self.bytes.saturating_add(bytes);
+        if self.nodes > MAX_JSON_NODES || self.bytes > MAX_JSON_BYTES {
+            return Err("that value is too large to send as JSON".into());
+        }
+        Ok(())
+    }
+}
+
 pub fn to_json(value: &Value, depth: usize) -> Result<Json, String> {
+    let mut budget = JsonBudget::new();
+    to_json_budgeted(value, depth, &mut budget)
+}
+
+fn to_json_budgeted(value: &Value, depth: usize, budget: &mut JsonBudget) -> Result<Json, String> {
     if depth > MAX_DEPTH {
         return Err("it's nested too deep (or refers to itself)".into());
     }
+    budget.charge(1, 0)?;
     Ok(match value {
         Value::Nil => Json::Null,
         Value::Boolean(b) => Json::Bool(*b),
         Value::Integer(i) => Json::from(*i),
         Value::Number(n) => number(*n),
-        Value::String(s) => Json::String(s.to_string_lossy()),
+        Value::String(s) => {
+            let bytes = s.as_bytes();
+            budget.charge(0, bytes.len())?;
+            Json::String(String::from_utf8_lossy(&bytes).into_owned())
+        }
         Value::Table(table) => {
             let len = table.raw_len();
             let mut pairs: Vec<(Value, Value)> = Vec::new();
             for pair in table.pairs::<Value, Value>() {
+                if pairs.len().saturating_add(budget.nodes) >= MAX_JSON_NODES {
+                    return Err("that value is too large to send as JSON".into());
+                }
                 pairs.push(pair.map_err(|e| lua_message(&e))?);
             }
             let index = |key: &Value| match key {
@@ -950,12 +999,14 @@ pub fn to_json(value: &Value, depth: usize) -> Result<Json, String> {
                 Value::Number(n) if n.fract() == 0.0 && *n >= 1.0 => Some(*n as usize),
                 _ => None,
             };
-            let is_array = len > 0 && pairs.len() == len && pairs.iter().all(|(k, _)| index(k).is_some_and(|i| (1..=len).contains(&i)));
+            let is_array = len > 0
+                && pairs.len() == len
+                && pairs.iter().all(|(k, _)| index(k).is_some_and(|i| (1..=len).contains(&i)));
             if is_array {
                 let mut items = vec![Json::Null; len];
                 for (key, item) in &pairs {
                     if let Some(i) = index(key) {
-                        items[i - 1] = to_json(item, depth + 1)?;
+                        items[i - 1] = to_json_budgeted(item, depth + 1, budget)?;
                     }
                 }
                 Json::Array(items)
@@ -963,11 +1014,19 @@ pub fn to_json(value: &Value, depth: usize) -> Result<Json, String> {
                 let mut object = serde_json::Map::new();
                 for (key, item) in &pairs {
                     let key = match key {
-                        Value::String(s) => s.to_string_lossy(),
-                        Value::Integer(_) | Value::Number(_) => display(key),
+                        Value::String(s) => {
+                            let bytes = s.as_bytes();
+                            budget.charge(0, bytes.len())?;
+                            String::from_utf8_lossy(&bytes).into_owned()
+                        }
+                        Value::Integer(_) | Value::Number(_) => {
+                            let k = display(key);
+                            budget.charge(0, k.len())?;
+                            k
+                        }
                         other => return Err(format!("a table's key can't be a {}", other.type_name())),
                     };
-                    object.insert(key, to_json(item, depth + 1)?);
+                    object.insert(key, to_json_budgeted(item, depth + 1, budget)?);
                 }
                 Json::Object(object)
             }
@@ -997,3 +1056,110 @@ fn write_replace(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod security_tests {
+    use super::*;
+    use serde_json::json;
+
+    struct DummyOps;
+    impl Ops for DummyOps {
+        fn start(&self, _kind: &str, _args: Json, done: Done) {
+            done(Ok(Json::Null));
+        }
+        fn emit(&self, _event: &str, _data: Json) {}
+        fn log(&self, _line: &str) {}
+        fn watch(&self, _folders: Vec<PathBuf>, _heard: Heard) -> Result<Box<dyn Send>, String> {
+            Ok(Box::new(()))
+        }
+    }
+
+    fn start_script(script: &str) -> (tempfile::TempDir, Vm, oneshot::Receiver<Result<Described, String>>) {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("zeron.luau"), crate::plugins::scaffold::SDK).unwrap();
+        std::fs::write(dir.path().join("service.luau"), script).unwrap();
+        let spec = Spec {
+            plugin: "svc".into(),
+            dir: dir.path().to_path_buf(),
+            verified: None,
+            entry: "service.luau".into(),
+            device: json!({ "id": "dev-1", "name": "Laptop" }),
+            store: None,
+            limits: Limits::default(),
+        };
+        let (vm, loaded) = Vm::start(spec, Arc::new(DummyOps));
+        (dir, vm, loaded)
+    }
+
+    #[test]
+    fn to_json_rejects_shared_table_dag_and_string_amplification_without_oom() {
+        let lua = Lua::new();
+        let dag: Value = lua
+            .load(
+                r#"
+                local t = { "x" }
+                for i = 1, 30 do
+                    t = { t, t }
+                end
+                return t
+                "#,
+            )
+            .eval()
+            .unwrap();
+        let err = to_json(&dag, 0).unwrap_err();
+        assert!(err.contains("too large"), "{err}");
+
+        let amp: Value = lua
+            .load(
+                r#"
+                local s = string.rep("a", 8192)
+                local t = {}
+                for i = 1, 3000 do
+                    t[i] = s
+                end
+                return t
+                "#,
+            )
+            .eval()
+            .unwrap();
+        let err = to_json(&amp, 0).unwrap_err();
+        assert!(err.contains("too large"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn non_finite_durations_in_sleep_watch_and_every_return_errors_instead_of_panicking() {
+        let script = r#"
+local zeron = require("./zeron")("svc")
+zeron.serve("sleep_nan", function() return zeron.sleep(0/0):await() end)
+zeron.serve("sleep_inf", function() return zeron.sleep(1/0):await() end)
+zeron.serve("watch_nan", function() return zeron.watch({ "/tmp" }, function() end, { quiet = 0/0 }) end)
+zeron.serve("watch_inf", function() return zeron.watch({ "/tmp" }, function() end, { quiet = 1/0 }) end)
+"#;
+        let (_dir, vm, loaded) = start_script(script);
+        loaded.await.unwrap().unwrap();
+        for method in ["sleep_nan", "sleep_inf", "watch_nan", "watch_inf"] {
+            let reply = tokio::time::timeout(
+                Duration::from_secs(5),
+                vm.call(Kind::Method, method, json!({}), json!({})),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            match reply {
+                Err(Failure::Error(why)) => assert!(why.contains("finite"), "{method}: {why}"),
+                other => panic!("{method} unexpectedly returned {other:?}"),
+            }
+        }
+        assert!(!vm.status().busy(), "failed sleep/watch must not leak pending ops");
+        vm.stop();
+
+        for bad_every in [
+            r#"local zeron = require("./zeron")("svc"); zeron.every(1/0, function() end)"#,
+            r#"local zeron = require("./zeron")("svc"); zeron.every(1e300, function() end)"#,
+        ] {
+            let (_dir, _vm, loaded) = start_script(bad_every);
+            let err = loaded.await.unwrap().unwrap_err();
+            assert!(err.contains("finite"), "{bad_every}: {err}");
+        }
+    }
+}

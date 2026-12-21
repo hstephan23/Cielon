@@ -3543,6 +3543,8 @@ public protocol SessionHandleProtocol: AnyObject, Sendable {
     
     func editComment(commentId: String, body: String) async throws  -> SessionComment
     
+    func hasActiveControlGrant()  -> Bool
+    
     func hostKind()  -> SessionHostKind
     
     func isFrozen()  -> Bool
@@ -3553,9 +3555,15 @@ public protocol SessionHandleProtocol: AnyObject, Sendable {
     
     func presence()  -> [PresenceMember]
     
+    func refreshControlGrants() async throws  -> Bool
+    
     func setPresence(state: PresenceState) async throws 
     
+    func setPresenceUpdate(state: PresenceState, openDoor: Bool?, typingDraft: String?) async throws 
+    
     func shareRole()  -> ShareRole
+    
+    func supportsControlGrants()  -> Bool
     
     func beginQueuedEdit(id: String, instanceId: String) async  -> QueueEditStart
     
@@ -3578,6 +3586,8 @@ public protocol SessionHandleProtocol: AnyObject, Sendable {
     func markSeen() 
     
     func messageText(entryId: String)  -> String?
+    
+    func missionBoardJson()  -> String?
     
     func moveQueued(id: String, to: UInt32) throws  -> Bool
     
@@ -3714,6 +3724,15 @@ open func editComment(commentId: String, body: String)async throws  -> SessionCo
         )
 }
     
+open func hasActiveControlGrant() -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_zeron_mobile_fn_method_sessionhandle_has_active_control_grant(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
 open func hostKind() -> SessionHostKind  {
     return try!  FfiConverterTypeSessionHostKind_lift(try! rustCall() {
         uniffiCallStatus in
@@ -3766,6 +3785,22 @@ open func presence() -> [PresenceMember]  {
 })
 }
     
+open func refreshControlGrants()async throws  -> Bool  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_zeron_mobile_fn_method_sessionhandle_refresh_control_grants(
+                        self.uniffiCloneHandle()
+                )
+            },
+            pollFunc: ffi_zeron_mobile_rust_future_poll_i8,
+            completeFunc: ffi_zeron_mobile_rust_future_complete_i8,
+            freeFunc: ffi_zeron_mobile_rust_future_free_i8,
+            liftFunc: FfiConverterBool.lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
 open func setPresence(state: PresenceState)async throws   {
     return
         try  await uniffiRustCallAsync(
@@ -3782,10 +3817,35 @@ open func setPresence(state: PresenceState)async throws   {
         )
 }
     
+open func setPresenceUpdate(state: PresenceState, openDoor: Bool?, typingDraft: String?)async throws   {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_zeron_mobile_fn_method_sessionhandle_set_presence_update(
+                        self.uniffiCloneHandle(),FfiConverterTypePresenceState_lower(state),FfiConverterOptionBool.lower(openDoor),FfiConverterOptionString.lower(typingDraft)
+                )
+            },
+            pollFunc: ffi_zeron_mobile_rust_future_poll_void,
+            completeFunc: ffi_zeron_mobile_rust_future_complete_void,
+            freeFunc: ffi_zeron_mobile_rust_future_free_void,
+            liftFunc: { $0 },
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
 open func shareRole() -> ShareRole  {
     return try!  FfiConverterTypeShareRole_lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_zeron_mobile_fn_method_sessionhandle_share_role(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+open func supportsControlGrants() -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_zeron_mobile_fn_method_sessionhandle_supports_control_grants(
             self.uniffiCloneHandle(),uniffiCallStatus
     )
 })
@@ -3909,6 +3969,15 @@ open func messageText(entryId: String) -> String?  {
     uniffi_zeron_mobile_fn_method_sessionhandle_message_text(
             self.uniffiCloneHandle(),
         FfiConverterString.lower(entryId),uniffiCallStatus
+    )
+})
+}
+    
+open func missionBoardJson() -> String?  {
+    return try!  FfiConverterOptionString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_zeron_mobile_fn_method_sessionhandle_mission_board_json(
+            self.uniffiCloneHandle(),uniffiCallStatus
     )
 })
 }
@@ -9515,6 +9584,476 @@ public func FfiConverterTypeModelOptionChoice_lower(_ value: ModelOptionChoice) 
 }
 
 
+public struct NativeBookmarksSyncInfo: Equatable, Hashable {
+    public var version: UInt64
+    public var teamsCount: UInt32
+    public var importedFromRemote: UInt32
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(version: UInt64, teamsCount: UInt32, importedFromRemote: UInt32) {
+        self.version = version
+        self.teamsCount = teamsCount
+        self.importedFromRemote = importedFromRemote
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension NativeBookmarksSyncInfo: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeNativeBookmarksSyncInfo: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> NativeBookmarksSyncInfo {
+        return
+            try NativeBookmarksSyncInfo(
+                version: FfiConverterUInt64.read(from: &buf), 
+                teamsCount: FfiConverterUInt32.read(from: &buf), 
+                importedFromRemote: FfiConverterUInt32.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: NativeBookmarksSyncInfo, into buf: inout [UInt8]) {
+        FfiConverterUInt64.write(value.version, into: &buf)
+        FfiConverterUInt32.write(value.teamsCount, into: &buf)
+        FfiConverterUInt32.write(value.importedFromRemote, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeNativeBookmarksSyncInfo_lift(_ buf: RustBuffer) throws -> NativeBookmarksSyncInfo {
+    return try FfiConverterTypeNativeBookmarksSyncInfo.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeNativeBookmarksSyncInfo_lower(_ value: NativeBookmarksSyncInfo) -> RustBuffer {
+    return FfiConverterTypeNativeBookmarksSyncInfo.lower(value)
+}
+
+
+public struct NativeIdentityInfo: Equatable, Hashable {
+    public var userId: String
+    public var deviceId: String
+    public var tier: String
+    public var hasRootKey: Bool
+    public var displayName: String?
+    public var title: String?
+    public var defaultEdgeUrl: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(userId: String, deviceId: String, tier: String, hasRootKey: Bool, displayName: String?, title: String?, defaultEdgeUrl: String) {
+        self.userId = userId
+        self.deviceId = deviceId
+        self.tier = tier
+        self.hasRootKey = hasRootKey
+        self.displayName = displayName
+        self.title = title
+        self.defaultEdgeUrl = defaultEdgeUrl
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension NativeIdentityInfo: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeNativeIdentityInfo: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> NativeIdentityInfo {
+        return
+            try NativeIdentityInfo(
+                userId: FfiConverterString.read(from: &buf), 
+                deviceId: FfiConverterString.read(from: &buf), 
+                tier: FfiConverterString.read(from: &buf), 
+                hasRootKey: FfiConverterBool.read(from: &buf), 
+                displayName: FfiConverterOptionString.read(from: &buf), 
+                title: FfiConverterOptionString.read(from: &buf), 
+                defaultEdgeUrl: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: NativeIdentityInfo, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.userId, into: &buf)
+        FfiConverterString.write(value.deviceId, into: &buf)
+        FfiConverterString.write(value.tier, into: &buf)
+        FfiConverterBool.write(value.hasRootKey, into: &buf)
+        FfiConverterOptionString.write(value.displayName, into: &buf)
+        FfiConverterOptionString.write(value.title, into: &buf)
+        FfiConverterString.write(value.defaultEdgeUrl, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeNativeIdentityInfo_lift(_ buf: RustBuffer) throws -> NativeIdentityInfo {
+    return try FfiConverterTypeNativeIdentityInfo.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeNativeIdentityInfo_lower(_ value: NativeIdentityInfo) -> RustBuffer {
+    return FfiConverterTypeNativeIdentityInfo.lower(value)
+}
+
+
+public struct NativeInvitePreviewInfo: Equatable, Hashable {
+    public var orgId: String
+    public var orgName: String
+    public var edgeUrl: String
+    public var isCustomEdge: Bool
+    public var memberCount: UInt32
+    public var role: String
+    public var requireApproval: Bool
+    public var expiresAt: Int64?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(orgId: String, orgName: String, edgeUrl: String, isCustomEdge: Bool, memberCount: UInt32, role: String, requireApproval: Bool, expiresAt: Int64?) {
+        self.orgId = orgId
+        self.orgName = orgName
+        self.edgeUrl = edgeUrl
+        self.isCustomEdge = isCustomEdge
+        self.memberCount = memberCount
+        self.role = role
+        self.requireApproval = requireApproval
+        self.expiresAt = expiresAt
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension NativeInvitePreviewInfo: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeNativeInvitePreviewInfo: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> NativeInvitePreviewInfo {
+        return
+            try NativeInvitePreviewInfo(
+                orgId: FfiConverterString.read(from: &buf), 
+                orgName: FfiConverterString.read(from: &buf), 
+                edgeUrl: FfiConverterString.read(from: &buf), 
+                isCustomEdge: FfiConverterBool.read(from: &buf), 
+                memberCount: FfiConverterUInt32.read(from: &buf), 
+                role: FfiConverterString.read(from: &buf), 
+                requireApproval: FfiConverterBool.read(from: &buf), 
+                expiresAt: FfiConverterOptionInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: NativeInvitePreviewInfo, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.orgId, into: &buf)
+        FfiConverterString.write(value.orgName, into: &buf)
+        FfiConverterString.write(value.edgeUrl, into: &buf)
+        FfiConverterBool.write(value.isCustomEdge, into: &buf)
+        FfiConverterUInt32.write(value.memberCount, into: &buf)
+        FfiConverterString.write(value.role, into: &buf)
+        FfiConverterBool.write(value.requireApproval, into: &buf)
+        FfiConverterOptionInt64.write(value.expiresAt, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeNativeInvitePreviewInfo_lift(_ buf: RustBuffer) throws -> NativeInvitePreviewInfo {
+    return try FfiConverterTypeNativeInvitePreviewInfo.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeNativeInvitePreviewInfo_lower(_ value: NativeInvitePreviewInfo) -> RustBuffer {
+    return FfiConverterTypeNativeInvitePreviewInfo.lower(value)
+}
+
+
+public struct NativePairResultInfo: Equatable, Hashable {
+    public var status: String
+    public var userId: String?
+    public var deviceId: String?
+    public var teamsImported: UInt32
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(status: String, userId: String?, deviceId: String?, teamsImported: UInt32) {
+        self.status = status
+        self.userId = userId
+        self.deviceId = deviceId
+        self.teamsImported = teamsImported
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension NativePairResultInfo: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeNativePairResultInfo: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> NativePairResultInfo {
+        return
+            try NativePairResultInfo(
+                status: FfiConverterString.read(from: &buf), 
+                userId: FfiConverterOptionString.read(from: &buf), 
+                deviceId: FfiConverterOptionString.read(from: &buf), 
+                teamsImported: FfiConverterUInt32.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: NativePairResultInfo, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.status, into: &buf)
+        FfiConverterOptionString.write(value.userId, into: &buf)
+        FfiConverterOptionString.write(value.deviceId, into: &buf)
+        FfiConverterUInt32.write(value.teamsImported, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeNativePairResultInfo_lift(_ buf: RustBuffer) throws -> NativePairResultInfo {
+    return try FfiConverterTypeNativePairResultInfo.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeNativePairResultInfo_lower(_ value: NativePairResultInfo) -> RustBuffer {
+    return FfiConverterTypeNativePairResultInfo.lower(value)
+}
+
+
+public struct NativePendingPairInfo: Equatable, Hashable {
+    public var sessionId: String
+    public var edgeUrl: String
+    public var sas: String
+    public var expiresAt: Int64
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(sessionId: String, edgeUrl: String, sas: String, expiresAt: Int64) {
+        self.sessionId = sessionId
+        self.edgeUrl = edgeUrl
+        self.sas = sas
+        self.expiresAt = expiresAt
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension NativePendingPairInfo: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeNativePendingPairInfo: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> NativePendingPairInfo {
+        return
+            try NativePendingPairInfo(
+                sessionId: FfiConverterString.read(from: &buf), 
+                edgeUrl: FfiConverterString.read(from: &buf), 
+                sas: FfiConverterString.read(from: &buf), 
+                expiresAt: FfiConverterInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: NativePendingPairInfo, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.sessionId, into: &buf)
+        FfiConverterString.write(value.edgeUrl, into: &buf)
+        FfiConverterString.write(value.sas, into: &buf)
+        FfiConverterInt64.write(value.expiresAt, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeNativePendingPairInfo_lift(_ buf: RustBuffer) throws -> NativePendingPairInfo {
+    return try FfiConverterTypeNativePendingPairInfo.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeNativePendingPairInfo_lower(_ value: NativePendingPairInfo) -> RustBuffer {
+    return FfiConverterTypeNativePendingPairInfo.lower(value)
+}
+
+
+public struct NativeRedeemInfo: Equatable, Hashable {
+    public var status: String
+    public var orgId: String
+    public var name: String
+    public var edgeUrl: String
+    public var role: String
+    public var requestId: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(status: String, orgId: String, name: String, edgeUrl: String, role: String, requestId: String?) {
+        self.status = status
+        self.orgId = orgId
+        self.name = name
+        self.edgeUrl = edgeUrl
+        self.role = role
+        self.requestId = requestId
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension NativeRedeemInfo: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeNativeRedeemInfo: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> NativeRedeemInfo {
+        return
+            try NativeRedeemInfo(
+                status: FfiConverterString.read(from: &buf), 
+                orgId: FfiConverterString.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf), 
+                edgeUrl: FfiConverterString.read(from: &buf), 
+                role: FfiConverterString.read(from: &buf), 
+                requestId: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: NativeRedeemInfo, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.status, into: &buf)
+        FfiConverterString.write(value.orgId, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterString.write(value.edgeUrl, into: &buf)
+        FfiConverterString.write(value.role, into: &buf)
+        FfiConverterOptionString.write(value.requestId, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeNativeRedeemInfo_lift(_ buf: RustBuffer) throws -> NativeRedeemInfo {
+    return try FfiConverterTypeNativeRedeemInfo.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeNativeRedeemInfo_lower(_ value: NativeRedeemInfo) -> RustBuffer {
+    return FfiConverterTypeNativeRedeemInfo.lower(value)
+}
+
+
+public struct NativeTeamInfo: Equatable, Hashable {
+    public var orgId: String
+    public var name: String
+    public var edgeUrl: String
+    public var role: String?
+    public var joinedAtMs: Int64
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(orgId: String, name: String, edgeUrl: String, role: String?, joinedAtMs: Int64) {
+        self.orgId = orgId
+        self.name = name
+        self.edgeUrl = edgeUrl
+        self.role = role
+        self.joinedAtMs = joinedAtMs
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension NativeTeamInfo: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeNativeTeamInfo: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> NativeTeamInfo {
+        return
+            try NativeTeamInfo(
+                orgId: FfiConverterString.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf), 
+                edgeUrl: FfiConverterString.read(from: &buf), 
+                role: FfiConverterOptionString.read(from: &buf), 
+                joinedAtMs: FfiConverterInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: NativeTeamInfo, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.orgId, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterString.write(value.edgeUrl, into: &buf)
+        FfiConverterOptionString.write(value.role, into: &buf)
+        FfiConverterInt64.write(value.joinedAtMs, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeNativeTeamInfo_lift(_ buf: RustBuffer) throws -> NativeTeamInfo {
+    return try FfiConverterTypeNativeTeamInfo.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeNativeTeamInfo_lower(_ value: NativeTeamInfo) -> RustBuffer {
+    return FfiConverterTypeNativeTeamInfo.lower(value)
+}
+
+
 public struct NewSession: Equatable, Hashable {
     public var target: SessionTarget
     public var config: ChatConfig?
@@ -9967,15 +10506,19 @@ public struct PresenceMember: Equatable, Hashable {
     public var state: PresenceState
     public var role: ShareRole?
     public var updatedAt: Int64
+    public var openDoor: Bool?
+    public var typingDraft: String?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(userId: String, deviceId: String, state: PresenceState, role: ShareRole?, updatedAt: Int64) {
+    public init(userId: String, deviceId: String, state: PresenceState, role: ShareRole?, updatedAt: Int64, openDoor: Bool? = nil, typingDraft: String? = nil) {
         self.userId = userId
         self.deviceId = deviceId
         self.state = state
         self.role = role
         self.updatedAt = updatedAt
+        self.openDoor = openDoor
+        self.typingDraft = typingDraft
     }
 
     
@@ -9998,7 +10541,9 @@ public struct FfiConverterTypePresenceMember: FfiConverterRustBuffer {
                 deviceId: FfiConverterString.read(from: &buf), 
                 state: FfiConverterTypePresenceState.read(from: &buf), 
                 role: FfiConverterOptionTypeShareRole.read(from: &buf), 
-                updatedAt: FfiConverterInt64.read(from: &buf)
+                updatedAt: FfiConverterInt64.read(from: &buf), 
+                openDoor: FfiConverterOptionBool.read(from: &buf), 
+                typingDraft: FfiConverterOptionString.read(from: &buf)
         )
     }
 
@@ -10008,6 +10553,8 @@ public struct FfiConverterTypePresenceMember: FfiConverterRustBuffer {
         FfiConverterTypePresenceState.write(value.state, into: &buf)
         FfiConverterOptionTypeShareRole.write(value.role, into: &buf)
         FfiConverterInt64.write(value.updatedAt, into: &buf)
+        FfiConverterOptionBool.write(value.openDoor, into: &buf)
+        FfiConverterOptionString.write(value.typingDraft, into: &buf)
     }
 }
 
@@ -11503,10 +12050,11 @@ public struct SharedChatItem: Equatable, Hashable {
     public var aclVersion: UInt64
     public var lastActivityAt: Int64
     public var memberCount: UInt32
+    public var supportsControlGrants: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(chatId: String, rootChatId: String, orgId: String, title: String, ownerUserId: String, ownerName: String?, ownerAvatar: String?, hostDeviceId: String, hostDeviceName: String?, hostKind: SessionHostKind, role: ShareRole, orgRole: OrgShareRole, spaceId: String?, repoId: String?, githubRepo: String?, branch: String?, status: String?, frozen: Bool, readOnly: Bool, localTerminalOptIn: Bool, localWriteOptIn: Bool, ownerOnlyApprovals: Bool, aclVersion: UInt64, lastActivityAt: Int64, memberCount: UInt32) {
+    public init(chatId: String, rootChatId: String, orgId: String, title: String, ownerUserId: String, ownerName: String?, ownerAvatar: String?, hostDeviceId: String, hostDeviceName: String?, hostKind: SessionHostKind, role: ShareRole, orgRole: OrgShareRole, spaceId: String?, repoId: String?, githubRepo: String?, branch: String?, status: String?, frozen: Bool, readOnly: Bool, localTerminalOptIn: Bool, localWriteOptIn: Bool, ownerOnlyApprovals: Bool, aclVersion: UInt64, lastActivityAt: Int64, memberCount: UInt32, supportsControlGrants: Bool = false) {
         self.chatId = chatId
         self.rootChatId = rootChatId
         self.orgId = orgId
@@ -11532,6 +12080,7 @@ public struct SharedChatItem: Equatable, Hashable {
         self.aclVersion = aclVersion
         self.lastActivityAt = lastActivityAt
         self.memberCount = memberCount
+        self.supportsControlGrants = supportsControlGrants
     }
 
     
@@ -11574,7 +12123,8 @@ public struct FfiConverterTypeSharedChatItem: FfiConverterRustBuffer {
                 ownerOnlyApprovals: FfiConverterBool.read(from: &buf), 
                 aclVersion: FfiConverterUInt64.read(from: &buf), 
                 lastActivityAt: FfiConverterInt64.read(from: &buf), 
-                memberCount: FfiConverterUInt32.read(from: &buf)
+                memberCount: FfiConverterUInt32.read(from: &buf), 
+                supportsControlGrants: FfiConverterBool.read(from: &buf)
         )
     }
 
@@ -11604,6 +12154,7 @@ public struct FfiConverterTypeSharedChatItem: FfiConverterRustBuffer {
         FfiConverterUInt64.write(value.aclVersion, into: &buf)
         FfiConverterInt64.write(value.lastActivityAt, into: &buf)
         FfiConverterUInt32.write(value.memberCount, into: &buf)
+        FfiConverterBool.write(value.supportsControlGrants, into: &buf)
     }
 }
 
@@ -14783,6 +15334,8 @@ public func FfiConverterTypeCoreError_lower(_ value: CoreError) -> RustBuffer {
 
 public enum Credentials: Equatable, Hashable {
     
+    case native(userId: String, orgId: String, identityDir: String
+    )
     case workOs(userId: String, orgId: String, tokens: AuthTokens
     )
     case dev(userId: String, orgId: String
@@ -14810,13 +15363,16 @@ public struct FfiConverterTypeCredentials: FfiConverterRustBuffer {
         let variant: Int32 = try readInt(&buf)
         switch variant {
         
-        case 1: return .workOs(userId: try FfiConverterString.read(from: &buf), orgId: try FfiConverterString.read(from: &buf), tokens: try FfiConverterTypeAuthTokens.read(from: &buf)
+        case 1: return .native(userId: try FfiConverterString.read(from: &buf), orgId: try FfiConverterString.read(from: &buf), identityDir: try FfiConverterString.read(from: &buf)
         )
         
-        case 2: return .dev(userId: try FfiConverterString.read(from: &buf), orgId: try FfiConverterString.read(from: &buf)
+        case 2: return .workOs(userId: try FfiConverterString.read(from: &buf), orgId: try FfiConverterString.read(from: &buf), tokens: try FfiConverterTypeAuthTokens.read(from: &buf)
         )
         
-        case 3: return .demo(options: try FfiConverterTypeDemoOptions.read(from: &buf)
+        case 3: return .dev(userId: try FfiConverterString.read(from: &buf), orgId: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 4: return .demo(options: try FfiConverterTypeDemoOptions.read(from: &buf)
         )
         
         default: throw UniffiInternalError.unexpectedEnumCase
@@ -14827,21 +15383,28 @@ public struct FfiConverterTypeCredentials: FfiConverterRustBuffer {
         switch value {
         
         
-        case let .workOs(userId,orgId,tokens):
+        case let .native(userId,orgId,identityDir):
             writeInt(&buf, Int32(1))
+            FfiConverterString.write(userId, into: &buf)
+            FfiConverterString.write(orgId, into: &buf)
+            FfiConverterString.write(identityDir, into: &buf)
+            
+        
+        case let .workOs(userId,orgId,tokens):
+            writeInt(&buf, Int32(2))
             FfiConverterString.write(userId, into: &buf)
             FfiConverterString.write(orgId, into: &buf)
             FfiConverterTypeAuthTokens.write(tokens, into: &buf)
             
         
         case let .dev(userId,orgId):
-            writeInt(&buf, Int32(2))
+            writeInt(&buf, Int32(3))
             FfiConverterString.write(userId, into: &buf)
             FfiConverterString.write(orgId, into: &buf)
             
         
         case let .demo(options):
-            writeInt(&buf, Int32(3))
+            writeInt(&buf, Int32(4))
             FfiConverterTypeDemoOptions.write(options, into: &buf)
             
         }
@@ -20029,6 +20592,31 @@ fileprivate struct FfiConverterSequenceTypeModelOptionChoice: FfiConverterRustBu
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeNativeTeamInfo: FfiConverterRustBuffer {
+    typealias SwiftType = [NativeTeamInfo]
+
+    public static func write(_ value: [NativeTeamInfo], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeNativeTeamInfo.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [NativeTeamInfo] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [NativeTeamInfo]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeNativeTeamInfo.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeOutgoingAttachment: FfiConverterRustBuffer {
     typealias SwiftType = [OutgoingAttachment]
 
@@ -20965,6 +21553,146 @@ public func workosAuthorizeUrl(state: String) -> String  {
     )
 })
 }
+public func nativeBookmarksSync(identityDir: String, edgeUrl: String?)async throws  -> NativeBookmarksSyncInfo  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_zeron_mobile_fn_func_native_bookmarks_sync(FfiConverterString.lower(identityDir),FfiConverterOptionString.lower(edgeUrl)
+                )
+            },
+            pollFunc: ffi_zeron_mobile_rust_future_poll_rust_buffer,
+            completeFunc: ffi_zeron_mobile_rust_future_complete_rust_buffer,
+            freeFunc: ffi_zeron_mobile_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeNativeBookmarksSyncInfo_lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+public func nativeIdentityExportRecoveryKey(identityDir: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeCoreError_lift) {
+        uniffiCallStatus in
+    uniffi_zeron_mobile_fn_func_native_identity_export_recovery_key(
+        FfiConverterString.lower(identityDir),uniffiCallStatus
+    )
+})
+}
+public func nativeIdentityLoadOrCreate(identityDir: String, deviceId: String, deviceName: String, platform: String)throws  -> NativeIdentityInfo  {
+    return try  FfiConverterTypeNativeIdentityInfo_lift(try rustCallWithError(FfiConverterTypeCoreError_lift) {
+        uniffiCallStatus in
+    uniffi_zeron_mobile_fn_func_native_identity_load_or_create(
+        FfiConverterString.lower(identityDir),
+        FfiConverterString.lower(deviceId),
+        FfiConverterString.lower(deviceName),
+        FfiConverterString.lower(platform),uniffiCallStatus
+    )
+})
+}
+public func nativeIdentityRestoreRecoveryKey(identityDir: String, deviceId: String, deviceName: String, platform: String, recoveryKey: String)throws  -> NativeIdentityInfo  {
+    return try  FfiConverterTypeNativeIdentityInfo_lift(try rustCallWithError(FfiConverterTypeCoreError_lift) {
+        uniffiCallStatus in
+    uniffi_zeron_mobile_fn_func_native_identity_restore_recovery_key(
+        FfiConverterString.lower(identityDir),
+        FfiConverterString.lower(deviceId),
+        FfiConverterString.lower(deviceName),
+        FfiConverterString.lower(platform),
+        FfiConverterString.lower(recoveryKey),uniffiCallStatus
+    )
+})
+}
+public func nativeIdentityUpdateProfile(identityDir: String, displayName: String?, title: String?)throws   {try rustCallWithError(FfiConverterTypeCoreError_lift) {
+        uniffiCallStatus in
+    uniffi_zeron_mobile_fn_func_native_identity_update_profile(
+        FfiConverterString.lower(identityDir),
+        FfiConverterOptionString.lower(displayName),
+        FfiConverterOptionString.lower(title),uniffiCallStatus
+    )
+}
+}
+public func nativePairComplete(identityDir: String, sessionId: String)async throws  -> NativePairResultInfo  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_zeron_mobile_fn_func_native_pair_complete(FfiConverterString.lower(identityDir),FfiConverterString.lower(sessionId)
+                )
+            },
+            pollFunc: ffi_zeron_mobile_rust_future_poll_rust_buffer,
+            completeFunc: ffi_zeron_mobile_rust_future_complete_rust_buffer,
+            freeFunc: ffi_zeron_mobile_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeNativePairResultInfo_lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+public func nativePairRequest(identityDir: String, deviceId: String, deviceName: String, platform: String, input: String, edgeUrl: String?)async throws  -> NativePendingPairInfo  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_zeron_mobile_fn_func_native_pair_request(FfiConverterString.lower(identityDir),FfiConverterString.lower(deviceId),FfiConverterString.lower(deviceName),FfiConverterString.lower(platform),FfiConverterString.lower(input),FfiConverterOptionString.lower(edgeUrl)
+                )
+            },
+            pollFunc: ffi_zeron_mobile_rust_future_poll_rust_buffer,
+            completeFunc: ffi_zeron_mobile_rust_future_complete_rust_buffer,
+            freeFunc: ffi_zeron_mobile_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeNativePendingPairInfo_lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+public func nativeTeamCreate(identityDir: String, deviceId: String, deviceName: String, platform: String, name: String, edgeUrl: String?, serverSecret: String?)async throws  -> NativeTeamInfo  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_zeron_mobile_fn_func_native_team_create(FfiConverterString.lower(identityDir),FfiConverterString.lower(deviceId),FfiConverterString.lower(deviceName),FfiConverterString.lower(platform),FfiConverterString.lower(name),FfiConverterOptionString.lower(edgeUrl),FfiConverterOptionString.lower(serverSecret)
+                )
+            },
+            pollFunc: ffi_zeron_mobile_rust_future_poll_rust_buffer,
+            completeFunc: ffi_zeron_mobile_rust_future_complete_rust_buffer,
+            freeFunc: ffi_zeron_mobile_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeNativeTeamInfo_lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+public func nativeTeamPreviewInvite(identityDir: String, deviceId: String, deviceName: String, platform: String, input: String, edgeUrl: String?)async throws  -> NativeInvitePreviewInfo  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_zeron_mobile_fn_func_native_team_preview_invite(FfiConverterString.lower(identityDir),FfiConverterString.lower(deviceId),FfiConverterString.lower(deviceName),FfiConverterString.lower(platform),FfiConverterString.lower(input),FfiConverterOptionString.lower(edgeUrl)
+                )
+            },
+            pollFunc: ffi_zeron_mobile_rust_future_poll_rust_buffer,
+            completeFunc: ffi_zeron_mobile_rust_future_complete_rust_buffer,
+            freeFunc: ffi_zeron_mobile_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeNativeInvitePreviewInfo_lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+public func nativeTeamRedeemInvite(identityDir: String, deviceId: String, deviceName: String, platform: String, input: String, edgeUrl: String?, displayName: String?)async throws  -> NativeRedeemInfo  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_zeron_mobile_fn_func_native_team_redeem_invite(FfiConverterString.lower(identityDir),FfiConverterString.lower(deviceId),FfiConverterString.lower(deviceName),FfiConverterString.lower(platform),FfiConverterString.lower(input),FfiConverterOptionString.lower(edgeUrl),FfiConverterOptionString.lower(displayName)
+                )
+            },
+            pollFunc: ffi_zeron_mobile_rust_future_poll_rust_buffer,
+            completeFunc: ffi_zeron_mobile_rust_future_complete_rust_buffer,
+            freeFunc: ffi_zeron_mobile_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeNativeRedeemInfo_lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+public func nativeTeamRemove(identityDir: String, orgId: String)throws   {try rustCallWithError(FfiConverterTypeCoreError_lift) {
+        uniffiCallStatus in
+    uniffi_zeron_mobile_fn_func_native_team_remove(
+        FfiConverterString.lower(identityDir),
+        FfiConverterString.lower(orgId),uniffiCallStatus
+    )
+}
+}
+public func nativeTeamsList(identityDir: String) -> [NativeTeamInfo]  {
+    return try!  FfiConverterSequenceTypeNativeTeamInfo.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_zeron_mobile_fn_func_native_teams_list(
+        FfiConverterString.lower(identityDir),uniffiCallStatus
+    )
+})
+}
 public func agentLoginRules(harness: String) -> AgentLoginRules  {
     return try!  FfiConverterTypeAgentLoginRules_lift(try! rustCall() {
         uniffiCallStatus in
@@ -21121,6 +21849,42 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_func_workos_authorize_url() != 62433) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeron_mobile_checksum_func_native_bookmarks_sync() != 48239) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeron_mobile_checksum_func_native_identity_export_recovery_key() != 30809) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeron_mobile_checksum_func_native_identity_load_or_create() != 27460) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeron_mobile_checksum_func_native_identity_restore_recovery_key() != 50047) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeron_mobile_checksum_func_native_identity_update_profile() != 59862) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeron_mobile_checksum_func_native_pair_complete() != 17601) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeron_mobile_checksum_func_native_pair_request() != 56987) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeron_mobile_checksum_func_native_team_create() != 32854) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeron_mobile_checksum_func_native_team_preview_invite() != 38339) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeron_mobile_checksum_func_native_team_redeem_invite() != 28594) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeron_mobile_checksum_func_native_team_remove() != 48257) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeron_mobile_checksum_func_native_teams_list() != 27825) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_func_agent_login_rules() != 61529) {
@@ -21492,6 +22256,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_zeron_mobile_checksum_method_sessionhandle_edit_comment() != 51631) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_zeron_mobile_checksum_method_sessionhandle_has_active_control_grant() != 24492) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_zeron_mobile_checksum_method_sessionhandle_host_kind() != 17586) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -21507,10 +22274,19 @@ private let initializationResult: InitializationResult = {
     if (uniffi_zeron_mobile_checksum_method_sessionhandle_presence() != 2311) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_zeron_mobile_checksum_method_sessionhandle_refresh_control_grants() != 42086) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_zeron_mobile_checksum_method_sessionhandle_set_presence() != 40278) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_zeron_mobile_checksum_method_sessionhandle_set_presence_update() != 32115) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_zeron_mobile_checksum_method_sessionhandle_share_role() != 58785) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeron_mobile_checksum_method_sessionhandle_supports_control_grants() != 31324) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_sessionhandle_begin_queued_edit() != 9014) {
@@ -21544,6 +22320,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_sessionhandle_message_text() != 48957) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeron_mobile_checksum_method_sessionhandle_mission_board_json() != 29956) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_sessionhandle_move_queued() != 48846) {

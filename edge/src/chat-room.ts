@@ -229,6 +229,7 @@ interface SocketState {
   presenceState?: PresenceState;
   presenceAt?: number;
   presenceViewport?: PresenceViewport;
+  presenceOpenDoor?: boolean;
 }
 
 interface PushOutcome {
@@ -966,6 +967,7 @@ export class ChatRoom implements DurableObject {
       delete state.presenceState;
       delete state.presenceAt;
       delete state.presenceViewport;
+      delete state.presenceOpenDoor;
       try {
         ws.serializeAttachment(state);
       } catch {
@@ -1130,13 +1132,14 @@ export class ChatRoom implements DurableObject {
     if (host === state.device || !validWakeRoute(chat, host)) return;
     const now = Date.now();
     if (now - this.hostWokenAt < HOST_WAKE_MIN_MS) return;
+    const sql = this.ctx.storage.sql;
+    const owner = getMeta(sql, "owner");
     for (const socket of this.ctx.getWebSockets()) {
       const peer = socket.deserializeAttachment() as SocketState | null;
-      if (peer?.ready && peer.device === host) return;
+      if (peer?.ready && peer.device === host && (!owner || peer.userId === owner)) return;
     }
     this.hostWokenAt = now;
-    const sql = this.ctx.storage.sql;
-    const wakeUser = getMeta(sql, "owner") ?? state.userId;
+    const wakeUser = owner ?? state.userId;
     const wakeOrgId = state.orgId ?? this.readAclState()?.orgId ?? null;
     this.wakeNextAt = this.ctx.storage.transactionSync(() =>
       queueChatWake(sql, chat, host, wakeUser, now, wakeOrgId)
@@ -1485,6 +1488,12 @@ export class ChatRoom implements DurableObject {
     const ids = header.batchIds
       .filter((id): id is string => typeof id === "string")
       .slice(0, MAX_DELIVERED_IDS);
+    const ownerUserId = getMeta(this.ctx.storage.sql, "owner");
+    const isOwner = !ownerUserId || ownerUserId === state.userId;
+    if (!isOwner) {
+      console.warn("chat relay: delivered from a non-owner peer", state.userId, state.device);
+      return;
+    }
     if (!state.orgId) {
       markDeliveredByOthers(this.relaySql(), state.device, ids);
       return;
@@ -1501,12 +1510,13 @@ export class ChatRoom implements DurableObject {
   }
 
   private async chatHost(state: SocketState): Promise<string | null | undefined> {
+    const ownerUserId = getMeta(this.ctx.storage.sql, "owner") ?? state.userId;
     try {
       const room = this.env.REGISTRY_ROOMS.get(
-        this.env.REGISTRY_ROOMS.idFromName(`reg1/${state.orgId}/${state.userId}`)
+        this.env.REGISTRY_ROOMS.idFromName(`reg1/${state.orgId}/${ownerUserId}`)
       );
       const reply = await room.fetch(`https://registry/chat-host?chat=${encodeURIComponent(state.chatId ?? "")}`, {
-        headers: { [AUTH_USER_HEADER]: state.userId }
+        headers: { [AUTH_USER_HEADER]: ownerUserId }
       });
       if (!reply.ok) return undefined;
       const { deviceId } = (await reply.json()) as { deviceId?: string | null };
@@ -1630,6 +1640,9 @@ export class ChatRoom implements DurableObject {
     let typingDraftChanged = false;
     let viewportStaleOrInvalid = false;
     let pointerStaleOrInvalid = false;
+    let openDoorInvalid = false;
+    let typingDraftInvalid = false;
+    const prevState = prev?.state ?? state.presenceState;
 
     if (presenceState === "left") {
       this.presenceMembers.delete(memberKey);
@@ -1638,6 +1651,7 @@ export class ChatRoom implements DurableObject {
       delete state.presenceState;
       delete state.presenceAt;
       delete state.presenceViewport;
+      delete state.presenceOpenDoor;
     } else {
       const hw = this.presenceHighWater.get(memberKey) ?? {
         viewportSeq: prev?.viewport?.seq ?? 0,
@@ -1704,12 +1718,18 @@ export class ChatRoom implements DurableObject {
       } else {
         nextPointer = prevActivePointer;
       }
+      const prevOpenDoor = prev ? prev.openDoor === true : state.presenceOpenDoor === true;
       if (parsedPayload && Object.prototype.hasOwnProperty.call(parsedPayload, "openDoor")) {
-        const wantDoor = parsedPayload.openDoor === true ? true : undefined;
-        openDoorChanged = (prev?.openDoor === true) !== (wantDoor === true);
-        nextOpenDoor = wantDoor;
+        if (typeof parsedPayload.openDoor !== "boolean") {
+          openDoorInvalid = true;
+          nextOpenDoor = prevOpenDoor ? true : undefined;
+        } else {
+          const wantDoor = parsedPayload.openDoor ? true : undefined;
+          openDoorChanged = prevOpenDoor !== (wantDoor === true);
+          nextOpenDoor = wantDoor;
+        }
       } else {
-        nextOpenDoor = prev?.openDoor === true ? true : undefined;
+        nextOpenDoor = prevOpenDoor ? true : undefined;
       }
       if (presenceState !== "typing") {
         nextTypingDraft = undefined;
@@ -1725,6 +1745,9 @@ export class ChatRoom implements DurableObject {
           nextTypingDraft = cleanDraft;
           clearTypingDraft = cleanDraft === undefined;
           typingDraftChanged = prev?.typingDraft !== cleanDraft;
+          if (cleanDraft === undefined && !typingDraftChanged) {
+            typingDraftInvalid = true;
+          }
         }
       } else {
         nextTypingDraft = prev?.typingDraft;
@@ -1750,22 +1773,31 @@ export class ChatRoom implements DurableObject {
       } else {
         delete state.presenceViewport;
       }
+      if (nextOpenDoor) {
+        state.presenceOpenDoor = true;
+      } else {
+        delete state.presenceOpenDoor;
+      }
     }
     ws.serializeAttachment(state);
     this.sweepPresence();
 
-    // If a structured M4 frame carried ONLY stale/invalid viewport or pointer fields with no state change,
+    // If a structured M4 frame carried ONLY stale/invalid fields with no state change,
     // drop the broadcast instead of rebroadcasting stale or unsafe payloads.
+    // Valid openDoor / typingDraft refresh heartbeats (no stale/invalid fields) are NOT dropped.
+    const anyStaleOrInvalid =
+      viewportStaleOrInvalid || pointerStaleOrInvalid || openDoorInvalid || typingDraftInvalid;
     if (
       presenceState !== "left" &&
       hasStructuredM4Fields &&
+      anyStaleOrInvalid &&
       !clearViewport &&
       !clearPointer &&
       !openDoorChanged &&
       !typingDraftChanged &&
       (viewportStaleOrInvalid || !Object.prototype.hasOwnProperty.call(parsedPayload, "viewport")) &&
       (pointerStaleOrInvalid || !Object.prototype.hasOwnProperty.call(parsedPayload, "pointer")) &&
-      prev?.state === presenceState
+      prevState === presenceState
     ) {
       return;
     }
@@ -1830,7 +1862,9 @@ export class ChatRoom implements DurableObject {
         role: member.role,
         updatedAt: member.updatedAt,
         ...(member.viewport ? { viewport: member.viewport } : {}),
-        ...(activePointer ? { pointer: activePointer } : {})
+        ...(activePointer ? { pointer: activePointer } : {}),
+        ...(member.openDoor ? { openDoor: true } : {}),
+        ...(member.state === "typing" && member.typingDraft ? { typingDraft: member.typingDraft } : {})
       });
     }
 
@@ -1844,8 +1878,12 @@ export class ChatRoom implements DurableObject {
       if (typeof at !== "number" || !Number.isFinite(at) || at < horizon) continue;
       const key = `${peer.userId}:${peer.device}`;
       const memExisting = this.presenceMembers.get(key);
+      const useMem = memExisting !== undefined && memExisting.updatedAt >= at;
       const activePointer =
         memExisting?.pointer && memExisting.pointer.expiresAt > now ? memExisting.pointer : undefined;
+      const openDoor = useMem ? memExisting.openDoor === true : peer.presenceOpenDoor === true;
+      const typingDraft =
+        peer.presenceState === "typing" && useMem ? memExisting.typingDraft : undefined;
       const member: PresenceMember = {
         userId: peer.userId,
         deviceId: peer.device,
@@ -1853,7 +1891,9 @@ export class ChatRoom implements DurableObject {
         role: peer.role ?? "owner",
         updatedAt: at,
         ...(peer.presenceViewport ? { viewport: peer.presenceViewport } : {}),
-        ...(activePointer ? { pointer: activePointer } : {})
+        ...(activePointer ? { pointer: activePointer } : {}),
+        ...(openDoor ? { openDoor: true } : {}),
+        ...(typingDraft ? { typingDraft } : {})
       };
       const existing = byKey.get(key);
       if (!existing || member.updatedAt >= existing.updatedAt) {
@@ -1888,7 +1928,9 @@ export class ChatRoom implements DurableObject {
           state: member.state,
           role: member.role,
           updatedAt: member.updatedAt,
-          ...(member.viewport ? { viewport: member.viewport } : {})
+          ...(member.viewport ? { viewport: member.viewport } : {}),
+          ...(member.openDoor ? { openDoor: true } : {}),
+          ...(member.state === "typing" && member.typingDraft ? { typingDraft: member.typingDraft } : {})
         });
       }
     }
@@ -2244,6 +2286,7 @@ export class ChatRoom implements DurableObject {
           delete sock.presenceState;
           delete sock.presenceAt;
           delete sock.presenceViewport;
+          delete sock.presenceOpenDoor;
           try {
             ws.serializeAttachment(sock);
           } catch {
@@ -2295,6 +2338,7 @@ export class ChatRoom implements DurableObject {
           delete sock.presenceState;
           delete sock.presenceAt;
           delete sock.presenceViewport;
+          delete sock.presenceOpenDoor;
           try {
             ws.serializeAttachment(sock);
           } catch {

@@ -81,6 +81,7 @@ struct Store {
     backoff: Mutex<HashMap<String, (u32, tokio::time::Instant)>>,
     asked: Mutex<HashMap<String, tokio::time::Instant>>,
     last_live: Mutex<HashMap<String, DateTime<Utc>>>,
+    stalled: Mutex<HashMap<String, DateTime<Utc>>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -116,6 +117,7 @@ impl Delegations {
                 backoff: Mutex::default(),
                 asked: Mutex::default(),
                 last_live: Mutex::default(),
+                stalled: Mutex::default(),
             }),
         }
     }
@@ -350,11 +352,20 @@ impl Delegations {
             .collect()
     }
 
-    fn held(&self) -> Vec<DelegatedTask> {
+    pub(crate) fn held(&self) -> Vec<DelegatedTask> {
         lock(&self.inner.state)
             .tasks
             .iter()
             .filter(|t| t.holds_parent())
+            .cloned()
+            .collect()
+    }
+
+    pub(crate) fn held_for(&self, parent: &str) -> Vec<DelegatedTask> {
+        lock(&self.inner.state)
+            .tasks
+            .iter()
+            .filter(|t| t.parent_chat_id == parent && t.holds_parent())
             .cloned()
             .collect()
     }
@@ -453,6 +464,7 @@ pub(crate) struct Supervisor {
     pub(crate) sessions: SessionsEngine,
     pub(crate) doc_host: DocHost,
     pub(crate) workspace: WorkspaceHost,
+    pub(crate) navigator: Option<crate::navigator::NavigatorStore>,
 }
 
 impl Supervisor {
@@ -585,6 +597,54 @@ impl Supervisor {
             .map(|t| t.task_id)
             .collect();
         lock(&self.tasks.inner.last_live).retain(|id, _| open_ids.contains(id));
+        lock(&self.tasks.inner.stalled).retain(|id, _| open_ids.contains(id));
+        // Navigator anomaly watchdog: detect stalled running workers without polling tokens.
+        if let Some(nav_store) = self.navigator.as_ref() {
+            let stall_secs = nav_store.settings().stall_timeout_secs as i64;
+            let mut stalled_by_parent: HashMap<String, Vec<DelegatedTask>> = HashMap::new();
+            for task in self.tasks.held().into_iter().filter(DelegatedTask::is_open) {
+                if task.status != DelegatedStatus::Running {
+                    continue;
+                }
+                let is_nav = chats
+                    .iter()
+                    .find(|c| c.id == task.parent_chat_id)
+                    .is_some_and(Chat::is_navigator);
+                if !is_nav {
+                    continue;
+                }
+                let row = row_of(sessions, &task);
+                // Do not flag workers legitimately waiting on background tests/builds or user input.
+                if row.is_some_and(|r| !r.background_tasks.is_empty() || r.waiting.is_some()) {
+                    continue;
+                }
+                let last_touch = row
+                    .map(|r| r.updated_at)
+                    .or_else(|| lock(&self.tasks.inner.last_live).get(&task.task_id).copied())
+                    .unwrap_or(task.updated_at);
+                let idle_for = (now - last_touch).num_seconds();
+                if idle_for >= stall_secs {
+                    let recently_notified = lock(&self.tasks.inner.stalled)
+                        .get(&task.task_id)
+                        .is_some_and(|at| (now - *at).num_seconds() < stall_secs);
+                    if !recently_notified {
+                        lock(&self.tasks.inner.stalled).insert(task.task_id.clone(), now);
+                        stalled_by_parent
+                            .entry(task.parent_chat_id.clone())
+                            .or_default()
+                            .push(task);
+                    }
+                }
+            }
+            for (parent, stalled_tasks) in stalled_by_parent {
+                if !self.sessions.turn_in_flight(&parent)
+                    && !lock(&self.tasks.inner.waking).contains(&parent)
+                {
+                    let held = self.tasks.held_for(&parent);
+                    self.deliver(&parent, WakeKind::Anomaly, stalled_tasks, held);
+                }
+            }
+        }
         for parent in self.tasks.parents() {
             if let Some(due) = self.wake(&parent) {
                 next = Some(next.map_or(due, |n| n.min(due)));
@@ -754,10 +814,17 @@ impl Supervisor {
             tasks: tasks.iter().map(wake_item).collect(),
             open: open.len(),
         };
-        let body = match kind {
+        let mut body = match kind {
             WakeKind::Results => results_body(&tasks, &open),
             WakeKind::Question => questions_body(&self.doc_host, &tasks),
+            WakeKind::Anomaly => anomaly_body(&tasks),
         };
+        if let Ok(Some(parent_chat)) = self.workspace.chat(parent)
+            && parent_chat.is_navigator()
+            && let Ok(Some(board)) = self.doc_host.mission_board(parent)
+        {
+            body = format!("{}\n\n{body}", board.compact_digest());
+        }
         let text = delegation::wake_message(&notice, &body);
         for task in &tasks {
             self.tasks.update_task(&task.task_id, |task| match kind {
@@ -770,6 +837,7 @@ impl Supervisor {
                         input.message_id = Some(message_id.clone());
                     }
                 }
+                WakeKind::Anomaly => {}
             });
         }
         let this = self.clone();
@@ -810,6 +878,7 @@ impl Supervisor {
                             input.message_id = None;
                         }
                     }
+                    WakeKind::Anomaly => {}
                 });
             }
             lock(&this.tasks.inner.waking).remove(&parent);
@@ -858,7 +927,14 @@ fn results_body(tasks: &[DelegatedTask], open: &[&DelegatedTask]) -> String {
             delegation::quoted_result(&task.title).replace('"', "'"),
         ));
         match task.result.as_deref().map(str::trim).filter(|r| !r.is_empty()) {
-            Some(result) => body.push_str(&delegation::quoted_result(&clip(result))),
+            Some(result) => {
+                body.push_str(&delegation::quoted_result(&clip(result)));
+                if task.status == DelegatedStatus::Failed
+                    && let Some((kind, advice)) = crate::navigator::classify_failure_anomaly(result)
+                {
+                    body.push_str(&format!("\n<anomaly kind=\"{kind:?}\">{advice}</anomaly>"));
+                }
+            }
             None => body.push_str("(No reply could be read. Use read_chat on that chat.)"),
         }
         body.push_str("\n</result>\n");
@@ -903,6 +979,24 @@ fn questions_body(doc_host: &DocHost, tasks: &[DelegatedTask]) -> String {
             body.push('\n');
         }
         body.push_str("</result>\n");
+    }
+    body
+}
+
+fn anomaly_body(tasks: &[DelegatedTask]) -> String {
+    let mut body = "Navigator watchdog detected stalled worker progress. This is Zeron, not the person. \
+                    Inspect the worker transcript with read_chat, steer it with send_message, or cancel_task \
+                    and fail over to another harness in your Crew (reusing the same worktree).\n"
+        .to_owned();
+    for task in tasks {
+        body.push_str(&format!(
+            "\n<anomaly kind=\"Stall\" task=\"{}\" chat=\"{}\" harness=\"{}\" title=\"{}\">\n\
+             No recent progress detected while worker status is running.\n</anomaly>\n",
+            task.task_id,
+            task.child_chat_id,
+            task.harness.as_str(),
+            delegation::quoted_result(&task.title).replace('"', "'"),
+        ));
     }
     body
 }

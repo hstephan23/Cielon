@@ -571,6 +571,8 @@ pub(crate) fn seed(
             parent_chat_id: demo.parent.map(str::to_owned),
             child_kind: demo.delegated.then_some(ChildKind::Subagent),
             api_usage: None,
+            kind: Default::default(),
+            navigator: None,
             sleep: None,
         };
         doc.upsert_chat(&chat)?;

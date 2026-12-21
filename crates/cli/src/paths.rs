@@ -10,7 +10,13 @@ pub const UNIX_DATA_FOLDER: &str = if cfg!(feature = "selfhost") {
 };
 
 #[cfg(windows)]
-const DATA_FOLDER: &str = "Cielon";
+const DATA_FOLDER: &str = if cfg!(feature = "community") {
+    "Cielon Community"
+} else if cfg!(feature = "selfhost") {
+    "Cielon Selfhost"
+} else {
+    "Cielon"
+};
 #[cfg(not(windows))]
 const DATA_FOLDER: &str = UNIX_DATA_FOLDER;
 
@@ -37,17 +43,18 @@ pub fn resolve_data_dir(mut env: impl FnMut(&str) -> Option<OsString>) -> PathBu
             })
             .expect("no user data directory; set LOCALAPPDATA or USERPROFILE");
         #[cfg(windows)]
-        return root.join("Cielon Community");
+        return root.join(DATA_FOLDER);
         #[cfg(not(windows))]
         let root = env("HOME").filter(|h| !h.is_empty()).expect("HOME not set");
         #[cfg(not(windows))]
         return PathBuf::from(root).join(".cielon-community");
     }
     let explicit = env("CIELON_DATA_DIR")
+        .filter(|value| !value.is_empty())
         .or_else(|| {
             // Preserve custom paths on upgrades of the private edition only.
             if cfg!(feature = "selfhost") {
-                env("ZERON_DATA_DIR")
+                env("ZERON_DATA_DIR").filter(|value| !value.is_empty())
             } else {
                 None
             }
@@ -63,7 +70,9 @@ pub fn resolve_data_dir(mut env: impl FnMut(&str) -> Option<OsString>) -> PathBu
                 .map(|home| PathBuf::from(home).join("AppData").join("Local"))
         });
     #[cfg(not(windows))]
-    let base = env("HOME").map(PathBuf::from);
+    let base = env("HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from);
 
     if let Some(dir) = explicit {
         // An older self-hosted engine exports its default to every child process.
@@ -181,8 +190,20 @@ mod tests {
     #[cfg(feature = "community")]
     #[test]
     fn community_ignores_inherited_paths_and_ports() {
-        let dir = resolve(&[("HOME", "/example"), ("CIELON_DATA_DIR", "/example/.cielon")]);
-        assert_eq!(dir, PathBuf::from("/example/.cielon-community"));
+        #[cfg(windows)]
+        let (dir, expected) = (
+            resolve(&[
+                ("LOCALAPPDATA", r"C:\Local"),
+                ("CIELON_DATA_DIR", r"C:\Local\Cielon Selfhost"),
+            ]),
+            PathBuf::from(r"C:\Local\Cielon Community"),
+        );
+        #[cfg(not(windows))]
+        let (dir, expected) = (
+            resolve(&[("HOME", "/example"), ("CIELON_DATA_DIR", "/example/.cielon")]),
+            PathBuf::from("/example/.cielon-community"),
+        );
+        assert_eq!(dir, expected);
         for other in ["27664", "27654", "27871"] {
             assert_eq!(crate::ipc_port_from(Some(other)), 27674);
         }
@@ -212,6 +233,40 @@ mod tests {
             resolve(&[("CIELON_DATA_DIR", "custom data")]),
             PathBuf::from("custom data")
         );
+    }
+
+    #[test]
+    fn empty_data_dir_env_falls_back_to_user_profile() {
+        #[cfg(windows)]
+        let (dir, expected) = (
+            resolve(&[
+                ("CIELON_DATA_DIR", ""),
+                ("ZERON_DATA_DIR", ""),
+                ("LOCALAPPDATA", r"C:\Local"),
+            ]),
+            PathBuf::from(r"C:\Local").join(DATA_FOLDER),
+        );
+        #[cfg(not(windows))]
+        let (dir, expected) = (
+            resolve(&[
+                ("CIELON_DATA_DIR", ""),
+                ("ZERON_DATA_DIR", ""),
+                ("HOME", "/example"),
+            ]),
+            PathBuf::from("/example").join(if cfg!(feature = "community") {
+                ".cielon-community"
+            } else {
+                DATA_FOLDER
+            }),
+        );
+        assert_eq!(dir, expected);
+    }
+
+    #[cfg(all(not(windows), not(feature = "community")))]
+    #[test]
+    #[should_panic(expected = "no user data directory")]
+    fn empty_home_and_data_dir_does_not_resolve_relative_to_cwd() {
+        let _ = resolve(&[("CIELON_DATA_DIR", ""), ("ZERON_DATA_DIR", ""), ("HOME", "")]);
     }
 
     #[cfg(all(feature = "selfhost", any(target_os = "macos", target_os = "linux")))]
@@ -280,5 +335,17 @@ mod tests {
             resolve(&[("HOME", r"D:\msys-home"), ("LOCALAPPDATA", r"C:\Local")]),
             PathBuf::from(r"C:\Local").join(DATA_FOLDER),
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_edition_uses_expected_data_folder() {
+        if cfg!(feature = "community") {
+            assert_eq!(DATA_FOLDER, "Cielon Community");
+        } else if cfg!(feature = "selfhost") {
+            assert_eq!(DATA_FOLDER, "Cielon Selfhost");
+        } else {
+            assert_eq!(DATA_FOLDER, "Cielon");
+        }
     }
 }

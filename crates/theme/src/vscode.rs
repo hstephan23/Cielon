@@ -235,11 +235,19 @@ fn compile_package(
             .filter(|label| !label.trim().is_empty())
             .map(str::to_owned)
             .unwrap_or_else(|| format!("Variant {}", index + 1));
-        let mut id = format!("{}-{}", options.family_id, slug(&label));
-        if !used_ids.insert(id.clone()) {
-            id = format!("{id}-{}", index + 1);
-            used_ids.insert(id.clone());
-        }
+        let base_id = format!("{}-{}", options.family_id, slug(&label));
+        let id = if used_ids.insert(base_id.clone()) {
+            base_id
+        } else {
+            let mut suffix = index + 1;
+            loop {
+                let candidate = format!("{base_id}-{suffix}");
+                if used_ids.insert(candidate.clone()) {
+                    break candidate;
+                }
+                suffix += 1;
+            }
+        };
         let relative = match declaration.get("path").and_then(Value::as_str) {
             Some(path) => path,
             None => {
@@ -811,14 +819,34 @@ fn convert(theme: NormalizedTheme, options: ImportOptions) -> Result<ImportResul
             });
         }
     }
+    output.colors.background = flatten_foundation(
+        "background",
+        output.colors.background,
+        fallback_background,
+        &mut report,
+    );
     if let Some(candidate) = report.accent_candidates.first() {
-        let primary = candidate.value.parse()?;
+        let raw: Color = candidate.value.parse()?;
+        let primary = if raw.a == 255 {
+            raw
+        } else {
+            raw.blend_over(output.colors.background)
+        };
         output.accent = AccentRoles::derive(primary, options.appearance, output.colors.background);
         report.mappings.push(ImportMapping {
             zeron_role: "accent.*".into(),
             vscode_key: candidate.vscode_key.clone(),
             value: candidate.value.clone(),
         });
+        if raw.a < 255 {
+            record_adjustment(
+                &mut report,
+                "accent.*",
+                raw,
+                output.accent.primary,
+                "flattened a translucent accent against the theme background",
+            );
+        }
     } else {
         report
             .fallbacks
@@ -1140,16 +1168,24 @@ fn minimum_contrast(color: Color, backgrounds: &[Color]) -> f32 {
 
 fn harden_accent(output: &mut ThemeVariant, report: &mut ImportReport, backgrounds: &[Color]) {
     let current = output.accent.primary;
-    if minimum_contrast(current, backgrounds) >= 3.0 {
+    let background = output.colors.background;
+    if current.a == 255
+        && output.accent.strong.a == 255
+        && minimum_contrast(current, backgrounds) >= 3.0
+    {
         return;
     }
     for candidate in &report.accent_candidates {
-        let Ok(primary) = candidate.value.parse::<Color>() else {
+        let Ok(raw) = candidate.value.parse::<Color>() else {
             continue;
         };
+        let primary = if raw.a == 255 {
+            raw
+        } else {
+            raw.blend_over(background)
+        };
         if minimum_contrast(primary, backgrounds) >= 3.0 {
-            output.accent =
-                AccentRoles::derive(primary, output.appearance, output.colors.background);
+            output.accent = AccentRoles::derive(primary, output.appearance, background);
             record_adjustment(
                 report,
                 "accent.*",
@@ -1160,8 +1196,13 @@ fn harden_accent(output: &mut ThemeVariant, report: &mut ImportReport, backgroun
             return;
         }
     }
-    let primary = ensure_contrast_across(current, backgrounds, 3.0, None);
-    output.accent = AccentRoles::derive(primary, output.appearance, output.colors.background);
+    let base = if current.a == 255 {
+        current
+    } else {
+        current.blend_over(background)
+    };
+    let primary = ensure_contrast_across(base, backgrounds, 3.0, None);
+    output.accent = AccentRoles::derive(primary, output.appearance, background);
     record_adjustment(
         report,
         "accent.*",
@@ -1265,6 +1306,7 @@ fn syntax_role_for_scope(scope: &str) -> Option<&'static str> {
     let pairs = [
         ("comment", "comment"),
         ("invalid", "invalid"),
+        ("keyword.operator", "operator"),
         ("keyword", "keyword"),
         ("storage", "keyword"),
         ("string", "string"),
@@ -1280,7 +1322,6 @@ fn syntax_role_for_scope(scope: &str) -> Option<&'static str> {
         ("variable.other.property", "property"),
         ("variable", "variable"),
         ("constant", "constant"),
-        ("keyword.operator", "operator"),
         ("punctuation", "punctuation"),
     ];
     pairs
@@ -1679,5 +1720,113 @@ mod tests {
         assert_eq!(compiled.source_kind, DetectedThemeSource::File);
         assert_eq!(compiled.family.variants[0].name, "Paper");
         assert_eq!(compiled.family.variants[0].appearance, Appearance::Light);
+    }
+
+    #[test]
+    fn composites_translucent_accent_over_flattened_background() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("translucent-accent.json");
+        fs::write(
+            &path,
+            r##"{
+              "colors": {
+                "editor.background": "#101010cc",
+                "input.background": "#161616",
+                "foreground": "#eeeeee",
+                "focusBorder": "#ffffff55"
+              }
+            }"##,
+        )
+        .unwrap();
+
+        let imported = import_file(&path, options()).unwrap();
+        let accent = imported.theme.accent;
+        assert_eq!(imported.theme.colors.background.a, 255);
+        assert_eq!(accent.primary.a, 255);
+        assert_eq!(accent.strong.a, 255);
+        assert_eq!(accent.on, Color::WHITE);
+        assert!(accent.primary.contrast(imported.theme.colors.background) >= 3.0);
+        assert!(accent.on.contrast(accent.strong) >= 4.5);
+        assert!(
+            imported
+                .report
+                .validation
+                .iter()
+                .all(|issue| issue.severity != crate::ValidationSeverity::Error),
+            "{:#?}",
+            imported.report.validation
+        );
+    }
+
+    #[test]
+    fn maps_keyword_operator_to_operator_without_clobbering_keyword() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("operators.json");
+        fs::write(
+            &path,
+            r##"{
+              "colors": { "editor.background": "#101010", "foreground": "#eeeeee" },
+              "tokenColors": [
+                { "scope": "keyword", "settings": { "foreground": "#c678dd" } },
+                { "scope": "keyword.operator", "settings": { "foreground": "#56b6c2" } }
+              ]
+            }"##,
+        )
+        .unwrap();
+
+        let imported = import_file(&path, options()).unwrap();
+        assert_eq!(
+            imported.theme.syntax["keyword"],
+            "#c678dd".parse::<Color>().unwrap()
+        );
+        assert_eq!(
+            imported.theme.syntax["operator"],
+            "#56b6c2".parse::<Color>().unwrap()
+        );
+    }
+
+    #[test]
+    fn package_variant_dedup_never_emits_colliding_ids() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("themes")).unwrap();
+        fs::write(
+            dir.path().join("package.json"),
+            r#"{
+              "displayName": "Collision Family",
+              "contributes": { "themes": [
+                { "label": "Dark", "uiTheme": "vs-dark", "path": "./themes/a.json" },
+                { "label": "Dark 3", "uiTheme": "vs-dark", "path": "./themes/b.json" },
+                { "label": "Dark", "uiTheme": "vs-dark", "path": "./themes/c.json" }
+              ] }
+            }"#,
+        )
+        .unwrap();
+        for name in ["a.json", "b.json", "c.json"] {
+            fs::write(
+                dir.path().join("themes").join(name),
+                r##"{"colors":{"editor.background":"#111111","foreground":"#eeeeee"}}"##,
+            )
+            .unwrap();
+        }
+
+        let compiled = compile_source(
+            dir.path(),
+            CompileOptions {
+                family_id: "col".into(),
+                family_name: "Collision".into(),
+                source_url: dir.path().display().to_string(),
+                revision: "local".into(),
+                license: "User supplied".into(),
+            },
+        )
+        .unwrap();
+        let ids: Vec<&str> = compiled
+            .family
+            .variants
+            .iter()
+            .map(|variant| variant.id.as_str())
+            .collect();
+        assert_eq!(ids, vec!["col-dark", "col-dark-3", "col-dark-4"]);
+        assert_eq!(compiled.reports.len(), 3);
     }
 }

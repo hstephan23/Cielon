@@ -1463,8 +1463,41 @@ impl RegistryDoc {
         if let Some(usage) = &chat.api_usage {
             set.insert("apiUsage".into(), serde_json::to_value(usage)?);
         }
+        if !chat.kind.is_standard() {
+            set.insert("kind".into(), json!(chat.kind.as_str()));
+        }
+        if let Some(navigator) = &chat.navigator {
+            set.insert("navigator".into(), serde_json::to_value(navigator)?);
+        }
         self.write(KIND_CHATS, &chat.id.clone(), OpKind::Upsert, set);
         Ok(())
+    }
+
+    pub fn set_chat_navigator(
+        &mut self,
+        chat_id: &str,
+        kind: zeron_proto::ChatKind,
+        navigator: Option<&zeron_proto::NavigatorConfig>,
+    ) -> Result<bool, DocError> {
+        if !self.row_exists(KIND_CHATS, chat_id) {
+            return Ok(false);
+        }
+        let kind_val = if kind.is_standard() {
+            Value::Null
+        } else {
+            json!(kind.as_str())
+        };
+        let nav_val = match navigator {
+            Some(nav) => serde_json::to_value(nav)?,
+            None => Value::Null,
+        };
+        self.write(
+            KIND_CHATS,
+            chat_id,
+            OpKind::Update,
+            fields([("kind", kind_val), ("navigator", nav_val)]),
+        );
+        Ok(true)
     }
 
     /// Only the host running the agent records usage. Registry replicas
@@ -1982,45 +2015,47 @@ impl RegistryDoc {
                 Some(config) => serde_json::to_value(config)?,
                 None => Value::Null,
             };
-            seed(
-                KIND_CHATS,
-                &chat.id,
-                ms,
-                fields([
-                    ("id", json!(chat.id)),
-                    ("deviceId", json!(chat.device_id)),
-                    ("title", opt_str(chat.title.as_deref())),
-                    ("archived", json!(chat.archived)),
-                    ("cwd", opt_str(chat.cwd.as_deref())),
-                    ("branch", opt_str(chat.branch.as_deref())),
-                    ("checkoutId", opt_str(chat.checkout_id.as_deref())),
-                    ("config", config),
-                    ("apiUsage", json!(chat.api_usage)),
-                    (
-                        "lastMessagePreview",
-                        opt_str(chat.last_message_preview.as_deref()),
-                    ),
-                    ("lastMessageAt", opt_ms(chat.last_message_at)),
-                    ("createdAt", json!(chat.created_at.timestamp_millis())),
-                    (
-                        "harnessSessionId",
-                        opt_str(chat.harness_session_id.as_deref()),
-                    ),
-                    (
-                        "harnessSessionCwd",
-                        opt_str(chat.harness_session_cwd.as_deref()),
-                    ),
-                    (
-                        "harnessSessionHarness",
-                        opt_str(chat.harness_session_harness.as_deref()),
-                    ),
-                    ("spaceId", opt_str(chat.space_id.as_deref())),
-                    ("parentChatId", opt_str(chat.parent_chat_id.as_deref())),
-                    ("lastSeenAt", opt_ms(chat.last_seen_at)),
-                    ("parentChatId", opt_str(chat.parent_chat_id.as_deref())),
-                    ("childKind", opt_str(chat.child_kind.map(zeron_proto::ChildKind::as_str))),
-                ]),
-            );
+            let mut chat_fields = fields([
+                ("id", json!(chat.id)),
+                ("deviceId", json!(chat.device_id)),
+                ("title", opt_str(chat.title.as_deref())),
+                ("archived", json!(chat.archived)),
+                ("cwd", opt_str(chat.cwd.as_deref())),
+                ("branch", opt_str(chat.branch.as_deref())),
+                ("checkoutId", opt_str(chat.checkout_id.as_deref())),
+                ("config", config),
+                ("apiUsage", json!(chat.api_usage)),
+                (
+                    "lastMessagePreview",
+                    opt_str(chat.last_message_preview.as_deref()),
+                ),
+                ("lastMessageAt", opt_ms(chat.last_message_at)),
+                ("createdAt", json!(chat.created_at.timestamp_millis())),
+                (
+                    "harnessSessionId",
+                    opt_str(chat.harness_session_id.as_deref()),
+                ),
+                (
+                    "harnessSessionCwd",
+                    opt_str(chat.harness_session_cwd.as_deref()),
+                ),
+                (
+                    "harnessSessionHarness",
+                    opt_str(chat.harness_session_harness.as_deref()),
+                ),
+                ("spaceId", opt_str(chat.space_id.as_deref())),
+                ("parentChatId", opt_str(chat.parent_chat_id.as_deref())),
+                ("lastSeenAt", opt_ms(chat.last_seen_at)),
+                ("parentChatId", opt_str(chat.parent_chat_id.as_deref())),
+                ("childKind", opt_str(chat.child_kind.map(zeron_proto::ChildKind::as_str))),
+            ]);
+            if !chat.kind.is_standard() {
+                chat_fields.insert("kind".into(), json!(chat.kind.as_str()));
+            }
+            if let Some(navigator) = &chat.navigator {
+                chat_fields.insert("navigator".into(), serde_json::to_value(navigator)?);
+            }
+            seed(KIND_CHATS, &chat.id, ms, chat_fields);
         }
         for session in &state.sessions {
             let ms = newest(&[Some(session.updated_at), session.started_at]);

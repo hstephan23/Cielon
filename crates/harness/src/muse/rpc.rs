@@ -96,6 +96,7 @@ pub(super) struct Transport {
     pub incoming: mpsc::Receiver<Result<Inbound, HarnessError>>,
     reader: JoinHandle<()>,
     writer: JoinHandle<()>,
+    close_input: Arc<tokio::sync::Notify>,
 }
 
 impl Drop for Transport {
@@ -113,9 +114,20 @@ impl Transport {
         let (writer_tx, mut writer_rx) = mpsc::unbounded_channel::<Value>();
         let (tx, incoming) = mpsc::channel(512);
         let errors = tx.clone();
+        let close_input = Arc::new(tokio::sync::Notify::new());
+        let close = close_input.clone();
         let writer = tokio::spawn(async move {
             let mut input = input;
-            while let Some(frame) = writer_rx.recv().await {
+            loop {
+                let frame = tokio::select! {
+                    biased;
+                    frame = writer_rx.recv() => frame,
+                    () = close.notified() => None,
+                };
+                let Some(frame) = frame else {
+                    let _ = input.shutdown().await;
+                    break;
+                };
                 let mut bytes = serde_json::to_vec(&frame).expect("JSON value");
                 bytes.push(b'\n');
                 let result = async {
@@ -135,6 +147,18 @@ impl Transport {
             loop {
                 let chunk = match reader.fill_buf().await {
                     Ok([]) => {
+                        if !bytes.iter().all(u8::is_ascii_whitespace) {
+                            let frame =
+                                serde_json::from_str::<Value>(&String::from_utf8_lossy(&bytes))
+                                    .map_err(|e| {
+                                        HarnessError::Protocol(format!("Invalid Muse JSON: {e}"))
+                                    })
+                                    .and_then(decode);
+                            let failed = frame.is_err();
+                            if tx.send(frame).await.is_err() || failed {
+                                break;
+                            }
+                        }
                         let _ = tx
                             .send(Err(HarnessError::Protocol("Muse stdout closed".into())))
                             .await;
@@ -183,7 +207,12 @@ impl Transport {
             incoming,
             reader,
             writer,
+            close_input,
         }
+    }
+
+    pub fn close_input_for_teardown(&self) {
+        self.close_input.notify_one();
     }
 }
 
@@ -291,5 +320,35 @@ mod tests {
             transport.incoming.recv().await.unwrap().unwrap(),
             Inbound::Notification { method, .. } if method == "item/delta"
         ));
+    }
+
+    #[tokio::test]
+    async fn unterminated_final_frame_is_flushed_on_eof_and_teardown_closes_input() {
+        let (host, peer) = tokio::io::duplex(4096);
+        let (read, write) = tokio::io::split(host);
+        let (peer_read, mut peer_write) = tokio::io::split(peer);
+        let mut transport = Transport::new(write, read);
+        peer_write
+            .write_all(br#"{"jsonrpc":"2.0","method":"turn/completed","params":{"terminal":"completed"}}"#)
+            .await
+            .unwrap();
+        peer_write.shutdown().await.unwrap();
+        drop(peer_write);
+
+        assert!(matches!(
+            transport.incoming.recv().await.unwrap().unwrap(),
+            Inbound::Notification { method, .. } if method == "turn/completed"
+        ));
+        assert!(transport.incoming.recv().await.unwrap().is_err());
+
+        transport.close_input_for_teardown();
+        let mut lines = BufReader::new(peer_read).lines();
+        assert_eq!(
+            tokio::time::timeout(std::time::Duration::from_secs(2), lines.next_line())
+                .await
+                .expect("stdin EOF after teardown")
+                .unwrap(),
+            None
+        );
     }
 }

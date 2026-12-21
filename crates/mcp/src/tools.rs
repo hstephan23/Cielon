@@ -18,6 +18,7 @@ mod commands;
 mod delegation;
 mod mcp_servers;
 mod multiplayer;
+mod navigator;
 mod plugins;
 mod themes;
 pub use plugins::ListedTool;
@@ -208,6 +209,11 @@ fn catalog() -> Vec<ToolDef> {
                     "branch": { "type": "string", "description": "Branch label to record on the chat." },
                     "cwd": { "type": "string", "description": "Working directory override (an existing worktree path). Defaults to the project folder." },
                     "cloud": { "type": "boolean", "default": false, "description": "Run on a Cloud machine of its own (cloning the project's GitHub repository) instead of the project's device. From a Cloud chat, the child clones the same repository; without cloud it shares this machine, unless device or project names another of the person's devices." },
+                    "task_id": { "type": "string", "description": "Navigator Mission Board task id to bind this worker to automatically." },
+                    "role": { "type": "string", "enum": ["implementer", "reviewer", "scout", "tester", "integrator", "custom"], "description": "Worker role (scout and reviewer automatically clamp to read-only sandbox)." },
+                    "isolation": { "type": "string", "enum": ["auto", "shared", "worktree", "cloud", "remote"], "description": "Workspace isolation for Navigator workers. 'auto' shares the checkout for read-only/single writers and allocates a managed worktree when 2+ writers run concurrently." },
+                    "reuse_worktree_of": { "type": "string", "description": "Mission task id whose worktree path and branch should be reused (ideal for Reviewers, Integrators, or rate-limit failover workers)." },
+                    "sub_navigator": { "type": "boolean", "default": false, "description": "Create this worker as a nested sub-Navigator when max_depth >= 2 in Navigator settings." },
                     "prompt": { "type": "string", "description": "First message to send right away." },
                     "wait": { "type": "boolean", "default": false, "description": "With prompt: block until the first turn finishes and return the reply." },
                     "timeout_secs": { "type": "integer", "minimum": 1, "maximum": 3600, "default": 600 }
@@ -372,6 +378,7 @@ fn catalog() -> Vec<ToolDef> {
     tools.extend(commands::catalog());
     tools.extend(mcp_servers::catalog());
     tools.extend(multiplayer::catalog());
+    tools.extend(navigator::catalog());
     tools
 }
 
@@ -604,14 +611,128 @@ notes, lg and xl for headings, 2xl for a headline figure. The width is the reply
 as narrow as 360px), so lay out fluidly with grow, wrap, and grid, and give charts, canvases, and \
 scenes heights of 160-420px.";
 
-fn resolve_tool_path(raw: &str, cwd: Option<&str>) -> std::path::PathBuf {
-    let p = std::path::Path::new(raw);
-    if p.is_relative()
-        && let Some(base) = cwd.map(str::trim).filter(|s| !s.is_empty())
-    {
-        return std::path::Path::new(base).join(p);
+fn open_confined_file_sync(
+    raw: &str,
+    cwd: Option<&str>,
+    max_bytes: usize,
+    too_large_msg: &str,
+) -> anyhow::Result<Vec<u8>> {
+    use std::io::Read as _;
+    let base = cwd
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow::anyhow!("can't read {raw}: working directory is not set"))?;
+    let canonical_base = std::fs::canonicalize(base)
+        .with_context(|| format!("can't access working directory {base}"))?;
+    let candidate = {
+        let p = std::path::Path::new(raw);
+        if p.is_relative() {
+            canonical_base.join(p)
+        } else {
+            p.to_path_buf()
+        }
+    };
+    let canonical_target =
+        std::fs::canonicalize(&candidate).with_context(|| format!("can't read {raw}"))?;
+    let relative = canonical_target
+        .strip_prefix(&canonical_base)
+        .map_err(|_| anyhow::anyhow!("{raw} is outside the workspace directory"))?;
+    anyhow::ensure!(!relative.as_os_str().is_empty(), "{raw} is not a file");
+
+    let file = open_relative_nofollow(&canonical_base, relative)
+        .with_context(|| format!("can't read {raw}"))?;
+    let metadata = file
+        .metadata()
+        .with_context(|| format!("can't read {raw}"))?;
+    anyhow::ensure!(metadata.is_file(), "{raw} is not a file");
+    if metadata.len() > max_bytes as u64 {
+        anyhow::bail!("{too_large_msg}");
     }
-    p.to_path_buf()
+    let mut bytes = Vec::new();
+    file.take(max_bytes as u64 + 1)
+        .read_to_end(&mut bytes)
+        .with_context(|| format!("can't read {raw}"))?;
+    if bytes.len() > max_bytes {
+        anyhow::bail!("{too_large_msg}");
+    }
+    #[cfg(not(unix))]
+    {
+        let after =
+            std::fs::canonicalize(&candidate).with_context(|| format!("can't read {raw}"))?;
+        anyhow::ensure!(after == canonical_target, "{raw} changed while being read");
+    }
+    Ok(bytes)
+}
+
+#[cfg(unix)]
+fn open_relative_nofollow(
+    canonical_base: &std::path::Path,
+    relative: &std::path::Path,
+) -> std::io::Result<std::fs::File> {
+    use std::os::{
+        fd::{AsRawFd as _, FromRawFd as _},
+        unix::{ffi::OsStrExt as _, fs::OpenOptionsExt as _},
+    };
+    let mut dir = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(canonical_base)?;
+    let components: Vec<_> = relative.components().collect();
+    if components.is_empty() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "empty relative path",
+        ));
+    }
+    for (i, component) in components.iter().enumerate() {
+        let std::path::Component::Normal(name) = component else {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "invalid path component",
+            ));
+        };
+        let c_name = std::ffi::CString::new(name.as_bytes()).map_err(|_| {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "NUL in path")
+        })?;
+        let is_last = i + 1 == components.len();
+        let flags = libc::O_RDONLY
+            | libc::O_NOFOLLOW
+            | libc::O_CLOEXEC
+            | if is_last {
+                libc::O_NONBLOCK
+            } else {
+                libc::O_DIRECTORY
+            };
+        let fd = unsafe { libc::openat(dir.as_raw_fd(), c_name.as_ptr(), flags) };
+        if fd < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        dir = unsafe { std::fs::File::from_raw_fd(fd) };
+    }
+    Ok(dir)
+}
+
+#[cfg(not(unix))]
+fn open_relative_nofollow(
+    canonical_base: &std::path::Path,
+    relative: &std::path::Path,
+) -> std::io::Result<std::fs::File> {
+    std::fs::File::open(canonical_base.join(relative))
+}
+
+async fn read_confined_file(
+    raw: &str,
+    cwd: Option<&str>,
+    max_bytes: usize,
+    too_large_msg: String,
+) -> anyhow::Result<Vec<u8>> {
+    let raw = raw.to_owned();
+    let cwd = cwd.map(str::to_owned);
+    tokio::task::spawn_blocking(move || {
+        open_confined_file_sync(&raw, cwd.as_deref(), max_bytes, &too_large_msg)
+    })
+    .await
+    .context("failed to read file")?
 }
 
 async fn read_visual_assets(
@@ -624,6 +745,9 @@ async fn read_visual_assets(
         VISUAL_MAX_TOTAL_ASSET_BYTES as MAX_TOTAL_ASSET_BYTES,
         valid_visual_asset_name as valid_name,
     };
+    if assets.is_empty() {
+        return Ok(serde_json::Map::new());
+    }
     anyhow::ensure!(
         assets.len() <= MAX_ASSETS,
         "a visual takes at most {MAX_ASSETS} assets"
@@ -640,32 +764,13 @@ async fn read_visual_assets(
             seen.insert(name.to_ascii_lowercase()),
             "asset names must differ by more than case ('{name}')"
         );
-        let resolved = resolve_tool_path(path, cwd);
-        let metadata = tokio::fs::metadata(&resolved)
+        let too_large = format!(
+            "asset '{name}' is over {} MB",
+            MAX_ASSET_BYTES / (1024 * 1024)
+        );
+        let bytes = read_confined_file(path, cwd, MAX_ASSET_BYTES, too_large)
             .await
-            .with_context(|| format!("asset '{name}': can't read {path}"))?;
-        anyhow::ensure!(metadata.is_file(), "asset '{name}': {path} is not a file");
-        anyhow::ensure!(
-            metadata.len() <= MAX_ASSET_BYTES as u64,
-            "asset '{name}' is over {} MB",
-            MAX_ASSET_BYTES / (1024 * 1024)
-        );
-        let mut bytes = Vec::new();
-        {
-            use tokio::io::AsyncReadExt as _;
-            tokio::fs::File::open(&resolved)
-                .await
-                .with_context(|| format!("asset '{name}': can't read {path}"))?
-                .take(MAX_ASSET_BYTES as u64 + 1)
-                .read_to_end(&mut bytes)
-                .await
-                .with_context(|| format!("asset '{name}': can't read {path}"))?;
-        }
-        anyhow::ensure!(
-            bytes.len() <= MAX_ASSET_BYTES,
-            "asset '{name}' is over {} MB",
-            MAX_ASSET_BYTES / (1024 * 1024)
-        );
+            .map_err(|err| anyhow::anyhow!("asset '{name}': {err}"))?;
         total += bytes.len();
         anyhow::ensure!(
             total <= MAX_TOTAL_ASSET_BYTES,
@@ -681,29 +786,9 @@ async fn read_visual_assets(
 }
 
 async fn read_image(path: &str, cwd: Option<&str>) -> anyhow::Result<Vec<u8>> {
-    use tokio::io::AsyncReadExt as _;
     use zeron_proto::IMAGE_MAX_BYTES;
-    let resolved = resolve_tool_path(path, cwd);
-    let too_large = || anyhow::anyhow!("{path} is over {} MB", IMAGE_MAX_BYTES / (1024 * 1024));
-    let metadata = tokio::fs::metadata(&resolved)
-        .await
-        .with_context(|| format!("can't read {path}"))?;
-    anyhow::ensure!(metadata.is_file(), "{path} is not a file");
-    if metadata.len() > IMAGE_MAX_BYTES as u64 {
-        return Err(too_large());
-    }
-    let mut bytes = Vec::new();
-    tokio::fs::File::open(&resolved)
-        .await
-        .with_context(|| format!("can't read {path}"))?
-        .take(IMAGE_MAX_BYTES as u64 + 1)
-        .read_to_end(&mut bytes)
-        .await
-        .with_context(|| format!("can't read {path}"))?;
-    if bytes.len() > IMAGE_MAX_BYTES {
-        return Err(too_large());
-    }
-    Ok(bytes)
+    let too_large = format!("{path} is over {} MB", IMAGE_MAX_BYTES / (1024 * 1024));
+    read_confined_file(path, cwd, IMAGE_MAX_BYTES, too_large).await
 }
 
 #[derive(Deserialize)]
@@ -814,7 +899,17 @@ struct CreateChatArgs {
     branch: Option<String>,
     cwd: Option<String>,
     #[serde(default)]
-    cloud: bool,
+    cloud: Option<bool>,
+    #[serde(default)]
+    task_id: Option<String>,
+    #[serde(default)]
+    role: Option<zeron_proto::MissionRole>,
+    #[serde(default)]
+    isolation: Option<zeron_proto::TaskIsolation>,
+    #[serde(default)]
+    reuse_worktree_of: Option<String>,
+    #[serde(default)]
+    sub_navigator: bool,
     prompt: Option<String>,
     #[serde(default)]
     wait: bool,
@@ -1266,6 +1361,9 @@ impl Tools {
             tool if multiplayer::NAMES.contains(&tool) => {
                 return self.multiplayer(tool, args).await;
             }
+            tool if navigator::NAMES.contains(&tool) => {
+                return self.navigator_tool(tool, args).await;
+            }
             plugin if is_plugin_tool_name(plugin) => {
                 return self.call_plugin_tool(plugin, args).await;
             }
@@ -1662,7 +1760,7 @@ impl Tools {
         Ok(summary)
     }
 
-    async fn create_chat(&self, args: CreateChatArgs, index: usize) -> anyhow::Result<Value> {
+    async fn create_chat(&self, mut args: CreateChatArgs, index: usize) -> anyhow::Result<Value> {
         let explicit_parent = args
             .parent
             .as_deref()
@@ -1695,28 +1793,69 @@ impl Tools {
         let mut ceiling = AccessMode::FullAccess;
         let mut sandbox_ceiling = SandboxLevel::DangerFullAccess;
         let mut own: Option<Chat> = None;
+        let mut max_depth: u8 = 1;
         if let Some(origin) = self.zeron.origin().chat_id.as_deref()
             && !zeron_proto::voice::is_orchestrator_chat(origin)
         {
             let origin = self.zeron.resolve_chat(origin).await?;
-            anyhow::ensure!(
-                origin.parent_chat_id.is_none(),
-                "A delegated chat can't create chats of its own. Do the work in this chat, or ask the chat that started you."
-            );
-            if let Some(config) = &origin.config {
+            if origin.is_navigator() {
+                if args.role.is_none() && let Some(task_id) = args.task_id.as_deref() {
+                    // Match the board used by bind_worker_to_mission before choosing any defaults.
+                    let board_id = parent_chat_id.as_deref().unwrap_or(&origin.id);
+                    let board = self.fetch_mission_board(board_id).await?;
+                    args.role = board.as_ref().and_then(|b| b.task(task_id)).map(|task| task.role);
+                }
+                let crew: navigator::DispatchCrew = serde_json::from_value(self.list_crew().await?)?;
+                crew.configure(&mut args)?;
+                max_depth = crew.max_depth.clamp(1, 3);
+                let navigator_access = origin.config.as_ref()
+                    .map(|config| config.access)
+                    .unwrap_or(AccessMode::AutoAcceptEdits);
+                ceiling = crew.worker_ceiling(args.role.unwrap_or_default(), navigator_access);
+                sandbox_ceiling = if ceiling.is_full_access() {
+                    SandboxLevel::DangerFullAccess
+                } else {
+                    SandboxLevel::WorkspaceWrite
+                };
+            } else if let Some(config) = &origin.config {
                 ceiling = config.access;
                 sandbox_ceiling = config.sandbox;
+            }
+            if origin.parent_chat_id.is_some() {
+                let chats = self.zeron.chats().await.unwrap_or_default();
+                let mut depth = 0u8;
+                let mut cur = origin.id.as_str();
+                let mut seen = std::collections::HashSet::new();
+                while seen.insert(cur.to_string()) {
+                    if let Some(parent) = chats
+                        .iter()
+                        .find(|c| c.id == cur)
+                        .and_then(|c| c.parent_chat_id.as_deref())
+                    {
+                        depth = depth.saturating_add(1);
+                        cur = parent;
+                    } else {
+                        break;
+                    }
+                }
+                anyhow::ensure!(
+                    origin.is_navigator() && depth < max_depth,
+                    "A delegated chat can't create chats of its own (max delegation depth is {max_depth}). Do the work in this chat, or ask the chat that started you."
+                );
             }
             own = Some(origin);
         }
         if let Some(parent) = parent_chat_id.as_deref() {
             let parent = self.zeron.resolve_chat(parent).await?;
-            anyhow::ensure!(
-                parent.parent_chat_id.is_none(),
-                "{} is itself a delegated chat: only top-level chats have side chats.",
-                parent.title.as_deref().unwrap_or(&parent.id)
-            );
+            if parent.parent_chat_id.is_some() {
+                anyhow::ensure!(
+                    parent.is_navigator() && max_depth >= 2,
+                    "{} is itself a delegated chat: increase max delegation depth in Navigator settings to nest further.",
+                    parent.title.as_deref().unwrap_or(&parent.id)
+                );
+            }
         }
+        let cloud = args.cloud.unwrap_or(false);
         let (space, device_id) = self
             .zeron
             .resolve_target(args.project.as_deref(), args.device.as_deref())
@@ -1728,7 +1867,7 @@ impl Tools {
         let inherited = own
             .filter(|_| kind == ChatKind::Subagent && self.delegation() == Delegation::Parent)
             .filter(|own| {
-                args.project.is_none() && !args.cloud && own.device_id == device_id && parent_chat_id.as_deref() == Some(own.id.as_str())
+                args.project.is_none() && !cloud && own.device_id == device_id && parent_chat_id.as_deref() == Some(own.id.as_str())
             });
         let space = match inherited.as_ref().and_then(|own| own.space_id.as_deref()) {
             Some(id) if space.is_none() => self.zeron.spaces().await?.into_iter().find(|s| s.id == id),
@@ -1736,7 +1875,7 @@ impl Tools {
         };
         let harnesses = self.zeron.harnesses_on(Some(&device_id)).await?;
         let harness = match args.harness.as_deref() {
-            Some(raw) if args.cloud => {
+            Some(raw) if cloud => {
                 let id: HarnessId = parse_enum("harness", raw).map_err(anyhow::Error::msg)?;
                 anyhow::ensure!(
                     CLOUD_HARNESSES.contains(&id),
@@ -1744,7 +1883,7 @@ impl Tools {
                 );
                 id
             }
-            None if args.cloud => CLOUD_HARNESSES[0],
+            None if cloud => CLOUD_HARNESSES[0],
             Some(raw) => {
                 let id: HarnessId = parse_enum("harness", raw).map_err(anyhow::Error::msg)?;
                 anyhow::ensure!(
@@ -1755,7 +1894,7 @@ impl Tools {
             }
             None => default_harness(&harnesses).with_context(|| format!("device {device_id}"))?,
         };
-        if let Some(model) = args.model.as_deref().filter(|_| !args.cloud) {
+        if let Some(model) = args.model.as_deref().filter(|_| !cloud) {
             let models = self.zeron.models_on(harness, Some(&device_id)).await?;
             anyhow::ensure!(
                 models.iter().any(|m| m.id == model),
@@ -1769,7 +1908,7 @@ impl Tools {
         }
         let model = match args.model.clone() {
             Some(model) => Some(model),
-            None if args.cloud => None,
+            None if cloud => None,
             None => match own_model
                 .filter(|(own_harness, _)| *own_harness == harness)
                 .and_then(|(_, model)| model)
@@ -1788,14 +1927,19 @@ impl Tools {
             Some(raw) => Some(parse_enum("reasoning level", raw).map_err(anyhow::Error::msg)?),
             None => None,
         };
+        // An explicit sandbox request must still respect read-only roles.
+        if args.sub_navigator || args.role.is_some_and(|role| role.is_read_only()) {
+            sandbox_ceiling = SandboxLevel::ReadOnly;
+        }
         let asked_sandbox: SandboxLevel = match args.sandbox.as_deref() {
             Some(raw) => parse_enum("sandbox", raw).map_err(anyhow::Error::msg)?,
+            None if sandbox_ceiling == SandboxLevel::ReadOnly => SandboxLevel::ReadOnly,
             None => SandboxLevel::WorkspaceWrite,
         };
         let modes = harnesses
             .iter()
             .find(|h| h.id == harness)
-            .filter(|_| !args.cloud)
+            .filter(|_| !cloud)
             .map(|info| info.access_modes.as_slice())
             .unwrap_or_default();
         let asked_access: AccessMode = match args.access.as_deref() {
@@ -1815,7 +1959,7 @@ impl Tools {
                 asked_sandbox.label(),
             )
         });
-        if let Some(info) = harnesses.iter().find(|h| h.id == harness).filter(|_| !args.cloud) {
+        if let Some(info) = harnesses.iter().find(|h| h.id == harness).filter(|_| !cloud) {
             let modes = &info.access_modes;
             anyhow::ensure!(
                 access.is_full_access() || modes.contains(&access),
@@ -1857,24 +2001,58 @@ impl Tools {
                 _ => zeron_proto::ChildKind::Subagent,
             });
         }
-        if let Some(branch) = args
+        let mut effective_branch = args
             .branch
             .as_deref()
             .map(str::trim)
             .filter(|b| !b.is_empty())
-        {
-            mutate["branch"] = json!(branch);
-        }
-        let mut cwd = args
+            .map(str::to_owned);
+        let mut effective_cwd_override = args
             .cwd
             .as_deref()
             .map(str::trim)
             .filter(|c| !c.is_empty())
-            .map(str::to_owned)
+            .map(str::to_owned);
+        // Reuse another task's worktree/branch when requested (for Reviewer, Integrator, or failover).
+        if let (Some(reuse_id), Some(parent_id)) =
+            (args.reuse_worktree_of.as_deref(), parent_chat_id.as_deref())
+            && let Ok(Some(board)) = self.fetch_mission_board(parent_id).await
+            && let Some(prev) = board.task(reuse_id)
+        {
+            if effective_cwd_override.is_none() {
+                effective_cwd_override = prev.worktree_path.clone();
+            }
+            if effective_branch.is_none() {
+                effective_branch = prev.branch.clone();
+            }
+        }
+        if let Some(branch) = &effective_branch {
+            mutate["branch"] = json!(branch);
+        }
+        let requested_isolation = args.isolation.or_else(|| {
+            if cloud {
+                Some(zeron_proto::TaskIsolation::Cloud)
+            } else if args.reuse_worktree_of.is_some()
+                || args.role.is_some_and(|r| r.is_read_only())
+            {
+                Some(zeron_proto::TaskIsolation::Shared)
+            } else if inherited.as_ref().is_some_and(Chat::is_navigator) {
+                Some(zeron_proto::TaskIsolation::Auto)
+            } else {
+                None
+            }
+        });
+        if let Some(iso) = requested_isolation {
+            mutate["isolation"] = json!(iso);
+        }
+        if args.sub_navigator {
+            mutate["kind"] = json!(zeron_proto::ChatKind::Navigator);
+        }
+        let mut cwd = effective_cwd_override
             .or_else(|| inherited.as_ref().and_then(|own| own.cwd.clone()));
         if space.is_none()
             && cwd.is_none()
-            && !args.cloud
+            && !cloud
             && self.zeron.devices().await?.iter().any(|d| {
                 d.id == device_id
                     && d.capabilities
@@ -1890,11 +2068,11 @@ impl Tools {
         if let Some(cwd) = &cwd {
             mutate["cwd"] = json!(cwd);
         }
-        if args.cloud {
+        if cloud {
             mutate["cloud"] = json!(true);
         }
         let created = self.zeron.mutate(mutate).await?;
-        let (device_id, cwd) = if args.cloud {
+        let (device_id, cwd) = if cloud {
             (
                 created["deviceId"]
                     .as_str()
@@ -1903,8 +2081,43 @@ impl Tools {
                 created["cwd"].as_str().map(str::to_owned).or(cwd),
             )
         } else {
-            (device_id, cwd)
+            (
+                device_id,
+                created["cwd"].as_str().map(str::to_owned).or(cwd),
+            )
         };
+        let created_branch = created["branch"]
+            .as_str()
+            .map(str::to_owned)
+            .or(effective_branch);
+        let created_worktree_id = created["worktreeId"].as_str().map(str::to_owned);
+        let created_base_commit = created["baseCommit"].as_str().map(str::to_owned);
+        if let (Some(parent_id), Some(task_id)) =
+            (parent_chat_id.as_deref(), args.task_id.as_deref())
+        {
+            let resolved_iso = if created_worktree_id.is_some() {
+                zeron_proto::TaskIsolation::Worktree
+            } else if cloud {
+                zeron_proto::TaskIsolation::Cloud
+            } else {
+                requested_isolation.unwrap_or(zeron_proto::TaskIsolation::Shared)
+            };
+            self.bind_worker_to_mission(
+                parent_id,
+                task_id,
+                args.role,
+                &chat_id,
+                &device_id,
+                harness,
+                model.clone(),
+                resolved_iso,
+                created_worktree_id.clone(),
+                cwd.clone(),
+                created_branch.clone(),
+                created_base_commit.clone(),
+            )
+            .await;
+        }
         if let Some(title) = args
             .title
             .as_deref()
@@ -1932,6 +2145,9 @@ impl Tools {
             "reasoning": reasoning,
             "title": args.title,
             "parentChatId": parent_chat_id,
+            "cwd": cwd,
+            "branch": created_branch,
+            "worktreeId": created_worktree_id,
         });
         if let Some(capped) = &capped {
             result["accessCapped"] = json!(capped);
@@ -1948,7 +2164,7 @@ impl Tools {
                 title: args.title.clone(),
                 archived: false,
                 cwd: cwd.clone(),
-                branch: args.branch.clone(),
+                branch: created_branch.clone(),
                 checkout_id: None,
                 source_context: None,
                 config: Some(config),
@@ -1968,6 +2184,8 @@ impl Tools {
                 last_seen_at: None,
                 room_gen: None,
                 api_usage: None,
+                kind: zeron_proto::ChatKind::Standard,
+                navigator: None,
                 sleep: None,
             };
             let wait = args.wait || args.mode == Some(delegation::Mode::Wait);
@@ -2726,6 +2944,25 @@ mod tests {
                     "createdAt": "2026-09-01T00:00:00Z", "updatedAt": "2026-09-01T00:00:00Z",
                     "cohort": "open", "unreachable": true,
                 }])),
+                methods::GET_MISSION_BOARD => RpcReply::Value(json!({
+                    "board": zeron_proto::MissionBoard {
+                        tasks: vec![zeron_proto::MissionTask {
+                            id: "scout-task".into(),
+                            role: zeron_proto::MissionRole::Scout,
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    }
+                })),
+                methods::UPSERT_MISSION_BOARD => RpcReply::Value(json!({"ok":true})),
+                methods::LIST_CREW => RpcReply::Value(json!({
+                    "preset": {"id":"auto-crew","name":"Auto","roles":[
+                        {"role":"tester","workerAccess":"full-access"},
+                        {"role":"reviewer","workerAccess":"full-access"}
+                    ]},
+                    "maxDepth":2,"workerAccess":"inherit",
+                    "harnesses":[{"harness":"claude-code","connected":true,"headroom":"healthy"}]
+                })),
                 methods::LIST_HARNESSES if remote => RpcReply::Value(json!([
                     {"id":"codex", "name":"Remote Codex", "installed":true},
                     {"id":"cursor", "name":"Disabled Cursor", "installed":true, "enabled":false}
@@ -2947,6 +3184,7 @@ mod tests {
             Origin {
                 chat_id: Some("chat-alpha-1".into()),
                 device_id: Some("dev-local".into()),
+                cwd: Some(dir.path().to_string_lossy().into_owned()),
                 ..Default::default()
             },
         );
@@ -2969,13 +3207,10 @@ mod tests {
         }
 
         let missing = inside
-            .call("show_image", json!({ "path": "/nonexistent/shot.png" }))
+            .call("show_image", json!({ "path": "missing.png" }))
             .await
             .unwrap_err();
-        assert!(
-            missing.contains("can't read /nonexistent/shot.png"),
-            "{missing}"
-        );
+        assert!(missing.contains("can't read missing.png"), "{missing}");
         let huge = dir.path().join("huge.png");
         std::fs::File::create(&huge)
             .unwrap()
@@ -2991,6 +3226,162 @@ mod tests {
             1,
             "nothing else was sent"
         );
+    }
+
+    #[tokio::test]
+    async fn show_image_and_show_visual_confine_reads_to_cwd() {
+        let workspace = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let inside_file = workspace.path().join("ok.png");
+        let outside_file = outside.path().join("secret.png");
+        std::fs::write(&inside_file, b"\x89PNG\r\n\x1a\ninside").unwrap();
+        std::fs::write(&outside_file, b"\x89PNG\r\n\x1a\nsecret").unwrap();
+
+        let world = Arc::new(World::default());
+
+        // Missing or empty cwd must fail closed.
+        for bad_cwd in [None, Some(String::new()), Some("   ".to_owned())] {
+            let no_cwd = tools(
+                world.clone(),
+                Origin {
+                    chat_id: Some("chat-alpha-1".into()),
+                    device_id: Some("dev-local".into()),
+                    cwd: bad_cwd,
+                    ..Default::default()
+                },
+            );
+            let err = no_cwd
+                .call(
+                    "show_image",
+                    json!({ "path": inside_file.to_string_lossy() }),
+                )
+                .await
+                .unwrap_err();
+            assert!(err.contains("working directory"), "{err}");
+            let err = no_cwd
+                .call(
+                    "show_visual",
+                    json!({
+                        "title": "T",
+                        "script": "return ui.text 'x'",
+                        "assets": { "ok.png": inside_file.to_string_lossy() },
+                    }),
+                )
+                .await
+                .unwrap_err();
+            assert!(err.contains("working directory"), "{err}");
+        }
+
+        let confined = tools(
+            world.clone(),
+            Origin {
+                chat_id: Some("chat-alpha-1".into()),
+                device_id: Some("dev-local".into()),
+                cwd: Some(workspace.path().to_string_lossy().into_owned()),
+                ..Default::default()
+            },
+        );
+
+        // Relative and absolute files inside cwd succeed.
+        confined
+            .call("show_image", json!({ "path": "ok.png" }))
+            .await
+            .unwrap();
+        confined
+            .call(
+                "show_visual",
+                json!({
+                    "title": "T",
+                    "script": "return ui.text 'x'",
+                    "assets": { "ok.png": "ok.png" },
+                }),
+            )
+            .await
+            .unwrap();
+
+        // Absolute path outside cwd is rejected.
+        let err = confined
+            .call(
+                "show_image",
+                json!({ "path": outside_file.to_string_lossy() }),
+            )
+            .await
+            .unwrap_err();
+        assert!(err.contains("outside the workspace"), "{err}");
+        let err = confined
+            .call(
+                "show_visual",
+                json!({
+                    "title": "T",
+                    "script": "return ui.text 'x'",
+                    "assets": { "secret.png": outside_file.to_string_lossy() },
+                }),
+            )
+            .await
+            .unwrap_err();
+        assert!(err.contains("outside the workspace"), "{err}");
+
+        // Relative traversal outside cwd is rejected.
+        let outside_name = outside.path().file_name().unwrap().to_string_lossy();
+        let traversal = format!("../{outside_name}/secret.png");
+        assert!(
+            confined
+                .call("show_image", json!({ "path": traversal }))
+                .await
+                .is_err()
+        );
+        assert!(
+            confined
+                .call(
+                    "show_visual",
+                    json!({
+                        "title": "T",
+                        "script": "return ui.text 'x'",
+                        "assets": { "secret.png": traversal },
+                    }),
+                )
+                .await
+                .is_err()
+        );
+
+        // Directory is rejected.
+        assert!(
+            confined
+                .call("show_image", json!({ "path": "." }))
+                .await
+                .is_err()
+        );
+
+        // Symlink inside cwd pointing outside cwd is rejected; symlink staying inside succeeds.
+        #[cfg(unix)]
+        {
+            let escape_link = workspace.path().join("escape.png");
+            std::os::unix::fs::symlink(&outside_file, &escape_link).unwrap();
+            let err = confined
+                .call("show_image", json!({ "path": "escape.png" }))
+                .await
+                .unwrap_err();
+            assert!(err.contains("outside the workspace"), "{err}");
+            let err = confined
+                .call(
+                    "show_visual",
+                    json!({
+                        "title": "T",
+                        "script": "return ui.text 'x'",
+                        "assets": { "escape.png": "escape.png" },
+                    }),
+                )
+                .await
+                .unwrap_err();
+            assert!(err.contains("outside the workspace"), "{err}");
+
+            let safe_link = workspace.path().join("alias.png");
+            std::os::unix::fs::symlink(&inside_file, &safe_link).unwrap();
+            confined
+                .call("show_image", json!({ "path": "alias.png" }))
+                .await
+                .unwrap();
+        }
     }
 
     #[tokio::test]
@@ -3594,6 +3985,56 @@ mod tests {
 
     fn tools_from(world: &Arc<World>, chat: &str) -> Tools {
         tools(world.clone(), origin(chat))
+    }
+
+    #[tokio::test]
+    async fn navigator_create_chat_uses_board_role_before_sandbox_clamp() {
+        let world = Arc::new(World {
+            extra_chats: vec![json!({
+                "id":"chat-nav","kind":"navigator","deviceId":"dev-local",
+                "archived":false,"spaceId":"space-1","createdAt":"2026-09-01T00:00:00Z",
+                "config":{"harness":"claude-code","sandbox":"read-only","access":"full-access"}
+            })],
+            ..Default::default()
+        });
+        tools_from(&world, "chat-nav")
+            .call("create_chat", json!({"task_id":"scout-task","sandbox":"danger-full-access"}))
+            .await
+            .unwrap();
+        let writes = world.writes.lock().unwrap();
+        let (_, created) = writes.iter().find(|(_, w)| w["op"] == "createChat").unwrap();
+        let cfg: ChatConfig = serde_json::from_value(created["config"].clone()).unwrap();
+        assert_eq!(cfg.access, AccessMode::FullAccess);
+        assert_eq!(cfg.sandbox, SandboxLevel::ReadOnly);
+        assert_eq!(created["isolation"], "shared");
+    }
+
+    #[tokio::test]
+    async fn navigator_create_chat_matches_live_access_and_clamps_read_only_roles() {
+        for live in ["full-access", "supervised"] {
+            let world = Arc::new(World {
+                extra_chats: vec![json!({
+                    "id":"chat-nav","kind":"navigator","deviceId":"dev-local",
+                    "archived":false,"spaceId":"space-1","createdAt":"2026-09-01T00:00:00Z",
+                    "config":{"harness":"claude-code","sandbox":"read-only","access":live}
+                })],
+                ..Default::default()
+            });
+            let tools = tools_from(&world, "chat-nav");
+            for (role, expected_access, expected_sandbox) in [
+                ("implementer", live, if live == "full-access" { "danger-full-access" } else { "workspace-write" }),
+                ("tester", "full-access", "danger-full-access"),
+                ("scout", live, "read-only"),
+                ("reviewer", "full-access", "read-only"),
+            ] {
+                tools.call("create_chat", json!({"role":role,"sandbox":"danger-full-access"})).await.unwrap();
+                let writes = world.writes.lock().unwrap();
+                let (_, created) = writes.iter().rev().find(|(_, w)| w["op"] == "createChat").unwrap();
+                let cfg: ChatConfig = serde_json::from_value(created["config"].clone()).unwrap();
+                assert_eq!(json!(cfg.access), expected_access, "{role} from {live}");
+                assert_eq!(json!(cfg.sandbox), expected_sandbox, "{role} from {live}");
+            }
+        }
     }
 
     #[tokio::test]

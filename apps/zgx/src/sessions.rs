@@ -95,6 +95,8 @@ struct RowWith {
     known_project: bool,
     agent_icon: Option<String>,
     turn: Option<String>,
+    kind: Option<String>,
+    navigator_avatar: Option<String>,
 }
 
 fn finished_turn(session: Option<&Session>, at: chrono::DateTime<chrono::Utc>) -> (Option<String>, bool) {
@@ -472,6 +474,8 @@ fn child_row(rows: &mut HashMap<String, Row>, c: &Json, id: &str, parent: &str, 
         known_project: false,
         agent_icon: harness.and_then(crate::agents::registry_icon),
         turn: None,
+        kind: c["kind"].as_str().map(str::to_owned),
+        navigator_avatar: None,
     };
     if rows.get(id).is_some_and(|row| row.with == with) {
         return;
@@ -536,6 +540,8 @@ fn top_row(
         known_project: project.is_some(),
         agent_icon: harness.and_then(crate::agents::registry_icon),
         turn: finished_turn(session, at).0,
+        kind: c["kind"].as_str().map(str::to_owned),
+        navigator_avatar: c["navigator"]["avatar"].as_str().map(str::to_owned),
     };
     if let Some(row) = rows.get(id).filter(|row| row.with == with) {
         return row.value.clone();
@@ -583,6 +589,9 @@ fn top_row(
         ("woke", with.sleep.filter(|s| !s.0).map_or(Value::Nil, |s| Value::from(s.1 as f64))),
         ("turn", with.turn.as_deref().map_or(Value::Nil, Value::from)),
         ("turn_fresh", Value::from(finished_turn(session, at).1)),
+        ("kind", opt(c["kind"].as_str())),
+        ("navigator_avatar", opt(c["navigator"]["avatar"].as_str())),
+        ("navigator", if c["navigator"].is_null() { Value::Nil } else { crate::plugins::json_value(&c["navigator"]) }),
     ]);
     rows.insert(id.to_owned(), Row { moved: moved(c), updated: updated as f64, marks, with, value: value.clone() });
     value
@@ -715,6 +724,23 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
             async move { a.mutate(params).await.map_err(String::from) }
         });
     }
+    let a = s.clone();
+    host.async_action("sessions.set_navigator", move |args| {
+        let a = a.clone();
+        let id = args.field("id").map(text).unwrap_or_default();
+        let kind = args.field("kind").map(text).filter(|s| !s.is_empty()).unwrap_or_else(|| "navigator".into());
+        let navigator = args
+            .field("navigator")
+            .filter(|v| !matches!(v, Value::Nil))
+            .and_then(|v| serde_json::from_str::<Json>(&v.to_json()).ok());
+        let params = json!({
+            "op": "setChatNavigator",
+            "chatId": id,
+            "kind": kind,
+            "navigator": navigator,
+        });
+        async move { a.mutate(params).await.map_err(String::from) }
+    });
     let a = s.clone();
     host.async_action("sessions.rename", move |args| {
         let a = a.clone();
@@ -1331,6 +1357,16 @@ impl Sessions {
         if let Some(config) = config {
             params["config"] = config;
         }
+        if let Some(kind) = field("kind") {
+            params["kind"] = Json::from(kind);
+        }
+        if let Some(navigator) = args
+            .field("navigator")
+            .filter(|v| !matches!(v, Value::Nil))
+            .and_then(|v| serde_json::from_str::<Json>(&v.to_json()).ok())
+        {
+            params["navigator"] = navigator;
+        }
         let device = field("device")
             .or_else(|| params["deviceId"].as_str().map(str::to_owned))
             .or_else(|| self.here.borrow().clone());
@@ -1373,6 +1409,16 @@ impl Sessions {
             .and_then(|c| serde_json::from_str::<Json>(&c.to_json()).ok())
         {
             params["config"] = config;
+        }
+        if let Some(kind) = field("kind") {
+            params["kind"] = Json::from(kind);
+        }
+        if let Some(navigator) = args
+            .field("navigator")
+            .filter(|v| !matches!(v, Value::Nil))
+            .and_then(|v| serde_json::from_str::<Json>(&v.to_json()).ok())
+        {
+            params["navigator"] = navigator;
         }
         let made = engine::get().call("Mutate", params).await.map_err(|error| {
             eprintln!("zeron-zgx: sessions: no Cloud session: {error}");

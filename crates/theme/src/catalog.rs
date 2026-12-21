@@ -303,15 +303,64 @@ impl Ink {
     }
 }
 
-fn contrast(ink: &str, under: &str) -> f64 {
-    let mut i = Ink::parse(ink);
-    let u = Ink::parse(under);
-    if i.3 < 255.0 {
+fn contrast_over_opaque(i: Ink, u: Ink) -> f64 {
+    let fg = if i.3 < 255.0 {
         let t = i.3 / 255.0;
-        i = Ink::parse(&Ink(i.0 * t + u.0 * (1.0 - t), i.1 * t + u.1 * (1.0 - t), i.2 * t + u.2 * (1.0 - t), 255.0).hex());
-    }
-    let (x, y) = (i.luminance(), u.luminance());
+        Ink::parse(
+            &Ink(
+                i.0 * t + u.0 * (1.0 - t),
+                i.1 * t + u.1 * (1.0 - t),
+                i.2 * t + u.2 * (1.0 - t),
+                255.0,
+            )
+            .hex(),
+        )
+    } else {
+        i
+    };
+    let (x, y) = (fg.luminance(), u.luminance());
     (x.max(y) + 0.05) / (x.min(y) + 0.05)
+}
+
+fn contrast(ink: &str, under: &str) -> f64 {
+    let i = Ink::parse(ink);
+    let u = Ink::parse(under);
+    if u.3 >= 255.0 {
+        return contrast_over_opaque(i, u);
+    }
+    let t = u.3 / 255.0;
+    let over_black = Ink::parse(&Ink(u.0 * t, u.1 * t, u.2 * t, 255.0).hex());
+    let over_white = Ink::parse(
+        &Ink(
+            u.0 * t + 255.0 * (1.0 - t),
+            u.1 * t + 255.0 * (1.0 - t),
+            u.2 * t + 255.0 * (1.0 - t),
+            255.0,
+        )
+        .hex(),
+    );
+    let blend = |bg: Ink| {
+        if i.3 < 255.0 {
+            let a = i.3 / 255.0;
+            Ink::parse(
+                &Ink(
+                    i.0 * a + bg.0 * (1.0 - a),
+                    i.1 * a + bg.1 * (1.0 - a),
+                    i.2 * a + bg.2 * (1.0 - a),
+                    255.0,
+                )
+                .hex(),
+            )
+        } else {
+            i
+        }
+    };
+    let diff_black = blend(over_black).luminance() - over_black.luminance();
+    let diff_white = blend(over_white).luminance() - over_white.luminance();
+    if diff_black * diff_white <= 0.0 {
+        return 1.0;
+    }
+    contrast_over_opaque(i, over_black).min(contrast_over_opaque(i, over_white))
 }
 
 fn least(ink: &str, unders: &[String]) -> f64 {
@@ -914,6 +963,7 @@ pub fn update(data_dir: &Path, id: &str, name: Option<&str>, light: Option<&Json
         entry.family.name = name.clone();
     }
     let theme = entry.name.clone();
+    let mut removed_variant_ids = Vec::new();
     for (scheme, palette) in &asked {
         let dark = *scheme == "dark";
         let at = entry.family.variants.iter().position(|v| v.appearance.is_dark() == dark);
@@ -922,6 +972,7 @@ pub fn update(data_dir: &Path, id: &str, name: Option<&str>, light: Option<&Json
                 let gone = entry.family.variants.remove(i);
                 entry.reports.remove(&gone.id);
                 entry.selected_variant_ids.retain(|v| *v != gone.id);
+                removed_variant_ids.push(gone.id);
             }
             (None, None) => {}
             (Some(p), Some(i)) => {
@@ -958,17 +1009,18 @@ pub fn update(data_dir: &Path, id: &str, name: Option<&str>, light: Option<&Json
     entry.status = CustomThemeStatus::Ready;
     let out = saved(entry);
     library.save(data_dir)?;
-    let kept: Vec<String> = out.variants.values().cloned().collect();
-    let gone: Vec<String> = asked.iter().filter(|(_, p)| p.is_none()).map(|(s, _)| format!("{id}-{s}")).collect();
-    if !gone.is_empty() {
+    if !removed_variant_ids.is_empty() {
         let mut choice = chosen(data_dir);
+        let before = choice.clone();
         for scheme in SCHEMES {
             let slot = choice.slot(scheme).expect("a scheme");
-            if slot.as_ref().is_some_and(|v| v.starts_with(id) && !kept.contains(v)) {
+            if slot.as_ref().is_some_and(|v| removed_variant_ids.contains(v)) {
                 *slot = None;
             }
         }
-        save_choice(data_dir, &choice)?;
+        if choice != before {
+            save_choice(data_dir, &choice)?;
+        }
     }
     Ok(out)
 }
@@ -1260,5 +1312,55 @@ mod tests {
         assert_eq!(all.iter().map(|b| b.variants.len()).sum::<usize>(), variants);
         let described = describe(&CustomThemeLibrary::default(), &[], &Choice::default(), None);
         assert_eq!(described["list"].as_array().unwrap().len(), variants);
+    }
+
+    #[test]
+    fn catalog_contrast_handles_translucent_backgrounds() {
+        assert!(contrast("#000000", "#ffffff55") < 3.5);
+        assert_eq!(contrast("#ffffff", "#ffffff55"), 1.0);
+        assert_eq!(contrast("#000000", "#ffffff00"), 1.0);
+        assert!(contrast("#ffffff", "#000000e6") > 15.0);
+    }
+
+    #[test]
+    fn removing_a_variant_only_clears_exact_removed_variant_selection() {
+        let d = data();
+        let dir = d.path();
+        let first = create(
+            dir,
+            "Ink",
+            Some(&palette("github-light")),
+            Some(&palette("tokyo-night")),
+        )
+        .unwrap();
+        assert_eq!(first.id, "custom-ink");
+        let second = create(
+            dir,
+            "Ink 2",
+            Some(&palette("github-light")),
+            Some(&palette("gruvbox-dark")),
+        )
+        .unwrap();
+        assert_eq!(second.id, "custom-ink-2");
+
+        use_theme(dir, "custom-ink", "light").unwrap();
+        use_theme(dir, "custom-ink-2", "dark").unwrap();
+        assert_eq!(
+            chosen(dir),
+            Choice {
+                light: Some("custom-ink-light".into()),
+                dark: Some("custom-ink-2-dark".into()),
+            }
+        );
+
+        // Removing custom-ink's light variant clears custom-ink-light, NOT custom-ink-2-dark.
+        update(dir, "custom-ink", None, Some(&Json::Null), None).unwrap();
+        assert_eq!(
+            chosen(dir),
+            Choice {
+                light: None,
+                dark: Some("custom-ink-2-dark".into()),
+            }
+        );
     }
 }

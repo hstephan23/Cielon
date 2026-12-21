@@ -13,6 +13,7 @@ pub mod file_mentions;
 pub mod invocation;
 pub mod mcp;
 pub mod motion;
+pub mod navigator;
 pub mod plan_usage;
 pub mod preview;
 pub mod program_status;
@@ -35,6 +36,7 @@ pub use delegation::{
 };
 pub use entities::*;
 pub use mcp::*;
+pub use navigator::*;
 pub use preview::*;
 pub use program_status::*;
 pub use sidebar_pins::*;

@@ -190,6 +190,17 @@ pub mod methods {
     pub const NOTE_HANDED: &str = "NoteHanded";
     pub const UPDATE_DELEGATED_TASK: &str = "UpdateDelegatedTask";
     pub const LIST_DELEGATED_TASKS: &str = "ListDelegatedTasks";
+    pub const GET_NAVIGATOR_SETTINGS: &str = "GetNavigatorSettings";
+    pub const SET_NAVIGATOR_SETTINGS: &str = "SetNavigatorSettings";
+    pub const LIST_CREW: &str = "ListCrew";
+    pub const GET_MISSION_BOARD: &str = "GetMissionBoard";
+    pub const WATCH_MISSION_BOARD: &str = "WatchMissionBoard";
+    pub const UPSERT_MISSION_BOARD: &str = "UpsertMissionBoard";
+    pub const LAND_MISSION_TASK: &str = "LandMissionTask";
+    pub const DISCARD_MISSION_TASK: &str = "DiscardMissionTask";
+    pub const CONTINUE_NAVIGATOR: &str = "ContinueNavigator";
+    pub const RESTORE_MISSION_WORKTREE: &str = "RestoreMissionWorktree";
+    pub const EXPORT_GIT_BUNDLE: &str = "ExportGitBundle";
     /// Legacy compatibility RPCs for pre-upgrade clients; background delegation is always on.
     pub const GET_ASYNC_DELEGATION: &str = "GetAsyncDelegation";
     pub const SET_ASYNC_DELEGATION: &str = "SetAsyncDelegation";
@@ -544,6 +555,12 @@ pub fn agent_allowed(method: &str) -> bool {
             | methods::UPDATE_DELEGATED_TASK
             | methods::NOTE_HANDED
             | methods::LIST_DELEGATED_TASKS
+            | methods::GET_NAVIGATOR_SETTINGS
+            | methods::LIST_CREW
+            | methods::GET_MISSION_BOARD
+            | methods::UPSERT_MISSION_BOARD
+            | methods::LAND_MISSION_TASK
+            | methods::DISCARD_MISSION_TASK
             | methods::RUN_COMMAND
             | methods::READ_COMMAND_OUTPUT
             | methods::STOP_COMMAND

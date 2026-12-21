@@ -1736,6 +1736,8 @@ impl DemoHost {
             parent_chat_id: None,
             child_kind: None,
             api_usage: None,
+            kind: Default::default(),
+            navigator: None,
             sleep: None,
         };
         let copied_messages = copied.len();

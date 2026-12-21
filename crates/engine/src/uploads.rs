@@ -761,13 +761,40 @@ fn mime_by_ext(path: &Path) -> Option<&'static str> {
 mod tests {
     use super::*;
 
+    fn minimal_glb() -> Vec<u8> {
+        let positions: [f32; 9] = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+        let bin: Vec<u8> = positions.iter().flat_map(|f| f.to_le_bytes()).collect();
+        let mut json = format!(
+            r#"{{"asset":{{"version":"2.0"}},"scene":0,"scenes":[{{"nodes":[0]}}],"nodes":[{{"mesh":0}}],"meshes":[{{"primitives":[{{"attributes":{{"POSITION":0}}}}]}}],"accessors":[{{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}}],"bufferViews":[{{"buffer":0,"byteLength":{len}}}],"buffers":[{{"byteLength":{len}}}]}}"#,
+            len = bin.len()
+        )
+        .into_bytes();
+        while !json.len().is_multiple_of(4) {
+            json.push(b' ');
+        }
+        let total = 12 + 8 + json.len() + 8 + bin.len();
+        let mut out = Vec::with_capacity(total);
+        out.extend_from_slice(b"glTF");
+        out.extend_from_slice(&2u32.to_le_bytes());
+        out.extend_from_slice(&(total as u32).to_le_bytes());
+        out.extend_from_slice(&(json.len() as u32).to_le_bytes());
+        out.extend_from_slice(b"JSON");
+        out.extend_from_slice(&json);
+        out.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+        out.extend_from_slice(b"BIN\0");
+        out.extend_from_slice(&bin);
+        out
+    }
+
     #[test]
     fn visual_assets_sit_beside_the_script_and_leave_with_it() {
         let dir = tempfile::tempdir().unwrap();
         let uploads = Uploads::from_root(dir.path());
+        let glb = minimal_glb();
+        let hdr = b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 1 +X 1\n\x80\x80\x80\x80".to_vec();
         let assets = vec![
-            ("prism.glb".to_owned(), b"glb".to_vec()),
-            ("sky.hdr".to_owned(), b"hdr".to_vec()),
+            ("prism.glb".to_owned(), glb),
+            ("sky.hdr".to_owned(), hdr.clone()),
         ];
         uploads.store_visual_assets("v:abc", &assets).unwrap();
         let script = uploads
@@ -779,10 +806,32 @@ mod tests {
         assert_eq!(names, ["prism.glb", "sky.hdr"]);
         assert_eq!(
             std::fs::read(format!("{stem}-asset-sky.hdr")).unwrap(),
-            b"hdr"
+            hdr
         );
         uploads.remove_visual("v:abc");
         assert_eq!(std::fs::read_dir(uploads.dir()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn visual_assets_reject_non_visual_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let uploads = Uploads::from_root(dir.path());
+        for (name, bytes) in [
+            ("id_rsa.png", b"-----BEGIN OPENSSH PRIVATE KEY-----\nsecret".as_slice()),
+            ("creds.json", br#"{"token":"sk-live-secret"}"#.as_slice()),
+            ("passwd.txt", b"root:x:0:0:root:/root:/bin/sh".as_slice()),
+            ("fake.glb", b"not a glb".as_slice()),
+        ] {
+            let err = uploads
+                .store_visual_assets("v:bad", &[(name.to_owned(), bytes.to_vec())])
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("not a supported visual asset"), "{name}: {err}");
+        }
+        assert!(
+            !uploads.dir().exists() || std::fs::read_dir(uploads.dir()).unwrap().count() == 0,
+            "rejected assets must leave nothing on disk"
+        );
     }
 
     fn encoded(width: u32, height: u32, format: image::ImageFormat) -> Vec<u8> {
@@ -1456,6 +1505,41 @@ fn open_generated_file(
     Ok((file, parents))
 }
 
+fn validate_visual_asset(name: &str, bytes: &[u8]) -> Result<(), EngineError> {
+    if !zeron_proto::valid_visual_asset_name(name) {
+        return Err(EngineError::Other(format!(
+            "asset name '{name}' must be a plain file name"
+        )));
+    }
+    if bytes.len() > zeron_proto::VISUAL_MAX_ASSET_BYTES {
+        return Err(EngineError::Other(format!(
+            "asset '{name}' is over {} MB",
+            zeron_proto::VISUAL_MAX_ASSET_BYTES / (1024 * 1024)
+        )));
+    }
+    if zeron_visual::assets::validate_bytes(bytes).is_ok() {
+        return Ok(());
+    }
+    if raster_signature(bytes) == Some(("gif", "image/gif")) {
+        let (width, height) = image::ImageReader::with_format(
+            std::io::Cursor::new(bytes),
+            image::ImageFormat::Gif,
+        )
+        .into_dimensions()
+        .map_err(|e| EngineError::Other(format!("asset '{name}': unreadable gif image: {e}")))?;
+        if width > 0
+            && height > 0
+            && width.max(height) <= zeron_visual::image::MAX_IMAGE_SIDE
+            && u64::from(width) * u64::from(height) <= zeron_visual::image::MAX_IMAGE_PIXELS
+        {
+            return Ok(());
+        }
+    }
+    Err(EngineError::Other(format!(
+        "asset '{name}' is not a supported visual asset (PNG, JPEG, WebP, GIF, Radiance HDR, or glTF/GLB model)"
+    )))
+}
+
 impl Uploads {
     pub fn store_visual(&self, id: &str, script: &str) -> Result<String, EngineError> {
         use std::io::Write;
@@ -1477,6 +1561,23 @@ impl Uploads {
         use std::io::Write;
         if assets.is_empty() {
             return Ok(());
+        }
+        if assets.len() > zeron_proto::VISUAL_MAX_ASSETS {
+            return Err(EngineError::Other(format!(
+                "a visual takes at most {} assets",
+                zeron_proto::VISUAL_MAX_ASSETS
+            )));
+        }
+        let mut total = 0usize;
+        for (name, bytes) in assets {
+            validate_visual_asset(name, bytes)?;
+            total = total.saturating_add(bytes.len());
+            if total > zeron_proto::VISUAL_MAX_TOTAL_ASSET_BYTES {
+                return Err(EngineError::Other(format!(
+                    "a visual's assets total at most {} MB",
+                    zeron_proto::VISUAL_MAX_TOTAL_ASSET_BYTES / (1024 * 1024)
+                )));
+            }
         }
         std::fs::create_dir_all(self.dir())?;
         let id = sanitize(id);

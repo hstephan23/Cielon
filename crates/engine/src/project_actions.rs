@@ -1013,15 +1013,16 @@ mod tests {
             assert_rejected();
             return;
         }
-        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "project_actions::tests::project_file_special_files_do_not_block",
-                "--nocapture",
-            ])
-            .env(CHILD_ENV, "1")
-            .spawn()
-            .unwrap();
+        let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+        cmd.args([
+            "--exact",
+            "project_actions::tests::project_file_special_files_do_not_block",
+            "--nocapture",
+        ])
+        .env(CHILD_ENV, "1");
+        #[cfg(target_os = "macos")]
+        cmd.env("TMPDIR", "/private/tmp");
+        let mut child = cmd.spawn().unwrap();
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             if let Some(status) = child.try_wait().unwrap() {

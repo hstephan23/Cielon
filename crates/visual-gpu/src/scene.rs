@@ -8,6 +8,18 @@ const HDR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const SAMPLES: u32 = 4;
 const SHADOW_SIZE: u32 = 2048;
+const MAX_SCENE_TEXTURES: usize = 64;
+
+fn vertex_buffer_bytes(vertex_count: usize) -> Option<u64> {
+    u64::try_from(vertex_count)
+        .ok()?
+        .checked_mul(std::mem::size_of::<Vertex>() as u64)
+}
+
+fn vertex_buffer_fits(vertex_count: usize, max_buffer_size: u64) -> bool {
+    u32::try_from(vertex_count).is_ok()
+        && vertex_buffer_bytes(vertex_count).is_some_and(|bytes| bytes <= max_buffer_size)
+}
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -879,6 +891,9 @@ fn geometry(scene: &Scene, frame: &CameraFrame, rgba: &dyn Fn(Color) -> [f32; 4]
     let mut glass_faces: Vec<(f32, Option<u32>, Vec<Vertex>)> = Vec::new();
     let mut translucent_faces: Vec<(f32, Option<u32>, Vec<Vertex>)> = Vec::new();
     for face in scene.face_views() {
+        if face.corners.len() < 3 {
+            continue;
+        }
         let m = face.material;
         let color = linear(rgba(face.color));
         let texture = face.texture.filter(|_| face.uvs.is_some());
@@ -1045,11 +1060,14 @@ impl SceneState {
         };
         let sampled = U::RENDER_ATTACHMENT | U::TEXTURE_BINDING;
         let half = ((w / 2).max(1), (h / 2).max(1));
+        let shadow_size = SHADOW_SIZE
+            .min(device.limits().max_texture_dimension_2d)
+            .max(1);
         Self {
             size: (w, h),
             shadow_map: texture(
                 "scene shadow map",
-                (SHADOW_SIZE, SHADOW_SIZE),
+                (shadow_size, shadow_size),
                 DEPTH,
                 1,
                 sampled,
@@ -1076,24 +1094,65 @@ pub fn render_scene(
     rgba: &dyn Fn(Color) -> [f32; 4],
     state: &mut Option<SceneState>,
 ) -> Option<Frame> {
+    if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
+        return None;
+    }
+    let pixel_scale = if pixel_scale.is_finite() && pixel_scale > 0.0 {
+        pixel_scale
+    } else {
+        1.0
+    };
     let gpu = gpu()?;
     let frame = scene.camera_frame(camera, width, height)?;
-    let (w, h) = (
-        (width * pixel_scale).round().max(1.0) as u32,
-        (height * pixel_scale).round().max(1.0) as u32,
-    );
+    let raw_w = (f64::from(width) * f64::from(pixel_scale))
+        .round()
+        .clamp(1.0, f64::from(u32::MAX)) as u32;
+    let raw_h = (f64::from(height) * f64::from(pixel_scale))
+        .round()
+        .clamp(1.0, f64::from(u32::MAX)) as u32;
+    let device = &gpu.device;
+    let (w, h) = crate::clamp_target_size(raw_w, raw_h, device.limits().max_texture_dimension_2d);
     let pipelines = gpu
         .scene
-        .get_or_init(|| Pipelines::new(&gpu.device, &gpu.queue));
-    let device = &gpu.device;
+        .get_or_init(|| Pipelines::new(device, &gpu.queue));
     let geometry = geometry(scene, &frame, rgba);
+    let max_buffer_size = device.limits().max_buffer_size;
+    for (label, count) in [
+        ("scene opaque", geometry.opaque.len()),
+        ("scene glass", geometry.glass.len()),
+        ("scene translucent", geometry.translucent.len()),
+        ("scene overlay", geometry.overlay.len()),
+        ("scene sprites", geometry.sprites.len()),
+    ] {
+        if !vertex_buffer_fits(count, max_buffer_size) {
+            tracing::warn!(
+                label,
+                vertices = count,
+                max_buffer_size,
+                "scene vertex buffer exceeds device max_buffer_size"
+            );
+            return None;
+        }
+    }
+    let mut loaded_count = 0usize;
+    let mut loaded_bytes = 0usize;
     let loaded: Vec<Option<Loaded>> = scene
         .textures()
         .iter()
         .map(|t| {
-            gpu.textures
+            if loaded_count >= MAX_SCENE_TEXTURES {
+                return None;
+            }
+            let tex = gpu
+                .textures
                 .get(device, &gpu.queue, &t.data, Space::Color)
-                .ok()
+                .ok()?;
+            if loaded_bytes.saturating_add(tex.size) > crate::textures::BUDGET_BYTES {
+                return None;
+            }
+            loaded_count += 1;
+            loaded_bytes = loaded_bytes.saturating_add(tex.size);
+            Some(tex)
         })
         .collect();
     let environment = scene
@@ -1221,9 +1280,11 @@ pub fn render_scene(
         })
         .collect();
     let material = |texture: Option<u32>| {
-        &material_binds[texture
-            .map_or(0, |t| t as usize + 1)
-            .min(material_binds.len() - 1)]
+        texture
+            .and_then(|t| usize::try_from(t).ok())
+            .and_then(|t| t.checked_add(1))
+            .and_then(|idx| material_binds.get(idx))
+            .unwrap_or(&material_binds[0])
     };
     let globals_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("scene globals"),
@@ -1772,5 +1833,33 @@ mod tests {
             (bare - shelled).abs() < 6.0,
             "box moved from {bare} to {shelled}"
         );
+    }
+
+    #[test]
+    fn vertex_buffer_fits_enforces_device_limit() {
+        let stride = std::mem::size_of::<Vertex>() as u64;
+        assert!(vertex_buffer_fits(0, 1024));
+        assert!(vertex_buffer_fits(10, stride * 10));
+        assert!(!vertex_buffer_fits(11, stride * 10));
+        assert!(!vertex_buffer_fits(usize::MAX, u64::MAX));
+    }
+
+    #[test]
+    fn render_scene_rejects_non_finite_or_non_positive_dimensions() {
+        let s = room();
+        let camera = Camera {
+            yaw: 0.6,
+            pitch: 0.45,
+            zoom: 1.0,
+        };
+        for (w, h) in [
+            (0.0, 100.0),
+            (100.0, 0.0),
+            (-10.0, 100.0),
+            (f32::NAN, 100.0),
+            (100.0, f32::INFINITY),
+        ] {
+            assert!(render_scene(&s, camera, w, h, 1.0, &palette, &mut None).is_none());
+        }
     }
 }

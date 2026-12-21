@@ -19,6 +19,19 @@ struct Saved {
     catalog: Vec<Model>,
 }
 
+/// Best-effort discovery only. Actual model selection still validates the host context.
+pub(crate) async fn peek_cached(root: &Path, harness: zeron_proto::HarnessId) -> Vec<Model> {
+    let dir = root.join("model-catalogs").join(harness.as_str());
+    tokio::task::spawn_blocking(move || {
+        std::fs::read_dir(dir).ok()?.flatten()
+            .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "json"))
+            .filter_map(|entry| serde_json::from_slice::<Saved>(&std::fs::read(entry.path()).ok()?).ok())
+            .filter(|saved| saved.schema_version == SCHEMA && !saved.catalog.is_empty())
+            .max_by_key(|saved| saved.fetched_at)
+            .map(|saved| saved.catalog)
+    }).await.ok().flatten().unwrap_or_default()
+}
+
 fn location(root: &Path, harness: &dyn Harness, context: &ModelContext) -> PathBuf {
     let id = serde_json::to_value(harness.id()).unwrap();
     root.join("model-catalogs")

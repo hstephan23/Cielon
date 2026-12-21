@@ -291,9 +291,11 @@ impl Pipelines {
         device: &wgpu::Device,
         program: &str,
     ) -> Result<Arc<wgpu::RenderPipeline>, String> {
-        let mut passes = self.passes.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(cached) = passes.get(program) {
-            return cached.clone();
+        {
+            let passes = self.passes.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(cached) = passes.get(program) {
+                return cached.clone();
+            }
         }
         let compiled = crate::guarded(device, || {
             let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -333,7 +335,11 @@ impl Pipelines {
         let result = compiled
             .map(Arc::new)
             .map_err(|error| format!("shader: {error}"));
-        if passes.len() > 64 {
+        let mut passes = self.passes.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(cached) = passes.get(program) {
+            return cached.clone();
+        }
+        if passes.len() >= 64 {
             passes.clear();
         }
         passes.insert(program.to_owned(), result.clone());
@@ -390,6 +396,19 @@ impl ShaderState {
     }
 }
 
+fn validate_shader_sizes(spec: &ShaderSpec) -> Result<(), String> {
+    let max = zeron_visual::shader::MAX_SHADER_BYTES;
+    if spec.image.len() > max {
+        return Err(format!("shader: source exceeds {max} byte limit"));
+    }
+    for buffer in spec.buffers.iter().take(MAX_BUFFERS) {
+        if buffer.len() > max {
+            return Err(format!("shader: buffer source exceeds {max} byte limit"));
+        }
+    }
+    Ok(())
+}
+
 pub fn render_shader(
     spec: &ShaderSpec,
     uniforms: &ShaderUniforms,
@@ -397,16 +416,17 @@ pub fn render_shader(
     height: u32,
     state: &mut Option<ShaderState>,
 ) -> Result<Frame, String> {
+    validate_shader_sizes(spec)?;
     let gpu = gpu().ok_or_else(|| {
         format!(
             "this device has no GPU for shaders ({})",
             crate::unavailable_reason().unwrap_or_default()
         )
     })?;
-    let width = width.clamp(1, 8192);
-    let height = height.clamp(1, 8192);
-    let buffers = spec.buffers.len().min(MAX_BUFFERS);
     let device = &gpu.device;
+    let (width, height) =
+        crate::clamp_target_size(width, height, device.limits().max_texture_dimension_2d);
+    let buffers = spec.buffers.len().min(MAX_BUFFERS);
     let pipelines = gpu
         .shaders
         .get_or_init(|| Pipelines::new(device, &gpu.queue));
@@ -866,5 +886,26 @@ mod tests {
         let lit = frame.bgra.chunks_exact(4).filter(|p| p[3] > 0).count();
         assert!(lit > 96 * 96 / 10, "the fractal covers the middle: {lit}");
         assert!(lit < 96 * 96, "and the sky stays clear");
+    }
+
+    #[test]
+    fn oversized_shader_source_is_rejected_before_gpu_compilation() {
+        let huge = " ".repeat(zeron_visual::shader::MAX_SHADER_BYTES + 1);
+        let uniforms = ShaderUniforms::default();
+        let err = render_shader(&spec(&huge, &[], Blend::Opaque), &uniforms, 16, 16, &mut None)
+            .unwrap_err();
+        assert!(err.contains("exceeds"), "{err}");
+
+        let ok_img = "void mainImage(out vec4 c, in vec2 p) { c = vec4(1.0); }";
+        let buffers = vec![huge];
+        let err = render_shader(
+            &spec(ok_img, &buffers, Blend::Opaque),
+            &uniforms,
+            16,
+            16,
+            &mut None,
+        )
+        .unwrap_err();
+        assert!(err.contains("buffer source exceeds"), "{err}");
     }
 }

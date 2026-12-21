@@ -2,6 +2,7 @@ use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
 
 use serde_json::{Value, json};
+use zeron_doc::{MessagePart, SessionCommandPayload};
 use zeron_proto::{SessionHostKind, SharedPeerGrant, WorkspaceTarget};
 use zeron_rpc::{RpcError, is_liveness_probe, methods};
 
@@ -124,21 +125,229 @@ fn canonical_dir_within_root(checkout_root: &Path, raw_dir: &str) -> Result<Path
     Ok(canonical)
 }
 
+fn unescape_xml_attribute(raw: &str) -> String {
+    raw.replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&#13;", "\r")
+        .replace("&#10;", "\n")
+        .replace("&amp;", "&")
+}
+
+fn appshot_image_refs_in(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = text;
+    while let Some(tag_start) = rest.find("<appshot") {
+        let after_tag = &rest[tag_start + "<appshot".len()..];
+        let Some(tag_end) = after_tag.find('>') else {
+            break;
+        };
+        let attrs = &after_tag[..tag_end];
+        if let Some(attr_pos) = attrs.find("image=\"") {
+            let value_start = attr_pos + "image=\"".len();
+            if let Some(rel_end) = attrs[value_start..].find('"') {
+                let raw = &attrs[value_start..value_start + rel_end];
+                if !raw.is_empty() {
+                    out.push(unescape_xml_attribute(raw));
+                }
+            }
+        }
+        rest = &after_tag[tag_end + 1..];
+    }
+    out
+}
+
 impl EngineRpc {
+    fn upload_ref_matches(&self, raw_ref: &str, canon_target: &Path) -> bool {
+        let trimmed = raw_ref.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        let resolved = self
+            .uploads
+            .localize(trimmed)
+            .unwrap_or_else(|| trimmed.to_string());
+        std::fs::canonicalize(&resolved).is_ok_and(|p| p == canon_target)
+    }
+
+    fn text_references_upload(&self, text: &str, canon_target: &Path) -> bool {
+        crate::uploads::attachment_lines_in(text)
+            .into_iter()
+            .chain(crate::uploads::pending_refs_in(text))
+            .chain(appshot_image_refs_in(text))
+            .any(|path| self.upload_ref_matches(&path, canon_target))
+    }
+
+    fn visual_references_upload(&self, visual_path: &str, canon_target: &Path) -> bool {
+        if self.upload_ref_matches(visual_path, canon_target) {
+            return true;
+        }
+        let trimmed = visual_path.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        let resolved = self
+            .uploads
+            .localize(trimmed)
+            .unwrap_or_else(|| trimmed.to_string());
+        let Ok(canon_visual) = std::fs::canonicalize(&resolved) else {
+            return false;
+        };
+        let Some(visual_str) = canon_visual.to_str() else {
+            return false;
+        };
+        let Some(stem) = visual_str.strip_suffix("-visual.luau") else {
+            return false;
+        };
+        let manifest_path = PathBuf::from(format!("{stem}-assets.json"));
+        if std::fs::canonicalize(&manifest_path).is_ok_and(|p| p == canon_target) {
+            return true;
+        }
+        let Ok(bytes) = std::fs::read(&manifest_path) else {
+            return false;
+        };
+        let Ok(names) = serde_json::from_slice::<Vec<String>>(&bytes) else {
+            return false;
+        };
+        names.into_iter().any(|name| {
+            !name.is_empty()
+                && !name.contains('/')
+                && !name.contains('\\')
+                && !name.contains("..")
+                && std::fs::canonicalize(format!("{stem}-asset-{name}"))
+                    .is_ok_and(|p| p == canon_target)
+        })
+    }
+
+    fn doc_references_upload(&self, doc: &zeron_doc::SessionDoc, canon_target: &Path) -> bool {
+        if let Ok(entries) = doc.read_entries() {
+            for entry in &entries {
+                for part in &entry.parts {
+                    let matched = match part {
+                        MessagePart::Image { path, .. } => {
+                            self.upload_ref_matches(path, canon_target)
+                        }
+                        MessagePart::Visual { path, .. } => {
+                            self.visual_references_upload(path, canon_target)
+                        }
+                        MessagePart::Text { text, .. } => {
+                            self.text_references_upload(text, canon_target)
+                        }
+                        MessagePart::Tool { preview_paths, .. } => preview_paths
+                            .iter()
+                            .any(|path| self.upload_ref_matches(path, canon_target)),
+                        _ => false,
+                    };
+                    if matched {
+                        return true;
+                    }
+                }
+            }
+        }
+        if let Ok(commands) = doc.read_commands() {
+            for cmd in &commands {
+                let matched = match &cmd.payload {
+                    SessionCommandPayload::Run { request, .. } => {
+                        request
+                            .attachments
+                            .iter()
+                            .any(|path| self.upload_ref_matches(path, canon_target))
+                            || self.text_references_upload(&request.prompt, canon_target)
+                    }
+                    SessionCommandPayload::Steer { prompt, .. } => {
+                        self.text_references_upload(prompt, canon_target)
+                    }
+                    SessionCommandPayload::PostMessage { text, .. } => {
+                        self.text_references_upload(text, canon_target)
+                    }
+                    SessionCommandPayload::Interrupt {}
+                    | SessionCommandPayload::RespondInput { .. } => false,
+                };
+                if matched {
+                    return true;
+                }
+            }
+        }
+        if let Ok(queue) = doc.read_queue() {
+            for item in &queue {
+                if item
+                    .attachments
+                    .iter()
+                    .any(|path| self.upload_ref_matches(path, canon_target))
+                    || self.text_references_upload(&item.text, canon_target)
+                {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    fn is_upload_referenced_by_chat(
+        &self,
+        chat_id: &str,
+        canon_target: &Path,
+    ) -> Result<bool, RpcError> {
+        let requested = chat_id.trim();
+        let base_requested = requested
+            .split_once("--sub--")
+            .map_or(requested, |(base, _)| base);
+
+        let mut candidates = Vec::new();
+        if requested != base_requested
+            && self
+                .doc_host
+                .store()
+                .has_snapshot(requested)
+                .unwrap_or(false)
+        {
+            candidates.push(requested);
+        }
+        candidates.push(base_requested);
+
+        for candidate in candidates {
+            let handle = self
+                .doc_host
+                .open_local(candidate)
+                .map_err(|e| RpcError::Failed(e.to_string()))?;
+            if self.doc_references_upload(handle.doc(), canon_target) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     fn ensure_uploads_or_checkout_path(
         &self,
+        chat_id: &str,
         raw_path: &str,
         grant: &SharedPeerGrant,
         kind: &str,
     ) -> Result<(), RpcError> {
-        if raw_path.is_empty() || contains_git_or_parent(raw_path) {
+        if raw_path.is_empty() {
             return Err(denied(format!("restricted {kind} path")));
         }
-        let canon_path = std::fs::canonicalize(raw_path)
+        let localized = self.uploads.localize(raw_path);
+        let candidate = match localized.as_deref() {
+            Some(local) => local,
+            None => {
+                if contains_git_or_parent(raw_path) {
+                    return Err(denied(format!("restricted {kind} path")));
+                }
+                raw_path
+            }
+        };
+        let canon_path = std::fs::canonicalize(candidate)
             .map_err(|_| denied(format!("{kind} path is outside shared scope")))?;
         let in_uploads = std::fs::canonicalize(self.uploads.dir())
             .is_ok_and(|u| canon_path.starts_with(&u) && canon_path != u);
-        if in_uploads {
+        if in_uploads || localized.is_some() {
+            if !self.is_upload_referenced_by_chat(chat_id, &canon_path)? {
+                return Err(denied(format!(
+                    "{kind} is not referenced by shared chat '{chat_id}'"
+                )));
+            }
             return Ok(());
         }
         let checkout_root = self.shared_checkout_root(grant)?;
@@ -366,17 +575,22 @@ impl EngineRpc {
                     .ok_or_else(|| denied("ReadChatImageChunk requires chatId"))?;
                 self.ensure_shared_chat_scope(chat_id, grant)?;
                 if let Some(raw_path) = params.get("path").and_then(|v| v.as_str()) {
-                    self.ensure_uploads_or_checkout_path(raw_path, grant, "image")?;
+                    self.ensure_uploads_or_checkout_path(chat_id, raw_path, grant, "image")?;
                 }
                 Ok(params)
             }
 
             methods::READ_ATTACHMENT_CHUNK => {
+                let chat_id = params
+                    .get("chatId")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| denied("ReadAttachmentChunk requires chatId in shared session"))?;
+                self.ensure_shared_chat_scope(chat_id, grant)?;
                 let raw_path = params
                     .get("path")
                     .and_then(|v| v.as_str())
                     .ok_or_else(|| denied("ReadAttachmentChunk requires path"))?;
-                self.ensure_uploads_or_checkout_path(raw_path, grant, "attachment")?;
+                self.ensure_uploads_or_checkout_path(chat_id, raw_path, grant, "attachment")?;
                 Ok(params)
             }
 
@@ -853,6 +1067,230 @@ mod tests {
             .await,
             Err(RpcError::PermissionDenied(_))
         ));
+
+        core.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn shared_peer_read_attachment_chunk_blocks_unshared_chat_uploads() {
+        use base64::Engine as _;
+        use base64::engine::general_purpose::STANDARD as BASE64;
+        use zeron_rpc::{Caller, RpcReply, RpcService as _, with_caller};
+
+        let dir = tempfile::tempdir().unwrap();
+        let checkout = dir.path().join("repo");
+        let private_dir = dir.path().join("private");
+        std::fs::create_dir_all(&checkout).unwrap();
+        std::fs::create_dir_all(&private_dir).unwrap();
+
+        let png = BASE64
+            .decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
+            .unwrap();
+        let checkout_img = checkout.join("pic.png");
+        std::fs::write(&checkout_img, &png).unwrap();
+        let outside_img = private_dir.join("outside.png");
+        std::fs::write(&outside_img, &png).unwrap();
+
+        std::fs::create_dir_all(dir.path().join("engine")).unwrap();
+        std::fs::write(dir.path().join("engine/device-id"), "org-cloud-test").unwrap();
+        let registry = Arc::new(crate::default_registry());
+        let core = crate::EngineCore::assemble(
+            &dir.path().join("engine"),
+            registry,
+            zeron_proto::HarnessId::Mock,
+            None,
+        )
+        .unwrap();
+        let dev_id = core.device_id.clone();
+
+        core.workspace
+            .create_space(
+                "sp-1",
+                &dev_id,
+                checkout.to_str().unwrap(),
+                Some("Repo".into()),
+                true,
+            )
+            .unwrap();
+        core.workspace
+            .create_chat(
+                "chat-shared",
+                Some("sp-1"),
+                Some(&dev_id),
+                None,
+                Some(checkout.to_string_lossy().into_owned()),
+            )
+            .unwrap();
+        core.workspace
+            .create_chat(
+                "chat-private",
+                None,
+                Some(&dev_id),
+                None,
+                Some(private_dir.to_string_lossy().into_owned()),
+            )
+            .unwrap();
+
+        // Commit an upload referenced by chat-private and one referenced by chat-shared.
+        core.uploads
+            .append("priv0001", &BASE64.encode(b"private-secret"), Some(0))
+            .unwrap();
+        let private_upload = core.uploads.commit("priv0001", "secret.txt").unwrap();
+
+        core.uploads
+            .append("shar0001", &BASE64.encode(&png), Some(0))
+            .unwrap();
+        let shared_upload = core.uploads.commit("shar0001", "shared.png").unwrap();
+
+        core.uploads
+            .store_visual_assets("v:shared", &[("tex.png".into(), png.clone())])
+            .unwrap();
+        let visual_script = core
+            .uploads
+            .store_visual("v:shared", "return ui.text 'ok'")
+            .unwrap();
+        let visual_stem = visual_script.strip_suffix("-visual.luau").unwrap();
+        let visual_asset = format!("{visual_stem}-asset-tex.png");
+
+        let private_doc = core.doc_host.open_local("chat-private").unwrap();
+        private_doc
+            .write_user_message(
+                "m-priv",
+                &format!(
+                    "secret\n\nAttached images (local files — open them to view):\n- {private_upload}"
+                ),
+                1,
+            )
+            .unwrap();
+
+        let shared_doc = core.doc_host.open_local("chat-shared").unwrap();
+        shared_doc
+            .write_user_message(
+                "m-shared",
+                &format!(
+                    "look\n\nAttached images (local files — open them to view):\n- {shared_upload}"
+                ),
+                1,
+            )
+            .unwrap();
+        shared_doc
+            .doc()
+            .push_message(&zeron_doc::SessionMessageEntry {
+                id: "m-visual".into(),
+                role: zeron_doc::MessageRole::Assistant,
+                parts: vec![MessagePart::Visual {
+                    id: "v:shared".into(),
+                    path: visual_script.clone(),
+                    title: "Chart".into(),
+                }],
+                created_at: 2,
+                device_id: dev_id.clone(),
+                status: Some(zeron_doc::MessageStatus::Complete),
+                continuation_of: None,
+                duration_ms: None,
+                author_user_id: None,
+                author_name: None,
+                human_only: false,
+            })
+            .unwrap();
+
+        let rpc = core.rpc_service();
+        let grant = SharedPeerGrant {
+            user_id: "u-peer".into(),
+            org_id: "org-1".into(),
+            chat_id: "chat-shared".into(),
+            root_chat_id: "chat-shared".into(),
+            space_id: Some("sp-1".into()),
+            role: ShareRole::Driver,
+            host_kind: SessionHostKind::OrgCloud,
+            allow_file_write: false,
+            allow_terminal: false,
+            owner_only_approvals: true,
+        };
+        let call = |params: Value| {
+            let rpc = rpc.clone();
+            let caller = Caller::Peer {
+                device: Some("dev-peer".into()),
+                grant: Some(grant.clone()),
+            };
+            with_caller(caller, async move {
+                rpc.handle(methods::READ_ATTACHMENT_CHUNK, params).await
+            })
+        };
+
+        // Missing chatId -> denied.
+        assert!(matches!(
+            call(json!({ "path": shared_upload, "offset": 0 })).await,
+            Err(RpcError::PermissionDenied(_))
+        ));
+
+        // Private chatId -> denied.
+        assert!(matches!(
+            call(json!({ "chatId": "chat-private", "path": private_upload, "offset": 0 })).await,
+            Err(RpcError::PermissionDenied(_))
+        ));
+
+        // Shared chatId requesting an upload belonging to an unshared private chat -> denied!
+        assert!(matches!(
+            call(json!({ "chatId": "chat-shared", "path": private_upload, "offset": 0 })).await,
+            Err(RpcError::PermissionDenied(_))
+        ));
+        assert!(matches!(
+            call(json!({
+                "chatId": "chat-shared",
+                "path": crate::uploads::pending_ref("priv0001", "secret.txt"),
+                "offset": 0
+            }))
+            .await,
+            Err(RpcError::PermissionDenied(_))
+        ));
+        assert!(matches!(
+            call(json!({ "chatId": "chat-shared", "path": outside_img, "offset": 0 })).await,
+            Err(RpcError::PermissionDenied(_))
+        ));
+
+        // Shared chatId requesting its own referenced upload, visual + sidecar asset, or checkout image -> allowed!
+        let RpcReply::Value(shared_chunk) = call(json!({
+            "chatId": "chat-shared",
+            "path": shared_upload,
+            "offset": 0
+        }))
+        .await
+        .expect("shared chat's own upload must be readable") else {
+            panic!("expected Value reply");
+        };
+        assert_eq!(
+            BASE64.decode(shared_chunk["data"].as_str().unwrap()).unwrap(),
+            png
+        );
+
+        assert!(
+            call(json!({
+                "chatId": "chat-shared",
+                "path": visual_script,
+                "offset": 0
+            }))
+            .await
+            .is_ok()
+        );
+        assert!(
+            call(json!({
+                "chatId": "chat-shared",
+                "path": visual_asset,
+                "offset": 0
+            }))
+            .await
+            .is_ok()
+        );
+        assert!(
+            call(json!({
+                "chatId": "chat-shared",
+                "path": checkout_img,
+                "offset": 0
+            }))
+            .await
+            .is_ok()
+        );
 
         core.shutdown().await;
     }

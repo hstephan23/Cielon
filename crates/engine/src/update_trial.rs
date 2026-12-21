@@ -13,16 +13,38 @@ const TIDY_AFTER: Duration = Duration::from_secs(2);
 const TRIAL_FAILED_EXIT: i32 = 75;
 
 pub(crate) fn boot(data_dir: &Path) -> anyhow::Result<()> {
-    transaction::boot(data_dir, &transaction::BootOptions::for_this_process(), || {
-        let deadline = std::time::Instant::now() + HANDOFF;
-        loop {
-            match InstanceLock::acquire(data_dir) {
-                Ok(lock) => return Ok(lock),
-                Err(err) if std::time::Instant::now() >= deadline => return Err(err.into()),
-                Err(_) => std::thread::sleep(Duration::from_millis(250)),
+    transaction::boot_with_all_locks(data_dir, &transaction::BootOptions::for_this_process(), || {
+        acquire_all_locks(data_dir, HANDOFF)
+    })
+}
+
+fn acquire_all_locks(data_dir: &Path, timeout: Duration) -> anyhow::Result<Vec<InstanceLock>> {
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        match try_acquire_all_locks(data_dir) {
+            Ok(locks) => return Ok(locks),
+            Err(err) if std::time::Instant::now() >= deadline => return Err(err.into()),
+            Err(_) => std::thread::sleep(Duration::from_millis(250)),
+        }
+    }
+}
+
+fn try_acquire_all_locks(data_dir: &Path) -> Result<Vec<InstanceLock>, crate::EngineError> {
+    let mut locked_dirs = vec![data_dir.to_path_buf()];
+    let mut locks = vec![InstanceLock::acquire(data_dir)?];
+    loop {
+        let mut added = false;
+        for dir in transaction::profile_lock_dirs(data_dir) {
+            if !locked_dirs.contains(&dir) {
+                locks.push(InstanceLock::acquire(&dir)?);
+                locked_dirs.push(dir);
+                added = true;
             }
         }
-    })
+        if !added {
+            return Ok(locks);
+        }
+    }
 }
 
 pub(crate) fn refuse_mid_update(data_dir: &Path) -> Result<(), crate::EngineError> {
@@ -228,5 +250,34 @@ mod tests {
             record(dir.path(), phase);
             assert_eq!(refuse_mid_update(dir.path()).is_err(), refused, "{phase}");
         }
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn update_locks_cover_root_and_every_profile_engine_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let local = dir.path().join("profiles/local");
+        let org = dir.path().join("orgs/org_1/user_1");
+        std::fs::create_dir_all(&local).unwrap();
+        std::fs::create_dir_all(&org).unwrap();
+
+        let sibling = InstanceLock::acquire(&org).expect("sibling org lock");
+        let err = acquire_all_locks(dir.path(), Duration::from_millis(50)).unwrap_err();
+        assert!(err.to_string().contains("already running"), "{err:#}");
+        // Failed acquisition must not leak the root or local lock.
+        assert_eq!(InstanceLock::holder(dir.path()), None);
+        assert_eq!(InstanceLock::holder(&local), None);
+        drop(sibling);
+
+        let all = acquire_all_locks(dir.path(), Duration::from_secs(2)).expect("acquire all");
+        assert_eq!(all.len(), 3);
+        assert!(InstanceLock::holder(dir.path()).is_some());
+        assert!(InstanceLock::holder(&local).is_some());
+        assert!(InstanceLock::holder(&org).is_some());
+        drop(all);
+
+        assert_eq!(InstanceLock::holder(dir.path()), None);
+        assert_eq!(InstanceLock::holder(&local), None);
+        assert_eq!(InstanceLock::holder(&org), None);
     }
 }

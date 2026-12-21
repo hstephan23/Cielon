@@ -21,6 +21,7 @@ struct TurnWire {
     pending: Arc<std::sync::Mutex<Value>>,
     asked: Arc<std::sync::Mutex<Vec<UserInputQuestion>>>,
     command_failure_release: Option<tokio::sync::oneshot::Sender<()>>,
+    v2_seq: std::sync::atomic::AtomicU64,
     server: tokio::task::JoinHandle<()>,
     run: tokio::task::JoinHandle<()>,
 }
@@ -378,6 +379,7 @@ impl TurnWire {
                 Some(NativeCommandReply::DelayedHttp404)
             )
             .then_some(command_failure_release),
+            v2_seq: std::sync::atomic::AtomicU64::new(0),
             server,
             run,
         }
@@ -439,8 +441,12 @@ impl TurnWire {
     }
 
     fn v2(&self, kind: &str, data: Value) {
+        let seq = self
+            .v2_seq
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            + 1;
         self.bus
-            .send(json!({"id": format!("evt_{kind}"), "type": kind, "data": data}))
+            .send(json!({"id": format!("evt_{kind}_{seq}"), "type": kind, "data": data}))
             .unwrap();
     }
 
@@ -1189,6 +1195,43 @@ fn reasoning_ahead_of_its_message_role_is_held_and_replayed() {
 }
 
 #[test]
+fn replay_pending_preserves_other_messages_pending_parts() {
+    let mut feed = SessionFeed::default();
+    let part_a = json!({
+        "id": "prt_a", "messageID": "msg_a", "sessionID": "ses_1",
+        "type": "text", "text": "hello a",
+    });
+    let part_b = json!({
+        "id": "prt_b", "messageID": "msg_b", "sessionID": "ses_1",
+        "type": "text", "text": "hello b",
+    });
+    assert!(part_snapshot_events(&mut feed, &part_a, true, None).is_empty());
+    assert!(part_snapshot_events(&mut feed, &part_b, true, None).is_empty());
+    assert_eq!(feed.pending_parts.len(), 2);
+
+    // Replaying an unrelated message ID (e.g. a synthetic usage update) must NOT drop msg_a or msg_b.
+    let mut turn = TurnState::begin(None, false);
+    assert!(replay_pending(&mut feed, "usage:evt_1", true, &mut turn).is_empty());
+    assert_eq!(feed.pending_parts.len(), 2);
+
+    feed.assistant_messages.insert("msg_a".into(), true);
+    let events_a = replay_pending(&mut feed, "msg_a", true, &mut turn);
+    assert!(matches!(
+        events_a.as_slice(),
+        [AgentEvent::TextDelta { text }] if text == "hello a"
+    ));
+    assert_eq!(feed.pending_parts.len(), 1);
+
+    feed.assistant_messages.insert("msg_b".into(), true);
+    let events_b = replay_pending(&mut feed, "msg_b", true, &mut turn);
+    assert!(matches!(
+        events_b.as_slice(),
+        [AgentEvent::TextDelta { text }] if text == "hello b"
+    ));
+    assert!(feed.pending_parts.is_empty());
+}
+
+#[test]
 fn main_feed_user_text_is_the_prompt_echo_and_never_renders() {
     let mut feed = SessionFeed::default();
     feed.assistant_messages.insert("msg_u".into(), false);
@@ -1629,7 +1672,7 @@ fn v2_frames_normalize_to_v1_payloads() {
     assert_eq!(
         out,
         vec![json!({"type":"message.updated","properties":{
-            "info":{"sessionID":"ses_1","id":"usage","role":"assistant",
+            "info":{"sessionID":"ses_1","id":"usage:evt_9","role":"assistant","cost":0,
                     "tokens":{"input":10,"output":2,"reasoning":0,
                               "cache":{"read":0,"write":0}}}}})]
     );
@@ -1662,7 +1705,7 @@ fn v2_frames_normalize_to_v1_payloads() {
     assert_eq!(
         out,
         vec![json!({"type":"message.updated","properties":{
-            "info":{"sessionID":"ses_2","id":"usage","role":"assistant",
+            "info":{"sessionID":"ses_2","id":"usage:evt_13","role":"assistant","cost":0,
                     "tokens":{"input":1,"output":2},
                     "providerID":"opencode","modelID":"long-context"}}})]
     );
@@ -3084,6 +3127,163 @@ async fn v2_spawn_names_bind_child_traffic_to_the_parent_chip() {
     }
 }
 
+#[tokio::test]
+async fn nested_depth_two_subagent_usage_is_tracked_and_does_not_steal_root_spawns() {
+    let mut wire = TurnWire::start(false).await;
+    wire.request("/prompt_async").await;
+    wire.status("busy");
+
+    // Root starts a task tool call without metadata sessionId yet (queued in pending_spawns).
+    wire.bus
+        .send(json!({
+            "type": "message.updated",
+            "properties": {"info": {"sessionID": "fixture", "id": "m_root", "role": "assistant"}}
+        }))
+        .unwrap();
+    wire.bus
+        .send(json!({
+            "type": "message.part.updated",
+            "properties": {
+                "part": {
+                    "id": "prt_spawn_1",
+                    "messageID": "m_root",
+                    "sessionID": "fixture",
+                    "type": "tool",
+                    "tool": "task",
+                    "state": {"status": "running", "input": {"description": "First child"}}
+                }
+            }
+        }))
+        .unwrap();
+    // Root also queues a second task tool call before its child session is created.
+    wire.bus
+        .send(json!({
+            "type": "message.part.updated",
+            "properties": {
+                "part": {
+                    "id": "prt_spawn_2",
+                    "messageID": "m_root",
+                    "sessionID": "fixture",
+                    "type": "tool",
+                    "tool": "task",
+                    "state": {"status": "running", "input": {"description": "Second child"}}
+                }
+            }
+        }))
+        .unwrap();
+
+    // Direct child-1 binds to prt_spawn_1.
+    wire.bus
+        .send(json!({
+            "type": "session.created",
+            "properties": {"info": {"id": "child-1", "parentID": "fixture", "title": "First child"}}
+        }))
+        .unwrap();
+    // Grandchild (depth 2) created by child-1 must NOT steal prt_spawn_2 from root.
+    wire.bus
+        .send(json!({
+            "type": "session.created",
+            "properties": {"info": {"id": "grandchild", "parentID": "child-1", "title": "Deep worker"}}
+        }))
+        .unwrap();
+    // Depth-3 great-grandchild created by grandchild is also tracked.
+    wire.bus
+        .send(json!({
+            "type": "session.created",
+            "properties": {"info": {"id": "great-grandchild", "parentID": "grandchild", "title": "Leaf worker"}}
+        }))
+        .unwrap();
+    // Foreign session under an unrelated parent must remain ignored.
+    wire.bus
+        .send(json!({
+            "type": "session.created",
+            "properties": {"info": {"id": "foreign", "parentID": "other-root", "title": "Foreign"}}
+        }))
+        .unwrap();
+
+    // Second direct child still binds cleanly to prt_spawn_2.
+    wire.bus
+        .send(json!({
+            "type": "session.created",
+            "properties": {"info": {"id": "child-2", "parentID": "fixture", "title": "Second child"}}
+        }))
+        .unwrap();
+
+    // Emit assistant usage from grandchild, great-grandchild, child-2, and foreign.
+    for (sid, mid, input, output) in [
+        ("grandchild", "m_g1", 100u64, 20u64),
+        ("great-grandchild", "m_g2", 50u64, 10u64),
+        ("child-2", "m_c2", 30u64, 5u64),
+        ("foreign", "m_f", 999u64, 999u64),
+    ] {
+        wire.bus
+            .send(json!({
+                "type": "message.updated",
+                "properties": {
+                    "info": {
+                        "sessionID": sid,
+                        "id": mid,
+                        "role": "assistant",
+                        "modelID": "claude-sonnet-5",
+                        "tokens": {"input": input, "output": output, "cache": {"read": 0, "write": 0}}
+                    }
+                }
+            }))
+            .unwrap();
+    }
+
+    wire.idle();
+    wire.idle();
+
+    let mut subagent_usage = Vec::new();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while let Some(event) = wire.events.recv().await {
+            match event.unwrap() {
+                AgentEvent::Subagent {
+                    parent_tool_use_id,
+                    event,
+                } => {
+                    if let AgentEvent::ApiUsage { model, usage } = *event {
+                        subagent_usage.push((parent_tool_use_id, model, usage.tokens()));
+                    }
+                }
+                AgentEvent::Done { status, .. } => {
+                    assert_eq!(status, DoneStatus::Completed);
+                    break;
+                }
+                _ => {}
+            }
+        }
+    })
+    .await
+    .unwrap();
+
+    assert!(
+        subagent_usage
+            .iter()
+            .any(|(id, model, tokens)| id == "grandchild" && model == "claude-sonnet-5" && *tokens == 120),
+        "grandchild usage missing: {subagent_usage:?}"
+    );
+    assert!(
+        subagent_usage
+            .iter()
+            .any(|(id, model, tokens)| id == "great-grandchild" && model == "claude-sonnet-5" && *tokens == 60),
+        "great-grandchild usage missing: {subagent_usage:?}"
+    );
+    assert!(
+        subagent_usage
+            .iter()
+            .any(|(id, model, tokens)| id == "prt_spawn_2" && model == "claude-sonnet-5" && *tokens == 35),
+        "child-2 should still bind to prt_spawn_2: {subagent_usage:?}"
+    );
+    assert!(
+        !subagent_usage
+            .iter()
+            .any(|(id, _, tokens)| id == "foreign" || *tokens == 1998),
+        "foreign session usage must not be billed: {subagent_usage:?}"
+    );
+}
+
 #[test]
 fn native_skill_catalog_rejects_unrepresentable_commands() {
     use zeron_proto::invocation::{Invocation, Skill, invocation_links};
@@ -3200,6 +3400,21 @@ fn sse_decoder_scans_a_large_frame_once() {
     );
 }
 
+#[test]
+fn sse_decoder_drops_oversized_lines_and_events_and_recovers() {
+    let mut decoder = SseDecoder::with_limit(24);
+    let mut events = Vec::new();
+    // Single oversized line across chunks, followed by a valid event.
+    events.extend(decoder.feed(b"data: 01234567890123456789"));
+    events.extend(decoder.feed(b"0123456789\n\ndata: ok1\n\n"));
+    // Multi-line event whose combined data exceeds the limit, with an extra trailing data line.
+    events.extend(decoder.feed(
+        b"data: 0123456789\ndata: 0123456789\ndata: 0123456789\ndata: extra\n\ndata: ok2\n\n",
+    ));
+    assert_eq!(events, vec!["ok1".to_owned(), "ok2".to_owned()]);
+    assert_eq!(decoder.frames, 4);
+}
+
 async fn sse_server(bodies: Vec<&'static [u8]>, hold: Duration) -> String {
     use tokio::io::AsyncWriteExt;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -3232,6 +3447,7 @@ async fn stream_bus_counts_only_framed_streams_and_abandons_silent_ones() {
     let (tx, mut rx) = mpsc::channel(8);
     let mut tools = HashMap::new();
     let mut models = HashMap::new();
+    let mut v2_step_seq = 0u64;
     let resp = reqwest::get(format!("{base}/global/event")).await.unwrap();
     let silence = Duration::from_millis(300);
     let before = tokio::time::Instant::now();
@@ -3244,6 +3460,7 @@ async fn stream_bus_counts_only_framed_streams_and_abandons_silent_ones() {
         &mut last_frame,
         &mut tools,
         &mut models,
+        &mut v2_step_seq,
     );
     assert!(!streamed.await);
     assert!(rx.try_recv().is_err());
@@ -3258,6 +3475,7 @@ async fn stream_bus_counts_only_framed_streams_and_abandons_silent_ones() {
         &mut last_frame,
         &mut tools,
         &mut models,
+        &mut v2_step_seq,
     );
     assert!(streamed.await);
     assert!(start.elapsed() < Duration::from_secs(5));

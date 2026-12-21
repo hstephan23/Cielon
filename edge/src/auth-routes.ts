@@ -4,7 +4,7 @@ import { constantTimeEqual } from "./cloud/crypto";
 import type { Env } from "./env";
 import { orgFeatures } from "./org-features";
 import { isOpenTeamCreationAllowed } from "./native-auth";
-import { handleNativeAndInviteAuthRoute } from "./native-auth-routes";
+import { checkNativeDeviceNotRevoked, handleNativeAndInviteAuthRoute } from "./native-auth-routes";
 import {
   captureWorkerError,
   CloudflareInternalDurableObjectError,
@@ -151,6 +151,8 @@ export const handleAuthRoute = async (
       return json({ error: "invalid or missing bearer token" }, 401);
     }
     if (caller.kind === "runner") return json({ error: "forbidden" }, 403);
+    const revoked = await checkNativeDeviceNotRevoked(env, caller);
+    if (revoked) return revoked;
     const native = useNativeDirectory(env, caller);
     if (!native && !apiKey) return notConfigured();
     if (native && !env.USER_DIRECTORY) return unavailable();
@@ -266,6 +268,8 @@ export const handleAuthRoute = async (
     const caller = token ? await verifyToken(env, token) : undefined;
     if (!caller) return json({ error: "invalid or missing bearer token" }, 401);
     if (caller.kind === "runner") return json({ error: "forbidden" }, 403);
+    const revoked = await checkNativeDeviceNotRevoked(env, caller);
+    if (revoked) return revoked;
     return invite(request, env, apiKey, caller.userId, parts[2]!);
   }
 
@@ -344,6 +348,8 @@ const settingsCaller = async (request: Request, env: Env) => {
   const caller = token ? await verifyToken(env, token) : undefined;
   if (!caller) return json({ error: "invalid or missing bearer token" }, 401);
   if (caller.kind === "runner") return json({ error: "forbidden" }, 403);
+  const revoked = await checkNativeDeviceNotRevoked(env, caller);
+  if (revoked) return revoked;
   return caller;
 };
 

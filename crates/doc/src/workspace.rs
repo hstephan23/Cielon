@@ -235,8 +235,39 @@ impl WorkspaceDoc {
         set_opt_ms(&row, "lastSeenAt", chat.last_seen_at)?;
         set_opt_str(&row, "parentChatId", chat.parent_chat_id.as_deref())?;
         set_opt_str(&row, "childKind", chat.child_kind.map(zeron_proto::ChildKind::as_str))?;
+        if chat.kind.is_standard() {
+            row.delete("kind")?;
+        } else {
+            row.insert("kind", chat.kind.as_str())?;
+        }
+        match &chat.navigator {
+            Some(nav) => row.insert("navigator", LoroValue::from(serde_json::to_value(nav)?))?,
+            None => row.delete("navigator")?,
+        }
         self.doc.commit();
         Ok(())
+    }
+
+    pub fn set_chat_navigator(
+        &self,
+        chat_id: &str,
+        kind: zeron_proto::ChatKind,
+        navigator: Option<&zeron_proto::NavigatorConfig>,
+    ) -> Result<bool, DocError> {
+        let Some(row) = self.existing_row("chats", chat_id) else {
+            return Ok(false);
+        };
+        if kind.is_standard() {
+            row.delete("kind")?;
+        } else {
+            row.insert("kind", kind.as_str())?;
+        }
+        match navigator {
+            Some(nav) => row.insert("navigator", LoroValue::from(serde_json::to_value(nav)?))?,
+            None => row.delete("navigator")?,
+        }
+        self.doc.commit();
+        Ok(true)
     }
 
     pub fn set_chat_seen(&self, chat_id: &str, at: DateTime<Utc>) -> Result<bool, DocError> {
@@ -655,6 +686,10 @@ pub(crate) struct RawChat {
     sleep_woke_at: Option<i64>,
     #[serde(default)]
     api_usage: Option<serde_json::Value>,
+    #[serde(default, deserialize_with = "zeron_proto::lenient_chat_kind")]
+    kind: zeron_proto::ChatKind,
+    #[serde(default)]
+    navigator: Option<serde_json::Value>,
 }
 
 fn lenient_chat_config<'de, D>(deserializer: D) -> Result<Option<ChatConfig>, D::Error>
@@ -697,6 +732,11 @@ impl From<RawChat> for Chat {
             api_usage: raw
                 .api_usage
                 .and_then(|value| serde_json::from_value(value).ok()),
+            kind: raw.kind,
+            navigator: raw
+                .navigator
+                .and_then(|value| serde_json::from_value(value).ok())
+                .map(Box::new),
             sleep: raw.sleep_until.map(|until| zeron_proto::ChatSleep {
                 until: dt(until),
                 at: dt(raw.slept_at.unwrap_or(until)),
@@ -843,6 +883,8 @@ mod tests {
             last_seen_at: None,
             room_gen: None,
             api_usage: None,
+            kind: zeron_proto::ChatKind::Standard,
+            navigator: None,
             sleep: None,
         }
     }

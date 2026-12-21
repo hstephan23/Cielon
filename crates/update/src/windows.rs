@@ -145,6 +145,20 @@ fn package(version: &str) -> String {
     format!("cielon-{version}-windows-{}.zip", std::env::consts::ARCH)
 }
 
+pub(super) fn uses_package(manifest: &super::Manifest, directory: &Path) -> bool {
+    manifest.channel == super::Channel::Beta
+        || packaged()
+        || version_files(directory, super::app_version()).is_dir()
+}
+
+pub(super) fn stage_artifact(manifest: &super::Manifest, directory: &Path) -> String {
+    if uses_package(manifest, directory) {
+        package(&manifest.version)
+    } else {
+        artifact(&manifest.version)
+    }
+}
+
 fn valid_version(version: &str) -> bool {
     let digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
     let (core, beta) = match version.split_once("-beta.") {
@@ -2993,10 +3007,7 @@ pub async fn stage(
         valid_version(&manifest.version),
         "invalid Windows release version"
     );
-    if manifest.channel == super::Channel::Beta
-        || packaged()
-        || version_files(directory, super::app_version()).is_dir()
-    {
+    if uses_package(manifest, directory) {
         let base = manifest.channel.base(&super::release_base(edge_url)?);
         return stage_package(&base, manifest, directory).await;
     }
@@ -3605,6 +3616,7 @@ pub(super) fn prune_stale_stages(directory: &Path) {
 }
 
 pub(super) fn commit_trial(incoming: &Path, directory: &Path, version: &str) -> anyhow::Result<()> {
+    let _lock = lock_completion_blocking(directory, std::time::Duration::from_secs(30))?;
     // Cache `InstallKind::WindowsPortable` while `.cielon-update-*\version`
     // still exists on disk (before `tidy` removes the staging folder).
     let _ = super::detect_install();
@@ -3636,14 +3648,14 @@ pub(super) fn commit_trial(incoming: &Path, directory: &Path, version: &str) -> 
         }
     }
     let backup = directory.join(BACKUP);
-    if let Err(err) = std::fs::rename(&installed, &backup) {
+    if let Err(err) = super::transaction::rename_replacing(&installed, &backup) {
         if outcome == InstalledVersionFiles::MovedFromStage {
             let _ = restore_staged_version_files(incoming, directory, version);
         }
         return Err(err).context("moving the old executable aside");
     }
-    if let Err(err) = std::fs::rename(incoming, &installed) {
-        std::fs::rename(&backup, &installed)
+    if let Err(err) = super::transaction::rename_replacing(incoming, &installed) {
+        super::transaction::rename_replacing(&backup, &installed)
             .context("restoring the previous executable after a failed update")?;
         if outcome == InstalledVersionFiles::MovedFromStage {
             let _ = restore_staged_version_files(incoming, directory, version);
@@ -3671,7 +3683,7 @@ fn recover_from_backup(installed: &Path) -> anyhow::Result<()> {
         let _ = std::fs::remove_file(&backup);
         return Ok(());
     }
-    std::fs::rename(&backup, installed)
+    super::transaction::rename_replacing(&backup, installed)
         .context("restoring the installation from its pre-update backup")
 }
 

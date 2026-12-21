@@ -4026,7 +4026,7 @@ fn test_actor(
     let (nudge_tx, nudge_rx) = mpsc::channel(1);
     let (_probe_tx, probe_rx) = mpsc::channel(1);
     let (_redial_tx, redial_rx) = mpsc::channel(1);
-    let (_presence_tx, presence_rx) = mpsc::channel(4);
+    let presence_outbox = Arc::new((Mutex::new(PresenceOutbox::default()), Notify::new()));
     let (_ctrl_tx, ctrl_rx) = mpsc::channel(128);
     let (fetch, _) = fetcher(b"");
     let pending = sink
@@ -4057,7 +4057,7 @@ fn test_actor(
         nudge_rx,
         probe_rx,
         redial_rx,
-        presence_rx,
+        presence_outbox,
         ctrl_rx,
         flags: Arc::new(Flags::default()),
         cursor_amnesty_done: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -4833,7 +4833,8 @@ async fn desired_presence_is_reannounced_on_reconnect_unless_left() {
     let reannounced = tokio::time::timeout(Duration::from_secs(2), expect_kind(&mut end2, frame_type::PRESENCE))
         .await
         .expect("reconnecting client should re-announce desired_presence");
-    assert_eq!(reannounced.header["state"], "typing");
+    // Transient Typing state is downgraded to Viewing on reconnect so peers never see stuck typing indicators.
+    assert_eq!(reannounced.header["state"], "viewing");
     loop {
         if matches!(events.recv().await.unwrap(), ChatEvent::Connected) {
             break;
@@ -5805,6 +5806,418 @@ async fn m4_presence_coalesces_bursts_rejects_stale_seq_drops_expired_pointers_a
         reann_json.get("pointer").is_none(),
         "reconnect must never replay stale transient pointer: {reann_json}"
     );
+
+    client.shutdown().await;
+}
+
+#[tokio::test]
+async fn viewer_opened_read_only_unlocks_on_control_grant_and_reverts_on_revoke() {
+    let (p1, mut end1) = pipe_pair();
+    let (fetch, _) = fetcher(b"");
+    let sink = Arc::new(RecordingSink::default());
+
+    let join = tokio::spawn(ChatClient::connect_full_with_read_only(
+        connector(vec![p1]),
+        sink,
+        fetch,
+        "dev-viewer",
+        0,
+        ChatTuning::default(),
+        None,
+        None,
+        true,
+    ));
+    serve_join(
+        &mut end1,
+        serde_json::json!({
+            "headSeq": 0,
+            "seqFloor": 0,
+            "checkpointSeq": 0,
+            "checkpointSize": 0,
+            "role": "viewer",
+            "frozen": false
+        }),
+        &[],
+        Vec::new(),
+        false,
+    )
+    .await;
+    let client = join.await.unwrap().unwrap();
+    assert!(client.is_read_only());
+
+    client.enqueue_update(vec![1, 2, 3]);
+    let blocked = tokio::time::timeout(Duration::from_millis(80), end1.rx.recv()).await;
+    assert!(blocked.is_err(), "viewer without control grant must stay read-only");
+
+    // Approving a control grant must override initial explicit_read_only and nudge pending pushes.
+    client.set_control_grant_writable(true);
+    assert!(!client.is_read_only());
+    let pushed = tokio::time::timeout(Duration::from_secs(2), expect_kind(&mut end1, frame_type::PUSH))
+        .await
+        .expect("control grant must unlock viewer and flush pending batch");
+    assert!(pushed.header["batchId"].is_string());
+
+    // Revoking or expiring the grant reverts back to read-only.
+    client.set_control_grant_writable(false);
+    assert!(client.is_read_only());
+    client.enqueue_update(vec![4, 5, 6]);
+    let reblocked = tokio::time::timeout(Duration::from_millis(80), end1.rx.recv()).await;
+    assert!(reblocked.is_err(), "revoked control grant must re-engage read-only");
+
+    client.shutdown().await;
+}
+
+#[tokio::test]
+async fn frozen_error_keeps_client_read_only_even_with_active_control_grant() {
+    let (p1, mut end1) = pipe_pair();
+    let (fetch, _) = fetcher(b"");
+    let sink = Arc::new(RecordingSink::default());
+
+    let join = tokio::spawn(ChatClient::connect_full_with_read_only(
+        connector(vec![p1]),
+        sink,
+        fetch,
+        "dev-viewer",
+        0,
+        ChatTuning::default(),
+        None,
+        None,
+        true,
+    ));
+    serve_join(
+        &mut end1,
+        serde_json::json!({
+            "headSeq": 0,
+            "seqFloor": 0,
+            "checkpointSeq": 0,
+            "checkpointSize": 0,
+            "role": "viewer",
+            "frozen": false
+        }),
+        &[],
+        Vec::new(),
+        false,
+    )
+    .await;
+    let client = join.await.unwrap().unwrap();
+    client.set_control_grant_writable(true);
+    assert!(!client.is_read_only());
+
+    send(
+        &end1,
+        frame_type::ERROR,
+        serde_json::json!({ "code": "frozen", "message": "session is frozen" }),
+        &[],
+    )
+    .await;
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    assert!(
+        client.is_read_only(),
+        "frozen error must set server_frozen and override control_grant_writable"
+    );
+
+    // Even re-toggling control_grant_writable(true) must stay read-only while server_frozen is true.
+    client.set_control_grant_writable(true);
+    assert!(client.is_read_only());
+    client.enqueue_update(vec![7, 8]);
+    let blocked = tokio::time::timeout(Duration::from_millis(80), end1.rx.recv()).await;
+    assert!(blocked.is_err(), "frozen room must never push even with control grant");
+
+    client.shutdown().await;
+}
+
+#[tokio::test]
+async fn offline_sync_stale_http_state_does_not_rewind_cursor_or_clobber_ws_flags() {
+    use std::sync::atomic::Ordering::{Acquire, Release};
+
+    struct GatedStaleHttpTransport {
+        entered: Arc<Notify>,
+        release: Arc<Notify>,
+        head_seq: u64,
+    }
+    impl ChatTransport for GatedStaleHttpTransport {
+        fn push(&self, _batch_id: String, _bytes: Vec<u8>) -> BoxFuture<'static, Result<String, SyncError>> {
+            Box::pin(async { Ok(String::new()) })
+        }
+        fn fetch_rows(&self, _after: u64) -> BoxFuture<'static, Result<Vec<u8>, SyncError>> {
+            let entered = self.entered.clone();
+            let release = self.release.clone();
+            let head_seq = self.head_seq;
+            Box::pin(async move {
+                entered.notify_one();
+                release.notified().await;
+                let mut out = Vec::new();
+                let state = encode(
+                    frame_type::STATE,
+                    &serde_json::json!({
+                        "headSeq": head_seq,
+                        "seqFloor": 0,
+                        "checkpointSeq": 0,
+                        "checkpointSize": 0,
+                        "role": "viewer",
+                        "frozen": true
+                    }),
+                    &[],
+                );
+                out.extend_from_slice(&(state.len() as u32).to_le_bytes());
+                out.extend_from_slice(&state);
+                let done = encode(frame_type::ROWS_DONE, &serde_json::json!({ "headSeq": head_seq }), &[]);
+                out.extend_from_slice(&(done.len() as u32).to_le_bytes());
+                out.extend_from_slice(&done);
+                Ok(out)
+            })
+        }
+    }
+
+    // Case A: WS connects and advances cursor while HTTP pull is in flight.
+    {
+        let entered = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        let transport = Arc::new(GatedStaleHttpTransport {
+            entered: entered.clone(),
+            release: release.clone(),
+            head_seq: 7,
+        });
+        let sink = Arc::new(RecordingSink::default());
+        let (actor, _shutdown_tx) = test_actor(sink, Some(transport));
+        lock(&actor.shared).cursor = 5;
+
+        actor.spawn_offline_sync();
+        entered.notified().await;
+
+        actor.flags.connected.store(true, Release);
+        actor.flags.server_frozen.store(false, Release);
+        actor.flags.server_read_only.store(false, Release);
+        lock(&actor.shared).cursor = 20;
+
+        let task = lock(&actor.offline_task).take().expect("offline task");
+        release.notify_one();
+        task.await.unwrap();
+
+        assert_eq!(lock(&actor.shared).cursor, 20, "must not rewind cursor");
+        assert!(!actor.flags.server_frozen.load(Acquire), "must not clobber server_frozen");
+        assert!(!actor.flags.server_read_only.load(Acquire), "must not clobber server_read_only");
+    }
+
+    // Case B: WS advanced cursor to 20 and disconnected before stale HTTP (head_seq=7) returned.
+    {
+        let entered = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        let transport = Arc::new(GatedStaleHttpTransport {
+            entered: entered.clone(),
+            release: release.clone(),
+            head_seq: 7,
+        });
+        let sink = Arc::new(RecordingSink::default());
+        let (actor, _shutdown_tx) = test_actor(sink, Some(transport));
+        lock(&actor.shared).cursor = 5;
+
+        actor.spawn_offline_sync();
+        entered.notified().await;
+
+        lock(&actor.shared).cursor = 20;
+
+        let task = lock(&actor.offline_task).take().expect("offline task");
+        release.notify_one();
+        task.await.unwrap();
+
+        assert_eq!(lock(&actor.shared).cursor, 20, "stale HTTP must not rewind advanced cursor");
+        assert!(!actor.flags.server_frozen.load(Acquire));
+        assert!(!actor.flags.server_read_only.load(Acquire));
+    }
+}
+
+#[test]
+fn presence_burst_coalescing_never_leaks_cleared_typing_draft() {
+    // typing("secret") -> viewing -> typing(no draft) must NEVER resurrect "secret".
+    let burst = super::coalesce_presence_burst(
+        (
+            wire::PresenceOutHeader {
+                at: 100,
+                state: Some("typing".into()),
+            },
+            serde_json::to_vec(&serde_json::json!({
+                "openDoor": true,
+                "typingDraft": "secret password"
+            }))
+            .unwrap(),
+        ),
+        vec![
+            (
+                wire::PresenceOutHeader {
+                    at: 110,
+                    state: Some("viewing".into()),
+                },
+                serde_json::to_vec(&serde_json::json!({ "openDoor": true })).unwrap(),
+            ),
+            (
+                wire::PresenceOutHeader {
+                    at: 120,
+                    state: Some("typing".into()),
+                },
+                serde_json::to_vec(&serde_json::json!({ "openDoor": false })).unwrap(),
+            ),
+        ],
+    );
+    assert_eq!(burst.len(), 1);
+    assert_eq!(burst[0].0.state.as_deref(), Some("typing"));
+    let json: serde_json::Value = serde_json::from_slice(&burst[0].1).unwrap();
+    assert_eq!(json["openDoor"], false);
+    assert_eq!(
+        json["typingDraft"],
+        serde_json::Value::Null,
+        "subsequent typing without draft must explicitly clear draft, never resurrect secret: {json}"
+    );
+
+    // typing("secret") -> viewing must strip typingDraft completely from wire payload.
+    let burst2 = super::coalesce_presence_burst(
+        (
+            wire::PresenceOutHeader {
+                at: 200,
+                state: Some("typing".into()),
+            },
+            serde_json::to_vec(&serde_json::json!({
+                "openDoor": true,
+                "typingDraft": "top secret"
+            }))
+            .unwrap(),
+        ),
+        vec![(
+            wire::PresenceOutHeader {
+                at: 210,
+                state: Some("viewing".into()),
+            },
+            serde_json::to_vec(&serde_json::json!({ "openDoor": false })).unwrap(),
+        )],
+    );
+    assert_eq!(burst2.len(), 1);
+    assert_eq!(burst2[0].0.state.as_deref(), Some("viewing"));
+    let json2: serde_json::Value = serde_json::from_slice(&burst2[0].1).unwrap();
+    assert!(json2.get("typingDraft").is_none());
+    assert_eq!(json2["openDoor"], false);
+}
+
+#[tokio::test]
+async fn presence_clear_and_left_deliver_under_rapid_typing_burst_and_explicit_open_door() {
+    let (p1, mut end1) = pipe_pair();
+    let (p2, mut end2) = pipe_pair();
+    let (fetch, _) = fetcher(b"");
+    let sink = Arc::new(RecordingSink::default());
+
+    let join = tokio::spawn(ChatClient::connect_with_tuned(
+        connector(vec![p1, p2]),
+        sink,
+        fetch,
+        "dev-self",
+        0,
+        ChatTuning::default(),
+    ));
+    serve_join(
+        &mut end1,
+        serde_json::json!({
+            "headSeq": 0,
+            "seqFloor": 0,
+            "checkpointSeq": 0,
+            "checkpointSize": 0
+        }),
+        &[],
+        Vec::new(),
+        false,
+    )
+    .await;
+    let client = join.await.unwrap().unwrap();
+
+    // Flood 20 typing updates then clear to Viewing with openDoor=false; the final clear must NOT be dropped.
+    for i in 0..20 {
+        client.send_presence_update_full(
+            zeron_proto::PresenceState::Typing,
+            None,
+            None,
+            Some(true),
+            Some(Some(format!("draft {i}"))),
+        );
+    }
+    client.send_presence_update_full(
+        zeron_proto::PresenceState::Viewing,
+        None,
+        None,
+        Some(false),
+        None,
+    );
+
+    let mut settled_viewing = None;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while tokio::time::Instant::now() < deadline {
+        if let Ok(Some(bytes)) = tokio::time::timeout(Duration::from_millis(100), end1.rx.recv()).await
+            && let Some(frame) = decode(&bytes)
+            && frame.kind == frame_type::PRESENCE
+            && frame.header["state"] == "viewing"
+        {
+            settled_viewing = Some(frame);
+            break;
+        }
+    }
+    let viewing = settled_viewing.expect("Viewing clear frame must be delivered even after rapid burst");
+    let viewing_json: serde_json::Value = serde_json::from_slice(&viewing.payload).unwrap();
+    assert_eq!(viewing_json["openDoor"], false);
+    assert!(viewing_json.get("typingDraft").is_none());
+
+    // Enter Typing with a draft and openDoor=false, then reconnect: must downgrade to Viewing with explicit openDoor=false and no draft.
+    client.send_presence_update_full(
+        zeron_proto::PresenceState::Typing,
+        None,
+        None,
+        Some(false),
+        Some(Some("ephemeral secret".into())),
+    );
+    let _ = expect_kind(&mut end1, frame_type::PRESENCE).await;
+
+    drop(end1);
+    serve_join(
+        &mut end2,
+        serde_json::json!({
+            "headSeq": 0,
+            "seqFloor": 0,
+            "checkpointSeq": 0,
+            "checkpointSize": 0
+        }),
+        &[],
+        Vec::new(),
+        true,
+    )
+    .await;
+    let reann = tokio::time::timeout(Duration::from_secs(2), expect_kind(&mut end2, frame_type::PRESENCE))
+        .await
+        .expect("reconnect re-announces presence");
+    assert_eq!(reann.header["state"], "viewing");
+    let reann_json: serde_json::Value = serde_json::from_slice(&reann.payload).unwrap();
+    assert_eq!(reann_json["openDoor"], false);
+    assert!(reann_json.get("typingDraft").is_none());
+
+    // Flood 20 typing frames followed by Left: Left must always win and be delivered.
+    for i in 0..20 {
+        client.send_presence_update_full(
+            zeron_proto::PresenceState::Typing,
+            None,
+            None,
+            Some(true),
+            Some(Some(format!("burst {i}"))),
+        );
+    }
+    client.send_presence_state(zeron_proto::PresenceState::Left);
+    let mut saw_left = false;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while tokio::time::Instant::now() < deadline {
+        if let Ok(Some(bytes)) = tokio::time::timeout(Duration::from_millis(100), end2.rx.recv()).await
+            && let Some(frame) = decode(&bytes)
+            && frame.kind == frame_type::PRESENCE
+            && frame.header["state"] == "left"
+        {
+            saw_left = true;
+            break;
+        }
+    }
+    assert!(saw_left, "Left frame must never be dropped by burst coalescing");
 
     client.shutdown().await;
 }

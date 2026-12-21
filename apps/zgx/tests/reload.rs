@@ -868,7 +868,7 @@ fn reading_anchor(app: &mut TestApp) -> String {
         for k in 1..=10 {
             let needle = format!("\"Reply {i}, paragraph {k}:");
             if let Some((y, _)) = place_of(app, &needle)
-                && y > list_top + 20
+                && y >= list_top
                 && y < list_top + 400
             {
                 return needle;

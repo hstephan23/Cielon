@@ -333,6 +333,14 @@ pub struct Chat {
     pub sleep: Option<ChatSleep>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_usage: Option<Box<crate::ChatUsage>>,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::ChatKind::is_standard",
+        deserialize_with = "crate::lenient_chat_kind"
+    )]
+    pub kind: crate::ChatKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub navigator: Option<Box<crate::NavigatorConfig>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -390,6 +398,10 @@ impl Chat {
 
     pub fn on_chat2(&self) -> bool {
         self.room_gen.unwrap_or(1) >= 2
+    }
+
+    pub fn is_navigator(&self) -> bool {
+        self.kind == crate::ChatKind::Navigator || self.navigator.is_some()
     }
 }
 
@@ -4328,6 +4340,8 @@ mod cross_version_compat_tests {
             parent_chat_id: None,
             child_kind: Some(crate::ChildKind::Subagent),
             api_usage: None,
+            kind: crate::ChatKind::Standard,
+            navigator: None,
             sleep: Some(crate::ChatSleep {
                 until: now,
                 at: now,

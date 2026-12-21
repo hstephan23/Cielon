@@ -138,11 +138,228 @@ struct TaskRegistry {
     handles: Vec<tokio::task::JoinHandle<()>>,
 }
 
+#[derive(Debug, Default, Clone)]
+struct PeerRooms {
+    /// Authenticated in the Org signaling room (owner's own device or org cloud device).
+    org: bool,
+    /// Shared chats in which this peer is currently present (used for outgoing signal routing).
+    shared_chats: HashSet<String>,
+    /// Shared chats we are actively publishing to this peer (used for inbound route authorization).
+    published_chats: HashSet<String>,
+    /// Most recently sighted room: `None` = Org, `Some(chat_id)` = SharedChat.
+    last_room: Option<Option<String>>,
+}
+
+impl PeerRooms {
+    fn is_empty(&self) -> bool {
+        !self.org && self.shared_chats.is_empty() && self.published_chats.is_empty()
+    }
+}
+
 #[derive(Default)]
 struct SignalingRouter {
     org_out: Option<tokio::sync::mpsc::Sender<crate::peer::OutgoingSignal>>,
     chat_outs: HashMap<String, tokio::sync::mpsc::Sender<crate::peer::OutgoingSignal>>,
-    peer_rooms: HashMap<String, Option<String>>,
+    peers: HashMap<String, PeerRooms>,
+}
+
+impl SignalingRouter {
+    fn is_org_peer(&self, device: &str) -> bool {
+        self.peers.get(device).is_some_and(|p| p.org)
+    }
+
+    fn can_access_shared_chat(&self, device: &str, chat_id: &str) -> bool {
+        self.peers
+            .get(device)
+            .is_some_and(|p| p.published_chats.contains(chat_id))
+    }
+
+    fn sight_peer(
+        &mut self,
+        device: &str,
+        room: &signaling::RoomTarget,
+        is_signal: bool,
+    ) -> signaling::SightingAction {
+        match room {
+            signaling::RoomTarget::Org => {
+                let entry = self.peers.entry(device.to_owned()).or_default();
+                if !entry.org
+                    && (!entry.shared_chats.is_empty() || !entry.published_chats.is_empty())
+                {
+                    entry.shared_chats.clear();
+                    entry.published_chats.clear();
+                    entry.last_room = None;
+                    signaling::SightingAction::ResetThenAllow
+                } else {
+                    entry.org = true;
+                    entry.last_room = Some(None);
+                    signaling::SightingAction::Allow
+                }
+            }
+            signaling::RoomTarget::SharedChat { chat_id, publisher } => {
+                if !self.chat_outs.contains_key(chat_id) {
+                    return signaling::SightingAction::Reject;
+                }
+                let entry = self.peers.entry(device.to_owned()).or_default();
+                if entry.org && is_signal {
+                    return signaling::SightingAction::Reject;
+                }
+                entry.shared_chats.insert(chat_id.clone());
+                if *publisher {
+                    entry.published_chats.insert(chat_id.clone());
+                }
+                if !entry.org {
+                    entry.last_room = Some(Some(chat_id.clone()));
+                }
+                signaling::SightingAction::Allow
+            }
+        }
+    }
+
+    fn promote_org(&mut self, device: &str) {
+        let entry = self.peers.entry(device.to_owned()).or_default();
+        entry.org = true;
+        entry.last_room = Some(None);
+    }
+
+    fn remove_peer_from_room(&mut self, device: &str, room: &signaling::RoomTarget) -> bool {
+        let signaling::RoomTarget::SharedChat { chat_id, .. } = room else {
+            return false;
+        };
+        let mut revoked = false;
+        if let Some(entry) = self.peers.get_mut(device) {
+            entry.shared_chats.remove(chat_id);
+            entry.published_chats.remove(chat_id);
+            if entry.last_room.as_ref().and_then(|r| r.as_deref()) == Some(chat_id.as_str()) {
+                entry.last_room = if entry.org {
+                    Some(None)
+                } else {
+                    entry.shared_chats.iter().next().cloned().map(Some)
+                };
+            }
+            if entry.is_empty() {
+                self.peers.remove(device);
+                revoked = true;
+            }
+        }
+        revoked
+    }
+
+    fn revoke_room(&mut self, room: &signaling::RoomTarget) -> Vec<String> {
+        let mut revoked = Vec::new();
+        match room {
+            signaling::RoomTarget::Org => {
+                self.peers.retain(|device, entry| {
+                    if entry.org {
+                        entry.org = false;
+                        if matches!(entry.last_room, Some(None)) {
+                            entry.last_room = entry.shared_chats.iter().next().cloned().map(Some);
+                        }
+                        if entry.is_empty() {
+                            revoked.push(device.clone());
+                            return false;
+                        }
+                    }
+                    true
+                });
+            }
+            signaling::RoomTarget::SharedChat { chat_id, .. } => {
+                self.peers.retain(|device, entry| {
+                    let removed_shared = entry.shared_chats.remove(chat_id);
+                    let removed_published = entry.published_chats.remove(chat_id);
+                    if removed_shared || removed_published {
+                        if entry.last_room.as_ref().and_then(|r| r.as_deref())
+                            == Some(chat_id.as_str())
+                        {
+                            entry.last_room = if entry.org {
+                                Some(None)
+                            } else {
+                                entry.shared_chats.iter().next().cloned().map(Some)
+                            };
+                        }
+                        if entry.is_empty() {
+                            revoked.push(device.clone());
+                            return false;
+                        }
+                    }
+                    true
+                });
+            }
+        }
+        revoked
+    }
+
+    fn route_outgoing(
+        &self,
+        to: &str,
+    ) -> Option<tokio::sync::mpsc::Sender<crate::peer::OutgoingSignal>> {
+        if let Some(peer) = self.peers.get(to) {
+            if peer.org {
+                if let Some(tx) = &self.org_out {
+                    return Some(tx.clone());
+                }
+            }
+            if let Some(Some(chat_id)) = &peer.last_room {
+                if peer.shared_chats.contains(chat_id) {
+                    if let Some(tx) = self.chat_outs.get(chat_id) {
+                        return Some(tx.clone());
+                    }
+                }
+            }
+            for chat_id in &peer.shared_chats {
+                if let Some(tx) = self.chat_outs.get(chat_id) {
+                    return Some(tx.clone());
+                }
+            }
+            return None;
+        }
+        self.org_out.clone()
+    }
+}
+
+struct RoomTracker {
+    router: Arc<Mutex<SignalingRouter>>,
+    stop: CancellationToken,
+}
+
+impl signaling::RoomPeers for RoomTracker {
+    fn on_catalog(&self, device: &str, room: &signaling::RoomTarget) -> signaling::SightingAction {
+        if self.stop.is_cancelled() {
+            return signaling::SightingAction::Reject;
+        }
+        self.router.lock().unwrap().sight_peer(device, room, false)
+    }
+
+    fn on_signal(&self, device: &str, room: &signaling::RoomTarget) -> signaling::SightingAction {
+        if self.stop.is_cancelled() {
+            return signaling::SightingAction::Reject;
+        }
+        self.router.lock().unwrap().sight_peer(device, room, true)
+    }
+
+    fn promote_org(&self, device: &str) {
+        if self.stop.is_cancelled() {
+            return;
+        }
+        self.router.lock().unwrap().promote_org(device);
+    }
+
+    fn on_gone(&self, device: &str, room: &signaling::RoomTarget) -> bool {
+        if self.stop.is_cancelled() {
+            return false;
+        }
+        self.router
+            .lock()
+            .unwrap()
+            .remove_peer_from_room(device, room)
+    }
+
+    fn on_room_closed(&self, room: &signaling::RoomTarget) -> Vec<String> {
+        if self.stop.is_cancelled() {
+            return Vec::new();
+        }
+        self.router.lock().unwrap().revoke_room(room)
+    }
 }
 
 struct SharedChatTask {
@@ -204,6 +421,7 @@ fn candidates(
         .into_iter()
         .collect();
     if roots.is_empty() {
+        origins.clear_unreadable();
         return Some((Vec::new(), Activity { live, owned: None }));
     }
     roots.sort_by_key(|p| std::cmp::Reverse(p.components().count()));
@@ -212,7 +430,7 @@ fn candidates(
         Some(("terminal", terminal)) => terminals.get(terminal).is_some_and(|chat| chats.contains_key(chat)),
         _ => false,
     };
-    let owned = discovery::owned(origins, &accept)?;
+    let owned = discovery::owned_for_roots(origins, &accept, &roots)?;
     let listeners = discovery::owned_listeners(origins, &owned)?;
     let active = Activity {
         live,
@@ -240,10 +458,22 @@ fn candidates(
                     && !l.signing_in
             })
             .filter_map(|mut listener| {
-                let chat = match listener.origin.as_deref()?.split_once(':')? {
-                    ("chat", chat) => chat.to_owned(),
-                    ("terminal", terminal) => terminals.get(terminal)?.clone(),
-                    _ => return None,
+                let chat = match listener.origin.as_deref()? {
+                    discovery::SIP_ENGINE_SHELL_ORIGIN => {
+                        let matched_root = roots.iter().find(|root| listener.belongs_to(root))?;
+                        let mut matching: Vec<&str> = chats
+                            .iter()
+                            .filter(|(_, root)| *root == matched_root)
+                            .map(|(chat, _)| chat.as_str())
+                            .collect();
+                        matching.sort_unstable();
+                        (*matching.first()?).to_owned()
+                    }
+                    origin => match origin.split_once(':')? {
+                        ("chat", chat) => chat.to_owned(),
+                        ("terminal", terminal) => terminals.get(terminal)?.clone(),
+                        _ => return None,
+                    },
                 };
                 let chat_root = chats.get(&chat)?;
                 listener.chat_id = Some(chat);
@@ -280,15 +510,14 @@ impl PreviewService {
             streams: StreamServices::default(),
         })))
     }
-    fn peer_sighting(&self) -> signaling::PeerSighting {
-        let router = self.0.router.clone();
-        Arc::new(move |device: &str, chat_id: Option<&str>| {
-            router
-                .lock()
-                .unwrap()
-                .peer_rooms
-                .insert(device.to_owned(), chat_id.map(str::to_owned));
+    fn room_tracker(&self, stop: CancellationToken) -> Arc<dyn signaling::RoomPeers> {
+        Arc::new(RoomTracker {
+            router: self.0.router.clone(),
+            stop,
         })
+    }
+    pub fn is_org_peer(&self, device: &str) -> bool {
+        self.0.router.lock().unwrap().is_org_peer(device)
     }
     pub fn sync_shared_chats(&self, chats: Vec<(String, bool)>) {
         let desired: HashMap<String, bool> = chats.into_iter().collect();
@@ -300,6 +529,7 @@ impl PreviewService {
         };
 
         let mut removed_handles = Vec::new();
+        let mut revoked_peers = Vec::new();
         {
             let mut active = self.0.shared_chats.lock().unwrap();
             let stale_ids: Vec<String> = active
@@ -318,11 +548,12 @@ impl PreviewService {
                 {
                     let mut router = self.0.router.lock().unwrap();
                     router.chat_outs.remove(&chat_id);
-                    router
-                        .peer_rooms
-                        .retain(|_, room| room.as_deref() != Some(chat_id.as_str()));
+                    revoked_peers.extend(router.revoke_room(&signaling::RoomTarget::SharedChat {
+                        chat_id: chat_id.clone(),
+                        publisher: false,
+                    }));
                 }
-                self.0.catalog.clear_remote_for_chat(&chat_id);
+                self.0.catalog.clear_shared_remote(&chat_id);
             }
 
             for (chat_id, publisher) in desired {
@@ -340,7 +571,7 @@ impl PreviewService {
                         .unwrap()
                         .chat_outs
                         .insert(chat_id.clone(), tx);
-                    Some(tokio::spawn(signaling::run_room(
+                    Some(tokio::spawn(signaling::run_room_tracked(
                         config,
                         signaling::RoomTarget::SharedChat {
                             chat_id: chat_id.clone(),
@@ -352,7 +583,7 @@ impl PreviewService {
                         stop.clone(),
                         self.0.signaling_wake.clone(),
                         self.signing_in(),
-                        Some(self.peer_sighting()),
+                        self.room_tracker(stop.clone()),
                     )))
                 } else {
                     None
@@ -367,8 +598,15 @@ impl PreviewService {
                 );
             }
         }
-        if !removed_handles.is_empty() && tokio::runtime::Handle::try_current().is_ok() {
+        if (!removed_handles.is_empty() || !revoked_peers.is_empty())
+            && tokio::runtime::Handle::try_current().is_ok()
+        {
             tokio::spawn(async move {
+                if let Some(peers) = peers {
+                    for device in revoked_peers {
+                        peers.remove(&device).await;
+                    }
+                }
                 for handle in removed_handles {
                     let _ = handle.await;
                 }
@@ -459,12 +697,13 @@ impl PreviewService {
         projects: Projects,
         signaling: Option<signaling::Config>,
     ) -> std::io::Result<()> {
-        let connector = Arc::new(LocalConnector(
-            self.0.catalog.clone(),
-            self.0.callback_routes.clone(),
-            self.0.streams.clone(),
-            self.0.scan_wake.clone(),
-        ));
+        let connector = Arc::new(LocalConnector {
+            catalog: self.0.catalog.clone(),
+            callback_routes: self.0.callback_routes.clone(),
+            streams: self.0.streams.clone(),
+            scan_wake: self.0.scan_wake.clone(),
+            router: self.0.router.clone(),
+        });
         let mut tasks = self.0.tasks.lock().unwrap();
         if tasks.started || tasks.closed || self.0.stop.is_cancelled() {
             return Ok(());
@@ -545,13 +784,14 @@ impl PreviewService {
                             tracing::debug!(
                                 "preview scan could not read processes; keeping the last result"
                             );
-                            return (Activity { live: true, owned: None }, None);
+                            return (Activity { live: true, owned: None }, None, false);
                         }
                         Err(error) => {
                             tracing::warn!(%error, "preview scan failed; keeping the last result");
-                            return (Activity { live: true, owned: None }, None);
+                            return (Activity { live: true, owned: None }, None, false);
                         }
                     };
+                    let pending_retries = origins.has_pending_retries();
                     let Planned {
                         known: mut servers,
                         probe,
@@ -575,15 +815,18 @@ impl PreviewService {
                     if let Err(error) = catalog.replace_local(servers) {
                         tracing::warn!(%error, "could not update preview services");
                     }
-                    (active, settling_until)
+                    (active, settling_until, pending_retries)
                 };
-                let (activity, settling_until) = tokio::select! { _ = stop.cancelled() => break, scanned = scan => scanned };
-                if !activity.active() && settling_until.is_none() {
+                let (activity, settling_until, pending_retries) = tokio::select! { _ = stop.cancelled() => break, scanned = scan => scanned };
+                if !activity.active() && !pending_retries && settling_until.is_none() {
                     pace.reset();
                     tokio::select! { _ = stop.cancelled() => break, _ = wake.notified() => {} }
                     continue;
                 }
                 let mut wait = pace.next(activity);
+                if pending_retries {
+                    wait = wait.min(SCAN_CADENCE);
+                }
                 if let Some(until) = settling_until {
                     wait = wait.min(
                         until
@@ -620,33 +863,24 @@ impl PreviewService {
                             None => break,
                         },
                     };
-                    let target_tx = {
-                        let state = router.lock().unwrap();
-                        match state.peer_rooms.get(&msg.to) {
-                            Some(Some(chat_id)) => state
-                                .chat_outs
-                                .get(chat_id)
-                                .cloned()
-                                .or_else(|| state.org_out.clone()),
-                            _ => state.org_out.clone(),
-                        }
-                    };
+                    let target_tx = router.lock().unwrap().route_outgoing(&msg.to);
                     if let Some(tx) = target_tx {
                         let _ = tx.send(msg).await;
                     }
                 }
             }));
 
-            tasks.handles.push(tokio::spawn(signaling::run_room(
+            let org_stop = self.0.stop.child_token();
+            tasks.handles.push(tokio::spawn(signaling::run_room_tracked(
                 config.clone(),
                 signaling::RoomTarget::Org,
                 self.0.catalog.clone(),
                 peers.clone(),
                 org_rx,
-                self.0.stop.child_token(),
+                org_stop.clone(),
                 self.0.signaling_wake.clone(),
                 self.signing_in(),
-                Some(self.peer_sighting()),
+                self.room_tracker(org_stop),
             )));
 
             let mut shared = self.0.shared_chats.lock().unwrap();
@@ -659,7 +893,7 @@ impl PreviewService {
                         .unwrap()
                         .chat_outs
                         .insert(chat_id.clone(), tx);
-                    entry.handle = Some(tokio::spawn(signaling::run_room(
+                    entry.handle = Some(tokio::spawn(signaling::run_room_tracked(
                         config.clone(),
                         signaling::RoomTarget::SharedChat {
                             chat_id: chat_id.clone(),
@@ -671,7 +905,7 @@ impl PreviewService {
                         entry.stop.clone(),
                         self.0.signaling_wake.clone(),
                         self.signing_in(),
-                        Some(self.peer_sighting()),
+                        self.room_tracker(entry.stop.clone()),
                     )));
                 }
             }
@@ -681,6 +915,7 @@ impl PreviewService {
     }
     pub fn stop(&self) {
         self.0.stop.cancel();
+        self.0.router.lock().unwrap().peers.clear();
         self.0.catalog.clear_remote();
     }
     pub async fn shutdown(&self) {
@@ -703,9 +938,18 @@ impl PreviewService {
         for task in handles.into_iter().chain(shared_handles) {
             let _ = task.await;
         }
+        if let Some(peers) = self.0.peers.get() {
+            peers.clear().await;
+        }
     }
 }
-struct LocalConnector(Catalog, CallbackRoutes, StreamServices, Arc<tokio::sync::Notify>);
+struct LocalConnector {
+    catalog: Catalog,
+    callback_routes: CallbackRoutes,
+    streams: StreamServices,
+    scan_wake: Arc<tokio::sync::Notify>,
+    router: Arc<Mutex<SignalingRouter>>,
+}
 #[async_trait::async_trait]
 impl Connector for LocalConnector {
     async fn connect(&self, id: &str) -> anyhow::Result<BoxIo> {
@@ -713,27 +957,53 @@ impl Connector for LocalConnector {
     }
     async fn connect_from(&self, peer: Option<&str>, id: &str) -> anyhow::Result<BoxIo> {
         let handler = self
-            .2
+            .streams
             .lock()
             .unwrap()
             .iter()
             .find(|(prefix, _)| id.starts_with(prefix.as_str()))
             .map(|(_, handler)| handler.clone());
         if let Some(handler) = handler {
+            let allowed = peer.is_some_and(|p| self.router.lock().unwrap().is_org_peer(p));
+            anyhow::ensure!(
+                allowed,
+                "stream service is only reachable from the owner's devices"
+            );
             return handler.connect_from(peer, id).await;
         }
-        if let Some(port) = self.1.target(peer, id) {
-            return CallbackRoutes::connect(port?).await;
+        if id.starts_with(login::SERVICE_PREFIX) {
+            let allowed = peer.is_some_and(|p| self.router.lock().unwrap().is_org_peer(p));
+            anyhow::ensure!(
+                allowed,
+                "sign-in callbacks are only reachable from the owner's devices"
+            );
+            let port = self
+                .callback_routes
+                .target(peer, id)
+                .unwrap_or_else(|| Err(anyhow::anyhow!("no sign-in is waiting for this callback")))?;
+            return CallbackRoutes::connect(port).await;
         }
         let route = self
-            .0
+            .catalog
             .local_route(id)
             .ok_or_else(|| anyhow::anyhow!("preview service stopped"))?;
+        if let Some(peer) = peer {
+            let allowed = {
+                let router = self.router.lock().unwrap();
+                router.is_org_peer(peer)
+                    || route
+                        .service
+                        .chat_id
+                        .as_deref()
+                        .is_some_and(|chat_id| router.can_access_shared_chat(peer, chat_id))
+            };
+            anyhow::ensure!(allowed, "preview service is not shared with this device");
+        }
         let (pid, started_at) = (route.listener.pid, route.listener.started_at);
         let valid =
             tokio::task::spawn_blocking(move || discovery::same_process(pid, started_at)).await?;
         if !valid {
-            self.3.notify_one();
+            self.scan_wake.notify_one();
         }
         anyhow::ensure!(valid, "preview process changed; waiting for rediscovery");
         Ok(Box::new(
@@ -1266,6 +1536,627 @@ mod tests {
         .expect("removing shared chat clears its remote catalog");
 
         service.shutdown().await;
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn shared_chat_guest_cannot_open_term_stream_or_login_callback_while_org_peer_can() {
+        use tokio::net::TcpListener;
+
+        struct EchoStream;
+        #[async_trait::async_trait]
+        impl Connector for EchoStream {
+            async fn connect(&self, _service: &str) -> anyhow::Result<BoxIo> {
+                let (ours, _theirs) = tokio::io::duplex(1024);
+                Ok(Box::new(ours))
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let catalog =
+            Catalog::open(dir.path().join("names.json"), "host".into(), "Host".into()).unwrap();
+        let callback_server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let callback_port = callback_server.local_addr().unwrap().port();
+        let accept_task = tokio::spawn(async move {
+            let _ = callback_server.accept().await;
+        });
+
+        let callback_routes = CallbackRoutes::default();
+        callback_routes.register("login-1", callback_port, "owner-laptop", Duration::from_secs(60));
+        callback_routes.register("login-guest", callback_port, "guest", Duration::from_secs(60));
+
+        let streams: StreamServices = Arc::new(Mutex::new(vec![(
+            "term:".to_owned(),
+            Arc::new(EchoStream) as Arc<dyn Connector>,
+        )]));
+        let router = Arc::new(Mutex::new(SignalingRouter::default()));
+        {
+            let mut state = router.lock().unwrap();
+            let (tx, _rx) = tokio::sync::mpsc::channel(4);
+            state.chat_outs.insert("chat-shared".into(), tx);
+            assert_eq!(
+                state.sight_peer(
+                    "guest",
+                    &signaling::RoomTarget::SharedChat {
+                        chat_id: "chat-shared".into(),
+                        publisher: true,
+                    },
+                    true,
+                ),
+                signaling::SightingAction::Allow
+            );
+            assert_eq!(
+                state.sight_peer("owner-laptop", &signaling::RoomTarget::Org, true),
+                signaling::SightingAction::Allow
+            );
+        }
+
+        let connector = LocalConnector {
+            catalog,
+            callback_routes,
+            streams,
+            scan_wake: Arc::new(tokio::sync::Notify::new()),
+            router,
+        };
+
+        assert!(
+            connector.connect_from(Some("guest"), "term:t1").await.is_err(),
+            "shared-chat guest must not reach serve_streams term:"
+        );
+        assert!(
+            connector
+                .connect_from(Some("guest"), &login::service_id("login-guest"))
+                .await
+                .is_err(),
+            "shared-chat guest must not reach login callbacks"
+        );
+        assert!(
+            connector
+                .connect_from(Some("unknown"), "term:t1")
+                .await
+                .is_err(),
+            "unknown peer must not reach serve_streams term:"
+        );
+        assert!(
+            connector.connect_from(None, "term:t1").await.is_err(),
+            "anonymous peer must not reach serve_streams term:"
+        );
+        assert!(
+            connector
+                .connect_from(Some("owner-laptop"), "term:t1")
+                .await
+                .is_ok(),
+            "org peer can reach serve_streams term:"
+        );
+        assert!(
+            connector
+                .connect_from(Some("owner-laptop"), &login::service_id("login-1"))
+                .await
+                .is_ok(),
+            "org peer can reach its registered login callback"
+        );
+        accept_task.abort();
+    }
+
+    #[tokio::test]
+    async fn shared_chat_guest_cannot_connect_to_another_chats_local_route() {
+        use tokio::net::TcpListener;
+
+        let dir = tempfile::tempdir().unwrap();
+        let catalog =
+            Catalog::open(dir.path().join("names.json"), "host".into(), "Host".into()).unwrap();
+        let backend = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let backend_addr = backend.local_addr().unwrap();
+        let accept_task = tokio::spawn(async move {
+            while let Ok((socket, _)) = backend.accept().await {
+                drop(socket);
+            }
+        });
+
+        let pid = std::process::id();
+        let started_at = discovery::current_process_started_at();
+        let make_listener = |cwd: &str, chat_id: Option<&str>| discovery::Listener {
+            pid,
+            parent: 1,
+            cwd: cwd.into(),
+            args: vec!["node".into(), "vite".into()],
+            started_at,
+            address: backend_addr,
+            zeron_owned: true,
+            origin: chat_id.map(|c| format!("chat:{c}")),
+            chat_id: chat_id.map(str::to_owned),
+            signing_in: false,
+            test_run: false,
+        };
+        catalog
+            .replace_local(vec![
+                (
+                    "/work/shared".into(),
+                    make_listener("/work/shared", Some("chat-shared")),
+                ),
+                (
+                    "/work/private".into(),
+                    make_listener("/work/private", Some("chat-private")),
+                ),
+                (
+                    "/work/unattached".into(),
+                    make_listener("/work/unattached", None),
+                ),
+            ])
+            .unwrap();
+        let services = catalog.local_services();
+        let shared_id = services
+            .iter()
+            .find(|s| s.chat_id.as_deref() == Some("chat-shared"))
+            .unwrap()
+            .id
+            .clone();
+        let private_id = services
+            .iter()
+            .find(|s| s.chat_id.as_deref() == Some("chat-private"))
+            .unwrap()
+            .id
+            .clone();
+        let unattached_id = services
+            .iter()
+            .find(|s| s.chat_id.is_none())
+            .unwrap()
+            .id
+            .clone();
+
+        let router = Arc::new(Mutex::new(SignalingRouter::default()));
+        {
+            let mut state = router.lock().unwrap();
+            let (tx1, _rx1) = tokio::sync::mpsc::channel(4);
+            let (tx2, _rx2) = tokio::sync::mpsc::channel(4);
+            state.chat_outs.insert("chat-shared".into(), tx1);
+            state.chat_outs.insert("chat-viewed".into(), tx2);
+            state.sight_peer(
+                "guest",
+                &signaling::RoomTarget::SharedChat {
+                    chat_id: "chat-shared".into(),
+                    publisher: true,
+                },
+                true,
+            );
+            state.sight_peer(
+                "viewer-host",
+                &signaling::RoomTarget::SharedChat {
+                    chat_id: "chat-viewed".into(),
+                    publisher: false,
+                },
+                false,
+            );
+            state.sight_peer("owner-laptop", &signaling::RoomTarget::Org, true);
+        }
+
+        let connector = LocalConnector {
+            catalog,
+            callback_routes: CallbackRoutes::default(),
+            streams: StreamServices::default(),
+            scan_wake: Arc::new(tokio::sync::Notify::new()),
+            router,
+        };
+
+        assert!(
+            connector
+                .connect_from(Some("guest"), &shared_id)
+                .await
+                .is_ok(),
+            "shared-chat guest can connect to its shared chat's local route"
+        );
+        assert!(
+            connector
+                .connect_from(Some("guest"), &private_id)
+                .await
+                .is_err(),
+            "shared-chat guest must not connect to another chat's local route"
+        );
+        assert!(
+            connector
+                .connect_from(Some("guest"), &unattached_id)
+                .await
+                .is_err(),
+            "shared-chat guest must not connect to a route without a chat_id"
+        );
+        assert!(
+            connector
+                .connect_from(Some("viewer-host"), &shared_id)
+                .await
+                .is_err(),
+            "peer from a non-published shared chat must not reach local routes"
+        );
+        assert!(
+            connector
+                .connect_from(Some("owner-laptop"), &private_id)
+                .await
+                .is_ok(),
+            "org peer can connect to private local routes"
+        );
+        assert!(
+            connector.connect_from(None, &private_id).await.is_ok(),
+            "local loopback proxy can connect to private local routes"
+        );
+        accept_task.abort();
+    }
+
+    #[test]
+    fn multi_room_signaling_router_preserves_remaining_rooms_and_blocks_org_spoofing() {
+        let mut router = SignalingRouter::default();
+        let (org_tx, _org_rx) = tokio::sync::mpsc::channel(4);
+        let (tx_a, _rx_a) = tokio::sync::mpsc::channel(4);
+        let (tx_b, _rx_b) = tokio::sync::mpsc::channel(4);
+        router.org_out = Some(org_tx);
+        router.chat_outs.insert("chat-a".into(), tx_a);
+        router.chat_outs.insert("chat-b".into(), tx_b);
+
+        let room_a = signaling::RoomTarget::SharedChat {
+            chat_id: "chat-a".into(),
+            publisher: true,
+        };
+        let room_b = signaling::RoomTarget::SharedChat {
+            chat_id: "chat-b".into(),
+            publisher: true,
+        };
+
+        // Guest belongs to both chat-a and chat-b.
+        assert_eq!(
+            router.sight_peer("guest", &room_a, true),
+            signaling::SightingAction::Allow
+        );
+        assert_eq!(
+            router.sight_peer("guest", &room_b, true),
+            signaling::SightingAction::Allow
+        );
+        assert!(router.can_access_shared_chat("guest", "chat-a"));
+        assert!(router.can_access_shared_chat("guest", "chat-b"));
+        assert!(!router.is_org_peer("guest"));
+
+        // Revoking chat-a leaves guest authorized for chat-b without closing its peer.
+        assert!(router.revoke_room(&room_a).is_empty());
+        assert!(!router.can_access_shared_chat("guest", "chat-a"));
+        assert!(router.can_access_shared_chat("guest", "chat-b"));
+        assert!(router.route_outgoing("guest").is_some());
+
+        // Revoking chat-b now revokes guest completely.
+        assert_eq!(router.revoke_room(&room_b), vec!["guest".to_owned()]);
+        assert!(!router.can_access_shared_chat("guest", "chat-b"));
+
+        // An Org peer cannot be hijacked by a SharedChat signal with the same device id.
+        assert_eq!(
+            router.sight_peer("owner-device", &signaling::RoomTarget::Org, true),
+            signaling::SightingAction::Allow
+        );
+        assert_eq!(
+            router.sight_peer("owner-device", &room_b, true),
+            signaling::SightingAction::Reject
+        );
+        assert!(router.is_org_peer("owner-device"));
+
+        // A device previously sighted only in SharedChat must reset before promoting to Org.
+        assert_eq!(
+            router.sight_peer("spoofed", &room_b, true),
+            signaling::SightingAction::Allow
+        );
+        assert_eq!(
+            router.sight_peer("spoofed", &signaling::RoomTarget::Org, true),
+            signaling::SightingAction::ResetThenAllow
+        );
+        assert!(!router.is_org_peer("spoofed"));
+        assert!(!router.can_access_shared_chat("spoofed", "chat-b"));
+        router.promote_org("spoofed");
+        assert!(router.is_org_peer("spoofed"));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn unsharing_a_shared_chat_closes_active_guest_peer_connection() {
+        use futures::{SinkExt, StreamExt};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+        use tokio_tungstenite::tungstenite::Message as WsMessage;
+        use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
+
+        struct StaticToken;
+        #[async_trait::async_trait]
+        impl signaling::TokenSource for StaticToken {
+            async fn token(&self) -> anyhow::Result<String> {
+                Ok("tok-1".into())
+            }
+        }
+
+        struct MockTermConnector(Arc<AtomicBool>);
+        #[async_trait::async_trait]
+        impl Connector for MockTermConnector {
+            async fn connect(&self, _service: &str) -> anyhow::Result<BoxIo> {
+                self.0.store(true, Ordering::SeqCst);
+                let (ours, _theirs) = tokio::io::duplex(1024);
+                Ok(Box::new(ours))
+            }
+        }
+
+        #[derive(Default)]
+        struct MockRoom {
+            peers: HashMap<String, tokio::sync::mpsc::UnboundedSender<String>>,
+            catalogs: HashMap<String, serde_json::Value>,
+        }
+
+        let rooms: Arc<tokio::sync::Mutex<HashMap<String, MockRoom>>> = Default::default();
+        let ws_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let ws_addr = ws_listener.local_addr().unwrap();
+        let rooms_srv = rooms.clone();
+        let server = tokio::spawn(async move {
+            while let Ok((stream, _)) = ws_listener.accept().await {
+                let rooms_srv = rooms_srv.clone();
+                tokio::spawn(async move {
+                    let captured = Arc::new(Mutex::new((String::new(), String::new())));
+                    let captured_cb = captured.clone();
+                    let Ok(ws) = tokio_tungstenite::accept_hdr_async(
+                        stream,
+                        move |req: &Request, resp: Response| {
+                            let path = req.uri().path().to_owned();
+                            let device = req
+                                .uri()
+                                .query()
+                                .unwrap_or_default()
+                                .split('&')
+                                .filter_map(|p| p.split_once('='))
+                                .find_map(|(k, v)| (k == "device").then(|| v.to_owned()))
+                                .unwrap_or_default();
+                            *captured_cb.lock().unwrap() = (path, device);
+                            Ok(resp)
+                        },
+                    )
+                    .await
+                    else {
+                        return;
+                    };
+                    let (room_path, device) = captured.lock().unwrap().clone();
+                    let (mut write, mut read) = ws.split();
+                    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+                    {
+                        let mut map = rooms_srv.lock().await;
+                        let room = map.entry(room_path.clone()).or_default();
+                        for (other, services) in &room.catalogs {
+                            if other != &device {
+                                let _ = tx.send(
+                                    serde_json::json!({
+                                        "type": "catalog",
+                                        "device": other,
+                                        "services": services,
+                                    })
+                                    .to_string(),
+                                );
+                            }
+                        }
+                        room.peers.insert(device.clone(), tx.clone());
+                    }
+                    let writer = tokio::spawn(async move {
+                        while let Some(text) = rx.recv().await {
+                            if write.send(WsMessage::Text(text)).await.is_err() {
+                                break;
+                            }
+                        }
+                    });
+                    while let Some(Ok(msg)) = read.next().await {
+                        let WsMessage::Text(text) = msg else {
+                            continue;
+                        };
+                        if text == "ping" {
+                            let _ = tx.send("pong".into());
+                            continue;
+                        }
+                        let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+                            continue;
+                        };
+                        match value["type"].as_str() {
+                            Some("catalog") => {
+                                let services = value["services"].clone();
+                                let mut map = rooms_srv.lock().await;
+                                let room = map.entry(room_path.clone()).or_default();
+                                room.catalogs.insert(device.clone(), services.clone());
+                                let out = serde_json::json!({
+                                    "type": "catalog",
+                                    "device": device,
+                                    "services": services,
+                                })
+                                .to_string();
+                                for (other, peer_tx) in &room.peers {
+                                    if other != &device {
+                                        let _ = peer_tx.send(out.clone());
+                                    }
+                                }
+                            }
+                            Some("signal") => {
+                                let Some(to) = value["to"].as_str() else {
+                                    continue;
+                                };
+                                let out = serde_json::json!({
+                                    "type": "signal",
+                                    "from": device,
+                                    "signal": value["signal"],
+                                })
+                                .to_string();
+                                let map = rooms_srv.lock().await;
+                                if let Some(peer_tx) =
+                                    map.get(&room_path).and_then(|r| r.peers.get(to))
+                                {
+                                    let _ = peer_tx.send(out);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    let mut map = rooms_srv.lock().await;
+                    if let Some(room) = map.get_mut(&room_path) {
+                        room.peers.remove(&device);
+                        room.catalogs.remove(&device);
+                    }
+                    writer.abort();
+                });
+            }
+        });
+
+        let backend = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let backend_addr = backend.local_addr().unwrap();
+        let backend_task = tokio::spawn(async move {
+            while let Ok((mut socket, _)) = backend.accept().await {
+                tokio::spawn(async move {
+                    let _ = socket.write_all(b"hello-shared").await;
+                    let _ = socket.shutdown().await;
+                });
+            }
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let host =
+            PreviewService::new(dir.path().join("host.json"), "host".into(), "Host".into())
+                .unwrap();
+        let term_reached = Arc::new(AtomicBool::new(false));
+        host.serve_streams("term:", Arc::new(MockTermConnector(term_reached.clone())));
+
+        let pid = std::process::id();
+        let started_at = discovery::current_process_started_at();
+        let make_listener = |cwd: &str, chat_id: &str| discovery::Listener {
+            pid,
+            parent: 1,
+            cwd: cwd.into(),
+            args: vec!["node".into(), "vite".into()],
+            started_at,
+            address: backend_addr,
+            zeron_owned: true,
+            origin: Some(format!("chat:{chat_id}")),
+            chat_id: Some(chat_id.into()),
+            signing_in: false,
+            test_run: false,
+        };
+        // Seed a placeholder so we can observe the initial empty scan finish and park.
+        host.catalog()
+            .replace_local(vec![(
+                "/work/boot".into(),
+                make_listener("/work/boot", "chat-boot"),
+            )])
+            .unwrap();
+        let mut host_changes = host.catalog().subscribe();
+
+        host.start(
+            Arc::new(Scope::default),
+            Some(signaling::Config {
+                edge_url: format!("http://{ws_addr}"),
+                org_id: "org-host".into(),
+                tokens: Arc::new(StaticToken),
+            }),
+        )
+        .await
+        .unwrap();
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            host_changes.wait_for(|s| s.services.is_empty()),
+        )
+        .await
+        .expect("initial host scan parked")
+        .unwrap();
+
+        host.catalog()
+            .replace_local(vec![
+                (
+                    "/work/shared".into(),
+                    make_listener("/work/shared", "chat-shared"),
+                ),
+                (
+                    "/work/private".into(),
+                    make_listener("/work/private", "chat-private"),
+                ),
+            ])
+            .unwrap();
+        let host_services = host.catalog().local_services();
+        let shared_svc_id = host_services
+            .iter()
+            .find(|s| s.chat_id.as_deref() == Some("chat-shared"))
+            .unwrap()
+            .id
+            .clone();
+        let private_svc_id = host_services
+            .iter()
+            .find(|s| s.chat_id.as_deref() == Some("chat-private"))
+            .unwrap()
+            .id
+            .clone();
+        host.sync_shared_chats(vec![("chat-shared".into(), true)]);
+
+        let guest =
+            PreviewService::new(dir.path().join("guest.json"), "guest".into(), "Guest".into())
+                .unwrap();
+        guest
+            .start(
+                Arc::new(Scope::default),
+                Some(signaling::Config {
+                    edge_url: format!("http://{ws_addr}"),
+                    org_id: "org-guest".into(),
+                    tokens: Arc::new(StaticToken),
+                }),
+            )
+            .await
+            .unwrap();
+        guest.sync_shared_chats(vec![("chat-shared".into(), false)]);
+
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let svcs = guest.catalog().snapshot().services;
+                if svcs.iter().any(|s| s.id == shared_svc_id) {
+                    assert!(
+                        !svcs.iter().any(|s| s.id == private_svc_id),
+                        "private chat service must never be advertised to shared chat"
+                    );
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("guest received shared chat preview catalog");
+
+        let mut stream = tokio::time::timeout(
+            Duration::from_secs(20),
+            guest.open_peer_stream("host", &shared_svc_id),
+        )
+        .await
+        .expect("guest paired with host in time")
+        .expect("guest opened shared chat preview stream");
+        let mut reply = String::new();
+        stream.read_to_string(&mut reply).await.unwrap();
+        assert_eq!(reply, "hello-shared");
+        drop(stream);
+
+        assert!(
+            host.peer_ready("guest").await,
+            "guest peer connection should be active on host"
+        );
+        assert!(
+            guest.open_peer_stream("host", "term:t1").await.is_err(),
+            "shared-chat guest must be blocked from opening term: over live DataChannel"
+        );
+        assert!(!term_reached.load(Ordering::SeqCst));
+        assert!(
+            guest
+                .open_peer_stream("host", &private_svc_id)
+                .await
+                .is_err(),
+            "shared-chat guest must be blocked from private chat route over live DataChannel"
+        );
+
+        host.sync_shared_chats(Vec::new());
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while host.peer_ready("guest").await {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("unsharing the chat actively closed the guest peer DataChannel");
+
+        guest.shutdown().await;
+        host.shutdown().await;
+        backend_task.abort();
         server.abort();
     }
 }

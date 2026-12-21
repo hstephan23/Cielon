@@ -7325,6 +7325,7 @@ type LoginChildHandles = (
 
 fn wire_login_child(mut child: zeron_harness::process::Child) -> LoginChildHandles {
     let output = Arc::new(Mutex::new(String::new()));
+    let mut readers = Vec::new();
     for pipe in [
         child
             .stdout
@@ -7339,7 +7340,7 @@ fn wire_login_child(mut child: zeron_harness::process::Child) -> LoginChildHandl
     .flatten()
     {
         let sink = output.clone();
-        tokio::spawn(async move {
+        readers.push(tokio::spawn(async move {
             use tokio::io::AsyncReadExt;
             let mut pipe = pipe;
             let mut buf = [0u8; 4096];
@@ -7349,7 +7350,7 @@ fn wire_login_child(mut child: zeron_harness::process::Child) -> LoginChildHandl
                 }
                 lock(&sink).push_str(&String::from_utf8_lossy(&buf[..n]));
             }
-        });
+        }));
     }
     let child = Arc::new(Mutex::new(Some(child)));
     let exit: Arc<Mutex<Option<Option<i32>>>> = Arc::new(Mutex::new(None));
@@ -7357,26 +7358,34 @@ fn wire_login_child(mut child: zeron_harness::process::Child) -> LoginChildHandl
         let child = child.clone();
         let exit = exit.clone();
         tokio::spawn(async move {
-            loop {
-                {
+            let exit_code = loop {
+                let status = {
                     let mut slot = lock(&child);
                     match slot.as_mut().map(|c| c.try_wait()) {
-                        None => break,
+                        None => return,
                         Some(Ok(Some(status))) => {
-                            *lock(&exit) = Some(status.code());
                             *slot = None;
-                            break;
+                            Some(status.code())
                         }
-                        Some(Ok(None)) => {}
+                        Some(Ok(None)) => None,
                         Some(Err(_)) => {
-                            *lock(&exit) = Some(None);
                             *slot = None;
-                            break;
+                            Some(None)
                         }
                     }
+                };
+                if let Some(code) = status {
+                    break code;
                 }
                 tokio::time::sleep(Duration::from_millis(200)).await;
-            }
+            };
+            let _ = tokio::time::timeout(Duration::from_secs(1), async {
+                for reader in readers {
+                    let _ = reader.await;
+                }
+            })
+            .await;
+            *lock(&exit) = Some(exit_code);
         });
     }
     (child, output, exit)
@@ -7705,13 +7714,14 @@ async fn await_login_url(
 ) -> String {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
+        let exited = lock(exit).is_some();
         if let Some(url) = scan(&lock(output)) {
             break url;
         }
-        if lock(exit).is_some() || Instant::now() > deadline {
+        if exited || Instant::now() > deadline {
             break String::new();
         }
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
 
@@ -9119,12 +9129,8 @@ mod tests {
     }
 
     #[cfg(target_os = "macos")]
-    static SECURITY_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
-    #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn claude_login_falls_back_to_the_file_when_the_keychain_refuses() {
-        let _lock = SECURITY_TEST_LOCK.lock().await;
         use std::os::unix::fs::PermissionsExt;
         let _guard = keychain::SECURITY_TEST_LOCK.lock().await;
         let dir = tempfile::tempdir().unwrap();
@@ -9528,7 +9534,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn antigravity_unified_keychain_login_detection_switch_and_verified_forget() {
-        let _lock = SECURITY_TEST_LOCK.lock().await;
+        let _lock = keychain::SECURITY_TEST_LOCK.lock().await;
         use std::os::unix::fs::PermissionsExt;
 
         struct SecurityOverrideGuard;
@@ -9755,7 +9761,7 @@ sys.exit(run(sys.argv[1:]))
     #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn antigravity_sign_out_revalidates_file_after_keychain_and_serializes_with_migration() {
-        let _lock = SECURITY_TEST_LOCK.lock().await;
+        let _lock = keychain::SECURITY_TEST_LOCK.lock().await;
         use std::os::unix::fs::PermissionsExt;
 
         struct SecurityOverrideGuard;
@@ -9905,7 +9911,7 @@ sys.exit(44)
     #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn antigravity_forget_fails_when_keychain_item_cannot_be_identified() {
-        let _lock = SECURITY_TEST_LOCK.lock().await;
+        let _lock = keychain::SECURITY_TEST_LOCK.lock().await;
         use std::os::unix::fs::PermissionsExt;
 
         struct SecurityOverrideGuard;
@@ -10227,7 +10233,7 @@ sys.exit(0)
     #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn antigravity_usage_skips_keychain_when_slot_token_is_fresh() {
-        let _lock = SECURITY_TEST_LOCK.lock().await;
+        let _lock = keychain::SECURITY_TEST_LOCK.lock().await;
         use std::os::unix::fs::PermissionsExt;
 
         struct SecurityOverrideGuard;
@@ -10303,7 +10309,7 @@ sys.exit(0)
     #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn keychain_helper_terminates_and_reaps_child_on_cancellation() {
-        let _lock = SECURITY_TEST_LOCK.lock().await;
+        let _lock = keychain::SECURITY_TEST_LOCK.lock().await;
         use std::os::unix::fs::PermissionsExt;
 
         struct SecurityOverrideGuard;
@@ -10427,7 +10433,7 @@ sys.exit(0)
     #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn keychain_helper_terminates_and_reaps_child_on_timeout() {
-        let _lock = SECURITY_TEST_LOCK.lock().await;
+        let _lock = keychain::SECURITY_TEST_LOCK.lock().await;
         use std::os::unix::fs::PermissionsExt;
 
         struct SecurityOverrideGuard;

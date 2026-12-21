@@ -79,11 +79,31 @@ const bodyJson = async <T>(request: Request): Promise<T | undefined> => {
   }
 };
 
+export const checkNativeDeviceNotRevoked = async (
+  env: Env,
+  auth: Verified
+): Promise<Response | undefined> => {
+  if (auth.authMethod !== "native" || !auth.nativeDeviceId || !env.USER_DIRECTORY) {
+    return undefined;
+  }
+  const revoked = await callUserDirectory(
+    env,
+    (d) => d.isNativeDeviceRevoked(auth.userId, auth.nativeDeviceId!),
+    { safeToRetry: true }
+  );
+  if (revoked) {
+    return json({ error: "device_revoked", message: "This device has been revoked." }, 401);
+  }
+  return undefined;
+};
+
 const requireUserCaller = async (request: Request, env: Env): Promise<Verified | Response> => {
   const token = bearerFromRequest(request);
   const caller = token ? await verifyToken(env, token) : undefined;
   if (!caller) return json({ error: "invalid or missing bearer token" }, 401);
   if (caller.kind === "runner") return json({ error: "forbidden" }, 403);
+  const revoked = await checkNativeDeviceNotRevoked(env, caller);
+  if (revoked) return revoked;
   return caller;
 };
 

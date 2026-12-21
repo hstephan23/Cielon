@@ -328,7 +328,9 @@ local function terms_of(q: string): { Term }
 		for k = 1, n do
 			chars[k] = string.sub(word, k, k)
 		end
-		local starts = if n == 1 then word else nil
+		local b = string.byte(word, 1) :: number
+		local is_alnum = (b >= 97 and b <= 122) or (b >= 48 and b <= 57) or (b >= 65 and b <= 90)
+		local starts = if n == 1 and is_alnum then word else nil
 		table.insert(out, { text = word, chars = chars, starts = starts })
 	end
 	return out

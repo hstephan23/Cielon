@@ -219,7 +219,7 @@ impl DocHost {
         let host = self.clone();
         let chat = chat_id.to_string();
         self.spawn_worker_on(&runtime, async move {
-            if host.remote_host_for(&chat).is_some() {
+            if !host.is_non_owner_local_share(&chat) && host.remote_host_for(&chat).is_some() {
                 host.deliver_attachments(&chat, &transfers).await;
             }
         });

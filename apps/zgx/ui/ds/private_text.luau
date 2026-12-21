@@ -5,7 +5,8 @@ local locale = require("@self/locale")
 local M = {}
 
 M.hidden = ui.persist("private_text_hidden", true)
-M.forced = ui.shared("private_text_forced", false)
+local forced_ok, forced_shared = pcall(ui.shared, "private_text_forced", false)
+M.forced = if forced_ok and forced_shared then forced_shared else ui.state("ds_private_text_forced", false)
 
 function M.is_hidden(): boolean
 	return M.hidden:get() or M.forced:get()

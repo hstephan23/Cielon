@@ -207,6 +207,8 @@ pub struct SharedChatItem {
     pub acl_version: u64,
     pub last_activity_at: i64,
     pub member_count: u32,
+    #[uniffi(default = false)]
+    pub supports_control_grants: bool,
 }
 
 impl From<zeron_proto::SharedChatItem> for SharedChatItem {
@@ -238,6 +240,7 @@ impl From<zeron_proto::SharedChatItem> for SharedChatItem {
             acl_version: item.acl_version,
             last_activity_at: item.last_activity_at,
             member_count: item.member_count,
+            supports_control_grants: false,
         }
     }
 }
@@ -282,6 +285,10 @@ pub struct PresenceMember {
     pub state: PresenceState,
     pub role: Option<ShareRole>,
     pub updated_at: i64,
+    #[uniffi(default = None)]
+    pub open_door: Option<bool>,
+    #[uniffi(default = None)]
+    pub typing_draft: Option<String>,
 }
 
 impl From<zeron_proto::PresenceMember> for PresenceMember {
@@ -292,6 +299,8 @@ impl From<zeron_proto::PresenceMember> for PresenceMember {
             state: m.state.into(),
             role: m.role.map(Into::into),
             updated_at: m.updated_at,
+            open_door: m.open_door,
+            typing_draft: m.typing_draft,
         }
     }
 }
@@ -414,7 +423,19 @@ impl CoreClient {
         self.client
             .shared_chats()
             .into_iter()
-            .map(Into::into)
+            .map(|item| {
+                let supports_control_grants =
+                    self.client.share_supports_control_grants(&item.chat_id);
+                let mut ffi: SharedChatItem = item.into();
+                ffi.supports_control_grants = supports_control_grants;
+                if !ffi.frozen
+                    && supports_control_grants
+                    && self.client.active_control_grant(&ffi.chat_id).is_some()
+                {
+                    ffi.read_only = false;
+                }
+                ffi
+            })
             .collect()
     }
 
@@ -457,6 +478,23 @@ impl SessionHandle {
 
     pub fn is_frozen(&self) -> bool {
         self.inner.is_frozen()
+    }
+
+    pub fn supports_control_grants(&self) -> bool {
+        self.inner.supports_control_grants()
+    }
+
+    pub fn has_active_control_grant(&self) -> bool {
+        self.inner.has_active_control_grant()
+    }
+
+    pub async fn refresh_control_grants(&self) -> CoreResult<bool> {
+        let inner = self.inner.clone();
+        on_runtime(async move {
+            inner.refresh_control_grants().await?;
+            Ok(inner.has_active_control_grant())
+        })
+        .await
     }
 
     pub fn host_kind(&self) -> SessionHostKind {
@@ -514,6 +552,19 @@ impl SessionHandle {
         let inner = self.inner.clone();
         let proto_state: zeron_proto::PresenceState = state.into();
         on_runtime(async move { inner.set_presence(proto_state).await }).await
+    }
+
+    pub async fn set_presence_update(
+        &self,
+        state: PresenceState,
+        open_door: Option<bool>,
+        typing_draft: Option<String>,
+    ) -> CoreResult<()> {
+        let inner = self.inner.clone();
+        let proto_state: zeron_proto::PresenceState = state.into();
+        let draft = typing_draft.map(Some);
+        on_runtime(async move { inner.set_presence_update(proto_state, open_door, draft).await })
+            .await
     }
 }
 
@@ -672,6 +723,22 @@ mod tests {
         assert!(ffi_item.read_only);
         assert_eq!(ffi_item.host_kind, SessionHostKind::Local);
         assert_eq!(ffi_item.member_count, 3);
+        assert!(!ffi_item.supports_control_grants);
+
+        let member = zeron_proto::PresenceMember {
+            user_id: "u1".into(),
+            device_id: "mac-1".into(),
+            state: zeron_proto::PresenceState::Typing,
+            role: Some(zeron_proto::ShareRole::Owner),
+            updated_at: 42,
+            viewport: None,
+            pointer: None,
+            open_door: Some(true),
+            typing_draft: Some("draft text".into()),
+        };
+        let ffi_member: PresenceMember = member.into();
+        assert_eq!(ffi_member.open_door, Some(true));
+        assert_eq!(ffi_member.typing_draft.as_deref(), Some("draft text"));
     }
 
     #[test]
@@ -697,11 +764,14 @@ mod tests {
 
         let shared = client.shared_chats();
         assert_eq!(shared.len(), 2);
+        assert!(shared.iter().all(|item| item.supports_control_grants));
 
         let viewer = client
             .open_session("demo-shared-local-viewer".into())
             .unwrap();
         assert_eq!(viewer.share_role(), ShareRole::Viewer);
+        assert!(viewer.supports_control_grants());
+        assert!(!viewer.has_active_control_grant());
         assert!(viewer.is_read_only());
         assert!(!viewer.is_frozen());
         assert_eq!(viewer.host_kind(), SessionHostKind::Local);
@@ -725,15 +795,73 @@ mod tests {
             .unwrap();
         rt.block_on(async {
             viewer
+                .set_presence_update(
+                    PresenceState::Typing,
+                    Some(true),
+                    Some("drafting fix".into()),
+                )
+                .await
+                .unwrap();
+            assert!(viewer.presence().iter().any(|m| {
+                m.device_id == "ios-mobile-test"
+                    && m.state == PresenceState::Typing
+                    && m.open_door == Some(true)
+                    && m.typing_draft.as_deref() == Some("drafting fix")
+            }));
+
+            viewer
                 .set_presence(PresenceState::Commenting)
                 .await
                 .unwrap();
+            assert!(viewer.presence().iter().any(|m| {
+                m.device_id == "ios-mobile-test"
+                    && m.state == PresenceState::Commenting
+                    && m.open_door == Some(true)
+                    && m.typing_draft.is_none()
+            }));
+
+            // Active control grant unlocks read_only on Viewer session & SharedChatItem.
+            let grant = zeron_proto::ControlGrant {
+                seq: 1,
+                rev_seq: None,
+                id: "ffi-grant-1".into(),
+                chat_id: "demo-shared-local-viewer".into(),
+                requester_user_id: client.client.user_id().to_owned(),
+                scope: zeron_proto::ControlGrantScope::Session,
+                status: zeron_proto::ControlGrantStatus::Approved,
+                created_at: 100,
+                updated_at: 100,
+                ..Default::default()
+            };
+            assert!(viewer.inner.merge_control_grants(vec![grant.clone()]));
+            assert!(viewer.has_active_control_grant());
+            assert!(!viewer.is_read_only());
+            assert!(
+                client
+                    .shared_chats()
+                    .iter()
+                    .find(|s| s.chat_id == "demo-shared-local-viewer")
+                    .is_some_and(|s| !s.read_only && s.supports_control_grants)
+            );
+            assert!(viewer.refresh_control_grants().await.unwrap());
             assert!(
                 viewer
-                    .presence()
-                    .iter()
-                    .any(|m| m.device_id == "ios-mobile-test" && m.state == PresenceState::Commenting)
+                    .send(SendRequest {
+                        text: "allowed under grant".into(),
+                        busy: BusyPolicy::Queue,
+                        attachments: Vec::new(),
+                        worktree: None,
+                    })
+                    .is_ok()
             );
+            let revoked = zeron_proto::ControlGrant {
+                rev_seq: Some(2),
+                status: zeron_proto::ControlGrantStatus::Revoked,
+                ..grant
+            };
+            assert!(viewer.inner.merge_control_grants(vec![revoked]));
+            assert!(!viewer.has_active_control_grant());
+            assert!(viewer.is_read_only());
 
             let note = viewer
                 .post_comment("FFI note".into(), Some("dslv-m1".into()))

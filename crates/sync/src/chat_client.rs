@@ -3,7 +3,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use futures::future::BoxFuture;
-use tokio::sync::{broadcast, mpsc, oneshot, watch};
+use tokio::sync::{Notify, broadcast, mpsc, oneshot, watch};
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 
 use crate::chat_frames::{self as wire, frame_type};
@@ -420,6 +420,60 @@ fn encode_presence_payload(
     }
 }
 
+const MAX_RAW_PRESENCE_QUEUED: usize = 8;
+
+#[derive(Default)]
+struct PresenceOutbox {
+    raw: VecDeque<(wire::PresenceOutHeader, Vec<u8>)>,
+    structured: Vec<(wire::PresenceOutHeader, Vec<u8>)>,
+}
+
+impl PresenceOutbox {
+    fn push_raw(&mut self, header: wire::PresenceOutHeader, payload: Vec<u8>) {
+        if self.raw.len() >= MAX_RAW_PRESENCE_QUEUED {
+            self.raw.pop_front();
+        }
+        self.raw.push_back((header, payload));
+    }
+
+    fn push_structured(&mut self, header: wire::PresenceOutHeader, payload: Vec<u8>) {
+        self.structured.push((header, payload));
+        if self.structured.len() > 1 {
+            let mut iter = self.structured.drain(..);
+            if let Some(first) = iter.next() {
+                let extra: Vec<_> = iter.collect();
+                self.structured = coalesce_presence_burst(first, extra);
+            }
+        }
+    }
+}
+
+async fn next_presence_batch(
+    outbox: &(Mutex<PresenceOutbox>, Notify),
+) -> Vec<(wire::PresenceOutHeader, Vec<u8>)> {
+    loop {
+        let notified = outbox.1.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        let mut frames = Vec::new();
+        {
+            let mut guard = lock(&outbox.0);
+            frames.extend(guard.raw.drain(..));
+            if !guard.structured.is_empty() {
+                let mut iter = guard.structured.drain(..);
+                if let Some(first) = iter.next() {
+                    let extra: Vec<_> = iter.collect();
+                    frames.extend(coalesce_presence_burst(first, extra));
+                }
+            }
+        }
+        if !frames.is_empty() {
+            return frames;
+        }
+        notified.await;
+    }
+}
+
 fn coalesce_presence_burst(
     first: (wire::PresenceOutHeader, Vec<u8>),
     extra: Vec<(wire::PresenceOutHeader, Vec<u8>)>,
@@ -431,6 +485,7 @@ fn coalesce_presence_burst(
     let mut latest_header: Option<wire::PresenceOutHeader> = None;
     let mut merged_payload = serde_json::Map::new();
     let mut saw_left = false;
+    let mut saw_draft_clear = false;
 
     for (hdr, payload) in std::iter::once(first).chain(extra) {
         if hdr.state.is_none() {
@@ -439,23 +494,68 @@ fn coalesce_presence_burst(
         }
         if hdr.state.as_deref() == Some("left") {
             saw_left = true;
+            saw_draft_clear = false;
             latest_header = Some(hdr);
             merged_payload.clear();
             continue;
         }
         if saw_left {
             saw_left = false;
+            saw_draft_clear = false;
             merged_payload.clear();
         }
-        latest_header = Some(hdr);
-        if let Ok(serde_json::Value::Object(map)) = serde_json::from_slice(&payload) {
-            for (k, v) in map {
-                merged_payload.insert(k, v);
+        let is_typing = hdr.state.as_deref() == Some("typing");
+        let parsed = serde_json::from_slice::<serde_json::Value>(&payload)
+            .ok()
+            .and_then(|v| match v {
+                serde_json::Value::Object(map) => Some(map),
+                _ => None,
+            });
+        if !is_typing {
+            if merged_payload.remove("typingDraft").is_some() {
+                saw_draft_clear = true;
+            }
+            if let Some(map) = parsed {
+                for (k, v) in map {
+                    if k == "typingDraft" {
+                        saw_draft_clear = true;
+                        continue;
+                    }
+                    merged_payload.insert(k, v);
+                }
+            }
+        } else {
+            let mut has_draft_key = false;
+            if let Some(map) = parsed {
+                for (k, v) in map {
+                    if k == "typingDraft" {
+                        has_draft_key = true;
+                        if v.is_null() || v == serde_json::Value::Bool(false) {
+                            saw_draft_clear = true;
+                            merged_payload.insert(k, serde_json::Value::Null);
+                        } else {
+                            saw_draft_clear = false;
+                            merged_payload.insert(k, v);
+                        }
+                    } else {
+                        merged_payload.insert(k, v);
+                    }
+                }
+            }
+            if !has_draft_key
+                && (merged_payload.remove("typingDraft").is_some() || saw_draft_clear)
+            {
+                saw_draft_clear = true;
+                merged_payload.insert("typingDraft".into(), serde_json::Value::Null);
             }
         }
+        latest_header = Some(hdr);
     }
 
     if let Some(hdr) = latest_header {
+        if hdr.state.as_deref() != Some("typing") {
+            merged_payload.remove("typingDraft");
+        }
         let payload = if saw_left || merged_payload.is_empty() {
             Vec::new()
         } else {
@@ -766,7 +866,7 @@ pub struct ChatClient {
     nudge: mpsc::Sender<()>,
     probe: mpsc::Sender<()>,
     redial: mpsc::Sender<()>,
-    presence_out: mpsc::Sender<(wire::PresenceOutHeader, Vec<u8>)>,
+    presence_outbox: Arc<(Mutex<PresenceOutbox>, Notify)>,
     ctrl_out: mpsc::Sender<Vec<u8>>,
     flags: Arc<Flags>,
     task: Option<tokio::task::JoinHandle<()>>,
@@ -815,10 +915,13 @@ fn state_is_read_only(state: &wire::StateHeader) -> bool {
 
 fn flags_read_only(flags: &Flags) -> bool {
     use std::sync::atomic::Ordering::Acquire;
-    if flags.server_frozen.load(Acquire) || flags.explicit_read_only.load(Acquire) {
+    if flags.server_frozen.load(Acquire) {
         return true;
     }
-    flags.server_read_only.load(Acquire) && !flags.control_grant_writable.load(Acquire)
+    if flags.control_grant_writable.load(Acquire) {
+        return false;
+    }
+    flags.explicit_read_only.load(Acquire) || flags.server_read_only.load(Acquire)
 }
 
 fn note_throttle(backoff: &Mutex<ThrottleBackoff>, retry_after: Option<Duration>) -> Duration {
@@ -1047,7 +1150,7 @@ impl ChatClient {
         let (nudge_tx, nudge_rx) = mpsc::channel(1);
         let (probe_tx, probe_rx) = mpsc::channel(1);
         let (redial_tx, redial_rx) = mpsc::channel(1);
-        let (presence_tx, presence_rx) = mpsc::channel(4);
+        let presence_outbox = Arc::new((Mutex::new(PresenceOutbox::default()), Notify::new()));
         let (ctrl_tx, ctrl_rx) = mpsc::channel(128);
         let shared = Arc::new(Mutex::new(Shared {
             cursor: initial_cursor,
@@ -1084,7 +1187,7 @@ impl ChatClient {
             nudge_rx,
             probe_rx,
             redial_rx,
-            presence_rx,
+            presence_outbox: presence_outbox.clone(),
             ctrl_rx,
             flags: flags.clone(),
             resumed: false,
@@ -1106,7 +1209,7 @@ impl ChatClient {
             nudge: nudge_tx,
             probe: probe_tx,
             redial: redial_tx,
-            presence_out: presence_tx,
+            presence_outbox,
             ctrl_out: ctrl_tx,
             flags,
             task: Some(task),
@@ -1357,14 +1460,12 @@ impl ChatClient {
     }
 
     pub fn set_read_only(&self, read_only: bool) {
+        let was_ro = flags_read_only(&self.flags);
         self.flags
             .explicit_read_only
             .store(read_only, std::sync::atomic::Ordering::Release);
-        if !read_only
-            && !self
-                .flags
-                .server_read_only
-                .load(std::sync::atomic::Ordering::Acquire)
+        if was_ro
+            && !flags_read_only(&self.flags)
             && !lock(&self.shared).pending.is_empty()
         {
             let _ = self.nudge.try_send(());
@@ -1372,10 +1473,11 @@ impl ChatClient {
     }
 
     pub fn set_control_grant_writable(&self, writable: bool) {
+        let was_ro = flags_read_only(&self.flags);
         self.flags
             .control_grant_writable
             .store(writable, std::sync::atomic::Ordering::Release);
-        if writable
+        if was_ro
             && !flags_read_only(&self.flags)
             && !lock(&self.shared).pending.is_empty()
         {
@@ -1393,9 +1495,9 @@ impl ChatClient {
     }
 
     pub fn send_presence(&self, at: i64, payload: Vec<u8>) {
-        let _ = self
-            .presence_out
-            .try_send((wire::PresenceOutHeader { at, state: None }, payload));
+        lock(&self.presence_outbox.0)
+            .push_raw(wire::PresenceOutHeader { at, state: None }, payload);
+        self.presence_outbox.1.notify_one();
     }
 
     pub fn send_presence_state(&self, state: zeron_proto::PresenceState) {
@@ -1466,21 +1568,25 @@ impl ChatClient {
                 None => None,
             };
             let ptr_for_wire = pointer.as_ref().map(|opt| opt.as_ref());
-            let door_for_wire = open_door.or(desired_open_door);
+            let door_for_wire = Some(desired_open_door.unwrap_or(false));
             let draft_for_wire = if state != zeron_proto::PresenceState::Typing {
-                if typing_draft.is_some() { Some(None) } else { None }
+                None
             } else {
-                typing_draft.as_ref().map(|opt| opt.as_deref())
+                match typing_draft.as_ref() {
+                    Some(Some(draft)) => Some(Some(draft.as_str())),
+                    Some(None) | None => Some(None),
+                }
             };
             encode_presence_payload(vp_for_wire, ptr_for_wire, door_for_wire, draft_for_wire)
         };
-        let _ = self.presence_out.try_send((
+        lock(&self.presence_outbox.0).push_structured(
             wire::PresenceOutHeader {
                 at,
                 state: Some(state.as_str().to_string()),
             },
             payload,
-        ));
+        );
+        self.presence_outbox.1.notify_one();
     }
 
     pub fn presence_snapshot(&self) -> Vec<zeron_proto::PresenceMember> {
@@ -2112,7 +2218,7 @@ struct Actor {
     nudge_rx: mpsc::Receiver<()>,
     probe_rx: mpsc::Receiver<()>,
     redial_rx: mpsc::Receiver<()>,
-    presence_rx: mpsc::Receiver<(wire::PresenceOutHeader, Vec<u8>)>,
+    presence_outbox: Arc<(Mutex<PresenceOutbox>, Notify)>,
     ctrl_rx: mpsc::Receiver<Vec<u8>>,
     flags: Arc<Flags>,
     cursor_amnesty_done: Arc<std::sync::atomic::AtomicBool>,
@@ -2277,8 +2383,9 @@ impl Actor {
                     return;
                 }
                 SessionEnd::Forbidden(reason) => {
-                    use std::sync::atomic::Ordering::Relaxed;
-                    self.flags.connected.swap(false, Relaxed);
+                    self.flags
+                        .connected
+                        .swap(false, std::sync::atomic::Ordering::AcqRel);
                     self.flags.room_answer.store(ROOM_NO_ANSWER, std::sync::atomic::Ordering::Release);
                     self.set_connection_state(
                         zeron_proto::SubscriptionState::Failed,
@@ -2297,7 +2404,10 @@ impl Actor {
                 }
                 SessionEnd::Reconnect(reason) => {
                     use std::sync::atomic::Ordering::Relaxed;
-                    let joined = self.flags.connected.swap(false, Relaxed);
+                    let joined = self
+                        .flags
+                        .connected
+                        .swap(false, std::sync::atomic::Ordering::AcqRel);
                     self.flags.room_answer.store(ROOM_NO_ANSWER, std::sync::atomic::Ordering::Release);
                     if !joined {
                         self.flags.failed_dials.fetch_add(1, Relaxed);
@@ -2510,7 +2620,9 @@ impl Actor {
             head_seq = state.head_seq,
             "chat2 joined"
         );
-        self.flags.connected.store(true, Relaxed);
+        self.flags
+            .connected
+            .store(true, std::sync::atomic::Ordering::Release);
         if ready.is_none() {
             self.flags.rejoins.fetch_add(1, Relaxed);
         }
@@ -2549,28 +2661,45 @@ impl Actor {
         if pipe.tx.send(rows_req).await.is_err() {
             return pipe.take_session_end();
         }
-        let mut raw_presence = Vec::new();
-        while let Ok((header, payload)) = self.presence_rx.try_recv() {
-            if header.state.is_none() {
-                raw_presence.push((header, payload));
-            }
-        }
+        let raw_presence: Vec<_> = {
+            let mut outbox = lock(&self.presence_outbox.0);
+            outbox.structured.clear();
+            outbox.raw.drain(..).collect()
+        };
         for (header, payload) in raw_presence {
             let frame = wire::encode(frame_type::PRESENCE, &header, &payload);
             if pipe.tx.send(frame).await.is_err() {
                 return pipe.take_session_end();
             }
         }
-        let desired_presence = lock(&self.shared).desired_presence.clone();
+        let desired_presence = {
+            let mut shared = lock(&self.shared);
+            if let Some(desired) = shared.desired_presence.as_mut()
+                && desired.state == zeron_proto::PresenceState::Typing
+            {
+                desired.state = zeron_proto::PresenceState::Viewing;
+            }
+            shared.desired_presence.clone()
+        };
         if let Some(desired) = desired_presence {
             let at = now_unix_ms();
-            // Reconnect re-announces state + current viewport + open door, NEVER stale transient pointers or drafts.
-            let payload = encode_presence_payload(desired.viewport.as_ref().map(Some), None, desired.open_door, None);
+            // Reconnect re-announces non-transient state + viewport + explicit openDoor, NEVER stale pointers or typing drafts.
+            let announce_state = if desired.state == zeron_proto::PresenceState::Typing {
+                zeron_proto::PresenceState::Viewing
+            } else {
+                desired.state
+            };
+            let payload = encode_presence_payload(
+                desired.viewport.as_ref().map(Some),
+                None,
+                Some(desired.open_door.unwrap_or(false)),
+                None,
+            );
             let frame = wire::encode(
                 frame_type::PRESENCE,
                 &wire::PresenceOutHeader {
                     at,
-                    state: Some(desired.state.as_str().to_string()),
+                    state: Some(announce_state.as_str().to_string()),
                 },
                 &payload,
             );
@@ -2882,41 +3011,53 @@ impl Actor {
                     park_wait = (park_wait * 2).min(RELAY_PARK_RECHECK_MAX);
                     lock(&self.shared).park_wait = Some(park_wait);
                 }
-                beat = self.presence_rx.recv() => {
-                    if let Some(first) = beat {
-                        let mut extra = Vec::new();
-                        while let Ok(next) = self.presence_rx.try_recv() {
-                            extra.push(next);
+                frames = next_presence_batch(&self.presence_outbox) => {
+                    for (header, payload) in frames {
+                        if header.state.as_deref().is_some_and(|s| s != "left") {
+                            presence_refresh.reset();
                         }
-                        for (header, payload) in coalesce_presence_burst(first, extra) {
-                            if header.state.as_deref().is_some_and(|s| s != "left") {
-                                presence_refresh.reset();
-                            }
-                            let frame = wire::encode(
-                                frame_type::PRESENCE,
-                                &header,
-                                &payload,
-                            );
-                            if pipe.tx.send(frame).await.is_err() {
-                                return pipe.take_session_end();
-                            }
+                        let frame = wire::encode(
+                            frame_type::PRESENCE,
+                            &header,
+                            &payload,
+                        );
+                        if pipe.tx.send(frame).await.is_err() {
+                            return pipe.take_session_end();
                         }
                     }
                 }
                 _ = presence_refresh.tick(), if lock(&self.shared).desired_presence.as_ref().is_some_and(|d| d.state != zeron_proto::PresenceState::Left) => {
-                    let desired = lock(&self.shared)
-                        .desired_presence
-                        .clone()
-                        .filter(|d| d.state != zeron_proto::PresenceState::Left);
+                    let desired = {
+                        let mut shared = lock(&self.shared);
+                        if let Some(desired) = shared.desired_presence.as_mut()
+                            && desired.state == zeron_proto::PresenceState::Typing
+                        {
+                            desired.state = zeron_proto::PresenceState::Viewing;
+                        }
+                        shared
+                            .desired_presence
+                            .clone()
+                            .filter(|d| d.state != zeron_proto::PresenceState::Left)
+                    };
                     if let Some(desired) = desired {
                         let at = now_unix_ms();
-                        // Heartbeat refreshes state + viewport + open door, NEVER re-emitting expired transient pointers or drafts.
-                        let payload = encode_presence_payload(desired.viewport.as_ref().map(Some), None, desired.open_door, None);
+                        // Heartbeat refreshes non-transient state + viewport + explicit openDoor, NEVER re-emitting transient pointers or drafts.
+                        let announce_state = if desired.state == zeron_proto::PresenceState::Typing {
+                            zeron_proto::PresenceState::Viewing
+                        } else {
+                            desired.state
+                        };
+                        let payload = encode_presence_payload(
+                            desired.viewport.as_ref().map(Some),
+                            None,
+                            Some(desired.open_door.unwrap_or(false)),
+                            None,
+                        );
                         let frame = wire::encode(
                             frame_type::PRESENCE,
                             &wire::PresenceOutHeader {
                                 at,
-                                state: Some(desired.state.as_str().to_string()),
+                                state: Some(announce_state.as_str().to_string()),
                             },
                             &payload,
                         );
@@ -3061,6 +3202,9 @@ impl Actor {
         let flags = self.flags.clone();
         let task = tokio::spawn(async move {
             let _busy_guard = busy_guard;
+            if flags.connected.load(std::sync::atomic::Ordering::Acquire) {
+                return;
+            }
             let read_only = flags_read_only(&flags);
             let batches: Vec<PendingPush> = if hold_for_queue || read_only {
                 Vec::new()
@@ -3115,6 +3259,9 @@ impl Actor {
                     }
                 }
             }
+            if flags.connected.load(std::sync::atomic::Ordering::Acquire) {
+                return;
+            }
             let (cursor, replay_epoch, mut was_live, refresh_ticket, gap_generation) = {
                 let mut sh = lock(&shared);
                 let was_live = sh.http_live_epoch.take() == Some(sh.http_replay_epoch);
@@ -3134,7 +3281,7 @@ impl Actor {
             let body = match pull.await {
                 Ok(body) => {
                     clear_throttle(&flags.http_backoff);
-                    if dials_failing && !flags.connected.load(Relaxed) {
+                    if dials_failing && !flags.connected.load(std::sync::atomic::Ordering::Acquire) {
                         flags.socketless.store(true, Relaxed);
                     }
                     body
@@ -3183,16 +3330,21 @@ impl Actor {
                 if let Ok(state) =
                     serde_json::from_value::<wire::StateHeader>(state_frame.header.clone())
                 {
-                    flags.server_frozen.store(
-                        state.frozen == Some(true),
-                        std::sync::atomic::Ordering::Release,
-                    );
-                    flags.server_read_only.store(
-                        state_is_read_only(&state),
-                        std::sync::atomic::Ordering::Release,
-                    );
                     {
                         let mut sh = lock(&shared);
+                        if flags.connected.load(std::sync::atomic::Ordering::Acquire)
+                            || (sh.cursor > state.head_seq && cursor <= state.head_seq)
+                        {
+                            return;
+                        }
+                        flags.server_frozen.store(
+                            state.frozen == Some(true),
+                            std::sync::atomic::Ordering::Release,
+                        );
+                        flags.server_read_only.store(
+                            state_is_read_only(&state),
+                            std::sync::atomic::Ordering::Release,
+                        );
                         sh.server = Some(state.clone());
                         if !state_frame.payload.is_empty()
                             && sh.room_frontier != state_frame.payload
@@ -3218,6 +3370,11 @@ impl Actor {
                     let deferred = !contained && !repair_causal_history && sink.relay_defer_checkpoint();
                     {
                         let mut sh = lock(&shared);
+                        if flags.connected.load(std::sync::atomic::Ordering::Acquire)
+                            || (sh.cursor > state.head_seq && cursor <= state.head_seq)
+                        {
+                            return;
+                        }
                         sh.checkpoint_deferred = deferred;
                         if deferred {
                             sh.room_frontier = state_frame.payload.to_vec();
@@ -3231,6 +3388,9 @@ impl Actor {
                         was_live = false;
                     }
                     if cursor > state.head_seq {
+                        if flags.connected.load(std::sync::atomic::Ordering::Acquire) {
+                            return;
+                        }
                         sink.reset_cursor(0);
                     }
                     if let CatchUpPlan::CheckpointThenRows { .. } = plan {
@@ -3248,9 +3408,17 @@ impl Actor {
                         .await;
                         match fetched {
                             Ok(Ok((_gate, bytes))) => {
+                                if lock(&shared).cursor > state.head_seq
+                                    && cursor <= state.head_seq
+                                {
+                                    return;
+                                }
                                 if let Some(bytes) = bytes
                                     && sink.apply_checkpoint(&bytes, state.checkpoint_seq).is_err()
                                 {
+                                    return;
+                                }
+                                if flags.connected.load(std::sync::atomic::Ordering::Acquire) {
                                     return;
                                 }
                                 if relay_client {
@@ -3270,7 +3438,12 @@ impl Actor {
                         | CatchUpPlan::CheckpointThenRows { after } => after,
                     };
                     let mut sh = lock(&shared);
-                    sh.cursor = if sh.cursor > state.head_seq {
+                    if flags.connected.load(std::sync::atomic::Ordering::Acquire)
+                        || (sh.cursor > state.head_seq && cursor <= state.head_seq)
+                    {
+                        return;
+                    }
+                    sh.cursor = if cursor > state.head_seq {
                         after
                     } else {
                         sh.cursor.max(after)
@@ -3282,6 +3455,9 @@ impl Actor {
             }
             let mut applied = false;
             for frame in iter {
+                if flags.connected.load(std::sync::atomic::Ordering::Acquire) {
+                    break;
+                }
                 match frame.kind {
                     frame_type::ROW => {
                         let Ok(row) = serde_json::from_value::<wire::RowHeader>(frame.header)
@@ -3640,8 +3816,7 @@ impl Actor {
                         } else {
                             match payload_obj.and_then(|o| o.get("typingDraft")) {
                                 Some(serde_json::Value::String(s)) => sanitize_typing_draft(s),
-                                Some(serde_json::Value::Null) | Some(serde_json::Value::Bool(false)) => None,
-                                _ => prev.and_then(|p| p.typing_draft.clone()),
+                                _ => None,
                             }
                         };
 
@@ -3937,28 +4112,24 @@ impl Actor {
             }
             frame_type::STATE => {
                 if let Ok(state) = serde_json::from_value::<wire::StateHeader>(frame.header) {
+                    let was_effective_ro = flags_read_only(&self.flags);
                     let ro = state_is_read_only(&state);
                     self.flags.server_frozen.store(
                         state.frozen == Some(true),
                         std::sync::atomic::Ordering::Release,
                     );
-                    let was_ro = self
-                        .flags
+                    self.flags
                         .server_read_only
-                        .swap(ro, std::sync::atomic::Ordering::Release);
+                        .store(ro, std::sync::atomic::Ordering::Release);
+                    let now_effective_ro = flags_read_only(&self.flags);
                     let mut shared = lock(&self.shared);
                     shared.server = Some(state);
                     if !frame.payload.is_empty() && shared.room_frontier != frame.payload {
                         shared.room_frontier = frame.payload.to_vec();
                         shared.parked_checkpoint_tried = false;
                     }
-                    let should_nudge = was_ro
-                        && !ro
-                        && !self
-                            .flags
-                            .explicit_read_only
-                            .load(std::sync::atomic::Ordering::Acquire)
-                        && !shared.pending.is_empty();
+                    let should_nudge =
+                        was_effective_ro && !now_effective_ro && !shared.pending.is_empty();
                     drop(shared);
                     if should_nudge {
                         let _ = self.nudge.try_send(());
@@ -4035,7 +4206,18 @@ impl Actor {
                         shared.quota_blocked = true;
                         shared.retry_at = Some(tokio::time::Instant::now() + QUOTA_RETRY);
                     }
-                    "read_only" | "frozen" => {
+                    "read_only" => {
+                        self.flags
+                            .server_read_only
+                            .store(true, std::sync::atomic::Ordering::Release);
+                        self.flags
+                            .control_grant_writable
+                            .store(false, std::sync::atomic::Ordering::Release);
+                    }
+                    "frozen" => {
+                        self.flags
+                            .server_frozen
+                            .store(true, std::sync::atomic::Ordering::Release);
                         self.flags
                             .server_read_only
                             .store(true, std::sync::atomic::Ordering::Release);

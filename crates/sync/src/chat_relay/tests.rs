@@ -904,3 +904,73 @@ async fn an_ask_of_a_host_that_has_left_is_answered_when_it_joins() {
     until("the host's answer", || viewer.relay.host_answered(ticket)).await;
     assert!(joined.elapsed() < Duration::from_secs(5), "took {:?}", joined.elapsed());
 }
+
+#[tokio::test(start_paused = true)]
+async fn setting_host_after_ask_host_triggers_sync_round() {
+    let room = Room::default();
+    let host = Device::host("host");
+    let viewer = Device::viewer("viewer");
+    let _sockets = (room.join("host", &host.relay), room.join("viewer", &viewer.relay));
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    host.commit("only on host");
+
+    // Ask before host id is known, then supply host id: Input::Host must trigger want_host_answer.
+    let ticket = viewer.relay.ask_host();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(!viewer.relay.host_answered(ticket));
+
+    viewer.relay.set_host(Some("host".into()));
+    converged(&[&host, &viewer]).await;
+    until("the host's answer after set_host", || viewer.relay.host_answered(ticket)).await;
+    assert_eq!(viewer.body(), host.body());
+}
+
+#[tokio::test(start_paused = true)]
+async fn malformed_sync_frames_are_rejected_cleanly() {
+    let relay = RelayHandle::spawn("peer", DocSink::new(LoroDoc::new()), RelayPolicy::default());
+    let (tx, mut rx) = mpsc::channel(super::PATH_QUEUE);
+    relay.room_up(tx);
+    relay.set_host(Some("host".into()));
+    let _ticket = relay.ask_host();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    while rx.try_recv().is_ok() {}
+
+    // Empty payload with non-zero total must be rejected without stalling or looping SYNC_REQ.
+    relay.room_frame(
+        wire::decode(&wire::encode(
+            frame_type::SYNC_DATA,
+            &json!({ "device": "host", "xfer": "x1", "offset": 0, "total": 1024 }),
+            &[],
+        ))
+        .unwrap(),
+    );
+    // Oversized total (> MAX_SYNC_BYTES) must be rejected without allocating.
+    relay.room_frame(
+        wire::decode(&wire::encode(
+            frame_type::SYNC_DATA,
+            &json!({ "device": "host", "xfer": "x2", "offset": 0, "total": (128u64 * 1024 * 1024) }),
+            b"abc",
+        ))
+        .unwrap(),
+    );
+    // Huge offset SYNC_REQ must not panic on arithmetic overflow and must respond with gone: true.
+    relay.room_frame(
+        wire::decode(&wire::encode(
+            frame_type::SYNC_REQ,
+            &json!({ "device": "host", "xfer": "missing", "offset": u64::MAX }),
+            &[],
+        ))
+        .unwrap(),
+    );
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let mut saw_gone = false;
+    while let Ok(bytes) = rx.try_recv() {
+        if let Some(frame) = wire::decode(&bytes)
+            && frame.kind == frame_type::SYNC_DATA
+            && frame.header["gone"].as_bool() == Some(true)
+        {
+            saw_gone = true;
+        }
+    }
+    assert!(saw_gone, "overflow/unknown offset SYNC_REQ should respond with gone: true");
+}

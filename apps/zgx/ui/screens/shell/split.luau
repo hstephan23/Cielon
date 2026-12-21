@@ -281,6 +281,11 @@ local known = steady(function(): { [string]: boolean }?
 	for _, c in now.archived or {} do
 		out[c.id] = true
 	end
+	for _, list in now.children or {} do
+		for _, c in list do
+			out[c.id] = true
+		end
+	end
 	for _, s in multiplayer.shares:get() do
 		out[s.chat_id] = true
 	end
@@ -1218,6 +1223,13 @@ function M.chat(id: string): any
 				end
 			end
 		end
+		for _, list in now.children or {} do
+			for _, c in list do
+				if c.id == id then
+					return { title = c.title, agent = c.agent, status = c.status, shared = false }
+				end
+			end
+		end
 		local share = multiplayer.share_for(id)
 		if share then
 			return { title = share.title or "", agent = nil, status = nil, shared = true }
@@ -1233,6 +1245,20 @@ function M.session_for(id: string): any
 			for _, c in list do
 				if c.id == id then
 					return { id = c.id, device = c.device, cwd = c.cwd, title = c.title, project = c.project }
+				end
+			end
+		end
+		for parent_id, list in now.children or {} do
+			for _, c in list do
+				if c.id == id then
+					local parent_proj: string? = nil
+					for _, pchat in now.chats do
+						if pchat.id == parent_id then
+							parent_proj = pchat.project
+							break
+						end
+					end
+					return { id = c.id, device = c.device, cwd = c.cwd or "", title = c.title, project = parent_proj }
 				end
 			end
 		end
@@ -1263,6 +1289,24 @@ function M.project_for(id: string): any
 			end
 			if pid then
 				break
+			end
+		end
+		if not pid then
+			for parent_id, list in now.children or {} do
+				for _, c in list do
+					if c.id == id then
+						for _, pchat in now.chats do
+							if pchat.id == parent_id then
+								pid = pchat.project
+								break
+							end
+						end
+						break
+					end
+				end
+				if pid then
+					break
+				end
 			end
 		end
 		if not pid then

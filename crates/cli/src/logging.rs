@@ -308,6 +308,29 @@ struct LogState {
     written: u64,
 }
 
+#[cfg(unix)]
+fn lock_rotation(path: &std::path::Path) -> Option<std::fs::File> {
+    use std::os::unix::io::AsRawFd;
+    let mut lock_name = path.as_os_str().to_owned();
+    lock_name.push(".lock");
+    let lock_file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(std::path::PathBuf::from(lock_name))
+        .ok()?;
+    loop {
+        let rc = unsafe { libc::flock(lock_file.as_raw_fd(), libc::LOCK_EX) };
+        if rc == 0 {
+            return Some(lock_file);
+        }
+        if std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
+            return None;
+        }
+    }
+}
+
 impl RotatingLog {
     pub fn new(file: std::fs::File, path: std::path::PathBuf, limit: u64) -> Self {
         let written = file.metadata().map(|meta| meta.len()).unwrap_or(0);
@@ -322,6 +345,8 @@ impl RotatingLog {
         use std::io::Write as _;
         let _ = state.file.flush();
         state.written = 0;
+        #[cfg(unix)]
+        let _rot_lock = lock_rotation(&self.path);
         if shift_logs(&self.path, KEEP_PREVIOUS, HISTORY_LIMIT).is_err() {
             return;
         }
@@ -368,6 +393,7 @@ fn open_log_file_in(
     #[cfg(unix)]
     {
         use std::os::unix::io::AsRawFd;
+        let _rot_lock = lock_rotation(&path);
         let preexisting = path.exists();
         let existing = std::fs::OpenOptions::new()
             .read(true)
@@ -378,17 +404,24 @@ fn open_log_file_in(
             .ok()?;
         let rc = unsafe { libc::flock(existing.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
         if rc != 0 {
+            drop(existing);
+            drop(_rot_lock);
             let overflow = dir.join(format!("zeron-{mode}.{}.log", std::process::id()));
             return std::fs::File::create(&overflow)
                 .ok()
                 .map(|file| (file, overflow));
         }
-        drop(existing);
-        if preexisting {
+        let file = if preexisting {
             let _ = shift_logs(&path, KEEP_PREVIOUS, HISTORY_LIMIT);
-        }
-        let file = std::fs::File::create(&path).ok()?;
-        unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+            let file = std::fs::File::create(&path).ok()?;
+            unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+            // Keep `existing` locked until the replacement file is created and flocked.
+            drop(existing);
+            file
+        } else {
+            existing
+        };
+        drop(_rot_lock);
         sweep_stale_pid_logs(dir, mode);
         Some((file, path))
     }
@@ -546,6 +579,76 @@ mod log_file_tests {
         assert_eq!(read("zeron-headless.log"), "launch 3\n");
         assert_eq!(read("zeron-headless.log.old"), "launch 2\n");
         assert_eq!(read("zeron-headless.log.old.2"), "launch 1\n");
+    }
+
+    #[test]
+    fn rotating_log_keeps_canonical_lock_held_so_second_launch_uses_overflow() {
+        use super::RotatingLog;
+        use std::io::Write as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        let (file, path) = open_log_file_in(dir, "engine").expect("first log");
+        let canonical = dir.join("zeron-engine.log");
+        assert_eq!(path, canonical);
+
+        let log = RotatingLog::new(file, path, 16);
+        let mut writer = &log;
+        writer.write_all(b"0123456789abcdef\n").unwrap();
+        writer.write_all(b"after-rotation-1\n").unwrap();
+        writer.write_all(b"after-rotation-2\n").unwrap();
+        writer.flush().unwrap();
+
+        let (second_file, second_path) = open_log_file_in(dir, "engine").expect("second log");
+        assert_ne!(
+            second_path, canonical,
+            "second launch must not steal canonical log after rotation"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&canonical).unwrap(),
+            "after-rotation-2\n"
+        );
+        drop(second_file);
+        drop(log);
+    }
+
+    #[test]
+    fn concurrent_launches_only_claim_canonical_log_once() {
+        use std::sync::{Arc, Barrier};
+
+        let dir = tempfile::tempdir().unwrap();
+        let dir_path = dir.path().to_path_buf();
+        let canonical = dir_path.join("zeron-race.log");
+        let threads = 8usize;
+        let start = Arc::new(Barrier::new(threads));
+        let done = Arc::new(Barrier::new(threads));
+
+        let handles: Vec<_> = (0..threads)
+            .map(|_| {
+                let dir_path = dir_path.clone();
+                let canonical = canonical.clone();
+                let start = start.clone();
+                let done = done.clone();
+                std::thread::spawn(move || {
+                    start.wait();
+                    let (_file, path) = open_log_file_in(&dir_path, "race").expect("log");
+                    let got_canonical = path == canonical;
+                    done.wait();
+                    got_canonical
+                })
+            })
+            .collect();
+
+        let winners = handles
+            .into_iter()
+            .map(|h| h.join().unwrap())
+            .filter(|&ok| ok)
+            .count();
+        assert_eq!(winners, 1, "exactly one concurrent launcher must own canonical log");
+        assert!(
+            !dir_path.join("zeron-race.log.old").exists(),
+            "fresh concurrent launches must not rotate away the winner's log"
+        );
     }
 }
 

@@ -6,6 +6,7 @@ pub mod crash;
 pub mod engine_commands;
 pub mod ipc_cli;
 pub mod mcp_cli;
+pub mod navigator_cli;
 pub mod plugin_cli;
 pub mod team_cli;
 

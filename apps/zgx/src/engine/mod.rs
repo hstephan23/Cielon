@@ -646,6 +646,7 @@ impl Engine {
                 }
             } else {
                 manager::spawn_org(config, org_id, SECONDARY_IDLE_EXIT_SECS)?;
+                self.spawner.borrow_mut().record_org_spawn(org_id);
             }
         }
 
@@ -740,11 +741,12 @@ impl Engine {
             let mut refused_now = false;
             match &target {
                 Some(t) => {
-                    if !descriptor::profile_held(&t.profile_root)
-                        && !zeron_launch::data_dir_held(&config.data_dir)
-                    {
-                        let _ = manager::spawn_org(config, &t.org_id, SECONDARY_IDLE_EXIT_SECS);
-                    }
+                    self.spawner.borrow_mut().start_org_if_due(
+                        config,
+                        &t.org_id,
+                        &t.profile_root,
+                        SECONDARY_IDLE_EXIT_SECS,
+                    );
                 }
                 None => {
                     if !descriptor::primary_profile_held(&config.data_dir, config.port) {
@@ -763,13 +765,26 @@ impl Engine {
                 }
                 Err(DialError::Refused) => {
                     refused = None;
-                    if target.is_none() {
-                        let mut spawner = self.spawner.borrow_mut();
-                        if spawner.start_if_due(config) || spawner.held() || spawner.starting() {
-                            delay = Duration::from_millis(100);
+                    match &target {
+                        None => {
+                            let mut spawner = self.spawner.borrow_mut();
+                            if spawner.start_if_due(config) || spawner.held() || spawner.starting() {
+                                delay = Duration::from_millis(100);
+                            }
                         }
-                    } else {
-                        delay = Duration::from_millis(100);
+                        Some(t) => {
+                            let mut spawner = self.spawner.borrow_mut();
+                            if spawner.start_org_if_due(
+                                config,
+                                &t.org_id,
+                                &t.profile_root,
+                                SECONDARY_IDLE_EXIT_SECS,
+                            ) || descriptor::profile_held(&t.profile_root)
+                                || spawner.starting_org(&t.org_id)
+                            {
+                                delay = Duration::from_millis(100);
+                            }
+                        }
                     }
                 }
                 Err(DialError::Unauthorized) => {

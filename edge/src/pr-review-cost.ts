@@ -59,6 +59,15 @@ const MODEL_PRICING_RULES: readonly { readonly match: (id: string) => boolean; r
     match: (id) => id.includes("astra"),
     rate: { inputPer1M: 10.0, cachedInputPer1M: 1.0, outputPer1M: 50.0 }
   },
+  // Cyber models (check 5.6-cyber before 6-cyber to avoid substring overlap)
+  {
+    match: (id) => id.includes("5.6-cyber"),
+    rate: { inputPer1M: 12.5, cachedInputPer1M: 1.25, outputPer1M: 75.0 }
+  },
+  {
+    match: (id) => id.startsWith("gpt-6-cyber") || id.includes("-6-cyber"),
+    rate: { inputPer1M: 20.0, cachedInputPer1M: 2.0, outputPer1M: 100.0 }
+  },
   // Codex 6.x / 5.6 everyday coding Sol tier
   {
     match: (id) => id.includes("6.2-sol") || id.includes("6.1-sol"),
@@ -90,7 +99,16 @@ const MODEL_PRICING_RULES: readonly { readonly match: (id: string) => boolean; r
     match: (id) => id.includes("luna"),
     rate: { inputPer1M: 0.1, cachedInputPer1M: 0.01, outputPer1M: 0.5 }
   },
-  // Mini / nano models
+  // Specific GPT-4 mini tiers BEFORE generic mini fallback
+  {
+    match: (id) => id.startsWith("gpt-4o-mini"),
+    rate: { inputPer1M: 0.15, cachedInputPer1M: 0.075, outputPer1M: 0.6 }
+  },
+  {
+    match: (id) => id.startsWith("gpt-4.1-mini"),
+    rate: { inputPer1M: 0.4, cachedInputPer1M: 0.1, outputPer1M: 1.6 }
+  },
+  // Mini / nano models (gpt-5.4-nano / gpt-5.4-mini)
   {
     match: (id) => id.includes("nano"),
     rate: { inputPer1M: 0.2, cachedInputPer1M: 0.02, outputPer1M: 1.25 }
@@ -104,9 +122,18 @@ const MODEL_PRICING_RULES: readonly { readonly match: (id: string) => boolean; r
     match: (id) => id === "o3" || id.startsWith("o3-"),
     rate: { inputPer1M: 2.0, cachedInputPer1M: 0.5, outputPer1M: 8.0 }
   },
+  // GPT-5.x Pro models (no prompt-cache discount; all input tokens bill at uncached rate)
+  {
+    match: (id) => id.startsWith("gpt-5.5-pro") || id.startsWith("gpt-5.4-pro"),
+    rate: { inputPer1M: 30.0, cachedInputPer1M: 30.0, outputPer1M: 180.0 }
+  },
+  {
+    match: (id) => id.startsWith("gpt-5.2-pro"),
+    rate: { inputPer1M: 21.0, cachedInputPer1M: 21.0, outputPer1M: 168.0 }
+  },
   // GPT-5.x / Codex 5.x models
   {
-    match: (id) => id.startsWith("gpt-5.5"),
+    match: (id) => id.startsWith("gpt-5.5") || id === "chat-latest",
     rate: { inputPer1M: 5.0, cachedInputPer1M: 0.5, outputPer1M: 30.0 }
   },
   {
@@ -114,18 +141,35 @@ const MODEL_PRICING_RULES: readonly { readonly match: (id: string) => boolean; r
     rate: { inputPer1M: 1.75, cachedInputPer1M: 0.175, outputPer1M: 14.0 }
   },
   {
+    match: (id) => id.startsWith("gpt-5.1"),
+    rate: { inputPer1M: 1.25, cachedInputPer1M: 0.125, outputPer1M: 10.0 }
+  },
+  {
     match: (id) => id.startsWith("gpt-5"),
     rate: { inputPer1M: 2.5, cachedInputPer1M: 0.25, outputPer1M: 15.0 }
   },
-  // GPT-4.1 / GPT-4o legacy models
+  // GPT-4o / GPT-4.1 legacy models
+  {
+    match: (id) => id.startsWith("gpt-4o"),
+    rate: { inputPer1M: 2.5, cachedInputPer1M: 1.25, outputPer1M: 10.0 }
+  },
   {
     match: (id) => id.startsWith("gpt-4"),
     rate: { inputPer1M: 2.0, cachedInputPer1M: 0.5, outputPer1M: 8.0 }
   }
 ];
 
+const normalizeModelId = (model: string): string => {
+  const trimmed = model.trim().toLowerCase();
+  const slash = trimmed.lastIndexOf("/");
+  if (slash >= 0 && slash < trimmed.length - 1) {
+    return trimmed.slice(slash + 1);
+  }
+  return trimmed;
+};
+
 export const getModelPricing = (model: string): ModelPricingRate => {
-  const normalized = model.trim().toLowerCase();
+  const normalized = normalizeModelId(model);
   for (const rule of MODEL_PRICING_RULES) {
     if (rule.match(normalized)) return rule.rate;
   }

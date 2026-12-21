@@ -272,10 +272,18 @@ impl Catalog {
             .remove(&(chat_id.to_owned(), device.to_owned()));
         self.publish(&state);
     }
-    pub fn clear_remote_for_chat(&self, chat_id: &str) {
+    pub fn clear_org_remote(&self) {
+        let mut state = self.0.state.lock().unwrap();
+        state.remote.clear();
+        self.publish(&state);
+    }
+    pub fn clear_shared_remote(&self, chat_id: &str) {
         let mut state = self.0.state.lock().unwrap();
         state.shared_remote.retain(|(chat, _), _| chat != chat_id);
         self.publish(&state);
+    }
+    pub fn clear_remote_for_chat(&self, chat_id: &str) {
+        self.clear_shared_remote(chat_id);
     }
     pub fn has_remote_device(&self, device: &str) -> bool {
         let state = self.0.state.lock().unwrap();
@@ -690,5 +698,74 @@ mod tests {
         catalog.remove_remote_for_chat("chat-b", "host-1");
         assert!(catalog.snapshot().services.is_empty());
         assert!(!catalog.has_remote_device("host-1"));
+    }
+    #[test]
+    fn clear_org_remote_preserves_shared_chat_previews_and_vice_versa() {
+        let temp = tempfile::tempdir().unwrap();
+        let catalog =
+            Catalog::open(temp.path().join("names.json"), "viewer".into(), "Viewer".into())
+                .unwrap();
+        let make = |device: &str, id: &str, chat_id: &str, port: u16| PreviewService {
+            id: id.into(),
+            project_id: "proj".into(),
+            project_name: "proj".into(),
+            project_cwd: "/work/app".into(),
+            device_id: device.into(),
+            device_name: device.into(),
+            hostname: format!("{device}.app.localhost"),
+            port,
+            pid: 1,
+            started_at: 1,
+            name: "Vite".into(),
+            process: "vite".into(),
+            cwd: "/work/app".into(),
+            zeron_owned: true,
+            chat_id: Some(chat_id.into()),
+        };
+
+        catalog
+            .set_remote("org-host", vec![make("org-host", "svc-org", "chat-org", 3000)])
+            .unwrap();
+        catalog
+            .set_remote_for_chat(
+                "chat-a",
+                "shared-host",
+                vec![make("shared-host", "svc-a", "chat-a", 3001)],
+            )
+            .unwrap();
+        catalog
+            .set_remote_for_chat(
+                "chat-b",
+                "shared-host",
+                vec![make("shared-host", "svc-b", "chat-b", 3002)],
+            )
+            .unwrap();
+
+        catalog.clear_org_remote();
+        let after_org_clear: Vec<_> = catalog
+            .snapshot()
+            .services
+            .into_iter()
+            .map(|s| s.id)
+            .collect();
+        assert_eq!(after_org_clear.len(), 2);
+        assert!(after_org_clear.contains(&"svc-a".to_owned()));
+        assert!(after_org_clear.contains(&"svc-b".to_owned()));
+        assert!(!catalog.has_remote_device("org-host"));
+        assert!(catalog.has_remote_device("shared-host"));
+
+        catalog
+            .set_remote("org-host", vec![make("org-host", "svc-org", "chat-org", 3000)])
+            .unwrap();
+        catalog.clear_shared_remote("chat-a");
+        let after_shared_clear: Vec<_> = catalog
+            .snapshot()
+            .services
+            .into_iter()
+            .map(|s| s.id)
+            .collect();
+        assert_eq!(after_shared_clear.len(), 2);
+        assert!(after_shared_clear.contains(&"svc-org".to_owned()));
+        assert!(after_shared_clear.contains(&"svc-b".to_owned()));
     }
 }

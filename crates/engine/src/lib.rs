@@ -60,6 +60,7 @@ pub mod keep_running;
 pub mod heap;
 pub mod managed;
 pub mod mcp_servers;
+pub mod navigator;
 mod hosted_models;
 mod model_catalogs;
 pub mod model_publish;
@@ -203,6 +204,7 @@ pub struct EngineCore {
     pub local_import: Option<local_import::LocalImporter>,
     pub plugins: plugins::Plugins,
     pub mcp_servers: Arc<mcp_servers::McpServers>,
+    pub navigator: navigator::NavigatorStore,
     workspace_scope: WorkspaceScope,
     device_room_org: std::sync::Mutex<Option<String>>,
     auth: std::sync::Mutex<Option<Auth>>,
@@ -274,6 +276,8 @@ impl EngineCore {
         let journal = Arc::new(RunJournal::open(profile.store_root().join("journals"))?);
         let sessions = SessionsEngine::new(device_id.clone(), journal, registry.clone());
         sessions.set_delegations(delegation::Delegations::open(profile.store_root()));
+        let navigator = navigator::NavigatorStore::open(profile.store_root());
+        sessions.set_navigator(navigator.clone());
         let doc_host = DocHost::new(
             store.clone(),
             DocHostConfig {
@@ -382,6 +386,7 @@ impl EngineCore {
             sessions: sessions.clone(),
             doc_host: doc_host.clone(),
             workspace: workspace.clone(),
+            navigator: Some(navigator.clone()),
         }
         .spawn();
         let commands = commands::Commands::default();
@@ -395,9 +400,13 @@ impl EngineCore {
             local_device_name(&device_id),
         )
         .map_err(|e| EngineError::Other(e.to_string()))?;
+        let terminal_peers = previews.clone();
         previews.serve_streams(
             terminals::link::SERVICE_PREFIX,
-            Arc::new(terminals::link::Service::new(terminals.clone())),
+            Arc::new(terminals::link::Service::with_peer_guard(
+                terminals.clone(),
+                Arc::new(move |peer| terminal_peers.is_org_peer(peer)),
+            )),
         );
         let uploads = Uploads::from_root_with_fallback(
             profile.uploads_root(),
@@ -501,6 +510,7 @@ impl EngineCore {
             local_import,
             plugins,
             mcp_servers,
+            navigator,
             workspace_scope: profile.scope(),
             device_room_org: std::sync::Mutex::new(None),
             auth: std::sync::Mutex::new(None),
@@ -926,7 +936,13 @@ impl Engine {
         {
             auth_config.workos_api_base = base;
         }
-        const CALLBACK_PORT: u16 = if cfg!(feature = "selfhost") { 27642 } else { 27661 };
+        const CALLBACK_PORT: u16 = if cfg!(feature = "selfhost") {
+            27642
+        } else if cfg!(feature = "community") {
+            0
+        } else {
+            27661
+        };
         auth_config.callback_port = Some(
             std::env::var("CIELON_CALLBACK_PORT")
                 .ok()
@@ -1531,9 +1547,13 @@ impl Engine {
             () = wait_for_idle_exit(
                 idle_exit_secs.unwrap_or(1),
                 activity.clone(),
+                || Some(profile.store_root().to_path_buf()),
                 || {
-                    runtime.core().sessions.active_count() == 0
-                        && !runtime.core().terminals.any_open()
+                    let core = runtime.core();
+                    !core.sessions.any_active()
+                        && !core.terminals.any_open()
+                        && core.commands.running() == 0
+                        && !core.doc_host.has_waiting_commands()
                 },
             ), if idle_exit_secs.is_some() => {
                 tracing::info!(
@@ -1626,6 +1646,7 @@ pub(crate) fn effective_idle_exit_secs(config: &EngineConfig) -> Option<u64> {
 pub(crate) async fn wait_for_idle_exit(
     idle_exit_secs: u64,
     activity: Arc<zeron_rpc::IpcActivity>,
+    descriptor_dir: impl Fn() -> Option<PathBuf>,
     is_idle: impl Fn() -> bool,
 ) {
     let limit = std::time::Duration::from_secs(idle_exit_secs);
@@ -1640,14 +1661,37 @@ pub(crate) async fn wait_for_idle_exit(
             last_epoch = epoch;
             idle_since = None;
         }
-        if activity.active_clients() > 0 || !is_idle() {
+        if activity.has_clients_or_handshakes() || !is_idle() {
             idle_since = None;
             continue;
         }
         let since = *idle_since.get_or_insert_with(tokio::time::Instant::now);
-        if since.elapsed() >= limit {
+        if since.elapsed() < limit {
+            continue;
+        }
+        let dir = descriptor_dir();
+        let saved_descriptor = dir.as_deref().and_then(zeron_launch::read_descriptor);
+        if let Some(dir) = dir.as_deref() {
+            zeron_launch::remove_descriptor(dir);
+        }
+        activity.reject_new_connections();
+        let still_idle = !activity.has_clients_or_handshakes()
+            && activity.epoch() == last_epoch
+            && is_idle();
+        if still_idle {
             return;
         }
+        activity.resume_new_connections();
+        if let (Some(dir), Some(desc)) = (dir.as_deref(), saved_descriptor.as_ref())
+            && let Err(err) = zeron_launch::write_descriptor_atomic(dir, desc)
+        {
+            tracing::warn!(
+                error = %err,
+                "failed to restore engine descriptor after aborted idle exit"
+            );
+        }
+        last_epoch = activity.epoch();
+        idle_since = None;
     }
 }
 
@@ -2204,5 +2248,81 @@ mod revival_tests {
         for scope in [WorkspaceScope::Local, WorkspaceScope::Development] {
             assert!(!forgoes_revival(scope, &AuthState::SignedOut));
         }
+    }
+}
+
+#[cfg(test)]
+mod idle_exit_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    #[tokio::test(start_paused = true)]
+    async fn wait_for_idle_exit_aborts_and_restores_descriptor_on_late_activity() {
+        let dir = tempfile::tempdir().unwrap();
+        let desc = zeron_launch::EngineDescriptor {
+            pid: std::process::id(),
+            port: 12345,
+            build_id: Some("test".into()),
+            org_id: None,
+            user_id: None,
+            scope: "local".into(),
+            ipc_token_file: dir.path().join("ipc-token"),
+            started_at_ms: 1,
+        };
+        zeron_launch::write_descriptor_atomic(dir.path(), &desc).unwrap();
+
+        let activity = Arc::new(zeron_rpc::IpcActivity::default());
+        let raced_once = Arc::new(AtomicBool::new(false));
+        let restored_seen = Arc::new(AtomicBool::new(false));
+        let checks = Arc::new(AtomicUsize::new(0));
+
+        let dir_path = dir.path().to_path_buf();
+        let check_dir = dir_path.clone();
+        let check_activity = Arc::clone(&activity);
+        let check_raced = Arc::clone(&raced_once);
+        let check_restored = Arc::clone(&restored_seen);
+        let check_count = Arc::clone(&checks);
+
+        wait_for_idle_exit(
+            1,
+            Arc::clone(&activity),
+            move || Some(dir_path.clone()),
+            move || {
+                let n = check_count.fetch_add(1, Ordering::SeqCst);
+                if check_activity.is_rejecting_new_connections()
+                    && !check_raced.swap(true, Ordering::SeqCst)
+                {
+                    assert!(
+                        zeron_launch::read_descriptor(&check_dir).is_none(),
+                        "descriptor must be removed before final idle check"
+                    );
+                    return false;
+                }
+                if check_raced.load(Ordering::SeqCst)
+                    && !check_activity.is_rejecting_new_connections()
+                    && n > 0
+                {
+                    if zeron_launch::read_descriptor(&check_dir).is_some() {
+                        check_restored.store(true, Ordering::SeqCst);
+                    }
+                }
+                true
+            },
+        )
+        .await;
+
+        assert!(raced_once.load(Ordering::SeqCst));
+        assert!(
+            restored_seen.load(Ordering::SeqCst),
+            "descriptor must be restored when idle exit is aborted"
+        );
+        assert!(
+            activity.is_rejecting_new_connections(),
+            "new connections must stay rejected once idle exit commits"
+        );
+        assert!(
+            zeron_launch::read_descriptor(dir.path()).is_none(),
+            "descriptor must be absent once idle exit commits"
+        );
     }
 }

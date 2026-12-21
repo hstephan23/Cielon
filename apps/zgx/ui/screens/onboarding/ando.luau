@@ -4,6 +4,7 @@
 local ds = require("@ds")
 local field = require("@ds/field")
 local motion = require("@ds/motion")
+local state = require("./state")
 
 local M = {}
 
@@ -825,16 +826,18 @@ M.PillSubmitRow = ui.component(function(props: PillSubmitRowProps): Node
 					{ from = 1, to = 0.94, stiffness = 460, damping = 28 }
 				),
 				on_mount = function(el: Element)
-					if not motion.reduced_now() then
-						anime.animate(el, {
-							opacity = { 0, 1 },
-							x = { 14, 0 },
-							scale = { 0.86, 1 },
-							delay = 50,
-							duration = 320,
-							ease = M.EASE_OUT_QUART,
-						})
-					end
+					state.once_a_visit(`pill_submit:{props.id or "pill"}`, function()
+						if not motion.reduced_now() then
+							anime.animate(el, {
+								opacity = { 0, 1 },
+								x = { 14, 0 },
+								scale = { 0.86, 1 },
+								delay = 50,
+								duration = 320,
+								ease = M.EASE_OUT_QUART,
+							})
+						end
+					end)
 				end,
 				on_hover = function(inside: boolean)
 					hovered:set(inside)
@@ -938,15 +941,17 @@ local function progress_phase(spec: PhaseSpec): Node
 					justify = "center",
 					pointer_events = "none",
 					on_mount = function(el: Element)
-						if not motion.reduced_now() then
-							anime.animate(el, {
-								scale = { 0.5, 1 },
-								opacity = { 0, 1 },
-								delay = 220,
-								duration = 200,
-								ease = M.EASE_BOUNCE,
-							})
-						end
+						state.once_a_visit(`phase_check:{spec.id}`, function()
+							if not motion.reduced_now() then
+								anime.animate(el, {
+									scale = { 0.5, 1 },
+									opacity = { 0, 1 },
+									delay = 220,
+									duration = 200,
+									ease = M.EASE_BOUNCE,
+								})
+							end
+						end)
 					end,
 					ui.svg { src = "assets/icons/ui/check.svg", w = 11, h = 11, tint = "$accent.text" },
 				}

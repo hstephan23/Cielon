@@ -95,6 +95,11 @@ test("a plugin's settings open under Plugins without adding a duplicate nav entr
 	app:frames(30)
 	expect(app:tree(PAGE)).never.to_contain("Show the greeting")
 	expect(app:tree(PAGE)).to_contain('heading "Plugins"')
+	app:click(`{NAV} >> role:textbox "Search settings"`)
+	app:key("Tab")
+	app:frames(4)
+	expect(app:tree(`{NAV} >> role:tab "Plugins"`)).to_contain("focused")
+	expect(app:tree(`{NAV} >> role:tab "General"`)).never.to_contain("focused")
 	expect(app:error()).to_be_nil()
 end)
 

@@ -3,6 +3,7 @@
 local auth = require("@account/auth")
 local multiplayer = require("@account/multiplayer")
 local settings_store = require("@app/screens/settings/store")
+local streamer = require("@app/screens/shell/streamer")
 local ds = require("@ds")
 local locale = require("@ds/locale")
 
@@ -52,6 +53,29 @@ local function my_uid_get(): string?
 	return if type(u) == "table" and type(u.id) == "string" and u.id ~= "" then u.id else nil
 end
 
+local function truncate_utf8(s: string, max_chars: number): string
+	if #s <= max_chars then
+		return s
+	end
+	local ok, cut = pcall(utf8.offset, s, max_chars + 1)
+	if ok and type(cut) == "number" then
+		return string.sub(s, 1, cut - 1)
+	end
+	if ok and cut == nil then
+		return s
+	end
+	local out = table.create(max_chars)
+	local count = 0
+	for ch in string.gmatch(s, utf8.charpattern) do
+		count += 1
+		if count > max_chars then
+			break
+		end
+		table.insert(out, ch)
+	end
+	return table.concat(out)
+end
+
 function M.sanitize_draft(raw: string?): string?
 	if type(raw) ~= "string" then
 		return nil
@@ -62,10 +86,7 @@ function M.sanitize_draft(raw: string?): string?
 	if cleaned == "" then
 		return nil
 	end
-	if #cleaned > MAX_DRAFT_CHARS then
-		cleaned = string.sub(cleaned, 1, MAX_DRAFT_CHARS)
-	end
-	return cleaned
+	return truncate_utf8(cleaned, MAX_DRAFT_CHARS)
 end
 
 local function can_share_draft_on(share: multiplayer.ShareSummary?): boolean
@@ -89,14 +110,14 @@ local function can_share_draft_peek(share: multiplayer.ShareSummary?): boolean
 end
 
 function M.can_toggle_share_draft(chat_id: string?): boolean
-	if not chat_id or chat_id == "" or not auth.signed_in:get() then
+	if not chat_id or chat_id == "" or streamer.active:get() or not auth.signed_in:get() then
 		return false
 	end
 	return can_share_draft_on(multiplayer.share_for(chat_id))
 end
 
 function M.is_sharing_draft(chat_id: string?): boolean
-	if not chat_id or chat_id == "" or not auth.signed_in:get() then
+	if not chat_id or chat_id == "" or streamer.active:get() or not auth.signed_in:get() then
 		return false
 	end
 	if not can_share_draft_on(multiplayer.share_for(chat_id)) then
@@ -110,7 +131,7 @@ function M.is_sharing_draft(chat_id: string?): boolean
 end
 
 function M.is_sharing_draft_peek(chat_id: string?): boolean
-	if not chat_id or chat_id == "" or not auth.signed_in:peek() then
+	if not chat_id or chat_id == "" or streamer.active:peek() or not auth.signed_in:peek() then
 		return false
 	end
 	if not can_share_draft_peek(multiplayer.peek_share_for(chat_id)) then
@@ -191,7 +212,7 @@ function M.on_draft_change(chat_id: string?, text: string, can_type: boolean)
 	if not chat_id or chat_id == "" then
 		return
 	end
-	if not can_type or not auth.signed_in:peek() then
+	if not can_type or streamer.active:peek() or not auth.signed_in:peek() then
 		M.stop(chat_id)
 		return
 	end
@@ -291,7 +312,7 @@ ui.effect(function()
 end)
 
 function M.active_typers(chat_id: string?): { ActiveTyper }
-	if not chat_id or chat_id == "" or not auth.signed_in:get() then
+	if not chat_id or chat_id == "" or streamer.active:get() or not auth.signed_in:get() then
 		return {}
 	end
 	if multiplayer.share_for(chat_id) == nil then
@@ -332,9 +353,13 @@ end
 function M.Bar(
 	chat_id_fn: () -> string?,
 	draft_text_fn: (() -> string)?,
-	can_type_fn: (() -> boolean)?
+	can_type_fn: (() -> boolean)?,
+	has_text_fn: (() -> boolean)?
 ): Node
 	return ui.presence(function(): string
+		if streamer.active:get() then
+			return ""
+		end
 		return chat_id_fn() or ""
 	end, function(cid: string): Node
 		if cid == "" then
@@ -356,6 +381,9 @@ function M.Bar(
 			end
 			if can_type_fn and not can_type_fn() then
 				return false
+			end
+			if has_text_fn then
+				return has_text_fn()
 			end
 			local txt = if draft_text_fn then draft_text_fn() else ""
 			return M.sanitize_draft(txt) ~= nil

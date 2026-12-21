@@ -4,6 +4,7 @@ local auth = require("@account/auth")
 local multiplayer = require("@account/multiplayer")
 local settings_store = require("@app/screens/settings/store")
 local boundary = require("@app/screens/shell/boundary")
+local streamer = require("@app/screens/shell/streamer")
 local ds = require("@ds")
 local people = require("@ds/people")
 local locale = require("@ds/locale")
@@ -650,7 +651,7 @@ function M.is_following_target(chat_id: string?, user_id: string, device_id: str
 end
 
 function M.follow(chat_id: string?, teammate: TeammateDevice)
-	if not chat_id or chat_id == "" or not auth.signed_in:peek() then
+	if not chat_id or chat_id == "" or streamer.active:peek() or not auth.signed_in:peek() then
 		return
 	end
 	local my_id = my_uid_peek()
@@ -736,7 +737,7 @@ function M.active_pointers(
 	if not chat_id or chat_id == "" or not target_id or target_id == "" then
 		return {}
 	end
-	if not auth.signed_in:get() then
+	if streamer.active:get() or not auth.signed_in:get() then
 		return {}
 	end
 	-- Never show live pointer overlays on unshared / revoked chats.
@@ -1313,6 +1314,9 @@ end
 
 function M.Banner(which: () -> string?): Node
 	return ui.show(function(): boolean
+		if streamer.active:get() then
+			return false
+		end
 		local cid = which()
 		local f = following:get()
 		return cid ~= nil and f ~= nil and f.chat_id == cid

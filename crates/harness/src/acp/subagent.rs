@@ -187,13 +187,7 @@ impl SubagentTracker {
                 .to_owned(),
             usage: update
                 .get("usage")
-                .and_then(|u| {
-                    super::usage_from_object(
-                        u,
-                        update.get("model").and_then(Value::as_str),
-                        false,
-                    )
-                }),
+                .and_then(|u| super::usage_from_object(u, model_field(update), false)),
         };
         self.spawned_unbound.remove(sub_id);
         if let Some(tx) = self.tails.remove(sub_id) {
@@ -280,6 +274,15 @@ fn locate_history(root: &Path, child_session_id: &str) -> Option<PathBuf> {
     None
 }
 
+fn model_field(obj: &Value) -> Option<&str> {
+    obj.get("model")
+        .or_else(|| obj.get("model_id"))
+        .or_else(|| obj.get("modelId"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+}
+
 fn entry_events(entry: &Value) -> Vec<AgentEvent> {
     let mut events = Vec::new();
     match entry.get("type").and_then(Value::as_str) {
@@ -331,19 +334,16 @@ fn entry_events(entry: &Value) -> Vec<AgentEvent> {
                     call: grok_tool_call(name, &args),
                 });
             }
-            if let Some(usage) = entry.get("usage").and_then(|u| {
-                super::usage_from_object(u, entry.get("model").and_then(Value::as_str), false)
-            }) {
+            if let Some(usage) = entry
+                .get("usage")
+                .and_then(|u| super::usage_from_object(u, model_field(entry), false))
+            {
                 events.push(usage);
             }
         }
         Some("usage") => {
             let obj = entry.get("usage").unwrap_or(entry);
-            if let Some(usage) = super::usage_from_object(
-                obj,
-                entry.get("model").and_then(Value::as_str),
-                false,
-            ) {
+            if let Some(usage) = super::usage_from_object(obj, model_field(entry), false) {
                 events.push(usage);
             }
         }
@@ -694,5 +694,34 @@ mod tests {
                 output_tokens: 25
             }]
         );
+
+        let snake = entry_events(&json!({
+            "type": "assistant",
+            "model_id": "grok-4.6-build",
+            "content": "Done.",
+            "usage": {
+                "prompt_tokens": 500,
+                "cached_prompt_tokens": 100,
+                "completion_tokens": 25
+            }
+        }));
+        assert!(snake.iter().any(|e| matches!(
+            e,
+            AgentEvent::ApiUsage { model, usage }
+                if model == "grok-4.6-build" && usage.input == 400 && usage.cache_read == 100 && usage.output == 25
+        )));
+
+        let camel = entry_events(&json!({
+            "type": "usage",
+            "modelId": "grok-4",
+            "input_tokens": 300,
+            "cached_prompt_tokens": 100,
+            "output_tokens": 15
+        }));
+        assert!(camel.iter().any(|e| matches!(
+            e,
+            AgentEvent::ApiUsage { model, usage }
+                if model == "grok-4" && usage.input == 200 && usage.cache_read == 100 && usage.output == 15
+        )));
     }
 }

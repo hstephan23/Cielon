@@ -2,6 +2,8 @@ pub const MAX_INPUTS: usize = 16;
 pub const MAX_SHADER_BYTES: usize = 64 * 1024;
 pub const MAX_BUFFERS: usize = 4;
 pub const MAX_TEXTURES: usize = 4;
+pub const MAX_DEFINES: usize = 32;
+const MAX_MACRO_EXPANSION: usize = 4096;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum Blend {
@@ -142,10 +144,121 @@ pub fn valid_input_name(name: &str) -> bool {
         )
 }
 
+fn strip_comments(code: &str) -> String {
+    let mut out = String::with_capacity(code.len());
+    let mut chars = code.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '/' && chars.peek() == Some(&'/') {
+            chars.next();
+            for next in chars.by_ref() {
+                if next == '\n' {
+                    out.push('\n');
+                    break;
+                }
+            }
+        } else if c == '/' && chars.peek() == Some(&'*') {
+            chars.next();
+            out.push(' ');
+            while let Some(next) = chars.next() {
+                if next == '\n' {
+                    out.push('\n');
+                } else if next == '*' && chars.peek() == Some(&'/') {
+                    chars.next();
+                    break;
+                }
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn check_preprocessor(code: &str) -> Result<(), String> {
+    let stripped = strip_comments(code);
+    let mut logical_lines = Vec::new();
+    let mut current = String::new();
+    for raw_line in stripped.split('\n') {
+        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+        if let Some(prefix) = line.strip_suffix('\\') {
+            current.push_str(prefix);
+        } else {
+            current.push_str(line);
+            logical_lines.push(std::mem::take(&mut current));
+        }
+    }
+    if !current.is_empty() {
+        logical_lines.push(current);
+    }
+
+    let mut defines = 0usize;
+    let mut weights: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for line in &logical_lines {
+        let trimmed = line.trim_start();
+        let Some(after_hash) = trimmed.strip_prefix('#') else {
+            continue;
+        };
+        let directive = after_hash.trim_start();
+        let Some(rest) = directive.strip_prefix("define") else {
+            continue;
+        };
+        if rest
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+        {
+            continue;
+        }
+        defines += 1;
+        if defines > MAX_DEFINES {
+            return Err(format!("a shader has at most {MAX_DEFINES} #define directives"));
+        }
+        let rest = rest.trim_start();
+        let name_end = rest
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .unwrap_or(rest.len());
+        let name = &rest[..name_end];
+        if name.is_empty() {
+            continue;
+        }
+        let mut body = &rest[name_end..];
+        if body.starts_with('(') {
+            if let Some(close) = body.find(')') {
+                body = &body[close + 1..];
+            } else {
+                body = "";
+            }
+        }
+        let mut weight = 0usize;
+        let bytes = body.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i].is_ascii_alphabetic() || bytes[i] == b'_' {
+                let start = i;
+                i += 1;
+                while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                    i += 1;
+                }
+                let ident = &body[start..i];
+                let w = weights.get(ident).copied().unwrap_or(1);
+                weight = weight.saturating_add(w);
+            } else {
+                i += 1;
+            }
+            if weight > MAX_MACRO_EXPANSION {
+                return Err("shader #define macro expansion is too deep or complex".into());
+            }
+        }
+        weights.insert(name.to_owned(), weight.max(1));
+    }
+    Ok(())
+}
+
 pub fn validate(code: &str, inputs: &[String]) -> Result<(), String> {
     if code.len() > MAX_SHADER_BYTES {
         return Err(format!("a shader is at most {MAX_SHADER_BYTES} bytes"));
     }
+    check_preprocessor(code)?;
     if !code.contains("mainImage") {
         return Err(
             "a shader defines void mainImage(out vec4 fragColor, in vec2 fragCoord)".into(),
@@ -231,5 +344,24 @@ mod tests {
         assert!(!valid_input_name("iTime"));
         assert!(!valid_input_name("gl_Position"));
         assert!(!valid_input_name("zeron_x"));
+    }
+
+    #[test]
+    fn excessive_defines_and_macro_bombs_are_rejected() {
+        let mut many = String::new();
+        for i in 0..=MAX_DEFINES {
+            many.push_str(&format!("#define K{i} {i}.0\n"));
+        }
+        many.push_str(RINGS);
+        let err = validate(&many, &["speed".into()]).unwrap_err();
+        assert!(err.contains("#define"), "{err}");
+
+        let mut bomb = String::from("#define M0 (1.0 + 1.0)\n");
+        for i in 1..=20 {
+            bomb.push_str(&format!("#define M{i} (M{} + M{})\n", i - 1, i - 1));
+        }
+        bomb.push_str("void mainImage(out vec4 c, in vec2 p) { c = vec4(M20); }");
+        let err = validate(&bomb, &[]).unwrap_err();
+        assert!(err.contains("macro expansion"), "{err}");
     }
 }

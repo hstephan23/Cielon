@@ -11,7 +11,14 @@ fn mount() -> TestApp {
 }
 
 fn showing(app: &mut TestApp, target: &str, line: &str) -> bool {
-    app.find(target).is_some() && app.tree().lines().any(|l| l.contains(line) && !l.contains(" hidden"))
+    if app.find(target).is_none() {
+        return false;
+    }
+    let opts = zgx_script::driver::TreeOptions { depth: None, budget: usize::MAX, all: false };
+    let (lines, hidden) = zgx_script::driver::tree_lines(&app.ui, &app.handle, None, &opts);
+    zgx_script::driver::tree_lines_text(&lines, hidden)
+        .lines()
+        .any(|l| l.contains(line) && !l.contains(" hidden"))
 }
 
 fn overlay_of(app: &TestApp, node: NodeId) -> Option<NodeId> {

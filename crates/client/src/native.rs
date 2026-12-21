@@ -710,13 +710,18 @@ pub fn parse_join_input(raw: &str, default_edge: &str) -> Result<ParsedJoinInvit
         }
     }
     if let Some(frag) = parsed.fragment() {
-        for part in frag.split('&') {
-            if let Some((k, v)) = part.split_once('=') {
-                if k == "edge" && edge.is_none() && !v.is_empty() {
-                    edge = Some(v.to_owned());
-                } else if k == "code" && code.is_none() && !v.is_empty() {
-                    code = Some(v.to_owned());
+        let mut frag_url = reqwest::Url::parse("https://placeholder.invalid")
+            .expect("static placeholder URL");
+        frag_url.set_query(Some(frag));
+        for (k, v) in frag_url.query_pairs() {
+            match k.as_ref() {
+                "edge" if edge.is_none() && !v.trim().is_empty() => {
+                    edge = Some(v.into_owned());
                 }
+                "code" if code.is_none() && !v.trim().is_empty() => {
+                    code = Some(v.into_owned());
+                }
+                _ => {}
             }
         }
     }
@@ -1586,5 +1591,34 @@ mod tests {
         let sas = compute_sas("pair_123", "init_pub", "req_pub");
         assert_eq!(sas.len(), 7);
         assert_eq!(sas, compute_sas("pair_123", "init_pub", "req_pub"));
+    }
+
+    #[test]
+    fn parse_join_input_percent_decodes_fragment_edge_and_code() {
+        let code = "CLN-ABCD-EFGH-JKLM-NPQR-STUV-WXYZ";
+        let default_edge = "https://edge.cielon.dev";
+
+        let frag_encoded = format!(
+            "cielon://join#edge=https%3A%2F%2Fteam.example.com%3A8443%2Fedge&code={code}"
+        );
+        let parsed = parse_join_input(&frag_encoded, default_edge).unwrap();
+        assert_eq!(parsed.edge_url, "https://team.example.com:8443/edge");
+        assert_eq!(parsed.code, code);
+        assert!(parsed.is_custom_edge);
+
+        let query_code_frag_edge = format!(
+            "https://cielon.dev/join?code={code}#edge=https%3A%2F%2Fselfhost.example.com"
+        );
+        let parsed2 = parse_join_input(&query_code_frag_edge, default_edge).unwrap();
+        assert_eq!(parsed2.edge_url, "https://selfhost.example.com");
+        assert_eq!(parsed2.code, code);
+        assert!(parsed2.is_custom_edge);
+
+        let both_encoded =
+            "cielon://join#edge=https%3A%2F%2Fedge.cielon.dev&code=CLN%2DABCD%2DEFGH%2DJKLM%2DNPQR%2DSTUV%2DWXYZ";
+        let parsed3 = parse_join_input(both_encoded, default_edge).unwrap();
+        assert_eq!(parsed3.edge_url, default_edge);
+        assert_eq!(parsed3.code, code);
+        assert!(!parsed3.is_custom_edge);
     }
 }

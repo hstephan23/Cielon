@@ -294,13 +294,14 @@ fn write_durably(path: &Path, contents: &[u8]) -> std::io::Result<()> {
     written
 }
 
-fn rename_replacing(from: &Path, to: &Path) -> std::io::Result<()> {
+pub(crate) fn rename_replacing(from: &Path, to: &Path) -> std::io::Result<()> {
     let mut attempts = 0;
     loop {
         match std::fs::rename(from, to) {
             Err(err)
                 if cfg!(windows)
-                    && err.kind() == std::io::ErrorKind::PermissionDenied
+                    && (err.kind() == std::io::ErrorKind::PermissionDenied
+                        || matches!(err.raw_os_error(), Some(5 | 32 | 33)))
                     && attempts < 40 =>
             {
                 attempts += 1;
@@ -458,23 +459,181 @@ fn is_store_file(name: &str) -> bool {
     base.ends_with(".sqlite3") || base.ends_with(".sqlite")
 }
 
-fn store_dirs(data_dir: &Path) -> Vec<PathBuf> {
-    let subdirs = |dir: &Path| -> Vec<PathBuf> {
-        std::fs::read_dir(dir)
-            .map(|entries| {
-                entries
-                    .flatten()
-                    .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
-                    .map(|entry| entry.path())
-                    .collect()
-            })
-            .unwrap_or_default()
+const PROFILE_LOCK_WAIT: Duration = Duration::from_secs(5);
+
+struct ProfileLock {
+    _file: std::fs::File,
+}
+
+#[cfg(unix)]
+impl Drop for ProfileLock {
+    fn drop(&mut self) {
+        use std::os::unix::io::AsRawFd as _;
+        loop {
+            let rc = unsafe { libc::flock(self._file.as_raw_fd(), libc::LOCK_UN) };
+            if rc == 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
+                break;
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for ProfileLock {
+    fn drop(&mut self) {
+        let _ = self._file.unlock();
+    }
+}
+
+impl ProfileLock {
+    fn try_acquire(dir: &Path) -> std::io::Result<Option<Self>> {
+        let path = dir.join("engine.lock");
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)?;
+
+        #[cfg(unix)]
+        {
+            use std::io::Write as _;
+            use std::os::unix::io::AsRawFd as _;
+            loop {
+                let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+                if rc == 0 {
+                    break;
+                }
+                let err = std::io::Error::last_os_error();
+                match err.raw_os_error() {
+                    Some(libc::EINTR) => continue,
+                    Some(libc::EWOULDBLOCK) => return Ok(None),
+                    _ => return Err(err),
+                }
+            }
+            let mut file_ref = &file;
+            let _ = file_ref.set_len(0);
+            let _ = write!(file_ref, "{}", std::process::id());
+            let _ = file_ref.flush();
+        }
+
+        #[cfg(windows)]
+        {
+            match file.try_lock() {
+                Ok(()) => {
+                    let _ = std::fs::write(
+                        dir.join("engine.lock.pid"),
+                        std::process::id().to_string(),
+                    );
+                }
+                Err(std::fs::TryLockError::WouldBlock) => return Ok(None),
+                Err(std::fs::TryLockError::Error(err)) => return Err(err),
+            }
+        }
+
+        Ok(Some(Self { _file: file }))
+    }
+}
+
+fn profile_lock_holder(dir: &Path) -> String {
+    let path = if cfg!(windows) {
+        dir.join("engine.lock.pid")
+    } else {
+        dir.join("engine.lock")
     };
-    let mut dirs = vec![data_dir.to_path_buf()];
-    dirs.extend(subdirs(&data_dir.join("profiles")));
+    let pid = std::fs::read_to_string(path).unwrap_or_default();
+    let pid = pid.trim();
+    if pid.is_empty() {
+        "unknown".to_owned()
+    } else {
+        pid.to_owned()
+    }
+}
+
+fn acquire_profile_locks(data_dir: &Path, wait: Duration) -> anyhow::Result<Vec<ProfileLock>> {
+    let deadline = Instant::now() + wait;
+    loop {
+        let mut locked_dirs = Vec::new();
+        let mut locks = Vec::new();
+        let mut busy_dir: Option<PathBuf> = None;
+        let mut vanished = false;
+        'scan: loop {
+            let mut added = false;
+            for dir in profile_lock_dirs(data_dir) {
+                if locked_dirs.contains(&dir) {
+                    continue;
+                }
+                match ProfileLock::try_acquire(&dir) {
+                    Ok(Some(lock)) => {
+                        locks.push(lock);
+                        locked_dirs.push(dir);
+                        added = true;
+                    }
+                    Ok(None) => {
+                        busy_dir = Some(dir);
+                        break 'scan;
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                        vanished = true;
+                        break 'scan;
+                    }
+                    Err(err) => {
+                        return Err(err)
+                            .with_context(|| format!("locking profile directory {}", dir.display()));
+                    }
+                }
+            }
+            if !added {
+                return Ok(locks);
+            }
+        }
+        drop(locks);
+        if let Some(dir) = busy_dir {
+            if Instant::now() >= deadline {
+                bail!(
+                    "another Cielon engine is still running on {} (pid {}); refusing to modify \
+                     databases during update",
+                    dir.display(),
+                    profile_lock_holder(&dir),
+                );
+            }
+        } else if vanished && Instant::now() >= deadline {
+            bail!("profile directories changed while preparing update locks");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn subdirs(dir: &Path) -> Vec<PathBuf> {
+    std::fs::read_dir(dir)
+        .map(|entries| {
+            entries
+                .flatten()
+                .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+                .map(|entry| entry.path())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Per-profile directories under `data_dir` (`profiles/*` and `orgs/*/*`) that
+/// may hold an active `engine.lock`.
+pub fn profile_lock_dirs(data_dir: &Path) -> Vec<PathBuf> {
+    let mut dirs = subdirs(&data_dir.join("profiles"));
     for org in subdirs(&data_dir.join("orgs")) {
         dirs.extend(subdirs(&org));
     }
+    dirs.sort();
+    dirs
+}
+
+fn store_dirs(data_dir: &Path) -> Vec<PathBuf> {
+    let mut dirs = vec![data_dir.to_path_buf()];
+    let worktree_storage = data_dir.join("worktree-storage");
+    if std::fs::symlink_metadata(&worktree_storage).is_ok_and(|meta| meta.is_dir()) {
+        dirs.push(worktree_storage);
+    }
+    dirs.extend(profile_lock_dirs(data_dir));
     dirs
 }
 
@@ -518,7 +677,18 @@ fn copy_synced(from: &Path, to: &Path) -> std::io::Result<()> {
     std::fs::OpenOptions::new().write(true).open(to)?.sync_all()
 }
 
+#[cfg(test)]
 pub(crate) fn take_snapshot(data_dir: &Path, id: &str) -> anyhow::Result<()> {
+    take_snapshot_with_wait(data_dir, id, PROFILE_LOCK_WAIT)
+}
+
+#[cfg(test)]
+fn take_snapshot_with_wait(data_dir: &Path, id: &str, wait: Duration) -> anyhow::Result<()> {
+    let _locks = acquire_profile_locks(data_dir, wait)?;
+    take_snapshot_locked(data_dir, id)
+}
+
+fn take_snapshot_locked(data_dir: &Path, id: &str) -> anyhow::Result<()> {
     let done = snapshot_dir(data_dir, id);
     if done.is_dir() {
         return Ok(());
@@ -542,7 +712,7 @@ pub(crate) fn take_snapshot(data_dir: &Path, id: &str) -> anyhow::Result<()> {
             &serde_json::to_vec(&files)?,
         )?;
         sync_dir(&staging)?;
-        std::fs::rename(&staging, &done)?;
+        rename_replacing(&staging, &done)?;
         sync_dir(&root)?;
         Ok(())
     })();
@@ -552,7 +722,18 @@ pub(crate) fn take_snapshot(data_dir: &Path, id: &str) -> anyhow::Result<()> {
     copied
 }
 
+#[cfg(test)]
 fn restore_snapshot(data_dir: &Path, id: &str) -> anyhow::Result<()> {
+    restore_snapshot_with_wait(data_dir, id, PROFILE_LOCK_WAIT)
+}
+
+#[cfg(test)]
+fn restore_snapshot_with_wait(data_dir: &Path, id: &str, wait: Duration) -> anyhow::Result<()> {
+    let _locks = acquire_profile_locks(data_dir, wait)?;
+    restore_snapshot_locked(data_dir, id)
+}
+
+fn restore_snapshot_locked(data_dir: &Path, id: &str) -> anyhow::Result<()> {
     let snapshot = snapshot_dir(data_dir, id);
     let files: Vec<PathBuf> = serde_json::from_slice(
         &std::fs::read(snapshot.join(SNAPSHOT_MANIFEST)).context("reading the backup's list")?,
@@ -565,7 +746,10 @@ fn restore_snapshot(data_dir: &Path, id: &str) -> anyhow::Result<()> {
         let temp = target.with_file_name(format!(".{name}.restoring"));
         copy_synced(&snapshot.join("files").join(file), &temp)
             .with_context(|| format!("restoring {}", file.display()))?;
-        std::fs::rename(&temp, &target)?;
+        if let Err(err) = rename_replacing(&temp, &target) {
+            let _ = std::fs::remove_file(&temp);
+            return Err(err).with_context(|| format!("replacing {}", file.display()));
+        }
         if let Some(parent) = target.parent() {
             sync_dir(parent)?;
         }
@@ -607,15 +791,60 @@ fn trial_deadline_from(base: Duration, store_bytes: u64) -> Duration {
     (base + DEADLINE_PER_GIB.saturating_mul(gib)).min(MAX_DEADLINE)
 }
 
+fn fill_random(buf: &mut [u8]) -> bool {
+    #[cfg(windows)]
+    {
+        const BCRYPT_USE_SYSTEM_PREFERRED_RNG: u32 = 0x0000_0002;
+        #[link(name = "bcrypt")]
+        unsafe extern "system" {
+            fn BCryptGenRandom(
+                h_algorithm: *mut std::ffi::c_void,
+                p_buffer: *mut u8,
+                cb_buffer: u32,
+                dw_flags: u32,
+            ) -> i32;
+        }
+        let status = unsafe {
+            BCryptGenRandom(
+                std::ptr::null_mut(),
+                buf.as_mut_ptr(),
+                buf.len() as u32,
+                BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+            )
+        };
+        status >= 0
+    }
+    #[cfg(unix)]
+    {
+        use std::io::Read as _;
+        std::fs::File::open("/dev/urandom")
+            .and_then(|mut source| source.read_exact(buf))
+            .is_ok()
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = buf;
+        false
+    }
+}
+
 pub(crate) fn new_id() -> String {
+    use std::hash::{BuildHasher as _, Hasher as _};
+    use std::sync::atomic::{AtomicU64, Ordering};
     use sha2::Digest as _;
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
     let mut hasher = sha2::Sha256::new();
     hasher.update(crate::now_ms().to_le_bytes());
     hasher.update(std::process::id().to_le_bytes());
+    hasher.update(COUNTER.fetch_add(1, Ordering::Relaxed).to_le_bytes());
     let mut random = [0u8; 16];
-    if let Ok(mut source) = std::fs::File::open("/dev/urandom") {
-        use std::io::Read as _;
-        let _ = source.read_exact(&mut random);
+    if !fill_random(&mut random) {
+        for chunk in random.chunks_exact_mut(8) {
+            let h = std::collections::hash_map::RandomState::new()
+                .build_hasher()
+                .finish();
+            chunk.copy_from_slice(&h.to_le_bytes());
+        }
     }
     hasher.update(random);
     format!("{:x}", hasher.finalize())[..32].to_owned()
@@ -865,6 +1094,20 @@ pub fn boot<G>(
     options: &BootOptions,
     hold_data_dir: impl Fn() -> anyhow::Result<G>,
 ) -> anyhow::Result<()> {
+    boot_with_all_locks(data_dir, options, || {
+        let root = hold_data_dir()?;
+        let profiles = acquire_profile_locks(data_dir, PROFILE_LOCK_WAIT)?;
+        Ok((root, profiles))
+    })
+}
+
+/// Like [`boot`], when the caller's lock callback already acquires both the root
+/// `data_dir` lock and all per-profile locks from [`profile_lock_dirs`].
+pub fn boot_with_all_locks<G>(
+    data_dir: &Path,
+    options: &BootOptions,
+    hold_all_locks: impl Fn() -> anyhow::Result<G>,
+) -> anyhow::Result<()> {
     let Some(transaction) = read(data_dir) else {
         return Ok(());
     };
@@ -882,7 +1125,7 @@ pub fn boot<G>(
             if step == Step::Rollback && still_being_tried(&transaction) {
                 bail!("the new version is still being tried");
             }
-            let guard = hold_data_dir()?;
+            let guard = hold_all_locks()?;
             let Some(transaction) = read(data_dir).filter(|t| t.in_progress()) else {
                 return Ok(());
             };
@@ -973,7 +1216,7 @@ fn start_trial<G>(
         );
         return give_up(transaction, why, new_binary.display().to_string());
     }
-    if let Err(err) = take_snapshot(data_dir, &transaction.id) {
+    if let Err(err) = take_snapshot_locked(data_dir, &transaction.id) {
         let why = format!(
             "Cielon couldn't back up its data before updating, so it stayed on {}.",
             transaction.from
@@ -983,7 +1226,7 @@ fn start_trial<G>(
     crash_point("snapshot-done");
     transaction.phase = Phase::Trial;
     transaction.trial_started_at = Some(crate::now_ms());
-    transaction.trial_pid = Some(std::process::id());
+    transaction.trial_pid = cfg!(unix).then(std::process::id);
     write(data_dir, &transaction)?;
     crash_point("trial-marked");
     if let Err(err) = prepare_watchdog(data_dir, options, &transaction) {
@@ -1020,6 +1263,24 @@ fn hand_over(
     command.exec()
 }
 
+/// Updates `trial_pid` on an active `Phase::Trial` record for `id`.
+/// Returns `false` if the record has already moved past `Phase::Trial`
+/// (e.g. a fast trial committed or was superseded), preventing a late write
+/// from clobbering a settled phase.
+fn persist_trial_pid(data_dir: &Path, id: &str, pid: Option<u32>) -> bool {
+    let Some(mut current) = read(data_dir).filter(|t| t.id == id && t.phase == Phase::Trial) else {
+        return false;
+    };
+    if current.trial_pid == pid {
+        return true;
+    }
+    current.trial_pid = pid;
+    if let Err(err) = write(data_dir, &current) {
+        tracing::error!(error = %format!("{err:#}"), "couldn't record the trial's process");
+    }
+    true
+}
+
 #[cfg(windows)]
 fn hand_over(
     data_dir: &Path,
@@ -1032,13 +1293,28 @@ fn hand_over(
     if let Some(installed) = transaction.layout.installed_at() {
         command.env(crate::INSTALLED_AT_ENV, installed);
     }
-    let child = match spawn_detached(&mut command) {
+    let mut child = match spawn_detached(&mut command) {
         Ok(child) => child,
         Err(err) => return err,
     };
-    transaction.trial_pid = Some(child.id());
-    if let Err(err) = write(data_dir, transaction) {
-        tracing::error!(error = %format!("{err:#}"), "couldn't record the trial's process");
+    let pid = child.id();
+    let already_exited = matches!(child.try_wait(), Ok(Some(_)));
+    if already_exited {
+        transaction.trial_pid = None;
+        if !persist_trial_pid(data_dir, &transaction.id, None) {
+            std::process::exit(0);
+        }
+    } else {
+        transaction.trial_pid = Some(pid);
+        if !persist_trial_pid(data_dir, &transaction.id, Some(pid)) {
+            std::process::exit(0);
+        }
+        if matches!(child.try_wait(), Ok(Some(_))) {
+            transaction.trial_pid = None;
+            if !persist_trial_pid(data_dir, &transaction.id, None) {
+                std::process::exit(0);
+            }
+        }
     }
     let args = options
         .engine_args
@@ -1049,7 +1325,15 @@ fn hand_over(
         .ok()
         .and_then(|exe| exe.file_name().map(ToOwned::to_owned))
         .unwrap_or_default();
-    watch(data_dir, &transaction.id, child.id(), &args, &exe_name);
+    watch_with_liveness(
+        data_dir,
+        &transaction.id,
+        pid,
+        &args,
+        &exe_name,
+        || !matches!(child.try_wait(), Ok(Some(_))),
+    );
+    drop(child);
     std::process::exit(0)
 }
 
@@ -1086,7 +1370,7 @@ fn roll_back(data_dir: &Path, mut transaction: Transaction) -> anyhow::Result<()
         transaction.reason = Some(why.clone());
         write(data_dir, &transaction)?;
         crash_point("restore-marked");
-        restore_snapshot(data_dir, &transaction.id).context("restoring the databases")?;
+        restore_snapshot_locked(data_dir, &transaction.id).context("restoring the databases")?;
         crash_point("restored");
     }
     let from = transaction.from.clone();
@@ -1179,7 +1463,9 @@ pub fn run_watchdog() -> anyhow::Result<()> {
         .file_name()
         .context("this executable has no name")?
         .to_owned();
-    watch(&data_dir, &id, pid, &engine_args, &exe_name);
+    watch_with_liveness(&data_dir, &id, pid, &engine_args, &exe_name, || {
+        process_running(pid)
+    });
     Ok(())
 }
 
@@ -1190,17 +1476,25 @@ pub fn run_watchdog() -> anyhow::Result<()> {
 
 static TERMINATED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-fn watch(data_dir: &Path, id: &str, pid: u32, engine_args: &[String], exe_name: &std::ffi::OsStr) {
+fn watch_with_liveness(
+    data_dir: &Path,
+    id: &str,
+    pid: u32,
+    engine_args: &[String],
+    exe_name: &std::ffi::OsStr,
+    mut is_alive: impl FnMut() -> bool,
+) {
     use std::sync::atomic::Ordering;
     const TICK: Duration = Duration::from_millis(250);
     const MANAGER_GRACE: Duration = Duration::from_secs(15);
     let mut gone_since: Option<Instant> = None;
+    let mut cleared_pid = false;
     loop {
         let Some(transaction) = read(data_dir).filter(|t| t.id == id && t.phase == Phase::Trial)
         else {
             return;
         };
-        let alive = process_running(pid);
+        let alive = is_alive();
         let terminated = TERMINATED.load(Ordering::SeqCst);
         if terminated && alive {
             return;
@@ -1219,6 +1513,12 @@ fn watch(data_dir: &Path, id: &str, pid: u32, engine_args: &[String], exe_name: 
                 kill_process(pid);
             }
         } else {
+            if !cleared_pid {
+                cleared_pid = true;
+                if !persist_trial_pid(data_dir, id, None) {
+                    return;
+                }
+            }
             let since = *gone_since.get_or_insert_with(Instant::now);
             match &transaction.restart {
                 RestartMode::Service { unit } => {
@@ -1469,12 +1769,14 @@ mod tests {
         let profile = dir.path().join("orgs/org_1/user_1");
         std::fs::create_dir_all(&profile).unwrap();
         std::fs::create_dir_all(dir.path().join("profiles/local")).unwrap();
+        std::fs::create_dir_all(dir.path().join("worktree-storage")).unwrap();
         std::fs::create_dir_all(dir.path().join("worktrees/repo")).unwrap();
         std::fs::write(profile.join("docs.sqlite3"), "old docs").unwrap();
         std::fs::write(profile.join("docs.sqlite3-wal"), "old wal").unwrap();
         std::fs::write(profile.join("docs.sqlite3.before-cleanup"), "a backup").unwrap();
         std::fs::write(dir.path().join("profiles/local/docs.sqlite3"), "local").unwrap();
         std::fs::write(dir.path().join("pull-requests.sqlite3"), "prs").unwrap();
+        std::fs::write(dir.path().join("worktree-storage/registry.sqlite"), "worktrees").unwrap();
         std::fs::write(dir.path().join("worktrees/repo/app.sqlite3"), "theirs").unwrap();
         dir
     }
@@ -1515,6 +1817,7 @@ mod tests {
                 "orgs/org_1/user_1/docs.sqlite3-wal",
                 "profiles/local/docs.sqlite3",
                 "pull-requests.sqlite3",
+                "worktree-storage/registry.sqlite",
             ]
         );
     }
@@ -1528,6 +1831,10 @@ mod tests {
         std::fs::write(profile.join("docs.sqlite3"), "migrated").unwrap();
         std::fs::remove_file(profile.join("docs.sqlite3-wal")).unwrap();
         std::fs::write(profile.join("docs.sqlite3-shm"), "a new shm").unwrap();
+        std::fs::write(dir.path().join("worktree-storage/registry.sqlite"), "migrated worktrees")
+            .unwrap();
+        std::fs::write(dir.path().join("worktree-storage/registry.sqlite-wal"), "new wt wal")
+            .unwrap();
         std::fs::write(dir.path().join("brand-new.sqlite3"), "a new store").unwrap();
 
         restore_snapshot(dir.path(), "abc").unwrap();
@@ -1536,11 +1843,64 @@ mod tests {
         assert_eq!(std::fs::read_to_string(profile.join("docs.sqlite3")).unwrap(), "old docs");
         assert_eq!(std::fs::read_to_string(profile.join("docs.sqlite3-wal")).unwrap(), "old wal");
         assert!(!profile.join("docs.sqlite3-shm").exists());
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("worktree-storage/registry.sqlite")).unwrap(),
+            "worktrees"
+        );
+        assert!(!dir.path().join("worktree-storage/registry.sqlite-wal").exists());
         assert!(!dir.path().join("brand-new.sqlite3").exists());
         assert_eq!(
             std::fs::read_to_string(profile.join("docs.sqlite3.before-cleanup")).unwrap(),
             "a backup"
         );
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn snapshot_and_restore_refuse_when_a_profile_engine_lock_is_held() {
+        let dir = data_dir_with_stores();
+        let org_profile = dir.path().join("orgs/org_1/user_1");
+        let local_profile = dir.path().join("profiles/local");
+
+        // Snapshot refuses while a sibling org daemon holds its engine.lock.
+        let held = ProfileLock::try_acquire(&org_profile)
+            .unwrap()
+            .expect("acquire org profile lock");
+        let err = take_snapshot_with_wait(dir.path(), "blocked", Duration::from_millis(80))
+            .unwrap_err();
+        assert!(err.to_string().contains("still running"), "{err:#}");
+        assert!(!snapshot_dir(dir.path(), "blocked").exists());
+        drop(held);
+
+        // Once released, snapshot succeeds.
+        take_snapshot_with_wait(dir.path(), "ok", Duration::from_millis(80)).unwrap();
+        std::fs::write(local_profile.join("docs.sqlite3"), "changed").unwrap();
+        std::fs::write(local_profile.join("docs.sqlite3-wal"), "live wal").unwrap();
+
+        // Restore refuses while the local profile daemon holds its engine.lock.
+        let held_local = ProfileLock::try_acquire(&local_profile)
+            .unwrap()
+            .expect("acquire local profile lock");
+        let err = restore_snapshot_with_wait(dir.path(), "ok", Duration::from_millis(80))
+            .unwrap_err();
+        assert!(err.to_string().contains("still running"), "{err:#}");
+        assert_eq!(
+            std::fs::read_to_string(local_profile.join("docs.sqlite3")).unwrap(),
+            "changed"
+        );
+        assert!(
+            local_profile.join("docs.sqlite3-wal").exists(),
+            "live WAL must not be unlinked while profile lock is held"
+        );
+        drop(held_local);
+
+        // Once released, restore succeeds and cleans up the WAL.
+        restore_snapshot_with_wait(dir.path(), "ok", Duration::from_millis(80)).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(local_profile.join("docs.sqlite3")).unwrap(),
+            "local"
+        );
+        assert!(!local_profile.join("docs.sqlite3-wal").exists());
     }
 
     #[test]
@@ -1755,5 +2115,51 @@ mod tests {
         done.phase = Phase::Failed;
         write(data.path(), &done).unwrap();
         assert!(!starts_from(data.path(), &earlier), "nothing in progress");
+    }
+
+    #[test]
+    fn new_id_uses_csprng_and_produces_unique_hex_ids() {
+        let mut buf = [0u8; 32];
+        assert!(fill_random(&mut buf));
+        assert!(buf.iter().any(|&b| b != 0));
+
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..100 {
+            let id = new_id();
+            assert_eq!(id.len(), 32);
+            assert!(id.bytes().all(|b| b.is_ascii_hexdigit()));
+            assert!(seen.insert(id), "new_id must not collide");
+        }
+    }
+
+    #[test]
+    fn persist_trial_pid_never_clobbers_settled_transaction_and_clears_on_early_exit() {
+        let dir = tempfile::tempdir().unwrap();
+        let record = transaction(Phase::Trial);
+        write(dir.path(), &record).unwrap();
+
+        assert!(persist_trial_pid(dir.path(), &record.id, Some(4242)));
+        assert_eq!(read(dir.path()).unwrap().trial_pid, Some(4242));
+
+        // Early exit clears trial_pid while still in Phase::Trial.
+        assert!(persist_trial_pid(dir.path(), &record.id, None));
+        assert_eq!(read(dir.path()).unwrap().trial_pid, None);
+
+        // Once settled (e.g. fast commit), persist_trial_pid returns false and leaves phase intact.
+        let mut committed = record.clone();
+        committed.phase = Phase::Updated;
+        committed.finished_at = Some(12345);
+        write(dir.path(), &committed).unwrap();
+
+        assert!(!persist_trial_pid(dir.path(), &record.id, Some(9999)));
+        let after = read(dir.path()).unwrap();
+        assert_eq!(after.phase, Phase::Updated);
+        assert_eq!(after.trial_pid, None);
+
+        // Different transaction ID is also untouched.
+        let active = transaction(Phase::Trial);
+        write(dir.path(), &active).unwrap();
+        assert!(!persist_trial_pid(dir.path(), "other-id", Some(1234)));
+        assert_eq!(read(dir.path()).unwrap().trial_pid, None);
     }
 }

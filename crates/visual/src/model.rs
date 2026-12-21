@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::scene::{Material, TextureData, V3};
@@ -28,7 +29,11 @@ pub(crate) struct ModelMaterial {
 }
 
 const MAX_TRIANGLES: usize = 400_000;
+const MAX_VERTICES: usize = MAX_TRIANGLES * 3;
+const MAX_INDICES: usize = MAX_TRIANGLES * 3;
 const MAX_NODE_VISITS: usize = 100_000;
+const MAX_IMAGES: usize = 256;
+const MAX_IMAGE_BYTES: usize = 32 * 1024 * 1024;
 
 fn to_srgb(c: f32) -> f32 {
     let c = c.clamp(0.0, 1.0);
@@ -87,30 +92,84 @@ impl Model {
         let gltf = gltf::Gltf::from_slice(bytes).map_err(unusable)?;
         let document = gltf.document;
         let buffers = gltf::import_buffers(&document, None, gltf.blob).map_err(unusable)?;
-        let images = document
-            .images()
-            .map(|image| {
-                let bytes: Vec<u8> = match image.source() {
-                    gltf::image::Source::View { view, .. } => buffers
-                        .get(view.buffer().index())
-                        .and_then(|data| {
-                            data.0
-                                .get(view.offset()..view.offset().checked_add(view.length())?)
-                        })
-                        .map(<[u8]>::to_vec)
-                        .unwrap_or_default(),
-                    gltf::image::Source::Uri { uri, .. } => uri
-                        .strip_prefix("data:")
-                        .and_then(|rest| rest.split_once(";base64,"))
-                        .and_then(|(_, data)| {
+        if document.images().len() > MAX_IMAGES {
+            return Err(format!("the model has over {MAX_IMAGES} images"));
+        }
+        let mut view_cache: HashMap<(usize, usize, usize), Arc<[u8]>> = HashMap::new();
+        let mut uri_cache: HashMap<&str, Arc<[u8]>> = HashMap::new();
+        let mut total_image_bytes: usize = 0;
+        let mut images = Vec::with_capacity(document.images().len());
+        for image in document.images() {
+            let encoded: Arc<[u8]> = match image.source() {
+                gltf::image::Source::View { view, .. } => {
+                    let key = (view.buffer().index(), view.offset(), view.length());
+                    if let Some(cached) = view_cache.get(&key) {
+                        Arc::clone(cached)
+                    } else {
+                        let slice = buffers
+                            .get(key.0)
+                            .and_then(|data| data.0.get(key.1..key.1.checked_add(key.2)?));
+                        let arc: Arc<[u8]> = if let Some(slice) = slice {
+                            total_image_bytes = total_image_bytes
+                                .checked_add(slice.len())
+                                .filter(|&n| n <= MAX_IMAGE_BYTES)
+                                .ok_or_else(|| {
+                                    format!(
+                                        "the model's embedded images exceed {} MB",
+                                        MAX_IMAGE_BYTES / (1024 * 1024)
+                                    )
+                                })?;
+                            Arc::from(slice)
+                        } else {
+                            Arc::from(Vec::new())
+                        };
+                        view_cache.insert(key, Arc::clone(&arc));
+                        arc
+                    }
+                }
+                gltf::image::Source::Uri { uri, .. } => {
+                    if let Some(cached) = uri_cache.get(uri) {
+                        Arc::clone(cached)
+                    } else {
+                        let arc: Arc<[u8]> = if let Some(data) = uri
+                            .strip_prefix("data:")
+                            .and_then(|rest| rest.split_once(";base64,"))
+                            .map(|(_, data)| data)
+                        {
+                            let est = (data.len() / 4).saturating_mul(3);
+                            if total_image_bytes.saturating_add(est) > MAX_IMAGE_BYTES {
+                                return Err(format!(
+                                    "the model's embedded images exceed {} MB",
+                                    MAX_IMAGE_BYTES / (1024 * 1024)
+                                ));
+                            }
                             use base64::Engine as _;
-                            base64::engine::general_purpose::STANDARD.decode(data).ok()
-                        })
-                        .unwrap_or_default(),
-                };
-                TextureData::Encoded(bytes.into())
-            })
-            .collect();
+                            if let Ok(decoded) =
+                                base64::engine::general_purpose::STANDARD.decode(data)
+                            {
+                                total_image_bytes = total_image_bytes
+                                    .checked_add(decoded.len())
+                                    .filter(|&n| n <= MAX_IMAGE_BYTES)
+                                    .ok_or_else(|| {
+                                        format!(
+                                            "the model's embedded images exceed {} MB",
+                                            MAX_IMAGE_BYTES / (1024 * 1024)
+                                        )
+                                    })?;
+                                Arc::from(decoded)
+                            } else {
+                                Arc::from(Vec::new())
+                            }
+                        } else {
+                            Arc::from(Vec::new())
+                        };
+                        uri_cache.insert(uri, Arc::clone(&arc));
+                        arc
+                    }
+                }
+            };
+            images.push(TextureData::Encoded(encoded));
+        }
         let materials: Vec<ModelMaterial> = document
             .materials()
             .map(|m| {
@@ -177,6 +236,8 @@ impl Model {
         let mut stack: Vec<(gltf::Node, Mat4)> =
             scene.nodes().map(|node| (node, identity)).collect();
         let mut visits = 0;
+        let mut total_vertices = 0usize;
+        let mut total_indices = 0usize;
         while let Some((node, parent)) = stack.pop() {
             visits += 1;
             if visits > MAX_NODE_VISITS {
@@ -205,30 +266,75 @@ impl Model {
                     {
                         continue;
                     }
-                    let normals_ok = shaped(Semantic::Normals, Dimensions::Vec3, &[DataType::F32]);
-                    let uvs_ok = shaped(
-                        Semantic::TexCoords(0),
-                        Dimensions::Vec2,
-                        &[DataType::F32, DataType::U8, DataType::U16],
-                    );
+                    let Some(pos_accessor) = primitive.get(&Semantic::Positions) else {
+                        continue;
+                    };
+                    let pos_count = pos_accessor.count();
+                    if pos_count > MAX_VERTICES {
+                        return Err(format!("the model has over {MAX_VERTICES} vertices"));
+                    }
+                    total_vertices = total_vertices
+                        .checked_add(pos_count)
+                        .filter(|&n| n <= MAX_VERTICES)
+                        .ok_or_else(|| format!("the model has over {MAX_VERTICES} vertices"))?;
+                    let idx_count = match primitive.indices() {
+                        Some(idx_accessor) => {
+                            let count = idx_accessor.count();
+                            if count > MAX_INDICES {
+                                return Err(format!("the model has over {MAX_TRIANGLES} triangles"));
+                            }
+                            count
+                        }
+                        None => {
+                            if model.triangles.len().saturating_add(pos_count / 3) > MAX_TRIANGLES {
+                                return Err(format!("the model has over {MAX_TRIANGLES} triangles"));
+                            }
+                            pos_count
+                        }
+                    };
+                    total_indices = total_indices
+                        .checked_add(idx_count)
+                        .filter(|&n| n <= MAX_INDICES)
+                        .ok_or_else(|| format!("the model has over {MAX_TRIANGLES} triangles"))?;
+
+                    let normals_ok = primitive.get(&Semantic::Normals).is_some_and(|a| {
+                        a.dimensions() == Dimensions::Vec3
+                            && a.data_type() == DataType::F32
+                            && a.count() >= pos_count
+                            && a.count() <= MAX_VERTICES
+                    });
+                    let uvs_ok = primitive.get(&Semantic::TexCoords(0)).is_some_and(|a| {
+                        a.dimensions() == Dimensions::Vec2
+                            && [DataType::F32, DataType::U8, DataType::U16].contains(&a.data_type())
+                            && a.count() >= pos_count
+                            && a.count() <= MAX_VERTICES
+                    });
                     let reader = primitive.reader(|b| buffers.get(b.index()).map(|d| &d.0[..]));
                     let Some(positions) = reader.read_positions() else {
                         continue;
                     };
-                    let positions: Vec<V3> =
-                        positions.map(|p| transform_point(&world, p)).collect();
+                    let positions: Vec<V3> = positions
+                        .take(pos_count)
+                        .map(|p| transform_point(&world, p))
+                        .collect();
                     let normals: Option<Vec<V3>> = normals_ok
                         .then(|| reader.read_normals())
                         .flatten()
-                        .map(|n| n.map(|n| transform_normal(&world, n)).collect::<Vec<_>>())
+                        .map(|n| {
+                            n.take(positions.len())
+                                .map(|n| transform_normal(&world, n))
+                                .collect::<Vec<_>>()
+                        })
                         .filter(|n| n.len() >= positions.len());
                     let uvs: Option<Vec<[f32; 2]>> = uvs_ok
                         .then(|| reader.read_tex_coords(0))
                         .flatten()
-                        .map(|t| t.into_f32().collect::<Vec<_>>())
+                        .map(|t| t.into_f32().take(positions.len()).collect::<Vec<_>>())
                         .filter(|t| t.len() >= positions.len());
                     let indices: Vec<usize> = match reader.read_indices() {
-                        Some(indices) => indices.into_u32().map(|i| i as usize).collect(),
+                        Some(indices) => {
+                            indices.into_u32().take(idx_count).map(|i| i as usize).collect()
+                        }
                         None => (0..positions.len()).collect(),
                     };
                     let material = primitive.material().index().unwrap_or(default_material);
@@ -419,5 +525,101 @@ pub(crate) mod tests {
     fn garbage_is_an_error_not_a_panic() {
         assert!(Model::parse(b"not a model").is_err());
         assert!(Model::parse(b"glTF\x02\0\0\0\x0c\0\0\0").is_err());
+    }
+
+    #[test]
+    fn sparse_position_and_index_accessors_exceeding_caps_fail_without_oom() {
+        let sparse_pos = r#"{"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],
+            "nodes":[{"mesh":0}],
+            "meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],
+            "accessors":[{
+                "componentType":5126,"count":100000000,"type":"VEC3",
+                "min":[0,0,0],"max":[1,1,1],
+                "sparse":{
+                    "count":1,
+                    "indices":{"bufferView":0,"componentType":5125},
+                    "values":{"bufferView":1}
+                }
+            }],
+            "bufferViews":[
+                {"buffer":0,"byteOffset":0,"byteLength":4},
+                {"buffer":0,"byteOffset":4,"byteLength":12}
+            ],
+            "buffers":[{"byteLength":16}]}"#;
+        let sparse_bin = [0u8; 16];
+        let err = Model::parse(&glb(sparse_pos, &sparse_bin)).unwrap_err();
+        assert!(err.contains("vertices"), "{err}");
+
+        let sparse_idx = r#"{"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],
+            "nodes":[{"mesh":0}],
+            "meshes":[{"primitives":[{"attributes":{"POSITION":0},"indices":1}]}],
+            "accessors":[
+                {"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]},
+                {
+                    "componentType":5125,"count":100000000,"type":"SCALAR",
+                    "sparse":{
+                        "count":1,
+                        "indices":{"bufferView":1,"componentType":5125},
+                        "values":{"bufferView":1}
+                    }
+                }
+            ],
+            "bufferViews":[
+                {"buffer":0,"byteOffset":0,"byteLength":36},
+                {"buffer":0,"byteOffset":36,"byteLength":4}
+            ],
+            "buffers":[{"byteLength":40}]}"#;
+        let positions: [f32; 9] = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+        let mut bin: Vec<u8> = positions.iter().flat_map(|f| f.to_le_bytes()).collect();
+        bin.extend_from_slice(&0u32.to_le_bytes());
+        let err = Model::parse(&glb(sparse_idx, &bin)).unwrap_err();
+        assert!(err.contains("triangles"), "{err}");
+    }
+
+    #[test]
+    fn duplicate_image_views_are_deduplicated_and_image_count_is_capped() {
+        let mut png = Vec::new();
+        ::image::RgbaImage::new(2, 2)
+            .write_to(
+                &mut std::io::Cursor::new(&mut png),
+                ::image::ImageFormat::Png,
+            )
+            .unwrap();
+        let repeated_images: Vec<String> = (0..10)
+            .map(|_| r#"{"bufferView":1,"mimeType":"image/png"}"#.to_owned())
+            .collect();
+        let rest = format!(
+            r#""nodes":[{{"mesh":0}}],
+            "meshes":[{{"primitives":[{{"attributes":{{"POSITION":0}}}}]}}],
+            "images":[{imgs}],
+            "accessors":[{{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}}],
+            "bufferViews":[{{"buffer":0,"byteLength":36}},{{"buffer":0,"byteOffset":36,"byteLength":{len}}}]"#,
+            imgs = repeated_images.join(","),
+            len = png.len()
+        );
+        let model = Model::parse(&triangle_with(&png, &rest)).unwrap();
+        assert_eq!(model.images.len(), 10);
+        let TextureData::Encoded(first) = &model.images[0] else {
+            panic!("expected encoded")
+        };
+        let TextureData::Encoded(second) = &model.images[1] else {
+            panic!("expected encoded")
+        };
+        assert!(Arc::ptr_eq(first, second), "shared bufferView must share Arc");
+
+        let too_many: Vec<String> = (0..=MAX_IMAGES)
+            .map(|_| r#"{"bufferView":1,"mimeType":"image/png"}"#.to_owned())
+            .collect();
+        let rest_many = format!(
+            r#""nodes":[{{"mesh":0}}],
+            "meshes":[{{"primitives":[{{"attributes":{{"POSITION":0}}}}]}}],
+            "images":[{imgs}],
+            "accessors":[{{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}}],
+            "bufferViews":[{{"buffer":0,"byteLength":36}},{{"buffer":0,"byteOffset":36,"byteLength":{len}}}]"#,
+            imgs = too_many.join(","),
+            len = png.len()
+        );
+        let err = Model::parse(&triangle_with(&png, &rest_many)).unwrap_err();
+        assert!(err.contains("images"), "{err}");
     }
 }

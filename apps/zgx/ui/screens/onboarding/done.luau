@@ -82,27 +82,24 @@ return function(props: Props): Node
 
 	local named = signed_in and org ~= ""
 
-	local entered = false
 	ui.after(0, function()
-		if entered then
-			return
-		end
-		entered = true
-		glimm.trigger(0.85)
-		local badge = badge_ref:peek()
-		if badge and not motion.reduced_now() then
-			anime.animate(badge, {
-				scale = { 0.5, 1 },
-				opacity = { 0, 1 },
-				duration = 360,
-				ease = Ando.EASE_BOUNCE,
+		state.once_a_visit("enter:done", function()
+			glimm.trigger(0.85)
+			local badge = badge_ref:peek()
+			if badge and not motion.reduced_now() then
+				anime.animate(badge, {
+					scale = { 0.5, 1 },
+					opacity = { 0, 1 },
+					duration = 360,
+					ease = Ando.EASE_BOUNCE,
+				})
+			end
+			Ando.stagger_enter({
+				{ ref = head_ref, delay = Ando.STAGGER_BLOCK, dist = 16, blur = 10 },
+				{ ref = summary_ref, delay = Ando.STAGGER_BLOCK * 2, dist = 14, blur = 8 },
+				{ ref = cta_ref, delay = Ando.STAGGER_BLOCK * 3, dist = 12, blur = 6 },
 			})
-		end
-		Ando.stagger_enter({
-			{ ref = head_ref, delay = Ando.STAGGER_BLOCK, dist = 16, blur = 10 },
-			{ ref = summary_ref, delay = Ando.STAGGER_BLOCK * 2, dist = 14, blur = 8 },
-			{ ref = cta_ref, delay = Ando.STAGGER_BLOCK * 3, dist = 12, blur = 6 },
-		})
+		end)
 	end)
 
 	return ui.overlay {

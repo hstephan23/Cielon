@@ -65,6 +65,7 @@ pub struct SessionSnapshot {
     pub working_since_ms: Option<i64>,
     pub pending: Vec<PendingSend>,
     pub context_usage: Option<ContextUsage>,
+    pub mission_board: Option<zeron_proto::MissionBoard>,
     pub hydrated: bool,
     pub restored_at_ms: Option<i64>,
     pub delta: SnapshotDelta,

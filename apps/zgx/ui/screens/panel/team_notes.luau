@@ -1047,7 +1047,8 @@ function M.Tab(props: { session: any, key: string?, tab: any?, inline: boolean?,
 			p = "$space.1",
 			rounded = "$radius.md",
 			bg = "$surface.raised",
-			border = "$border.subtle",
+			border = 1,
+			border_color = "$border.subtle",
 			gap = "$space.1",
 			ui.each(mention_candidates, function(member: any): Node
 				local me: any = auth.user:peek()
@@ -1299,7 +1300,7 @@ function M.Tab(props: { session: any, key: string?, tab: any?, inline: boolean?,
 					return error_msg:get() or ""
 				end,
 				text_size = "$font.size.xs",
-				color = "$zeron.destructive.ink",
+				color = "$zeron.tone.danger.ink",
 			}),
 			ui.row {
 				w_full = true,
@@ -1354,7 +1355,8 @@ function M.Tab(props: { session: any, key: string?, tab: any?, inline: boolean?,
 			rounded = "$radius.lg",
 			p = "$space.2",
 			bg = "$surface.raised",
-			border = "$border.subtle",
+			border = 1,
+			border_color = "$border.subtle",
 			input,
 		}
 	end

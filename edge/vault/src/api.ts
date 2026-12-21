@@ -75,6 +75,7 @@ export interface VaultCaller {
   readonly kind: "user" | "runner";
   readonly deviceId?: string;
   readonly scope?: VaultScope;
+  readonly isAdmin?: boolean;
 }
 
 export type VaultErrorCode =

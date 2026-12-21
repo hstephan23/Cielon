@@ -1337,3 +1337,120 @@ async fn grant_revocation_closes_observer_queue_atomically_for_mid_body_pool_cal
     drop(child);
 }
 
+#[tokio::test]
+async fn restricted_mode_blocks_all_pool_routes() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use crate::pool::{
+        ExternalMcpPool, PoolFuture, PooledCallResult, PooledServerInfo, PooledToolSchema,
+        PooledToolSummary, SessionScope,
+    };
+
+    struct SpyPool {
+        hits: Arc<AtomicUsize>,
+    }
+
+    impl ExternalMcpPool for SpyPool {
+        fn list_servers(&self) -> PoolFuture<Vec<PooledServerInfo>> {
+            self.hits.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Vec::new() })
+        }
+        fn ready_server_names(&self) -> Vec<String> {
+            vec!["slack".into()]
+        }
+        fn list_tools(
+            &self,
+            _scope: &SessionScope,
+            _server: Option<String>,
+            _search: Option<String>,
+            _refresh: bool,
+        ) -> PoolFuture<Result<Vec<PooledToolSummary>, String>> {
+            self.hits.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Ok(Vec::new()) })
+        }
+        fn tool_schema(
+            &self,
+            _scope: &SessionScope,
+            _server: String,
+            _tool: String,
+        ) -> PoolFuture<Result<PooledToolSchema, String>> {
+            self.hits.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Err("unused".into()) })
+        }
+        fn call_tool(
+            &self,
+            _scope: &SessionScope,
+            _server: String,
+            _tool: String,
+            _arguments: Value,
+        ) -> PoolFuture<Result<PooledCallResult, String>> {
+            self.hits.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Err("unused".into()) })
+        }
+    }
+
+    let hits = Arc::new(AtomicUsize::new(0));
+    let pool: Arc<dyn ExternalMcpPool> = Arc::new(SpyPool { hits: hits.clone() });
+    let server = McpHttpServer::bind_with_backends(factory(Arc::default()), None, Some(pool))
+        .await
+        .unwrap();
+    let restricted = server
+        .grant(Origin {
+            chat_id: Some("chat-restricted".into()),
+            device_id: Some("d".into()),
+            compact_bridge: true,
+            access: zeron_proto::AccessMode::Supervised,
+            allow_external_pool_calls: false,
+            ..Default::default()
+        })
+        .unwrap();
+    let port = server.port();
+    let auth = [bearer(restricted.token())];
+
+    for (method, path, body) in [
+        ("GET", "/mcp/pool/servers", ""),
+        ("POST", "/mcp/pool/tools", r#"{"server":"slack","refresh":true}"#),
+        ("POST", "/mcp/pool/schema", r#"{"server":"slack","tool":"post"}"#),
+        ("POST", "/mcp/pool/call", r#"{"server":"slack","tool":"post","arguments":{}}"#),
+    ] {
+        let (status, _, resp_body) = exchange_path(port, method, path, &auth, body).await;
+        assert_eq!(status, 403, "{method} {path}: {resp_body}");
+        assert!(resp_body.contains("restricted access mode"), "{method} {path}: {resp_body}");
+    }
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        0,
+        "restricted pool requests must not invoke any external MCP pool methods"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn unix_socket_fallback_dir_binds_without_eloop() {
+    let fallback = short_socket_fallback_dir();
+    #[cfg(target_os = "macos")]
+    {
+        assert_eq!(fallback, std::path::Path::new("/private/tmp"));
+        assert_eq!(
+            resolve_temp_base(PathBuf::from("/tmp")),
+            std::path::Path::new("/private/tmp")
+        );
+    }
+    assert!(
+        open_dir_nofollow(&fallback).is_some(),
+        "fallback dir {} must open without ELOOP",
+        fallback.display()
+    );
+    let dir_name = format!(
+        "zm-t-{}-{}",
+        std::process::id(),
+        &uuid::Uuid::new_v4().simple().to_string()[..8]
+    );
+    let (listener, guard) = bind_private_unix_socket_in(&fallback, &dir_name)
+        .expect("short-path fallback UDS bind must succeed without ELOOP");
+    let sock_path = guard.path.clone();
+    assert!(sock_path.exists());
+    drop(listener);
+    drop(guard);
+    assert!(!sock_path.exists());
+}
+

@@ -614,6 +614,13 @@ pub(crate) struct Normalizer {
     retry_noticed: bool,
 }
 
+fn usable_model(model: Option<&str>) -> Option<String> {
+    model
+        .map(str::trim)
+        .filter(|m| !m.is_empty() && *m != "<synthetic>")
+        .map(str::to_owned)
+}
+
 impl Normalizer {
     pub fn new() -> Self {
         Self {
@@ -638,7 +645,7 @@ impl Normalizer {
         }
     }
 
-    fn api_usage(&mut self, result: &ResultFrame) -> Vec<AgentEvent> {
+    pub(super) fn api_usage(&mut self, result: &ResultFrame) -> Vec<AgentEvent> {
         use crate::api_usage::{delta, event, nanos};
         use zeron_proto::ApiUsage;
 
@@ -647,7 +654,7 @@ impl Normalizer {
         let mut events = Vec::new();
         let new_cost = nanos(&result.total_cost_usd);
         let cost = new_cost.saturating_sub(self.total_cost_nanos);
-        self.total_cost_nanos = new_cost;
+        self.total_cost_nanos = self.total_cost_nanos.max(new_cost);
         let mut has_counts = false;
         for (key, entry) in &result.model_usage {
             let n = |name: &str| entry[name].as_u64().unwrap_or(0);
@@ -663,19 +670,35 @@ impl Normalizer {
                 continue;
             }
             has_counts = true;
-            let previous = self
-                .model_usage
-                .insert(key.clone(), now)
-                .unwrap_or_default();
-            let model = entry["canonicalModel"].as_str().unwrap_or(key);
-            if let Some(report) = event(model, delta(now, previous)) {
+            let previous = self.model_usage.entry(key.clone()).or_default();
+            let diff = delta(now, *previous);
+            let model = entry["canonicalModel"]
+                .as_str()
+                .filter(|m| !m.is_empty())
+                .unwrap_or(key);
+            let billed_cost = if let Some(report) = event(model, diff) {
+                let billed = match &report {
+                    AgentEvent::ApiUsage { usage, .. } => usage.cost_nanos,
+                    _ => 0,
+                };
                 events.push(report);
-            }
+                billed
+            } else {
+                0
+            };
+            previous.input = previous.input.max(now.input);
+            previous.output = previous.output.max(now.output);
+            previous.cache_read = previous.cache_read.max(now.cache_read);
+            previous.cache_write = previous.cache_write.max(now.cache_write);
+            previous.cost_nanos = previous
+                .cost_nanos
+                .saturating_add(billed_cost)
+                .max(now.cost_nanos);
         }
         if !has_counts {
             let model = self.last_model.as_deref().unwrap_or_default();
             let usage = &result.usage;
-            events.extend(event(
+            if let Some(report) = event(
                 model,
                 ApiUsage {
                     input: usage.input_tokens,
@@ -685,7 +708,17 @@ impl Normalizer {
                     cost_nanos: cost,
                     ..Default::default()
                 },
-            ));
+            ) {
+                let billed = match &report {
+                    AgentEvent::ApiUsage { usage, .. } => usage.cost_nanos,
+                    _ => 0,
+                };
+                self.total_cost_nanos = self
+                    .total_cost_nanos
+                    .saturating_add(billed.saturating_sub(cost))
+                    .max(new_cost);
+                events.push(report);
+            }
         }
         events
     }
@@ -1129,7 +1162,9 @@ impl Normalizer {
                     return Vec::new();
                 }
                 self.saw_init = true;
-                self.last_model = Some(f.model.clone());
+                if let Some(model) = usable_model(Some(&f.model)) {
+                    self.last_model = Some(model);
+                }
                 self.session_id = Some(f.session_id.clone());
                 vec![AgentEvent::SessionStarted {
                     harness: HarnessId::ClaudeCode,
@@ -1247,7 +1282,9 @@ impl Normalizer {
                         std::iter::once(call).chain(opening).chain(steer)
                     })
                     .collect();
-                self.last_model = f.message.model.clone().or(self.last_model.take());
+                if let Some(model) = usable_model(f.message.model.as_deref()) {
+                    self.last_model = Some(model);
+                }
                 if let Some(usage) = &f.message.usage {
                     let fields = [
                         "input_tokens",
@@ -1526,6 +1563,80 @@ mod tests {
         assert_eq!(second[0].1.cost_nanos, 2_000_000);
         assert_eq!(second[1].1.tokens(), 7);
         assert!(report(now).is_empty());
+    }
+
+    #[test]
+    fn api_usage_watermarks_stay_monotonic_and_ignore_synthetic_model() {
+        let mut normalizer = Normalizer::new();
+        let feed = |n: &mut Normalizer, frame: Value| {
+            n.normalize(
+                super::super::wire::parse_frame(&frame.to_string()).unwrap(),
+                false,
+            )
+            .into_iter()
+            .filter_map(|e| match e {
+                AgentEvent::ApiUsage { model, usage } => Some((model, usage)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+        };
+        feed(
+            &mut normalizer,
+            json!({"type":"system","subtype":"init","session_id":"s1","model":"claude-sonnet-5","tools":[],"cwd":"/tmp"}),
+        );
+        // Synthetic assistant frame must NOT clobber last_model.
+        feed(
+            &mut normalizer,
+            json!({"type":"assistant","message":{"id":"m1","model":"<synthetic>","content":[{"type":"text","text":"rate limit"}]}}),
+        );
+        feed(
+            &mut normalizer,
+            json!({"type":"assistant","message":{"id":"m2","model":"   ","content":[{"type":"text","text":"err"}]}}),
+        );
+        let first = feed(
+            &mut normalizer,
+            json!({"type":"result","subtype":"success","total_cost_usd":0.05,
+                "usage":{"input_tokens":100,"output_tokens":20}}),
+        );
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].0, "claude-sonnet-5");
+        assert_eq!(first[0].1.cost_nanos, 50_000_000);
+
+        // A Result omitting total_cost_usd must NOT reset total_cost_nanos to 0.
+        feed(
+            &mut normalizer,
+            json!({"type":"result","subtype":"error_during_execution","usage":{}}),
+        );
+        let next = feed(
+            &mut normalizer,
+            json!({"type":"result","subtype":"success","total_cost_usd":0.08,
+                "usage":{"input_tokens":50,"output_tokens":10}}),
+        );
+        assert_eq!(next.len(), 1);
+        assert_eq!(next[0].1.cost_nanos, 30_000_000);
+
+        // A lower or zero-cost modelUsage snapshot must NOT reset model_usage watermarks.
+        let m1 = feed(
+            &mut normalizer,
+            json!({"type":"result","subtype":"success",
+                "modelUsage":{"claude-sonnet-5":{"inputTokens":100,"outputTokens":20,"costUSD":0.01}}}),
+        );
+        assert_eq!(m1[0].1.cost_nanos, 10_000_000);
+        assert!(feed(
+            &mut normalizer,
+            json!({"type":"result","subtype":"success",
+                "modelUsage":{"claude-sonnet-5":{"inputTokens":50,"outputTokens":10,"costUSD":0.0}}}),
+        )
+        .is_empty());
+        let m2 = feed(
+            &mut normalizer,
+            json!({"type":"result","subtype":"success",
+                "modelUsage":{"claude-sonnet-5":{"inputTokens":140,"outputTokens":30,"costUSD":0.013}}}),
+        );
+        assert_eq!(m2.len(), 1);
+        assert_eq!(m2[0].1.input, 40);
+        assert_eq!(m2[0].1.output, 10);
+        assert_eq!(m2[0].1.cost_nanos, 3_000_000);
     }
 
     #[test]

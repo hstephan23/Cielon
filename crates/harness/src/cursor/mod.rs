@@ -228,6 +228,7 @@ impl Harness for CursorHarness {
     }
     fn installed(&self) -> bool {
         self.executable.is_some()
+            || std::env::var_os("CURSOR_SDK_SHIM_EXECUTABLE").is_some_and(|p| !p.is_empty())
             || crate::acp::find_on_paths("cursor-agent", cursor_cli_paths()).is_some()
             || std::env::var_os("CURSOR_API_KEY").is_some_and(|key| !key.is_empty())
             || catalog::sdk_auth_file().is_file()
@@ -332,6 +333,7 @@ impl Harness for CursorHarness {
             let cwd = (!request.cwd.is_empty()).then(|| std::path::Path::new(&request.cwd));
             crate::executable::spawn_error(e, cwd, || exe.display().to_string())
         })?;
+        let child_guard = crate::process::registry::Guard::new(child.id());
 
         let stdin = child
             .stdin
@@ -350,7 +352,10 @@ impl Harness for CursorHarness {
                     tracing::debug!(target: "zeron_harness::cursor", "stderr: {line}");
                     tail.push(&line);
                 }
+                tail.close();
             });
+        } else {
+            stderr_tail.close();
         }
 
         let (stdin_tx, stdin_rx) = mpsc::unbounded_channel::<String>();
@@ -387,6 +392,7 @@ impl Harness for CursorHarness {
         tokio::spawn(run_session(Session {
             lease,
             child,
+            child_guard,
             stdout_lines: crate::lossy_lines::lossy_lines(stdout),
             stdin_tx,
             event_tx,
@@ -548,6 +554,7 @@ async fn stdin_writer(mut stdin: ChildStdin, mut rx: mpsc::UnboundedReceiver<Str
 struct Session {
     lease: Option<state::Lease>,
     child: Child,
+    child_guard: crate::process::registry::Guard,
     stdout_lines: crate::lossy_lines::LossyLines<crate::process::ChildStdout>,
     stdin_tx: mpsc::UnboundedSender<String>,
     event_tx: mpsc::Sender<Result<AgentEvent, HarnessError>>,
@@ -571,6 +578,7 @@ async fn run_session(session: Session) {
     let Session {
         lease: _lease,
         mut child,
+        mut child_guard,
         mut stdout_lines,
         stdin_tx,
         event_tx,
@@ -585,8 +593,9 @@ async fn run_session(session: Session) {
         mut prompt_instructions,
         initial_instructions_attached,
     } = session;
+    let mut active_model = request_model.clone();
     let mut active_turn_instructions_attached = initial_instructions_attached;
-    let mut pending_steer_instructions: std::collections::VecDeque<bool> =
+    let mut pending_steer_instructions: std::collections::VecDeque<(bool, Option<String>)> =
         std::collections::VecDeque::new();
     let RunControls {
         realtime: _,
@@ -608,7 +617,7 @@ async fn run_session(session: Session) {
     let mut done_after_interrupt = false;
     let mut parked = false;
     let mut pending_steers = 0usize;
-    let mut escalation: Option<tokio::task::JoinHandle<()>> = None;
+    let mut escalation: Option<crate::AbortOnDrop> = None;
 
     let send = |ev: AgentEvent| {
         let tx = event_tx.clone();
@@ -623,12 +632,12 @@ async fn run_session(session: Session) {
                 interrupted = true;
                 let _ = stdin_tx.send(json!({ "op": "interrupt" }).to_string());
                 if let Some(pid) = crate::process::signal_target(&child) {
-                    escalation = Some(tokio::spawn(async move {
+                    escalation = Some(crate::AbortOnDrop(tokio::spawn(async move {
                         tokio::time::sleep(interrupt_grace).await;
                         send_signal(&pid, Signal::Term);
                         tokio::time::sleep(kill_grace).await;
                         send_signal(&pid, Signal::Kill);
-                    }));
+                    })));
                 }
             },
 
@@ -644,6 +653,7 @@ async fn run_session(session: Session) {
                     stopping = true;
                     stop_deadline = Some(tokio::time::Instant::now() + stop_timeout);
                     pending_steers = 0;
+                    pending_steer_instructions.clear();
                     let _ = stdin_tx.send(json!({ "op": "stop" }).to_string());
                 }
             },
@@ -689,6 +699,9 @@ async fn run_session(session: Session) {
                                 .and_then(Value::as_str)
                                 .map(str::to_owned)
                                 .unwrap_or_else(|| request_model.clone());
+                            if !model.trim().is_empty() {
+                                active_model = model.clone();
+                            }
                             if !send(AgentEvent::SessionStarted {
                                 harness: HarnessId::Cursor,
                                 model,
@@ -704,8 +717,13 @@ async fn run_session(session: Session) {
                         }
                         "steered" => {
                             pending_steers = pending_steers.saturating_sub(1);
-                            if let Some(attached) = pending_steer_instructions.pop_front() {
+                            if let Some((attached, next_model)) =
+                                pending_steer_instructions.pop_front()
+                            {
                                 active_turn_instructions_attached |= attached;
+                                if let Some(model) = next_model.filter(|m| !m.trim().is_empty()) {
+                                    active_model = model;
+                                }
                             }
                             parked = false;
                             any_done = false;
@@ -724,7 +742,11 @@ async fn run_session(session: Session) {
                                     error = ?frame.get("error").or_else(|| frame.get("message")),
                                     "Cursor SDK run failed");
                             }
-                            for ev in map_shim_frame(&frame, interrupted || stopping) {
+                            for ev in map_shim_frame(
+                                &frame,
+                                interrupted || stopping,
+                                Some(active_model.as_str()),
+                            ) {
                                 let is_done = matches!(ev, AgentEvent::Done { .. });
                                 let failed = matches!(ev, AgentEvent::Done { status: DoneStatus::Errored, .. });
                                 let proves_accepted = matches!(
@@ -790,14 +812,16 @@ async fn run_session(session: Session) {
                     if !msg.attachments.is_empty() {
                         line["images"] = load_images(&msg.attachments).await;
                     }
+                    let mut steer_model = None;
                     if let Some(mut next) = msg.config {
                         fill_catalog_defaults(&catalog, next.model.as_deref(), &mut next.model_options);
+                        steer_model = next.model.clone();
                         line["reconfigure"] = Value::Bool(true);
                         line["model"] = json!(next.model);
                         line["modelOptions"] = Value::Object(next.model_options);
                     }
                     if stdin_tx.send(line.to_string()).is_ok() {
-                        pending_steer_instructions.push_back(attached);
+                        pending_steer_instructions.push_back((attached, steer_model));
                     }
                 }
                 None => {
@@ -811,6 +835,8 @@ async fn run_session(session: Session) {
             _ = event_tx.closed() => break 'main,
         }
     }
+
+    drop(escalation.take());
 
     if !event_tx.is_closed() {
         if interrupted && !done_after_interrupt {
@@ -827,7 +853,7 @@ async fn run_session(session: Session) {
                 .await
                 .ok()
                 .and_then(Result::ok);
-            tokio::task::yield_now().await;
+            stderr_tail.wait_closed().await;
             let _ = event_tx
                 .send(Ok(AgentEvent::Done {
                     status: DoneStatus::Errored,
@@ -851,11 +877,9 @@ async fn run_session(session: Session) {
     ) {
         shutdown_child(&mut child, kill_grace).await;
     }
+    child_guard.forget();
     #[cfg(unix)]
     crate::process::terminate_tree(&tree, kill_grace).await;
-    if let Some(handle) = escalation {
-        handle.abort();
-    }
 }
 
 fn decode_tool(name: &str, args: &Value) -> ToolCall {
@@ -951,7 +975,11 @@ fn decode_tool(name: &str, args: &Value) -> ToolCall {
     }
 }
 
-fn map_shim_frame(frame: &Value, interrupted: bool) -> Vec<AgentEvent> {
+fn map_shim_frame(
+    frame: &Value,
+    interrupted: bool,
+    active_model: Option<&str>,
+) -> Vec<AgentEvent> {
     let text = || {
         frame
             .get("text")
@@ -1048,21 +1076,46 @@ fn map_shim_frame(frame: &Value, interrupted: bool) -> Vec<AgentEvent> {
             let output = frame.get("output").and_then(Value::as_u64).unwrap_or(0);
             let cache_read = frame.get("cacheRead").and_then(Value::as_u64).unwrap_or(0);
             let cache_write = frame.get("cacheWrite").and_then(Value::as_u64).unwrap_or(0);
+            let total_tokens = frame
+                .get("totalTokens")
+                .and_then(Value::as_u64)
+                .filter(|&t| t > 0);
+            let cached = cache_read.saturating_add(cache_write);
+            let cache_disjoint = frame.get("cacheDisjoint").and_then(Value::as_bool);
+            let disjoint = if let Some(total) = total_tokens {
+                let inclusive_total = input.saturating_add(output);
+                let disjoint_total = input.saturating_add(cached).saturating_add(output);
+                if cached > 0 && disjoint_total == total {
+                    true
+                } else if cached <= input && inclusive_total == total {
+                    false
+                } else {
+                    cached > input || inclusive_total < total || cache_disjoint == Some(true)
+                }
+            } else if let Some(hint) = cache_disjoint {
+                hint || cached > input
+            } else {
+                cached > input
+            };
+            let uncached_input = if disjoint {
+                input
+            } else {
+                input.saturating_sub(cached)
+            };
             let model = frame
                 .get("model")
                 .and_then(Value::as_str)
                 .map(str::trim)
-                .filter(|m| !m.is_empty());
+                .filter(|m| !m.is_empty())
+                .or_else(|| active_model.map(str::trim).filter(|m| !m.is_empty()));
             let mut events = Vec::new();
             if let Some(model) = model {
-                let read = cache_read.min(input);
-                let write = cache_write.min(input - read);
                 if let Some(ev) = crate::api_usage::event(
                     model,
                     zeron_proto::ApiUsage {
-                        input: input - read - write,
-                        cache_read: read,
-                        cache_write: write,
+                        input: uncached_input,
+                        cache_read,
+                        cache_write,
                         output,
                         ..Default::default()
                     },
@@ -1176,7 +1229,7 @@ mod tests {
             r#"{"ev":"tool","phase":"start","id":"call_task_1","name":"task","args":{"description":"probe","prompt":"scan the fold path"}}"#,
         )
         .unwrap();
-        let events = map_shim_frame(&frame, false);
+        let events = map_shim_frame(&frame, false, None);
         assert!(matches!(
             &events[..],
             [
@@ -1190,7 +1243,7 @@ mod tests {
             r#"{"ev":"tool","phase":"start","id":"call_task_2","name":"task","args":{"prompt":"inner"},"parent":"call_task_1"}"#,
         )
         .unwrap();
-        assert_eq!(map_shim_frame(&nested, false).len(), 1);
+        assert_eq!(map_shim_frame(&nested, false, None).len(), 1);
     }
 
     #[test]
@@ -1199,7 +1252,7 @@ mod tests {
             serde_json::from_str(r#"{"ev":"text","text":"sub says","parent":"call_task_1"}"#)
                 .unwrap();
         assert_eq!(
-            map_shim_frame(&frame, false),
+            map_shim_frame(&frame, false, None),
             vec![AgentEvent::Subagent {
                 parent_tool_use_id: "call_task_1".into(),
                 event: Box::new(AgentEvent::TextDelta {
@@ -1212,7 +1265,7 @@ mod tests {
             r#"{"ev":"usage","input":200,"output":40,"cacheRead":80,"model":"claude-sonnet-5","parent":"call_task_1"}"#,
         )
         .unwrap();
-        let events = map_shim_frame(&sub_usage, false);
+        let events = map_shim_frame(&sub_usage, false, None);
         assert!(events.iter().any(|e| matches!(
             e,
             AgentEvent::Subagent { parent_tool_use_id, event }
@@ -1228,6 +1281,79 @@ mod tests {
             AgentEvent::Subagent { parent_tool_use_id, event }
                 if parent_tool_use_id == "call_task_1"
                     && matches!(event.as_ref(), AgentEvent::Usage { input_tokens: 200, output_tokens: 40 })
+        )));
+    }
+
+    #[test]
+    fn usage_falls_back_to_active_model_and_preserves_disjoint_vs_inclusive_cache() {
+        // Missing frame model falls back to active_model, and Anthropic-style disjoint cache
+        // (cacheRead + cacheWrite > input) is never truncated to input.
+        let disjoint_large: Value = json!({
+            "ev": "usage",
+            "input": 50,
+            "output": 40,
+            "cacheRead": 2000,
+            "cacheWrite": 500
+        });
+        let events = map_shim_frame(&disjoint_large, false, Some("claude-sonnet-5"));
+        assert!(events.iter().any(|e| matches!(
+            e,
+            AgentEvent::ApiUsage { model, usage }
+                if model == "claude-sonnet-5"
+                    && usage.input == 50
+                    && usage.cache_read == 2000
+                    && usage.cache_write == 500
+                    && usage.output == 40
+        )));
+
+        // Disjoint cache with cache <= input disambiguated by totalTokens.
+        let disjoint_total: Value = json!({
+            "ev": "usage",
+            "input": 200,
+            "output": 40,
+            "cacheRead": 80,
+            "cacheWrite": 20,
+            "totalTokens": 340,
+            "model": "claude-sonnet-5"
+        });
+        let events = map_shim_frame(&disjoint_total, false, None);
+        assert!(events.iter().any(|e| matches!(
+            e,
+            AgentEvent::ApiUsage { usage, .. }
+                if usage.input == 200 && usage.cache_read == 80 && usage.cache_write == 20 && usage.output == 40
+        )));
+
+        // Disjoint cache indicated by schema hint from shim.mjs.
+        let disjoint_hint: Value = json!({
+            "ev": "usage",
+            "input": 200,
+            "output": 40,
+            "cacheRead": 80,
+            "cacheWrite": 20,
+            "cacheDisjoint": true,
+            "model": "claude-sonnet-5"
+        });
+        let events = map_shim_frame(&disjoint_hint, false, None);
+        assert!(events.iter().any(|e| matches!(
+            e,
+            AgentEvent::ApiUsage { usage, .. }
+                if usage.input == 200 && usage.cache_read == 80 && usage.cache_write == 20 && usage.output == 40
+        )));
+
+        // OpenAI-style inclusive cache disambiguated by totalTokens.
+        let inclusive_total: Value = json!({
+            "ev": "usage",
+            "input": 200,
+            "output": 40,
+            "cacheRead": 80,
+            "totalTokens": 240,
+            "model": "gpt-6.2-sol"
+        });
+        let events = map_shim_frame(&inclusive_total, false, None);
+        assert!(events.iter().any(|e| matches!(
+            e,
+            AgentEvent::ApiUsage { usage, .. }
+                if usage.input == 120 && usage.cache_read == 80 && usage.cache_write == 0 && usage.output == 40
         )));
     }
 }

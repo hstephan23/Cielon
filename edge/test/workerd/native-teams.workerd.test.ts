@@ -442,7 +442,7 @@ describe("accountless native auth, teams, shareable invites & multiplayer (zero 
     expect(phoneRetry.status).toBe(403);
     expect(phoneRetry.body.error).toBe("device_revoked");
 
-    // Even with its still-unexpired JWT, the revoked phone is rejected on WebSocket upgrade
+    // Even with its still-unexpired JWT, the revoked phone is rejected on WebSocket upgrade AND HTTP API routes
     const wsRes = await worker.fetch(
       new Request(`https://edge.cielon.test/org/${orgId}/ws?device=${phone.deviceId}`, {
         headers: {
@@ -455,6 +455,28 @@ describe("accountless native auth, teams, shareable invites & multiplayer (zero 
     );
     expect(wsRes.status).toBe(401);
     expect((await wsRes.json()) as any).toMatchObject({ error: "device_revoked" });
+
+    for (const [method, path, token, body] of [
+      ["GET", `/org/${orgId}/shares`, phoneOrgToken, undefined],
+      ["GET", `/org/${orgId}/policies`, phoneOrgToken, undefined],
+      ["GET", "/auth/me", phoneToken, undefined],
+      ["GET", "/auth/orgs", phoneToken, undefined],
+      ["GET", "/auth/native/devices", phoneToken, undefined],
+      ["GET", "/auth/native/bookmarks", phoneToken, undefined],
+      ["POST", "/auth/native/pair/start", phoneToken, { initiatorEphemeralPub: b64urlEncode(crypto.getRandomValues(new Uint8Array(32))) }]
+    ] as const) {
+      const res = await api(e, method, path, { token, ...(body !== undefined ? { body } : {}) });
+      expect(res.status, `${method} ${path}`).toBe(401);
+      expect(res.body, `${method} ${path}`).toMatchObject({ error: "device_revoked" });
+    }
+
+    // Unrevoked laptop token continues to work across auth, native, and org HTTP routes.
+    const laptopOrgToken = (await mintToken(e, laptop, { orgId })).body.accessToken as string;
+    expect((await api(e, "GET", "/auth/me", { token: laptopToken })).status).toBe(200);
+    expect((await api(e, "GET", "/auth/orgs", { token: laptopToken })).status).toBe(200);
+    expect((await api(e, "GET", "/auth/native/devices", { token: laptopToken })).status).toBe(200);
+    expect((await api(e, "GET", "/auth/native/bookmarks", { token: laptopToken })).status).toBe(200);
+    expect((await api(e, "GET", `/org/${orgId}/shares`, { token: laptopOrgToken })).status).toBe(200);
   });
 
   it("enforces ALLOW_OPEN_TEAM_CREATION=false with SERVER_JOIN_SECRET on private self-hosted edges", async () => {

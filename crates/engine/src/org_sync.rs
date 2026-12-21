@@ -314,6 +314,9 @@ impl OrgSync {
 
             let Some(org_id) = active_org else {
                 lock(&self.inner.seen_notifications).clear();
+                lock(&self.inner.control_grants_cache).clear();
+                lock(&self.inner.member_names).clear();
+                *lock(&self.inner.members_fetched_at_ms) = None;
                 self.clear_catalog_cache(None);
                 self.inner.policies_tx.send_replace(OrgPolicies::default());
                 self.inner.features_tx.send_replace(OrgFeatures::default());
@@ -336,6 +339,9 @@ impl OrgSync {
             let org_changed = self.shares_feed_snapshot().org_id.as_deref() != Some(org_id.as_str());
             if org_changed {
                 lock(&self.inner.seen_notifications).clear();
+                lock(&self.inner.control_grants_cache).clear();
+                lock(&self.inner.member_names).clear();
+                *lock(&self.inner.members_fetched_at_ms) = None;
                 self.clear_catalog_cache(Some(org_id.clone()));
                 self.inner.policies_tx.send_replace(OrgPolicies::default());
                 self.inner.features_tx.send_replace(OrgFeatures::default());
@@ -2580,21 +2586,15 @@ impl OrgSync {
             return None;
         };
         let now = chrono::Utc::now().timestamp_millis();
-        let should_fetch = {
-            let mut last = lock(&self.inner.members_fetched_at_ms);
-            if last.is_some_and(|ts| now.saturating_sub(ts) < 30_000) {
-                false
-            } else {
-                *last = Some(now);
-                true
-            }
-        };
+        let should_fetch = !lock(&self.inner.members_fetched_at_ms)
+            .is_some_and(|ts| now.saturating_sub(ts) < 30_000);
         if should_fetch {
             let path = format!("/auth/orgs/{org_id}/members");
             if let Ok(res) = self.http_send(reqwest::Method::GET, &path, None).await
                 && res.status().is_success()
                 && let Ok(val) = res.json::<serde_json::Value>().await
                 && let Some(members) = val.get("members").and_then(|v| v.as_array())
+                && self.active_org_id().as_deref() == Some(org_id.as_str())
             {
                 let mut cache = lock(&self.inner.member_names);
                 for member in members {
@@ -2619,6 +2619,9 @@ impl OrgSync {
                         cache.insert(uid.to_owned(), name.to_owned());
                     }
                 }
+                drop(cache);
+                *lock(&self.inner.members_fetched_at_ms) =
+                    Some(chrono::Utc::now().timestamp_millis());
             }
         }
         self.cached_member_name(user_id)
@@ -3245,6 +3248,7 @@ impl OrgSync {
                 );
             }
         }
+        lock(&self.inner.control_grants_cache).remove(chat_id);
         let mut updated = Vec::new();
         self.inner.shares_tx.send_modify(|shares| {
             shares.retain(|s| s.chat_id != chat_id);

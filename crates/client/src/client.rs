@@ -60,6 +60,7 @@ pub(crate) struct ShareVersionState {
 pub(crate) struct MultiplayerState {
     pub(crate) shares: HashMap<String, zeron_proto::ShareSummary>,
     pub(crate) share_versions: HashMap<String, ShareVersionState>,
+    pub(crate) control_grants: HashMap<String, HashMap<String, zeron_proto::ControlGrant>>,
     pub(crate) org_id: Option<String>,
     pub(crate) revocation_epoch: Option<u64>,
     pub(crate) shared_chats: Vec<zeron_proto::SharedChatItem>,
@@ -81,6 +82,7 @@ impl MultiplayerState {
         Self {
             shares: HashMap::new(),
             share_versions: HashMap::new(),
+            control_grants: HashMap::new(),
             org_id,
             revocation_epoch: None,
             shared_chats: Vec::new(),
@@ -107,15 +109,19 @@ impl MultiplayerState {
         if org_changed || epoch_changed {
             self.shares.clear();
             self.share_versions.clear();
+            self.control_grants.clear();
             return true;
         }
         false
     }
 
     pub(crate) fn clear_shares(&mut self) -> bool {
-        let had = !self.shares.is_empty() || !self.share_versions.is_empty();
+        let had = !self.shares.is_empty()
+            || !self.share_versions.is_empty()
+            || !self.control_grants.is_empty();
         self.shares.clear();
         self.share_versions.clear();
+        self.control_grants.clear();
         self.revocation_epoch = None;
         had
     }
@@ -164,7 +170,11 @@ impl MultiplayerState {
                 },
             );
         }
-        self.shares.remove(chat_id).is_some()
+        let removed = self.shares.remove(chat_id).is_some();
+        if removed {
+            self.control_grants.remove(chat_id);
+        }
+        removed
     }
 
     pub(crate) fn replace_shares(&mut self, shares: Vec<zeron_proto::ShareSummary>) -> bool {
@@ -226,7 +236,73 @@ impl MultiplayerState {
         }
         let changed = prev_shares != next_shares;
         self.shares = next_shares;
+        self.control_grants
+            .retain(|chat_id, _| self.shares.contains_key(chat_id));
         changed
+    }
+
+    pub(crate) fn merge_control_grants(
+        &mut self,
+        chat_id: &str,
+        grants: Vec<zeron_proto::ControlGrant>,
+    ) -> bool {
+        let mut changed = false;
+        let by_id = self.control_grants.entry(chat_id.to_owned()).or_default();
+        for grant in grants {
+            let id = grant.id.clone();
+            if let Some(merged) = zeron_proto::merge_control_grant(by_id.get(&id), grant) {
+                by_id.insert(id, merged);
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    pub(crate) fn active_control_grant_for(
+        &self,
+        chat_id: &str,
+        user_id: &str,
+        now_ms: i64,
+    ) -> Option<zeron_proto::ControlGrant> {
+        if user_id.trim().is_empty() {
+            return None;
+        }
+        let share = self.shares.get(chat_id)?;
+        if share.frozen || !share.supports_control_grants {
+            return None;
+        }
+        self.control_grants
+            .get(chat_id)?
+            .values()
+            .filter(|grant| grant.requester_user_id == user_id && grant.is_active_at(now_ms))
+            .max_by(|a, b| a.watermark().cmp(&b.watermark()).then_with(|| a.id.cmp(&b.id)))
+            .cloned()
+    }
+
+    pub(crate) fn has_active_control_grant_for(
+        &self,
+        chat_id: &str,
+        user_id: &str,
+        now_ms: i64,
+    ) -> bool {
+        self.active_control_grant_for(chat_id, user_id, now_ms)
+            .is_some()
+    }
+
+    pub(crate) fn control_grants_for(&self, chat_id: &str) -> Vec<zeron_proto::ControlGrant> {
+        let mut out: Vec<_> = self
+            .control_grants
+            .get(chat_id)
+            .map(|by_id| by_id.values().cloned().collect())
+            .unwrap_or_default();
+        out.sort_by(|a, b| a.seq.cmp(&b.seq).then_with(|| a.id.cmp(&b.id)));
+        out
+    }
+
+    pub(crate) fn supports_control_grants(&self, chat_id: &str) -> bool {
+        self.shares
+            .get(chat_id)
+            .is_some_and(|share| share.supports_control_grants)
     }
 
     pub(crate) fn rebuild_items(&mut self, user_id: &str, workspace: &WorkspaceSnapshot) {
@@ -269,6 +345,21 @@ pub(crate) struct ResolvedChatMeta {
     pub(crate) share_role: zeron_proto::ShareRole,
     pub(crate) host_kind: zeron_proto::SessionHostKind,
     pub(crate) frozen: bool,
+    pub(crate) supports_control_grants: bool,
+    pub(crate) has_active_control_grant: bool,
+    pub(crate) teammate_share: bool,
+}
+
+impl ResolvedChatMeta {
+    pub(crate) fn is_read_only(&self) -> bool {
+        if self.frozen {
+            return true;
+        }
+        if !self.share_role.is_read_only() {
+            return false;
+        }
+        !(self.supports_control_grants && self.has_active_control_grant)
+    }
 }
 
 pub(crate) struct ClientInner {
@@ -377,6 +468,34 @@ impl ClientInner {
         read(&self.multiplayer).shares.contains_key(chat_id)
     }
 
+    pub(crate) fn share_supports_control_grants(&self, chat_id: &str) -> bool {
+        read(&self.multiplayer).supports_control_grants(chat_id)
+    }
+
+    pub(crate) fn active_control_grant(&self, chat_id: &str) -> Option<zeron_proto::ControlGrant> {
+        read(&self.multiplayer).active_control_grant_for(
+            chat_id,
+            self.credentials.user_id(),
+            now_ms(),
+        )
+    }
+
+    pub(crate) fn control_grants(&self, chat_id: &str) -> Vec<zeron_proto::ControlGrant> {
+        read(&self.multiplayer).control_grants_for(chat_id)
+    }
+
+    pub(crate) fn merge_control_grants(
+        self: &Arc<Self>,
+        chat_id: &str,
+        grants: Vec<zeron_proto::ControlGrant>,
+    ) -> bool {
+        let changed = write(&self.multiplayer).merge_control_grants(chat_id, grants);
+        if changed {
+            self.notify_multiplayer_changed();
+        }
+        changed
+    }
+
     fn resolve_fork_host(
         &self,
         meta: &ResolvedChatMeta,
@@ -482,6 +601,13 @@ impl ClientInner {
                                 changed = true;
                             }
                         }
+                        for grants in mp.control_grants.values_mut() {
+                            let before = grants.len();
+                            grants.retain(|_, g| g.requester_user_id != user_id);
+                            if grants.len() != before {
+                                changed = true;
+                            }
+                        }
                     }
                 }
                 OrgRoomEvent::AuthRejected => {
@@ -559,8 +685,12 @@ impl ClientInner {
         let chat = self.workspace.chat(chat_id);
         let mp = read(&self.multiplayer);
         let share = mp.shares.get(chat_id).cloned();
+        let now = now_ms();
         let current_user = (!self.credentials.user_id().trim().is_empty())
             .then_some(self.credentials.user_id());
+        let has_active_grant = |share_chat_id: &str| {
+            current_user.is_some_and(|uid| mp.has_active_control_grant_for(share_chat_id, uid, now))
+        };
         match (chat, share) {
             (Some(chat), Some(share)) => {
                 let device_id = if chat.device_id.is_empty() {
@@ -582,16 +712,35 @@ impl ClientInner {
                     share_role: share.effective_role(current_user),
                     host_kind: share.host_kind,
                     frozen: share.frozen,
+                    supports_control_grants: share.supports_control_grants,
+                    has_active_control_grant: has_active_grant(&share.chat_id),
+                    teammate_share: false,
                 })
             }
             (Some(chat), None) => {
-                let host_kind = if zeron_proto::is_org_cloud_device(&chat.device_id) {
+                let parent_share = chat
+                    .parent_chat_id
+                    .as_deref()
+                    .and_then(|parent| mp.shares.get(parent));
+                let host_kind = if let Some(parent_share) = parent_share {
+                    parent_share.host_kind
+                } else if zeron_proto::is_org_cloud_device(&chat.device_id) {
                     zeron_proto::SessionHostKind::OrgCloud
                 } else if zeron_proto::is_cloud_device(&chat.device_id, "") {
                     zeron_proto::SessionHostKind::PersonalCloud
                 } else {
                     zeron_proto::SessionHostKind::Local
                 };
+                let (share_role, frozen, supports_control_grants, has_active_control_grant) =
+                    match parent_share {
+                        Some(parent_share) => (
+                            parent_share.effective_role(current_user),
+                            parent_share.frozen,
+                            parent_share.supports_control_grants,
+                            has_active_grant(&parent_share.chat_id),
+                        ),
+                        None => (zeron_proto::ShareRole::Owner, false, false, false),
+                    };
                 Some(ResolvedChatMeta {
                     device_id: chat.device_id,
                     cwd: chat.cwd,
@@ -599,9 +748,12 @@ impl ClientInner {
                     room_gen: chat.room_gen.unwrap_or(1),
                     has_messages: chat.last_message_at.is_some(),
                     title: chat.title.filter(|t| !t.trim().is_empty()),
-                    share_role: zeron_proto::ShareRole::Owner,
+                    share_role,
                     host_kind,
-                    frozen: false,
+                    frozen,
+                    supports_control_grants,
+                    has_active_control_grant,
+                    teammate_share: false,
                 })
             }
             (None, Some(share)) => Some(ResolvedChatMeta {
@@ -614,6 +766,9 @@ impl ClientInner {
                 share_role: share.effective_role(current_user),
                 host_kind: share.host_kind,
                 frozen: share.frozen,
+                supports_control_grants: share.supports_control_grants,
+                has_active_control_grant: has_active_grant(&share.chat_id),
+                teammate_share: true,
             }),
             (None, None) => None,
         }
@@ -993,7 +1148,10 @@ impl ClientInner {
         self.recompute_connectivity();
         self.recompute_workspace();
         for core in self.cores() {
-            if core.has_pending_sends() {
+            let read_only_changed = self
+                .resolve_chat_meta(&core.chat_id)
+                .is_some_and(|meta| meta.is_read_only() != core.snapshot().read_only);
+            if core.has_pending_sends() || read_only_changed {
                 core.refresh();
             }
             core.refresh_relay(self);
@@ -1307,6 +1465,26 @@ impl Client {
         read(&self.inner.multiplayer).shared_chats.clone()
     }
 
+    pub fn share_supports_control_grants(&self, chat_id: &str) -> bool {
+        self.inner.share_supports_control_grants(chat_id)
+    }
+
+    pub fn active_control_grant(&self, chat_id: &str) -> Option<zeron_proto::ControlGrant> {
+        self.inner.active_control_grant(chat_id)
+    }
+
+    pub fn control_grants(&self, chat_id: &str) -> Vec<zeron_proto::ControlGrant> {
+        self.inner.control_grants(chat_id)
+    }
+
+    pub fn merge_control_grants(
+        &self,
+        chat_id: &str,
+        grants: Vec<zeron_proto::ControlGrant>,
+    ) -> bool {
+        self.inner.merge_control_grants(chat_id, grants)
+    }
+
     pub fn shared_feed_state(&self) -> zeron_proto::SubscriptionState {
         read(&self.inner.multiplayer).shared_feed_state
     }
@@ -1435,6 +1613,8 @@ impl Client {
             parent_chat_id: None,
             child_kind: None,
             api_usage: None,
+            kind: Default::default(),
+            navigator: None,
             sleep: None,
         };
         let id = chat.id.clone();
@@ -2834,5 +3014,170 @@ mod tests {
         assert!(mp.remove_share("c1", Some(9)));
         assert!(mp.reset_for_org_or_epoch("org-2", 1));
         assert!(mp.upsert_share(make_test_share("c1", 1, false)));
+    }
+
+    #[tokio::test]
+    async fn viewer_control_grant_unlocks_write_and_presence_preserves_open_door_and_draft() {
+        use crate::session::{SendOutcome, SendRequest};
+        use zeron_proto::{ControlGrant, ControlGrantScope, ControlGrantStatus, PresenceState};
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = ClientConfig::new("https://edge.invalid", dir.path());
+        config.device_id = "ios-grant-test".into();
+        let client = Client::new(
+            config,
+            Credentials::Demo(Default::default()),
+            Arc::new(crate::events::NullListener),
+        )
+        .unwrap();
+
+        let chat_id = "demo-shared-local-viewer";
+        assert!(client.share_supports_control_grants(chat_id));
+        let viewer = client.open_session(chat_id).unwrap();
+        assert!(viewer.supports_control_grants());
+        assert!(!viewer.has_active_control_grant());
+        assert!(viewer.is_read_only());
+
+        // Approved grant for the current demo user unlocks writes on the Viewer session.
+        let now = now_ms();
+        let approved = ControlGrant {
+            seq: 1,
+            rev_seq: None,
+            id: "grant-1".into(),
+            chat_id: chat_id.into(),
+            requester_user_id: client.user_id().to_owned(),
+            scope: ControlGrantScope::FifteenMinutes,
+            status: ControlGrantStatus::Approved,
+            created_at: now - 1_000,
+            updated_at: now,
+            expires_at: Some(now + 60_000),
+            ..Default::default()
+        };
+        assert!(viewer.merge_control_grants(vec![approved.clone()]));
+        assert!(viewer.has_active_control_grant());
+        assert!(!viewer.is_read_only());
+        assert!(!viewer.snapshot().read_only);
+        assert!(matches!(
+            viewer.send(SendRequest::text("Viewer with control grant")).unwrap(),
+            SendOutcome::Started { .. } | SendOutcome::Queued { .. } | SendOutcome::Steered { .. }
+        ));
+
+        // Revoking the grant reverts the Viewer session back to read-only.
+        let revoked = ControlGrant {
+            rev_seq: Some(2),
+            status: ControlGrantStatus::Revoked,
+            revoked_at: Some(now + 100),
+            ..approved
+        };
+        assert!(viewer.merge_control_grants(vec![revoked]));
+        assert!(!viewer.has_active_control_grant());
+        assert!(viewer.is_read_only());
+        assert!(viewer.snapshot().read_only);
+        assert!(matches!(
+            viewer.send(SendRequest::text("Blocked after revoke")).unwrap_err(),
+            ClientError::HostError(ref msg) if msg.starts_with("read_only")
+        ));
+
+        // Expired grant does not unlock writes.
+        let expired = ControlGrant {
+            seq: 3,
+            rev_seq: None,
+            id: "grant-expired".into(),
+            chat_id: chat_id.into(),
+            requester_user_id: client.user_id().to_owned(),
+            scope: ControlGrantScope::FifteenMinutes,
+            status: ControlGrantStatus::Approved,
+            created_at: now - 120_000,
+            updated_at: now - 60_000,
+            expires_at: Some(now - 1),
+            ..Default::default()
+        };
+        viewer.merge_control_grants(vec![expired]);
+        assert!(!viewer.has_active_control_grant());
+        assert!(viewer.is_read_only());
+
+        // Frozen share stays strictly read-only even with an active Approved grant.
+        let active_again = ControlGrant {
+            seq: 4,
+            rev_seq: None,
+            id: "grant-frozen".into(),
+            chat_id: chat_id.into(),
+            requester_user_id: client.user_id().to_owned(),
+            scope: ControlGrantScope::Session,
+            status: ControlGrantStatus::Approved,
+            created_at: now,
+            updated_at: now,
+            ..Default::default()
+        };
+        viewer.merge_control_grants(vec![active_again]);
+        assert!(!viewer.is_read_only());
+        {
+            let mut mp = write(&client.inner.multiplayer);
+            mp.shares.get_mut(chat_id).unwrap().frozen = true;
+        }
+        assert!(viewer.is_read_only());
+        assert!(!viewer.has_active_control_grant());
+
+        // Presence tracks open_door and typing_draft transitions cleanly.
+        viewer
+            .set_presence_update(
+                PresenceState::Typing,
+                Some(true),
+                Some(Some("  checking\tthe   race  ".into())),
+            )
+            .await
+            .unwrap();
+        let me = viewer
+            .presence()
+            .into_iter()
+            .find(|m| m.device_id == "ios-grant-test")
+            .expect("local presence member");
+        assert_eq!(me.state, PresenceState::Typing);
+        assert_eq!(me.open_door, Some(true));
+        assert_eq!(me.typing_draft.as_deref(), Some("checking the race"));
+
+        // Moving to Viewing preserves open_door when None, and clears typing_draft.
+        viewer
+            .set_presence_update(PresenceState::Viewing, None, None)
+            .await
+            .unwrap();
+        let me = viewer
+            .presence()
+            .into_iter()
+            .find(|m| m.device_id == "ios-grant-test")
+            .expect("local presence member");
+        assert_eq!(me.open_door, Some(true));
+        assert_eq!(me.typing_draft, None);
+
+        // Explicit open_door = Some(false) closes the door.
+        viewer
+            .set_presence_update(PresenceState::Viewing, Some(false), None)
+            .await
+            .unwrap();
+        let me = viewer
+            .presence()
+            .into_iter()
+            .find(|m| m.device_id == "ios-grant-test")
+            .expect("local presence member");
+        assert_eq!(me.open_door, None);
+
+        // Leaving clears both open_door and typing_draft.
+        viewer
+            .set_presence_update(
+                PresenceState::Typing,
+                Some(true),
+                Some(Some("still typing".into())),
+            )
+            .await
+            .unwrap();
+        viewer.set_presence(PresenceState::Left).await.unwrap();
+        let me = viewer
+            .presence()
+            .into_iter()
+            .find(|m| m.device_id == "ios-grant-test")
+            .expect("local presence member");
+        assert_eq!(me.state, PresenceState::Left);
+        assert_eq!(me.open_door, None);
+        assert_eq!(me.typing_draft, None);
     }
 }

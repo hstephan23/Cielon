@@ -779,7 +779,7 @@ function M.view(): Node
 								}):get()
 								else ui.t("ds.api_usage.tokens", { n = tok }):get()
 							if type(c.subagents_tokens) == "number" and c.subagents_tokens > 0 then
-								local sub = M.format_usd(c.subagents_usd or 0, nil, c.subagents_tokens)
+								local sub = M.format_usd(c.subagents_usd or 0, c.subagents_unpriced, c.subagents_tokens)
 								return ui.t("settings.usage.api.chat_detail_subagents", {
 									base = base,
 									subagents = sub,

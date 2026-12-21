@@ -7,6 +7,7 @@ local motion = require("@ds/motion")
 local seam = require("@ds/seam")
 local locale = require("@ds/locale")
 local route = require("@app/screens/shell/route")
+local streamer = require("@app/screens/shell/streamer")
 local shell_view = require("@app/screens/shell/view")
 local fit = require("@app/screens/shell/fit")
 local sessions = require("@account/sessions")
@@ -1370,7 +1371,7 @@ return function(props: Props): Node
 			}
 		end
 		local pane_follow_control = ui.show(function(): boolean
-			return #pane_teammates:get() > 0 or following_here()
+			return not streamer.active:get() and (#pane_teammates:get() > 0 or following_here())
 		end, function(): Node
 			return ui.popover(Menu.panel {
 				id = `split-follow-popover-{id}`,
@@ -1382,39 +1383,50 @@ return function(props: Props): Node
 				ui.show(function(): boolean
 					return #pane_teammates:get() > 0
 				end, function(): Node
-					local rows: { Node } = {}
-					local fl = follow_mod()
-					for _, tm in pane_teammates:get() do
-						local is_active = fl ~= nil and fl.is_following_target(id, tm.user_id, tm.device_id)
-						local safe_dev = string.gsub(tm.device_id or "", "[^A-Za-z0-9_%-]", "_")
-						table.insert(
-							rows,
-							Menu.Row {
-								id = `split-follow-pick-{id}-{tm.user_id}-{safe_dev}`,
-								icon = "eye",
-								label = if tm.multi_device and tm.device_id ~= ""
-									then `{tm.name} ({tm.device_id})`
-									else tm.name,
-								checked = is_active,
-								on_click = function()
-									follow_menu_open:set(false)
-									if not fl then
-										return
-									end
-									if is_active then
-										fl.stop("pane_header")
-									else
-										fl.follow(id, tm)
-									end
-								end,
-							}
-						)
-					end
-					return ui.column {
+					return ui.each(pane_teammates, function(_tm: any, _i: number, tm_state: State<any>): Node
+						local initial = tm_state:peek()
+						local safe_dev = string.gsub(initial.device_id or "", "[^A-Za-z0-9_%-]", "_")
+						local function is_active(): boolean
+							local fl = follow_mod()
+							local cur = tm_state:get()
+							return fl ~= nil and fl.is_following_target(id, cur.user_id, cur.device_id)
+						end
+						return Menu.Row {
+							id = `split-follow-pick-{id}-{initial.user_id}-{safe_dev}`,
+							icon = "eye",
+							label = function(): string
+								local cur = tm_state:get()
+								return if cur.multi_device and cur.device_id ~= ""
+									then `{cur.name} ({cur.device_id})`
+									else cur.name
+							end,
+							checked = is_active,
+							on_click = function()
+								follow_menu_open:set(false)
+								local fl = follow_mod()
+								if not fl then
+									return
+								end
+								local cur = tm_state:peek()
+								local f = if fl.following then fl.following:peek() else nil
+								local active_now = f ~= nil
+									and f.chat_id == id
+									and f.user_id == cur.user_id
+									and (f.device_id or "") == (cur.device_id or "")
+								if active_now then
+									fl.stop("pane_header")
+								else
+									fl.follow(id, cur)
+								end
+							end,
+						}
+					end, {
+						key = function(tm: any): string
+							return `{tm.user_id}:{tm.device_id or ""}`
+						end,
 						w_full = true,
 						gap = "$zeron.space.hair",
-						table.unpack(rows),
-					}
+					})
 				end),
 			})
 		end)
@@ -1542,7 +1554,7 @@ return function(props: Props): Node
 				gap = "$space.1",
 				items = "center",
 				ui.show(function(): boolean
-					return multiplayer.has_open_door(id)
+					return not streamer.active:get() and multiplayer.has_open_door(id)
 				end, function(): Node
 					return ui.row {
 						id = `split-open-door-{id}`,
@@ -1566,6 +1578,9 @@ return function(props: Props): Node
 					}
 				end),
 				ui.show(function(): boolean
+					if streamer.active:get() then
+						return false
+					end
 					local typing_mod: any = boundary.load("@app/screens/chat/typing")
 					return typing_mod ~= nil and #typing_mod.active_typers(id) > 0
 				end, function(): Node
@@ -1609,18 +1624,26 @@ return function(props: Props): Node
 					}
 				end),
 				ui.show(function(): boolean
-					return #pane_presence_people:get() > 0
+					return not streamer.active:get() and #pane_presence_people:get() > 0
 				end, function(): Node
 					return ui.row {
 						id = `split-presence-{id}`,
 						shrink = 0,
 						items = "center",
-						ds.AvatarStack {
-							people = pane_presence_people:get(),
-							size = 16,
-							max = 3,
-							label = locale.s("multiplayer.presence.stack_label"),
-						},
+						ui.presence(function(): string?
+							local keys = {}
+							for _, p in pane_presence_people:get() do
+								table.insert(keys, `{p.id}:{p.name}:{p.src or ""}`)
+							end
+							return if #keys > 0 then table.concat(keys, "|") else nil
+						end, function(): Node
+							return ds.AvatarStack {
+								people = pane_presence_people:peek(),
+								size = 16,
+								max = 3,
+								label = locale.s("multiplayer.presence.stack_label"),
+							}
+						end),
 					}
 				end),
 				pane_follow_control,

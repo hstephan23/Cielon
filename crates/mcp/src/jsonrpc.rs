@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -189,7 +190,37 @@ pub(crate) fn validate_jsonrpc_id(id: &Value) -> bool {
         && serde_json::to_vec(id).is_ok_and(|bytes| bytes.len() <= MAX_JSONRPC_ID_BYTES)
 }
 
-type InFlight = Arc<Mutex<HashMap<String, tokio::task::AbortHandle>>>;
+struct InFlightEntry {
+    seq: u64,
+    abort: tokio::task::AbortHandle,
+}
+
+type InFlight = Arc<Mutex<HashMap<String, InFlightEntry>>>;
+
+static NEXT_REQ_SEQ: AtomicU64 = AtomicU64::new(1);
+
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+struct InFlightGuard {
+    registry: InFlight,
+    key: String,
+    seq: u64,
+}
+
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        let mut requests = lock(&self.registry);
+        if requests.get(&self.key).is_some_and(|e| e.seq == self.seq) {
+            requests.remove(&self.key);
+        }
+    }
+}
 
 const PARSE_ERROR: i64 = -32700;
 const INVALID_REQUEST: i64 = -32600;
@@ -197,14 +228,21 @@ const METHOD_NOT_FOUND: i64 = -32601;
 const INVALID_PARAMS: i64 = -32602;
 
 pub async fn serve_stdio(tools: Arc<Tools>) -> anyhow::Result<()> {
+    serve_io(tools, tokio::io::stdin(), tokio::io::stdout()).await
+}
+
+async fn serve_io<R, W>(tools: Arc<Tools>, input: R, mut output: W) -> anyhow::Result<()>
+where
+    R: tokio::io::AsyncRead + Unpin,
+    W: tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
     let (out_tx, mut out_rx) = mpsc::channel::<String>(64);
     let list_watch = spawn_tool_list_watch(tools.clone(), out_tx.clone());
     let writer = tokio::spawn(async move {
-        let mut stdout = tokio::io::stdout();
         while let Some(line) = out_rx.recv().await {
-            if stdout.write_all(line.as_bytes()).await.is_err()
-                || stdout.write_all(b"\n").await.is_err()
-                || stdout.flush().await.is_err()
+            if output.write_all(line.as_bytes()).await.is_err()
+                || output.write_all(b"\n").await.is_err()
+                || output.flush().await.is_err()
             {
                 break;
             }
@@ -212,7 +250,7 @@ pub async fn serve_stdio(tools: Arc<Tools>) -> anyhow::Result<()> {
     });
 
     let in_flight = InFlight::default();
-    let mut stdin = BufReader::new(tokio::io::stdin());
+    let mut stdin = BufReader::new(input);
     let mut buf = Vec::new();
     loop {
         buf.clear();
@@ -246,6 +284,13 @@ pub async fn serve_stdio(tools: Arc<Tools>) -> anyhow::Result<()> {
             continue;
         };
         let _ = out_tx.send(response.to_string()).await;
+    }
+    let remaining: Vec<tokio::task::AbortHandle> = {
+        let mut requests = lock(&in_flight);
+        requests.drain().map(|(_, entry)| entry.abort).collect()
+    };
+    for handle in remaining {
+        handle.abort();
     }
     list_watch.abort();
     let _ = list_watch.await;
@@ -318,22 +363,38 @@ fn route(
             let registry = in_flight.clone();
             let done_key = key.clone();
             let mut requests = lock(in_flight);
+            if requests.contains_key(&key) {
+                return Some(error_response(
+                    id,
+                    INVALID_REQUEST,
+                    "duplicate active JSON-RPC request id",
+                ));
+            }
+            let seq = NEXT_REQ_SEQ.fetch_add(1, Ordering::Relaxed);
             let task = tokio::spawn(async move {
-                let progress = token.map(|token| spawn_progress(token, out.clone()));
+                let _in_flight = InFlightGuard {
+                    registry,
+                    key: done_key,
+                    seq,
+                };
+                let progress = token.map(|token| AbortOnDrop(spawn_progress(token, out.clone())));
                 let response = handle_request(&tools, id, &method, params).await;
-                if let Some(progress) = progress {
-                    progress.abort();
-                }
+                drop(progress);
                 let _ = out.send(cap_reply(response).to_string()).await;
-                lock(&registry).remove(&done_key);
             });
-            requests.insert(key, task.abort_handle());
+            requests.insert(
+                key,
+                InFlightEntry {
+                    seq,
+                    abort: task.abort_handle(),
+                },
+            );
             None
         }
         (None, Some(method)) if method == "notifications/cancelled" => {
             let key = params.get("requestId").map(Value::to_string);
-            if let Some(task) = key.and_then(|key| lock(in_flight).remove(&key)) {
-                task.abort();
+            if let Some(entry) = key.and_then(|key| lock(in_flight).remove(&key)) {
+                entry.abort.abort();
             }
             None
         }
@@ -777,5 +838,179 @@ mod tests {
         assert!(with_ext.contains("Connected external MCP servers: linear, slack."));
         assert!(with_ext.contains("cielon mcp tools"));
         assert!(with_ext.contains("mcp_tools"));
+    }
+
+    struct HangingDevices {
+        started: tokio::sync::watch::Sender<bool>,
+    }
+
+    #[async_trait]
+    impl RpcService for HangingDevices {
+        async fn handle(&self, method: &str, _params: Value) -> Result<RpcReply, RpcError> {
+            match method {
+                methods::GET_ORG_POLICIES | methods::WATCH_DEVICES => {
+                    let _ = self.started.send(true);
+                    futures::future::pending().await
+                }
+                methods::LOCAL_DEVICE => Ok(RpcReply::Value(json!({ "deviceId": "dev-1" }))),
+                methods::WATCH_PLUGIN_TOOLS => {
+                    Ok(RpcReply::Stream(futures::stream::pending().boxed()))
+                }
+                methods::LIST_PLUGIN_TOOLS => {
+                    Ok(RpcReply::Value(json!({ "device": { "id": "d" }, "tools": [] })))
+                }
+                other => Err(RpcError::UnknownMethod(other.into())),
+            }
+        }
+    }
+
+    fn hanging_tools() -> (Arc<Tools>, tokio::sync::watch::Receiver<bool>) {
+        let (started_tx, started_rx) = tokio::sync::watch::channel(false);
+        let tools = Arc::new(Tools::new(Arc::new(Zeron::with_client(
+            memory_client(Arc::new(HangingDevices { started: started_tx })),
+            Origin::default(),
+        ))));
+        (tools, started_rx)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cancelling_a_request_aborts_its_progress_task() {
+        let (tools, mut started) = hanging_tools();
+        let (out_tx, mut out_rx) = mpsc::channel(8);
+        let in_flight = InFlight::default();
+
+        assert!(
+            route(
+                &tools,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "get_org_policies",
+                        "_meta": { "progressToken": "cancel-tok" }
+                    }
+                }),
+                &out_tx,
+                &in_flight,
+            )
+            .is_none()
+        );
+        started.wait_for(|&v| v).await.unwrap();
+
+        tokio::time::sleep(PROGRESS_EVERY + Duration::from_secs(1)).await;
+        let beat: Value = serde_json::from_str(&out_rx.recv().await.unwrap()).unwrap();
+        assert_eq!(beat["method"], "notifications/progress");
+        assert_eq!(beat["params"]["progressToken"], "cancel-tok");
+
+        assert!(
+            route(
+                &tools,
+                json!({
+                    "jsonrpc": "2.0",
+                    "method": "notifications/cancelled",
+                    "params": { "requestId": 1 }
+                }),
+                &out_tx,
+                &in_flight,
+            )
+            .is_none()
+        );
+        drop(out_tx);
+        // Once the cancelled request and its progress subtask drop their senders, out_rx closes.
+        assert_eq!(out_rx.recv().await, None);
+    }
+
+    #[tokio::test]
+    async fn stdin_eof_aborts_in_flight_requests_and_exits_cleanly() {
+        let (tools, mut started) = hanging_tools();
+        let (mut stdin_tx, stdin_rx) = tokio::io::duplex(4096);
+        let (stdout_tx, _stdout_rx) = tokio::io::duplex(4096);
+
+        let server = tokio::spawn(serve_io(tools, stdin_rx, stdout_tx));
+        let req = json!({
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "tools/call",
+            "params": {
+                "name": "list_devices",
+                "_meta": { "progressToken": "eof-tok" }
+            }
+        })
+        .to_string();
+        stdin_tx.write_all(req.as_bytes()).await.unwrap();
+        stdin_tx.write_all(b"\n").await.unwrap();
+        stdin_tx.flush().await.unwrap();
+
+        tokio::time::timeout(Duration::from_secs(2), started.wait_for(|&v| v))
+            .await
+            .expect("request started")
+            .unwrap();
+        drop(stdin_tx);
+
+        tokio::time::timeout(Duration::from_secs(2), server)
+            .await
+            .expect("serve_io must terminate cleanly on stdin EOF")
+            .unwrap()
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn duplicate_active_request_id_is_rejected_without_clobbering_in_flight() {
+        let (tools, mut started) = hanging_tools();
+        let (out_tx, mut out_rx) = mpsc::channel(8);
+        let in_flight = InFlight::default();
+
+        assert!(
+            route(
+                &tools,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 42,
+                    "method": "tools/call",
+                    "params": { "name": "list_devices" }
+                }),
+                &out_tx,
+                &in_flight,
+            )
+            .is_none()
+        );
+        started.wait_for(|&v| v).await.unwrap();
+
+        let dup = route(
+            &tools,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 42,
+                "method": "ping"
+            }),
+            &out_tx,
+            &in_flight,
+        )
+        .expect("duplicate active id must be rejected synchronously");
+        assert_eq!(dup["id"], 42);
+        assert_eq!(dup["error"]["code"], INVALID_REQUEST);
+        assert!(lock(&in_flight).contains_key("42"));
+
+        assert!(
+            route(
+                &tools,
+                json!({
+                    "jsonrpc": "2.0",
+                    "method": "notifications/cancelled",
+                    "params": { "requestId": 42 }
+                }),
+                &out_tx,
+                &in_flight,
+            )
+            .is_none()
+        );
+        drop(out_tx);
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(2), out_rx.recv())
+                .await
+                .expect("original in-flight request cancelled cleanly"),
+            None
+        );
     }
 }

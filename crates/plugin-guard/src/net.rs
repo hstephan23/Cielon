@@ -44,8 +44,16 @@ fn place_v6(ip: Ipv6Addr) -> Place {
     if s[..6] == [0, 0, 0, 0, 0, 0] && !ip.is_loopback() && !ip.is_unspecified() {
         return place_v4(Ipv4Addr::new((s[6] >> 8) as u8, s[6] as u8, (s[7] >> 8) as u8, s[7] as u8));
     }
+    // SIIT IPv4-translated (::ffff:0:0:0/96, RFC 2765)
+    if s[..6] == [0, 0, 0, 0, 0xffff, 0] {
+        return Place::Never;
+    }
     if s[..6] == [0x64, 0xff9b, 0, 0, 0, 0] {
         return place_v4(Ipv4Addr::new((s[6] >> 8) as u8, s[6] as u8, (s[7] >> 8) as u8, s[7] as u8));
+    }
+    // Local-use NAT64 (64:ff9b:1::/48, RFC 8215)
+    if s[..3] == [0x0064, 0xff9b, 0x0001] {
+        return Place::Never;
     }
     if s[0] == 0x2002 {
         return place_v4(Ipv4Addr::new((s[1] >> 8) as u8, s[1] as u8, (s[2] >> 8) as u8, s[2] as u8));
@@ -53,10 +61,24 @@ fn place_v6(ip: Ipv6Addr) -> Place {
     if ip.is_unspecified() || ip.is_multicast() {
         return Place::Never;
     }
+    // AWS EC2 IPv6 IMDS (fd00:ec2::254)
+    if ip == Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254) {
+        return Place::Never;
+    }
+    // Discard-Only (100::/64, RFC 6666)
+    if s[..4] == [0x0100, 0, 0, 0] {
+        return Place::Never;
+    }
     if (s[0] & 0xffc0) == 0xfe80 || (s[0] & 0xffc0) == 0xfec0 || (s[0], s[1]) == (0x2001, 0x0db8) {
         return Place::Never;
     }
-    if (s[0], s[1]) == (0x2001, 0) {
+    // Teredo (2001::/32), Benchmarking (2001:2::/48), ORCHID (2001:10::/28), ORCHIDv2 (2001:20::/28)
+    if s[0] == 0x2001
+        && (s[1] == 0
+            || (s[1] == 0x0002 && s[2] == 0)
+            || (s[1] & 0xfff0) == 0x0010
+            || (s[1] & 0xfff0) == 0x0020)
+    {
         return Place::Never;
     }
     if ip.is_loopback() || (s[0] & 0xfe00) == 0xfc00 {
@@ -81,19 +103,19 @@ impl HostRule {
         }
         let (host, port) = if let Some(rest) = entry.strip_prefix('[') {
             let (host, after) = rest.split_once(']').ok_or_else(bad)?;
-            host.parse::<Ipv6Addr>().map_err(|_| bad())?;
+            let ip = host.parse::<Ipv6Addr>().map_err(|_| bad())?;
             let port = match after.strip_prefix(':') {
                 Some(p) => Some(p.parse::<u16>().map_err(|_| bad())?),
                 None if after.is_empty() => None,
                 None => return Err(bad()),
             };
-            (host.to_owned(), port)
+            (ip.to_string(), port)
         } else {
             match entry.rsplit_once(':') {
                 Some((host, port)) if !host.contains(':') => (host.to_owned(), Some(port.parse::<u16>().map_err(|_| bad())?)),
                 Some(_) => {
-                    entry.parse::<Ipv6Addr>().map_err(|_| bad())?;
-                    (entry.to_owned(), None)
+                    let ip = entry.parse::<Ipv6Addr>().map_err(|_| bad())?;
+                    (ip.to_string(), None)
                 }
                 None => (entry.to_owned(), None),
             }
@@ -191,14 +213,48 @@ impl Policy {
 
     pub fn resolved(&self, host: &str, ip: IpAddr) -> Result<(), String> {
         let host = unbracket(host);
+        let trimmed = host.trim_end_matches('.');
         match place(ip) {
             Place::Public => Ok(()),
             Place::Never => Err(format!("{host} is at {ip}, which no plugin may reach")),
-            Place::Private if self.hosts.iter().any(|r| !r.wildcard && r.host == host.trim_end_matches('.')) => Ok(()),
+            Place::Private if self.allows_private_host(trimmed) => Ok(()),
             Place::Private => Err(format!(
                 "{host} is at {ip}, on this device or your network: a plugin reaches one only if its manifest names it (\"network\": {{ \"hosts\": [\"{host}\"] }})"
             )),
         }
+    }
+
+    pub fn resolved_port(&self, host: &str, port: u16, ip: IpAddr) -> Result<(), String> {
+        self.address(host, port, ip)
+    }
+
+    fn allows_private_host(&self, trimmed: &str) -> bool {
+        if self
+            .hosts
+            .iter()
+            .any(|r| !r.wildcard && r.host == trimmed && r.port.is_none())
+        {
+            return true;
+        }
+        let has_ported_exact = self
+            .hosts
+            .iter()
+            .any(|r| !r.wildcard && r.host == trimmed && r.port.is_some());
+        if !has_ported_exact {
+            return false;
+        }
+        // A port-pinned exact host rule cannot safely authorize private IPs during portless
+        // DNS resolution if a wildcard rule could also admit the same host on another port.
+        !self.hosts.iter().any(|r| {
+            r.wildcard
+                && r.matches_host(trimmed)
+                && r.port.is_none_or(|wp| {
+                    !self
+                        .hosts
+                        .iter()
+                        .any(|e| !e.wildcard && e.host == trimmed && e.port == Some(wp))
+                })
+        })
     }
 
     pub fn header(&self, host: &str, port: u16, name: &str) -> Result<(), String> {
@@ -232,7 +288,11 @@ impl Policy {
 }
 
 fn unbracket(host: &str) -> String {
-    host.trim_start_matches('[').trim_end_matches(']').to_ascii_lowercase()
+    let inner = host.trim_start_matches('[').trim_end_matches(']');
+    if let Ok(ip) = inner.parse::<Ipv6Addr>() {
+        return ip.to_string();
+    }
+    inner.to_ascii_lowercase()
 }
 
 #[cfg(test)]
@@ -259,7 +319,7 @@ mod tests {
             ("100.101.102.103", Place::Private),
             ("::1", Place::Private),
             ("fd00::1", Place::Private),
-            ("fd00:ec2::254", Place::Private),
+            ("fd00:ec2::254", Place::Never),
             ("169.254.169.254", Place::Never),
             ("169.254.170.2", Place::Never),
             ("100.100.100.200", Place::Never),
@@ -272,8 +332,20 @@ mod tests {
             ("fe80::1", Place::Never),
             ("::ffff:127.0.0.1", Place::Private),
             ("::ffff:169.254.169.254", Place::Never),
+            ("::ffff:0:127.0.0.1", Place::Never),
+            ("::ffff:0:169.254.169.254", Place::Never),
+            ("::ffff:0:8.8.8.8", Place::Never),
             ("::127.0.0.1", Place::Private),
             ("64:ff9b::a9fe:a9fe", Place::Never),
+            ("64:ff9b:1::a9fe:a9fe", Place::Never),
+            ("64:ff9b:1::10.0.0.1", Place::Never),
+            ("100::1", Place::Never),
+            ("2001:2::1", Place::Never),
+            ("2001:10::1", Place::Never),
+            ("2001:1f:ffff::1", Place::Never),
+            ("2001:20::1", Place::Never),
+            ("2001:2f:ffff::1", Place::Never),
+            ("2001:4860:4860::8888", Place::Public),
             ("2002:7f00:1::", Place::Private),
             ("2001:0:4136:e378:8000:63bf:3fff:fdd2", Place::Never),
             ("172.32.0.1", Place::Public),
@@ -313,8 +385,21 @@ mod tests {
         assert!(p.address("localhost", 8080, ip("127.0.0.1")).is_ok());
         assert!(p.address("10.0.0.5", 80, ip("10.0.0.5")).is_ok());
         assert!(p.address("x.example.org", 443, ip("192.168.0.1")).is_err());
-        let named = Policy::new(&["169.254.169.254".into()]).unwrap();
+        let named = Policy::new(&["169.254.169.254".into(), "fd00:ec2::254".into()]).unwrap();
         assert!(named.address("169.254.169.254", 80, ip("169.254.169.254")).is_err());
+        assert!(named.address("fd00:ec2::254", 80, ip("fd00:ec2::254")).is_err());
+        assert!(named.resolved("fd00:ec2::254", ip("fd00:ec2::254")).is_err());
+
+        // Port-pinned exact host + overlapping wildcard must not allow portless resolved() to bypass port checks.
+        let mixed = Policy::new(&["api.example.org:8080".into(), "*.example.org".into()]).unwrap();
+        assert!(mixed.host("api.example.org", 9000).is_ok());
+        assert!(mixed.resolved("api.example.org", ip("127.0.0.1")).is_err());
+        assert!(mixed.resolved_port("api.example.org", 8080, ip("127.0.0.1")).is_ok());
+        assert!(mixed.resolved_port("api.example.org", 9000, ip("127.0.0.1")).is_err());
+        assert!(mixed.resolved("api.example.org", ip("93.184.216.34")).is_ok());
+
+        // Port-pinned exact host with no overlapping wildcard remains reachable on its exact port.
+        assert!(p.resolved("localhost", ip("127.0.0.1")).is_ok());
     }
 
     #[test]
@@ -361,5 +446,32 @@ mod tests {
             assert!(names_exactly(exact), "{exact}");
         }
         assert!(!names_exactly("*.example.org") && !names_exactly("*"));
+    }
+
+    #[test]
+    fn ipv6_rules_are_canonicalized_to_match_url_hosts() {
+        let r1 = HostRule::parse("[0:0:0:0:0:0:0:1]:3000").unwrap();
+        assert_eq!(r1.host, "::1");
+        assert_eq!(r1.port, Some(3000));
+
+        let r2 = HostRule::parse("2001:0DB8:0000:0000::0001").unwrap();
+        assert_eq!(r2.host, "2001:db8::1");
+        assert_eq!(r2.port, None);
+
+        let policy = Policy::new(&[
+            "[0:0:0:0:0:0:0:1]:3000".into(),
+            "2001:4860:4860:0000:0000:0000:0000:8888".into(),
+            "[::FFFF:127.0.0.1]:8080".into(),
+        ])
+        .unwrap();
+        assert!(policy.host("[::1]", 3000).is_ok());
+        assert!(policy.host("[::1]", 3001).is_err());
+        assert!(policy.address("[::1]", 3000, ip("::1")).is_ok());
+        assert!(policy.resolved("[::1]", ip("::1")).is_ok());
+        assert!(policy.header("[::1]", 3000, "Authorization").is_ok());
+        assert!(policy.host("[2001:4860:4860::8888]", 443).is_ok());
+        assert!(policy.host("[::ffff:7f00:1]", 8080).is_ok());
+        assert!(!risky("[2001:4860:4860:0000::8888]"));
+        assert!(risky("[0:0:0:0:0:0:0:1]"));
     }
 }

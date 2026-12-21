@@ -6,7 +6,8 @@ local locale = require("@self/locale")
 
 local M = {}
 
-M.active = ui.shared("streamer.active", false)
+local active_ok, active_shared = pcall(ui.shared, "streamer.active", false)
+M.active = if active_ok and active_shared then active_shared else ui.state("ds_redact_active", false)
 
 local SENSITIVE_ENV = {
 	"API_KEY",

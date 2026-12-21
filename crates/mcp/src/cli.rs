@@ -1,5 +1,5 @@
 use std::io::{BufRead, BufReader, IsTerminal, Read, Write};
-use std::net::{TcpStream, ToSocketAddrs};
+use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -15,7 +15,33 @@ const MAX_CLI_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
 const MAX_CLI_HEADER_BYTES: usize = 64 * 1024;
 const MAX_CLI_TRAILER_BYTES: usize = 64 * 1024;
 const MAX_CLI_LINE_BYTES: usize = 16 * 1024;
+const MAX_STDIN_BYTES: usize = 8 * 1024 * 1024;
 const SUMMARY_MAX_CHARS: usize = 140;
+
+fn is_valid_token(val: &str) -> bool {
+    !val.is_empty() && val.bytes().all(|b| (0x21..=0x7E).contains(&b))
+}
+
+fn is_valid_request_path(path: &str) -> bool {
+    path.starts_with('/') && path.bytes().all(|b| (0x21..=0x7E).contains(&b))
+}
+
+fn is_valid_http_method(method: &str) -> bool {
+    !method.is_empty() && method.bytes().all(is_http_tchar)
+}
+
+fn connect_first(addrs: &[SocketAddr], timeout: Duration) -> std::io::Result<TcpStream> {
+    let mut last_err = None;
+    for addr in addrs {
+        match TcpStream::connect_timeout(addr, timeout) {
+            Ok(stream) => return Ok(stream),
+            Err(err) => last_err = Some(err),
+        }
+    }
+    Err(last_err.unwrap_or_else(|| {
+        std::io::Error::other("could not resolve loopback MCP endpoint")
+    }))
+}
 
 fn next_rpc_id() -> String {
     static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -92,16 +118,24 @@ fn collect_utf8_args(
 }
 
 fn wants_help(args: &[String]) -> bool {
-    if args.is_empty() || args[0] == "help" {
+    let Some(first) = args.first().map(String::as_str) else {
+        return true;
+    };
+    if matches!(first, "help" | "-h" | "--help") {
         return true;
     }
-    for arg in args {
-        if arg == "--" {
-            return false;
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--" => return false,
+            "-h" | "--help" => return true,
+            "--search" | "-s" if matches!(first, "list" | "tools") => {
+                i += 2;
+                continue;
+            }
+            _ => {}
         }
-        if arg == "-h" || arg == "--help" {
-            return true;
-        }
+        i += 1;
     }
     false
 }
@@ -233,6 +267,12 @@ impl ClientEndpoint {
         } else {
             path.to_owned()
         };
+        if !is_valid_request_path(&mcp_path) {
+            anyhow::bail!("MCP endpoint URL path contains invalid characters");
+        }
+        if !is_valid_token(&token) {
+            anyhow::bail!("MCP token is empty or contains invalid header characters");
+        }
         Ok(Self {
             host: host.to_owned(),
             port,
@@ -254,6 +294,15 @@ impl ClientEndpoint {
         body: Option<&str>,
         expected_id: Option<&Value>,
     ) -> anyhow::Result<(u16, Value)> {
+        if !is_valid_http_method(method) {
+            anyhow::bail!("invalid HTTP method");
+        }
+        if !is_valid_request_path(path) {
+            anyhow::bail!("MCP request path contains invalid characters");
+        }
+        if !is_valid_token(&self.token) {
+            anyhow::bail!("MCP token contains invalid header characters");
+        }
         let payload = body.unwrap_or("");
         let mut head = format!(
             "{method} {path} HTTP/1.1\r\nHost: {}:{}\r\nAuthorization: Bearer {}\r\nAccept: application/json\r\nX-Zeron-Cli: 1\r\nConnection: close\r\n",
@@ -281,11 +330,8 @@ impl ClientEndpoint {
         }
 
         let connect_host = self.host.trim_matches(['[', ']']);
-        let addr = (connect_host, self.port)
-            .to_socket_addrs()?
-            .next()
-            .ok_or_else(|| anyhow::anyhow!("could not resolve loopback MCP endpoint"))?;
-        let mut stream = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT)
+        let addrs: Vec<SocketAddr> = (connect_host, self.port).to_socket_addrs()?.collect();
+        let mut stream = connect_first(&addrs, CONNECT_TIMEOUT)
             .map_err(|e| anyhow::anyhow!("could not connect to Cielon MCP endpoint: {e}"))?;
         let _ = stream.set_nodelay(true);
         let _ = stream.set_write_timeout(Some(WRITE_TIMEOUT));
@@ -844,17 +890,35 @@ fn exec_mcp(
         writeln!(out, "{MCP_USAGE}")?;
         return Ok(());
     };
-    let rest = &args[1..];
-    if matches!(sub, "-h" | "--help" | "help")
-        || rest.iter().any(|a| matches!(a.as_str(), "-h" | "--help"))
-    {
+    if wants_help(args) {
         writeln!(out, "{MCP_USAGE}")?;
         return Ok(());
     }
+    let rest = &args[1..];
 
     match sub {
         "servers" => {
-            let as_json = rest.iter().any(|a| a == "--json");
+            let mut as_json = false;
+            let mut after_dd = false;
+            for arg in rest {
+                if !after_dd {
+                    match arg.as_str() {
+                        "--" => {
+                            after_dd = true;
+                            continue;
+                        }
+                        "--json" => {
+                            as_json = true;
+                            continue;
+                        }
+                        other if other.starts_with('-') => {
+                            anyhow::bail!("unknown option for `cielon mcp servers`: {other}");
+                        }
+                        _ => {}
+                    }
+                }
+                anyhow::bail!("unexpected extra argument: {arg}");
+            }
             let (status, val) = endpoint.request("GET", "/mcp/pool/servers", None)?;
             check_http_status(status, &val)?;
             if as_json {
@@ -901,31 +965,51 @@ fn exec_mcp(
             let mut search: Option<String> = None;
             let mut refresh = false;
             let mut as_json = false;
+            let mut after_dd = false;
             let mut i = 0;
             while i < rest.len() {
-                match rest[i].as_str() {
-                    "--json" => as_json = true,
-                    "--refresh" => refresh = true,
-                    "--search" | "-s" => {
-                        i += 1;
-                        let q = rest
-                            .get(i)
-                            .ok_or_else(|| anyhow::anyhow!("--search requires a value"))?;
-                        search = Some(q.clone());
-                    }
-                    other if other.starts_with("--search=") => {
-                        search = Some(other["--search=".len()..].to_owned());
-                    }
-                    other if other.starts_with('-') => {
-                        anyhow::bail!("unknown option for `cielon mcp tools`: {other}");
-                    }
-                    pos => {
-                        if server.is_some() {
-                            anyhow::bail!("unexpected extra argument: {pos}");
+                if !after_dd {
+                    match rest[i].as_str() {
+                        "--" => {
+                            after_dd = true;
+                            i += 1;
+                            continue;
                         }
-                        server = Some(pos.to_owned());
+                        "--json" => {
+                            as_json = true;
+                            i += 1;
+                            continue;
+                        }
+                        "--refresh" => {
+                            refresh = true;
+                            i += 1;
+                            continue;
+                        }
+                        "--search" | "-s" => {
+                            i += 1;
+                            let q = rest
+                                .get(i)
+                                .ok_or_else(|| anyhow::anyhow!("--search requires a value"))?;
+                            search = Some(q.clone());
+                            i += 1;
+                            continue;
+                        }
+                        other if other.starts_with("--search=") => {
+                            search = Some(other["--search=".len()..].to_owned());
+                            i += 1;
+                            continue;
+                        }
+                        other if other.starts_with('-') => {
+                            anyhow::bail!("unknown option for `cielon mcp tools`: {other}");
+                        }
+                        _ => {}
                     }
                 }
+                let pos = rest[i].as_str();
+                if server.is_some() {
+                    anyhow::bail!("unexpected extra argument: {pos}");
+                }
+                server = Some(pos.to_owned());
                 i += 1;
             }
             let body = json!({
@@ -962,14 +1046,25 @@ fn exec_mcp(
         "schema" => {
             let mut positionals: Vec<&str> = Vec::new();
             let mut as_json = false;
+            let mut after_dd = false;
             for arg in rest {
-                match arg.as_str() {
-                    "--json" => as_json = true,
-                    other if other.starts_with('-') => {
-                        anyhow::bail!("unknown option for `cielon mcp schema`: {other}");
+                if !after_dd {
+                    match arg.as_str() {
+                        "--" => {
+                            after_dd = true;
+                            continue;
+                        }
+                        "--json" => {
+                            as_json = true;
+                            continue;
+                        }
+                        other if other.starts_with('-') => {
+                            anyhow::bail!("unknown option for `cielon mcp schema`: {other}");
+                        }
+                        _ => {}
                     }
-                    pos => positionals.push(pos),
                 }
+                positionals.push(arg.as_str());
             }
             if positionals.len() != 2 {
                 anyhow::bail!("usage: cielon mcp schema <server> <tool> [--json]");
@@ -997,15 +1092,29 @@ fn exec_mcp(
             let mut positionals: Vec<&str> = Vec::new();
             let mut as_json = false;
             let mut use_stdin = false;
+            let mut after_dd = false;
             for arg in rest {
-                match arg.as_str() {
-                    "--json" => as_json = true,
-                    "--stdin" => use_stdin = true,
-                    other if other.starts_with('-') => {
-                        anyhow::bail!("unknown option for `cielon mcp call`: {other}");
+                if !after_dd {
+                    match arg.as_str() {
+                        "--" => {
+                            after_dd = true;
+                            continue;
+                        }
+                        "--json" => {
+                            as_json = true;
+                            continue;
+                        }
+                        "--stdin" => {
+                            use_stdin = true;
+                            continue;
+                        }
+                        other if other.starts_with('-') => {
+                            anyhow::bail!("unknown option for `cielon mcp call`: {other}");
+                        }
+                        _ => {}
                     }
-                    pos => positionals.push(pos),
                 }
+                positionals.push(arg.as_str());
             }
             if positionals.len() < 2 || positionals.len() > 3 {
                 anyhow::bail!("usage: cielon mcp call <server> <tool> [<json_args>] [--stdin] [--json]");
@@ -1044,35 +1153,49 @@ fn exec_tool(
         writeln!(out, "{TOOL_USAGE}")?;
         return Ok(());
     };
-    let rest = &args[1..];
-    if matches!(sub, "-h" | "--help" | "help")
-        || rest.iter().any(|a| matches!(a.as_str(), "-h" | "--help"))
-    {
+    if wants_help(args) {
         writeln!(out, "{TOOL_USAGE}")?;
         return Ok(());
     }
+    let rest = &args[1..];
 
     match sub {
         "list" => {
             let mut search: Option<String> = None;
             let mut as_json = false;
+            let mut after_dd = false;
             let mut i = 0;
             while i < rest.len() {
-                match rest[i].as_str() {
-                    "--json" => as_json = true,
-                    "--search" | "-s" => {
-                        i += 1;
-                        let q = rest
-                            .get(i)
-                            .ok_or_else(|| anyhow::anyhow!("--search requires a value"))?;
-                        search = Some(q.clone());
+                if !after_dd {
+                    match rest[i].as_str() {
+                        "--" => {
+                            after_dd = true;
+                            i += 1;
+                            continue;
+                        }
+                        "--json" => {
+                            as_json = true;
+                            i += 1;
+                            continue;
+                        }
+                        "--search" | "-s" => {
+                            i += 1;
+                            let q = rest
+                                .get(i)
+                                .ok_or_else(|| anyhow::anyhow!("--search requires a value"))?;
+                            search = Some(q.clone());
+                            i += 1;
+                            continue;
+                        }
+                        other if other.starts_with("--search=") => {
+                            search = Some(other["--search=".len()..].to_owned());
+                            i += 1;
+                            continue;
+                        }
+                        other => anyhow::bail!("unknown option for `cielon tool list`: {other}"),
                     }
-                    other if other.starts_with("--search=") => {
-                        search = Some(other["--search=".len()..].to_owned());
-                    }
-                    other => anyhow::bail!("unknown option for `cielon tool list`: {other}"),
                 }
-                i += 1;
+                anyhow::bail!("unexpected extra argument: {}", rest[i]);
             }
             let req_id = Value::String(next_rpc_id());
             let rpc_body = json!({
@@ -1135,19 +1258,29 @@ fn exec_tool(
         "schema" => {
             let mut target: Option<&str> = None;
             let mut as_json = false;
+            let mut after_dd = false;
             for arg in rest {
-                match arg.as_str() {
-                    "--json" => as_json = true,
-                    other if other.starts_with('-') => {
-                        anyhow::bail!("unknown option for `cielon tool schema`: {other}");
-                    }
-                    pos => {
-                        if target.is_some() {
-                            anyhow::bail!("unexpected extra argument: {pos}");
+                if !after_dd {
+                    match arg.as_str() {
+                        "--" => {
+                            after_dd = true;
+                            continue;
                         }
-                        target = Some(pos);
+                        "--json" => {
+                            as_json = true;
+                            continue;
+                        }
+                        other if other.starts_with('-') => {
+                            anyhow::bail!("unknown option for `cielon tool schema`: {other}");
+                        }
+                        _ => {}
                     }
                 }
+                let pos = arg.as_str();
+                if target.is_some() {
+                    anyhow::bail!("unexpected extra argument: {pos}");
+                }
+                target = Some(pos);
             }
             let name = target.ok_or_else(|| anyhow::anyhow!("usage: cielon tool schema <name> [--json]"))?;
             let req_id = Value::String(next_rpc_id());
@@ -1205,15 +1338,29 @@ fn exec_tool(
             let mut positionals: Vec<&str> = Vec::new();
             let mut as_json = false;
             let mut use_stdin = false;
+            let mut after_dd = false;
             for arg in rest {
-                match arg.as_str() {
-                    "--json" => as_json = true,
-                    "--stdin" => use_stdin = true,
-                    other if other.starts_with('-') => {
-                        anyhow::bail!("unknown option for `cielon tool call`: {other}");
+                if !after_dd {
+                    match arg.as_str() {
+                        "--" => {
+                            after_dd = true;
+                            continue;
+                        }
+                        "--json" => {
+                            as_json = true;
+                            continue;
+                        }
+                        "--stdin" => {
+                            use_stdin = true;
+                            continue;
+                        }
+                        other if other.starts_with('-') => {
+                            anyhow::bail!("unknown option for `cielon tool call`: {other}");
+                        }
+                        _ => {}
                     }
-                    pos => positionals.push(pos),
                 }
+                positionals.push(arg.as_str());
             }
             if positionals.is_empty() || positionals.len() > 2 {
                 anyhow::bail!("usage: cielon tool call <name> [<json_args>] [--stdin] [--json]");
@@ -1309,19 +1456,35 @@ fn extract_rpc_result(val: &Value) -> anyhow::Result<&Value> {
         .ok_or_else(|| anyhow::anyhow!("malformed JSON-RPC response: missing `result`"))
 }
 
+fn read_bounded_args<R: Read>(reader: R, max_bytes: usize) -> anyhow::Result<String> {
+    let mut raw = Vec::new();
+    reader
+        .take((max_bytes as u64).saturating_add(1))
+        .read_to_end(&mut raw)?;
+    if raw.len() > max_bytes {
+        anyhow::bail!("tool arguments exceeded {max_bytes} byte limit");
+    }
+    String::from_utf8(raw)
+        .map_err(|e| anyhow::anyhow!("tool arguments on stdin are not valid UTF-8: {e}"))
+}
+
 fn parse_call_arguments(
     inline: Option<&str>,
     use_stdin: bool,
     stdin_override: Option<&str>,
 ) -> anyhow::Result<Value> {
+    if inline.is_some() && use_stdin {
+        anyhow::bail!("cannot specify both inline JSON arguments and --stdin");
+    }
     let raw = if let Some(inline) = inline {
+        if inline.len() > MAX_STDIN_BYTES {
+            anyhow::bail!("tool arguments exceeded {MAX_STDIN_BYTES} byte limit");
+        }
         inline.to_owned()
     } else if let Some(mock) = stdin_override {
-        mock.to_owned()
+        read_bounded_args(mock.as_bytes(), MAX_STDIN_BYTES)?
     } else if use_stdin || !std::io::stdin().is_terminal() {
-        let mut buf = String::new();
-        std::io::stdin().read_to_string(&mut buf)?;
-        buf
+        read_bounded_args(std::io::stdin().lock(), MAX_STDIN_BYTES)?
     } else {
         return Ok(json!({}));
     };
@@ -2096,5 +2259,73 @@ mod tests {
         })
         .await
         .unwrap();
+    }
+
+    #[test]
+    fn rejects_crlf_and_control_chars_in_endpoint_token_and_path() {
+        for bad_tok in ["", "tok\r\nEvil: 1", "tok\n", "tok\r", "tok\0", "tok space"] {
+            let err = ClientEndpoint::parse("http://127.0.0.1:4321/mcp", bad_tok.into())
+                .unwrap_err()
+                .to_string();
+            assert!(!err.contains("Evil"), "error must not leak token: {err}");
+        }
+        for bad_url in [
+            "http://127.0.0.1:4321/mcp\r\nEvil: 1",
+            "http://127.0.0.1:4321/mcp\nsecret",
+            "http://127.0.0.1:4321/mcp HTTP/1.1",
+            "http://127.0.0.1:4321/mcp\0x",
+        ] {
+            let err = ClientEndpoint::parse(bad_url, "tok".into())
+                .unwrap_err()
+                .to_string();
+            assert!(!err.contains("Evil") && !err.contains("secret"), "{err}");
+        }
+    }
+
+    #[test]
+    fn connect_first_falls_through_refused_address_to_live_listener() {
+        let dead = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let dead_addr = dead.local_addr().unwrap();
+        drop(dead);
+
+        let live = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let live_addr = live.local_addr().unwrap();
+        let acceptor = std::thread::spawn(move || live.accept().is_ok());
+
+        let stream = connect_first(&[dead_addr, live_addr], CONNECT_TIMEOUT).unwrap();
+        assert_eq!(stream.peer_addr().unwrap(), live_addr);
+        drop(stream);
+        assert!(acceptor.join().unwrap());
+    }
+
+    #[test]
+    fn wants_help_handles_double_dash_and_search_values() {
+        let s = |v: &[&str]| v.iter().map(|x| (*x).to_owned()).collect::<Vec<_>>();
+        assert!(wants_help(&s(&[])));
+        assert!(wants_help(&s(&["help"])));
+        assert!(wants_help(&s(&["list", "-h"])));
+        assert!(wants_help(&s(&["tools", "--search", "ok", "--help"])));
+        assert!(!wants_help(&s(&["list", "--search", "-h"])));
+        assert!(!wants_help(&s(&["tools", "-s", "--help"])));
+        assert!(!wants_help(&s(&["call", "mytool", "--", "-h"])));
+        assert!(!wants_help(&s(&["schema", "--", "--help"])));
+    }
+
+    #[test]
+    fn parse_call_arguments_enforces_size_limit_and_rejects_inline_with_stdin() {
+        assert_eq!(
+            parse_call_arguments(Some(r#"{"a":1}"#), false, None).unwrap(),
+            json!({ "a": 1 })
+        );
+        assert!(parse_call_arguments(Some(r#"{"a":1}"#), true, None).is_err());
+
+        let over_limit = vec![b' '; 65];
+        let err = read_bounded_args(std::io::Cursor::new(over_limit), 64)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("exceeded 64 byte limit"), "{err}");
+
+        let ok = read_bounded_args(std::io::Cursor::new(br#"{"ok":true}"#), 64).unwrap();
+        assert_eq!(ok, r#"{"ok":true}"#);
     }
 }

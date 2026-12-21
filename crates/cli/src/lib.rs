@@ -1,3 +1,6 @@
+#[cfg(all(feature = "community", feature = "selfhost"))]
+compile_error!("features `community` and `selfhost` are mutually exclusive");
+
 /// Pin the environment inherited by subprocesses including the MCP fast path.
 /// # Safety
 /// Call before any threads are started, at the beginning of main.
@@ -15,12 +18,9 @@ pub unsafe fn init_community() {
             .ok()
             .is_some_and(|v| !v.trim().is_empty());
     let preserve_edge = managed_child
-        && std::env::var("CIELON_EDGE_URL").ok().is_some_and(|raw| {
-            let trimmed = raw.trim();
-            trimmed.starts_with("https://")
-                || trimmed.starts_with("http://127.0.0.1")
-                || trimmed.starts_with("http://localhost")
-        });
+        && std::env::var("CIELON_EDGE_URL")
+            .ok()
+            .is_some_and(|raw| env::is_valid_community_edge(raw.trim()));
     unsafe {
         for key in ["CIELON_EDGE_TOKEN", "CIELON_WORKOS_CLIENT_ID", "CIELON_RELEASES_URL",
                     "CIELON_USER_ID", "CIELON_WORKOS_API_BASE", "CIELON_CALLBACK_PORT",
@@ -220,6 +220,13 @@ enum Command {
     )]
     UpdateWatchdog,
     #[command(
+        about = "Start, inspect, continue, or stop Cielon Navigator missions from the command line."
+    )]
+    Navigator {
+        #[command(subcommand)]
+        command: NavigatorCommand,
+    },
+    #[command(
         name = "discover-models",
         hide = true,
         about = "An agent's models, discovered now with the credentials this process's environment points it at, as JSON on stdout: what a Cloud sign-in on this computer keeps as the new account's (started by the engine)."
@@ -227,6 +234,61 @@ enum Command {
     DiscoverModels {
         #[arg(help = "The agent (`antigravity`, `grok`, …).")]
         harness: String,
+    },
+}
+
+#[derive(Subcommand, Debug, PartialEq)]
+pub enum NavigatorCommand {
+    #[command(about = "Start a new Navigator mission against a project or folder.")]
+    Start {
+        #[arg(long, help = "Project space id.")]
+        project: Option<String>,
+        #[arg(long, help = "Working directory (defaults to current directory).")]
+        cwd: Option<String>,
+        #[arg(long, help = "Crew preset id (auto-crew, cross-review, cloud-parallel, or custom).")]
+        crew: Option<String>,
+        #[arg(long, help = "Worker access mode (supervised, auto-accept-edits, auto, full-access).")]
+        worker_access: Option<String>,
+        #[arg(long, help = "Require an independent cross-harness Reviewer before landing.")]
+        reviewer: bool,
+        #[arg(long, help = "Override Navigator driver harness (claude-code, codex, antigravity, ...).")]
+        harness: Option<String>,
+        #[arg(long, help = "Override Navigator driver model id.")]
+        model: Option<String>,
+        #[arg(long, help = "Print as JSON.")]
+        json: bool,
+        #[arg(value_parser = non_empty, help = "The mission goal to hand to Navigator.")]
+        goal: String,
+    },
+    #[command(about = "Show a Navigator chat's live Mission Board.")]
+    Status {
+        #[arg(value_parser = non_empty, help = "Navigator chat id.")]
+        chat: String,
+        #[arg(long, help = "Print as JSON.")]
+        json: bool,
+    },
+    #[command(about = "Resume a Navigator paused by a guardrail, optionally extending limits.")]
+    Continue {
+        #[arg(value_parser = non_empty, help = "Navigator chat id.")]
+        chat: String,
+        #[arg(long, help = "Add extra fix retry waves per task.")]
+        extra_retries: Option<u32>,
+        #[arg(long, help = "Add extra soft USD budget.")]
+        extra_budget: Option<f64>,
+        #[arg(long, help = "Optional note passed to Navigator on resume.")]
+        note: Option<String>,
+    },
+    #[command(about = "Stop a Navigator chat and cascade-interrupt its active worker crew.")]
+    Stop {
+        #[arg(value_parser = non_empty, help = "Navigator chat id.")]
+        chat: String,
+    },
+    #[command(about = "Inspect active Crew Presets, connected harnesses, and rate-limit headroom.")]
+    Crew {
+        #[arg(long, help = "Optional Navigator chat id.")]
+        chat: Option<String>,
+        #[arg(long, help = "Print as JSON.")]
+        json: bool,
     },
 }
 
@@ -635,28 +697,7 @@ pub enum McpAuth {
 }
 
 fn remote_url(text: &str) -> Result<String, String> {
-    let url = text.trim();
-    if url.chars().any(|c| c.is_control() || c.is_whitespace()) {
-        return Err("an address has no spaces".into());
-    }
-    let host_rest = if let Some(rest) = url.strip_prefix("https://") {
-        rest
-    } else if let Some(rest) = url.strip_prefix("http://") {
-        let loopback = ["127.0.0.1", "localhost", "[::1]"].iter().any(|host| {
-            rest.strip_prefix(host)
-                .is_some_and(|after| after.is_empty() || after.starts_with([':', '/', '?']))
-        });
-        if !loopback {
-            return Err("use https:// (plain http:// only to this computer)".into());
-        }
-        rest
-    } else {
-        return Err("give an https:// address".into());
-    };
-    if host_rest.is_empty() || host_rest.starts_with(['/', '?', ':']) {
-        return Err("the address has no host".into());
-    }
-    Ok(url.to_owned())
+    env::validate_remote_url(text)
 }
 
 fn non_empty(text: &str) -> Result<String, String> {
@@ -683,6 +724,7 @@ pub enum EngineCommand {
     Tool(Vec<String>),
     Plugin(PluginCommand),
     Template(TemplateCommand),
+    Navigator(NavigatorCommand),
     DiscoverModels(String),
 }
 
@@ -840,6 +882,7 @@ pub fn run(version: &'static str, engines: Engines) -> Launch {
         Some(Command::DiscoverModels { harness }) => engine(EngineCommand::DiscoverModels(harness)),
         Some(Command::Plugin { command }) => engine(EngineCommand::Plugin(command)),
         Some(Command::Template { command }) => engine(EngineCommand::Template(command)),
+        Some(Command::Navigator { command }) => engine(EngineCommand::Navigator(command)),
         #[cfg(target_os = "linux")]
         Some(Command::Appshot) => Launch::Appshot,
         Some(Command::Update { check }) => Launch::Done(
@@ -880,6 +923,7 @@ impl Command {
             | Self::Tool { .. }
             | Self::Plugin { .. }
             | Self::Template { .. }
+            | Self::Navigator { .. }
             | Self::DiscoverModels { .. } => true,
             #[cfg(target_os = "linux")]
             Self::Appshot => false,
@@ -1090,6 +1134,8 @@ mod tests {
         assert_eq!(add(&["--url", "https://x.dev", "--name", "X", "--auth", "none"]).unwrap().auth, Some(McpAuth::None));
         assert!(add(&["--url", "http://localhost:3000/mcp", "--name", "Dev"]).is_ok());
         assert!(add(&["--url", "http://127.0.0.1", "--name", "Dev"]).is_ok());
+        assert!(add(&["--url", "http://[::1]:8080/mcp", "--name", "Dev"]).is_ok());
+        assert!(add(&["--url", "http://localhost#frag", "--name", "Dev"]).is_ok());
 
         let local = add(&["--command", "npx", "--name", "Files", "--env", "ROOT", "--", "-y", "@acme/files", "--root"]).unwrap();
         assert_eq!(local.command.as_deref(), Some("npx"));
@@ -1106,6 +1152,13 @@ mod tests {
             &["--url", "https://x.dev", "--name", " "],
             &["--url", "http://mcp.example.com", "--name", "X"],
             &["--url", "http://localhost.evil.com", "--name", "X"],
+            &["--url", "http://localhost.evil.example", "--name", "X"],
+            &["--url", "http://127.0.0.1.evil.example", "--name", "X"],
+            &["--url", "http://localhost:80@evil.example", "--name", "X"],
+            &["--url", "http://localhost@evil.example", "--name", "X"],
+            &["--url", "http://127.0.0.1:80@evil.example/mcp", "--name", "X"],
+            &["--url", "http://[::1]:80@evil.example", "--name", "X"],
+            &["--url", "https://user:pass@x.dev", "--name", "X"],
             &["--url", "ftp://x.dev", "--name", "X"],
             &["--url", "https://", "--name", "X"],
             &["--url", "https://x.dev/a b", "--name", "X"],

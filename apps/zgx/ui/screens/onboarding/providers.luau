@@ -216,17 +216,14 @@ return function(props: Props): Node
 		return 0.86
 	end)
 
-	local entered = false
 	ui.after(0, function()
-		if entered then
-			return
-		end
-		entered = true
-		Ando.stagger_enter({
-			{ ref = title_ref, delay = 0, dist = 10, blur = 6 },
-			{ ref = list_ref, delay = 40, dist = 0, blur = 4 },
-			{ ref = cta_ref, delay = 80, dist = 8, blur = 4 },
-		})
+		state.once_a_visit("enter:providers", function()
+			Ando.stagger_enter({
+				{ ref = title_ref, delay = 0, dist = 10, blur = 6 },
+				{ ref = list_ref, delay = 40, dist = 0, blur = 4 },
+				{ ref = cta_ref, delay = 80, dist = 8, blur = 4 },
+			})
+		end)
 	end)
 
 	return ui.overlay {

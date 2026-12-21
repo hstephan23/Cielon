@@ -350,6 +350,103 @@ impl Storage {
         self.save(e)
     }
 
+    pub(super) fn hibernate_ephemeral_sync(
+        &self,
+        path: &Path,
+        allow_unmerged: bool,
+    ) -> Result<bool> {
+        let Some(id) = self.find(path)? else {
+            return Ok(false);
+        };
+        let _gate = self.gate(&id)?;
+        let mut e = self.get(&id)?;
+        if e.owner != self.owner() || e.pinned {
+            return Ok(false);
+        }
+        if e.phase == Phase::Sleeping {
+            return Ok(true);
+        }
+        let file = self.lease_file(&e)?;
+        if file.try_lock().is_err() {
+            // Active terminal/run still holds a lease — skip without disrupting live work.
+            return Ok(false);
+        }
+        self.reconcile(&mut e)?;
+        let _repo = self.repo_lock(&e)?;
+        let checkout_path = match e.phase {
+            Phase::Ready => e.path.clone(),
+            Phase::Staged => e.stage_path(),
+            Phase::Sleeping => return Ok(true),
+            _ => return Ok(false),
+        };
+        if !checkout_path.try_exists()? {
+            e.phase = Phase::Sleeping;
+            self.save(&mut e)?;
+            return Ok(true);
+        }
+        let head = if allow_unmerged {
+            hex_head(&checkout_path, "HEAD")?
+        } else {
+            e.clean_merged(&checkout_path)
+                .or_else(|_| hex_head(&checkout_path, "HEAD"))?
+        };
+        let reference = e.recovery();
+        let old = hex_head(&e.repo, &reference).unwrap_or_default();
+        if old.is_empty() {
+            git(&e.repo, &["update-ref", &reference, &head])?;
+        } else if old != head {
+            git(&e.repo, &["update-ref", &reference, &head, &old])?;
+        }
+        e.head = head;
+        e.verify_ref()?;
+        e.phase = Phase::Removing;
+        self.save(&mut e)?;
+        let remove_args = if allow_unmerged {
+            vec!["worktree", "remove", "--force", "--", text(&checkout_path)?]
+        } else {
+            vec!["worktree", "remove", "--", text(&checkout_path)?]
+        };
+        if git(&e.repo, &remove_args).is_err() {
+            git(
+                &e.repo,
+                &["worktree", "remove", "--force", "--", text(&checkout_path)?],
+            )?;
+        }
+        let _ = fs::remove_dir(e.stage_dir());
+        // Evict disposable private build cache directory if any.
+        let build_dir = self.allocation(&e, e.generation);
+        if build_dir.exists() {
+            let _ = fs::remove_dir_all(&build_dir);
+        }
+        e.phase = Phase::Sleeping;
+        e.staged = Some(now_ms());
+        self.save(&mut e)?;
+        Ok(true)
+    }
+
+    pub(super) fn restore_ephemeral_sync(&self, path: &Path) -> Result<PathBuf> {
+        let Some(id) = self.find(path)? else {
+            bail!("Worktree is not tracked in worktree-storage");
+        };
+        let _gate = self.gate(&id)?;
+        let mut e = self.get(&id)?;
+        ensure!(e.owner == self.owner(), "Wrong profile");
+        if e.phase == Phase::Ready && e.path.try_exists()? {
+            return Ok(e.path);
+        }
+        let file = self.lease_file(&e)?;
+        file.try_lock().context("Worktree is in use")?;
+        match self.wake(&mut e) {
+            Ok(()) => Ok(e.path),
+            Err(_) => {
+                drop(file);
+                drop(_gate);
+                let (recovered, _) = self.recovery_copy(&id)?;
+                Ok(recovered)
+            }
+        }
+    }
+
     pub(super) fn hibernate(&self, e: &mut Entry) -> Result<()> {
         let _repo = self.repo_lock(e)?;
         ensure!(

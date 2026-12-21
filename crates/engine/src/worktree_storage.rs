@@ -333,10 +333,63 @@ impl Storage {
         }
     }
 
+    /// Always registers an ephemeral Navigator worker worktree so immediate
+    /// reversible hibernation + recovery refs work even if global worktree
+    /// storage management is turned off.
+    pub(crate) async fn register_ephemeral(
+        &self,
+        repo: &Path,
+        path: &Path,
+        branch: &str,
+        base: &str,
+    ) -> Result<String, EngineError> {
+        let (s, r, p, b, start) = (
+            self.clone(),
+            repo.to_owned(),
+            path.to_owned(),
+            branch.to_owned(),
+            base.to_owned(),
+        );
+        tokio::task::spawn_blocking(move || s.track_force(&r, &p, &b, &start))
+            .await
+            .map_err(|e| EngineError::Other(e.to_string()))?
+            .map_err(error)
+    }
+
+    /// Immediately hibernates a landed or discarded Navigator worker worktree,
+    /// recording a Git recovery ref before removing the checkout directory.
+    pub(crate) async fn hibernate_ephemeral(
+        &self,
+        path: &Path,
+        allow_unmerged: bool,
+    ) -> Result<bool, EngineError> {
+        if !self.db_path().exists() {
+            return Ok(false);
+        }
+        let (s, p) = (self.clone(), path.to_owned());
+        tokio::task::spawn_blocking(move || s.hibernate_ephemeral_sync(&p, allow_unmerged))
+            .await
+            .map_err(|e| EngineError::Other(e.to_string()))?
+            .map_err(error)
+    }
+
+    /// Restores a previously hibernated Navigator worker worktree from its recovery ref.
+    pub(crate) async fn restore_ephemeral(&self, path: &Path) -> Result<PathBuf, EngineError> {
+        let (s, p) = (self.clone(), path.to_owned());
+        tokio::task::spawn_blocking(move || s.restore_ephemeral_sync(&p))
+            .await
+            .map_err(|e| EngineError::Other(e.to_string()))?
+            .map_err(error)
+    }
+
     fn track(&self, repo: &Path, path: &Path, branch: &str, base: &str) -> Result<()> {
         if !self.settings()?.enabled {
             return Ok(());
         }
+        self.track_force(repo, path, branch, base).map(|_| ())
+    }
+
+    fn track_force(&self, repo: &Path, path: &Path, branch: &str, base: &str) -> Result<String> {
         let e = Entry::created(repo, path, branch, base, self.owner())?;
         let _lock = self.gate(&e.id)?;
         self.lease_file(&e)?;
@@ -348,7 +401,7 @@ impl Storage {
                 serde_json::to_string(&e)?
             ],
         )?;
-        Ok(())
+        Ok(e.id)
     }
 
     pub(crate) fn renamed(&self, path: &Path, old: &str, new: &str) -> Result<()> {

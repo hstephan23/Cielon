@@ -530,6 +530,7 @@ impl Harness for OpencodeHarness {
 
 struct Server {
     child: Option<Child>,
+    child_guard: Option<crate::process::registry::Guard>,
     base: String,
     auth: Option<String>,
     client: reqwest::Client,
@@ -625,6 +626,7 @@ impl Server {
     fn attached(base: String) -> Self {
         Self {
             child: None,
+            child_guard: None,
             base: base.trim_end_matches('/').to_owned(),
             auth: None,
             client: http_client(),
@@ -808,6 +810,7 @@ impl Server {
                 crate::executable::binary_hint(exe)
             }))
         })?;
+        let child_guard = crate::process::registry::Guard::new(child.id());
         let stderr_tail = crate::StderrTail::default();
         let transient = Arc::new(std::sync::atomic::AtomicBool::new(false));
         if let Some(stderr) = child.stderr.take() {
@@ -850,6 +853,7 @@ impl Server {
         );
         let mut server = Self {
             child: Some(child),
+            child_guard: Some(child_guard),
             base: format!("http://127.0.0.1:{port}"),
             auth: Some(auth),
             client: http_client(),
@@ -1023,6 +1027,9 @@ impl Server {
         if let Some(child) = self.child.as_mut() {
             crate::shutdown_agent(child, Vec::new(), kill_grace).await;
         }
+        if let Some(guard) = self.child_guard.as_mut() {
+            guard.forget();
+        }
     }
 
     async fn session_info(
@@ -1114,6 +1121,7 @@ impl Server {
     fn handle(&self) -> Server {
         Server {
             child: None,
+            child_guard: None,
             base: self.base.clone(),
             auth: self.auth.clone(),
             client: self.client.clone(),
@@ -1595,6 +1603,7 @@ struct ChildRun {
 struct UnboundChild {
     title: String,
     feed: SessionFeed,
+    root_child: bool,
 }
 
 struct PendingSpawn {
@@ -1983,7 +1992,12 @@ async fn run_session(session: Session) {
                 }
                 stopping = false;
                 abort_deadline = None;
-                continue $label;
+                if queued_steers.is_empty() {
+                    if !steering_open {
+                        break $label;
+                    }
+                    continue $label;
+                }
             }
             if let Some(first) = queued_steers.pop_front() {
                 turn_generation = turn_generation.wrapping_add(1);
@@ -2682,8 +2696,20 @@ fn api_usage_event(feed: &mut SessionFeed, message: &str, info: &Value) -> Optio
         return None;
     }
     let delta = crate::api_usage::delta(now, *previous);
-    *previous = now;
-    crate::api_usage::event(info["modelID"].as_str().unwrap_or_default(), delta)
+    let event = crate::api_usage::event(info["modelID"].as_str().unwrap_or_default(), delta)?;
+    let billed_cost = match &event {
+        AgentEvent::ApiUsage { usage, .. } => usage.cost_nanos,
+        _ => 0,
+    };
+    previous.input = previous.input.max(now.input);
+    previous.output = previous.output.max(now.output);
+    previous.cache_read = previous.cache_read.max(now.cache_read);
+    previous.cache_write = previous.cache_write.max(now.cache_write);
+    previous.cost_nanos = previous
+        .cost_nanos
+        .saturating_add(billed_cost)
+        .max(now.cost_nanos);
+    Some(event)
 }
 
 fn context_usage_event(info: &Value, context_windows: &HashMap<String, u64>) -> Option<AgentEvent> {
@@ -3395,24 +3421,37 @@ async fn handle_bus_event(ctx: BusCtx<'_>) -> BusOutcome {
         }
         "session.created" => {
             let info = props.get("info").unwrap_or(&Value::Null);
-            if info.get("parentID").and_then(Value::as_str) != Some(session_id) {
+            let Some(parent_id) = info.get("parentID").and_then(Value::as_str) else {
+                return BusOutcome::Continue;
+            };
+            let is_root_child = parent_id == session_id;
+            if !is_root_child
+                && !children.contains_key(parent_id)
+                && !unbound_children.contains_key(parent_id)
+            {
                 return BusOutcome::Continue;
             }
             let Some(child_id) = info.get("id").and_then(Value::as_str) else {
                 return BusOutcome::Continue;
             };
-            if children.contains_key(child_id) {
+            if child_id == session_id
+                || children.contains_key(child_id)
+                || unbound_children.contains_key(child_id)
+            {
                 return BusOutcome::Continue;
             }
             let title = info
                 .get("title")
                 .and_then(Value::as_str)
                 .unwrap_or_default();
-            if !bind_child(children, pending_spawns, child_id, title) {
-                unbound_children.entry(child_id.to_owned()).or_insert_with(|| UnboundChild {
-                    title: title.to_owned(),
-                    feed: SessionFeed::default(),
-                });
+            if !is_root_child || !bind_child(children, pending_spawns, child_id, title) {
+                unbound_children
+                    .entry(child_id.to_owned())
+                    .or_insert_with(|| UnboundChild {
+                        title: title.to_owned(),
+                        feed: SessionFeed::default(),
+                        root_child: is_root_child,
+                    });
             }
             BusOutcome::Continue
         }
@@ -3834,10 +3873,10 @@ fn replay_pending(
     is_main: bool,
     turn: &mut TurnState,
 ) -> Vec<AgentEvent> {
-    let held: Vec<Value> = std::mem::take(&mut feed.pending_parts)
+    let (held, remaining): (Vec<Value>, Vec<Value>) = std::mem::take(&mut feed.pending_parts)
         .into_iter()
-        .filter(|part| part.get("messageID").and_then(Value::as_str) == Some(message))
-        .collect();
+        .partition(|part| part.get("messageID").and_then(Value::as_str) == Some(message));
+    feed.pending_parts = remaining;
     let events: Vec<AgentEvent> = held
         .iter()
         .flat_map(|part| part_snapshot_events(feed, part, is_main, None))
@@ -4050,12 +4089,15 @@ fn register_spawn(
         .to_owned();
     let matched = unbound
         .iter()
-        .find(|(_, u)| !description.is_empty() && u.title.starts_with(&description))
+        .find(|(_, u)| u.root_child && !description.is_empty() && u.title.starts_with(&description))
         .map(|(id, _)| id.clone())
         .or_else(|| {
-            (unbound.len() == 1)
-                .then(|| unbound.keys().next().cloned())
-                .flatten()
+            let mut root_unbound = unbound
+                .iter()
+                .filter(|(_, u)| u.root_child)
+                .map(|(id, _)| id);
+            let only = root_unbound.next()?;
+            root_unbound.next().is_none().then(|| only.clone())
         });
     if let Some(id) = matched {
         let feed = unbound.remove(&id).map(|u| u.feed).unwrap_or_default();
@@ -4336,10 +4378,21 @@ fn normalize_v2_frame(event: Value, tool_names: &mut HashMap<V2ToolKey, String>)
     normalize_v2_frame_with_session_models(event, tool_names, &mut HashMap::new())
 }
 
+#[cfg(test)]
 fn normalize_v2_frame_with_session_models(
     event: Value,
     tool_names: &mut HashMap<V2ToolKey, String>,
     session_models: &mut HashMap<String, V2ModelIdentity>,
+) -> Vec<Value> {
+    let mut step_seq = 0;
+    normalize_v2_frame_with_state(event, tool_names, session_models, &mut step_seq)
+}
+
+fn normalize_v2_frame_with_state(
+    event: Value,
+    tool_names: &mut HashMap<V2ToolKey, String>,
+    session_models: &mut HashMap<String, V2ModelIdentity>,
+    step_seq: &mut u64,
 ) -> Vec<Value> {
     let kind = event.get("type").and_then(Value::as_str).unwrap_or("");
     let data = event.get("data").cloned().unwrap_or(Value::Null);
@@ -4539,12 +4592,26 @@ fn normalize_v2_frame_with_session_models(
             if !tokens.is_object() {
                 return Vec::new();
             }
+            let step_id = match event
+                .get("id")
+                .and_then(Value::as_str)
+                .filter(|id| !id.is_empty())
+            {
+                Some(id) => format!("usage:{id}"),
+                None => {
+                    *step_seq = step_seq.wrapping_add(1);
+                    format!("usage:step-{step_seq}")
+                }
+            };
             let mut info = json!({
                 "sessionID": session(),
-                "id": "usage",
+                "id": step_id,
                 "role": "assistant",
                 "tokens": tokens,
             });
+            if let Some(cost) = data.get("cost") {
+                info["cost"] = cost.clone();
+            }
             if let Some(model) = data
                 .get("sessionID")
                 .and_then(Value::as_str)
@@ -4752,6 +4819,7 @@ async fn bus_task(
     let mut failures: u32 = 0;
     let mut v2_tool_names: HashMap<V2ToolKey, String> = HashMap::new();
     let mut v2_session_models: HashMap<String, V2ModelIdentity> = HashMap::new();
+    let mut v2_step_seq: u64 = 0;
     loop {
         if tx.is_closed() {
             return;
@@ -4773,6 +4841,7 @@ async fn bus_task(
                     &mut last_frame,
                     &mut v2_tool_names,
                     &mut v2_session_models,
+                    &mut v2_step_seq,
                 )
                 .await;
                 if tx.is_closed() {
@@ -4836,6 +4905,7 @@ async fn stream_bus(
     last_frame: &mut tokio::time::Instant,
     v2_tool_names: &mut HashMap<V2ToolKey, String>,
     v2_session_models: &mut HashMap<String, V2ModelIdentity>,
+    v2_step_seq: &mut u64,
 ) -> bool {
     let mut stream = resp.bytes_stream();
     let mut decoder = SseDecoder::default();
@@ -4869,8 +4939,12 @@ async fn stream_bus(
                 continue;
             };
             if protocol == Protocol::V2 {
-                let payloads =
-                    normalize_v2_frame_with_session_models(event, v2_tool_names, v2_session_models);
+                let payloads = normalize_v2_frame_with_state(
+                    event,
+                    v2_tool_names,
+                    v2_session_models,
+                    v2_step_seq,
+                );
                 if v2_tool_names.len() > MAX_PENDING_V2_TOOLS {
                     let _ = tx.send(BusMsg::Disconnected).await;
                     return announced;
@@ -4890,7 +4964,8 @@ async fn stream_bus(
     }
 }
 
-#[derive(Default)]
+const MAX_SSE_EVENT_BYTES: usize = 64 * 1024 * 1024;
+
 struct SseDecoder {
     line: Vec<u8>,
     data: String,
@@ -4899,9 +4974,57 @@ struct SseDecoder {
     after_cr: bool,
     started: bool,
     frames: u64,
+    max_event_bytes: usize,
+    drop_line: bool,
+    drop_frame: bool,
+}
+
+impl Default for SseDecoder {
+    fn default() -> Self {
+        Self::with_limit(MAX_SSE_EVENT_BYTES)
+    }
 }
 
 impl SseDecoder {
+    fn with_limit(max_event_bytes: usize) -> Self {
+        Self {
+            line: Vec::new(),
+            data: String::new(),
+            has_data: false,
+            in_frame: false,
+            after_cr: false,
+            started: false,
+            frames: 0,
+            max_event_bytes,
+            drop_line: false,
+            drop_frame: false,
+        }
+    }
+
+    fn push_line_bytes(&mut self, slice: &[u8]) {
+        if slice.is_empty() {
+            return;
+        }
+        if self.drop_line || self.drop_frame {
+            self.drop_line = true;
+            return;
+        }
+        if self.line.len().saturating_add(slice.len()) > self.max_event_bytes {
+            tracing::warn!(
+                target: "zeron_harness::opencode",
+                limit_bytes = self.max_event_bytes,
+                "opencode SSE line exceeded size limit; dropping event"
+            );
+            self.line = Vec::new();
+            self.data = String::new();
+            self.has_data = false;
+            self.drop_line = true;
+            self.drop_frame = true;
+            return;
+        }
+        self.line.extend_from_slice(slice);
+    }
+
     fn feed(&mut self, mut bytes: &[u8]) -> Vec<String> {
         let mut events = Vec::new();
         if bytes.is_empty() {
@@ -4911,7 +5034,7 @@ impl SseDecoder {
             bytes = &bytes[1..];
         }
         while let Some(end) = bytes.iter().position(|b| matches!(b, b'\n' | b'\r')) {
-            self.line.extend_from_slice(&bytes[..end]);
+            self.push_line_bytes(&bytes[..end]);
             let cr = bytes[end] == b'\r';
             bytes = &bytes[end + 1..];
             if cr {
@@ -4923,12 +5046,17 @@ impl SseDecoder {
             }
             self.end_line(&mut events);
         }
-        self.line.extend_from_slice(bytes);
+        self.push_line_bytes(bytes);
         events
     }
 
     fn end_line(&mut self, events: &mut Vec<String>) {
         let raw = std::mem::take(&mut self.line);
+        if std::mem::take(&mut self.drop_line) {
+            self.started = true;
+            self.in_frame = true;
+            return;
+        }
         let decoded = String::from_utf8_lossy(&raw);
         let mut line: &str = &decoded;
         if !std::mem::replace(&mut self.started, true) {
@@ -4938,21 +5066,37 @@ impl SseDecoder {
             if std::mem::take(&mut self.in_frame) {
                 self.frames += 1;
             }
-            if std::mem::take(&mut self.has_data) {
+            let dropped = std::mem::take(&mut self.drop_frame);
+            if std::mem::take(&mut self.has_data) && !dropped {
                 events.push(std::mem::take(&mut self.data));
+            } else {
+                self.data = String::new();
             }
             return;
         }
         self.in_frame = true;
-        if line.starts_with(':') {
+        if self.drop_frame || line.starts_with(':') {
             return;
         }
         let (field, value) = line.split_once(':').unwrap_or((line, ""));
         if field == "data" {
+            let payload = value.strip_prefix(' ').unwrap_or(value);
+            let extra = usize::from(self.has_data).saturating_add(payload.len());
+            if self.data.len().saturating_add(extra) > self.max_event_bytes {
+                tracing::warn!(
+                    target: "zeron_harness::opencode",
+                    limit_bytes = self.max_event_bytes,
+                    "opencode SSE event exceeded size limit; dropping event"
+                );
+                self.data = String::new();
+                self.has_data = false;
+                self.drop_frame = true;
+                return;
+            }
             if self.has_data {
                 self.data.push('\n');
             }
-            self.data.push_str(value.strip_prefix(' ').unwrap_or(value));
+            self.data.push_str(payload);
             self.has_data = true;
         }
     }
@@ -5022,6 +5166,98 @@ mod context_tests {
     }
 
     #[test]
+    fn api_usage_does_not_double_count_when_provider_cost_arrives_late() {
+        let mut feed = SessionFeed::default();
+        // Interim snapshot has tokens but cost: 0 -> estimated at claude-sonnet-5 rates:
+        // 1000 * 2000 + 100 * 10000 = 3_000_000 nanos.
+        let interim = json!({
+            "modelID": "claude-sonnet-5",
+            "cost": 0,
+            "tokens": {"input": 1000, "output": 100, "cache": {"read": 0, "write": 0}}
+        });
+        let Some(AgentEvent::ApiUsage { usage: first, .. }) =
+            api_usage_event(&mut feed, "m_late", &interim)
+        else {
+            panic!("missing interim report");
+        };
+        assert_eq!(first.cost_nanos, 3_000_000);
+
+        // Final snapshot reports cumulative tokens + cumulative provider cost ($0.0035 = 3_500_000).
+        let final_info = json!({
+            "modelID": "claude-sonnet-5",
+            "cost": 0.0035,
+            "tokens": {"input": 1000, "output": 150, "cache": {"read": 0, "write": 0}}
+        });
+        let Some(AgentEvent::ApiUsage { usage: second, .. }) =
+            api_usage_event(&mut feed, "m_late", &final_info)
+        else {
+            panic!("missing final report");
+        };
+        assert_eq!(second.output, 50);
+        assert_eq!(second.cost_nanos, 500_000);
+        assert_eq!(first.cost_nanos + second.cost_nanos, 3_500_000);
+    }
+
+    #[test]
+    fn v2_multi_step_usage_preserves_every_step_and_provider_cost() {
+        let mut tools = HashMap::new();
+        let mut session_models = HashMap::new();
+        let mut step_seq = 0u64;
+        let mut feed = SessionFeed::default();
+
+        normalize_v2_frame_with_state(
+            json!({"id":"evt_s1","type":"session.step.started","data":{
+                "sessionID":"ses_v2","assistantMessageID":"msg_1",
+                "model":{"id":"claude-sonnet-5","providerID":"anthropic"}}}),
+            &mut tools,
+            &mut session_models,
+            &mut step_seq,
+        );
+
+        let steps = [
+            json!({"id":"evt_e1","type":"session.step.ended","data":{
+                "sessionID":"ses_v2","assistantMessageID":"msg_1","cost":0.012,
+                "tokens":{"input":1000,"output":200,"reasoning":0,"cache":{"read":500,"write":0}}}}),
+            json!({"id":"evt_e2","type":"session.step.ended","data":{
+                "sessionID":"ses_v2","assistantMessageID":"msg_1","cost":0.008,
+                "tokens":{"input":800,"output":100,"reasoning":0,"cache":{"read":400,"write":0}}}}),
+            // Missing event id falls back to monotonic step counter instead of colliding.
+            json!({"type":"session.step.ended","data":{
+                "sessionID":"ses_v2","assistantMessageID":"msg_1","cost":0.005,
+                "tokens":{"input":500,"output":50,"reasoning":0,"cache":{"read":0,"write":0}}}}),
+            json!({"type":"session.step.ended","data":{
+                "sessionID":"ses_v2","assistantMessageID":"msg_1","cost":0.004,
+                "tokens":{"input":400,"output":40,"reasoning":0,"cache":{"read":0,"write":0}}}}),
+        ];
+
+        let mut total_tokens = 0u64;
+        let mut total_cost = 0u64;
+        let mut reported_steps = 0usize;
+        for ev in steps {
+            for payload in normalize_v2_frame_with_state(
+                ev,
+                &mut tools,
+                &mut session_models,
+                &mut step_seq,
+            ) {
+                let info = &payload["properties"]["info"];
+                let id = info["id"].as_str().unwrap();
+                if let Some(AgentEvent::ApiUsage { model, usage }) =
+                    api_usage_event(&mut feed, id, info)
+                {
+                    assert_eq!(model, "claude-sonnet-5");
+                    total_tokens += usage.tokens();
+                    total_cost += usage.cost_nanos;
+                    reported_steps += 1;
+                }
+            }
+        }
+        assert_eq!(reported_steps, 4);
+        assert_eq!(total_tokens, 1700 + 1300 + 550 + 440);
+        assert_eq!(total_cost, 29_000_000);
+    }
+
+    #[test]
     fn unbound_child_feed_transfers_usage_watermark_on_bind_without_double_counting() {
         let mut children: HashMap<String, ChildRun> = HashMap::new();
         let mut pending: VecDeque<PendingSpawn> = VecDeque::new();
@@ -5031,6 +5267,7 @@ mod context_tests {
             UnboundChild {
                 title: "Scan repo (@explore subagent)".into(),
                 feed: SessionFeed::default(),
+                root_child: true,
             },
         );
         let first_info = json!({

@@ -364,13 +364,21 @@ function mapUpdate(u, parent) {
       break;
     case "turn-ended":
       if (u.usage) {
+        const cacheDisjoint =
+          u.usage.cacheCreationInputTokens !== undefined &&
+          u.usage.cachedInputTokens === undefined;
+        const activeModel = !parent
+          ? (modelChanged ? currentModel?.id : (agent?.model?.id ?? currentModel?.id))
+          : undefined;
         out({
           ev: "usage",
           input: u.usage.inputTokens ?? 0,
           output: u.usage.outputTokens ?? 0,
           cacheRead: u.usage.cacheReadTokens ?? u.usage.cachedInputTokens ?? 0,
           cacheWrite: u.usage.cacheWriteTokens ?? u.usage.cacheCreationInputTokens ?? 0,
-          model: u.usage.model ?? u.model ?? undefined,
+          ...(u.usage.totalTokens !== undefined ? { totalTokens: u.usage.totalTokens } : {}),
+          ...(cacheDisjoint ? { cacheDisjoint: true } : {}),
+          model: u.usage.model ?? u.model ?? activeModel ?? undefined,
           ...tag,
         });
       }
@@ -427,18 +435,18 @@ async function continueAfterPreempt() {
 }
 function pumpSteers() {
   if (steerPump) return steerPump;
-  if (preempting) return Promise.resolve();
+  if (preempting || stopping) return Promise.resolve();
   if (!run || !pendingSteers.length || activeTools.size) return Promise.resolve();
   const target = run;
   steerPump = (async () => {
-    while (pendingSteers.length && run === target && !activeTools.size && !interrupted && !closing) {
+    while (pendingSteers.length && run === target && !activeTools.size && !interrupted && !stopping && !closing) {
       if (typeof target.steer !== "function") {
         throw new Error("Cursor SDK lacks native steering; update the managed SDK");
       }
       const message = steerableNow().find(message => !message.submitted && message.revertedRun !== target);
       if (!message) return;
       const reverted = await recordNativeSteer(message.prompt);
-      if (activeTools.size) { reverted(); return; }
+      if (activeTools.size || stopping || interrupted || closing || run !== target) { reverted(); return; }
       message.submitted = true;
       const delivery = target.steer(message.prompt).then(outcome => {
         if (outcome === "revert_to_followup") {
@@ -536,6 +544,7 @@ function abandonSilentTurn(watch, pending) {
   turnActive = false;
   const seconds = Math.max(1, Math.round(silenceTimeoutMs / 1000));
   const span = seconds >= 120 ? `${Math.round(seconds / 60)} minutes` : `${seconds} seconds`;
+  const stopped = stopping && !interrupted && !closing;
   out({
     ev: "turn",
     status: interrupted || stopping ? "cancelled" : "error",
@@ -545,6 +554,7 @@ function abandonSilentTurn(watch, pending) {
     }),
   });
   stopping = false;
+  if (stopped && pendingSteers.length) chain = chain.then(followupSteers).catch(fatal);
 }
 
 async function sendTurn(prompt, ready, accepted, images, watch) {
@@ -554,9 +564,11 @@ async function sendTurn(prompt, ready, accepted, images, watch) {
     prompt = await preserveInterruptedContext(prompt);
     ready?.();
     if (interrupted || stopping || closing) {
+      const stopped = stopping && !interrupted && !closing;
       stopping = false;
       turnActive = false;
       out({ev: "turn", status: "cancelled"});
+      if (stopped && pendingSteers.length) chain = chain.then(followupSteers).catch(fatal);
       return;
     }
     accepted?.();
@@ -571,7 +583,15 @@ async function sendTurn(prompt, ready, accepted, images, watch) {
       onDelta: ({ update }) => {
         watch.heard();
         if (watch.abandoned) return;
-        if (thisRun && thisRun === preemptedRun) return;
+        if (thisRun && thisRun === preemptedRun) {
+          if (update?.type === "turn-ended" && update.usage) {
+            try {
+              mapUpdate(update);
+            } catch {
+            }
+          }
+          return;
+        }
         try {
           mapUpdate(update);
         } catch {
@@ -607,18 +627,20 @@ async function sendTurn(prompt, ready, accepted, images, watch) {
     if (result === SILENT) return abandonSilentTurn(watch);
   } catch (e) {
     if (preempting && !interrupted && !stopping && !closing) return continueAfterPreempt();
+    const requestId = run?.requestId;
     const stopped = stopping;
     stopping = false;
-    if (stopped) {
-      activeTools.clear();
-      run = null;
-      turnActive = false;
-    }
+    activeTools.clear();
+    run = null;
+    turnActive = false;
     out({
       ev: "turn",
       status: interrupted || stopped ? "cancelled" : "error",
-      ...(interrupted || stopped ? {} : { error: withAuthHint(formatError(e, run?.requestId)) }),
+      ...(interrupted || stopped ? {} : { error: withAuthHint(formatError(e, requestId)) }),
     });
+    if (stopped && !interrupted && !closing && pendingSteers.length) {
+      chain = chain.then(followupSteers).catch(fatal);
+    }
     return;
   }
   if (preempting && !interrupted && !stopping && !closing) return continueAfterPreempt();

@@ -1,13 +1,17 @@
+import { env } from "cloudflare:workers";
+import { runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import type { VaultCaller } from "../../src/api";
+import { devicesStub } from "../../src/names";
 import { makeDevice } from "../support";
 import { DAY, codexMaterial, codexTokens, nextTs, signedGrant, value, vault } from "./helpers";
 
-const orgUser = (userId: string, orgId: string): VaultCaller => ({
+const orgUser = (userId: string, orgId: string, isAdmin?: boolean): VaultCaller => ({
   userId,
   orgId,
   kind: "user",
-  scope: "org"
+  scope: "org",
+  ...(isAdmin !== undefined ? { isAdmin } : {})
 });
 
 const orgRunner = (userId: string, orgId: string, deviceId: string): VaultCaller => ({
@@ -397,5 +401,146 @@ describe("Org Vault isolation, ownership, revocation and purge", () => {
     const personalDenied = await vault().grant(personal, await signedGrant(personalMac, "alice", "codex"));
     expect(personalDenied.ok).toBe(false);
     if (!personalDenied.ok) expect(personalDenied.error).toBe("not_authorized");
+  });
+
+  it("blocks non-admins from self-unrevoking admin-revoked laptops or claiming legacy unowned device rows", async () => {
+    const orgId = `org_${crypto.randomUUID()}`;
+    const admin = orgUser("admin", orgId, true);
+    const bob = orgUser("bob", orgId, false);
+    const bobDefault = orgUser("bob", orgId);
+
+    const bobMac = await makeDevice(`mac-bob-${crypto.randomUUID()}`);
+    const adminMac = await makeDevice(`mac-admin-${crypto.randomUUID()}`);
+    const orgCloudDev = await makeDevice(`org-cloud-${crypto.randomUUID()}`);
+
+    value(
+      await vault().enrollDevice(bob, {
+        deviceId: bobMac.deviceId,
+        kind: "laptop",
+        publicKey: bobMac.publicKey,
+        ownerUserId: "bob"
+      })
+    );
+    value(
+      await vault().enrollDevice(admin, {
+        deviceId: adminMac.deviceId,
+        kind: "laptop",
+        publicKey: adminMac.publicKey,
+        ownerUserId: "admin"
+      })
+    );
+    value(
+      await vault().enrollDevice(admin, {
+        deviceId: orgCloudDev.deviceId,
+        kind: "cloud",
+        publicKey: orgCloudDev.publicKey
+      })
+    );
+    value(
+      await vault().putCredential(admin, "codex", {
+        material: codexMaterial(codexTokens(Date.now() + DAY)),
+        authorizedDevices: [bobMac.deviceId, adminMac.deviceId, orgCloudDev.deviceId]
+      })
+    );
+
+    // 1. Admin revokes Bob's laptop.
+    value(await vault().revokeDevice(admin, bobMac.deviceId));
+
+    // Bob rotates to a brand-new keypair and tries to re-enroll the revoked deviceId -> REJECTED!
+    const bobRotated = await makeDevice(bobMac.deviceId);
+    for (const caller of [bob, bobDefault]) {
+      const selfUnrevoke = await vault().enrollDevice(caller, {
+        deviceId: bobMac.deviceId,
+        kind: "laptop",
+        publicKey: bobRotated.publicKey,
+        ownerUserId: "bob"
+      });
+      expect(selfUnrevoke.ok).toBe(false);
+      if (!selfUnrevoke.ok) {
+        expect(selfUnrevoke.error).toBe("device_revoked");
+        expect(selfUnrevoke.status).toBe(403);
+      }
+    }
+    // Grants with both old and rotated keys remain denied.
+    expect(await vault().grant(bob, await signedGrant(bobMac, orgId, "codex"))).toMatchObject({
+      ok: false,
+      error: "device_revoked"
+    });
+    expect(await vault().grant(bob, await signedGrant(bobRotated, orgId, "codex"))).toMatchObject({
+      ok: false,
+      error: "device_revoked"
+    });
+
+    // 2. Seed a legacy unowned laptop row (owner_user_id IS NULL) in VaultDevices SQLite.
+    const legacyDev = await makeDevice(`mac-legacy-${crypto.randomUUID()}`);
+    await runInDurableObject(devicesStub(env, orgId, "org"), (_inst, state) => {
+      state.storage.sql.exec(
+        "INSERT INTO devices (device_id, kind, public_key, enrolled_at, revoked_at, last_grant_ts, parent_id, owner_user_id) VALUES (?, 'laptop', ?, ?, NULL, 0, NULL, NULL)",
+        legacyDev.deviceId,
+        legacyDev.publicKey,
+        Date.now()
+      );
+    });
+
+    // Non-admin Bob cannot claim the legacy unowned laptop OR overwrite an unowned org-cloud row!
+    const bobClaimKey = await makeDevice(legacyDev.deviceId);
+    const claimLegacy = await vault().enrollDevice(bob, {
+      deviceId: legacyDev.deviceId,
+      kind: "laptop",
+      publicKey: bobClaimKey.publicKey,
+      ownerUserId: "bob"
+    });
+    expect(claimLegacy.ok).toBe(false);
+    if (!claimLegacy.ok) {
+      expect(claimLegacy.error).toBe("forbidden");
+      expect(claimLegacy.status).toBe(403);
+    }
+
+    const claimCloud = await vault().enrollDevice(bob, {
+      deviceId: orgCloudDev.deviceId,
+      kind: "laptop",
+      publicKey: bobClaimKey.publicKey,
+      ownerUserId: "bob"
+    });
+    expect(claimCloud.ok).toBe(false);
+    if (!claimCloud.ok) {
+      expect(claimCloud.error).toBe("forbidden");
+      expect(claimCloud.status).toBe(403);
+    }
+
+    // Legacy row stays unowned with its original key untouched.
+    const statusAfter = value(await vault().status(admin));
+    expect(statusAfter.devices.find((d) => d.deviceId === legacyDev.deviceId)?.ownerUserId).toBeUndefined();
+
+    // 3. Admin can rotate their own revoked laptop with a fresh key, but still cannot reuse the revoked key or hijack Bob's device.
+    value(await vault().revokeDevice(admin, adminMac.deviceId));
+    expect(
+      await vault().enrollDevice(admin, {
+        deviceId: adminMac.deviceId,
+        kind: "laptop",
+        publicKey: adminMac.publicKey,
+        ownerUserId: "admin"
+      })
+    ).toMatchObject({ ok: false, error: "device_revoked" });
+
+    const adminRotated = await makeDevice(adminMac.deviceId);
+    value(
+      await vault().enrollDevice(admin, {
+        deviceId: adminMac.deviceId,
+        kind: "laptop",
+        publicKey: adminRotated.publicKey,
+        ownerUserId: "admin"
+      })
+    );
+    expect((await vault().grant(admin, await signedGrant(adminRotated, orgId, "codex"))).ok).toBe(true);
+
+    // Admin still cannot re-enroll Bob's deviceId under admin ownership.
+    const adminHijackBob = await vault().enrollDevice(admin, {
+      deviceId: bobMac.deviceId,
+      kind: "laptop",
+      publicKey: (await makeDevice(bobMac.deviceId)).publicKey,
+      ownerUserId: "admin"
+    });
+    expect(adminHijackBob).toMatchObject({ ok: false, error: "forbidden" });
   });
 });

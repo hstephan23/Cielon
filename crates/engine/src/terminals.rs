@@ -25,8 +25,26 @@ use crate::{EngineError, new_id};
 const MAX_TERMINALS: usize = 32;
 const MAX_INPUT_BYTES: usize = 64 * 1024;
 const MAX_REPLAY_BYTES: usize = 1024 * 1024;
+const MAX_REPLAY_EVENTS: usize = 4096;
+const PTY_RAW_CHANNEL_CAP: usize = 256;
+const SUBSCRIBER_CHANNEL_CAP: usize = 256;
 const EXITED_TTL: Duration = Duration::from_secs(30 * 60);
 const REAPER_INTERVAL: Duration = Duration::from_secs(60);
+
+fn terminal_event_seq(event: &TerminalEvent) -> u64 {
+    match event {
+        TerminalEvent::Data { seq, .. } | TerminalEvent::Exit { seq, .. } => *seq,
+    }
+}
+
+fn kill_and_reap(
+    killer: &mut Box<dyn portable_pty::ChildKiller + Send + Sync>,
+    child: &mut Box<dyn portable_pty::Child + Send + Sync>,
+) {
+    let _ = killer.kill();
+    let _ = child.kill();
+    let _ = child.wait();
+}
 
 struct LiveTerminal {
     chat_id: Option<String>,
@@ -43,7 +61,7 @@ struct LiveTerminal {
     reader_thread: Option<std::thread::JoinHandle<()>>,
     #[cfg(windows)]
     cleanup: Option<Arc<windows::Cleanup>>,
-    subscribers: Vec<(mpsc::UnboundedSender<TerminalEvent>, bool)>,
+    subscribers: Vec<(mpsc::Sender<TerminalEvent>, bool)>,
     replies: replies::HostReplies,
     replay: VecDeque<TerminalEvent>,
     replay_bytes: usize,
@@ -69,7 +87,9 @@ impl LiveTerminal {
         };
         self.replay.push_back(event.clone());
         self.replay_bytes += bytes;
-        while self.replay_bytes > MAX_REPLAY_BYTES && self.replay.len() > 1 {
+        while (self.replay_bytes > MAX_REPLAY_BYTES || self.replay.len() > MAX_REPLAY_EVENTS)
+            && self.replay.len() > 1
+        {
             if let Some(dropped) = self.replay.pop_front() {
                 self.replay_bytes -= match &dropped {
                     TerminalEvent::Data { data, .. } => data.len(),
@@ -78,7 +98,16 @@ impl LiveTerminal {
             }
         }
         self.subscribers
-            .retain(|(tx, _)| tx.send(event.clone()).is_ok());
+            .retain(|(tx, _)| match tx.try_send(event.clone()) {
+                Ok(()) => true,
+                Err(mpsc::error::TrySendError::Full(_)) => {
+                    tracing::debug!(
+                        "terminal subscriber lagged behind bounded queue; disconnecting for resync"
+                    );
+                    false
+                }
+                Err(mpsc::error::TrySendError::Closed(_)) => false,
+            });
         if matches!(event, TerminalEvent::Exit { .. }) {
             self.initial_script.take();
             self.exited = true;
@@ -442,13 +471,24 @@ impl Terminals {
             drop(pair.slave);
             (pair.master, child)
         };
-        let killer = child.clone_killer();
-        let reader = master
-            .try_clone_reader()
-            .map_err(|e| EngineError::Other(format!("pty reader: {e}")))?;
-        let writer = master
-            .take_writer()
-            .map_err(|e| EngineError::Other(format!("pty writer: {e}")))?;
+        let mut killer = child.clone_killer();
+        let reader = match master.try_clone_reader() {
+            Ok(reader) => reader,
+            Err(e) => {
+                drop(master);
+                kill_and_reap(&mut killer, &mut child);
+                return Err(EngineError::Other(format!("pty reader: {e}")));
+            }
+        };
+        let writer = match master.take_writer() {
+            Ok(writer) => writer,
+            Err(e) => {
+                drop(reader);
+                drop(master);
+                kill_and_reap(&mut killer, &mut child);
+                return Err(EngineError::Other(format!("pty writer: {e}")));
+            }
+        };
 
         let session = Arc::new(Mutex::new(LiveTerminal {
             chat_id: None,
@@ -482,18 +522,21 @@ impl Terminals {
         lock(&self.inner.sessions).insert(id.clone(), session.clone());
         self.inner.opened_tx.send_modify(|n| *n = n.wrapping_add(1));
 
-        let (raw_tx, raw_rx) = mpsc::unbounded_channel::<Vec<u8>>();
-        let reader_thread = std::thread::Builder::new()
+        let (raw_tx, raw_rx) = mpsc::channel::<Vec<u8>>(PTY_RAW_CHANNEL_CAP);
+        let reader_thread = match std::thread::Builder::new()
             .name(format!("pty-read-{id}"))
             .spawn(move || read_pty(reader, raw_tx))
-            .map_err(|e| {
-                #[cfg(windows)]
-                {
-                    lock(&self.inner.sessions).remove(&id);
-                    dispose(&session, true);
-                }
-                EngineError::Other(format!("pty reader thread: {e}"))
-            })?;
+        {
+            Ok(thread) => thread,
+            Err(e) => {
+                lock(&self.inner.sessions).remove(&id);
+                dispose(&session, true);
+                drop(session);
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(EngineError::Other(format!("pty reader thread: {e}")));
+            }
+        };
         #[cfg(windows)]
         {
             lock(&session).reader_thread = Some(reader_thread);
@@ -547,6 +590,42 @@ impl Terminals {
             .ok_or_else(|| EngineError::Other("Terminal not found".into()))
     }
 
+    pub fn subscribe_bounded(
+        &self,
+        terminal_id: &str,
+        after_seq: Option<u64>,
+    ) -> Result<mpsc::Receiver<TerminalEvent>, EngineError> {
+        self.subscribe_viewer_bounded(terminal_id, after_seq, false)
+    }
+
+    pub fn subscribe_viewer_bounded(
+        &self,
+        terminal_id: &str,
+        after_seq: Option<u64>,
+        answers_itself: bool,
+    ) -> Result<mpsc::Receiver<TerminalEvent>, EngineError> {
+        let session = self.session(terminal_id)?;
+        let mut session = lock(&session);
+        session.last_active_at = std::time::Instant::now();
+        let after = after_seq.unwrap_or(0);
+        let replay_count = session
+            .replay
+            .iter()
+            .filter(|event| terminal_event_seq(event) > after)
+            .count();
+        let capacity = SUBSCRIBER_CHANNEL_CAP.max(replay_count.saturating_add(1));
+        let (tx, rx) = mpsc::channel(capacity);
+        for event in &session.replay {
+            if terminal_event_seq(event) > after && tx.try_send(event.clone()).is_err() {
+                break;
+            }
+        }
+        if !session.exited {
+            session.subscribers.push((tx, answers_itself));
+        }
+        Ok(rx)
+    }
+
     pub fn subscribe(
         &self,
         terminal_id: &str,
@@ -561,22 +640,35 @@ impl Terminals {
         after_seq: Option<u64>,
         answers_itself: bool,
     ) -> Result<mpsc::UnboundedReceiver<TerminalEvent>, EngineError> {
-        let session = self.session(terminal_id)?;
-        let mut session = lock(&session);
-        session.last_active_at = std::time::Instant::now();
+        let mut bounded = self.subscribe_viewer_bounded(terminal_id, after_seq, answers_itself)?;
         let (tx, rx) = mpsc::unbounded_channel();
-        let after = after_seq.unwrap_or(0);
-        for event in &session.replay {
-            let seq = match event {
-                TerminalEvent::Data { seq, .. } | TerminalEvent::Exit { seq, .. } => *seq,
-            };
-            if seq > after {
-                let _ = tx.send(event.clone());
+        loop {
+            match bounded.try_recv() {
+                Ok(event) => {
+                    if tx.send(event).is_err() {
+                        return Ok(rx);
+                    }
+                }
+                Err(mpsc::error::TryRecvError::Disconnected) => return Ok(rx),
+                Err(mpsc::error::TryRecvError::Empty) => break,
             }
         }
-        if !session.exited {
-            session.subscribers.push((tx, answers_itself));
-        }
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = tx.closed() => break,
+                    event = bounded.recv() => match event {
+                        Some(event) => {
+                            if tx.send(event).is_err() {
+                                break;
+                            }
+                        }
+                        None => break,
+                    }
+                }
+            }
+        });
         Ok(rx)
     }
 
@@ -718,13 +810,13 @@ fn dispose(session: &Arc<Mutex<LiveTerminal>>, kill: bool) -> bool {
     true
 }
 
-fn read_pty(mut reader: Box<dyn Read + Send>, tx: mpsc::UnboundedSender<Vec<u8>>) {
+fn read_pty(mut reader: Box<dyn Read + Send>, tx: mpsc::Sender<Vec<u8>>) {
     let mut buf = vec![0u8; 64 * 1024];
     loop {
         match reader.read(&mut buf) {
             Ok(0) | Err(_) => break,
             Ok(n) => {
-                if tx.send(buf[..n].to_vec()).is_err() {
+                if tx.blocking_send(buf[..n].to_vec()).is_err() {
                     #[cfg(not(windows))]
                     break;
                 }
@@ -737,7 +829,7 @@ async fn pump_output(
     _lease: Option<Arc<crate::worktree_storage::Lease>>,
     session: Weak<Mutex<LiveTerminal>>,
     terminals: Weak<TerminalsInner>,
-    mut raw_rx: mpsc::UnboundedReceiver<Vec<u8>>,
+    mut raw_rx: mpsc::Receiver<Vec<u8>>,
     mut wait: tokio::task::JoinHandle<Result<portable_pty::ExitStatus, std::io::Error>>,
 ) {
     let batch = Duration::from_millis(TERMINAL_OUTPUT_BATCH_MS);
@@ -828,8 +920,30 @@ async fn pump_output(
                 #[cfg(windows)]
                 {
                     let cleanup = windows::Cleanup::start(&mut lock(&session));
-                    if !cleanup.wait_async().await {
-                        tracing::warn!("Windows terminal cleanup failed");
+                    let cleanup_done = cleanup.wait_async();
+                    tokio::pin!(cleanup_done);
+                    let mut cleaned = false;
+                    while !cleaned {
+                        tokio::select! {
+                            ok = &mut cleanup_done => {
+                                if !ok {
+                                    tracing::warn!("Windows terminal cleanup failed");
+                                }
+                                cleaned = true;
+                            }
+                            chunk = raw_rx.recv(), if raw_open => match chunk {
+                                Some(chunk) => {
+                                    buffer.extend_from_slice(&chunk);
+                                    if buffer.len() >= 256 * 1024 {
+                                        last_emit = tokio::time::Instant::now();
+                                        if !emit(std::mem::take(&mut buffer)) {
+                                            return;
+                                        }
+                                    }
+                                }
+                                None => raw_open = false,
+                            },
+                        }
                     }
                 }
                 #[cfg(not(windows))]
@@ -1576,5 +1690,57 @@ mod initial_command_tests {
                 .is_err()
         );
         assert!(!terminals.any_open());
+    }
+
+    #[tokio::test]
+    async fn lagging_bounded_subscriber_is_dropped_and_can_resync_via_after_seq() {
+        let root = tempfile::tempdir().unwrap();
+        let terminals = Terminals::new();
+        let session = terminals
+            .open_with_shell(root.path().to_str().unwrap(), 80, 24, Some("/bin/sh"))
+            .unwrap();
+        let mut lagging = terminals.subscribe_bounded(&session.id, None).unwrap();
+        let mut healthy = terminals.subscribe_bounded(&session.id, None).unwrap();
+
+        let live = terminals.session(&session.id).unwrap();
+        let total = SUBSCRIBER_CHANNEL_CAP + 40;
+        for i in 0..total {
+            {
+                let mut guard = lock(&live);
+                let seq = guard.next_seq();
+                guard.emit(TerminalEvent::Data {
+                    seq,
+                    data: BASE64.encode(format!("line-{i}\n")),
+                });
+            }
+            while healthy.try_recv().is_ok() {}
+        }
+
+        // The lagging subscriber was evicted when its bounded queue filled,
+        // while the healthy subscriber remains registered.
+        assert_eq!(lock(&live).subscribers.len(), 1);
+
+        let mut drained = Vec::new();
+        while let Some(ev) = lagging.recv().await {
+            drained.push(ev);
+        }
+        assert!(
+            drained.len() <= SUBSCRIBER_CHANNEL_CAP + 16,
+            "lagging subscriber must stop at bounded capacity, got {}",
+            drained.len()
+        );
+        let last_seen = drained.last().map(terminal_event_seq).unwrap();
+
+        // Resyncing via after_seq delivers the missed tail cleanly.
+        let mut resynced = terminals
+            .subscribe_bounded(&session.id, Some(last_seen))
+            .unwrap();
+        let first_after = tokio::time::timeout(Duration::from_secs(2), resynced.recv())
+            .await
+            .expect("resync yields missed events")
+            .expect("stream open");
+        assert_eq!(terminal_event_seq(&first_after), last_seen + 1);
+
+        terminals.close(&session.id).unwrap();
     }
 }

@@ -29,17 +29,53 @@ pub struct Child {
     inner: ProcessChild,
     #[cfg(unix)]
     group: Option<i32>,
+    #[cfg(unix)]
+    shutting_down: bool,
     pid: Option<u32>,
+}
+
+#[cfg(unix)]
+fn group_gone(group: i32) -> bool {
+    unsafe {
+        libc::kill(group, 0) != 0
+            && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+    }
 }
 
 impl Child {
     pub fn new(inner: ProcessChild) -> Self {
+        let pid = inner.id();
         Self {
             #[cfg(unix)]
-            group: Some(-(inner.id().expect("newly spawned child") as i32)),
-            pid: inner.id(),
+            group: pid.map(|id| -(id as i32)),
+            #[cfg(unix)]
+            shutting_down: false,
+            pid,
             inner,
         }
+    }
+
+    pub async fn wait(&mut self) -> std::io::Result<std::process::ExitStatus> {
+        let status = self.inner.wait().await?;
+        #[cfg(unix)]
+        if let Some(group) = self.group
+            && group_gone(group)
+        {
+            self.group = None;
+        }
+        Ok(status)
+    }
+
+    pub fn try_wait(&mut self) -> std::io::Result<Option<std::process::ExitStatus>> {
+        let status = self.inner.try_wait()?;
+        #[cfg(unix)]
+        if status.is_some()
+            && let Some(group) = self.group
+            && group_gone(group)
+        {
+            self.group = None;
+        }
+        Ok(status)
     }
 
     pub async fn shutdown(&mut self, grace: std::time::Duration) {
@@ -53,6 +89,12 @@ impl Child {
     ) {
         #[cfg(unix)]
         let tree = {
+            if self.inner.id().is_none()
+                && let Some(group) = self.group
+                && group_gone(group)
+            {
+                self.group = None;
+            }
             if let (Some(_), Some(pid)) = (self.group, self.inner.id()) {
                 for found in crate::process::descendants(pid).await {
                     if !earlier.contains(&found) {
@@ -65,16 +107,21 @@ impl Child {
         #[cfg(not(unix))]
         let _ = earlier;
         #[cfg(unix)]
-        if let Some(group) = self.group.take() {
+        if let Some(group) = self.group {
+            self.shutting_down = true;
             crate::send_signal(&group, crate::Signal::Term);
             let deadline = tokio::time::Instant::now() + grace;
             loop {
                 let _ = self.inner.try_wait();
                 if unsafe { libc::kill(group, 0) } != 0 {
+                    self.group = None;
+                    self.shutting_down = false;
                     break;
                 }
                 if tokio::time::Instant::now() >= deadline {
                     crate::send_signal(&group, crate::Signal::Kill);
+                    self.group = None;
+                    self.shutting_down = false;
                     break;
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(10)).await;
@@ -82,12 +129,21 @@ impl Child {
         }
         crate::shutdown_child(&mut self.inner, grace).await;
         #[cfg(unix)]
+        if self.inner.id().is_none()
+            && self.group.is_none_or(group_gone)
+        {
+            self.group = None;
+            self.shutting_down = false;
+        }
+        #[cfg(unix)]
         crate::process::terminate_tree(&tree, grace).await;
     }
 
     pub(crate) fn request_group_shutdown(&self) {
         #[cfg(unix)]
-        if let Some(group) = self.group {
+        if let Some(group) = self.group
+            && (self.inner.id().is_some() || !group_gone(group))
+        {
             crate::send_signal(&group, crate::Signal::Term);
         }
     }
@@ -95,7 +151,10 @@ impl Child {
     pub(crate) fn terminate_group(&mut self) {
         #[cfg(unix)]
         if let Some(group) = self.group.take() {
-            crate::send_signal(&group, crate::Signal::Kill);
+            self.shutting_down = false;
+            if self.inner.id().is_some() || !group_gone(group) {
+                crate::send_signal(&group, crate::Signal::Kill);
+            }
         }
     }
 }
@@ -195,5 +254,46 @@ mod tests {
             assert!(std::time::Instant::now() < deadline, "orphan survived");
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
+    }
+
+    #[tokio::test]
+    async fn cancelling_shutdown_during_grace_still_kills_group_on_drop() {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "trap '' TERM; sleep 30"]);
+        configure(&mut command);
+        let mut child = Child::new(command.spawn().unwrap());
+        let pid = child.id().unwrap() as i32;
+        let group = -pid;
+        // Let the shell install its SIGTERM trap.
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        // Start shutdown with a long grace, then cancel it mid-sleep!
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_millis(80),
+            child.shutdown(std::time::Duration::from_secs(30)),
+        )
+        .await;
+        assert!(
+            child.group.is_some(),
+            "group must stay armed across grace sleep cancellation"
+        );
+        drop(child);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while unsafe { libc::kill(group, 0) } == 0 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "process group survived Drop after cancelled shutdown_with"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
+    #[tokio::test]
+    async fn wait_clears_group_once_child_is_reaped() {
+        let mut command = Command::new("true");
+        configure(&mut command);
+        let mut child = Child::new(command.spawn().unwrap());
+        assert!(child.group.is_some());
+        child.wait().await.unwrap();
+        assert!(child.group.is_none());
     }
 }

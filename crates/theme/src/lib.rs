@@ -123,13 +123,36 @@ impl Color {
     }
 
     pub fn contrast(self, background: Self) -> f32 {
-        let foreground = if self.a == 255 {
+        fn contrast_over_opaque(fg: Color, bg: Color) -> f32 {
+            let foreground = if fg.a == 255 {
+                fg
+            } else {
+                fg.blend_over(bg)
+            };
+            let (a, b) = (foreground.luminance(), bg.luminance());
+            (a.max(b) + 0.05) / (a.min(b) + 0.05)
+        }
+        if background.a == 255 {
+            return contrast_over_opaque(self, background);
+        }
+        let over_black = background.blend_over(Self::BLACK);
+        let over_white = background.blend_over(Self::WHITE);
+        let fg_over_black = if self.a == 255 {
             self
         } else {
-            self.blend_over(background)
+            self.blend_over(over_black)
         };
-        let (a, b) = (foreground.luminance(), background.luminance());
-        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+        let fg_over_white = if self.a == 255 {
+            self
+        } else {
+            self.blend_over(over_white)
+        };
+        let diff_black = fg_over_black.luminance() - over_black.luminance();
+        let diff_white = fg_over_white.luminance() - over_white.luminance();
+        if diff_black * diff_white <= 0.0 {
+            return 1.0;
+        }
+        contrast_over_opaque(self, over_black).min(contrast_over_opaque(self, over_white))
     }
 
     pub fn best_on_color(self) -> Self {
@@ -342,6 +365,20 @@ pub struct AccentRoles {
 
 impl AccentRoles {
     pub fn derive(primary: Color, appearance: Appearance, background: Color) -> Self {
+        let background = if background.a == 255 {
+            background
+        } else {
+            background.blend_over(if appearance.is_dark() {
+                Color::BLACK
+            } else {
+                Color::WHITE
+            })
+        };
+        let primary = if primary.a == 255 {
+            primary
+        } else {
+            primary.blend_over(background)
+        };
         let primary = primary.ensure_contrast(background, 3.0);
         let on = primary.best_on_color();
         let mut strong = primary;
@@ -810,5 +847,52 @@ mod tests {
             .sum::<usize>();
         assert_eq!(variants, 30);
         assert_eq!(variants * VisualFixture::ALL.len(), 300);
+    }
+
+    #[test]
+    fn translucent_background_contrast_uses_worst_case_backdrop() {
+        let translucent_white: Color = "#ffffff55".parse().unwrap();
+        // Over black, #ffffff55 composites to #555555, which is below 4.5:1 against black text.
+        assert!(Color::BLACK.contrast(translucent_white) < 3.5);
+        assert_eq!(Color::WHITE.contrast(translucent_white), 1.0);
+
+        // Fully transparent backgrounds cannot guarantee contrast against any color.
+        let transparent_white: Color = "#ffffff00".parse().unwrap();
+        assert_eq!(Color::BLACK.contrast(transparent_white), 1.0);
+        assert_eq!(Color::WHITE.contrast(transparent_white), 1.0);
+
+        // Nearly opaque black still guarantees strong contrast for white text even over white.
+        let near_black: Color = "#000000e6".parse().unwrap();
+        assert!(Color::WHITE.contrast(near_black) > 15.0);
+
+        // Translucent accent derived over dark background composites to true luminance.
+        let dark_bg: Color = "#101010".parse().unwrap();
+        let roles = AccentRoles::derive(translucent_white, Appearance::Dark, dark_bg);
+        assert_eq!(roles.primary.a, 255);
+        assert_eq!(roles.strong.a, 255);
+        assert_eq!(roles.on, Color::WHITE);
+        assert!(roles.primary.contrast(dark_bg) >= 3.0);
+        assert!(roles.on.contrast(roles.strong) >= 4.5);
+
+        // Registry validation catches a translucent strong accent that fails WCAG contrast.
+        let mut variant = ThemeRegistry::builtin()
+            .variant("zeron-dark")
+            .unwrap()
+            .clone();
+        variant.accent.strong = translucent_white;
+        variant.accent.on = Color::BLACK;
+        let issues = ThemeRegistry {
+            families: vec![ThemeFamily {
+                id: "test".into(),
+                name: "Test".into(),
+                variants: vec![variant],
+            }],
+        }
+        .validate();
+        assert!(
+            issues
+                .iter()
+                .any(|issue| issue.message.contains("on-accent contrast"))
+        );
     }
 }

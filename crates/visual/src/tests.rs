@@ -469,3 +469,79 @@ fn missing_and_broken_assets_fail_the_check_with_their_names() {
         error.message
     );
 }
+
+#[test]
+fn sandbox_removes_loadstring_and_require_globals() {
+    let mut visual = Visual::load(
+        r#"
+        return function()
+          return ui.text { tostring(loadstring == nil) .. "," .. tostring(require == nil) }
+        end
+        "#,
+        1,
+    )
+    .unwrap();
+    assert_eq!(text_of(&visual.render().unwrap()), "true,true");
+
+    for attempt in [
+        r#"return loadstring("return ui.text('pwn')")()"#,
+        r#"return require("./prelude")"#,
+        r#"return require("/etc/passwd")"#,
+    ] {
+        assert!(Visual::load(attempt, 1).is_err(), "{attempt}");
+    }
+}
+
+#[test]
+fn nan_and_inf_in_slider_and_canvas_rect_return_errors_instead_of_panicking() {
+    for slider_props in [
+        "value = 0/0, min = 0, max = 1",
+        "value = 0.5, min = 0/0, max = 1",
+        "value = 0.5, min = 0, max = 0/0",
+        "value = 0.5, min = 0, max = 1, step = 0/0",
+        "value = 1/0, min = 0, max = 1",
+        "value = 0.5, min = -1/0, max = 1",
+    ] {
+        let script = format!(
+            "return ui.slider {{ {slider_props}, on_change = function() end }}"
+        );
+        let err = Visual::load(&script, 1)
+            .and_then(|mut v| v.render())
+            .unwrap_err();
+        assert!(
+            err.message.contains("finite"),
+            "{slider_props}: {}",
+            err.message
+        );
+    }
+
+    for rect_call in [
+        "g:rect(0, 0, 0/0, 0/0)",
+        "g:rect(0, 0, 0/0, 10)",
+        "g:rect(0/0, 0, 10, 10)",
+        "g:rect(0, 0, 10, 10, { radius = 0/0 })",
+        "g:rect(0, 0, 1/0, 10)",
+    ] {
+        let script = format!(
+            "return ui.canvas {{ height = 100, draw = function(g) {rect_call} end }}"
+        );
+        let err = check(&script, 1).unwrap_err();
+        assert!(
+            err.message.contains("NaN or infinite"),
+            "{rect_call}: {}",
+            err.message
+        );
+    }
+}
+
+#[test]
+fn oversized_shader_code_is_rejected_during_render() {
+    let script = format!(
+        r#"return ui.shader {{ height = 100, code = string.rep("a", {}) }}"#,
+        crate::shader::MAX_SHADER_BYTES + 1
+    );
+    let err = Visual::load(&script, 1)
+        .and_then(|mut v| v.render())
+        .unwrap_err();
+    assert!(err.message.contains("bytes"), "{}", err.message);
+}

@@ -458,6 +458,8 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 			shelf = on_shelf,
 			rank = rank,
 			created = c.created,
+			kind = c.kind,
+			navigator_avatar = c.navigator_avatar,
 			agent = c.agent :: any,
 			device = names[c.device] or locale.s("shell.sidebar.unknown_device"),
 			cloud = if c.device then cloud_by_id[c.device] == true else nil,
@@ -1284,8 +1286,8 @@ local function project_menu(id: string): { any }?
 					streamer.toggle_project_allowlist(id)
 				end,
 			},
-			{
-				label = "Blind Comparison",
+			not streamer.active:peek() and {
+				label = locale.s("shell.sidebar.menu.blind_comparison"),
 				icon = "git-branch",
 				on_select = function()
 					local modal = boundary.load("@app/screens/chat/comparison")
@@ -1318,7 +1320,9 @@ local function project_menu(id: string): { any }?
 			},
 		} :: { any }
 	do
-		table.insert(items, entry)
+		if entry then
+			table.insert(items, entry)
+		end
 	end
 	return items
 end

@@ -265,7 +265,7 @@ fn every_menu_item_is_in_the_command_palette() {
     let field = "#palette-search";
     app.click("#shell-sidebar >> role:button \"Tidy the tests\"");
     app.frames(30);
-    let own = ["shell.new_chat", "shell.new_project", "shell.archive", "shell.toggle_sidebar", "shell.settings", "shell.reload", "shell.reload_interface"];
+    let own = ["shell.new_chat", "shell.new_project", "shell.archive", "shell.toggle_sidebar", "shell.settings", "shell.streamer_mode", "shell.reload", "shell.reload_interface"];
     for item in &items {
         let (id, title) = (text(item, "id"), text(item, "title"));
         let app_s = id.starts_with("shell.") || id.starts_with("panel.") || id.starts_with("zeron.") || id.contains('/');
@@ -275,7 +275,13 @@ fn every_menu_item_is_in_the_command_palette() {
         assert!(app.host.run_command("shell.palette"), "the palette didn't open");
         app.wait_until(|app| app.find(field).is_some());
         app.frames(20);
-        let label = if id == crate::plugins::USE_ZERON_TEMPLATE { "Use Cielon v3".to_owned() } else { title.clone() };
+        let label = if id == crate::plugins::USE_ZERON_TEMPLATE {
+            "Use Cielon v3".to_owned()
+        } else if id == "shell.streamer_mode" {
+            "Turn on Streamer Mode".to_owned()
+        } else {
+            title.clone()
+        };
         app.type_text(field, &label);
         app.frames(20);
         let row = format!("role:option \"{label}\"");

@@ -7,7 +7,7 @@ local org_catalog = require("@account/org_catalog")
 local M = {}
 
 local calls = ui.state("org_catalog_stub_calls", {} :: { string })
-local probe = ui.state("org_catalog_stub_probe", {} :: { [string]: any })
+local probe = ui.state("org_catalog_stub_badges", {} :: { [string]: any })
 
 local keys_by_org: { [string]: { org_catalog.OrgSigningKey } } = {
 	org_1 = {

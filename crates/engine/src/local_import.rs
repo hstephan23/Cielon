@@ -386,7 +386,14 @@ impl LocalImporter {
         }
 
         let source_journals = self.source_root().join("journals");
-        self.import_chat_as(&source_store, &chat, &target_chat_id, &source_journals, fork)?;
+        self.import_chat_as(
+            &source_store,
+            &chat,
+            &target_chat_id,
+            &source_journals,
+            fork,
+            !fork,
+        )?;
 
         if self.source_uploads().is_dir() {
             self.inner
@@ -411,7 +418,7 @@ impl LocalImporter {
         chat: &zeron_proto::Chat,
         source_journals: &Path,
     ) -> Result<bool, EngineError> {
-        self.import_chat_as(source_store, chat, &chat.id, source_journals, false)
+        self.import_chat_as(source_store, chat, &chat.id, source_journals, false, false)
     }
 
     fn import_chat_as(
@@ -421,16 +428,26 @@ impl LocalImporter {
         target_chat_id: &str,
         source_journals: &Path,
         forked: bool,
+        migrate_ledger: bool,
     ) -> Result<bool, EngineError> {
-        if let Some(bytes) = source_store.load_snapshot(&chat.id)?
-            && !self.inner.target_store.has_snapshot(target_chat_id)?
-        {
-            self.inner.target_store.save_snapshot_with_cursor(
-                target_chat_id,
-                &bytes,
-                0,
-                CHAT2_DOC_EPOCH,
-            )?;
+        let snapshot = source_store.load_snapshot(&chat.id)?;
+        if let Some(bytes) = snapshot.as_deref() {
+            if !self.inner.target_store.has_snapshot(target_chat_id)? {
+                let to_save = if forked {
+                    rewrite_forked_snapshot(bytes, target_chat_id)?
+                } else {
+                    bytes.to_vec()
+                };
+                self.inner.target_store.save_snapshot_with_cursor(
+                    target_chat_id,
+                    &to_save,
+                    0,
+                    CHAT2_DOC_EPOCH,
+                )?;
+            }
+            if migrate_ledger {
+                self.migrate_chat_processed_commands(source_store, bytes)?;
+            }
         }
 
         let src_files = journal_paths(source_journals, &chat.id)?;
@@ -448,6 +465,71 @@ impl LocalImporter {
         self.inner.workspace.import_chat_row(&row)?;
         Ok(copied)
     }
+
+    fn migrate_chat_processed_commands(
+        &self,
+        source_store: &DocsStore,
+        snapshot_bytes: &[u8],
+    ) -> Result<usize, EngineError> {
+        let raw = loro::LoroDoc::new();
+        if raw.import(snapshot_bytes).is_err() {
+            return Ok(0);
+        }
+        let doc = zeron_doc::SessionDoc::from_doc(raw);
+        let command_ids: std::collections::HashSet<String> = doc
+            .read_commands()?
+            .into_iter()
+            .map(|entry| entry.id)
+            .collect();
+        if command_ids.is_empty() {
+            return Ok(0);
+        }
+        let rows: Vec<(String, i64)> = source_store
+            .processed_commands()?
+            .into_iter()
+            .filter(|(cmd_id, _)| command_ids.contains(cmd_id))
+            .collect();
+        if rows.is_empty() {
+            return Ok(0);
+        }
+        Ok(self.inner.target_store.import_processed_commands(&rows)?)
+    }
+}
+
+fn rewrite_forked_snapshot(bytes: &[u8], target_chat_id: &str) -> Result<Vec<u8>, EngineError> {
+    let raw = loro::LoroDoc::new();
+    if let Err(err) = raw.import(bytes) {
+        tracing::warn!(
+            target_chat = %target_chat_id,
+            error = %err,
+            "forked local chat snapshot is not a valid Loro document; copying raw bytes"
+        );
+        return Ok(bytes.to_vec());
+    }
+    let doc = zeron_doc::SessionDoc::from_doc(raw);
+    doc.doc()
+        .get_map("meta")
+        .insert("chatId", target_chat_id)
+        .map_err(zeron_doc::DocError::from)?;
+    let commands = doc.doc().get_list("commands");
+    for index in (0..commands.len()).rev() {
+        let is_pending = matches!(
+            commands.get(index),
+            Some(loro::ValueOrContainer::Container(loro::Container::Map(map)))
+                if matches!(
+                    map.get("status"),
+                    Some(loro::ValueOrContainer::Value(loro::LoroValue::String(s)))
+                        if s.as_str() == "pending"
+                )
+        );
+        if is_pending {
+            commands
+                .delete(index, 1)
+                .map_err(zeron_doc::DocError::from)?;
+        }
+    }
+    doc.commit();
+    Ok(doc.export_snapshot()?)
 }
 
 #[cfg(target_os = "linux")]
@@ -602,6 +684,154 @@ mod tests {
         );
         assert_eq!(std::fs::read(&dst_new).unwrap(), b"fresh");
         assert!(src_race.exists());
+    }
+
+    #[tokio::test]
+    async fn import_single_chat_migrates_processed_commands_and_rewrites_forked_snapshot() {
+        use std::sync::Arc;
+        use zeron_doc::{
+            SessionCommandEntry, SessionCommandPayload, SessionCommandStatus, SessionDoc,
+        };
+        use zeron_sync::DocsStore;
+
+        use crate::uploads::Uploads;
+        use crate::workspace_host::{
+            DEFAULT_ORG_ID, DEFAULT_USER_ID, WorkspaceHost, WorkspaceHostConfig,
+        };
+
+        let data_dir = tempfile::tempdir().unwrap();
+        let local_root = data_dir.path().join("profiles").join("local");
+        let source_store = Arc::new(DocsStore::open(&local_root).unwrap());
+        let source_ws = WorkspaceHost::open(
+            source_store.clone(),
+            WorkspaceHostConfig {
+                device_id: "dev-1".into(),
+                device_name: "Dev".into(),
+                platform: "macos".into(),
+                org_id: DEFAULT_ORG_ID.into(),
+                user_id: DEFAULT_USER_ID.into(),
+                edge: None,
+                local_only: true,
+            },
+        )
+        .unwrap();
+        source_ws
+            .create_chat("chat-local-1", None, Some("dev-1"), None, None)
+            .unwrap();
+        source_ws
+            .rename_chat("chat-local-1", "Local Chat")
+            .unwrap();
+        source_ws
+            .create_chat("chat-local-other", None, Some("dev-1"), None, None)
+            .unwrap();
+        source_ws.shutdown();
+
+        let doc = SessionDoc::init("chat-local-1").unwrap();
+        doc.write_user_message("m1", "dev-1", "hello world", 1000)
+            .unwrap();
+        doc.queue_command(&SessionCommandEntry {
+            id: "cmd-applied".into(),
+            payload: SessionCommandPayload::Interrupt {},
+            issued_by: "dev-1".into(),
+            issued_at: 1001,
+            based_on: None,
+            expires_at: None,
+            status: SessionCommandStatus::Applied,
+            resolution: None,
+            author_user_id: None,
+            verified_by_edge: None,
+        })
+        .unwrap();
+        doc.queue_command(&SessionCommandEntry {
+            id: "cmd-pending".into(),
+            payload: SessionCommandPayload::Interrupt {},
+            issued_by: "dev-1".into(),
+            issued_at: 1002,
+            based_on: None,
+            expires_at: None,
+            status: SessionCommandStatus::Pending,
+            resolution: None,
+            author_user_id: None,
+            verified_by_edge: None,
+        })
+        .unwrap();
+        source_store
+            .save_snapshot("chat-local-1", &doc.export_snapshot().unwrap())
+            .unwrap();
+        source_store.mark_processed("cmd-applied").unwrap();
+        source_store.mark_processed("cmd-pending").unwrap();
+        source_store.mark_processed("cmd-unrelated-chat").unwrap();
+        drop(source_ws);
+        drop(source_store);
+
+        let target_root = data_dir.path().join("profiles").join("synced-org-1-user-1");
+        let target_store = Arc::new(DocsStore::open(&target_root).unwrap());
+        let target_ws = WorkspaceHost::open(
+            target_store.clone(),
+            WorkspaceHostConfig {
+                device_id: "dev-1".into(),
+                device_name: "Dev".into(),
+                platform: "macos".into(),
+                org_id: "org-1".into(),
+                user_id: "user-1".into(),
+                edge: None,
+                local_only: false,
+            },
+        )
+        .unwrap();
+        let uploads = Uploads::from_root(&target_root.join("uploads"));
+        let importer = super::LocalImporter::new(
+            data_dir.path(),
+            "dev-1",
+            "org-1",
+            "user-1",
+            target_store.clone(),
+            target_root.join("journals"),
+            target_ws.clone(),
+            uploads,
+        );
+
+        // Non-forked promotion migrates only this chat's processed_commands rows.
+        let promoted = importer.import_single_chat("chat-local-1", false).unwrap();
+        assert_eq!(promoted.chat_id, "chat-local-1");
+        assert!(!promoted.forked);
+        assert!(target_store.is_processed("cmd-applied").unwrap());
+        assert!(target_store.is_processed("cmd-pending").unwrap());
+        assert!(
+            !target_store.is_processed("cmd-unrelated-chat").unwrap(),
+            "unrelated local chat commands must not be copied on single-chat promotion"
+        );
+
+        // Forked promotion rewrites meta.chatId and strips Pending commands.
+        let forked = importer.import_single_chat("chat-local-1", true).unwrap();
+        assert_ne!(forked.chat_id, "chat-local-1");
+        assert!(forked.forked);
+        let forked_bytes = target_store
+            .load_snapshot(&forked.chat_id)
+            .unwrap()
+            .expect("forked snapshot stored");
+        let raw = loro::LoroDoc::new();
+        raw.import(&forked_bytes).unwrap();
+        let forked_doc = SessionDoc::from_doc(raw);
+        assert_eq!(
+            forked_doc.chat_id().as_deref(),
+            Some(forked.chat_id.as_str()),
+            "forked snapshot meta.chatId must match target_chat_id"
+        );
+        assert_eq!(forked_doc.read_entries().unwrap().len(), 1);
+        let commands = forked_doc.read_commands().unwrap();
+        assert!(
+            commands
+                .iter()
+                .all(|cmd| cmd.status != SessionCommandStatus::Pending),
+            "forked snapshot must not retain Pending commands: {commands:?}"
+        );
+        assert!(
+            commands.iter().any(|cmd| cmd.id == "cmd-applied"),
+            "non-pending command history should remain intact"
+        );
+
+        target_ws.shutdown();
     }
 }
 

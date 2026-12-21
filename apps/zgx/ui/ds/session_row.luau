@@ -20,6 +20,8 @@ M.SLOT, M.TALL, M.OPTICAL = 30, 46, -0.5
 export type Session = {
 	id: string,
 	title: string,
+	kind: string?,
+	navigator_avatar: string?,
 	status: status.Kind?,
 	time: (number | string)?,
 	agent: Mark.Name?,
@@ -71,6 +73,38 @@ function M.hint(text: string | () -> string): Node
 	return ui.text { text, literal = true, shrink = 0, text_size = "$font.size.xs", color = "$text.tertiary", tabular = true }
 end
 
+local NAVIGATOR_AVATARS: { string } = {
+	"navigator_agent_01_glacier_blue",
+	"navigator_agent_02_golden_amber",
+	"navigator_agent_03_lime_mint",
+	"navigator_agent_04_cyberpunk_violet",
+	"navigator_agent_05_sakura_pink",
+	"navigator_agent_06_coral_sunset",
+	"navigator_agent_07_volcanic_ruby",
+	"navigator_agent_08_ocean_teal",
+	"navigator_agent_09_cyber_charcoal",
+	"navigator_agent_10_steampunk_bronze",
+	"navigator_agent_11_lavender_sky",
+	"navigator_agent_12_forest_moss",
+	"navigator_agent_13_snow_white",
+	"navigator_agent_14_cosmic_navy",
+	"navigator_agent_15_autumn_amber",
+	"navigator_agent_16_matrix_green",
+}
+
+local function navigator_avatar_src(c: Session): string
+	if c.navigator_avatar and c.navigator_avatar ~= "" then
+		return `assets/navigator_agents/{c.navigator_avatar}.png`
+	end
+	local h = 2166136261
+	for i = 1, #c.id do
+		h = bit32.bxor(h, string.byte(c.id, i))
+		h = (h * 16777619) % 4294967296
+	end
+	local slug = NAVIGATOR_AVATARS[(h % #NAVIGATOR_AVATARS) + 1]
+	return `assets/navigator_agents/{slug}.png`
+end
+
 function M.mark(cur: () -> Session, strong: () -> boolean): Node
 	local function registry(): string
 		local c = cur()
@@ -86,30 +120,55 @@ function M.mark(cur: () -> Session, strong: () -> boolean): Node
 		end,
 		ui.show(
 			function(): boolean
-				return registry() ~= ""
+				return cur().kind == "navigator"
 			end,
-			ui.presence(registry, function(key: string): Node
-				if key == "" then
+			ui.presence(function(): string
+				local c = cur()
+				return if c.kind == "navigator" then navigator_avatar_src(c) else ""
+			end, function(src: string): Node
+				if src == "" then
 					return ui.div {}
 				end
-				local harness = string.match(key, "^[^%z]+") or key
-				return AgentMark { label = harness, seed = harness, icon = cur().agent_icon, size = 14, bare = true }
-			end)
-		),
-		ui.show(
-			function(): boolean
-				return registry() == "" and (cur().agent or "") ~= ""
-			end,
-			Mark {
-				name = function(): Mark.Name
-					return (cur().agent or "claude") :: Mark.Name
-				end :: any,
-				size = 14,
-				bare = true,
-			},
-			ui.show(function(): boolean
-				return registry() == ""
-			end, ui.div { w = 5, h = 5, rounded = "$radius.full", bg = "$text.disabled" })
+				return ui.div {
+					w = 22,
+					h = 22,
+					shrink = 0,
+					rounded = "$radius.full",
+					border = 1,
+					border_color = "$border.subtle",
+					overflow = "hidden",
+					ui.image { src = src, w = 22, h = 22, fit = "cover", rounded = "$radius.full" },
+				}
+			end),
+			ui.div {
+				ui.show(
+					function(): boolean
+						return registry() ~= ""
+					end,
+					ui.presence(registry, function(key: string): Node
+						if key == "" then
+							return ui.div {}
+						end
+						local harness = string.match(key, "^[^%z]+") or key
+						return AgentMark { label = harness, seed = harness, icon = cur().agent_icon, size = 14, bare = true }
+					end)
+				),
+				ui.show(
+					function(): boolean
+						return registry() == "" and (cur().agent or "") ~= ""
+					end,
+					Mark {
+						name = function(): Mark.Name
+							return (cur().agent or "claude") :: Mark.Name
+						end :: any,
+						size = 14,
+						bare = true,
+					},
+					ui.show(function(): boolean
+						return registry() == ""
+					end, ui.div { w = 5, h = 5, rounded = "$radius.full", bg = "$text.disabled" })
+				),
+			}
 		),
 	}
 end

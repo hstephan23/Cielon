@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, Weak};
 use zeron_visual::TextureData;
 use zeron_visual::image::{Image, Pixels};
 
-const BUDGET_BYTES: usize = 256 * 1024 * 1024;
+pub(crate) const BUDGET_BYTES: usize = 256 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Space {
@@ -16,9 +16,37 @@ pub(crate) enum Space {
 pub(crate) struct Loaded {
     pub(crate) view: wgpu::TextureView,
     pub(crate) mips: u32,
+    pub(crate) size: usize,
 }
 
-type Key = (u64, usize, Space);
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct Key {
+    hash: u64,
+    len: usize,
+    dims: Option<(u32, u32)>,
+    space: Space,
+}
+
+fn cache_key(data: &TextureData, hash: u64, space: Space) -> Key {
+    match data {
+        TextureData::Encoded(bytes) => Key {
+            hash,
+            len: bytes.len(),
+            dims: None,
+            space,
+        },
+        TextureData::Rgba {
+            width,
+            height,
+            pixels,
+        } => Key {
+            hash,
+            len: pixels.len(),
+            dims: Some((*width, *height)),
+            space,
+        },
+    }
+}
 
 struct Entry {
     key: Key,
@@ -76,7 +104,7 @@ impl Textures {
                 .map(|a| a.hash)
         };
         let hash = known.unwrap_or_else(|| content_hash(bytes));
-        let key = (hash, bytes.len(), space);
+        let key = cache_key(data, hash, space);
         {
             let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let state = &mut *guard;
@@ -264,6 +292,7 @@ fn upload(
         Loaded {
             view: texture.create_view(&Default::default()),
             mips,
+            size,
         },
         size,
     ))
@@ -356,5 +385,36 @@ mod tests {
             unreachable!()
         };
         assert_eq!(pixels, [2, 2, 2, 2, 1, 1, 1, 1]);
+    }
+
+    #[test]
+    fn transposed_raw_rgba_textures_have_distinct_cache_keys() {
+        let pixels: Arc<[u8]> = vec![255, 0, 0, 255, 0, 0, 255, 255].into();
+        let wide = TextureData::Rgba {
+            width: 2,
+            height: 1,
+            pixels: pixels.clone(),
+        };
+        let tall = TextureData::Rgba {
+            width: 1,
+            height: 2,
+            pixels: pixels.clone(),
+        };
+        let encoded = TextureData::Encoded(pixels);
+        let h = content_hash(bytes_of(&wide));
+        assert_ne!(
+            cache_key(&wide, h, Space::Raw),
+            cache_key(&tall, h, Space::Raw)
+        );
+        assert_ne!(
+            cache_key(&wide, h, Space::Raw),
+            cache_key(&encoded, h, Space::Raw)
+        );
+        if let Some(gpu) = crate::gpu() {
+            let cache = Textures::default();
+            cache.get(&gpu.device, &gpu.queue, &wide, Space::Raw).unwrap();
+            cache.get(&gpu.device, &gpu.queue, &tall, Space::Raw).unwrap();
+            assert_eq!(cache.state.lock().unwrap().entries.len(), 2);
+        }
     }
 }

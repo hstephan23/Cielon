@@ -805,7 +805,7 @@ fn multi_org_switcher_and_settings_luau_suites_pass() {
     let ui = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui");
     for filter in [
         "multi-org:",
-        "each heading shows once, its pages under it, ahead of Archived",
+        "search switches tabs on General, Browser, and Organization, and Cloud joins Workspace without a duplicate heading",
         "opening a page asks once a visit, not again as it builds again",
         "a member who isn't an admin sees roles, not the ways to change them",
     ] {
@@ -946,4 +946,374 @@ fn sidebar_time_ago_and_shared_activity_luau_suites_pass() {
         assert!(!report.outcomes.is_empty(), "no test matched {filter:?}");
         assert_eq!(report.failed(), 0, "{filter}: {report:?}");
     }
+}
+
+#[test]
+fn navigator_home_and_settings_render_cleanly() {
+    let mut app = mount();
+    app.frames(20);
+    let headline = app.bounds("#home-headline-row");
+    let switcher = app.bounds("#home-kind-switch");
+    let composer = app.bounds("#chat-composer");
+    eprintln!("HEADLINE: {headline:?}\nSWITCHER: {switcher:?}\nCOMPOSER: {composer:?}");
+    assert!(switcher.width > 80. && switcher.height >= 24., "Chat|Navigator switcher must have visible size: {switcher:?}");
+    assert!(
+        switcher.y + switcher.height <= composer.y - 8.,
+        "Chat|Navigator switcher ({switcher:?}) must sit clearly above composer ({composer:?}) with zero overlap"
+    );
+    assert!(
+        headline.y + headline.height <= switcher.y,
+        "Headline ({headline:?}) must not overlap Chat|Navigator switcher ({switcher:?})"
+    );
+
+    // Check frame-to-frame stability (zero oscillation/flicker)
+    let mut rects = Vec::new();
+    for _ in 0..10 {
+        app.frame();
+        let b = app.bounds("#home-kind-switch");
+        rects.push((b.x.round() as i32, b.y.round() as i32, b.width.round() as i32, b.height.round() as i32));
+    }
+    assert!(rects.windows(2).all(|w| w[0] == w[1]), "Home switcher flickered across frames: {rects:?}");
+
+    // Verify Navigator logo is hidden in standard Chat mode
+    assert!(app.find("#home-navigator-logo").is_none(), "Home Navigator logo should hide in Chat mode");
+
+    // Switch to Navigator mode and verify prominent logo + controls sit cleanly with zero overlap
+    app.click("#home-kind-switch >> \"Navigator\"");
+    app.frames(15);
+    assert!(app.find("#home-navigator-logo").is_some(), "Prominent Navigator logo should render on Home");
+    let home_logo = app.bounds("#home-navigator-logo");
+    assert!(
+        home_logo.width >= 40. && home_logo.height >= 40.,
+        "Home Navigator logo must be >= 40x40: {home_logo:?}"
+    );
+    let nav_headline = app.bounds("#home-headline-row");
+    let nav_switcher = app.bounds("#home-kind-switch");
+    assert!(
+        nav_headline.y + nav_headline.height <= nav_switcher.y,
+        "Navigator headline with logo ({nav_headline:?}) must not overlap switcher ({nav_switcher:?})"
+    );
+    assert!(
+        home_logo.y + home_logo.height <= nav_switcher.y,
+        "Home Navigator logo ({home_logo:?}) must not overlap switcher ({nav_switcher:?})"
+    );
+    assert!(
+        home_logo.y + home_logo.height <= composer.y,
+        "Home Navigator logo ({home_logo:?}) must not overlap composer ({composer:?})"
+    );
+    assert!(app.find("#home-navigator-controls").is_some(), "Navigator controls should appear below composer");
+    let controls = app.bounds("#home-navigator-controls");
+    eprintln!("CONTROLS: {controls:?}");
+    assert!(
+        controls.y >= composer.y + composer.height + 6.,
+        "Navigator controls ({controls:?}) must sit cleanly below composer ({composer:?})"
+    );
+
+    // Switching Crew preset to Cross-Review Crew automatically reflects Reviewer: On
+    assert!(
+        app.find("#home-navigator-controls >> \"Reviewer: Off\"").is_some(),
+        "Auto Crew starts with Reviewer: Off"
+    );
+    app.click("#home-navigator-controls >> role:button \"Crew preset\"");
+    app.frames(15);
+    assert!(app.find("role:listbox >> \"Cross-Review Crew\"").is_some(), "Crew dropdown should open");
+    app.click("role:listbox >> \"Cross-Review Crew\"");
+    app.frames(20);
+    assert!(
+        app.find("#home-navigator-controls >> \"Reviewer: On\"").is_some(),
+        "Switching to Cross-Review Crew should automatically show Reviewer: On"
+    );
+    app.click("#home-navigator-controls >> role:button \"Crew preset\"");
+    app.frames(15);
+    app.click("role:listbox >> \"Auto Crew\"");
+    app.frames(20);
+    assert!(
+        app.find("#home-navigator-controls >> \"Reviewer: Off\"").is_some(),
+        "Switching back to Auto Crew should restore Reviewer: Off"
+    );
+
+    // Open the 16-avatar picker from the Icon button
+    app.click("#home-navigator-controls >> \"Icon: Random\"");
+    app.frames(10);
+    assert!(app.find("#home-avatar-picker").is_some(), "Navigator 16-avatar picker should open");
+    let picker = app.bounds("#home-avatar-picker");
+    assert!(picker.width >= 300. && picker.height >= 100., "Avatar picker must have real size: {picker:?}");
+
+    // Verify quick Threads dropdown, Worker Access chip, and Configure button render on #home-navigator-controls
+    assert!(app.find("#home-navigator-controls >> \"Threads: Auto\"").is_some(), "Threads dropdown should render");
+    assert!(app.find("#home-navigator-controls >> \"Workers: Match Navigator\"").is_some(), "Workers access chip should render");
+    assert!(app.find("#home-navigator-configure").is_some(), "Configure button should render on Navigator bar");
+
+    // Clicking Configure opens Settings -> Navigator with #navigator-crew-editor for Auto Crew
+    app.click("#home-navigator-configure");
+    app.frames(25);
+    assert!(app.find("#settings").is_some(), "Configure button should navigate to Settings");
+    assert!(app.find("#navigator-crew-editor").is_some(), "Crew Editor should open inline for Auto Crew");
+    let editor_bounds = app.bounds("#navigator-crew-editor");
+    assert!(
+        editor_bounds.width >= 300. && editor_bounds.height >= 200.,
+        "Crew Editor must have real layout bounds: {editor_bounds:?}"
+    );
+    assert!(app.find("#navigator-crew-editor >> \"Auto Crew\"").is_some(), "Crew Editor should show Auto Crew");
+    assert!(app.find("#navigator-crew-editor >> \"All connected (Auto)\"").is_some(), "Allowed Harnesses pool should render");
+
+    // Verify Crew Defaults Worker Access dropdown offers Match Navigator
+    let crew_access_sel = "#navigator-crew-editor >> \"Inherit global default\"";
+    let ca_y = app.bounds(crew_access_sel).y;
+    if ca_y > 700. {
+        app.scroll("#settings-navigator-tabs", (ca_y - 350.).max(0.));
+        app.frames(15);
+    }
+    app.click(crew_access_sel);
+    app.frames(10);
+    assert!(
+        app.find("\"Match Navigator (live Access pill)\"").is_some(),
+        "Crew Worker Access dropdown should offer Match Navigator"
+    );
+    app.click("\"Match Navigator (live Access pill)\"");
+    app.frames(10);
+
+    assert!(app.find("#crew-editor-roles").is_some(), "Subagent Roles & Threads section should render");
+    let roles_bounds = app.bounds("#crew-editor-roles");
+    assert!(
+        roles_bounds.width >= 300. && roles_bounds.height >= 120.,
+        "Crew Editor roles section must have valid bounds: {roles_bounds:?}"
+    );
+    assert!(app.find("#crew-role-implementer").is_some(), "Auto Crew should render implementer role");
+    assert!(
+        app.find("#crew-role-implementer >> \"Access: Follow Crew\"").is_some(),
+        "Per-role Access dropdown should render inside role card"
+    );
+    assert!(app.find("#crew-role-scout").is_some(), "Auto Crew should render scout role");
+    assert!(app.find("#crew-role-reviewer").is_some(), "Auto Crew should render reviewer role");
+    assert!(app.find("#crew-role-integrator").is_some(), "Auto Crew should render integrator role");
+
+    // Scroll the settings scroll view into #crew-editor-roles and pin a harness & model on implementer
+    let pin_sel = "#crew-role-implementer >> \"+ Pin harness & model\"";
+    let pin_y = app.bounds(pin_sel).y;
+    if pin_y > 700. {
+        app.scroll("#settings-navigator-tabs", (pin_y - 350.).max(0.));
+        app.frames(15);
+    }
+    app.click(pin_sel);
+    app.frames(15);
+    assert!(app.find("#crew-role-implementer >> \"#1 Primary\"").is_some(), "Pinning should render #1 Primary target");
+    assert!(app.find("#crew-role-implementer >> \"+ Add fallback\"").is_some(), "Pinning should render + Add fallback button");
+
+    // Scroll down to Add Role bar, quick-add tester, then save
+    let tester_sel = "#crew-editor-roles >> \"+ tester\"";
+    let tester_y = app.bounds(tester_sel).y;
+    if tester_y > 700. {
+        app.scroll("#crew-role-implementer", (tester_y - 350.).max(0.));
+        app.frames(15);
+    }
+    app.click(tester_sel);
+    app.frames(15);
+    assert!(app.find("#crew-role-tester").is_some(), "Quick-adding tester should render tester role");
+
+    let save_sel = "#navigator-crew-editor >> \"Save Crew\"";
+    let save_y = app.bounds(save_sel).y;
+    if save_y > 700. {
+        app.scroll("#crew-role-tester", (save_y - 350.).max(0.));
+        app.frames(15);
+    }
+    app.click(save_sel);
+    app.frames(15);
+    assert!(app.find("#navigator-crew-editor").is_none(), "Crew Editor should close after Save Crew");
+    // Reset scroll back to top of Settings -> Navigator before continuing
+    if app.bounds("#settings-navigator-tabs").y < 60. {
+        app.scroll("#settings >> \"Crew Presets\"", -2500.);
+        app.frames(15);
+    }
+
+    // Return to Home, set an explicit Reviewer: On override on Auto Crew, then verify changing
+    // Default Crew Preset in Settings clears the stale override cleanly.
+    app.click("#settings-nav >> \"Back to chats\"");
+    app.frames(15);
+    app.click("#home-navigator-controls >> \"Reviewer: Off\"");
+    app.frames(10);
+    assert!(
+        app.find("#home-navigator-controls >> \"Reviewer: On\"").is_some(),
+        "Explicit Reviewer toggle should show Reviewer: On on Auto Crew"
+    );
+
+    // Open Settings -> Navigator and verify BOTH tabs render completely
+    app.click("#shell-sidebar >> role:button \"Local\"");
+    app.frames(25);
+    assert!(app.find("#settings").is_some(), "settings opened");
+    app.click("#settings >> \"Navigator\"");
+    app.frames(20);
+    assert!(app.find("#settings-navigator-tabs").is_some(), "Settings -> Navigator tabs should render");
+    assert!(app.find("#settings >> \"Default Crew Preset\"").is_some(), "Crew tab rows should render");
+    assert!(
+        app.find("#settings >> \"Match Navigator (default)\"").is_some(),
+        "Default Worker Access should show Match Navigator (default)"
+    );
+    assert!(app.find("#settings >> \"Default Navigator Icon\"").is_some(), "Avatar picker section should render");
+    assert!(app.find("#settings >> \"Random (default)\"").is_some(), "Random default avatar option should render");
+
+    // Switching Default Crew Preset in Settings to Cloud Parallel Crew clears the stale Reviewer: On override
+    app.click("#settings >> role:button \"Choose default crew\"");
+    app.frames(15);
+    app.click("role:listbox >> \"Cloud Parallel Crew\"");
+    app.frames(15);
+
+    app.click("#settings-navigator-tabs >> \"Guardrails & Landing\"");
+    app.frames(20);
+    assert!(app.find("#settings >> \"Max concurrent workers\"").is_some(), "Guardrails tab rows should render");
+    assert!(app.find("#settings >> \"Max delegation depth\"").is_some(), "Max delegation depth row should render");
+    assert!(app.find("#settings >> \"Git landing commit style\"").is_some(), "Landing style row should render");
+
+    // Return to Home: stale Reviewer: On override was cleared by Settings Default Crew Preset change
+    app.click("#settings-nav >> \"Back to chats\"");
+    app.frames(15);
+    assert!(
+        app.find("#home-navigator-controls >> \"Reviewer: Off\"").is_some(),
+        "Changing Default Crew Preset in Settings should clear stale Reviewer override"
+    );
+    // Switch back to standard Chat so persisted state is clean
+    app.click("#home-kind-switch >> \"Chat\"");
+    app.frames(10);
+    assert!(app.find("#home-navigator-controls").is_none(), "Navigator controls hide in Chat mode");
+    assert!(app.find("#home-navigator-logo").is_none(), "Home Navigator logo hides in Chat mode");
+
+    // Verify Mission Board tab renders cleanly when opening a Navigator session with tasks & guardrail pause
+    app.click("#shell-sidebar >> role:button \"Fix the build\"");
+    app.frames(15);
+    app.host
+        .shared("chat.session", zgx_script::Value::Nil)
+        .set(
+            zgx_script::Value::from_json(
+                r#"{
+                    "id": "a1",
+                    "state": "idle",
+                    "title": "Fix the build",
+                    "kind": "navigator",
+                    "access": "full-access",
+                    "navigator": {
+                        "crewPresetId": "cross-review",
+                        "avatar": "navigator_agent_04_cyberpunk_violet",
+                        "maxConcurrentWorkers": 6,
+                        "readOnlyNavigator": true
+                    },
+                    "mission": {
+                        "missionId": "m-test",
+                        "goal": "Refactor the authentication parser, wire live Match Navigator permission inheritance across workers, and verify complete test coverage before landing.",
+                        "wave": 2,
+                        "status": "pausedGuardrail",
+                        "pauseReason": { "kind": "retryLimit", "taskId": "t1", "attempts": 3 },
+                        "updatedAt": "2026-12-21T18:00:00Z",
+                        "tasks": [
+                            {
+                                "id": "t1",
+                                "title": "Implement parser cleanup",
+                                "role": "implementer",
+                                "status": "reviewing",
+                                "isolation": "worktree",
+                                "harness": "claude-code",
+                                "model": "claude-sonnet-4",
+                                "branch": "cielon/nav-t1",
+                                "workerChatId": "w1",
+                                "diffAdded": 42,
+                                "diffRemoved": 11,
+                                "review": { "verdict": "approved", "harness": "codex" }
+                            },
+                            {
+                                "id": "t2",
+                                "title": "Audit shared config",
+                                "role": "scout",
+                                "status": "running",
+                                "isolation": "shared",
+                                "harness": "codex",
+                                "model": "gpt-5.3-codex",
+                                "workerChatId": "w2"
+                            },
+                            {
+                                "id": "t3",
+                                "title": "Run final integration suite",
+                                "role": "tester",
+                                "status": "planned",
+                                "isolation": "auto",
+                                "dependsOn": ["t1", "t2"]
+                            }
+                        ]
+                    }
+                }"#,
+            )
+            .expect("json"),
+        );
+    app.frames(30);
+    assert!(app.find("#mission-board-tab").is_some(), "Mission Board should auto-open and render for Navigator chat");
+    assert!(app.find("#mission-navigator-logo").is_some(), "Prominent Navigator logo should render on Mission Board");
+    let mission_logo = app.bounds("#mission-navigator-logo");
+    assert!(
+        mission_logo.width >= 40. && mission_logo.height >= 40.,
+        "Mission Board Navigator logo must be >= 40x40: {mission_logo:?}"
+    );
+    assert!(app.find("#mission-board-tab >> \"Mission · Wave 2\"").is_some(), "Mission wave header should render");
+    assert!(app.find("#mission-board-tab >> \"Guardrail pause\"").is_some(), "Guardrail pause banner should render");
+    assert!(app.find("#mission-board-tab >> \"Implement parser cleanup\"").is_some(), "Mission task row should render");
+    assert!(app.find("#mission-board-tab >> \"Reviewer approved\"").is_some(), "Review verdict badge should render");
+    assert!(
+        app.find("#mission-board-tab >> \"Reviewer gate\"").is_some(),
+        "Mission Board on cross-review with omitted requireReviewer should still show Reviewer gate badge"
+    );
+    assert!(app.find("#mission-board-tab >> \"Max 6 threads\"").is_some(), "Mission Board should show effective thread cap badge");
+    assert!(app.find("#mission-configure-crew").is_some(), "Mission Board should render Configure crew button");
+
+    // Header shows resolved Match Navigator (Full access) badge instead of confusing standalone Read-only
+    assert!(
+        app.find("#mission-worker-access >> \"Match Navigator (Full access)\"").is_some(),
+        "Mission Board header should show resolved Match Navigator (Full access) badge"
+    );
+    assert!(
+        app.find("#mission-board-tab >> \"Read-only\"").is_none(),
+        "Confusing standalone Read-only badge should be removed"
+    );
+
+    // Long mission goal wraps cleanly within panel width across multiple lines
+    let tab_bounds = app.bounds("#mission-board-tab");
+    let goal_bounds = app.bounds("#mission-board-goal");
+    assert!(
+        goal_bounds.width > 100. && goal_bounds.width <= tab_bounds.width + 1.,
+        "Mission goal ({goal_bounds:?}) must stay within panel width ({tab_bounds:?})"
+    );
+    assert!(
+        goal_bounds.height >= 30.,
+        "Long mission goal must wrap across multiple lines instead of clipping: {goal_bounds:?}"
+    );
+
+    // Settled worktree task shows Land button; running shared task does NOT show Land
+    assert!(app.find("#mission-task-t1 >> \"Land\"").is_some(), "Reviewing worktree task should render Land button");
+    assert!(app.find("#mission-task-t2 >> \"Land\"").is_none(), "Running shared checkout task must NOT render Land button");
+
+    // Planned task shows Waiting on dependencies and no noisy Discard button row
+    assert!(
+        app.find("#mission-task-t3 >> \"Waiting on: Implement parser cleanup, Audit shared config\"").is_some(),
+        "Planned task with dependsOn should display Waiting on dependencies"
+    );
+    assert!(app.find("#mission-task-t3 >> \"Discard\"").is_none(), "Planned task should not show noisy Discard button");
+    assert!(app.find("#mission-task-t3 >> \"Land\"").is_none(), "Planned task must not show Land button");
+
+    // Live worker approval in chat.asks + chat.ask_details reactively renders approval card WITHOUT changing chat.session
+    app.host
+        .shared("chat.ask_details", zgx_script::Value::Nil)
+        .set(
+            zgx_script::Value::from_json(
+                r#"{ "w2": { "request": "req-42", "kind": "approval", "command": "cargo test -p zeron-engine" } }"#,
+            )
+            .expect("json"),
+        );
+    app.host
+        .shared("chat.asks", zgx_script::Value::Nil)
+        .set(zgx_script::Value::from_json(r#"{ "w2": "approval" }"#).expect("json"));
+    app.frames(20);
+    assert!(app.find("#mission-approval-w2").is_some(), "Live worker approval card should render reactively");
+    assert!(app.find("#mission-approval-w2 >> \"Needs approval\"").is_some(), "Approval card should show Needs approval badge");
+    assert!(app.find("#mission-approval-w2 >> \"Allow once\"").is_some(), "Approval card should show Allow once button");
+    assert!(app.find("#mission-approval-w2 >> \"Deny\"").is_some(), "Approval card should show Deny button");
+    assert!(
+        app.find("#mission-task-t2 >> \"Needs approval\"").is_some(),
+        "Task card badge should elevate reactively to Needs approval"
+    );
 }

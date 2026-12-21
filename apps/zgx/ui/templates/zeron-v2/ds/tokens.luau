@@ -277,6 +277,7 @@ function M.setup()
 				sm = 380,
 				md = 460,
 				lg = 560,
+				wide = 1120,
 				sheet = 400,
 			},
 			toast = { width = 340 },

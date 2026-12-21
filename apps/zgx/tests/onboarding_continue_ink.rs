@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use zgx::scene::{Color, NodeId, NodeKind};
-use zgx::theme::tok;
+use zgx::theme::{ColorToken, tok, token};
 use zgx_script::{ScriptHost, testing::TestApp};
 
 fn ui_dir() -> PathBuf {
@@ -22,11 +22,11 @@ fn ink(app: &TestApp, node: NodeId) -> Option<Color> {
     None
 }
 
-fn words(app: &mut TestApp, name: &str) -> Option<Color> {
-    let button = app
-        .find(&format!("role:button \"{name}\""))
-        .unwrap_or_else(|| panic!("no {name}:\n{}", app.tree()));
-    ink(app, button)
+fn words(app: &mut TestApp, selector: &str) -> Option<Color> {
+    let node = app
+        .find(selector)
+        .unwrap_or_else(|| panic!("no {selector}:\n{}", app.tree()));
+    ink(app, node)
 }
 
 #[test]
@@ -46,14 +46,19 @@ fn the_footer_wears_each_schemes_ink() {
         app.frames(30);
         let theme = app.ui.theme().root().clone();
         assert_eq!(
-            words(&mut app, "Continue"),
-            Some(theme.color_untracked(tok::TEXT_PRIMARY)),
-            "after {scheme}: Continue's words in the scheme's text.primary"
+            words(&mut app, "#appearance-continue"),
+            Some(theme.color_untracked(ColorToken(token("zeron.window")))),
+            "after {scheme}: Continue's inverted pill words in the scheme's zeron.window"
         );
         assert_eq!(
-            words(&mut app, "Back"),
+            words(&mut app, "\"Make it yours\""),
+            Some(theme.color_untracked(tok::TEXT_PRIMARY)),
+            "after {scheme}: heading words in the scheme's text.primary"
+        );
+        assert_eq!(
+            words(&mut app, "#ando-header-context"),
             Some(theme.color_untracked(tok::TEXT_SECONDARY)),
-            "after {scheme}: Back's words at rest in the scheme's text.secondary"
+            "after {scheme}: header words at rest in the scheme's text.secondary"
         );
     }
 }

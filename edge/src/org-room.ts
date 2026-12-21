@@ -1090,12 +1090,15 @@ export class OrgRoom extends DurableObject<Env> {
   private resolveRoleForShareRow(
     share: ShareRow,
     members: readonly ShareMemberRecord[],
-    userId: string
+    userId: string,
+    allowWholeOrgShare = this.readPolicies().allowWholeOrgShare
   ): ShareRole | null {
     if (share.deleted_at !== null || this.isRevoked(userId)) return null;
     if (share.owner_user_id === userId) return "owner";
     const member = members.find((m) => m.userId === userId);
-    return member?.role ?? (share.org_role === "none" ? null : share.org_role);
+    if (member) return member.role;
+    if (!allowWholeOrgShare || share.org_role === "none") return null;
+    return share.org_role;
   }
 
   // The Cloud account checks this inside its serialized reach-change queue.
@@ -1110,7 +1113,8 @@ export class OrgRoom extends DurableObject<Env> {
     if (this.promoting.has(chatId)) return true;
     const share = this.readShareRow(chatId);
     if (!share || share.deleted_at !== null) return false;
-    if (share.org_role === "driver" || this.readShareMembers(chatId).some((m) => m.role === "driver")) {
+    const allowWholeOrg = this.readPolicies().allowWholeOrgShare;
+    if ((allowWholeOrg && share.org_role === "driver") || this.readShareMembers(chatId).some((m) => m.role === "driver")) {
       return true;
     }
     return this.hasActiveControlGrants(chatId);
@@ -1537,13 +1541,17 @@ export class OrgRoom extends DurableObject<Env> {
       .map((r) => r.child_chat_id as string);
   }
 
-  private snapshotSocketRoles(share: ShareRow | undefined, members: readonly ShareMemberRecord[]): Map<string, ShareRole | null> {
+  private snapshotSocketRoles(
+    share: ShareRow | undefined,
+    members: readonly ShareMemberRecord[],
+    allowWholeOrgShare?: boolean
+  ): Map<string, ShareRole | null> {
     const roles = new Map<string, ShareRole | null>();
     if (!share || share.deleted_at !== null) return roles;
     for (const ws of this.ctx.getWebSockets()) {
       const state = ws.deserializeAttachment() as OrgSocketState | null;
       if (!state || roles.has(state.userId)) continue;
-      roles.set(state.userId, this.resolveRoleForShareRow(share, members, state.userId));
+      roles.set(state.userId, this.resolveRoleForShareRow(share, members, state.userId, allowWholeOrgShare));
     }
     return roles;
   }
@@ -1797,11 +1805,12 @@ export class OrgRoom extends DurableObject<Env> {
     members: readonly ShareMemberRecord[],
     revokedUserId?: string
   ): Omit<AclSyncPayload, "chatId" | "orgId"> {
+    const effectiveOrgRole: OrgShareRole = this.readPolicies().allowWholeOrgShare ? share.org_role : "none";
     return {
       rootChatId: share.root_chat_id,
       ownerUserId: share.owner_user_id,
       hostKind: share.host_kind,
-      orgRole: share.org_role,
+      orgRole: effectiveOrgRole,
       frozen: share.frozen !== 0,
       aclVersion: share.acl_version,
       deleted: share.deleted_at !== null,
@@ -1845,8 +1854,9 @@ export class OrgRoom extends DurableObject<Env> {
     if (revokedInRoom || !membership.active) {
       return { shareExists: true, revoked: revokedInRoom, access: null };
     }
+    const policies = this.readPolicies();
     const members = this.readShareMembers(share.chat_id);
-    const role = this.resolveRoleForShareRow(share, members, userId);
+    const role = this.resolveRoleForShareRow(share, members, userId, policies.allowWholeOrgShare);
     if (role === null) {
       return { shareExists: true, revoked: false, access: null };
     }
@@ -1860,7 +1870,6 @@ export class OrgRoom extends DurableObject<Env> {
       await this.revokeExpiredControlGrantPeers(share, orgId, expiredGrants);
     }
     const supportsControlGrants = (share.supports_control_grants ?? 0) !== 0;
-    const policies = this.readPolicies();
     const policyPermitsGrant =
       (share.host_kind !== "local" || policies.allowLocalHostDrivers) &&
       (policies.allowWholeOrgShare || members.some((m) => m.userId === userId));
@@ -1881,6 +1890,7 @@ export class OrgRoom extends DurableObject<Env> {
         activeControlGrant = null;
       }
     }
+    const effectiveOrgRole: OrgShareRole = policies.allowWholeOrgShare ? share.org_role : "none";
     return {
       shareExists: true,
       revoked: false,
@@ -1892,7 +1902,7 @@ export class OrgRoom extends DurableObject<Env> {
         hostDeviceId: share.host_device_id,
         hostKind: share.host_kind,
         spaceId: share.space_id ?? null,
-        orgRole: share.org_role,
+        orgRole: effectiveOrgRole,
         role,
         frozen: share.frozen !== 0,
         localTerminalOptIn: share.local_terminal_opt_in !== 0,
@@ -4118,12 +4128,15 @@ export class OrgRoom extends DurableObject<Env> {
       if (patch.defaultLocalApprovalOwnerOnly === false) {
         return json({ error: "policy_denied", message: "Local approvals are owner-only." }, 403);
       }
+      const priorPolicies = this.readPolicies();
       const policies = this.updatePolicies(patch, userId);
       this.broadcast({ type: "policy_update", policies });
       const revocations: Array<{
         readonly deviceId?: string;
+        readonly chatId?: string;
+        readonly childChatIds?: readonly string[];
         readonly ownerUserId: string;
-        readonly body: { readonly chatId?: string; readonly excludeUserIds?: readonly string[] };
+        readonly body: { readonly chatId?: string; readonly excludeUserIds?: readonly string[]; readonly reason?: string };
       }> = [];
       if (patch.allowLocalHostDrivers === false) {
         const localShares = this.ctx.storage.sql
@@ -4153,7 +4166,7 @@ export class OrgRoom extends DurableObject<Env> {
             syncs.push(this.pushControlGrantSync(s.chat_id, orgId, s.owner_user_id, revokedGrants));
           }
           if (s.org_role === "driver" || members.some(m => m.role === "driver")) {
-            const before = this.snapshotSocketRoles(s, members);
+            const before = this.snapshotSocketRoles(s, members, priorPolicies.allowWholeOrgShare);
             const version = this.nextAclVersionFor(s.chat_id, s);
             this.ctx.storage.sql.exec("UPDATE share_members SET role = 'viewer' WHERE chat_id = ? AND role = 'driver'", s.chat_id);
             this.ctx.storage.sql.exec(
@@ -4193,6 +4206,8 @@ export class OrgRoom extends DurableObject<Env> {
         const orgPolicySyncs: Promise<void>[] = [];
         for (const s of orgShares) {
           const members = this.readShareMembers(s.chat_id);
+          const before = this.snapshotSocketRoles(s, members, priorPolicies.allowWholeOrgShare);
+          const now = Date.now();
           const { updated: revokedGrants, clearedUsers } = this.ctx.storage.transactionSync(() =>
             this.terminateControlGrantsInTx({
               chatId: s.chat_id,
@@ -4200,7 +4215,7 @@ export class OrgRoom extends DurableObject<Env> {
               status: "revoked",
               reason: "policy_denied",
               actorUserId: userId,
-              now: Date.now()
+              now
             })
           );
           for (const uid of clearedUsers) {
@@ -4212,18 +4227,61 @@ export class OrgRoom extends DurableObject<Env> {
           if (revokedGrants.length > 0) {
             orgPolicySyncs.push(this.pushControlGrantSync(s.chat_id, orgId, s.owner_user_id, revokedGrants));
           }
-          if (!s.host_device_id) continue;
+          const version = this.nextAclVersionFor(s.chat_id, s);
+          this.ctx.storage.sql.exec(
+            "UPDATE shares SET org_role = 'none', acl_version = ? WHERE chat_id = ?",
+            version,
+            s.chat_id
+          );
+          this.recordMaxAclVersion(s.chat_id, version);
+          const saved = this.readShareRow(s.chat_id)!;
+          const updated = this.readShareMembers(s.chat_id);
+          const purgedUsers = this.ctx.storage.transactionSync(() =>
+            this.purgeInaccessibleDataForChat(s.chat_id, saved, updated)
+          );
+          for (const uid of purgedUsers) {
+            this.sendNotificationsSyncToUser(uid, {
+              unreadCount: this.countUnreadNotifications(uid),
+              clearedChatId: s.chat_id
+            });
+          }
+          if (!this.hasDirectDrivers(s.chat_id)) this.isolated.delete(s.chat_id);
+          this.broadcastShareDelta(s.chat_id, orgId, before, saved, updated);
+          const childIds = this.listChildIdsForRoot(s.chat_id);
+          orgPolicySyncs.push(
+            this.pushChatAclSync([s.chat_id, ...childIds], orgId, this.syncPayloadForShare(saved, updated))
+          );
           revocations.push({
-            deviceId: s.host_device_id,
+            chatId: s.chat_id,
+            childChatIds: childIds,
             ownerUserId: s.owner_user_id,
             body: {
               chatId: s.root_chat_id,
-              excludeUserIds: [
-                s.owner_user_id,
-                ...members.filter((m) => m.role === "driver").map((m) => m.userId)
-              ]
+              excludeUserIds: [s.owner_user_id, ...updated.map((m) => m.userId)],
+              reason: "policy_denied"
             }
           });
+          if (s.host_device_id) {
+            const allowedDeviceUsers = [
+              s.owner_user_id,
+              ...updated
+                .filter(
+                  (m) =>
+                    m.role === "driver" ||
+                    this.readActiveControlGrantForUser(s.chat_id, m.userId, now, saved) !== null
+                )
+                .map((m) => m.userId)
+            ];
+            revocations.push({
+              deviceId: s.host_device_id,
+              ownerUserId: s.owner_user_id,
+              body: {
+                chatId: s.root_chat_id,
+                excludeUserIds: allowedDeviceUsers,
+                reason: "policy_denied"
+              }
+            });
+          }
         }
         await Promise.all(orgPolicySyncs);
       }

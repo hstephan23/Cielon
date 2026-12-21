@@ -33,6 +33,8 @@ fn chat(id: &str, device_id: &str) -> Chat {
         last_seen_at: None,
         room_gen: None,
         api_usage: None,
+        kind: zeron_proto::ChatKind::Standard,
+        navigator: None,
         sleep: None,
     }
 }

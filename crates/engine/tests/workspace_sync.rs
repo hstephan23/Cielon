@@ -716,6 +716,8 @@ async fn legacy_workspace_doc_migrates_instantly_on_first_boot() {
                 space_id: Some("space-legacy".into()),
                 last_seen_at: Some(now),
                 api_usage: None,
+                kind: Default::default(),
+                navigator: None,
                 sleep: None,
             })
             .unwrap();

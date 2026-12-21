@@ -778,4 +778,70 @@ describe("Multiplayer Personal Inbox & Catch-Up Visits (Milestone 3)", () => {
     expect(hello3.unreadNotifications).toEqual([]);
     ws3.socket.close();
   });
+
+  it("allows Cloud Runners to POST and DELETE /org/:orgId/shares/:chatId/pending-decision for their hosted share", async () => {
+    const orgId = newId("org");
+    const ownerId = newUserId("owner");
+    const viewerId = newUserId("viewer");
+
+    await seedOrg(orgId, [
+      { userId: ownerId, role: "admin" },
+      { userId: viewerId, role: "member" }
+    ]);
+
+    const ownerTok = bearerOf(ownerId, orgId);
+    const runnerDevice = `cloud-${crypto.randomUUID().slice(0, 8)}`;
+    const runnerTok = `runner:${ownerId}@${orgId}:${runnerDevice}`;
+    const otherRunnerTok = `runner:${ownerId}@${orgId}:cloud-other`;
+    const chatId = newId("chat_runner_pd");
+
+    expect(
+      (
+        await api("PUT", `/org/${orgId}/shares/${chatId}`, ownerTok, {
+          hostDeviceId: runnerDevice,
+          hostKind: "personal_cloud",
+          title: "Cloud runner pending decision",
+          orgRole: "none",
+          members: [{ userId: viewerId, role: "viewer" }]
+        })
+      ).status
+    ).toBe(200);
+
+    const ownerWs = await connectOrgWs(orgId, ownerTok, "owner-ui");
+    await ownerWs.nextMatching((m) => m.type === "hello");
+
+    const decisionId = "dec_cloud_1";
+    const postRes = await api("POST", `/org/${orgId}/shares/${chatId}/pending-decision`, runnerTok, {
+      decisionId,
+      decisionKind: "approval",
+      toolName: "Bash",
+      promptPreview: "Deploy edge worker?"
+    });
+    expect(postRes.status).toBe(200);
+
+    const notifMsg = await ownerWs.nextMatching(
+      (m) => m.type === "notification" && (m.notification as OrgNotification)?.kind === "pending_decision"
+    );
+    expect((notifMsg.notification as OrgNotification).payload?.decisionId).toBe(decisionId);
+
+    // A runner from a different device not hosting the chat is still refused by runnerChatGate (403).
+    expect(
+      (
+        await api("POST", `/org/${orgId}/shares/${chatId}/pending-decision`, otherRunnerTok, {
+          decisionId: "dec_bad",
+          decisionKind: "approval"
+        })
+      ).status
+    ).toBe(403);
+
+    // Hosting runner clears the pending decision via DELETE.
+    const delRes = await api("DELETE", `/org/${orgId}/shares/${chatId}/pending-decision/${decisionId}`, runnerTok);
+    expect(delRes.status).toBe(200);
+    const clearedMsg = await ownerWs.nextMatching(
+      (m) => m.type === "notifications_sync" && Array.isArray(m.clearedIds) && (m.clearedIds as string[]).length === 1
+    );
+    expect(clearedMsg.unreadCount).toBe(0);
+
+    ownerWs.socket.close();
+  });
 });

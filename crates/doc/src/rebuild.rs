@@ -42,6 +42,9 @@ pub fn rebuild_thin_doc(source: &SessionDoc) -> Result<ThinRebuild, DocError> {
     if let Some(summary) = source.fork_handoff_summary() {
         thin.set_fork_handoff_summary(&summary)?;
     }
+    if let Some(board) = source.mission_board() {
+        thin.set_mission_board(&board)?;
+    }
     let mut sidecar = Vec::new();
     let entries = source.read_entries()?;
     let entry_count = entries.len();

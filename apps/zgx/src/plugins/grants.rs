@@ -24,6 +24,8 @@ pub const SHARED_READ: &[(&str, Option<&str>)] = &[
     ("window.corner_radius", None),
     ("window.blur", None),
     ("platform", None),
+    ("private_text_forced", None),
+    ("streamer.active", None),
 ];
 
 pub const SHARED_WRITE: &[(&str, &str)] = &[("sidebar.filter", "zeron.sidebar.filter")];

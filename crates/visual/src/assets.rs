@@ -67,3 +67,13 @@ pub fn valid_name(name: &str) -> bool {
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
 }
+
+pub fn validate_bytes(bytes: &[u8]) -> Result<(), String> {
+    if crate::image::dimensions(bytes).is_ok() {
+        return Ok(());
+    }
+    if crate::model::Model::parse(bytes).is_ok() {
+        return Ok(());
+    }
+    Err("not a supported visual asset (PNG, JPEG, WebP, Radiance HDR, or glTF/GLB model)".into())
+}
