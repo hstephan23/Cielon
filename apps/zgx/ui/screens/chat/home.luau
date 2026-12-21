@@ -7,6 +7,8 @@ local Dock = require("@app/screens/chat/dock")
 local Placement = require("@app/screens/chat/composer_place")
 local EmptyState = require("@ds/empty_state")
 local ds = require("@ds")
+local Icon = require("@ds/icon")
+local material = require("@ds/material")
 local navigator = require("@account/navigator")
 local AvatarPicker = require("@app/screens/chat/navigator_avatar_picker")
 local motion = require("@ds/motion")
@@ -236,6 +238,183 @@ local function first_project(): Node
 	}
 end
 
+local function is_light_theme(): boolean
+	local kind = ui.theme.kind()
+	return kind == "light" or kind == "high-contrast-light"
+end
+
+local SWITCH_H = 32
+local SWITCH_BORDER = 1
+local SWITCH_PAD = 2
+local SWITCH_THUMB_H = SWITCH_H - (SWITCH_BORDER + SWITCH_PAD) * 2
+local SWITCH_SEG_W = 104
+
+type KindOption = {
+	value: "standard" | "navigator",
+	label: string,
+	icon: Icon.Name,
+	accent_when_active: boolean?,
+}
+
+local KIND_OPTIONS: { KindOption } = {
+	{ value = "standard", label = "Chat", icon = "chat-round-line" },
+	{ value = "navigator", label = "Navigator", icon = "star", accent_when_active = true },
+}
+
+local HomeKindSwitcher = ui.component(function(props: { value: State<any> }): Node
+	local value = props.value
+	local index = ui.computed(function(): number
+		return if value:get() == "navigator" then 1 else 0
+	end)
+	local pos = ui.use_state(index:peek())
+	local anim: any = nil
+	local last_index = index:peek()
+	ui.effect(function()
+		local cur = index:get()
+		if cur == last_index then
+			return
+		end
+		last_index = cur
+		if anim then
+			anim:cancel()
+			anim = nil
+		end
+		if motion.reduced_now() then
+			pos:set(cur)
+		else
+			anim = anime.animate(pos, { value = cur, duration = motion.ms(180), ease = "out(3)" })
+		end
+	end)
+	ui.on_cleanup(function()
+		if anim then
+			anim:cancel()
+			anim = nil
+		end
+	end)
+
+	local segments: { Node } = {}
+	for _, opt in KIND_OPTIONS do
+		local hovered = ui.use_state(false)
+		local function chosen(): boolean
+			return value:get() == opt.value
+		end
+		local function pick_label_color(): string
+			if chosen() or hovered:get() then
+				return "$text.primary"
+			end
+			return if is_light_theme() then "$text.secondary" else "$text.tertiary"
+		end
+		table.insert(
+			segments,
+			ui.row {
+				role = "radio",
+				checked = chosen,
+				focusable = true,
+				cursor = "pointer",
+				w = ui.raw(SWITCH_SEG_W, "balanced equal-width Home mode pill segment"),
+				h_full = true,
+				shrink = 0,
+				gap = "$zeron.space.tight",
+				items = "center",
+				justify = "center",
+				rounded = "$radius.full",
+				color = pick_label_color,
+				focus = { outline = 1, outline_offset = -1, outline_color = "$focus.ring" },
+				on_hover = function(inside: boolean)
+					hovered:set(inside)
+				end,
+				on_click = function()
+					value:set(opt.value)
+				end,
+				on_key = function(e)
+					if e.key == " " or e.key == "Enter" then
+						value:set(opt.value)
+						return true
+					elseif e.key == "ArrowLeft" then
+						value:set("standard")
+						return true
+					elseif e.key == "ArrowRight" then
+						value:set("navigator")
+						return true
+					end
+					return false
+				end,
+				ds.Icon {
+					name = opt.icon,
+					size = 13,
+					glyph_stroke = true,
+					color = if opt.accent_when_active
+						then function(): string
+							if chosen() then
+								return "$accent"
+							end
+							return pick_label_color()
+						end
+						else nil,
+				},
+				ui.text {
+					opt.label,
+					literal = true,
+					text_size = "$font.size.sm",
+					weight = "$font.weight.medium",
+				},
+			}
+		)
+	end
+
+	return ui.row {
+		id = "home-kind-segmented",
+		role = "radiogroup",
+		label = "Session mode",
+		relative = true,
+		h = "$control.height",
+		w = ui.raw(SWITCH_SEG_W * #KIND_OPTIONS + (SWITCH_BORDER + SWITCH_PAD) * 2, "symmetric capsule width matching two segments plus border and inset"),
+		p = "$zeron.space.hair",
+		shrink = 0,
+		items = "center",
+		rounded = "$radius.full",
+		border = SWITCH_BORDER,
+		border_color = "$zeron.composer.edge",
+		bg = function(): string
+			if is_light_theme() then
+				return "$zeron.secondary.bg"
+			end
+			return if material.see_through() then "$zeron.composer.tint" else "$zeron.composer.solid"
+		end,
+		backdrop_blur = function(): number
+			return if material.see_through() then 16 else 0
+		end,
+		shadow = function(): string
+			if is_light_theme() then
+				return "$zeron.highlight"
+			end
+			return if material.see_through() then "$zeron.island.shadow" else "$shadow.sm"
+		end,
+		inset_shadow = if finish then "$zeron.highlight" else nil,
+		ui.div {
+			id = "home-kind-segmented-thumb",
+			absolute = true,
+			left = "$zeron.space.hair",
+			top = "$zeron.space.hair",
+			w = ui.raw(SWITCH_SEG_W, "matches one equal-width Home mode pill segment"),
+			h = ui.raw(SWITCH_THUMB_H, "concentric pill thumb height inside 32px bordered capsule"),
+			rounded = "$radius.full",
+			pointer_events = "none",
+			bg = "$zeron.selected.bg",
+			border = 1,
+			border_color = function(): string
+				return if is_light_theme() then "$border.subtle" else "$border"
+			end,
+			shadow = "$shadow.sm",
+			inset_shadow = if finish then "$zeron.selected.highlight" else nil,
+			x = function(): number
+				return pos:get() * SWITCH_SEG_W
+			end,
+		},
+		table.unpack(segments),
+	}
+end)
+
 local home_pane_w = ui.state("chat_home_pane_w", 960)
 local home_pane_h = ui.state("chat_home_pane_h", 680)
 local home_headline_entered = ui.state("chat_home_headline_entered", false)
@@ -325,12 +504,13 @@ local Home = ui.component(function(): Node
 	end)
 
 	local headline_top = ui.computed(function(): number
-		local lift = if navigator.new_kind:get() == "navigator" then 106 else 94
+		local lift = if navigator.new_kind:get() == "navigator" then 112 else 98
 		return math.max(36, math.floor(composer_top() - lift))
 	end)
 
 	local switcher_top = ui.computed(function(): number
-		return math.max(82, math.floor(composer_top() - 44))
+		local min_top = if drafting:get() then 48 else 82
+		return math.max(min_top, math.floor(composer_top() - 48))
 	end)
 
 	local nav_controls_top = ui.computed(function(): number
@@ -495,14 +675,7 @@ local Home = ui.component(function(): Node
 				pointer_events = "none",
 				ui.div {
 					pointer_events = "auto",
-					ds.Segmented {
-						id = "home-kind-segmented",
-						value = navigator.new_kind :: any,
-						options = {
-							{ value = "standard", label = "Chat" },
-							{ value = "navigator", label = "Navigator" },
-						},
-					},
+					HomeKindSwitcher { value = navigator.new_kind :: any },
 				},
 			}
 		end),

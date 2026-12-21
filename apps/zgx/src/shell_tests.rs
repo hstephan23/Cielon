@@ -954,9 +954,22 @@ fn navigator_home_and_settings_render_cleanly() {
     app.frames(20);
     let headline = app.bounds("#home-headline-row");
     let switcher = app.bounds("#home-kind-switch");
+    let seg = app.bounds("#home-kind-segmented");
+    let thumb = app.bounds("#home-kind-segmented-thumb");
     let composer = app.bounds("#chat-composer");
-    eprintln!("HEADLINE: {headline:?}\nSWITCHER: {switcher:?}\nCOMPOSER: {composer:?}");
+    eprintln!("HEADLINE: {headline:?}\nSWITCHER: {switcher:?}\nSEG: {seg:?}\nTHUMB: {thumb:?}\nCOMPOSER: {composer:?}");
     assert!(switcher.width > 80. && switcher.height >= 24., "Chat|Navigator switcher must have visible size: {switcher:?}");
+    assert!(
+        ((seg.x + seg.width * 0.5) - (composer.x + composer.width * 0.5)).abs() <= 1.0,
+        "Chat|Navigator pill ({seg:?}) must be horizontally centered over composer ({composer:?})"
+    );
+    let top_inset = thumb.y - seg.y;
+    let bot_inset = (seg.y + seg.height) - (thumb.y + thumb.height);
+    let left_inset = thumb.x - seg.x;
+    assert!(
+        (top_inset - bot_inset).abs() <= 0.5 && (top_inset - left_inset).abs() <= 0.5 && top_inset >= 2.0,
+        "Chat thumb ({thumb:?}) must sit concentrically inset inside track ({seg:?}): top={top_inset} bot={bot_inset} left={left_inset}"
+    );
     assert!(
         switcher.y + switcher.height <= composer.y - 8.,
         "Chat|Navigator switcher ({switcher:?}) must sit clearly above composer ({composer:?}) with zero overlap"
@@ -989,6 +1002,14 @@ fn navigator_home_and_settings_render_cleanly() {
     );
     let nav_headline = app.bounds("#home-headline-row");
     let nav_switcher = app.bounds("#home-kind-switch");
+    let nav_seg = app.bounds("#home-kind-segmented");
+    let nav_thumb = app.bounds("#home-kind-segmented-thumb");
+    let nav_right_inset = (nav_seg.x + nav_seg.width) - (nav_thumb.x + nav_thumb.width);
+    let nav_top_inset = nav_thumb.y - nav_seg.y;
+    assert!(
+        (nav_top_inset - nav_right_inset).abs() <= 0.5 && nav_thumb.x > nav_seg.x + nav_seg.width * 0.45,
+        "Navigator thumb ({nav_thumb:?}) must glide to the right segment with concentric inset inside ({nav_seg:?}): top={nav_top_inset} right={nav_right_inset}"
+    );
     assert!(
         nav_headline.y + nav_headline.height <= nav_switcher.y,
         "Navigator headline with logo ({nav_headline:?}) must not overlap switcher ({nav_switcher:?})"
