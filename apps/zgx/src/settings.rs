@@ -224,11 +224,8 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
         }
     });
     host.action("sound.play", |kind| {
-        let data: &'static [u8] = match text(&kind).as_str() {
-            "done" => SOUND_DONE,
-            "request" => SOUND_REQUEST,
-            "attention" => SOUND_ATTENTION,
-            _ => return,
+        let Some(data) = sound_bytes(text(&kind).as_str()) else {
+            return;
         };
         std::thread::spawn(move || play(data));
     });
@@ -373,6 +370,50 @@ const STREAMER_MODE: &str = "streamerMode";
 static SOUND_DONE: &[u8] = include_bytes!("../sounds/done.wav");
 static SOUND_REQUEST: &[u8] = include_bytes!("../sounds/request.wav");
 static SOUND_ATTENTION: &[u8] = include_bytes!("../sounds/attention.wav");
+
+static PACK_SOUNDS: &[(&str, &[u8])] = &[
+    ("done", SOUND_DONE),
+    ("request", SOUND_REQUEST),
+    ("attention", SOUND_ATTENTION),
+    ("liquid/done", include_bytes!("../sounds/liquid-done.wav")),
+    ("liquid/request", include_bytes!("../sounds/liquid-request.wav")),
+    ("liquid/attention", include_bytes!("../sounds/liquid-attention.wav")),
+    ("marimba/done", include_bytes!("../sounds/marimba-done.wav")),
+    ("marimba/request", include_bytes!("../sounds/marimba-request.wav")),
+    ("marimba/attention", include_bytes!("../sounds/marimba-attention.wav")),
+    ("kalimba/done", include_bytes!("../sounds/kalimba-done.wav")),
+    ("kalimba/request", include_bytes!("../sounds/kalimba-request.wav")),
+    ("kalimba/attention", include_bytes!("../sounds/kalimba-attention.wav")),
+    ("woodblock/done", include_bytes!("../sounds/woodblock-done.wav")),
+    ("woodblock/request", include_bytes!("../sounds/woodblock-request.wav")),
+    ("woodblock/attention", include_bytes!("../sounds/woodblock-attention.wav")),
+    ("handdrum/done", include_bytes!("../sounds/handdrum-done.wav")),
+    ("handdrum/request", include_bytes!("../sounds/handdrum-request.wav")),
+    ("handdrum/attention", include_bytes!("../sounds/handdrum-attention.wav")),
+    ("brush/done", include_bytes!("../sounds/brush-done.wav")),
+    ("brush/request", include_bytes!("../sounds/brush-request.wav")),
+    ("brush/attention", include_bytes!("../sounds/brush-attention.wav")),
+    ("tom/done", include_bytes!("../sounds/tom-done.wav")),
+    ("tom/request", include_bytes!("../sounds/tom-request.wav")),
+    ("tom/attention", include_bytes!("../sounds/tom-attention.wav")),
+    ("feltpiano/done", include_bytes!("../sounds/feltpiano-done.wav")),
+    ("feltpiano/request", include_bytes!("../sounds/feltpiano-request.wav")),
+    ("feltpiano/attention", include_bytes!("../sounds/feltpiano-attention.wav")),
+    ("rhodes/done", include_bytes!("../sounds/rhodes-done.wav")),
+    ("rhodes/request", include_bytes!("../sounds/rhodes-request.wav")),
+    ("rhodes/attention", include_bytes!("../sounds/rhodes-attention.wav")),
+    ("upright/done", include_bytes!("../sounds/upright-done.wav")),
+    ("upright/request", include_bytes!("../sounds/upright-request.wav")),
+    ("upright/attention", include_bytes!("../sounds/upright-attention.wav")),
+    ("pebble/done", include_bytes!("../sounds/pebble-done.wav")),
+    ("pebble/request", include_bytes!("../sounds/pebble-request.wav")),
+    ("pebble/attention", include_bytes!("../sounds/pebble-attention.wav")),
+];
+
+fn sound_bytes(kind: &str) -> Option<&'static [u8]> {
+    let key = kind.strip_prefix("rounded/").unwrap_or(kind);
+    PACK_SOUNDS.iter().find_map(|(name, bytes)| (*name == key).then_some(*bytes))
+}
 
 fn ui_settings_path() -> Option<std::path::PathBuf> {
     engine::get().ipc_endpoint().map(|(_, dir)| dir.join("ui-settings.json"))
@@ -772,11 +813,11 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn every_sound_registers_with_the_system_sound_server() {
-        for data in [SOUND_DONE, SOUND_REQUEST, SOUND_ATTENTION, crate::appshots::SOUND] {
+        for (name, data) in PACK_SOUNDS.iter().copied().chain(std::iter::once(("appshot", crate::appshots::SOUND))) {
             let path = sound_file(data).expect("write the sound");
             let registered = crate::system_sound::register(&path);
             let _ = std::fs::remove_file(&path);
-            registered.expect("the sound server should take the sound");
+            registered.unwrap_or_else(|e| panic!("the sound server refused {name}: {e}"));
         }
     }
 

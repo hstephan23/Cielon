@@ -210,6 +210,33 @@ local function visible_visits_for(org: string?, uid: string): { multiplayer.Chat
 	return out
 end
 
+local watched_pane_chats = ui.state("multiplayer_stub_pane_chats", {} :: { string })
+
+local function sync_pane_presence()
+	local org = auth_org_id()
+	local ids = watched_pane_chats:peek()
+	local p_state = presence_state_val:peek() or "ready"
+	local p_err = presence_error_val:peek()
+	local all = presence_map:peek()
+	local shares = shares_map:peek()
+	local chats: { [string]: multiplayer.PanePresenceSlot } = {}
+	for _, cid in ids do
+		local share = shares[cid]
+		if share and (not share.org_id or share.org_id == "" or share.org_id == org) then
+			local members = if p_state == "ready" then table.clone(all[cid] or {}) else {}
+			chats[cid] = {
+				members = members,
+				state = p_state,
+				error = p_err,
+			}
+		end
+	end
+	multiplayer.pane_presence_now:set({
+		org_id = org,
+		chats = chats,
+	})
+end
+
 local function sync_presence_only()
 	local org = auth_org_id()
 	local chat_id = active_chat:peek()
@@ -232,6 +259,7 @@ local function sync_presence_only()
 			error = nil,
 		})
 	end
+	sync_pane_presence()
 end
 
 local function sync()
@@ -367,6 +395,7 @@ local function sync()
 			state = p_state,
 			error = presence_error_val:peek(),
 		})
+		sync_pane_presence()
 		multiplayer.comments_now:set({
 			org_id = org,
 			chat_id = chat_id,
@@ -687,15 +716,31 @@ mp.remove_member = function(chat_id: string, user_id: string): any
 	end)
 end
 
+mp.watch_pane_presence = function(chat_ids: { string })
+	local next_ids: { string } = {}
+	for _, id in chat_ids or {} do
+		if type(id) == "string" and id ~= "" and not table.find(next_ids, id) then
+			table.insert(next_ids, id)
+			if #next_ids >= 6 then
+				break
+			end
+		end
+	end
+	watched_pane_chats:set(next_ids)
+	sync_pane_presence()
+end
+
 mp.set_presence = function(
 	chat_id: string,
 	state: multiplayer.PresenceState,
 	opts: {
 		viewport: (multiplayer.PresenceViewport | boolean)?,
 		pointer: (multiplayer.PresencePointer | boolean)?,
+		open_door: boolean?,
+		typing_draft: (string | boolean)?,
 	}?
 ): any
-	if opts == nil or (opts.viewport == nil and opts.pointer == nil) then
+	if opts == nil or (opts.viewport == nil and opts.pointer == nil and opts.open_door == nil and opts.typing_draft == nil) then
 		log(`multiplayer.set_presence:{chat_id}:{state}`)
 	end
 	presence_sent:push({
@@ -703,6 +748,8 @@ mp.set_presence = function(
 		state = state,
 		viewport = if opts then opts.viewport else nil,
 		pointer = if opts then opts.pointer else nil,
+		open_door = if opts then opts.open_door else nil,
+		typing_draft = if opts then opts.typing_draft else nil,
 	})
 	local all = table.clone(presence_map:peek())
 	local list = table.clone(all[chat_id] or {})
@@ -726,6 +773,16 @@ mp.set_presence = function(
 			then nil
 			elseif opts and type(opts.pointer) == "table" then table.clone(opts.pointer :: any)
 			else nil
+		local door: boolean? = if opts and opts.open_door ~= nil
+			then (if opts.open_door == true then true else nil)
+			elseif prev_mine then prev_mine.open_door
+			else nil
+		local draft: string? = if state ~= "typing"
+			then nil
+			elseif opts and opts.typing_draft == false then nil
+			elseif opts and type(opts.typing_draft) == "string" then opts.typing_draft
+			elseif prev_mine then prev_mine.typing_draft
+			else nil
 		table.insert(filtered, {
 			user_id = uid,
 			device_id = "dev-local",
@@ -733,6 +790,8 @@ mp.set_presence = function(
 			updated_at = os.time() * 1000,
 			viewport = vp,
 			pointer = ptr,
+			open_door = door,
+			typing_draft = draft,
 		})
 	end
 	all[chat_id] = filtered

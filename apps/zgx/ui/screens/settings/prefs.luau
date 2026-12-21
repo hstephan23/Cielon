@@ -54,6 +54,7 @@ ui.effect(function()
 end)
 
 M.sounds = ui.persist("settings_sounds", true)
+M.sound_pack = ui.persist("settings_sound_pack", "rounded")
 local each = {
 	done = ui.persist("settings_sound_done", true),
 	request = ui.persist("settings_sound_request", true),
@@ -67,6 +68,49 @@ end
 function M.chimes(kind: string): boolean
 	local one = each[kind]
 	return M.sounds:peek() and one ~= nil and one:peek()
+end
+
+M.SOUND_PACK_IDS = {
+	"rounded",
+	"liquid",
+	"marimba",
+	"kalimba",
+	"woodblock",
+	"handdrum",
+	"brush",
+	"tom",
+	"feltpiano",
+	"rhodes",
+	"upright",
+	"pebble",
+}
+local SOUND_PACK_SET: { [string]: boolean } = {}
+for _, id in M.SOUND_PACK_IDS do
+	SOUND_PACK_SET[id] = true
+end
+
+function M.sound_cue(kind: string, pack: string?): string
+	local active = pack or M.sound_pack:peek()
+	if active ~= "rounded" and SOUND_PACK_SET[active] then
+		return `{active}/{kind}`
+	end
+	return kind
+end
+
+function M.sound_pack_key(pack: string?): string
+	local active = pack or M.sound_pack:get()
+	return if SOUND_PACK_SET[active] then active else "rounded"
+end
+
+function M.SOUND_PACKS(): { { value: string, label: string } }
+	local out: { { value: string, label: string } } = {}
+	for _, id in M.SOUND_PACK_IDS do
+		table.insert(out, {
+			value = id,
+			label = ui.t(`settings.notifications.sound_pack.{id}`):get(),
+		})
+	end
+	return out
 end
 
 M.skill_completion = ui.persist("settings_skill_completion", {} :: { [string]: { dollar: boolean?, separate: boolean? } })

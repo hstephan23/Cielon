@@ -17,6 +17,7 @@ search.index(M.ID, ui.t("settings.notifications.title"), ui.t("settings.notifica
 	{ key = "agent_updates", title = ui.t("settings.notifications.agent_updates.label"), section = ui.t("settings.notifications.desktop_section"), terms = ui.t("settings.notifications.agent_updates.terms") },
 	{ key = "background_only", title = ui.t("settings.notifications.background_only.label"), section = ui.t("settings.notifications.desktop_section"), terms = ui.t("settings.notifications.background_only.terms") },
 	{ key = "sounds", title = ui.t("settings.notifications.sounds.label"), section = ui.t("settings.notifications.sounds_section"), terms = ui.t("settings.notifications.sounds.terms") },
+	{ key = "sound_pack", title = ui.t("settings.notifications.sound_pack.label"), section = ui.t("settings.notifications.sounds_section"), terms = ui.t("settings.notifications.sound_pack.terms") },
 	{ key = "sound_done", title = ui.t("settings.notifications.sound_done.label"), section = ui.t("settings.notifications.sounds_section"), terms = ui.t("settings.notifications.sound_done.terms") },
 	{ key = "sound_request", title = ui.t("settings.notifications.sound_request.label"), section = ui.t("settings.notifications.sounds_section"), terms = ui.t("settings.notifications.sound_request.terms") },
 	{ key = "sound_attention", title = ui.t("settings.notifications.sound_attention.label"), section = ui.t("settings.notifications.sounds_section"), terms = ui.t("settings.notifications.sound_attention.terms") },
@@ -77,6 +78,24 @@ local function row(key: string, props: any): Node
 	return search.anchor(key, ds.Settings.Row(props))
 end
 
+local function sound_control(kind: string, switch_label: Label): Node
+	return ui.row {
+		items = "center",
+		gap = "$space.2",
+		ds.IconButton {
+			id = `sound-preview-{kind}`,
+			icon = "volume-loud",
+			size = "sm",
+			tone = "quiet",
+			label = ui.t("settings.notifications.preview_sound"),
+			on_click = function()
+				host.invoke("sound.play", prefs.sound_cue(kind))
+			end,
+		},
+		ds.Switch { value = prefs.sound(kind), label = switch_label },
+	}
+end
+
 function M.view(): Node
 	visits.once("notifications", load)
 	return ds.Settings.Page {
@@ -121,17 +140,38 @@ function M.view(): Node
 					label = ui.t("settings.notifications.sounds.label"),
 					control = ds.Switch { value = prefs.sounds, label = ui.t("settings.notifications.sounds.label") },
 				}),
+				under(prefs.sounds, "sound_pack", {
+					label = ui.t("settings.notifications.sound_pack.label"),
+					description = function(): string
+						local id = prefs.sound_pack_key()
+						return ui.t(`settings.notifications.sound_pack.{id}_description`):get()
+					end,
+					control = ui.div {
+						id = "settings-sound-pack",
+						ds.Select {
+							value = prefs.sound_pack,
+							name = ui.t("settings.notifications.sound_pack.label"),
+							w = 180,
+							options = prefs.SOUND_PACKS,
+							on_change = function(v: string)
+								if prefs.sounds:peek() then
+									host.invoke("sound.play", prefs.sound_cue("done", v))
+								end
+							end,
+						},
+					},
+				}),
 				under(prefs.sounds, "sound_done", {
 					label = ui.t("settings.notifications.sound_done.label"),
-					control = ds.Switch { value = prefs.sound("done"), label = ui.t("settings.notifications.sound_done.name") },
+					control = sound_control("done", ui.t("settings.notifications.sound_done.name")),
 				}),
 				under(prefs.sounds, "sound_request", {
 					label = ui.t("settings.notifications.sound_request.label"),
-					control = ds.Switch { value = prefs.sound("request"), label = ui.t("settings.notifications.sound_request.name") },
+					control = sound_control("request", ui.t("settings.notifications.sound_request.name")),
 				}),
 				under(prefs.sounds, "sound_attention", {
 					label = ui.t("settings.notifications.sound_attention.label"),
-					control = ds.Switch { value = prefs.sound("attention"), label = ui.t("settings.notifications.sound_attention.name") },
+					control = sound_control("attention", ui.t("settings.notifications.sound_attention.name")),
 				}),
 			},
 		},

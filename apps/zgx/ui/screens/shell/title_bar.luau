@@ -2,8 +2,10 @@
 
 local finish = require("@ds/decoration").glass
 local ds = require("@ds")
+local Menu = require("@ds/menu")
 local auth = require("@account/auth")
 local route = require("@app/screens/shell/route")
+local splits = require("@app/screens/shell/split")
 local fit = require("@app/screens/shell/fit")
 local boundary = require("@app/screens/shell/boundary")
 local locale = require("@ds/locale")
@@ -60,6 +62,123 @@ return function(props: Props): Node
 		local l = lanes()
 		return if l and l.badge then (l.badge :: any)() else 0
 	end
+	local split_open = ui.use_state(false)
+	local function is_split(): boolean
+		return route.current:get().name == "session" and #splits.members:get() >= 2
+	end
+	local function split_layout_control(): Node
+		local trigger = ds.IconButton {
+			id = "titlebar-split-layout",
+			label = ui.t("shell.split.layout"),
+			tooltip = ui.t("shell.split.layout_tooltip"),
+			tooltip_side = "bottom",
+			w = size,
+			h = size,
+			tone = "bar",
+			lit = function(): boolean
+				return split_open:get() or splits.zoom_active:get() ~= nil
+			end,
+			on_click = function()
+				split_open:set(not split_open:peek())
+			end,
+			ds.Icon { name = "split-columns", size = 15, glyph_stroke = true },
+		}
+		return ui.popover(Menu.panel {
+			id = "split-layout-popover",
+			open = split_open,
+			anchor = trigger,
+			placement = { side = "bottom", align = "end", offset = 6 },
+			w = ui.raw(216, "split layout picker menu width"),
+			p = "$space.1",
+			Menu.Row {
+				id = "split-layout-studio",
+				icon = "split-columns",
+				label = locale.t("shell.split.studio"),
+				checked = function(): boolean
+					return splits.zoom_active:get() == nil and splits.layout_kind() == "studio"
+				end,
+				on_click = function()
+					split_open:set(false)
+					splits.arrange("studio")
+				end,
+			},
+			Menu.Row {
+				id = "split-layout-grid",
+				icon = "widget",
+				label = locale.t("shell.split.grid"),
+				checked = function(): boolean
+					return splits.zoom_active:get() == nil and splits.layout_kind() == "grid"
+				end,
+				on_click = function()
+					split_open:set(false)
+					splits.arrange("grid")
+				end,
+			},
+			Menu.Row {
+				id = "split-layout-columns",
+				icon = "split-columns",
+				label = locale.t("shell.split.columns"),
+				checked = function(): boolean
+					return splits.zoom_active:get() == nil and splits.layout_kind() == "columns"
+				end,
+				on_click = function()
+					split_open:set(false)
+					splits.arrange("columns")
+				end,
+			},
+			Menu.Rule {},
+			Menu.Row {
+				id = "split-layout-zoom",
+				icon = function(): any
+					return if splits.zoom_active:get() ~= nil then "collapse-arrows" else "expand-arrows"
+				end,
+				label = function(): string
+					return locale.s(if splits.zoom_active:get() ~= nil then "shell.split.restore" else "shell.split.zoom")
+				end,
+				on_click = function()
+					split_open:set(false)
+					splits.toggle_zoom()
+				end,
+			},
+			Menu.Rule {},
+			Menu.Row {
+				id = "split-layout-lens-chat",
+				icon = "chat-round-line",
+				label = locale.t("shell.split.lens_chat"),
+				checked = function(): boolean
+					return splits.focused_lens:get() == "chat"
+				end,
+				on_click = function()
+					split_open:set(false)
+					splits.set_lens(splits.focused:peek(), "chat")
+				end,
+			},
+			Menu.Row {
+				id = "split-layout-lens-files",
+				icon = "folder",
+				label = locale.t("shell.split.lens_files"),
+				checked = function(): boolean
+					return splits.focused_lens:get() == "files"
+				end,
+				on_click = function()
+					split_open:set(false)
+					splits.set_lens(splits.focused:peek(), "files")
+				end,
+			},
+			Menu.Row {
+				id = "split-layout-lens-preview",
+				icon = "global",
+				label = locale.t("shell.split.lens_preview"),
+				checked = function(): boolean
+					return splits.focused_lens:get() == "preview"
+				end,
+				on_click = function()
+					split_open:set(false)
+					splits.set_lens(splits.focused:peek(), "preview")
+				end,
+			},
+		})
+	end
 	local actions = ui.row {
 		id = "titlebar-actions",
 		items = "center",
@@ -70,6 +189,25 @@ return function(props: Props): Node
 		end, function(): Node
 			return updates.Button {}
 		end),
+		ui.show(function(): boolean
+			return is_split() and splits.zoom_active:get() ~= nil
+		end, function(): Node
+			return ds.IconButton {
+				id = "titlebar-split-unzoom",
+				label = ui.t("shell.split.restore"),
+				tooltip = ui.t("shell.split.restore"),
+				tooltip_side = "bottom",
+				w = size,
+				h = size,
+				tone = "bar",
+				lit = true,
+				on_click = function()
+					splits.unzoom()
+				end,
+				ds.Icon { name = "collapse-arrows", size = 14, glyph_stroke = true },
+			}
+		end),
+		ui.show(is_split, split_layout_control),
 		ui.show(function(): boolean
 			return not streamer.active:get() and auth.signed_in:get() and route.current:get().name == "session"
 		end, function(): Node?

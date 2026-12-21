@@ -8,6 +8,7 @@ local SendDestination = require("@app/screens/chat/send_destination")
 local GuestOrigin = require("@app/screens/chat/guest_origin")
 local Comments = require("@app/screens/chat/thread_comments")
 local ControlGrants = require("@app/screens/chat/control_grants")
+local Typing = require("@app/screens/chat/typing")
 local TeamNotes = require("@app/screens/panel/team_notes")
 local Draft = require("@ds/draft_text")
 local Dictation = require("@app/screens/chat/dictation")
@@ -111,6 +112,10 @@ end
 local TRAY = ui.state("chat_tray", nil :: ("todos" | "tasks" | "queue")?)
 
 local function Composer(): Node
+	local splits_mod: any = require("@app/screens/shell/boundary").load("@app/screens/shell/split")
+	local function lens_hides_composer(): boolean
+		return splits_mod ~= nil and splits_mod.focused_lens ~= nil and splits_mod.focused_lens:get() ~= "chat"
+	end
 	local session_id = ui.computed(function(): string?
 		local now = route.current:get()
 		return if now.name == "session" then now.session else nil
@@ -934,6 +939,7 @@ local function Composer(): Node
 		local id = session_id:peek()
 		own_notice:set(nil)
 		if id then
+			Typing.stop(id)
 			local pick = shared.picks:peek()[id]
 			local req: { [string]: any } = { session = id, text = text_out, attachments = attachments, appshots = Appshots.of_cargo(carried) }
 			if mention_info.human_only then
@@ -1324,6 +1330,32 @@ local function Composer(): Node
 		end
 		return multiplayer.is_composer_blocked(id, s)
 	end
+
+	local prev_typing_chat: string? = nil
+	ui.effect(function()
+		local id = session_id:get()
+		local raw = shared.text:get()
+		local disabled = is_disabled()
+		local is_viewer = viewer()
+		local is_editing = editing:get() ~= nil
+		local is_hidden = lens_hides_composer()
+		local _sharing = Typing.is_sharing_draft(id)
+		if prev_typing_chat and prev_typing_chat ~= id then
+			Typing.stop(prev_typing_chat)
+		end
+		prev_typing_chat = id
+		if not id or id == "" then
+			return
+		end
+		local can_type = not disabled and not is_viewer and not is_editing and not is_hidden
+		Typing.on_draft_change(id, raw, can_type)
+	end)
+	ui.on_cleanup(function()
+		if prev_typing_chat then
+			Typing.stop(prev_typing_chat)
+			prev_typing_chat = nil
+		end
+	end)
 	local destination = ui.computed(function(): ds.ComposerDestination?
 		local id = session_id:get()
 		local s = open()
@@ -1531,7 +1563,13 @@ local function Composer(): Node
 				end
 				return SendDestination.is_human_only(raw, shared.atoms:get(), shared.quotes:get())
 			end,
-			on_escape = store.escape,
+			on_escape = function(): boolean
+				local splits: any = require("@app/screens/shell/boundary").load("@app/screens/shell/split")
+				if splits and splits.unzoom and (splits.unzoom :: any)() == true then
+					return true
+				end
+				return store.escape()
+			end,
 			queue = shown_queue,
 			can_steer = function(): boolean
 				local s = open()
@@ -1823,7 +1861,7 @@ local function Composer(): Node
 	return ui.overlay {
 		ref = page,
 		opacity = function(): number
-			return if route.current:get().name == "plugin" then 0 else 1
+			return if route.current:get().name == "plugin" or lens_hides_composer() then 0 else 1
 		end,
 		on_resize = function(size: { w: number, h: number })
 			if size.h >= 1 and math.abs(page_h:peek() - size.h) >= 1 then
@@ -1864,45 +1902,60 @@ local function Composer(): Node
 				local at = Placement.new_offset(page.height or 0, rest, tall, FOOT, Dock.hero_offset())
 				return at + hold:get()
 			end,
-			ui.div {
-				id = "chat-composer",
-				hook = "chat.composer",
-				on_pointer_move = if decoration then decoration.move else nil,
-				if decoration then decoration.frame else nil,
-				provide = { session = session_id },
+			ui.column {
 				w_full = true,
-				pointer_events = "auto",
+				pointer_events = "none",
 				max_w = ui.spring(
 					ui.computed(function(): number
 						return Dock.measure(viewer())
 					end),
 					DOCK
 				),
-
-				on_file_hover = composer_zone.on_file_hover,
-				on_file_drop = composer_zone.on_file_drop,
-				drop_when = composer_zone.drop_when,
-				on_drag_over = composer_zone.on_drag_over,
-				on_drag_leave = composer_zone.on_drag_leave,
-				on_hover = if decoration then function(inside: boolean)
-					decoration.hover(inside)
-					composer_zone.on_hover(inside)
-				end else composer_zone.on_hover,
-				on_drop = composer_zone.on_drop,
 				ui.show(function(): boolean
-					return not route.needs_project:get() and route.current:get().name ~= "plugin"
-				end, TeamNotes.with_viewer_input(function(): string?
+					return not route.needs_project:get() and route.current:get().name ~= "plugin" and not lens_hides_composer()
+				end, Typing.Bar(function(): string?
 					return session_id:get()
-				end, viewer, store.messages, composer(), function(size)
-					if size.h > 0 then
-						shared.dock_h:set(size.h)
-						shared.dock_target:set(size.h)
-					end
-				end, {
-					origin = origin_now,
-					usage = usage_now,
-					toolbar_id = "inline-comment-toolbar",
-				})),
+				end, function(): string
+					return shared.text:get()
+				end, function(): boolean
+					return not is_disabled() and not viewer() and not new_chat()
+				end)),
+				ui.div {
+					id = "chat-composer",
+					hook = "chat.composer",
+					on_pointer_move = if decoration then decoration.move else nil,
+					if decoration then decoration.frame else nil,
+					provide = { session = session_id },
+					w_full = true,
+					pointer_events = function(): any
+						return if lens_hides_composer() then "none" else "auto"
+					end,
+
+					on_file_hover = composer_zone.on_file_hover,
+					on_file_drop = composer_zone.on_file_drop,
+					drop_when = composer_zone.drop_when,
+					on_drag_over = composer_zone.on_drag_over,
+					on_drag_leave = composer_zone.on_drag_leave,
+					on_hover = if decoration then function(inside: boolean)
+						decoration.hover(inside)
+						composer_zone.on_hover(inside)
+					end else composer_zone.on_hover,
+					on_drop = composer_zone.on_drop,
+					ui.show(function(): boolean
+						return not route.needs_project:get() and route.current:get().name ~= "plugin" and not lens_hides_composer()
+					end, TeamNotes.with_viewer_input(function(): string?
+						return session_id:get()
+					end, viewer, store.messages, composer(), function(size)
+						if size.h > 0 then
+							shared.dock_h:set(size.h)
+							shared.dock_target:set(size.h)
+						end
+					end, {
+						origin = origin_now,
+						usage = usage_now,
+						toolbar_id = "inline-comment-toolbar",
+					})),
+				},
 			},
 		},
 		DropOverlay { shown = shared.carrying, id = "chat-drop" },

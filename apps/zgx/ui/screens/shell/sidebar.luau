@@ -12,6 +12,7 @@ local sharing = require("@app/screens/shell/sidebar_sharing")
 local PrivateText = require("@ds/private_text")
 local status = require("@ds/status")
 local route = require("@app/screens/shell/route")
+local splits = require("@app/screens/shell/split")
 local view = require("@app/screens/shell/view")
 local fit = require("@app/screens/shell/fit")
 local motion = require("@ds/motion")
@@ -1126,7 +1127,31 @@ local function menu_of(wanted: { string }): { any }?
 	local side = one ~= nil and is_side(one.id)
 	local pinned = all_in(ids, shared.places:peek().pinned)
 	local stream_kept = one ~= nil and streamer.is_chat_allowlisted_peek(one.id)
+	local focused_id = splits.focused:peek()
+	local can_split_one = one ~= nil and not side and focused_id ~= nil and focused_id ~= one.id and splits.can_take(one.id)
+	local split_many_ids: { string } = {}
+	if #ids >= 2 then
+		for _, sid in ids do
+			if not is_side(sid) and #split_many_ids < splits.MAX then
+				table.insert(split_many_ids, sid)
+			end
+		end
+	end
 	local all: { any } = {
+		can_split_one and {
+			label = locale.s("shell.sidebar.menu.open_in_split"),
+			icon = "split-columns",
+			on_select = function()
+				splits.open_beside(ids[1])
+			end,
+		},
+		#split_many_ids >= 2 and {
+			label = locale.s("shell.sidebar.menu.open_many_in_split", { n = #split_many_ids }),
+			icon = "split-columns",
+			on_select = function()
+				splits.open_many(split_many_ids)
+			end,
+		},
 		one ~= nil and {
 			label = locale.s("common.rename"),
 			icon = "pen",
@@ -1221,48 +1246,81 @@ local function project_menu(id: string): { any }?
 	if not p then
 		return nil
 	end
+	local now = sessions.now:peek()
+	local project_ids: { [string]: boolean } = {}
+	for _, q in checkouts_of(p, now.projects) do
+		project_ids[q.id] = true
+	end
+	local project_chats: { sessions.Chat } = {}
+	for _, c in now.chats do
+		if c.project and project_ids[c.project] and not is_side(c.id) and streamer.chat_visible(c.id) then
+			table.insert(project_chats, c)
+		end
+	end
+	table.sort(project_chats, function(a: sessions.Chat, b: sessions.Chat): boolean
+		return (a.updated or 0) > (b.updated or 0)
+	end)
+	local split_ids: { string } = {}
+	for i = 1, math.min(#project_chats, 4) do
+		table.insert(split_ids, project_chats[i].id)
+	end
 	local stream_project_kept = streamer.is_project_allowlisted_peek(id)
-	return {
-		{
-			label = locale.s(if stream_project_kept then "streamer.menu.remove_project" else "streamer.menu.keep_project"),
-			icon = if stream_project_kept then "eye-closed" else "eye",
+	local items: { any } = {}
+	if #split_ids >= 2 then
+		table.insert(items, {
+			label = locale.s("shell.sidebar.menu.open_project_in_split"),
+			icon = "split-columns",
 			on_select = function()
-				streamer.toggle_project_allowlist(id)
+				splits.open_many(split_ids)
 			end,
-		},
+		})
+	end
+	for _, entry in
 		{
-			label = "Blind Comparison",
-			icon = "git-branch",
-			on_select = function()
-				local modal = boundary.load("@app/screens/chat/comparison")
-				if modal then modal.open_for(checkout_here(id) or id, p.name) end
-			end,
-		},
-		{
-			label = locale.s("shell.sidebar.menu.edit_project"),
-			icon = "pen",
-			on_select = function()
-				M.edit_project(id)
-			end,
-		},
-		{
-			label = locale.s("shell.sidebar.menu.remove"),
-			icon = "trash-bin-minimalistic",
-			danger = true,
-			on_select = function()
-				local now = sessions.now:peek()
-				local chosen: { [string]: boolean } = {}
-				for _, q in checkouts_of(p, now.projects) do
-					if q.device == now.here then
-						chosen[q.id] = true
+			{
+				label = locale.s(if stream_project_kept then "streamer.menu.remove_project" else "streamer.menu.keep_project"),
+				icon = if stream_project_kept then "eye-closed" else "eye",
+				on_select = function()
+					streamer.toggle_project_allowlist(id)
+				end,
+			},
+			{
+				label = "Blind Comparison",
+				icon = "git-branch",
+				on_select = function()
+					local modal = boundary.load("@app/screens/chat/comparison")
+					if modal then modal.open_for(checkout_here(id) or id, p.name) end
+				end,
+			},
+			{
+				label = locale.s("shell.sidebar.menu.edit_project"),
+				icon = "pen",
+				on_select = function()
+					M.edit_project(id)
+				end,
+			},
+			{
+				label = locale.s("shell.sidebar.menu.remove"),
+				icon = "trash-bin-minimalistic",
+				danger = true,
+				on_select = function()
+					local cur = sessions.now:peek()
+					local chosen: { [string]: boolean } = {}
+					for _, q in checkouts_of(p, cur.projects) do
+						if q.device == cur.here then
+							chosen[q.id] = true
+						end
 					end
-				end
-				project_remove_chosen:set(chosen)
-				project_acting:set(id)
-				project_remove_open:set(true)
-			end,
-		},
-	}
+					project_remove_chosen:set(chosen)
+					project_acting:set(id)
+					project_remove_open:set(true)
+				end,
+			},
+		} :: { any }
+	do
+		table.insert(items, entry)
+	end
+	return items
 end
 local function project_dialogs(): Node
 	local function acting_checkouts(): { any }

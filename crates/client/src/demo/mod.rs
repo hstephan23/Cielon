@@ -1403,6 +1403,8 @@ impl DemoHost {
                     updated_at: now - 15_000,
                     viewport: None,
                     pointer: None,
+                    open_door: None,
+                    typing_draft: None,
                 },
                 PresenceMember {
                     user_id: user_id.clone(),
@@ -1412,6 +1414,8 @@ impl DemoHost {
                     updated_at: now - 5_000,
                     viewport: None,
                     pointer: None,
+                    open_door: None,
+                    typing_draft: None,
                 },
             ],
         );
@@ -1426,6 +1430,8 @@ impl DemoHost {
                     updated_at: now - 60_000,
                     viewport: None,
                     pointer: None,
+                    open_door: None,
+                    typing_draft: None,
                 },
                 PresenceMember {
                     user_id: "user-leo".to_owned(),
@@ -1435,6 +1441,8 @@ impl DemoHost {
                     updated_at: now - 30_000,
                     viewport: None,
                     pointer: None,
+                    open_door: None,
+                    typing_draft: None,
                 },
                 PresenceMember {
                     user_id,
@@ -1444,6 +1452,8 @@ impl DemoHost {
                     updated_at: now - 3_000,
                     viewport: None,
                     pointer: None,
+                    open_door: None,
+                    typing_draft: None,
                 },
             ],
         );
@@ -1609,6 +1619,8 @@ impl DemoHost {
                 updated_at: now,
                 viewport: None,
                 pointer: None,
+                open_door: None,
+                typing_draft: None,
             });
         }
         Ok(())

@@ -192,6 +192,10 @@ local function Session(id: Id?): Node
 				if Follow.on_escape() then
 					return true
 				end
+				local splits: any = boundary.load("@app/screens/shell/split")
+				if splits and splits.unzoom and (splits.unzoom :: any)() == true then
+					return true
+				end
 				return store.escape()
 			end
 			return false

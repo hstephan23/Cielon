@@ -8,6 +8,7 @@ local GuestOrigin = require("@app/screens/chat/guest_origin")
 local TeamNotes = require("@app/screens/panel/team_notes")
 local Comments = require("@app/screens/chat/thread_comments")
 local ControlGrants = require("@app/screens/chat/control_grants")
+local Typing = require("@app/screens/chat/typing")
 local Follow = require("@app/screens/chat/follow")
 local PointerOverlay = require("@app/screens/chat/pointer_overlay")
 local Reactions = require("@app/screens/chat/message_reactions")
@@ -368,6 +369,17 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		end,
 	}
 	if not split then
+		ui.effect(function()
+			local raw = draft:get()
+			local s = session:get()
+			local blocked = multiplayer.is_composer_blocked(chat, s)
+			local is_editing = editing:get() ~= nil
+			local _sharing = Typing.is_sharing_draft(chat)
+			Typing.on_draft_change(chat, raw, not blocked and not is_editing)
+		end)
+		ui.on_cleanup(function()
+			Typing.stop(chat)
+		end)
 		ui.effect(function()
 			local e = editing:get()
 			local s = session:get()
@@ -777,6 +789,10 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			return SendDestination.is_human_only(raw, atoms:get(), quotes:get())
 		end,
 		on_escape = function(): boolean
+			local splits: any = boundary.load("@app/screens/shell/split")
+			if splits and splits.unzoom and (splits.unzoom :: any)() == true then
+				return true
+			end
 			return store.escape_chat(chat, running:peek())
 		end,
 		disabled = is_disabled,
@@ -843,6 +859,9 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			end
 		end,
 		on_send = function(text: string)
+			if not split then
+				Typing.stop(chat)
+			end
 			local current = session:peek()
 			if multiplayer.peek_is_composer_blocked(chat, current) then
 				local sh = multiplayer.peek_share_for(chat)
@@ -1540,6 +1559,16 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 					h_full = true,
 					min_h = 0,
 					pb = Dock.page_pad(),
+					if split
+						then ui.show(function(): boolean
+							local f = Follow.following:get()
+							return f ~= nil and f.chat_id == chat
+						end, ui.div {
+							w_full = true,
+							h = ui.raw(28, "clear split pane header above follow banner"),
+							shrink = 0,
+						})
+						else nil,
 					Follow.Banner(function(): string?
 						return chat
 					end),
@@ -1566,6 +1595,17 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 						viewer = viewer,
 						split = split,
 						id = `lane-composer-{slot}`,
+						above = Typing.Bar(
+							function(): string?
+								return chat
+							end,
+							if not split then function(): string
+								return lane_draft:get()
+							end else nil,
+							if not split then function(): boolean
+								return not viewer() and not multiplayer.is_composer_blocked(chat, view.session:get())
+							end else nil
+						),
 						composer = TeamNotes.with_viewer_input(
 							function() return chat end,
 							viewer,
@@ -1600,6 +1640,10 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 				body.on_key = function(e: any): boolean
 					if e.key == "Escape" and not e.shift and not e.cmd and not e.alt then
 						if Follow.on_escape() then
+							return true
+						end
+						local splits: any = boundary.load("@app/screens/shell/split")
+						if splits and splits.unzoom and (splits.unzoom :: any)() == true then
 							return true
 						end
 						local s = view.session:peek()

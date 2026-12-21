@@ -1593,6 +1593,35 @@
         "label": "会话声音",
         "terms": "音频 提示音 静音 audio chime mute"
       },
+      "sound_pack": {
+        "label": "提示音风格",
+        "terms": "声音包 音色 风格 液态玻璃 柔和 马林巴 拇指琴 木鱼 手鼓 鼓刷 桶鼓 毡音钢琴 电钢 钢琴 石子 pack voice theme chime liquid marimba kalimba woodblock drum brush tom piano rhodes pebble",
+        "rounded": "柔和敲击",
+        "rounded_description": "轻柔克制的敲击音与温暖收尾。",
+        "liquid": "Cielon Liquid",
+        "liquid_description": "轻柔的水滴轻叩与柔和收束的低音。",
+        "marimba": "柔音马林巴",
+        "marimba_description": "毛线槌轻敲玫瑰木琴键，温暖短促。",
+        "kalimba": "拇指琴",
+        "kalimba_description": "温润空腔木质卡林巴轻拨声。",
+        "woodblock": "录音室木块",
+        "woodblock_description": "干脆克制的空心木块轻敲。",
+        "handdrum": "轻柔手鼓",
+        "handdrum_description": "指尖与掌心轻叩温润皮面手鼓。",
+        "brush": "爵士鼓刷",
+        "brush_description": "深夜喷砂鼓面上轻柔的丝刷低语。",
+        "tom": "柔音桶鼓",
+        "tom_description": "毛毡槌轻击阻尼录音室桶鼓，低沉圆润。",
+        "feltpiano": "毡音钢琴",
+        "feltpiano_description": "隔着羊毛弱音毡的贴耳立式钢琴。",
+        "rhodes": "温暖电钢",
+        "rhodes_description": "轻触复古 Rhodes 电钢，温润柔和。",
+        "upright": "弱音琴键",
+        "upright_description": "短促收束的弱音木质钢琴琴键。",
+        "pebble": "溪石轻叩",
+        "pebble_description": "两颗光滑溪石在掌心轻碰的清润回响。"
+      },
+      "preview_sound": "试听提示音",
       "sound_done": {
         "label": "任务已完成",
         "terms": "完成 音频 声音 done finished audio sound",
@@ -3287,7 +3316,10 @@
         "delete": "删除…",
         "rename": "重命名…",
         "remove": "移除…",
-        "edit_project": "编辑项目…"
+        "edit_project": "编辑项目…",
+        "open_in_split": "在分屏中打开",
+        "open_many_in_split": "在分屏中打开 {n} 个对话",
+        "open_project_in_split": "在分屏中打开活跃对话"
       },
       "project": {
         "rename_title": "重命名项目",
@@ -3399,6 +3431,21 @@
       "plugin_off": "其插件目前未启用。",
       "resize_files": "调整文件区域大小"
     },
+    "split": {
+      "layout": "分屏布局",
+      "layout_tooltip": "分屏布局",
+      "studio": "1 + 2 工作室",
+      "grid": "2 × 2 网格",
+      "columns": "并排分列",
+      "zoom": "放大窗格",
+      "restore": "恢复分屏",
+      "close_pane": "关闭窗格",
+      "open_in_split": "在分屏中打开",
+      "lens_bar": "窗格视图",
+      "lens_chat": "对话",
+      "lens_files": "文件",
+      "lens_preview": "预览"
+    },
     "keys": {
       "title": {
         "shell_new_chat": "新建对话",
@@ -3426,7 +3473,14 @@
         "shell_reload_interface": "重新加载界面",
         "shell_dictate": "按住听写",
         "shell_focus_composer": "聚焦输入框",
-        "shell_streamer_mode": "直播模式"
+        "shell_streamer_mode": "直播模式",
+        "shell_split_zoom": "放大或恢复分屏窗格",
+        "shell_split_studio": "分屏：1 + 2 工作室布局",
+        "shell_split_grid": "分屏：2 × 2 网格布局",
+        "shell_split_columns": "分屏：并排分列",
+        "shell_split_lens_chat": "分屏窗格：对话",
+        "shell_split_lens_files": "分屏窗格：文件",
+        "shell_split_lens_preview": "分屏窗格：预览"
       },
       "group": {
         "sessions": "会话",
@@ -5183,6 +5237,16 @@
       "target_unloaded": "{name} 正在查看当前窗口之外的较早消息",
       "preview_unavailable": "{name} 正在查看不可用或已重启的预览",
       "code_viewing": "{name} 正在查看 {path}"
+    },
+    "open_door": {
+      "button": "欢迎加入",
+      "tooltip": "让协作者知道随时可以在分屏中加入此会话"
+    },
+    "typing_draft": {
+      "share": "共享草稿",
+      "sharing": "正在共享草稿",
+      "private_tooltip": "向此会话中的协作者实时共享正在输入的内容（仅临时显示，不会保存）",
+      "sharing_tooltip": "协作者可以实时看到你的草稿，点击可暂停"
     },
     "pointer": {
       "button": "指向",

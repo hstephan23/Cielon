@@ -1593,6 +1593,35 @@
         "label": "Session sounds",
         "terms": "audio chime mute"
       },
+      "sound_pack": {
+        "label": "Sound style",
+        "terms": "pack voice theme chime liquid glass rounded marimba kalimba woodblock drum brush tom piano rhodes keys pebble stone",
+        "rounded": "Rounded",
+        "rounded_description": "Quiet organic taps with a warm, restrained tone.",
+        "liquid": "Cielon Liquid",
+        "liquid_description": "Muted water-drop taps with soft, felt-damped notes.",
+        "marimba": "Soft Marimba",
+        "marimba_description": "Warm yarn-mallet rosewood bars with a short, cozy decay.",
+        "kalimba": "Thumb Piano",
+        "kalimba_description": "Hollow mahogany kalimba plucks, soft and unhurried.",
+        "woodblock": "Studio Woodblock",
+        "woodblock_description": "Dry hollow wooden knocks, crisp and understated.",
+        "handdrum": "Soft Hand Drum",
+        "handdrum_description": "Gentle palm and fingertip taps on a warm skin head.",
+        "brush": "Brush Snare",
+        "brush_description": "Quiet late-night jazz brush whispers on a coated drumhead.",
+        "tom": "Muted Toms",
+        "tom_description": "Felt-mallet studio toms with a round, damped warmth.",
+        "feltpiano": "Felt Piano",
+        "feltpiano_description": "Intimate upright piano softened by a wool muffler rail.",
+        "rhodes": "Warm Rhodes",
+        "rhodes_description": "Mellow low-velocity electric tine piano with gentle warmth.",
+        "upright": "Muted Keys",
+        "upright_description": "Tight palm-muted acoustic piano keys with subtle hammer wood.",
+        "pebble": "River Stone",
+        "pebble_description": "Smooth palm-damped stone taps with a clean hollow body."
+      },
+      "preview_sound": "Preview sound",
       "sound_done": {
         "label": "Task completed",
         "terms": "done finished audio sound",
@@ -3287,7 +3316,10 @@
         "delete": "Delete…",
         "rename": "Rename…",
         "remove": "Remove…",
-        "edit_project": "Edit project…"
+        "edit_project": "Edit project…",
+        "open_in_split": "Open in split",
+        "open_many_in_split": "Open {n} chats in split",
+        "open_project_in_split": "Open active chats in split"
       },
       "project": {
         "rename_title": "Rename project",
@@ -3399,6 +3431,21 @@
       "plugin_off": "Its plugin isn't on right now.",
       "resize_files": "Resize files"
     },
+    "split": {
+      "layout": "Split layout",
+      "layout_tooltip": "Split layout",
+      "studio": "1 + 2 Studio",
+      "grid": "2 × 2 Grid",
+      "columns": "Side by side",
+      "zoom": "Zoom pane",
+      "restore": "Restore split",
+      "close_pane": "Close pane",
+      "open_in_split": "Open in split",
+      "lens_bar": "Pane view",
+      "lens_chat": "Chat",
+      "lens_files": "Files",
+      "lens_preview": "Preview"
+    },
     "keys": {
       "title": {
         "shell_new_chat": "New chat",
@@ -3426,7 +3473,14 @@
         "shell_reload_interface": "Reload interface",
         "shell_dictate": "Hold to dictate",
         "shell_focus_composer": "Focus composer",
-        "shell_streamer_mode": "Streamer Mode"
+        "shell_streamer_mode": "Streamer Mode",
+        "shell_split_zoom": "Zoom split pane",
+        "shell_split_studio": "Split: 1 + 2 Studio layout",
+        "shell_split_grid": "Split: 2 × 2 Grid layout",
+        "shell_split_columns": "Split: Side-by-side columns",
+        "shell_split_lens_chat": "Split pane: Chat",
+        "shell_split_lens_files": "Split pane: Files",
+        "shell_split_lens_preview": "Split pane: Preview"
       },
       "group": {
         "sessions": "Sessions",
@@ -5183,6 +5237,16 @@
       "target_unloaded": "{name} is viewing an earlier message outside the loaded window",
       "preview_unavailable": "{name} is viewing a preview that is unavailable or restarted",
       "code_viewing": "{name} is viewing {path}"
+    },
+    "open_door": {
+      "button": "Open door",
+      "tooltip": "Let teammates know they're welcome to drop into this session in a split"
+    },
+    "typing_draft": {
+      "share": "Share draft",
+      "sharing": "Sharing draft",
+      "private_tooltip": "Share what you're typing live with teammates in this chat (ephemeral, never saved)",
+      "sharing_tooltip": "Teammates can see your draft live as you type — click to pause"
     },
     "pointer": {
       "button": "Point",

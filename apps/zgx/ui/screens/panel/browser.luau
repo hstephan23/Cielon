@@ -512,7 +512,7 @@ local function annotate_theme(): { [string]: any }
 	return t
 end
 
-export type Props = { key: string, tab: string, project: any?, session: any?, open_url: ((url: string) -> ())?, profile: string?, [any]: any }
+export type Props = { key: string, tab: string, project: any?, session: any?, open_url: ((url: string) -> ())?, profile: string?, autofocus: boolean?, [any]: any }
 
 local made_for = ui.state("panel_browser_profile", {} :: { [string]: string })
 
@@ -1039,7 +1039,7 @@ Page = ui.component(function(props: Props): Node
 			rounded = "$radius.full",
 			inputmode = "url",
 			select_on_focus = true,
-			autofocus = not (t0 and t0.url) and not focused_once:peek()[id],
+			autofocus = props.autofocus ~= false and not (t0 and t0.url) and not focused_once:peek()[id],
 			grow = 1,
 			role = "combobox",
 			expanded = suggestions.open,

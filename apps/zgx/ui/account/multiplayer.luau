@@ -84,6 +84,19 @@ export type PresenceMember = {
 	updated_at: any?,
 	viewport: PresenceViewport?,
 	pointer: PresencePointer?,
+	open_door: boolean?,
+	typing_draft: string?,
+}
+
+export type PanePresenceSlot = {
+	members: { PresenceMember }?,
+	state: string?,
+	error: string?,
+}
+
+export type PanePresenceFeed = {
+	org_id: string?,
+	chats: { [string]: PanePresenceSlot }?,
 }
 
 export type CommentAnchor = {
@@ -423,6 +436,13 @@ M.presence_now = ui.shared("multiplayer.presence", {
 	state = "idle",
 	error = nil,
 } :: PresenceFeed)
+
+M.pane_presence_now = ui.shared("multiplayer.pane_presence", {
+	org_id = nil,
+	chats = {} :: { [string]: PanePresenceSlot },
+} :: PanePresenceFeed)
+
+M.open_doors = ui.state("multiplayer_open_doors", {} :: { [string]: boolean })
 
 M.comments_now = ui.shared("multiplayer.comments", {
 	org_id = nil,
@@ -1190,26 +1210,144 @@ function M.peek_is_composer_blocked(chat_id: string?, session: any): boolean
 	return false
 end
 
+local function pane_slot_for(chat_id: string): PanePresenceSlot?
+	local feed = M.pane_presence_now:get()
+	local active_org = auth_org_get()
+	if active_org and feed.org_id and feed.org_id ~= active_org then
+		return nil
+	end
+	local chats = feed.chats
+	return if type(chats) == "table" then chats[chat_id] else nil
+end
+
+function M.has_pane_presence(chat_id: string?): boolean
+	if not chat_id or chat_id == "" then
+		return false
+	end
+	return pane_slot_for(chat_id) ~= nil
+end
+
+function M.presence_state_for(chat_id: string?): string
+	if not chat_id or chat_id == "" then
+		return "idle"
+	end
+	local feed = M.presence_now:get()
+	local active_org = auth_org_get()
+	if (not active_org or not feed.org_id or feed.org_id == active_org) and feed.chat_id == chat_id then
+		return normalize_state(feed.state)
+	end
+	local slot = pane_slot_for(chat_id)
+	if slot then
+		return normalize_state(slot.state)
+	end
+	return "idle"
+end
+
 function M.presence_for(chat_id: string?): { PresenceMember }
 	if not chat_id or chat_id == "" then
 		return {}
 	end
 	local feed = M.presence_now:get()
 	local active_org = auth_org_get()
-	if active_org and feed.org_id and feed.org_id ~= active_org then
-		return {}
+	local members: { PresenceMember }? = nil
+	if (not active_org or not feed.org_id or feed.org_id == active_org) and feed.chat_id == chat_id then
+		members = feed.members
+	else
+		local slot = pane_slot_for(chat_id)
+		if slot then
+			members = slot.members
+		end
 	end
-	if feed.chat_id ~= chat_id then
+	if not members then
 		return {}
 	end
 	local active: { PresenceMember } = {}
-	for _, entry in feed.members or {} do
+	for _, entry in members do
 		if entry.state ~= "left" then
 			table.insert(active, entry)
 		end
 	end
 	return active
 end
+
+function M.watch_pane_presence(chat_ids: { string })
+	pcall(function()
+		ui.invoke("multiplayer.watch_pane_presence", { chat_ids = chat_ids })
+	end)
+end
+
+function M.is_open_door_mine(chat_id: string?): boolean
+	if not chat_id or chat_id == "" or not auth.signed_in:get() then
+		return false
+	end
+	local share = M.share_for(chat_id)
+	if not share or share.frozen == true then
+		return false
+	end
+	return M.open_doors:get()[chat_id] == true
+end
+
+function M.has_open_door(chat_id: string?): boolean
+	if not chat_id or chat_id == "" or not auth.signed_in:get() then
+		return false
+	end
+	local share = M.share_for(chat_id)
+	if not share or share.frozen == true then
+		return false
+	end
+	if M.open_doors:get()[chat_id] == true then
+		return true
+	end
+	for _, entry in M.presence_for(chat_id) do
+		if entry.open_door == true then
+			return true
+		end
+	end
+	return false
+end
+
+function M.set_open_door(chat_id: string?, on: boolean)
+	if not chat_id or chat_id == "" then
+		return
+	end
+	if on then
+		local share = M.peek_share_for(chat_id)
+		if not share or share.frozen == true or share.role == "viewer" then
+			return
+		end
+	end
+	local next_val: boolean? = if on then true else nil
+	if M.open_doors:peek()[chat_id] ~= next_val then
+		M.open_doors:set_key(chat_id, next_val)
+	end
+	pcall(M.set_presence, chat_id, "viewing", { open_door = on })
+end
+
+local last_door_scope = ""
+ui.effect(function()
+	local signed = auth.signed_in:get()
+	local org = auth_org_get()
+	local scope = `{tostring(signed)}:{org or ""}`
+	if last_door_scope ~= "" and scope ~= last_door_scope then
+		M.open_doors:set({})
+	end
+	last_door_scope = scope
+	local shares_feed = M.shares_now:get()
+	if not signed then
+		if next(M.open_doors:peek()) ~= nil then
+			M.open_doors:set({})
+		end
+		return
+	end
+	if shares_feed.state == "ready" and (shares_feed.org_id == nil or shares_feed.org_id == org) then
+		for cid in table.clone(M.open_doors:peek()) do
+			local s = M.peek_share_for(cid)
+			if not s or s.frozen == true or s.role == "viewer" then
+				M.open_doors:set_key(cid, nil)
+			end
+		end
+	end
+end)
 
 local function is_deleted(comment: ChatComment): boolean
 	return comment.deleted_at ~= nil and comment.deleted_at ~= "" and comment.deleted_at ~= false
@@ -1550,6 +1688,8 @@ function M.set_presence(
 	opts: {
 		viewport: (PresenceViewport | boolean)?,
 		pointer: (PresencePointer | boolean)?,
+		open_door: boolean?,
+		typing_draft: (string | boolean)?,
 	}?
 ): any
 	local payload: { [string]: any } = {
@@ -1562,6 +1702,12 @@ function M.set_presence(
 		end
 		if opts.pointer ~= nil then
 			payload.pointer = opts.pointer
+		end
+		if opts.open_door ~= nil then
+			payload.open_door = opts.open_door
+		end
+		if opts.typing_draft ~= nil then
+			payload.typing_draft = opts.typing_draft
 		end
 	end
 	return ui.call("multiplayer.set_presence", payload)

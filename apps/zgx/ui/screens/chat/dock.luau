@@ -49,6 +49,7 @@ end
 export type DockProps = {
 	height: State<number>,
 	composer: Node,
+	above: Node?,
 	id: string?,
 	viewer: (() -> boolean)?,
 	split: boolean?,
@@ -74,19 +75,24 @@ function M.Dock(props: DockProps): Node
 				return M.sides(viewer ~= nil and viewer(), split)
 			end,
 			justify = "center",
-			ui.div {
-				id = props.id,
+			ui.column {
 				w_full = true,
-				pointer_events = "auto",
+				pointer_events = "none",
 				max_w = function(): number
 					return M.measure(split and viewer ~= nil and viewer())
 				end,
-				on_resize = function(size: { w: number, h: number })
-					if math.abs(props.height:peek() - size.h) >= 0.5 then
-						props.height:set(size.h)
-					end
-				end,
-				props.composer,
+				props.above,
+				ui.div {
+					id = props.id,
+					w_full = true,
+					pointer_events = "auto",
+					on_resize = function(size: { w: number, h: number })
+						if math.abs(props.height:peek() - size.h) >= 0.5 then
+							props.height:set(size.h)
+						end
+					end,
+					props.composer,
+				},
 			},
 		},
 	}

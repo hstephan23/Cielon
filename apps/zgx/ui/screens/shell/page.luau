@@ -2,6 +2,7 @@
 
 local finish = require("@ds/decoration").glass
 local ds = require("@ds")
+local Menu = require("@ds/menu")
 local motion = require("@ds/motion")
 local seam = require("@ds/seam")
 local locale = require("@ds/locale")
@@ -330,27 +331,18 @@ return function(props: Props): Node
 			end
 			return near() and (#splits.members:get() >= 2 or #splits.tabs:get() > 1)
 		end
-		local face: { [any]: any } = {
+		local grip: { [any]: any } = {
 			class = "pane-grip",
-			w = 26,
-			h = 16,
+			w = ui.raw(24, "drag handle width inside pane pill"),
+			h = ui.raw(20, "drag handle height inside pane pill"),
 			items = "center",
 			justify = "center",
 			color = "$text.secondary",
-			rounded = "$radius.md",
-			bg = function(): string
-				return if ds.material.see_through() then "$zeron.composer.tint" else "$zeron.composer.solid"
-			end,
-			backdrop_blur = function(): number
-				return if ds.material.see_through() then 16 else 0
-			end,
-			pointer_events = "auto",
+			rounded = "$radius.sm",
+			hover = { bg = "$hover", color = "$text.primary" },
 			cursor = function(): string
 				return if held:get() then "grabbing" else "grab"
 			end,
-			opacity = ui.tween(ui.computed(function(): number
-				return if show() then 1 else 0
-			end), { duration = 160 }),
 			on_drag = function(): any
 				local id = chat()
 				if not id then
@@ -371,6 +363,26 @@ return function(props: Props): Node
 			end,
 			ds.Icon { name = "grip-horizontal", size = (ui.theme.get("zeron.menu.glyph.size") :: number?) or 16 },
 		}
+		local pill: { [any]: any } = {
+			items = "center",
+			gap = "$zeron.space.hair",
+			px = "$zeron.space.hair",
+			py = "$zeron.space.hair",
+			rounded = "$radius.md",
+			border = 1,
+			border_color = "$border.subtle",
+			bg = function(): string
+				return if ds.material.see_through() then "$zeron.composer.tint" else "$zeron.composer.solid"
+			end,
+			backdrop_blur = function(): number
+				return if ds.material.see_through() then 16 else 0
+			end,
+			pointer_events = "auto",
+			opacity = ui.tween(ui.computed(function(): number
+				return if show() then 1 else 0
+			end), { duration = 160 }),
+			ui.column(grip),
+		}
 		return ui.row {
 			absolute = true,
 			top = ui.raw(6, "off the card's top"),
@@ -381,7 +393,7 @@ return function(props: Props): Node
 			hidden = function(): boolean
 				return not show()
 			end,
-			ui.column(face),
+			ui.row(pill),
 		}
 	end
 	local NEAR_TOP = 32
@@ -1020,6 +1032,8 @@ return function(props: Props): Node
 		end
 	end)
 	local watched: { [string]: boolean } = {}
+	local split_previews: { [string]: boolean } = {}
+	local last_pane_presence_sig = ""
 	ui.effect(function()
 		local want: { [string]: boolean } = {}
 		if grouped() then
@@ -1039,6 +1053,92 @@ return function(props: Props): Node
 		end
 		watched = want
 	end)
+	ui.effect(function()
+		local ids: { string } = {}
+		if grouped() then
+			for _, id in members:get() do
+				if multiplayer.share_for(id) ~= nil then
+					table.insert(ids, id)
+				end
+			end
+		end
+		local sig = table.concat(ids, ",")
+		if sig ~= last_pane_presence_sig then
+			last_pane_presence_sig = sig
+			multiplayer.watch_pane_presence(ids)
+		end
+	end)
+	ui.effect(function()
+		splits.tabs:get()
+		splits.members:get()
+		local pstate: any = nil
+		local browser: any = nil
+		for id in split_previews do
+			if not splits.in_any_split(id) then
+				split_previews[id] = nil
+				pstate = pstate or boundary.load("@app/screens/panel/state")
+				browser = browser or boundary.load("@app/screens/panel/browser")
+				if pstate then
+					local pkey = `split:{id}`
+					local entry = pstate.sessions:peek()[pkey]
+					if entry then
+						for _, t in table.clone(entry.tabs) do
+							if t.kind == "browser" and browser and browser.close then
+								browser.close(t)
+							end
+							pstate.close(pkey, t.id)
+						end
+					end
+				end
+			end
+		end
+	end)
+	local function ensure_preview_tab(id: string): (string?, string?)
+		local pstate: any = boundary.load("@app/screens/panel/state")
+		if not pstate then
+			return nil, nil
+		end
+		local pkey = `split:{id}`
+		local existing = pstate.sessions:peek()[pkey]
+		if existing then
+			for _, t in existing.tabs do
+				if t.kind == "browser" then
+					split_previews[id] = true
+					return pkey, t.id
+				end
+			end
+		end
+		local initial_url: string? = nil
+		local chat_panel = pstate.sessions:peek()[`chat:{id}`]
+		if chat_panel then
+			for _, t in chat_panel.tabs do
+				if t.kind == "browser" and type(t.url) == "string" and t.url ~= "" then
+					initial_url = t.url
+					break
+				end
+			end
+		end
+		if not initial_url then
+			local previews: any = boundary.load("@app/screens/panel/previews")
+			if previews and previews.services then
+				for _, sv in previews.services(id) do
+					if type(sv) == "table" and sv.closed ~= true then
+						local su = if type(sv.url) == "string" and sv.url ~= ""
+							then sv.url
+							elseif type(sv.proxy_url) == "string" and sv.proxy_url ~= "" then sv.proxy_url
+							else nil
+						if su then
+							initial_url = su
+							break
+						end
+					end
+				end
+			end
+		end
+		local tab_id = pstate.open(pkey, "browser", if initial_url then { url = initial_url } else nil)
+		split_previews[id] = true
+		return pkey, tab_id
+	end
 	local BAND, LEAST = "25%", 48
 	local ZONES: { [string]: { [string]: any } } = {
 		top = { left = BAND, right = BAND, top = 0, h = BAND, min_h = LEAST },
@@ -1099,14 +1199,39 @@ return function(props: Props): Node
 		end
 		return out
 	end)
+	local PANE_HEAD_H = 28
+	local LIVE_STATUS: { [string]: ds.StatusKind } = {
+		working = "working",
+		connecting = "connecting",
+		waiting = "waiting",
+		approval = "approval",
+		input = "input",
+		failed = "failed",
+	}
+	local LENSES: { { id: splits.Lens, icon: any, key: string } } = {
+		{ id = "chat", icon = "chat-round-line", key = "shell.split.lens_chat" },
+		{ id = "files", icon = "folder", key = "shell.split.lens_files" },
+		{ id = "preview", icon = "global", key = "shell.split.lens_preview" },
+	}
 	local function pane_item(id: string): Node
 		local lane_slot = `split-{id}`
 		local function focused(): boolean
 			return splits.focused:get() == id
 		end
+		local function lens(): splits.Lens
+			return splits.lens(id)
+		end
+		local function zoomed(): boolean
+			return splits.zoom_active:get() == id
+		end
+		local info = splits.chat(id)
+		local pane_session = splits.session_for(id)
+		local pane_project = splits.project_for(id)
 		local hovered = ui.use_state(false)
-		local near = ui.use_state(false)
+		local held = ui.use_state(false)
+		local follow_menu_open = ui.use_state(false)
 		local card_ref = ui.ref()
+		local body_ref = ui.ref()
 		local files_zone = chat_shared.drop_zone(`split-{id}`)
 		local carrying = ui.use_state(nil :: string?)
 		local function after_focus(f: () -> ())
@@ -1114,6 +1239,570 @@ return function(props: Props): Node
 			splits.focus(id)
 			ui.after(0, f)
 		end
+		local function show_lens_labels(): boolean
+			local w = card_ref.width
+			return w == nil or w == 0 or w >= 340
+		end
+		local function show_collab_labels(): boolean
+			local w = card_ref.width
+			return w == nil or w == 0 or w >= 460
+		end
+		local function follow_mod(): any
+			return boundary.load("@app/screens/chat/follow")
+		end
+		local pane_teammates = ui.computed(function(): { any }
+			if multiplayer.share_for(id) == nil then
+				return {}
+			end
+			local fl = follow_mod()
+			if not fl or type(fl.teammates) ~= "function" then
+				return {}
+			end
+			return fl.teammates(id)
+		end)
+		local pane_presence_people = ui.computed(function(): { any }
+			local out: { any } = {}
+			local seen: { [string]: boolean } = {}
+			for _, tm in pane_teammates:get() do
+				if not seen[tm.user_id] then
+					seen[tm.user_id] = true
+					table.insert(out, {
+						id = tm.user_id,
+						name = tm.name,
+						src = if tm.avatar_url and tm.avatar_url ~= "" then tm.avatar_url else nil,
+					})
+				end
+			end
+			return out
+		end)
+		local function following_here(): boolean
+			local fl = follow_mod()
+			local f = if fl and fl.following then fl.following:get() else nil
+			return f ~= nil and f.chat_id == id
+		end
+		local function follow_trigger(): Node
+			return ui.row {
+				id = `split-follow-{id}`,
+				role = "button",
+				focusable = true,
+				cursor = "pointer",
+				label = function(): string
+					local fl = follow_mod()
+					local f = if fl and fl.following then fl.following:get() else nil
+					if f and f.chat_id == id then
+						return locale.s("multiplayer.follow.stop")
+					end
+					return locale.s("multiplayer.follow.button")
+				end,
+				tooltip = locale.s("multiplayer.follow.button"),
+				h = ui.raw(22, "compact pane follow pill height"),
+				px = "$zeron.space.tight",
+				gap = "$space.1",
+				items = "center",
+				rounded = "$radius.sm",
+				bg = function(): string
+					return if following_here() then "$zeron.tone.accent.wash" else "#00000000"
+				end,
+				color = function(): string
+					return if following_here() then "$accent" else "$text.secondary"
+				end,
+				hover = { bg = "$hover", color = "$text.primary" },
+				focus = { outline = 1, outline_offset = -1, outline_color = "$focus.ring" },
+				on_click = function()
+					local fl = follow_mod()
+					if not fl then
+						return
+					end
+					local f = if fl.following then fl.following:peek() else nil
+					if f and f.chat_id == id then
+						fl.stop("pane_header")
+						follow_menu_open:set(false)
+						return
+					end
+					local list = pane_teammates:peek()
+					if #list == 1 then
+						fl.follow(id, list[1])
+						follow_menu_open:set(false)
+					elseif #list > 1 then
+						follow_menu_open:set(not follow_menu_open:peek())
+					end
+				end,
+				on_key = function(e: any): boolean
+					if e.key == "Enter" or e.key == " " then
+						local fl = follow_mod()
+						if not fl then
+							return false
+						end
+						local f = if fl.following then fl.following:peek() else nil
+						if f and f.chat_id == id then
+							fl.stop("pane_header")
+							follow_menu_open:set(false)
+							return true
+						end
+						local list = pane_teammates:peek()
+						if #list == 1 then
+							fl.follow(id, list[1])
+							return true
+						elseif #list > 1 then
+							follow_menu_open:set(not follow_menu_open:peek())
+							return true
+						end
+					end
+					return false
+				end,
+				ds.Icon { name = "eye", size = 12, glyph_stroke = true },
+				ui.show(
+					show_collab_labels,
+					ui.text {
+						function(): string
+							local fl = follow_mod()
+							local f = if fl and fl.following then fl.following:get() else nil
+							if f and f.chat_id == id then
+								return locale.s("multiplayer.follow.following", { name = f.name })
+							end
+							return locale.s("multiplayer.follow.button")
+						end,
+						literal = true,
+						text_size = "$font.size.xs",
+						weight = "$font.weight.medium",
+					}
+				),
+			}
+		end
+		local pane_follow_control = ui.show(function(): boolean
+			return #pane_teammates:get() > 0 or following_here()
+		end, function(): Node
+			return ui.popover(Menu.panel {
+				id = `split-follow-popover-{id}`,
+				open = follow_menu_open,
+				anchor = follow_trigger(),
+				placement = { side = "bottom", align = "end", offset = 6 },
+				w = ui.raw(220, "split pane follow picker width"),
+				p = "$space.1",
+				ui.show(function(): boolean
+					return #pane_teammates:get() > 0
+				end, function(): Node
+					local rows: { Node } = {}
+					local fl = follow_mod()
+					for _, tm in pane_teammates:get() do
+						local is_active = fl ~= nil and fl.is_following_target(id, tm.user_id, tm.device_id)
+						local safe_dev = string.gsub(tm.device_id or "", "[^A-Za-z0-9_%-]", "_")
+						table.insert(
+							rows,
+							Menu.Row {
+								id = `split-follow-pick-{id}-{tm.user_id}-{safe_dev}`,
+								icon = "eye",
+								label = if tm.multi_device and tm.device_id ~= ""
+									then `{tm.name} ({tm.device_id})`
+									else tm.name,
+								checked = is_active,
+								on_click = function()
+									follow_menu_open:set(false)
+									if not fl then
+										return
+									end
+									if is_active then
+										fl.stop("pane_header")
+									else
+										fl.follow(id, tm)
+									end
+								end,
+							}
+						)
+					end
+					return ui.column {
+						w_full = true,
+						gap = "$zeron.space.hair",
+						table.unpack(rows),
+					}
+				end),
+			})
+		end)
+		local lens_buttons: { Node } = {}
+		for _, entry in LENSES do
+			local function active(): boolean
+				return lens() == entry.id
+			end
+			table.insert(
+				lens_buttons,
+				ui.row {
+					id = `split-lens-{entry.id}-{id}`,
+					role = "tab",
+					label = locale.t(entry.key),
+					tooltip = locale.s(entry.key),
+					selected = active,
+					focusable = true,
+					cursor = "pointer",
+					h = ui.raw(22, "compact pane lens pill height"),
+					px = "$zeron.space.tight",
+					gap = "$space.1",
+					items = "center",
+					rounded = "$radius.sm",
+					bg = function(): string
+						return if active() then "$zeron.segmented.thumb" else "#00000000"
+					end,
+					color = function(): string
+						return if active() then "$text.primary" else "$text.secondary"
+					end,
+					hover = { color = "$text.primary" },
+					focus = { outline = 1, outline_offset = -1, outline_color = "$focus.ring" },
+					on_click = function()
+						splits.set_lens(id, entry.id)
+					end,
+					on_key = function(e: any): boolean
+						if e.key == "Enter" or e.key == " " then
+							splits.set_lens(id, entry.id)
+							return true
+						end
+						return false
+					end,
+					ds.Icon { name = entry.icon, size = 12, glyph_stroke = true },
+					ui.show(
+						show_lens_labels,
+						ui.text {
+							locale.t(entry.key),
+							text_size = "$font.size.xs",
+							weight = "$font.weight.medium",
+						}
+					),
+				}
+			)
+		end
+		local header = ui.row {
+			id = `split-header-{id}`,
+			absolute = true,
+			left = 0,
+			right = 0,
+			top = 0,
+			min_w = 0,
+			h = ui.raw(PANE_HEAD_H, "split pane header height"),
+			px = "$space.2",
+			gap = "$zeron.space.tight",
+			items = "center",
+			bg = function(): string
+				if lens() == "chat" then
+					return "#00000000"
+				end
+				return if focused() then "$zeron.inset.active" else "$zeron.inset.inactive"
+			end,
+			ui.row {
+				class = "pane-grip",
+				grow = 1,
+				min_w = 0,
+				h_full = true,
+				gap = "$zeron.space.tight",
+				items = "center",
+				cursor = function(): string
+					return if held:get() then "grabbing" else "grab"
+				end,
+				on_press = function()
+					if not focused() then
+						splits.focus(id)
+					end
+				end,
+				on_drag = function(): any
+					held:set(true)
+					splits.dragging:set(true)
+					return { split_pane = id, session = id }
+				end,
+				drag_preview = function(): Node
+					return head_preview(id, card_ref)
+				end,
+				drag_preview_anchor = { 0.5, 0 },
+				drag_preview_offset = { 0, 18 },
+				on_drag_end = function()
+					held:set(false)
+					splits.dragging:set(false)
+				end,
+				ui.presence(function(): string
+					local s = info:get().status
+					return if s and LIVE_STATUS[s] then s else ""
+				end, function(kind: string): Node
+					if kind == "" then
+						return ds.Icon { name = "grip-horizontal", size = 13, color = "$text.tertiary" }
+					end
+					return ds.StatusDot { kind = LIVE_STATUS[kind], size = 7 }
+				end, { shrink = 0, items = "center", justify = "center" }),
+				ds.FadeText {
+					function(): string
+						local t = info:get().title
+						return if t ~= "" then t else id
+					end,
+					min_w = 0,
+					grow = 1,
+					text_size = "$font.size.xs",
+					weight = "$font.weight.medium",
+					color = function(): string
+						return if focused() then "$text.primary" else "$text.secondary"
+					end,
+				},
+			},
+			ui.row {
+				shrink = 0,
+				gap = "$space.1",
+				items = "center",
+				ui.show(function(): boolean
+					return multiplayer.has_open_door(id)
+				end, function(): Node
+					return ui.row {
+						id = `split-open-door-{id}`,
+						h = ui.raw(20, "compact open door indicator height"),
+						px = "$zeron.space.tight",
+						gap = "$space.1",
+						items = "center",
+						rounded = "$radius.full",
+						bg = "$zeron.tone.success.wash",
+						tooltip = locale.s("multiplayer.open_door.tooltip"),
+						ds.Dot { tone = "success", pulse = true, size = 5 },
+						ui.show(
+							show_collab_labels,
+							ui.text {
+								locale.t("multiplayer.open_door.button"),
+								text_size = "$font.size.xs",
+								weight = "$font.weight.medium",
+								color = "$zeron.tone.success.ink",
+							}
+						),
+					}
+				end),
+				ui.show(function(): boolean
+					local typing_mod: any = boundary.load("@app/screens/chat/typing")
+					return typing_mod ~= nil and #typing_mod.active_typers(id) > 0
+				end, function(): Node
+					local function first_typer(): any
+						local typing_mod: any = boundary.load("@app/screens/chat/typing")
+						local typers = if typing_mod then typing_mod.active_typers(id) else {}
+						return typers[1]
+					end
+					return ui.row {
+						id = `split-typing-{id}`,
+						h = ui.raw(20, "compact live typing indicator height"),
+						px = "$zeron.space.tight",
+						gap = "$space.1",
+						items = "center",
+						rounded = "$radius.full",
+						bg = "$zeron.secondary.bg",
+						tooltip = ds.Tooltip.of(function(): string
+							local first = first_typer()
+							if not first then
+								return ""
+							end
+							if first.draft and first.draft ~= "" then
+								return `{first.name}: “{first.draft}”`
+							end
+							return locale.s("multiplayer.presence.typing", { name = first.name })
+						end),
+						ds.Dot { tone = "accent", pulse = true, size = 5 },
+						ui.show(
+							show_collab_labels,
+							ui.text {
+								function(): string
+									local first = first_typer()
+									return if first then locale.s("multiplayer.presence.typing", { name = first.name }) else ""
+								end,
+								literal = true,
+								text_size = "$font.size.xs",
+								weight = "$font.weight.medium",
+								color = "$text.secondary",
+							}
+						),
+					}
+				end),
+				ui.show(function(): boolean
+					return #pane_presence_people:get() > 0
+				end, function(): Node
+					return ui.row {
+						id = `split-presence-{id}`,
+						shrink = 0,
+						items = "center",
+						ds.AvatarStack {
+							people = pane_presence_people:get(),
+							size = 16,
+							max = 3,
+							label = locale.s("multiplayer.presence.stack_label"),
+						},
+					}
+				end),
+				pane_follow_control,
+				ui.row {
+					id = `split-lens-{id}`,
+					role = "tablist",
+					label = locale.t("shell.split.lens_bar"),
+					p = "$zeron.space.hair",
+					gap = "$zeron.space.hair",
+					items = "center",
+					rounded = "$radius.md",
+					bg = "$zeron.secondary.bg",
+					table.unpack(lens_buttons),
+				},
+				ui.div {
+					w = ui.raw(1, "separator hairline"),
+					h = ui.raw(12, "separator height between lenses and pane actions"),
+					bg = "$border.subtle",
+					shrink = 0,
+				},
+				ds.IconButton {
+					id = `split-zoom-{id}`,
+					label = function(): string
+						return locale.s(if zoomed() then "shell.split.restore" else "shell.split.zoom")
+					end,
+					tooltip_side = "bottom",
+					size = "sm",
+					tone = "quiet",
+					w = ui.raw(22, "compact pane control button"),
+					h = ui.raw(22, "compact pane control button"),
+					rounded = "$radius.sm",
+					lit = zoomed,
+					on_click = function()
+						splits.toggle_zoom(id)
+					end,
+					ds.Icon {
+						name = function(): any
+							return if zoomed() then "collapse-arrows" else "expand-arrows"
+						end,
+						size = 12,
+						glyph_stroke = true,
+					},
+				},
+				ds.IconButton {
+					id = `split-close-{id}`,
+					label = locale.t("shell.split.close_pane"),
+					tooltip_side = "bottom",
+					size = "sm",
+					tone = "quiet",
+					w = ui.raw(22, "compact pane control button"),
+					h = ui.raw(22, "compact pane control button"),
+					rounded = "$radius.sm",
+					on_click = function()
+						splits.close(id)
+					end,
+					ds.Icon { name = "close-thin", size = 12, glyph_stroke = true },
+				},
+			},
+		}
+		local body = ui.column {
+			ref = body_ref,
+			absolute = true,
+			left = 0,
+			right = 0,
+			top = 0,
+			bottom = 0,
+			min_w = 0,
+			min_h = 0,
+			on_press = function(e)
+				if focused() then
+					return
+				end
+				local on_composer = splits.lens_peek(id) == "chat" and (e.local_y or 0) > (body_ref.height or 0) - COMPOSER_ROOM
+				splits.focus(id)
+				if on_composer then
+					ui.after(0, function()
+						chat_shared.focus:add(1)
+					end)
+				end
+			end,
+			on_focus = function()
+				if not focused() then
+					splits.focus(id)
+					if splits.lens_peek(id) == "chat" then
+						ui.after(0, function()
+							chat_shared.focus:add(1)
+						end)
+					end
+				end
+			end,
+			ui.presence(function(): string
+				return lens()
+			end, function(which: string): Node
+				if which == "files" then
+					local Files: any = boundary.load("@app/screens/files")
+					if Files and Files.Tab then
+						return ui.column {
+							id = `split-files-{id}`,
+							absolute = true,
+							left = 0,
+							right = 0,
+							top = ui.raw(PANE_HEAD_H + 1, "below split pane header"),
+							bottom = 0,
+							min_w = 0,
+							min_h = 0,
+							Files.Tab {
+								project = pane_project,
+								session = pane_session,
+								view = `split-files-{id}`,
+							},
+						}
+					end
+					return ds.EmptyState {
+						icon = "folder",
+						size = "sm",
+						fill = true,
+						title = ui.t("files.none.title") :: any,
+						body = ui.t("files.none.body") :: any,
+					}
+				end
+				if which == "preview" then
+					local Browser: any = boundary.load("@app/screens/panel/browser")
+					local pkey, ptab = ensure_preview_tab(id)
+					if Browser and Browser.Browser and pkey and ptab then
+						return ui.column {
+							id = `split-preview-{id}`,
+							absolute = true,
+							left = 0,
+							right = 0,
+							top = ui.raw(PANE_HEAD_H + 1, "below split pane header"),
+							bottom = 0,
+							min_w = 0,
+							min_h = 0,
+							Browser.Browser {
+								key = pkey,
+								tab = ptab,
+								project = pane_project,
+								session = pane_session,
+								autofocus = splits.focused:peek() == id,
+								open_url = function(url: string)
+									local panel: any = boundary.load("@app/screens/panel")
+									if panel and panel.open_url then
+										panel.open_url(pane_session:peek(), url, pane_project:peek())
+									end
+								end,
+							},
+						}
+					end
+					return ds.EmptyState {
+						icon = "global",
+						size = "sm",
+						fill = true,
+						title = ui.t("panel.broken.browser.title") :: any,
+						body = ui.t("panel.broken.browser.body") :: any,
+					}
+				end
+				return ui.column {
+					id = `split-lane-{id}`,
+					absolute = true,
+					left = 0,
+					right = 0,
+					top = 0,
+					bottom = 0,
+					min_w = 0,
+					min_h = 0,
+					on_mount = function(el: any)
+						if splits.just_added(id) then
+							anime.animate(el, motion.content(true, false, true))
+						end
+					end,
+					LaneTab.Tab {
+						tab = {
+							id = lane_slot,
+							kind = "side_chat",
+							chat = id,
+							title = "",
+							data = { split = true, focused = focused },
+						},
+					},
+				}
+			end, { relative = true, w_full = true, grow = 1, min_w = 0, min_h = 0 }),
+		}
 		local card = ui.column {
 			ref = card_ref,
 			absolute = true,
@@ -1139,10 +1828,21 @@ return function(props: Props): Node
 			border_color = function(): string
 				return if focused() then "$zeron.inset.focus_edge" else "$zeron.inset.edge"
 			end,
+			on_key = function(e: any): boolean?
+				if e.key == "Escape" and not (e.shift or e.cmd or e.alt or e.ctrl) then
+					if splits.unzoom() then
+						return true
+					end
+				end
+				return nil
+			end,
 			on_hover = function(inside: boolean)
 				hovered:set(inside)
 			end,
 			on_file_hover = function(inside: boolean)
+				if splits.lens_peek(id) ~= "chat" then
+					return
+				end
 				if focused() then
 					files_zone.on_file_hover(inside)
 				else
@@ -1150,6 +1850,9 @@ return function(props: Props): Node
 				end
 			end,
 			on_file_drop = function(files: { any })
+				if splits.lens_peek(id) ~= "chat" then
+					return
+				end
 				if focused() then
 					files_zone.on_file_drop(files)
 				else
@@ -1158,8 +1861,13 @@ return function(props: Props): Node
 					end)
 				end
 			end,
-			drop_when = files_zone.drop_when,
+			drop_when = function(payload: any): boolean
+				return splits.lens_peek(id) == "chat" and files_zone.drop_when(payload)
+			end,
 			on_drag_over = function(payload: any, e: any)
+				if splits.lens_peek(id) ~= "chat" then
+					return
+				end
 				if focused() then
 					files_zone.on_drag_over(payload, e)
 				else
@@ -1174,6 +1882,9 @@ return function(props: Props): Node
 				end
 			end,
 			on_drop = function(payload: any, e: any)
+				if splits.lens_peek(id) ~= "chat" then
+					return
+				end
 				if focused() then
 					files_zone.on_drop(payload, e)
 				else
@@ -1182,57 +1893,22 @@ return function(props: Props): Node
 					end)
 				end
 			end,
-			on_press = function(e)
-				if focused() then
-					return
-				end
-				local on_composer = (e.local_y or 0) > (card_ref.height or 0) - COMPOSER_ROOM
-				splits.focus(id)
-				if on_composer then
-					ui.after(0, function()
-						chat_shared.focus:add(1)
-					end)
-				end
-			end,
-			on_focus = function()
-				if not focused() then
-					splits.focus(id)
-					ui.after(0, function()
-						chat_shared.focus:add(1)
-					end)
-				end
-			end,
-			ui.column((function()
-				local lane: { [any]: any } = {
-					id = `split-lane-{id}`,
+			body,
+			header,
+			ui.show(
+				function(): boolean
+					return lens() ~= "chat"
+				end,
+				ui.div {
 					absolute = true,
 					left = 0,
 					right = 0,
-					top = 0,
-					bottom = 0,
-					LaneTab.Tab {
-						tab = {
-							id = lane_slot,
-							kind = "side_chat",
-							chat = id,
-							title = "",
-							data = { split = true, focused = focused },
-						},
-					},
-					pane_grip(function(): string?
-						return id
-					end, function(): boolean
-						return near:get()
-					end, card_ref),
+					top = ui.raw(PANE_HEAD_H, "pane header bottom hairline"),
+					h = ui.raw(1, "pane header bottom hairline"),
+					bg = "$border.subtle",
+					pointer_events = "none",
 				}
-				lane.on_mount = function(el: any)
-					if splits.just_added(id) then
-						anime.animate(el, motion.content(true, false, true))
-					end
-				end
-				tracks_near(lane, near)
-				return lane
-			end)()),
+			),
 			ui.div {
 				absolute = true,
 				left = 0,
@@ -1270,7 +1946,10 @@ return function(props: Props): Node
 			overflow = function(): string
 				return if splits.opening_size(id) then "hidden" else "visible"
 			end,
-			ui.show(grouped, card),
+			ui.show(function(): boolean
+				local z = splits.zoom_active:get()
+				return grouped() and (z == nil or z == id)
+			end, card),
 		}
 		splits.place(item, function(): any
 			return box_of(id)

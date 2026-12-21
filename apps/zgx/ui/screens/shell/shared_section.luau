@@ -5,12 +5,14 @@ local multiplayer = require("@account/multiplayer")
 local sessions = require("@account/sessions")
 local sharing = require("@app/screens/shell/sidebar_sharing")
 local route = require("@app/screens/shell/route")
+local splits = require("@app/screens/shell/split")
 local sidebar_status = require("@app/screens/shell/sidebar_status")
 local chat_store = require("@app/screens/chat/store")
 local settings_store = require("@app/screens/settings/store")
 local boundary = require("@app/screens/shell/boundary")
 local streamer = require("@app/screens/shell/streamer")
 local ds = require("@ds")
+local ContextMenu = require("@ds/context_menu")
 local badge = require("@ds/badge")
 local SessionRow = require("@ds/session_row")
 local People = require("@ds/people")
@@ -250,7 +252,7 @@ function M.View(has_local: () -> boolean): Node
 			return settings_store.photo_file(raw)
 		end
 
-		return ui.button {
+		local row_button = ui.button {
 			id = `shared-row-{share.chat_id}`,
 			w_full = true,
 			px = "$space.2",
@@ -268,8 +270,12 @@ function M.View(has_local: () -> boolean): Node
 			hover = {},
 			active = { bg = "$pressed" },
 			focus = { outline = 0, border = 0 },
-			on_hover = function(over: boolean)
-				hovered:set(over)
+			on_drag = function(): any
+				splits.dragging:set(true)
+				return { session = share.chat_id }
+			end,
+			on_drag_end = function()
+				splits.dragging:set(false)
 			end,
 			on_click = function()
 				route.open_session(share.chat_id)
@@ -369,6 +375,20 @@ function M.View(has_local: () -> boolean): Node
 								}
 								else nil,
 						},
+						ui.show(function(): boolean
+							return multiplayer.has_open_door(share.chat_id)
+						end, function(): Node
+							return ui.div {
+								id = `shared-open-door-{share.chat_id}`,
+								shrink = 0,
+								ds.Badge {
+									locale.t("multiplayer.open_door.button"),
+									tone = "success",
+									look = "soft",
+									size = "sm",
+								},
+							}
+						end),
 						if share.role == "owner"
 							then ui.text {
 								role_label(share.role),
@@ -393,6 +413,61 @@ function M.View(has_local: () -> boolean): Node
 					},
 				},
 			},
+		}
+		local function can_quick_split(): boolean
+			local focused_id = splits.focused:get()
+			return focused_id ~= nil and focused_id ~= share.chat_id and splits.can_take(share.chat_id)
+		end
+		local row_shell = ui.row {
+			relative = true,
+			w_full = true,
+			on_hover = function(over: boolean)
+				hovered:set(over)
+			end,
+			row_button,
+			ui.show(function(): boolean
+				return (hovered:get() or multiplayer.has_open_door(share.chat_id)) and can_quick_split()
+			end, function(): Node
+				return ui.div {
+					absolute = true,
+					right = "$space.1",
+					top = "$space.1",
+					ds.IconButton {
+						id = `shared-split-{share.chat_id}`,
+						label = locale.t("shell.sidebar.menu.open_in_split"),
+						tooltip = locale.s("shell.sidebar.menu.open_in_split"),
+						tooltip_side = "right",
+						size = "sm",
+						tone = "quiet",
+						w = ui.raw(20, "compact shared row quick split button"),
+						h = ui.raw(20, "compact shared row quick split button"),
+						rounded = "$radius.sm",
+						on_click = function()
+							splits.open_beside(share.chat_id)
+						end,
+						ds.Icon { name = "split-columns", size = 12, glyph_stroke = true },
+					},
+				}
+			end),
+		}
+		return ContextMenu {
+			w_full = true,
+			items = function(): { any }?
+				local focused_id = splits.focused:peek()
+				if not focused_id or focused_id == share.chat_id or not splits.can_take(share.chat_id) then
+					return nil
+				end
+				return {
+					{
+						label = locale.s("shell.sidebar.menu.open_in_split"),
+						icon = "split-columns",
+						on_select = function()
+							splits.open_beside(share.chat_id)
+						end,
+					},
+				}
+			end,
+			row_shell,
 		}
 	end
 

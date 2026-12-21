@@ -141,6 +141,10 @@ pub(crate) struct PresenceMember {
     pub viewport: Option<Json>,
     #[serde(default)]
     pub pointer: Option<Json>,
+    #[serde(default, alias = "open_door")]
+    pub open_door: Option<bool>,
+    #[serde(default, alias = "typing_draft")]
+    pub typing_draft: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
@@ -605,6 +609,26 @@ struct ShareVersionState {
     last_non_owner: bool,
 }
 
+const MAX_PANE_PRESENCE: usize = 6;
+
+struct PanePresenceSlot {
+    watch: Option<Watch>,
+    members: Vec<PresenceMember>,
+    state: &'static str,
+    error: Option<String>,
+}
+
+impl Default for PanePresenceSlot {
+    fn default() -> Self {
+        Self {
+            watch: None,
+            members: Vec::new(),
+            state: "loading",
+            error: None,
+        }
+    }
+}
+
 struct Multiplayer {
     installed: Cell<bool>,
     epoch: Cell<u64>,
@@ -621,6 +645,8 @@ struct Multiplayer {
     presence: RefCell<Vec<PresenceMember>>,
     presence_state: RefCell<&'static str>,
     presence_error: RefCell<Option<String>>,
+    pane_presence_order: RefCell<Vec<String>>,
+    pane_presence: RefCell<HashMap<String, PanePresenceSlot>>,
     comments: RefCell<Vec<ChatComment>>,
     comments_state: RefCell<&'static str>,
     comments_error: RefCell<Option<String>>,
@@ -655,6 +681,7 @@ struct Multiplayer {
     inbox_shared: RefCell<Vec<(u64, Shared)>>,
     visits_shared: RefCell<Vec<(u64, Shared)>>,
     presence_shared: RefCell<Vec<(u64, Shared)>>,
+    pane_presence_shared: RefCell<Vec<(u64, Shared)>>,
     comments_shared: RefCell<Vec<(u64, Shared)>>,
     reactions_shared: RefCell<Vec<(u64, Shared)>>,
     proposals_shared: RefCell<Vec<(u64, Shared)>>,
@@ -680,6 +707,8 @@ impl Default for Multiplayer {
             presence: RefCell::new(Vec::new()),
             presence_state: RefCell::new("idle"),
             presence_error: RefCell::new(None),
+            pane_presence_order: RefCell::new(Vec::new()),
+            pane_presence: RefCell::new(HashMap::new()),
             comments: RefCell::new(Vec::new()),
             comments_state: RefCell::new("idle"),
             comments_error: RefCell::new(None),
@@ -714,6 +743,7 @@ impl Default for Multiplayer {
             inbox_shared: RefCell::new(Vec::new()),
             visits_shared: RefCell::new(Vec::new()),
             presence_shared: RefCell::new(Vec::new()),
+            pane_presence_shared: RefCell::new(Vec::new()),
             comments_shared: RefCell::new(Vec::new()),
             reactions_shared: RefCell::new(Vec::new()),
             proposals_shared: RefCell::new(Vec::new()),
@@ -1036,6 +1066,22 @@ fn presence_value(member: &PresenceMember) -> Value {
         ("updated_at", json_scalar(&member.updated_at)),
         ("viewport", presence_viewport_value(member.viewport.as_ref())),
         ("pointer", presence_pointer_value(member.pointer.as_ref())),
+        (
+            "open_door",
+            if member.open_door == Some(true) {
+                Value::Bool(true)
+            } else {
+                Value::Nil
+            },
+        ),
+        (
+            "typing_draft",
+            if member.state == "typing" {
+                opt_str(&member.typing_draft)
+            } else {
+                Value::Nil
+            },
+        ),
     ])
 }
 
@@ -1705,6 +1751,31 @@ impl Multiplayer {
         ])
     }
 
+    fn pane_presence_value(&self) -> Value {
+        let slots = self.pane_presence.borrow();
+        let entries: Vec<(String, Value)> = self
+            .pane_presence_order
+            .borrow()
+            .iter()
+            .filter_map(|chat_id| {
+                let slot = slots.get(chat_id)?;
+                let members: Vec<Value> = slot.members.iter().map(presence_value).collect();
+                Some((
+                    chat_id.clone(),
+                    Value::record([
+                        ("members", Value::List(members.into())),
+                        ("state", Value::from(slot.state)),
+                        ("error", opt_str(&slot.error)),
+                    ]),
+                ))
+            })
+            .collect();
+        Value::record([
+            ("org_id", opt_str(&self.org_id.borrow())),
+            ("chats", Value::record(entries)),
+        ])
+    }
+
     fn comments_value(&self) -> Value {
         let active = self.active_chat.borrow();
         let items: Vec<Value> = self.comments.borrow().iter().map(comment_value).collect();
@@ -1828,6 +1899,13 @@ impl Multiplayer {
         }
     }
 
+    fn publish_pane_presence(&self) {
+        let value = self.pane_presence_value();
+        for (_, shared) in self.pane_presence_shared.borrow().iter() {
+            shared.set(value.clone());
+        }
+    }
+
     fn publish_comments(&self) {
         let value = self.comments_value();
         for (_, shared) in self.comments_shared.borrow().iter() {
@@ -1919,6 +1997,12 @@ impl Multiplayer {
         *self.inbox_error.borrow_mut() = None;
         *self.inbox_state.borrow_mut() = "loading";
         self.presence.borrow_mut().clear();
+        for slot in self.pane_presence.borrow_mut().values_mut() {
+            slot.watch = None;
+            slot.members.clear();
+            slot.error = None;
+            slot.state = "loading";
+        }
         self.comments.borrow_mut().clear();
         self.reactions.borrow_mut().clear();
         self.proposals.borrow_mut().clear();
@@ -1940,6 +2024,7 @@ impl Multiplayer {
         self.publish_inbox();
         self.publish_visits();
         self.publish_presence();
+        self.publish_pane_presence();
         self.publish_comments();
         self.publish_reactions();
         self.publish_proposals();
@@ -1975,6 +2060,12 @@ impl Multiplayer {
         self.presence.borrow_mut().clear();
         *self.presence_error.borrow_mut() = None;
         *self.presence_state.borrow_mut() = if self.active_chat.borrow().is_some() { "disconnected" } else { "idle" };
+        for slot in self.pane_presence.borrow_mut().values_mut() {
+            slot.watch = None;
+            slot.members.clear();
+            slot.error = None;
+            slot.state = "disconnected";
+        }
         if *self.comments_state.borrow() != "ready" {
             self.comments.borrow_mut().clear();
         }
@@ -2002,6 +2093,7 @@ impl Multiplayer {
         self.publish_inbox();
         self.publish_visits();
         self.publish_presence();
+        self.publish_pane_presence();
         self.publish_comments();
         self.publish_reactions();
         self.publish_proposals();
@@ -2036,6 +2128,8 @@ impl Multiplayer {
         *self.inbox_error.borrow_mut() = None;
         *self.inbox_state.borrow_mut() = "idle";
         self.presence.borrow_mut().clear();
+        self.pane_presence.borrow_mut().clear();
+        self.pane_presence_order.borrow_mut().clear();
         self.comments.borrow_mut().clear();
         self.reactions.borrow_mut().clear();
         self.proposals.borrow_mut().clear();
@@ -2057,6 +2151,7 @@ impl Multiplayer {
         self.publish_inbox();
         self.publish_visits();
         self.publish_presence();
+        self.publish_pane_presence();
         self.publish_comments();
         self.publish_reactions();
         self.publish_proposals();
@@ -2314,6 +2409,11 @@ impl Multiplayer {
             self.shares_order.borrow_mut().retain(|id| id != chat_id);
             self.publish_shares();
             crate::chat::refresh_sessions();
+        }
+        let removed_pane = self.pane_presence.borrow_mut().remove(chat_id).is_some();
+        if removed_pane {
+            self.pane_presence_order.borrow_mut().retain(|id| id != chat_id);
+            self.publish_pane_presence();
         }
         self.purge_inbox_chat(chat_id);
     }
@@ -2948,6 +3048,144 @@ impl Multiplayer {
         }
     }
 
+    fn handle_pane_presence_frame(&self, chat_id: &str, item: &Json, active_org: Option<&str>) {
+        if !self.pane_presence.borrow().contains_key(chat_id) {
+            return;
+        }
+        let Some(env) = parse_envelope(item, &["presence", "members", "items"]) else {
+            return;
+        };
+        if env.chat_id.is_some_and(|id| id != chat_id) {
+            return;
+        }
+        if self.resolve_and_check_org(active_org, env.org_id).is_none() {
+            return;
+        }
+        {
+            let mut slots = self.pane_presence.borrow_mut();
+            let Some(slot) = slots.get_mut(chat_id) else {
+                return;
+            };
+            match env.state {
+                "ready" => {
+                    if let Some(arr) = env.items {
+                        slot.members = arr
+                            .iter()
+                            .filter_map(|v| serde_json::from_value::<PresenceMember>(v.clone()).ok())
+                            .filter(|p| !p.user_id.is_empty() && p.state != "left")
+                            .collect();
+                    }
+                    slot.error = None;
+                    slot.state = "ready";
+                }
+                "loading" => {
+                    slot.error = None;
+                    slot.state = "loading";
+                }
+                other => {
+                    slot.members.clear();
+                    slot.error = env.error.map(str::to_string);
+                    slot.state = other;
+                }
+            }
+        }
+        self.publish_pane_presence();
+    }
+
+    fn watch_pane_presence_slot(self: &Rc<Self>, rpc: &Rpc, chat_id: &str, epoch: u64) {
+        if self.epoch.get() != epoch || rpc.is_closed() || !self.pane_presence.borrow().contains_key(chat_id) {
+            return;
+        }
+        let chat = chat_id.to_string();
+        let weak_p = Rc::downgrade(self);
+        let ended_p = weak_p.clone();
+        let chat_p = chat.clone();
+        let chat_pe = chat.clone();
+        let watch = rpc.watch_ending(
+            "WatchChatPresence",
+            json!({ "chatId": chat_id }),
+            move |item| {
+                let Some(me) = weak_p.upgrade() else { return };
+                if me.epoch.get() != epoch {
+                    return;
+                }
+                me.handle_pane_presence_frame(&chat_p, &item, engine::get().active_org().as_deref());
+            },
+            move |why| {
+                let Some(me) = ended_p.upgrade() else { return };
+                if me.epoch.get() != epoch {
+                    return;
+                }
+                let changed = {
+                    let mut slots = me.pane_presence.borrow_mut();
+                    if let Some(slot) = slots.get_mut(&chat_pe) {
+                        slot.watch = None;
+                        let next_state = end_state(&why);
+                        slot.members.clear();
+                        slot.error = matches!(next_state, "failed" | "disconnected")
+                            .then(|| why.clone())
+                            .filter(|s| !s.is_empty());
+                        slot.state = next_state;
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if changed {
+                    me.publish_pane_presence();
+                }
+            },
+        );
+        if let Some(slot) = self.pane_presence.borrow_mut().get_mut(chat_id) {
+            slot.watch = Some(watch);
+        }
+    }
+
+    fn set_pane_presence_chats(self: &Rc<Self>, chat_ids: Vec<String>) {
+        let mut next_order: Vec<String> = Vec::new();
+        for raw in chat_ids {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() || next_order.iter().any(|id| id == trimmed) {
+                continue;
+            }
+            next_order.push(trimmed.to_string());
+            if next_order.len() >= MAX_PANE_PRESENCE {
+                break;
+            }
+        }
+        if *self.pane_presence_order.borrow() == next_order {
+            return;
+        }
+        let mut added: Vec<String> = Vec::new();
+        {
+            let mut slots = self.pane_presence.borrow_mut();
+            slots.retain(|id, _| next_order.iter().any(|keep| keep == id));
+            for id in &next_order {
+                if !slots.contains_key(id) {
+                    slots.insert(id.clone(), PanePresenceSlot::default());
+                    added.push(id.clone());
+                }
+            }
+        }
+        *self.pane_presence_order.borrow_mut() = next_order;
+        self.publish_pane_presence();
+        if !added.is_empty()
+            && let Some(rpc) = engine::get().current().filter(|r| !r.is_closed())
+        {
+            let epoch = self.epoch.get();
+            for id in added {
+                self.watch_pane_presence_slot(&rpc, &id, epoch);
+            }
+        }
+    }
+
+    fn rewatch_pane_presence(self: &Rc<Self>, rpc: &Rpc, epoch: u64) {
+        let ids = self.pane_presence_order.borrow().clone();
+        for id in ids {
+            self.watch_pane_presence_slot(rpc, &id, epoch);
+        }
+    }
+
     fn handle_comments_frame(&self, chat_id: &str, item: &Json, active_org: Option<&str>) {
         if self.active_chat.borrow().as_deref() != Some(chat_id) {
             return;
@@ -3467,6 +3705,7 @@ impl Multiplayer {
         *self.proposals_state.borrow_mut() = "loading";
         *self.control_grants_state.borrow_mut() = "loading";
         self.publish_presence();
+        self.publish_pane_presence();
         self.publish_comments();
         self.publish_reactions();
         self.publish_proposals();
@@ -3976,6 +4215,7 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     let inbox_shared = host.shared("multiplayer.inbox", mp.inbox_value());
     let visits_shared = host.shared("multiplayer.visits", mp.visits_value());
     let presence_shared = host.shared("multiplayer.presence", mp.presence_value());
+    let pane_presence_shared = host.shared("multiplayer.pane_presence", mp.pane_presence_value());
     let comments_shared = host.shared("multiplayer.comments", mp.comments_value());
     let reactions_shared = host.shared("multiplayer.reactions", mp.reactions_value());
     let proposals_shared = host.shared("multiplayer.proposals", mp.proposals_value());
@@ -3984,6 +4224,7 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     mp.inbox_shared.borrow_mut().push((window_id, inbox_shared));
     mp.visits_shared.borrow_mut().push((window_id, visits_shared));
     mp.presence_shared.borrow_mut().push((window_id, presence_shared));
+    mp.pane_presence_shared.borrow_mut().push((window_id, pane_presence_shared));
     mp.comments_shared.borrow_mut().push((window_id, comments_shared));
     mp.reactions_shared.borrow_mut().push((window_id, reactions_shared));
     mp.proposals_shared.borrow_mut().push((window_id, proposals_shared));
@@ -3995,6 +4236,7 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         cleanup.inbox_shared.borrow_mut().retain(|(id, _)| *id != window_id);
         cleanup.visits_shared.borrow_mut().retain(|(id, _)| *id != window_id);
         cleanup.presence_shared.borrow_mut().retain(|(id, _)| *id != window_id);
+        cleanup.pane_presence_shared.borrow_mut().retain(|(id, _)| *id != window_id);
         cleanup.comments_shared.borrow_mut().retain(|(id, _)| *id != window_id);
         cleanup.reactions_shared.borrow_mut().retain(|(id, _)| *id != window_id);
         cleanup.proposals_shared.borrow_mut().retain(|(id, _)| *id != window_id);
@@ -4016,6 +4258,7 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
             if let Some(chat_id) = active {
                 me.watch_active(rpc, &chat_id, epoch);
             }
+            me.rewatch_pane_presence(rpc, epoch);
         });
 
         let weak = Rc::downgrade(&mp);
@@ -4140,12 +4383,27 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         }
     });
 
+    let m_pane = mp.clone();
+    host.action("multiplayer.watch_pane_presence", move |args| {
+        let chat_ids = string_list_field(&args, "chat_ids", "chatIds").unwrap_or_default();
+        m_pane.set_pane_presence_chats(chat_ids);
+    });
+
     host.async_action("multiplayer.set_presence", move |args| {
         let allowed = crate::plugins::preview::refuse("multiplayer.set_presence");
         let chat_id = str_field(&args, "chat_id", "chatId");
         let state = str_field(&args, "state", "state");
         let viewport = args.field("viewport").and_then(viewport_to_json);
         let pointer = args.field("pointer").and_then(pointer_to_json);
+        let open_door = bool_field(&args, "open_door", "openDoor");
+        let typing_draft = args
+            .field("typing_draft")
+            .or_else(|| args.field("typingDraft"))
+            .and_then(|v| match v {
+                Value::Bool(false) | Value::Nil => Some(Json::Null),
+                Value::Str(s) => Some(Json::String(s.to_string())),
+                _ => None,
+            });
         async move {
             allowed?;
             let (Some(chat_id), Some(state)) = (chat_id, state) else {
@@ -4159,6 +4417,12 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
             }
             if let Some(ptr) = pointer {
                 params.insert("pointer".into(), ptr);
+            }
+            if let Some(door) = open_door {
+                params.insert("openDoor".into(), Json::Bool(door));
+            }
+            if let Some(draft) = typing_draft {
+                params.insert("typingDraft".into(), draft);
             }
             engine::get()
                 .call("SetChatPresence", Json::Object(params))
@@ -6319,8 +6583,20 @@ return ui.row {{
                 "seq": 5,
                 "expiresAt": future_exp
             })),
+            open_door: Some(true),
+            typing_draft: Some("Should ignore when viewing".into()),
         };
         let v = presence_value(&active);
+        assert_eq!(v.field("open_door"), Some(&Value::Bool(true)));
+        assert_eq!(v.field("typing_draft"), Some(&Value::Nil));
+
+        let typing = PresenceMember {
+            state: "typing".into(),
+            typing_draft: Some("Checking retry key".into()),
+            ..active.clone()
+        };
+        let v_typing = presence_value(&typing);
+        assert_eq!(v_typing.field("typing_draft"), Some(&Value::from("Checking retry key")));
         let vp = v.field("viewport").expect("viewport present");
         assert_eq!(vp.field("kind"), Some(&Value::from("preview")));
         assert_eq!(vp.field("preview_id"), Some(&Value::from("svc_web")));
@@ -6360,6 +6636,84 @@ return ui.row {{
         // Explicit false encodes JSON null for clearing viewport / pointer over SetChatPresence.
         assert_eq!(viewport_to_json(&Value::Bool(false)), Some(Json::Null));
         assert_eq!(pointer_to_json(&Value::Bool(false)), Some(Json::Null));
+    }
+
+    #[test]
+    fn m4_pane_presence_tracks_up_to_six_panes_filters_org_and_purges_revoked_share() {
+        let mp = Rc::new(Multiplayer::default());
+        mp.reset_for_connection_with_org(Some("org_a".into()));
+
+        // Cap at MAX_PANE_PRESENCE (6) and deduplicate.
+        mp.set_pane_presence_chats(vec![
+            "c1".into(),
+            "c2".into(),
+            "c1".into(),
+            "c3".into(),
+            "c4".into(),
+            "c5".into(),
+            "c6".into(),
+            "c7".into(),
+        ]);
+        assert_eq!(mp.pane_presence_order.borrow().len(), MAX_PANE_PRESENCE);
+        assert!(mp.pane_presence.borrow().contains_key("c1"));
+        assert!(!mp.pane_presence.borrow().contains_key("c7"));
+
+        // Matching org frame populates pane presence including openDoor.
+        mp.handle_pane_presence_frame(
+            "c2",
+            &json!({
+                "orgId": "org_a",
+                "chatId": "c2",
+                "state": "ready",
+                "members": [{
+                    "userId": "u_sam",
+                    "deviceId": "dev_1",
+                    "state": "viewing",
+                    "role": "owner",
+                    "updatedAt": 1760000100000_i64,
+                    "openDoor": true
+                }]
+            }),
+            Some("org_a"),
+        );
+        // Cross-org frame is ignored.
+        mp.handle_pane_presence_frame(
+            "c2",
+            &json!({
+                "orgId": "org_other",
+                "chatId": "c2",
+                "state": "ready",
+                "members": [{
+                    "userId": "u_intruder",
+                    "deviceId": "dev_x",
+                    "state": "viewing",
+                    "role": "viewer",
+                    "updatedAt": 1760000100001_i64
+                }]
+            }),
+            Some("org_a"),
+        );
+
+        let snap = mp.pane_presence_value();
+        let chats = snap.field("chats").expect("chats record");
+        let c2 = chats.field("c2").expect("c2 slot");
+        assert_eq!(c2.field("state"), Some(&Value::from("ready")));
+        let members = match c2.field("members") {
+            Some(Value::List(l)) => l.clone(),
+            other => panic!("expected members list, got {other:?}"),
+        };
+        assert_eq!(members.len(), 1);
+        assert_eq!(members[0].field("user_id"), Some(&Value::from("u_sam")));
+        assert_eq!(members[0].field("open_door"), Some(&Value::Bool(true)));
+
+        // Switching active chat does NOT wipe pane_presence.
+        mp.clear_active_watches();
+        assert!(mp.pane_presence.borrow().contains_key("c2"));
+
+        // Revoking share purges pane presence immediately.
+        mp.remove_share("c2", Some(2));
+        assert!(!mp.pane_presence.borrow().contains_key("c2"));
+        assert!(!mp.pane_presence_order.borrow().iter().any(|id| id == "c2"));
     }
 
     #[test]

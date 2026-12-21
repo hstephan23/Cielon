@@ -200,6 +200,8 @@ export interface PresenceMember {
   readonly updatedAt: number;
   readonly viewport?: PresenceViewport;
   readonly pointer?: PresencePointer;
+  readonly openDoor?: boolean;
+  readonly typingDraft?: string;
 }
 
 export type NotificationKind = "mention" | "share_invited" | "review_request" | "pending_decision";

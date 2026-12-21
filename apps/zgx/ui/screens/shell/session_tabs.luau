@@ -330,20 +330,65 @@ local Tab = ui.component(function(props: { chat: string, strip: any, label_max: 
 		ring = "$radius.lg",
 		shrink = 0,
 		items = function(): { any }
-			return {
-				{ label = ui.t("panel.tab.close"):get(), icon = "close-thin", on_select = function()
-					close(id)
-				end },
-				{ label = ui.t("panel.tab.close_others"):get(), on_select = function()
-					close_many(others(id), id)
-				end },
-				{ label = ui.t("panel.tab.close_left"):get(), on_select = function()
-					close_many(others(id, "left"), id)
-				end },
-				{ label = ui.t("panel.tab.close_right"):get(), on_select = function()
-					close_many(others(id, "right"), id)
-				end },
-			}
+			local out: { any } = {}
+			local peers = splits.panes(id)
+			if #peers >= 2 then
+				local is_zoomed = splits.zoom_active:peek() ~= nil and active()
+				table.insert(out, {
+					label = ui.t("shell.split.studio"):get(),
+					icon = "split-columns",
+					on_select = function()
+						if not active() then
+							route.open_session(face(id))
+						end
+						splits.arrange("studio", id)
+					end,
+				})
+				table.insert(out, {
+					label = ui.t("shell.split.grid"):get(),
+					icon = "widget",
+					on_select = function()
+						if not active() then
+							route.open_session(face(id))
+						end
+						splits.arrange("grid", id)
+					end,
+				})
+				table.insert(out, {
+					label = ui.t("shell.split.columns"):get(),
+					icon = "split-columns",
+					on_select = function()
+						if not active() then
+							route.open_session(face(id))
+						end
+						splits.arrange("columns", id)
+					end,
+				})
+				table.insert(out, {
+					label = ui.t(if is_zoomed then "shell.split.restore" else "shell.split.zoom"):get(),
+					icon = if is_zoomed then "collapse-arrows" else "expand-arrows",
+					on_select = function()
+						if not active() then
+							route.open_session(face(id))
+						end
+						splits.toggle_zoom()
+					end,
+				})
+				table.insert(out, { separator = true })
+			end
+			table.insert(out, { label = ui.t("panel.tab.close"):get(), icon = "close-thin", on_select = function()
+				close(id)
+			end })
+			table.insert(out, { label = ui.t("panel.tab.close_others"):get(), on_select = function()
+				close_many(others(id), id)
+			end })
+			table.insert(out, { label = ui.t("panel.tab.close_left"):get(), on_select = function()
+				close_many(others(id, "left"), id)
+			end })
+			table.insert(out, { label = ui.t("panel.tab.close_right"):get(), on_select = function()
+				close_many(others(id, "right"), id)
+			end })
+			return out
 		end,
 		ui.row {
 			id = `session-tab-{id}`,

@@ -9470,6 +9470,14 @@ impl RpcService for EngineRpc {
                 }
                 let raw_viewport = params.as_object().and_then(|o| o.get("viewport")).cloned();
                 let raw_pointer = params.as_object().and_then(|o| o.get("pointer")).cloned();
+                let open_door = params
+                    .as_object()
+                    .and_then(|o| o.get("openDoor").or_else(|| o.get("open_door")))
+                    .and_then(|v| v.as_bool());
+                let raw_typing_draft = params
+                    .as_object()
+                    .and_then(|o| o.get("typingDraft").or_else(|| o.get("typing_draft")))
+                    .cloned();
                 let p: Params = parse_params(params)?;
                 let viewport = match raw_viewport {
                     None => None,
@@ -9489,8 +9497,14 @@ impl RpcService for EngineRpc {
                         )?,
                     )),
                 };
+                let typing_draft = match raw_typing_draft {
+                    None => None,
+                    Some(serde_json::Value::Null) | Some(serde_json::Value::Bool(false)) => Some(None),
+                    Some(serde_json::Value::String(s)) => Some(Some(s)),
+                    Some(_) => return Err(RpcError::BadParams("invalid typingDraft".into())),
+                };
                 let handle = self.doc_host.open(&p.chat_id).map_err(engine_rpc_error)?;
-                handle.chat2_send_presence_update(p.state, viewport, pointer);
+                handle.chat2_send_presence_update_full(p.state, viewport, pointer, open_door, typing_draft);
                 RpcReply::value(&serde_json::json!({ "ok": true }))
             }
             methods::WATCH_CHAT_COMMENTS => {

@@ -5,6 +5,7 @@ local material = require("@ds/material")
 local locale = require("@ds/locale")
 local sessions = require("@account/sessions")
 local route = require("@app/screens/shell/route")
+local splits = require("@app/screens/shell/split")
 local view = require("@app/screens/shell/view")
 local fit = require("@app/screens/shell/fit")
 local appearance = require("@app/screens/shell/appearance")
@@ -71,6 +72,13 @@ local function session_items(): { Item }
 					label = locale.s("shell.palette.unarchive"),
 					run = function()
 						sessions.unarchive(c.id)
+					end,
+				}
+				elseif splits.focused:peek() ~= nil and splits.focused:peek() ~= c.id and splits.can_take(c.id)
+				then {
+					label = locale.s("shell.split.open_in_split"),
+					run = function()
+						splits.open_beside(c.id)
 					end,
 				}
 				else nil,

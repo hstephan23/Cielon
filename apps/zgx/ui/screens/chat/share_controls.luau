@@ -7,6 +7,7 @@ local sessions = require("@account/sessions")
 local chat_store = require("@app/screens/chat/store")
 local CatchUp = require("@app/screens/chat/catch_up")
 local ControlGrants = require("@app/screens/chat/control_grants")
+local Typing = require("@app/screens/chat/typing")
 local Follow = require("@app/screens/chat/follow")
 local boundary = require("@app/screens/shell/boundary")
 local route = require("@app/screens/shell/route")
@@ -251,10 +252,16 @@ function M.View(): Node
 		local active = presence_tracker.active
 		if active and (not signed or active.org_id ~= org or active.chat_id ~= id or not s) then
 			presence_tracker.active = nil
+			local splits_mod: any = boundary.load("@app/screens/shell/split")
+			local kept_in_split = signed
+				and active.org_id == org
+				and splits_mod ~= nil
+				and splits_mod.members ~= nil
+				and table.find(splits_mod.members:peek(), active.chat_id) ~= nil
 			if Follow and Follow.on_leave_chat then
 				Follow.on_leave_chat(active.chat_id)
 			end
-			if signed and active.org_id == org and multiplayer.peek_share_for(active.chat_id) then
+			if signed and active.org_id == org and not kept_in_split and multiplayer.peek_share_for(active.chat_id) then
 				pcall(multiplayer.set_presence, active.chat_id, "left")
 			end
 		end
@@ -1187,6 +1194,102 @@ function M.View(): Node
 				}),
 			}
 		end),
+		ui.show(function(): boolean
+			local id = chat_id:get()
+			if not id or id == "" then
+				return false
+			end
+			local s = share:get()
+			return s ~= nil and s.frozen ~= true and (s.role == "owner" or s.role == "driver")
+		end, ds.Button {
+			id = "share-open-door-btn",
+			label = locale.t("multiplayer.open_door.button"),
+			tooltip = locale.s("multiplayer.open_door.tooltip"),
+			tooltip_side = "bottom",
+			size = "xs",
+			tone = function(): any
+				return if multiplayer.is_open_door_mine(chat_id:get()) then "secondary" else "ghost"
+			end,
+			on_click = function()
+				local id = chat_id:peek()
+				if id and id ~= "" then
+					local on = multiplayer.open_doors:peek()[id] == true
+					multiplayer.set_open_door(id, not on)
+				end
+			end,
+			ui.row {
+				items = "center",
+				gap = "$space.1",
+				ui.show(function(): boolean
+					return multiplayer.is_open_door_mine(chat_id:get())
+				end, ds.Dot {
+					tone = "success",
+					pulse = true,
+					size = 6,
+				}, ds.Icon {
+					name = "hand-shake",
+					size = 14,
+				}),
+				ui.show(show_labels, ui.text {
+					locale.t("multiplayer.open_door.button"),
+					text_size = "$font.size.xs",
+					weight = "$font.weight.medium",
+					color = function(): string
+						return if multiplayer.is_open_door_mine(chat_id:get()) then "$zeron.tone.success.ink" else "$text.primary"
+					end,
+				}),
+			},
+		}),
+		ui.show(function(): boolean
+			local id = chat_id:get()
+			return Typing.can_toggle_share_draft(id) and (show_labels() or Typing.is_sharing_draft(id))
+		end, ds.Button {
+			id = "share-draft-btn",
+			label = function(): string
+				return locale.s(if Typing.is_sharing_draft(chat_id:get()) then "multiplayer.typing_draft.sharing" else "multiplayer.typing_draft.share")
+			end,
+			tooltip = function(): string
+				return locale.s(if Typing.is_sharing_draft(chat_id:get()) then "multiplayer.typing_draft.sharing_tooltip" else "multiplayer.typing_draft.private_tooltip")
+			end,
+			tooltip_side = "bottom",
+			size = "xs",
+			tone = function(): any
+				return if Typing.is_sharing_draft(chat_id:get()) then "secondary" else "ghost"
+			end,
+			on_click = function()
+				local id = chat_id:peek()
+				if id and id ~= "" then
+					local shared_mod: any = boundary.load("@app/screens/chat/shared")
+					local current_draft = if shared_mod and shared_mod.text then shared_mod.text:peek() else nil
+					Typing.toggle_share_draft(id, current_draft)
+				end
+			end,
+			ui.row {
+				items = "center",
+				gap = "$space.1",
+				ui.show(function(): boolean
+					return Typing.is_sharing_draft(chat_id:get())
+				end, ds.Dot {
+					tone = "success",
+					pulse = true,
+					size = 6,
+				}, ds.Icon {
+					name = "eye-closed",
+					size = 13,
+				}),
+				ui.show(show_labels, ui.text {
+					function(): string
+						return locale.s(if Typing.is_sharing_draft(chat_id:get()) then "multiplayer.typing_draft.sharing" else "multiplayer.typing_draft.share")
+					end,
+					literal = true,
+					text_size = "$font.size.xs",
+					weight = "$font.weight.medium",
+					color = function(): string
+						return if Typing.is_sharing_draft(chat_id:get()) then "$zeron.tone.success.ink" else "$text.primary"
+					end,
+				}),
+			},
+		}),
 		ui.show(function(): boolean
 			return not is_personal_local:get()
 		end, ds.Button {

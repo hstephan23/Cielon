@@ -99,6 +99,20 @@ return function(): Node
 		end
 		local name = route.current:peek().name
 		if name == "session" or name == "home" then
+			if name == "session" then
+				local splits: any = boundary.load("@app/screens/shell/split")
+				local focused = if splits then splits.focused:peek() else nil
+				if splits and focused and #splits.members:peek() >= 2 and splits.lens_peek(focused) ~= "chat" then
+					splits.set_lens(focused, "chat")
+					ui.after(0, function()
+						local shared: any = boundary.load("@app/screens/chat/shared")
+						if shared and shared.focus then
+							shared.focus:add(1)
+						end
+					end)
+					return
+				end
+			end
 			local shared: any = boundary.load("@app/screens/chat/shared")
 			if shared and shared.focus then
 				shared.focus:add(1)
@@ -201,6 +215,46 @@ return function(): Node
 	end
 	runs["shell.toggle_files_tab"] = panel_call("toggle_files")
 	runs["shell.toggle_terminal"] = panel_call("toggle_terminal")
+	runs["shell.split_zoom"] = function()
+		local splits: any = boundary.load("@app/screens/shell/split")
+		if splits and splits.toggle_zoom then
+			splits.toggle_zoom()
+		end
+	end
+	runs["shell.split_studio"] = function()
+		local splits: any = boundary.load("@app/screens/shell/split")
+		if splits and splits.arrange then
+			splits.arrange("studio")
+		end
+	end
+	runs["shell.split_grid"] = function()
+		local splits: any = boundary.load("@app/screens/shell/split")
+		if splits and splits.arrange then
+			splits.arrange("grid")
+		end
+	end
+	runs["shell.split_columns"] = function()
+		local splits: any = boundary.load("@app/screens/shell/split")
+		if splits and splits.arrange then
+			splits.arrange("columns")
+		end
+	end
+	local function set_focused_lens(lens: string)
+		local splits: any = boundary.load("@app/screens/shell/split")
+		local focused = if splits then splits.focused:peek() else nil
+		if splits and focused and #splits.members:peek() >= 2 and splits.set_lens then
+			splits.set_lens(focused, lens)
+		end
+	end
+	runs["shell.split_lens_chat"] = function()
+		set_focused_lens("chat")
+	end
+	runs["shell.split_lens_files"] = function()
+		set_focused_lens("files")
+	end
+	runs["shell.split_lens_preview"] = function()
+		set_focused_lens("preview")
+	end
 	runs["shell.model_picker"] = function()
 		local panel: any = boundary.load("@app/screens/panel")
 		if panel and panel.model_in_lane and (panel.model_in_lane :: any)() == true then
@@ -402,6 +456,10 @@ return function(): Node
 			if e.key == "Escape" and not (e.shift or e.cmd or e.alt or e.ctrl) then
 				local follow: any = boundary.load("@app/screens/chat/follow")
 				if follow and follow.on_escape and (follow.on_escape :: any)() == true then
+					return true
+				end
+				local splits: any = boundary.load("@app/screens/shell/split")
+				if splits and splits.unzoom and (splits.unzoom :: any)() == true then
 					return true
 				end
 				local store: any = boundary.load("@app/screens/chat/store")

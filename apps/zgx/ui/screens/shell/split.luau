@@ -14,6 +14,7 @@ M.GAP = (ui.theme.get("zeron.inset.gap") :: number?) or 4
 export type Node = { kind: string, id: string?, children: { Node }?, shares: { number }?, key: string? }
 export type Edge = { p: number, q: number }
 export type Box = { left: Edge, right: Edge, top: Edge, bottom: Edge }
+export type Lens = "chat" | "files" | "preview"
 
 local trees = ui.persist("inset_split_trees", {} :: { Node })
 do
@@ -32,6 +33,8 @@ local old_order = ui.persist("shell_session_tabs", {} :: { string })
 M.dragging = ui.shared("split.dragging", false)
 
 M.grouped = ui.shared("split.grouped", {} :: { string })
+M.zoomed = ui.state("split.zoomed", nil :: string?)
+M.lenses = ui.state("split.lenses", {} :: { [string]: Lens })
 
 local function leaf(id: string): Node
 	return { kind = "leaf", id = id }
@@ -532,10 +535,40 @@ M.members = steady(function(): { string }
 	return leaves(M.shown:get())
 end)
 
+M.zoom_active = ui.computed(function(): string?
+	local z = M.zoomed:get()
+	if not z then
+		return nil
+	end
+	local shown = M.shown:get()
+	if not shown or M.focused:get() ~= z then
+		return nil
+	end
+	return if holds(shown, z) then z else nil
+end)
+
+ui.effect(function()
+	local z = M.zoomed:get()
+	local shown = M.shown:get()
+	local focused = M.focused:get()
+	if z and (not shown or focused ~= z or not holds(shown, z)) then
+		M.zoomed:set(nil)
+	end
+end)
+
 M.frames = ui.computed(function(): { [string]: Box }
-	return frames_of(M.shown:get(), M.GAP)
+	local out = frames_of(M.shown:get(), M.GAP)
+	local z = M.zoom_active:get()
+	if z and out[z] then
+		out = table.clone(out)
+		out[z] = M.WHOLE
+	end
+	return out
 end)
 M.dividers = ui.computed(function(): { Divider }
+	if M.zoom_active:get() ~= nil then
+		return {}
+	end
 	local _, list = arrange(M.shown:get(), M.GAP)
 	return list
 end)
@@ -610,7 +643,8 @@ local function shape_of(t: Node?): string
 end
 M.shape = ui.computed(function(): string
 	local current = M.current:get()
-	return `{if current then key_of(current) else ""}#{shape_of(M.shown:get())}`
+	local z = M.zoom_active:get()
+	return `{if current then key_of(current) else ""}#{shape_of(M.shown:get())}{if z then "@" .. z else ""}`
 end)
 local area_element: any = nil
 function M.set_area(element: any)
@@ -761,6 +795,9 @@ function M.just_added(id: string): boolean
 end
 
 M.across = ui.computed(function(): number
+	if M.zoom_active:get() ~= nil then
+		return 1
+	end
 	return across_of(M.shown:get())
 end)
 
@@ -814,6 +851,7 @@ function M.drop(id: string, target: string, side: string, focus: boolean)
 	if not replaced then
 		table.insert(list, keyed(tree, key))
 	end
+	M.zoomed:set(nil)
 	trees:set(list)
 	if focus then
 		route.open_session(id)
@@ -866,7 +904,15 @@ function M.close(id: string)
 			table.insert(list, keyed(rest, key))
 		end
 	end
-	trees:set(list)
+	ui.batch(function()
+		M.lenses:set_key(id, nil)
+		if rest and #leaves(rest) < 2 then
+			for _, rem in leaves(rest) do
+				M.lenses:set_key(rem, nil)
+			end
+		end
+		trees:set(list)
+	end)
 	if focused == id then
 		local next_id = order[at + 1] or order[at - 1]
 		if next_id then
@@ -875,21 +921,365 @@ function M.close(id: string)
 	end
 end
 
+export type Preset = "studio" | "grid" | "columns"
+
+local function all_leaves(kids: { Node }?): boolean
+	if not kids or #kids == 0 then
+		return false
+	end
+	for _, c in kids do
+		if c.kind ~= "leaf" then
+			return false
+		end
+	end
+	return true
+end
+
+local function build_preset(ids: { string }, preset: Preset): Node?
+	if #ids == 0 then
+		return nil
+	end
+	if #ids == 1 then
+		return leaf(ids[1])
+	end
+	if preset == "columns" or (#ids == 2 and preset == "grid") then
+		local kids: { Node } = {}
+		for _, id in ids do
+			table.insert(kids, leaf(id))
+		end
+		return normalize({ kind = "row", children = kids })
+	end
+	if preset == "studio" then
+		if #ids == 2 then
+			return { kind = "row", children = { leaf(ids[1]), leaf(ids[2]) }, shares = { 0.56, 0.44 } }
+		end
+		local stack: { Node } = {}
+		for i = 2, #ids do
+			table.insert(stack, leaf(ids[i]))
+		end
+		return { kind = "row", children = { leaf(ids[1]), { kind = "col", children = stack } }, shares = { 0.54, 0.46 } }
+	end
+	-- "grid": balanced 2x2 (3-4 panes) or 3x2 (5-6 panes)
+	local top_n = if #ids <= 4 then 2 else 3
+	local top_kids: { Node } = {}
+	local bot_kids: { Node } = {}
+	for i, id in ids do
+		if i <= top_n then
+			table.insert(top_kids, leaf(id))
+		else
+			table.insert(bot_kids, leaf(id))
+		end
+	end
+	local top_node = normalize({ kind = "row", children = top_kids })
+	local bot_node = normalize({ kind = "row", children = bot_kids })
+	if top_node and bot_node then
+		return { kind = "col", children = { top_node, bot_node } }
+	end
+	return top_node or bot_node
+end
+
+function M.layout_kind(tab_key: string?): string
+	local t = if tab_key then tab_with_key(trees:get(), tab_key) else M.shown:get()
+	if not t or #leaves(t) < 2 then
+		return "none"
+	end
+	local kids = t.children or {}
+	if t.kind == "row" and all_leaves(kids) then
+		if #kids == 2 and t.shares and math.abs(t.shares[1] - 0.56) < 0.02 then
+			return "studio"
+		end
+		return "columns"
+	end
+	if t.kind == "row" and #kids == 2 and kids[1].kind == "leaf" and kids[2].kind == "col" and all_leaves(kids[2].children) then
+		return "studio"
+	end
+	if t.kind == "col" and #kids == 2 and kids[1].kind == "row" and all_leaves(kids[1].children) then
+		if kids[2].kind == "leaf" or (kids[2].kind == "row" and all_leaves(kids[2].children)) then
+			return "grid"
+		end
+	end
+	return "custom"
+end
+
+function M.toggle_zoom(id: string?)
+	local shown = M.shown:peek()
+	if not shown then
+		M.zoomed:set(nil)
+		return
+	end
+	local target = id or M.focused:peek()
+	if not target or not holds(shown, target) then
+		return
+	end
+	local cur = M.zoom_active:peek()
+	if cur and (id == nil or cur == target) then
+		M.zoomed:set(nil)
+		return
+	end
+	ui.batch(function()
+		if M.focused:peek() ~= target then
+			route.open_session(target)
+		end
+		M.zoomed:set(target)
+	end)
+end
+
+function M.unzoom(): boolean
+	if M.zoom_active:peek() == nil then
+		return false
+	end
+	M.zoomed:set(nil)
+	return true
+end
+
+function M.arrange(preset: Preset, tab_key: string?)
+	local target = if tab_key then tab_with_key(trees:peek(), tab_key) else M.current:peek()
+	if not target then
+		return
+	end
+	local ids = leaves(target)
+	if #ids < 2 then
+		return
+	end
+	local focused = M.focused:peek()
+	if preset == "studio" and focused then
+		local at = table.find(ids, focused)
+		if at and at > 1 then
+			table.remove(ids, at)
+			table.insert(ids, 1, focused)
+		end
+	end
+	local next_tree = build_preset(ids, preset)
+	if not next_tree then
+		return
+	end
+	local key = key_of(target)
+	local cur = M.current:peek()
+	local from = if not tab_key or (cur and key_of(cur) == key) then M.shown_frames:peek() else nil
+	local list: { Node } = {}
+	for _, t in trees:peek() do
+		table.insert(list, if key_of(t) == key then keyed(next_tree, key) else t)
+	end
+	ui.batch(function()
+		M.zoomed:set(nil)
+		trees:set(list)
+	end)
+	if from and not motion.reduced_now() then
+		if settling then
+			settling:cancel()
+		end
+		settle_from, settle_new = from, {}
+		settle:set(0)
+		settling = anime.animate(settle, { value = 1, duration = SETTLE_MS, ease = SETTLE_EASE })
+	end
+end
+
+function M.open_beside(id: string, side: string?)
+	if not id or id == "" then
+		return
+	end
+	local focused = M.focused:peek()
+	local members = M.members:peek()
+	if table.find(members, id) then
+		ui.batch(function()
+			M.zoomed:set(nil)
+			route.open_session(id)
+		end)
+		return
+	end
+	if not focused or focused == id or not M.can_take(id) then
+		M.zoomed:set(nil)
+		route.open_session(id)
+		return
+	end
+	M.zoomed:set(nil)
+	if side then
+		M.drop(id, focused, side, true)
+		return
+	end
+	if #members < 2 then
+		M.drop(id, focused, "right", true)
+	elseif #members == 2 then
+		M.drop(id, members[2], "bottom", true)
+	else
+		M.drop(id, members[#members], "bottom", true)
+	end
+end
+
+function M.open_many(ids: { string }, preset: Preset?)
+	local unique: { string } = {}
+	for _, id in ids do
+		if type(id) == "string" and id ~= "" and not table.find(unique, id) then
+			table.insert(unique, id)
+			if #unique >= M.MAX then
+				break
+			end
+		end
+	end
+	if #unique == 0 then
+		return
+	end
+	if #unique == 1 then
+		M.zoomed:set(nil)
+		route.open_session(unique[1])
+		return
+	end
+	local chosen: Preset = preset or (if #unique == 2 then "columns" elseif #unique == 3 then "studio" else "grid")
+	local tree = build_preset(unique, chosen)
+	if not tree then
+		return
+	end
+	local list = trees:peek()
+	for _, id in unique do
+		list = taken_out(list, id, nil)
+	end
+	local key = fresh_key(unique[1], list)
+	table.insert(list, keyed(tree, key))
+	ui.batch(function()
+		M.zoomed:set(nil)
+		trees:set(list)
+		route.open_session(unique[1])
+	end)
+end
+
+function M.lens(id: string?): Lens
+	if not id then
+		return "chat"
+	end
+	return M.lenses:get()[id] or "chat"
+end
+
+function M.lens_peek(id: string?): Lens
+	if not id then
+		return "chat"
+	end
+	return M.lenses:peek()[id] or "chat"
+end
+
+function M.set_lens(id: string?, lens: Lens)
+	if not id or id == "" then
+		return
+	end
+	local want: Lens? = if lens == "chat" then nil else lens
+	if M.lenses:peek()[id] ~= want then
+		M.lenses:set_key(id, want)
+	end
+end
+
+M.focused_lens = ui.computed(function(): Lens
+	if #M.members:get() < 2 then
+		return "chat"
+	end
+	return M.lens(M.focused:get())
+end)
+
+function M.in_any_split(id: string): boolean
+	for _, t in trees:peek() do
+		local ids = leaves(t)
+		if #ids >= 2 and table.find(ids, id) ~= nil then
+			return true
+		end
+	end
+	return false
+end
+
+ui.effect(function()
+	local active: { [string]: boolean } = {}
+	for _, t in trees:get() do
+		local ids = leaves(t)
+		if #ids >= 2 then
+			for _, id in ids do
+				active[id] = true
+			end
+		end
+	end
+	local cur = M.lenses:peek()
+	for id in cur do
+		if not active[id] then
+			M.lenses:set_key(id, nil)
+		end
+	end
+end)
+
 function M.focus(id: string)
+	if M.zoom_active:peek() ~= nil and M.zoom_active:peek() ~= id then
+		M.zoomed:set(nil)
+	end
 	route.open_session(id)
 end
 
 function M.chat(id: string): any
-	return steady(function(): { title: string, agent: string? }
+	return steady(function(): { title: string, agent: string?, status: string?, shared: boolean }
 		local now = sessions.now:get()
 		for _, list in { now.chats, now.archived or {} } do
 			for _, c in list do
 				if c.id == id then
-					return { title = c.title, agent = c.agent }
+					return { title = c.title, agent = c.agent, status = c.status, shared = false }
 				end
 			end
 		end
-		return { title = "", agent = nil }
+		local share = multiplayer.share_for(id)
+		if share then
+			return { title = share.title or "", agent = nil, status = nil, shared = true }
+		end
+		return { title = "", agent = nil, status = nil, shared = false }
+	end)
+end
+
+function M.session_for(id: string): any
+	return steady(function(): route.Session?
+		local now = sessions.now:get()
+		for _, list in { now.chats, now.archived or {} } do
+			for _, c in list do
+				if c.id == id then
+					return { id = c.id, device = c.device, cwd = c.cwd, title = c.title, project = c.project }
+				end
+			end
+		end
+		local share = multiplayer.share_for(id)
+		if share then
+			return {
+				id = share.chat_id,
+				device = share.host_device_id or "",
+				cwd = "",
+				title = share.title or "",
+				project = share.space_id,
+			}
+		end
+		return nil
+	end)
+end
+
+function M.project_for(id: string): any
+	return steady(function(): route.Project?
+		local pid: string? = nil
+		local now = sessions.now:get()
+		for _, list in { now.chats, now.archived or {} } do
+			for _, c in list do
+				if c.id == id then
+					pid = c.project
+					break
+				end
+			end
+			if pid then
+				break
+			end
+		end
+		if not pid then
+			local share = multiplayer.share_for(id)
+			if share then
+				pid = share.space_id
+			end
+		end
+		if not pid or pid == "none" then
+			return nil
+		end
+		for _, p in sessions.projects:get() do
+			if p.id == pid then
+				return { id = p.id, device = p.device, path = p.path, name = p.name }
+			end
+		end
+		return nil
 	end)
 end
 

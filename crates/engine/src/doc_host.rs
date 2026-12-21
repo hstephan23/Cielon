@@ -613,7 +613,7 @@ pub struct ChatDocHandle {
     retired: AtomicBool,
     chat2: Mutex<Option<zeron_sync::ChatClient>>,
     chat2_attached: Arc<tokio::sync::Notify>,
-    desired_presence: Mutex<Option<(zeron_proto::PresenceState, Option<zeron_proto::PresenceViewport>)>>,
+    desired_presence: Mutex<Option<(zeron_proto::PresenceState, Option<zeron_proto::PresenceViewport>, Option<bool>)>>,
     sync_started: AtomicBool,
     sync_requested: AtomicBool,
     sync_background: AtomicBool,
@@ -811,6 +811,27 @@ impl ChatDocHandle {
         viewport: Option<Option<zeron_proto::PresenceViewport>>,
         pointer: Option<Option<zeron_proto::PresencePointer>>,
     ) {
+        self.chat2_send_presence_update_with_door(state, viewport, pointer, None);
+    }
+
+    pub fn chat2_send_presence_update_with_door(
+        &self,
+        state: zeron_proto::PresenceState,
+        viewport: Option<Option<zeron_proto::PresenceViewport>>,
+        pointer: Option<Option<zeron_proto::PresencePointer>>,
+        open_door: Option<bool>,
+    ) {
+        self.chat2_send_presence_update_full(state, viewport, pointer, open_door, None);
+    }
+
+    pub fn chat2_send_presence_update_full(
+        &self,
+        state: zeron_proto::PresenceState,
+        viewport: Option<Option<zeron_proto::PresenceViewport>>,
+        pointer: Option<Option<zeron_proto::PresencePointer>>,
+        open_door: Option<bool>,
+        typing_draft: Option<Option<String>>,
+    ) {
         {
             let mut desired = lock(&self.desired_presence);
             if state == zeron_proto::PresenceState::Left {
@@ -818,13 +839,18 @@ impl ChatDocHandle {
             } else {
                 let next_vp = match viewport.clone() {
                     Some(vp) => vp,
-                    None => desired.as_ref().and_then(|(_, vp)| vp.clone()),
+                    None => desired.as_ref().and_then(|(_, vp, _)| vp.clone()),
                 };
-                *desired = Some((state, next_vp));
+                let next_door = match open_door {
+                    Some(true) => Some(true),
+                    Some(false) => None,
+                    None => desired.as_ref().and_then(|(_, _, door)| *door),
+                };
+                *desired = Some((state, next_vp, next_door));
             }
         }
         if let Some(client) = lock(&self.chat2).as_ref() {
-            client.send_presence_update(state, viewport, pointer);
+            client.send_presence_update_full(state, viewport, pointer, open_door, typing_draft);
         }
     }
 
@@ -3821,11 +3847,12 @@ impl DocHost {
                         let initial_client_read_only = {
                             let mut client_slot = lock(&handle.chat2);
                             if host.inner.edge_disconnected.load(Ordering::Acquire) || cancel.is_cancelled() { return; }
-                            if let Some((desired_state, desired_vp)) = lock(&handle.desired_presence).clone() {
-                                client.send_presence_update(
+                            if let Some((desired_state, desired_vp, desired_door)) = lock(&handle.desired_presence).clone() {
+                                client.send_presence_update_with_door(
                                     desired_state,
                                     desired_vp.map(Some),
                                     None,
+                                    desired_door,
                                 );
                             }
                             let ro = client.is_read_only();

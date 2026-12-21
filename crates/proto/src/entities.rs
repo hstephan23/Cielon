@@ -2738,6 +2738,10 @@ pub struct PresenceMember {
     pub viewport: Option<PresenceViewport>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pointer: Option<PresencePointer>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_door: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub typing_draft: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -3850,6 +3854,8 @@ mod org_policy_tests {
             updated_at: 1_700_000_002_000,
             viewport: None,
             pointer: None,
+            open_door: None,
+            typing_draft: None,
         };
         let presence_json = serde_json::to_value(&presence).unwrap();
         assert_eq!(presence_json["state"], "commenting");
@@ -4572,6 +4578,8 @@ mod cross_version_compat_tests {
                 seq: 7,
                 expires_at: 1_700_000_004_800,
             }),
+            open_door: None,
+            typing_draft: None,
         };
         let legacy_presence: LegacyPresenceMember =
             serde_json::from_value(serde_json::to_value(&current_presence).unwrap()).unwrap();

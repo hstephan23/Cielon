@@ -1049,7 +1049,14 @@ export class ChatRoom implements DurableObject {
     );
     const livePeers = this.collectLivePresence(ws);
     for (const member of livePeers) {
-      const peerPayload = encodePresencePayload(member.viewport, member.pointer);
+      const peerPayload = encodePresencePayload(
+        member.viewport,
+        member.pointer,
+        false,
+        false,
+        member.openDoor,
+        member.state === "typing" ? member.typingDraft : undefined
+      );
       send(
         ws,
         FRAME.presence,
@@ -1608,12 +1615,19 @@ export class ChatRoom implements DurableObject {
     const hasStructuredM4Fields =
       parsedPayload !== null &&
       (Object.prototype.hasOwnProperty.call(parsedPayload, "viewport") ||
-        Object.prototype.hasOwnProperty.call(parsedPayload, "pointer"));
+        Object.prototype.hasOwnProperty.call(parsedPayload, "pointer") ||
+        Object.prototype.hasOwnProperty.call(parsedPayload, "openDoor") ||
+        Object.prototype.hasOwnProperty.call(parsedPayload, "typingDraft"));
 
     let nextViewport: PresenceViewport | undefined;
     let clearViewport = false;
     let nextPointer: PresencePointer | undefined;
     let clearPointer = false;
+    let nextOpenDoor: boolean | undefined;
+    let openDoorChanged = false;
+    let nextTypingDraft: string | undefined;
+    let clearTypingDraft = false;
+    let typingDraftChanged = false;
     let viewportStaleOrInvalid = false;
     let pointerStaleOrInvalid = false;
 
@@ -1690,6 +1704,31 @@ export class ChatRoom implements DurableObject {
       } else {
         nextPointer = prevActivePointer;
       }
+      if (parsedPayload && Object.prototype.hasOwnProperty.call(parsedPayload, "openDoor")) {
+        const wantDoor = parsedPayload.openDoor === true ? true : undefined;
+        openDoorChanged = (prev?.openDoor === true) !== (wantDoor === true);
+        nextOpenDoor = wantDoor;
+      } else {
+        nextOpenDoor = prev?.openDoor === true ? true : undefined;
+      }
+      if (presenceState !== "typing") {
+        nextTypingDraft = undefined;
+        clearTypingDraft = prev?.typingDraft !== undefined;
+        typingDraftChanged = clearTypingDraft;
+      } else if (parsedPayload && Object.prototype.hasOwnProperty.call(parsedPayload, "typingDraft")) {
+        if (parsedPayload.typingDraft === null || parsedPayload.typingDraft === false) {
+          nextTypingDraft = undefined;
+          clearTypingDraft = true;
+          typingDraftChanged = prev?.typingDraft !== undefined;
+        } else {
+          const cleanDraft = sanitizeTypingDraft(parsedPayload.typingDraft);
+          nextTypingDraft = cleanDraft;
+          clearTypingDraft = cleanDraft === undefined;
+          typingDraftChanged = prev?.typingDraft !== cleanDraft;
+        }
+      } else {
+        nextTypingDraft = prev?.typingDraft;
+      }
       this.presenceHighWater.set(memberKey, hw);
 
       this.presenceMembers.set(memberKey, {
@@ -1699,7 +1738,9 @@ export class ChatRoom implements DurableObject {
         role: effectiveRole,
         updatedAt: now,
         ...(nextViewport ? { viewport: nextViewport } : {}),
-        ...(nextPointer ? { pointer: nextPointer } : {})
+        ...(nextPointer ? { pointer: nextPointer } : {}),
+        ...(nextOpenDoor ? { openDoor: true } : {}),
+        ...(nextTypingDraft ? { typingDraft: nextTypingDraft } : {})
       });
       this.presenceAnnounced.add(ws);
       state.presenceState = presenceState;
@@ -1720,6 +1761,8 @@ export class ChatRoom implements DurableObject {
       hasStructuredM4Fields &&
       !clearViewport &&
       !clearPointer &&
+      !openDoorChanged &&
+      !typingDraftChanged &&
       (viewportStaleOrInvalid || !Object.prototype.hasOwnProperty.call(parsedPayload, "viewport")) &&
       (pointerStaleOrInvalid || !Object.prototype.hasOwnProperty.call(parsedPayload, "pointer")) &&
       prev?.state === presenceState
@@ -1740,10 +1783,26 @@ export class ChatRoom implements DurableObject {
       presenceState === "left"
         ? new Uint8Array(0)
         : hasStructuredM4Fields
-          ? encodePresencePayload(nextViewport, nextPointer, clearViewport, clearPointer)
+          ? encodePresencePayload(
+              nextViewport,
+              nextPointer,
+              clearViewport,
+              clearPointer,
+              openDoorChanged ? nextOpenDoor === true : nextOpenDoor,
+              nextTypingDraft,
+              clearTypingDraft
+            )
           : payload.byteLength > 0 && payload.byteLength <= 4096
             ? payload
-            : encodePresencePayload(nextViewport, nextPointer);
+            : encodePresencePayload(
+                nextViewport,
+                nextPointer,
+                false,
+                false,
+                nextOpenDoor,
+                nextTypingDraft,
+                clearTypingDraft
+              );
     for (const socket of this.ctx.getWebSockets()) {
       if (socket === ws) continue;
       const socketState = socket.deserializeAttachment() as SocketState | null;
@@ -2343,7 +2402,14 @@ export class ChatRoom implements DurableObject {
               role: member.role,
               at: member.updatedAt
             },
-            encodePresencePayload(member.viewport, activePointer)
+            encodePresencePayload(
+              member.viewport,
+              activePointer,
+              false,
+              false,
+              member.openDoor,
+              member.state === "typing" ? member.typingDraft : undefined
+            )
           );
         }
       }
@@ -6116,11 +6182,28 @@ const sanitizePresencePointer = (raw: unknown, now: number): PresencePointer | n
   };
 };
 
+const MAX_TYPING_DRAFT_CHARS = 240;
+
+const sanitizeTypingDraft = (raw: unknown): string | undefined => {
+  if (typeof raw !== "string") return undefined;
+  const cleaned = raw
+    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (cleaned === "") return undefined;
+  return cleaned.length > MAX_TYPING_DRAFT_CHARS
+    ? cleaned.slice(0, MAX_TYPING_DRAFT_CHARS)
+    : cleaned;
+};
+
 const encodePresencePayload = (
   viewport: PresenceViewport | undefined,
   pointer: PresencePointer | undefined,
   clearViewport = false,
-  clearPointer = false
+  clearPointer = false,
+  openDoor?: boolean,
+  typingDraft?: string,
+  clearTypingDraft = false
 ): Uint8Array => {
   const obj: Record<string, unknown> = {};
   if (viewport) {
@@ -6132,6 +6215,14 @@ const encodePresencePayload = (
     obj.pointer = pointer;
   } else if (clearPointer) {
     obj.pointer = null;
+  }
+  if (openDoor !== undefined) {
+    obj.openDoor = openDoor;
+  }
+  if (typingDraft) {
+    obj.typingDraft = typingDraft;
+  } else if (clearTypingDraft) {
+    obj.typingDraft = null;
   }
   if (Object.keys(obj).length === 0) return new Uint8Array(0);
   return textEncoder.encode(JSON.stringify(obj));

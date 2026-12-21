@@ -1084,3 +1084,50 @@ test("worktree storage uses an independent opt-in and a read-only preview", func
 	app:frames(10)
 	expect(asked(app, "settings.engine:WorktreeStorage:apply")).to_be(true)
 end)
+
+test("notifications sound style switches between Rounded and Cielon Liquid and previews each chime", function()
+	local app = open("Notifications")
+	expect(app:has("#settings-sound-pack")).to_be(true)
+	expect(app:has("#sound-preview-done")).to_be(true)
+	expect(app:has("#sound-preview-request")).to_be(true)
+	expect(app:has("#sound-preview-attention")).to_be(true)
+
+	-- Default style is Rounded -> previewing Task completed plays "done"
+	app:click("#sound-preview-done")
+	app:frames(10)
+	expect(asked(app, "sound.play:done")).to_be(true)
+
+	-- Switch Sound style to Cielon Liquid -> auto-previews liquid/done
+	app:click(`#settings-sound-pack >> "Sound style"`)
+	app:frames(10)
+	app:click('role:menuitem "Cielon Liquid"')
+	app:frames(15)
+	expect(app:state("settings_sound_pack")).to_be("liquid")
+	expect(asked(app, "sound.play:liquid/done")).to_be(true)
+
+	-- Previewing Request and Attention plays the Liquid glass cues
+	app:click("#sound-preview-request")
+	app:frames(10)
+	app:click("#sound-preview-attention")
+	app:frames(10)
+	expect(asked(app, "sound.play:liquid/request")).to_be(true)
+	expect(asked(app, "sound.play:liquid/attention")).to_be(true)
+
+	-- Switch to Soft Marimba and Felt Piano -> auto-previews each new pack
+	app:click(`#settings-sound-pack >> "Sound style"`)
+	app:frames(10)
+	app:click('role:menuitem "Soft Marimba"')
+	app:frames(15)
+	expect(app:state("settings_sound_pack")).to_be("marimba")
+	expect(asked(app, "sound.play:marimba/done")).to_be(true)
+
+	app:click(`#settings-sound-pack >> "Sound style"`)
+	app:frames(10)
+	app:scroll("role:menu", 240)
+	app:frames(10)
+	app:click('role:menuitem "Felt Piano"')
+	app:frames(15)
+	expect(app:state("settings_sound_pack")).to_be("feltpiano")
+	expect(asked(app, "sound.play:feltpiano/done")).to_be(true)
+	expect(app:error()).to_be_nil()
+end)

@@ -328,6 +328,7 @@ struct PendingPush {
 struct DesiredPresence {
     state: zeron_proto::PresenceState,
     viewport: Option<zeron_proto::PresenceViewport>,
+    open_door: Option<bool>,
 }
 
 fn now_unix_ms() -> i64 {
@@ -337,9 +338,41 @@ fn now_unix_ms() -> i64 {
         .unwrap_or(0)
 }
 
+const MAX_TYPING_DRAFT_CHARS: usize = 240;
+
+fn sanitize_typing_draft(raw: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut last_space = true;
+    for ch in raw.chars() {
+        if ch.is_control() && !ch.is_whitespace() {
+            continue;
+        }
+        if ch.is_whitespace() {
+            if !last_space {
+                out.push(' ');
+                last_space = true;
+            }
+        } else {
+            out.push(ch);
+            last_space = false;
+        }
+        if out.chars().count() >= MAX_TYPING_DRAFT_CHARS {
+            break;
+        }
+    }
+    let trimmed = out.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
 fn encode_presence_payload(
     viewport: Option<Option<&zeron_proto::PresenceViewport>>,
     pointer: Option<Option<&zeron_proto::PresencePointer>>,
+    open_door: Option<bool>,
+    typing_draft: Option<Option<&str>>,
 ) -> Vec<u8> {
     let mut obj = serde_json::Map::new();
     match viewport {
@@ -361,6 +394,22 @@ fn encode_presence_payload(
         }
         Some(None) => {
             obj.insert("pointer".into(), serde_json::Value::Null);
+        }
+        None => {}
+    }
+    if let Some(door) = open_door {
+        obj.insert("openDoor".into(), serde_json::Value::Bool(door));
+    }
+    match typing_draft {
+        Some(Some(draft)) => {
+            if let Some(clean) = sanitize_typing_draft(draft) {
+                obj.insert("typingDraft".into(), serde_json::Value::String(clean));
+            } else {
+                obj.insert("typingDraft".into(), serde_json::Value::Null);
+            }
+        }
+        Some(None) => {
+            obj.insert("typingDraft".into(), serde_json::Value::Null);
         }
         None => {}
     }
@@ -1362,22 +1411,49 @@ impl ChatClient {
         viewport: Option<Option<zeron_proto::PresenceViewport>>,
         pointer: Option<Option<zeron_proto::PresencePointer>>,
     ) {
+        self.send_presence_update_with_door(state, viewport, pointer, None);
+    }
+
+    pub fn send_presence_update_with_door(
+        &self,
+        state: zeron_proto::PresenceState,
+        viewport: Option<Option<zeron_proto::PresenceViewport>>,
+        pointer: Option<Option<zeron_proto::PresencePointer>>,
+        open_door: Option<bool>,
+    ) {
+        self.send_presence_update_full(state, viewport, pointer, open_door, None);
+    }
+
+    pub fn send_presence_update_full(
+        &self,
+        state: zeron_proto::PresenceState,
+        viewport: Option<Option<zeron_proto::PresenceViewport>>,
+        pointer: Option<Option<zeron_proto::PresencePointer>>,
+        open_door: Option<bool>,
+        typing_draft: Option<Option<String>>,
+    ) {
         let clear_viewport = matches!(viewport, Some(None));
-        let desired_viewport = {
+        let (desired_viewport, desired_open_door) = {
             let mut shared = lock(&self.shared);
             if state == zeron_proto::PresenceState::Left {
                 shared.desired_presence = None;
-                None
+                (None, None)
             } else {
                 let next_vp = match viewport {
                     Some(vp) => vp,
                     None => shared.desired_presence.as_ref().and_then(|d| d.viewport.clone()),
                 };
+                let next_door = match open_door {
+                    Some(true) => Some(true),
+                    Some(false) => None,
+                    None => shared.desired_presence.as_ref().and_then(|d| d.open_door),
+                };
                 shared.desired_presence = Some(DesiredPresence {
                     state,
                     viewport: next_vp.clone(),
+                    open_door: next_door,
                 });
-                next_vp
+                (next_vp, next_door)
             }
         };
         let at = now_unix_ms();
@@ -1390,7 +1466,13 @@ impl ChatClient {
                 None => None,
             };
             let ptr_for_wire = pointer.as_ref().map(|opt| opt.as_ref());
-            encode_presence_payload(vp_for_wire, ptr_for_wire)
+            let door_for_wire = open_door.or(desired_open_door);
+            let draft_for_wire = if state != zeron_proto::PresenceState::Typing {
+                if typing_draft.is_some() { Some(None) } else { None }
+            } else {
+                typing_draft.as_ref().map(|opt| opt.as_deref())
+            };
+            encode_presence_payload(vp_for_wire, ptr_for_wire, door_for_wire, draft_for_wire)
         };
         let _ = self.presence_out.try_send((
             wire::PresenceOutHeader {
@@ -2482,8 +2564,8 @@ impl Actor {
         let desired_presence = lock(&self.shared).desired_presence.clone();
         if let Some(desired) = desired_presence {
             let at = now_unix_ms();
-            // Reconnect re-announces state + current viewport, NEVER stale transient pointers.
-            let payload = encode_presence_payload(desired.viewport.as_ref().map(Some), None);
+            // Reconnect re-announces state + current viewport + open door, NEVER stale transient pointers or drafts.
+            let payload = encode_presence_payload(desired.viewport.as_ref().map(Some), None, desired.open_door, None);
             let frame = wire::encode(
                 frame_type::PRESENCE,
                 &wire::PresenceOutHeader {
@@ -2828,8 +2910,8 @@ impl Actor {
                         .filter(|d| d.state != zeron_proto::PresenceState::Left);
                     if let Some(desired) = desired {
                         let at = now_unix_ms();
-                        // Heartbeat refreshes state + viewport, NEVER re-emitting expired transient pointers.
-                        let payload = encode_presence_payload(desired.viewport.as_ref().map(Some), None);
+                        // Heartbeat refreshes state + viewport + open door, NEVER re-emitting expired transient pointers or drafts.
+                        let payload = encode_presence_payload(desired.viewport.as_ref().map(Some), None, desired.open_door, None);
                         let frame = wire::encode(
                             frame_type::PRESENCE,
                             &wire::PresenceOutHeader {
@@ -3548,6 +3630,21 @@ impl Actor {
                             None => prev_active_pointer,
                         };
 
+                        let next_open_door = match payload_obj.and_then(|o| o.get("openDoor")) {
+                            Some(serde_json::Value::Bool(true)) => Some(true),
+                            Some(serde_json::Value::Bool(false)) | Some(serde_json::Value::Null) => None,
+                            _ => prev.and_then(|p| p.open_door),
+                        };
+                        let next_typing_draft = if state != zeron_proto::PresenceState::Typing {
+                            None
+                        } else {
+                            match payload_obj.and_then(|o| o.get("typingDraft")) {
+                                Some(serde_json::Value::String(s)) => sanitize_typing_draft(s),
+                                Some(serde_json::Value::Null) | Some(serde_json::Value::Bool(false)) => None,
+                                _ => prev.and_then(|p| p.typing_draft.clone()),
+                            }
+                        };
+
                         shared.presence_hw.insert(member_key.clone(), hw);
                         shared.presence.insert(
                             member_key,
@@ -3559,6 +3656,8 @@ impl Actor {
                                 updated_at: header.at,
                                 viewport: next_viewport,
                                 pointer: next_pointer,
+                                open_door: next_open_door,
+                                typing_draft: next_typing_draft,
                             },
                         );
                     }

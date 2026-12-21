@@ -862,22 +862,16 @@ ui.effect(function()
 	-- across explicit clear and expiry; retire ONLY when the presence session ends (leave/disconnect/chat switch).
 	local p_state_all = multiplayer.presence_state:get()
 	local p_feed_all = multiplayer.presence_now:get()
-	if p_state_all == "failed" or p_state_all == "idle" or p_state_all == "disconnected" then
-		ptr_hw_by_key = {}
-		last_sent_vp_sig = {}
-		pending_vp_chat = nil
-		pending_vp_org = nil
-		pending_vp_uid = nil
-		pending_vp = nil
-		pending_ptr_chat = nil
-		pending_ptr_org = nil
-		pending_ptr_uid = nil
-		pending_ptr = nil
-	elseif p_feed_all and type(p_feed_all.chat_id) == "string" and p_feed_all.chat_id ~= "" then
-		local prefix = `{p_feed_all.chat_id}:`
-		local live_member_keys: { [string]: boolean } = {}
-		local now = now_ms()
-		for _, m in p_feed_all.members or {} do
+	local pane_feed_all = multiplayer.pane_presence_now:get()
+	local pane_org_ok = pane_feed_all ~= nil and (org == nil or pane_feed_all.org_id == nil or pane_feed_all.org_id == org)
+	local pane_chats = if pane_org_ok and type(pane_feed_all.chats) == "table" then pane_feed_all.chats else nil
+	local live_member_keys: { [string]: boolean } = {}
+	local any_live_feed = false
+	local now = now_ms()
+	local function absorb_presence(cid_p: string, members_p: { multiplayer.PresenceMember }?)
+		any_live_feed = true
+		local prefix = `{cid_p}:`
+		for _, m in members_p or {} do
 			if m.state ~= "left" then
 				local pkey = `{prefix}{m.user_id}:{m.device_id or ""}`
 				live_member_keys[pkey] = true
@@ -901,8 +895,33 @@ ui.effect(function()
 				end
 			end
 		end
+	end
+	if p_state_all ~= "failed" and p_state_all ~= "idle" and p_state_all ~= "disconnected" then
+		if p_feed_all and type(p_feed_all.chat_id) == "string" and p_feed_all.chat_id ~= "" then
+			absorb_presence(p_feed_all.chat_id, p_feed_all.members)
+		end
+	end
+	if pane_chats then
+		for cid_p, slot in pane_chats do
+			if type(slot) == "table" and slot.state ~= "failed" and slot.state ~= "idle" and slot.state ~= "disconnected" then
+				absorb_presence(cid_p, slot.members)
+			end
+		end
+	end
+	if not any_live_feed then
+		ptr_hw_by_key = {}
+		last_sent_vp_sig = {}
+		pending_vp_chat = nil
+		pending_vp_org = nil
+		pending_vp_uid = nil
+		pending_vp = nil
+		pending_ptr_chat = nil
+		pending_ptr_org = nil
+		pending_ptr_uid = nil
+		pending_ptr = nil
+	else
 		for k in ptr_hw_by_key do
-			if string.sub(k, 1, #prefix) ~= prefix or not live_member_keys[k] then
+			if not live_member_keys[k] then
 				ptr_hw_by_key[k] = nil
 			end
 		end
@@ -939,19 +958,29 @@ ui.effect(function()
 			return
 		end
 	end
-	local p_state = multiplayer.presence_state:get()
-	if p_state == "failed" or p_state == "idle" or p_state == "disconnected" then
+	local p_feed = multiplayer.presence_now:get()
+	local on_active = p_feed.chat_id == f.chat_id
+	local pane_slot = if pane_chats then pane_chats[f.chat_id] else nil
+	if not on_active and pane_slot == nil then
+		local p_state = multiplayer.presence_state:get()
+		if p_state == "failed" or p_state == "idle" or p_state == "disconnected" then
+			M.stop("disconnected")
+			return
+		end
+		if p_feed.chat_id ~= nil and p_feed.chat_id ~= "" and p_feed.chat_id ~= f.chat_id then
+			M.stop("chat_switched")
+			return
+		end
+		return
+	end
+	local target_state = multiplayer.presence_state_for(f.chat_id)
+	if target_state == "failed" or target_state == "idle" or target_state == "disconnected" then
 		M.stop("disconnected")
 		return
 	end
-	local p_feed = multiplayer.presence_now:get()
-	if p_feed.chat_id ~= nil and p_feed.chat_id ~= "" and p_feed.chat_id ~= f.chat_id then
-		M.stop("chat_switched")
-		return
-	end
-	if p_feed.chat_id == f.chat_id and p_state == "ready" then
+	if target_state == "ready" then
 		local found = false
-		for _, m in p_feed.members or {} do
+		for _, m in multiplayer.presence_for(f.chat_id) do
 			if m.user_id == f.user_id and (m.device_id or "") == f.device_id and m.state ~= "left" then
 				found = true
 				break
