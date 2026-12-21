@@ -1,22 +1,36 @@
--- Settings → Browser → Browsing: the panel's browser tab (screens/panel/browser), in three sections.
+-- Settings → Browser: browsing settings and history in two tabs.
 
 local ds = require("@ds")
 local IconButton = require("@ds/icon_button").IconButton
 local prefs = require("@app/screens/settings/prefs")
 local search = require("@app/screens/settings/search")
+local streamer = require("@app/screens/shell/streamer")
+local history = require("@app/screens/settings/browser_history")
 local data = require("@app/screens/panel/browser_data")
 
 local M = {}
 
 M.ID = "browser"
-M.TITLE = "Browsing"
+M.TITLE = "Browser"
+M.tab = ui.state("settings_browser_tab", "settings")
 
-search.index(M.ID, ui.t("settings.browser.page_title"), ui.t("settings.browser.terms"), {
-	{ key = "open_links", title = ui.t("settings.general.open_links.label"), terms = ui.t("settings.general.open_links.terms") },
-	{ key = "search_engine", title = ui.t("settings.browser.search_engine.label"), terms = ui.t("settings.browser.search_engine.terms") },
-	{ key = "default_zoom", title = ui.t("settings.browser.default_zoom.label"), section = ui.t("settings.browser.zoom"), terms = ui.t("settings.browser.default_zoom.terms") },
-	{ key = "inspectable", title = ui.t("settings.browser.inspectable.label"), section = ui.t("settings.browser.developer"), terms = ui.t("settings.browser.inspectable.terms") },
-})
+do
+	local rows: { search.Row } = {
+		{ key = "open_links", title = ui.t("settings.general.open_links.label"), section = ui.t("settings.browser.tabs.settings"), tab = "settings", terms = ui.t("settings.general.open_links.terms") },
+		{ key = "search_engine", title = ui.t("settings.browser.search_engine.label"), section = ui.t("settings.browser.tabs.settings"), tab = "settings", terms = ui.t("settings.browser.search_engine.terms") },
+		{ key = "default_zoom", title = ui.t("settings.browser.default_zoom.label"), section = ui.t("settings.browser.zoom"), tab = "settings", terms = ui.t("settings.browser.default_zoom.terms") },
+		{ key = "inspectable", title = ui.t("settings.browser.inspectable.label"), section = ui.t("settings.browser.developer"), tab = "settings", terms = ui.t("settings.browser.inspectable.terms") },
+	}
+	for _, r in history.SEARCH_ROWS do
+		table.insert(rows, r)
+	end
+	search.index(M.ID, ui.t("settings.browser.title"), ui.t("settings.browser.terms"), rows)
+	search.on_open(M.ID, function(hit: search.Hit)
+		if hit.tab then
+			M.tab:set(hit.tab)
+		end
+	end)
+end
 
 local function row(key: string, props: any): Node
 	return search.anchor(key, ds.Settings.Row(props))
@@ -68,10 +82,11 @@ local function site_row(item: { host: string, zoom: number }, _i: number, now: S
 	}
 end
 
-function M.view(): Node
-	return ds.Settings.Page {
-		title = ui.t("settings.browser.page_title"),
-		description = ui.t("settings.browser.description"),
+local function settings_body(): Node
+	return ui.column {
+		id = "settings-browser-settings-tab",
+		w_full = true,
+		gap = "$space.6",
 		ds.Settings.Section {
 			title = ui.t("settings.browser.links_and_search"),
 			ds.Settings.Group {
@@ -179,6 +194,42 @@ function M.view(): Node
 				}),
 			},
 		},
+	}
+end
+
+function M.view(): Node
+	local function active_tab(): string
+		if streamer.active:get() then
+			return "settings"
+		end
+		return M.tab:get()
+	end
+	return ds.Settings.Page {
+		title = ui.t("settings.browser.title"),
+		description = function(): string
+			return if active_tab() == "history"
+				then ui.t("settings.browser.history_description"):get()
+				else ui.t("settings.browser.description"):get()
+		end,
+		ui.show(function(): boolean
+			return not streamer.active:get()
+		end, ui.div {
+			id = "settings-browser-tabs",
+			w_full = true,
+			ds.Tabs {
+				value = M.tab,
+				options = {
+					{ value = "settings", label = ui.t("settings.browser.tabs.settings") },
+					{ value = "history", label = ui.t("settings.browser_history.title") },
+				},
+			},
+		}),
+		ui.presence(active_tab, function(which: string): Node
+			if which == "history" then
+				return history.body()
+			end
+			return settings_body()
+		end, { w_full = true }),
 	}
 end
 

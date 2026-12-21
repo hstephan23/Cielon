@@ -9,12 +9,13 @@ local M = {}
 M.ID = "activity"
 M.TITLE = "Activity"
 
-search.index(M.ID, ui.t("settings.activity.title"), ui.t("settings.activity.terms"), {
-	{ key = "view", title = ui.t("settings.activity.view.label"), terms = ui.t("settings.activity.view.terms") },
-	{ key = "working", title = ui.t("settings.activity.working.label"), section = ui.t("settings.activity.list_section"), terms = ui.t("settings.activity.working.terms") },
-	{ key = "sleep", title = ui.t("settings.activity.sleep.label"), section = ui.t("settings.activity.list_section"), terms = ui.t("settings.activity.sleep.terms") },
-	{ key = "archive_after", title = ui.t("settings.activity.archive_after.label"), section = ui.t("settings.activity.archive_section"), terms = ui.t("settings.activity.archive_after.terms") },
-})
+M.SEARCH_ROWS = {
+	{ key = "activity", title = ui.t("settings.activity.title"), section = ui.t("settings.general.tabs.behavior"), tab = "behavior", terms = ui.t("settings.activity.terms") },
+	{ key = "view", title = ui.t("settings.activity.view.label"), section = ui.t("settings.activity.title"), tab = "behavior", terms = ui.t("settings.activity.view.terms") },
+	{ key = "working", title = ui.t("settings.activity.working.label"), section = ui.t("settings.activity.title"), tab = "behavior", terms = ui.t("settings.activity.working.terms") },
+	{ key = "sleep", title = ui.t("settings.activity.sleep.label"), section = ui.t("settings.activity.title"), tab = "behavior", terms = ui.t("settings.activity.sleep.terms") },
+	{ key = "archive_after", title = ui.t("settings.activity.archive_after.label"), section = ui.t("settings.activity.title"), tab = "behavior", terms = ui.t("settings.activity.archive_after.terms") },
+}
 
 local function row(key: string, props: any): Node
 	return search.anchor(key, ds.Settings.Row(props))
@@ -49,22 +50,18 @@ local function archive_options(): { { value: number, label: string } }
 	return out
 end
 
-function M.view(): Node
-	return ds.Settings.Page {
-		title = ui.t("settings.activity.title"),
-		description = ui.t("settings.activity.description"),
+function M.sections(): Node
+	return search.anchor(
+		"activity",
 		ds.Settings.Section {
+			title = ui.t("settings.activity.title"),
+			description = ui.t("settings.activity.description"),
 			ds.Settings.Group {
 				row("view", {
 					label = ui.t("settings.activity.view.label"),
 					description = ui.t("settings.activity.view.description"),
 					control = ds.Switch { value = activity.on, label = ui.t("settings.activity.view.label") },
 				}),
-			},
-		},
-		ds.Settings.Section {
-			title = ui.t("settings.activity.list_section"),
-			ds.Settings.Group {
 				while_on("working", {
 					label = ui.t("settings.activity.working.label"),
 					description = ui.t("settings.activity.working.description"),
@@ -74,11 +71,6 @@ function M.view(): Node
 					label = ui.t("settings.activity.sleep.label"),
 					description = ui.t("settings.activity.sleep.description"),
 				}),
-			},
-		},
-		ds.Settings.Section {
-			title = ui.t("settings.activity.archive_section"),
-			ds.Settings.Group {
 				while_on("archive_after", {
 					label = ui.t("settings.activity.archive_after.label"),
 					description = ui.t("settings.activity.archive_after.description"),
@@ -90,7 +82,15 @@ function M.view(): Node
 					},
 				}),
 			},
-		},
+		}
+	)
+end
+
+function M.view(): Node
+	return ds.Settings.Page {
+		title = ui.t("settings.activity.title"),
+		description = ui.t("settings.activity.description"),
+		M.sections(),
 	}
 end
 

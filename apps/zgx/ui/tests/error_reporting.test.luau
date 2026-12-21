@@ -24,6 +24,8 @@ local function open(before_open: ((app: any) -> ())?): any
 	end
 	app:command("shell.settings")
 	app:frames(20)
+	app:click('#settings-general-tabs >> role:tab "Privacy"')
+	app:frames(20)
 	return app
 end
 
@@ -32,10 +34,10 @@ test("error reporting defaults on, toggles off, and reverts if saving fails", fu
 	local switch = `{PAGE} >> role:switch "{LABEL}"`
 	expect(asked(app, "errors.get")).to_be(true)
 	expect(app:tree(switch)).never.to_contain("unchecked")
-	expect(shows(app, PAGE, "Automatically send scrubbed crash and error reports to Cielon")).to_be(true)
+	expect(shows(app, PAGE, "Automatically send scrubbed crash and error reports")).to_be(true)
 	app:click(switch)
 	app:frames(10)
-	expect(asked(app, "errors.set")).to_be(true)
+	expect(asked(app, "errors.set:false")).to_be(true)
 	expect(app:tree(switch)).to_contain("unchecked")
 	app:command("settings_stub.refuse_next")
 	app:click(switch)

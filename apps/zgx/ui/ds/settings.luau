@@ -541,7 +541,7 @@ function M.Row(props: RowProps): Node
 	return ui.row(row)
 end
 
-export type NavItem = { value: any?, label: (string | Message)?, icon: Icon.Name?, tile: { label: string, hue: string?, svg: string? }?, heading: (string | Message)?, class: string? }
+export type NavItem = { value: any?, label: (string | Message)?, icon: Icon.Name?, tile: { label: string, hue: string?, svg: string? }?, heading: (string | Message)?, divider: (boolean | string)?, class: string? }
 export type NavProps = {
 	value: State<any>,
 	items: { NavItem } | State<{ NavItem }> | () -> { NavItem },
@@ -561,7 +561,15 @@ export type NavProps = {
 
 function M.Nav(props: NavProps): Node
 	local function row(item: NavItem, lead_row: boolean): Node
-		if item.heading then
+		if item.divider then
+			return ui.div {
+				w_full = true,
+				px = "$space.2",
+				py = "$space.2",
+				aria_hidden = true,
+				ui.div { h = 1, w_full = true, bg = "$border.subtle" },
+			}
+		elseif item.heading then
 			return ui.row {
 				h = "$zeron.menu.heading",
 				px = "$space.2",
@@ -656,7 +664,7 @@ function M.Nav(props: NavProps): Node
 				return row(item, false)
 			end, {
 				key = function(item: NavItem): any
-					return item.value or `heading:{item.heading}`
+					return item.value or (if item.divider then `divider:{tostring(item.divider)}` else `heading:{item.heading}`)
 				end,
 				w_full = true,
 				gap = "$zeron.list.gap",

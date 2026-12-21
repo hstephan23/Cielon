@@ -14,11 +14,12 @@ local M = {}
 M.ID = "devices"
 M.TITLE = "Devices"
 
-search.index(M.ID, ui.t("settings.devices.title"), ui.t("settings.devices.terms"), {
-	{ key = "devices", title = ui.t("settings.devices.yours.label"), terms = ui.t("settings.devices.yours.terms") },
-	{ key = "devices", title = ui.t("settings.devices.rename_one.label"), terms = ui.t("settings.devices.rename_one.terms") },
-	{ key = "devices", title = ui.t("settings.devices.remove_one.label"), terms = ui.t("settings.devices.remove_one.terms") },
-})
+M.SEARCH_ROWS = {
+	{ key = "devices", title = ui.t("settings.devices.title"), terms = ui.t("settings.devices.terms") },
+	{ key = "devices", title = ui.t("settings.devices.yours.label"), section = ui.t("settings.devices.title"), terms = ui.t("settings.devices.yours.terms") },
+	{ key = "devices", title = ui.t("settings.devices.rename_one.label"), section = ui.t("settings.devices.title"), terms = ui.t("settings.devices.rename_one.terms") },
+	{ key = "devices", title = ui.t("settings.devices.remove_one.label"), section = ui.t("settings.devices.title"), terms = ui.t("settings.devices.remove_one.terms") },
+}
 
 local PLATFORMS: { [string]: string } = {
 	macos = "macOS",
@@ -189,7 +190,7 @@ function M.picker(shown: () -> string?, choose: (id: string) -> (), extra: (() -
 	)
 end
 
-local clock: State<number> = ui.state("settings_devices_clock", 0)
+local clock: State<number> = ui.state("settings_devices_clock", os.time())
 
 local function device_row(_d: sessions.Device, _i: number, d: State<sessions.Device>): Node
 	local id = d:peek().id
@@ -306,77 +307,85 @@ local function list_kind(list: State<{ sessions.Device }>): string
 	return if s == "offline" then "offline" elseif s == "ready" then "none" else "loading"
 end
 
-function M.view(): Node
+M.section = ui.component(function(props: { titled: boolean?, anchor: boolean? }): Node
 	local list = ui.computed(function(): { sessions.Device }
 		return sessions.computers(sessions.devices:get())
 	end)
-	clock = ui.use_state(os.time())
 	ui.every(60000, function()
 		clock:set(os.time())
 		return true
 	end)
+	local titled = props.titled ~= false
+	local node = ds.Settings.Section {
+		title = if titled then ui.t("settings.devices.title") else nil,
+		description = if titled then ui.t("settings.devices.description") else nil,
+		ui.presence(function(): string
+			return list_kind(list)
+		end, function(kind: string): Node
+			if kind == "loading" then
+				return ui.column {
+					w_full = true,
+					label = ui.t("common.loading"),
+					live = "polite",
+					ds.Settings.Group {
+						ds.SkeletonRow { trail = 28 },
+						ds.SkeletonRow { title = 110, line = 180, trail = 28 },
+					},
+				}
+			elseif kind == "offline" then
+				return ds.Callout {
+					tone = "danger",
+					title = ui.t("settings.devices.offline_title") :: any,
+					body = ui.t("settings.engine.offline") :: any,
+				}
+			elseif kind == "none" then
+				return ds.EmptyState {
+					icon = "laptop",
+					title = ui.t("settings.devices.empty_title"),
+					body = ui.t("settings.devices.empty_body"),
+					size = "sm",
+				}
+			end
+			return ds.Settings.Each(list, device_row, {
+				key = function(d: sessions.Device): string
+					return d.id
+				end,
+			})
+		end, { w_full = true, enter = { opacity = { 0, 1 }, duration = 120 }, exit = { opacity = 0, duration = 60 }, mode = "wait" }),
+	}
+	return if props.anchor == false then node else search.anchor("devices", node)
+end)
+
+function M.dialog(): Node
+	return ds.Dialog {
+		open = removing_open,
+		title = (function(): string
+			return ui.t("settings.devices.remove_title", { name = removing_name:get() }):get()
+		end) :: any,
+		body = ui.t("settings.devices.remove_body"),
+		tone = "danger",
+		size = "sm",
+		confirm = {
+			label = ui.t("settings.devices.remove_confirm"),
+			keep_open = true,
+			busy = function(): boolean
+				return removing_busy:get()
+			end,
+			on_click = remove,
+		},
+	}
+end
+
+function M.view(): Node
 	return ui.column {
 		w_full = true,
 		items = "center",
 		ds.Settings.Page {
 			title = ui.t("settings.devices.title"),
 			description = ui.t("settings.devices.description"),
-			search.anchor(
-				"devices",
-				ds.Settings.Section {
-					ui.presence(function(): string
-						return list_kind(list)
-					end, function(kind: string): Node
-						if kind == "loading" then
-							return ui.column {
-								w_full = true,
-								label = ui.t("common.loading"),
-								live = "polite",
-								ds.Settings.Group {
-									ds.SkeletonRow { trail = 28 },
-									ds.SkeletonRow { title = 110, line = 180, trail = 28 },
-								},
-							}
-						elseif kind == "offline" then
-							return ds.Callout {
-								tone = "danger",
-								title = ui.t("settings.devices.offline_title") :: any,
-								body = ui.t("settings.engine.offline") :: any,
-							}
-						elseif kind == "none" then
-							return ds.EmptyState {
-								icon = "laptop",
-								title = ui.t("settings.devices.empty_title"),
-								body = ui.t("settings.devices.empty_body"),
-								size = "sm",
-							}
-						end
-						return ds.Settings.Each(list, device_row, {
-							key = function(d: sessions.Device): string
-								return d.id
-							end,
-						})
-					end, { w_full = true, enter = { opacity = { 0, 1 }, duration = 120 }, exit = { opacity = 0, duration = 60 }, mode = "wait" }),
-				}
-			),
+			M.section { titled = false },
 		},
-		ds.Dialog {
-			open = removing_open,
-			title = (function(): string
-				return ui.t("settings.devices.remove_title", { name = removing_name:get() }):get()
-			end) :: any,
-			body = ui.t("settings.devices.remove_body"),
-			tone = "danger",
-			size = "sm",
-			confirm = {
-				label = ui.t("settings.devices.remove_confirm"),
-				keep_open = true,
-				busy = function(): boolean
-					return removing_busy:get()
-				end,
-				on_click = remove,
-			},
-		},
+		M.dialog(),
 	}
 end
 

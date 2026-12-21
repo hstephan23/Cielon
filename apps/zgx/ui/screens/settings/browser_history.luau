@@ -5,6 +5,7 @@ local toast = require("@ds/toast")
 local locale = require("@ds/locale")
 local IconButton = require("@ds/icon_button").IconButton
 local search = require("@app/screens/settings/search")
+local streamer = require("@app/screens/shell/streamer")
 local data = require("@app/screens/panel/browser_data")
 
 local M = {}
@@ -12,11 +13,16 @@ local M = {}
 M.ID = "browser_history"
 M.TITLE = "History"
 
-search.index(M.ID, ui.t("settings.browser_history.title"), ui.t("settings.browser.history_terms"), {
-	{ key = "keep_history", title = ui.t("settings.browser.keep_history.label"), terms = ui.t("settings.browser.keep_history.terms") },
-	{ key = "clear_history", title = ui.t("settings.browser.clear_history.label"), terms = ui.t("settings.browser.clear_history.terms") },
-	{ key = "history", title = ui.t("settings.browser.history_search"), terms = ui.t("settings.browser.history_terms") },
-})
+local function hidden_in_streamer(): boolean
+	return streamer.active:get()
+end
+
+M.SEARCH_ROWS = {
+	{ key = "history_tab", title = ui.t("settings.browser_history.title"), tab = "history", terms = ui.t("settings.browser.history_terms"), hidden = hidden_in_streamer },
+	{ key = "keep_history", title = ui.t("settings.browser.keep_history.label"), section = ui.t("settings.browser_history.title"), tab = "history", terms = ui.t("settings.browser.keep_history.terms"), hidden = hidden_in_streamer },
+	{ key = "clear_history", title = ui.t("settings.browser.clear_history.label"), section = ui.t("settings.browser_history.title"), tab = "history", terms = ui.t("settings.browser.clear_history.terms"), hidden = hidden_in_streamer },
+	{ key = "history", title = ui.t("settings.browser.history_search"), section = ui.t("settings.browser_history.title"), tab = "history", terms = ui.t("settings.browser.history_terms"), hidden = hidden_in_streamer },
+}
 
 local function row(key: string, props: any): Node
 	return search.anchor(key, ds.Settings.Row(props))
@@ -224,44 +230,48 @@ local function day_block(day: Day, _i: number, now: State<any>): Node
 	}
 end
 
-function M.view(): Node
-	return ds.Settings.Page {
-		title = ui.t("settings.browser_history.title"),
-		description = ui.t("settings.browser.history_description"),
-		ds.Settings.Section {
-			ds.Settings.Group {
-				row("keep_history", {
-					label = ui.t("settings.browser.keep_history.label"),
-					description = ui.t("settings.browser.keep_history.description"),
-					control = ds.Switch { value = data.keep_history, label = ui.t("settings.browser.keep_history.label") },
-				}),
-				row("clear_history", {
-					label = ui.t("settings.browser.clear_history.label"),
-					description = function(): string
-						return ui.t("settings.browser.clear_history.description", { n = total() }):get()
-					end,
-					control = ui.row {
-						gap = "$space.2",
-						items = "center",
-						ui.div {
-							id = "settings-browser-span",
-							ds.Select { value = span, name = ui.t("settings.browser.clear_history.span"), w = 144, options = span_options },
+function M.body(): Node
+	return ui.column {
+		id = "settings-browser-history-tab",
+		w_full = true,
+		gap = "$space.6",
+		search.anchor(
+			"history_tab",
+			ds.Settings.Section {
+				ds.Settings.Group {
+					row("keep_history", {
+						label = ui.t("settings.browser.keep_history.label"),
+						description = ui.t("settings.browser.keep_history.description"),
+						control = ds.Switch { value = data.keep_history, label = ui.t("settings.browser.keep_history.label") },
+					}),
+					row("clear_history", {
+						label = ui.t("settings.browser.clear_history.label"),
+						description = function(): string
+							return ui.t("settings.browser.clear_history.description", { n = total() }):get()
+						end,
+						control = ui.row {
+							gap = "$space.2",
+							items = "center",
+							ui.div {
+								id = "settings-browser-span",
+								ds.Select { value = span, name = ui.t("settings.browser.clear_history.span"), w = 144, options = span_options },
+							},
+							ds.Button {
+								id = "settings-browser-clear",
+								tone = "secondary",
+								disabled = function(): boolean
+									return total() == 0
+								end,
+								on_click = function()
+									M.clear(span:peek())
+								end,
+								ui.text { ui.t("settings.browser.clear_history.button") },
+							},
 						},
-						ds.Button {
-							id = "settings-browser-clear",
-							tone = "secondary",
-							disabled = function(): boolean
-								return total() == 0
-							end,
-							on_click = function()
-								M.clear(span:peek())
-							end,
-							ui.text { ui.t("settings.browser.clear_history.button") },
-						},
-					},
-				}),
-			},
-		},
+					}),
+				},
+			}
+		),
 		search.anchor("history", ui.column {
 			w_full = true,
 			gap = "$space.5",
@@ -324,6 +334,14 @@ function M.view(): Node
 				},
 			}),
 		}),
+	}
+end
+
+function M.view(): Node
+	return ds.Settings.Page {
+		title = ui.t("settings.browser_history.title"),
+		description = ui.t("settings.browser.history_description"),
+		M.body(),
 	}
 end
 

@@ -7,22 +7,28 @@ local streamer = require("@app/screens/shell/streamer")
 local M = {}
 
 export type Words = string | Message
-export type Row = { key: string, title: Words, section: Words?, terms: Words? }
+export type Row = { key: string, title: Words, section: Words?, terms: Words?, tab: string?, hidden: (() -> boolean)? }
 export type Hit = {
 	page: string,
 	key: string?,
+	tab: string?,
 	title: string,
 	where: string,
 	score: number,
 }
 
-type Entry = { page: string, key: string?, title: Words, page_title: Words, section: Words?, terms: Words }
+type Entry = { page: string, key: string?, tab: string?, title: Words, page_title: Words, section: Words?, terms: Words, hidden: (() -> boolean)? }
 
 local TITLE, TERMS, SECTION, PAGE, EXACT = 100, 40, 30, 20, 100
 
 M.revision = ui.state("settings_search_revision", 0)
 local pages: { [string]: { Entry } } = {}
 local page_order: { string } = {}
+local openers: { [string]: (hit: Hit) -> () } = {}
+
+function M.on_open(page: string, fn: (hit: Hit) -> ())
+	openers[page] = fn
+end
 
 function M.index(page: string, title: Words, terms: Words, rows: { Row })
 	local list: { Entry } = { { page = page, title = title, page_title = title, terms = terms } }
@@ -30,10 +36,12 @@ function M.index(page: string, title: Words, terms: Words, rows: { Row })
 		table.insert(list, {
 			page = page,
 			key = r.key,
+			tab = r.tab,
 			title = r.title,
 			page_title = title,
 			section = r.section,
 			terms = r.terms or "",
+			hidden = r.hidden,
 		})
 	end
 	if not pages[page] then
@@ -101,6 +109,9 @@ function M.find(query: string): { Hit }
 		end
 		for _, e in pages[page] or {} do
 			n += 1
+			if e.hidden and e.hidden() then
+				continue
+			end
 			local score = 0
 			local all = true
 			local title, page_title = said(e.title), said(e.page_title)
@@ -126,6 +137,7 @@ function M.find(query: string): { Hit }
 				table.insert(hits, {
 					page = e.page,
 					key = e.key,
+					tab = e.tab,
 					title = title,
 					where = if e.key == nil then "" elseif section then `{page_title} · {section}` else page_title,
 					score = score * 10000 - n,
@@ -140,7 +152,7 @@ function M.find(query: string): { Hit }
 end
 
 local function id_of(h: Hit): string
-	return `{h.page}:{h.key or ""}`
+	return `{h.page}:{h.tab or ""}:{h.key or ""}`
 end
 
 M.hits = ui.computed(function(): { Hit }
@@ -151,6 +163,10 @@ end)
 
 local lit_timer: (() -> ())? = nil
 function M.open(hit: Hit)
+	local hook = openers[hit.page]
+	if hook then
+		hook(hit)
+	end
 	route.settings(hit.page)
 	if lit_timer then
 		lit_timer()

@@ -1,8 +1,9 @@
--- Settings' pages: General, Appearance, Notifications and Profile (yours, your account included); Providers (this Mac's agents), Devices and Projects (the folders
+-- Settings' pages: grouped under App, Tools, Workspace, Customize, and Account, with About & updates at the bottom.
 
 local ds = require("@ds")
 local settings = require("@app/screens/shell/settings")
 local route = require("@app/screens/shell/route")
+local streamer = require("@app/screens/shell/streamer")
 local auth = require("@account/auth")
 local search = require("@app/screens/settings/search")
 local store = require("@app/screens/settings/store")
@@ -10,22 +11,16 @@ require("@app/screens/settings/chimes")
 
 local general = require("@app/screens/settings/general")
 local appearance = require("@app/screens/settings/appearance")
-local activity_page = require("@app/screens/settings/activity")
 local notifications = require("@app/screens/settings/notifications")
 local profile = require("@app/screens/settings/profile")
 local providers = require("@app/screens/settings/providers")
 local mcp_page = require("@app/screens/settings/mcp")
-local devices = require("@app/screens/settings/devices")
 local projects_page = require("@app/screens/settings/projects")
-local files = require("@app/screens/settings/files")
 local browser = require("@app/screens/settings/browser")
-local browser_history = require("@app/screens/settings/browser_history")
 local shortcuts = require("@app/screens/settings/shortcuts")
 local voice = require("@app/screens/settings/voice")
 local appshots = require("@app/screens/settings/appshots")
-local members = require("@app/screens/settings/members")
 local organization = require("@app/screens/settings/organization")
-local org_catalog_page = require("@app/screens/settings/org_catalog")
 local about = require("@app/screens/settings/about")
 local cloud_page = require("@app/screens/settings/cloud")
 local usage_page = require("@app/screens/settings/usage")
@@ -36,53 +31,58 @@ local org_catalog = require("@account/org_catalog")
 
 type Module = { ID: string, TITLE: string, view: () -> Node }
 
-local function ahead(): string
+local function before_workspace_tail(): string
 	for _, id in settings.pages:peek() do
-		if id == "plugins" or id == "archived" then
+		if id == "archived" or id == "plugins" then
 			return id
 		end
 	end
 	return "archived"
 end
 
-local function add(m: Module, icon: string, group: string, private: boolean?)
+local function add(m: Module, icon: string, group: string, private: boolean?, before: string?)
 	settings.add {
 		id = m.ID,
 		title = m.TITLE,
 		icon = icon,
 		group = group,
 		view = m.view,
-		before = ahead(),
+		before = before,
 		private = private,
 	}
 end
 
-add(general, "settings-minimalistic", "Personal")
-add(appearance, "tuning", "Personal")
-add(activity_page, "inbox", "Personal")
-add(usage_page, "chart", "Personal")
-add(notifications, "bell", "Personal")
-add(voice, "microphone", "Personal")
-add(files, "folder", "Personal")
-add(shortcuts, "keyboard", "Personal")
+-- App
+add(general, "settings-minimalistic", "App", nil, before_workspace_tail())
+add(appearance, "tuning", "App", nil, before_workspace_tail())
+add(notifications, "bell", "App", nil, before_workspace_tail())
+add(shortcuts, "keyboard", "App", nil, before_workspace_tail())
+
+-- Tools
+add(browser, "global", "Tools", nil, before_workspace_tail())
+add(voice, "microphone", "Tools", nil, before_workspace_tail())
 if ds.Locale.platform() ~= "windows" then
-	add(appshots, "gallery", "Personal")
+	add(appshots, "gallery", "Tools", nil, before_workspace_tail())
 end
-add(profile, "user-rounded", "Personal")
-add(browser, "global", "Browser")
-add(browser_history, "clock-circle", "Browser")
-add(providers, "widget", "Devices")
-add(mcp_page, "remote-server", "Devices", true)
-add(devices, "laptop", "Devices")
-add(projects_page, "folder-with-files", "Devices")
-add(organization, "shield-check", "Organization")
-add(members, "users-group-rounded", "Organization")
-add(org_catalog_page, "folder-with-files", "Organization")
+
+-- Workspace (Cloud is inserted before Projects via settings.extra; Archived sits at the end)
+add(providers, "widget", "Workspace", nil, before_workspace_tail())
+add(mcp_page, "remote-server", "Workspace", true, before_workspace_tail())
+add(projects_page, "folder-with-files", "Workspace", nil, before_workspace_tail())
+
+-- Customize (Plugins, Themes, Templates register themselves in Customize right after Archived)
+
+-- Account (appended after Customize)
+add(profile, "user-rounded", "Account")
+add(usage_page, "chart", "Account")
+add(organization, "shield-check", "Account")
+
+-- Footer row (separated by a hairline divider instead of a single-item group)
 settings.add {
 	id = about.ID,
 	title = about.TITLE,
 	icon = "info-square",
-	group = "Cielon",
+	divider = true,
 	view = about.view,
 }
 
@@ -91,7 +91,15 @@ settings.extra("cloud", function(): { any }
 		return {}
 	end
 	return {
-		{ id = cloud_page.ID, title = cloud_page.TITLE, icon = "cloud", group = "Cloud", view = cloud_page.view, private = true },
+		{
+			id = cloud_page.ID,
+			title = cloud_page.TITLE,
+			icon = "cloud",
+			group = "Workspace",
+			before = "projects",
+			view = cloud_page.view,
+			private = true,
+		},
 	}
 end)
 ui.effect(function()
@@ -164,10 +172,25 @@ settings.head(search.Field, {
 
 ui.effect(function()
 	local r = route.current:get()
-	if r.name == "settings" and r.page == "account" then
+	if r.name ~= "settings" or not r.page or streamer.settings_page_hidden(r.page) or settings.page(r.page) ~= nil then
+		return
+	end
+	if r.page == "account" then
 		search.open({ page = "profile", key = "email", title = "", where = "", score = 0 })
-	elseif r.name == "settings" and r.page == "billing" then
+	elseif r.page == "devices" then
+		search.open({ page = "profile", key = "devices", title = "", where = "", score = 0 })
+	elseif r.page == "billing" then
 		route.settings(usage_page.ID)
+	elseif r.page == "activity" then
+		search.open({ page = "general", tab = "behavior", key = "activity", title = "", where = "", score = 0 })
+	elseif r.page == "files" then
+		search.open({ page = "general", tab = "files_git", key = "autosave", title = "", where = "", score = 0 })
+	elseif r.page == "browser_history" then
+		search.open({ page = "browser", tab = "history", title = "", where = "", score = 0 })
+	elseif r.page == "members" then
+		search.open({ page = "organization", tab = "members", title = "", where = "", score = 0 })
+	elseif r.page == "org_catalog" then
+		search.open({ page = "organization", tab = "catalog", title = "", where = "", score = 0 })
 	end
 end)
 

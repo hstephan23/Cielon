@@ -1,4 +1,4 @@
--- Settings → Organization: organization details, security policies, leave and delete actions.
+-- Settings → Organization: overview & policies, members, and shared catalog in three tabs.
 
 local ds = require("@ds")
 local toast = require("@ds/toast")
@@ -8,55 +8,80 @@ local boundary = require("@app/screens/shell/boundary")
 local store = require("@app/screens/settings/store")
 local search = require("@app/screens/settings/search")
 local visits = require("@app/screens/settings/visits")
+local members_page = require("@app/screens/settings/members")
+local org_catalog_page = require("@app/screens/settings/org_catalog")
 
 local M = {}
 
 M.ID = "organization"
 M.TITLE = "Organization"
+M.tab = ui.state("settings_organization_tab", "overview")
 
-search.index(M.ID, ui.t("settings.organization.title"), ui.t("settings.organization.terms"), {
-	{
-		key = "org_info",
-		title = ui.t("settings.organization.name_label"),
-		section = ui.t("settings.organization.overview_section"),
-		terms = ui.t("settings.organization.terms"),
-	},
-	{
-		key = "policies",
-		title = ui.t("settings.organization.allow_whole_org_share.label"),
-		section = ui.t("settings.organization.policies_section"),
-	},
-	{
-		key = "policies",
-		title = ui.t("settings.organization.allow_local_host_drivers.label"),
-		section = ui.t("settings.organization.policies_section"),
-	},
-	{
-		key = "policies",
-		title = ui.t("settings.organization.allow_local_vault_leases.label"),
-		section = ui.t("settings.organization.policies_section"),
-	},
-	{
-		key = "policies",
-		title = ui.t("settings.organization.org_cloud_enabled.label"),
-		section = ui.t("settings.organization.policies_section"),
-	},
-	{
-		key = "policies",
-		title = ui.t("settings.organization.org_cloud_member_cap.label"),
-		section = ui.t("settings.organization.policies_section"),
-	},
-	{
-		key = "leave_org",
-		title = ui.t("settings.organization.leave.label"),
-		section = ui.t("settings.organization.danger_section"),
-	},
-	{
-		key = "delete_org",
-		title = ui.t("settings.organization.delete.label"),
-		section = ui.t("settings.organization.danger_section"),
-	},
-})
+do
+	local rows: { search.Row } = {
+		{
+			key = "org_info",
+			title = ui.t("settings.organization.name_label"),
+			section = ui.t("settings.organization.overview_section"),
+			tab = "overview",
+			terms = ui.t("settings.organization.terms"),
+		},
+		{
+			key = "policies",
+			title = ui.t("settings.organization.allow_whole_org_share.label"),
+			section = ui.t("settings.organization.policies_section"),
+			tab = "overview",
+		},
+		{
+			key = "policies",
+			title = ui.t("settings.organization.allow_local_host_drivers.label"),
+			section = ui.t("settings.organization.policies_section"),
+			tab = "overview",
+		},
+		{
+			key = "policies",
+			title = ui.t("settings.organization.allow_local_vault_leases.label"),
+			section = ui.t("settings.organization.policies_section"),
+			tab = "overview",
+		},
+		{
+			key = "policies",
+			title = ui.t("settings.organization.org_cloud_enabled.label"),
+			section = ui.t("settings.organization.policies_section"),
+			tab = "overview",
+		},
+		{
+			key = "policies",
+			title = ui.t("settings.organization.org_cloud_member_cap.label"),
+			section = ui.t("settings.organization.policies_section"),
+			tab = "overview",
+		},
+		{
+			key = "leave_org",
+			title = ui.t("settings.organization.leave.label"),
+			section = ui.t("settings.organization.danger_section"),
+			tab = "overview",
+		},
+		{
+			key = "delete_org",
+			title = ui.t("settings.organization.delete.label"),
+			section = ui.t("settings.organization.danger_section"),
+			tab = "overview",
+		},
+	}
+	for _, r in members_page.SEARCH_ROWS do
+		table.insert(rows, r)
+	end
+	for _, r in org_catalog_page.SEARCH_ROWS do
+		table.insert(rows, r)
+	end
+	search.index(M.ID, ui.t("settings.organization.title"), ui.t("settings.organization.terms"), rows)
+	search.on_open(M.ID, function(hit: search.Hit)
+		if hit.tab then
+			M.tab:set(hit.tab)
+		end
+	end)
+end
 
 local org_name = ui.state("settings_organization_name", "")
 local org_touched = ui.state("settings_organization_touched", false)
@@ -107,7 +132,9 @@ end)
 
 local function load()
 	store.load_org()
-	store.load_policies()
+	if not store.policies:peek() then
+		store.load_policies()
+	end
 end
 
 local function rename_org()
@@ -338,6 +365,9 @@ ui.effect(function()
 end)
 
 local function page_kind(): string
+	if auth.state:get() ~= "signed_in" then
+		return "none"
+	end
 	local s = store.state("org")
 	if s == "failed" then
 		return "failed"
@@ -420,6 +450,7 @@ local function page_body(key: string): Node
 	end
 
 	return ui.column {
+		id = "settings-organization-overview-tab",
 		w_full = true,
 		gap = "$space.6",
 		search.anchor(
@@ -624,6 +655,22 @@ end
 
 function M.view(): Node
 	visits.once("organization", load)
+	ui.effect(function()
+		local signed_in = auth.state:get() == "signed_in"
+		local org_id = auth.org_id()
+		if signed_in and org_id then
+			local cur = store.org:peek()
+			if cur == nil or cur.organization_id ~= org_id then
+				load()
+			end
+		end
+	end)
+	local function has_org(): boolean
+		return page_kind() == "org"
+	end
+	local function show_members_trail(): boolean
+		return has_org() and M.tab:get() == "members"
+	end
 	return ui.column {
 		w_full = true,
 		items = "center",
@@ -631,13 +678,50 @@ function M.view(): Node
 			title = ui.t("settings.organization.title"),
 			description = function(): string
 				local o = store.org:get()
-				return if o
-					then ui.t("settings.organization.description", { org = o.name }):get()
-					else ui.t("settings.organization.description_empty"):get()
+				if not o then
+					return ui.t("settings.organization.description_empty"):get()
+				end
+				local t = M.tab:get()
+				if t == "members" then
+					return ui.t("settings.members.everyone_in", { org = o.name }):get()
+				elseif t == "catalog" then
+					return ui.t("settings.org_catalog.description_named", { org = o.name }):get()
+				end
+				return ui.t("settings.organization.description", { org = o.name }):get()
 			end :: any,
-			ui.presence(page_kind, page_body, { w_full = true, enter = { opacity = { 0, 1 }, duration = 120 }, exit = { opacity = 0, duration = 60 }, mode = "wait" }),
+			trail = ui.show(show_members_trail, members_page.trail()),
+			ui.show(has_org, ui.div {
+				id = "settings-organization-tabs",
+				w_full = true,
+				ds.Tabs {
+					value = M.tab,
+					options = {
+						{ value = "overview", label = ui.t("settings.organization.tabs.overview") },
+						{ value = "members", label = ui.t("settings.members.title") },
+						{ value = "catalog", label = ui.t("settings.organization.tabs.catalog") },
+					},
+				},
+			}),
+			ui.presence(function(): string
+				local kind = page_kind()
+				if kind ~= "org" then
+					return kind
+				end
+				return M.tab:get()
+			end, function(which: string): Node
+				if which == "members" then
+					return members_page.body()
+				elseif which == "catalog" then
+					return org_catalog_page.body()
+				elseif which == "overview" then
+					return page_body("org")
+				end
+				return page_body(which)
+			end, { w_full = true, enter = { opacity = { 0, 1 }, duration = 120 }, exit = { opacity = 0, duration = 60 }, mode = "wait" }),
 		},
 		dialogs(),
+		members_page.dialogs(),
+		org_catalog_page.dialogs(),
 	}
 end
 

@@ -1304,6 +1304,11 @@
         "label": "直播模式白名单",
         "summary": "已允许 {projects} 个项目、{chats} 个对话。",
         "clear": "清空白名单"
+      },
+      "tabs": {
+        "behavior": "行为",
+        "privacy": "隐私",
+        "files_git": "文件与 Git"
       }
     },
     "storage": {
@@ -2363,7 +2368,10 @@
         "cloud": "Cloud",
         "customize": "自定义",
         "plugins": "插件",
-        "browser": "浏览器"
+        "browser": "浏览器",
+        "app": "应用",
+        "tools": "工具",
+        "account": "账户"
       }
     },
     "store": {
@@ -2471,6 +2479,10 @@
         "description": "每位成员默认的月度组织云额度上限（可在“成员”中单独覆盖）。",
         "placeholder": "无限制",
         "clear": "清除"
+      },
+      "tabs": {
+        "overview": "概览",
+        "catalog": "目录"
       }
     },
     "cloud": {
@@ -2690,7 +2702,7 @@
       }
     },
     "profile": {
-      "title": "账户",
+      "title": "个人资料",
       "terms": "账户 个人资料 你 我 卡片 会员 登录 account profile you me card member sign in",
       "description_org": "你在 {org} 中向所有人展示的资料。",
       "description_team": "你向团队展示的资料。",
@@ -2941,7 +2953,10 @@
       },
       "page_title": "浏览",
       "links_and_search": "链接与搜索",
-      "zoom": "缩放"
+      "zoom": "缩放",
+      "tabs": {
+        "settings": "设置"
+      }
     },
     "browser_history": {
       "title": "历史记录",
@@ -4739,7 +4754,8 @@
         "off": "让新建对话显示 {name} 绘制的内容。关闭后恢复“外观”中的墙纸。",
         "instead_of": "当前墙纸来自 {other}。开启后改用 {name}。",
         "terms": "墙纸 背景 新建对话 效果 wallpaper background new chat effect"
-      }
+      },
+      "back": "返回插件"
     },
     "init": {
       "waiting": "{name}正在等待你的授权",

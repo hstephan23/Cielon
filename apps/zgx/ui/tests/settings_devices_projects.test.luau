@@ -11,8 +11,13 @@ local function open(page: string, before: { string }?): any
 	end
 	app:command("shell.settings")
 	app:frames(20)
-	app:click(`{NAV} >> role:tab "{page}"`)
+	local target = if page == "Devices" then "Profile" else page
+	app:click(`{NAV} >> role:tab "{target}"`)
 	app:frames(30)
+	if page == "Devices" then
+		app:scroll(PAGE, 900)
+		app:frames(10)
+	end
 	return app
 end
 

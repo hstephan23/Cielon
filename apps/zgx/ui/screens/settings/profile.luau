@@ -1,32 +1,37 @@
--- Settings → Account (id `profile`): who you are to your team, the gallery's Profile (demos/example_profile) on your account: the fields at the left, and your mem
+-- Settings → Profile (id `profile`): who you are to your team, your account, your devices, and signing keys.
 
 local host = require("@app/screens/settings/host")
 local ds = require("@ds")
 local api = require("@account/api")
 local auth = require("@account/auth")
-local sessions = require("@account/sessions")
 local CardActions = require("@ds/card_actions")
 local store = require("@app/screens/settings/store")
 local search = require("@app/screens/settings/search")
 local visits = require("@app/screens/settings/visits")
+local devices_page = require("@app/screens/settings/devices")
 
 local M = {}
 
 M.ID = "profile"
-M.TITLE = "Account"
+M.TITLE = "Profile"
 
-search.index(M.ID, ui.t("settings.profile.title"), ui.t("settings.profile.terms"), {
-	{ key = "photo", title = ui.t("settings.profile.photo.label"), terms = ui.t("settings.profile.photo.terms") },
-	{ key = "name", title = ui.t("settings.profile.name.label"), terms = ui.t("settings.profile.name.terms") },
-	{ key = "title", title = ui.t("settings.profile.job_title.label"), terms = ui.t("settings.profile.job_title.terms") },
-	{ key = "username", title = ui.t("settings.profile.username.label"), terms = ui.t("settings.profile.username.terms") },
-	{ key = "email", title = ui.t("settings.profile.email.label"), terms = ui.t("settings.profile.email.terms") },
-	{ key = "card", title = ui.t("settings.profile.card.label"), terms = ui.t("settings.profile.card.terms") },
-	{ key = "devices", title = ui.t("settings.profile.devices.label"), terms = ui.t("settings.profile.devices.terms") },
-	{ key = "signing_keys", title = ui.t("settings.profile.keys.label"), terms = ui.t("settings.profile.keys.terms") },
-	{ key = "sign_out", title = ui.t("settings.profile.sign_out.label"), terms = ui.t("settings.profile.sign_out.terms") },
-	{ key = "delete_account", title = ui.t("settings.profile.delete.label"), terms = ui.t("settings.profile.delete.terms") },
-})
+do
+	local rows: { search.Row } = {
+		{ key = "photo", title = ui.t("settings.profile.photo.label"), terms = ui.t("settings.profile.photo.terms") },
+		{ key = "name", title = ui.t("settings.profile.name.label"), terms = ui.t("settings.profile.name.terms") },
+		{ key = "title", title = ui.t("settings.profile.job_title.label"), terms = ui.t("settings.profile.job_title.terms") },
+		{ key = "username", title = ui.t("settings.profile.username.label"), terms = ui.t("settings.profile.username.terms") },
+		{ key = "email", title = ui.t("settings.profile.email.label"), terms = ui.t("settings.profile.email.terms") },
+		{ key = "card", title = ui.t("settings.profile.card.label"), terms = ui.t("settings.profile.card.terms") },
+		{ key = "signing_keys", title = ui.t("settings.profile.keys.label"), terms = ui.t("settings.profile.keys.terms") },
+		{ key = "sign_out", title = ui.t("settings.profile.sign_out.label"), terms = ui.t("settings.profile.sign_out.terms") },
+		{ key = "delete_account", title = ui.t("settings.profile.delete.label"), terms = ui.t("settings.profile.delete.terms") },
+	}
+	for _, r in devices_page.SEARCH_ROWS do
+		table.insert(rows, r)
+	end
+	search.index(M.ID, ui.t("settings.profile.title"), ui.t("settings.profile.terms"), rows)
+end
 
 local toast = require("@ds/toast")
 local signing_keys = require("@app/screens/settings/signing_keys")
@@ -562,6 +567,7 @@ local function signed_out(narrow: () -> boolean): Node
 					},
 				},
 			},
+			devices_page.section { anchor = false },
 		}
 	end
 	local function gives(icon: string, label: Message, description: Message): Node
@@ -607,10 +613,9 @@ local function signed_out(narrow: () -> boolean): Node
 				},
 			},
 		},
+		devices_page.section { anchor = false },
 	}
 end
-
-local device_icon = require("@app/screens/settings/devices").icon
 
 local width = ui.state("settings_profile_w", 720)
 
@@ -641,9 +646,6 @@ function M.view(): Node
 	local function narrow(): boolean
 		return width:get() < TWO_COLUMNS
 	end
-	local devices = ui.computed(function(): { sessions.Device }
-		return sessions.computers(sessions.devices:get())
-	end)
 	return ui.column {
 		ref = room,
 		w_full = true,
@@ -788,29 +790,7 @@ function M.view(): Node
 						},
 					}
 				)),
-				search.anchor(
-					"devices",
-					ds.Settings.Section {
-						title = ui.t("settings.profile.devices.label"),
-						ds.Settings.Each(devices, function(_d: sessions.Device, _i: number, d: State<sessions.Device>): Node
-							return ds.Settings.Row {
-								label = function()
-									return d:get().name
-								end,
-								description = function()
-									local p = d:get().platform
-									return if p == "macos" then "macOS" elseif p == "linux" then "Linux" elseif p == "windows" then "Windows" elseif p == "ios" then "iOS" elseif p == "android" then "Android" else p
-								end,
-								icon = device_icon(d:peek().platform),
-								badge = if d:peek().here then ds.Badge { ui.t("settings.profile.devices.this") } else nil,
-							}
-						end, {
-							key = function(d: sessions.Device): string
-								return d.id
-							end,
-						}),
-					}
-				),
+				devices_page.section {},
 				search.anchor("signing_keys", signing_keys.section()),
 				ui.show(function(): boolean
 					return not auth.is_native:get()
@@ -862,6 +842,7 @@ function M.view(): Node
 				}),
 			}),
 		claim_dialog(),
+		devices_page.dialog(),
 		ds.Dialog {
 			open = confirming,
 			title = ui.t("settings.profile.sign_out.confirm_title"),

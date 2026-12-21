@@ -353,6 +353,8 @@ function M.load_org(force: boolean?)
 	if not force and M.state("org") == "ready" and existing and existing.organization_id == org_id() then
 		if M.state("members") ~= "ready" then
 			M.load_members()
+		end
+		if M.state("invitations") ~= "ready" then
 			if existing.role == "admin" then
 				M.load_invitations()
 				M.load_invite_links()

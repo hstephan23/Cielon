@@ -77,53 +77,68 @@ local function publish()
 		local v = model.stored[s.id]
 		values[s.id] = if v == nil then s.default else v
 	end
+	local catalog_list: { any } = {
+		{
+			id = "settings-demo",
+			name = "Greeter",
+			version = "1.0.0",
+			description = "A greeting in the title bar.",
+			author = if model.unverified then { kind = "unknown" } else { kind = "you" },
+			status = if model.on then "on" else "off",
+			permissions = { "ui.add" },
+			allowed = { "ui.add" },
+			ask = {},
+			hash = "greeter-1",
+			own = not model.unverified,
+		},
+	}
+	if model.snapper then
+		table.insert(catalog_list, {
+			id = "snapper",
+			name = "Snapper",
+			version = "1.0.0",
+			description = "Set up once, one permission at a time.",
+			author = { kind = "zeron" },
+			status = "on",
+			permissions = { "ui.add" },
+			allowed = { "ui.add" },
+			ask = {},
+			hash = "snapper-1",
+		})
+	end
+	if model.scenes then
+		table.insert(catalog_list, {
+			id = "parallax-scenes",
+			name = "Parallax scenes",
+			version = "1.0.0",
+			description = "Zeron's member-card scenes behind a new chat, each layer moving with the pointer.",
+			author = { kind = "zeron" },
+			status = "on",
+			permissions = { "ui.change" },
+			allowed = { "ui.change" },
+			ask = {},
+			ui = { change = { "#new-chat-background" } },
+			hash = "parallax-scenes-1",
+		})
+	end
+	if model.backdrops then
+		table.insert(catalog_list, {
+			id = "backdrops",
+			name = "Backdrops",
+			version = "1.0.0",
+			author = { kind = "you" },
+			status = "on",
+			permissions = { "ui.change" },
+			allowed = { "ui.change" },
+			ask = {},
+			ui = { change = { "#new-chat-background" } },
+			hash = "backdrops-1",
+		})
+	end
 	pstate.now:set({
 		state = "ready",
 		dirs = { plugins = "/tmp/plugins", templates = "/tmp/templates" },
-		list = {
-			{
-				id = "settings-demo",
-				name = "Greeter",
-				version = "1.0.0",
-				description = "A greeting in the title bar.",
-				author = if model.unverified then { kind = "unknown" } else { kind = "you" },
-				status = if model.on then "on" else "off",
-				permissions = { "ui.add" },
-				allowed = { "ui.add" },
-				ask = {},
-				hash = "greeter-1",
-				own = not model.unverified,
-			},
-			if model.scenes
-				then {
-					id = "parallax-scenes",
-					name = "Parallax scenes",
-					version = "1.0.0",
-					description = "Zeron's member-card scenes behind a new chat, each layer moving with the pointer.",
-					author = { kind = "zeron" },
-					status = "on",
-					permissions = { "ui.change" },
-					allowed = { "ui.change" },
-					ask = {},
-					ui = { change = { "#new-chat-background" } },
-					hash = "parallax-scenes-1",
-				}
-				else nil,
-			if model.backdrops
-				then {
-					id = "backdrops",
-					name = "Backdrops",
-					version = "1.0.0",
-					author = { kind = "you" },
-					status = "on",
-					permissions = { "ui.change" },
-					allowed = { "ui.change" },
-					ask = {},
-					ui = { change = { "#new-chat-background" } },
-					hash = "backdrops-1",
-				}
-				else nil,
-		} :: { any },
+		list = catalog_list,
 	})
 	local list: { any } = {}
 	if model.on then

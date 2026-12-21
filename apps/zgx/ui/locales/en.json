@@ -1304,6 +1304,11 @@
         "label": "Streamer Mode allowlist",
         "summary": "{projects} allowlisted project(s), {chats} allowlisted chat(s).",
         "clear": "Clear allowlist"
+      },
+      "tabs": {
+        "behavior": "Behavior",
+        "privacy": "Privacy",
+        "files_git": "Files & Git"
       }
     },
     "storage": {
@@ -2363,7 +2368,10 @@
         "cloud": "Cloud",
         "customize": "Customize",
         "plugins": "Plugins",
-        "browser": "Browser"
+        "browser": "Browser",
+        "app": "App",
+        "tools": "Tools",
+        "account": "Account"
       }
     },
     "store": {
@@ -2471,6 +2479,10 @@
         "description": "Default monthly Org Cloud credit limit per member unless overridden in Members.",
         "placeholder": "Unlimited",
         "clear": "Clear"
+      },
+      "tabs": {
+        "overview": "Overview",
+        "catalog": "Catalog"
       }
     },
     "cloud": {
@@ -2690,7 +2702,7 @@
       }
     },
     "profile": {
-      "title": "Account",
+      "title": "Profile",
       "terms": "account profile you me card member sign in",
       "description_org": "How you appear to everyone in {org}.",
       "description_team": "How you appear to your team.",
@@ -2941,7 +2953,10 @@
       },
       "page_title": "Browsing",
       "links_and_search": "Links and search",
-      "zoom": "Zoom"
+      "zoom": "Zoom",
+      "tabs": {
+        "settings": "Settings"
+      }
     },
     "browser_history": {
       "title": "History",
@@ -4739,7 +4754,8 @@
         "off": "Open new chats on what {name} draws. Appearance's wallpaper comes back when this is off.",
         "instead_of": "{other} is the wallpaper now. Turning this on uses {name} instead.",
         "terms": "wallpaper background new chat effect"
-      }
+      },
+      "back": "Back to Plugins"
     },
     "init": {
       "waiting": "{name} is waiting for you to allow it",

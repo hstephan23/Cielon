@@ -125,14 +125,9 @@ test("multi-org: Community native local mode submits Server password without blu
 	expect(app:has('#shell-sidebar >> #sidebar-org-switcher >> "Personal (Local)"')).to_be(true)
 	expect(app:has('#shell-sidebar >> #sidebar-org-switcher >> "Local"')).to_be(true)
 
-	-- Settings -> Organization and Members show Create organization and Join with invite code actions.
+	-- Settings -> Organization shows Create organization and Join with invite code actions.
 	app:command("shell.settings")
 	app:frames(20)
-	app:click(`{NAV} >> role:tab "Members"`)
-	app:frames(20)
-	expect(app:has(`{PAGE} >> role:button "Create organization"`)).to_be(true)
-	expect(app:has(`{PAGE} >> role:button "Join with invite code"`)).to_be(true)
-
 	app:click(`{NAV} >> role:tab "Organization"`)
 	app:frames(20)
 	expect(app:has(`{PAGE} >> role:button "Create organization"`)).to_be(true)

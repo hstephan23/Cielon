@@ -15,15 +15,19 @@ local function node(app: any, scope: string, label: string): string?
 	return nil
 end
 
-local function settings(page: string?): any
+local function settings(tab: string?): any
 	local app = mount("shell_fixture.luau")
 	app:resize(1200, 900)
 	app:frames(30)
 	app:command("settings_stub.sign_in")
 	app:command("shell.settings")
 	app:frames(20)
-	app:click(`{NAV} >> role:tab "{page or "Browsing"}"`)
+	app:click(`{NAV} >> role:tab "Browser"`)
 	app:frames(30)
+	if tab == "History" then
+		app:click('#settings-browser-tabs >> role:tab "History"')
+		app:frames(20)
+	end
 	return app
 end
 
@@ -39,19 +43,20 @@ local function seed(app: any)
 	app:frames(20)
 end
 
-test("Browser settings: a heading of its own, Browsing and History, and General no longer has Open links in", function()
+test("Browser settings: Settings and History tabs under Tools, and General no longer has Open links in", function()
 	local app = settings()
-	expect(app:has(`{NAV} >> "Browser"`)).to_be(true)
-	expect(app:has(`{NAV} >> role:tab "History"`)).to_be(true)
+	expect(app:has(`{NAV} >> "Tools"`)).to_be(true)
+	expect(app:has(`{NAV} >> role:tab "Browser"`)).to_be(true)
+	expect(app:has(`{NAV} >> role:tab "History"`)).to_be(false)
 	expect(app:state("shell_route_path")).to_be("/settings/browser")
 	for _, label in { "Links and search", "Open links in", "Search engine", "Zoom", "Page zoom", "Developer", "Allow inspecting pages" } do
 		expect(shows(app, PAGE, label)).to_be(true)
 	end
 	expect(shows(app, PAGE, "Keep history")).to_be(false)
 	expect(shows(app, PAGE, "New tab opens")).to_be(false)
-	app:click(`{NAV} >> role:tab "History"`)
+	app:click('#settings-browser-tabs >> role:tab "History"')
 	app:frames(30)
-	expect(app:state("shell_route_path")).to_be("/settings/browser_history")
+	expect(app:state("shell_route_path")).to_be("/settings/browser")
 	for _, label in { "Keep history", "Clear history", "No history yet" } do
 		expect(shows(app, PAGE, label)).to_be(true)
 	end

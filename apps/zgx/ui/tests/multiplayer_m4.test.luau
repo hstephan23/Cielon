@@ -260,8 +260,8 @@ test("multiplayer-m4: settings organization policies, members cap editor, and pr
 	app:frames(20)
 	expect(has_call(app, "settings_stub_calls", "account.update_org_policies:org_1")).to_be(true)
 
-	-- Members shows Org Cloud usage & Set cap dialog
-	app:click(`{NAV} >> role:tab "Members"`)
+	-- Members tab shows Org Cloud usage & Set cap dialog
+	app:click('#settings-organization-tabs >> role:tab "Members"')
 	app:frames(25)
 	expect(app:has("#members-org-cloud-usage-section")).to_be(true)
 	expect(app:has('#members-org-cloud-usage-section >> role:button "Set cap"[1]')).to_be(true)

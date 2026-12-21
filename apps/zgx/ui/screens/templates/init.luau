@@ -9,7 +9,7 @@ settings.add {
 	icon = "gallery",
 	view = page.View,
 	group = "Customize",
-	before = "archived",
+	after = "themes",
 }
 
 return {}

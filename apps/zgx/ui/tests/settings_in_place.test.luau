@@ -27,7 +27,7 @@ end
 local PAGE = "#settings-page"
 local NAV = "#settings-nav"
 
-local function open(page: string?): any
+local function open(page: string?, tab: string?): any
 	local app = mount("shell_fixture.luau")
 	app:resize(1200, 900)
 	app:frames(30)
@@ -38,15 +38,21 @@ local function open(page: string?): any
 		app:click(`{NAV} >> role:tab "{page}"`)
 		app:frames(30)
 	end
+	if tab then
+		app:click(`{PAGE} >> role:tab "{tab}"`)
+		app:frames(30)
+	end
 	return app
 end
 
-test("the pages list under Personal, Devices and Organization", function()
+test("the pages list under App, Tools, Workspace, and Account with no duplicate group/item names", function()
 	local app = open()
-	for _, label in { "Personal", "Devices", "Organization", "General", "Appearance", "Notifications", "Account", "Providers", "Members" } do
+	for _, label in { "App", "Tools", "Workspace", "Account", "General", "Appearance", "Notifications", "Shortcuts", "Browser", "Voice", "Providers", "Projects", "Archived", "Profile", "Usage", "Organization", "About & updates" } do
 		expect(app:has(`{NAV} >> "{label}"`)).to_be(true)
 	end
-	expect(app:has(`{NAV} >> "Profile"`)).to_be(false)
+	for _, gone in { "Personal", "Browsing", "History", "Devices", "Members", "Org Catalog", "Cielon" } do
+		expect(app:has(`{NAV} >> role:tab "{gone}"`)).to_be(false)
+	end
 	expect(app:state("shell_route_path")).to_be("/settings/general")
 	expect(shows(app, PAGE, "Send messages with")).to_be(true)
 	expect(shows(app, PAGE, "While agent is working")).to_be(true)
@@ -76,7 +82,7 @@ test("the search finds a page and a setting, and opens the setting's page at it"
 end)
 
 test("a member joining and a role changed leave the other rows the same nodes", function()
-	local app = open("Members")
+	local app = open("Organization", "Members")
 	expect(asked(app, "account.members:org_1")).to_be(true)
 	local grace = node(app, PAGE, "text", "Grace Hopper")
 	local alan = node(app, PAGE, "text", "Alan Turing")
@@ -97,7 +103,7 @@ test("a member joining and a role changed leave the other rows the same nodes", 
 end)
 
 test("an invitation revoked goes at once, and comes back if the edge refuses", function()
-	local app = open("Members")
+	local app = open("Organization", "Members")
 	expect(shows(app, PAGE, "edsger@example.net")).to_be(true)
 	expect(shows(app, PAGE, "barbara@example.net")).to_be(true)
 	local barbara = node(app, PAGE, "text", "barbara@example.net")
@@ -113,7 +119,7 @@ test("an invitation revoked goes at once, and comes back if the edge refuses", f
 end)
 
 test("inviting sends, keeps those that didn't go, and lists the rest as invited", function()
-	local app = open("Members")
+	local app = open("Organization", "Members")
 	app:click(`{PAGE} >> role:button "Invite"`)
 	app:frames(20)
 	app:type('"Email addresses"', "linus@example.net, taken@example.net,")
@@ -133,7 +139,9 @@ test("a member who isn't an admin sees roles, not the ways to change them", func
 	app:command("settings_stub.not_admin")
 	app:command("shell.settings")
 	app:frames(20)
-	app:click(`{NAV} >> "Members"`)
+	app:click(`{NAV} >> role:tab "Organization"`)
+	app:frames(30)
+	app:click('#settings-organization-tabs >> role:tab "Members"')
 	app:frames(30)
 	expect(shows(app, PAGE, "Grace Hopper")).to_be(true)
 	expect(app:has(`{PAGE} >> role:button "Invite"`)).to_be(false)
@@ -142,7 +150,7 @@ test("a member who isn't an admin sees roles, not the ways to change them", func
 end)
 
 test("your name saves in place, the field and the page staying the same nodes", function()
-	local app = open("Account")
+	local app = open("Profile")
 	expect(app:text(`{PAGE} >> role:textbox "Name"`)).to_be("Ada Lovelace")
 	local field = node(app, PAGE, "textbox", "Name")
 	app:fill(`{PAGE} >> role:textbox "Name"`, "Ada King")
@@ -162,7 +170,7 @@ test("your name saves in place, the field and the page staying the same nodes", 
 end)
 
 test("creating worktrees by default is an opt-in desktop preference", function()
-	local app = open()
+	local app = open(nil, "Files & Git")
 	local toggle = `{PAGE} >> role:switch "Create a worktree for each new chat"`
 	expect(app:tree(toggle)).to_contain("unchecked")
 	app:scroll(PAGE, 600)
@@ -171,12 +179,12 @@ test("creating worktrees by default is an opt-in desktop preference", function()
 	app:frames(10)
 	expect(app:state("settings_new_chat_worktree")).to_be(true)
 	expect(asked(app, "settings.engine:SetWorktreeSettings")).to_be(false)
-	local again = open()
+	local again = open(nil, "Files & Git")
 	expect(again:tree(toggle)).never.to_contain("unchecked")
 end)
 
 test("opening a page asks once a visit, not again as it builds again", function()
-	local app = open("Members")
+	local app = open("Organization", "Members")
 	local n = 0
 	for _, c in calls(app) do
 		n += if c == "account.orgs" then 1 else 0
@@ -191,7 +199,7 @@ test("opening a page asks once a visit, not again as it builds again", function(
 end)
 
 test("signing out asks first, then ends at setup", function()
-	local app = open("Account")
+	local app = open("Profile")
 	app:scroll(PAGE, 3000)
 	app:frames(4)
 	app:click(`{PAGE} >> role:button "Sign out"`)
@@ -202,21 +210,26 @@ test("signing out asks first, then ends at setup", function()
 	expect(asked(app, "app.onboard")).to_be(true)
 end)
 
-test("each heading shows once, its pages under it, ahead of Archived", function()
+test("each heading shows once, its pages under it, in App -> Tools -> Workspace -> Account order", function()
 	local app = open()
 	local tree = app:tree(NAV)
 	local function at(label: string): number
 		return (tree:find(`"{label}"`, 1, true)) or 0
 	end
-	local _, headings = tree:gsub('"Personal"', "")
-	expect(headings).to_be(1)
-	local _, orgs = tree:gsub('"Organization"', "")
-	expect(orgs).to_be(2)
-	expect(at("Personal") < at("General")).to_be(true)
-	expect(at("Account") < at("Devices")).to_be(true)
-	expect(at("Providers") < at("Organization")).to_be(true)
-	expect(at("Organization") < at("Members")).to_be(true)
-	expect(at("Members") < at("Archived")).to_be(true)
+	for _, heading in { "App", "Tools", "Workspace", "Account" } do
+		local _, count = tree:gsub(`"{heading}"`, "")
+		expect(count).to_be(1)
+	end
+	expect(at("App") < at("General")).to_be(true)
+	expect(at("General") < at("Tools")).to_be(true)
+	expect(at("Tools") < at("Browser")).to_be(true)
+	expect(at("Browser") < at("Workspace")).to_be(true)
+	expect(at("Workspace") < at("Providers")).to_be(true)
+	expect(at("Providers") < at("Archived")).to_be(true)
+	expect(at("Archived") < at("Account")).to_be(true)
+	expect(at("Account") < at("Profile")).to_be(true)
+	expect(at("Profile") < at("Organization")).to_be(true)
+	expect(at("Organization") < at("About & updates")).to_be(true)
 end)
 
 test("Providers shows another device's agents when it's chosen", function()
@@ -246,12 +259,12 @@ local function box(app: any, target: string): (number, number, number, number)
 end
 
 test("Profile, too narrow for two columns, centres the card over groups at the page's measure", function()
-	local app = open("Account")
+	local app = open("Profile")
 	app:resize(760, 900)
 	app:frames(30)
 	local cx, cy, cw = box(app, "#setting-card")
 	local gx, gy, gw = box(app, "#setting-photo")
-	local tx = box(app, `{PAGE} >> role:heading "Account"`)
+	local tx = box(app, `{PAGE} >> role:heading "Profile"`)
 	expect(cw > 0 and gw > 0).to_be(true)
 	expect(cy < gy).to_be(true)
 	expect(math.abs((cx + cw / 2) - (gx + gw / 2)) <= 1).to_be(true)
@@ -288,8 +301,10 @@ test("an accent chosen in Appearance is the one the window wears, kept as chosen
 	expect(app:state("accent")).to_be("default")
 end)
 
-test("Devices lists your computers, this one first, and renames one", function()
-	local app = open("Devices")
+test("Devices lists your computers on Profile, this one first, and renames one", function()
+	local app = open("Profile")
+	app:scroll(PAGE, 900)
+	app:frames(10)
 	expect(shows(app, PAGE, "MacBook Pro")).to_be(true)
 	expect(shows(app, PAGE, "devbox")).to_be(true)
 	expect(shows(app, PAGE, "This device")).to_be(true)
@@ -306,7 +321,7 @@ test("Devices lists your computers, this one first, and renames one", function()
 end)
 
 test("Files: the autosave delay shows while Autosave is on, each kept as set", function()
-	local app = open("Files")
+	local app = open(nil, "Files & Git")
 	expect(shows(app, PAGE, "Word wrap")).to_be(true)
 	expect(shows(app, PAGE, "Show hidden and ignored files")).to_be(true)
 	expect(shows(app, PAGE, "Autosave delay")).to_be(false)
@@ -320,7 +335,7 @@ test("Files: the autosave delay shows while Autosave is on, each kept as set", f
 end)
 
 test("Profile asks whether a username is free only while you're choosing one", function()
-	local app = open("Account")
+	local app = open("Profile")
 	app:wait('"never shown, only waited past"', { timeout_ms = 500 })
 	app:frames(10)
 	for _, c in calls(app) do
@@ -335,7 +350,7 @@ test("Profile asks whether a username is free only while you're choosing one", f
 end)
 
 test("Profile's fields stay the same nodes as the card moves over and beside them", function()
-	local app = open("Account")
+	local app = open("Profile")
 	local field = node(app, PAGE, "textbox", "Name")
 	expect(field).never.to_be_nil()
 	app:resize(760, 900)
@@ -618,9 +633,9 @@ test("signed out, Account shows no forms: what an account gives, and the way to 
 	app:frames(30)
 	app:command("shell.settings")
 	app:frames(20)
-	app:click(`{NAV} >> role:tab "Account"`)
+	app:click(`{NAV} >> role:tab "Profile"`)
 	app:frames(30)
-	expect(app:has(`{PAGE} >> role:heading "Account"`)).to_be(true)
+	expect(app:has(`{PAGE} >> role:heading "Profile"`)).to_be(true)
 	expect(shows(app, PAGE, "Sign in to show up as yourself across Cielon.")).to_be(true)
 	expect(shows(app, PAGE, "Your member card")).to_be(true)
 	expect(shows(app, PAGE, "Yours when you sign in")).to_be(true)
@@ -645,7 +660,7 @@ test("signed out, Account shows no forms: what an account gives, and the way to 
 end)
 
 test("a title is saved with the name's Save, and comes back from the edge", function()
-	local app = open("Account")
+	local app = open("Profile")
 	app:type('role:textbox "Title"', "Analyst")
 	app:frames(6)
 	app:click(`{PAGE} >> role:button "Save changes"`)
@@ -663,7 +678,7 @@ test("a title is saved with the name's Save, and comes back from the edge", func
 end)
 
 test("a photo is placed in a circle, cut from the middle at first, and can be removed", function()
-	local app = open("Account")
+	local app = open("Profile")
 	expect(app:has(`{PAGE} >> role:button "Remove"`)).to_be(false)
 	app:click(`{PAGE} >> role:button "Change"`)
 	app:frames(10)
@@ -680,7 +695,7 @@ test("a photo is placed in a circle, cut from the middle at first, and can be re
 	local rx, ry = box(app, `{PAGE} >> role:button "Remove"`)
 	local _, py, _, ph = box(app, "#setting-photo")
 	local lx = box(app, `#setting-photo >> "Photo"`)
-	expect(rx > lx + 200).to_be(true)
+	expect(rx > lx + 140).to_be(true)
 	expect(ry < py + ph / 2).to_be(true)
 	expect(string.find(tostring(app:state("account_photo").avatar), "/auth/avatars/", 1, true)).never.to_be_nil()
 	app:click(`{PAGE} >> role:button "Remove"`)
@@ -690,7 +705,7 @@ test("a photo is placed in a circle, cut from the middle at first, and can be re
 end)
 
 test("zooming the photo cuts a smaller square, kept inside the picture", function()
-	local app = open("Account")
+	local app = open("Profile")
 	app:click(`{PAGE} >> role:button "Change"`)
 	app:frames(10)
 	app:set_state("settings_photo_zoom", 2)
@@ -724,7 +739,7 @@ local function deletes_asked(app: any): number
 end
 
 test("deleting the account takes your address typed back, then signs out to setup", function()
-	local app = open("Account")
+	local app = open("Profile")
 	app:scroll(PAGE, 3000)
 	app:frames(4)
 	app:click(`{PAGE} >> role:button "Delete account"`)
@@ -748,7 +763,7 @@ test("deleting the account takes your address typed back, then signs out to setu
 end)
 
 test("typing your address and then cancelling deletes nothing", function()
-	local app = open("Account")
+	local app = open("Profile")
 	app:scroll(PAGE, 3000)
 	app:frames(4)
 	app:click(`{PAGE} >> role:button "Delete account"`)
@@ -773,7 +788,7 @@ test("typing your address and then cancelling deletes nothing", function()
 end)
 
 test("a delete that didn't go through says so plainly and can be tried again", function()
-	local app = open("Account")
+	local app = open("Profile")
 	try_delete(app, "ada@example.net", "offline")
 	expect(app:has('"Cielon can\'t be reached right now."')).to_be(true)
 	expect(asked(app, "account.sign_out")).to_be(false)
@@ -788,7 +803,7 @@ test("a delete that didn't go through says so plainly and can be tried again", f
 end)
 
 test("deleting asks you to sign in again first, then deletes once you have", function()
-	local app = open("Account")
+	local app = open("Profile")
 	app:set_state("settings_stub_step_up_word", "wait")
 	try_delete(app, "ada@example.net", "step_up_required")
 	expect(asked(app, "account.delete_signed_in")).to_be(true)
@@ -805,7 +820,7 @@ test("deleting asks you to sign in again first, then deletes once you have", fun
 end)
 
 test("closing the dialog while you sign in again stops waiting, and deletes nothing", function()
-	local app = open("Account")
+	local app = open("Profile")
 	app:set_state("settings_stub_step_up_word", "wait")
 	try_delete(app, "ada@example.net", "step_up_required")
 	expect(app:state("settings_delete_signing_in")).to_be(true)
@@ -822,7 +837,7 @@ test("closing the dialog while you sign in again stops waiting, and deletes noth
 end)
 
 test("a sign-in again that doesn't land, or a refusal after it, says so plainly", function()
-	local app = open("Account")
+	local app = open("Profile")
 	app:set_state("settings_stub_step_up_word", "timed_out")
 	try_delete(app, "ada@example.net", "step_up_required")
 	expect(app:has('"Signing in again took too long, so nothing was deleted. Try again."')).to_be(true)
@@ -849,7 +864,7 @@ local function count(app: any, scope: string, text: string): number
 end
 
 test("signing keys list this computer first, then the others; a revoked one stays quietly", function()
-	local app = open("Account")
+	local app = open("Profile")
 	app:scroll(PAGE, 2000)
 	app:frames(10)
 	expect(app:has(`{PAGE} >> "Signing keys"`)).to_be(true)
@@ -866,7 +881,7 @@ test("signing keys list this computer first, then the others; a revoked one stay
 end)
 
 test("revoking a signing key asks first, then the engine revokes it and it shows Revoked", function()
-	local app = open("Account")
+	local app = open("Profile")
 	app:scroll(PAGE, 2000)
 	app:frames(10)
 	app:click(`{PAGE} >> role:button "Revoke"[2]`)
@@ -886,13 +901,13 @@ test("revoking a signing key asks first, then the engine revokes it and it shows
 end)
 
 test("a signing key added on another device is New for one visit", function()
-	local app = open("Account")
+	local app = open("Profile")
 	app:scroll(PAGE, 2000)
 	app:frames(10)
 	expect(app:has(`{PAGE} >> "New"`)).to_be(true)
 	app:click(`{NAV} >> role:tab "General"`)
 	app:frames(20)
-	app:click(`{NAV} >> role:tab "Account"`)
+	app:click(`{NAV} >> role:tab "Profile"`)
 	app:frames(30)
 	app:scroll(PAGE, 2000)
 	app:frames(10)
@@ -908,7 +923,7 @@ test("no signing keys yet: the card says how one is made", function()
 	app:command("settings_stub.sign_in")
 	app:command("shell.settings")
 	app:frames(20)
-	app:click(`{NAV} >> role:tab "Account"`)
+	app:click(`{NAV} >> role:tab "Profile"`)
 	app:frames(30)
 	app:scroll(PAGE, 2000)
 	app:frames(10)
@@ -918,7 +933,7 @@ test("no signing keys yet: the card says how one is made", function()
 end)
 
 test("your photo shows at both sidebars' feet once chosen, and goes when removed", function()
-	local app = open("Account")
+	local app = open("Profile")
 	local foot = `{NAV} >> role:button "Ada"`
 	expect(app:has(foot)).to_be(true)
 	local before = app:tree(foot)
@@ -936,7 +951,7 @@ test("your photo shows at both sidebars' feet once chosen, and goes when removed
 	expect(app:tree('#shell-sidebar >> role:button "Ada"')).to_contain("img")
 	app:command("shell.settings")
 	app:frames(20)
-	app:click(`{NAV} >> role:tab "Account"`)
+	app:click(`{NAV} >> role:tab "Profile"`)
 	app:frames(20)
 	app:click(`{PAGE} >> role:button "Remove"`)
 	app:frames(20)
@@ -944,7 +959,7 @@ test("your photo shows at both sidebars' feet once chosen, and goes when removed
 end)
 
 test("a photo the edge won't take says why, and the dialog stays to try another", function()
-	local app = open("Account")
+	local app = open("Profile")
 	app:click(`{PAGE} >> role:button "Change"`)
 	app:frames(10)
 	app:set_state("settings_stub_photo_word", "too_large")
@@ -957,17 +972,17 @@ test("a photo the edge won't take says why, and the dialog stays to try another"
 end)
 
 test("the pages are one tab list: the open one selected, the arrows between them; the search's hint reads as one", function()
-	local app = open("Members")
+	local app = open("Organization")
 	expect(app:has(`{NAV} >> role:tablist "Settings pages"`)).to_be(true)
 	expect(app:has(`{NAV} >> role:button "Back to chats"`)).to_be(true)
 	app:click(`{NAV} >> role:textbox "Search settings"`)
 	app:key("Tab")
 	app:frames(4)
-	expect(app:tree(`{NAV} >> role:tab "Members"`)).to_contain("focused")
+	expect(app:tree(`{NAV} >> role:tab "Organization"`)).to_contain("focused")
 	expect(app:tree(`{NAV} >> role:tab "General"`)).never.to_contain("focused")
 	app:key("ArrowDown")
 	app:frames(4)
-	expect(app:tree(`{NAV} >> role:tab "Members"`)).never.to_contain("focused")
+	expect(app:tree(`{NAV} >> role:tab "Organization"`)).never.to_contain("focused")
 	expect(app:tree(`{NAV} >> role:tablist "Settings pages"`)).to_contain("focused")
 	app:key("Tab")
 	app:frames(4)
@@ -1056,7 +1071,7 @@ test("the wallpaper's rows stand inline in one card, a hairline only between the
 end)
 
 test("worktree storage uses an independent opt-in and a read-only preview", function()
-	local app = open()
+	local app = open(nil, "Files & Git")
 	local manage = `{PAGE} >> role:switch "Manage new worktrees"`
 	expect(app:tree(manage)).to_contain("unchecked")
 	expect(asked(app, "settings.engine:WorktreeStorage:preview")).to_be(false)
@@ -1130,4 +1145,48 @@ test("notifications sound style switches between Rounded and Cielon Liquid and p
 	expect(app:state("settings_sound_pack")).to_be("feltpiano")
 	expect(asked(app, "sound.play:feltpiano/done")).to_be(true)
 	expect(app:error()).to_be_nil()
+end)
+
+test("search switches tabs on General, Browser, and Organization, and Cloud joins Workspace without a duplicate heading", function()
+	local app = open()
+	app:command("cloud_stub.offer")
+	app:frames(20)
+	local nav = app:tree(NAV)
+	local _, cloud_mentions = nav:gsub('"Cloud"', "")
+	expect(cloud_mentions).to_be(1)
+	local ws_at = nav:find('"Workspace"', 1, true) or 0
+	local mcp_at = nav:find('"MCP"', 1, true) or 0
+	local cloud_at = nav:find('"Cloud"', 1, true) or 0
+	local proj_at = nav:find('"Projects"', 1, true) or 0
+	expect(ws_at < mcp_at and mcp_at < cloud_at and cloud_at < proj_at).to_be(true)
+
+	-- Searching "autosave" opens General -> Files & Git tab
+	app:type(`{NAV} >> #settings-search`, "autosave")
+	app:frames(10)
+	expect(app:has(`#settings-search-results >> "Autosave"`)).to_be(true)
+	app:key("Enter")
+	app:frames(30)
+	expect(app:state("shell_route_path")).to_be("/settings/general")
+	expect(app:state("settings_general_tab")).to_be("files_git")
+	expect(shows(app, PAGE, "Word wrap")).to_be(true)
+
+	-- Searching "clear history" opens Browser -> History tab
+	app:fill(`{NAV} >> "Search settings"`, "clear history")
+	app:frames(10)
+	expect(app:has(`#settings-search-results >> "Clear history"`)).to_be(true)
+	app:key("Enter")
+	app:frames(30)
+	expect(app:state("shell_route_path")).to_be("/settings/browser")
+	expect(app:state("settings_browser_tab")).to_be("history")
+	expect(shows(app, PAGE, "Keep history")).to_be(true)
+
+	-- Searching "members" opens Organization -> Members tab
+	app:fill(`{NAV} >> "Search settings"`, "members")
+	app:frames(10)
+	expect(app:has(`#settings-search-results >> "Members"`)).to_be(true)
+	app:key("Enter")
+	app:frames(30)
+	expect(app:state("shell_route_path")).to_be("/settings/organization")
+	expect(app:state("settings_organization_tab")).to_be("members")
+	expect(shows(app, PAGE, "Grace Hopper")).to_be(true)
 end)

@@ -114,14 +114,16 @@ test("multiplayer-m5: settings org catalog renders signed-out state, keys, filte
 	app:command("shell.settings")
 	app:frames(25)
 
-	-- Signed out: Org Catalog tab shows clean no-organization notice
-	app:click(`{NAV} >> role:tab "Org Catalog"`)
+	-- Signed out: Organization shows clean no-organization notice
+	app:click(`{NAV} >> role:tab "Organization"`)
 	app:frames(25)
-	expect(shows(app, PAGE, "No organization selected")).to_be(true)
+	expect(shows(app, PAGE, "No active organization")).to_be(true)
 	expect(app:has("#org-catalog-keys-section")).to_be(false)
 
-	-- Sign in as admin: Trusted Signing Keys and Organization Catalog load
+	-- Sign in as admin: switch to Catalog tab; Trusted Signing Keys and Organization Catalog load
 	app:command("settings_stub.sign_in")
+	app:frames(25)
+	app:click('#settings-organization-tabs >> role:tab "Catalog"')
 	app:frames(25)
 	expect(app:has("#org-catalog-keys-section")).to_be(true)
 	expect(shows(app, "#org-catalog-keys-section", "Ada Mac")).to_be(true)
@@ -166,9 +168,11 @@ test("multiplayer-m5: settings org catalog renders signed-out state, keys, filte
 	app:frames(25)
 	expect(shows(app, PAGE, "Install Linear")).to_be(true)
 
-	-- Return to Org Catalog All tab: admin Publish & inline switches & Delete
-	app:click(`{NAV} >> role:tab "Org Catalog"`)
+	-- Return to Organization -> Catalog All tab: admin Publish & inline switches & Delete
+	app:click(`{NAV} >> role:tab "Organization"`)
 	app:frames(25)
+	app:click('#settings-organization-tabs >> role:tab "Catalog"')
+	app:frames(20)
 	app:click('#org-catalog-kind-tabs >> role:tab ~"All"')
 	app:frames(20)
 
@@ -348,7 +352,9 @@ test("multiplayer-m5: orgCatalog rollout flag hides publish and add-key controls
 	})
 	app:command("shell.settings")
 	app:frames(25)
-	app:click(`{NAV} >> role:tab "Org Catalog"`)
+	app:click(`{NAV} >> role:tab "Organization"`)
+	app:frames(25)
+	app:click('#settings-organization-tabs >> role:tab "Catalog"')
 	app:frames(25)
 
 	expect(app:has("#org-catalog-keys-section")).to_be(true)

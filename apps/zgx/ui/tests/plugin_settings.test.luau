@@ -12,11 +12,17 @@ local function open(): any
 	return app
 end
 
+local function open_plugin_settings(app: any, name: string)
+	app:click(`{NAV} >> role:tab "Plugins"`)
+	app:frames(30)
+	app:click(`{PAGE} >> role:button "{name} settings"`)
+	app:frames(30)
+end
+
 local function greeter(app: any): any
 	app:command("plugin_on")
 	app:frames(20)
-	app:click(TAB)
-	app:frames(30)
+	open_plugin_settings(app, "Greeter")
 	return app
 end
 
@@ -47,30 +53,48 @@ local function line(app: any, part: string): string
 	return ""
 end
 
-test("a plugin's page is listed under Plugins while it's on, and goes when it's off", function()
+test("a plugin's settings open under Plugins without adding a duplicate nav entry, and return cleanly", function()
 	local app = open()
 	expect(app:has(TAB)).to_be(false)
+	-- Customize group holds Plugins, Themes, Templates between Workspace and Account, with no colliding Plugins heading
+	local nav = app:tree(NAV)
+	local function at(label: string): number
+		return (nav:find(`"{label}"`, 1, true)) or 0
+	end
+	expect(at("Workspace") < at("Archived")).to_be(true)
+	expect(at("Archived") < at("Customize")).to_be(true)
+	expect(at("Customize") < at("Plugins")).to_be(true)
+	expect(at("Plugins") < at("Themes")).to_be(true)
+	expect(at("Themes") < at("Templates")).to_be(true)
+	expect(at("Templates") < at("Account")).to_be(true)
+	expect(at("Account") < at("About & updates")).to_be(true)
 	app:command("plugin_on")
 	app:frames(20)
-	expect(app:has(TAB)).to_be(true)
-	local nav = app:tree(NAV)
-	local heading = nav:find('text "Plugins"', 1, true)
-	local tab = nav:find('tab "Greeter"', 1, true) or 0
-	local zeron = nav:find('text "Cielon"', 1, true) or 0
-	local about = nav:find('tab "About & updates"', 1, true) or 0
-	expect(heading ~= nil and heading < tab and tab < zeron and zeron < about).to_be(true)
-	expect(app:tree(TAB)).to_contain('text "G"')
-	app:click(TAB)
-	app:frames(30)
+	-- Plugin settings stay inside Plugins instead of adding a duplicate "Plugins" nav section
+	expect(app:has(TAB)).to_be(false)
+	local _, plugin_mentions = app:tree(NAV):gsub('"Plugins"', "")
+	expect(plugin_mentions).to_be(1)
+	open_plugin_settings(app, "Greeter")
+	expect(app:state("shell_route_path")).to_be("/settings/plugin-settings-demo")
+	expect(app:has("#plugin-settings-back")).to_be(true)
 	for _, part in { 'heading "Greeter"', 'heading "Greeting"', 'heading "More"', 'switch "Show the greeting"', 'textbox "Greeting"', 'radio "Excited"', 'button "Where it shows"', 'textbox "Greet again every"', 'button "Choose Postcards folder"' } do
 		expect(app:tree(PAGE)).to_contain(part)
 	end
 	local page = app:tree(PAGE)
 	expect(page:find('button "Change Wave shortcut, now ⌃⌥G"', 1, true) ~= nil or page:find('button "Change Wave shortcut, now Ctrl+Alt+G"', 1, true) ~= nil).to_be(true)
+	app:click("#plugin-settings-back")
+	app:frames(20)
+	expect(app:state("shell_route_path")).to_be("/settings/plugins")
+	expect(app:tree(PAGE)).to_contain('heading "Plugins"')
+	open_plugin_settings(app, "Greeter")
+	app:click(`{NAV} >> role:tab "Plugins"`)
+	app:frames(20)
+	expect(app:state("shell_route_path")).to_be("/settings/plugins")
+	open_plugin_settings(app, "Greeter")
 	app:command("plugin_off")
 	app:frames(30)
-	expect(app:has(TAB)).to_be(false)
 	expect(app:tree(PAGE)).never.to_contain("Show the greeting")
+	expect(app:tree(PAGE)).to_contain('heading "Plugins"')
 	expect(app:error()).to_be_nil()
 end)
 
@@ -108,8 +132,7 @@ test("what's set goes to the host and stays, in place, off and on again", functi
 	app:frames(20)
 	app:command("plugin_on")
 	app:frames(20)
-	app:click(TAB)
-	app:frames(30)
+	open_plugin_settings(app, "Greeter")
 	expect(line(app, 'switch "Show the greeting"')).to_contain("unchecked")
 	expect(line(app, 'radio "Excited"')).to_contain("checked")
 	expect(line(app, 'radio "Excited"')).never.to_contain("unchecked")
@@ -202,8 +225,7 @@ test("a status the plugin reports is drawn beside the control, and cleared", fun
 	app:command("status_clear")
 	app:command("plugin_on")
 	app:frames(20)
-	app:click(TAB)
-	app:frames(30)
+	open_plugin_settings(app, "Greeter")
 	expect(app:tree("#setting-keys")).never.to_contain('"Set up"')
 end)
 
@@ -212,10 +234,7 @@ test("permission rows are Zeron's own plugins' alone, every word Zeron's", funct
 	expect(app:tree(PAGE)).never.to_contain("Screen Recording")
 	app:command("snapper_on")
 	app:frames(20)
-	app:scroll(NAV, 400)
-	app:frames(10)
-	app:click(`{NAV} >> role:tab "Snapper"`)
-	app:frames(30)
+	open_plugin_settings(app, "Snapper")
 	local rec = app:tree("#setting-screen-recording")
 	expect(rec).to_contain('"Screen Recording"')
 	expect(rec).to_contain("Lets Snapper capture the window in front.")
@@ -234,10 +253,7 @@ test("Check again asks the host afresh", function()
 	local app = open()
 	app:command("snapper_on")
 	app:frames(20)
-	app:scroll(NAV, 400)
-	app:frames(10)
-	app:click(`{NAV} >> role:tab "Snapper"`)
-	app:frames(30)
+	open_plugin_settings(app, "Snapper")
 	expect(app:tree("#setting-screen-recording")).to_contain('"Required"')
 	app:command("grant_capture")
 	app:frames(10)
@@ -256,10 +272,7 @@ test("a page says the plugin's own intro under its title, or Zeron's line", func
 	expect(app:tree(PAGE)).to_contain("Settings for the Greeter plugin.")
 	app:command("snapper_on")
 	app:frames(20)
-	app:scroll(NAV, 400)
-	app:frames(10)
-	app:click(`{NAV} >> role:tab "Snapper"`)
-	app:frames(30)
+	open_plugin_settings(app, "Snapper")
 	expect(app:tree(PAGE)).to_contain("Set up once, one permission at a time.")
 	expect(app:tree(PAGE)).never.to_contain("Settings for the Snapper plugin.")
 end)
@@ -281,8 +294,7 @@ local function appearance_page(app: any)
 	app:frames(20)
 end
 local function plugin_page(app: any, name: string)
-	app:click(`{NAV} >> role:tab "{name}"`)
-	app:frames(20)
+	open_plugin_settings(app, name)
 end
 
 test("a plugin's wallpaper is used from its own page, said on Appearance, and taken back there", function()

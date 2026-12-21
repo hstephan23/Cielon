@@ -14,6 +14,9 @@ export type Page = {
 	icon: string?,
 	view: () -> Node,
 	before: string?,
+	after: string?,
+	parent: string?,
+	divider: boolean?,
 	private: boolean?,
 	group: string?,
 	tile: { label: string, hue: string? }?,
@@ -66,11 +69,23 @@ M.scroll = ui.state("shell_settings_scroll", 0)
 
 function M.add(page: Page)
 	pages[page.id] = page
-	if table.find(order:peek(), page.id) then
-		return
-	end
 	local ids = table.clone(order:peek())
-	local at = if page.before then table.find(ids, page.before) else nil
+	local existing = table.find(ids, page.id)
+	if existing then
+		if not page.before and not page.after then
+			return
+		end
+		table.remove(ids, existing)
+	end
+	local at: number? = nil
+	if page.before then
+		at = table.find(ids, page.before)
+	elseif page.after then
+		local prev = table.find(ids, page.after)
+		if prev then
+			at = prev + 1
+		end
+	end
 	table.insert(ids, at or #ids + 1, page.id)
 	order:set(ids)
 end
@@ -97,7 +112,7 @@ local TITLE_KEYS: { [string]: { string } } = {
 	notifications = { "Notifications", "settings.notifications.title" },
 	voice = { "Voice", "settings.voice.title" },
 	files = { "Files", "settings.files.title" },
-	browser = { "Browsing", "settings.browser.page_title" },
+	browser = { "Browser", "settings.browser.title" },
 	browser_history = { "History", "settings.browser_history.title" },
 	shortcuts = { "Shortcuts", "settings.shortcuts.title" },
 	appshots = { "Appshots", "settings.appshots.title" },
@@ -108,7 +123,7 @@ local TITLE_KEYS: { [string]: { string } } = {
 	organization = { "Organization", "settings.organization.title" },
 	members = { "Members", "settings.members.title" },
 	org_catalog = { "Org Catalog", "settings.org_catalog.title" },
-	profile = { "Account", "settings.profile.title" },
+	profile = { "Profile", "settings.profile.title" },
 	cloud = { "Cloud", "settings.cloud.title" },
 	usage = { "Usage", "settings.usage.title" },
 	about = { "About & updates", "settings.about.title" },
@@ -118,13 +133,16 @@ local TITLE_KEYS: { [string]: { string } } = {
 	templates = { "Templates", "templates.page.title" },
 }
 local GROUP_KEYS: { [string]: string } = {
+	App = "settings.shell.group.app",
+	Tools = "settings.shell.group.tools",
+	Workspace = "settings.shell.group.workspace",
+	Customize = "settings.shell.group.customize",
+	Account = "settings.shell.group.account",
 	Personal = "settings.shell.group.personal",
 	Browser = "settings.shell.group.browser",
 	Devices = "settings.shell.group.devices",
 	Organization = "settings.shell.group.organization",
-	Workspace = "settings.shell.group.workspace",
 	Cloud = "settings.shell.group.cloud",
-	Customize = "settings.shell.group.customize",
 	Plugins = "settings.shell.group.plugins",
 }
 local function title_of(id: string, title: string): string
@@ -238,7 +256,9 @@ function M.View(props: { inset: boolean?, collapsed: State<boolean>? }?): Node
 			ds.Settings.Nav {
 				card = inset,
 				value = ui.computed(function(): string?
-					return route.current:get().page
+					local id = route.current:get().page
+					local page = if id then M.page(id) else nil
+					return if page and page.parent then page.parent else id
 				end) :: any,
 				on_choose = function(id: string)
 					if id == BACK then
@@ -254,49 +274,77 @@ function M.View(props: { inset: boolean?, collapsed: State<boolean>? }?): Node
 				top = if inset then nil else TITLE_H,
 				lead = { { value = BACK, label = ui.t("settings.shell.back") :: any, icon = "arrow-left" } },
 				items = function(): { any }
+					local list: { Page } = {}
+					for _, id in order:get() do
+						local page = pages[id]
+						if page and not page.parent then
+							table.insert(list, page)
+						end
+					end
+					local fallback_extras: { Page } = {}
+					for _, page in extra_pages() do
+						if page.parent then
+							continue
+						end
+						local placed = false
+						if page.before then
+							for i, existing in list do
+								if existing.id == page.before then
+									table.insert(list, i, page)
+									placed = true
+									break
+								end
+							end
+						elseif page.after then
+							for i, existing in list do
+								if existing.id == page.after then
+									table.insert(list, i + 1, page)
+									placed = true
+									break
+								end
+							end
+						end
+						if not placed then
+							table.insert(fallback_extras, page)
+						end
+					end
+					if #fallback_extras > 0 then
+						local at = #list + 1
+						for i, existing in list do
+							if existing.group == EXTRAS_BEFORE or existing.group == "Account" then
+								at = i
+								break
+							end
+						end
+						for i, page in fallback_extras do
+							table.insert(list, at + i - 1, page)
+						end
+					end
 					local out: { any } = {}
 					local grouped = false
-					for _, id in order:get() do
-						grouped = grouped or (pages[id] ~= nil and not streamer.settings_page_hidden(id) and pages[id].group ~= nil)
+					for _, page in list do
+						if not streamer.settings_page_hidden(page.id) and page.group ~= nil then
+							grouped = true
+							break
+						end
 					end
 					if not grouped then
 						table.insert(out, { heading = ui.t("settings.shell.heading"):get() })
 					end
 					local last: string? = nil
-					local extras_in = false
-					local function add_extras()
-						if extras_in then
-							return
+					for _, page in list do
+						if streamer.settings_page_hidden(page.id) then
+							continue
 						end
-						extras_in = true
-						for _, page in extra_pages() do
-							if streamer.settings_page_hidden(page.id) then
-								continue
-							end
-							if page.group and page.group ~= last then
-								table.insert(out, { heading = group_of(page.group) })
-							end
+						if page.divider then
+							table.insert(out, { divider = page.id })
+							last = nil
+						elseif page.group and page.group ~= last then
+							table.insert(out, { heading = group_of(page.group) })
 							last = page.group
-							table.insert(out, { value = page.id, label = title_of(page.id, page.title), icon = page.icon, tile = page.tile, class = "settings-nav-row" })
 						end
+						table.insert(out, { value = page.id, label = title_of(page.id, page.title), icon = page.icon, tile = page.tile, class = "settings-nav-row" })
 					end
-					for _, id in order:get() do
-						local page = pages[id]
-						if page then
-							if page.group == EXTRAS_BEFORE then
-								add_extras()
-							end
-							if streamer.settings_page_hidden(id) then
-								continue
-							end
-							if page.group and page.group ~= last then
-								table.insert(out, { heading = group_of(page.group) })
-							end
-							last = page.group
-							table.insert(out, { value = id, label = title_of(id, page.title), icon = page.icon, class = "settings-nav-row" })
-						end
-					end
-					add_extras()
 					return out
 				end,
 				head = if head then head() else nil,
@@ -365,14 +413,17 @@ function M.View(props: { inset: boolean?, collapsed: State<boolean>? }?): Node
 					items = "center",
 					ui.presence(function(): string
 						local id = route.current:get().page
+						if id and streamer.settings_page_hidden(id) then
+							return `streamer-hidden:{id}`
+						end
 						if id and M.page(id) then
-							if streamer.settings_page_hidden(id) then
-								return `streamer-hidden:{id}`
-							end
 							return id
 						end
+						if id and string.sub(id, 1, 7) == "plugin-" and M.page("plugins") and not streamer.settings_page_hidden("plugins") then
+							return "plugins"
+						end
 						for _, first in order:get() do
-							if pages[first] and not streamer.settings_page_hidden(first) then
+							if pages[first] and not pages[first].parent and not streamer.settings_page_hidden(first) then
 								return first
 							end
 						end

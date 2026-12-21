@@ -35,7 +35,7 @@ settings.add {
 	icon = "widget",
 	view = page.View,
 	group = "Customize",
-	before = "archived",
+	after = "archived",
 }
 
 require("@app/screens/themes")

@@ -17,26 +17,35 @@ local M = {}
 M.ID = "org_catalog"
 M.TITLE = "Org Catalog"
 
-search.index(M.ID, ui.t("settings.org_catalog.title"), ui.t("settings.org_catalog.terms"), {
+M.SEARCH_ROWS = {
+	{
+		key = "catalog",
+		title = ui.t("settings.org_catalog.title"),
+		tab = "catalog",
+		terms = ui.t("settings.org_catalog.terms"),
+	},
 	{
 		key = "keys",
 		title = ui.t("settings.org_catalog.keys.title"),
-		section = ui.t("settings.org_catalog.keys.title"),
+		section = ui.t("settings.organization.tabs.catalog"),
+		tab = "catalog",
 		terms = ui.t("settings.org_catalog.keys.terms"),
 	},
 	{
 		key = "catalog",
 		title = ui.t("settings.org_catalog.catalog.title"),
-		section = ui.t("settings.org_catalog.catalog.title"),
+		section = ui.t("settings.organization.tabs.catalog"),
+		tab = "catalog",
 		terms = ui.t("settings.org_catalog.catalog.terms"),
 	},
 	{
 		key = "publish",
 		title = ui.t("settings.org_catalog.publish.title"),
-		section = ui.t("settings.org_catalog.publish.title"),
+		section = ui.t("settings.organization.tabs.catalog"),
+		tab = "catalog",
 		terms = ui.t("settings.org_catalog.publish.terms"),
 	},
-})
+}
 
 local filter_kind = ui.state("settings_org_catalog_kind", "all")
 local key_label = ui.state("settings_org_catalog_key_label", "")
@@ -1033,7 +1042,7 @@ local function page_kind(): string
 	return "ready"
 end
 
-function M.view(): Node
+function M.load()
 	visits.once("org_catalog", function()
 		if org_catalog.active_org() then
 			store.load_org()
@@ -1044,67 +1053,81 @@ function M.view(): Node
 			org_catalog.load()
 		end
 	end)
+end
 
-	local body = ui.presence(page_kind, function(kind: string): Node
-		if kind == "none" then
-			local function open_create()
-				local switcher: any = boundary.load("@app/screens/shell/org_switcher")
-				if switcher and switcher.open_create then
-					switcher.open_create()
+function M.body(): Node
+	M.load()
+	return ui.column {
+		id = "settings-organization-catalog-tab",
+		w_full = true,
+		gap = "$space.6",
+		ui.presence(page_kind, function(kind: string): Node
+			if kind == "none" then
+				local function open_create()
+					local switcher: any = boundary.load("@app/screens/shell/org_switcher")
+					if switcher and switcher.open_create then
+						switcher.open_create()
+					end
 				end
-			end
-			local function open_join()
-				local switcher: any = boundary.load("@app/screens/shell/org_switcher")
-				if switcher and switcher.open_join then
-					switcher.open_join(nil)
+				local function open_join()
+					local switcher: any = boundary.load("@app/screens/shell/org_switcher")
+					if switcher and switcher.open_join then
+						switcher.open_join(nil)
+					end
 				end
-			end
-			local create_action = {
-				icon = "plus" :: any,
-				label = ui.t("shell.org_switcher.create_org_button") :: any,
-				on_click = open_create,
-			}
-			local join_action = {
-				label = ui.t("shell.org_switcher.join_team_button") :: any,
-				on_click = open_join,
-			}
-			return ui.show(
-				auth.signed_in,
-				ui.show(
-					auth.is_native,
+				local create_action = {
+					icon = "plus" :: any,
+					label = ui.t("shell.org_switcher.create_org_button") :: any,
+					on_click = open_create,
+				}
+				local join_action = {
+					label = ui.t("shell.org_switcher.join_team_button") :: any,
+					on_click = open_join,
+				}
+				return ui.show(
+					auth.signed_in,
+					ui.show(
+						auth.is_native,
+						ds.EmptyState {
+							icon = "shield-check",
+							title = ui.t("settings.org_catalog.no_org") :: any,
+							body = ui.t("settings.org_catalog.no_org_body") :: any,
+							action = create_action,
+							secondary = join_action,
+							size = "sm",
+						},
+						ds.EmptyState {
+							icon = "shield-check",
+							title = ui.t("settings.org_catalog.no_org") :: any,
+							body = ui.t("settings.org_catalog.no_org_body") :: any,
+							action = create_action,
+							size = "sm",
+						}
+					),
 					ds.EmptyState {
 						icon = "shield-check",
 						title = ui.t("settings.org_catalog.no_org") :: any,
 						body = ui.t("settings.org_catalog.no_org_body") :: any,
-						action = create_action,
-						secondary = join_action,
-						size = "sm",
-					},
-					ds.EmptyState {
-						icon = "shield-check",
-						title = ui.t("settings.org_catalog.no_org") :: any,
-						body = ui.t("settings.org_catalog.no_org_body") :: any,
-						action = create_action,
 						size = "sm",
 					}
-				),
-				ds.EmptyState {
-					icon = "shield-check",
-					title = ui.t("settings.org_catalog.no_org") :: any,
-					body = ui.t("settings.org_catalog.no_org_body") :: any,
-					size = "sm",
-				}
-			)
-		end
-		return ui.column {
-			w_full = true,
-			gap = "$space.6",
-			keys_section(),
-			catalog_section(),
-			publish_section(),
-		}
-	end, { w_full = true })
+				)
+			end
+			return ui.column {
+				w_full = true,
+				gap = "$space.6",
+				keys_section(),
+				catalog_section(),
+				publish_section(),
+			}
+		end, { w_full = true }),
+	}
+end
 
+function M.dialogs(): Node
+	return ui.column { table.unpack(dialogs()) }
+end
+
+function M.view(): Node
 	return ds.Settings.Page {
 		title = ui.t("settings.org_catalog.title"),
 		description = function(): string
@@ -1114,7 +1137,7 @@ function M.view(): Node
 			end
 			return ui.t("settings.org_catalog.description"):get()
 		end,
-		body,
+		M.body(),
 		table.unpack(dialogs()),
 	}
 end

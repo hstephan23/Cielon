@@ -452,72 +452,96 @@ local function view(plugin: string): Node
 		end
 		return nil
 	end
-	return ds.Settings.Page {
-		title = name,
-		trail = ui.show(function(): boolean
-			return words.unverified(item())
-		end, ds.Badge { ui.t("plugins.words.unverified"), tone = "warning", class = "plugin-unverified" }),
-		trail_top = true,
-		description = function(): string
-			local e = M.of(plugin)
-			if e and type(e.description) == "string" and e.description ~= "" then
-				return e.description
-			end
-			return ui.t("plugins.settings.description", { name = name() }):get()
+	local back = ui.row {
+		id = "plugin-settings-back",
+		self = "start",
+		gap = "$space.1",
+		items = "center",
+		cursor = "pointer",
+		role = "button",
+		focusable = true,
+		label = ui.t("plugins.settings.back"),
+		color = "$text.tertiary",
+		hover = { color = "$text.primary" },
+		on_click = function()
+			route.settings("plugins")
 		end,
-		ui.presence(function(): string
-			return shape(M.of(plugin))
-		end, function(_key: string): Node
-			local e = M.of(plugin)
-			if not e then
-				return ui.div {}
-			end
-			local out: { Node } = {}
-			for _, run in sections(e.settings) do
-				local rows: { Node } = {}
-				for _, s in run.settings do
-					if s.kind == "wallpaper" then
-						table.insert(rows, WallpaperRows { plugin = plugin, setting = s, name = e.name })
-						continue
-					end
-					local permission = if s.kind == "permission" then permissions.KNOWN[s.permission or ""] else nil
-					table.insert(
-						rows,
-						search.anchor(
-							s.id,
-							ds.Settings.Row {
-								label = if permission
-									then function(): string
-										return label_of(s)
-									end
-									else label_of(s),
-								description = if permission
-									then function(): string
-										return permission.description(e.name)
-									end
-									else description_of(plugin, s),
-								control = ui.row {
-									gap = "$space.2",
-									items = "center",
-									if permission then nil else status_badge(plugin, s.id),
-									Control { plugin = plugin, setting = s, name = e.name },
-								},
-							}
+		ds.Icon { name = "alt-arrow-left", size = 14 },
+		ui.text { ui.t("plugins.page.title"), text_size = "$font.size.sm", line_height = "$font.line.sm" },
+	}
+	return ui.column {
+		w_full = true,
+		self = "center",
+		max_w = ui.theme.get("zeron.settings.measure") :: number?,
+		gap = "$space.4",
+		back,
+		ds.Settings.Page {
+			title = name,
+			trail = ui.show(function(): boolean
+				return words.unverified(item())
+			end, ds.Badge { ui.t("plugins.words.unverified"), tone = "warning", class = "plugin-unverified" }),
+			trail_top = true,
+			description = function(): string
+				local e = M.of(plugin)
+				if e and type(e.description) == "string" and e.description ~= "" then
+					return e.description
+				end
+				return ui.t("plugins.settings.description", { name = name() }):get()
+			end,
+			ui.presence(function(): string
+				return shape(M.of(plugin))
+			end, function(_key: string): Node
+				local e = M.of(plugin)
+				if not e then
+					return ui.div {}
+				end
+				local out: { Node } = {}
+				for _, run in sections(e.settings) do
+					local rows: { Node } = {}
+					for _, s in run.settings do
+						if s.kind == "wallpaper" then
+							table.insert(rows, WallpaperRows { plugin = plugin, setting = s, name = e.name })
+							continue
+						end
+						local permission = if s.kind == "permission" then permissions.KNOWN[s.permission or ""] else nil
+						table.insert(
+							rows,
+							search.anchor(
+								s.id,
+								ds.Settings.Row {
+									label = if permission
+										then function(): string
+											return label_of(s)
+										end
+										else label_of(s),
+									description = if permission
+										then function(): string
+											return permission.description(e.name)
+										end
+										else description_of(plugin, s),
+									control = ui.row {
+										gap = "$space.2",
+										items = "center",
+										if permission then nil else status_badge(plugin, s.id),
+										Control { plugin = plugin, setting = s, name = e.name },
+									},
+								}
+							)
 						)
-					)
+					end
+					local asks = false
+					for _, s in run.settings do
+						asks = asks or s.kind == "permission"
+					end
+					table.insert(out, ds.Settings.Section {
+						title = run.title,
+						description = if asks then permissions.note() else nil,
+						ds.Settings.Group(rows :: any),
+					})
 				end
-				local asks = false
-				for _, s in run.settings do
-					asks = asks or s.kind == "permission"
-				end
-				table.insert(out, ds.Settings.Section {
-					title = run.title,
-					description = if asks then permissions.note() else nil,
-					ds.Settings.Group(rows :: any),
-				})
-			end
-			return ui.column { w_full = true, gap = "$space.6", table.unpack(out) }
-		end, { w_full = true }),
+				return ui.column { w_full = true, gap = "$space.6", table.unpack(out) }
+			end, { w_full = true }),
+		},
 	}
 end
 
@@ -539,7 +563,7 @@ local function pages(): { shell.Page }
 			title = e.name,
 			icon = "widget",
 			tile = { label = e.name, hue = words.hue(plugin), svg = icon_of(plugin) },
-			group = "Plugins",
+			parent = "plugins",
 			private = true,
 			view = function(): Node
 				return view(plugin)

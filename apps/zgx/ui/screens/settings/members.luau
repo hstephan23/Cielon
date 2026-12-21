@@ -16,17 +16,12 @@ local M = {}
 M.ID = "members"
 M.TITLE = "Members"
 
-search.index(M.ID, ui.t("settings.members.title"), ui.t("settings.members.terms"), {
-	{
-		key = "org_name",
-		title = ui.t("settings.members.org_name.label"),
-		section = ui.t("settings.members.org_section"),
-		terms = ui.t("settings.members.org_name.terms"),
-	},
-	{ key = "people", title = ui.t("settings.members.people.label"), terms = ui.t("settings.members.people.terms") },
-	{ key = "people", title = ui.t("settings.members.invite.label"), terms = ui.t("settings.members.invite.terms") },
-	{ key = "invitations", title = ui.t("settings.members.invitations.label"), terms = ui.t("settings.members.invitations.terms") },
-})
+M.SEARCH_ROWS = {
+	{ key = "people", title = ui.t("settings.members.title"), tab = "members", terms = ui.t("settings.members.terms") },
+	{ key = "people", title = ui.t("settings.members.people.label"), section = ui.t("settings.members.title"), tab = "members", terms = ui.t("settings.members.people.terms") },
+	{ key = "people", title = ui.t("settings.members.invite.label"), section = ui.t("settings.members.title"), tab = "members", terms = ui.t("settings.members.invite.terms") },
+	{ key = "invitations", title = ui.t("settings.members.invitations.label"), section = ui.t("settings.members.title"), tab = "members", terms = ui.t("settings.members.invitations.terms") },
+}
 
 local query = ui.state("settings_members_query", "")
 local removing = ui.state("settings_members_removing", "")
@@ -35,8 +30,6 @@ local inviting = ui.state("settings_members_inviting", false)
 local invitees = ui.state("settings_members_invitees", {} :: { string })
 local invite_error = ui.state("settings_members_invite_error", nil :: string?)
 local sending = ui.state("settings_members_sending", false)
-local org_name = ui.state("settings_org_name", "")
-local org_touched = ui.state("settings_org_touched", false)
 local cap_open = ui.state("settings_members_cap_open", false)
 local cap_user_id = ui.state("settings_members_cap_user_id", "")
 local cap_user_name = ui.state("settings_members_cap_user_name", "")
@@ -628,33 +621,6 @@ local function dialogs(): Node
 	}
 end
 
-ui.effect(function()
-	local o = store.org:get()
-	local n = if o then o.name else ""
-	if not org_touched:peek() and org_name:peek() ~= n then
-		org_name:set(n)
-	end
-end)
-ui.effect(function()
-	local typed = org_name:get()
-	local o = store.org:peek()
-	if o and typed ~= o.name and not org_touched:peek() then
-		org_touched:set(true)
-	end
-end)
-
-local function rename_org()
-	local n = string.match(org_name:peek(), "^%s*(.-)%s*$") or ""
-	if n == "" or #n > 80 then
-		return
-	end
-	store.rename_org(n, function(ok: boolean)
-		if ok then
-			org_touched:set(false)
-		end
-	end)
-end
-
 local function page_kind(): string
 	local s = store.state("org")
 	if s == "failed" then
@@ -870,53 +836,10 @@ local function page_body(key: string): Node
 				},
 			}
 		)),
-		search.anchor(
-			"org_name",
-			ds.Settings.Section {
-				title = ui.t("settings.members.org_section") :: any,
-				ds.Settings.Group {
-					ds.Settings.Row {
-						label = ui.t("settings.members.name") :: any,
-						description = function()
-							return if store.admin:get() then ui.t("settings.members.name_admin"):get() else ui.t("settings.members.name_member"):get()
-						end,
-						stacked = true,
-						control = ui.row {
-							w_full = true,
-							gap = "$space.2",
-							items = "center",
-							ds.TextField {
-								value = org_name,
-								name = ui.t("settings.members.org_name.label"),
-								grow = 1,
-								disabled = function(): boolean
-									return not store.admin:get()
-								end,
-								on_commit = function()
-									rename_org()
-								end,
-							},
-							ui.show(function()
-								return store.admin:get()
-							end, ds.Button {
-								ui.t("common.save"),
-								tone = "secondary",
-								disabled = function()
-									local o = store.org:get()
-									local n = string.match(org_name:get(), "^%s*(.-)%s*$") or ""
-									return o == nil or n == "" or n == o.name
-								end,
-								on_click = rename_org,
-							}),
-						},
-					},
-				},
-			}
-		),
 	}
 end
 
-function M.view(): Node
+function M.load()
 	visits.once("members", function()
 		store.load_org()
 		store.load_policies()
@@ -924,6 +847,39 @@ function M.view(): Node
 			org_cloud.load_member_usage()
 		end
 	end)
+end
+
+function M.trail(): Node
+	return ui.row {
+		gap = "$space.2",
+		items = "center",
+		ds.SearchField { value = query, placeholder = ui.t("settings.members.find") :: any, size = "sm", w = 180, name = ui.t("settings.members.find") :: any },
+		ui.show(function()
+			return store.admin:get()
+		end, ds.Button {
+			ui.t("settings.members.invite.label"),
+			size = "sm",
+			on_click = function()
+				invite_error:set(nil)
+				inviting:set(true)
+			end,
+		}),
+	}
+end
+
+function M.body(): Node
+	M.load()
+	return ui.column {
+		id = "settings-organization-members-tab",
+		w_full = true,
+		gap = "$space.6",
+		ui.presence(page_kind, page_body, { w_full = true, enter = { opacity = { 0, 1 }, duration = 120 }, exit = { opacity = 0, duration = 60 }, mode = "wait" }),
+	}
+end
+
+M.dialogs = dialogs
+
+function M.view(): Node
 	return ui.column {
 		w_full = true,
 		items = "center",
@@ -933,22 +889,8 @@ function M.view(): Node
 				local o = store.org:get()
 				return if o then ui.t("settings.members.everyone_in", { org = o.name }):get() else ui.t("settings.members.everyone"):get()
 			end :: any,
-			trail = ui.row {
-				gap = "$space.2",
-				items = "center",
-				ds.SearchField { value = query, placeholder = ui.t("settings.members.find") :: any, size = "sm", w = 180, name = ui.t("settings.members.find") :: any },
-				ui.show(function()
-					return store.admin:get()
-				end, ds.Button {
-					ui.t("settings.members.invite.label"),
-					size = "sm",
-					on_click = function()
-						invite_error:set(nil)
-						inviting:set(true)
-					end,
-				}),
-			},
-			ui.presence(page_kind, page_body, { w_full = true, enter = { opacity = { 0, 1 }, duration = 120 }, exit = { opacity = 0, duration = 60 }, mode = "wait" }),
+			trail = M.trail(),
+			M.body(),
 		},
 		dialogs(),
 	}

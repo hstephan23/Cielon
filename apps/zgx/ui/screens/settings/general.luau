@@ -12,30 +12,48 @@ local streamer = require("@app/screens/shell/streamer")
 local keys = require("@app/screens/shell/keys")
 
 local storage = require("@app/screens/settings/worktree_storage")
+local activity_page = require("@app/screens/settings/activity")
+local files_page = require("@app/screens/settings/files")
 
 local M = {}
 
 M.ID = "general"
 M.TITLE = "General"
+M.tab = ui.state("settings_general_tab", "behavior")
 
-search.index(M.ID, ui.t("settings.general.title"), ui.t("settings.general.terms"), {
-	{ key = "language", title = ui.t("settings.general.language.label"), terms = ui.t("settings.general.language.terms") },
-	{ key = "send_with", title = ui.t("settings.general.send_with.label"), terms = ui.t("settings.general.send_with.terms") },
-	{ key = "send_while_running", title = ui.t("settings.general.send_while_running.label"), terms = ui.t("settings.general.send_while_running.terms") },
-	{ key = "compact_mode", title = ui.t("settings.general.compact_mode.label"), terms = ui.t("settings.general.compact_mode.terms") },
-	{ key = "escape_stops", title = ui.t("settings.general.escape_stops.label"), terms = ui.t("settings.general.escape_stops.terms") },
-	{ key = "close_panel", title = ui.t("settings.general.close_panel.label"), terms = ui.t("settings.general.close_panel.terms") },
-	{ key = "keep_running", title = ui.t("settings.general.keep_running.label"), terms = ui.t("settings.general.keep_running.terms") },
-	{ key = "streamer_mode", title = ui.t("settings.general.streamer_mode.label"), section = ui.t("settings.general.privacy"), terms = ui.t("settings.general.streamer_mode.terms") },
-	{ key = "streamer_hide_indicator", title = ui.t("settings.general.streamer_hide_indicator.label"), section = ui.t("settings.general.privacy"), terms = ui.t("settings.general.streamer_mode.terms") },
-	{ key = "hide_emails", title = ui.t("settings.general.hide_emails.label"), section = ui.t("settings.general.privacy"), terms = ui.t("settings.general.hide_emails.terms") },
-	{ key = "keep_chats_local", title = ui.t("settings.general.keep_chats_local.label"), section = ui.t("settings.general.privacy"), terms = ui.t("settings.general.keep_chats_local.terms") },
-	{ key = "error_reporting", title = ui.t("settings.general.error_reporting.label"), section = ui.t("settings.general.privacy"), terms = ui.t("settings.general.error_reporting.terms") },
-	{ key = "thread_naming", title = ui.t("settings.general.thread_naming.label"), terms = ui.t("settings.general.thread_naming.terms") },
-	{ key = "new_chat_worktree", title = ui.t("settings.general.new_chat_worktree.label"), section = ui.t("settings.general.git"), terms = ui.t("settings.general.new_chat_worktree.terms") },
-	{ key = "worktree_storage", title = ui.t("settings.storage.enable"), section = ui.t("settings.storage.title"), terms = ui.t("settings.storage.terms") },
-	{ key = "worktrees", title = ui.t("settings.general.worktrees.label"), section = ui.t("settings.general.git"), terms = ui.t("settings.general.worktrees.terms") },
-})
+do
+	local rows: { search.Row } = {
+		{ key = "language", title = ui.t("settings.general.language.label"), section = ui.t("settings.general.tabs.behavior"), tab = "behavior", terms = ui.t("settings.general.language.terms") },
+		{ key = "send_with", title = ui.t("settings.general.send_with.label"), section = ui.t("settings.general.tabs.behavior"), tab = "behavior", terms = ui.t("settings.general.send_with.terms") },
+		{ key = "send_while_running", title = ui.t("settings.general.send_while_running.label"), section = ui.t("settings.general.tabs.behavior"), tab = "behavior", terms = ui.t("settings.general.send_while_running.terms") },
+		{ key = "compact_mode", title = ui.t("settings.general.compact_mode.label"), section = ui.t("settings.general.tabs.behavior"), tab = "behavior", terms = ui.t("settings.general.compact_mode.terms") },
+		{ key = "escape_stops", title = ui.t("settings.general.escape_stops.label"), section = ui.t("settings.general.tabs.behavior"), tab = "behavior", terms = ui.t("settings.general.escape_stops.terms") },
+		{ key = "close_panel", title = ui.t("settings.general.close_panel.label"), section = ui.t("settings.general.tabs.behavior"), tab = "behavior", terms = ui.t("settings.general.close_panel.terms") },
+		{ key = "keep_running", title = ui.t("settings.general.keep_running.label"), section = ui.t("settings.general.tabs.behavior"), tab = "behavior", terms = ui.t("settings.general.keep_running.terms") },
+		{ key = "thread_naming", title = ui.t("settings.general.thread_naming.label"), section = ui.t("settings.general.tabs.behavior"), tab = "behavior", terms = ui.t("settings.general.thread_naming.terms") },
+		{ key = "privacy", title = ui.t("settings.general.privacy"), tab = "privacy", terms = ui.t("settings.general.streamer_mode.terms") },
+		{ key = "streamer_mode", title = ui.t("settings.general.streamer_mode.label"), section = ui.t("settings.general.privacy"), tab = "privacy", terms = ui.t("settings.general.streamer_mode.terms") },
+		{ key = "streamer_hide_indicator", title = ui.t("settings.general.streamer_hide_indicator.label"), section = ui.t("settings.general.privacy"), tab = "privacy", terms = ui.t("settings.general.streamer_mode.terms") },
+		{ key = "hide_emails", title = ui.t("settings.general.hide_emails.label"), section = ui.t("settings.general.privacy"), tab = "privacy", terms = ui.t("settings.general.hide_emails.terms") },
+		{ key = "keep_chats_local", title = ui.t("settings.general.keep_chats_local.label"), section = ui.t("settings.general.privacy"), tab = "privacy", terms = ui.t("settings.general.keep_chats_local.terms") },
+		{ key = "error_reporting", title = ui.t("settings.general.error_reporting.label"), section = ui.t("settings.general.privacy"), tab = "privacy", terms = ui.t("settings.general.error_reporting.terms") },
+		{ key = "new_chat_worktree", title = ui.t("settings.general.new_chat_worktree.label"), section = ui.t("settings.general.git"), tab = "files_git", terms = ui.t("settings.general.new_chat_worktree.terms") },
+		{ key = "worktree_storage", title = ui.t("settings.storage.enable"), section = ui.t("settings.storage.title"), tab = "files_git", terms = ui.t("settings.storage.terms") },
+		{ key = "worktrees", title = ui.t("settings.general.worktrees.label"), section = ui.t("settings.general.git"), tab = "files_git", terms = ui.t("settings.general.worktrees.terms") },
+	}
+	for _, r in activity_page.SEARCH_ROWS do
+		table.insert(rows, r)
+	end
+	for _, r in files_page.SEARCH_ROWS do
+		table.insert(rows, r)
+	end
+	search.index(M.ID, ui.t("settings.general.title"), ui.t("settings.general.terms"), rows)
+	search.on_open(M.ID, function(hit: search.Hit)
+		if hit.tab then
+			M.tab:set(hit.tab)
+		end
+	end)
+end
 
 type Worktrees = {
 	settings: { useCustomDirectory: boolean?, customDirectory: string? },
@@ -233,15 +251,11 @@ local function row(key: string, props: any): Node
 	return search.anchor(key, ds.Settings.Row(props))
 end
 
-function M.view(): Node
-	visits.once("general", function()
-		load_all()
-		if chat.catalog:peek().state ~= "ready" then
-			chat.load_catalog()
-		end
-	end)
-	return ds.Settings.Page {
-		title = ui.t("settings.general.title"),
+local function behavior_tab(): Node
+	return ui.column {
+		id = "settings-general-behavior-tab",
+		w_full = true,
+		gap = "$space.6",
 		ds.Settings.Section {
 			ds.Settings.Group {
 				row("language", {
@@ -315,125 +329,7 @@ function M.view(): Node
 				}),
 			},
 		},
-		ds.Settings.Section {
-			title = ui.t("settings.general.privacy"),
-			ds.Settings.Group {
-				row("streamer_mode", {
-					label = ui.t("settings.general.streamer_mode.label"),
-					description = function(): string
-						local combo = keys.combo("shell.streamer_mode")
-						if combo ~= "" then
-							return ui.t("settings.general.streamer_mode.description_key", { key = ui.shortcut_text(combo) }):get()
-						end
-						return ui.t("settings.general.streamer_mode.description"):get()
-					end,
-					control = (function(): Node
-						local shown = ui.use_state(streamer.active:peek())
-						ui.effect(function()
-							local on = streamer.active:get()
-							if shown:peek() ~= on then
-								shown:set(on)
-							end
-						end)
-						return ds.Switch {
-							value = shown,
-							label = ui.t("settings.general.streamer_mode.label"),
-							on_change = function(on: boolean)
-								if on then
-									streamer.enable()
-								else
-									shown:set(true)
-									streamer.request_disable()
-								end
-							end,
-						}
-					end)(),
-				}),
-				row("streamer_hide_indicator", {
-					label = ui.t("settings.general.streamer_hide_indicator.label"),
-					description = ui.t("settings.general.streamer_hide_indicator.description"),
-					control = ds.Switch {
-						value = streamer.hide_indicator,
-						label = ui.t("settings.general.streamer_hide_indicator.label"),
-					},
-				}),
-				ui.show(function(): boolean
-					local p, c = streamer.allowlist_counts()
-					return p > 0 or c > 0
-				end, function(): Node
-					return row("streamer_allowlist", {
-						label = ui.t("settings.general.streamer_allowlist.label"),
-						description = function(): string
-							local p, c = streamer.allowlist_counts()
-							return ui.t("settings.general.streamer_allowlist.summary", { projects = p, chats = c }):get()
-						end,
-						control = ds.Button {
-							ui.t("settings.general.streamer_allowlist.clear"),
-							id = "settings-streamer-clear-allowlist",
-							size = "sm",
-							tone = "secondary",
-							on_click = function()
-								streamer.clear_allowlist()
-							end,
-						},
-					})
-				end),
-				row("hide_emails", {
-					label = ui.t("settings.general.hide_emails.label"),
-					description = function(): string
-						if streamer.active:get() then
-							return ui.t("settings.general.hide_emails.streamer_enforced"):get()
-						end
-						return ui.t("settings.general.hide_emails.description"):get()
-					end,
-					control = (function(): Node
-						local shown = ui.use_state(streamer.active:peek() or prefs.hide_emails:peek())
-						ui.effect(function()
-							local on = streamer.active:get() or prefs.hide_emails:get()
-							if shown:peek() ~= on then
-								shown:set(on)
-							end
-						end)
-						return ds.Switch {
-							value = shown,
-							disabled = function(): boolean
-								return streamer.active:get()
-							end,
-							label = ui.t("settings.general.hide_emails.label"),
-							on_change = function(on: boolean)
-								if not streamer.active:peek() then
-									prefs.hide_emails:set(on)
-								end
-							end,
-						}
-					end)(),
-				}),
-				row("keep_chats_local", {
-					label = ui.t("settings.general.keep_chats_local.label"),
-					description = ui.t("settings.general.keep_chats_local.description"),
-					control = engine_switch(ui.t("settings.general.keep_chats_local.label"), function(): boolean?
-						return keep_local:get()
-					end, set_keep_local),
-				}),
-				row("error_reporting", {
-					label = ui.t("settings.general.error_reporting.label"),
-					description = function()
-						local e = error_reporting:get()
-						if e and e.envDisabled then
-							return ui.t("settings.general.error_reporting.env"):get()
-						end
-						return ui.t("settings.general.error_reporting.description"):get()
-					end,
-					control = engine_switch(ui.t("settings.general.error_reporting.label"), function(): boolean?
-						local e = error_reporting:get()
-						return if e then (e.enabled and not e.envDisabled) else nil
-					end, set_error_reporting, function()
-						local e = error_reporting:get()
-						return e == nil or e.envDisabled == true
-					end),
-				}),
-			},
-		},
+		activity_page.sections(),
 		ds.Settings.Section {
 			ds.Settings.Group {
 				row("thread_naming", {
@@ -450,6 +346,144 @@ function M.view(): Node
 				}),
 			},
 		},
+	}
+end
+
+local function privacy_tab(): Node
+	return ui.column {
+		id = "settings-general-privacy-tab",
+		w_full = true,
+		gap = "$space.6",
+		search.anchor(
+			"privacy",
+			ds.Settings.Section {
+				ds.Settings.Group {
+					row("streamer_mode", {
+						label = ui.t("settings.general.streamer_mode.label"),
+						description = function(): string
+							local combo = keys.combo("shell.streamer_mode")
+							if combo ~= "" then
+								return ui.t("settings.general.streamer_mode.description_key", { key = ui.shortcut_text(combo) }):get()
+							end
+							return ui.t("settings.general.streamer_mode.description"):get()
+						end,
+						control = (function(): Node
+							local shown = ui.use_state(streamer.active:peek())
+							ui.effect(function()
+								local on = streamer.active:get()
+								if shown:peek() ~= on then
+									shown:set(on)
+								end
+							end)
+							return ds.Switch {
+								value = shown,
+								label = ui.t("settings.general.streamer_mode.label"),
+								on_change = function(on: boolean)
+									if on then
+										streamer.enable()
+									else
+										shown:set(true)
+										streamer.request_disable()
+									end
+								end,
+							}
+						end)(),
+					}),
+					row("streamer_hide_indicator", {
+						label = ui.t("settings.general.streamer_hide_indicator.label"),
+						description = ui.t("settings.general.streamer_hide_indicator.description"),
+						control = ds.Switch {
+							value = streamer.hide_indicator,
+							label = ui.t("settings.general.streamer_hide_indicator.label"),
+						},
+					}),
+					ui.show(function(): boolean
+						local p, c = streamer.allowlist_counts()
+						return p > 0 or c > 0
+					end, function(): Node
+						return row("streamer_allowlist", {
+							label = ui.t("settings.general.streamer_allowlist.label"),
+							description = function(): string
+								local p, c = streamer.allowlist_counts()
+								return ui.t("settings.general.streamer_allowlist.summary", { projects = p, chats = c }):get()
+							end,
+							control = ds.Button {
+								ui.t("settings.general.streamer_allowlist.clear"),
+								id = "settings-streamer-clear-allowlist",
+								size = "sm",
+								tone = "secondary",
+								on_click = function()
+									streamer.clear_allowlist()
+								end,
+							},
+						})
+					end),
+					row("hide_emails", {
+						label = ui.t("settings.general.hide_emails.label"),
+						description = function(): string
+							if streamer.active:get() then
+								return ui.t("settings.general.hide_emails.streamer_enforced"):get()
+							end
+							return ui.t("settings.general.hide_emails.description"):get()
+						end,
+						control = (function(): Node
+							local shown = ui.use_state(streamer.active:peek() or prefs.hide_emails:peek())
+							ui.effect(function()
+								local on = streamer.active:get() or prefs.hide_emails:get()
+								if shown:peek() ~= on then
+									shown:set(on)
+								end
+							end)
+							return ds.Switch {
+								value = shown,
+								disabled = function(): boolean
+									return streamer.active:get()
+								end,
+								label = ui.t("settings.general.hide_emails.label"),
+								on_change = function(on: boolean)
+									if not streamer.active:peek() then
+										prefs.hide_emails:set(on)
+									end
+								end,
+							}
+						end)(),
+					}),
+					row("keep_chats_local", {
+						label = ui.t("settings.general.keep_chats_local.label"),
+						description = ui.t("settings.general.keep_chats_local.description"),
+						control = engine_switch(ui.t("settings.general.keep_chats_local.label"), function(): boolean?
+							return keep_local:get()
+						end, set_keep_local),
+					}),
+					row("error_reporting", {
+						label = ui.t("settings.general.error_reporting.label"),
+						description = function()
+							local e = error_reporting:get()
+							if e and e.envDisabled then
+								return ui.t("settings.general.error_reporting.env"):get()
+							end
+							return ui.t("settings.general.error_reporting.description"):get()
+						end,
+						control = engine_switch(ui.t("settings.general.error_reporting.label"), function(): boolean?
+							local e = error_reporting:get()
+							return if e then (e.enabled and not e.envDisabled) else nil
+						end, set_error_reporting, function()
+							local e = error_reporting:get()
+							return e == nil or e.envDisabled == true
+						end),
+					}),
+				},
+			}
+		),
+	}
+end
+
+local function files_git_tab(): Node
+	return ui.column {
+		id = "settings-general-files-git-tab",
+		w_full = true,
+		gap = "$space.6",
+		files_page.sections(),
 		ds.Settings.Section {
 			title = ui.t("settings.general.git"),
 			description = ui.t("settings.general.git_description"),
@@ -490,26 +524,60 @@ function M.view(): Node
 					w_full = true,
 					ds.Settings.Rule(),
 					ds.Settings.Row {
-					label = ui.t("settings.general.worktrees.folder"),
-					description = ui.t("settings.general.worktrees.folder_hint"),
-					stacked = true,
-					control = ds.TextField {
-						value = folder,
-						name = ui.t("settings.general.worktrees.folder_name"),
-						placeholder = "~/worktrees",
-						w_full = true,
-						on_commit = function(text: string)
-							local dir = string.match(text, "^%s*(.-)%s*$") or ""
-							if dir ~= "" then
-								set_worktrees(true, dir)
-							end
-						end,
+						label = ui.t("settings.general.worktrees.folder"),
+						description = ui.t("settings.general.worktrees.folder_hint"),
+						stacked = true,
+						control = ds.TextField {
+							value = folder,
+							name = ui.t("settings.general.worktrees.folder_name"),
+							placeholder = "~/worktrees",
+							w_full = true,
+							on_commit = function(text: string)
+								local dir = string.match(text, "^%s*(.-)%s*$") or ""
+								if dir ~= "" then
+									set_worktrees(true, dir)
+								end
+							end,
+						},
 					},
-				},
 				}) },
 			},
 		},
 		storage.view(),
+	}
+end
+
+function M.view(): Node
+	visits.once("general", function()
+		load_all()
+		if chat.catalog:peek().state ~= "ready" then
+			chat.load_catalog()
+		end
+	end)
+	return ds.Settings.Page {
+		title = ui.t("settings.general.title"),
+		ui.div {
+			id = "settings-general-tabs",
+			w_full = true,
+			ds.Tabs {
+				value = M.tab,
+				options = {
+					{ value = "behavior", label = ui.t("settings.general.tabs.behavior") },
+					{ value = "privacy", label = ui.t("settings.general.tabs.privacy") },
+					{ value = "files_git", label = ui.t("settings.general.tabs.files_git") },
+				},
+			},
+		},
+		ui.presence(function(): string
+			return M.tab:get()
+		end, function(active: string): Node
+			if active == "privacy" then
+				return privacy_tab()
+			elseif active == "files_git" then
+				return files_git_tab()
+			end
+			return behavior_tab()
+		end, { w_full = true }),
 	}
 end
 

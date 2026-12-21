@@ -9,7 +9,7 @@ settings.add {
 	icon = "palette",
 	view = page.View,
 	group = "Customize",
-	before = "archived",
+	after = "plugins",
 }
 
 return {}
