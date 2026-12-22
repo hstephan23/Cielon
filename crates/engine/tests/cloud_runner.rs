@@ -1899,7 +1899,7 @@ async fn antigravity_signs_in_with_the_gemini_key() {
         200,
         json!({"provider": "antigravity", "accessToken": "ya29.legacy", "expiresAt": in_ms(3600), "generation": 9}),
     );
-    let settings = rig.home.join(".gemini/antigravity-acp/settings.json");
+    let settings = rig.home.join(".gemini/antigravity-cli/settings.json");
     std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
     std::fs::write(
         &settings,
@@ -1928,8 +1928,11 @@ async fn antigravity_signs_in_with_the_gemini_key() {
         );
     }
     let acp = rig.home.join(".gemini/antigravity-acp");
+    let cli = rig.home.join(".gemini/antigravity-cli");
     assert!(!acp.join("acp_token.json").exists());
     assert!(!acp.join("antigravity-oauth-token").exists());
+    assert!(!cli.join("acp_token.json").exists());
+    assert!(!cli.join("antigravity-oauth-token").exists());
     let value = read(&settings);
     assert_eq!(value["auth"]["type"], "gemini-api-key");
     assert_eq!(value["theme"], "dark");

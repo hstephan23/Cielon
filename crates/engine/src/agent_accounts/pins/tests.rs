@@ -18,7 +18,6 @@ fn config(root: &Path) -> AgentAccountsConfig {
         cursor_sdk_auth_file: root.join("cursor-sdk").join("auth.json"),
         claude_keychain_service: None,
         antigravity_home: Some(root.join("gemini")),
-        antigravity_keychain: false,
         ..AgentAccountsConfig::isolated(root)
     }
 }

@@ -659,6 +659,12 @@ impl Agents {
                     ("icon", h["icon"].as_str().map_or(Value::Nil, Value::from)),
                     ("installed", Value::Bool(h["installed"].as_bool().unwrap_or(true))),
                     ("can_install", Value::Bool(h["canInstall"].as_bool().unwrap_or(false))),
+                    (
+                        "terms_url",
+                        harness
+                            .and_then(zeron_proto::providers::terms_url)
+                            .map_or(Value::Nil, Value::from),
+                    ),
                     ("enabled", Value::Bool(h["enabled"].as_bool().unwrap_or(true))),
                     ("version", versions.get(id).map_or(Value::Nil, |v| Value::from(v.as_str()))),
                     (
@@ -2146,22 +2152,22 @@ mod tests {
         };
         let pi = provider_groups_on(
             zeron_proto::HarnessId::Pi,
-            &[json!({ "id": "codex:a", "harness": "pi", "provider": "openai-codex" })],
+            &[json!({ "id": "anthropic-key:a", "harness": "pi", "provider": "anthropic" })],
             true,
         );
         assert_eq!(
             named(&pi)[..4],
             [
-                row("openai-codex", Some("ChatGPT"), None),
-                row("anthropic", Some("Claude"), Some("Anthropic")),
-                row("github-copilot", Some("GitHub Copilot"), None),
+                row("anthropic", None, Some("Anthropic")),
                 row("openai", None, Some("OpenAI")),
+                row("openrouter", None, Some("OpenRouter")),
+                row("google", None, Some("Google Gemini")),
             ]
         );
         assert_eq!(pi[0].rows, [0]);
         let hermes = provider_groups_on(zeron_proto::HarnessId::Hermes, &[], true);
         let logins: Vec<_> = hermes.iter().filter_map(|g| g.login.clone()).collect();
-        assert_eq!(logins, ["ChatGPT", "Nous Portal", "xAI"]);
+        assert_eq!(logins, ["Nous Portal"]);
         let claude = provider_groups_on(zeron_proto::HarnessId::ClaudeCode, &[], true);
         assert_eq!(named(&claude), [row("anthropic", Some("Claude Code"), Some("Anthropic"))]);
         let muse = provider_groups_on(zeron_proto::HarnessId::Muse, &[], true);
@@ -2182,6 +2188,24 @@ mod tests {
         assert_eq!(cloud_key_provider("pi", "openai-codex"), None, "a sign-in's group takes no key");
         assert_eq!(cloud_key_provider("devin", "devin"), None);
         assert_eq!(cloud_key_provider("nope", "anthropic"), None);
+    }
+
+    #[test]
+    fn antigravity_exposes_terms_url_in_provider_list() {
+        let agents = Agents::new();
+        *agents.harnesses.borrow_mut() = vec![
+            json!({ "id": "antigravity", "name": "Antigravity", "installed": false, "canInstall": true }),
+            json!({ "id": "codex", "name": "Codex", "installed": false, "canInstall": true }),
+        ];
+        let value = agents.value();
+        let list = value.field("list").expect("list").list().to_vec();
+        let agy = list.iter().find(|r| r.field("id").map(text).as_deref() == Some("antigravity")).expect("antigravity");
+        assert_eq!(
+            agy.field("terms_url").map(text).as_deref(),
+            Some(zeron_proto::providers::ANTIGRAVITY_TERMS_URL)
+        );
+        let codex = list.iter().find(|r| r.field("id").map(text).as_deref() == Some("codex")).expect("codex");
+        assert!(matches!(codex.field("terms_url"), None | Some(Value::Nil)));
     }
 
     #[test]

@@ -399,7 +399,7 @@ fn hermes_spec() -> AcpAgentSpec {
     }
 }
 
-pub const ANTIGRAVITY_TERMS_URL: &str = "https://antigravity.google/terms";
+pub const ANTIGRAVITY_TERMS_URL: &str = zeron_proto::providers::ANTIGRAVITY_TERMS_URL;
 
 const ANTIGRAVITY_ARCHIVE_NAME: &str = "antigravity-acp";
 const ANTIGRAVITY_REGISTRY_ID: &str = "antigravity-acp";

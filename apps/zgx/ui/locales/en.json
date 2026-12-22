@@ -993,6 +993,8 @@
       "installing": "Installing",
       "install": "Install",
       "manual": "Install {name} yourself to use it.",
+      "terms_notice": "Installs {name}'s official release under its Terms of Service.",
+      "terms_link": "Terms of Service",
       "unavailable": "Couldn't check {where} for agents",
       "unavailable_hint": "Agents already set up keep working. Cielon will look again when it can.",
       "sign_in": "Sign in to {name}",

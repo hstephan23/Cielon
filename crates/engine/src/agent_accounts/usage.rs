@@ -9,57 +9,6 @@ pub(super) const NOUS_PORTAL: &str = "https://portal.nousresearch.com";
 const DEVIN_STATUS_RPC: &str = "exa.seat_management_pb.SeatManagementService/GetUserStatus";
 const DEVIN_DEFAULT_API_SERVER: &str = "https://server.codeium.com";
 const DEVIN_CLI_VERSION: &str = "3000.11.3";
-pub(super) const ANTIGRAVITY_API: &str = "https://daily-cloudcode-pa.googleapis.com";
-const ANTIGRAVITY_PROD_API: &str = "https://cloudcode-pa.googleapis.com";
-const ANTIGRAVITY_USER_AGENT: &str = "antigravity/acp/zeron";
-fn antigravity_client() -> serde_json::Value {
-    serde_json::json!({ "ideType": "ANTIGRAVITY", "pluginType": "GEMINI" })
-}
-
-fn antigravity_tier_base(configured_api: &str) -> &str {
-    let trimmed = configured_api.trim_end_matches('/');
-    if trimmed == ANTIGRAVITY_API {
-        ANTIGRAVITY_PROD_API
-    } else {
-        trimmed
-    }
-}
-
-fn antigravity_quota_base<'a>(configured_api: &'a str, assist: &serde_json::Value) -> &'a str {
-    let trimmed = configured_api.trim_end_matches('/');
-    if trimmed != ANTIGRAVITY_API && trimmed != ANTIGRAVITY_PROD_API {
-        return trimmed;
-    }
-    let uses_gcp_tos = assist
-        .get("paidTier")
-        .and_then(|t| t.get("usesGcpTos"))
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-    if uses_gcp_tos {
-        ANTIGRAVITY_PROD_API
-    } else {
-        ANTIGRAVITY_API
-    }
-}
-
-fn antigravity_project(assist: &serde_json::Value) -> Option<String> {
-    let project = assist.get("cloudaicompanionProject")?;
-    project
-        .as_str()
-        .or_else(|| project.get("id")?.as_str())
-        .filter(|p| !p.is_empty())
-        .map(str::to_owned)
-}
-
-fn with_tiers(quota: &mut serde_json::Value, assist: &serde_json::Value) {
-    if let Some(quota) = quota.as_object_mut() {
-        for tier in ["paidTier", "currentTier"] {
-            if let Some(value) = assist.get(tier) {
-                quota.insert(tier.into(), value.clone());
-            }
-        }
-    }
-}
 
 impl AgentAccounts {
     pub(super) async fn grok_usage(
@@ -227,209 +176,28 @@ impl AgentAccounts {
         Ok(snapshot)
     }
 
-    pub(super) async fn antigravity_usage(&self, slot: &Slot) -> Result<UsageSnapshot, ProbeError> {
-        let missing = ProbeError::NoCredentials {
-            why: NoCredentials::Missing,
-        };
-        let token = &slot.credentials;
-        if let (Some(refresh_token), Some(client_id)) = (
-            str_field(token, "refresh_token"),
-            str_field(token, "client_id"),
-        ) {
-            let fresh_enough = antigravity_token_expiry(token)
-                .is_some_and(|exp| exp > Utc::now() + chrono::TimeDelta::minutes(2));
-            if fresh_enough
-                && let Some(existing) = str_field(token, "token")
-                    .or_else(|| str_field(token, "access_token"))
-                    .filter(|s| s != "expired")
-            {
-                match self.antigravity_usage_with_token(token, &existing).await {
-                    Ok(snapshot) => return Ok(snapshot),
-                    Err(ProbeError::Unauthorized { .. }) => {}
-                    Err(other) => return Err(other),
-                }
-            }
-            if !lock(&self.inner.inflight_refreshes).insert(slot.id.clone()) {
-                return Err(ProbeError::Network { timeout: false });
-            }
-            let _release = InflightGuard {
-                set: &self.inner.inflight_refreshes,
-                keys: vec![slot.id.clone()],
-            };
-            let client_secret = str_field(token, "client_secret").unwrap_or_default();
-            let refreshed = probe_json(
-                "antigravity",
-                "refresh",
-                self.inner.http.post(&self.inner.endpoints.google_token).form(&[
-                    ("grant_type", "refresh_token"),
-                    ("refresh_token", refresh_token.as_str()),
-                    ("client_id", client_id.as_str()),
-                    ("client_secret", client_secret.as_str()),
-                ]),
-            )
+    pub(super) async fn antigravity_usage(&self) -> Result<UsageSnapshot, ProbeError> {
+        self.antigravity_usage_probe()
             .await
-            .map_err(|error| match error {
-                ProbeError::Http { status: 400, .. } => ProbeError::Unauthorized { status: 400 },
-                other => other,
-            })?;
-            let access_token = str_field(&refreshed, "access_token")
-                .ok_or_else(|| schema_error("antigravity", &refreshed))?;
-            let expires_in = refreshed
-                .get("expires_in")
-                .and_then(|v| v.as_i64())
-                .unwrap_or(3600);
-            let mut updated_creds = token.clone();
-            if let Some(obj) = updated_creds.as_object_mut() {
-                obj.insert("token".into(), serde_json::json!(access_token));
-                obj.insert(
-                    "expiry".into(),
-                    serde_json::json!(
-                        (Utc::now() + chrono::TimeDelta::seconds(expires_in))
-                            .format("%Y-%m-%dT%H:%M:%S")
-                            .to_string()
-                    ),
-                );
-                if let Some(rotated) = str_field(&refreshed, "refresh_token") {
-                    obj.insert("refresh_token".into(), serde_json::json!(rotated));
-                }
-            }
-            let mut updated = slot.clone();
-            updated.source_fingerprint = slot
-                .source_fingerprint
-                .clone()
-                .or_else(|| Some(antigravity_credential_fingerprint(&slot.credentials)));
-            updated.credentials = updated_creds.clone();
-            updated.saved_at = now_ms();
-            if let Err(err) = self.write_slot(&updated) {
-                tracing::warn!(slot = %slot.id, error = %err, "refreshed Antigravity legacy slot write failed");
-            }
-            return self
-                .antigravity_usage_with_token(&updated_creds, &access_token)
-                .await;
-        }
-
-        if !is_unified_antigravity_token(token) {
-            return Err(missing);
-        }
-
-        let mut source = token.clone();
-        if let Some(home) = self.inner.config.antigravity_home.as_deref()
-            && let Some(disk) = read_json(&zeron_harness::acp::antigravity_oauth_token_file(home))
-            && antigravity_refresh_token(&disk) == antigravity_refresh_token(token)
-        {
-            let disk_exp = antigravity_token_expiry(&disk);
-            let slot_exp = antigravity_token_expiry(token);
-            if disk_exp > slot_exp || antigravity_access_token(&source).is_none() {
-                source = disk;
-            }
-        }
-        let usable = |doc: &serde_json::Value| {
-            antigravity_access_token(doc).is_some()
-                && antigravity_token_expiry(doc)
-                    .is_some_and(|exp| exp > Utc::now() + chrono::TimeDelta::minutes(2))
-        };
-        if self.inner.config.antigravity_keychain
-            && !usable(&source)
-            && let Some(kc) = read_antigravity_keychain_token().await
-            && is_unified_antigravity_token(&kc)
-            && antigravity_refresh_token(&kc) == antigravity_refresh_token(token)
-        {
-            let kc_exp = antigravity_token_expiry(&kc);
-            let src_exp = antigravity_token_expiry(&source);
-            if kc_exp > src_exp || antigravity_access_token(&source).is_none() {
-                source = kc;
-            }
-        }
-
-        if usable(&source)
-            && let Some(access_token) = antigravity_access_token(&source)
-        {
-            match self.antigravity_usage_with_token(&source, &access_token).await {
-                Ok(snapshot) => return Ok(snapshot),
-                Err(ProbeError::Unauthorized { .. }) => {
-                }
-                Err(other) => return Err(other),
-            }
-        }
-
-        if !lock(&self.inner.inflight_refreshes).insert(slot.id.clone()) {
-            return Err(ProbeError::Network { timeout: false });
-        }
-        let _release = InflightGuard {
-            set: &self.inner.inflight_refreshes,
-            keys: vec![slot.id.clone()],
-        };
-        let Some(acp) = self
-            .acp_harness(HarnessId::Antigravity)
-            .filter(|h| h.uses_unified_antigravity_cli())
-        else {
-            return Err(ProbeError::Unauthorized { status: 401 });
-        };
-        let refreshed_doc = acp
-            .refresh_antigravity_oauth_token(&source)
-            .await
-            .map_err(|err| {
-                tracing::warn!(slot = %slot.id, error = %err, "Antigravity CLI token refresh failed");
-                match zeron_harness::CatalogFailure::classify(&err) {
-                    zeron_harness::CatalogFailureCode::AuthRequired => {
-                        ProbeError::Unauthorized { status: 401 }
-                    }
-                    zeron_harness::CatalogFailureCode::Timeout => {
-                        ProbeError::Network { timeout: true }
-                    }
-                    _ => ProbeError::Network { timeout: false },
-                }
-            })?;
-        let access_token = antigravity_access_token(&refreshed_doc)
-            .ok_or_else(|| schema_error("antigravity", &refreshed_doc))?;
-        let mut updated = slot.clone();
-        updated.source_fingerprint = slot
-            .source_fingerprint
-            .clone()
-            .or_else(|| Some(antigravity_credential_fingerprint(&slot.credentials)));
-        updated.credentials = refreshed_doc.clone();
-        updated.saved_at = now_ms();
-        if let Err(err) = self.write_slot(&updated) {
-            tracing::warn!(slot = %slot.id, error = %err, "refreshed Antigravity slot write failed");
-        }
-        self.antigravity_usage_with_token(&refreshed_doc, &access_token)
-            .await
+            .map(|(snapshot, _)| snapshot)
     }
 
-    async fn antigravity_usage_with_token(
+    pub(super) async fn antigravity_usage_probe(
         &self,
-        token: &serde_json::Value,
-        access_token: &str,
-    ) -> Result<UsageSnapshot, ProbeError> {
-        let tier_api = antigravity_tier_base(&self.inner.endpoints.antigravity_api);
-        let assist = probe_json(
-            "antigravity",
-            "tier",
-            self.inner
-                .http
-                .post(format!("{tier_api}/v1internal:loadCodeAssist"))
-                .bearer_auth(access_token)
-                .header(reqwest::header::USER_AGENT, ANTIGRAVITY_USER_AGENT)
-                .json(&serde_json::json!({ "metadata": antigravity_client() })),
-        )
-        .await?;
-        let project = str_field(token, "project_id")
-            .or_else(|| antigravity_project(&assist))
-            .ok_or_else(|| schema_error("antigravity", &assist))?;
-        let quota_api = antigravity_quota_base(&self.inner.endpoints.antigravity_api, &assist);
-        let mut quota = probe_json(
-            "antigravity",
-            "usage",
-            self.inner
-                .http
-                .post(format!("{quota_api}/v1internal:retrieveUserQuotaSummary"))
-                .bearer_auth(access_token)
-                .header(reqwest::header::USER_AGENT, ANTIGRAVITY_USER_AGENT)
-                .json(&serde_json::json!({ "project": project })),
-        )
-        .await?;
-        with_tiers(&mut quota, &assist);
-        antigravity_usage_snapshot(&quota).ok_or_else(|| schema_error("antigravity", &quota))
+    ) -> Result<(UsageSnapshot, Option<String>), ProbeError> {
+        let Some(acp) = self.acp_harness(HarnessId::Antigravity) else {
+            return Err(ProbeError::NoCredentials {
+                why: NoCredentials::Missing,
+            });
+        };
+        let body = acp
+            .antigravity_usage_json()
+            .await
+            .map_err(|err| classify_antigravity_usage_error(&err))?;
+        let email = antigravity_usage_email(&body);
+        let snapshot = antigravity_cli_usage_snapshot(&body)
+            .ok_or_else(|| schema_error("antigravity", &body))?;
+        Ok((snapshot, email))
     }
 
     pub(super) async fn keyed_usage(
@@ -806,58 +574,547 @@ fn day_start(value: Option<&serde_json::Value>) -> Option<DateTime<Utc>> {
     Some(day.and_hms_opt(0, 0, 0)?.and_utc())
 }
 
+pub(super) fn classify_antigravity_usage_error(err: &zeron_harness::HarnessError) -> ProbeError {
+    match err {
+        zeron_harness::HarnessError::NotInstalled(_) => ProbeError::NoCredentials {
+            why: NoCredentials::Missing,
+        },
+        zeron_harness::HarnessError::NotSignedIn(detail) => {
+            let lower = detail.to_ascii_lowercase();
+            let signed_out = [
+                "not signed in",
+                "not logged in",
+                "please sign in",
+                "please log in",
+                "no credentials",
+                "antigravity login",
+            ]
+            .iter()
+            .any(|needle| lower.contains(needle));
+            if !signed_out
+                && ["expired", "invalid_grant", "unauthorized", "revoked", "401"]
+                    .iter()
+                    .any(|needle| lower.contains(needle))
+            {
+                ProbeError::Unauthorized { status: 401 }
+            } else {
+                ProbeError::NoCredentials {
+                    why: NoCredentials::Missing,
+                }
+            }
+        }
+        zeron_harness::HarnessError::Protocol(msg) => {
+            if msg.contains("does not support `usage --json`") {
+                return ProbeError::NoCredentials {
+                    why: NoCredentials::Unsupported,
+                };
+            }
+            if msg.contains("invalid JSON") || msg.contains("returned empty output") {
+                return ProbeError::Schema;
+            }
+            let lower = msg.to_ascii_lowercase();
+            if lower.contains("rate limit")
+                || lower.contains("too many requests")
+                || lower.contains("429")
+            {
+                return ProbeError::RateLimited {
+                    retry_after_secs: None,
+                };
+            }
+            if lower.contains("did not finish within")
+                || lower.contains("timed out")
+                || lower.contains("timeout")
+            {
+                return ProbeError::Network { timeout: true };
+            }
+            match zeron_harness::CatalogFailure::classify(err) {
+                zeron_harness::CatalogFailureCode::AuthRequired => {
+                    ProbeError::Unauthorized { status: 401 }
+                }
+                zeron_harness::CatalogFailureCode::Timeout => ProbeError::Network { timeout: true },
+                zeron_harness::CatalogFailureCode::MissingExecutable => ProbeError::NoCredentials {
+                    why: NoCredentials::Missing,
+                },
+                zeron_harness::CatalogFailureCode::Failed => ProbeError::Network { timeout: false },
+            }
+        }
+        other => match zeron_harness::CatalogFailure::classify(other) {
+            zeron_harness::CatalogFailureCode::AuthRequired => {
+                ProbeError::Unauthorized { status: 401 }
+            }
+            zeron_harness::CatalogFailureCode::Timeout => ProbeError::Network { timeout: true },
+            zeron_harness::CatalogFailureCode::MissingExecutable => ProbeError::NoCredentials {
+                why: NoCredentials::Missing,
+            },
+            zeron_harness::CatalogFailureCode::Failed => ProbeError::Network { timeout: false },
+        },
+    }
+}
+
+pub(super) fn antigravity_usage_email(body: &serde_json::Value) -> Option<String> {
+    let extract = |obj: &serde_json::Value| {
+        for key in [
+            "email",
+            "userEmail",
+            "user_email",
+            "accountEmail",
+            "account_email",
+        ] {
+            if let Some(value) = str_field(obj, key) {
+                let trimmed = value.trim();
+                if trimmed.contains('@') {
+                    return Some(trimmed.to_owned());
+                }
+            }
+        }
+        if let Some(account) = str_field(obj, "account") {
+            let trimmed = account.trim();
+            if trimmed.contains('@') {
+                return Some(trimmed.to_owned());
+            }
+        }
+        None
+    };
+    extract(body).or_else(|| {
+        ["account", "user", "profile", "data"]
+            .iter()
+            .filter_map(|key| body.get(*key))
+            .find_map(extract)
+    })
+}
+
+fn antigravity_plan_label(body: &serde_json::Value) -> Option<String> {
+    let from_tier_obj = |tier: &serde_json::Value| -> Option<String> {
+        if let Some(s) = tier.as_str() {
+            let trimmed = s.trim();
+            return (!trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("free-tier"))
+                .then(|| trimmed.to_owned());
+        }
+        if tier
+            .get("id")
+            .and_then(|v| v.as_str())
+            .is_some_and(|id| id == "free-tier")
+        {
+            return None;
+        }
+        for key in ["name", "displayName", "display_name", "label", "tier"] {
+            if let Some(name) = str_field(tier, key) {
+                let trimmed = name.trim();
+                if !trimmed.is_empty() {
+                    return Some(trimmed.to_owned());
+                }
+            }
+        }
+        None
+    };
+    let extract = |obj: &serde_json::Value| -> Option<String> {
+        for key in ["paidTier", "currentTier", "tier"] {
+            if let Some(tier) = obj.get(key)
+                && let Some(label) = from_tier_obj(tier)
+            {
+                return Some(label);
+            }
+        }
+        for key in [
+            "planLabel",
+            "plan_label",
+            "planName",
+            "plan_name",
+            "plan",
+            "subscriptionTier",
+            "subscription_tier",
+            "subscription",
+        ] {
+            if let Some(val) = obj.get(key)
+                && let Some(label) = from_tier_obj(val)
+            {
+                return Some(label);
+            }
+        }
+        None
+    };
+    extract(body).or_else(|| {
+        ["account", "data", "usage", "user"]
+            .iter()
+            .filter_map(|key| body.get(*key))
+            .find_map(extract)
+    })
+}
+
+fn antigravity_cli_group(name: &str) -> (u8, String) {
+    let lower = name.to_ascii_lowercase();
+    if lower.contains("gemini") {
+        (0, zeron_proto::ANTIGRAVITY_USAGE_GEMINI.to_owned())
+    } else if lower.contains("claude") || lower.contains("gpt") {
+        (1, zeron_proto::ANTIGRAVITY_USAGE_OTHER.to_owned())
+    } else {
+        let short = name
+            .trim()
+            .trim_end_matches(" models")
+            .trim_end_matches(" Models")
+            .trim();
+        (
+            2,
+            if short.is_empty() {
+                "Models".to_owned()
+            } else {
+                short.to_owned()
+            },
+        )
+    }
+}
+
+fn antigravity_cli_span(item: &serde_json::Value, group_raw: &str) -> (u8, String) {
+    let window = ["window", "period", "interval", "span"]
+        .iter()
+        .find_map(|key| str_field(item, key))
+        .unwrap_or_default();
+    match window.trim().to_ascii_lowercase().as_str() {
+        "5h" | "session" | "five_hour" | "five-hour" => (0, "Session".to_owned()),
+        "daily" | "day" | "1d" | "24h" => (1, "Day".to_owned()),
+        "weekly" | "week" | "7d" => (2, "Week".to_owned()),
+        "monthly" | "month" | "30d" => (3, "Month".to_owned()),
+        "" => {
+            let name = ["displayName", "display_name", "label", "name"]
+                .iter()
+                .find_map(|key| str_field(item, key))
+                .map(|n| {
+                    n.trim_end_matches(" Remaining")
+                        .trim_end_matches(" Limit")
+                        .trim()
+                        .to_owned()
+                })
+                .filter(|n| {
+                    if n.is_empty() {
+                        return false;
+                    }
+                    let lower = n.to_ascii_lowercase();
+                    if lower.ends_with(" models") || lower == "gemini" || lower == "claude & gpt" {
+                        return false;
+                    }
+                    !n.eq_ignore_ascii_case(group_raw.trim())
+                        || n.contains(' ')
+                });
+            (4, name.unwrap_or_else(|| "Limit".to_owned()))
+        }
+        other => {
+            let mut chars = other.chars();
+            let titled = chars
+                .next()
+                .map(|f| format!("{}{}", f.to_uppercase(), chars.as_str()))
+                .unwrap_or_else(|| "Limit".to_owned());
+            (4, titled)
+        }
+    }
+}
+
+fn antigravity_item_used_fraction(item: &serde_json::Value) -> Option<f32> {
+    if item.get("disabled").and_then(|v| v.as_bool()) == Some(true)
+        || item.get("unlimited").and_then(|v| v.as_bool()) == Some(true)
+    {
+        return None;
+    }
+    for key in ["remainingFraction", "remaining_fraction"] {
+        if let Some(remaining) = item.get(key).and_then(json_f64)
+            && remaining.is_finite()
+        {
+            return Some((1.0 - remaining).clamp(0.0, 1.0) as f32);
+        }
+    }
+    for key in ["usedFraction", "used_fraction"] {
+        if let Some(used) = item.get(key).and_then(json_f64)
+            && used.is_finite()
+        {
+            return Some(used.clamp(0.0, 1.0) as f32);
+        }
+    }
+    for key in [
+        "remainingPercent",
+        "remaining_percent",
+        "percentRemaining",
+        "percent_remaining",
+    ] {
+        if let Some(remaining) = item.get(key).and_then(json_f64)
+            && remaining.is_finite()
+        {
+            return Some(((100.0 - remaining) / 100.0).clamp(0.0, 1.0) as f32);
+        }
+    }
+    for key in [
+        "usedPercent",
+        "used_percent",
+        "percentUsed",
+        "percent_used",
+        "utilization",
+        "usagePercent",
+        "usage_percent",
+    ] {
+        if let Some(used) = item.get(key).and_then(json_f64)
+            && used.is_finite()
+        {
+            return Some((used / 100.0).clamp(0.0, 1.0) as f32);
+        }
+    }
+    let total = ["limit", "total", "quota", "entitlement", "max"]
+        .iter()
+        .find_map(|key| item.get(*key).and_then(json_f64))
+        .filter(|total| total.is_finite() && *total > 0.0)?;
+    for key in ["remaining", "remainingAmount", "remaining_amount"] {
+        if let Some(remaining) = item.get(key).and_then(json_f64)
+            && remaining.is_finite()
+        {
+            return Some((1.0 - remaining / total).clamp(0.0, 1.0) as f32);
+        }
+    }
+    for key in ["used", "usedAmount", "used_amount"] {
+        if let Some(used) = item.get(key).and_then(json_f64)
+            && used.is_finite()
+        {
+            return Some((used / total).clamp(0.0, 1.0) as f32);
+        }
+    }
+    None
+}
+
+fn antigravity_reset_when(item: &serde_json::Value) -> Option<DateTime<Utc>> {
+    for key in [
+        "resetTime",
+        "reset_time",
+        "resetsAt",
+        "resets_at",
+        "resetAt",
+        "reset_at",
+        "nextReset",
+        "next_reset",
+    ] {
+        if let Some(value) = item.get(key) {
+            if let Some(ts) = parse_when(Some(value)) {
+                return Some(ts);
+            }
+            if let Some(n) = json_f64(value)
+                && n.is_finite()
+                && n > 10_000_000_000.0
+                && let Some(ts) = DateTime::<Utc>::from_timestamp_millis(n as i64)
+            {
+                return Some(ts);
+            }
+        }
+    }
+    None
+}
+
+pub(super) fn antigravity_cli_usage_snapshot(body: &serde_json::Value) -> Option<UsageSnapshot> {
+    let plan_label = antigravity_plan_label(body);
+    if let Some((windows, tier_plan)) = zeron_proto::plan_usage::antigravity(body) {
+        return Some(UsageSnapshot {
+            windows,
+            plan_label: tier_plan.or(plan_label),
+            codex_reset_credits: None,
+        });
+    }
+    for container_key in ["quota", "data", "usage", "account"] {
+        if let Some(nested) = body.get(container_key)
+            && let Some((windows, tier_plan)) = zeron_proto::plan_usage::antigravity(nested)
+        {
+            return Some(UsageSnapshot {
+                windows,
+                plan_label: tier_plan.or(plan_label),
+                codex_reset_credits: None,
+            });
+        }
+    }
+
+    const ARRAY_KEYS: &[&str] = &[
+        "quotas",
+        "limits",
+        "models",
+        "buckets",
+        "quotaBuckets",
+        "quota_buckets",
+        "usage",
+        "windows",
+        "items",
+        "entries",
+    ];
+    let items: Option<&Vec<serde_json::Value>> = body
+        .as_array()
+        .or_else(|| {
+            ARRAY_KEYS
+                .iter()
+                .find_map(|key| body.get(*key).and_then(|v| v.as_array()))
+        })
+        .or_else(|| {
+            ["quota", "data", "usage", "account"]
+                .iter()
+                .filter_map(|key| body.get(*key))
+                .find_map(|nested| {
+                    ARRAY_KEYS
+                        .iter()
+                        .find_map(|key| nested.get(*key).and_then(|v| v.as_array()))
+                })
+        });
+
+    let Some(items) = items else {
+        let has_identity_or_plan = plan_label.is_some() || antigravity_usage_email(body).is_some();
+        return has_identity_or_plan.then_some(UsageSnapshot {
+            windows: Vec::new(),
+            plan_label,
+            codex_reset_credits: None,
+        });
+    };
+
+    let mut ranked = Vec::new();
+    for item in items {
+        let Some(used_fraction) = antigravity_item_used_fraction(item) else {
+            continue;
+        };
+        let group_raw = [
+            "group",
+            "modelGroup",
+            "model_group",
+            "category",
+            "model",
+            "modelId",
+            "model_id",
+            "displayName",
+            "display_name",
+            "label",
+            "name",
+            "bucketId",
+            "bucket_id",
+        ]
+        .iter()
+        .find_map(|key| str_field(item, key))
+        .unwrap_or_default();
+        let (group_rank, group_label) = antigravity_cli_group(&group_raw);
+        let (span_rank, span) = antigravity_cli_span(item, &group_raw);
+        let label = if span
+            .to_ascii_lowercase()
+            .starts_with(&format!("{} ", group_label.to_ascii_lowercase()))
+            || span.eq_ignore_ascii_case(&group_label)
+        {
+            span
+        } else {
+            format!("{group_label} {span}")
+        };
+        ranked.push((
+            (group_rank, group_label, span_rank, label.clone()),
+            AgentUsageWindow {
+                label,
+                used_fraction,
+                resets_at: antigravity_reset_when(item),
+            },
+        ));
+    }
+    ranked.sort_by(|a, b| a.0.cmp(&b.0));
+    Some(UsageSnapshot {
+        windows: ranked.into_iter().map(|(_, window)| window).collect(),
+        plan_label,
+        codex_reset_credits: None,
+    })
+}
+
 #[cfg(test)]
 mod antigravity_tests {
     use super::*;
 
     #[test]
-    fn antigravity_endpoints_follow_uses_gcp_tos_and_keep_custom_overrides() {
-        assert_eq!(antigravity_tier_base(ANTIGRAVITY_API), ANTIGRAVITY_PROD_API);
+    fn antigravity_cli_usage_parses_groups_and_flexible_quota_shapes() {
+        let grouped = serde_json::json!({
+            "email": "ada@gmail.com",
+            "groups": [{
+                "displayName": "Gemini Models",
+                "buckets": [
+                    { "window": "5h", "remainingFraction": 0.75, "resetTime": "2026-11-26T21:17:50Z" },
+                    { "window": "weekly", "remainingFraction": 0.4, "resetTime": "2026-11-30T00:00:00Z" }
+                ]
+            }],
+            "paidTier": { "id": "g1-pro-tier", "name": "Google AI Pro" }
+        });
         assert_eq!(
-            antigravity_tier_base("http://127.0.0.1:8080/"),
-            "http://127.0.0.1:8080"
+            antigravity_usage_email(&grouped).as_deref(),
+            Some("ada@gmail.com")
         );
+        let snap = antigravity_cli_usage_snapshot(&grouped).unwrap();
+        assert_eq!(snap.plan_label.as_deref(), Some("Google AI Pro"));
+        let labels: Vec<&str> = snap.windows.iter().map(|w| w.label.as_str()).collect();
+        assert_eq!(labels, ["Gemini Session", "Gemini Week"]);
+        assert!((snap.windows[0].used_fraction - 0.25).abs() < 1e-6);
+        assert!((snap.windows[1].used_fraction - 0.6).abs() < 1e-6);
 
-        let gcp_tos = serde_json::json!({ "paidTier": { "usesGcpTos": true } });
-        let consumer = serde_json::json!({ "paidTier": { "usesGcpTos": false } });
-        let empty = serde_json::json!({});
-
-        assert_eq!(antigravity_quota_base(ANTIGRAVITY_API, &gcp_tos), ANTIGRAVITY_PROD_API);
-        assert_eq!(antigravity_quota_base(ANTIGRAVITY_API, &consumer), ANTIGRAVITY_API);
-        assert_eq!(antigravity_quota_base(ANTIGRAVITY_API, &empty), ANTIGRAVITY_API);
+        let quotas = serde_json::json!({
+            "account": { "email": "bea@example.com" },
+            "plan": "Google AI Ultra",
+            "quotas": [
+                { "model": "claude-opus-4", "window": "weekly", "remainingPercent": 80, "resetAt": "2026-11-30T00:00:00Z" },
+                { "model": "gemini-4-neon", "window": "5h", "remainingFraction": 0.6, "resetTime": "2026-11-26T21:17:50Z" },
+                { "model": "gemini-flash", "window": "daily", "usedPercent": 15 },
+                { "model": "disabled-model", "disabled": true, "remainingFraction": 0.0 }
+            ]
+        });
         assert_eq!(
-            antigravity_quota_base("http://127.0.0.1:8080/", &gcp_tos),
-            "http://127.0.0.1:8080"
+            antigravity_usage_email(&quotas).as_deref(),
+            Some("bea@example.com")
         );
+        let snap = antigravity_cli_usage_snapshot(&quotas).unwrap();
+        assert_eq!(snap.plan_label.as_deref(), Some("Google AI Ultra"));
+        let labels: Vec<&str> = snap.windows.iter().map(|w| w.label.as_str()).collect();
+        assert_eq!(labels, ["Gemini Session", "Gemini Day", "Claude & GPT Week"]);
+        assert!((snap.windows[0].used_fraction - 0.4).abs() < 1e-6);
+        assert!((snap.windows[1].used_fraction - 0.15).abs() < 1e-6);
+        assert!((snap.windows[2].used_fraction - 0.2).abs() < 1e-6);
+
+        let quota_buckets = serde_json::json!({
+            "quotaBuckets": [
+                { "label": "Gemini 3 Pro", "remaining": 25, "limit": 100 }
+            ]
+        });
+        let snap = antigravity_cli_usage_snapshot(&quota_buckets).unwrap();
+        assert_eq!(snap.windows.len(), 1);
+        assert_eq!(snap.windows[0].label, "Gemini 3 Pro");
+        assert!((snap.windows[0].used_fraction - 0.75).abs() < 1e-6);
+
+        assert!(antigravity_cli_usage_snapshot(&serde_json::json!({ "quotas": [] })).is_some());
+        assert!(antigravity_cli_usage_snapshot(&serde_json::json!({ "error": "nope" })).is_none());
     }
 
     #[test]
-    fn antigravity_file_login_keys_by_lowercase_email_when_known() {
-        let token = serde_json::json!({
-            "token": {
-                "access_token": "ya29.a",
-                "refresh_token": "1//rt-a",
-                "expiry": "2099-01-01T00:00:00Z"
-            },
-            "auth_method": "consumer"
-        });
-        let rotated = serde_json::json!({
-            "token": {
-                "access_token": "ya29.b",
-                "refresh_token": "1//rt-b",
-                "expiry": "2099-01-01T00:00:00Z"
-            },
-            "auth_method": "consumer"
-        });
-        let a = antigravity_file_login(&token, Some("Ada@Example.COM".into())).unwrap();
-        let b = antigravity_file_login(&rotated, Some("ada@example.com".into())).unwrap();
-        assert_eq!(a.account_key, "google:ada@example.com");
-        assert_eq!(a.account_key, b.account_key);
-        assert!(a.identity_known);
-
-        let unknown = antigravity_file_login(&token, None).unwrap();
-        assert!(unknown.account_key.starts_with("google:"));
-        assert_ne!(unknown.account_key, a.account_key);
-        assert!(!unknown.identity_known);
+    fn antigravity_cli_usage_errors_classify_cleanly() {
+        use zeron_harness::HarnessError;
+        assert_eq!(
+            classify_antigravity_usage_error(&HarnessError::NotInstalled("missing".into())),
+            ProbeError::NoCredentials {
+                why: NoCredentials::Missing
+            }
+        );
+        assert_eq!(
+            classify_antigravity_usage_error(&HarnessError::NotSignedIn(
+                "Please sign in to view account usage.".into()
+            )),
+            ProbeError::NoCredentials {
+                why: NoCredentials::Missing
+            }
+        );
+        assert_eq!(
+            classify_antigravity_usage_error(&HarnessError::NotSignedIn(
+                "OAuth session expired (401)".into()
+            )),
+            ProbeError::Unauthorized { status: 401 }
+        );
+        assert_eq!(
+            classify_antigravity_usage_error(&HarnessError::Protocol(
+                "Antigravity CLI does not support `usage --json`; update Antigravity to check quota"
+                    .into()
+            )),
+            ProbeError::NoCredentials {
+                why: NoCredentials::Unsupported
+            }
+        );
+        assert_eq!(
+            classify_antigravity_usage_error(&HarnessError::Protocol(
+                "Antigravity usage did not finish within 20s".into()
+            )),
+            ProbeError::Network { timeout: true }
+        );
     }
 }

@@ -549,7 +549,7 @@ local function more(): Node
 							ui.show(function()
 								return top() ~= a.id
 							end, settings_rule()),
-							ds.ProviderCard.InstallRow({ id = a.id, name = a.name, mark = a.mark, icon = a.icon, manual = not a.can_install }, function()
+							ds.ProviderCard.InstallRow({ id = a.id, name = a.name, mark = a.mark, icon = a.icon, manual = not a.can_install, terms_url = a.terms_url }, function()
 								return row:get().installing
 							end, function()
 								agents.install(a.id)
