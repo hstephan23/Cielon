@@ -986,73 +986,141 @@ local RoleCard = ui.component(function(props: RoleCardProps): Node
 		return if primary.model then `{harness} · {primary.model}` else harness
 	end
 	local slug = navigator.slug(initial.role)
+	local actions_open = ui.use_state(false)
+	local more = ds.IconButton {
+		icon = "more-horizontal",
+		label = `Actions for {initial.role}`,
+		lit = actions_open,
+		on_click = function()
+			actions_open:toggle()
+		end,
+	}
 	return ui.column {
 		id = `crew-role-{if slug == "" then tostring(uid) else slug}`,
 		ref = card,
 		w_full = true, gap = "$space.3", p = "$space.3",
 		rounded = "$radius.xl", bg = "$zeron.settings.card", border = 1, border_color = "$zeron.settings.edge",
 		ui.row {
-			w_full = true, items = "center", gap = "$space.3",
-			ds.Badge { initial.role, tone = "accent", size = "md", max_w = 136, tooltip = initial.role },
+			w_full = true, items = "center", gap = "$space.2",
 			ui.row {
-				items = "center", gap = "$zeron.space.tight",
-				ui.text { "Enabled", literal = true, text_size = "$font.size.sm", color = "$text.secondary" },
-				ds.Switch {
-					value = enabled, label = `Enable {initial.role}`,
-					on_change = function(on: boolean)
-						update("enabled", on)
-					end,
-				},
-			},
-			ui.row {
-				grow = 1, basis = 0, min_w = 0, items = "center", gap = "$zeron.space.tight",
-				color = "$text.secondary",
-				ui.presence(function(): string?
-					local primary = chain()[1]
-					return if primary then navigator.harness_mark(primary.harness) else nil
-				end, function(mark: string): Node
-					return ds.Mark { name = mark, size = 15, bare = true }
-				end),
-				ds.FadeText { summary, text_size = "$font.size.sm", color = "$text.secondary", min_w = 0, shrink = 1 },
-				ui.show(function(): boolean
-					return #chain() > 1
-				end, ds.Badge { function(): string
-					local n = #chain() - 1
-					return `{n} {if n == 1 then "fallback" else "fallbacks"}`
-				end }),
-				ui.show(function(): boolean
-					for _, t in chain() do
-						if not allowed(props.pool, t.harness) then
-							return true
-						end
-					end
-					return false
-				end, ui.div {
-					tooltip = "A pinned harness is excluded by this fleet",
-					ds.Icon { name = "danger-triangle", size = 14, color = "$zeron.tone.warning.ink" },
-				}),
-			},
-			move_buttons("role", function(): boolean
-				return index() == 1
-			end, function(): boolean
-				return index() == roles:len()
-			end, move, function()
-				local i = index()
-				if i then
-					roles:remove(i)
-				end
-			end),
-			ds.IconButton {
-				icon = function(): any
-					return if expanded:get() then "alt-arrow-up" else "alt-arrow-down"
+				grow = 1, basis = 0, min_w = 0, min_h = 24, items = "center", gap = "$space.3",
+				cursor = "pointer",
+				opacity = function(): number
+					return if enabled:get() then 1 else 0.52
 				end,
-				label = function(): string
-					return if expanded:get() then `Collapse {initial.role}` else `Expand {initial.role}`
-				end,
-				expanded = expanded,
 				on_click = function()
 					expanded:toggle()
 				end,
+				ds.Badge { initial.role, tone = "accent", size = "md", max_w = 136, tooltip = initial.role },
+				ui.row {
+					grow = 1, basis = 0, min_w = 0, items = "center", gap = "$zeron.space.tight",
+					color = "$text.secondary",
+					ui.presence(function(): string?
+						local primary = chain()[1]
+						return if primary then navigator.harness_mark(primary.harness) else nil
+					end, function(mark: string): Node
+						return ds.Mark { name = mark, size = 15, bare = true }
+					end),
+					ds.FadeText { summary, text_size = "$font.size.sm", color = "$text.secondary", min_w = 0, shrink = 1 },
+					ui.show(function(): boolean
+						return #chain() > 1
+					end, ds.Badge { function(): string
+						local n = #chain() - 1
+						return `{n} {if n == 1 then "fallback" else "fallbacks"}`
+					end }),
+					ui.show(function(): boolean
+						for _, t in chain() do
+							if not allowed(props.pool, t.harness) then
+								return true
+							end
+						end
+						return false
+					end, ui.div {
+						tooltip = "A pinned harness is excluded by this fleet",
+						ds.Icon { name = "danger-triangle", size = 14, color = "$zeron.tone.warning.ink" },
+					}),
+				},
+			},
+			ui.row {
+				items = "center", gap = "$space.1", shrink = 0,
+				ui.div {
+					shrink = 0, mr = "$space.1",
+					tooltip = ds.Tooltip { function(): string
+						return if enabled:get() then `Disable {initial.role}` else `Enable {initial.role}`
+					end },
+					ds.Switch {
+						value = enabled, label = `Enable {initial.role}`,
+						on_change = function(on: boolean)
+							update("enabled", on)
+						end,
+					},
+				},
+				ui.menu(ds.Menu.panel {
+					open = actions_open,
+					anchor = more,
+					label = `Actions for {initial.role}`,
+					placement = { side = "bottom", align = "end", offset = 4 },
+					w = 196,
+					build = function(): Node
+						local i = index()
+						local total = roles:len()
+						local is_first = not i or i <= 1
+						local is_last = not i or i >= total
+						return ui.column {
+							w_full = true,
+							ds.Menu.Group {
+								ds.Menu.Row {
+									icon = "arrow-up",
+									label = "Move up",
+									role = "menuitem",
+									disabled = is_first,
+									on_click = if is_first then nil else function()
+										actions_open:set(false)
+										move(-1)
+									end,
+								},
+								ds.Menu.Row {
+									icon = "arrow-down",
+									label = "Move down",
+									role = "menuitem",
+									disabled = is_last,
+									on_click = if is_last then nil else function()
+										actions_open:set(false)
+										move(1)
+									end,
+								},
+							},
+							ds.Menu.Rule(),
+							ds.Menu.Group {
+								ds.Menu.Row {
+									icon = "trash-bin-minimalistic",
+									label = "Remove role",
+									role = "menuitem",
+									danger = true,
+									on_click = function()
+										actions_open:set(false)
+										local cur = index()
+										if cur then
+											roles:remove(cur)
+										end
+									end,
+								},
+							},
+						}
+					end,
+				}),
+				ds.IconButton {
+					icon = function(): any
+						return if expanded:get() then "alt-arrow-up" else "alt-arrow-down"
+					end,
+					label = function(): string
+						return if expanded:get() then `Collapse {initial.role}` else `Expand {initial.role}`
+					end,
+					expanded = expanded,
+					on_click = function()
+						expanded:toggle()
+					end,
+				},
 			},
 		},
 		ui.presence(function(): string?

@@ -113,12 +113,12 @@ local AvatarControl = ui.component(function(): Node
 		end, function(id: string): Node
 			if id == "" then
 				return ui.row {
-					w = 28, h = 28, items = "center", justify = "center",
+					w = 34, h = 34, items = "center", justify = "center",
 					rounded = "$radius.full", bg = "$zeron.secondary.bg",
-					ds.Icon { name = "star", size = 16, color = "$accent" },
+					ds.Icon { name = "star", size = 18, color = "$accent" },
 				}
 			end
-			return ui.image { src = navigator.avatar_src(id, nil), w = 28, h = 28, fit = "cover", rounded = "$radius.full" }
+			return ui.image { src = navigator.avatar_src(id, nil), w = 34, h = 34, fit = "cover", rounded = "$radius.full" }
 		end),
 		ui.text {
 			function(): string
