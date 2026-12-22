@@ -638,7 +638,14 @@ local function request(
 		end
 	end
 	local ok_call, promise = pcall(engine, method, params)
-	if not ok_call or type(promise) ~= "table" or type(promise.after) ~= "function" then
+	local ptype = type(promise)
+	local ok_after, after_fn = false, nil
+	if ok_call and (ptype == "table" or ptype == "userdata") then
+		ok_after, after_fn = pcall(function()
+			return promise.after
+		end)
+	end
+	if not ok_call or not ok_after or type(after_fn) ~= "function" then
 		settle(false, { message = if not ok_call then tostring(promise) else "Navigator engine is unavailable." })
 	else
 		promise:after(function(reply: any)
@@ -651,7 +658,12 @@ local function request(
 				settle(false, { message = "The engine returned incomplete Navigator data. Please retry." })
 			end
 		end, function(err: any)
-			settle(false, err)
+			local msg = if type(err) == "string" and err ~= ""
+				then err
+				elseif (type(err) == "table" or type(err) == "userdata") and type(err.message) == "string" and err.message ~= ""
+					then err.message
+				else nil
+			settle(false, if msg then { message = msg } else err)
 		end)
 	end
 	return {

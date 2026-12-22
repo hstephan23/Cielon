@@ -235,6 +235,12 @@ local PresetRow = ui.component(function(props: { preset: navigator.CrewPreset, d
 			end,
 		})
 	end
+	local badges: { Node } = {}
+	if props.default then
+		table.insert(badges, ds.Badge { "Default", tone = "accent" })
+	end
+	table.insert(badges, ds.Badge { if customized then "Customized" elseif builtin then "Built-in" else "Custom",
+		tone = if customized then "info" else "neutral" })
 	return ui.column {
 		w_full = true,
 		ds.Settings.Row {
@@ -245,9 +251,7 @@ local PresetRow = ui.component(function(props: { preset: navigator.CrewPreset, d
 			badge = ui.row {
 				items = "center",
 				gap = "$space.1",
-				if props.default then ds.Badge { "Default", tone = "accent" } else nil,
-				ds.Badge { if customized then "Customized" elseif builtin then "Built-in" else "Custom",
-					tone = if customized then "info" else "neutral" },
+				table.unpack(badges),
 			},
 			control = ui.row {
 				items = "center",

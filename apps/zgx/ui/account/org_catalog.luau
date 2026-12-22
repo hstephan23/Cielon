@@ -720,7 +720,14 @@ function M.install(
 		end
 		if type(result) == "table" and result.kind == "mcp" and result.requires_consent == true then
 			local ok_ref, refreshing = pcall(mcp.refresh)
-			if ok_ref and type(refreshing) == "table" and type(refreshing.after) == "function" then
+			local rtype = type(refreshing)
+			local ok_after, after_fn = false, nil
+			if ok_ref and (rtype == "table" or rtype == "userdata") then
+				ok_after, after_fn = pcall(function()
+					return refreshing.after
+				end)
+			end
+			if ok_ref and ok_after and type(after_fn) == "function" then
 				refreshing:after(function() end, function() end)
 			end
 		end
