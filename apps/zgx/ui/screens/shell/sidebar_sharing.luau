@@ -41,6 +41,10 @@ local function matches(share: multiplayer.ShareSummary?): boolean
 end
 
 function M.in_projects(id: string): boolean
+	local raw = multiplayer.share_for(id)
+	if raw and raw.role ~= "owner" then
+		return false
+	end
 	local share = M.by_id:get()[id]
 	return (not share or share.role == "owner") and matches(share)
 end

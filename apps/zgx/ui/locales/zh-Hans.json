@@ -3426,6 +3426,10 @@
         "also_deletes_side": "{n, plural, other {{of, plural, =1 {它的} other {它们的}} # 个侧边对话也会一并删除。}}",
         "also_deletes_subagents": "{n, plural, other {{of, plural, =1 {它的} other {它们的}} # 个子智能体也会一并删除。}}",
         "also_deletes_both": "{of, plural, =1 {它的} other {它们的}} {subagents, plural, other {# 个子智能体}}和 {sides, plural, other {# 个侧边对话}}也会一并删除。",
+        "also_deletes_cloud": "它的 Cloud 机器也会一并删除。",
+        "also_deletes_cloud_some": "{n, plural, other {# 台 Cloud 机器也会一并删除。}}",
+        "also_deletes_shared": "队友将失去访问权限，其团队备注也会被移除。",
+        "also_deletes_shared_some": "{n, plural, other {包含 # 个共享会话——队友将失去访问权限，相关团队备注也会被移除。}}",
         "delete_title": "删除会话？",
         "delete_title_some": "{n, plural, other {删除 # 个会话？}}",
         "couldnt_delete": "无法删除“{title}”",
@@ -3845,7 +3849,12 @@
     },
     "session": {
       "missing_title": "找不到此对话",
-      "missing_body": "它可能已归档，或所在设备尚未同步。",
+      "missing_body": "它可能已被删除或归档，或所在设备尚未同步。",
+      "deleted_title": "此共享对话已被删除",
+      "deleted_body": "所有者已永久删除此对话。",
+      "revoked_title": "访问权限已移除",
+      "revoked_body": "你已不再拥有此共享对话的访问权限。",
+      "return_home": "返回主页",
       "new_chat": "新建对话",
       "offline_title": "暂时无法载入此对话",
       "offline_body": "Cielon 重新连接到智能体后将立即显示。"
@@ -5035,6 +5044,7 @@
     "shared": {
       "title": "已共享",
       "untitled": "未命名会话",
+      "archived_pill": "已归档",
       "frozen_pill": "已冻结",
       "org_tag": "组织",
       "empty_filter": "没有符合此筛选条件的共享会话",
@@ -5139,7 +5149,11 @@
       "request_review": "请求评审",
       "request_review_sent": "已发送评审请求",
       "request_review_toggle": "同时通知评审",
-      "reopened_by": "由 {name} 重新打开"
+      "reopened_by": "由 {name} 重新打开",
+      "readonly_deleted": "此共享对话已被删除，团队备注当前为只读状态。",
+      "readonly_revoked": "你对此共享对话的访问权限已被移除，团队备注当前为只读状态。",
+      "readonly_archived": "此对话已归档，团队备注当前为只读状态。",
+      "readonly_unavailable": "此对话已不可用，团队备注当前为只读状态。"
     },
     "share": {
       "button": "共享",
@@ -5189,12 +5203,15 @@
     "readonly": {
       "local_banner": "你可以在这里评论。只有驾驶者和所有者能向智能体发送指令。",
       "viewer_banner": "你可以在这里评论。评论不会进入智能体的上下文。",
-      "frozen_banner": "此会话已冻结 — 仅可查看历史记录和团队备注"
+      "frozen_banner": "此会话已冻结 — 仅可查看历史记录和团队备注",
+      "archived_banner": "此共享对话已归档，当前为只读状态。"
     },
     "error": {
       "policy_denied": "被组织策略阻止",
       "forbidden": "您无权更改此共享设置",
       "frozen": "此共享会话已冻结",
+      "deleted": "此共享对话已被删除。",
+      "archived": "此共享对话已归档，当前为只读状态。",
       "offline": "离线时不可用",
       "stale": "会话或组织已更改，请重试",
       "generic": "无法更新多人协作状态"
@@ -5492,6 +5509,8 @@
       "expired_turn_consumed": "1 轮控制权已使用",
       "expired_time_elapsed": "15 分钟控制窗口已到期",
       "expired_frozen": "控制权已结束——会话已冻结",
+      "expired_deleted": "控制权已结束——此共享对话已被删除",
+      "expired_archived": "控制权已结束——此共享对话已归档",
       "expired_policy": "控制权已结束——组织策略已禁用",
       "expired_incompatible_host": "控制权已结束——当前主机不支持临时控制权",
       "expired_superseded": "先前的控制授权已被替代",

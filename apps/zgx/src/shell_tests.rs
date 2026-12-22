@@ -975,6 +975,12 @@ fn sidebar_navigators_and_views_luau_suites_pass() {
         "brought back, it can be archived again",
         "on the shelf it has its project's icon",
         "a group folds and opens in one motion",
+        "a session with nothing under it reads as before",
+        "its side chats are said, as many as go",
+        "subagents and side chats are named both",
+        "a refused delete says so, and the session stays",
+        "a delete the host makes says nothing",
+        "sidebar-mp-polish:",
     ] {
         let report = zgx_script::test_runner::run(&ui, Some(filter), |outcome| {
             if let Some(failure) = &outcome.failure {

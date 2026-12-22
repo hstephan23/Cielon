@@ -2,6 +2,8 @@
 
 local ds = require("@ds")
 local sessions = require("@account/sessions")
+local multiplayer = require("@account/multiplayer")
+local cloud = require("@account/cloud")
 local project_calls = require("@account/projects")
 local project_editor_used = ui.state("shell_project_editor_used", false)
 local function project_editor(): any
@@ -356,11 +358,16 @@ local shelf = ui.computed(function(): { any }
 	if streamer.active:get() then
 		return {}
 	end
+	local just = only_project()
 	local names = devices()
 	local of = groups:get().of
+	local just_group = if just then of[just] else nil
 	local out = {}
 	for _, c in sessions.archived:get() do
 		if not sharing.in_projects(c.id) then continue end
+		if just and not (just_group and c.project and of[c.project] == just_group) then
+			continue
+		end
 		table.insert(out, {
 			id = c.id,
 			title = c.title,
@@ -762,14 +769,18 @@ local sleep_custom_at = ui.state("shell_sleep_custom_at", nil :: number?)
 local sleep_custom_open = ui.state("shell_sleep_custom_open", false)
 local new_title = ui.state("shell_rename_title", "")
 
-local function chat(id: string): sessions.Chat?
-	local now = sessions.now:peek()
+local function chat_in(now: any, id: string): sessions.Chat?
 	for _, c in now.chats do
 		if c.id == id then
 			return c
 		end
 	end
-	for _, list in (now :: any).children or {} do
+	for _, c in now.archived or {} do
+		if c.id == id then
+			return c
+		end
+	end
+	for _, list in now.children or {} do
 		for _, c in list do
 			if c.id == id then
 				return c :: any
@@ -779,13 +790,65 @@ local function chat(id: string): sessions.Chat?
 	return nil
 end
 
+local function chat(id: string): sessions.Chat?
+	return chat_in(sessions.now:peek(), id)
+end
+
+local function is_archived(id: string): boolean
+	for _, c in sessions.now:peek().archived or {} do
+		if c.id == id then
+			return true
+		end
+	end
+	return false
+end
+
 local function is_side(id: string): boolean
-	for _, c in sessions.now:peek().chats do
+	local now = sessions.now:peek()
+	for _, c in now.chats do
 		if c.id == id then
 			return false
 		end
 	end
-	return chat(id) ~= nil
+	for _, c in now.archived or {} do
+		if c.id == id then
+			return false
+		end
+	end
+	for _, list in (now :: any).children or {} do
+		for _, c in list do
+			if c.id == id then
+				return true
+			end
+		end
+	end
+	return false
+end
+
+local function shared_for(id: string): multiplayer.ShareSummary?
+	local share = multiplayer.share_for(id)
+	if share and multiplayer.has_audience(share) then
+		return share
+	end
+	return nil
+end
+
+local function is_cloud_chat(c: sessions.Chat?, all_devices: { sessions.Device }): boolean
+	if not c then
+		return false
+	end
+	if c.cloud == true or c.host_kind == "personal_cloud" or c.host_kind == "org_cloud" then
+		return true
+	end
+	if cloud.on_device(c.device) then
+		return true
+	end
+	for _, d in all_devices do
+		if d.id == c.device then
+			return d.cloud == true or d.platform == "cloud"
+		end
+	end
+	return false
 end
 
 local function put(ids: { string }, where: string?)
@@ -913,6 +976,15 @@ fit.sidebar_width(function(): number
 end)
 
 function M.archive(id: string)
+	local c = chat(id)
+	if c and (c.status == "working" or c.status == "waiting") then
+		return
+	end
+	local share = multiplayer.peek_share_for(id)
+	if share ~= nil and share.role ~= "owner" then
+		return
+	end
+	splits.evict_chat(id)
 	if route.current:peek().session == id then
 		route.new_chat()
 	end
@@ -1146,6 +1218,45 @@ local function menu_of(wanted: { string }): { any }?
 		return nil
 	end
 	local one = if #ids == 1 then chats[1] else nil
+	if one ~= nil and is_archived(one.id) then
+		local entries: { any } = {
+			{
+				label = locale.s("common.open"),
+				icon = "arrow-up-right",
+				on_select = function()
+					route.open_session(one.id)
+				end,
+			},
+			{
+				label = locale.s("settings.archived.restore"),
+				icon = "archive-up-minimalistic",
+				on_select = function()
+					sessions.unarchive(one.id)
+				end,
+			},
+			{
+				label = locale.s("common.copy"),
+				icon = "copy",
+				submenu = copies_menu(one),
+			},
+			{ separator = true },
+			{
+				label = locale.s("shell.sidebar.menu.delete"),
+				icon = "trash-bin-minimalistic",
+				danger = true,
+				on_select = function()
+					ask_delete({ one.id })
+				end,
+			},
+		}
+		local menus: { extend: ((entries: { any }, kind: string, context: { [string]: any }) -> { any })? }? =
+			boundary.load("@app/screens/plugins/menus")
+		local extend = menus and menus.extend
+		if extend then
+			return extend(entries, "session", { id = one.id })
+		end
+		return entries
+	end
 	local side = one ~= nil and is_side(one.id)
 	local pinned = all_in(ids, shared.places:peek().pinned)
 	local stream_kept = one ~= nil and streamer.is_chat_allowlisted_peek(one.id)
@@ -1368,6 +1479,18 @@ local function project_dialogs(): Node
 		end
 		return n
 	end
+	local function shared_chats_in(project_ids: { [string]: boolean }): number
+		local now = sessions.now:get()
+		local n = 0
+		for _, list in { now.chats, now.archived or {} } do
+			for _, c in list do
+				if c.project and project_ids[c.project] and shared_for(c.id) ~= nil then
+					n += 1
+				end
+			end
+		end
+		return n
+	end
 	local function removing(): string
 		local id = project_acting:get()
 		local p = project_of(id)
@@ -1384,7 +1507,20 @@ local function project_dialogs(): Node
 				device = d.name
 			end
 		end
-		return locale.s("shell.sidebar.project.removing", { name = name, n = n, device = device })
+		local text = locale.s("shell.sidebar.project.removing", { name = name, n = n, device = device })
+		if id then
+			local shared_n = shared_chats_in({ [id] = true })
+			if shared_n > 0 then
+				text = locale.s("shell.sidebar.session.will_delete_with", {
+					will = text,
+					also = locale.s("shell.sidebar.session.also_deletes_shared_some", { n = shared_n }),
+				})
+			end
+		end
+		return text
+	end
+	local function chosen_shared_count(): number
+		return shared_chats_in(project_remove_chosen:get())
 	end
 	return ui.column {
 		ui.presence(function(): string?
@@ -1416,11 +1552,25 @@ local function project_dialogs(): Node
 						end
 					end
 					for _, gone in going do
+						local project_chat_ids: { string } = {}
+						local now = sessions.now:peek()
+						for _, chat_list in { now.chats, now.archived or {} } do
+							for _, c in chat_list do
+								if c.project == gone then
+									table.insert(project_chat_ids, c.id)
+								end
+							end
+						end
 						local shown = route.session:peek()
 						if route.chat:peek().project == gone or (shown and shown.project == gone) then
 							route.new_chat()
 						end
-						project_calls.delete(gone):after(function() end, function(err: any)
+						project_calls.delete(gone):after(function()
+							for _, cid in project_chat_ids do
+								splits.evict_chat(cid)
+								route.forget_chat(cid)
+							end
+						end, function(err: any)
 							ds.toast.show { title = locale.s("shell.sidebar.project.couldnt_remove"), body = if type(err) == "string" then err else nil, tone = "danger" }
 						end)
 					end
@@ -1464,6 +1614,18 @@ local function project_dialogs(): Node
 							return q.id
 						end,
 					}),
+					ui.show(function(): boolean
+						return chosen_shared_count() > 0
+					end, ui.text {
+						function(): string
+							return locale.s("shell.sidebar.session.also_deletes_shared_some", { n = chosen_shared_count() })
+						end,
+						w_full = true,
+						wrap = true,
+						text_size = "$font.size.sm",
+						line_height = 18,
+						color = "$zeron.tone.warning.ink",
+					}),
 				}
 			end, { w_full = true }),
 		},
@@ -1475,9 +1637,12 @@ local function title_of(c: sessions.Chat?): string
 end
 local function delete_dialog(): Node
 	local function says(): string
-		local first, of = deleting:get()[1], delete_of:get()
+		local now = sessions.now:get()
+		local all_devices = sessions.devices:get()
+		local ids = deleting:get()
+		local first, of = ids[1], delete_of:get()
 		local will = if of == 1
-			then locale.s("shell.sidebar.session.will_delete", { title = title_of(if first then chat(first) else nil) })
+			then locale.s("shell.sidebar.session.will_delete", { title = title_of(if first then chat_in(now, first) else nil) })
 			else locale.s("shell.sidebar.session.will_delete_some", { n = of })
 		local subagents, sides = delete_subagents:get(), delete_sides:get()
 		local also = if subagents > 0 and sides > 0
@@ -1485,10 +1650,29 @@ local function delete_dialog(): Node
 			elseif subagents > 0 then locale.s("shell.sidebar.session.also_deletes_subagents", { of = of, n = subagents })
 			elseif sides > 0 then locale.s("shell.sidebar.session.also_deletes_side", { of = of, n = sides })
 			else nil
-		if not also then
-			return will
+		local text = if also then locale.s("shell.sidebar.session.will_delete_with", { will = will, also = also }) else will
+		local cloud_count, shared_count = 0, 0
+		for _, id in ids do
+			if is_cloud_chat(chat_in(now, id), all_devices) then
+				cloud_count += 1
+			end
+			if shared_for(id) ~= nil then
+				shared_count += 1
+			end
 		end
-		return locale.s("shell.sidebar.session.will_delete_with", { will = will, also = also })
+		if cloud_count > 0 then
+			local cloud_msg = if of == 1
+				then locale.s("shell.sidebar.session.also_deletes_cloud")
+				else locale.s("shell.sidebar.session.also_deletes_cloud_some", { n = cloud_count })
+			text = locale.s("shell.sidebar.session.will_delete_with", { will = text, also = cloud_msg })
+		end
+		if shared_count > 0 then
+			local shared_msg = if of == 1
+				then locale.s("shell.sidebar.session.also_deletes_shared")
+				else locale.s("shell.sidebar.session.also_deletes_shared_some", { n = shared_count })
+			text = locale.s("shell.sidebar.session.will_delete_with", { will = text, also = shared_msg })
+		end
+		return text
 	end
 	return ds.Dialog {
 		open = delete_open,
@@ -1505,16 +1689,26 @@ local function delete_dialog(): Node
 				deleting:set({})
 				for _, id in ids do
 					local title = title_of(chat(id))
-					if route.current:peek().session == id then
-						route.new_chat()
+					local function cleaned()
+						splits.evict_chat(id)
+						route.forget_chat(id)
 					end
-					sessions.delete(id):after(function() end, function(err: any)
-						ds.toast.show {
-							title = locale.s("shell.sidebar.session.couldnt_delete", { title = title }),
-							body = if type(err) == "string" and err ~= "" then err else nil,
-							tone = "warning",
-						}
-					end)
+					local call = sessions.delete(id)
+					if call and call.after then
+						call:after(cleaned, function(err: any)
+							local err_text = if type(err) == "string" and err ~= ""
+								then err
+								elseif type(err) == "table" and type(err.message) == "string" and err.message ~= "" then err.message
+								else nil
+							ds.toast.show {
+								title = locale.s("shell.sidebar.session.couldnt_delete", { title = title }),
+								body = err_text,
+								tone = "warning",
+							}
+						end)
+					else
+						cleaned()
+					end
 				end
 			end,
 		},

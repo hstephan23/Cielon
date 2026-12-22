@@ -1588,7 +1588,7 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 			return nil
 		end
 		return {
-			label = "Close pane",
+			label = ui.t("shell.split.close_pane") :: any,
 			on_click = function()
 				local splits_mod: any = boundary.load("@app/screens/shell/split")
 				if splits_mod and splits_mod.evict_chat then
@@ -1611,8 +1611,8 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 				return ds.EmptyState {
 					icon = "trash-bin-minimalistic",
 					size = "sm",
-					title = "This shared chat was deleted",
-					body = "The owner permanently deleted this conversation.",
+					title = ui.t("chat.session.deleted_title") :: any,
+					body = ui.t("chat.session.deleted_body") :: any,
 					action = close_pane_action(),
 					fill = true,
 				}
@@ -1620,8 +1620,8 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 				return ds.EmptyState {
 					icon = "shield-check",
 					size = "sm",
-					title = "Access removed",
-					body = "You no longer have access to this shared chat.",
+					title = ui.t("chat.session.revoked_title") :: any,
+					body = ui.t("chat.session.revoked_body") :: any,
 					action = close_pane_action(),
 					fill = true,
 				}

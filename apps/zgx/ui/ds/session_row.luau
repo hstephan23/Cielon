@@ -241,6 +241,7 @@ export type CornerProps = {
 	hovered: State<boolean>,
 	jump: (() -> number?)?,
 	action: Node?,
+	action_shown: (() -> boolean)?,
 }
 
 function M.Corner(props: CornerProps): Node
@@ -249,6 +250,10 @@ function M.Corner(props: CornerProps): Node
 		return nil
 	end
 	local action = props.action
+	local action_shown = props.action_shown
+	local function can_act(): boolean
+		return action ~= nil and (action_shown == nil or action_shown())
+	end
 	return ui.overlay {
 		shrink = 0,
 		relative = true,
@@ -258,7 +263,7 @@ function M.Corner(props: CornerProps): Node
 		justify = "center",
 		ui.div {
 			opacity = function(): number
-				return if (action ~= nil and hovered:get()) or jump() ~= nil then 0 else 1
+				return if (can_act() and hovered:get()) or jump() ~= nil then 0 else 1
 			end,
 			pointer_events = "none",
 			M.standing(props.cur),
@@ -280,7 +285,7 @@ function M.Corner(props: CornerProps): Node
 		if action
 			then ui.show(
 				function(): boolean
-					return hovered:get() and jump() == nil
+					return can_act() and hovered:get() and jump() == nil
 				end,
 				ui.div { absolute = true, right = -3, top = -3, action }
 			)

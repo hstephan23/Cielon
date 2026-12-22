@@ -212,11 +212,16 @@ function M.OwnerBadge(id: string): Node
 			return People.AvatarStack { people = participants:get(), size = 14, max = 1 }
 		end),
 		ui.show(function(): boolean
-			return #multiplayer.presence_for(id) > 0
+			local share = sharing.by_id:get()[id]
+			return not (share and share.archived == true) and #multiplayer.presence_for(id) > 0
 		end, ds.Dot { tone = "success", size = 5, label = locale.s("multiplayer.presence.active_label") }),
 		ui.show(function(): boolean
 			local share = sharing.by_id:get()[id]
-			return share ~= nil and share.frozen
+			return share ~= nil and share.archived == true
+		end, ds.Badge { locale.t("multiplayer.shared.archived_pill"), tone = "neutral", size = "sm" }),
+		ui.show(function(): boolean
+			local share = sharing.by_id:get()[id]
+			return share ~= nil and share.frozen and share.archived ~= true
 		end, ds.Badge { locale.t("multiplayer.shared.frozen_pill"), tone = "warning", size = "sm" }),
 	}
 end

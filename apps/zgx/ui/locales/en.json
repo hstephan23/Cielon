@@ -3426,6 +3426,10 @@
         "also_deletes_side": "{n, plural, one {This also deletes {of, plural, one {its} other {their}} side chat.} other {This also deletes {of, plural, one {its} other {their}} # side chats.}}",
         "also_deletes_subagents": "{n, plural, one {This also deletes {of, plural, one {its} other {their}} subagent.} other {This also deletes {of, plural, one {its} other {their}} # subagents.}}",
         "also_deletes_both": "This also deletes {of, plural, one {its} other {their}} {subagents, plural, one {# subagent} other {# subagents}} and {sides, plural, one {# side chat} other {# side chats}}.",
+        "also_deletes_cloud": "Its Cloud machine will also be deleted.",
+        "also_deletes_cloud_some": "{n, plural, one {# Cloud machine will also be deleted.} other {# Cloud machines will also be deleted.}}",
+        "also_deletes_shared": "Teammates will lose access and its Team Notes will be removed.",
+        "also_deletes_shared_some": "{n, plural, one {# shared session is included — teammates will lose access and its Team Notes will be removed.} other {# shared sessions are included — teammates will lose access and their Team Notes will be removed.}}",
         "delete_title": "Delete session?",
         "delete_title_some": "{n, plural, one {Delete # session?} other {Delete # sessions?}}",
         "couldnt_delete": "Couldn’t delete “{title}”",
@@ -3845,7 +3849,12 @@
     },
     "session": {
       "missing_title": "This chat isn't here",
-      "missing_body": "It may have been archived, or it's on a device that hasn't synced yet.",
+      "missing_body": "It may have been deleted or archived, or it's on a device that hasn't synced yet.",
+      "deleted_title": "This shared chat was deleted",
+      "deleted_body": "The owner permanently deleted this conversation.",
+      "revoked_title": "Access removed",
+      "revoked_body": "You no longer have access to this shared chat.",
+      "return_home": "Return home",
       "new_chat": "New chat",
       "offline_title": "Can't load this chat right now",
       "offline_body": "Cielon will show it as soon as it can reach your agents again."
@@ -5035,6 +5044,7 @@
     "shared": {
       "title": "Shared",
       "untitled": "Untitled session",
+      "archived_pill": "Archived",
       "frozen_pill": "Frozen",
       "org_tag": "Org",
       "empty_filter": "No shared sessions match this filter",
@@ -5139,7 +5149,11 @@
       "request_review": "Request review",
       "request_review_sent": "Review request sent",
       "request_review_toggle": "Notify for review",
-      "reopened_by": "Reopened by {name}"
+      "reopened_by": "Reopened by {name}",
+      "readonly_deleted": "This shared chat was deleted. Team Notes are read-only.",
+      "readonly_revoked": "Your access to this shared chat was removed. Team Notes are read-only.",
+      "readonly_archived": "This chat is archived. Team Notes are read-only.",
+      "readonly_unavailable": "This chat is no longer available. Team Notes are read-only."
     },
     "share": {
       "button": "Share",
@@ -5189,12 +5203,15 @@
     "readonly": {
       "local_banner": "You can comment here. Only Drivers and the owner can prompt the agent.",
       "viewer_banner": "You can comment here. Comments stay out of the agent’s context.",
-      "frozen_banner": "This session is frozen — reading history and Team Notes only"
+      "frozen_banner": "This session is frozen — reading history and Team Notes only",
+      "archived_banner": "This shared chat is archived and read-only."
     },
     "error": {
       "policy_denied": "Blocked by organization policy",
       "forbidden": "You do not have permission to change this share",
       "frozen": "This shared session is frozen",
+      "deleted": "This shared chat was deleted.",
+      "archived": "This shared chat is archived and read-only.",
       "offline": "Unavailable while offline",
       "stale": "Session or organization changed — please try again",
       "generic": "Could not update multiplayer state"
@@ -5492,6 +5509,8 @@
       "expired_turn_consumed": "1-turn control used",
       "expired_time_elapsed": "15-minute control window expired",
       "expired_frozen": "Control ended — session frozen",
+      "expired_deleted": "Control ended — this shared chat was deleted",
+      "expired_archived": "Control ended — this shared chat was archived",
       "expired_policy": "Control ended — disabled by organization policy",
       "expired_incompatible_host": "Control ended — host does not support temporary control",
       "expired_superseded": "Previous control grant superseded",
