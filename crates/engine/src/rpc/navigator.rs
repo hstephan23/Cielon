@@ -241,7 +241,7 @@ fn resolve_local_landing_source<F>(
 where
     F: FnOnce(&str) -> Result<Option<Option<String>>, RpcError>,
 {
-    let requires_worktree_path = task.isolation == TaskIsolation::Worktree
+    let requires_isolated_worktree = task.isolation == TaskIsolation::Worktree
         || task.branch.is_some()
         || task.worktree_id.is_some();
 
@@ -281,19 +281,29 @@ where
         },
     };
 
-    if requires_worktree_path {
-        let path = resolved_path.as_deref().ok_or_else(|| {
+    if requires_isolated_worktree {
+        let path = resolved_path.ok_or_else(|| {
             RpcError::Failed(format!(
                 "Cannot land isolated task '{}': missing worktree path",
                 task.id
             ))
         })?;
-        if !Path::new(path).exists() {
+        let wt_path = Path::new(&path);
+        if !wt_path.exists() {
             return Err(RpcError::Failed(format!(
                 "Cannot land isolated task '{}': worktree path '{}' does not exist",
                 task.id, path
             )));
         }
+        if same_git_checkout(wt_path, target_cwd) {
+            return Err(RpcError::Failed(format!(
+                "Cannot land isolated task '{}': worktree path '{}' resolves to the Navigator target checkout '{}'",
+                task.id,
+                path,
+                target_cwd.display()
+            )));
+        }
+        return Ok(LocalLandingSource::Worktree(path));
     }
 
     match resolved_path {
@@ -311,7 +321,7 @@ where
             }
         }
         None => {
-            // Only reached when `!requires_worktree_path` and `worker_chat_id` is absent
+            // Only reached when `!requires_isolated_worktree` and `worker_chat_id` is absent
             // (e.g. a read-only or unassigned task with no isolated target/worker).
             Ok(LocalLandingSource::InPlace)
         }
@@ -3070,6 +3080,156 @@ mod registration_tests {
         assert_eq!(
             resolve_local_landing_source(&unassigned, &repo_dir, |_| Ok(None)).unwrap(),
             LocalLandingSource::InPlace
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn resolve_local_landing_source_forbids_in_place_for_isolated_tasks() {
+        let base = std::env::temp_dir().join(format!(
+            "zeron-land-isolated-distinct-test-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let repo_dir = base.join("repo");
+        let repo_sub = repo_dir.join("src");
+        let wt_dir = base.join("linked-wt");
+        std::fs::create_dir_all(&repo_sub).unwrap();
+
+        let run_git = |dir: &Path, args: &[&str]| {
+            let out = Command::new("git")
+                .current_dir(dir)
+                .args(args)
+                .env("GIT_AUTHOR_NAME", "Test")
+                .env("GIT_AUTHOR_EMAIL", "test@example.com")
+                .env("GIT_COMMITTER_NAME", "Test")
+                .env("GIT_COMMITTER_EMAIL", "test@example.com")
+                .output()
+                .expect("git runs");
+            assert!(
+                out.status.success(),
+                "git {:?} failed: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        run_git(&repo_dir, &["init", "-b", "main"]);
+        std::fs::write(repo_sub.join("lib.rs"), "pub fn y() {}\n").unwrap();
+        run_git(&repo_dir, &["add", "."]);
+        run_git(&repo_dir, &["commit", "-m", "init"]);
+        run_git(
+            &repo_dir,
+            &["worktree", "add", "-b", "wt-isolated", wt_dir.to_str().unwrap()],
+        );
+
+        let repo_str = repo_dir.to_string_lossy().into_owned();
+        let repo_sub_str = repo_sub.to_string_lossy().into_owned();
+        let wt_str = wt_dir.to_string_lossy().into_owned();
+
+        // Isolated tasks whose worktree_path matches target_cwd (root or subdir) MUST fail.
+        for task in [
+            MissionTask {
+                id: "iso-wt-same".into(),
+                isolation: TaskIsolation::Worktree,
+                worktree_path: Some(repo_str.clone()),
+                ..Default::default()
+            },
+            MissionTask {
+                id: "iso-wt-subdir".into(),
+                isolation: TaskIsolation::Worktree,
+                worktree_path: Some(repo_sub_str.clone()),
+                ..Default::default()
+            },
+            MissionTask {
+                id: "iso-branch-same".into(),
+                isolation: TaskIsolation::Shared,
+                branch: Some("feat/iso".into()),
+                worktree_path: Some(repo_str.clone()),
+                ..Default::default()
+            },
+            MissionTask {
+                id: "iso-wtid-same".into(),
+                isolation: TaskIsolation::Shared,
+                worktree_id: Some("wt-123".into()),
+                worktree_path: Some(repo_sub_str.clone()),
+                ..Default::default()
+            },
+        ] {
+            let err = resolve_local_landing_source(&task, &repo_dir, |_| Ok(None))
+                .unwrap_err()
+                .to_string();
+            assert!(
+                err.contains("Navigator target checkout"),
+                "task {} must reject InPlace landing: {err}",
+                task.id
+            );
+        }
+
+        // Symlink to target_cwd must also be rejected for isolated tasks.
+        #[cfg(unix)]
+        {
+            let link = base.join("repo-link");
+            std::os::unix::fs::symlink(&repo_dir, &link).unwrap();
+            let sym_task = MissionTask {
+                id: "iso-symlink".into(),
+                isolation: TaskIsolation::Worktree,
+                worktree_path: Some(link.to_string_lossy().into_owned()),
+                ..Default::default()
+            };
+            let err = resolve_local_landing_source(&sym_task, &repo_dir, |_| Ok(None))
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("Navigator target checkout"), "{err}");
+        }
+
+        // Isolated tasks with missing worktree_path whose worker cwd resolves to target_cwd MUST fail.
+        for task in [
+            MissionTask {
+                id: "iso-worker-wt".into(),
+                isolation: TaskIsolation::Worktree,
+                worker_chat_id: Some("w-1".into()),
+                ..Default::default()
+            },
+            MissionTask {
+                id: "iso-worker-branch".into(),
+                isolation: TaskIsolation::Shared,
+                branch: Some("feat/iso".into()),
+                worker_chat_id: Some("w-1".into()),
+                ..Default::default()
+            },
+            MissionTask {
+                id: "iso-worker-wtid".into(),
+                isolation: TaskIsolation::Shared,
+                worktree_id: Some("wt-123".into()),
+                worker_chat_id: Some("w-1".into()),
+                ..Default::default()
+            },
+        ] {
+            let err = resolve_local_landing_source(&task, &repo_dir, |_| {
+                Ok(Some(Some(repo_sub_str.clone())))
+            })
+            .unwrap_err()
+            .to_string();
+            assert!(
+                err.contains("Navigator target checkout"),
+                "task {} must reject worker cwd matching target_cwd: {err}",
+                task.id
+            );
+        }
+
+        // Isolated task whose worker cwd resolves to a strictly distinct worktree succeeds as Worktree.
+        let distinct_via_worker = MissionTask {
+            id: "iso-worker-distinct".into(),
+            isolation: TaskIsolation::Worktree,
+            worker_chat_id: Some("w-1".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            resolve_local_landing_source(&distinct_via_worker, &repo_dir, |_| {
+                Ok(Some(Some(wt_str.clone())))
+            })
+            .unwrap(),
+            LocalLandingSource::Worktree(wt_str)
         );
 
         let _ = std::fs::remove_dir_all(&base);
