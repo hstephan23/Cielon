@@ -1,8 +1,8 @@
 use futures::StreamExt;
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot};
-use zeron_harness::{CancellationToken, Harness, RunControls, SteerMessage};
-use zeron_proto::{AgentEvent, DoneStatus, RunRequest, SandboxLevel};
+use cielon_harness::{CancellationToken, Harness, RunControls, SteerMessage};
+use cielon_proto::{AgentEvent, DoneStatus, RunRequest, SandboxLevel};
 
 async fn live_run(cancel: bool) {
     let cwd = tempfile::tempdir().unwrap();
@@ -35,7 +35,7 @@ async fn live_run(cancel: bool) {
         system_instructions: None,
         disable_native_subagents: false,
     };
-    let mut stream = zeron_harness::PiHarness::new()
+    let mut stream = cielon_harness::PiHarness::new()
         .run(request, controls)
         .await
         .expect("real Pi must start");

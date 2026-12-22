@@ -106,7 +106,7 @@ pub async fn pre_sleep_cleanup(data_dir: &Path) {
     let probe = machine_usage;
     let cleaning = tokio::task::spawn_blocking(move || {
         let started = Instant::now();
-        zeron_update::strip_cloud_unused_installed(&app_root);
+        cielon_update::strip_cloud_unused_installed(&app_root);
         let mut report = clean_codex_caches(&codex_home, CLEANUP_BUDGET);
         let rest = clean(
             checkout.as_deref(),

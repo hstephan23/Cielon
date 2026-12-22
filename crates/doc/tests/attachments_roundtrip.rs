@@ -1,9 +1,9 @@
-use zeron_doc::{SessionCommandEntry, SessionCommandPayload, SessionCommandStatus, SessionDoc};
+use cielon_doc::{SessionCommandEntry, SessionCommandPayload, SessionCommandStatus, SessionDoc};
 
 #[test]
 fn run_request_attachments_survive_command_round_trip() {
     let doc = SessionDoc::init("chat-1").unwrap();
-    let request = zeron_proto::RunRequest {
+    let request = cielon_proto::RunRequest {
         mcp: None,
         prompt: "p".into(),
         harness: None,
@@ -11,7 +11,7 @@ fn run_request_attachments_survive_command_round_trip() {
         reasoning: None,
         model_options: Default::default(),
         cwd: "/tmp".into(),
-        sandbox: zeron_proto::SandboxLevel::WorkspaceWrite,
+        sandbox: cielon_proto::SandboxLevel::WorkspaceWrite,
         auto_approve: true,
         access: Default::default(),
         plan: false,

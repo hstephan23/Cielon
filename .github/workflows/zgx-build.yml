@@ -68,7 +68,7 @@ jobs:
         env:
           ZERON_ENGINE_VERSION: ${{ inputs.version }}
           LUAU_CXXFLAGS: -DNDEBUG
-        run: cargo build --release --locked -p zeron --bin cielon-engine
+        run: cargo build --release --locked -p cielon --bin cielon-engine
       - name: import Developer ID certificate
         if: env.MACOS_CERT_P12 != ''
         run: |
@@ -172,7 +172,7 @@ jobs:
         env:
           ZERON_ENGINE_VERSION: ${{ inputs.version }}
           LUAU_CXXFLAGS: -DNDEBUG
-        run: cargo build --release --locked -p zeron --bin cielon-engine
+        run: cargo build --release --locked -p cielon --bin cielon-engine
       - name: package
         run: ZGX_ENGINE="$GITHUB_WORKSPACE/target/release/cielon-engine" scripts/package-linux.sh
       - name: inspect and install the tarball
@@ -229,7 +229,7 @@ jobs:
           ZERON_ENGINE_VERSION: ${{ inputs.version }}
           LUAU_CXXFLAGS: -DNDEBUG
         run: |
-          cargo build --release --locked -p zeron
+          cargo build --release --locked -p cielon
           if ($LASTEXITCODE -ne 0) { throw 'the engine failed to build' }
           "ZGX_ENGINE=$((Resolve-Path -LiteralPath './target/release/cielon.exe').Path)" >> $env:GITHUB_ENV
       - name: package installer and portable app

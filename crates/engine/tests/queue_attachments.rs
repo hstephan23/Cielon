@@ -7,12 +7,12 @@ use futures::StreamExt;
 use futures::stream::BoxStream;
 use tokio::sync::mpsc;
 
-use zeron_engine::doc_host::{
+use cielon_engine::doc_host::{
     BeginQueueEditOutcome, FinishQueueEditAction, FinishQueueEditOutcome,
 };
-use zeron_engine::{EngineCore, HarnessRegistry};
-use zeron_harness::{Harness, HarnessError, RunControls};
-use zeron_proto::{
+use cielon_engine::{EngineCore, HarnessRegistry};
+use cielon_harness::{Harness, HarnessError, RunControls};
+use cielon_proto::{
     AgentEvent, DoneStatus, HarnessId, Model, ReasoningLevel, RunRequest, SandboxLevel,
     SessionStatus, SteeringMode,
 };
@@ -342,10 +342,10 @@ async fn files_with_no_words_queue_and_reach_the_agent() {
     let rig = rig();
     running(&rig).await;
     let files = files(&rig);
-    let client = zeron_rpc::memory_client(rig.core.rpc_service());
+    let client = cielon_rpc::memory_client(rig.core.rpc_service());
     client
         .call(
-            zeron_rpc::methods::QUEUE_MESSAGE,
+            cielon_rpc::methods::QUEUE_MESSAGE,
             serde_json::json!({
                 "chatId": CHAT,
                 "text": "",
@@ -454,10 +454,10 @@ async fn clearing_the_words_of_a_row_with_files_keeps_it() {
 const THEIRS: &str = r"C:\Users\ADMIN\AppData\Local\Zeron\uploads\2fbd2b3b-image.png";
 
 async fn committed_here(rig: &Rig) -> String {
-    let client = zeron_rpc::memory_client(rig.core.rpc_service());
+    let client = cielon_rpc::memory_client(rig.core.rpc_service());
     client
         .call(
-            zeron_rpc::methods::UPLOAD_CHUNK,
+            cielon_rpc::methods::UPLOAD_CHUNK,
             serde_json::json!({
                 "uploadId": "2fbd2b3b-9c1e",
                 "seq": 0,
@@ -468,7 +468,7 @@ async fn committed_here(rig: &Rig) -> String {
         .unwrap();
     let reply = client
         .call(
-            zeron_rpc::methods::UPLOAD_COMMIT,
+            cielon_rpc::methods::UPLOAD_COMMIT,
             serde_json::json!({ "uploadId": "2fbd2b3b-9c1e", "fileName": "image.png" }),
         )
         .await

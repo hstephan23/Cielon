@@ -5,8 +5,8 @@ use std::path::PathBuf;
 
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use zeron_harness::{AcpHarness, Harness, acp_registry as reg};
-use zeron_proto::{HarnessId, RegistryAgent};
+use cielon_harness::{AcpHarness, Harness, acp_registry as reg};
+use cielon_proto::{HarnessId, RegistryAgent};
 
 fn fixture() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake-acp.sh")
@@ -150,7 +150,7 @@ async fn fetch_antigravity_release_reads_official_acp_registry_entry() {
                 "description": "Google's AI coding agent",
                 "authors": ["Google LLC"],
                 "license": "proprietary",
-                "license_url": zeron_harness::acp::ANTIGRAVITY_TERMS_URL,
+                "license_url": cielon_harness::acp::ANTIGRAVITY_TERMS_URL,
                 "distribution": {
                     "binary": {
                         platform: {
@@ -170,7 +170,7 @@ async fn fetch_antigravity_release_reads_official_acp_registry_entry() {
         std::env::set_var("ZERON_ACP_REGISTRY_URL", format!("{base}/registry.json"));
     }
     let client = reqwest::Client::new();
-    let release = zeron_harness::acp::fetch_antigravity_release(&client)
+    let release = cielon_harness::acp::fetch_antigravity_release(&client)
         .await
         .expect("fetch antigravity release from ACP registry");
     unsafe {
@@ -181,8 +181,8 @@ async fn fetch_antigravity_release_reads_official_acp_registry_entry() {
     assert_eq!(release.sha256.as_deref(), Some(expected_sha));
     assert_eq!(
         release.license_url.as_deref(),
-        Some(zeron_harness::acp::ANTIGRAVITY_TERMS_URL)
+        Some(cielon_harness::acp::ANTIGRAVITY_TERMS_URL)
     );
-    assert_eq!(release.terms_url(), zeron_harness::acp::ANTIGRAVITY_TERMS_URL);
+    assert_eq!(release.terms_url(), cielon_harness::acp::ANTIGRAVITY_TERMS_URL);
     assert!(release.installable());
 }

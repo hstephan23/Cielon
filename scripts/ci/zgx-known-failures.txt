@@ -2,8 +2,8 @@
 # its CI job (zgx-tests.yml) gates everything else. Every other failure fails the
 # job. A known one that passes again is reported: then delete its line.
 #
-#   rust: <test path>         `cargo test --bin zeron-zgx` (skipped, exact name)
-#   rust-windows: <test path> `cargo test --bin zeron-zgx` on Windows only
+#   rust: <test path>         `cargo test --bin cielon-zgx` (skipped, exact name)
+#   rust-windows: <test path> `cargo test --bin cielon-zgx` on Windows only
 #                             (skipped, exact name)
 #   tests: <test name>        `cargo test --test '*'`, apps/zgx/tests/*.rs
 #                             (skipped, exact name)

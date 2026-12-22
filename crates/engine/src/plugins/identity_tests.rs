@@ -12,7 +12,7 @@ mod shim {
     }
 
     pub async fn as_peer<F: std::future::Future>(f: F) -> F::Output {
-        zeron_rpc::with_caller(zeron_rpc::Caller::Peer { device: None, grant: None }, f).await
+        cielon_rpc::with_caller(cielon_rpc::Caller::Peer { device: None, grant: None }, f).await
     }
 
     pub async fn retire(plugins: &Plugins) {
@@ -310,8 +310,8 @@ async fn r14_deliveries_fail_closed() {
     let message = channel.next().await.unwrap();
     assert_ne!(message["from"]["id"], "dev-1", "a peer can't say it's this device: {message}");
     assert_eq!(message["from"]["id"], "unknown", "a dial the edge didn't verify is nobody in particular");
-    let stamped = zeron_rpc::with_caller(
-        zeron_rpc::Caller::Peer { device: Some("dev-7".into()), grant: None },
+    let stamped = cielon_rpc::with_caller(
+        cielon_rpc::Caller::Peer { device: Some("dev-7".into()), grant: None },
         call(&f.plugins, methods::PLUGIN_DELIVER, deliver("sync", None, serde_json::json!(2))),
     )
     .await

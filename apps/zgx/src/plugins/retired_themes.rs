@@ -35,7 +35,7 @@ pub fn written_by_zeron(templates: &Path, id: &str) -> Option<String> {
     let key = manifest[MARK].as_str().filter(|k| !k.is_empty())?;
     let base = format!("theme-{key}");
     let at_its_id = id == base || id.strip_prefix(&format!("{base}-")).is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
-    let palette = std::fs::read_to_string(dir.join(FILE)).ok().and_then(|t| zeron_theme::luau_data::parse(&t));
+    let palette = std::fs::read_to_string(dir.join(FILE)).ok().and_then(|t| cielon_theme::luau_data::parse(&t));
     (at_its_id && manifest["author"] == "Zeron" && palette.is_some()).then(|| key.to_string())
 }
 

@@ -3,7 +3,7 @@ use super::*;
 use crate::zeron::Zeron;
 use async_trait::async_trait;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use zeron_rpc::{RpcError, RpcReply, RpcService, memory_client, methods};
+use cielon_rpc::{RpcError, RpcReply, RpcService, memory_client, methods};
 
 #[derive(Default)]
 struct Engine {
@@ -57,7 +57,7 @@ async fn server(engine: Arc<Engine>) -> McpHttpServer {
 
 fn factory(engine: Arc<Engine>) -> ToolsFactory {
     Arc::new(move |origin: &Origin| {
-        let service = zeron_rpc::agent_service(
+        let service = cielon_rpc::agent_service(
             engine.clone(),
             origin.chat_id.clone().unwrap_or_default(),
         );
@@ -191,7 +191,7 @@ async fn one_run_s_token_acts_only_as_its_own_chat() {
     assert_eq!(status, 200);
     assert_eq!(*lock(&engine.awaited), ["chat-a", "chat-b"], "each token speaks for its own run's chat");
 
-    let client = memory_client(zeron_rpc::agent_service(engine.clone(), "chat-a".into()));
+    let client = memory_client(cielon_rpc::agent_service(engine.clone(), "chat-a".into()));
     let refused = client
         .call(methods::AWAIT_BACKGROUND, json!({ "chatId": "chat-b", "taskIds": ["t"], "waiting": true }))
         .await
@@ -1220,7 +1220,7 @@ async fn grant_revocation_closes_observer_queue_atomically_for_mid_body_pool_cal
     let pool_for_tools = pool.clone();
     let tools_factory: ToolsFactory = Arc::new(move |origin| {
         let obs = obs_clone.clone();
-        let service = zeron_rpc::agent_service(
+        let service = cielon_rpc::agent_service(
             Arc::new(Engine::default()),
             origin.chat_id.clone().unwrap_or_default(),
         );
@@ -1398,7 +1398,7 @@ async fn restricted_mode_blocks_all_pool_routes() {
             chat_id: Some("chat-restricted".into()),
             device_id: Some("d".into()),
             compact_bridge: true,
-            access: zeron_proto::AccessMode::Supervised,
+            access: cielon_proto::AccessMode::Supervised,
             allow_external_pool_calls: false,
             ..Default::default()
         })

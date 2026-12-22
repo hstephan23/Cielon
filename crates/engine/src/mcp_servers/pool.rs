@@ -10,12 +10,12 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{Notify, RwLock, mpsc, oneshot};
 
-use zeron_harness::process::{ChildStdin, Command as HarnessCommand, Stdio as HarnessStdio, owned};
-use zeron_mcp::pool::{
+use cielon_harness::process::{ChildStdin, Command as HarnessCommand, Stdio as HarnessStdio, owned};
+use cielon_mcp::pool::{
     ExternalMcpPool, PoolFuture, PooledCallResult, PooledServerInfo, PooledToolSchema,
     PooledToolSummary, SessionScope, summarize_description,
 };
-use zeron_proto::{McpAuthKind, McpServerStatus, McpServerView, McpTransport};
+use cielon_proto::{McpAuthKind, McpServerStatus, McpServerView, McpTransport};
 
 use super::gateway::canonical_bearer;
 use super::{McpServers, ResolvedUpstream};
@@ -630,7 +630,7 @@ struct StdioWriteItem {
     bytes: Vec<u8>,
     deadline: Instant,
     claim: Arc<AtomicU8>,
-    revocation: Option<Arc<zeron_mcp::pool::GrantRevocation>>,
+    revocation: Option<Arc<cielon_mcp::pool::GrantRevocation>>,
     ack: Option<oneshot::Sender<Result<(), String>>>,
 }
 
@@ -2320,7 +2320,7 @@ impl PoolInner {
             .iter()
             .find(|(k, _)| k.eq_ignore_ascii_case("PATH"))
             .map(|(_, v)| OsStr::new(v.as_str()));
-        let composed_path = zeron_harness::composed_child_path(server_path_override);
+        let composed_path = cielon_harness::composed_child_path(server_path_override);
         let exe = resolve_stdio_executable(
             command,
             composed_path.as_deref(),
@@ -2336,7 +2336,7 @@ impl PoolInner {
 
         cmd.env_clear();
         apply_safe_stdio_baseline_env(&mut cmd);
-        zeron_harness::compose_child_path(&mut cmd, &exe);
+        cielon_harness::compose_child_path(&mut cmd, &exe);
         if let Some(merged_path) = merge_path_with_exe_and_override(&exe, server_path_override) {
             cmd.env("PATH", merged_path);
         }
@@ -3376,7 +3376,7 @@ async fn stdio_write_notification(
     server_id: &str,
     sess: &StdioSession,
     payload: &Value,
-    revocation: Option<&Arc<zeron_mcp::pool::GrantRevocation>>,
+    revocation: Option<&Arc<cielon_mcp::pool::GrantRevocation>>,
     deadline: Instant,
 ) -> Result<(), String> {
     let mut bytes = serde_json::to_vec(payload).map_err(|e| format!("serialize JSON-RPC: {e}"))?;
@@ -3432,7 +3432,7 @@ async fn stdio_request_raw(
     sess: &StdioSession,
     id: u64,
     payload: &Value,
-    revocation: Option<&Arc<zeron_mcp::pool::GrantRevocation>>,
+    revocation: Option<&Arc<cielon_mcp::pool::GrantRevocation>>,
     deadline: Instant,
 ) -> Result<Value, RpcFailure> {
     if !sess.alive.load(Ordering::Acquire) {
@@ -3643,7 +3643,7 @@ fn merge_path_with_exe_and_override(
     let extra = (!prefix.is_empty())
         .then(|| std::env::join_paths(&prefix).ok())
         .flatten();
-    zeron_harness::composed_child_path(extra.as_deref())
+    cielon_harness::composed_child_path(extra.as_deref())
 }
 
 fn resolve_stdio_executable(
@@ -4334,7 +4334,7 @@ mod tests {
     use super::*;
 
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use zeron_proto::UpsertMcpServerRequest;
+    use cielon_proto::UpsertMcpServerRequest;
 
     use crate::profile::EngineProfile;
 
@@ -5463,7 +5463,7 @@ done
     async fn cancelled_queued_stdio_write_never_reaches_child_stdin() {
         let (writer_tx, writer_rx) = mpsc::channel::<StdioWriteItem>(4);
         let (_proto_tx, proto_rx) = mpsc::channel::<StdioWriteItem>(4);
-        let revocation = zeron_mcp::pool::GrantRevocation::new();
+        let revocation = cielon_mcp::pool::GrantRevocation::new();
         let claim = Arc::new(AtomicU8::new(WRITE_QUEUED));
         let (ack_tx, ack_rx) = oneshot::channel();
         let claim_hook = claim.clone();
@@ -5499,7 +5499,7 @@ done
         let mut stdout = BufReader::new(child.stdout.take().unwrap());
         let alive = Arc::new(AtomicBool::new(true));
         let pending: PendingMap = Arc::new(Mutex::new(HashMap::new()));
-        let live_revocation = zeron_mcp::pool::GrantRevocation::new();
+        let live_revocation = cielon_mcp::pool::GrantRevocation::new();
         let live_claim = Arc::new(AtomicU8::new(WRITE_QUEUED));
         let (ack2_tx, ack2_rx) = oneshot::channel();
         writer_tx
@@ -5972,7 +5972,7 @@ done
                 &vault_base,
                 "org-1",
                 "user-1",
-                Arc::new(zeron_rpc::StaticToken("user-bearer".into())),
+                Arc::new(cielon_rpc::StaticToken("user-bearer".into())),
                 signer,
                 super::super::build_http_client(),
             ));
@@ -6042,7 +6042,7 @@ done
             &vault_base,
             "org-1",
             "user-1",
-            Arc::new(zeron_rpc::StaticToken("user-bearer".into())),
+            Arc::new(cielon_rpc::StaticToken("user-bearer".into())),
             signer,
             super::super::build_http_client(),
         ));

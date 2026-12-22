@@ -1,7 +1,7 @@
 use serde::Deserialize;
 use serde_json::{Value, json};
-use zeron_proto::{AccessMode, Chat, ChildKind, DelegatedStatus, DelegatedTask, DelegatedTaskView, DelegationMode};
-use zeron_rpc::methods;
+use cielon_proto::{AccessMode, Chat, ChildKind, DelegatedStatus, DelegatedTask, DelegatedTaskView, DelegationMode};
+use cielon_rpc::methods;
 
 use super::{Delivered, ToolDef, Tools};
 use crate::zeron::{Delegation, short};
@@ -26,10 +26,10 @@ pub(super) enum Wake {
 }
 
 impl Wake {
-    fn wire(self) -> zeron_proto::CompletionWake {
+    fn wire(self) -> cielon_proto::CompletionWake {
         match self {
-            Wake::Each => zeron_proto::CompletionWake::Always,
-            Wake::All => zeron_proto::CompletionWake::SettledOnly,
+            Wake::Each => cielon_proto::CompletionWake::Always,
+            Wake::All => cielon_proto::CompletionWake::SettledOnly,
         }
     }
 }
@@ -264,7 +264,7 @@ impl Tools {
     pub(super) async fn enqueue_slot_command(
         &self,
         task_id: &str,
-        command: &zeron_doc::SessionCommandPayload,
+        command: &cielon_doc::SessionCommandPayload,
         mission_task_id: Option<&str>,
         is_reviewer: Option<bool>,
     ) -> anyhow::Result<bool> {
@@ -384,7 +384,7 @@ impl Tools {
                 "awaitingSlot": t.task.awaiting_slot,
                 "mode": t.task.mode,
                 "delivery": t.task.delivery_state,
-                "stopped": t.cohort == zeron_proto::CohortDisposition::Stopped,
+                "stopped": t.cohort == cielon_proto::CohortDisposition::Stopped,
                 "unreachable": t.unreachable,
                 "startedAt": t.task.created_at,
                 "settledAt": t.task.settled_at,
@@ -487,9 +487,9 @@ impl Tools {
         let live = baseline
             .as_ref()
             .map(|s| s.status)
-            .unwrap_or(zeron_proto::SessionStatus::Idle);
+            .unwrap_or(cielon_proto::SessionStatus::Idle);
         let mode = match live {
-            zeron_proto::SessionStatus::Working => {
+            cielon_proto::SessionStatus::Working => {
                 let steerable = nav_chat
                     .config
                     .as_ref()
@@ -498,8 +498,8 @@ impl Tools {
                     .unwrap_or(false);
                 if steerable { "steer" } else { "queue" }
             }
-            zeron_proto::SessionStatus::AwaitingInput => "queue",
-            zeron_proto::SessionStatus::Idle | zeron_proto::SessionStatus::Errored => "run",
+            cielon_proto::SessionStatus::AwaitingInput => "queue",
+            cielon_proto::SessionStatus::Idle | cielon_proto::SessionStatus::Errored => "run",
         };
         let message_id = uuid::Uuid::new_v4().to_string();
         let delivered = self

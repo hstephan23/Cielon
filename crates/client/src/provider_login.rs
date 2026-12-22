@@ -8,7 +8,7 @@ use sha2::{Digest as _, Sha256};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
-use zeron_proto::{VaultAccountProfile, VaultProvider};
+use cielon_proto::{VaultAccountProfile, VaultProvider};
 
 use crate::Client;
 use crate::error::{ClientError, Result};

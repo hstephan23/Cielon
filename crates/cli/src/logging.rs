@@ -119,7 +119,7 @@ fn matches_target_prefix(target: &str, prefix: &str) -> bool {
 }
 
 pub fn should_capture_error_log(target: &str) -> bool {
-    if matches_target_prefix(target, "zeron_cli::logging") {
+    if matches_target_prefix(target, "cielon_cli::logging") {
         return false;
     }
     if matches_target_prefix(target, "webrtc::peer_connection")
@@ -237,7 +237,7 @@ pub fn long_running_setup() {
         tracing::error!(panic = %info,
             backtrace = %std::backtrace::Backtrace::force_capture(),
             "application panic");
-        zeron_update::transaction::note_trial_panicked(&info.to_string());
+        cielon_update::transaction::note_trial_panicked(&info.to_string());
         default_hook(info);
     }));
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
@@ -700,7 +700,7 @@ mod error_capture_filter_tests {
             "rtc_dtls::handshake",
             "rtc_stun::client",
             "rtc_turn::client",
-            "zeron_cli::logging",
+            "cielon_cli::logging",
         ] {
             assert!(
                 !should_capture_error_log(target),
@@ -712,11 +712,11 @@ mod error_capture_filter_tests {
     #[test]
     fn preserves_real_zeron_engine_and_preview_error_targets() {
         for target in [
-            "zeron_engine::doc_host",
-            "zeron_sync::chat_client",
-            "zeron_preview::peer",
-            "zeron_preview::service",
-            "zeron_engine::workspace_search",
+            "cielon_engine::doc_host",
+            "cielon_sync::chat_client",
+            "cielon_preview::peer",
+            "cielon_preview::service",
+            "cielon_engine::workspace_search",
             "webrtc::runtime::tokio",
             "webrtc_other::module",
         ] {
@@ -757,7 +757,7 @@ mod error_capture_filter_tests {
                 { "log.line" } = 42u64,
                 "disk quota exceeded"
             );
-            tracing::error!(target: "zeron_engine::doc_host", "real engine error");
+            tracing::error!(target: "cielon_engine::doc_host", "real engine error");
         });
         let captured = recorded.lock().unwrap();
         assert_eq!(captured.len(), 2);
@@ -770,7 +770,7 @@ mod error_capture_filter_tests {
                 message: "disk quota exceeded".into(),
             }
         );
-        assert_eq!(captured[1].target, "zeron_engine::doc_host");
+        assert_eq!(captured[1].target, "cielon_engine::doc_host");
         assert_eq!(captured[1].message, "real engine error");
     }
 }

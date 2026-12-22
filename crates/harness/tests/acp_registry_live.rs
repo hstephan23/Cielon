@@ -2,8 +2,8 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use zeron_harness::acp_registry as reg;
-use zeron_proto::RegistryAgent;
+use cielon_harness::acp_registry as reg;
+use cielon_proto::RegistryAgent;
 
 #[tokio::test]
 #[ignore = "downloads agents from the live ACP registry"]
@@ -118,8 +118,8 @@ async fn live_registry_sign_ins_report_their_page() {
         let _ = std::fs::remove_file(&opened);
         let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
         let log = seen.clone();
-        let harness = zeron_harness::AcpHarness::registry(agent, &entry.name);
-        let options = zeron_harness::acp::SignInOptions {
+        let harness = cielon_harness::AcpHarness::registry(agent, &entry.name);
+        let options = cielon_harness::acp::SignInOptions {
             browser: Some(browser.clone()),
             method: None,
             env: vec![("HOME".into(), home.clone().into()), ("ZERON_LOGIN_URL_FILE".into(), opened.clone().into())],

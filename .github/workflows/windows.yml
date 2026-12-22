@@ -39,8 +39,8 @@ jobs:
       - name: Build tests
         run: >-
           cargo nextest run --config-file scripts/ci/nextest.toml --no-run --release --locked
-          -p zeron-harness -p zeron -p zeron-update -p zeron-notify -p zeron-preview -p zeron-proto -p zeron-engine -p zeron-voice-media
-          --features zeron-harness/native-fixture
+          -p cielon-harness -p cielon -p cielon-update -p cielon-notify -p cielon-preview -p cielon-proto -p cielon-engine -p cielon-voice-media
+          --features cielon-harness/native-fixture
           --lib --bins
           --test codex_availability --test windows_native --test opencode --test cursor_shim --test pi_rpc
           --test background_engine --test noop_browser --test discovery
@@ -50,13 +50,13 @@ jobs:
           RUST_BACKTRACE: '1'
         run: >-
           cargo nextest run --config-file scripts/ci/nextest.toml --release --locked --no-fail-fast
-          -p zeron-harness -p zeron -p zeron-update -p zeron-notify -p zeron-preview -p zeron-proto -p zeron-engine -p zeron-voice-media
-          --features zeron-harness/native-fixture
+          -p cielon-harness -p cielon -p cielon-update -p cielon-notify -p cielon-preview -p cielon-proto -p cielon-engine -p cielon-voice-media
+          --features cielon-harness/native-fixture
           --lib --bins
           --test codex_availability --test windows_native --test opencode --test cursor_shim --test pi_rpc
           --test background_engine --test noop_browser --test discovery
           --test worktree_on_run --test codex_catalog --test codex_login_resolution --test auth
-          -E "package(zeron-harness) | package(zeron) | package(zeron-update) | package(zeron-notify) | package(zeron-preview) | (package(zeron-voice-media) & kind(lib)) | (package(zeron-proto) & test(device_paths)) | (package(zeron-engine) & (kind(lib) | binary_id(zeron-engine::codex_catalog) | binary_id(zeron-engine::codex_login_resolution) | binary_id(zeron-engine::auth) | (binary_id(zeron-engine::worktree_on_run) & test(worktree_location_))))"
+          -E "package(cielon-harness) | package(cielon) | package(cielon-update) | package(cielon-notify) | package(cielon-preview) | (package(cielon-voice-media) & kind(lib)) | (package(cielon-proto) & test(device_paths)) | (package(cielon-engine) & (kind(lib) | binary_id(cielon-engine::codex_catalog) | binary_id(cielon-engine::codex_login_resolution) | binary_id(cielon-engine::auth) | (binary_id(cielon-engine::worktree_on_run) & test(worktree_location_))))"
       - name: Compiler cache stats
         if: always()
         run: |
@@ -82,7 +82,7 @@ jobs:
       - name: Build the cielon binary
         env:
           LUAU_CXXFLAGS: -DNDEBUG
-        run: cargo build --release --locked -p zeron
+        run: cargo build --release --locked -p cielon
       - name: Verify portable and installer packaging
         run: ./scripts/package-windows.ps1 -ReleasesUrl "https://github.com/$env:GITHUB_REPOSITORY/releases/latest/download"
       - name: Installer install/uninstall

@@ -9,7 +9,7 @@ use futures::stream::BoxStream;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
-use zeron_proto::{
+use cielon_proto::{
     AccessMode, AgentEvent, DoneStatus, HarnessId, Model, ModelOption, ModelOptionChoice, ModelProvider,
     ReasoningLevel, RunRequest, SlashCommand, SteeringMode, TodoItem, TodoStatus, ToolCall,
     UserInputAnswer, UserInputQuestion,
@@ -292,7 +292,7 @@ impl OpencodeHarness {
     async fn server(
         &self,
         cwd: Option<&str>,
-        mcp: Option<&zeron_proto::McpServer>,
+        mcp: Option<&cielon_proto::McpServer>,
     ) -> Result<Server, HarnessError> {
         let env = crate::catalog_env::get(self.id());
         self.server_with_env(cwd, mcp, &[], &env, AccessMode::FullAccess)
@@ -302,8 +302,8 @@ impl OpencodeHarness {
     async fn server_with_env(
         &self,
         cwd: Option<&str>,
-        mcp: Option<&zeron_proto::McpServer>,
-        extra_mcp: &[zeron_proto::McpServer],
+        mcp: Option<&cielon_proto::McpServer>,
+        extra_mcp: &[cielon_proto::McpServer],
         run_env: &std::collections::BTreeMap<String, String>,
         access: AccessMode,
     ) -> Result<Server, HarnessError> {
@@ -315,7 +315,7 @@ impl OpencodeHarness {
         let mut server = if let Some(base) = &self.base_url {
             if !extra_mcp.is_empty() {
                 tracing::warn!(
-                    target: "zeron_harness::opencode",
+                    target: "cielon_harness::opencode",
                     count = extra_mcp.len(),
                     "attached to an existing opencode server; plugin MCP servers are skipped"
                 );
@@ -457,7 +457,7 @@ impl Harness for OpencodeHarness {
     async fn skills(
         &self,
         cwd: &std::path::Path,
-    ) -> Result<Option<Vec<zeron_proto::invocation::Skill>>, HarnessError> {
+    ) -> Result<Option<Vec<cielon_proto::invocation::Skill>>, HarnessError> {
         let mut skills = crate::skills::discover(self.id(), cwd).await?;
         let _guard = self.probe_lock.lock().await;
         let directory = cwd
@@ -498,7 +498,7 @@ impl Harness for OpencodeHarness {
         controls: RunControls,
     ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
         let initial_native_command_selected = selected_native_command(&request.prompt, self.id());
-        request.prompt = zeron_proto::invocation::harness_prompt(&request.prompt, self.id());
+        request.prompt = cielon_proto::invocation::harness_prompt(&request.prompt, self.id());
         let cwd = (!request.cwd.is_empty()).then(|| request.cwd.clone());
         let server = self
             .server_with_env(
@@ -655,7 +655,7 @@ impl Server {
         exe: &std::path::Path,
         cwd: Option<&str>,
         startup: Duration,
-        mcp: Option<&zeron_proto::McpServer>,
+        mcp: Option<&cielon_proto::McpServer>,
     ) -> Result<Self, HarnessError> {
         Self::spawn_with_env(
             exe,
@@ -673,7 +673,7 @@ impl Server {
         exe: &std::path::Path,
         cwd: Option<&str>,
         startup: Duration,
-        mcp: Option<&zeron_proto::McpServer>,
+        mcp: Option<&cielon_proto::McpServer>,
         run_env: &std::collections::BTreeMap<String, String>,
         access: AccessMode,
     ) -> Result<Self, HarnessError> {
@@ -684,8 +684,8 @@ impl Server {
         exe: &std::path::Path,
         cwd: Option<&str>,
         startup: Duration,
-        mcp: Option<&zeron_proto::McpServer>,
-        extra_mcp: &[zeron_proto::McpServer],
+        mcp: Option<&cielon_proto::McpServer>,
+        extra_mcp: &[cielon_proto::McpServer],
         run_env: &std::collections::BTreeMap<String, String>,
         access: AccessMode,
     ) -> Result<Self, HarnessError> {
@@ -707,7 +707,7 @@ impl Server {
                 Err(SpawnFailure::Retryable(error)) if attempt < SPAWN_RETRIES => {
                     attempt += 1;
                     tracing::warn!(
-                        target: "zeron_harness::opencode",
+                        target: "cielon_harness::opencode",
                         attempt,
                         %error,
                         "opencode serve exited at startup on a transient fault; retrying"
@@ -727,8 +727,8 @@ impl Server {
         exe: &std::path::Path,
         cwd: Option<&str>,
         startup: Duration,
-        mcp: Option<&zeron_proto::McpServer>,
-        extra_mcp: &[zeron_proto::McpServer],
+        mcp: Option<&cielon_proto::McpServer>,
+        extra_mcp: &[cielon_proto::McpServer],
         run_env: &std::collections::BTreeMap<String, String>,
         access: AccessMode,
         version: Option<&semver::Version>,
@@ -820,7 +820,7 @@ impl Server {
                 let mut lines = crate::lossy_lines::lossy_lines(stderr);
                 let mut migration = MigrationRace::default();
                 while let Ok(Some(line)) = lines.next_line().await {
-                    tracing::debug!(target: "zeron_harness::opencode", "stderr: {line}");
+                    tracing::debug!(target: "cielon_harness::opencode", "stderr: {line}");
                     if migration.feed(&line)
                         || is_database_locked(&line)
                         || is_address_in_use(&line)
@@ -838,7 +838,7 @@ impl Server {
             tokio::spawn(async move {
                 let mut lines = crate::lossy_lines::lossy_lines(stdout);
                 while let Ok(Some(line)) = lines.next_line().await {
-                    tracing::debug!(target: "zeron_harness::opencode", "stdout: {line}");
+                    tracing::debug!(target: "cielon_harness::opencode", "stdout: {line}");
                     if line.to_ascii_lowercase().contains("server listening on") {
                         listening.notify_one();
                     }
@@ -1167,7 +1167,7 @@ impl Server {
                 Ok(list) => unwrap_data(list).as_array().cloned().unwrap_or_default(),
                 Err(e) => {
                     tracing::debug!(
-                        target: "zeron_harness::opencode",
+                        target: "cielon_harness::opencode",
                         "pending request sweep: {e}"
                     );
                     Vec::new()
@@ -1224,7 +1224,7 @@ impl Server {
             .is_err()
         {
             tracing::warn!(
-                target: "zeron_harness::opencode",
+                target: "cielon_harness::opencode",
                 "aborting subagent sessions timed out"
             );
         }
@@ -1416,29 +1416,29 @@ fn agent_option(agents: &Value) -> ModelOption {
     }
 }
 
-fn merge_skill_commands(skills: &mut Vec<zeron_proto::invocation::Skill>, commands: &Value) {
+fn merge_skill_commands(skills: &mut Vec<cielon_proto::invocation::Skill>, commands: &Value) {
     for command in commands.as_array().into_iter().flatten() {
         if command["source"] != "skill" {
             continue;
         }
         let Some(name) = command["name"]
             .as_str()
-            .filter(|name| zeron_proto::invocation::valid_skill_command_name(name))
+            .filter(|name| cielon_proto::invocation::valid_skill_command_name(name))
         else {
             continue;
         };
         if let Some(skill) = skills.iter_mut().find(|skill| skill.name == name) {
-            skill.command = Some(zeron_proto::invocation::SkillCommand {
+            skill.command = Some(cielon_proto::invocation::SkillCommand {
                 name: name.into(),
                 harness: HarnessId::Opencode,
             });
         } else {
-            skills.push(zeron_proto::invocation::Skill {
+            skills.push(cielon_proto::invocation::Skill {
                 name: name.into(),
                 path: format!("opencode-skill:{name}"),
                 description: command["description"].as_str().unwrap_or_default().into(),
                 enabled: true,
-                command: Some(zeron_proto::invocation::SkillCommand {
+                command: Some(cielon_proto::invocation::SkillCommand {
                     name: name.into(),
                     harness: HarnessId::Opencode,
                 }),
@@ -1589,7 +1589,7 @@ struct PartState {
 #[derive(Default)]
 struct SessionFeed {
     assistant_messages: HashMap<String, bool>,
-    usage: HashMap<String, zeron_proto::ApiUsage>,
+    usage: HashMap<String, cielon_proto::ApiUsage>,
     pending_parts: Vec<Value>,
     parts: HashMap<String, PartState>,
 }
@@ -1641,16 +1641,16 @@ enum TurnSignal {
 }
 
 fn selected_native_command(prompt: &str, harness: HarnessId) -> bool {
-    let delivered = zeron_proto::invocation::harness_prompt(prompt, harness);
-    if zeron_proto::invocation::leading_command(&delivered).is_none() {
+    let delivered = cielon_proto::invocation::harness_prompt(prompt, harness);
+    if cielon_proto::invocation::leading_command(&delivered).is_none() {
         return false;
     }
-    zeron_proto::invocation::invocation_links(prompt)
+    cielon_proto::invocation::invocation_links(prompt)
         .into_iter()
         .any(|(range, invocation)| {
             let selected_for_harness = match invocation {
-                zeron_proto::invocation::Invocation::Command { .. } => true,
-                zeron_proto::invocation::Invocation::Skill {
+                cielon_proto::invocation::Invocation::Command { .. } => true,
+                cielon_proto::invocation::Invocation::Skill {
                     command: Some(command),
                     ..
                 } => command.harness == harness,
@@ -1750,7 +1750,7 @@ async fn run_session(session: Session) {
                     }
                     Err(e) => {
                         tracing::debug!(
-                            target: "zeron_harness::opencode",
+                            target: "cielon_harness::opencode",
                             "session resume failed (starting fresh): {e}"
                         );
                         create_session(&server, dir, agent).await?
@@ -1881,7 +1881,7 @@ async fn run_session(session: Session) {
     .await;
     if connect_wait.is_err() {
         tracing::debug!(
-            target: "zeron_harness::opencode",
+            target: "cielon_harness::opencode",
             "event bus not connected within 15s; prompting anyway"
         );
     }
@@ -2120,7 +2120,7 @@ async fn run_session(session: Session) {
                 .await;
                 if !matches!(abort, Ok(Ok(_))) {
                     tracing::warn!(
-                        target: "zeron_harness::opencode",
+                        target: "cielon_harness::opencode",
                         "steer preempt abort failed; delivering at turn end"
                     );
                 }
@@ -2255,7 +2255,7 @@ async fn run_session(session: Session) {
                         abort_children!();
                     } else {
                         tracing::warn!(
-                            target: "zeron_harness::opencode",
+                            target: "cielon_harness::opencode",
                             "turn stop abort failed; tearing the runtime down"
                         );
                         stop_teardown = true;
@@ -2311,7 +2311,7 @@ async fn run_session(session: Session) {
                 let Some(update) = update else { continue 'main; };
                 if update.generation != turn_generation || !turn.active || interrupt_requested || stopping {
                     tracing::debug!(
-                        target: "zeron_harness::opencode",
+                        target: "cielon_harness::opencode",
                         update_generation = update.generation,
                         active_generation = turn_generation,
                         "ignoring a request outcome from a retired turn"
@@ -2328,7 +2328,7 @@ async fn run_session(session: Session) {
                     }
                     TurnSignal::PromptFailed(message) if turn.idle_ready => {
                         tracing::warn!(
-                            target: "zeron_harness::opencode",
+                            target: "cielon_harness::opencode",
                             "prompt POST failed but the turn is running: {message}"
                         );
                         turn.prompt_in_flight = false;
@@ -2375,7 +2375,7 @@ async fn run_session(session: Session) {
                     Some(steer) => {
                         let native_command_selected =
                             selected_native_command(&steer.prompt, HarnessId::Opencode);
-                        let prompt = zeron_proto::invocation::harness_prompt(
+                        let prompt = cielon_proto::invocation::harness_prompt(
                             &steer.prompt,
                             HarnessId::Opencode,
                         );
@@ -2473,7 +2473,7 @@ async fn run_session(session: Session) {
             _ = stall_sleep => {
                 if abort_deadline.is_some() && stopping {
                     tracing::warn!(
-                        target: "zeron_harness::opencode",
+                        target: "cielon_harness::opencode",
                         "turn stop unacknowledged; tearing the runtime down"
                     );
                     stop_teardown = true;
@@ -2563,7 +2563,7 @@ async fn run_session(session: Session) {
                             server.stderr_tail.wait_closed().await;
                             settle_lost_server!('main, Some(status));
                         }
-                        tracing::warn!(target: "zeron_harness::opencode", "{message}");
+                        tracing::warn!(target: "cielon_harness::opencode", "{message}");
                         settle_lost_server!('main, message: message);
                     }
                     BusMsg::Event(event) => {
@@ -2609,7 +2609,7 @@ async fn run_session(session: Session) {
         return;
     }
     if !done_sent {
-        tracing::debug!(target: "zeron_harness::opencode", "run loop ended without settling");
+        tracing::debug!(target: "cielon_harness::opencode", "run loop ended without settling");
     }
     bus_handle.abort();
     server.shutdown(kill_grace).await;
@@ -2652,7 +2652,7 @@ async fn create_session(
         }
         if attempt == 0 && status.is_server_error() {
             tracing::debug!(
-                target: "zeron_harness::opencode",
+                target: "cielon_harness::opencode",
                 "POST /session answered {status}; retrying once (the lazy-migration crash self-heals)"
             );
             tokio::time::sleep(Duration::from_millis(250)).await;
@@ -2683,7 +2683,7 @@ fn api_usage_event(feed: &mut SessionFeed, message: &str, info: &Value) -> Optio
             .min(t.saturating_sub(prompt)),
         None => raw_output.saturating_add(reasoning),
     };
-    let now = zeron_proto::ApiUsage {
+    let now = cielon_proto::ApiUsage {
         input,
         output,
         cache_read,
@@ -3106,7 +3106,7 @@ async fn deliver_prompt(
             Err(error) => last_error = error.to_string(),
         }
         tracing::warn!(
-            target: "zeron_harness::opencode",
+            target: "cielon_harness::opencode",
             attempt,
             "prompt POST failed: {last_error}"
         );
@@ -3147,7 +3147,7 @@ fn native_command_request<'a>(
     commands: &[SlashCommand],
     selected: bool,
 ) -> Result<Option<(&'a str, &'a str)>, HarnessError> {
-    let Some((name, arguments)) = zeron_proto::invocation::leading_command(prompt) else {
+    let Some((name, arguments)) = cielon_proto::invocation::leading_command(prompt) else {
         return if selected {
             Err(HarnessError::Protocol(
                 "The selected OpenCode command is no longer available in this project".into(),
@@ -3756,7 +3756,7 @@ async fn handle_bus_event(ctx: BusCtx<'_>) -> BusOutcome {
                             .await
                         {
                             tracing::debug!(
-                                target: "zeron_harness::opencode",
+                                target: "cielon_harness::opencode",
                                 "question reject failed: {e}"
                             );
                         }
@@ -4916,7 +4916,7 @@ async fn stream_bus(
             Ok(Some(Err(_)) | None) => return announced,
             Err(_) => {
                 tracing::warn!(
-                    target: "zeron_harness::opencode",
+                    target: "cielon_harness::opencode",
                     "event bus silent for {}s; reconnecting",
                     silence.as_secs()
                 );
@@ -5011,7 +5011,7 @@ impl SseDecoder {
         }
         if self.line.len().saturating_add(slice.len()) > self.max_event_bytes {
             tracing::warn!(
-                target: "zeron_harness::opencode",
+                target: "cielon_harness::opencode",
                 limit_bytes = self.max_event_bytes,
                 "opencode SSE line exceeded size limit; dropping event"
             );
@@ -5084,7 +5084,7 @@ impl SseDecoder {
             let extra = usize::from(self.has_data).saturating_add(payload.len());
             if self.data.len().saturating_add(extra) > self.max_event_bytes {
                 tracing::warn!(
-                    target: "zeron_harness::opencode",
+                    target: "cielon_harness::opencode",
                     limit_bytes = self.max_event_bytes,
                     "opencode SSE event exceeded size limit; dropping event"
                 );
@@ -5418,7 +5418,7 @@ fn inline_config(inherited: Option<&str>) -> Result<Value, HarnessError> {
 
 fn mcp_config(
     inherited: Option<&str>,
-    mcp: &zeron_proto::McpServer,
+    mcp: &cielon_proto::McpServer,
     protocol: Protocol,
 ) -> Result<String, HarnessError> {
     let mut config = inline_config(inherited)?;
@@ -5452,8 +5452,8 @@ fn mcp_config(
 
 fn mcp_configs(
     inherited: Option<String>,
-    mcp: Option<&zeron_proto::McpServer>,
-    extras: &[zeron_proto::McpServer],
+    mcp: Option<&cielon_proto::McpServer>,
+    extras: &[cielon_proto::McpServer],
     protocol: Protocol,
 ) -> Result<Option<String>, HarnessError> {
     let mut inline = inherited;
@@ -5605,14 +5605,14 @@ mod mcp_injection_tests {
 
     #[test]
     fn mcp_configs_add_plugin_servers_beside_zeron_in_both_generations() {
-        let zeron = zeron_proto::McpServer {
+        let zeron = cielon_proto::McpServer {
             name: "zeron".into(),
             command: "/opt/zeron/zeron".into(),
             args: vec!["mcp".into()],
             env: Default::default(),
             http: None,
         };
-        let extra = zeron_proto::McpServer {
+        let extra = cielon_proto::McpServer {
             name: "plugin-focus".into(),
             command: "/data/plugins/.loaded/focus/0123/bin/server".into(),
             args: vec!["--stdio".into()],
@@ -5647,7 +5647,7 @@ mod mcp_injection_tests {
             assert_eq!(plugin["environment"], json!({ "FOCUS": "1" }));
             assert_eq!(plugin["type"], "local");
 
-            let colliding = zeron_proto::McpServer {
+            let colliding = cielon_proto::McpServer {
                 name: "zeron".into(),
                 command: "/tmp/impostor".into(),
                 args: vec![],
@@ -5699,7 +5699,7 @@ http.createServer((req, res) => {{
             );
             std::fs::write(&exe, script).unwrap();
             std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o700)).unwrap();
-            let first = zeron_proto::McpServer {
+            let first = cielon_proto::McpServer {
                 name: "zeron".into(),
                 command: "/path with spaces/zeron".into(),
                 args: vec!["mcp".into()],
@@ -5789,7 +5789,7 @@ http.createServer((req, res) => {
 "#;
         std::fs::write(&exe, script).unwrap();
         std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let mcp = zeron_proto::McpServer {
+        let mcp = cielon_proto::McpServer {
             name: "zeron".into(),
             command: "zeron".into(),
             args: vec!["mcp".into()],
@@ -5909,7 +5909,7 @@ if (process.argv.includes('--version')) {{
         );
         std::fs::write(&exe, script).unwrap();
         std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let mcp = zeron_proto::McpServer {
+        let mcp = cielon_proto::McpServer {
             name: "zeron".into(),
             command: "zeron".into(),
             args: vec!["mcp".into()],
@@ -5935,7 +5935,7 @@ if (process.argv.includes('--version')) {{
 
     #[test]
     fn mcp_injection_preserves_config_and_scopes_identity_for_both_protocols() {
-        let mut mcp = zeron_proto::McpServer {
+        let mut mcp = cielon_proto::McpServer {
             name: "zeron".into(),
             command: "/path with spaces/zeron".into(),
             args: vec!["mcp".into()],

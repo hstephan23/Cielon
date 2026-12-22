@@ -1,9 +1,9 @@
-//! Per-profile engine descriptor and path resolution, backed by `zeron_launch`.
+//! Per-profile engine descriptor and path resolution, backed by `cielon_launch`.
 
 use std::path::{Path, PathBuf};
 
 #[allow(unused_imports)]
-pub use zeron_launch::{
+pub use cielon_launch::{
     DESCRIPTOR_FILE, EngineDescriptor, descriptor_path, local_profile_root, profile_held,
     read_descriptor, sanitize_path_id, synced_profile_root,
 };
@@ -27,16 +27,16 @@ pub fn token_file_for(desc: &EngineDescriptor, profile_root: &Path) -> PathBuf {
 /// True when either a legacy root lock, an active descriptor bound to `primary_port`,
 /// or the primary profile's own `engine.lock` is currently held.
 pub fn primary_profile_held(data_dir: &Path, primary_port: u16) -> bool {
-    if zeron_launch::data_dir_held(data_dir) {
+    if cielon_launch::data_dir_held(data_dir) {
         return true;
     }
-    if zeron_launch::list_active_descriptors(data_dir)
+    if cielon_launch::list_active_descriptors(data_dir)
         .iter()
         .any(|desc| desc.port == primary_port)
     {
         return true;
     }
-    if zeron_proto::keeps_chats_local(data_dir) {
+    if cielon_proto::keeps_chats_local(data_dir) {
         return profile_held(&local_profile_root(data_dir));
     }
     let session_path = data_dir.join("session.json");

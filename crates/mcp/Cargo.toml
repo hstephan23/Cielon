@@ -1,14 +1,14 @@
 [package]
-name = "zeron-mcp"
+name = "cielon-mcp"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
 [dependencies]
-zeron-proto.workspace = true
-zeron-doc.workspace = true
-zeron-rpc.workspace = true
+cielon-proto.workspace = true
+cielon-doc.workspace = true
+cielon-rpc.workspace = true
 tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -28,7 +28,7 @@ http-body-util = "0.1"
 libc.workspace = true
 
 [dev-dependencies]
-zeron-theme.workspace = true
-zeron-visual.workspace = true
+cielon-theme.workspace = true
+cielon-visual.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

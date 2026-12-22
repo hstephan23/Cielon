@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value as Json, json};
-use zeron_plugin_guard::net;
+use cielon_plugin_guard::net;
 
 pub use vm::{Described, Failure, Kind, Limits};
 use vm::{Done, Ops, Spec, Vm};
@@ -689,7 +689,7 @@ impl Ops for PluginOps {
                         hooks
                             .folders()
                             .iter()
-                            .any(|f| zeron_plugin_guard::commands::path_starts_with(dir, Path::new(f)))
+                            .any(|f| cielon_plugin_guard::commands::path_starts_with(dir, Path::new(f)))
                     };
                     done(commands::run_trusting(&args, &allowed, &trusted))
                 });

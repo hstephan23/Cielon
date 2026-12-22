@@ -6,11 +6,11 @@ use base64::engine::general_purpose::STANDARD as B64;
 use reqwest::Method;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use zeron_proto::{
+use cielon_proto::{
     McpAuthKind, McpChange, McpTransport, OrgCatalogInstallResult, OrgCatalogItem, OrgCatalogKind,
     OrgSigningKey, RequestMcpChangeParams, UpsertMcpServerRequest, is_org_cloud_device,
 };
-use zeron_rpc::{RpcError, RpcReply, methods, parse_params};
+use cielon_rpc::{RpcError, RpcReply, methods, parse_params};
 
 use crate::EngineError;
 use crate::mcp_servers::McpServers;
@@ -94,7 +94,7 @@ fn validate_theme_manifest(manifest: &Value) -> Result<(), String> {
     let mut count = 0usize;
     for scheme in ["light", "dark"] {
         if let Some(p) = theme_root.get(scheme).filter(|v| !v.is_null()) {
-            zeron_theme::catalog::Palette::from_json(p, scheme)
+            cielon_theme::catalog::Palette::from_json(p, scheme)
                 .map_err(|errs| format!("invalid theme manifest `{scheme}` palette: {}", errs.join("; ")))?;
             count += 1;
         }
@@ -1071,7 +1071,7 @@ async fn build_plugin_artifact(
             if !package::plain_path(rel) || rel == MANIFEST_FILE {
                 continue;
             }
-            let path = zeron_plugin_guard::path::join(&folder, rel)?;
+            let path = cielon_plugin_guard::path::join(&folder, rel)?;
             let bytes = std::fs::read(path).map_err(|_| format!("Couldn't read {rel}"))?;
             files.insert(rel.clone(), bytes);
         }
@@ -1124,7 +1124,7 @@ fn build_theme_artifact(
     manifest.insert("version".into(), Value::String(version.clone()));
 
     let loaded = if params.light.is_none() && params.dark.is_none() && params.vscode.is_none() {
-        Some(zeron_theme::catalog::get(data_dir, local_id).map_err(|e| e.to_string())?)
+        Some(cielon_theme::catalog::get(data_dir, local_id).map_err(|e| e.to_string())?)
     } else {
         None
     };
@@ -1381,7 +1381,7 @@ fn org_catalog_source(version: &str) -> Source {
 fn mcp_change_from_manifest(
     manifest: &Value,
     catalog_id: &str,
-    presets: &[zeron_proto::McpPreset],
+    presets: &[cielon_proto::McpPreset],
 ) -> Result<(String, McpChange), String> {
     let spec = parse_mcp_manifest(manifest, catalog_id)?;
     let change = if let Some(preset_id) = spec.preset.as_deref()
@@ -1423,7 +1423,7 @@ fn mcp_change_from_manifest(
 fn mcp_upsert_from_manifest(
     manifest: &Value,
     catalog_id: &str,
-    presets: &[zeron_proto::McpPreset],
+    presets: &[cielon_proto::McpPreset],
 ) -> Result<UpsertMcpServerRequest, String> {
     let spec = parse_mcp_manifest(manifest, catalog_id)?;
     let url = if spec.url.is_some() {
@@ -1468,7 +1468,7 @@ fn install_theme_from_manifest(
         .filter(|s| !s.is_empty())
         .unwrap_or(catalog_id)
         .to_owned();
-    let target_slug = format!("custom-{}", zeron_theme::catalog::slug(&name));
+    let target_slug = format!("custom-{}", cielon_theme::catalog::slug(&name));
     let theme_root = manifest
         .get("theme")
         .filter(|v| v.is_object())
@@ -1486,13 +1486,13 @@ fn install_theme_from_manifest(
             .tempdir_in(data_dir)
             .or_else(|_| tempfile::tempdir())
             .map_err(|e| format!("failed creating theme validation dir: {e}"))?;
-        zeron_theme::catalog::create_from_vscode(stage.path(), Some(&name), vscode)
+        cielon_theme::catalog::create_from_vscode(stage.path(), Some(&name), vscode)
             .map_err(|e| e.to_string())?;
-        let library = zeron_theme::CustomThemeLibrary::load(data_dir).map_err(|e| e.to_string())?;
+        let library = cielon_theme::CustomThemeLibrary::load(data_dir).map_err(|e| e.to_string())?;
         if library.entry(&target_slug).is_some() {
-            zeron_theme::catalog::remove(data_dir, &target_slug).map_err(|e| e.to_string())?;
+            cielon_theme::catalog::remove(data_dir, &target_slug).map_err(|e| e.to_string())?;
         }
-        let saved = zeron_theme::catalog::create_from_vscode(data_dir, Some(&name), vscode)
+        let saved = cielon_theme::catalog::create_from_vscode(data_dir, Some(&name), vscode)
             .map_err(|e| e.to_string())?;
         return Ok(saved.id);
     }
@@ -1503,9 +1503,9 @@ fn install_theme_from_manifest(
         return Err("theme artifact contains neither palettes nor vscode definition".into());
     }
 
-    let library = zeron_theme::CustomThemeLibrary::load(data_dir).map_err(|e| e.to_string())?;
+    let library = cielon_theme::CustomThemeLibrary::load(data_dir).map_err(|e| e.to_string())?;
     let saved = if library.entry(&target_slug).is_some() {
-        zeron_theme::catalog::update(
+        cielon_theme::catalog::update(
             data_dir,
             &target_slug,
             Some(&name),
@@ -1514,7 +1514,7 @@ fn install_theme_from_manifest(
         )
         .map_err(|e| e.to_string())?
     } else {
-        zeron_theme::catalog::create(data_dir, &name, light, dark).map_err(|e| e.to_string())?
+        cielon_theme::catalog::create(data_dir, &name, light, dark).map_err(|e| e.to_string())?
     };
     Ok(saved.id)
 }
@@ -1863,7 +1863,7 @@ pub async fn dispatch(
     method: &str,
     params: Value,
 ) -> Result<RpcReply, RpcError> {
-    if matches!(zeron_rpc::caller(), zeron_rpc::Caller::Peer { .. }) {
+    if matches!(cielon_rpc::caller(), cielon_rpc::Caller::Peer { .. }) {
         return Err(RpcError::PermissionDenied(
             "org catalog and signing key RPCs are not permitted for peers".into(),
         ));
@@ -1957,7 +1957,7 @@ mod tests {
     use hyper::service::service_fn;
     use hyper::{Request, Response, StatusCode};
     use tokio::net::TcpListener;
-    use zeron_proto::McpRequestStatus;
+    use cielon_proto::McpRequestStatus;
 
     struct TokioIo(tokio::net::TcpStream);
 
@@ -2952,7 +2952,7 @@ mod tests {
         let mcp_list = mcp_servers.snapshot().servers;
         assert_eq!(mcp_list.len(), 1);
         assert_eq!(mcp_list[0].id, "cloud-mcp");
-        assert!(zeron_theme::catalog::get(tmp.path(), "custom-org-dark-theme").is_ok());
+        assert!(cielon_theme::catalog::get(tmp.path(), "custom-org-dark-theme").is_ok());
 
         plugins.shutdown().await;
         server.abort();
@@ -3106,7 +3106,7 @@ mod tests {
         .unwrap();
         assert_eq!(published_tpl.id, "my-tpl");
 
-        let saved_theme = zeron_theme::catalog::create(
+        let saved_theme = cielon_theme::catalog::create(
             tmp.path(),
             "Local Brand",
             Some(&sample_palette("#f8fafc")),

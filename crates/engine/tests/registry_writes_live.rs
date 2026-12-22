@@ -9,15 +9,15 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 
-use zeron_doc::{CommandBasedOn, SessionCommandEntry, SessionCommandPayload, SessionCommandStatus};
-use zeron_engine::doc_host::EdgeConfig;
-use zeron_engine::{EngineCore, HarnessRegistry};
-use zeron_harness::{Harness, HarnessError, RunControls};
-use zeron_proto::{
+use cielon_doc::{CommandBasedOn, SessionCommandEntry, SessionCommandPayload, SessionCommandStatus};
+use cielon_engine::doc_host::EdgeConfig;
+use cielon_engine::{EngineCore, HarnessRegistry};
+use cielon_harness::{Harness, HarnessError, RunControls};
+use cielon_proto::{
     AgentEvent, DoneStatus, HarnessId, Model, ReasoningLevel, RunRequest, SandboxLevel,
     SessionStatus, SteeringMode,
 };
-use zeron_rpc::methods;
+use cielon_rpc::methods;
 
 const HOST: &str = "reg-host";
 const VIEWER: &str = "reg-viewer";
@@ -259,7 +259,7 @@ async fn registry_writes_per_turn_and_parked_minute() {
         )
         .await;
     }
-    let rpc = zeron_rpc::memory_client(host.rpc_service());
+    let rpc = cielon_rpc::memory_client(host.rpc_service());
     rpc.call(
         methods::MUTATE,
         json!({"op": "createSpace", "spaceId": "space-w", "deviceId": HOST, "path": "/tmp"}),

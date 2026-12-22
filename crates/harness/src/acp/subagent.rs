@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
-use zeron_proto::{AgentEvent, DoneStatus, ToolCall};
+use cielon_proto::{AgentEvent, DoneStatus, ToolCall};
 
 use crate::HarnessError;
 use crate::jsonl_tail::TailReader;

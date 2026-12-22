@@ -6,9 +6,9 @@ use std::path::PathBuf;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use zeron_engine::EngineCore;
-use zeron_proto::HarnessId;
-use zeron_rpc::methods;
+use cielon_engine::EngineCore;
+use cielon_proto::HarnessId;
+use cielon_rpc::methods;
 
 fn fake_agent() -> Vec<u8> {
     let script = std::fs::read(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../harness/tests/fixtures/fake-acp.sh")).unwrap();
@@ -69,7 +69,7 @@ async fn registry_agents_are_listed_added_as_harnesses_and_removed() {
     }
     let build = fake_agent();
     let sha = format!("{:x}", Sha256::digest(&build));
-    let platform = zeron_harness::acp_registry::platform().unwrap();
+    let platform = cielon_harness::acp_registry::platform().unwrap();
     let index = json!({
         "version": "1.0.0",
         "agents": [
@@ -91,10 +91,10 @@ async fn registry_agents_are_listed_added_as_harnesses_and_removed() {
     ])
     .await;
 
-    let core = EngineCore::assemble(dir.path(), zeron_engine::registry::default_registry().into(), HarnessId::Mock, None)
+    let core = EngineCore::assemble(dir.path(), cielon_engine::registry::default_registry().into(), HarnessId::Mock, None)
         .expect("an isolated engine");
-    zeron_engine::acp_registry::start(dir.path(), &core.registry);
-    let client = zeron_rpc::memory_client(core.rpc_service());
+    cielon_engine::acp_registry::start(dir.path(), &core.registry);
+    let client = cielon_rpc::memory_client(core.rpc_service());
 
     let listed = client.call(methods::LIST_ACP_REGISTRY, json!({ "refresh": true })).await.unwrap();
     assert_eq!(listed["offline"], false, "{listed}");
@@ -159,10 +159,10 @@ async fn registry_agents_are_listed_added_as_harnesses_and_removed() {
         .call(methods::SET_HARNESS_UPDATE_POLICY, json!({ "harness": "acp.fake-agent", "policy": "auto-when-idle" }))
         .await
         .expect("a policy for a registry agent");
-    let agent0 = zeron_proto::RegistryAgent::new("fake-agent").unwrap();
+    let agent0 = cielon_proto::RegistryAgent::new("fake-agent").unwrap();
     let mut version = String::new();
     for _ in 0..100 {
-        version = zeron_harness::acp_registry::record(agent0).unwrap().version;
+        version = cielon_harness::acp_registry::record(agent0).unwrap().version;
         if version == "2.1.0" {
             break;
         }
@@ -191,8 +191,8 @@ async fn registry_agents_are_listed_added_as_harnesses_and_removed() {
         let mode = std::fs::metadata(dir.path().join("agents/fake-agent/env")).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
     }
-    let agent = zeron_proto::RegistryAgent::new("fake-agent").unwrap();
-    let (_, _, env) = zeron_harness::acp_registry::launch(agent).unwrap();
+    let agent = cielon_proto::RegistryAgent::new("fake-agent").unwrap();
+    let (_, _, env) = cielon_harness::acp_registry::launch(agent).unwrap();
     assert!(env.contains(&("FAKE_KEY".to_owned(), "sk-1".to_owned())), "{env:?}");
 
     let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../harness/tests/fixtures/fake-acp.sh");

@@ -1040,7 +1040,7 @@ fn models_map_provider_catalog_with_variant_ladders() {
         .expect("opus");
     assert_eq!(
         opus.provider,
-        Some(zeron_proto::ModelProvider {
+        Some(cielon_proto::ModelProvider {
             id: "anthropic".into(),
             name: "Anthropic".into(),
         })
@@ -1535,7 +1535,7 @@ fn commands_map_from_wire() {
 
 #[test]
 fn canonical_command_removed_after_discovery_is_not_downgraded_to_prompt_text() {
-    use zeron_proto::invocation::{Invocation, harness_prompt};
+    use cielon_proto::invocation::{Invocation, harness_prompt};
 
     let discovered = commands_from_wire(&json!([{
         "name": "project-review",
@@ -3286,7 +3286,7 @@ async fn nested_depth_two_subagent_usage_is_tracked_and_does_not_steal_root_spaw
 
 #[test]
 fn native_skill_catalog_rejects_unrepresentable_commands() {
-    use zeron_proto::invocation::{Invocation, Skill, invocation_links};
+    use cielon_proto::invocation::{Invocation, Skill, invocation_links};
     let mut skills = vec![Skill {
         name: "review[ui]".into(),
         path: "/repo/é skill/SKILL.md".into(),

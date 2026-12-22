@@ -56,7 +56,7 @@ ZGX_CORE = [
 ]
 
 BROAD: dict[str, list[str]] = {
-    "core": CARGO + ["crates/**", "apps/zeron/**", "scripts/ci/**", ".github/actions/linux-ci/**",
+    "core": CARGO + ["crates/**", "apps/cielon/**", "scripts/ci/**", ".github/actions/linux-ci/**",
                      ".github/workflows/ui-tests.yml"],
     "cursor": CARGO + ["crates/harness/**", "crates/doc/**", "crates/engine/**",
                        "scripts/*cursor-sdk*", ".github/workflows/cursor-*.yml"],
@@ -65,10 +65,10 @@ BROAD: dict[str, list[str]] = {
                   "scripts/ci/apt-install.sh", "dist/cielon.desktop", "dist/cielon.png",
                   ".github/workflows/linux-installer.yml"],
     "voice": CARGO + VOICE_PATHS,
-    "windows": CARGO + ["crates/**", "apps/zeron/**", "dist/windows/**", "scripts/test-windows-*.ps1",
+    "windows": CARGO + ["crates/**", "apps/cielon/**", "dist/windows/**", "scripts/test-windows-*.ps1",
                         "scripts/package-windows.ps1", ".github/actions/windows-ci-setup/**",
                         ".github/workflows/windows.yml"],
-    "macos": CARGO + ["crates/**", "apps/zeron/**", "dist/macos/Info.plist", ".github/workflows/macos.yml"],
+    "macos": CARGO + ["crates/**", "apps/cielon/**", "dist/macos/Info.plist", ".github/workflows/macos.yml"],
     "ios": CARGO + MOBILE_CORE + ["apps/ios/**", "scripts/ios/**", ".github/workflows/macos.yml"],
     "android": CARGO + ["apps/android/**", "crates/**", "scripts/android/**", "apps/ios/Zeron/Fonts/**",
                         "apps/ios/Zeron/Assets.xcassets/**", ".github/workflows/android.yml"],
@@ -77,11 +77,11 @@ BROAD: dict[str, list[str]] = {
 
 FAST_PATHS: dict[str, list[str]] = {
     "voice": VOICE_PATHS,
-    "windows": CARGO + ["apps/zeron/**", "dist/windows/**", "scripts/test-windows-*.ps1",
+    "windows": CARGO + ["apps/cielon/**", "dist/windows/**", "scripts/test-windows-*.ps1",
                         "scripts/package-windows.ps1", ".github/actions/windows-ci-setup/**",
                         ".github/workflows/windows.yml", "crates/update/**", "crates/cli/**",
                         "crates/launch/**"],
-    "macos": CARGO + ["apps/zeron/**", "crates/update/**", "crates/cli/**", "crates/launch/**",
+    "macos": CARGO + ["apps/cielon/**", "crates/update/**", "crates/cli/**", "crates/launch/**",
                       "crates/preview/**", "crates/text/**",
                       "dist/macos/Info.plist", ".github/workflows/macos.yml"],
     "android": CARGO + ["apps/android/**", "scripts/android/**", "crates/mobile/**", "crates/mobile-bindgen/**",
@@ -90,7 +90,7 @@ FAST_PATHS: dict[str, list[str]] = {
 }
 
 JOB_PATHS: dict[tuple[str, str], list[str]] = {
-    ("windows", "app"): CARGO + ["apps/zeron/**", "dist/windows/**", "scripts/test-windows-*.ps1",
+    ("windows", "app"): CARGO + ["apps/cielon/**", "dist/windows/**", "scripts/test-windows-*.ps1",
                                  "scripts/package-windows.ps1", ".github/actions/windows-ci-setup/**",
                                  ".github/workflows/windows.yml", "crates/update/**"],
     ("ios", "ios-tests"): CARGO + ["apps/ios/**", "scripts/ios/**", "crates/mobile/**", "crates/mobile-bindgen/**",
@@ -316,7 +316,7 @@ def main() -> int:
 
     mobile = None
     try:
-        mobile = [d + "/**" for d in sorted(reuse.Workspace(".").closure(["zeron-mobile"]))] + ["crates/mobile-bindgen/**"]
+        mobile = [d + "/**" for d in sorted(reuse.Workspace(".").closure(["cielon-mobile"]))] + ["crates/mobile-bindgen/**"]
     except (OSError, ValueError, KeyError) as error:
         print(f"::warning::could not read the workspace ({error}); using the static mobile core list")
     zgx = None

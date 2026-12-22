@@ -51,13 +51,13 @@ jobs:
             echo "$name=$changed" >> "$GITHUB_OUTPUT"
           }
           toolchain_paths=(Cargo.toml Cargo.lock rust-toolchain.toml .cargo)
-          rust_paths=("${toolchain_paths[@]}" crates apps/zeron)
+          rust_paths=("${toolchain_paths[@]}" crates apps/cielon)
           desktop_crates=(crates ':!crates/mobile' ':!crates/mobile-bindgen')
           scope ci-scripts scripts/ci scripts/tests .github/workflows
           scope engine "${rust_paths[@]}" scripts/ci/apt-install.sh scripts/ci/test-core.sh scripts/ci/nextest.toml scripts/ci/install-nextest.sh .github/actions/linux-ci .github/actions/setup-sccache
           scope desktop "${toolchain_paths[@]}" "${desktop_crates[@]}" assets apps/zgx scripts/ci/apt-install.sh scripts/ci/fetch-zgx-cli.sh .github/actions/setup-sccache
           windows_package_paths=(dist/windows scripts/package-windows.ps1 scripts/test-windows-installer.ps1)
-          scope native "${toolchain_paths[@]}" "${desktop_crates[@]}" assets apps/zeron \
+          scope native "${toolchain_paths[@]}" "${desktop_crates[@]}" assets apps/cielon \
             apps/zgx/src apps/zgx/native apps/zgx/pixels apps/zgx/assets apps/zgx/.cargo \
             apps/zgx/build.rs apps/zgx/Cargo.toml apps/zgx/Cargo.lock \
             dist/macos scripts/package-zgx-macos.sh scripts/ci/ghostty-cache.sh .github/actions/setup-sccache "${windows_package_paths[@]}"
@@ -94,12 +94,12 @@ jobs:
       - name: Harness, engine, sync, update, doc, preview, MCP and voice tests
         if: needs.scope.outputs.engine == 'true'
         run: |
-          scripts/ci/test-core.sh -p zeron \
+          scripts/ci/test-core.sh -p cielon \
             --test background_engine --test cli --test e2e \
             --test transport_reliability --test update_transaction
       - name: Check the full workspace
         if: needs.scope.outputs.engine == 'true'
-        run: cargo check --locked --workspace --features zeron-harness/native-fixture
+        run: cargo check --locked --workspace --features cielon-harness/native-fixture
       - name: Compiler cache stats
         if: always() && needs.scope.outputs.engine == 'true'
         run: sccache --show-stats || true
@@ -184,7 +184,7 @@ jobs:
         working-directory: apps/zgx
         run: |
           cargo test --locked --features beta --no-fail-fast --test cli --test chat_paste --test chat_drop
-          cargo test --locked --features beta --no-fail-fast --bin zeron-zgx plugins::
+          cargo test --locked --features beta --no-fail-fast --bin cielon-zgx plugins::
       - name: Fetch prebuilt zgx CLI
         run: bash scripts/ci/fetch-zgx-cli.sh
       - name: Exercise chat actions and attachments
@@ -255,11 +255,11 @@ jobs:
           save-if: 'false'
       - name: Check the native CLI and engine
         shell: bash
-        run: cargo check --locked -p zeron --bins
+        run: cargo check --locked -p cielon --bins
       - name: Check the native desktop app
         working-directory: apps/zgx
         shell: bash
-        run: cargo check --locked --features beta --bin zeron-zgx
+        run: cargo check --locked --features beta --bin cielon-zgx
       - name: Verify Windows packages and installer
         if: runner.os == 'Windows' && needs.scope.outputs.windows-package == 'true'
         shell: pwsh

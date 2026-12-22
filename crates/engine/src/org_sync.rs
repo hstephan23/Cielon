@@ -3,13 +3,13 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use tokio::sync::{broadcast, watch};
 use tokio_util::sync::CancellationToken;
-use zeron_proto::{
+use cielon_proto::{
     ChatVisitCursor, InboxFeedSnapshot, InboxNotificationsPage, NotificationsSyncEvent,
     OrgCatalogItem, OrgCatalogKind, OrgFeatures, OrgNotification, OrgPolicies, OrgSigningKey,
     SessionHostKind, ShareRole, ShareSummary, SharesFeedSnapshot, SubscriptionState,
     WorkspaceScope,
 };
-use zeron_sync::{OrgClient, OrgRoomEvent, OrgTokenRefresher, SyncError, UrlProvider};
+use cielon_sync::{OrgClient, OrgRoomEvent, OrgTokenRefresher, SyncError, UrlProvider};
 
 use crate::EngineError;
 use crate::auth::{Auth, AuthState};
@@ -122,11 +122,11 @@ struct OrgSyncInner {
     catalog_items_tx: watch::Sender<(Option<String>, Vec<OrgCatalogItem>)>,
     notifications: broadcast::Sender<OrgNotification>,
     seen_notifications: Mutex<SeenNotifications>,
-    comment_updates: broadcast::Sender<(String, zeron_proto::SessionComment)>,
-    reaction_updates: broadcast::Sender<(String, zeron_proto::MessageReaction)>,
-    proposal_updates: broadcast::Sender<(String, zeron_proto::SessionProposal, u64)>,
-    control_grant_updates: broadcast::Sender<(String, zeron_proto::ControlGrant)>,
-    control_grants_cache: Mutex<HashMap<String, HashMap<String, zeron_proto::ControlGrant>>>,
+    comment_updates: broadcast::Sender<(String, cielon_proto::SessionComment)>,
+    reaction_updates: broadcast::Sender<(String, cielon_proto::MessageReaction)>,
+    proposal_updates: broadcast::Sender<(String, cielon_proto::SessionProposal, u64)>,
+    control_grant_updates: broadcast::Sender<(String, cielon_proto::ControlGrant)>,
+    control_grants_cache: Mutex<HashMap<String, HashMap<String, cielon_proto::ControlGrant>>>,
     children: Mutex<HashMap<String, String>>,
     title_sync_pending: Mutex<HashMap<String, String>>,
     archived_sync_pending: Mutex<HashMap<String, bool>>,
@@ -1025,32 +1025,32 @@ impl OrgSync {
 
     pub fn subscribe_comment_updates(
         &self,
-    ) -> broadcast::Receiver<(String, zeron_proto::SessionComment)> {
+    ) -> broadcast::Receiver<(String, cielon_proto::SessionComment)> {
         self.inner.comment_updates.subscribe()
     }
 
     pub fn subscribe_reaction_updates(
         &self,
-    ) -> broadcast::Receiver<(String, zeron_proto::MessageReaction)> {
+    ) -> broadcast::Receiver<(String, cielon_proto::MessageReaction)> {
         self.inner.reaction_updates.subscribe()
     }
 
     pub fn subscribe_proposal_updates(
         &self,
-    ) -> broadcast::Receiver<(String, zeron_proto::SessionProposal, u64)> {
+    ) -> broadcast::Receiver<(String, cielon_proto::SessionProposal, u64)> {
         self.inner.proposal_updates.subscribe()
     }
 
     pub fn subscribe_control_grant_updates(
         &self,
-    ) -> broadcast::Receiver<(String, zeron_proto::ControlGrant)> {
+    ) -> broadcast::Receiver<(String, cielon_proto::ControlGrant)> {
         self.inner.control_grant_updates.subscribe()
     }
 
-    pub fn record_control_grant_update(&self, chat_id: &str, grant: zeron_proto::ControlGrant) {
+    pub fn record_control_grant_update(&self, chat_id: &str, grant: cielon_proto::ControlGrant) {
         let mut cache = lock(&self.inner.control_grants_cache);
         let by_id = cache.entry(chat_id.to_string()).or_default();
-        if let Some(merged) = zeron_proto::merge_control_grant(by_id.get(&grant.id), grant) {
+        if let Some(merged) = cielon_proto::merge_control_grant(by_id.get(&grant.id), grant) {
             by_id.insert(merged.id.clone(), merged.clone());
             drop(cache);
             let _ = self
@@ -1080,7 +1080,7 @@ impl OrgSync {
         self.has_active_control_grant_for_user(chat_id, &uid)
     }
 
-    pub fn cached_control_grants(&self, chat_id: &str) -> Vec<zeron_proto::ControlGrant> {
+    pub fn cached_control_grants(&self, chat_id: &str) -> Vec<cielon_proto::ControlGrant> {
         let cache = lock(&self.inner.control_grants_cache);
         let mut out: Vec<_> = cache
             .get(chat_id)
@@ -1570,13 +1570,13 @@ impl OrgSync {
             return;
         }
         if share.host_kind == SessionHostKind::OrgCloud
-            || zeron_proto::is_org_cloud_device(&share.host_device_id)
+            || cielon_proto::is_org_cloud_device(&share.host_device_id)
         {
             return;
         }
         let is_local_host = share.host_device_id == self.inner.device_id;
         let is_personal_cloud = share.host_kind == SessionHostKind::PersonalCloud
-            || zeron_proto::is_cloud_device(&share.host_device_id, "");
+            || cielon_proto::is_cloud_device(&share.host_device_id, "");
         if !is_local_host && !is_personal_cloud {
             return;
         }
@@ -2018,12 +2018,12 @@ impl OrgSync {
         &self,
         chat_id: &str,
         after_seq: u64,
-    ) -> Result<(u64, Vec<zeron_proto::SessionComment>), EngineError> {
+    ) -> Result<(u64, Vec<cielon_proto::SessionComment>), EngineError> {
         #[derive(serde::Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct Resp {
             #[serde(default)]
-            comments: Vec<zeron_proto::SessionComment>,
+            comments: Vec<cielon_proto::SessionComment>,
             #[serde(default)]
             head_seq: u64,
         }
@@ -2044,10 +2044,10 @@ impl OrgSync {
         body: &str,
         reply_to_message_id: Option<&str>,
         mentions: &[String],
-        anchor: Option<&zeron_proto::CommentAnchor>,
+        anchor: Option<&cielon_proto::CommentAnchor>,
         request_review: bool,
         reviewers: Option<&[String]>,
-    ) -> Result<zeron_proto::SessionComment, EngineError> {
+    ) -> Result<cielon_proto::SessionComment, EngineError> {
         let mut payload = serde_json::json!({
             "body": body,
             "mentions": mentions,
@@ -2085,7 +2085,7 @@ impl OrgSync {
         chat_id: &str,
         comment_id: &str,
         body: &str,
-    ) -> Result<zeron_proto::SessionComment, EngineError> {
+    ) -> Result<cielon_proto::SessionComment, EngineError> {
         let path = format!("/chat2/{chat_id}/comments/{comment_id}");
         let res = self
             .http_send(
@@ -2110,7 +2110,7 @@ impl OrgSync {
         chat_id: &str,
         comment_id: &str,
         resolved: bool,
-    ) -> Result<zeron_proto::SessionComment, EngineError> {
+    ) -> Result<cielon_proto::SessionComment, EngineError> {
         let path = format!("/chat2/{chat_id}/comments/{comment_id}");
         let res = self
             .http_send(
@@ -2138,7 +2138,7 @@ impl OrgSync {
         result_message_id: Option<&str>,
         expected_request_message_id: Option<&str>,
         previous_request_message_id: Option<Option<&str>>,
-    ) -> Result<zeron_proto::SessionComment, EngineError> {
+    ) -> Result<cielon_proto::SessionComment, EngineError> {
         let mut review = serde_json::Map::new();
         if let Some(req) = request_message_id {
             review.insert(
@@ -2563,7 +2563,7 @@ impl OrgSync {
         &self,
         chat_id: &str,
         comment_id: &str,
-    ) -> Result<zeron_proto::SessionComment, EngineError> {
+    ) -> Result<cielon_proto::SessionComment, EngineError> {
         let path = format!("/chat2/{chat_id}/comments/{comment_id}");
         let res = self
             .http_send(reqwest::Method::DELETE, &path, None)
@@ -2583,12 +2583,12 @@ impl OrgSync {
         &self,
         chat_id: &str,
         after_seq: u64,
-    ) -> Result<(u64, Vec<zeron_proto::MessageReaction>), EngineError> {
+    ) -> Result<(u64, Vec<cielon_proto::MessageReaction>), EngineError> {
         #[derive(serde::Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct Resp {
             #[serde(default)]
-            reactions: Vec<zeron_proto::MessageReaction>,
+            reactions: Vec<cielon_proto::MessageReaction>,
             #[serde(default)]
             head_seq: u64,
         }
@@ -2611,7 +2611,7 @@ impl OrgSync {
         chat_id: &str,
         message_id: &str,
         emoji: &str,
-    ) -> Result<Option<zeron_proto::MessageReaction>, EngineError> {
+    ) -> Result<Option<cielon_proto::MessageReaction>, EngineError> {
         let path = format!("/chat2/{chat_id}/reactions");
         let res = self
             .http_send(
@@ -2641,7 +2641,7 @@ impl OrgSync {
         chat_id: &str,
         message_id: &str,
         emoji: &str,
-    ) -> Result<Option<zeron_proto::MessageReaction>, EngineError> {
+    ) -> Result<Option<cielon_proto::MessageReaction>, EngineError> {
         let path = format!("/chat2/{chat_id}/reactions");
         let res = self
             .http_send(
@@ -2670,12 +2670,12 @@ impl OrgSync {
         &self,
         chat_id: &str,
         after_seq: u64,
-    ) -> Result<(u64, u64, Vec<zeron_proto::SessionProposal>), EngineError> {
+    ) -> Result<(u64, u64, Vec<cielon_proto::SessionProposal>), EngineError> {
         #[derive(serde::Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct Resp {
             #[serde(default)]
-            proposals: Vec<zeron_proto::SessionProposal>,
+            proposals: Vec<cielon_proto::SessionProposal>,
             #[serde(default)]
             head_seq: u64,
             #[serde(default)]
@@ -2699,7 +2699,7 @@ impl OrgSync {
         &self,
         chat_id: &str,
         body: serde_json::Value,
-    ) -> Result<(zeron_proto::SessionProposal, bool, u64), EngineError> {
+    ) -> Result<(cielon_proto::SessionProposal, bool, u64), EngineError> {
         let expected_org = self.active_org_id();
         let expected_user = self.current_user_id();
         let path = format!("/chat2/{chat_id}/proposals");
@@ -2718,7 +2718,7 @@ impl OrgSync {
                     && self.current_user_id() == expected_user
                     && let Some(p_val) = val.get("proposal")
                     && let Ok(proposal) =
-                        serde_json::from_value::<zeron_proto::SessionProposal>(p_val.clone())
+                        serde_json::from_value::<cielon_proto::SessionProposal>(p_val.clone())
                 {
                     let _ = self.inner.proposal_updates.send((
                         chat_id.to_string(),
@@ -2767,7 +2767,7 @@ impl OrgSync {
         chat_id: &str,
         proposal_id: &str,
         body: serde_json::Value,
-    ) -> Result<(zeron_proto::SessionProposal, bool, bool, u64), EngineError> {
+    ) -> Result<(cielon_proto::SessionProposal, bool, bool, u64), EngineError> {
         let expected_org = self.active_org_id();
         let expected_user = self.current_user_id();
         let path = format!("/chat2/{chat_id}/proposals/{proposal_id}");
@@ -2786,7 +2786,7 @@ impl OrgSync {
                     && self.current_user_id() == expected_user
                     && let Some(p_val) = val.get("proposal")
                     && let Ok(proposal) =
-                        serde_json::from_value::<zeron_proto::SessionProposal>(p_val.clone())
+                        serde_json::from_value::<cielon_proto::SessionProposal>(p_val.clone())
                 {
                     let _ = self.inner.proposal_updates.send((
                         chat_id.to_string(),
@@ -2837,9 +2837,9 @@ impl OrgSync {
     ) -> Result<
         (
             u64,
-            Option<zeron_proto::ControlGrant>,
+            Option<cielon_proto::ControlGrant>,
             bool,
-            Vec<zeron_proto::ControlGrant>,
+            Vec<cielon_proto::ControlGrant>,
         ),
         EngineError,
     > {
@@ -2847,11 +2847,11 @@ impl OrgSync {
         #[serde(rename_all = "camelCase")]
         struct Resp {
             #[serde(default)]
-            grants: Vec<zeron_proto::ControlGrant>,
+            grants: Vec<cielon_proto::ControlGrant>,
             #[serde(default)]
             head_seq: u64,
             #[serde(default)]
-            active_grant: Option<zeron_proto::ControlGrant>,
+            active_grant: Option<cielon_proto::ControlGrant>,
             #[serde(default)]
             supports_control_grants: bool,
         }
@@ -2885,11 +2885,11 @@ impl OrgSync {
         &self,
         chat_id: &str,
         body: serde_json::Value,
-    ) -> Result<(zeron_proto::ControlGrant, bool), EngineError> {
+    ) -> Result<(cielon_proto::ControlGrant, bool), EngineError> {
         #[derive(serde::Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct Resp {
-            grant: zeron_proto::ControlGrant,
+            grant: cielon_proto::ControlGrant,
             #[serde(default)]
             idempotent: bool,
         }
@@ -2907,7 +2907,7 @@ impl OrgSync {
                     && self.current_user_id() == expected_user
                     && let Some(g_val) = val.get("grant")
                     && let Ok(grant) =
-                        serde_json::from_value::<zeron_proto::ControlGrant>(g_val.clone())
+                        serde_json::from_value::<cielon_proto::ControlGrant>(g_val.clone())
                 {
                     self.record_control_grant_update(chat_id, grant);
                 }
@@ -2952,11 +2952,11 @@ impl OrgSync {
         chat_id: &str,
         grant_id: &str,
         body: serde_json::Value,
-    ) -> Result<(zeron_proto::ControlGrant, bool, bool), EngineError> {
+    ) -> Result<(cielon_proto::ControlGrant, bool, bool), EngineError> {
         #[derive(serde::Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct Resp {
-            grant: zeron_proto::ControlGrant,
+            grant: cielon_proto::ControlGrant,
             #[serde(default)]
             changed: bool,
             #[serde(default)]
@@ -2976,7 +2976,7 @@ impl OrgSync {
                     && self.current_user_id() == expected_user
                     && let Some(g_val) = val.get("grant")
                     && let Ok(grant) =
-                        serde_json::from_value::<zeron_proto::ControlGrant>(g_val.clone())
+                        serde_json::from_value::<cielon_proto::ControlGrant>(g_val.clone())
                 {
                     self.record_control_grant_update(chat_id, grant);
                 }
@@ -3022,8 +3022,8 @@ impl OrgSync {
         user_id: &str,
         command_id: &str,
         phase: &str,
-        command_kind: Option<zeron_proto::CommandAuthorKind>,
-    ) -> Result<zeron_proto::ControlCommandAuthResult, EngineError> {
+        command_kind: Option<cielon_proto::CommandAuthorKind>,
+    ) -> Result<cielon_proto::ControlCommandAuthResult, EngineError> {
         let path = format!("/chat2/{chat_id}/control-grants/authorize-command");
         let mut body = serde_json::json!({
             "userId": user_id,
@@ -3038,7 +3038,7 @@ impl OrgSync {
             .await?;
         let status = res.status();
         let text = res.text().await.unwrap_or_default();
-        if let Ok(mut parsed) = serde_json::from_str::<zeron_proto::ControlCommandAuthResult>(&text)
+        if let Ok(mut parsed) = serde_json::from_str::<cielon_proto::ControlCommandAuthResult>(&text)
         {
             if parsed.status_code == 0 {
                 parsed.status_code = status.as_u16();
@@ -3216,15 +3216,15 @@ impl OrgSync {
         &self,
         chat_id: &str,
         command_id: &str,
-        command_kind: Option<zeron_proto::CommandAuthorKind>,
-    ) -> Result<zeron_proto::CommandAuthor, EngineError> {
+        command_kind: Option<cielon_proto::CommandAuthorKind>,
+    ) -> Result<cielon_proto::CommandAuthor, EngineError> {
         #[derive(serde::Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct Resp {
             #[serde(default)]
-            author: Option<zeron_proto::CommandAuthor>,
+            author: Option<cielon_proto::CommandAuthor>,
             #[serde(default)]
-            command_author: Option<zeron_proto::CommandAuthor>,
+            command_author: Option<cielon_proto::CommandAuthor>,
         }
         let path = format!("/chat2/{chat_id}/command-authors");
         let mut body = serde_json::json!({ "commandId": command_id });
@@ -3285,14 +3285,14 @@ impl OrgSync {
         &self,
         chat_id: &str,
         command_id: &str,
-    ) -> Result<Option<zeron_proto::CommandAuthor>, EngineError> {
+    ) -> Result<Option<cielon_proto::CommandAuthor>, EngineError> {
         #[derive(serde::Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct Resp {
             #[serde(default)]
-            author: Option<zeron_proto::CommandAuthor>,
+            author: Option<cielon_proto::CommandAuthor>,
             #[serde(default)]
-            command_author: Option<zeron_proto::CommandAuthor>,
+            command_author: Option<cielon_proto::CommandAuthor>,
         }
         let path = format!("/chat2/{chat_id}/command-authors/{command_id}");
         let res = self.http_send(reqwest::Method::GET, &path, None).await?;
@@ -3998,10 +3998,10 @@ fn percent_encode_component(input: &str) -> String {
 
 async fn decode_comment_response(
     res: reqwest::Response,
-) -> Result<zeron_proto::SessionComment, EngineError> {
+) -> Result<cielon_proto::SessionComment, EngineError> {
     #[derive(serde::Deserialize)]
     struct Resp {
-        comment: zeron_proto::SessionComment,
+        comment: cielon_proto::SessionComment,
     }
     let val: serde_json::Value = res.json().await.map_err(|e| {
         EngineError::Other(format!(
@@ -4014,18 +4014,18 @@ async fn decode_comment_response(
             .map_err(|e| EngineError::Other(format!("malformed comment response: {e}")))?
             .comment)
     } else {
-        serde_json::from_value::<zeron_proto::SessionComment>(val)
+        serde_json::from_value::<cielon_proto::SessionComment>(val)
             .map_err(|e| EngineError::Other(format!("malformed comment response: {e}")))
     }
 }
 
 async fn decode_reaction_response(
     res: reqwest::Response,
-) -> Result<Option<zeron_proto::MessageReaction>, EngineError> {
+) -> Result<Option<cielon_proto::MessageReaction>, EngineError> {
     #[derive(serde::Deserialize)]
     struct Resp {
         #[serde(default)]
-        reaction: Option<zeron_proto::MessageReaction>,
+        reaction: Option<cielon_proto::MessageReaction>,
     }
     let val: serde_json::Value = res.json().await.map_err(|e| {
         EngineError::Other(format!(
@@ -4039,7 +4039,7 @@ async fn decode_reaction_response(
             .reaction)
     } else if val.get("messageId").is_some() {
         Ok(Some(
-            serde_json::from_value::<zeron_proto::MessageReaction>(val)
+            serde_json::from_value::<cielon_proto::MessageReaction>(val)
                 .map_err(|e| EngineError::Other(format!("malformed reaction response: {e}")))?,
         ))
     } else {
@@ -4049,11 +4049,11 @@ async fn decode_reaction_response(
 
 async fn decode_proposal_create_response(
     res: reqwest::Response,
-) -> Result<(zeron_proto::SessionProposal, bool, u64), EngineError> {
+) -> Result<(cielon_proto::SessionProposal, bool, u64), EngineError> {
     #[derive(serde::Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Resp {
-        proposal: zeron_proto::SessionProposal,
+        proposal: cielon_proto::SessionProposal,
         #[serde(default)]
         duplicate: bool,
         #[serde(default)]
@@ -4070,11 +4070,11 @@ async fn decode_proposal_create_response(
 
 async fn decode_proposal_update_response(
     res: reqwest::Response,
-) -> Result<(zeron_proto::SessionProposal, bool, bool, u64), EngineError> {
+) -> Result<(cielon_proto::SessionProposal, bool, bool, u64), EngineError> {
     #[derive(serde::Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Resp {
-        proposal: zeron_proto::SessionProposal,
+        proposal: cielon_proto::SessionProposal,
         #[serde(default)]
         changed: bool,
         #[serde(default)]
@@ -4141,7 +4141,7 @@ mod tests {
     use hyper::{Method, Request, Response, StatusCode};
     use tokio::net::TcpListener;
     use tokio_tungstenite::tungstenite::Message as WsMessage;
-    use zeron_proto::{OrgShareRole, SessionHostKind};
+    use cielon_proto::{OrgShareRole, SessionHostKind};
 
     fn test_share(chat_id: &str, role: ShareRole, frozen: bool) -> ShareSummary {
         ShareSummary {
@@ -4477,7 +4477,7 @@ mod tests {
                                             if method == Method::POST && suffix.is_empty() {
                                                 let mut map = lock(&shares);
                                                 if let Some(share) = map.get_mut(chat_id) {
-                                                    share.members.push(zeron_proto::ShareMember {
+                                                    share.members.push(cielon_proto::ShareMember {
                                                         user_id: body_json["userId"]
                                                             .as_str()
                                                             .unwrap_or_default()
@@ -4879,7 +4879,7 @@ mod tests {
     async fn org_sync_converges_signing_keys_and_catalog_across_reconnect_and_org_switch() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         use std::time::Duration;
-        use zeron_proto::{OrgCatalogItem, OrgCatalogKind, OrgSigningKey};
+        use cielon_proto::{OrgCatalogItem, OrgCatalogKind, OrgSigningKey};
 
         let key_a = OrgSigningKey {
             key: "key-a".into(),
@@ -6265,7 +6265,7 @@ mod tests {
 
         // 3. Reconnect/snapshot reconciliation syncs archived & deletes tombstoned owned shares.
         let tmp = tempfile::tempdir().unwrap();
-        let store = Arc::new(zeron_sync::DocsStore::open(tmp.path()).unwrap());
+        let store = Arc::new(cielon_sync::DocsStore::open(tmp.path()).unwrap());
         let ws = crate::workspace_host::WorkspaceHost::open(
             store,
             crate::workspace_host::WorkspaceHostConfig {

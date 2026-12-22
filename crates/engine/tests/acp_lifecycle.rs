@@ -1,11 +1,11 @@
 use std::{sync::Arc, time::Duration};
-use zeron_doc::{
+use cielon_doc::{
     MessagePart, MessageRole, MessageStatus, SessionCommandEntry, SessionCommandPayload,
     SessionCommandStatus,
 };
-use zeron_engine::{EngineCore, HarnessRegistry};
-use zeron_harness::AcpHarness;
-use zeron_proto::{HarnessId, RunRequest, SandboxLevel, SessionStatus};
+use cielon_engine::{EngineCore, HarnessRegistry};
+use cielon_harness::AcpHarness;
+use cielon_proto::{HarnessId, RunRequest, SandboxLevel, SessionStatus};
 
 async fn wait_for(mut condition: impl FnMut() -> bool) {
     tokio::time::timeout(Duration::from_secs(15), async {
@@ -132,7 +132,7 @@ async fn quiet_acp_prompt_stays_working_until_response() {
             .all(|entry| entry.status == Some(MessageStatus::Complete)),
         "{entries:?}"
     );
-    let texts = |entry: &zeron_doc::SessionMessageEntry| {
+    let texts = |entry: &cielon_doc::SessionMessageEntry| {
         entry
             .parts
             .iter()

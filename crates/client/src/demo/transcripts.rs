@@ -1,5 +1,5 @@
-use zeron_doc::{MessagePart, MessageRole, MessageStatus, SessionMessageEntry, ToolDiffStat};
-use zeron_proto::{TodoItem, TodoStatus, ToolCall, UserInputQuestion};
+use cielon_doc::{MessagePart, MessageRole, MessageStatus, SessionMessageEntry, ToolDiffStat};
+use cielon_proto::{TodoItem, TodoStatus, ToolCall, UserInputQuestion};
 
 pub(crate) const PHONE: &str = "ios-demo";
 
@@ -48,7 +48,7 @@ fn agent(
     id: &str,
     description: &str,
     input: serde_json::Value,
-    status: zeron_doc::parts::SubagentStatus,
+    status: cielon_doc::parts::SubagentStatus,
     tail: Option<&str>,
 ) -> MessagePart {
     let mut part = tool(
@@ -57,7 +57,7 @@ fn agent(
             name: format!("Agent: {description}"),
             input: Some(input),
         },
-        status == zeron_doc::parts::SubagentStatus::Failed,
+        status == cielon_doc::parts::SubagentStatus::Failed,
         None,
     );
     if let MessagePart::Tool {
@@ -388,7 +388,7 @@ gh pr create --base main --title "Stream pull request status on every client"
 PR **#90** is open: https://github.com/zeron-sh/zeron/pull/90"#;
 
 fn veil(host: &str, now: i64) -> Vec<SessionMessageEntry> {
-    let review = zeron_proto::invocation::Invocation::Skill {
+    let review = cielon_proto::invocation::Invocation::Skill {
         name: "review".into(),
         path: "/Users/dev/.claude/skills/review/SKILL.md".into(),
         command: None,
@@ -420,7 +420,7 @@ fn veil(host: &str, now: i64) -> Vec<SessionMessageEntry> {
                 VEIL_AGENTS[1].0,
                 "Benchmark the veil on 600 turns",
                 serde_json::json!({ "subagent_type": "general-purpose" }),
-                zeron_doc::parts::SubagentStatus::Running,
+                cielon_doc::parts::SubagentStatus::Running,
                 Some("Profiling the 600-turn case on an iPhone 17 Pro next."),
             ),
             text("t1", VEIL_LIVE_PREFIX),
@@ -514,7 +514,7 @@ fn veil(host: &str, now: i64) -> Vec<SessionMessageEntry> {
                     VEIL_AGENTS[0].0,
                     "Audit grapheme splits in veil.rs",
                     serde_json::json!({ "subagent_type": "Explore", "model": "claude-haiku-5" }),
-                    zeron_doc::parts::SubagentStatus::Done,
+                    cielon_doc::parts::SubagentStatus::Done,
                     None,
                 ),
                 agent(
@@ -522,7 +522,7 @@ fn veil(host: &str, now: i64) -> Vec<SessionMessageEntry> {
                     VEIL_AGENTS[2].0,
                     "Review the fade-curve tests",
                     serde_json::json!({ "subagent_type": "reviewer", "model": "claude-opus-5" }),
-                    zeron_doc::parts::SubagentStatus::Done,
+                    cielon_doc::parts::SubagentStatus::Done,
                     None,
                 ),
                 text("t0", CJK_REPLY),
@@ -917,7 +917,7 @@ fn easing(host: &str, now: i64) -> Vec<SessionMessageEntry> {
 }
 
 fn side(host: &str, now: i64) -> Vec<SessionMessageEntry> {
-    let sent = zeron_proto::agent_messages::agent_message(
+    let sent = cielon_proto::agent_messages::agent_message(
         "Spring vs. power curve for the veil (chat-sid)",
         "chat-side-easing",
         "Keeping the power curve for the veil. Which EMA window should the fade track so the cadence stays steady?",

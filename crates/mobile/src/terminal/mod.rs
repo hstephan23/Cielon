@@ -6,9 +6,9 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::Instant;
 
 pub use keys::{KeyModifiers, TerminalKey};
-use zeron_client as zc;
-use zeron_term::emulator::{CellColor, CellSnapshot, CursorShape, Emulator, SelectionType, Side};
-use zeron_term::predict::Predictor;
+use cielon_client as zc;
+use cielon_term::emulator::{CellColor, CellSnapshot, CursorShape, Emulator, SelectionType, Side};
+use cielon_term::predict::Predictor;
 
 use crate::client_ffi::{CoreClient, CoreError, CoreResult};
 

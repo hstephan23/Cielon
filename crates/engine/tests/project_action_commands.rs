@@ -1,11 +1,11 @@
 #![cfg(unix)]
 
 use std::time::Duration;
-use zeron_engine::project_actions::{
+use cielon_engine::project_actions::{
     MAX_PROJECT_ACTION_COMMAND_BYTES, launch_project_action, launch_project_setup_action,
 };
-use zeron_engine::{ProjectActionsStore, Terminals};
-use zeron_proto::{ProjectActionDraft, ProjectActionIcon};
+use cielon_engine::{ProjectActionsStore, Terminals};
+use cielon_proto::{ProjectActionDraft, ProjectActionIcon};
 
 #[tokio::test]
 async fn manual_and_setup_actions_preserve_long_multiline_commands() {
@@ -95,7 +95,7 @@ async fn actions_mark_what_they_start_with_their_terminal() {
     let action = snapshot.actions.last().unwrap();
     let run = launch_project_action(&terminals, action, root.path(), root.path(), 80, 24).unwrap();
     terminals.associate_chat(&run.terminal.id, "chat").unwrap();
-    let expected = zeron_proto::terminal_origin(&run.terminal.id);
+    let expected = cielon_proto::terminal_origin(&run.terminal.id);
     tokio::time::timeout(Duration::from_secs(10), async {
         while std::fs::read_to_string(root.path().join("origin")).ok() != Some(expected.clone()) {
             tokio::time::sleep(Duration::from_millis(20)).await;

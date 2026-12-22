@@ -2,9 +2,9 @@ use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
 
 use serde_json::{Value, json};
-use zeron_doc::{MessagePart, SessionCommandPayload};
-use zeron_proto::{SessionHostKind, SharedPeerGrant, WorkspaceTarget};
-use zeron_rpc::{RpcError, is_liveness_probe, methods};
+use cielon_doc::{MessagePart, SessionCommandPayload};
+use cielon_proto::{SessionHostKind, SharedPeerGrant, WorkspaceTarget};
+use cielon_rpc::{RpcError, is_liveness_probe, methods};
 
 use super::EngineRpc;
 
@@ -220,7 +220,7 @@ impl EngineRpc {
         })
     }
 
-    fn doc_references_upload(&self, doc: &zeron_doc::SessionDoc, canon_target: &Path) -> bool {
+    fn doc_references_upload(&self, doc: &cielon_doc::SessionDoc, canon_target: &Path) -> bool {
         if let Ok(entries) = doc.read_entries() {
             for entry in &entries {
                 for part in &entry.parts {
@@ -527,7 +527,7 @@ impl EngineRpc {
 
         // Local Drivers submit messages through ChatRoom, never the device RPC channel.
         // Check the actual host as well as the grant, including on resumed connections.
-        if !zeron_proto::is_cloud_device(self.doc_host.device_id(), "")
+        if !cielon_proto::is_cloud_device(self.doc_host.device_id(), "")
             || !matches!(
                 grant.host_kind,
                 SessionHostKind::PersonalCloud | SessionHostKind::OrgCloud
@@ -923,7 +923,7 @@ impl EngineRpc {
 mod tests {
     use super::*;
     use std::sync::Arc;
-    use zeron_proto::{ShareRole, SharedPeerGrant};
+    use cielon_proto::{ShareRole, SharedPeerGrant};
 
     #[tokio::test]
     async fn shared_peer_gate_denies_org_cloud_vault_billing_and_local_file_access() {
@@ -941,7 +941,7 @@ mod tests {
         let core = crate::EngineCore::assemble(
             &dir.path().join("engine"),
             registry,
-            zeron_proto::HarnessId::Mock,
+            cielon_proto::HarnessId::Mock,
             None,
         )
         .unwrap();
@@ -1096,7 +1096,7 @@ mod tests {
     async fn shared_peer_read_attachment_chunk_blocks_unshared_chat_uploads() {
         use base64::Engine as _;
         use base64::engine::general_purpose::STANDARD as BASE64;
-        use zeron_rpc::{Caller, RpcReply, RpcService as _, with_caller};
+        use cielon_rpc::{Caller, RpcReply, RpcService as _, with_caller};
 
         let dir = tempfile::tempdir().unwrap();
         let checkout = dir.path().join("repo");
@@ -1118,7 +1118,7 @@ mod tests {
         let core = crate::EngineCore::assemble(
             &dir.path().join("engine"),
             registry,
-            zeron_proto::HarnessId::Mock,
+            cielon_proto::HarnessId::Mock,
             None,
         )
         .unwrap();
@@ -1196,9 +1196,9 @@ mod tests {
             .unwrap();
         shared_doc
             .doc()
-            .push_message(&zeron_doc::SessionMessageEntry {
+            .push_message(&cielon_doc::SessionMessageEntry {
                 id: "m-visual".into(),
-                role: zeron_doc::MessageRole::Assistant,
+                role: cielon_doc::MessageRole::Assistant,
                 parts: vec![MessagePart::Visual {
                     id: "v:shared".into(),
                     path: visual_script.clone(),
@@ -1206,7 +1206,7 @@ mod tests {
                 }],
                 created_at: 2,
                 device_id: dev_id.clone(),
-                status: Some(zeron_doc::MessageStatus::Complete),
+                status: Some(cielon_doc::MessageStatus::Complete),
                 continuation_of: None,
                 duration_ms: None,
                 author_user_id: None,
@@ -1329,7 +1329,7 @@ mod tests {
         let core = crate::EngineCore::assemble(
             &dir.path().join("engine"),
             registry,
-            zeron_proto::HarnessId::Mock,
+            cielon_proto::HarnessId::Mock,
             None,
         )
         .unwrap();

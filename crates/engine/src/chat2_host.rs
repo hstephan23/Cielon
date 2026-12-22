@@ -1,9 +1,9 @@
 use std::sync::Arc;
 
 use futures::future::BoxFuture;
-use zeron_doc::SessionDoc;
-use zeron_sync::chat_client::{ChatDocSink, CheckpointFetcher, RowImportOutcome};
-use zeron_sync::{DocsStore, SyncError};
+use cielon_doc::SessionDoc;
+use cielon_sync::chat_client::{ChatDocSink, CheckpointFetcher, RowImportOutcome};
+use cielon_sync::{DocsStore, SyncError};
 
 use crate::doc_host::EdgeConfig;
 use crate::http_error::describe_http_error;
@@ -264,8 +264,8 @@ impl ChatDocSink for EngineChatSink {
         doc.export(loro::ExportMode::updates(&vv)).ok()
     }
 
-    fn relay_import(&self, bytes: &[u8], history: bool) -> zeron_sync::chat_relay::RelayImport {
-        use zeron_sync::chat_relay::RelayImport;
+    fn relay_import(&self, bytes: &[u8], history: bool) -> cielon_sync::chat_relay::RelayImport {
+        use cielon_sync::chat_relay::RelayImport;
         let import = || {
             let Some(doc) = self.doc.upgrade() else {
                 return RelayImport::Unreadable;
@@ -321,7 +321,7 @@ impl ChatDocSink for EngineChatSink {
                         }
                     }
                 } else if handle.is_relay_host()
-                    && bytes.len() > zeron_sync::chat_client::MAX_PUSH_BYTES / 2
+                    && bytes.len() > cielon_sync::chat_client::MAX_PUSH_BYTES / 2
                     && let Ok(CappedExport::NeedsCheckpoint { blob }) =
                         export_version_range_capped(doc.doc(), &status.success)
                 {
@@ -350,21 +350,21 @@ impl ChatDocSink for EngineChatSink {
 }
 
 pub struct EdgeCheckpointFetcher {
-    priority: zeron_sync::budget::Priority,
+    priority: cielon_sync::budget::Priority,
     http: reqwest::Client,
     edge: EdgeConfig,
     chat_id: String,
 }
 
 impl EdgeCheckpointFetcher {
-    pub fn with_priority(mut self, priority: zeron_sync::budget::Priority) -> Self {
+    pub fn with_priority(mut self, priority: cielon_sync::budget::Priority) -> Self {
         self.priority = priority;
         self
     }
 
     pub fn new(http: reqwest::Client, edge: EdgeConfig, chat_id: impl Into<String>) -> Self {
         Self {
-            priority: zeron_sync::budget::Priority::Interactive,
+            priority: cielon_sync::budget::Priority::Interactive,
             http,
             edge,
             chat_id: chat_id.into(),
@@ -388,7 +388,7 @@ impl CheckpointFetcher for EdgeCheckpointFetcher {
             let mut seen_etag: Option<String> = None;
             let mut last_failure = None;
             for _attempt in 0..4 {
-                let _permit = zeron_sync::budget::shared().http(priority).await?;
+                let _permit = cielon_sync::budget::shared().http(priority).await?;
                 let bearer = edge.bearer().await.map_err(SyncError::from)?;
                 let mut req = http
                     .get(&url)
@@ -469,7 +469,7 @@ impl CheckpointFetcher for EdgeCheckpointFetcher {
 }
 
 pub struct EdgeChatTransport {
-    priority: zeron_sync::budget::Priority,
+    priority: cielon_sync::budget::Priority,
     http: reqwest::Client,
     edge: EdgeConfig,
     chat_id: String,
@@ -489,7 +489,7 @@ impl EdgeChatTransport {
         self
     }
 
-    pub fn with_priority(mut self, priority: zeron_sync::budget::Priority) -> Self {
+    pub fn with_priority(mut self, priority: cielon_sync::budget::Priority) -> Self {
         self.priority = priority;
         self
     }
@@ -501,7 +501,7 @@ impl EdgeChatTransport {
         device_id: impl Into<String>,
     ) -> Self {
         Self {
-            priority: zeron_sync::budget::Priority::Interactive,
+            priority: cielon_sync::budget::Priority::Interactive,
             http,
             edge,
             chat_id: chat_id.into(),
@@ -528,7 +528,7 @@ impl EdgeChatTransport {
         let device = self.device_id.clone();
         let relay = self.relay;
         Box::pin(async move {
-            let _permit = zeron_sync::budget::shared().http(priority).await?;
+            let _permit = cielon_sync::budget::shared().http(priority).await?;
             let bearer = edge.bearer().await.map_err(SyncError::from)?;
             let mut request = http
                 .get(&url)
@@ -549,7 +549,7 @@ impl EdgeChatTransport {
                 .await
                 .map_err(|e| SyncError::WebSocket(describe_http_error(e)))?;
             if !res.status().is_success() {
-                return Err(zeron_sync::http_status_error(
+                return Err(cielon_sync::http_status_error(
                     "chat pull",
                     res.status(),
                     res.headers(),
@@ -564,7 +564,7 @@ impl EdgeChatTransport {
     }
 }
 
-impl zeron_sync::chat_client::ChatTransport for EdgeChatTransport {
+impl cielon_sync::chat_client::ChatTransport for EdgeChatTransport {
     fn fetch_rows(&self, after: u64) -> BoxFuture<'static, Result<Vec<u8>, SyncError>> {
         self.pull_rows(after, false)
     }
@@ -586,7 +586,7 @@ impl zeron_sync::chat_client::ChatTransport for EdgeChatTransport {
         let device = self.device_id.clone();
         let host = self.host_device.clone();
         Box::pin(async move {
-            let _permit = zeron_sync::budget::shared().http(priority).await?;
+            let _permit = cielon_sync::budget::shared().http(priority).await?;
             let bearer = edge.bearer().await.map_err(SyncError::from)?;
             let mut request = http
                 .post(&url)
@@ -605,7 +605,7 @@ impl zeron_sync::chat_client::ChatTransport for EdgeChatTransport {
                 .await
                 .map_err(|e| SyncError::WebSocket(describe_http_error(e)))?;
             if !res.status().is_success() {
-                return Err(zeron_sync::http_status_error(
+                return Err(cielon_sync::http_status_error(
                     "chat push",
                     res.status(),
                     res.headers(),
@@ -622,8 +622,8 @@ impl zeron_sync::chat_client::ChatTransport for EdgeChatTransport {
 mod relay_sink_tests {
     use super::*;
     use std::sync::Arc;
-    use zeron_sync::chat_client::ChatDocSink as _;
-    use zeron_sync::chat_relay::RelayImport;
+    use cielon_sync::chat_client::ChatDocSink as _;
+    use cielon_sync::chat_relay::RelayImport;
 
     fn sink() -> (EngineChatSink, Arc<SessionDoc>, Arc<DocsStore>, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
@@ -667,7 +667,7 @@ mod frontier_tests {
     #[tokio::test]
     async fn http_sync_and_exhausted_checkpoint_retries_retain_dns_cause() {
         use crate::http_error::test_support::FailingDns;
-        use zeron_sync::chat_client::ChatTransport;
+        use cielon_sync::chat_client::ChatTransport;
 
         let dns = Arc::new(FailingDns::default());
         let edge = EdgeConfig::with_static_token("https://edge.invalid", "token-secret");
@@ -777,7 +777,7 @@ pub(crate) fn select_uploadable_prefix_in_store(
     let mut updates = Vec::new();
     let mut promoted_oversized = false;
     for (id, bytes) in pending {
-        if bytes.len() > zeron_sync::chat_client::MAX_PUSH_BYTES {
+        if bytes.len() > cielon_sync::chat_client::MAX_PUSH_BYTES {
             store
                 .reject_chat_update(chat_id, &id)
                 .map_err(|e| e.to_string())?;
@@ -789,11 +789,11 @@ pub(crate) fn select_uploadable_prefix_in_store(
     Ok((updates, promoted_oversized))
 }
 
-pub(crate) use zeron_sync::chat_export::{
+pub(crate) use cielon_sync::chat_export::{
     CappedExport, OwnOpsOrder, export_version_range_capped, publication_updates,
 };
 #[cfg(test)]
-use zeron_sync::chat_export::export_updates_capped;
+use cielon_sync::chat_export::export_updates_capped;
 
 #[cfg(test)]
 mod own_ops_order_tests {
@@ -889,14 +889,14 @@ mod own_ops_order_tests {
         drop(sub);
         let raw = hooks.lock().unwrap();
         assert_eq!(raw.len(), 1);
-        assert!(raw[0].len() > zeron_sync::chat_client::MAX_PUSH_BYTES);
+        assert!(raw[0].len() > cielon_sync::chat_client::MAX_PUSH_BYTES);
 
         let chunks = expect_chunks(order.order(&doc, &raw[0]));
         assert!(chunks.len() >= 2, "oversized commit must split into multiple rows");
         let reader = loro::LoroDoc::new();
         for chunk in &chunks {
             assert!(
-                chunk.len() <= zeron_sync::chat_client::MAX_PUSH_BYTES,
+                chunk.len() <= cielon_sync::chat_client::MAX_PUSH_BYTES,
                 "chunk {} exceeded row cap",
                 chunk.len()
             );
@@ -939,7 +939,7 @@ mod own_ops_order_tests {
         assert!(chunks.len() >= 2);
         let reader = loro::LoroDoc::new();
         for chunk in &chunks {
-            assert!(chunk.len() <= zeron_sync::chat_client::MAX_PUSH_BYTES);
+            assert!(chunk.len() <= cielon_sync::chat_client::MAX_PUSH_BYTES);
             assert!(
                 reader.import(chunk).unwrap().pending.is_none(),
                 "causal split must never park on a missing dependency"
@@ -968,7 +968,7 @@ mod own_ops_order_tests {
 
         let raw = hooks.lock().unwrap();
         assert_eq!(raw.len(), 1);
-        assert!(raw[0].len() > zeron_sync::chat_client::MAX_PUSH_BYTES);
+        assert!(raw[0].len() > cielon_sync::chat_client::MAX_PUSH_BYTES);
 
         let ordered = order.order(&doc, &raw[0]);
         let CappedExport::NeedsCheckpoint { blob } = ordered else {
@@ -993,7 +993,7 @@ mod own_ops_order_tests {
 mod open_with_deltas_tests {
     use super::*;
     use crate::doc_host::{DocHost, DocHostConfig};
-    use zeron_proto::HarnessId;
+    use cielon_proto::HarnessId;
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn opening_a_chat_after_a_lost_delta_row() {
@@ -1069,7 +1069,7 @@ mod open_with_deltas_tests {
         let store = Arc::new(DocsStore::open(dir.path()).unwrap());
         let doc = Arc::new(SessionDoc::init("chat").unwrap());
         let sink = EngineChatSink::new(&doc, store.clone(), "chat");
-        let oversized = vec![0xAB; zeron_sync::chat_client::MAX_PUSH_BYTES + 128];
+        let oversized = vec![0xAB; cielon_sync::chat_client::MAX_PUSH_BYTES + 128];
 
         store
             .enqueue_chat_update("chat", "ordinary-before", b"before")

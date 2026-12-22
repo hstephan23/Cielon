@@ -65,7 +65,7 @@ pub fn valid_id(id: &str) -> bool {
 }
 
 pub fn inside(dir: &Path, rel: &str) -> Option<PathBuf> {
-    if !zeron_plugin_guard::path::is_safe(rel) {
+    if !cielon_plugin_guard::path::is_safe(rel) {
         return None;
     }
     let path = Path::new(rel);

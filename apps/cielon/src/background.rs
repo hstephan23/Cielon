@@ -5,24 +5,24 @@ pub fn run() -> anyhow::Result<()> {
     crate::init_logging(true, "engine", false);
     crate::long_running_setup();
     let config = crate::engine_config_from_env();
-    zeron_engine::desktop_notify::enable();
-    let app = std::env::var_os(zeron_engine::managed::APP_ENV).map(PathBuf::from);
+    cielon_engine::desktop_notify::enable();
+    let app = std::env::var_os(cielon_engine::managed::APP_ENV).map(PathBuf::from);
     #[cfg(windows)]
     {
-        zeron_notify::set_app_bundle_id(zeron_update::LAUNCHD_LABEL);
+        cielon_notify::set_app_bundle_id(cielon_update::LAUNCHD_LABEL);
         if let Some(exe) = app.as_deref() {
-            zeron_notify::set_app_icon_path(exe);
+            cielon_notify::set_app_icon_path(exe);
         }
     }
-    if let Some(id) = app.as_deref().and_then(zeron_notify::bundle_id_of) {
-        zeron_notify::set_app_bundle_id(&id);
+    if let Some(id) = app.as_deref().and_then(cielon_notify::bundle_id_of) {
+        cielon_notify::set_app_bundle_id(&id);
     }
-    zeron_notify::on_click(move |target| open_in_app(app.as_deref(), &target));
+    cielon_notify::on_click(move |target| open_in_app(app.as_deref(), &target));
     run_engine(config)
 }
 
 fn open_in_app(app: Option<&Path>, target: &str) {
-    let link = zeron_notify::link(target);
+    let link = cielon_notify::link(target);
     #[cfg(target_os = "macos")]
     {
         let mut command = std::process::Command::new("/usr/bin/open");
@@ -62,21 +62,21 @@ fn open_in_app(app: Option<&Path>, target: &str) {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn run_engine(config: zeron_engine::EngineConfig) -> anyhow::Result<()> {
+fn run_engine(config: cielon_engine::EngineConfig) -> anyhow::Result<()> {
     let runtime = tokio::runtime::Runtime::new()?;
     runtime.block_on(async {
-        if std::env::var_os(zeron_engine::managed::APP_ENV).is_none() {
+        if std::env::var_os(cielon_engine::managed::APP_ENV).is_none() {
             crate::crash::maybe_spawn_startup_upload(
                 config.data_dir.clone(),
                 config.edge_url.clone(),
             );
         }
-        zeron_engine::Engine::new(config).run_managed().await
+        cielon_engine::Engine::new(config).run_managed().await
     })
 }
 
 #[cfg(target_os = "macos")]
-fn run_engine(config: zeron_engine::EngineConfig) -> anyhow::Result<()> {
+fn run_engine(config: cielon_engine::EngineConfig) -> anyhow::Result<()> {
     main_loop::watch_power();
     let worker = std::thread::Builder::new()
         .name("engine".into())
@@ -85,13 +85,13 @@ fn run_engine(config: zeron_engine::EngineConfig) -> anyhow::Result<()> {
                 .map_err(anyhow::Error::from)
                 .and_then(|runtime| {
                     runtime.block_on(async {
-                        if std::env::var_os(zeron_engine::managed::APP_ENV).is_none() {
+                        if std::env::var_os(cielon_engine::managed::APP_ENV).is_none() {
                             crate::crash::maybe_spawn_startup_upload(
                                 config.data_dir.clone(),
                                 config.edge_url.clone(),
                             );
                         }
-                        zeron_engine::Engine::new(config).run_managed().await
+                        cielon_engine::Engine::new(config).run_managed().await
                     })
                 });
             main_loop::finish();
@@ -164,7 +164,7 @@ mod main_loop {
             CAN_SYSTEM_SLEEP | SYSTEM_WILL_SLEEP => unsafe {
                 IOAllowPowerChange(ROOT_PORT.load(Ordering::Acquire), argument as isize);
             },
-            SYSTEM_HAS_POWERED_ON => zeron_sync::wake::notify_wake(),
+            SYSTEM_HAS_POWERED_ON => cielon_sync::wake::notify_wake(),
             _ => {}
         }
     }
@@ -185,7 +185,7 @@ mod main_loop {
             let source = IONotificationPortGetRunLoopSource(port);
             CFRunLoopAddSource(CFRunLoopGetMain(), source, kCFRunLoopCommonModes);
         }
-        zeron_sync::wake::use_os_wake_events();
+        cielon_sync::wake::use_os_wake_events();
     }
 
     extern "C" fn stop(_info: *mut c_void) {}

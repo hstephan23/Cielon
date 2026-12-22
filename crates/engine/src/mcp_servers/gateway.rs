@@ -10,7 +10,7 @@ use hyper::body::Frame;
 use hyper::header::{HeaderMap, HeaderName, HeaderValue};
 use hyper::{Method, StatusCode};
 
-use zeron_mcp::http::{ExternalMcpProxy, ExternalProxyRequest, ExternalProxyResponse};
+use cielon_mcp::http::{ExternalMcpProxy, ExternalProxyRequest, ExternalProxyResponse};
 
 use super::{McpServers, ResolvedUpstream};
 

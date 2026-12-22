@@ -1,8 +1,8 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use zeron_proto::WorkspaceScope;
-use zeron_update::transaction;
+use cielon_proto::WorkspaceScope;
+use cielon_update::transaction;
 
 use crate::{EngineConfig, EngineCore, InstanceLock};
 
@@ -66,11 +66,11 @@ fn fail(data_dir: &Path, why: &str) -> ! {
 }
 
 async fn answers_on_its_port(port: u16, token_dir: &Path, data_dir: &Path) -> Result<(), String> {
-    let token_file = zeron_rpc::ipc_auth::token_path(token_dir);
-    let client = zeron_rpc::connect_ipc_with_token_file(port, Some(&token_file), Some(data_dir))
+    let token_file = cielon_rpc::ipc_auth::token_path(token_dir);
+    let client = cielon_rpc::connect_ipc_with_token_file(port, Some(&token_file), Some(data_dir))
         .await
         .map_err(|err| format!("it isn't answering on its port ({err})"))?;
-    for method in [zeron_rpc::methods::ENGINE_INFO, zeron_rpc::methods::ENGINE_READY] {
+    for method in [cielon_rpc::methods::ENGINE_INFO, cielon_rpc::methods::ENGINE_READY] {
         client
             .call(method, serde_json::json!({}))
             .await
@@ -192,12 +192,12 @@ pub(crate) fn commit_without_a_profile(
         config.data_dir.clone(),
     );
     tokio::spawn(async move {
-        let token_file = zeron_rpc::ipc_auth::token_path(&token_dir);
+        let token_file = cielon_rpc::ipc_auth::token_path(&token_dir);
         let client =
-            zeron_rpc::connect_ipc_with_token_file(port, Some(&token_file), Some(&data_dir)).await;
+            cielon_rpc::connect_ipc_with_token_file(port, Some(&token_file), Some(&data_dir)).await;
         let answered = match client {
             Ok(client) => client
-                .call(zeron_rpc::methods::ENGINE_INFO, serde_json::json!({}))
+                .call(cielon_rpc::methods::ENGINE_INFO, serde_json::json!({}))
                 .await
                 .map(drop)
                 .map_err(|err| err.to_string()),

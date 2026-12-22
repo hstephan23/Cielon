@@ -20,7 +20,7 @@ use futures::stream::BoxStream;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
-use zeron_proto::{
+use cielon_proto::{
     AccessMode, AgentEvent, DoneStatus, HarnessId, Model, ModelOption, ModelOptionChoice,
     ReasoningLevel, RunRequest, SlashCommand, SteeringMode, UserInputAnswer, UserInputQuestion,
 };
@@ -263,7 +263,7 @@ fn devin_spec() -> AcpAgentSpec {
     }
 }
 
-fn registry_spec(agent: zeron_proto::RegistryAgent, name: &str) -> AcpAgentSpec {
+fn registry_spec(agent: cielon_proto::RegistryAgent, name: &str) -> AcpAgentSpec {
     AcpAgentSpec {
         id: HarnessId::Registry(agent),
         display_name: Box::leak(name.to_owned().into_boxed_str()),
@@ -399,7 +399,7 @@ fn hermes_spec() -> AcpAgentSpec {
     }
 }
 
-pub const ANTIGRAVITY_TERMS_URL: &str = zeron_proto::providers::ANTIGRAVITY_TERMS_URL;
+pub const ANTIGRAVITY_TERMS_URL: &str = cielon_proto::providers::ANTIGRAVITY_TERMS_URL;
 
 const ANTIGRAVITY_ARCHIVE_NAME: &str = "antigravity-acp";
 const ANTIGRAVITY_REGISTRY_ID: &str = "antigravity-acp";
@@ -1596,7 +1596,7 @@ async fn report_lines(
     let mut lines = crate::lossy_lines::lossy_lines(stream);
     while let Ok(Some(line)) = lines.next_line().await {
         tracing::debug!(
-            target: "zeron_harness::acp",
+            target: "cielon_harness::acp",
             "sign-in output: {}",
             crate::redact::redact_output(&line)
         );
@@ -1685,12 +1685,12 @@ pub fn prewarm_managed_adapters() {
         handle.spawn(async move {
             match crate::adapter_install::ensure_installed(pin, bin_name, display_name).await {
                 Ok(entry) => tracing::info!(
-                    target: "zeron_harness::adapter_install",
+                    target: "cielon_harness::adapter_install",
                     adapter = %entry.display(),
                     "prewarmed {display_name} ACP adapter"
                 ),
                 Err(e) => tracing::warn!(
-                    target: "zeron_harness::adapter_install",
+                    target: "cielon_harness::adapter_install",
                     "prewarm of the {display_name} ACP adapter failed: {e}"
                 ),
             }
@@ -1730,7 +1730,7 @@ pub struct AcpHarness {
 
 struct WarmAgent {
     cwd: String,
-    mcp: Option<zeron_proto::McpServer>,
+    mcp: Option<cielon_proto::McpServer>,
     env: std::collections::BTreeMap<String, String>,
     access: Option<AccessMode>,
     spawned: Spawned,
@@ -1870,7 +1870,7 @@ impl AcpHarness {
         Self::with_spec(hermes_spec())
     }
 
-    pub fn registry(agent: zeron_proto::RegistryAgent, name: &str) -> Self {
+    pub fn registry(agent: cielon_proto::RegistryAgent, name: &str) -> Self {
         Self::with_spec(registry_spec(agent, name))
     }
 
@@ -2028,7 +2028,7 @@ impl AcpHarness {
                 while let Ok(Some(line)) = lines.next_line().await {
                     tail.push(&line);
                     tracing::debug!(
-                        target: "zeron_harness::acp",
+                        target: "cielon_harness::acp",
                         "sign-in output: {}",
                         crate::redact::redact_output(&line)
                     );
@@ -2313,7 +2313,7 @@ impl AcpHarness {
                 let mut lines = crate::lossy_lines::lossy_lines(stderr);
                 while let Ok(Some(line)) = lines.next_line().await {
                     tracing::debug!(
-                        target: "zeron_harness::acp",
+                        target: "cielon_harness::acp",
                         "sign-in stderr: {}",
                         crate::redact::redact_output(&line)
                     );
@@ -2950,7 +2950,7 @@ impl AcpHarness {
                             .await
                             {
                                 tracing::warn!(
-                                    target: "zeron_harness::adapter_install",
+                                    target: "cielon_harness::adapter_install",
                                     "background adapter install failed: {e}"
                                 );
                             }
@@ -3043,7 +3043,7 @@ impl AcpHarness {
         cwd: Option<&str>,
         block_on_install: bool,
         extra_args: &[String],
-        _mcp: Option<&zeron_proto::McpServer>,
+        _mcp: Option<&cielon_proto::McpServer>,
         run_env: &std::collections::BTreeMap<String, String>,
         access: Option<AccessMode>,
     ) -> Result<Spawned, HarnessError> {
@@ -3109,7 +3109,7 @@ impl AcpHarness {
             tokio::spawn(async move {
                 let mut lines = crate::lossy_lines::lossy_lines(stderr);
                 while let Ok(Some(line)) = lines.next_line().await {
-                    tracing::debug!(target: "zeron_harness::acp", "stderr: {line}");
+                    tracing::debug!(target: "cielon_harness::acp", "stderr: {line}");
                     tail.push(&line);
                     if is_sign_in_prompt(harness, &line) {
                         prompted.cancel();
@@ -3388,7 +3388,7 @@ fn split_provider_label(model: &mut Model) {
         .join(" ");
     let provider_name = if known == spelled { written.to_owned() } else { known };
     model.label = name.to_owned();
-    model.provider = Some(zeron_proto::ModelProvider {
+    model.provider = Some(cielon_proto::ModelProvider {
         id: pid.to_owned(),
         name: provider_name,
     });
@@ -3778,7 +3778,7 @@ impl Harness for AcpHarness {
     async fn skills(
         &self,
         cwd: &std::path::Path,
-    ) -> Result<Option<Vec<zeron_proto::invocation::Skill>>, HarnessError> {
+    ) -> Result<Option<Vec<cielon_proto::invocation::Skill>>, HarnessError> {
         if self.id() == HarnessId::Fx {
             return crate::skills::discover(self.id(), cwd).await.map(Some);
         }
@@ -3794,7 +3794,7 @@ impl Harness for AcpHarness {
             }
             Err(error) => {
                 tracing::debug!(
-                    target: "zeron_harness::acp",
+                    target: "cielon_harness::acp",
                     harness = ?self.id(),
                     %error,
                     "command discovery failed during skill scan; returning local skills only"
@@ -3905,7 +3905,7 @@ impl Harness for AcpHarness {
                 Some(w.spawned)
             }
             Some(w) => {
-                tracing::info!(target: "zeron_harness::acp", key, "warm start not used; starting afresh");
+                tracing::info!(target: "cielon_harness::acp", key, "warm start not used; starting afresh");
                 spawn_retire(w, self.kill_grace);
                 None
             }
@@ -4187,7 +4187,7 @@ fn cancel_params(harness: HarnessId, session_id: &str) -> Value {
 }
 
 #[cfg(test)]
-fn acp_mcp_servers(mcp: Option<&zeron_proto::McpServer>) -> Vec<Value> {
+fn acp_mcp_servers(mcp: Option<&cielon_proto::McpServer>) -> Vec<Value> {
     acp_session_mcp_servers(mcp, &[], false)
 }
 
@@ -4198,8 +4198,8 @@ fn takes_http_mcp(init: &Value) -> bool {
 }
 
 fn acp_session_mcp_servers(
-    mcp: Option<&zeron_proto::McpServer>,
-    extras: &[zeron_proto::McpServer],
+    mcp: Option<&cielon_proto::McpServer>,
+    extras: &[cielon_proto::McpServer],
     http: bool,
 ) -> Vec<Value> {
     let pairs = |map: &std::collections::BTreeMap<String, String>| {
@@ -4714,7 +4714,7 @@ pub(super) fn usage_from_object(
     if always_api || has_rich || explicit_model.is_some() {
         return crate::api_usage::event(
             model.unwrap_or_default(),
-            zeron_proto::ApiUsage {
+            cielon_proto::ApiUsage {
                 input: uncached,
                 cache_read: read,
                 cache_write: write,
@@ -5096,7 +5096,7 @@ fn handle_server_request(
             Vec::new()
         }
         _ => {
-            tracing::debug!(target: "zeron_harness::acp", "unhandled server request: {method}");
+            tracing::debug!(target: "cielon_harness::acp", "unhandled server request: {method}");
             client.respond_error(&id, -32601, &format!("unsupported method: {method}"));
             Vec::new()
         }
@@ -5198,7 +5198,7 @@ fn handle_server_request_live(
     session_id: &str,
     questions: &mut PendingQuestions,
     access: AccessMode,
-    sandbox: zeron_proto::SandboxLevel,
+    sandbox: cielon_proto::SandboxLevel,
     agent_name: &str,
 ) -> Vec<AgentEvent> {
     if params
@@ -5214,7 +5214,7 @@ fn handle_server_request_live(
     }
     let options = permission_options(params);
     if !is_user_question(&options) {
-        if sandbox == zeron_proto::SandboxLevel::ReadOnly && permission::is_edit_action(params) {
+        if sandbox == cielon_proto::SandboxLevel::ReadOnly && permission::is_edit_action(params) {
             client.respond(&id, permission::outcome(&options, false));
             return Vec::new();
         }
@@ -5481,7 +5481,7 @@ async fn open_session(
             && resume_suggests_load(harness, e)
         {
             tracing::debug!(
-                target: "zeron_harness::acp",
+                target: "cielon_harness::acp",
                 "session/resume suggested session/load ({e}); retrying with session/load"
             );
             restored = tokio::time::timeout(
@@ -5506,7 +5506,7 @@ async fn open_session(
             }
             Err(e) => {
                 tracing::debug!(
-                    target: "zeron_harness::acp",
+                    target: "cielon_harness::acp",
                     "{method} failed (starting fresh): {e}"
                 );
                 fallback = Some((resume.clone(), e));
@@ -6047,13 +6047,13 @@ fn track_open_tools(
         AgentEvent::ToolCall { id, .. }
             if opens_tool
                 && !id.is_empty()
-                && id != zeron_proto::LIVE_PLAN_TOOL_ID
+                && id != cielon_proto::LIVE_PLAN_TOOL_ID
                 && !closed_tools.contains(id) =>
         {
             open_tools.insert(id.clone());
         }
         AgentEvent::ToolResult { id, .. }
-            if !id.is_empty() && id != zeron_proto::LIVE_PLAN_TOOL_ID =>
+            if !id.is_empty() && id != cielon_proto::LIVE_PLAN_TOOL_ID =>
         {
             closed_tools.insert(id.clone());
             open_tools.remove(id);
@@ -6262,7 +6262,7 @@ async fn select_session_config(
                         )));
                     }
                     tracing::debug!(
-                        target: "zeron_harness::acp",
+                        target: "cielon_harness::acp",
                         "session/set_config_option {config_id}={payload} rejected (agent default runs): {e}"
                     );
                 }
@@ -6498,7 +6498,7 @@ async fn run_session(session: Session) {
                     None => e.to_string(),
                 },
             };
-            tracing::warn!(target: "zeron_harness::acp", %error, "agent setup failed");
+            tracing::warn!(target: "cielon_harness::acp", %error, "agent setup failed");
             let _ = event_tx
                 .send(Ok(AgentEvent::Done {
                     status: DoneStatus::Errored,
@@ -6921,7 +6921,7 @@ async fn run_session(session: Session) {
                             for ev in events {
                                 let attributable = match &ev {
                                     AgentEvent::ToolCall { id, .. } => {
-                                        if id == zeron_proto::LIVE_PLAN_TOOL_ID {
+                                        if id == cielon_proto::LIVE_PLAN_TOOL_ID {
                                             true
                                         } else if opens_tool {
                                             let is_new = !carried_over_tools.contains(id)
@@ -6936,7 +6936,7 @@ async fn run_session(session: Session) {
                                         }
                                     }
                                     AgentEvent::ToolResult { id, .. } => {
-                                        id == zeron_proto::LIVE_PLAN_TOOL_ID
+                                        id == cielon_proto::LIVE_PLAN_TOOL_ID
                                             || current_prompt_tools.contains(id)
                                     }
                                     _ => true,
@@ -7287,12 +7287,12 @@ async fn run_session(session: Session) {
                             .and_then(Value::as_str);
                         let tool_belongs_to_current = match update_kind {
                             Some("tool_call") => tool_call_id.is_some_and(|id| {
-                                id == zeron_proto::LIVE_PLAN_TOOL_ID
+                                id == cielon_proto::LIVE_PLAN_TOOL_ID
                                     || (!carried_over_tools.contains(id)
                                         && !closed_tools.contains(id))
                             }),
                             Some("tool_call_update") => tool_call_id.is_some_and(|id| {
-                                id == zeron_proto::LIVE_PLAN_TOOL_ID
+                                id == cielon_proto::LIVE_PLAN_TOOL_ID
                                     || current_prompt_tools.contains(id)
                             }),
                             _ => false,
@@ -7371,7 +7371,7 @@ async fn run_session(session: Session) {
                     for ev in events {
                         let attributable = match &ev {
                             AgentEvent::ToolCall { id, .. } => {
-                                if id == zeron_proto::LIVE_PLAN_TOOL_ID {
+                                if id == cielon_proto::LIVE_PLAN_TOOL_ID {
                                     true
                                 } else if opens_tool {
                                     let is_new = !carried_over_tools.contains(id)
@@ -7385,7 +7385,7 @@ async fn run_session(session: Session) {
                                 }
                             }
                             AgentEvent::ToolResult { id, .. } => {
-                                id == zeron_proto::LIVE_PLAN_TOOL_ID
+                                id == cielon_proto::LIVE_PLAN_TOOL_ID
                                     || current_prompt_tools.contains(id)
                             }
                             _ => true,
@@ -7649,7 +7649,7 @@ async fn run_session(session: Session) {
                         .to_owned(),
                     Err(e) => {
                         tracing::debug!(
-                            target: "zeron_harness::acp",
+                            target: "cielon_harness::acp",
                             "_session/steering failed (redelivering): {e}"
                         );
                         "promptRequired".to_owned()
@@ -7740,7 +7740,7 @@ async fn run_session(session: Session) {
                         == Some("noRunningTurn")
                     {
                         tracing::warn!(
-                            target: "zeron_harness::acp",
+                            target: "cielon_harness::acp",
                             "steering answered noRunningTurn with a prompt \
                              outstanding; arming starved-turn recovery"
                         );
@@ -7922,7 +7922,7 @@ async fn run_session(session: Session) {
             ), if starve_deadline.is_some() && turn.is_some() && !interrupted => {
                 starve_deadline = None;
                 tracing::warn!(
-                    target: "zeron_harness::acp",
+                    target: "cielon_harness::acp",
                     "prompt response missing past turn-end evidence; settling \
                      the dead turn (and promoting any queued steer)"
                 );
@@ -8209,7 +8209,7 @@ async fn run_session(session: Session) {
                                     .is_none_or(|settled| last_update_at > settled + OWN_TAIL)))
                     {
                         tracing::info!(
-                            target: "zeron_harness::acp",
+                            target: "cielon_harness::acp",
                             "steer into a self-continuing session; cancelling \
                              the unowned turn before prompting"
                         );
@@ -8450,7 +8450,7 @@ async fn run_session(session: Session) {
                 stop_deadline = None;
                 if turn.is_some() && stopping {
                     tracing::warn!(
-                        target: "zeron_harness::acp",
+                        target: "cielon_harness::acp",
                         "{agent_name} did not settle a stopped turn within {}s; retiring the process",
                         stop_timeout.as_secs()
                     );
@@ -8471,7 +8471,7 @@ async fn run_session(session: Session) {
                 preempt_deadline = None;
                 if turn.is_some() && preempt_sent {
                     tracing::warn!(
-                        target: "zeron_harness::acp",
+                        target: "cielon_harness::acp",
                         "{agent_name} did not settle a steer-preempt cancel within {}s; retiring the process",
                         stop_timeout.as_secs()
                     );
@@ -8512,7 +8512,7 @@ async fn run_session(session: Session) {
                     && antigravity_has_active_background_task(&request.env, &session_id).await
                 {
                     tracing::debug!(
-                        target: "zeron_harness::acp",
+                        target: "cielon_harness::acp",
                         %session_id,
                         "deferring Antigravity prompt-stall watchdog while a background task is active"
                     );
@@ -10860,7 +10860,7 @@ mod mcp_injection_tests {
     #[test]
     fn acp_mcp_servers_spell_env_as_name_value_pairs_and_default_empty() {
         assert!(acp_mcp_servers(None).is_empty());
-        let mcp = zeron_proto::McpServer {
+        let mcp = cielon_proto::McpServer {
             name: "zeron".into(),
             command: "/opt/zeron/zeron".into(),
             args: vec!["mcp".into()],
@@ -10882,14 +10882,14 @@ mod mcp_injection_tests {
     }
     #[test]
     fn acp_session_mcp_servers_list_plugin_servers_after_zeron() {
-        let zeron = zeron_proto::McpServer {
+        let zeron = cielon_proto::McpServer {
             name: "zeron".into(),
             command: "/opt/zeron/zeron".into(),
             args: vec!["mcp".into()],
             env: Default::default(),
             http: None,
         };
-        let extra = zeron_proto::McpServer {
+        let extra = cielon_proto::McpServer {
             name: "plugin-focus".into(),
             command: "/data/plugins/.loaded/focus/0123/bin/server".into(),
             args: vec![],
@@ -10913,12 +10913,12 @@ mod mcp_injection_tests {
 
     #[test]
     fn zeron_s_server_is_http_only_where_the_agent_takes_it() {
-        let zeron = zeron_proto::McpServer {
+        let zeron = cielon_proto::McpServer {
             name: "zeron".into(),
             command: "/opt/zeron/zeron-engine".into(),
             args: vec!["mcp-proxy".into()],
             env: [("ZERON_MCP_TOKEN".to_owned(), "t".to_owned())].into_iter().collect(),
-            http: Some(zeron_proto::McpHttp {
+            http: Some(cielon_proto::McpHttp {
                 url: "http://127.0.0.1:4321/mcp".into(),
                 headers: [("Authorization".to_owned(), "Bearer t".to_owned())]
                     .into_iter()
@@ -10948,7 +10948,7 @@ mod mcp_injection_tests {
         }));
         assert!(is_turn_progress_event(&AgentEvent::ToolCall {
             id: "t1".into(),
-            call: zeron_proto::ToolCall::Exec {
+            call: cielon_proto::ToolCall::Exec {
                 command: "ls".into(),
             },
         }));

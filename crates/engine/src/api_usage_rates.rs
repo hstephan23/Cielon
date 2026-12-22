@@ -7,7 +7,7 @@ use std::{
 };
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
-use zeron_harness::api_usage::catalog::{self, FetchOutcome, ModelRate};
+use cielon_harness::api_usage::catalog::{self, FetchOutcome, ModelRate};
 
 pub const SCHEMA_VERSION: u32 = 1;
 pub const TTL: Duration = Duration::from_secs(24 * 60 * 60);
@@ -133,7 +133,7 @@ impl ApiUsageRates {
 
     fn with_url(data_dir: &Path, url: Option<String>, insecure_for_tests: bool) -> Self {
         let path = data_dir.join("model-rates").join("models-dev-v1.json");
-        let saved = zeron_harness::bounded_file::read(&path, MAX_CACHE_BYTES)
+        let saved = cielon_harness::bounded_file::read(&path, MAX_CACHE_BYTES)
             .ok()
             .and_then(|bytes| serde_json::from_slice::<SavedCache>(&bytes).ok())
             .filter(|saved| {
@@ -143,7 +143,7 @@ impl ApiUsageRates {
             });
         let (rates, etag, fetched_at) = match saved {
             Some(saved) => {
-                zeron_harness::api_usage::install_catalog_rates(saved.rates.clone());
+                cielon_harness::api_usage::install_catalog_rates(saved.rates.clone());
                 tracing::debug!(
                     count = saved.rates.len(),
                     "Loaded cached model usage rates"
@@ -339,7 +339,7 @@ impl ApiUsageRates {
             FetchOutcome::Updated { etag, rates } => {
                 let count = rates.len();
                 let fetched_at = now();
-                zeron_harness::api_usage::install_catalog_rates(rates.clone());
+                cielon_harness::api_usage::install_catalog_rates(rates.clone());
                 {
                     let mut state = self
                         .inner
@@ -394,7 +394,7 @@ mod tests {
     use flate2::{Compression, write::GzEncoder};
     use std::io::Write;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use zeron_proto::ApiUsage;
+    use cielon_proto::ApiUsage;
 
     struct Reply {
         status: u16,
@@ -516,7 +516,7 @@ mod tests {
         // 1. Initial gzipped fetch populates cache + global fallback catalog.
         let first = service.refresh_once().await.unwrap();
         assert_eq!(first, RefreshStatus::Updated { count: 1 });
-        let priced = zeron_harness::api_usage::estimate(
+        let priced = cielon_harness::api_usage::estimate(
             "xai/grok-loopback-test-9-high",
             ApiUsage {
                 input: 10_000,
@@ -530,7 +530,7 @@ mod tests {
         assert_eq!(priced.cost_nanos, 29_000_000);
 
         // Reseller-only provider was skipped while streaming.
-        let skipped = zeron_harness::api_usage::estimate(
+        let skipped = cielon_harness::api_usage::estimate(
             "ignored-reseller-model",
             ApiUsage {
                 input: 100,
@@ -563,10 +563,10 @@ mod tests {
         );
 
         // 4. Cold reload offline (url = None) restores cached rates from disk.
-        zeron_harness::api_usage::install_catalog_rates(BTreeMap::new());
+        cielon_harness::api_usage::install_catalog_rates(BTreeMap::new());
         let offline = ApiUsageRates::with_url(dir.path(), None, false);
         assert_eq!(offline.inner.state.lock().unwrap().rates.len(), 1);
-        let reloaded = zeron_harness::api_usage::estimate(
+        let reloaded = cielon_harness::api_usage::estimate(
             "grok-loopback-test-9",
             ApiUsage {
                 input: 200_001,

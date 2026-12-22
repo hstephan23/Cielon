@@ -1,11 +1,11 @@
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use zeron_proto::{
+use cielon_proto::{
     CrewHarnessEligibility, HarnessId, MissionBoard, MissionRole, MissionStatus, MissionTask,
     MissionTaskStatus, ReviewRecord, ReviewVerdict, TaskIsolation,
 };
-use zeron_rpc::methods;
+use cielon_rpc::methods;
 
 use super::{ToolDef, Tools, parse};
 
@@ -954,12 +954,12 @@ fn default_true() -> bool {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct DispatchCrew {
-    pub(super) preset: zeron_proto::CrewPreset,
+    pub(super) preset: cielon_proto::CrewPreset,
     harnesses: Vec<DispatchHarness>,
     pub(super) max_depth: u8,
     // ListCrew already resolves chat > preset > global, leaving Inherit live.
     #[serde(default)]
-    worker_access: zeron_proto::WorkerAccessPolicy,
+    worker_access: cielon_proto::WorkerAccessPolicy,
 }
 
 #[derive(Deserialize)]
@@ -988,8 +988,8 @@ impl DispatchCrew {
     pub(super) fn worker_ceiling(
         &self,
         role_name: &str,
-        navigator_access: zeron_proto::AccessMode,
-    ) -> zeron_proto::AccessMode {
+        navigator_access: cielon_proto::AccessMode,
+    ) -> cielon_proto::AccessMode {
         self.preset
             .role_spec(role_name)
             .and_then(|spec| spec.worker_access)
@@ -1100,7 +1100,7 @@ impl DispatchCrew {
         local_device: Option<&str>,
         resolved_device: Option<&str>,
     ) -> anyhow::Result<()> {
-        use zeron_proto::ExecutionTarget;
+        use cielon_proto::ExecutionTarget;
         let (role, role_name) = args
             .role
             .as_deref()
@@ -1458,8 +1458,8 @@ mod routing_tests {
         assert_eq!(args.reasoning.as_deref(), Some("high"));
         assert_eq!(args.isolation, Some(TaskIsolation::Worktree));
         assert_eq!(
-            crew.worker_ceiling("ui-and-visual-specialist", zeron_proto::AccessMode::Supervised),
-            zeron_proto::AccessMode::FullAccess
+            crew.worker_ceiling("ui-and-visual-specialist", cielon_proto::AccessMode::Supervised),
+            cielon_proto::AccessMode::FullAccess
         );
         let mut disabled = serde_json::from_value(json!({"role":"blocked-specialist"})).unwrap();
         assert!(crew.configure(&mut disabled, None, None).is_err());
@@ -1592,7 +1592,7 @@ mod routing_tests {
         let mut board = MissionBoard {
             mission_id: "m1".into(),
             status: MissionStatus::PausedGuardrail,
-            pause_reason: Some(zeron_proto::MissionPauseReason::ConcurrencyCap { limit: 2 }),
+            pause_reason: Some(cielon_proto::MissionPauseReason::ConcurrencyCap { limit: 2 }),
             tasks: vec![
                 MissionTask {
                     id: "t1".into(),
@@ -1688,13 +1688,13 @@ mod routing_tests {
 
     #[test]
     fn resolve_delivery_mode_distinguishes_steer_run_and_queue() {
-        let working = zeron_proto::Session {
+        let working = cielon_proto::Session {
             last_turn_outcome: None,
             terminal_activity: None,
             last_completed_turn: None,
             chat_id: "c1".into(),
             device_id: "d1".into(),
-            status: zeron_proto::SessionStatus::Working,
+            status: cielon_proto::SessionStatus::Working,
             started_at: None,
             updated_at: Utc::now(),
             running_subagents: 0,
@@ -1702,12 +1702,12 @@ mod routing_tests {
             waiting: None,
             blocked_on_wait: false,
         };
-        let idle = zeron_proto::Session {
-            status: zeron_proto::SessionStatus::Idle,
+        let idle = cielon_proto::Session {
+            status: cielon_proto::SessionStatus::Idle,
             ..working.clone()
         };
-        let awaiting = zeron_proto::Session {
-            status: zeron_proto::SessionStatus::AwaitingInput,
+        let awaiting = cielon_proto::Session {
+            status: cielon_proto::SessionStatus::AwaitingInput,
             ..working.clone()
         };
         assert_eq!(

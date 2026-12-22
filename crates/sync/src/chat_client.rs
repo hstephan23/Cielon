@@ -49,62 +49,62 @@ pub enum ChatEvent {
     ServerReset,
     PushRejected,
     StateChanged {
-        state: zeron_proto::SubscriptionState,
+        state: cielon_proto::SubscriptionState,
         error: Option<String>,
     },
     CommentEvent {
         op: String,
-        comment: zeron_proto::SessionComment,
+        comment: cielon_proto::SessionComment,
     },
     CommentsSync {
         head_seq: u64,
-        comments: Vec<zeron_proto::SessionComment>,
+        comments: Vec<cielon_proto::SessionComment>,
     },
     CommentsCached {
         head_seq: u64,
-        comments: Vec<zeron_proto::SessionComment>,
+        comments: Vec<cielon_proto::SessionComment>,
     },
     ReactionEvent {
         op: String,
-        reaction: zeron_proto::MessageReaction,
+        reaction: cielon_proto::MessageReaction,
     },
     ReactionsSync {
         head_seq: u64,
-        reactions: Vec<zeron_proto::MessageReaction>,
+        reactions: Vec<cielon_proto::MessageReaction>,
     },
     ReactionsCached {
         head_seq: u64,
-        reactions: Vec<zeron_proto::MessageReaction>,
+        reactions: Vec<cielon_proto::MessageReaction>,
     },
     ProposalEvent {
         op: String,
-        proposal: zeron_proto::SessionProposal,
+        proposal: cielon_proto::SessionProposal,
         current_room_head_seq: u64,
     },
     ProposalsSync {
         head_seq: u64,
         current_room_head_seq: u64,
-        proposals: Vec<zeron_proto::SessionProposal>,
+        proposals: Vec<cielon_proto::SessionProposal>,
     },
     ProposalsCached {
         head_seq: u64,
         current_room_head_seq: u64,
-        proposals: Vec<zeron_proto::SessionProposal>,
+        proposals: Vec<cielon_proto::SessionProposal>,
     },
     ControlGrantEvent {
-        grant: zeron_proto::ControlGrant,
+        grant: cielon_proto::ControlGrant,
     },
     ControlGrantsSync {
         head_seq: u64,
         supports_control_grants: Option<bool>,
-        grants: Vec<zeron_proto::ControlGrant>,
+        grants: Vec<cielon_proto::ControlGrant>,
     },
     ControlGrantsCached {
         head_seq: u64,
         supports_control_grants: Option<bool>,
-        grants: Vec<zeron_proto::ControlGrant>,
+        grants: Vec<cielon_proto::ControlGrant>,
     },
-    DriverCommand(zeron_proto::CommandAuthor),
+    DriverCommand(cielon_proto::CommandAuthor),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -327,8 +327,8 @@ struct PendingPush {
 
 #[derive(Debug, Clone, PartialEq)]
 struct DesiredPresence {
-    state: zeron_proto::PresenceState,
-    viewport: Option<zeron_proto::PresenceViewport>,
+    state: cielon_proto::PresenceState,
+    viewport: Option<cielon_proto::PresenceViewport>,
     open_door: Option<bool>,
 }
 
@@ -370,8 +370,8 @@ fn sanitize_typing_draft(raw: &str) -> Option<String> {
 }
 
 fn encode_presence_payload(
-    viewport: Option<Option<&zeron_proto::PresenceViewport>>,
-    pointer: Option<Option<&zeron_proto::PresencePointer>>,
+    viewport: Option<Option<&cielon_proto::PresenceViewport>>,
+    pointer: Option<Option<&cielon_proto::PresencePointer>>,
     open_door: Option<bool>,
     typing_draft: Option<Option<&str>>,
 ) -> Vec<u8> {
@@ -602,30 +602,30 @@ struct Shared {
     rejecting: usize,
     replay_requested: bool,
     closed: bool,
-    presence: HashMap<(String, String), zeron_proto::PresenceMember>,
+    presence: HashMap<(String, String), cielon_proto::PresenceMember>,
     presence_hw: HashMap<(String, String), PresenceSeqHw>,
     desired_presence: Option<DesiredPresence>,
-    connection_state: zeron_proto::SubscriptionState,
+    connection_state: cielon_proto::SubscriptionState,
     last_error: Option<String>,
-    comments: HashMap<String, zeron_proto::SessionComment>,
+    comments: HashMap<String, cielon_proto::SessionComment>,
     comments_head_seq: u64,
     comments_reconciled_seq: u64,
     comments_reconciled: bool,
-    reactions: HashMap<(String, String, String), zeron_proto::MessageReaction>,
+    reactions: HashMap<(String, String, String), cielon_proto::MessageReaction>,
     reactions_head_seq: u64,
     reactions_reconciled_seq: u64,
     reactions_reconciled: bool,
-    proposals: HashMap<String, zeron_proto::SessionProposal>,
+    proposals: HashMap<String, cielon_proto::SessionProposal>,
     proposals_head_seq: u64,
     proposals_room_head_seq: u64,
     proposals_reconciled_seq: u64,
     proposals_reconciled: bool,
-    control_grants: HashMap<String, zeron_proto::ControlGrant>,
+    control_grants: HashMap<String, cielon_proto::ControlGrant>,
     control_grants_head_seq: u64,
     control_grants_reconciled_seq: u64,
     control_grants_reconciled: bool,
     control_grants_supported: Option<bool>,
-    command_authors: HashMap<String, zeron_proto::CommandAuthor>,
+    command_authors: HashMap<String, cielon_proto::CommandAuthor>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1495,7 +1495,7 @@ impl ChatClient {
         flags_read_only(&self.flags)
     }
 
-    pub fn connection_state(&self) -> (zeron_proto::SubscriptionState, Option<String>) {
+    pub fn connection_state(&self) -> (cielon_proto::SubscriptionState, Option<String>) {
         let shared = lock(&self.shared);
         (shared.connection_state, shared.last_error.clone())
     }
@@ -1506,7 +1506,7 @@ impl ChatClient {
         self.presence_outbox.1.notify_one();
     }
 
-    pub fn send_presence_state(&self, state: zeron_proto::PresenceState) {
+    pub fn send_presence_state(&self, state: cielon_proto::PresenceState) {
         self.send_presence_update(state, None, None);
     }
 
@@ -1515,18 +1515,18 @@ impl ChatClient {
     /// - `pointer`: `None` omits pointer, `Some(None)` clears active pointer, `Some(Some(ptr))` emits transient pointer.
     pub fn send_presence_update(
         &self,
-        state: zeron_proto::PresenceState,
-        viewport: Option<Option<zeron_proto::PresenceViewport>>,
-        pointer: Option<Option<zeron_proto::PresencePointer>>,
+        state: cielon_proto::PresenceState,
+        viewport: Option<Option<cielon_proto::PresenceViewport>>,
+        pointer: Option<Option<cielon_proto::PresencePointer>>,
     ) {
         self.send_presence_update_with_door(state, viewport, pointer, None);
     }
 
     pub fn send_presence_update_with_door(
         &self,
-        state: zeron_proto::PresenceState,
-        viewport: Option<Option<zeron_proto::PresenceViewport>>,
-        pointer: Option<Option<zeron_proto::PresencePointer>>,
+        state: cielon_proto::PresenceState,
+        viewport: Option<Option<cielon_proto::PresenceViewport>>,
+        pointer: Option<Option<cielon_proto::PresencePointer>>,
         open_door: Option<bool>,
     ) {
         self.send_presence_update_full(state, viewport, pointer, open_door, None);
@@ -1534,16 +1534,16 @@ impl ChatClient {
 
     pub fn send_presence_update_full(
         &self,
-        state: zeron_proto::PresenceState,
-        viewport: Option<Option<zeron_proto::PresenceViewport>>,
-        pointer: Option<Option<zeron_proto::PresencePointer>>,
+        state: cielon_proto::PresenceState,
+        viewport: Option<Option<cielon_proto::PresenceViewport>>,
+        pointer: Option<Option<cielon_proto::PresencePointer>>,
         open_door: Option<bool>,
         typing_draft: Option<Option<String>>,
     ) {
         let clear_viewport = matches!(viewport, Some(None));
         let (desired_viewport, desired_open_door) = {
             let mut shared = lock(&self.shared);
-            if state == zeron_proto::PresenceState::Left {
+            if state == cielon_proto::PresenceState::Left {
                 shared.desired_presence = None;
                 (None, None)
             } else {
@@ -1565,7 +1565,7 @@ impl ChatClient {
             }
         };
         let at = now_unix_ms();
-        let payload = if state == zeron_proto::PresenceState::Left {
+        let payload = if state == cielon_proto::PresenceState::Left {
             Vec::new()
         } else {
             let vp_for_wire = match desired_viewport.as_ref() {
@@ -1575,7 +1575,7 @@ impl ChatClient {
             };
             let ptr_for_wire = pointer.as_ref().map(|opt| opt.as_ref());
             let door_for_wire = Some(desired_open_door.unwrap_or(false));
-            let draft_for_wire = if state != zeron_proto::PresenceState::Typing {
+            let draft_for_wire = if state != cielon_proto::PresenceState::Typing {
                 None
             } else {
                 match typing_draft.as_ref() {
@@ -1595,7 +1595,7 @@ impl ChatClient {
         self.presence_outbox.1.notify_one();
     }
 
-    pub fn presence_snapshot(&self) -> Vec<zeron_proto::PresenceMember> {
+    pub fn presence_snapshot(&self) -> Vec<cielon_proto::PresenceMember> {
         let now = now_unix_ms();
         let shared = lock(&self.shared);
         let mut members: Vec<_> = shared
@@ -1661,7 +1661,7 @@ impl ChatClient {
         })
     }
 
-    pub fn comments_snapshot(&self) -> (u64, Vec<zeron_proto::SessionComment>) {
+    pub fn comments_snapshot(&self) -> (u64, Vec<cielon_proto::SessionComment>) {
         let shared = lock(&self.shared);
         let mut comments: Vec<_> = shared.comments.values().cloned().collect();
         comments.sort_by(|a, b| a.seq.cmp(&b.seq).then_with(|| a.id.cmp(&b.id)));
@@ -1676,14 +1676,14 @@ impl ChatClient {
         lock(&self.shared).comments_reconciled
     }
 
-    pub fn merge_comments(&self, head_seq: u64, comments: Vec<zeron_proto::SessionComment>) {
+    pub fn merge_comments(&self, head_seq: u64, comments: Vec<cielon_proto::SessionComment>) {
         self.merge_comments_inner(head_seq, comments, false);
     }
 
     pub fn merge_reconciled_comments(
         &self,
         head_seq: u64,
-        comments: Vec<zeron_proto::SessionComment>,
+        comments: Vec<cielon_proto::SessionComment>,
     ) {
         self.merge_comments_inner(head_seq, comments, true);
     }
@@ -1691,7 +1691,7 @@ impl ChatClient {
     fn merge_comments_inner(
         &self,
         head_seq: u64,
-        comments: Vec<zeron_proto::SessionComment>,
+        comments: Vec<cielon_proto::SessionComment>,
         reconciled: bool,
     ) {
         if comments.is_empty() && head_seq == 0 && !reconciled {
@@ -1712,7 +1712,7 @@ impl ChatClient {
             if reconciled {
                 shared.comments_reconciled_seq = shared.comments_reconciled_seq.max(watermark);
             }
-            if let Some(merged) = zeron_proto::merge_session_comment(
+            if let Some(merged) = cielon_proto::merge_session_comment(
                 shared.comments.get(&comment.id),
                 comment,
             ) {
@@ -1752,7 +1752,7 @@ impl ChatClient {
         })
     }
 
-    pub fn reactions_snapshot(&self) -> (u64, Vec<zeron_proto::MessageReaction>) {
+    pub fn reactions_snapshot(&self) -> (u64, Vec<cielon_proto::MessageReaction>) {
         let shared = lock(&self.shared);
         let mut reactions: Vec<_> = shared.reactions.values().cloned().collect();
         reactions.sort_by(|a, b| {
@@ -1773,14 +1773,14 @@ impl ChatClient {
         lock(&self.shared).reactions_reconciled
     }
 
-    pub fn merge_reactions(&self, head_seq: u64, reactions: Vec<zeron_proto::MessageReaction>) {
+    pub fn merge_reactions(&self, head_seq: u64, reactions: Vec<cielon_proto::MessageReaction>) {
         self.merge_reactions_inner(head_seq, reactions, false);
     }
 
     pub fn merge_reconciled_reactions(
         &self,
         head_seq: u64,
-        reactions: Vec<zeron_proto::MessageReaction>,
+        reactions: Vec<cielon_proto::MessageReaction>,
     ) {
         self.merge_reactions_inner(head_seq, reactions, true);
     }
@@ -1788,7 +1788,7 @@ impl ChatClient {
     fn merge_reactions_inner(
         &self,
         head_seq: u64,
-        reactions: Vec<zeron_proto::MessageReaction>,
+        reactions: Vec<cielon_proto::MessageReaction>,
         reconciled: bool,
     ) {
         if reactions.is_empty() && head_seq == 0 && !reconciled {
@@ -1811,7 +1811,7 @@ impl ChatClient {
             }
             let key = reaction.key();
             if let Some(merged) =
-                zeron_proto::merge_message_reaction(shared.reactions.get(&key), reaction)
+                cielon_proto::merge_message_reaction(shared.reactions.get(&key), reaction)
             {
                 shared.reactions.insert(key, merged.clone());
                 accepted.push(merged);
@@ -1849,7 +1849,7 @@ impl ChatClient {
         })
     }
 
-    pub fn proposals_snapshot(&self) -> (u64, u64, Vec<zeron_proto::SessionProposal>) {
+    pub fn proposals_snapshot(&self) -> (u64, u64, Vec<cielon_proto::SessionProposal>) {
         let shared = lock(&self.shared);
         let mut proposals: Vec<_> = shared.proposals.values().cloned().collect();
         proposals.sort_by(|a, b| a.seq.cmp(&b.seq).then_with(|| a.id.cmp(&b.id)));
@@ -1872,7 +1872,7 @@ impl ChatClient {
         &self,
         head_seq: u64,
         current_room_head_seq: u64,
-        proposals: Vec<zeron_proto::SessionProposal>,
+        proposals: Vec<cielon_proto::SessionProposal>,
     ) {
         self.merge_proposals_inner(head_seq, current_room_head_seq, proposals, false);
     }
@@ -1881,7 +1881,7 @@ impl ChatClient {
         &self,
         head_seq: u64,
         current_room_head_seq: u64,
-        proposals: Vec<zeron_proto::SessionProposal>,
+        proposals: Vec<cielon_proto::SessionProposal>,
     ) {
         self.merge_proposals_inner(head_seq, current_room_head_seq, proposals, true);
     }
@@ -1890,7 +1890,7 @@ impl ChatClient {
         &self,
         head_seq: u64,
         current_room_head_seq: u64,
-        proposals: Vec<zeron_proto::SessionProposal>,
+        proposals: Vec<cielon_proto::SessionProposal>,
         reconciled: bool,
     ) {
         if proposals.is_empty() && head_seq == 0 && current_room_head_seq == 0 && !reconciled {
@@ -1917,7 +1917,7 @@ impl ChatClient {
             }
             let id = proposal.id.clone();
             if let Some(merged) =
-                zeron_proto::merge_session_proposal(shared.proposals.get(&id), proposal)
+                cielon_proto::merge_session_proposal(shared.proposals.get(&id), proposal)
             {
                 shared.proposals.insert(id, merged.clone());
                 accepted.push(merged);
@@ -1962,7 +1962,7 @@ impl ChatClient {
         })
     }
 
-    pub fn control_grants_snapshot(&self) -> (u64, Option<bool>, Vec<zeron_proto::ControlGrant>) {
+    pub fn control_grants_snapshot(&self) -> (u64, Option<bool>, Vec<cielon_proto::ControlGrant>) {
         let shared = lock(&self.shared);
         let mut grants: Vec<_> = shared.control_grants.values().cloned().collect();
         grants.sort_by(|a, b| a.seq.cmp(&b.seq).then_with(|| a.id.cmp(&b.id)));
@@ -1985,7 +1985,7 @@ impl ChatClient {
         &self,
         head_seq: u64,
         supports_control_grants: Option<bool>,
-        grants: Vec<zeron_proto::ControlGrant>,
+        grants: Vec<cielon_proto::ControlGrant>,
     ) {
         self.merge_control_grants_inner(head_seq, supports_control_grants, grants, false);
     }
@@ -1994,7 +1994,7 @@ impl ChatClient {
         &self,
         head_seq: u64,
         supports_control_grants: Option<bool>,
-        grants: Vec<zeron_proto::ControlGrant>,
+        grants: Vec<cielon_proto::ControlGrant>,
     ) {
         self.merge_control_grants_inner(head_seq, supports_control_grants, grants, true);
     }
@@ -2003,7 +2003,7 @@ impl ChatClient {
         &self,
         head_seq: u64,
         supports_control_grants: Option<bool>,
-        grants: Vec<zeron_proto::ControlGrant>,
+        grants: Vec<cielon_proto::ControlGrant>,
         reconciled: bool,
     ) {
         if grants.is_empty() && head_seq == 0 && supports_control_grants.is_none() && !reconciled {
@@ -2032,7 +2032,7 @@ impl ChatClient {
             }
             let id = grant.id.clone();
             if let Some(merged) =
-                zeron_proto::merge_control_grant(shared.control_grants.get(&id), grant)
+                cielon_proto::merge_control_grant(shared.control_grants.get(&id), grant)
             {
                 shared.control_grants.insert(id, merged.clone());
                 accepted.push(merged);
@@ -2067,7 +2067,7 @@ impl ChatClient {
     pub fn send_driver_cmd_with_kind(
         &self,
         command_id: &str,
-        command_kind: Option<zeron_proto::CommandAuthorKind>,
+        command_kind: Option<cielon_proto::CommandAuthorKind>,
     ) -> Result<(), SyncError> {
         if self.is_read_only() {
             return Err(SyncError::Refused("read-only".into()));
@@ -2087,7 +2087,7 @@ impl ChatClient {
         })
     }
 
-    pub fn command_author(&self, command_id: &str) -> Option<zeron_proto::CommandAuthor> {
+    pub fn command_author(&self, command_id: &str) -> Option<cielon_proto::CommandAuthor> {
         lock(&self.shared).command_authors.get(command_id).cloned()
     }
 
@@ -2251,7 +2251,7 @@ enum Waited {
 impl Actor {
     fn set_connection_state(
         &self,
-        state: zeron_proto::SubscriptionState,
+        state: cielon_proto::SubscriptionState,
         error: Option<String>,
     ) {
         let changed = {
@@ -2310,7 +2310,7 @@ impl Actor {
                 Ok(Err(err)) => {
                     if matches!(&err, SyncError::Auth(_) | SyncError::JoinRefused(_)) {
                         self.set_connection_state(
-                            zeron_proto::SubscriptionState::Failed,
+                            cielon_proto::SubscriptionState::Failed,
                             Some(err.to_string()),
                         );
                         if let Some(ready) = ready.take() {
@@ -2326,7 +2326,7 @@ impl Actor {
                         continue;
                     }
                     self.set_connection_state(
-                        zeron_proto::SubscriptionState::Disconnected,
+                        cielon_proto::SubscriptionState::Disconnected,
                         Some(err.to_string()),
                     );
                     if let Some(ready) = ready.take() {
@@ -2355,7 +2355,7 @@ impl Actor {
                 }
                 Err(_) => {
                     self.set_connection_state(
-                        zeron_proto::SubscriptionState::Disconnected,
+                        cielon_proto::SubscriptionState::Disconnected,
                         Some("connect timeout".into()),
                     );
                     if let Some(ready) = ready.take() {
@@ -2394,7 +2394,7 @@ impl Actor {
                         .swap(false, std::sync::atomic::Ordering::AcqRel);
                     self.flags.room_answer.store(ROOM_NO_ANSWER, std::sync::atomic::Ordering::Release);
                     self.set_connection_state(
-                        zeron_proto::SubscriptionState::Failed,
+                        cielon_proto::SubscriptionState::Failed,
                         Some(reason.clone()),
                     );
                     if let Some(ready) = ready.take() {
@@ -2424,7 +2424,7 @@ impl Actor {
                     }
                     self.flags.disconnects.fetch_add(1, Relaxed);
                     self.set_connection_state(
-                        zeron_proto::SubscriptionState::Disconnected,
+                        cielon_proto::SubscriptionState::Disconnected,
                         Some(reason),
                     );
                     let _ = self.events.send(ChatEvent::Disconnected);
@@ -2632,7 +2632,7 @@ impl Actor {
         if ready.is_none() {
             self.flags.rejoins.fetch_add(1, Relaxed);
         }
-        self.set_connection_state(zeron_proto::SubscriptionState::Ready, None);
+        self.set_connection_state(cielon_proto::SubscriptionState::Ready, None);
         let _ = self.events.send(ChatEvent::Connected);
 
         let (repair_causal_history, repair_generation) = {
@@ -2681,17 +2681,17 @@ impl Actor {
         let desired_presence = {
             let mut shared = lock(&self.shared);
             if let Some(desired) = shared.desired_presence.as_mut()
-                && desired.state == zeron_proto::PresenceState::Typing
+                && desired.state == cielon_proto::PresenceState::Typing
             {
-                desired.state = zeron_proto::PresenceState::Viewing;
+                desired.state = cielon_proto::PresenceState::Viewing;
             }
             shared.desired_presence.clone()
         };
         if let Some(desired) = desired_presence {
             let at = now_unix_ms();
             // Reconnect re-announces non-transient state + viewport + explicit openDoor, NEVER stale pointers or typing drafts.
-            let announce_state = if desired.state == zeron_proto::PresenceState::Typing {
-                zeron_proto::PresenceState::Viewing
+            let announce_state = if desired.state == cielon_proto::PresenceState::Typing {
+                cielon_proto::PresenceState::Viewing
             } else {
                 desired.state
             };
@@ -3032,24 +3032,24 @@ impl Actor {
                         }
                     }
                 }
-                _ = presence_refresh.tick(), if lock(&self.shared).desired_presence.as_ref().is_some_and(|d| d.state != zeron_proto::PresenceState::Left) => {
+                _ = presence_refresh.tick(), if lock(&self.shared).desired_presence.as_ref().is_some_and(|d| d.state != cielon_proto::PresenceState::Left) => {
                     let desired = {
                         let mut shared = lock(&self.shared);
                         if let Some(desired) = shared.desired_presence.as_mut()
-                            && desired.state == zeron_proto::PresenceState::Typing
+                            && desired.state == cielon_proto::PresenceState::Typing
                         {
-                            desired.state = zeron_proto::PresenceState::Viewing;
+                            desired.state = cielon_proto::PresenceState::Viewing;
                         }
                         shared
                             .desired_presence
                             .clone()
-                            .filter(|d| d.state != zeron_proto::PresenceState::Left)
+                            .filter(|d| d.state != cielon_proto::PresenceState::Left)
                     };
                     if let Some(desired) = desired {
                         let at = now_unix_ms();
                         // Heartbeat refreshes non-transient state + viewport + explicit openDoor, NEVER re-emitting transient pointers or drafts.
-                        let announce_state = if desired.state == zeron_proto::PresenceState::Typing {
-                            zeron_proto::PresenceState::Viewing
+                        let announce_state = if desired.state == cielon_proto::PresenceState::Typing {
+                            cielon_proto::PresenceState::Viewing
                         } else {
                             desired.state
                         };
@@ -3702,21 +3702,21 @@ impl Actor {
                     };
                     let state_raw = header.state.clone().or_else(|| payload_str("state"));
                     let state = match state_raw {
-                        Some(raw) => serde_json::from_value::<zeron_proto::PresenceState>(
+                        Some(raw) => serde_json::from_value::<cielon_proto::PresenceState>(
                             serde_json::Value::String(raw),
                         )
-                        .unwrap_or(zeron_proto::PresenceState::Unknown),
-                        None => zeron_proto::PresenceState::Viewing,
+                        .unwrap_or(cielon_proto::PresenceState::Unknown),
+                        None => cielon_proto::PresenceState::Viewing,
                     };
                     let role = header
                         .role
                         .clone()
                         .or_else(|| payload_str("role"))
                         .map(|raw| {
-                            serde_json::from_value::<zeron_proto::ShareRole>(
+                            serde_json::from_value::<cielon_proto::ShareRole>(
                                 serde_json::Value::String(raw),
                             )
-                            .unwrap_or(zeron_proto::ShareRole::Unknown)
+                            .unwrap_or(cielon_proto::ShareRole::Unknown)
                         });
                     let key_user = if user_id.is_empty() {
                         device_id.clone()
@@ -3725,7 +3725,7 @@ impl Actor {
                     };
                     let now = now_unix_ms();
                     let mut shared = lock(&self.shared);
-                    if state == zeron_proto::PresenceState::Left {
+                    if state == cielon_proto::PresenceState::Left {
                         shared.presence.remove(&(key_user.clone(), device_id.clone()));
                         shared.presence_hw.remove(&(key_user, device_id));
                     } else {
@@ -3751,7 +3751,7 @@ impl Actor {
                         let next_viewport = match payload_obj.and_then(|o| o.get("viewport")) {
                             Some(serde_json::Value::Null) => None,
                             Some(val) => {
-                                match serde_json::from_value::<zeron_proto::PresenceViewport>(val.clone()) {
+                                match serde_json::from_value::<cielon_proto::PresenceViewport>(val.clone()) {
                                     Ok(vp) => {
                                         let next_seq = vp.seq.unwrap_or(0);
                                         if hw.viewport_seq > 0 && next_seq > 0 && next_seq < hw.viewport_seq {
@@ -3778,7 +3778,7 @@ impl Actor {
                                 None
                             }
                             Some(val) => {
-                                match serde_json::from_value::<zeron_proto::PresencePointer>(val.clone()) {
+                                match serde_json::from_value::<cielon_proto::PresencePointer>(val.clone()) {
                                     Ok(ptr) => {
                                         if ptr.expires_at <= 0 || ptr.expires_at <= now {
                                             if ptr.seq > hw.pointer_seq {
@@ -3817,7 +3817,7 @@ impl Actor {
                             Some(serde_json::Value::Bool(false)) | Some(serde_json::Value::Null) => None,
                             _ => prev.and_then(|p| p.open_door),
                         };
-                        let next_typing_draft = if state != zeron_proto::PresenceState::Typing {
+                        let next_typing_draft = if state != cielon_proto::PresenceState::Typing {
                             None
                         } else {
                             match payload_obj.and_then(|o| o.get("typingDraft")) {
@@ -3829,7 +3829,7 @@ impl Actor {
                         shared.presence_hw.insert(member_key.clone(), hw);
                         shared.presence.insert(
                             member_key,
-                            zeron_proto::PresenceMember {
+                            cielon_proto::PresenceMember {
                                 user_id,
                                 device_id,
                                 state,
@@ -3851,7 +3851,7 @@ impl Actor {
                         let mut shared = lock(&self.shared);
                         shared.comments_head_seq =
                             shared.comments_head_seq.max(ev.comment.watermark());
-                        let merged = zeron_proto::merge_session_comment(
+                        let merged = cielon_proto::merge_session_comment(
                             shared.comments.get(&ev.comment.id),
                             ev.comment,
                         );
@@ -3884,7 +3884,7 @@ impl Actor {
                             shared.comments_head_seq = shared.comments_head_seq.max(watermark);
                             shared.comments_reconciled_seq =
                                 shared.comments_reconciled_seq.max(watermark);
-                            if let Some(merged) = zeron_proto::merge_session_comment(
+                            if let Some(merged) = cielon_proto::merge_session_comment(
                                 shared.comments.get(&comment.id),
                                 comment,
                             ) {
@@ -3906,7 +3906,7 @@ impl Actor {
                         shared.reactions_head_seq =
                             shared.reactions_head_seq.max(ev.reaction.watermark());
                         let key = ev.reaction.key();
-                        let merged = zeron_proto::merge_message_reaction(
+                        let merged = cielon_proto::merge_message_reaction(
                             shared.reactions.get(&key),
                             ev.reaction,
                         );
@@ -3940,7 +3940,7 @@ impl Actor {
                             shared.reactions_reconciled_seq =
                                 shared.reactions_reconciled_seq.max(watermark);
                             let key = reaction.key();
-                            if let Some(merged) = zeron_proto::merge_message_reaction(
+                            if let Some(merged) = cielon_proto::merge_message_reaction(
                                 shared.reactions.get(&key),
                                 reaction,
                             ) {
@@ -3964,7 +3964,7 @@ impl Actor {
                         shared.proposals_room_head_seq =
                             shared.proposals_room_head_seq.max(ev.current_room_head_seq);
                         let id = ev.proposal.id.clone();
-                        let merged = zeron_proto::merge_session_proposal(
+                        let merged = cielon_proto::merge_session_proposal(
                             shared.proposals.get(&id),
                             ev.proposal,
                         );
@@ -4005,7 +4005,7 @@ impl Actor {
                             shared.proposals_reconciled_seq =
                                 shared.proposals_reconciled_seq.max(watermark);
                             let id = proposal.id.clone();
-                            if let Some(merged) = zeron_proto::merge_session_proposal(
+                            if let Some(merged) = cielon_proto::merge_session_proposal(
                                 shared.proposals.get(&id),
                                 proposal,
                             ) {
@@ -4032,7 +4032,7 @@ impl Actor {
                         shared.control_grants_head_seq =
                             shared.control_grants_head_seq.max(grant.watermark());
                         let id = grant.id.clone();
-                        let merged = zeron_proto::merge_control_grant(
+                        let merged = cielon_proto::merge_control_grant(
                             shared.control_grants.get(&id),
                             grant,
                         );
@@ -4068,7 +4068,7 @@ impl Actor {
                             shared.control_grants_reconciled_seq =
                                 shared.control_grants_reconciled_seq.max(watermark);
                             let id = grant.id.clone();
-                            if let Some(merged) = zeron_proto::merge_control_grant(
+                            if let Some(merged) = cielon_proto::merge_control_grant(
                                 shared.control_grants.get(&id),
                                 grant,
                             ) {

@@ -37,7 +37,7 @@ jobs:
         run: scripts/ci/test-core.sh
       - name: Seed full workspace check cache
         if: github.ref == 'refs/heads/main'
-        run: cargo check --locked --workspace --features zeron-harness/native-fixture
+        run: cargo check --locked --workspace --features cielon-harness/native-fixture
       - name: Compiler cache stats
         if: always()
         run: sccache --show-stats || true

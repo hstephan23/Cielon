@@ -2,7 +2,7 @@ mod common;
 
 use common::*;
 use unicode_segmentation::UnicodeSegmentation;
-use zeron_text::*;
+use cielon_text::*;
 
 struct Rng(u64);
 

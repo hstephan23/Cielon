@@ -23,8 +23,8 @@ pub struct DeviceAccountInfo {
     pub usage_error: Option<String>,
 }
 
-impl From<zeron_proto::AgentAccount> for DeviceAccountInfo {
-    fn from(a: zeron_proto::AgentAccount) -> Self {
+impl From<cielon_proto::AgentAccount> for DeviceAccountInfo {
+    fn from(a: cielon_proto::AgentAccount) -> Self {
         Self {
             id: a.id,
             harness: serde_json::to_value(a.harness)
@@ -36,7 +36,7 @@ impl From<zeron_proto::AgentAccount> for DeviceAccountInfo {
             plan_label: a.plan_label,
             active: a.active,
             switchable: a.switchable,
-            api_key: a.auth_kind == Some(zeron_proto::AgentAuthKind::ApiKey),
+            api_key: a.auth_kind == Some(cielon_proto::AgentAuthKind::ApiKey),
             organization: a.organization,
             provider: a.provider,
             usage: a
@@ -88,8 +88,8 @@ pub struct LoginOptionInfo {
 
 #[uniffi::export]
 pub fn agent_login_rules(harness: String) -> AgentLoginRules {
-    use zeron_proto::providers as rules;
-    let Ok(id) = serde_json::from_value::<zeron_proto::HarnessId>(serde_json::json!(harness))
+    use cielon_proto::providers as rules;
+    let Ok(id) = serde_json::from_value::<cielon_proto::HarnessId>(serde_json::json!(harness))
     else {
         return AgentLoginRules {
             name: String::new(),
@@ -129,7 +129,7 @@ pub fn agent_login_rules(harness: String) -> AgentLoginRules {
     }
 }
 
-fn accounts(snapshot: zeron_proto::AgentAccountsSnapshot) -> Vec<DeviceAccountInfo> {
+fn accounts(snapshot: cielon_proto::AgentAccountsSnapshot) -> Vec<DeviceAccountInfo> {
     snapshot.accounts.into_iter().map(Into::into).collect()
 }
 
@@ -194,7 +194,7 @@ impl CoreClient {
         .map(|start| DeviceLoginInfo {
             login_id: start.login_id,
             url: start.url,
-            paste_code: start.mode == zeron_proto::AgentLoginMode::PasteCode,
+            paste_code: start.mode == cielon_proto::AgentLoginMode::PasteCode,
         })
     }
 
@@ -213,9 +213,9 @@ impl CoreClient {
         .await
         .map(|poll| DeviceLoginPollInfo {
             status: match poll.status {
-                zeron_proto::AgentLoginStatus::Pending => "pending",
-                zeron_proto::AgentLoginStatus::Done => "done",
-                zeron_proto::AgentLoginStatus::Error => "error",
+                cielon_proto::AgentLoginStatus::Pending => "pending",
+                cielon_proto::AgentLoginStatus::Done => "done",
+                cielon_proto::AgentLoginStatus::Error => "error",
             }
             .into(),
             message: poll.message,

@@ -3,7 +3,7 @@ const QUIESCE_BUSY_EXIT: i32 = 75;
 pub async fn quiesce_cli(ipc_port: u16, data_dir: &std::path::Path) -> anyhow::Result<()> {
     let client = crate::connect_configured_ipc(ipc_port, data_dir).await?;
     let reply = client
-        .call(zeron_rpc::methods::QUIESCE_FOR_SLEEP, serde_json::json!({}))
+        .call(cielon_rpc::methods::QUIESCE_FOR_SLEEP, serde_json::json!({}))
         .await
         .map_err(|e| anyhow::anyhow!("QuiesceForSleep failed: {e}"))?;
     if reply["quiesced"].as_bool() == Some(true) {
@@ -22,7 +22,7 @@ pub async fn sync_cli(ipc_port: u16, data_dir: &std::path::Path) -> anyhow::Resu
         .await
         .map_err(|e| anyhow::anyhow!("{e} — is cielon running?"))?;
     let status = client
-        .call(zeron_rpc::methods::SYNC_STATUS, serde_json::json!({}))
+        .call(cielon_rpc::methods::SYNC_STATUS, serde_json::json!({}))
         .await
         .map_err(|e| anyhow::anyhow!("SyncStatus failed: {e}"))?;
     let now = status.get("nowMs").and_then(|v| v.as_i64()).unwrap_or(0);

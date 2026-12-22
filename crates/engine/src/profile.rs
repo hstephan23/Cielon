@@ -3,11 +3,11 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
-use zeron_proto::WorkspaceScope;
+use cielon_proto::WorkspaceScope;
 
 use crate::EngineError;
 
-pub use zeron_launch::{local_profile_root, sanitize_path_id, synced_profile_root};
+pub use cielon_launch::{local_profile_root, sanitize_path_id, synced_profile_root};
 
 const LOCAL_PROFILE_FILE: &str = "local-profile.json";
 const LOCAL_ORG_ID: &str = "local";
@@ -346,7 +346,7 @@ mod tests {
         let core = crate::EngineCore::assemble_with_profile(
             profile,
             std::sync::Arc::new(crate::default_registry()),
-            zeron_proto::HarnessId::Mock,
+            cielon_proto::HarnessId::Mock,
             None,
         )
         .unwrap();
@@ -370,7 +370,7 @@ mod tests {
         let core = crate::EngineCore::assemble(
             dir.path(),
             std::sync::Arc::new(crate::default_registry()),
-            zeron_proto::HarnessId::Mock,
+            cielon_proto::HarnessId::Mock,
             None,
         )
         .unwrap();

@@ -10,7 +10,7 @@ use std::{
 };
 
 use serde_json::{Value as Json, json};
-use zeron_cli::ErrorLogRecord;
+use cielon_cli::ErrorLogRecord;
 
 const MAX_MESSAGE_BYTES: usize = 4 * 1024;
 const MAX_STACK_BYTES: usize = 32 * 1024;
@@ -77,11 +77,11 @@ impl ErrorDedupRing {
 fn reporting_disabled_globally() -> bool {
     cfg!(test) || cfg!(feature = "community")
         || crate::edge_url_from_env() == "https://local.invalid"
-        || zeron_proto::error_reporting_disabled_by_env()
+        || cielon_proto::error_reporting_disabled_by_env()
 }
 
 fn reporting_enabled_for(data_dir: &Path) -> bool {
-    !reporting_disabled_globally() && zeron_proto::error_reporting_preference(data_dir)
+    !reporting_disabled_globally() && cielon_proto::error_reporting_preference(data_dir)
 }
 
 fn detect_engine_source(data_dir: &Path) -> &'static str {
@@ -106,7 +106,7 @@ pub fn install_panic_hook() {
     let _ = CRASH_DIR.set(crash_dir.clone());
     let _ = ENGINE_SOURCE.set(source);
 
-    zeron_cli::set_error_log_sink(on_tracing_error);
+    cielon_cli::set_error_log_sink(on_tracing_error);
 
     let prev = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -142,7 +142,7 @@ pub fn install_panic_hook() {
 }
 
 fn on_tracing_error(record: &ErrorLogRecord<'_>) {
-    if !zeron_cli::should_capture_error_log(record.target) {
+    if !cielon_cli::should_capture_error_log(record.target) {
         return;
     }
     if IN_PANIC_HOOK.with(Cell::get) {
@@ -384,13 +384,13 @@ fn build_engine_panic_event(
         "message": truncate_utf8(&scrub_text(message), MAX_MESSAGE_BYTES),
         "location": location.map(|l| truncate_utf8(&scrub_text(l), 512)),
         "stack": stack.map(|s| truncate_utf8(&scrub_text(s), MAX_STACK_BYTES)),
-        "engineVersion": zeron_update::current_version(),
+        "engineVersion": cielon_update::current_version(),
         "platform": std::env::consts::OS,
         "arch": std::env::consts::ARCH,
         "context": {
             "thread": scrub_text(thread_name),
             "pid": std::process::id(),
-            "buildId": zeron_engine::build_id(),
+            "buildId": cielon_engine::build_id(),
         },
         "createdAt": created_at,
     })
@@ -409,13 +409,13 @@ fn build_engine_error_event(
         "source": source,
         "message": truncate_utf8(&scrub_text(message), MAX_MESSAGE_BYTES),
         "location": location.map(|l| truncate_utf8(&scrub_text(l), 512)),
-        "engineVersion": zeron_update::current_version(),
+        "engineVersion": cielon_update::current_version(),
         "platform": std::env::consts::OS,
         "arch": std::env::consts::ARCH,
         "context": {
             "target": scrub_text(target),
             "pid": std::process::id(),
-            "buildId": zeron_engine::build_id(),
+            "buildId": cielon_engine::build_id(),
         },
         "createdAt": created_at,
     })
@@ -564,7 +564,7 @@ mod tests {
             "engine",
             "database locked at /Users/alice/zeron.db",
             Some("crates/engine/src/store.rs:88:12"),
-            Some("0: zeron_engine::store::open"),
+            Some("0: cielon_engine::store::open"),
             "tokio-runtime-worker",
             1_700_000_000_000,
         );
@@ -586,7 +586,7 @@ mod tests {
     fn dedup_ring_suppresses_repeats_and_caps_session_volume() {
         let mut ring = ErrorDedupRing::new();
         let t0 = Instant::now();
-        let sig = hash_error_signature("zeron_engine::sync", Some("sync.rs:42"), "failed to flush");
+        let sig = hash_error_signature("cielon_engine::sync", Some("sync.rs:42"), "failed to flush");
         assert!(ring.should_record(sig, t0));
         assert!(!ring.should_record(sig, t0 + Duration::from_secs(30)));
         assert!(ring.should_record(sig, t0 + ERROR_DEDUP_WINDOW + Duration::from_secs(1)));
@@ -621,17 +621,17 @@ mod tests {
 
     #[test]
     fn filters_webrtc_ice_probe_errors_while_keeping_engine_errors() {
-        assert!(!zeron_cli::should_capture_error_log(
+        assert!(!cielon_cli::should_capture_error_log(
             "webrtc::peer_connection::driver"
         ));
-        assert!(!zeron_cli::should_capture_error_log(
+        assert!(!cielon_cli::should_capture_error_log(
             "webrtc::peer_connection::transports::stun_gatherer"
         ));
-        assert!(!zeron_cli::should_capture_error_log(
+        assert!(!cielon_cli::should_capture_error_log(
             "rtc_sctp::association"
         ));
-        assert!(zeron_cli::should_capture_error_log(
-            "zeron_engine::doc_host"
+        assert!(cielon_cli::should_capture_error_log(
+            "cielon_engine::doc_host"
         ));
     }
 }

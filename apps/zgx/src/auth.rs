@@ -18,16 +18,16 @@ const PRODUCTION: Env = Env {
     } else {
         "production"
     },
-    edge: zeron_cli::DEFAULT_EDGE_URL,
-    client: zeron_cli::DEFAULT_WORKOS_CLIENT_ID,
+    edge: cielon_cli::DEFAULT_EDGE_URL,
+    client: cielon_cli::DEFAULT_WORKOS_CLIENT_ID,
     auth_mode: if cfg!(feature = "community") {
         Some("native")
-    } else if !zeron_cli::DEFAULT_WORKOS_CLIENT_ID.is_empty() {
+    } else if !cielon_cli::DEFAULT_WORKOS_CLIENT_ID.is_empty() {
         Some("workos")
     } else {
         Some("native")
     },
-    port: zeron_cli::DEFAULT_CALLBACK_PORT,
+    port: cielon_cli::DEFAULT_CALLBACK_PORT,
 };
 
 const SIGN_IN_WAIT: Duration = Duration::from_secs(10 * 60);

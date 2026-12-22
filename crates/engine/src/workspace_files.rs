@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use sha2::{Digest, Sha256};
 use tokio::sync::{Notify, broadcast, mpsc};
 use tokio_util::sync::CancellationToken;
-use zeron_proto::{
+use cielon_proto::{
     ListWorkspaceDirectoryRequest, ReadWorkspaceFileRequest, SearchWorkspaceContentRequest,
     SearchWorkspaceFilesRequest, WarmWorkspaceSearchRequest, WarmWorkspaceSearchResult,
     WatchWorkspaceFilesRequest, WorkspaceContentMatch, WorkspaceContentSearchResult,
@@ -19,7 +19,7 @@ use zeron_proto::{
     WorkspaceWritableEncoding, WorkspaceWritableLineEnding, WriteWorkspaceFileOutcome,
     WriteWorkspaceFileRequest,
 };
-use zeron_rpc::RpcError;
+use cielon_rpc::RpcError;
 
 use crate::workspace_search::{IndexState, NameKinds, normalize_name_query};
 use crate::{Repos, WorkspaceHost, WorkspaceSearch};
@@ -284,7 +284,7 @@ impl WorkspaceFiles {
         }
     }
 
-    fn space_root(&self, space: &zeron_proto::Space) -> Option<PathBuf> {
+    fn space_root(&self, space: &cielon_proto::Space) -> Option<PathBuf> {
         if space.device_id == self.inner.device_id {
             return Some(PathBuf::from(&space.path));
         }
@@ -459,7 +459,7 @@ impl WorkspaceFiles {
         cancel_on_drop.disarm();
         result.map(|mut page| {
             page.checkout_id = Some(workspace.checkout_id);
-            page.mutation_capabilities = Some(zeron_proto::WorkspaceMutationCapabilities {
+            page.mutation_capabilities = Some(cielon_proto::WorkspaceMutationCapabilities {
                 move_entry: cfg!(any(target_os = "linux", target_os = "macos", windows)),
                 delete_entry: true,
                 create_entry: cfg!(any(target_os = "linux", target_os = "macos", windows)),
@@ -552,8 +552,8 @@ impl WorkspaceFiles {
 
     pub async fn read_image(
         &self,
-        request: zeron_proto::ReadWorkspaceImageRequest,
-    ) -> Result<zeron_proto::WorkspaceImageChunk, WorkspaceFilesError> {
+        request: cielon_proto::ReadWorkspaceImageRequest,
+    ) -> Result<cielon_proto::WorkspaceImageChunk, WorkspaceFilesError> {
         let workspace = self.resolve_target(&request.target).await?;
         let absolute = request.target.chat_id.is_some() && request.path.starts_with('/');
         if !absolute
@@ -1540,11 +1540,11 @@ fn validate_workspace_search_query(query: &str) -> Result<(), WorkspaceFilesErro
 fn read_image_blocking(
     root: &Path,
     relative: &WorkspaceRelativePath,
-    request: &zeron_proto::ReadWorkspaceImageRequest,
-) -> Result<zeron_proto::WorkspaceImageChunk, WorkspaceFilesError> {
+    request: &cielon_proto::ReadWorkspaceImageRequest,
+) -> Result<cielon_proto::WorkspaceImageChunk, WorkspaceFilesError> {
     use base64::Engine as _;
     use std::io::Read;
-    use zeron_proto::{MAX_WORKSPACE_IMAGE_BYTES, WORKSPACE_IMAGE_CHUNK_BYTES};
+    use cielon_proto::{MAX_WORKSPACE_IMAGE_BYTES, WORKSPACE_IMAGE_CHUNK_BYTES};
     let mime = match relative
         .as_path()
         .extension()
@@ -1619,7 +1619,7 @@ fn read_image_blocking(
         .offset
         .saturating_add(WORKSPACE_IMAGE_CHUNK_BYTES)
         .min(bytes.len());
-    Ok(zeron_proto::WorkspaceImageChunk {
+    Ok(cielon_proto::WorkspaceImageChunk {
         checkout_id: request.expected_checkout_id.clone(),
         content_hash: hash,
         mime_type: mime.into(),
@@ -3126,7 +3126,7 @@ mod tests {
         else {
             panic!("expected outside resolution");
         };
-        let request = zeron_proto::ReadWorkspaceImageRequest {
+        let request = cielon_proto::ReadWorkspaceImageRequest {
             target: WorkspaceTarget {
                 chat_id: Some("chat".into()),
                 space_id: None,
@@ -3614,7 +3614,7 @@ mod tests {
 #[cfg(test)]
 mod image_tests {
     use super::*;
-    use zeron_proto::{ReadWorkspaceImageRequest, WORKSPACE_IMAGE_CHUNK_BYTES, WorkspaceTarget};
+    use cielon_proto::{ReadWorkspaceImageRequest, WORKSPACE_IMAGE_CHUNK_BYTES, WorkspaceTarget};
 
     #[tokio::test]
     async fn a_cloud_session_chat_browses_its_own_checkout() {
@@ -3629,7 +3629,7 @@ mod image_tests {
             .unwrap();
         assert!(init.status.success(), "{init:?}");
         let host = WorkspaceHost::open(
-            Arc::new(zeron_sync::DocsStore::open(&dir.path().join("docs")).unwrap()),
+            Arc::new(cielon_sync::DocsStore::open(&dir.path().join("docs")).unwrap()),
             crate::workspace_host::WorkspaceHostConfig {
                 device_id: "cloud-session".into(),
                 device_name: "Cloud session".into(),
@@ -3757,7 +3757,7 @@ mod image_tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         let file = std::fs::File::create(root.join("image.png")).unwrap();
-        file.set_len(zeron_proto::MAX_WORKSPACE_IMAGE_BYTES as u64 + 1)
+        file.set_len(cielon_proto::MAX_WORKSPACE_IMAGE_BYTES as u64 + 1)
             .unwrap();
         assert!(
             read_image_blocking(

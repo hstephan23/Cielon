@@ -1,6 +1,6 @@
 use std::time::{Duration, Instant};
 
-use zeron_rpc::{RpcClient, connect_ipc, methods};
+use cielon_rpc::{RpcClient, connect_ipc, methods};
 
 const STEP_TIMEOUT: Duration = Duration::from_secs(90);
 const MOCK_TEXT: &str = "Mock harness reporting in.";
@@ -75,12 +75,12 @@ async fn wait_stream<T>(
 }
 
 fn apply_transcript_item(
-    current: &mut Vec<zeron_doc::SessionMessageEntry>,
+    current: &mut Vec<cielon_doc::SessionMessageEntry>,
     item: &serde_json::Value,
 ) -> Result<(), String> {
-    let frame: zeron_doc::TranscriptFrame =
+    let frame: cielon_doc::TranscriptFrame =
         serde_json::from_value(item.clone()).map_err(|err| err.to_string())?;
-    zeron_doc::apply_transcript_frame(current, frame).map_err(|err| err.to_string())
+    cielon_doc::apply_transcript_frame(current, frame).map_err(|err| err.to_string())
 }
 
 async fn wait_for_generation(client: &RpcClient, chat_id: &str, generation: u64, label: &str) {
@@ -132,8 +132,8 @@ async fn wait_for_replies(client: &RpcClient, chat_id: &str, count: usize, label
             let done = transcript
                 .iter()
                 .filter(|entry| {
-                    entry.role == zeron_doc::MessageRole::Assistant
-                        && entry.status == Some(zeron_doc::MessageStatus::Complete)
+                    entry.role == cielon_doc::MessageRole::Assistant
+                        && entry.status == Some(cielon_doc::MessageStatus::Complete)
                 })
                 .count();
             (done >= count).then_some(())
@@ -477,8 +477,8 @@ async fn main() {
             apply_transcript_item(&mut transcript, item)
                 .unwrap_or_else(|err| fail(&format!("assistant transcript on B: {err}")));
             let entry = transcript.iter().find(|entry| {
-                entry.role == zeron_doc::MessageRole::Assistant
-                    && entry.status == Some(zeron_doc::MessageStatus::Complete)
+                entry.role == cielon_doc::MessageRole::Assistant
+                    && entry.status == Some(cielon_doc::MessageStatus::Complete)
             })?;
             let device = entry.device_id.clone();
             let text = serde_json::to_string(entry)
@@ -554,7 +554,7 @@ mod tests {
         assert_eq!(transcript[0].device_id, "device-a");
         assert_eq!(
             transcript[0].status,
-            Some(zeron_doc::MessageStatus::Complete)
+            Some(cielon_doc::MessageStatus::Complete)
         );
     }
 }

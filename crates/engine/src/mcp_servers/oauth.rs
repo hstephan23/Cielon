@@ -14,7 +14,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 
-use zeron_proto::{McpAuthFlowStatus, PollMcpAuthResponse, StartMcpAuthResponse};
+use cielon_proto::{McpAuthFlowStatus, PollMcpAuthResponse, StartMcpAuthResponse};
 
 use crate::{new_id, now_ms};
 
@@ -714,7 +714,7 @@ impl OAuthFlowManager {
         let discovered = discover_oauth(&http, &opts.server_url).await?;
         let preregistered = opts.client_id.filter(|s| !s.trim().is_empty());
         if preregistered.is_none() && discovered.registration_endpoint.is_none() {
-            return Err(zeron_proto::MCP_CLIENT_REQUIRED.to_owned());
+            return Err(cielon_proto::MCP_CLIENT_REQUIRED.to_owned());
         }
 
         self.cancel_for_server(&opts.server_id);
@@ -751,7 +751,7 @@ impl OAuthFlowManager {
                 let reg_endpoint = discovered
                     .registration_endpoint
                     .as_deref()
-                    .ok_or_else(|| zeron_proto::MCP_CLIENT_REQUIRED.to_owned())?;
+                    .ok_or_else(|| cielon_proto::MCP_CLIENT_REQUIRED.to_owned())?;
                 register_dynamic_client(&http, reg_endpoint, &redirect_uri, &scopes).await?
             }
         };
@@ -1585,7 +1585,7 @@ mod tests {
     async fn live_built_in_services_are_discovered() {
         let http = reqwest::Client::new();
         for p in super::super::presets::default_presets() {
-            if p.auth_kind != zeron_proto::McpAuthKind::OAuth { continue; }
+            if p.auth_kind != cielon_proto::McpAuthKind::OAuth { continue; }
             match discover_oauth(&http, &p.url).await {
                 Ok(d) => eprintln!("ok {} resource={:?}", p.id, d.resource),
                 Err(e) => panic!("{}: {e}", p.id),

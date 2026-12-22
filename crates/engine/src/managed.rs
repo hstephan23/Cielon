@@ -4,11 +4,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use zeron_rpc::{RpcError, RpcReply, RpcService, methods};
+use cielon_rpc::{RpcError, RpcReply, RpcService, methods};
 
 use crate::{Engine, EngineConfig, InstanceLock, WorkspaceScope, deferred, desktop_notify};
 
-pub use zeron_launch::{
+pub use cielon_launch::{
     APP_ENV, ENGINE_EXECUTABLES, ENGINE_SUBCOMMAND, MANAGED_ENV, app_path, engine_command,
     reap, spawn_detached,
 };
@@ -16,8 +16,8 @@ pub use zeron_launch::{
 const HANDOFF: Duration = Duration::from_secs(60);
 
 pub fn launch(config: &EngineConfig, app_exe: &Path) -> std::io::Result<Child> {
-    zeron_launch::launch(
-        &zeron_launch::LaunchConfig {
+    cielon_launch::launch(
+        &cielon_launch::LaunchConfig {
             data_dir: config.data_dir.clone(),
             ipc_port: config.ipc_port,
             edge_url: config.edge_url.clone(),
@@ -37,7 +37,7 @@ struct ManagedRpc {
     data_dir: PathBuf,
     runtime: Arc<tokio::sync::Mutex<Option<crate::EngineRuntime>>>,
     quit: crate::keep_running::QuitWhenIdle,
-    activity: Arc<zeron_rpc::IpcActivity>,
+    activity: Arc<cielon_rpc::IpcActivity>,
 }
 
 impl ManagedRpc {
@@ -62,7 +62,7 @@ impl ManagedRpc {
 impl RpcService for ManagedRpc {
     async fn handle(&self, method: &str, params: serde_json::Value) -> Result<RpcReply, RpcError> {
         use crate::keep_running as keep;
-        if zeron_rpc::caller().is_local() {
+        if cielon_rpc::caller().is_local() {
             self.activity.note_activity();
             if !matches!(method, methods::APP_QUITTING | methods::QUIT_CHECK)
                 && self.quit.disarm()
@@ -109,7 +109,7 @@ impl RpcService for ManagedRpc {
                     for chat in sessions.chats_with_work() {
                         match doc_host.queue_command(
                             &chat,
-                            zeron_doc::SessionCommandPayload::Interrupt {},
+                            cielon_doc::SessionCommandPayload::Interrupt {},
                         ) {
                             Ok(_) => stopped += 1,
                             Err(err) => tracing::warn!(chat, error = %err, "couldn't stop a chat as the app quit"),
@@ -161,15 +161,15 @@ pub(crate) async fn acquire_lock(data_dir: &Path) -> anyhow::Result<InstanceLock
     }
 }
 
-fn installed_executable(exe: &Path, install: &zeron_update::InstallKind) -> PathBuf {
+fn installed_executable(exe: &Path, install: &cielon_update::InstallKind) -> PathBuf {
     let name = exe.file_name().unwrap_or_default();
     match install {
-        zeron_update::InstallKind::Managed { app_root } => app_root.join("current").join(name),
-        zeron_update::InstallKind::MacApp { bundle } => {
+        cielon_update::InstallKind::Managed { app_root } => app_root.join("current").join(name),
+        cielon_update::InstallKind::MacApp { bundle } => {
             bundle.join("Contents").join("MacOS").join(name)
         }
         #[cfg(windows)]
-        zeron_update::InstallKind::WindowsPortable { directory } => directory.join("cielon.exe"),
+        cielon_update::InstallKind::WindowsPortable { directory } => directory.join("cielon.exe"),
         _ => exe.to_path_buf(),
     }
 }
@@ -185,7 +185,7 @@ pub(crate) fn mcp_executable() -> Option<PathBuf> {
     if !deleted && exe.exists() {
         return Some(exe);
     }
-    let installed = installed_executable(&exe, &zeron_update::detect_install());
+    let installed = installed_executable(&exe, &cielon_update::detect_install());
     tracing::info!(stale = %exe.display(), installed = %installed.display(), "this engine's image moved; agents launch the installed Cielon MCP");
     installed.exists().then_some(installed)
 }
@@ -1172,7 +1172,7 @@ fn stop_when_uninstalled(
     let Ok(exe) = std::env::current_exe() else {
         return;
     };
-    let install = zeron_update::detect_install();
+    let install = cielon_update::detect_install();
     let installed = installed_executable(&exe, &install);
     let sessions = runtime.core().sessions.clone();
     let terminals = runtime.core().terminals.clone();
@@ -1212,7 +1212,7 @@ fn stop_when_uninstalled(
                 let gone = !installed.exists();
                 if gone || !live() {
                     tokio::select! {
-                        () = tokio::time::sleep_until(zeron_sync::wake::next_beat(CHECK)) => {}
+                        () = tokio::time::sleep_until(cielon_sync::wake::next_beat(CHECK)) => {}
                         event = changed.recv() => if event.is_none() { return },
                     }
                 } else if changed.recv().await.is_none() {
@@ -1234,10 +1234,10 @@ fn stop_when_uninstalled(
     });
 }
 
-fn install_root(install: &zeron_update::InstallKind, installed: &Path) -> Option<PathBuf> {
+fn install_root(install: &cielon_update::InstallKind, installed: &Path) -> Option<PathBuf> {
     match install {
-        zeron_update::InstallKind::Managed { app_root } => Some(app_root.clone()),
-        zeron_update::InstallKind::MacApp { bundle } => Some(bundle.clone()),
+        cielon_update::InstallKind::Managed { app_root } => Some(app_root.clone()),
+        cielon_update::InstallKind::MacApp { bundle } => Some(bundle.clone()),
         _ => installed.parent().map(Path::to_path_buf),
     }
 }
@@ -1280,15 +1280,15 @@ fn app_running(dir: &Path) -> bool {
 
 fn relaunch_target(
     current_exe: &Path,
-    install: &zeron_update::InstallKind,
+    install: &cielon_update::InstallKind,
     args: &[std::ffi::OsString],
 ) -> (PathBuf, Vec<std::ffi::OsString>) {
     match install {
-        zeron_update::InstallKind::Managed { app_root } => {
+        cielon_update::InstallKind::Managed { app_root } => {
             let name = current_exe.file_name().unwrap_or_default();
             (app_root.join("current").join(name), args.to_vec())
         }
-        zeron_update::InstallKind::MacApp { bundle } => {
+        cielon_update::InstallKind::MacApp { bundle } => {
             let name = current_exe.file_name().unwrap_or_default();
             (
                 bundle.join("Contents").join("MacOS").join(name),
@@ -1296,7 +1296,7 @@ fn relaunch_target(
             )
         }
         #[cfg(windows)]
-        zeron_update::InstallKind::WindowsPortable { directory } => {
+        cielon_update::InstallKind::WindowsPortable { directory } => {
             windows_relaunch_target(current_exe, directory, args)
         }
         _ => (current_exe.to_path_buf(), args.to_vec()),
@@ -1370,7 +1370,7 @@ fn relaunch_self() -> anyhow::Result<()> {
     let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     let (exe, next_args) = relaunch_target(
         &std::env::current_exe()?,
-        &zeron_update::detect_install(),
+        &cielon_update::detect_install(),
         &args,
     );
     let mut command = Command::new(exe);
@@ -1401,7 +1401,7 @@ impl Engine {
         };
         let (stop_tx, mut stop_rx) = tokio::sync::mpsc::unbounded_channel();
         let quit = crate::keep_running::QuitWhenIdle::default();
-        let activity = Arc::new(zeron_rpc::IpcActivity::default());
+        let activity = Arc::new(cielon_rpc::IpcActivity::default());
         let service: Arc<dyn RpcService> = Arc::new(ManagedRpc {
             inner: engine.service.clone(),
             stop_tx: stop_tx.clone(),
@@ -1432,7 +1432,7 @@ impl Engine {
         let descriptor_dir = Arc::new(std::sync::Mutex::new(None));
         if let Some(profile) = &initial_profile {
             let descriptor = crate::build_descriptor(profile, actual_port, &token_dir);
-            zeron_launch::write_descriptor_atomic(profile.store_root(), &descriptor)?;
+            cielon_launch::write_descriptor_atomic(profile.store_root(), &descriptor)?;
             *descriptor_dir
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) =
@@ -1442,8 +1442,8 @@ impl Engine {
         let restart_stop = stop_tx.clone();
         let stopped_for_update = Arc::new(std::sync::atomic::AtomicBool::new(false));
         #[cfg(target_os = "macos")]
-        zeron_update::set_managed_restart_ready(app_starts_engine);
-        zeron_update::set_managed_restart(managed_restart(
+        cielon_update::set_managed_restart_ready(app_starts_engine);
+        cielon_update::set_managed_restart(managed_restart(
             config.data_dir.clone(),
             || std::env::current_exe().ok(),
             restart_stop,
@@ -1559,7 +1559,7 @@ impl Engine {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take()
         {
-            zeron_launch::remove_descriptor(&dir);
+            cielon_launch::remove_descriptor(&dir);
         }
         engine.auth.quiesce_refresh(Duration::from_secs(10)).await;
         let runtime = engine.runtime.lock().await.take();
@@ -1601,7 +1601,7 @@ fn managed_restart(
     stop: tokio::sync::mpsc::UnboundedSender<()>,
     stopped_for_update: Arc<std::sync::atomic::AtomicBool>,
 ) -> impl Fn() -> anyhow::Result<()> + Send + Sync + 'static {
-    use zeron_update::transaction;
+    use cielon_update::transaction;
     move || {
         if cfg!(target_os = "macos") {
             if transaction::read(&data_dir).is_some_and(|update| update.in_progress()) {
@@ -1649,7 +1649,7 @@ enum AfterFailedUpdate {
 
 #[cfg(target_os = "macos")]
 fn after_a_failed_update(data_dir: &Path) -> AfterFailedUpdate {
-    use zeron_update::transaction::{self, Phase};
+    use cielon_update::transaction::{self, Phase};
     let lock = match InstanceLock::acquire(data_dir) {
         Ok(lock) => lock,
         Err(_) if stamped_by_this_process(data_dir) => {
@@ -1690,7 +1690,7 @@ fn stamped_by_this_process(data_dir: &Path) -> bool {
 fn exec_installed() -> std::io::Error {
     use std::os::unix::process::CommandExt as _;
     let exe = match std::env::current_exe() {
-        Ok(exe) => installed_executable(&exe, &zeron_update::detect_install()),
+        Ok(exe) => installed_executable(&exe, &cielon_update::detect_install()),
         Err(err) => return err,
     };
     Command::new(exe).args(std::env::args_os().skip(1)).exec()
@@ -1706,7 +1706,7 @@ mod tests {
         assert_eq!(
             installed_executable(
                 exe,
-                &zeron_update::InstallKind::Managed {
+                &cielon_update::InstallKind::Managed {
                     app_root: PathBuf::from("/home/me/.cielon-app/app"),
                 }
             ),
@@ -1715,14 +1715,14 @@ mod tests {
         assert_eq!(
             installed_executable(
                 Path::new("/Applications/Cielon.app/Contents/MacOS/Cielon Engine"),
-                &zeron_update::InstallKind::MacApp {
+                &cielon_update::InstallKind::MacApp {
                     bundle: PathBuf::from("/Applications/Cielon.app"),
                 }
             ),
             PathBuf::from("/Applications/Cielon.app/Contents/MacOS/Cielon Engine")
         );
         assert_eq!(
-            installed_executable(exe, &zeron_update::InstallKind::Unmanaged),
+            installed_executable(exe, &cielon_update::InstallKind::Unmanaged),
             exe.to_path_buf()
         );
     }
@@ -1807,15 +1807,15 @@ mod tests {
         fn request_update(&self) {
             let incoming = self.bundle.with_file_name(".Cielon.app.new-next");
             std::fs::create_dir_all(incoming.join("Contents/MacOS")).unwrap();
-            zeron_update::transaction::request(
+            cielon_update::transaction::request(
                 &self.data,
-                zeron_update::transaction::Layout::MacBundle {
+                cielon_update::transaction::Layout::MacBundle {
                     bundle: self.bundle.clone(),
                     incoming,
                 },
                 "1.0.0",
                 "2.0.0",
-                zeron_update::transaction::RestartMode::Relaunch,
+                cielon_update::transaction::RestartMode::Relaunch,
             )
             .unwrap();
         }
@@ -1870,7 +1870,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn the_backstop_leaves_another_engines_update_alone() {
-        use zeron_update::transaction::{self, Phase};
+        use cielon_update::transaction::{self, Phase};
         let install = MacInstall::new();
         install.request_update();
         let other = InstanceLock::acquire(&install.data).unwrap();
@@ -1885,7 +1885,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn a_leaked_lock_of_its_own_still_comes_back() {
-        use zeron_update::transaction::{self, Phase};
+        use cielon_update::transaction::{self, Phase};
         let install = MacInstall::new();
         install.request_update();
         let leaked = InstanceLock::acquire(&install.data).unwrap();
@@ -1897,7 +1897,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn another_process_trial_is_left_alone() {
-        use zeron_update::transaction::{self, Phase};
+        use cielon_update::transaction::{self, Phase};
         let install = MacInstall::new();
         install.request_update();
         for phase in [Phase::Trial, Phase::Restoring] {

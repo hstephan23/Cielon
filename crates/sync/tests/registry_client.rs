@@ -2,10 +2,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use zeron_doc::{REGISTRY_DOC_ID, RegistryDoc};
-use zeron_proto::{Chat, Device, Session, SessionStatus};
-use zeron_sync::registry::mock_server::MockRegistryServer;
-use zeron_sync::{DocsStore, RegistryClient, RegistryEvent};
+use cielon_doc::{REGISTRY_DOC_ID, RegistryDoc};
+use cielon_proto::{Chat, Device, Session, SessionStatus};
+use cielon_sync::registry::mock_server::MockRegistryServer;
+use cielon_sync::{DocsStore, RegistryClient, RegistryEvent};
 
 fn ts(ms: i64) -> DateTime<Utc> {
     DateTime::from_timestamp_millis(ms).unwrap_or(DateTime::UNIX_EPOCH)
@@ -47,7 +47,7 @@ fn chat(id: &str, device_id: &str) -> Chat {
         last_seen_at: None,
         room_gen: None,
         api_usage: None,
-        kind: zeron_proto::ChatKind::Standard,
+        kind: cielon_proto::ChatKind::Standard,
         navigator: None,
         sleep: None,
     }
@@ -481,11 +481,11 @@ struct FlakyAckTransport {
     push_calls: Arc<std::sync::atomic::AtomicU64>,
 }
 
-impl zeron_sync::registry::RegistryTransport for FlakyAckTransport {
+impl cielon_sync::registry::RegistryTransport for FlakyAckTransport {
     fn fetch(
         &self,
         _since: u64,
-    ) -> futures::future::BoxFuture<'static, Result<String, zeron_sync::SyncError>> {
+    ) -> futures::future::BoxFuture<'static, Result<String, cielon_sync::SyncError>> {
         Box::pin(async {
             Ok(r#"{"seq":0,"full":false,"gcFloor":0,"rows":[],"presence":{}}"#.to_string())
         })
@@ -494,7 +494,7 @@ impl zeron_sync::registry::RegistryTransport for FlakyAckTransport {
     fn push(
         &self,
         body: String,
-    ) -> futures::future::BoxFuture<'static, Result<String, zeron_sync::SyncError>> {
+    ) -> futures::future::BoxFuture<'static, Result<String, cielon_sync::SyncError>> {
         let call = self
             .push_calls
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -519,10 +519,10 @@ async fn unreadable_http_ack_retries_instead_of_stranding_the_batch() {
         assert_eq!(d.pending_len(), 1);
     }
     let client = RegistryClient::connect_via_transport(
-        Arc::new(zeron_sync::StaticUrl("ws://127.0.0.1:1/ws".into())),
+        Arc::new(cielon_sync::StaticUrl("ws://127.0.0.1:1/ws".into())),
         doc.clone(),
         "dev-a",
-        zeron_sync::RegistryTuning::default(),
+        cielon_sync::RegistryTuning::default(),
         Arc::new(FlakyAckTransport {
             push_calls: push_calls.clone(),
         }),
@@ -558,7 +558,7 @@ fn heredoc_session(chat: &str, at: i64) -> Session {
         last_turn_outcome: None,
         terminal_activity: None,
         running_subagents: 0,
-        background_tasks: vec![zeron_proto::BackgroundTask {
+        background_tasks: vec![cielon_proto::BackgroundTask {
             id: "bgsh".into(),
             command: heredoc.clone(),
             description: Some(heredoc),
@@ -667,11 +667,11 @@ struct RefusingTransport {
     acked: Arc<Mutex<Vec<String>>>,
 }
 
-impl zeron_sync::registry::RegistryTransport for RefusingTransport {
+impl cielon_sync::registry::RegistryTransport for RefusingTransport {
     fn fetch(
         &self,
         _since: u64,
-    ) -> futures::future::BoxFuture<'static, Result<String, zeron_sync::SyncError>> {
+    ) -> futures::future::BoxFuture<'static, Result<String, cielon_sync::SyncError>> {
         Box::pin(async {
             Ok(r#"{"seq":0,"full":false,"gcFloor":0,"rows":[],"presence":{}}"#.to_string())
         })
@@ -680,7 +680,7 @@ impl zeron_sync::registry::RegistryTransport for RefusingTransport {
     fn push(
         &self,
         body: String,
-    ) -> futures::future::BoxFuture<'static, Result<String, zeron_sync::SyncError>> {
+    ) -> futures::future::BoxFuture<'static, Result<String, cielon_sync::SyncError>> {
         let named = self.named;
         let deployed = self.deployed.load(std::sync::atomic::Ordering::SeqCst);
         let acked = self.acked.clone();
@@ -707,7 +707,7 @@ impl zeron_sync::registry::RegistryTransport for RefusingTransport {
                 } else {
                     serde_json::json!({"error":"invalid_op","message":"chats/poison: bad id"})
                 };
-                return Err(zeron_sync::SyncError::Refused(refusal.to_string()));
+                return Err(cielon_sync::SyncError::Refused(refusal.to_string()));
             }
             acked.lock().unwrap().extend(ids);
             Ok(format!(r#"{{"batch":"{batch}","seq":1,"applied":1}}"#))
@@ -726,10 +726,10 @@ async fn refused_batch_over_https(named: bool) {
         d.upsert_chat(&chat("chat-3", "dev-a")).unwrap();
     }
     let client = RegistryClient::connect_via_transport(
-        Arc::new(zeron_sync::StaticUrl("ws://127.0.0.1:1/ws".into())),
+        Arc::new(cielon_sync::StaticUrl("ws://127.0.0.1:1/ws".into())),
         doc.clone(),
         "dev-a",
-        zeron_sync::RegistryTuning::default(),
+        cielon_sync::RegistryTuning::default(),
         Arc::new(RefusingTransport {
             named,
             deployed: Arc::default(),
@@ -779,10 +779,10 @@ async fn https_sync_keeps_writes_to_a_row_whose_create_it_keeps_for_a_retry() {
         assert_eq!(d.pending_len(), 3);
     }
     let client = RegistryClient::connect_via_transport(
-        Arc::new(zeron_sync::StaticUrl("ws://127.0.0.1:1/ws".into())),
+        Arc::new(cielon_sync::StaticUrl("ws://127.0.0.1:1/ws".into())),
         doc.clone(),
         "dev-a",
-        zeron_sync::RegistryTuning::default(),
+        cielon_sync::RegistryTuning::default(),
         Arc::new(RefusingTransport {
             named: false,
             deployed: deployed.clone(),
@@ -821,11 +821,11 @@ struct GatedTransport {
     pushes: Arc<std::sync::atomic::AtomicU64>,
 }
 
-impl zeron_sync::registry::RegistryTransport for GatedTransport {
+impl cielon_sync::registry::RegistryTransport for GatedTransport {
     fn fetch(
         &self,
         since: u64,
-    ) -> futures::future::BoxFuture<'static, Result<String, zeron_sync::SyncError>> {
+    ) -> futures::future::BoxFuture<'static, Result<String, cielon_sync::SyncError>> {
         let pulled = self.server.pull(since);
         Box::pin(async move { Ok(pulled) })
     }
@@ -833,7 +833,7 @@ impl zeron_sync::registry::RegistryTransport for GatedTransport {
     fn push(
         &self,
         body: String,
-    ) -> futures::future::BoxFuture<'static, Result<String, zeron_sync::SyncError>> {
+    ) -> futures::future::BoxFuture<'static, Result<String, cielon_sync::SyncError>> {
         let server = self.server.clone();
         let device = self.device.clone();
         let gate = self.gate.clone();
@@ -844,7 +844,7 @@ impl zeron_sync::registry::RegistryTransport for GatedTransport {
             }
             server
                 .apply_push(&device, &body)
-                .map_err(zeron_sync::SyncError::Refused)
+                .map_err(cielon_sync::SyncError::Refused)
         })
     }
 }
@@ -863,10 +863,10 @@ async fn a_rename_queued_while_https_holds_the_create_reaches_the_room_after_it(
         .upsert_chat(&chat("chat-1", "dev-a"))
         .unwrap();
     let client = RegistryClient::connect_via_transport(
-        Arc::new(zeron_sync::StaticUrl(server.url())),
+        Arc::new(cielon_sync::StaticUrl(server.url())),
         doc.clone(),
         "dev-a",
-        zeron_sync::RegistryTuning::default(),
+        cielon_sync::RegistryTuning::default(),
         Arc::new(GatedTransport {
             server: server.clone(),
             device: "dev-a".into(),
@@ -924,11 +924,11 @@ struct SlowPullTransport {
     answered: Arc<std::sync::atomic::AtomicU64>,
 }
 
-impl zeron_sync::registry::RegistryTransport for SlowPullTransport {
+impl cielon_sync::registry::RegistryTransport for SlowPullTransport {
     fn fetch(
         &self,
         since: u64,
-    ) -> futures::future::BoxFuture<'static, Result<String, zeron_sync::SyncError>> {
+    ) -> futures::future::BoxFuture<'static, Result<String, cielon_sync::SyncError>> {
         let pulled = self.server.pull(since);
         self.pulls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let gate = self.gate_pulls.then(|| self.gate.clone());
@@ -945,13 +945,13 @@ impl zeron_sync::registry::RegistryTransport for SlowPullTransport {
     fn push(
         &self,
         body: String,
-    ) -> futures::future::BoxFuture<'static, Result<String, zeron_sync::SyncError>> {
+    ) -> futures::future::BoxFuture<'static, Result<String, cielon_sync::SyncError>> {
         let server = self.server.clone();
         let device = self.device.clone();
         Box::pin(async move {
             server
                 .apply_push(&device, &body)
-                .map_err(zeron_sync::SyncError::Refused)
+                .map_err(cielon_sync::SyncError::Refused)
         })
     }
 }
@@ -985,10 +985,10 @@ async fn an_https_pull_older_than_what_the_socket_applied_meanwhile_puts_nothing
         transport.answered.clone(),
     );
     let client = RegistryClient::connect_via_transport(
-        Arc::new(zeron_sync::StaticUrl(server.url())),
+        Arc::new(cielon_sync::StaticUrl(server.url())),
         doc.clone(),
         "dev-a",
-        zeron_sync::RegistryTuning::default(),
+        cielon_sync::RegistryTuning::default(),
         Arc::new(transport),
     )
     .await
@@ -1042,10 +1042,10 @@ async fn a_rename_waits_across_the_handover_for_a_create_the_room_may_yet_take()
         assert_eq!(d.pending_len(), 2);
     }
     let client = RegistryClient::connect_via_transport(
-        Arc::new(zeron_sync::StaticUrl(server.url())),
+        Arc::new(cielon_sync::StaticUrl(server.url())),
         doc.clone(),
         "dev-a",
-        zeron_sync::RegistryTuning::default(),
+        cielon_sync::RegistryTuning::default(),
         Arc::new(slow_pull_transport(&server, false)),
     )
     .await

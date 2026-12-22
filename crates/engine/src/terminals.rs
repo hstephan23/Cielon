@@ -12,8 +12,8 @@ use portable_pty::{CommandBuilder, native_pty_system};
 mod windows;
 use tokio::sync::{mpsc, watch};
 
-use zeron_doc::TERMINAL_OUTPUT_BATCH_MS;
-use zeron_proto::{TerminalActivity, TerminalEvent, TerminalSession, TerminalStatus};
+use cielon_doc::TERMINAL_OUTPUT_BATCH_MS;
+use cielon_proto::{TerminalActivity, TerminalEvent, TerminalSession, TerminalStatus};
 
 pub mod link;
 mod program_status;
@@ -289,7 +289,7 @@ impl Terminals {
         self.inner.opened_tx.subscribe()
     }
 
-    pub(crate) fn refresh_seen(&self, chats: &[zeron_proto::Chat]) {
+    pub(crate) fn refresh_seen(&self, chats: &[cielon_proto::Chat]) {
         let mut changed = false;
         for session in lock(&self.inner.sessions).values() {
             let mut session = lock(session);
@@ -416,8 +416,8 @@ impl Terminals {
         let id = new_id();
         let mut environment = environment.clone();
         environment.insert(
-            zeron_proto::ORIGIN_ENV.to_owned(),
-            zeron_proto::terminal_origin(&id),
+            cielon_proto::ORIGIN_ENV.to_owned(),
+            cielon_proto::terminal_origin(&id),
         );
         let environment = &environment;
 
@@ -990,7 +990,7 @@ async fn reaper_task(inner: Weak<TerminalsInner>) {
     let Some(mut opened) = inner.upgrade().map(|inner| inner.opened_tx.subscribe()) else {
         return;
     };
-    let mut tick = zeron_sync::wake::beat_interval(REAPER_INTERVAL);
+    let mut tick = cielon_sync::wake::beat_interval(REAPER_INTERVAL);
     loop {
         opened.borrow_and_update();
         let Some(none) = inner
@@ -1024,7 +1024,7 @@ mod windows_tests {
 
     use base64::Engine as _;
     use base64::engine::general_purpose::STANDARD as BASE64;
-    use zeron_proto::TerminalEvent;
+    use cielon_proto::TerminalEvent;
 
     use super::Terminals;
 

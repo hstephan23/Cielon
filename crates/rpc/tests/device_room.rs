@@ -14,10 +14,10 @@ use tokio_tungstenite::tungstenite::handshake::server::{
     Request as WsRequest, Response as WsResponse,
 };
 
-use zeron_rpc::device_room::{
+use cielon_rpc::device_room::{
     CLIENT_CLOSED, CLIENT_GONE, HOST_CLOSED, HOST_OFFLINE, NUDGE_KIND, RELAY_KIND,
 };
-use zeron_rpc::{
+use cielon_rpc::{
     DeviceFrameHeader, DeviceLink, HostRelay, HostRelayConfig, LinkCache, LinkCacheConfig,
     RpcError, RpcReply, RpcService, StaticToken, TokenError, TokenSource, decode_device_frame,
     device_room_ws_url, encode_device_frame, methods,
@@ -333,7 +333,7 @@ fn cache(edge_url: &str) -> Arc<LinkCache> {
     LinkCache::new(config)
 }
 
-fn noop_nudge() -> zeron_rpc::NudgeHandler {
+fn noop_nudge() -> cielon_rpc::NudgeHandler {
     Arc::new(|_| true)
 }
 
@@ -702,7 +702,7 @@ async fn nudges_reach_the_host_callback() {
     let relay = FakeRelay::start().await;
     let service = TestService::new("host-a");
     let (tx, mut rx) = mpsc::unbounded_channel::<String>();
-    let on_nudge: zeron_rpc::NudgeHandler = Arc::new(move |chat_id| tx.send(chat_id).is_ok());
+    let on_nudge: cielon_rpc::NudgeHandler = Arc::new(move |chat_id| tx.send(chat_id).is_ok());
     let _host = HostRelay::spawn(relay_config(&relay.edge_url(), 100), service, on_nudge);
     relay.wait_host_connected().await;
 
@@ -755,7 +755,7 @@ async fn live_edge_relay_round_trip() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn zombie_relay_path_trips_the_echo_deadline() {
-    zeron_rpc::device_room::set_client_liveness_for_tests(
+    cielon_rpc::device_room::set_client_liveness_for_tests(
         Duration::from_millis(100),
         Duration::from_millis(600),
     );
@@ -776,7 +776,7 @@ async fn zombie_relay_path_trips_the_echo_deadline() {
         Some("host echo silent"),
         "the zombie path must be ruled dead by the echo deadline"
     );
-    zeron_rpc::device_room::set_client_liveness_for_tests(Duration::ZERO, Duration::ZERO);
+    cielon_rpc::device_room::set_client_liveness_for_tests(Duration::ZERO, Duration::ZERO);
 }
 
 #[tokio::test]
@@ -784,7 +784,7 @@ async fn nudge_ack_requires_durable_acceptance_and_echoes_the_exact_token() {
     let relay = FakeRelay::start().await;
     let accept = Arc::new(AtomicBool::new(false));
     let (tx, mut rx) = mpsc::unbounded_channel();
-    let callback: zeron_rpc::NudgeHandler = Arc::new({
+    let callback: cielon_rpc::NudgeHandler = Arc::new({
         let accept = accept.clone();
         move |id| {
             let _ = tx.send(id);

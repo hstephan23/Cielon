@@ -10,7 +10,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use zeron_proto::{
+use cielon_proto::{
     AgentAccount, AgentAccountWarning, AgentAccountsSnapshot, AgentAuthKind, AgentLoginMode,
     AgentLoginPoll, AgentLoginStart, AgentLoginStatus, AgentUsageWindow, CodexResetCredit,
     CodexResetCredits, CodexResetOutcome, HarnessId,
@@ -143,7 +143,7 @@ impl AgentAccountsConfig {
             claude_config_file,
             codex_home: env_dir("CODEX_HOME").unwrap_or_else(|| home_dir().join(".codex")),
             cursor_sdk_auth_file: home_dir().join(".cursor").join("sdk").join("auth.json"),
-            antigravity_home: zeron_harness::acp::antigravity_home().ok(),
+            antigravity_home: cielon_harness::acp::antigravity_home().ok(),
             antigravity_probe_host: true,
             grok_home: stores::default_grok_home(),
             devin_credentials_file: stores::default_devin_credentials_file(),
@@ -316,7 +316,7 @@ enum LoginFlow {
     },
     Spawned {
         harness: HarnessId,
-        child: Arc<Mutex<Option<zeron_harness::process::Child>>>,
+        child: Arc<Mutex<Option<cielon_harness::process::Child>>>,
         home: PathBuf,
         completion: SpawnedCompletion,
         started_at: Instant,
@@ -348,7 +348,7 @@ enum LoginFlow {
 
 enum AntigravityPasteState {
     Ready {
-        login: Arc<tokio::sync::Mutex<Option<zeron_harness::acp::AntigravityPasteLogin>>>,
+        login: Arc<tokio::sync::Mutex<Option<cielon_harness::acp::AntigravityPasteLogin>>>,
     },
     Committing {
         cancelled: Arc<std::sync::atomic::AtomicBool>,
@@ -630,7 +630,7 @@ struct Inner {
     inflight_refreshes: Mutex<std::collections::HashSet<String>>,
     claude_credentials: Mutex<Option<CachedClaudeCredentials>>,
     antigravity_probe: Mutex<Option<CachedAntigravityProbe>>,
-    callback_routes: zeron_preview::login::CallbackRoutes,
+    callback_routes: cielon_preview::login::CallbackRoutes,
     identities: Mutex<HashMap<String, IdentityLookup>>,
     cli_overrides: Mutex<HashMap<HarnessId, PathBuf>>,
     installer: Mutex<Option<SignInInstaller>>,
@@ -669,7 +669,7 @@ impl AgentAccounts {
 
     pub fn with_callback_routes(
         config: AgentAccountsConfig,
-        routes: zeron_preview::login::CallbackRoutes,
+        routes: cielon_preview::login::CallbackRoutes,
     ) -> Self {
         Self::with_endpoints(config, ProbeEndpoints::default(), routes)
     }
@@ -677,7 +677,7 @@ impl AgentAccounts {
     fn with_endpoints(
         config: AgentAccountsConfig,
         endpoints: ProbeEndpoints,
-        callback_routes: zeron_preview::login::CallbackRoutes,
+        callback_routes: cielon_preview::login::CallbackRoutes,
     ) -> Self {
         let root = config.root_dir();
         if root.is_dir()
@@ -777,28 +777,28 @@ impl AgentAccounts {
             return (installer.installed)(harness);
         }
         lock(&self.inner.cli_overrides).contains_key(&harness)
-            || zeron_harness::install::installed(harness)
+            || cielon_harness::install::installed(harness)
     }
 
     async fn install_agent(&self, harness: HarnessId) -> Result<(), String> {
         let seam = lock(&self.inner.installer).as_ref().map(|i| i.install.clone());
         match seam {
             Some(install) => install(harness).await,
-            None => zeron_harness::install::install_harness(
+            None => cielon_harness::install::install_harness(
                 harness,
-                zeron_harness::CancellationToken::new(),
+                cielon_harness::CancellationToken::new(),
             )
             .await
             .map_err(|error| error.to_string()),
         }
     }
 
-    fn acp_harness(&self, harness: HarnessId) -> Option<zeron_harness::AcpHarness> {
+    fn acp_harness(&self, harness: HarnessId) -> Option<cielon_harness::AcpHarness> {
         let acp = match harness {
-            HarnessId::Grok => zeron_harness::AcpHarness::grok(),
-            HarnessId::Devin => zeron_harness::AcpHarness::devin(),
-            HarnessId::Hermes => zeron_harness::AcpHarness::hermes(),
-            HarnessId::Antigravity => zeron_harness::AcpHarness::antigravity(),
+            HarnessId::Grok => cielon_harness::AcpHarness::grok(),
+            HarnessId::Devin => cielon_harness::AcpHarness::devin(),
+            HarnessId::Hermes => cielon_harness::AcpHarness::hermes(),
+            HarnessId::Antigravity => cielon_harness::AcpHarness::antigravity(),
             _ => return None,
         };
         Some(match lock(&self.inner.cli_overrides).get(&harness) {
@@ -1134,8 +1134,8 @@ impl AgentAccounts {
 
     async fn claude_refresh_lock(
         &self,
-    ) -> Result<zeron_harness::claude::refresh_lock::RefreshLock, EngineError> {
-        zeron_harness::claude::refresh_lock::RefreshLock::acquire(
+    ) -> Result<cielon_harness::claude::refresh_lock::RefreshLock, EngineError> {
+        cielon_harness::claude::refresh_lock::RefreshLock::acquire(
             &self.inner.config.claude_config_dir,
             CLAUDE_REFRESH_LOCK_WAIT,
         )
@@ -1171,7 +1171,7 @@ impl AgentAccounts {
                     .read_slot(HarnessId::ClaudeCode, &slot.id)
                     .unwrap_or(slot);
                 if refreshed.credentials_verified {
-                    zeron_harness::model_context::remember_verified_claude_binding(
+                    cielon_harness::model_context::remember_verified_claude_binding(
                         &refreshed.credentials,
                         &refreshed.account_key,
                         refreshed
@@ -1299,7 +1299,7 @@ impl AgentAccounts {
         write_file_atomic(file, merged.to_string().as_bytes(), false)
             .map_err(ActivateClaudeError::Failed)?;
         if slot.credentials_verified {
-            zeron_harness::model_context::remember_verified_claude_binding(
+            cielon_harness::model_context::remember_verified_claude_binding(
                 &credentials,
                 &slot.account_key,
                 slot.claude_config
@@ -1848,7 +1848,7 @@ impl AgentAccounts {
                 &format!(
                     "<!doctype html><title>Sign-in failed</title><p>{}</p>\
                      <p>Return to Zeron to try again.</p>",
-                    html_escape(&zeron_harness::redact::redact_output(&error.to_string()))
+                    html_escape(&cielon_harness::redact::redact_output(&error.to_string()))
                 ),
             ),
         };
@@ -1897,7 +1897,7 @@ impl AgentAccounts {
         requester: Option<&str>,
     ) -> AgentLoginStart {
         let login_id = new_id();
-        let name = zeron_proto::providers::provider_name(harness);
+        let name = cielon_proto::providers::provider_name(harness);
         let state = Arc::new(Mutex::new(TaskLoginState {
             message: Some(format!("Installing {name} on this computer…")),
             requester: requester.map(str::to_string),
@@ -2028,17 +2028,17 @@ impl AgentAccounts {
         &self,
         login_id: String,
         harness: HarnessId,
-        mut command: zeron_harness::process::Command,
+        mut command: cielon_harness::process::Command,
         home: PathBuf,
         completion: SpawnedCompletion,
         scan_url: fn(&str) -> Option<String>,
         requester: Option<&str>,
     ) -> Result<AgentLoginStart, EngineError> {
         command
-            .stdin(zeron_harness::process::Stdio::null())
-            .stdout(zeron_harness::process::Stdio::piped())
-            .stderr(zeron_harness::process::Stdio::piped());
-        let child = match zeron_harness::process::spawn_agent(&mut command) {
+            .stdin(cielon_harness::process::Stdio::null())
+            .stdout(cielon_harness::process::Stdio::piped())
+            .stderr(cielon_harness::process::Stdio::piped());
+        let child = match cielon_harness::process::spawn_agent(&mut command) {
             Ok(child) => child,
             Err(err) => {
                 let _ = std::fs::remove_dir_all(&home);
@@ -2084,12 +2084,12 @@ impl AgentAccounts {
         self.reap_port_flows(oauth::OPENAI_LOOPBACK_PORT);
         let login_id = new_id();
         let home = self.login_home(&login_id)?;
-        let mut command = match zeron_harness::codex::login_command(&home) {
+        let mut command = match cielon_harness::codex::login_command(&home) {
             Ok(command) => command,
             Err(err) => {
                 let _ = std::fs::remove_dir_all(&home);
                 return Err(EngineError::Other(match err {
-                    zeron_harness::HarnessError::NotInstalled(hint) => {
+                    cielon_harness::HarnessError::NotInstalled(hint) => {
                         format!(
                             "The `codex` CLI was not found on this device — install it first. ({hint})"
                         )
@@ -2099,9 +2099,9 @@ impl AgentAccounts {
             }
         };
         command
-            .stdin(zeron_harness::process::Stdio::null())
-            .stdout(zeron_harness::process::Stdio::piped())
-            .stderr(zeron_harness::process::Stdio::piped());
+            .stdin(cielon_harness::process::Stdio::null())
+            .stdout(cielon_harness::process::Stdio::piped())
+            .stderr(cielon_harness::process::Stdio::piped());
         #[cfg(any(unix, windows))]
         if let Some(noop_browser) = ensure_noop_browser(&self.inner.config.root_dir()) {
             command.env("BROWSER", noop_browser);
@@ -2187,13 +2187,13 @@ impl AgentAccounts {
             .cloned();
         let mut command = match cli {
             Some(cli) => {
-                let mut command = zeron_harness::process::Command::new(cli);
+                let mut command = cielon_harness::process::Command::new(cli);
                 command.arg("login").env("CODEX_HOME", &home);
                 command
             }
-            None => zeron_harness::codex::login_command(&home).map_err(|err| {
+            None => cielon_harness::codex::login_command(&home).map_err(|err| {
                 EngineError::Other(match err {
-                    zeron_harness::HarnessError::NotInstalled(hint) => format!(
+                    cielon_harness::HarnessError::NotInstalled(hint) => format!(
                         "The `codex` CLI was not found on this device — install it first. ({hint})"
                     ),
                     other => format!("Could not resolve the codex CLI for login: {other}"),
@@ -2201,14 +2201,14 @@ impl AgentAccounts {
             })?,
         };
         command
-            .stdin(zeron_harness::process::Stdio::null())
-            .stdout(zeron_harness::process::Stdio::piped())
-            .stderr(zeron_harness::process::Stdio::piped());
+            .stdin(cielon_harness::process::Stdio::null())
+            .stdout(cielon_harness::process::Stdio::piped())
+            .stderr(cielon_harness::process::Stdio::piped());
         #[cfg(any(unix, windows))]
         if let Some(noop_browser) = ensure_noop_browser(&self.inner.config.root_dir()) {
             command.env("BROWSER", noop_browser);
         }
-        let child = zeron_harness::process::spawn_agent(&mut command).map_err(|err| {
+        let child = cielon_harness::process::spawn_agent(&mut command).map_err(|err| {
             EngineError::Other(if err.kind() == std::io::ErrorKind::NotFound {
                 "The `codex` CLI was not found on this device — install it first.".into()
             } else {
@@ -2280,7 +2280,7 @@ impl AgentAccounts {
         let login_id = new_id();
         let home = self.login_home(&login_id)?;
         let shred = ShredOnDrop(home.clone());
-        let command = zeron_harness::cursor::login_command(&home.join("auth.json"))
+        let command = cielon_harness::cursor::login_command(&home.join("auth.json"))
             .await
             .map_err(|e| EngineError::Other(format!("Could not start the Cursor login: {e}")))?;
         self.start_file_capture(
@@ -2369,7 +2369,7 @@ impl AgentAccounts {
         &self,
         harness: HarnessId,
         login_id: String,
-        mut command: zeron_harness::process::Command,
+        mut command: cielon_harness::process::Command,
         shred: ShredOnDrop,
         scan_url: fn(&str) -> Option<String>,
         read: fn(&Path) -> Result<Option<serde_json::Value>, String>,
@@ -2377,11 +2377,11 @@ impl AgentAccounts {
         catalog: Option<CatalogPublisher>,
     ) -> Result<AgentLoginStart, EngineError> {
         command
-            .stdin(zeron_harness::process::Stdio::null())
-            .stdout(zeron_harness::process::Stdio::piped())
-            .stderr(zeron_harness::process::Stdio::piped());
+            .stdin(cielon_harness::process::Stdio::null())
+            .stdout(cielon_harness::process::Stdio::piped())
+            .stderr(cielon_harness::process::Stdio::piped());
         let cli = stores::cli_name(harness);
-        let child = zeron_harness::process::spawn_agent(&mut command).map_err(|err| {
+        let child = cielon_harness::process::spawn_agent(&mut command).map_err(|err| {
             EngineError::Other(if err.kind() == std::io::ErrorKind::NotFound {
                 format!("The `{cli}` CLI was not found on this device — install it first.")
             } else {
@@ -2459,7 +2459,7 @@ impl AgentAccounts {
     ) -> Result<AgentLoginStart, EngineError> {
         self.reap_spawned_flows(HarnessId::Antigravity);
         if let Some(home) = &self.inner.config.antigravity_home
-            && zeron_harness::acp::antigravity_saved_auth_method(home)
+            && cielon_harness::acp::antigravity_saved_auth_method(home)
                 .is_some_and(|method| method != "oauth-personal")
         {
             return Ok(self.start_antigravity_browser_login(requester));
@@ -2512,14 +2512,14 @@ impl AgentAccounts {
         let browser = None;
         let acp = self
             .acp_harness(HarnessId::Antigravity)
-            .unwrap_or_else(zeron_harness::AcpHarness::antigravity);
+            .unwrap_or_else(cielon_harness::AcpHarness::antigravity);
         let task_state = state.clone();
         let this = self.clone();
         let handle = tokio::spawn(async move {
             let progress_state = task_state.clone();
             let outcome = acp
                 .login_antigravity(browser, move |progress| {
-                    if let zeron_harness::acp::SignInProgress::OpenBrowser(url) = progress {
+                    if let cielon_harness::acp::SignInProgress::OpenBrowser(url) = progress {
                         lock(&progress_state).url.get_or_insert(url);
                     }
                 })
@@ -2553,7 +2553,7 @@ impl AgentAccounts {
         self.reap_spawned_flows(HarnessId::Cursor);
         let login_id = new_id();
         let home = self.login_home(&login_id)?;
-        let cmd = zeron_harness::cursor::login_command(&home.join("auth.json"))
+        let cmd = cielon_harness::cursor::login_command(&home.join("auth.json"))
             .await
             .map_err(|e| {
                 let _ = std::fs::remove_dir_all(&home);
@@ -2881,7 +2881,7 @@ impl AgentAccounts {
             credentials_verified: true,
             source_fingerprint: None,
         };
-        zeron_harness::model_context::remember_verified_claude_binding(
+        cielon_harness::model_context::remember_verified_claude_binding(
             &slot.credentials,
             &slot.account_key,
             org_uuid.as_deref(),
@@ -3002,7 +3002,7 @@ impl AgentAccounts {
             return Ok(AgentLoginPoll {
                 code: None,
                 status: AgentLoginStatus::Error,
-                message: Some(zeron_harness::redact::redact_output(&message)),
+                message: Some(cielon_harness::redact::redact_output(&message)),
                 url: None,
                 callback_port: None,
             });
@@ -3068,7 +3068,7 @@ impl AgentAccounts {
                 Some(Err(message)) => AgentLoginPoll {
                 code: None,
                     status: AgentLoginStatus::Error,
-                    message: Some(zeron_harness::redact::redact_output(message)),
+                    message: Some(cielon_harness::redact::redact_output(message)),
                     url: None,
                     callback_port: None,
                 },
@@ -3329,7 +3329,7 @@ impl AgentAccounts {
                 if let Some(ref creds) = credentials
                     && warning.is_none()
                 {
-                    zeron_harness::model_context::remember_verified_claude_binding(
+                    cielon_harness::model_context::remember_verified_claude_binding(
                         creds,
                         &account_key,
                         org_uuid.as_deref(),
@@ -3394,7 +3394,7 @@ impl AgentAccounts {
 
     async fn detect_antigravity(&self, force_usage: bool) -> Option<AgentAccount> {
         if let Some(home) = self.inner.config.antigravity_home.as_deref()
-            && let Some(method) = zeron_harness::acp::antigravity_saved_auth_method(home)
+            && let Some(method) = cielon_harness::acp::antigravity_saved_auth_method(home)
         {
             match method.as_str() {
                 "gemini-api-key" | "agent-platform" => {
@@ -3446,8 +3446,8 @@ impl AgentAccounts {
                 Some(antigravity_cli_account(&entry, now))
             }
             Err(
-                zeron_harness::HarnessError::NotInstalled(_)
-                | zeron_harness::HarnessError::NotSignedIn(_),
+                cielon_harness::HarnessError::NotInstalled(_)
+                | cielon_harness::HarnessError::NotSignedIn(_),
             ) => {
                 *lock(&self.inner.antigravity_probe) = Some(CachedAntigravityProbe {
                     checked_at: Instant::now(),
@@ -4870,7 +4870,7 @@ mod keychain {
     }
 
     fn account() -> String {
-        zeron_harness::model_context::current_claude_keychain_account()
+        cielon_harness::model_context::current_claude_keychain_account()
     }
 
     pub(super) async fn read_credentials(
@@ -5316,9 +5316,9 @@ async fn read_json_settled(file: &Path) -> Option<serde_json::Value> {
     None
 }
 
-use zeron_harness::model_context::KeychainItemTarget;
+use cielon_harness::model_context::KeychainItemTarget;
 #[cfg_attr(not(any(target_os = "macos", test)), allow(unused_imports))]
-use zeron_harness::model_context::{
+use cielon_harness::model_context::{
     parse_keychain_item_target, parse_keychain_path,
     resolve_claude_keychain_account as resolve_keychain_account,
 };
@@ -5503,7 +5503,7 @@ pub(crate) fn seed_verified_claude_bindings_for(
         if filtered.is_empty() {
             continue;
         }
-        changed |= zeron_harness::model_context::remember_verified_claude_binding(
+        changed |= cielon_harness::model_context::remember_verified_claude_binding(
             &serde_json::json!({ "claudeAiOauth": filtered }),
             &slot.account_key,
             scope.1.as_deref(),
@@ -5570,11 +5570,11 @@ fn claude_plan(org_type: Option<&str>, tier: Option<&str>) -> Option<String> {
 }
 
 fn codex_plan(plan: Option<&str>) -> Option<String> {
-    zeron_proto::plan_usage::codex_plan(plan)
+    cielon_proto::plan_usage::codex_plan(plan)
 }
 
 fn codex_window_label(span_seconds: i64) -> &'static str {
-    zeron_proto::plan_usage::codex_window_label(span_seconds)
+    cielon_proto::plan_usage::codex_window_label(span_seconds)
 }
 
 fn compose_claude_credentials(
@@ -5815,7 +5815,7 @@ fn cursor_key_usable(auth: &serde_json::Value) -> bool {
 }
 
 fn parse_when(value: Option<&serde_json::Value>) -> Option<DateTime<Utc>> {
-    zeron_proto::plan_usage::parse_when(value)
+    cielon_proto::plan_usage::parse_when(value)
 }
 
 fn usage_key(harness: HarnessId, account_key: &str) -> String {
@@ -6015,7 +6015,7 @@ fn antigravity_usage_snapshot(body: &serde_json::Value) -> Option<UsageSnapshot>
 }
 
 fn codex_usage_snapshot(body: &serde_json::Value) -> Option<UsageSnapshot> {
-    zeron_proto::plan_usage::codex(body).map(|(windows, plan_label)| UsageSnapshot {
+    cielon_proto::plan_usage::codex(body).map(|(windows, plan_label)| UsageSnapshot {
         windows,
         plan_label,
         codex_reset_credits: None,
@@ -6023,7 +6023,7 @@ fn codex_usage_snapshot(body: &serde_json::Value) -> Option<UsageSnapshot> {
 }
 
 fn claude_usage_windows(body: &serde_json::Value) -> Option<UsageSnapshot> {
-    zeron_proto::plan_usage::from_reply(HarnessId::ClaudeCode, body).map(|(windows, plan_label)| UsageSnapshot {
+    cielon_proto::plan_usage::from_reply(HarnessId::ClaudeCode, body).map(|(windows, plan_label)| UsageSnapshot {
         windows,
         plan_label,
         codex_reset_credits: None,
@@ -6036,8 +6036,8 @@ fn cursor_bucket_windows(body: &serde_json::Value) -> Vec<AgentUsageWindow> {
     };
     let resets_at = json_ms(body.get("billingCycleEnd"));
     [
-        (zeron_proto::CURSOR_USAGE_CURSOR, "autoPercentUsed"),
-        (zeron_proto::CURSOR_USAGE_OTHER, "apiPercentUsed"),
+        (cielon_proto::CURSOR_USAGE_CURSOR, "autoPercentUsed"),
+        (cielon_proto::CURSOR_USAGE_OTHER, "apiPercentUsed"),
     ]
     .into_iter()
     .filter_map(|(label, field)| {
@@ -6054,7 +6054,7 @@ fn cursor_bucket_windows(body: &serde_json::Value) -> Vec<AgentUsageWindow> {
 fn cursor_grok_window(body: &serde_json::Value) -> Option<AgentUsageWindow> {
     let percent = body.get("usagePercent").and_then(|v| v.as_f64())?;
     Some(AgentUsageWindow {
-        label: zeron_proto::CURSOR_USAGE_GROK.to_string(),
+        label: cielon_proto::CURSOR_USAGE_GROK.to_string(),
         used_fraction: (percent / 100.0).clamp(0.0, 1.0) as f32,
         resets_at: body
             .get("nextResetTimestampUtc")
@@ -6258,12 +6258,12 @@ fn scan_shim_fatal(output: &str) -> Option<String> {
 }
 
 type LoginChildHandles = (
-    Arc<Mutex<Option<zeron_harness::process::Child>>>,
+    Arc<Mutex<Option<cielon_harness::process::Child>>>,
     Arc<Mutex<String>>,
     Arc<Mutex<Option<Option<i32>>>>,
 );
 
-fn wire_login_child(mut child: zeron_harness::process::Child) -> LoginChildHandles {
+fn wire_login_child(mut child: cielon_harness::process::Child) -> LoginChildHandles {
     let output = Arc::new(Mutex::new(String::new()));
     let mut readers = Vec::new();
     for pipe in [
@@ -6342,7 +6342,7 @@ fn login_child_failure(code: Option<i32>, output: &Mutex<String>) -> String {
         .last()
         .unwrap_or("sign-in failed")
         .to_string();
-    zeron_harness::redact::redact_output(&last)
+    cielon_harness::redact::redact_output(&last)
 }
 
 async fn await_codex_capture(
@@ -6526,7 +6526,7 @@ fn muse_login_record(auth: &serde_json::Value) -> Option<&serde_json::Value> {
     find(auth, 3)
 }
 
-struct KillOnDrop(Arc<Mutex<Option<zeron_harness::process::Child>>>);
+struct KillOnDrop(Arc<Mutex<Option<cielon_harness::process::Child>>>);
 
 impl Drop for KillOnDrop {
     fn drop(&mut self) {
@@ -6878,7 +6878,7 @@ mod tests {
             home
         };
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(HarnessId, Vec<String>)>();
-        let publisher: CatalogPublisher = Arc::new(move |harness, models: Vec<zeron_proto::Model>| {
+        let publisher: CatalogPublisher = Arc::new(move |harness, models: Vec<cielon_proto::Model>| {
             let tx = tx.clone();
             Box::pin(async move {
                 let _ = tx.send((harness, models.into_iter().map(|m| m.id).collect()));
@@ -8532,7 +8532,7 @@ mod login_tests {
         let cfg = read_json(&config(tmp.path()).claude_config_file).unwrap();
         assert_eq!(cfg["oauthAccount"]["accountUuid"], "acct-a");
         for lock in
-            zeron_harness::claude::refresh_lock::lock_paths(&config(tmp.path()).claude_config_dir)
+            cielon_harness::claude::refresh_lock::lock_paths(&config(tmp.path()).claude_config_dir)
         {
             assert!(!lock.exists(), "{}", lock.display());
         }
@@ -8546,7 +8546,7 @@ mod login_tests {
         let other = claude_slot("acct-b", "b@example.com", "rt-b", now_ms() + 3_600_000);
         accounts.write_slot(&other).unwrap();
         let claude_dir = config(tmp.path()).claude_config_dir;
-        let [held, _] = zeron_harness::claude::refresh_lock::lock_paths(&claude_dir);
+        let [held, _] = cielon_harness::claude::refresh_lock::lock_paths(&claude_dir);
         std::fs::create_dir_all(&held).unwrap();
 
         let switch = tokio::spawn({
@@ -8747,7 +8747,7 @@ mod login_tests {
     async fn a_relayed_callback_reaches_only_the_requesters_login_port() {
         use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
         let tmp = tempfile::tempdir().unwrap();
-        let routes = zeron_preview::login::CallbackRoutes::default();
+        let routes = cielon_preview::login::CallbackRoutes::default();
         let accounts = AgentAccounts::with_callback_routes(config(tmp.path()), routes.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -8788,7 +8788,7 @@ mod login_tests {
     #[tokio::test]
     async fn a_login_for_another_device_publishes_its_callback_until_it_ends() {
         let tmp = tempfile::tempdir().unwrap();
-        let routes = zeron_preview::login::CallbackRoutes::default();
+        let routes = cielon_preview::login::CallbackRoutes::default();
         let accounts = AgentAccounts::with_callback_routes(config(tmp.path()), routes.clone());
         let local = accounts.start_login(HarnessId::ClaudeCode).await.unwrap();
         assert!(!routes.is_registered(&local.login_id));
@@ -10234,7 +10234,7 @@ mod snapshot_watch_tests {
 
         let _restarted = AgentAccounts::new(config);
         assert_eq!(
-            zeron_harness::model_context::verified_claude_binding_for_test(
+            cielon_harness::model_context::verified_claude_binding_for_test(
                 &serde_json::json!({
                     "claudeAiOauth": {
                         "accessToken": "restore-rotated-at-a",
@@ -10246,7 +10246,7 @@ mod snapshot_watch_tests {
             "restarted engine must restore verified opaque binding before first catalog lookup"
         );
         assert_eq!(
-            zeron_harness::model_context::verified_claude_binding_for_test(
+            cielon_harness::model_context::verified_claude_binding_for_test(
                 &serde_json::json!({
                     "claudeAiOauth": {
                         "accessToken": "restore-legacy-unique-at",
@@ -10258,7 +10258,7 @@ mod snapshot_watch_tests {
             "legacy slots without verified ownership provenance must not be restored as verified bindings"
         );
         assert_eq!(
-            zeron_harness::model_context::verified_claude_binding_for_test(
+            cielon_harness::model_context::verified_claude_binding_for_test(
                 &serde_json::json!({
                     "claudeAiOauth": {
                         "accessToken": "restore-shared-token"
@@ -10269,7 +10269,7 @@ mod snapshot_watch_tests {
             "tokens shared across multiple accounts must not be restored as verified bindings"
         );
         assert_eq!(
-            zeron_harness::model_context::verified_claude_binding_for_test(
+            cielon_harness::model_context::verified_claude_binding_for_test(
                 &serde_json::json!({
                     "claudeAiOauth": {
                         "accessToken": "restore-never-seen-token"

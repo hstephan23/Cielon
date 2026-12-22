@@ -75,7 +75,7 @@ if ! gcloud compute routers nats describe "$NAT" --router="$ROUTER" --region="$R
     --min-ports-per-vm=256
 else
   # Ensure Endpoint-Independent Mapping is enabled on existing NAT gateways so
-  # direct P2P WebRTC terminal links (`zeron-term-link`) can hole-punch without
+  # direct P2P WebRTC terminal links (`cielon-term-link`) can hole-punch without
   # relaying every keystroke through DeviceRoom DO.
   gcloud compute routers nats update "$NAT" \
     --project="$PROJECT_ID" \

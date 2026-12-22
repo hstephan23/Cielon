@@ -83,7 +83,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           cargo nextest run --config-file scripts/ci/nextest.toml --locked --no-fail-fast \
-            -p zeron-engine --lib --test plugin_services \
+            -p cielon-engine --lib --test plugin_services \
             -E 'binary(plugin_services) | test(/plugins::/)'
       - name: Compiler cache stats
         if: always()
@@ -171,7 +171,7 @@ jobs:
         with:
           sccache-write-token: ${{ secrets.CI_CACHE_WRITE_TOKEN }}
       - name: Check selfhost desktop binary compiles on Windows
-        run: cargo check --manifest-path apps/zgx/Cargo.toml --locked --features selfhost --bin zeron-zgx
+        run: cargo check --manifest-path apps/zgx/Cargo.toml --locked --features selfhost --bin cielon-zgx
       - name: apps/zgx unit tests
         run: |
           $skips = @()
@@ -180,7 +180,7 @@ jobs:
               $skips += @('--skip', $Matches[1].Trim())
             }
           }
-          cargo test --manifest-path apps/zgx/Cargo.toml --locked --bin zeron-zgx -- --exact @skips
+          cargo test --manifest-path apps/zgx/Cargo.toml --locked --bin cielon-zgx -- --exact @skips
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: apps/zgx integration tests
         if: ${{ !cancelled() }}

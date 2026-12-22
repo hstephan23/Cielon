@@ -8,18 +8,18 @@ pub enum ShareRole {
     Unknown,
 }
 
-impl From<zeron_proto::ShareRole> for ShareRole {
-    fn from(value: zeron_proto::ShareRole) -> Self {
+impl From<cielon_proto::ShareRole> for ShareRole {
+    fn from(value: cielon_proto::ShareRole) -> Self {
         match value {
-            zeron_proto::ShareRole::Owner => Self::Owner,
-            zeron_proto::ShareRole::Driver => Self::Driver,
-            zeron_proto::ShareRole::Viewer => Self::Viewer,
-            zeron_proto::ShareRole::Unknown => Self::Unknown,
+            cielon_proto::ShareRole::Owner => Self::Owner,
+            cielon_proto::ShareRole::Driver => Self::Driver,
+            cielon_proto::ShareRole::Viewer => Self::Viewer,
+            cielon_proto::ShareRole::Unknown => Self::Unknown,
         }
     }
 }
 
-impl From<ShareRole> for zeron_proto::ShareRole {
+impl From<ShareRole> for cielon_proto::ShareRole {
     fn from(value: ShareRole) -> Self {
         match value {
             ShareRole::Owner => Self::Owner,
@@ -38,18 +38,18 @@ pub enum OrgShareRole {
     Unknown,
 }
 
-impl From<zeron_proto::OrgShareRole> for OrgShareRole {
-    fn from(value: zeron_proto::OrgShareRole) -> Self {
+impl From<cielon_proto::OrgShareRole> for OrgShareRole {
+    fn from(value: cielon_proto::OrgShareRole) -> Self {
         match value {
-            zeron_proto::OrgShareRole::None => Self::None,
-            zeron_proto::OrgShareRole::Viewer => Self::Viewer,
-            zeron_proto::OrgShareRole::Driver => Self::Driver,
-            zeron_proto::OrgShareRole::Unknown => Self::Unknown,
+            cielon_proto::OrgShareRole::None => Self::None,
+            cielon_proto::OrgShareRole::Viewer => Self::Viewer,
+            cielon_proto::OrgShareRole::Driver => Self::Driver,
+            cielon_proto::OrgShareRole::Unknown => Self::Unknown,
         }
     }
 }
 
-impl From<OrgShareRole> for zeron_proto::OrgShareRole {
+impl From<OrgShareRole> for cielon_proto::OrgShareRole {
     fn from(value: OrgShareRole) -> Self {
         match value {
             OrgShareRole::None => Self::None,
@@ -68,18 +68,18 @@ pub enum SessionHostKind {
     Unknown,
 }
 
-impl From<zeron_proto::SessionHostKind> for SessionHostKind {
-    fn from(value: zeron_proto::SessionHostKind) -> Self {
+impl From<cielon_proto::SessionHostKind> for SessionHostKind {
+    fn from(value: cielon_proto::SessionHostKind) -> Self {
         match value {
-            zeron_proto::SessionHostKind::Local => Self::Local,
-            zeron_proto::SessionHostKind::PersonalCloud => Self::PersonalCloud,
-            zeron_proto::SessionHostKind::OrgCloud => Self::OrgCloud,
-            zeron_proto::SessionHostKind::Unknown => Self::Unknown,
+            cielon_proto::SessionHostKind::Local => Self::Local,
+            cielon_proto::SessionHostKind::PersonalCloud => Self::PersonalCloud,
+            cielon_proto::SessionHostKind::OrgCloud => Self::OrgCloud,
+            cielon_proto::SessionHostKind::Unknown => Self::Unknown,
         }
     }
 }
 
-impl From<SessionHostKind> for zeron_proto::SessionHostKind {
+impl From<SessionHostKind> for cielon_proto::SessionHostKind {
     fn from(value: SessionHostKind) -> Self {
         match value {
             SessionHostKind::Local => Self::Local,
@@ -99,19 +99,19 @@ pub enum PresenceState {
     Unknown,
 }
 
-impl From<zeron_proto::PresenceState> for PresenceState {
-    fn from(value: zeron_proto::PresenceState) -> Self {
+impl From<cielon_proto::PresenceState> for PresenceState {
+    fn from(value: cielon_proto::PresenceState) -> Self {
         match value {
-            zeron_proto::PresenceState::Viewing => Self::Viewing,
-            zeron_proto::PresenceState::Typing => Self::Typing,
-            zeron_proto::PresenceState::Commenting => Self::Commenting,
-            zeron_proto::PresenceState::Left => Self::Left,
-            zeron_proto::PresenceState::Unknown => Self::Unknown,
+            cielon_proto::PresenceState::Viewing => Self::Viewing,
+            cielon_proto::PresenceState::Typing => Self::Typing,
+            cielon_proto::PresenceState::Commenting => Self::Commenting,
+            cielon_proto::PresenceState::Left => Self::Left,
+            cielon_proto::PresenceState::Unknown => Self::Unknown,
         }
     }
 }
 
-impl From<PresenceState> for zeron_proto::PresenceState {
+impl From<PresenceState> for cielon_proto::PresenceState {
     fn from(value: PresenceState) -> Self {
         match value {
             PresenceState::Viewing => Self::Viewing,
@@ -132,19 +132,19 @@ pub enum SubscriptionState {
     Unknown,
 }
 
-impl From<zeron_proto::SubscriptionState> for SubscriptionState {
-    fn from(value: zeron_proto::SubscriptionState) -> Self {
+impl From<cielon_proto::SubscriptionState> for SubscriptionState {
+    fn from(value: cielon_proto::SubscriptionState) -> Self {
         match value {
-            zeron_proto::SubscriptionState::Loading => Self::Loading,
-            zeron_proto::SubscriptionState::Ready => Self::Ready,
-            zeron_proto::SubscriptionState::Disconnected => Self::Disconnected,
-            zeron_proto::SubscriptionState::Failed => Self::Failed,
-            zeron_proto::SubscriptionState::Unknown => Self::Unknown,
+            cielon_proto::SubscriptionState::Loading => Self::Loading,
+            cielon_proto::SubscriptionState::Ready => Self::Ready,
+            cielon_proto::SubscriptionState::Disconnected => Self::Disconnected,
+            cielon_proto::SubscriptionState::Failed => Self::Failed,
+            cielon_proto::SubscriptionState::Unknown => Self::Unknown,
         }
     }
 }
 
-impl From<SubscriptionState> for zeron_proto::SubscriptionState {
+impl From<SubscriptionState> for cielon_proto::SubscriptionState {
     fn from(value: SubscriptionState) -> Self {
         match value {
             SubscriptionState::Loading => Self::Loading,
@@ -162,16 +162,16 @@ pub enum CloudScope {
     Org,
 }
 
-impl From<zeron_proto::CloudScope> for CloudScope {
-    fn from(value: zeron_proto::CloudScope) -> Self {
+impl From<cielon_proto::CloudScope> for CloudScope {
+    fn from(value: cielon_proto::CloudScope) -> Self {
         match value {
-            zeron_proto::CloudScope::Personal => Self::Personal,
-            zeron_proto::CloudScope::Org => Self::Org,
+            cielon_proto::CloudScope::Personal => Self::Personal,
+            cielon_proto::CloudScope::Org => Self::Org,
         }
     }
 }
 
-impl From<CloudScope> for zeron_proto::CloudScope {
+impl From<CloudScope> for cielon_proto::CloudScope {
     fn from(value: CloudScope) -> Self {
         match value {
             CloudScope::Personal => Self::Personal,
@@ -215,8 +215,8 @@ pub struct SharedChatItem {
     pub owner_driven_reason: Option<String>,
 }
 
-impl From<zeron_proto::SharedChatItem> for SharedChatItem {
-    fn from(item: zeron_proto::SharedChatItem) -> Self {
+impl From<cielon_proto::SharedChatItem> for SharedChatItem {
+    fn from(item: cielon_proto::SharedChatItem) -> Self {
         let read_only = item.is_read_only();
         Self {
             chat_id: item.chat_id,
@@ -259,7 +259,7 @@ fn normalize_owner_driven_reason(reason: Option<String>) -> Option<String> {
 }
 
 fn populate_shared_chat_item(
-    item: zeron_proto::SharedChatItem,
+    item: cielon_proto::SharedChatItem,
     owner_driven_reason: Option<String>,
     raw_supports_control_grants: bool,
     has_active_control_grant: bool,
@@ -290,8 +290,8 @@ pub struct SessionComment {
     pub deleted_at: Option<i64>,
 }
 
-impl From<zeron_proto::SessionComment> for SessionComment {
-    fn from(c: zeron_proto::SessionComment) -> Self {
+impl From<cielon_proto::SessionComment> for SessionComment {
+    fn from(c: cielon_proto::SessionComment) -> Self {
         Self {
             seq: c.seq,
             rev_seq: c.rev_seq,
@@ -321,8 +321,8 @@ pub struct PresenceMember {
     pub typing_draft: Option<String>,
 }
 
-impl From<zeron_proto::PresenceMember> for PresenceMember {
-    fn from(m: zeron_proto::PresenceMember) -> Self {
+impl From<cielon_proto::PresenceMember> for PresenceMember {
+    fn from(m: cielon_proto::PresenceMember) -> Self {
         Self {
             user_id: m.user_id,
             device_id: m.device_id,
@@ -345,8 +345,8 @@ pub struct OrgPolicies {
     pub org_cloud_member_monthly_credit_cap: Option<u64>,
 }
 
-impl From<zeron_proto::OrgPolicies> for OrgPolicies {
-    fn from(p: zeron_proto::OrgPolicies) -> Self {
+impl From<cielon_proto::OrgPolicies> for OrgPolicies {
+    fn from(p: cielon_proto::OrgPolicies) -> Self {
         Self {
             allow_whole_org_share: p.allow_whole_org_share,
             allow_local_host_drivers: p.allow_local_host_drivers,
@@ -366,8 +366,8 @@ pub struct OrgFeatures {
     pub org_catalog: bool,
 }
 
-impl From<zeron_proto::OrgFeatures> for OrgFeatures {
-    fn from(f: zeron_proto::OrgFeatures) -> Self {
+impl From<cielon_proto::OrgFeatures> for OrgFeatures {
+    fn from(f: cielon_proto::OrgFeatures) -> Self {
         Self {
             multiplayer: f.multiplayer,
             driving: f.driving,
@@ -391,7 +391,7 @@ pub enum ForkTarget {
     },
 }
 
-impl From<ForkTarget> for zeron_proto::ForkTarget {
+impl From<ForkTarget> for cielon_proto::ForkTarget {
     fn from(t: ForkTarget) -> Self {
         match t {
             ForkTarget::LocalSpace {
@@ -430,8 +430,8 @@ pub struct ForkChatResult {
     pub copied_messages: u64,
 }
 
-impl From<zeron_proto::ForkChatResult> for ForkChatResult {
-    fn from(r: zeron_proto::ForkChatResult) -> Self {
+impl From<cielon_proto::ForkChatResult> for ForkChatResult {
+    fn from(r: cielon_proto::ForkChatResult) -> Self {
         Self {
             chat_id: r.chat_id,
             source_chat_id: r.forked_from.source_chat_id,
@@ -487,7 +487,7 @@ impl CoreClient {
         at_message_id: Option<String>,
     ) -> CoreResult<ForkChatResult> {
         let client = self.client.clone();
-        let proto_target: zeron_proto::ForkTarget = target.into();
+        let proto_target: cielon_proto::ForkTarget = target.into();
         let result =
             on_runtime(async move { client.fork_chat(&source_chat_id, proto_target, at_message_id).await })
                 .await?;
@@ -591,7 +591,7 @@ impl SessionHandle {
 
     pub async fn set_presence(&self, state: PresenceState) -> CoreResult<()> {
         let inner = self.inner.clone();
-        let proto_state: zeron_proto::PresenceState = state.into();
+        let proto_state: cielon_proto::PresenceState = state.into();
         on_runtime(async move { inner.set_presence(proto_state).await }).await
     }
 
@@ -602,7 +602,7 @@ impl SessionHandle {
         typing_draft: Option<String>,
     ) -> CoreResult<()> {
         let inner = self.inner.clone();
-        let proto_state: zeron_proto::PresenceState = state.into();
+        let proto_state: cielon_proto::PresenceState = state.into();
         let draft = typing_draft.map(Some);
         on_runtime(async move { inner.set_presence_update(proto_state, open_door, draft).await })
             .await
@@ -651,58 +651,58 @@ mod tests {
     #[test]
     fn uniffi_multiplayer_enum_and_record_conversions_round_trip() {
         for r in [
-            zeron_proto::ShareRole::Owner,
-            zeron_proto::ShareRole::Driver,
-            zeron_proto::ShareRole::Viewer,
-            zeron_proto::ShareRole::Unknown,
+            cielon_proto::ShareRole::Owner,
+            cielon_proto::ShareRole::Driver,
+            cielon_proto::ShareRole::Viewer,
+            cielon_proto::ShareRole::Unknown,
         ] {
             let ffi: ShareRole = r.into();
-            assert_eq!(zeron_proto::ShareRole::from(ffi), r);
+            assert_eq!(cielon_proto::ShareRole::from(ffi), r);
         }
         for o in [
-            zeron_proto::OrgShareRole::None,
-            zeron_proto::OrgShareRole::Viewer,
-            zeron_proto::OrgShareRole::Driver,
-            zeron_proto::OrgShareRole::Unknown,
+            cielon_proto::OrgShareRole::None,
+            cielon_proto::OrgShareRole::Viewer,
+            cielon_proto::OrgShareRole::Driver,
+            cielon_proto::OrgShareRole::Unknown,
         ] {
             let ffi: OrgShareRole = o.into();
-            assert_eq!(zeron_proto::OrgShareRole::from(ffi), o);
+            assert_eq!(cielon_proto::OrgShareRole::from(ffi), o);
         }
         for k in [
-            zeron_proto::SessionHostKind::Local,
-            zeron_proto::SessionHostKind::PersonalCloud,
-            zeron_proto::SessionHostKind::OrgCloud,
-            zeron_proto::SessionHostKind::Unknown,
+            cielon_proto::SessionHostKind::Local,
+            cielon_proto::SessionHostKind::PersonalCloud,
+            cielon_proto::SessionHostKind::OrgCloud,
+            cielon_proto::SessionHostKind::Unknown,
         ] {
             let ffi: SessionHostKind = k.into();
-            assert_eq!(zeron_proto::SessionHostKind::from(ffi), k);
+            assert_eq!(cielon_proto::SessionHostKind::from(ffi), k);
         }
         for p in [
-            zeron_proto::PresenceState::Viewing,
-            zeron_proto::PresenceState::Typing,
-            zeron_proto::PresenceState::Commenting,
-            zeron_proto::PresenceState::Left,
-            zeron_proto::PresenceState::Unknown,
+            cielon_proto::PresenceState::Viewing,
+            cielon_proto::PresenceState::Typing,
+            cielon_proto::PresenceState::Commenting,
+            cielon_proto::PresenceState::Left,
+            cielon_proto::PresenceState::Unknown,
         ] {
             let ffi: PresenceState = p.into();
-            assert_eq!(zeron_proto::PresenceState::from(ffi), p);
+            assert_eq!(cielon_proto::PresenceState::from(ffi), p);
         }
         for s in [
-            zeron_proto::SubscriptionState::Loading,
-            zeron_proto::SubscriptionState::Ready,
-            zeron_proto::SubscriptionState::Disconnected,
-            zeron_proto::SubscriptionState::Failed,
-            zeron_proto::SubscriptionState::Unknown,
+            cielon_proto::SubscriptionState::Loading,
+            cielon_proto::SubscriptionState::Ready,
+            cielon_proto::SubscriptionState::Disconnected,
+            cielon_proto::SubscriptionState::Failed,
+            cielon_proto::SubscriptionState::Unknown,
         ] {
             let ffi: SubscriptionState = s.into();
-            assert_eq!(zeron_proto::SubscriptionState::from(ffi), s);
+            assert_eq!(cielon_proto::SubscriptionState::from(ffi), s);
         }
         for scope in [
-            zeron_proto::CloudScope::Personal,
-            zeron_proto::CloudScope::Org,
+            cielon_proto::CloudScope::Personal,
+            cielon_proto::CloudScope::Org,
         ] {
             let ffi: CloudScope = scope.into();
-            assert_eq!(zeron_proto::CloudScope::from(ffi), scope);
+            assert_eq!(cielon_proto::CloudScope::from(ffi), scope);
         }
 
         let local_target = ForkTarget::LocalSpace {
@@ -711,8 +711,8 @@ mod tests {
             create_worktree: true,
         };
         assert_eq!(
-            zeron_proto::ForkTarget::from(local_target),
-            zeron_proto::ForkTarget::LocalSpace {
+            cielon_proto::ForkTarget::from(local_target),
+            cielon_proto::ForkTarget::LocalSpace {
                 space_id: "sp1".into(),
                 branch: Some("main".into()),
                 create_worktree: true,
@@ -725,15 +725,15 @@ mod tests {
             scope: CloudScope::Org,
         };
         assert_eq!(
-            zeron_proto::ForkTarget::from(cloud_target),
-            zeron_proto::ForkTarget::Cloud {
+            cielon_proto::ForkTarget::from(cloud_target),
+            cielon_proto::ForkTarget::Cloud {
                 repo_url: Some("https://github.com/acme/repo".into()),
                 branch: None,
-                scope: zeron_proto::CloudScope::Org,
+                scope: cielon_proto::CloudScope::Org,
             }
         );
 
-        let item = zeron_proto::SharedChatItem {
+        let item = cielon_proto::SharedChatItem {
             chat_id: "c1".into(),
             root_chat_id: "c1".into(),
             org_id: "org-1".into(),
@@ -743,9 +743,9 @@ mod tests {
             owner_avatar: None,
             host_device_id: "d1".into(),
             host_device_name: Some("Mac".into()),
-            host_kind: zeron_proto::SessionHostKind::Local,
-            role: zeron_proto::ShareRole::Viewer,
-            org_role: zeron_proto::OrgShareRole::Viewer,
+            host_kind: cielon_proto::SessionHostKind::Local,
+            role: cielon_proto::ShareRole::Viewer,
+            org_role: cielon_proto::OrgShareRole::Viewer,
             space_id: Some("sp1".into()),
             repo_id: None,
             github_repo: Some("acme/repo".into()),
@@ -768,11 +768,11 @@ mod tests {
         assert!(!ffi_item.supports_control_grants);
         assert_eq!(ffi_item.owner_driven_reason, None);
 
-        let member = zeron_proto::PresenceMember {
+        let member = cielon_proto::PresenceMember {
             user_id: "u1".into(),
             device_id: "mac-1".into(),
-            state: zeron_proto::PresenceState::Typing,
-            role: Some(zeron_proto::ShareRole::Owner),
+            state: cielon_proto::PresenceState::Typing,
+            role: Some(cielon_proto::ShareRole::Owner),
             updated_at: 42,
             viewport: None,
             pointer: None,
@@ -866,14 +866,14 @@ mod tests {
             }));
 
             // Active control grant unlocks read_only on Viewer session & SharedChatItem.
-            let grant = zeron_proto::ControlGrant {
+            let grant = cielon_proto::ControlGrant {
                 seq: 1,
                 rev_seq: None,
                 id: "ffi-grant-1".into(),
                 chat_id: "demo-shared-local-viewer".into(),
                 requester_user_id: client.client.user_id().to_owned(),
-                scope: zeron_proto::ControlGrantScope::Session,
-                status: zeron_proto::ControlGrantStatus::Approved,
+                scope: cielon_proto::ControlGrantScope::Session,
+                status: cielon_proto::ControlGrantStatus::Approved,
                 created_at: 100,
                 updated_at: 100,
                 ..Default::default()
@@ -899,9 +899,9 @@ mod tests {
                     })
                     .is_ok()
             );
-            let revoked = zeron_proto::ControlGrant {
+            let revoked = cielon_proto::ControlGrant {
                 rev_seq: Some(2),
-                status: zeron_proto::ControlGrantStatus::Revoked,
+                status: cielon_proto::ControlGrantStatus::Revoked,
                 ..grant
             };
             assert!(viewer.inner.merge_control_grants(vec![revoked]));
@@ -962,8 +962,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    fn proto_shared_item(chat_id: &str, role: zeron_proto::ShareRole) -> zeron_proto::SharedChatItem {
-        zeron_proto::SharedChatItem {
+    fn proto_shared_item(chat_id: &str, role: cielon_proto::ShareRole) -> cielon_proto::SharedChatItem {
+        cielon_proto::SharedChatItem {
             chat_id: chat_id.into(),
             root_chat_id: chat_id.into(),
             org_id: "org-1".into(),
@@ -973,9 +973,9 @@ mod tests {
             owner_avatar: None,
             host_device_id: "dev-mac".into(),
             host_device_name: Some("Maya's Mac".into()),
-            host_kind: zeron_proto::SessionHostKind::Local,
+            host_kind: cielon_proto::SessionHostKind::Local,
             role,
-            org_role: zeron_proto::OrgShareRole::Viewer,
+            org_role: cielon_proto::OrgShareRole::Viewer,
             space_id: Some("sp-1".into()),
             repo_id: None,
             github_repo: Some("acme/app".into()),
@@ -1001,7 +1001,7 @@ mod tests {
             "provider_tos_owner_only",
         ] {
             let viewer = populate_shared_chat_item(
-                proto_shared_item("chat-viewer", zeron_proto::ShareRole::Viewer),
+                proto_shared_item("chat-viewer", cielon_proto::ShareRole::Viewer),
                 Some(reason.to_owned()),
                 true,
                 true,
@@ -1017,7 +1017,7 @@ mod tests {
             );
 
             let driver = populate_shared_chat_item(
-                proto_shared_item("chat-driver", zeron_proto::ShareRole::Driver),
+                proto_shared_item("chat-driver", cielon_proto::ShareRole::Driver),
                 Some(reason.to_owned()),
                 true,
                 false,
@@ -1029,7 +1029,7 @@ mod tests {
 
         // Blank/whitespace reason normalizes to None and keeps control grants enabled.
         let unlocked = populate_shared_chat_item(
-            proto_shared_item("chat-normal", zeron_proto::ShareRole::Viewer),
+            proto_shared_item("chat-normal", cielon_proto::ShareRole::Viewer),
             Some("   ".into()),
             true,
             true,
@@ -1378,14 +1378,14 @@ mod tests {
         assert!(agy_session.is_read_only());
 
         // Even if an approved control grant is merged for an owner-driven share, it must stay blocked.
-        let grant = zeron_proto::ControlGrant {
+        let grant = cielon_proto::ControlGrant {
             seq: 1,
             rev_seq: Some(1),
             id: "cg-blocked".into(),
             chat_id: "chat-agy-viewer".into(),
             requester_user_id: "user-guest".into(),
-            scope: zeron_proto::ControlGrantScope::Session,
-            status: zeron_proto::ControlGrantStatus::Approved,
+            scope: cielon_proto::ControlGrantScope::Session,
+            status: cielon_proto::ControlGrantStatus::Approved,
             created_at: 100,
             updated_at: 100,
             ..Default::default()

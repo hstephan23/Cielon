@@ -99,7 +99,7 @@ fn a_failing_handler_is_contained_with_its_message() {
 #[test]
 fn scenes_and_shaders_render_on_the_gpu_thread() {
     let mut app = mount(None);
-    if let Some(why) = zeron_visual_gpu::unavailable_reason() {
+    if let Some(why) = cielon_visual_gpu::unavailable_reason() {
         eprintln!("no GPU here ({why}): checking the software scene and the shader's notice");
         let error = "#visual-shader >> .visual-error";
         app.wait_until(|app| app.find(error).is_some());
@@ -427,20 +427,20 @@ fn cost_of_each_visual() {
 #[ignore = "run on purpose: a benchmark"]
 fn gpu_frame_bench() {
     use std::time::Instant;
-    use zeron_visual as zv;
-    println!("GPU: available {} {:?}", zeron_visual_gpu::available(), zeron_visual_gpu::unavailable_reason());
+    use cielon_visual as zv;
+    println!("GPU: available {} {:?}", cielon_visual_gpu::available(), cielon_visual_gpu::unavailable_reason());
     let code = "void mainImage(out vec4 c, in vec2 p) { vec2 uv = p / iResolution.xy; c = vec4(uv, 0.5 + 0.5 * sin(iTime), 1.0); }";
     for (w, h, bloom) in [(800u32, 300u32, 0.0f32), (1600, 600, 0.0), (1600, 600, 0.8), (800, 300, 0.8)] {
-        let spec = zeron_visual_gpu::ShaderSpec { image: code, buffers: &[], inputs: &[], blend: zv::shader::Blend::Light, bloom, textures: &[] };
+        let spec = cielon_visual_gpu::ShaderSpec { image: code, buffers: &[], inputs: &[], blend: zv::shader::Blend::Light, bloom, textures: &[] };
         let mut state = None;
         let mut uniforms = zv::shader::ShaderUniforms { resolution: [w as f32, h as f32, 2., 0.], ..Default::default() };
         for _ in 0..3 {
-            zeron_visual_gpu::render_shader(&spec, &uniforms, w, h, &mut state).unwrap();
+            cielon_visual_gpu::render_shader(&spec, &uniforms, w, h, &mut state).unwrap();
         }
         let start = Instant::now();
         for i in 0..20 {
             uniforms.time[0] = i as f32 * 0.03;
-            zeron_visual_gpu::render_shader(&spec, &uniforms, w, h, &mut state).unwrap();
+            cielon_visual_gpu::render_shader(&spec, &uniforms, w, h, &mut state).unwrap();
         }
         println!("shader {w}x{h} bloom {bloom}: {:.2} ms/frame", start.elapsed().as_secs_f64() * 50.);
     }
@@ -457,12 +457,12 @@ fn gpu_frame_bench() {
         let mut state = None;
         let camera = zv::Camera { yaw: 0.5, pitch: 0.4, zoom: 1. };
         for _ in 0..3 {
-            zeron_visual_gpu::render_scene(&scene, camera, w, h, scale, &rgba, &mut state).expect("GPU scene");
+            cielon_visual_gpu::render_scene(&scene, camera, w, h, scale, &rgba, &mut state).expect("GPU scene");
         }
         let start = Instant::now();
         for i in 0..20 {
             let camera = zv::Camera { yaw: 0.5 + i as f32 * 0.02, pitch: 0.4, zoom: 1. };
-            zeron_visual_gpu::render_scene(&scene, camera, w, h, scale, &rgba, &mut state).expect("GPU scene");
+            cielon_visual_gpu::render_scene(&scene, camera, w, h, scale, &rgba, &mut state).expect("GPU scene");
         }
         println!("scene {w}x{h} @{scale}x: {:.2} ms/frame", start.elapsed().as_secs_f64() * 50.);
     }

@@ -11,8 +11,8 @@ use tokio::net::TcpListener;
 use tokio::sync::broadcast;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
-use zeron_sync::chat_frames::{self, frame_type};
-use zeron_sync::registry::mock_server::MockRegistryServer;
+use cielon_sync::chat_frames::{self, frame_type};
+use cielon_sync::registry::mock_server::MockRegistryServer;
 
 #[derive(Clone, Debug)]
 pub struct Row {
@@ -30,7 +30,7 @@ struct Room {
     checkpoint: Option<Checkpoint>,
     hellos: Vec<serde_json::Value>,
     wakes: usize,
-    comments: Vec<zeron_proto::SessionComment>,
+    comments: Vec<cielon_proto::SessionComment>,
     comment_seq: u64,
 }
 
@@ -81,9 +81,9 @@ struct Shared {
     store_statuses: Mutex<std::collections::VecDeque<u16>>,
     store_puts: Mutex<Vec<String>>,
     stored: Mutex<HashMap<String, Vec<u8>>>,
-    org_policies: Mutex<zeron_proto::OrgPolicies>,
-    org_features: Mutex<zeron_proto::OrgFeatures>,
-    org_shares: Mutex<HashMap<String, zeron_proto::ShareSummary>>,
+    org_policies: Mutex<cielon_proto::OrgPolicies>,
+    org_features: Mutex<cielon_proto::OrgFeatures>,
+    org_shares: Mutex<HashMap<String, cielon_proto::ShareSummary>>,
     org_forbidden: Mutex<bool>,
     org_tx: broadcast::Sender<OrgOut>,
     chat_event_tx: broadcast::Sender<(String, Vec<u8>)>,
@@ -141,8 +141,8 @@ impl MockEdge {
             store_statuses: Mutex::new(std::collections::VecDeque::new()),
             store_puts: Mutex::new(Vec::new()),
             stored: Mutex::new(HashMap::new()),
-            org_policies: Mutex::new(zeron_proto::OrgPolicies::default()),
-            org_features: Mutex::new(zeron_proto::OrgFeatures::default()),
+            org_policies: Mutex::new(cielon_proto::OrgPolicies::default()),
+            org_features: Mutex::new(cielon_proto::OrgFeatures::default()),
             org_shares: Mutex::new(HashMap::new()),
             org_forbidden: Mutex::new(false),
             org_tx: broadcast::channel(256).0,
@@ -407,7 +407,7 @@ impl MockEdge {
         self.shared.store_puts.lock().unwrap().len()
     }
 
-    pub fn set_org_policies(&self, policies: zeron_proto::OrgPolicies) {
+    pub fn set_org_policies(&self, policies: cielon_proto::OrgPolicies) {
         *self.shared.org_policies.lock().unwrap() = policies.clone();
         let _ = self.shared.org_tx.send(OrgOut::Msg(json!({
             "type": "policy_update",
@@ -415,7 +415,7 @@ impl MockEdge {
         })));
     }
 
-    pub fn set_org_features(&self, features: zeron_proto::OrgFeatures) {
+    pub fn set_org_features(&self, features: cielon_proto::OrgFeatures) {
         *self.shared.org_features.lock().unwrap() = features;
     }
 
@@ -427,7 +427,7 @@ impl MockEdge {
         self.shared.relay_uris.lock().unwrap().clone()
     }
 
-    pub fn send_org_share_upsert_untracked(&self, share: zeron_proto::ShareSummary) {
+    pub fn send_org_share_upsert_untracked(&self, share: cielon_proto::ShareSummary) {
         let _ = self.shared.org_tx.send(OrgOut::Msg(json!({
             "type": "share_upsert",
             "share": share,
@@ -475,7 +475,7 @@ impl MockEdge {
         &self,
         org: &str,
         epoch: u64,
-        shares: Vec<zeron_proto::ShareSummary>,
+        shares: Vec<cielon_proto::ShareSummary>,
     ) {
         let policies = self.shared.org_policies.lock().unwrap().clone();
         let features = self.shared.org_features.lock().unwrap().clone();
@@ -496,7 +496,7 @@ impl MockEdge {
         &self,
         chat: &str,
         head_seq: u64,
-        comments: Vec<zeron_proto::SessionComment>,
+        comments: Vec<cielon_proto::SessionComment>,
     ) {
         let payload = serde_json::to_vec(&chat_frames::CommentsSyncPayload {
             comments,
@@ -515,7 +515,7 @@ impl MockEdge {
         let _ = self.shared.chat_event_tx.send((chat.to_owned(), frame));
     }
 
-    pub fn upsert_org_share(&self, share: zeron_proto::ShareSummary) {
+    pub fn upsert_org_share(&self, share: cielon_proto::ShareSummary) {
         self.shared
             .org_shares
             .lock()
@@ -551,7 +551,7 @@ impl MockEdge {
             .send(OrgOut::Close(4403, "forbidden".into()));
     }
 
-    pub fn inject_chat_comments(&self, chat: &str, comments: Vec<zeron_proto::SessionComment>) {
+    pub fn inject_chat_comments(&self, chat: &str, comments: Vec<cielon_proto::SessionComment>) {
         let head_seq = {
             let mut rooms = self.shared.rooms.lock().unwrap();
             let room = rooms.entry(chat.to_owned()).or_default();
@@ -587,8 +587,8 @@ impl MockEdge {
         chat: &str,
         user_id: &str,
         device_id: &str,
-        state: zeron_proto::PresenceState,
-        role: Option<zeron_proto::ShareRole>,
+        state: cielon_proto::PresenceState,
+        role: Option<cielon_proto::ShareRole>,
     ) {
         let now = chrono::Utc::now().timestamp_millis();
         let role_str = role.map(|r| {
@@ -1268,10 +1268,10 @@ fn relay_error(code: &str) -> Vec<u8> {
 }
 
 async fn serve_relay(ws: Ws, device: String, query: HashMap<String, String>, shared: Arc<Shared>) {
-    use zeron_rpc::device_room::{
+    use cielon_rpc::device_room::{
         CLIENT_CLOSED, CLIENT_GONE, HOST_CLOSED, HOST_OFFLINE, RELAY_KIND,
     };
-    use zeron_rpc::{DeviceFrameHeader, decode_device_frame, encode_device_frame};
+    use cielon_rpc::{DeviceFrameHeader, decode_device_frame, encode_device_frame};
 
     let is_host = query.get("role").map(String::as_str) == Some("host");
     let conn_id = query
@@ -1478,7 +1478,7 @@ fn http_comments(headers: &str, body: &[u8], shared: &Shared) -> Option<Vec<u8>>
                 let room = rooms.entry((*chat).to_owned()).or_default();
                 room.comment_seq += 1;
                 let seq = room.comment_seq;
-                let c = zeron_proto::SessionComment {
+                let c = cielon_proto::SessionComment {
                     seq,
                     rev_seq: None,
                     id: format!("c-{seq}"),

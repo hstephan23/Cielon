@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 
 const PRODUCTION_DATA: &[&str] = &[".cielon-app", ".cielon-community", ".cielon", ".zeron", ".comet-native"];
 
-const PRODUCTION_PORTS: &[u16] = &[zeron_cli::DEFAULT_IPC_PORT, 27674, 27664, 27654, 27655];
+const PRODUCTION_PORTS: &[u16] = &[cielon_cli::DEFAULT_IPC_PORT, 27674, 27664, 27654, 27655];
 
 fn production_dirs(var: &impl Fn(&str) -> Option<String>, home: &Path) -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = PRODUCTION_DATA.iter().map(|dir| home.join(dir)).collect();
@@ -160,8 +160,8 @@ impl Config {
         {
             return Err(format!("{edge} isn't production's edge and sign-in"));
         }
-        let port = zeron_cli::ipc_port_from(var("CIELON_IPC_PORT").as_deref());
-        let data_dir = zeron_cli::paths::resolve_data_dir(|key| match key {
+        let port = cielon_cli::ipc_port_from(var("CIELON_IPC_PORT").as_deref());
+        let data_dir = cielon_cli::paths::resolve_data_dir(|key| match key {
             "HOME" => Some(home.as_os_str().to_owned()),
             "USERPROFILE" => var("USERPROFILE")
                 .map(Into::into)
@@ -216,7 +216,7 @@ impl Config {
         Ok(Self {
             port,
             data_dir,
-            bin: exe.and_then(zeron_launch::engine_executable),
+            bin: exe.and_then(cielon_launch::engine_executable),
             home: None,
             spawn: true,
             edge: edge.into(),
@@ -353,7 +353,7 @@ impl Spawner {
             return false;
         }
         if crate::engine::descriptor::profile_held(profile_root)
-            || zeron_launch::data_dir_held(&config.data_dir)
+            || cielon_launch::data_dir_held(&config.data_dir)
         {
             return false;
         }
@@ -454,8 +454,8 @@ fn launch_detached(
 ) -> std::io::Result<()> {
     let exe = std::env::current_exe()?;
     let (effective_edge, effective_client, effective_auth_mode) = org_auth_overrides(config, org_id);
-    let child = zeron_launch::launch(
-        &zeron_launch::LaunchConfig {
+    let child = cielon_launch::launch(
+        &cielon_launch::LaunchConfig {
             data_dir: config.data_dir.clone(),
             ipc_port: port,
             edge_url: effective_edge,
@@ -467,7 +467,7 @@ fn launch_detached(
         },
         &exe,
     )?;
-    zeron_launch::reap(child);
+    cielon_launch::reap(child);
     Ok(())
 }
 
@@ -598,7 +598,7 @@ pub fn spawn_org(config: &Config, org_id: &str, idle_exit_secs: u64) -> Result<(
         let mut command = dev_engine_command(config, bin, 0, Some(org_id), Some(idle_exit_secs))
             .map_err(|error| error.to_string())?;
         let child = command.spawn().map_err(|error| error.to_string())?;
-        zeron_launch::reap(child);
+        cielon_launch::reap(child);
         Ok(())
     };
     match res {

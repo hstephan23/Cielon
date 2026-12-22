@@ -7,10 +7,10 @@ use async_trait::async_trait;
 use futures::StreamExt;
 use futures::stream::BoxStream;
 
-use zeron_doc::{MessageRole, MessageStatus, SessionCommandPayload, SessionMessageEntry};
-use zeron_engine::{EngineCore, HarnessRegistry};
-use zeron_harness::{Harness, HarnessError, RunControls};
-use zeron_proto::{
+use cielon_doc::{MessageRole, MessageStatus, SessionCommandPayload, SessionMessageEntry};
+use cielon_engine::{EngineCore, HarnessRegistry};
+use cielon_harness::{Harness, HarnessError, RunControls};
+use cielon_proto::{
     AgentEvent, DoneStatus, HarnessId, Model, ProjectActionDraft, ProjectActionIcon,
     ReasoningLevel, RunRequest, SandboxLevel, SteeringMode, WorktreeSpec,
 };
@@ -216,10 +216,10 @@ async fn check_worktree_setup_and_reuse(use_project_symlink: bool, test_setup: b
             true,
         )
         .expect("create project");
-    let client = zeron_rpc::memory_client(core.rpc_service());
+    let client = cielon_rpc::memory_client(core.rpc_service());
     client
         .call(
-            zeron_rpc::methods::SET_WORKTREE_SETTINGS,
+            cielon_rpc::methods::SET_WORKTREE_SETTINGS,
             serde_json::json!({
                 "useCustomDirectory": true,
                 "customDirectory": worktrees_root,
@@ -228,7 +228,7 @@ async fn check_worktree_setup_and_reuse(use_project_symlink: bool, test_setup: b
         .await
         .expect("choose initial worktree directory");
     if managed {
-        client.call(zeron_rpc::methods::WORKTREE_STORAGE, serde_json::json!({
+        client.call(cielon_rpc::methods::WORKTREE_STORAGE, serde_json::json!({
             "action": "configure",
             "settings":{"enabled":true, "budgetGb":40, "idleHours":48, "hibernate":false, "archiveDays":7}
         })).await.expect("enable managed storage");
@@ -236,7 +236,7 @@ async fn check_worktree_setup_and_reuse(use_project_symlink: bool, test_setup: b
     if test_setup {
         client
         .call(
-            zeron_rpc::methods::UPSERT_PROJECT_ACTION,
+            cielon_rpc::methods::UPSERT_PROJECT_ACTION,
             serde_json::json!({
                 "spaceId": "space-worktree-run",
                 "action": ProjectActionDraft {
@@ -253,7 +253,7 @@ async fn check_worktree_setup_and_reuse(use_project_symlink: bool, test_setup: b
 
     client
         .call(
-            zeron_rpc::methods::MUTATE,
+            cielon_rpc::methods::MUTATE,
             serde_json::json!({
                 "op": "createChat",
                 "chatId": CHAT,
@@ -329,7 +329,7 @@ async fn check_worktree_setup_and_reuse(use_project_symlink: bool, test_setup: b
     if managed {
         let preview = client
             .call(
-                zeron_rpc::methods::WORKTREE_STORAGE,
+                cielon_rpc::methods::WORKTREE_STORAGE,
                 serde_json::json!({"action":"preview"}),
             )
             .await
@@ -341,7 +341,7 @@ async fn check_worktree_setup_and_reuse(use_project_symlink: bool, test_setup: b
         assert_eq!(task["chats"][0], CHAT);
         client
             .call(
-                zeron_rpc::methods::WORKTREE_STORAGE,
+                cielon_rpc::methods::WORKTREE_STORAGE,
                 serde_json::json!({
                     "action":"pin", "id":task["id"], "pinned":true
                 }),
@@ -353,7 +353,7 @@ async fn check_worktree_setup_and_reuse(use_project_symlink: bool, test_setup: b
     let next_root = tmp_path.join("new-worktree-location");
     client
         .call(
-            zeron_rpc::methods::SET_WORKTREE_SETTINGS,
+            cielon_rpc::methods::SET_WORKTREE_SETTINGS,
             serde_json::json!({
                 "useCustomDirectory": true,
                 "customDirectory": next_root,
@@ -395,12 +395,12 @@ async fn check_worktree_setup_and_reuse(use_project_symlink: bool, test_setup: b
 
     assert_eq!(std::fs::read_dir(&next_root).unwrap().count(), 0);
     let nested =
-        zeron_proto::device_paths::child_folder(&next_root.to_string_lossy(), "Carpeta 日本語");
+        cielon_proto::device_paths::child_folder(&next_root.to_string_lossy(), "Carpeta 日本語");
     std::fs::create_dir(&nested).unwrap();
     assert!(std::path::Path::new(&nested).is_dir());
     let listing = core.repos.list_folders(Some(nested.clone())).await.unwrap();
     assert!(same_file::is_same_file(&listing.path, &nested).unwrap());
-    let parent = zeron_proto::device_paths::parent_folder(&listing.path).unwrap();
+    let parent = cielon_proto::device_paths::parent_folder(&listing.path).unwrap();
     let listing = core.repos.list_folders(Some(parent)).await.unwrap();
     assert!(
         listing
@@ -412,7 +412,7 @@ async fn check_worktree_setup_and_reuse(use_project_symlink: bool, test_setup: b
     let next_chat = "chat-after-location-change";
     client
         .call(
-            zeron_rpc::methods::MUTATE,
+            cielon_rpc::methods::MUTATE,
             serde_json::json!({
                 "op": "createChat", "chatId": next_chat, "deviceId": core.device_id,
             }),
@@ -467,7 +467,7 @@ async fn check_worktree_setup_and_reuse(use_project_symlink: bool, test_setup: b
 
     if managed {
         use serde_json::json;
-        use zeron_rpc::methods::WORKTREE_STORAGE;
+        use cielon_rpc::methods::WORKTREE_STORAGE;
         let manage = |params| client.call(WORKTREE_STORAGE, params);
         let preview = manage(json!({"action":"preview"})).await.unwrap();
         let task = preview["rows"]
@@ -575,13 +575,13 @@ async fn worktree_location_supports_long_windows_files() {
     .unwrap();
     git(&repo, &["config", "core.longpaths", "false"]);
     let destination = root.join("a".repeat(210 - root.to_string_lossy().encode_utf16().count()));
-    let repos = zeron_engine::Repos::with_worktrees_root(
+    let repos = cielon_engine::Repos::with_worktrees_root(
         &root.join("settings"),
         "test-device",
         root.join("default"),
     );
     repos
-        .set_worktree_settings(zeron_proto::WorktreeSettings {
+        .set_worktree_settings(cielon_proto::WorktreeSettings {
             use_custom_directory: true,
             custom_directory: Some(destination.to_string_lossy().into_owned()),
         })
@@ -637,7 +637,7 @@ async fn worktree_location_rejects_unlaunchable_windows_destinations() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();
     let default_root = root.join("default");
-    let repos = zeron_engine::Repos::with_worktrees_root(
+    let repos = cielon_engine::Repos::with_worktrees_root(
         &root.join("settings"),
         "test",
         default_root.clone(),
@@ -648,7 +648,7 @@ async fn worktree_location_rejects_unlaunchable_windows_destinations() {
     }
     let previous = repos.worktree_settings();
     let error = repos
-        .set_worktree_settings(zeron_proto::WorktreeSettings {
+        .set_worktree_settings(cielon_proto::WorktreeSettings {
             use_custom_directory: true,
             custom_directory: Some(destination.to_string_lossy().into_owned()),
         })
@@ -681,7 +681,7 @@ async fn worktree_location_rejects_unlaunchable_windows_destinations() {
     );
     let near_limit = root.join("a".repeat(250 - root.to_string_lossy().encode_utf16().count()));
     repos
-        .set_worktree_settings(zeron_proto::WorktreeSettings {
+        .set_worktree_settings(cielon_proto::WorktreeSettings {
             use_custom_directory: true,
             custom_directory: Some(near_limit.to_string_lossy().into_owned()),
         })

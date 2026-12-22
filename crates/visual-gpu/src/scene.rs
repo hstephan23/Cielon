@@ -1,5 +1,5 @@
 use wgpu::util::DeviceExt;
-use zeron_visual::{Camera, CameraFrame, Color, Scene, V3};
+use cielon_visual::{Camera, CameraFrame, Color, Scene, V3};
 
 use crate::textures::{Loaded, Space};
 use crate::{EDGE_FADE, FORMAT, Frame, gpu};
@@ -1616,7 +1616,7 @@ fn lit_dummy_depth(device: &wgpu::Device) -> wgpu::Texture {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use zeron_visual::Token;
+    use cielon_visual::Token;
 
     fn palette(color: Color) -> [f32; 4] {
         let [r, g, b] = match color.token {
@@ -1630,16 +1630,16 @@ mod tests {
     }
 
     fn scene(script: &str) -> Scene {
-        let mut visual = zeron_visual::Visual::load(script, 1).unwrap();
+        let mut visual = cielon_visual::Visual::load(script, 1).unwrap();
         let tree = visual.render().unwrap();
-        let zeron_visual::NodeKind::Scene(node) = tree.kind else {
+        let cielon_visual::NodeKind::Scene(node) = tree.kind else {
             panic!("a scene")
         };
         visual.draw_scene(node.draw, 0.0).unwrap()
     }
 
     fn room() -> Scene {
-        let mut visual = zeron_visual::Visual::load(
+        let mut visual = cielon_visual::Visual::load(
             r#"
             return function()
               return ui.scene { height = 300, draw = function(s)
@@ -1655,7 +1655,7 @@ mod tests {
         )
         .unwrap();
         let tree = visual.render().unwrap();
-        let zeron_visual::NodeKind::Scene(node) = tree.kind else {
+        let cielon_visual::NodeKind::Scene(node) = tree.kind else {
             panic!("a scene")
         };
         visual.draw_scene(node.draw, 0.0).unwrap()
@@ -1670,7 +1670,7 @@ mod tests {
     }
 
     fn gallery() -> Scene {
-        let assets = zeron_visual::Assets::new(
+        let assets = cielon_visual::Assets::new(
             [
                 (
                     "checker.png".to_owned(),
@@ -1698,7 +1698,7 @@ mod tests {
             .into_iter()
             .collect(),
         );
-        let mut visual = zeron_visual::Visual::load(
+        let mut visual = cielon_visual::Visual::load(
             r##"
             return ui.scene { height = 300, draw = function(s)
               s:environment { asset = "sky.png", intensity = 1.2, background = true }
@@ -1715,7 +1715,7 @@ mod tests {
         .unwrap()
         .with_assets(assets);
         let tree = visual.render().unwrap();
-        let zeron_visual::NodeKind::Scene(node) = tree.kind else {
+        let cielon_visual::NodeKind::Scene(node) = tree.kind else {
             panic!("a scene")
         };
         visual.draw_scene(node.draw, 0.0).unwrap()

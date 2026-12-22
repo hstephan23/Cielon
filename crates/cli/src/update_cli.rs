@@ -1,20 +1,20 @@
 use anyhow::bail;
-use zeron_update::{InstallKind, Offer};
+use cielon_update::{InstallKind, Offer};
 
 pub async fn update(edge_url: &str, check_only: bool) -> anyhow::Result<()> {
-    zeron_update::channel::set_data_dir(&super::paths::data_dir());
-    let manifest = zeron_update::fetch_latest(edge_url).await?;
-    let current = zeron_update::app_version();
-    let running_engine = match zeron_update::detect_install() {
-        InstallKind::MacApp { bundle } => zeron_update::bundle_engine_version(&bundle),
+    cielon_update::channel::set_data_dir(&super::paths::data_dir());
+    let manifest = cielon_update::fetch_latest(edge_url).await?;
+    let current = cielon_update::app_version();
+    let running_engine = match cielon_update::detect_install() {
+        InstallKind::MacApp { bundle } => cielon_update::bundle_engine_version(&bundle),
         _ => None,
     };
-    match zeron_update::offer(
+    match cielon_update::offer(
         &manifest,
         current,
         manifest.channel,
         running_engine.as_deref(),
-        zeron_update::channel::macos_version(),
+        cielon_update::channel::macos_version(),
     ) {
         Offer::Newer | Offer::Switch => {}
         Offer::Held(why) => {
@@ -34,7 +34,7 @@ pub async fn update(edge_url: &str, check_only: bool) -> anyhow::Result<()> {
         std::process::exit(1);
     }
 
-    let install = zeron_update::detect_install();
+    let install = cielon_update::detect_install();
     if let Some(blocker) = install.desktop_update_blocker() {
         bail!("{blocker}");
     }
@@ -42,25 +42,25 @@ pub async fn update(edge_url: &str, check_only: bool) -> anyhow::Result<()> {
         InstallKind::Managed { app_root } if service_running() => {
             println!(
                 "downloading {}…",
-                zeron_update::headless_artifact(&manifest.version)
+                cielon_update::headless_artifact(&manifest.version)
             );
             let data_dir = super::paths::data_dir();
-            zeron_update::prepare_install(edge_url, &manifest, &app_root, &data_dir).await?;
-            let from = zeron_update::installed_version(&InstallKind::Managed {
+            cielon_update::prepare_install(edge_url, &manifest, &app_root, &data_dir).await?;
+            let from = cielon_update::installed_version(&InstallKind::Managed {
                 app_root: app_root.clone(),
             })
-            .unwrap_or_else(|| zeron_update::current_version().to_owned());
-            let requested = zeron_update::transaction::request(
+            .unwrap_or_else(|| cielon_update::current_version().to_owned());
+            let requested = cielon_update::transaction::request(
                 &data_dir,
-                zeron_update::transaction::Layout::Versioned { app_root: app_root.clone() },
+                cielon_update::transaction::Layout::Versioned { app_root: app_root.clone() },
                 &from,
                 &manifest.version,
-                zeron_update::transaction::RestartMode::Service {
-                    unit: zeron_update::service_unit(),
+                cielon_update::transaction::RestartMode::Service {
+                    unit: cielon_update::service_unit(),
                 },
             )?;
-            if let Err(err) = zeron_update::restart_service() {
-                zeron_update::transaction::fail_request(
+            if let Err(err) = cielon_update::restart_service() {
+                cielon_update::transaction::fail_request(
                     &data_dir,
                     &requested.id,
                     "Cielon couldn't restart to install the update, so nothing changed.".into(),
@@ -73,16 +73,16 @@ pub async fn update(edge_url: &str, check_only: bool) -> anyhow::Result<()> {
         InstallKind::Managed { app_root } => {
             println!(
                 "downloading {}…",
-                zeron_update::headless_artifact(&manifest.version)
+                cielon_update::headless_artifact(&manifest.version)
             );
-            zeron_update::stage_headless(edge_url, &manifest, &app_root).await?;
-            zeron_update::apply_headless(&app_root, &manifest.version)?;
+            cielon_update::stage_headless(edge_url, &manifest, &app_root).await?;
+            cielon_update::apply_headless(&app_root, &manifest.version)?;
             println!(
                 "installed {} (current → {})",
-                app_root.join(zeron_update::managed_dir(&manifest.version)).display(),
+                app_root.join(cielon_update::managed_dir(&manifest.version)).display(),
                 manifest.version
             );
-            match zeron_update::restart_service() {
+            match cielon_update::restart_service() {
                 Ok(()) => println!("engine service restarted."),
                 Err(err) => println!(
                     "note: service restart failed ({err:#}) — restart the engine manually to finish."
@@ -93,18 +93,18 @@ pub async fn update(edge_url: &str, check_only: bool) -> anyhow::Result<()> {
         InstallKind::MacApp { bundle } => {
             println!(
                 "downloading {}…",
-                zeron_update::mac_app_artifact(&manifest.version)
+                cielon_update::mac_app_artifact(&manifest.version)
             );
             let data_dir = super::paths::data_dir();
-            let staged = zeron_update::stage_mac_app(edge_url, &manifest, &data_dir).await?;
-            zeron_update::apply_mac_app(&staged, &bundle)?;
+            let staged = cielon_update::stage_mac_app(edge_url, &manifest, &data_dir).await?;
+            cielon_update::apply_mac_app(&staged, &bundle)?;
             println!("updated {} — relaunch Cielon to finish.", bundle.display());
             Ok(())
         }
         #[cfg(windows)]
         InstallKind::WindowsPortable { directory } => {
-            let staged = zeron_update::windows::stage(edge_url, &manifest, &directory).await?;
-            zeron_update::windows::apply(&staged, &directory, false)?;
+            let staged = cielon_update::windows::stage(edge_url, &manifest, &directory).await?;
+            cielon_update::windows::apply(&staged, &directory, false)?;
             println!(
                 "updated to {} — relaunch Cielon to finish.",
                 manifest.version
@@ -117,16 +117,16 @@ pub async fn update(edge_url: &str, check_only: bool) -> anyhow::Result<()> {
                  Linux: run ./install.sh from a verified Cielon release tarball\n\
                  macOS: download the new Cielon.app dmg, or rebuild from source.\n\
                  Windows: install with the Cielon setup .exe from {}, or rebuild from source.",
-                zeron_update::LATEST_RELEASE_PAGE
+                cielon_update::LATEST_RELEASE_PAGE
             )
         }
     }
 }
 
 fn service_running() -> bool {
-    let unit = zeron_update::service_unit();
+    let unit = cielon_update::service_unit();
     cfg!(target_os = "linux")
-        && zeron_update::systemctl_query(&unit)
+        && cielon_update::systemctl_query(&unit)
             .args(["--quiet", "is-active", &unit])
             .status()
             .is_ok_and(|status| status.success())
@@ -134,13 +134,13 @@ fn service_running() -> bool {
 
 async fn wait_for_outcome(
     data_dir: &std::path::Path,
-    requested: &zeron_update::transaction::Transaction,
+    requested: &cielon_update::transaction::Transaction,
 ) -> anyhow::Result<()> {
-    use zeron_update::UpdateState;
+    use cielon_update::UpdateState;
     let limit = std::time::Duration::from_secs(requested.deadline_secs + 120);
     let started = std::time::Instant::now();
     while started.elapsed() < limit {
-        let report = zeron_update::transaction::report(data_dir).filter(|r| r.id == requested.id);
+        let report = cielon_update::transaction::report(data_dir).filter(|r| r.id == requested.id);
         match report.as_ref().map(|report| report.state) {
             Some(UpdateState::Updated) => {
                 println!("updated to {}.", requested.target);

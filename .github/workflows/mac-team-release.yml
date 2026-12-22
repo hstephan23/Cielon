@@ -304,7 +304,7 @@ jobs:
           }
           $env:CIELON_OLD_WINDOWS_DIR = $oldDir
           $env:CIELON_SELFHOST_WINDOWS_RELEASE_JSON = (Resolve-Path -LiteralPath 'edge/cielon-install/release-windows-x86_64.json').Path
-          $output = cargo test --locked -p zeron-update --features selfhost --lib selfhost::tests::packaged_windows_upgrade -- --exact --ignored | Out-String
+          $output = cargo test --locked -p cielon-update --features selfhost --lib selfhost::tests::packaged_windows_upgrade -- --exact --ignored | Out-String
           Write-Host $output
           if ($LASTEXITCODE -ne 0 -or $output -notmatch 'test result: ok\. 1 passed;') {
             throw 'The packaged Windows upgrade test did not pass'

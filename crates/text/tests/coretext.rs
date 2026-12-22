@@ -17,7 +17,7 @@ use core_text::font::{CTFont, new_from_CGFont};
 use core_text::framesetter::CTFramesetter;
 use core_text::line::CTLine;
 use core_text::string_attributes::{kCTFontAttributeName, kCTLigatureAttributeName};
-use zeron_text::*;
+use cielon_text::*;
 
 struct CtFonts {
     fonts: Vec<(CTFont, bool)>,

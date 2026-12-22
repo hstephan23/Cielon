@@ -4,8 +4,8 @@ use std::time::Duration;
 
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
-use zeron_proto::relay_gen::{RELAY_ROOM_GEN, STORED_ROOM_GEN};
-use zeron_sync::chat_relay::{RelayEvent, RelayHandle, RelayPolicy};
+use cielon_proto::relay_gen::{RELAY_ROOM_GEN, STORED_ROOM_GEN};
+use cielon_sync::chat_relay::{RelayEvent, RelayHandle, RelayPolicy};
 
 use super::{ChatDocHandle, DocHost, lock};
 
@@ -293,7 +293,7 @@ impl DocHost {
         &self,
         handle: &Weak<ChatDocHandle>,
         device: &str,
-        sink: Arc<dyn zeron_sync::chat_client::ChatDocSink>,
+        sink: Arc<dyn cielon_sync::chat_client::ChatDocSink>,
     ) -> Option<Arc<ChatRelayState>> {
         let handle = handle.upgrade()?;
         let state = lock(&handle.relay)
@@ -519,7 +519,7 @@ impl DocHost {
 
         let host_reads_queue = workspace.read_devices().is_ok_and(|devices| {
             devices.iter().any(|device| {
-                device.id == chat.device_id && device.supports(zeron_proto::relay_gen::CHAT_RELAY_CAPABILITY)
+                device.id == chat.device_id && device.supports(cielon_proto::relay_gen::CHAT_RELAY_CAPABILITY)
             })
         });
         state
@@ -706,9 +706,9 @@ mod tests {
 
     fn state() -> Arc<ChatRelayState> {
         struct NoDoc;
-        impl zeron_sync::chat_client::ChatDocSink for NoDoc {
-            fn apply_row(&self, _: &[u8], _: u64) -> zeron_sync::chat_client::RowImportOutcome {
-                zeron_sync::chat_client::RowImportOutcome::Applied
+        impl cielon_sync::chat_client::ChatDocSink for NoDoc {
+            fn apply_row(&self, _: &[u8], _: u64) -> cielon_sync::chat_client::RowImportOutcome {
+                cielon_sync::chat_client::RowImportOutcome::Applied
             }
             fn apply_checkpoint(&self, _: &[u8], _: u64) -> Result<(), String> {
                 Ok(())
@@ -831,13 +831,13 @@ mod tests {
         (url, posts)
     }
 
-    fn host_on(url: &str, dir: &std::path::Path) -> (DocHost, Arc<zeron_sync::DocsStore>) {
-        let store = Arc::new(zeron_sync::DocsStore::open(dir).unwrap());
+    fn host_on(url: &str, dir: &std::path::Path) -> (DocHost, Arc<cielon_sync::DocsStore>) {
+        let store = Arc::new(cielon_sync::DocsStore::open(dir).unwrap());
         let host = DocHost::new(
             store.clone(),
             crate::doc_host::DocHostConfig {
                 device_id: "host".into(),
-                default_harness: zeron_proto::HarnessId::Mock,
+                default_harness: cielon_proto::HarnessId::Mock,
                 edge: Some(crate::doc_host::EdgeConfig::with_static_token(url, "test")),
             },
         );
@@ -921,12 +921,12 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn what_came_by_relay_survives_a_crash_before_the_save() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Arc::new(zeron_sync::DocsStore::open(dir.path()).unwrap());
+        let store = Arc::new(cielon_sync::DocsStore::open(dir.path()).unwrap());
         let host = DocHost::new(
             store.clone(),
             crate::doc_host::DocHostConfig {
                 device_id: "viewer".into(),
-                default_harness: zeron_proto::HarnessId::Mock,
+                default_harness: cielon_proto::HarnessId::Mock,
                 edge: None,
             },
         );
@@ -965,12 +965,12 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_viewer_knows_to_use_the_queue_before_its_first_dial() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Arc::new(zeron_sync::DocsStore::open(dir.path()).unwrap());
+        let store = Arc::new(cielon_sync::DocsStore::open(dir.path()).unwrap());
         let host = DocHost::new(
             store.clone(),
             crate::doc_host::DocHostConfig {
                 device_id: "viewer".into(),
-                default_harness: zeron_proto::HarnessId::Mock,
+                default_harness: cielon_proto::HarnessId::Mock,
                 edge: None,
             },
         );
@@ -987,7 +987,7 @@ mod tests {
             },
         )
         .unwrap();
-        workspace.upsert_device_row(&zeron_proto::Device {
+        workspace.upsert_device_row(&cielon_proto::Device {
             id: "host".into(),
             name: "host".into(),
             platform: "linux".into(),
@@ -995,7 +995,7 @@ mod tests {
             created_at: None,
             version: None,
             cursor_sdk_version: None,
-            capabilities: vec![zeron_proto::relay_gen::CHAT_RELAY_CAPABILITY.into()],
+            capabilities: vec![cielon_proto::relay_gen::CHAT_RELAY_CAPABILITY.into()],
         });
         workspace.create_chat("chat", None, Some("host"), None, None).unwrap();
         let mut row = workspace.chat("chat").unwrap().unwrap();
@@ -1054,7 +1054,7 @@ mod tests {
     async fn room_without_the_layer() -> (String, Arc<Mutex<OldRoomSeen>>) {
         use futures::{SinkExt, StreamExt};
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        use zeron_sync::chat_frames::{decode, encode, frame_type};
+        use cielon_sync::chat_frames::{decode, encode, frame_type};
 
         let seen = Arc::new(Mutex::new(OldRoomSeen::default()));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1373,7 +1373,7 @@ mod tests {
     #[tokio::test]
     async fn relay_adoption_and_retirement_preserve_checkpoint_obligations() {
         let dir = tempfile::tempdir().unwrap();
-        let store = zeron_sync::DocsStore::open(dir.path()).unwrap();
+        let store = cielon_sync::DocsStore::open(dir.path()).unwrap();
         store
             .enqueue_chat_update("chat", "ordinary", b"regular-row")
             .unwrap();
@@ -1459,7 +1459,7 @@ mod tests {
         use futures::{SinkExt, StreamExt};
         use std::sync::atomic::AtomicUsize;
         use tokio::io::AsyncWriteExt;
-        use zeron_sync::chat_frames::{decode, encode, frame_type};
+        use cielon_sync::chat_frames::{decode, encode, frame_type};
 
         let _budget_guard = super::super::SYNC_TEST_LOCK.lock().await;
         let checkpoint_gate = Arc::new(tokio::sync::Notify::new());
@@ -1733,7 +1733,7 @@ mod tests {
         use futures::{SinkExt, StreamExt};
         use std::sync::atomic::AtomicUsize;
         use tokio::io::AsyncWriteExt;
-        use zeron_sync::chat_frames::{decode, encode, frame_type, is_relay_frame};
+        use cielon_sync::chat_frames::{decode, encode, frame_type, is_relay_frame};
 
         let _budget_guard = super::super::SYNC_TEST_LOCK.lock().await;
         let peers: Arc<
@@ -1913,12 +1913,12 @@ mod tests {
         });
 
         let make_peer = |dev: &str, dir: &std::path::Path| {
-            let store = Arc::new(zeron_sync::DocsStore::open(dir).unwrap());
+            let store = Arc::new(cielon_sync::DocsStore::open(dir).unwrap());
             let doc_host = DocHost::new(
                 store.clone(),
                 crate::doc_host::DocHostConfig {
                     device_id: dev.into(),
-                    default_harness: zeron_proto::HarnessId::Mock,
+                    default_harness: cielon_proto::HarnessId::Mock,
                     edge: Some(crate::doc_host::EdgeConfig::with_static_token(&url, "test")),
                 },
             );
@@ -1935,7 +1935,7 @@ mod tests {
                 },
             )
             .unwrap();
-            workspace.upsert_device_row(&zeron_proto::Device {
+            workspace.upsert_device_row(&cielon_proto::Device {
                 id: "host".into(),
                 name: "host".into(),
                 platform: "linux".into(),
@@ -1943,7 +1943,7 @@ mod tests {
                 created_at: None,
                 version: None,
                 cursor_sdk_version: None,
-                capabilities: vec![zeron_proto::relay_gen::CHAT_RELAY_CAPABILITY.into()],
+                capabilities: vec![cielon_proto::relay_gen::CHAT_RELAY_CAPABILITY.into()],
             });
             workspace
                 .create_chat("relay-big", None, Some("host"), None, None)
@@ -2080,7 +2080,7 @@ mod tests {
         .await;
         lock(&seen).rows.clear();
 
-        let oversized = vec![0xCD; zeron_sync::chat_client::MAX_PUSH_BYTES + 256];
+        let oversized = vec![0xCD; cielon_sync::chat_client::MAX_PUSH_BYTES + 256];
         store
             .enqueue_rejected_chat_update("legacy-chain", "row-a", &oversized)
             .unwrap();
@@ -2123,7 +2123,7 @@ mod tests {
 
         let mut saw_rejected_event = false;
         while let Ok(ev) = events.try_recv() {
-            if ev == zeron_sync::chat_client::ChatEvent::PushRejected {
+            if ev == cielon_sync::chat_client::ChatEvent::PushRejected {
                 saw_rejected_event = true;
                 break;
             }
@@ -2155,7 +2155,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (host, store) = host_on("http://127.0.0.1:1", dir.path());
         let handle = host.open_local("barrier-race").unwrap();
-        let oversized = vec![0xEF; zeron_sync::chat_client::MAX_PUSH_BYTES + 256];
+        let oversized = vec![0xEF; cielon_sync::chat_client::MAX_PUSH_BYTES + 256];
 
         for iter in 0..30usize {
             let a = format!("a-{iter}");
@@ -2215,7 +2215,7 @@ mod tests {
         use futures::{SinkExt, StreamExt};
         use std::sync::atomic::AtomicUsize;
         use tokio::io::AsyncWriteExt;
-        use zeron_sync::chat_frames::{decode, encode, frame_type};
+        use cielon_sync::chat_frames::{decode, encode, frame_type};
 
         let _budget_guard = super::super::SYNC_TEST_LOCK.lock().await;
         let checkpoint_posts = Arc::new(AtomicUsize::new(0));
@@ -2384,7 +2384,7 @@ mod tests {
     #[tokio::test]
     async fn relay_retirement_preserves_batch_rejected_after_adoption() {
         let dir = tempfile::tempdir().unwrap();
-        let store = zeron_sync::DocsStore::open(dir.path()).unwrap();
+        let store = cielon_sync::DocsStore::open(dir.path()).unwrap();
         store
             .enqueue_chat_update("relay-adopt-reject", "batch-a", &[1, 2, 3])
             .unwrap();
@@ -2425,15 +2425,15 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn guest_shared_chat_sets_relay_host_and_directs_sync_req() {
         use tokio::sync::mpsc;
-        use zeron_sync::chat_frames::{decode, frame_type};
+        use cielon_sync::chat_frames::{decode, frame_type};
 
         let dir = tempfile::tempdir().unwrap();
-        let store = Arc::new(zeron_sync::DocsStore::open(dir.path()).unwrap());
+        let store = Arc::new(cielon_sync::DocsStore::open(dir.path()).unwrap());
         let host = DocHost::new(
             store.clone(),
             crate::doc_host::DocHostConfig {
                 device_id: "guest-mac".into(),
-                default_harness: zeron_proto::HarnessId::Mock,
+                default_harness: cielon_proto::HarnessId::Mock,
                 edge: None,
             },
         );
@@ -2453,23 +2453,23 @@ mod tests {
         host.set_workspace(workspace);
 
         let org_sync = crate::org_sync::OrgSync::new(
-            zeron_proto::WorkspaceScope::Synced,
+            cielon_proto::WorkspaceScope::Synced,
             None,
             "guest-mac".into(),
         );
-        org_sync.seed_shares_for_test(vec![zeron_proto::ShareSummary {
+        org_sync.seed_shares_for_test(vec![cielon_proto::ShareSummary {
             chat_id: "shared-from-win".into(),
             root_chat_id: "shared-from-win".into(),
             org_id: "org-1".into(),
             owner_user_id: "u-win".into(),
             host_device_id: "win-host-device".into(),
-            host_kind: zeron_proto::SessionHostKind::Local,
+            host_kind: cielon_proto::SessionHostKind::Local,
             space_id: None,
             repo_id: None,
             github_repo: None,
             branch: None,
             title: "Windows Shared".into(),
-            org_role: zeron_proto::OrgShareRole::None,
+            org_role: cielon_proto::OrgShareRole::None,
             local_terminal_opt_in: false,
             local_write_opt_in: false,
             owner_only_approvals: true,
@@ -2477,7 +2477,7 @@ mod tests {
             archived: false,
             acl_version: 2,
             updated_at: 100,
-            role: zeron_proto::ShareRole::Driver,
+            role: cielon_proto::ShareRole::Driver,
             members: Vec::new(),
             supports_control_grants: true,
             owner_driven_reason: None,

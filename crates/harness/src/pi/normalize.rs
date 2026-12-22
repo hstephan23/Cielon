@@ -1,6 +1,6 @@
 use serde_json::Value;
 use std::collections::HashMap;
-use zeron_proto::{AgentEvent, DoneStatus, ToolCall, ToolDiff};
+use cielon_proto::{AgentEvent, DoneStatus, ToolCall, ToolDiff};
 
 pub(crate) struct Normalizer {
     label: &'static str,
@@ -116,7 +116,7 @@ impl Normalizer {
                         .saturating_add(n("cacheWrite"));
                     events.extend(crate::api_usage::event(
                         string(message, "model"),
-                        zeron_proto::ApiUsage {
+                        cielon_proto::ApiUsage {
                             input: n("input"),
                             cache_read: n("cacheRead"),
                             cache_write: n("cacheWrite"),

@@ -4,14 +4,14 @@ use std::time::{Duration, Instant};
 
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::json;
-use zeron_cli::{McpAdd, McpAuth, McpClientArgs, McpCommand};
-use zeron_proto::{
+use cielon_cli::{McpAdd, McpAuth, McpClientArgs, McpCommand};
+use cielon_proto::{
     CancelMcpAuthRequest, DeleteMcpServerRequest, DisconnectMcpAuthRequest, MCP_CLIENT_REQUIRED,
     McpAuthFlowStatus, McpAuthKind, McpPreset, McpServerStatus, McpServerView, McpServersSnapshot,
     McpStorage, McpTransport, PollMcpAuthRequest, PollMcpAuthResponse, SetMcpServerEnabledRequest,
     StartMcpAuthRequest, StartMcpAuthResponse, UpsertMcpServerRequest,
 };
-use zeron_rpc::methods;
+use cielon_rpc::methods;
 
 const AUTH_POLL_INTERVAL: Duration = Duration::from_secs(1);
 const AUTH_WAIT: Duration = Duration::from_secs(5 * 60 + 30);
@@ -119,29 +119,29 @@ pub async fn run(
         McpCommand::Servers { args } => {
             let mut full = vec!["servers".to_owned()];
             full.extend(args);
-            zeron_mcp::cli::run_mcp_command(&full)?;
+            cielon_mcp::cli::run_mcp_command(&full)?;
         }
         McpCommand::Tools { args } => {
             let mut full = vec!["tools".to_owned()];
             full.extend(args);
-            zeron_mcp::cli::run_mcp_command(&full)?;
+            cielon_mcp::cli::run_mcp_command(&full)?;
         }
         McpCommand::Schema { args } => {
             let mut full = vec!["schema".to_owned()];
             full.extend(args);
-            zeron_mcp::cli::run_mcp_command(&full)?;
+            cielon_mcp::cli::run_mcp_command(&full)?;
         }
         McpCommand::Call { args } => {
             let mut full = vec!["call".to_owned()];
             full.extend(args);
-            zeron_mcp::cli::run_mcp_command(&full)?;
+            cielon_mcp::cli::run_mcp_command(&full)?;
         }
     }
     Ok(())
 }
 
 struct Mcp {
-    client: zeron_rpc::RpcClient,
+    client: cielon_rpc::RpcClient,
 }
 
 impl Mcp {
@@ -844,14 +844,14 @@ fn open_in_browser(url: &str) -> bool {
     open::that_detached(url).is_ok()
 }
 
-fn plain(error: zeron_rpc::RpcError) -> String {
+fn plain(error: cielon_rpc::RpcError) -> String {
     match error {
-        zeron_rpc::RpcError::Failed(message) => message,
-        zeron_rpc::RpcError::UnknownMethod(_) => {
+        cielon_rpc::RpcError::Failed(message) => message,
+        cielon_rpc::RpcError::UnknownMethod(_) => {
             "This Cielon is too old to manage MCP servers from the command line. Update it first."
                 .into()
         }
-        zeron_rpc::RpcError::Closed => "Cielon closed the connection (did it quit?).".into(),
+        cielon_rpc::RpcError::Closed => "Cielon closed the connection (did it quit?).".into(),
         other => other.to_string(),
     }
 }

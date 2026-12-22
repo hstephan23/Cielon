@@ -5,9 +5,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use zeron_harness::acp::{NEEDS_TERMINAL, SignInOptions, SignInProgress};
-use zeron_harness::{AcpHarness, acp_registry as reg};
-use zeron_proto::RegistryAgent;
+use cielon_harness::acp::{NEEDS_TERMINAL, SignInOptions, SignInProgress};
+use cielon_harness::{AcpHarness, acp_registry as reg};
+use cielon_proto::RegistryAgent;
 
 fn fixture() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake-registry-signin.py")

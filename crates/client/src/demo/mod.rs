@@ -11,11 +11,11 @@ use std::time::Duration;
 
 use chrono::Utc;
 use tokio_util::sync::CancellationToken;
-use zeron_doc::{
+use cielon_doc::{
     MessagePart, MessageRole, MessageStatus, QueueDeliveryGate, SegmentWriter,
     SessionCommandPayload, SessionCommandStatus, SessionDoc, SessionMessageEntry,
 };
-use zeron_proto::{
+use cielon_proto::{
     Chat, CloudScope, FolderEntry, FolderListing, ForkChatResult, ForkOrigin, ForkTarget,
     OrgPolicies, OrgShareRole, PresenceMember, PresenceState, RepoRef, Session, SessionComment,
     SessionHostKind, SessionStatus, ShareMember, ShareRole, ShareSummary, SubscriptionState,
@@ -87,7 +87,7 @@ pub(crate) struct DemoHost {
     multiplayer: Mutex<DemoMultiplayerState>,
 }
 
-fn doc_err(err: zeron_doc::DocError) -> ClientError {
+fn doc_err(err: cielon_doc::DocError) -> ClientError {
     ClientError::Internal(err.to_string())
 }
 
@@ -612,11 +612,11 @@ impl DemoHost {
             let _ = client.registry_write(|doc| {
                 doc.set_chat_last_message(
                     chat_id,
-                    &zeron_proto::view::single_line(&preview),
+                    &cielon_proto::view::single_line(&preview),
                     Utc::now(),
                 )?;
                 if untitled {
-                    let title: String = zeron_proto::view::single_line(&preview)
+                    let title: String = cielon_proto::view::single_line(&preview)
                         .chars()
                         .take(48)
                         .collect();
@@ -767,7 +767,7 @@ impl DemoHost {
                 _ => None,
             })
             .map(|t| {
-                zeron_proto::view::single_line(
+                cielon_proto::view::single_line(
                     t.lines().find(|l| !l.trim().is_empty()).unwrap_or(""),
                 )
             })
@@ -808,7 +808,7 @@ impl DemoHost {
         method: &str,
         params: serde_json::Value,
     ) -> Result<serde_json::Value> {
-        use zeron_rpc::methods as m;
+        use cielon_rpc::methods as m;
         let client = self.client()?;
         if !client.network_online() || !self.host_online(&client, device_id) {
             return Err(ClientError::HostUnavailable(device_id.to_owned()));
@@ -958,7 +958,7 @@ impl DemoHost {
         method: &str,
         params: &serde_json::Value,
     ) -> Result<Option<serde_json::Value>> {
-        use zeron_rpc::methods as m;
+        use cielon_rpc::methods as m;
         let terminal = || params["terminalId"].as_str().unwrap_or_default().to_owned();
         let ok = serde_json::json!({ "ok": true });
         Ok(Some(match method {
@@ -1044,7 +1044,7 @@ impl DemoHost {
         method: &str,
         params: serde_json::Value,
     ) -> Result<crate::host_stream::HostStream> {
-        use zeron_rpc::methods as m;
+        use cielon_rpc::methods as m;
         let client = self.client()?;
         if !client.network_online() || !self.host_online(&client, device_id) {
             return Err(ClientError::HostUnavailable(device_id.to_owned()));
@@ -1388,7 +1388,7 @@ impl DemoHost {
             org_cloud_enabled: true,
             org_cloud_member_monthly_credit_cap: Some(500),
         };
-        mp.org_features = zeron_proto::OrgFeatures::default();
+        mp.org_features = cielon_proto::OrgFeatures::default();
         mp.shared_feed_state = SubscriptionState::Ready;
         mp.shared_feed_error = None;
         let ws = client.workspace.snapshot();
@@ -1697,9 +1697,9 @@ impl DemoHost {
             }
             ForkTarget::Cloud { branch, scope, .. } => {
                 let prefix = if *scope == CloudScope::Org {
-                    zeron_proto::ORG_CLOUD_DEVICE_PREFIX
+                    cielon_proto::ORG_CLOUD_DEVICE_PREFIX
                 } else {
-                    zeron_proto::CLOUD_DEVICE_PREFIX
+                    cielon_proto::CLOUD_DEVICE_PREFIX
                 };
                 (
                     format!("{prefix}fork"),
@@ -1725,7 +1725,7 @@ impl DemoHost {
             config: meta.config,
             last_message_preview: copied.last().and_then(|e| {
                 e.parts.iter().find_map(|p| match p {
-                    MessagePart::Text { text, .. } => Some(zeron_proto::view::single_line(text)),
+                    MessagePart::Text { text, .. } => Some(cielon_proto::view::single_line(text)),
                     _ => None,
                 })
             }),

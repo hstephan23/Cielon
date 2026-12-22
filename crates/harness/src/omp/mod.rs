@@ -18,7 +18,7 @@ use std::{
     time::Duration,
 };
 use tokio::sync::mpsc;
-use zeron_proto::{AgentEvent, HarnessId, Model, ReasoningLevel, RunRequest, SteeringMode};
+use cielon_proto::{AgentEvent, HarnessId, Model, ReasoningLevel, RunRequest, SteeringMode};
 
 const LABEL: &str = "Oh My Pi";
 const MIN_VERSION: semver::Version = semver::Version::new(18, 11, 0);
@@ -107,8 +107,8 @@ impl OmpHarness {
         &self,
         cwd: &Path,
         args: &[String],
-        mcp: Option<&zeron_proto::McpServer>,
-        extra_mcp: &[zeron_proto::McpServer],
+        mcp: Option<&cielon_proto::McpServer>,
+        extra_mcp: &[cielon_proto::McpServer],
         run_env: &std::collections::BTreeMap<String, String>,
     ) -> Result<Process, HarnessError> {
         let exe = self.resolve_executable()?;
@@ -302,13 +302,13 @@ impl Harness for OmpHarness {
             )
             .await
     }
-    async fn commands(&self) -> Result<Vec<zeron_proto::SlashCommand>, HarnessError> {
+    async fn commands(&self) -> Result<Vec<cielon_proto::SlashCommand>, HarnessError> {
         self.commands_for(&std::env::current_dir()?).await
     }
     async fn commands_for(
         &self,
         cwd: &Path,
-    ) -> Result<Vec<zeron_proto::SlashCommand>, HarnessError> {
+    ) -> Result<Vec<cielon_proto::SlashCommand>, HarnessError> {
         self.workspace_commands
             .get(cwd, async {
                 Ok(catalog::commands(&self.probe_commands(cwd).await?))
@@ -318,7 +318,7 @@ impl Harness for OmpHarness {
     async fn skills(
         &self,
         cwd: &Path,
-    ) -> Result<Option<Vec<zeron_proto::invocation::Skill>>, HarnessError> {
+    ) -> Result<Option<Vec<cielon_proto::invocation::Skill>>, HarnessError> {
         let mut skills = crate::skills::discover(HarnessId::Omp, cwd).await?;
         let commands = self.commands_for(cwd).await?;
         crate::skills::attach_advertised_commands(HarnessId::Omp, &mut skills, &commands);
@@ -478,7 +478,7 @@ impl Runner {
         self.process.dialogs.cancel(&self.process.transport.client);
         self.emit(AgentEvent::Done {
             status: if self.interrupted {
-                zeron_proto::DoneStatus::Interrupted
+                cielon_proto::DoneStatus::Interrupted
             } else {
                 self.norm.status()
             },

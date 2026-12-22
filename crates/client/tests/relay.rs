@@ -8,13 +8,13 @@ use chrono::Utc;
 use futures::future::BoxFuture;
 use loro::{ExportMode, LoroDoc, VersionVector};
 use support::mock_edge::MockEdge;
-use zeron_client::events::NullListener;
-use zeron_client::{Client, ClientConfig, Credentials, MessageRole, SendRequest, SessionHandle, TranscriptLoad};
-use zeron_doc::{MessagePart, RegistryDoc, SessionCommandPayload, SessionCommandStatus, SessionDoc, SessionMessageEntry};
-use zeron_proto::{Chat, Device, Space};
-use zeron_sync::chat_client::{ChatClient, ChatDocSink, ChatTransport, CheckpointFetcher, RowImportOutcome};
-use zeron_sync::chat_relay::{RelayHandle, RelayImport, RelayPolicy};
-use zeron_sync::{DocsStore, RegistryClient, StaticUrl, SyncError};
+use cielon_client::events::NullListener;
+use cielon_client::{Client, ClientConfig, Credentials, MessageRole, SendRequest, SessionHandle, TranscriptLoad};
+use cielon_doc::{MessagePart, RegistryDoc, SessionCommandPayload, SessionCommandStatus, SessionDoc, SessionMessageEntry};
+use cielon_proto::{Chat, Device, Space};
+use cielon_sync::chat_client::{ChatClient, ChatDocSink, ChatTransport, CheckpointFetcher, RowImportOutcome};
+use cielon_sync::chat_relay::{RelayHandle, RelayImport, RelayPolicy};
+use cielon_sync::{DocsStore, RegistryClient, StaticUrl, SyncError};
 
 const HOST: &str = "dev-mac";
 const PHONE: &str = "ios-relay";
@@ -34,9 +34,9 @@ async fn eventually(what: &str, secs: u64, mut f: impl FnMut() -> bool) {
 fn device_row(relay: bool) -> Device {
     let now = Utc::now();
     let mut capabilities: Vec<String> =
-        zeron_client::rpc::capability::ALL_QUEUE.iter().map(|c| (*c).to_owned()).collect();
+        cielon_client::rpc::capability::ALL_QUEUE.iter().map(|c| (*c).to_owned()).collect();
     if relay {
-        capabilities.push(zeron_proto::relay_gen::CHAT_RELAY_CAPABILITY.to_owned());
+        capabilities.push(cielon_proto::relay_gen::CHAT_RELAY_CAPABILITY.to_owned());
     }
     Device {
         id: HOST.into(),
@@ -252,7 +252,7 @@ fn message(id: &str, role: MessageRole, device: &str, text: &str) -> SessionMess
         parts: vec![MessagePart::Text { id: "t0".into(), text: text.into() }],
         created_at: Utc::now().timestamp_millis(),
         device_id: device.into(),
-        status: Some(zeron_doc::MessageStatus::Complete),
+        status: Some(cielon_doc::MessageStatus::Complete),
         continuation_of: None,
         duration_ms: None,
         author_user_id: None,
@@ -724,7 +724,7 @@ async fn a_chats_generation_decides_where_each_send_goes_and_none_is_lost() {
     registry.write(|doc| doc.upsert_device(&device_row(false)).unwrap());
     eventually("the capability to go", 10, || {
         client.workspace().device(HOST).is_some_and(|d| {
-            !d.capabilities.iter().any(|c| c == zeron_proto::relay_gen::CHAT_RELAY_CAPABILITY)
+            !d.capabilities.iter().any(|c| c == cielon_proto::relay_gen::CHAT_RELAY_CAPABILITY)
         })
     })
     .await;
@@ -903,7 +903,7 @@ async fn a_turn_saved_mid_stream_doesnt_claim_to_be_running_with_nobody_to_hear_
 
     let doc = LoroDoc::new();
     let mut tail = message("tail", MessageRole::Assistant, HOST, "half a sen");
-    tail.status = Some(zeron_doc::MessageStatus::Streaming);
+    tail.status = Some(cielon_doc::MessageStatus::Streaming);
     SessionDoc::from_doc(doc.clone()).push_message(&tail).unwrap();
     doc.commit();
     DocsStore::open(dir.path())

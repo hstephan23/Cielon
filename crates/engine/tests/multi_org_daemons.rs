@@ -8,9 +8,9 @@ use tokio_tungstenite::tungstenite::Message as WsMessage;
 use tokio_tungstenite::tungstenite::handshake::server::{
     Request as WsRequest, Response as WsResponse,
 };
-use zeron_engine::{Engine, EngineConfig, EngineInfo, HarnessId, WorkspaceScope};
-use zeron_proto::capabilities;
-use zeron_rpc::methods;
+use cielon_engine::{Engine, EngineConfig, EngineInfo, HarnessId, WorkspaceScope};
+use cielon_proto::capabilities;
+use cielon_rpc::methods;
 
 fn test_jwt(org_id: Option<&str>) -> String {
     let now = chrono::Utc::now().timestamp();
@@ -273,12 +273,12 @@ async fn two_concurrent_org_daemons_isolate_locks_ports_tokens_and_device_room()
     let task_b = tokio::spawn(async move { Engine::new(cfg_b).run().await });
 
     wait_until(
-        || zeron_launch::list_active_descriptors(dir.path()).len() == 2,
+        || cielon_launch::list_active_descriptors(dir.path()).len() == 2,
         "both org daemons publish held descriptors",
     )
     .await;
 
-    let active = zeron_launch::list_active_descriptors(dir.path());
+    let active = cielon_launch::list_active_descriptors(dir.path());
     let desc_a = active
         .iter()
         .find(|d| d.org_id.as_deref() == Some("org_a"))
@@ -305,20 +305,20 @@ async fn two_concurrent_org_daemons_isolate_locks_ports_tokens_and_device_room()
         "port=0 daemons must not write root data_dir/ipc-token"
     );
 
-    let root_a = zeron_launch::synced_profile_root(dir.path(), "org_a", "user_1");
-    let root_b = zeron_launch::synced_profile_root(dir.path(), "org_b", "user_1");
-    assert!(zeron_launch::profile_held(&root_a));
-    assert!(zeron_launch::profile_held(&root_b));
-    assert!(!zeron_launch::profile_held(&zeron_launch::local_profile_root(
+    let root_a = cielon_launch::synced_profile_root(dir.path(), "org_a", "user_1");
+    let root_b = cielon_launch::synced_profile_root(dir.path(), "org_b", "user_1");
+    assert!(cielon_launch::profile_held(&root_a));
+    assert!(cielon_launch::profile_held(&root_b));
+    assert!(!cielon_launch::profile_held(&cielon_launch::local_profile_root(
         dir.path()
     )));
 
     let client_a =
-        zeron_rpc::connect_ipc_with_token_file(desc_a.port, Some(&desc_a.ipc_token_file), None)
+        cielon_rpc::connect_ipc_with_token_file(desc_a.port, Some(&desc_a.ipc_token_file), None)
             .await
             .unwrap();
     let client_b =
-        zeron_rpc::connect_ipc_with_token_file(desc_b.port, Some(&desc_b.ipc_token_file), None)
+        cielon_rpc::connect_ipc_with_token_file(desc_b.port, Some(&desc_b.ipc_token_file), None)
             .await
             .unwrap();
 
@@ -336,7 +336,7 @@ async fn two_concurrent_org_daemons_isolate_locks_ports_tokens_and_device_room()
     assert!(info_a.capabilities.iter().any(|c| c == capabilities::MULTIPLAYER_V1));
     assert!(info_b.capabilities.iter().any(|c| c == capabilities::MULTIPLAYER_V1));
     assert!(
-        zeron_rpc::connect_ipc_with_token_file(desc_a.port, Some(&desc_b.ipc_token_file), None)
+        cielon_rpc::connect_ipc_with_token_file(desc_a.port, Some(&desc_b.ipc_token_file), None)
             .await
             .is_err(),
         "org_a must reject org_b's IPC token"
@@ -388,10 +388,10 @@ async fn two_concurrent_org_daemons_isolate_locks_ports_tokens_and_device_room()
     task_a.await.unwrap().unwrap();
     task_b.await.unwrap().unwrap();
 
-    assert!(zeron_launch::list_active_descriptors(dir.path()).is_empty());
-    assert!(zeron_launch::read_descriptor(&root_a).is_none());
-    assert!(zeron_launch::read_descriptor(&root_b).is_none());
-    assert!(zeron_launch::any_profile_held(dir.path()).is_none());
+    assert!(cielon_launch::list_active_descriptors(dir.path()).is_empty());
+    assert!(cielon_launch::read_descriptor(&root_a).is_none());
+    assert!(cielon_launch::read_descriptor(&root_b).is_none());
+    assert!(cielon_launch::any_profile_held(dir.path()).is_none());
 }
 
 #[cfg(unix)]
@@ -413,17 +413,17 @@ async fn idle_exit_waits_for_connected_ipc_clients_and_exits_after_disconnect() 
     let task = tokio::spawn(async move { Engine::new(cfg).run().await });
 
     wait_until(
-        || zeron_launch::list_active_descriptors(dir.path()).len() == 1,
+        || cielon_launch::list_active_descriptors(dir.path()).len() == 1,
         "local daemon publishes descriptor",
     )
     .await;
-    let desc = zeron_launch::list_active_descriptors(dir.path())
+    let desc = cielon_launch::list_active_descriptors(dir.path())
         .into_iter()
         .next()
         .unwrap();
 
     let client =
-        zeron_rpc::connect_ipc_with_token_file(desc.port, Some(&desc.ipc_token_file), None)
+        cielon_rpc::connect_ipc_with_token_file(desc.port, Some(&desc.ipc_token_file), None)
             .await
             .unwrap();
 
@@ -447,8 +447,8 @@ async fn idle_exit_waits_for_connected_ipc_clients_and_exits_after_disconnect() 
     .await
     .expect("daemon should idle-exit after client disconnects");
 
-    assert!(zeron_launch::list_active_descriptors(dir.path()).is_empty());
-    assert!(zeron_launch::any_profile_held(dir.path()).is_none());
+    assert!(cielon_launch::list_active_descriptors(dir.path()).is_empty());
+    assert!(cielon_launch::any_profile_held(dir.path()).is_none());
 
     // A daemon with idle_exit_secs=1 and no clients ever connecting also exits cleanly.
     let dir2 = tempfile::tempdir().unwrap();

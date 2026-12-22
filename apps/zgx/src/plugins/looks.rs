@@ -31,7 +31,7 @@ impl Cache {
     }
 
     pub fn theme_file(&self, templates: &Path, id: &str) -> Json {
-        self.read(&templates.join(id).join(THEME_FILE), zeron_theme::luau_data::parse).1
+        self.read(&templates.join(id).join(THEME_FILE), cielon_theme::luau_data::parse).1
     }
 
     pub fn look(&self, templates: &Path, id: &str) -> Json {
@@ -39,7 +39,7 @@ impl Cache {
         let own = id == live::BUILTIN;
         let dir = if own { zeron.clone() } else { templates.join(id) };
         let mut stamps = Vec::new();
-        let (stamp, palettes) = if own { (String::new(), Json::Null) } else { self.read(&dir.join(THEME_FILE), zeron_theme::luau_data::parse) };
+        let (stamp, palettes) = if own { (String::new(), Json::Null) } else { self.read(&dir.join(THEME_FILE), cielon_theme::luau_data::parse) };
         stamps.push(stamp);
         let mut out = Map::new();
         for scheme in SCHEMES {
@@ -48,8 +48,8 @@ impl Cache {
             let (stamp, theme) = self.read(&dir.join(&rel), json5_theme);
             stamps.push(stamp);
             let changed = own || {
-                let (_, zeron_theme) = self.read(&zeron.join(&rel), json5_theme);
-                theme != zeron_theme
+                let (_, cielon_theme) = self.read(&zeron.join(&rel), json5_theme);
+                theme != cielon_theme
             };
             if theme.is_object() && changed {
                 entry.insert("theme".into(), theme);

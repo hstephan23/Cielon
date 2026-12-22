@@ -3,8 +3,8 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
-use zeron_preview::{PreviewService, Scope};
-use zeron_proto::{ORIGIN_ENV, chat_origin, terminal_origin};
+use cielon_preview::{PreviewService, Scope};
+use cielon_proto::{ORIGIN_ENV, chat_origin, terminal_origin};
 static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 struct Child(std::process::Child);
 impl Drop for Child {

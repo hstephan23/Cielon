@@ -21,7 +21,7 @@ fn not_the_app(rel: &str) -> bool {
 }
 
 pub fn never_templated(rel: &str) -> bool {
-    use zeron_plugin_guard::path::fold;
+    use cielon_plugin_guard::path::fold;
     let rel = fold(rel);
     NEVER_TEMPLATED.iter().any(|p| {
         let p = fold(p);
@@ -314,12 +314,12 @@ pub fn plan_from(templates: &Path, id: &str, source: &Path, failed: &BTreeSet<St
     let mut want = files(&templates.join(ZERON), |rel| !template_meta(rel));
     let mut from_template = BTreeSet::new();
     if id != BUILTIN && !whole_failed {
-        let mut spelled: BTreeMap<String, String> = want.keys().map(|rel| (zeron_plugin_guard::path::fold(rel), rel.clone())).collect();
+        let mut spelled: BTreeMap<String, String> = want.keys().map(|rel| (cielon_plugin_guard::path::fold(rel), rel.clone())).collect();
         for (rel, path) in files(source, |rel| !template_meta(rel)) {
             if never_templated(&rel) || failed.contains(&rel) {
                 continue;
             }
-            if let Some(zeron_s) = spelled.insert(zeron_plugin_guard::path::fold(&rel), rel.clone())
+            if let Some(zeron_s) = spelled.insert(cielon_plugin_guard::path::fold(&rel), rel.clone())
                 && zeron_s != rel
             {
                 want.remove(&zeron_s);

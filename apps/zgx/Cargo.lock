@@ -747,6 +747,199 @@ dependencies = [
 ]
 
 [[package]]
+name = "cielon-cli"
+version = "0.3.36"
+dependencies = [
+ "anyhow",
+ "cielon-launch",
+ "cielon-update",
+ "clap",
+ "libc",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "cielon-launch"
+version = "0.3.36"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "cielon-notify"
+version = "0.3.36"
+dependencies = [
+ "objc",
+ "sha2",
+ "tracing",
+ "windows",
+]
+
+[[package]]
+name = "cielon-plugin-guard"
+version = "0.3.36"
+dependencies = [
+ "serde_json",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "cielon-preview-label"
+version = "0.3.36"
+
+[[package]]
+name = "cielon-proto"
+version = "0.3.36"
+dependencies = [
+ "chrono",
+ "pulldown-cmark 0.12.2",
+ "serde",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
+name = "cielon-theme"
+version = "0.3.36"
+dependencies = [
+ "anyhow",
+ "clap",
+ "json5 0.4.1",
+ "plist",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "cielon-update"
+version = "0.3.36"
+dependencies = [
+ "anyhow",
+ "futures",
+ "hex",
+ "libc",
+ "reqwest",
+ "ring",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "windows-sys 0.61.2",
+ "zip",
+]
+
+[[package]]
+name = "cielon-visual"
+version = "0.3.36"
+dependencies = [
+ "base64 0.22.1",
+ "gltf",
+ "image",
+ "mlua",
+ "naga",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "cielon-visual-gpu"
+version = "0.3.36"
+dependencies = [
+ "cielon-visual",
+ "pollster",
+ "tracing",
+ "wgpu",
+]
+
+[[package]]
+name = "cielon-voice"
+version = "0.3.36"
+dependencies = [
+ "anyhow",
+ "cpal",
+ "reqwest",
+ "rubato",
+ "serde",
+ "serde_json",
+ "sha2",
+ "sys-locale",
+ "tokio",
+ "transcribe-cpp",
+]
+
+[[package]]
+name = "cielon-zgx"
+version = "0.0.0"
+dependencies = [
+ "base64 0.22.1",
+ "block",
+ "chrono",
+ "cielon-cli",
+ "cielon-launch",
+ "cielon-notify",
+ "cielon-plugin-guard",
+ "cielon-preview-label",
+ "cielon-proto",
+ "cielon-theme",
+ "cielon-update",
+ "cielon-visual",
+ "cielon-visual-gpu",
+ "cielon-voice",
+ "cielon-zgx-pixels",
+ "core-foundation 0.10.1",
+ "core-graphics 0.24.0",
+ "embed-resource",
+ "fontdb",
+ "foreign-types",
+ "image",
+ "json5 0.4.1",
+ "libc",
+ "libdbus-sys",
+ "lz4_flex",
+ "mermaid-rs-renderer",
+ "miniz_oxide 0.8.9",
+ "objc",
+ "objc2 0.6.4",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "open",
+ "png 0.18.1",
+ "resvg",
+ "rusqlite",
+ "rustc-hash 2.1.3",
+ "serde",
+ "serde_json",
+ "sha2",
+ "similar",
+ "tempfile",
+ "tokio",
+ "ttf-parser",
+ "tungstenite",
+ "ureq 2.12.1",
+ "usvg",
+ "windows-sys 0.61.2",
+ "zatex",
+ "zgx",
+ "zgx-desktop",
+ "zgx-gpu",
+ "zgx-run",
+ "zgx-script",
+]
+
+[[package]]
+name = "cielon-zgx-pixels"
+version = "0.0.0"
+
+[[package]]
 name = "clap"
 version = "4.6.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6627,199 +6820,6 @@ name = "zeroize"
 version = "1.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e13084392c5e4bc371903e2935a5eaeed24905a7511356b883835e18a78f6879"
-
-[[package]]
-name = "zeron-cli"
-version = "0.3.36"
-dependencies = [
- "anyhow",
- "clap",
- "libc",
- "tokio",
- "tracing",
- "tracing-subscriber",
- "windows-sys 0.61.2",
- "zeron-launch",
- "zeron-update",
-]
-
-[[package]]
-name = "zeron-launch"
-version = "0.3.36"
-dependencies = [
- "libc",
- "serde",
- "serde_json",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "zeron-notify"
-version = "0.3.36"
-dependencies = [
- "objc",
- "sha2",
- "tracing",
- "windows",
-]
-
-[[package]]
-name = "zeron-plugin-guard"
-version = "0.3.36"
-dependencies = [
- "serde_json",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "zeron-preview-label"
-version = "0.3.36"
-
-[[package]]
-name = "zeron-proto"
-version = "0.3.36"
-dependencies = [
- "chrono",
- "pulldown-cmark 0.12.2",
- "serde",
- "serde_json",
- "uuid",
-]
-
-[[package]]
-name = "zeron-theme"
-version = "0.3.36"
-dependencies = [
- "anyhow",
- "clap",
- "json5 0.4.1",
- "plist",
- "serde",
- "serde_json",
- "sha2",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "zeron-update"
-version = "0.3.36"
-dependencies = [
- "anyhow",
- "futures",
- "hex",
- "libc",
- "reqwest",
- "ring",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "tokio",
- "tracing",
- "windows-sys 0.61.2",
- "zip",
-]
-
-[[package]]
-name = "zeron-visual"
-version = "0.3.36"
-dependencies = [
- "base64 0.22.1",
- "gltf",
- "image",
- "mlua",
- "naga",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "zeron-visual-gpu"
-version = "0.3.36"
-dependencies = [
- "pollster",
- "tracing",
- "wgpu",
- "zeron-visual",
-]
-
-[[package]]
-name = "zeron-voice"
-version = "0.3.36"
-dependencies = [
- "anyhow",
- "cpal",
- "reqwest",
- "rubato",
- "serde",
- "serde_json",
- "sha2",
- "sys-locale",
- "tokio",
- "transcribe-cpp",
-]
-
-[[package]]
-name = "zeron-zgx"
-version = "0.0.0"
-dependencies = [
- "base64 0.22.1",
- "block",
- "chrono",
- "core-foundation 0.10.1",
- "core-graphics 0.24.0",
- "embed-resource",
- "fontdb",
- "foreign-types",
- "image",
- "json5 0.4.1",
- "libc",
- "libdbus-sys",
- "lz4_flex",
- "mermaid-rs-renderer",
- "miniz_oxide 0.8.9",
- "objc",
- "objc2 0.6.4",
- "objc2-app-kit 0.3.2",
- "objc2-foundation 0.3.2",
- "open",
- "png 0.18.1",
- "resvg",
- "rusqlite",
- "rustc-hash 2.1.3",
- "serde",
- "serde_json",
- "sha2",
- "similar",
- "tempfile",
- "tokio",
- "ttf-parser",
- "tungstenite",
- "ureq 2.12.1",
- "usvg",
- "windows-sys 0.61.2",
- "zatex",
- "zeron-cli",
- "zeron-launch",
- "zeron-notify",
- "zeron-plugin-guard",
- "zeron-preview-label",
- "zeron-proto",
- "zeron-theme",
- "zeron-update",
- "zeron-visual",
- "zeron-visual-gpu",
- "zeron-voice",
- "zeron-zgx-pixels",
- "zgx",
- "zgx-desktop",
- "zgx-gpu",
- "zgx-run",
- "zgx-script",
-]
-
-[[package]]
-name = "zeron-zgx-pixels"
-version = "0.0.0"
 
 [[package]]
 name = "zerotrie"

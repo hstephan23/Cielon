@@ -179,7 +179,7 @@ fn raise_open_files() {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     // SAFETY: first operation in main, before spawning any workers.
     #[cfg(feature = "community")]
-    unsafe { zeron_cli::init_community(); }
+    unsafe { cielon_cli::init_community(); }
     #[cfg(unix)]
     raise_open_files();
     let argv: Vec<String> = std::env::args().collect();
@@ -195,9 +195,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         unsafe { std::env::set_var("WEBKIT_DMABUF_RENDERER_FORCE_SHM", "1") };
     }
     let mut open_url = None;
-    zeron_update::set_app_version(about::APP_VERSION);
+    cielon_update::set_app_version(about::APP_VERSION);
     #[cfg(feature = "beta")]
-    zeron_update::set_app_follows_channels();
+    cielon_update::set_app_follows_channels();
     if is_verify_package_command(&argv) {
         return verify_packaged_resources();
     }
@@ -212,24 +212,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if !is_metadata_cli_command(&argv) {
             cache_windows_verified_version_dir(verified_version_dir);
             if let Some(engine) = windows_engine_path() {
-                zeron_launch::set_full_app_engine(engine);
+                cielon_launch::set_full_app_engine(engine);
             }
         }
     }
     if cfg!(feature = "beta") || !dev_launch(&argv[1..]) {
-        match zeron_cli::run(about::APP_VERSION, zeron_cli::Engines::Helper) {
-            zeron_cli::Launch::Done(result) => {
+        match cielon_cli::run(about::APP_VERSION, cielon_cli::Engines::Helper) {
+            cielon_cli::Launch::Done(result) => {
                 return result.map_err(Into::into);
             }
-            zeron_cli::Launch::Window { open_url: url, safe_mode } => {
+            cielon_cli::Launch::Window { open_url: url, safe_mode } => {
                 open_url = url;
                 if safe_mode {
                     plugins::ask_zeron_template();
                 }
             }
-            zeron_cli::Launch::Engine(_) => unreachable!("the helper runs the engine's commands"),
+            cielon_cli::Launch::Engine(_) => unreachable!("the helper runs the engine's commands"),
             #[cfg(target_os = "linux")]
-            zeron_cli::Launch::Appshot => return Err("Appshots from the command line aren't in this app yet".into()),
+            cielon_cli::Launch::Appshot => return Err("Appshots from the command line aren't in this app yet".into()),
         }
     }
     // A packaged release runs from its bundled `ui/` folder (never the build
@@ -289,9 +289,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     compile_ahead(&screen);
     #[cfg(windows)]
     {
-        zeron_notify::set_app_bundle_id(zeron_update::LAUNCHD_LABEL);
+        cielon_notify::set_app_bundle_id(cielon_update::LAUNCHD_LABEL);
         if let Ok(exe) = std::env::current_exe() {
-            zeron_notify::set_app_icon_path(&exe);
+            cielon_notify::set_app_icon_path(&exe);
         }
     }
     let ran_primary = std::rc::Rc::new(std::cell::Cell::new(false));
@@ -301,7 +301,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     if cfg!(feature = "beta") {
         application = application
-            .application_id(zeron_update::LAUNCHD_LABEL)?
+            .application_id(cielon_update::LAUNCHD_LABEL)?
             .on_application_event(|event, _| match event {
                 zgx_desktop::ApplicationEvent::OpenUrls(urls) => {
                     links::activate();
@@ -343,7 +343,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if !relaunch::asked() {
             quit_prompt::after_quit();
         }
-        zeron_voice::release_models();
+        cielon_voice::release_models();
         about::install_on_quit();
         relaunch::after_quit();
     }
@@ -1144,7 +1144,7 @@ fn fallback_ui_dir() -> PathBuf {
         if let Ok(exe) = std::env::current_exe() {
             let canonical = std::fs::canonicalize(&exe)
                 .ok()
-                .map(zeron_update::strip_verbatim_prefix);
+                .map(cielon_update::strip_verbatim_prefix);
             let installed_at = windows_installed_at_env();
             if let Some(first) = bundled_ui_candidates(
                 Platform::CURRENT,
@@ -1204,7 +1204,7 @@ fn resolve_windows_root_for(
     windows_installed_at: Option<&std::ffi::OsStr>,
     version: &str,
 ) -> Option<PathBuf> {
-    zeron_update::resolve_windows_install_root(exe, canonical_exe, windows_installed_at, Some(version))
+    cielon_update::resolve_windows_install_root(exe, canonical_exe, windows_installed_at, Some(version))
 }
 
 /// Resolve the packaged Windows engine executable path from the single
@@ -1219,7 +1219,7 @@ fn resolve_windows_engine_for(
 ) -> Option<PathBuf> {
     let root = resolve_windows_root_for(exe, canonical_exe, windows_installed_at, version)?;
     let version_dir = root.join("beta").join(version);
-    zeron_update::windows_version_files_complete(&version_dir)
+    cielon_update::windows_version_files_complete(&version_dir)
         .then(|| version_dir.join("engine").join("cielon.exe"))
 }
 
@@ -1249,7 +1249,7 @@ fn windows_install_root() -> Option<PathBuf> {
         let exe = std::env::current_exe().ok()?;
         let canonical = std::fs::canonicalize(&exe)
             .ok()
-            .map(zeron_update::strip_verbatim_prefix);
+            .map(cielon_update::strip_verbatim_prefix);
         let installed_at = windows_installed_at_env();
         resolve_windows_root_for(
             &exe,
@@ -1266,7 +1266,7 @@ fn windows_verified_version_dir() -> Option<PathBuf> {
     WINDOWS_VERIFIED_VERSION_DIR
         .get_or_init(|| {
             let version_dir = windows_install_root()?.join("beta").join(about::APP_VERSION);
-            zeron_update::windows_version_files_complete(&version_dir).then_some(version_dir)
+            cielon_update::windows_version_files_complete(&version_dir).then_some(version_dir)
         })
         .clone()
 }
@@ -1331,10 +1331,10 @@ fn resolve_bundled_ui_for(
         .find(|ui| match platform {
             Platform::Windows => ui
                 .parent()
-                .is_some_and(zeron_update::windows_version_files_complete),
+                .is_some_and(cielon_update::windows_version_files_complete),
             Platform::MacOs | Platform::Other => ui
                 .parent()
-                .is_some_and(zeron_update::packaged_resources_complete),
+                .is_some_and(cielon_update::packaged_resources_complete),
         })
 }
 
@@ -1356,7 +1356,7 @@ fn bundled_ui() -> Option<PathBuf> {
                 let exe = std::env::current_exe().ok()?;
                 let canonical = std::fs::canonicalize(&exe)
                     .ok()
-                    .map(zeron_update::strip_verbatim_prefix);
+                    .map(cielon_update::strip_verbatim_prefix);
                 let installed_at = windows_installed_at_env();
                 resolve_bundled_ui_for(
                     Platform::CURRENT,
@@ -1372,7 +1372,7 @@ fn bundled_ui() -> Option<PathBuf> {
 
 fn windows_installed_at_env() -> Option<std::ffi::OsString> {
     #[cfg(windows)]
-    return std::env::var_os(zeron_update::INSTALLED_AT_ENV);
+    return std::env::var_os(cielon_update::INSTALLED_AT_ENV);
     #[cfg(not(windows))]
     None
 }
@@ -1705,13 +1705,13 @@ fn verify_packaged_resources() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(windows)]
     {
         let exe = std::env::current_exe()?;
-        let root = zeron_update::windows::install_directory_for(&exe, Some(about::APP_VERSION))
+        let root = cielon_update::windows::install_directory_for(&exe, Some(about::APP_VERSION))
             .map(|dir| dir.join("beta").join(about::APP_VERSION))
             .or_else(|| bundled_ui().and_then(|ui| ui.parent().map(std::path::Path::to_path_buf)))
             .ok_or_else(missing_bundled_ui_message)?;
-        let manifest = zeron_update::verify_windows_version_files(
+        let manifest = cielon_update::verify_windows_version_files(
             &root,
-            zeron_update::ManifestPolicy::Required,
+            cielon_update::ManifestPolicy::Required,
         )
         .map_err(|err| err.to_string())?
         .ok_or_else(missing_bundled_ui_message)?;
@@ -1740,9 +1740,9 @@ fn verify_packaged_resources() -> Result<(), Box<dyn std::error::Error>> {
             let Some(root) = ui.parent() else {
                 return Err(missing_bundled_ui_message().into());
             };
-            let manifest = zeron_update::verify_packaged_resources(
+            let manifest = cielon_update::verify_packaged_resources(
                 root,
-                zeron_update::ManifestPolicy::Required,
+                cielon_update::ManifestPolicy::Required,
             )
             .map_err(|err| err.to_string())?
             .ok_or_else(missing_bundled_ui_message)?;
@@ -2477,7 +2477,7 @@ mod bundled_ui_tests {
 
     fn write_complete_ui(ui: &std::path::Path) {
         std::fs::create_dir_all(ui).unwrap();
-        for file in zeron_update::REQUIRED_UI_FILES {
+        for file in cielon_update::REQUIRED_UI_FILES {
             std::fs::write(ui.join(file), "return {}").unwrap();
         }
     }
@@ -2488,7 +2488,7 @@ mod bundled_ui_tests {
         write_complete_ui(&version_dir.join("ui"));
         let mut builtins = serde_json::Map::new();
         let mut builtins_sha256 = serde_json::Map::new();
-        for id in zeron_update::REQUIRED_BUILTIN_PLUGINS {
+        for id in cielon_update::REQUIRED_BUILTIN_PLUGINS {
             let plugin = version_dir.join("plugins-builtin").join(id);
             std::fs::create_dir_all(&plugin).unwrap();
             let manifest_json = format!(r#"{{"id":"{id}","entry":"init.luau"}}"#);
@@ -2508,10 +2508,10 @@ mod bundled_ui_tests {
             );
         }
         std::fs::write(
-            version_dir.join(zeron_update::PACKAGE_MANIFEST_FILE),
+            version_dir.join(cielon_update::PACKAGE_MANIFEST_FILE),
             serde_json::json!({
                 "engine_version": "0.3.23",
-                "ui": zeron_update::REQUIRED_UI_FILES,
+                "ui": cielon_update::REQUIRED_UI_FILES,
                 "builtins": builtins,
                 "builtins_sha256": builtins_sha256,
             })
@@ -2658,7 +2658,7 @@ mod bundled_ui_tests {
             std::fs::write(ui.join("ds/transcript.luau"), "return {}").unwrap();
             let mut builtins = serde_json::Map::new();
             let mut builtins_sha256 = serde_json::Map::new();
-            for id in zeron_update::REQUIRED_BUILTIN_PLUGINS {
+            for id in cielon_update::REQUIRED_BUILTIN_PLUGINS {
                 let plugin = resource_root.join("plugins-builtin").join(id);
                 std::fs::create_dir_all(&plugin).unwrap();
                 let manifest_json = format!(r#"{{"id":"{id}","entry":"init.luau"}}"#);
@@ -2677,10 +2677,10 @@ mod bundled_ui_tests {
                     }),
                 );
             }
-            let mut ui_files: Vec<&str> = zeron_update::REQUIRED_UI_FILES.to_vec();
+            let mut ui_files: Vec<&str> = cielon_update::REQUIRED_UI_FILES.to_vec();
             ui_files.push("ds/transcript.luau");
             std::fs::write(
-                resource_root.join(zeron_update::PACKAGE_MANIFEST_FILE),
+                resource_root.join(cielon_update::PACKAGE_MANIFEST_FILE),
                 serde_json::json!({
                     "engine_version": "0.3.23",
                     "ui": ui_files,
@@ -2896,28 +2896,28 @@ mod bundled_ui_tests {
     #[test]
     fn strip_verbatim_prefix_only_strips_short_drive_paths() {
         assert_eq!(
-            zeron_update::strip_verbatim_prefix(PathBuf::from(r"\\?\C:\Users\alice\Zeron\zeron.exe")),
+            cielon_update::strip_verbatim_prefix(PathBuf::from(r"\\?\C:\Users\alice\Zeron\zeron.exe")),
             PathBuf::from(r"C:\Users\alice\Zeron\zeron.exe")
         );
         assert_eq!(
-            zeron_update::strip_verbatim_prefix(PathBuf::from(r"\\?\UNC\server\share\zeron.exe")),
+            cielon_update::strip_verbatim_prefix(PathBuf::from(r"\\?\UNC\server\share\zeron.exe")),
             PathBuf::from(r"\\?\UNC\server\share\zeron.exe")
         );
         assert_eq!(
-            zeron_update::strip_verbatim_prefix(PathBuf::from(r"\\?\Volume{01234567-89ab-cdef-0123-456789abcdef}\zeron.exe")),
+            cielon_update::strip_verbatim_prefix(PathBuf::from(r"\\?\Volume{01234567-89ab-cdef-0123-456789abcdef}\zeron.exe")),
             PathBuf::from(r"\\?\Volume{01234567-89ab-cdef-0123-456789abcdef}\zeron.exe")
         );
         assert_eq!(
-            zeron_update::strip_verbatim_prefix(PathBuf::from(r"\\?\GLOBALROOT\Device\HarddiskVolume1\zeron.exe")),
+            cielon_update::strip_verbatim_prefix(PathBuf::from(r"\\?\GLOBALROOT\Device\HarddiskVolume1\zeron.exe")),
             PathBuf::from(r"\\?\GLOBALROOT\Device\HarddiskVolume1\zeron.exe")
         );
         let long_path = format!(r"\\?\C:\{}\zeron.exe", "a".repeat(250));
         assert_eq!(
-            zeron_update::strip_verbatim_prefix(PathBuf::from(&long_path)),
+            cielon_update::strip_verbatim_prefix(PathBuf::from(&long_path)),
             PathBuf::from(&long_path)
         );
         assert_eq!(
-            zeron_update::strip_verbatim_prefix(PathBuf::from("/Applications/Zeron.app")),
+            cielon_update::strip_verbatim_prefix(PathBuf::from("/Applications/Zeron.app")),
             PathBuf::from("/Applications/Zeron.app")
         );
     }

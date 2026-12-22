@@ -3,9 +3,9 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use serde_json::json;
-use zeron_theme::CustomThemeLibrary;
-pub use zeron_theme::catalog::{Choice, TemplateTheme, chosen, choice_of, find_builtin, save_choice};
-use zeron_theme::catalog::{self, describe};
+use cielon_theme::CustomThemeLibrary;
+pub use cielon_theme::catalog::{Choice, TemplateTheme, chosen, choice_of, find_builtin, save_choice};
+use cielon_theme::catalog::{self, describe};
 use zgx_desktop::WindowContext;
 use zgx_script::{ScriptHost, Shared, Value};
 
@@ -104,8 +104,8 @@ mod tests {
     use super::*;
     use std::path::Path;
     use serde_json::Value as Json;
-    use zeron_theme::ThemeVariant;
-    use zeron_theme::catalog::{Builtin, Palette, builtin, import, legibility, remove, rename};
+    use cielon_theme::ThemeVariant;
+    use cielon_theme::catalog::{Builtin, Palette, builtin, import, legibility, remove, rename};
 
     fn palette(v: &ThemeVariant, entry: &str) -> Json {
         let kind = if v.appearance.is_dark() { "dark" } else { "light" };
@@ -196,7 +196,7 @@ mod tests {
         assert!(library(&dir).entries.is_empty());
     }
 
-    use zeron_theme::Color;
+    use cielon_theme::Color;
     use zgx_script::testing::TestApp;
 
     const ROLES: &[&str] = &[

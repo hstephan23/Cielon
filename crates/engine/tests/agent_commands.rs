@@ -4,9 +4,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use zeron_engine::{EngineCore, HarnessId, default_registry};
-use zeron_mcp::{Origin, Tools, Zeron};
-use zeron_rpc::memory_client;
+use cielon_engine::{EngineCore, HarnessId, default_registry};
+use cielon_mcp::{Origin, Tools, Zeron};
+use cielon_rpc::memory_client;
 
 #[tokio::test]
 async fn an_agent_runs_commands_as_its_own_shell_tool_would() {

@@ -5,7 +5,7 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
-use zeron_proto::{HarnessId, Model, ModelOption, ModelOptionChoice, ReasoningLevel};
+use cielon_proto::{HarnessId, Model, ModelOption, ModelOptionChoice, ReasoningLevel};
 
 pub const SCHEMA: u32 = 1;
 pub const PATH: &str = "/models/v1.json";

@@ -109,7 +109,7 @@ class PlanTests(unittest.TestCase):
 
     def test_version_bumps_select_nothing(self):
         bump = [{"filename": "Cargo.toml", "patch": '@@ -37 +37 @@\n-version = "0.2.126"\n+version = "0.2.127"'},
-                {"filename": "Cargo.lock", "patch": ' name = "zeron-engine"\n-version = "0.2.126"\n+version = "0.2.127"'}]
+                {"filename": "Cargo.lock", "patch": ' name = "cielon-engine"\n-version = "0.2.126"\n+version = "0.2.127"'}]
         self.assertEqual(selected(plan.plan(bump, "full")), set())
         dep = [{"filename": "Cargo.lock",
                 "patch": '-version = "1.0.1"\n+version = "1.0.2"\n-checksum = "aa"\n+checksum = "bb"'}]
@@ -121,7 +121,7 @@ class PlanTests(unittest.TestCase):
         off, flags = plan.gated(change, "fast", suites)
         self.assertEqual(off, {"windows": ["app"]})
         self.assertEqual(flags, {})
-        app = files("crates/mobile/src/lib.rs", "apps/zeron/src/main.rs", patch="+x")
+        app = files("crates/mobile/src/lib.rs", "apps/cielon/src/main.rs", patch="+x")
         off, flags = plan.gated(app, "fast", plan.plan(app, "fast"))
         self.assertNotIn("windows", off)
         self.assertNotIn("ios", off)

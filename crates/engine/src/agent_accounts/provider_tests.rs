@@ -3114,7 +3114,7 @@ async fn claude_for_pi_signs_in_as_pis_own_login_on_this_device_or_for_another()
     })
     .await;
     let tmp = tempfile::tempdir().unwrap();
-    let routes = zeron_preview::login::CallbackRoutes::default();
+    let routes = cielon_preview::login::CallbackRoutes::default();
     let config = AgentAccountsConfig::isolated(tmp.path());
     let accounts = AgentAccounts::with_endpoints(config.clone(), mocked(&server.base), routes.clone());
     let file = config.pi_agent_dir.join("auth.json");
@@ -3162,7 +3162,7 @@ async fn claude_for_pi_signs_in_when_the_profile_is_rate_limited() {
     })
     .await;
     let tmp = tempfile::tempdir().unwrap();
-    let routes = zeron_preview::login::CallbackRoutes::default();
+    let routes = cielon_preview::login::CallbackRoutes::default();
     let config = AgentAccountsConfig::isolated(tmp.path());
     let accounts = AgentAccounts::with_endpoints(config.clone(), mocked(&server.base), routes.clone());
     let start = accounts

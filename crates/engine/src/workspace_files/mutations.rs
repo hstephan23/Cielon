@@ -1,5 +1,5 @@
 use super::*;
-use zeron_proto::{
+use cielon_proto::{
     CreateWorkspaceEntryRequest, MoveWorkspaceEntryRequest, WorkspaceMutationOutcome,
     WorkspaceMutationRejection as Reason,
 };
@@ -9,7 +9,7 @@ type MutationResult<T> = Result<T, (Reason, String)>;
 impl WorkspaceFiles {
     pub async fn delete_entry(
         &self,
-        request: zeron_proto::DeleteWorkspaceEntryRequest,
+        request: cielon_proto::DeleteWorkspaceEntryRequest,
     ) -> Result<WorkspaceMutationOutcome, WorkspaceFilesError> {
         let workspace = self.resolve_target(&request.target).await?;
         let gate = self
@@ -295,7 +295,7 @@ fn create_no_replace(root: &Path, relative: &Path, dir: bool) -> std::io::Result
 
 fn delete_blocking(
     workspace: &ResolvedWorkspace,
-    request: &zeron_proto::DeleteWorkspaceEntryRequest,
+    request: &cielon_proto::DeleteWorkspaceEntryRequest,
     cancel: &AtomicBool,
 ) -> MutationResult<()> {
     if request.operation_id.is_empty() || request.operation_id.len() > 128 {
@@ -868,7 +868,7 @@ mod tests {
             checkout_id: "checkout".into(),
             root: root.into(),
         };
-        let mut req = zeron_proto::DeleteWorkspaceEntryRequest {
+        let mut req = cielon_proto::DeleteWorkspaceEntryRequest {
             target: request(root, "folder", "unused").target,
             operation_id: "delete".into(),
             expected_checkout_id: "checkout".into(),
@@ -902,7 +902,7 @@ mod tests {
             checkout_id: "checkout".into(),
             root: dir.path().into(),
         };
-        let req = zeron_proto::DeleteWorkspaceEntryRequest {
+        let req = cielon_proto::DeleteWorkspaceEntryRequest {
             target: request(dir.path(), "folder", "unused").target,
             operation_id: "delete".into(),
             expected_checkout_id: "checkout".into(),

@@ -3,10 +3,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use async_trait::async_trait;
-pub use zeron_proto::{EngineInfo, HarnessId, WorkspaceScope};
-use zeron_rpc::{RpcError, RpcReply, RpcService, methods};
+pub use cielon_proto::{EngineInfo, HarnessId, WorkspaceScope};
+use cielon_rpc::{RpcError, RpcReply, RpcService, methods};
 
-use zeron_sync::DocsStore;
+use cielon_sync::DocsStore;
 
 pub mod acp_registry;
 pub mod agent_accounts;
@@ -134,22 +134,22 @@ pub use workspace_host::{
     DEFAULT_ORG_ID, DEFAULT_USER_ID, WORKSPACE_DOC_ID, WorkspaceHost, WorkspaceHostConfig,
 };
 pub use workspace_search::WorkspaceSearch;
-pub use zeron_preview::Scope as PreviewScope;
+pub use cielon_preview::Scope as PreviewScope;
 
 pub(crate) const LEGACY_UNKNOWN_DEVICE_NAME: &str = "unknown-device";
 
 #[derive(Debug, thiserror::Error)]
 pub enum EngineError {
     #[error(transparent)]
-    Token(#[from] zeron_rpc::TokenError),
+    Token(#[from] cielon_rpc::TokenError),
     #[error("doc: {0}")]
-    Doc(#[from] zeron_doc::DocError),
+    Doc(#[from] cielon_doc::DocError),
     #[error("journal: {0}")]
     Journal(#[from] run_journal::JournalError),
     #[error("store: {0}")]
-    Store(#[from] zeron_sync::StoreError),
+    Store(#[from] cielon_sync::StoreError),
     #[error("harness: {0}")]
-    Harness(#[from] zeron_harness::HarnessError),
+    Harness(#[from] cielon_harness::HarnessError),
     #[error("io: {0}")]
     Io(#[from] std::io::Error),
     #[error("permission denied: {0}")]
@@ -190,7 +190,7 @@ pub struct EngineCore {
     pub commands: commands::Commands,
     pub remote_terminals: remote_terminals::RemoteTerminals,
     pub project_actions: ProjectActionsStore,
-    pub previews: zeron_preview::PreviewService,
+    pub previews: cielon_preview::PreviewService,
     pub change_requests: CheckoutChangeRequests,
     pub diff_sync: CheckoutDiffSync,
     pub spaces_sync: SpacesSync,
@@ -208,11 +208,11 @@ pub struct EngineCore {
     workspace_scope: WorkspaceScope,
     device_room_org: std::sync::Mutex<Option<String>>,
     auth: std::sync::Mutex<Option<Auth>>,
-    links: std::sync::Mutex<Option<Arc<zeron_rpc::LinkCache>>>,
-    updater: std::sync::Mutex<Option<zeron_update::Updater>>,
+    links: std::sync::Mutex<Option<Arc<cielon_rpc::LinkCache>>>,
+    updater: std::sync::Mutex<Option<cielon_update::Updater>>,
     updater_wake: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
     cloud: std::sync::Mutex<Option<runner::CloudRunner>>,
-    _agent_ledger: zeron_harness::process::registry::Attachment,
+    _agent_ledger: cielon_harness::process::registry::Attachment,
     _instance_lock: InstanceLock,
 }
 
@@ -263,8 +263,8 @@ impl EngineCore {
         let data_dir = profile.device_root();
         std::fs::create_dir_all(data_dir)?;
         update_trial::refuse_mid_update(data_dir)?;
-        let agent_ledger = zeron_harness::process::registry::attach(data_dir);
-        zeron_harness::process::registry::sweep_in_background(data_dir);
+        let agent_ledger = cielon_harness::process::registry::attach(data_dir);
+        cielon_harness::process::registry::sweep_in_background(data_dir);
         let legacy_uploads_root = profile.claim_legacy_uploads_root()?;
         let device_id = load_or_create_device_id(data_dir)?;
         registry.load_prefs(data_dir);
@@ -286,7 +286,7 @@ impl EngineCore {
                 edge: edge.clone(),
             },
         );
-        let holds_work = zeron_update::transaction::in_trial() || wake_update::armed();
+        let holds_work = cielon_update::transaction::in_trial() || wake_update::armed();
         if holds_work {
             doc_host.hold_work();
         }
@@ -346,7 +346,7 @@ impl EngineCore {
         let mcp_servers = mcp_servers::McpServers::new(&profile, data_dir, &device_id, edge.as_ref());
         sessions.set_mcp_servers(mcp_servers.clone());
         if let Some(bin_dir) = managed::ensure_cli_shim(data_dir) {
-            zeron_harness::set_zeron_cli_bin_dir(bin_dir);
+            cielon_harness::set_zeron_cli_bin_dir(bin_dir);
             sessions.set_cli_shim_ready(true);
         } else {
             sessions.set_cli_shim_ready(false);
@@ -394,7 +394,7 @@ impl EngineCore {
         commands.follow_chats(workspace.watch_chats());
         let project_actions = ProjectActionsStore::open(profile.store_root())?;
         doc_host.set_project_action_runtime(project_actions.clone(), terminals.clone());
-        let previews = zeron_preview::PreviewService::new(
+        let previews = cielon_preview::PreviewService::new(
             profile.store_root().join("previews.json"),
             device_id.clone(),
             local_device_name(&device_id),
@@ -532,7 +532,7 @@ impl EngineCore {
         self.workspace_scope
     }
 
-    pub fn update_quiescence(&self, cloud: bool) -> zeron_update::QuiescentCheck {
+    pub fn update_quiescence(&self, cloud: bool) -> cielon_update::QuiescentCheck {
         let sessions = self.sessions.clone();
         let terminals = self.terminals.clone();
         let commands = self.commands.clone();
@@ -581,7 +581,7 @@ impl EngineCore {
         .clone()
     }
 
-    pub fn set_links(&self, links: Arc<zeron_rpc::LinkCache>) {
+    pub fn set_links(&self, links: Arc<cielon_rpc::LinkCache>) {
         self.doc_host.set_links(links.clone());
         self.plugins.set_links(links.clone());
         *self
@@ -590,7 +590,7 @@ impl EngineCore {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(links);
     }
 
-    pub fn links(&self) -> Option<Arc<zeron_rpc::LinkCache>> {
+    pub fn links(&self) -> Option<Arc<cielon_rpc::LinkCache>> {
         self.links
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -604,14 +604,14 @@ impl EngineCore {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(handle);
     }
 
-    pub fn set_updater(&self, updater: zeron_update::Updater) {
+    pub fn set_updater(&self, updater: cielon_update::Updater) {
         *self
             .updater
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(updater);
     }
 
-    pub fn updater(&self) -> Option<zeron_update::Updater> {
+    pub fn updater(&self) -> Option<cielon_update::Updater> {
         self.updater
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -621,7 +621,7 @@ impl EngineCore {
     pub async fn dial_device(
         &self,
         device_id: &str,
-    ) -> Result<Arc<zeron_rpc::RpcClient>, EngineError> {
+    ) -> Result<Arc<cielon_rpc::RpcClient>, EngineError> {
         let links = self
             .links()
             .ok_or_else(|| EngineError::Other("peer links unavailable (offline)".into()))?;
@@ -631,10 +631,10 @@ impl EngineCore {
             .map_err(|e| EngineError::Other(e.to_string()))
     }
 
-    pub fn start_host_relay(&self, edge_url: &str) -> zeron_rpc::HostRelay {
+    pub fn start_host_relay(&self, edge_url: &str) -> cielon_rpc::HostRelay {
         let auth = self.auth();
         let mut config =
-            zeron_rpc::HostRelayConfig::new(edge_url, self.device_id.clone(), Arc::new(auth));
+            cielon_rpc::HostRelayConfig::new(edge_url, self.device_id.clone(), Arc::new(auth));
         config.org_id = self
             .device_room_org
             .lock()
@@ -645,7 +645,7 @@ impl EngineCore {
             config.on_connected = Some(Arc::new(|| wake_trace::mark(wake_trace::Stage::Relay)));
         }
         let doc_host = self.doc_host.clone();
-        let on_nudge: zeron_rpc::NudgeHandler = Arc::new(move |chat_id: String| {
+        let on_nudge: cielon_rpc::NudgeHandler = Arc::new(move |chat_id: String| {
             wake_trace::mark(wake_trace::Stage::Nudge);
             match doc_host.enqueue_wakeup(&chat_id) {
                 Ok(()) => true,
@@ -659,7 +659,7 @@ impl EngineCore {
         if let Some(activity) = self.relay_activity() {
             service = activity.wrap(service);
         }
-        zeron_rpc::HostRelay::spawn(config, service, on_nudge)
+        cielon_rpc::HostRelay::spawn(config, service, on_nudge)
     }
 
     pub fn rpc_service(&self) -> Arc<EngineRpc> {
@@ -795,7 +795,7 @@ pub struct Engine {
 
 pub struct EngineRuntime {
     core: EngineCore,
-    host_relay: std::sync::Mutex<Option<zeron_rpc::HostRelay>>,
+    host_relay: std::sync::Mutex<Option<cielon_rpc::HostRelay>>,
     notifier: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
@@ -804,13 +804,13 @@ struct HeadlessRpc {
     doc_host: DocHost,
     stop_tx: tokio::sync::mpsc::UnboundedSender<()>,
     data_dir: PathBuf,
-    activity: Arc<zeron_rpc::IpcActivity>,
+    activity: Arc<cielon_rpc::IpcActivity>,
 }
 
 #[async_trait]
 impl RpcService for HeadlessRpc {
     async fn handle(&self, method: &str, params: serde_json::Value) -> Result<RpcReply, RpcError> {
-        if zeron_rpc::caller().is_local() {
+        if cielon_rpc::caller().is_local() {
             self.activity.note_activity();
         }
         if method == methods::QUIESCE_FOR_SLEEP {
@@ -1037,12 +1037,12 @@ impl Engine {
         Ok(EngineInfo {
             device_id: load_or_create_device_id(&config.data_dir)?,
             workspace_scope,
-            cursor_sdk_version: Some(zeron_harness::CursorHarness::sdk_version().into()),
+            cursor_sdk_version: Some(cielon_harness::CursorHarness::sdk_version().into()),
             capabilities: {
-                let mut capabilities = zeron_proto::capabilities::current();
+                let mut capabilities = cielon_proto::capabilities::current();
                 if desktop_notify::enabled() {
                     capabilities
-                        .push(zeron_proto::capabilities::DESKTOP_NOTIFICATIONS_V1.to_string());
+                        .push(cielon_proto::capabilities::DESKTOP_NOTIFICATIONS_V1.to_string());
                 }
                 capabilities
             },
@@ -1091,7 +1091,7 @@ impl Engine {
                 .is_some_and(|token| !token.trim().is_empty()),
         };
         if edge_enabled {
-            zeron_sync::net_path::spawn_path_monitor();
+            cielon_sync::net_path::spawn_path_monitor();
         }
         let device_room_org = match profile.scope() {
             WorkspaceScope::Local => None,
@@ -1141,13 +1141,13 @@ impl Engine {
         core.set_auth(auth.clone());
         if let Some(identity) = auth.runner_identity() {
             if runner::is_cloud_platform()
-                && let Some((dir, (major, minor, patch))) = zeron_harness::newest_node_dir()
+                && let Some((dir, (major, minor, patch))) = cielon_harness::newest_node_dir()
             {
                 tracing::info!(dir = %dir.display(), version = %format!("{major}.{minor}.{patch}"),
                     "agents run on the machine's newest Node");
-                zeron_harness::prefer_node_dir(dir);
+                cielon_harness::prefer_node_dir(dir);
             }
-            let tokens: Arc<dyn zeron_rpc::TokenSource> = Arc::new(auth.clone());
+            let tokens: Arc<dyn cielon_rpc::TokenSource> = Arc::new(auth.clone());
             wake_trace::report_to(identity.edge_url(), tokens.clone());
             let broker = credentials::CredentialBroker::new(
                 credentials::BrokerConfig::detect(&device_root),
@@ -1249,7 +1249,7 @@ impl Engine {
                 // After VM ACPI S3 resume, speculatively pre-warm the session's
                 // harness if idle (e.g. during desktop speculative wake-on-type).
                 tokio::spawn(async move {
-                    let mut wake_rx = zeron_sync::wake::subscribe();
+                    let mut wake_rx = cielon_sync::wake::subscribe();
                     while let Ok(()) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) =
                         wake_rx.recv().await
                     {
@@ -1258,7 +1258,7 @@ impl Engine {
                 });
             }
             core.set_cloud(runner::CloudRunner::new(broker, activity, heartbeat));
-            if zeron_proto::is_org_cloud_device(identity.device_id()) {
+            if cielon_proto::is_org_cloud_device(identity.device_id()) {
                 let org_sync = core.org_sync.clone();
                 let plugins = core.plugins.clone();
                 let mcp_servers = core.mcp_servers.clone();
@@ -1284,7 +1284,7 @@ impl Engine {
         let preview_device = core.device_id.clone();
         let preview_terminals = core.terminals.clone();
         let preview_sessions = core.sessions.clone();
-        let projects = Arc::new(move || zeron_preview::Scope {
+        let projects = Arc::new(move || cielon_preview::Scope {
             chats: preview_chats
                 .borrow()
                 .iter()
@@ -1292,7 +1292,7 @@ impl Engine {
                 .filter_map(|chat| Some((chat.id.clone(), std::path::PathBuf::from(chat.cwd.clone()?))))
                 .collect(),
             terminals: preview_terminals.chats(),
-            reserved_ports: zeron_harness::agent_ports::reserved(),
+            reserved_ports: cielon_harness::agent_ports::reserved(),
             live: preview_sessions.active_count() > 0 || preview_terminals.any_open(),
         });
         {
@@ -1301,7 +1301,7 @@ impl Engine {
             let mut terminals = core.terminals.watch_opened();
             let mut chats = core.workspace.watch_chats();
             let device = core.device_id.clone();
-            let folders = move |chats: &[zeron_proto::Chat]| -> Vec<(String, Option<String>)> {
+            let folders = move |chats: &[cielon_proto::Chat]| -> Vec<(String, Option<String>)> {
                 chats
                     .iter()
                     .filter(|chat| chat.device_id == device)
@@ -1325,7 +1325,7 @@ impl Engine {
                 }
             });
         }
-        let preview_signaling = edge_enabled.then(|| zeron_preview::signaling::Config {
+        let preview_signaling = edge_enabled.then(|| cielon_preview::signaling::Config {
             edge_url: active_edge_url.clone(),
             org_id: preview_org,
             tokens: Arc::new(auth.clone()),
@@ -1340,16 +1340,16 @@ impl Engine {
                 let previews = core.previews.clone();
                 let mut shares_rx = core.org_sync.watch_shares();
                 let device_id = core.device_id.clone();
-                let shared_rooms = move |shares: &[zeron_proto::ShareSummary]| -> Vec<(String, bool)> {
+                let shared_rooms = move |shares: &[cielon_proto::ShareSummary]| -> Vec<(String, bool)> {
                     shares
                         .iter()
                         .filter(|share| !share.frozen && !share.archived)
                         .filter_map(|share| {
-                            if share.role == zeron_proto::ShareRole::Owner
+                            if share.role == cielon_proto::ShareRole::Owner
                                 && share.host_device_id == device_id
                             {
                                 Some((share.chat_id.clone(), true))
-                            } else if share.role != zeron_proto::ShareRole::Owner {
+                            } else if share.role != cielon_proto::ShareRole::Owner {
                                 Some((share.chat_id.clone(), false))
                             } else {
                                 None
@@ -1374,12 +1374,12 @@ impl Engine {
                 config.edge_url.trim_end_matches('/')
             ));
         }
-        zeron_update::channel::set_data_dir(&config.data_dir);
-        let updater = zeron_update::Updater::spawn(config.edge_url.clone(), Some(quiescent));
-        updater.follow_wakes(zeron_sync::wake::subscribe());
+        cielon_update::channel::set_data_dir(&config.data_dir);
+        let updater = cielon_update::Updater::spawn(config.edge_url.clone(), Some(quiescent));
+        updater.follow_wakes(cielon_sync::wake::subscribe());
         let version_change_docs = core.doc_host.downgrade();
         let version_change_registry = core.workspace.downgrade();
-        zeron_update::set_before_restart(move || {
+        cielon_update::set_before_restart(move || {
             let (Some(version_change_docs), Some(version_change_registry)) =
                 (version_change_docs.upgrade(), version_change_registry.upgrade())
             else {
@@ -1405,12 +1405,12 @@ impl Engine {
         core.set_updater(updater);
         tracing::info!(device_id = %core.device_id, "engine core assembled");
         if !runner::is_cloud_platform() {
-            zeron_harness::acp::prewarm_managed_adapters();
+            cielon_harness::acp::prewarm_managed_adapters();
         }
 
         let host_relay = edge.as_ref().map(|edge| {
             let mut link_config =
-                zeron_rpc::LinkCacheConfig::new(edge.url.clone(), Arc::new(auth.clone()));
+                cielon_rpc::LinkCacheConfig::new(edge.url.clone(), Arc::new(auth.clone()));
             link_config.org_id = device_room_org.clone();
             let workspace_for_liveness = core.workspace.clone();
             link_config.liveness = Some(Arc::new(move |device_id: &str| {
@@ -1425,9 +1425,9 @@ impl Engine {
                 if proof_auth.is_native()
                     && let Ok(native) = proof_auth.ensure_native_identity()
                 {
-                    let message = zeron_rpc::caller_proof_message(target, conn_id, ts);
+                    let message = cielon_rpc::caller_proof_message(target, conn_id, ts);
                     if let Ok(signature) = native.sign_device_link(message.as_bytes()) {
-                        return Some(zeron_rpc::CallerProof {
+                        return Some(cielon_rpc::CallerProof {
                             device: native.device_id().to_string(),
                             key: native.device_pub_key().to_string(),
                             signature,
@@ -1436,9 +1436,9 @@ impl Engine {
                 }
                 let (key, signature) =
                     plugins::signing::device_link_proof(&proof_dir, target, conn_id, ts)?;
-                Some(zeron_rpc::CallerProof { device: proof_device.clone(), key, signature })
+                Some(cielon_rpc::CallerProof { device: proof_device.clone(), key, signature })
             }));
-            let links = zeron_rpc::LinkCache::new(link_config);
+            let links = cielon_rpc::LinkCache::new(link_config);
             let links_for_presence = links.clone();
             core.workspace
                 .set_peer_alive_hook(Arc::new(move |device_id: &str| {
@@ -1499,7 +1499,7 @@ impl Engine {
         }
 
         let (stop_tx, mut stop_rx) = tokio::sync::mpsc::unbounded_channel();
-        let activity = Arc::new(zeron_rpc::IpcActivity::default());
+        let activity = Arc::new(cielon_rpc::IpcActivity::default());
         let service: Arc<dyn RpcService> = Arc::new(HeadlessRpc {
             inner: runtime.core().rpc_service(),
             doc_host: runtime.core().doc_host.clone(),
@@ -1516,11 +1516,11 @@ impl Engine {
         )
         .await?;
         let descriptor = build_descriptor(&profile, actual_port, &token_dir);
-        zeron_launch::write_descriptor_atomic(profile.store_root(), &descriptor)?;
+        cielon_launch::write_descriptor_atomic(profile.store_root(), &descriptor)?;
         runtime
             .core()
             .sessions
-            .set_ipc_token_file(zeron_rpc::ipc_auth::agent_token_path(&token_dir));
+            .set_ipc_token_file(cielon_rpc::ipc_auth::agent_token_path(&token_dir));
         if let Err(err) = runtime
             .core()
             .sessions
@@ -1540,7 +1540,7 @@ impl Engine {
 
         tokio::select! {
             result = shutdown_signal() => {
-                zeron_update::transaction::note_trial_interrupted();
+                cielon_update::transaction::note_trial_interrupted();
                 result?
             }
             requested = stop_rx.recv() => {
@@ -1574,7 +1574,7 @@ impl Engine {
         tracing::info!("shutting down");
         corruption_watch.abort();
         server.abort();
-        zeron_launch::remove_descriptor(profile.store_root());
+        cielon_launch::remove_descriptor(profile.store_root());
         runtime
             .core()
             .auth()
@@ -1590,8 +1590,8 @@ fn watch_store_corruption(store: PathBuf, restart: bool) -> tokio::task::JoinHan
     tokio::spawn(async move {
         loop {
             tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-            if zeron_sync::corruption_seen() {
-                zeron_sync::request_store_check(&store);
+            if cielon_sync::corruption_seen() {
+                cielon_sync::request_store_check(&store);
                 if restart {
                     tracing::error!("the docs store is damaged; restarting to rebuild it");
                     std::process::exit(STORE_DAMAGED_EXIT);
@@ -1649,7 +1649,7 @@ pub(crate) fn effective_idle_exit_secs(config: &EngineConfig) -> Option<u64> {
 
 pub(crate) async fn wait_for_idle_exit(
     idle_exit_secs: u64,
-    activity: Arc<zeron_rpc::IpcActivity>,
+    activity: Arc<cielon_rpc::IpcActivity>,
     descriptor_dir: impl Fn() -> Option<PathBuf>,
     is_idle: impl Fn() -> bool,
 ) {
@@ -1674,9 +1674,9 @@ pub(crate) async fn wait_for_idle_exit(
             continue;
         }
         let dir = descriptor_dir();
-        let saved_descriptor = dir.as_deref().and_then(zeron_launch::read_descriptor);
+        let saved_descriptor = dir.as_deref().and_then(cielon_launch::read_descriptor);
         if let Some(dir) = dir.as_deref() {
-            zeron_launch::remove_descriptor(dir);
+            cielon_launch::remove_descriptor(dir);
         }
         activity.reject_new_connections();
         let still_idle = !activity.has_clients_or_handshakes()
@@ -1687,7 +1687,7 @@ pub(crate) async fn wait_for_idle_exit(
         }
         activity.resume_new_connections();
         if let (Some(dir), Some(desc)) = (dir.as_deref(), saved_descriptor.as_ref())
-            && let Err(err) = zeron_launch::write_descriptor_atomic(dir, desc)
+            && let Err(err) = cielon_launch::write_descriptor_atomic(dir, desc)
         {
             tracing::warn!(
                 error = %err,
@@ -1703,20 +1703,20 @@ pub(crate) fn build_descriptor(
     profile: &EngineProfile,
     port: u16,
     token_dir: &Path,
-) -> zeron_launch::EngineDescriptor {
+) -> cielon_launch::EngineDescriptor {
     let scope = match profile.scope() {
         WorkspaceScope::Local => "local",
         WorkspaceScope::Synced => "synced",
         WorkspaceScope::Development => "development",
     };
-    zeron_launch::EngineDescriptor {
+    cielon_launch::EngineDescriptor {
         pid: std::process::id(),
         port,
         build_id: Some(crate::build_id().to_owned()),
         org_id: (profile.scope() != WorkspaceScope::Local).then(|| profile.org_id().to_string()),
         user_id: Some(profile.user_id().to_string()),
         scope: scope.to_string(),
-        ipc_token_file: zeron_rpc::ipc_auth::token_path(token_dir),
+        ipc_token_file: cielon_rpc::ipc_auth::token_path(token_dir),
         started_at_ms: crate::now_ms(),
     }
 }
@@ -1724,7 +1724,7 @@ pub(crate) fn build_descriptor(
 pub async fn serve_ipc(
     port: u16,
     token_dir: &Path,
-    service: std::sync::Arc<dyn zeron_rpc::RpcService>,
+    service: std::sync::Arc<dyn cielon_rpc::RpcService>,
 ) -> std::io::Result<(tokio::task::JoinHandle<()>, u16, PathBuf)> {
     serve_ipc_with(port, token_dir, None, None, service)
         .await
@@ -1735,31 +1735,31 @@ pub(crate) async fn serve_ipc_with(
     port: u16,
     token_dir: &Path,
     mirror_dir: Option<&Path>,
-    activity: Option<Arc<zeron_rpc::IpcActivity>>,
-    service: std::sync::Arc<dyn zeron_rpc::RpcService>,
+    activity: Option<Arc<cielon_rpc::IpcActivity>>,
+    service: std::sync::Arc<dyn cielon_rpc::RpcService>,
 ) -> std::io::Result<(
     tokio::task::JoinHandle<()>,
     u16,
     PathBuf,
-    zeron_rpc::ipc_auth::IpcTokens,
+    cielon_rpc::ipc_auth::IpcTokens,
 )> {
     std::fs::create_dir_all(token_dir)?;
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
     let actual_port = listener.local_addr()?.port();
-    let tokens = zeron_rpc::ipc_auth::issue_tokens(token_dir)?;
+    let tokens = cielon_rpc::ipc_auth::issue_tokens(token_dir)?;
     if port != 0
         && let Some(mirror) = mirror_dir
         && mirror != token_dir
-        && !zeron_launch::data_dir_held(mirror)
+        && !cielon_launch::data_dir_held(mirror)
     {
-        zeron_rpc::ipc_auth::write_token(&zeron_rpc::ipc_auth::token_path(mirror), &tokens.full)?;
-        zeron_rpc::ipc_auth::write_token(
-            &zeron_rpc::ipc_auth::agent_token_path(mirror),
+        cielon_rpc::ipc_auth::write_token(&cielon_rpc::ipc_auth::token_path(mirror), &tokens.full)?;
+        cielon_rpc::ipc_auth::write_token(
+            &cielon_rpc::ipc_auth::agent_token_path(mirror),
             &tokens.agent,
         )?;
     }
     tracing::info!(port = actual_port, token_dir = %token_dir.display(), "IPC server listening");
-    let handle = tokio::spawn(zeron_rpc::serve_ws_listener_scoped_tracked(
+    let handle = tokio::spawn(cielon_rpc::serve_ws_listener_scoped_tracked(
         listener,
         service,
         tokens.clone(),
@@ -2263,7 +2263,7 @@ mod idle_exit_tests {
     #[tokio::test(start_paused = true)]
     async fn wait_for_idle_exit_aborts_and_restores_descriptor_on_late_activity() {
         let dir = tempfile::tempdir().unwrap();
-        let desc = zeron_launch::EngineDescriptor {
+        let desc = cielon_launch::EngineDescriptor {
             pid: std::process::id(),
             port: 12345,
             build_id: Some("test".into()),
@@ -2273,9 +2273,9 @@ mod idle_exit_tests {
             ipc_token_file: dir.path().join("ipc-token"),
             started_at_ms: 1,
         };
-        zeron_launch::write_descriptor_atomic(dir.path(), &desc).unwrap();
+        cielon_launch::write_descriptor_atomic(dir.path(), &desc).unwrap();
 
-        let activity = Arc::new(zeron_rpc::IpcActivity::default());
+        let activity = Arc::new(cielon_rpc::IpcActivity::default());
         let raced_once = Arc::new(AtomicBool::new(false));
         let restored_seen = Arc::new(AtomicBool::new(false));
         let checks = Arc::new(AtomicUsize::new(0));
@@ -2297,7 +2297,7 @@ mod idle_exit_tests {
                     && !check_raced.swap(true, Ordering::SeqCst)
                 {
                     assert!(
-                        zeron_launch::read_descriptor(&check_dir).is_none(),
+                        cielon_launch::read_descriptor(&check_dir).is_none(),
                         "descriptor must be removed before final idle check"
                     );
                     return false;
@@ -2306,7 +2306,7 @@ mod idle_exit_tests {
                     && !check_activity.is_rejecting_new_connections()
                     && n > 0
                 {
-                    if zeron_launch::read_descriptor(&check_dir).is_some() {
+                    if cielon_launch::read_descriptor(&check_dir).is_some() {
                         check_restored.store(true, Ordering::SeqCst);
                     }
                 }
@@ -2325,7 +2325,7 @@ mod idle_exit_tests {
             "new connections must stay rejected once idle exit commits"
         );
         assert!(
-            zeron_launch::read_descriptor(dir.path()).is_none(),
+            cielon_launch::read_descriptor(dir.path()).is_none(),
             "descriptor must be absent once idle exit commits"
         );
     }

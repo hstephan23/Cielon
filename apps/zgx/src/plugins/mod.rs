@@ -260,7 +260,7 @@ const PRELOAD_WAIT: std::time::Duration = std::time::Duration::from_millis(150);
 
 fn preload(b: &Rc<Bridge>) {
     let Some((port, data_dir, token_file)) = engine::get().ipc_target() else { return };
-    if engine::get().started_engine() || !zeron_launch::data_dir_held(&data_dir) {
+    if engine::get().started_engine() || !cielon_launch::data_dir_held(&data_dir) {
         return;
     }
     let Some(list) = crate::engine::rpc::ask_now_with_token(port, &data_dir, token_file.as_deref(), "WatchPlugins", json!({}), PRELOAD_WAIT) else {
@@ -1484,7 +1484,7 @@ pub(crate) async fn off_thread<T: Send + 'static>(work: impl FnOnce() -> T + Sen
 fn lays_again(previewing: bool, overlay: &live::Overlay, trust: Option<&live::Judged>, id: &str) -> bool {
     previewing
         && overlay.template == id
-        && overlay.from_template.iter().any(|rel| zeron_plugin_guard::path::fold(rel) == "app.luau")
+        && overlay.from_template.iter().any(|rel| cielon_plugin_guard::path::fold(rel) == "app.luau")
         && trust.is_some_and(|j| j.id == id && (j.official || preview::kept(&j.id, &j.digest)))
 }
 
@@ -2653,7 +2653,7 @@ impl Bridge {
             move |which: preview::Lay| me.clone().lay_for_switch(root.clone(), which, want_again.clone(), source.clone(), laid_judged.clone())
         };
         let owed = preview::reload_owed();
-        let own_app = self.overlay.borrow().from_template.iter().any(|rel| zeron_plugin_guard::path::fold(rel) == "app.luau");
+        let own_app = self.overlay.borrow().from_template.iter().any(|rel| cielon_plugin_guard::path::fold(rel) == "app.luau");
         let before_reload = {
             let me = self.clone();
             move || me.prune_missing_for_reload()

@@ -200,8 +200,8 @@ async fn deliver(weak: std::sync::Weak<DocHostInner>, chat: &str) {
             }
         }
         drop(host);
-        let mut wake = zeron_sync::wake::subscribe();
-        let mut online = zeron_sync::wake::subscribe_online();
+        let mut wake = cielon_sync::wake::subscribe();
+        let mut online = cielon_sync::wake::subscribe_online();
         tokio::select! {
             _ = tokio::time::sleep(backoff) => {},
             _ = wake.recv() => {},
@@ -222,7 +222,7 @@ mod tests {
 
     #[tokio::test]
     async fn remote_chat_transports_carry_the_host_on_both_paths() {
-        use zeron_sync::chat_client::ChatTransport;
+        use cielon_sync::chat_client::ChatTransport;
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let edge = EdgeConfig::with_static_token(
@@ -555,23 +555,23 @@ mod tests {
         )
         .unwrap();
         let org_sync = crate::org_sync::OrgSync::new(
-            zeron_proto::WorkspaceScope::Synced,
+            cielon_proto::WorkspaceScope::Synced,
             None,
             "guest-mac".into(),
         );
-        org_sync.seed_shares_for_test(vec![zeron_proto::ShareSummary {
+        org_sync.seed_shares_for_test(vec![cielon_proto::ShareSummary {
             chat_id: "local-shared".into(),
             root_chat_id: "local-shared".into(),
             org_id: "org-1".into(),
             owner_user_id: "u-owner".into(),
             host_device_id: "win-local-host".into(),
-            host_kind: zeron_proto::SessionHostKind::Local,
+            host_kind: cielon_proto::SessionHostKind::Local,
             space_id: None,
             repo_id: None,
             github_repo: None,
             branch: None,
             title: "Local Shared".into(),
-            org_role: zeron_proto::OrgShareRole::None,
+            org_role: cielon_proto::OrgShareRole::None,
             local_terminal_opt_in: false,
             local_write_opt_in: false,
             owner_only_approvals: true,
@@ -579,7 +579,7 @@ mod tests {
             archived: false,
             acl_version: 2,
             updated_at: 100,
-            role: zeron_proto::ShareRole::Driver,
+            role: cielon_proto::ShareRole::Driver,
             members: Vec::new(),
             supports_control_grants: true,
             owner_driven_reason: None,

@@ -162,7 +162,7 @@ where
     let _ = std::fs::remove_dir_all(&tmp_dir);
     std::fs::create_dir_all(&tmp_dir)?;
     tracing::info!(
-        target: "zeron_harness::adapter_install",
+        target: "cielon_harness::adapter_install",
         url = source.url,
         dir = %tmp_dir.display(),
         "installing {display_name} ACP server"

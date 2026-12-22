@@ -65,12 +65,12 @@ pub trait KeyDirectory: Send + Sync + 'static {
 
 pub struct EdgeDirectory {
     url: String,
-    token: Arc<dyn zeron_rpc::TokenSource>,
+    token: Arc<dyn cielon_rpc::TokenSource>,
     http: reqwest::Client,
 }
 
 impl EdgeDirectory {
-    pub fn new(url: &str, token: Arc<dyn zeron_rpc::TokenSource>) -> Self {
+    pub fn new(url: &str, token: Arc<dyn cielon_rpc::TokenSource>) -> Self {
         Self {
             url: url.trim_end_matches('/').to_owned(),
             token,
@@ -312,7 +312,7 @@ pub fn resolve_cached_with_org(
     own_key: Option<&str>,
     account: Option<&str>,
     org_id: Option<&str>,
-    org_keys: &[zeron_proto::OrgSigningKey],
+    org_keys: &[cielon_proto::OrgSigningKey],
     now: i64,
     lookup_failed: bool,
 ) -> Result<Author, Author> {
@@ -851,7 +851,7 @@ pub(crate) mod tests {
     #[test]
     fn plugins_org_signing_key_resolution_handles_active_and_revoked_keys() {
         let cache = KeyCache::default();
-        let active = zeron_proto::OrgSigningKey {
+        let active = cielon_proto::OrgSigningKey {
             key: "ORGK".into(),
             fingerprint: "fp1".into(),
             label: "Acme Release Key".into(),

@@ -1,16 +1,16 @@
 use serde_json::{Value, json};
-use zeron_cli::{PluginCommand, TemplateCommand};
-use zeron_rpc::methods;
+use cielon_cli::{PluginCommand, TemplateCommand};
+use cielon_rpc::methods;
 
 pub(crate) async fn connect(
     ipc_port: u16,
     data_dir: &std::path::Path,
-) -> anyhow::Result<zeron_rpc::RpcClient> {
+) -> anyhow::Result<cielon_rpc::RpcClient> {
     let (port, token_file, token_dir) = crate::resolve_ipc_target(ipc_port, data_dir)?;
-    zeron_rpc::connect_ipc_with_token_file(port, token_file.as_deref(), Some(&token_dir))
+    cielon_rpc::connect_ipc_with_token_file(port, token_file.as_deref(), Some(&token_dir))
         .await
         .map_err(|_| {
-            if let Some(org) = zeron_cli::selected_org() {
+            if let Some(org) = cielon_cli::selected_org() {
                 anyhow::anyhow!("Cielon isn't running for organization '{org}' on 127.0.0.1:{port}.")
             } else {
                 anyhow::anyhow!(
@@ -21,7 +21,7 @@ pub(crate) async fn connect(
 }
 
 async fn call(
-    client: &zeron_rpc::RpcClient,
+    client: &cielon_rpc::RpcClient,
     method: &'static str,
     params: Value,
 ) -> anyhow::Result<Value> {
@@ -36,7 +36,7 @@ pub async fn run_template(
     ipc_port: u16,
     data_dir: &std::path::Path,
 ) -> anyhow::Result<()> {
-    use zeron_engine::plugins::{TEMPLATES_DIR, templates};
+    use cielon_engine::plugins::{TEMPLATES_DIR, templates};
     let client = match connect(ipc_port, data_dir).await {
         Ok(client) => client,
         Err(_) if matches!(&command, TemplateCommand::Use { id } if id.trim() == templates::ZERON) =>
@@ -292,10 +292,10 @@ fn line(item: &Value) -> String {
     line
 }
 
-fn plain(error: zeron_rpc::RpcError) -> String {
+fn plain(error: cielon_rpc::RpcError) -> String {
     match error {
-        zeron_rpc::RpcError::Failed(message) => message,
-        zeron_rpc::RpcError::UnknownMethod(_) => {
+        cielon_rpc::RpcError::Failed(message) => message,
+        cielon_rpc::RpcError::UnknownMethod(_) => {
             "This Cielon is too old for plugins. Update it first.".into()
         }
         other => other.to_string(),

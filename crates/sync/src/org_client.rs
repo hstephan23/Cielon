@@ -8,7 +8,7 @@ use serde::Deserialize;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio_tungstenite::tungstenite::Error as WsError;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
-use zeron_proto::{
+use cielon_proto::{
     ChatVisitCursor, NotificationsSyncEvent, OrgCatalogItem, OrgCatalogKind, OrgFeatures,
     OrgNotification, OrgPolicies, OrgSigningKey, ShareSummary, SubscriptionState,
 };
@@ -978,7 +978,7 @@ mod tests {
     use tokio_tungstenite::tungstenite::http::StatusCode;
     use tokio_tungstenite::tungstenite::protocol::CloseFrame;
     use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
-    use zeron_proto::{OrgShareRole, SessionHostKind, ShareRole};
+    use cielon_proto::{OrgShareRole, SessionHostKind, ShareRole};
 
     use super::*;
 

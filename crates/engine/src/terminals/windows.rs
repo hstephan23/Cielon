@@ -17,7 +17,7 @@ use windows_sys::Win32::System::Threading::{
     GetExitCodeProcess, INFINITE, PROCESS_INFORMATION, ResumeThread, STARTF_USESTDHANDLES,
     STARTUPINFOEXW, WaitForSingleObject,
 };
-use zeron_harness::windows_process::{Attributes, Job};
+use cielon_harness::windows_process::{Attributes, Job};
 
 pub(super) struct Cleanup {
     result: Mutex<Option<bool>>,

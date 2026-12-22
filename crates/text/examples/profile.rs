@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use std::hint::black_box;
-use zeron_text::*;
+use cielon_text::*;
 
 struct Fallback;
 

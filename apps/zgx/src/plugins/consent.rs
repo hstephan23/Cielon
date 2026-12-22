@@ -104,17 +104,17 @@ fn bounded(item: &Json) -> Json {
         }
     };
     tools(&mut item["tools"]);
-    use zeron_plugin_guard::commands::{Risk, full_control, held_to_its_own_rules, risk};
+    use cielon_plugin_guard::commands::{Risk, full_control, held_to_its_own_rules, risk};
     let programs = |list: &Json, keep: &dyn Fn(&str) -> bool| -> Json {
         json!(list.as_array().into_iter().flatten().filter_map(Json::as_str).filter(|c| keep(c)).collect::<Vec<_>>())
     };
     let anything = |list: &Json| programs(list, &|c| risk(c) == Risk::Anything && !full_control(c) && !held_to_its_own_rules(c));
     let full = |list: &Json| programs(list, &|c| full_control(c));
     let local = |list: &Json| -> Json {
-        json!(list.as_array().into_iter().flatten().filter_map(Json::as_str).filter(|h| *h != "*" && zeron_plugin_guard::net::risky(h)).collect::<Vec<_>>())
+        json!(list.as_array().into_iter().flatten().filter_map(Json::as_str).filter(|h| *h != "*" && cielon_plugin_guard::net::risky(h)).collect::<Vec<_>>())
     };
     let named = |list: &Json| -> Json {
-        json!(list.as_array().into_iter().flatten().filter_map(Json::as_str).filter(|h| zeron_plugin_guard::net::names_exactly(h) && !zeron_plugin_guard::net::risky(h)).collect::<Vec<_>>())
+        json!(list.as_array().into_iter().flatten().filter_map(Json::as_str).filter(|h| cielon_plugin_guard::net::names_exactly(h) && !cielon_plugin_guard::net::risky(h)).collect::<Vec<_>>())
     };
     item["commands_anything"] = anything(&item["commands"]);
     item["commands_full_control"] = full(&item["commands"]);

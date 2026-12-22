@@ -46,7 +46,7 @@ fn fixture() -> Fixture {
     let plugins = Plugins::new(dir.path(), "dev-1");
     std::fs::create_dir_all(plugins.plugins_dir()).unwrap();
     let host = Arc::new(Host::default());
-    *lock(&host.snapshot) = zeron_proto::AgentAccountsSnapshot {
+    *lock(&host.snapshot) = cielon_proto::AgentAccountsSnapshot {
         accounts: vec![account("a1", true, 0.5), account("a2", false, 0.1)],
         warnings: vec![],
     };
@@ -96,7 +96,7 @@ async fn ask(plugins: &Plugins, method: &str, args: serde_json::Value) -> serde_
     call(plugins, methods::CALL_PLUGIN_SERVICE, json!({ "plugin": "svc", "method": method, "args": args })).await
 }
 
-fn snapshot(f: &Fixture) -> zeron_proto::AgentAccountsSnapshot {
+fn snapshot(f: &Fixture) -> cielon_proto::AgentAccountsSnapshot {
     lock(&f.host.snapshot).clone()
 }
 
@@ -274,7 +274,7 @@ async fn agents_the_account_rotate_example_switches_once_a_running_chat_finishes
         f.plugins.inner.services.status("account-rotate")["listeners"].as_array().is_some_and(|l| l.len() == 2)
     })
     .await;
-    *lock(&f.host.sessions) = vec![super::agents::tests::session("c1", zeron_proto::SessionStatus::Working, None)];
+    *lock(&f.host.sessions) = vec![super::agents::tests::session("c1", cielon_proto::SessionStatus::Working, None)];
     let agents = f.plugins.agents().clone();
     let sessions = lock(&f.host.sessions).clone();
     agents.observe_sessions(&sessions);
@@ -286,8 +286,8 @@ async fn agents_the_account_rotate_example_switches_once_a_running_chat_finishes
     assert_eq!(f.host.activations.load(Ordering::SeqCst), 0, "never under a running chat");
     *lock(&f.host.sessions) = vec![super::agents::tests::session(
         "c1",
-        zeron_proto::SessionStatus::Idle,
-        Some(zeron_proto::DoneStatus::Completed),
+        cielon_proto::SessionStatus::Idle,
+        Some(cielon_proto::DoneStatus::Completed),
     )];
     let sessions = lock(&f.host.sessions).clone();
     agents.observe_sessions(&sessions);
@@ -299,7 +299,7 @@ async fn agents_the_account_rotate_example_switches_once_a_running_chat_finishes
 #[tokio::test]
 async fn agents_the_account_pin_example_spreads_new_chats_across_saved_accounts() {
     let f = fixture();
-    lock(&f.host.mechanisms).insert(zeron_proto::HarnessId::ClaudeCode, "env");
+    lock(&f.host.mechanisms).insert(cielon_proto::HarnessId::ClaudeCode, "env");
     let dir = f.plugins.plugins_dir().join("account-pin");
     std::fs::create_dir_all(&dir).unwrap();
     let example = "../../apps/zgx/plugins-dev/account-pin";
@@ -327,7 +327,7 @@ async fn agents_the_account_pin_example_spreads_new_chats_across_saved_accounts(
     agents.observe_accounts(&snapshot(&f));
     let mut chosen = Vec::new();
     for chat in ["c1", "c2", "c3", "c4"] {
-        chosen.push(agents.preparing(zeron_proto::HarnessId::ClaudeCode, chat).await);
+        chosen.push(agents.preparing(cielon_proto::HarnessId::ClaudeCode, chat).await);
     }
     let chosen: Vec<Option<&str>> = chosen.iter().map(|c| c.as_deref()).collect();
     assert_eq!(chosen, [Some("a1"), Some("a2"), Some("a1"), Some("a2")], "the fewest chats, in turn");
@@ -442,7 +442,7 @@ async fn messages_a_window_and_another_device_send_by_this_devices_grants() {
     let remote = call(&f.plugins, methods::SERVE_PLUGIN_AGENTS, serve).await;
     assert_eq!(remote["ok"], true, "{remote}");
     assert_eq!(delivered(&f).len(), 2);
-    assert!(!zeron_rpc::agent_allowed(methods::PLUGIN_AGENTS) && !zeron_rpc::agent_allowed(methods::SERVE_PLUGIN_AGENTS));
+    assert!(!cielon_rpc::agent_allowed(methods::PLUGIN_AGENTS) && !cielon_rpc::agent_allowed(methods::SERVE_PLUGIN_AGENTS));
 }
 
 #[tokio::test]
@@ -466,11 +466,11 @@ async fn messages_the_keep_going_example_continues_a_turn_that_asks() {
     .await;
     let agents = f.plugins.agents().clone();
     let turn = |reply: &str| {
-        let working = vec![super::agents::tests::session("c1", zeron_proto::SessionStatus::Working, None)];
+        let working = vec![super::agents::tests::session("c1", cielon_proto::SessionStatus::Working, None)];
         *lock(&f.host.sessions) = working.clone();
         agents.observe_sessions(&working);
         agents.observe_reply("c1", reply);
-        let idle = vec![super::agents::tests::session("c1", zeron_proto::SessionStatus::Idle, Some(zeron_proto::DoneStatus::Completed))];
+        let idle = vec![super::agents::tests::session("c1", cielon_proto::SessionStatus::Idle, Some(cielon_proto::DoneStatus::Completed))];
         *lock(&f.host.sessions) = idle.clone();
         agents.observe_sessions(&idle);
     };

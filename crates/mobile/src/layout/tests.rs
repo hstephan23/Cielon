@@ -124,7 +124,7 @@ fn streaming_converges_to_full_parse() {
 fn agent_messages_show_their_sender_over_the_bubble() {
     let mut w = worker(390.0);
     let id = "cd27c5c2-0000-4000-8000-000000000000";
-    let text = zeron_proto::agent_messages::agent_message("Windows lane (cd27c5c2)", id, "Windows lane: done.");
+    let text = cielon_proto::agent_messages::agent_message("Windows lane (cd27c5c2)", id, "Windows lane: done.");
     w.input = debug_input(vec![DebugEntry { id: "u".into(), user: true, text, streaming: false }], false);
     let frame = w.pass();
     let d = frame.display(0).unwrap();
@@ -143,23 +143,23 @@ fn agent_messages_show_their_sender_over_the_bubble() {
 #[test]
 fn a_wake_shows_nothing_and_its_reply_reads_on() {
     let mut w = worker(390.0);
-    let item = |title: &str, status| zeron_proto::WakeItem {
+    let item = |title: &str, status| cielon_proto::WakeItem {
         task_id: "t".into(),
         chat_id: format!("chat-{title}"),
         device_id: "mac".into(),
         title: title.into(),
-        harness: zeron_proto::HarnessId::Codex,
+        harness: cielon_proto::HarnessId::Codex,
         status,
     };
-    let notice = zeron_proto::WakeNotice {
-        kind: zeron_proto::WakeKind::Results,
+    let notice = cielon_proto::WakeNotice {
+        kind: cielon_proto::WakeKind::Results,
         tasks: vec![
-            item("Audit the parser", zeron_proto::DelegatedStatus::Completed),
-            item("Draft the notes", zeron_proto::DelegatedStatus::Failed),
+            item("Audit the parser", cielon_proto::DelegatedStatus::Completed),
+            item("Draft the notes", cielon_proto::DelegatedStatus::Failed),
         ],
         open: 0,
     };
-    let text = zeron_proto::delegation::wake_message(&notice, "<result>clean</result>");
+    let text = cielon_proto::delegation::wake_message(&notice, "<result>clean</result>");
     w.input = debug_input(
         vec![
             DebugEntry { id: "u".into(), user: true, text, streaming: false },
@@ -178,7 +178,7 @@ fn a_wake_shows_nothing_and_its_reply_reads_on() {
 fn messages_the_agent_sent_show_as_one_line_naming_the_recipient() {
     let tool = |id: &str, name: &str, input: serde_json::Value| MessagePart::Tool {
         id: id.into(),
-        call: zeron_proto::ToolCall::Mcp { server: "zeron".into(), tool: name.into(), input: Some(input) },
+        call: cielon_proto::ToolCall::Mcp { server: "zeron".into(), tool: name.into(), input: Some(input) },
         is_error: false,
         resolved: true,
         output: None,
@@ -233,7 +233,7 @@ fn messages_the_agent_sent_show_as_one_line_naming_the_recipient() {
 #[test]
 fn work_handed_over_shows_a_line_per_chat() {
     let mut w = worker(390.0);
-    let call = zeron_proto::ToolCall::Mcp {
+    let call = cielon_proto::ToolCall::Mcp {
         server: "zeron".into(),
         tool: "create_chats".into(),
         input: Some(serde_json::json!({ "requests": [
@@ -242,7 +242,7 @@ fn work_handed_over_shows_a_line_per_chat() {
         ] })),
     };
     let mut parts = Vec::new();
-    zeron_doc::fold_event_into_parts(&mut parts, &zeron_proto::AgentEvent::ToolCall { id: "k".into(), call });
+    cielon_doc::fold_event_into_parts(&mut parts, &cielon_proto::AgentEvent::ToolCall { id: "k".into(), call });
     let MessagePart::Tool { resolved, chats, .. } = &mut parts[0] else { panic!("{parts:?}") };
     (*resolved, *chats) = (true, vec!["c1".into(), String::new()]);
     w.input = TranscriptInput {
@@ -270,16 +270,16 @@ fn work_handed_over_shows_a_line_per_chat() {
 #[test]
 fn work_handed_over_says_how_each_chat_stands() {
     let dir = std::env::temp_dir().join(format!("zeron-layout-demo-{}", std::process::id()));
-    let mut config = zeron_client::ClientConfig::new("https://edge.invalid", &dir);
+    let mut config = cielon_client::ClientConfig::new("https://edge.invalid", &dir);
     config.device_id = "layout-test".into();
-    let client = zeron_client::Client::new(
+    let client = cielon_client::Client::new(
         config,
-        zeron_client::Credentials::Demo(Default::default()),
-        Arc::new(zeron_client::events::NullListener),
+        cielon_client::Credentials::Demo(Default::default()),
+        Arc::new(cielon_client::events::NullListener),
     )
     .unwrap();
     let mut w = worker(390.0);
-    let call = zeron_proto::ToolCall::Mcp {
+    let call = cielon_proto::ToolCall::Mcp {
         server: "zeron".into(),
         tool: "create_chats".into(),
         input: Some(serde_json::json!({ "requests": [
@@ -289,7 +289,7 @@ fn work_handed_over_says_how_each_chat_stands() {
         ] })),
     };
     let mut parts = Vec::new();
-    zeron_doc::fold_event_into_parts(&mut parts, &zeron_proto::AgentEvent::ToolCall { id: "k".into(), call });
+    cielon_doc::fold_event_into_parts(&mut parts, &cielon_proto::AgentEvent::ToolCall { id: "k".into(), call });
     let MessagePart::Tool { resolved, chats, .. } = &mut parts[0] else { panic!("{parts:?}") };
     *resolved = true;
     *chats = vec!["chat-release-audit".into(), "chat-release-notes".into(), "chat-release-bench".into()];
@@ -325,7 +325,7 @@ fn transcript_one(text: &str) -> TranscriptInput {
 
 #[test]
 fn question_chip_reads_what_was_answered() {
-    let question = |id: &str, header: &str| zeron_proto::UserInputQuestion {
+    let question = |id: &str, header: &str| cielon_proto::UserInputQuestion {
         note: None,
         id: id.into(),
         header: header.into(),
@@ -335,7 +335,7 @@ fn question_chip_reads_what_was_answered() {
         prefill: None,
         multiline: false,
     };
-    let chip = |questions: Vec<zeron_proto::UserInputQuestion>, resolved: bool, answers: Option<Vec<zeron_proto::UserInputAnswer>>| {
+    let chip = |questions: Vec<cielon_proto::UserInputQuestion>, resolved: bool, answers: Option<Vec<cielon_proto::UserInputAnswer>>| {
         let mut w = worker(390.0);
         w.input = TranscriptInput {
             entries: vec![Arc::new(SessionMessageEntry {
@@ -357,7 +357,7 @@ fn question_chip_reads_what_was_answered() {
         let row = frame.display(0).unwrap();
         (row.copy_text, row.height)
     };
-    let picked = |id: &str, label: &str| zeron_proto::UserInputAnswer { question_id: id.into(), labels: vec![label.into()] };
+    let picked = |id: &str, label: &str| cielon_proto::UserInputAnswer { question_id: id.into(), labels: vec![label.into()] };
     assert_eq!(chip(vec![question("q", "Recherche")], true, None).0, "Answered a question");
     let (closed, one_line) = chip(vec![question("q", "Recherche")], true, Some(vec![]));
     assert_eq!(closed, "Recherche → Not answered");
@@ -395,8 +395,8 @@ fn toggles_expand_tool_groups_and_long_user_messages() {
 
 #[test]
 fn thinking_renders_styled_markdown_not_markers() {
-    use zeron_doc::parts::{MessagePart, MessageStatus};
-    use zeron_doc::schema::{MessageRole, SessionMessageEntry};
+    use cielon_doc::parts::{MessagePart, MessageStatus};
+    use cielon_doc::schema::{MessageRole, SessionMessageEntry};
     let reasoning = concat!(
         "**Planning** the `fix`\n\n",
         "- point *one*\n",
@@ -479,8 +479,8 @@ fn thinking_renders_styled_markdown_not_markers() {
 
 #[test]
 fn streaming_thought_markdown_settles_to_the_fresh_parse() {
-    use zeron_doc::parts::{MessagePart, MessageStatus};
-    use zeron_doc::schema::{MessageRole, SessionMessageEntry};
+    use cielon_doc::parts::{MessagePart, MessageStatus};
+    use cielon_doc::schema::{MessageRole, SessionMessageEntry};
     let text = "**Checking** the `parser`\n\n1. first step\n2. second with [docs](https://example.com)\n\n> note\n\n```rust\nfn main() {}\n```";
     let entry = |status: MessageStatus, text: &str| {
         Arc::new(SessionMessageEntry {
@@ -533,8 +533,8 @@ fn streaming_thought_markdown_settles_to_the_fresh_parse() {
 }
 
 fn thought_input(text: &str, streaming: bool) -> TranscriptInput {
-    use zeron_doc::parts::{MessagePart, MessageStatus};
-    use zeron_doc::schema::{MessageRole, SessionMessageEntry};
+    use cielon_doc::parts::{MessagePart, MessageStatus};
+    use cielon_doc::schema::{MessageRole, SessionMessageEntry};
     TranscriptInput {
         entries: vec![Arc::new(SessionMessageEntry {
             id: "a".into(),
@@ -703,7 +703,7 @@ fn bench_layout_passes() {
 #[test]
 fn user_mentions_render_as_chips() {
     let mut w = worker(390.0);
-    let skill = zeron_proto::invocation::Invocation::Skill { name: "review".into(), path: "/repo/SKILL.md".into(), command: None };
+    let skill = cielon_proto::invocation::Invocation::Skill { name: "review".into(), path: "/repo/SKILL.md".into(), command: None };
     let text = format!(
         "Look at [mod.rs](zeron-file:crates/mobile/src/layout/mod.rs) in [layout](zeron-file:crates/mobile/src/layout/) with {}",
         skill.link()
@@ -777,11 +777,11 @@ fn folded_user_message_fades_its_last_line() {
 
 #[test]
 fn running_subagent_shows_a_spinner_after_its_spawn_resolves() {
-    use zeron_doc::parts::{MessagePart, MessageStatus, SubagentStatus};
-    use zeron_doc::schema::{MessageRole, SessionMessageEntry};
+    use cielon_doc::parts::{MessagePart, MessageStatus, SubagentStatus};
+    use cielon_doc::schema::{MessageRole, SessionMessageEntry};
     let spawn = |status: SubagentStatus| MessagePart::Tool {
         id: "k1".into(),
-        call: zeron_proto::ToolCall::Unknown { name: "Agent: scan the repo".into(), input: None },
+        call: cielon_proto::ToolCall::Unknown { name: "Agent: scan the repo".into(), input: None },
         is_error: false,
         resolved: true,
         output: None,
@@ -1433,7 +1433,7 @@ fn math_tables_keep_a_bounded_canvas() {
 
 #[test]
 fn errors_render_as_cards_with_a_log_in_button_when_signing_in_fixes_them() {
-    use zeron_doc::{MessagePart, MessageRole, MessageStatus, SessionMessageEntry};
+    use cielon_doc::{MessagePart, MessageRole, MessageStatus, SessionMessageEntry};
     let error = |id: &str, message: &str| {
         Arc::new(SessionMessageEntry {
             id: id.into(),
@@ -1482,10 +1482,10 @@ fn errors_render_as_cards_with_a_log_in_button_when_signing_in_fixes_them() {
 
 #[test]
 fn truncated_tool_diff_shows_truncation_notice() {
-    use zeron_doc::{MessagePart, MessageRole, MessageStatus, SessionMessageEntry};
+    use cielon_doc::{MessagePart, MessageRole, MessageStatus, SessionMessageEntry};
     let tool = MessagePart::Tool {
         id: "t-trunc".into(),
-        call: zeron_proto::ToolCall::EditFile {
+        call: cielon_proto::ToolCall::EditFile {
             path: "/repo/src/big.rs".into(),
             old_string: None,
             new_string: None,
@@ -1493,7 +1493,7 @@ fn truncated_tool_diff_shows_truncation_notice() {
         is_error: false,
         resolved: true,
         output: None,
-        diff: Some(zeron_proto::ToolDiff {
+        diff: Some(cielon_proto::ToolDiff {
             path: "/repo/src/big.rs".into(),
             old_text: Some("let a = 1;\n".into()),
             new_text: "let a = 2;\n".into(),

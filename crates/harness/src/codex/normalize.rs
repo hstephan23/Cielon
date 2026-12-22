@@ -1,5 +1,5 @@
 use serde_json::Value;
-use zeron_proto::{
+use cielon_proto::{
     AgentEvent, DoneStatus, TodoItem, TodoStatus, ToolCall, ToolDiff, ToolReview, ToolReviewStatus,
 };
 
@@ -305,7 +305,7 @@ impl UsageMeter {
         crate::api_usage::event_with_tier(
             self.model.as_deref().unwrap_or(fallback),
             tier,
-            zeron_proto::ApiUsage {
+            cielon_proto::ApiUsage {
                 input: input - cache_read - cache_write,
                 cache_read,
                 cache_write,
@@ -448,7 +448,7 @@ pub(crate) fn plan_update_events(params: &Value) -> Vec<AgentEvent> {
         .collect();
     tool_lifecycle(
         Phase::Completed,
-        zeron_proto::LIVE_PLAN_TOOL_ID.into(),
+        cielon_proto::LIVE_PLAN_TOOL_ID.into(),
         ToolCall::Todo { items },
         false,
     )
@@ -563,7 +563,7 @@ pub(crate) fn map_item(phase: Phase, item: &Value) -> Vec<AgentEvent> {
                     .and_then(|code| i32::try_from(code).ok());
                 let output = field(item, &["aggregatedOutput", "aggregated_output"])
                     .and_then(Value::as_str)
-                    .and_then(zeron_proto::command_output_cap);
+                    .and_then(cielon_proto::command_output_cap);
                 vec![AgentEvent::ToolResult {
                     id,
                     is_error: status == "failed" || exit_code.is_some_and(|code| code != 0),
@@ -873,7 +873,7 @@ impl ChildStream {
                 let notice = error_notice(params, None);
                 if notice.will_retry {
                     tracing::debug!(
-                        target: "zeron_harness::codex",
+                        target: "cielon_harness::codex",
                         child, "subagent retrying: {}", notice.message
                     );
                 } else {
@@ -1049,9 +1049,9 @@ mod tests {
             &json!({"type": "commandExecution", "id": "c1", "status": "failed",
                     "exitCode": 101, "aggregatedOutput": output}),
         )) {
-            zeron_doc::fold_event_into_parts(&mut parts, &event);
+            cielon_doc::fold_event_into_parts(&mut parts, &event);
         }
-        let zeron_doc::MessagePart::Tool {
+        let cielon_doc::MessagePart::Tool {
             is_error,
             output: Some(tail),
             output_bytes,
@@ -1096,11 +1096,11 @@ mod tests {
                 exit_code: Some(0),
             },
         ] {
-            zeron_doc::fold_event_into_parts(&mut parts, &event);
+            cielon_doc::fold_event_into_parts(&mut parts, &event);
         }
         assert!(matches!(
             &parts[0],
-            zeron_doc::MessagePart::Tool {
+            cielon_doc::MessagePart::Tool {
                 output: None,
                 output_bytes: None,
                 exit_code: None,
@@ -1212,7 +1212,7 @@ mod tests {
     }
 
     fn counts(diff: &ToolDiff) -> (String, u64, u64) {
-        let stat = zeron_doc::diff_stat(diff);
+        let stat = cielon_doc::diff_stat(diff);
         (stat.path, stat.additions, stat.deletions)
     }
 
@@ -1341,7 +1341,7 @@ mod tests {
             events,
             vec![
                 AgentEvent::ToolCall {
-                    id: zeron_proto::LIVE_PLAN_TOOL_ID.into(),
+                    id: cielon_proto::LIVE_PLAN_TOOL_ID.into(),
                     call: ToolCall::Todo {
                         items: vec![
                             TodoItem::new("read", TodoStatus::Completed),
@@ -1351,7 +1351,7 @@ mod tests {
                     },
                 },
                 AgentEvent::ToolResult {
-                    id: zeron_proto::LIVE_PLAN_TOOL_ID.into(),
+                    id: cielon_proto::LIVE_PLAN_TOOL_ID.into(),
                     is_error: false,
                     output: None,
                     diff: None,
@@ -1599,7 +1599,7 @@ mod tests {
 
     #[test]
     fn structured_error_info_decides_sign_in_and_limit_text() {
-        use zeron_proto::run_errors::{ProviderProblem, provider_problem};
+        use cielon_proto::run_errors::{ProviderProblem, provider_problem};
         let signed_out = codex_error_text(
             &json!({"message": "401 Unauthorized: token_expired", "codexErrorInfo": "unauthorized"}),
             None,

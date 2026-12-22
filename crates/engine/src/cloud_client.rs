@@ -3,19 +3,19 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde::de::DeserializeOwned;
-use zeron_proto::{
+use cielon_proto::{
     BillingLink, BillingStatus, CloudReach, CloudScope, CloudSession, CloudSessions, CloudStatus,
     CloudUsage, GithubConnectProgress, GithubDeviceFlow, GithubRepo, HarnessId,
     OrgCloudUsageSummary, VaultAccount, VaultAccountProfile, VaultProvider, VaultStatus,
 };
-use zeron_proto::{CLOUD_STATES_HEADER, CLOUD_STATES_UNDERSTOOD};
+use cielon_proto::{CLOUD_STATES_HEADER, CLOUD_STATES_UNDERSTOOD};
 
 #[derive(Deserialize)]
 struct AccountList {
     #[serde(default)]
     accounts: Vec<VaultAccount>,
 }
-use zeron_rpc::{RpcError, RpcReply, TokenError, TokenSource, methods, parse_params};
+use cielon_rpc::{RpcError, RpcReply, TokenError, TokenSource, methods, parse_params};
 
 use crate::EngineError;
 use crate::agent_accounts::{AgentAccounts, CaptureSink};
@@ -409,8 +409,8 @@ impl CloudClient {
         chat_id: &str,
         parent_chat_id: &str,
         branch: Option<&str>,
-        config: Option<&zeron_proto::ChatConfig>,
-        child_kind: Option<zeron_proto::ChildKind>,
+        config: Option<&cielon_proto::ChatConfig>,
+        child_kind: Option<cielon_proto::ChildKind>,
     ) -> Result<CloudSession, EngineError> {
         require_id(chat_id, "chatId")?;
         require_id(parent_chat_id, "parentChatId")?;
@@ -481,8 +481,8 @@ impl CloudClient {
 
     pub async fn publish_account_models(
         &self,
-        harness: zeron_proto::HarnessId,
-        models: &[zeron_proto::Model],
+        harness: cielon_proto::HarnessId,
+        models: &[cielon_proto::Model],
         accounts: &str,
     ) -> Result<(), EngineError> {
         let body = serde_json::json!({
@@ -1074,7 +1074,7 @@ impl CloudClient {
             )
             .await
             .map_err(Failure::into_error)?;
-        if progress.state == zeron_proto::GithubConnectState::Connected {
+        if progress.state == cielon_proto::GithubConnectState::Connected {
             invalidate_github_repos_cache();
         }
         Ok(progress)
@@ -1634,8 +1634,8 @@ impl Target {
             .bearer_auth(token)
             .header(CLOUD_STATES_HEADER, CLOUD_STATES_UNDERSTOOD)
             .header(
-                zeron_proto::VAULT_PROVIDERS_HEADER,
-                zeron_proto::vault_providers_understood(),
+                cielon_proto::VAULT_PROVIDERS_HEADER,
+                cielon_proto::vault_providers_understood(),
             );
         if let Some(body) = body {
             request = request.json(&body);
@@ -1682,7 +1682,7 @@ pub struct CloudModelLists {
 #[serde(rename_all = "camelCase")]
 pub struct ReportedUsage {
     #[serde(default)]
-    pub windows: Vec<zeron_proto::AgentUsageWindow>,
+    pub windows: Vec<cielon_proto::AgentUsageWindow>,
     #[serde(default)]
     pub plan_label: Option<String>,
     pub at: i64,
@@ -1710,17 +1710,17 @@ impl CloudModelLists {
     }
 }
 
-pub fn cloud_models(listed: &[serde_json::Value]) -> Vec<zeron_proto::Model> {
+pub fn cloud_models(listed: &[serde_json::Value]) -> Vec<cielon_proto::Model> {
     listed
         .iter()
         .filter_map(|m| {
             let mut m = m.clone();
             if let Some(levels) = m.get_mut("reasoningLevels").and_then(|l| l.as_array_mut()) {
                 levels.retain(|l| {
-                    serde_json::from_value::<zeron_proto::ReasoningLevel>(l.clone()).is_ok()
+                    serde_json::from_value::<cielon_proto::ReasoningLevel>(l.clone()).is_ok()
                 });
             }
-            serde_json::from_value::<zeron_proto::Model>(m).ok()
+            serde_json::from_value::<cielon_proto::Model>(m).ok()
         })
         .collect()
 }
@@ -1822,7 +1822,7 @@ mod tests {
     use super::*;
     use std::sync::Mutex;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use zeron_proto::{CloudState, GithubConnectState, VaultConnectionStatus};
+    use cielon_proto::{CloudState, GithubConnectState, VaultConnectionStatus};
 
     #[derive(Debug, Clone)]
     struct Recorded {
@@ -1884,7 +1884,7 @@ mod tests {
                                 } else if name.eq_ignore_ascii_case(CLOUD_STATES_HEADER) {
                                     cloud_states = Some(value.to_string());
                                 } else if name
-                                    .eq_ignore_ascii_case(zeron_proto::VAULT_PROVIDERS_HEADER)
+                                    .eq_ignore_ascii_case(cielon_proto::VAULT_PROVIDERS_HEADER)
                                 {
                                     vault_providers = Some(value.to_string());
                                 }
@@ -1928,7 +1928,7 @@ mod tests {
             CloudClient::new(
                 self.url.clone(),
                 org,
-                Arc::new(zeron_rpc::StaticToken("user-bearer".into())),
+                Arc::new(cielon_rpc::StaticToken("user-bearer".into())),
             )
         }
 
@@ -2162,7 +2162,7 @@ mod tests {
             "{:?}",
             edge.requests()
         );
-        let understood = zeron_proto::vault_providers_understood();
+        let understood = cielon_proto::vault_providers_understood();
         assert!(
             edge.requests()
                 .iter()
@@ -2334,7 +2334,7 @@ mod tests {
             dispatch(
                 client.clone(),
                 &accounts,
-                zeron_rpc::methods::VAULT_PUT_API_KEY,
+                cielon_rpc::methods::VAULT_PUT_API_KEY,
                 serde_json::json!({
                     "provider": provider, "key": "sk-saved-key-1", "authorizedDevices": ["cloud-1"]
                 }),
@@ -2377,7 +2377,7 @@ mod tests {
             dispatch(
                 client.clone(),
                 &accounts,
-                zeron_rpc::methods::VAULT_PUT_API_KEY,
+                cielon_rpc::methods::VAULT_PUT_API_KEY,
                 serde_json::json!({
                     "provider": "openrouter-key", "key": "sk-or-v1-0001", "name": name,
                     "authorizedDevices": ["cloud-1"]
@@ -2412,7 +2412,7 @@ mod tests {
         let snapshot = crate::cloud_accounts::dispatch(
             client.clone(),
             accounts.clone(),
-            zeron_rpc::methods::RENAME_AGENT_ACCOUNT,
+            cielon_rpc::methods::RENAME_AGENT_ACCOUNT,
             serde_json::json!({ "harness": "pi", "accountId": "openrouter-key:s1", "name": "Personal" }),
         )
         .await
@@ -2429,7 +2429,7 @@ mod tests {
             let refused = crate::cloud_accounts::dispatch(
                 client.clone(),
                 accounts.clone(),
-                zeron_rpc::methods::RENAME_AGENT_ACCOUNT,
+                cielon_rpc::methods::RENAME_AGENT_ACCOUNT,
                 serde_json::json!({ "harness": harness, "accountId": account, "name": "x" }),
             )
             .await;
@@ -2446,7 +2446,7 @@ mod tests {
         let renamed = crate::cloud_accounts::dispatch(
             down.client("org_1"),
             accounts.clone(),
-            zeron_rpc::methods::RENAME_AGENT_ACCOUNT,
+            cielon_rpc::methods::RENAME_AGENT_ACCOUNT,
             serde_json::json!({ "harness": "pi", "accountId": "openrouter-key:s1", "name": "Personal" }),
         )
         .await
@@ -2587,7 +2587,7 @@ mod tests {
             CloudClient::new(
                 edge.url.clone(),
                 "  ",
-                Arc::new(zeron_rpc::StaticToken("t".into())),
+                Arc::new(cielon_rpc::StaticToken("t".into())),
             ),
         ] {
             assert!(!client.is_available());

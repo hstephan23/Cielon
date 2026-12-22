@@ -180,7 +180,7 @@ mod tests {
         assert_eq!(label(&["node", "/w/node_modules/@scope/cli/bin/run.js"]), "@scope/cli");
         assert_eq!(label(&["npm", "run", "dev"]), "npm run dev");
         assert_eq!(label(&["cargo", "test", "-p", "x"]), "cargo test");
-        assert_eq!(label(&["/w/target/debug/deps/zeron_engine-0123456789abcdef", "--x"]), "cargo test zeron_engine");
+        assert_eq!(label(&["/w/target/debug/deps/cielon_engine-0123456789abcdef", "--x"]), "cargo test cielon_engine");
         assert_eq!(label(&["/usr/bin/zeron-engine", "serve", "--token", "abc"]), "zeron-engine");
         assert_eq!(label(&[]), "");
         assert_eq!(label(&["node", "-p", "3000", "server.js"]), "node");
@@ -261,8 +261,8 @@ mod tests {
             "cargo test"
         );
         assert_eq!(
-            label(&[r"C:\w\target\debug\deps\zeron_engine-0123456789abcdef.exe", "--x"]),
-            "cargo test zeron_engine"
+            label(&[r"C:\w\target\debug\deps\cielon_engine-0123456789abcdef.exe", "--x"]),
+            "cargo test cielon_engine"
         );
         assert_eq!(
             label(&[r"C:\Users\me\app\server.EXE", "--port", "3000"]),

@@ -4,7 +4,7 @@ use futures::stream::BoxStream;
 use tokio::sync::{mpsc, oneshot};
 pub use tokio_util::sync::CancellationToken;
 
-use zeron_proto::{
+use cielon_proto::{
     AccessMode, AgentEvent, HarnessId, Model, ReasoningLevel, RunRequest, SlashCommand,
     SteeringMode, UserInputAnswer, UserInputQuestion,
 };
@@ -223,7 +223,7 @@ impl TurnControl {
         self.background.load(std::sync::atomic::Ordering::Acquire) > 0
     }
 
-    pub fn set_background_processes(&self, processes: Vec<zeron_proto::BackgroundTask>) {
+    pub fn set_background_processes(&self, processes: Vec<cielon_proto::BackgroundTask>) {
         self.processes.set(processes);
     }
 
@@ -245,7 +245,7 @@ impl TurnControl {
 
     pub fn watch_background_processes(
         &self,
-    ) -> tokio::sync::watch::Receiver<Vec<zeron_proto::BackgroundTask>> {
+    ) -> tokio::sync::watch::Receiver<Vec<cielon_proto::BackgroundTask>> {
         self.processes.watch()
     }
 
@@ -253,7 +253,7 @@ impl TurnControl {
         self.processes.request_stop(id)
     }
 
-    pub fn background_output(&self, id: &str) -> Option<zeron_proto::BackgroundTaskOutput> {
+    pub fn background_output(&self, id: &str) -> Option<cielon_proto::BackgroundTaskOutput> {
         self.processes.output(id)
     }
 
@@ -261,7 +261,7 @@ impl TurnControl {
         self.processes.set_wakes(wakes);
     }
 
-    pub fn set_background_agents(&self, agents: Vec<zeron_proto::WaitingOn>) {
+    pub fn set_background_agents(&self, agents: Vec<cielon_proto::WaitingOn>) {
         self.processes.set_agents(agents);
     }
 
@@ -297,7 +297,7 @@ impl TurnControl {
         self.processes.clear_marks();
     }
 
-    pub fn watch_waiting(&self) -> tokio::sync::watch::Receiver<Vec<zeron_proto::WaitingOn>> {
+    pub fn watch_waiting(&self) -> tokio::sync::watch::Receiver<Vec<cielon_proto::WaitingOn>> {
         self.processes.watch_waiting()
     }
 }
@@ -437,7 +437,7 @@ pub trait Harness: Send + Sync {
     async fn skills(
         &self,
         cwd: &std::path::Path,
-    ) -> Result<Option<Vec<zeron_proto::invocation::Skill>>, HarnessError> {
+    ) -> Result<Option<Vec<cielon_proto::invocation::Skill>>, HarnessError> {
         if self.id() == HarnessId::Mock {
             return Ok(None);
         }
@@ -501,7 +501,7 @@ mod catalog;
 pub mod catalog_env;
 mod catalog_failure;
 pub(crate) mod code_signature;
-pub use zeron_proto::redact;
+pub use cielon_proto::redact;
 pub use catalog_failure::{CatalogFailure, CatalogFailureCode};
 pub mod claude;
 pub mod codex;
@@ -1287,7 +1287,7 @@ mod stderr_tests {
     fn prompt_instructions_defers_past_slash_command_and_updates_on_revision_change() {
         let sid = format!("test-sess-{}", uuid::Uuid::new_v4());
         let mut tracker = super::PromptInstructions::new(
-            zeron_proto::HarnessId::Cursor,
+            cielon_proto::HarnessId::Cursor,
             Some("v1 instructions"),
             None,
             false,
@@ -1302,7 +1302,7 @@ mod stderr_tests {
         assert!(failed_prompt.starts_with("<zeron_cli>\nv1 instructions\n</zeron_cli>\n\n"));
         assert!(failed_attached);
         let resumed_after_failure = super::PromptInstructions::new(
-            zeron_proto::HarnessId::Cursor,
+            cielon_proto::HarnessId::Cursor,
             Some("v1 instructions"),
             Some(&sid),
             false,
@@ -1317,7 +1317,7 @@ mod stderr_tests {
         tracker.acknowledge_sent(turn2_attached);
 
         let resumed_same = super::PromptInstructions::new(
-            zeron_proto::HarnessId::Cursor,
+            cielon_proto::HarnessId::Cursor,
             Some("v1 instructions"),
             Some(&sid),
             false,
@@ -1325,7 +1325,7 @@ mod stderr_tests {
         assert_eq!(resumed_same.prepare("follow up", false), ("follow up".into(), false));
 
         let mut resumed_updated = super::PromptInstructions::new(
-            zeron_proto::HarnessId::Cursor,
+            cielon_proto::HarnessId::Cursor,
             Some("v2 instructions"),
             Some(&sid),
             false,
@@ -1341,7 +1341,7 @@ mod stderr_tests {
 
         let pre_pr_sid = format!("pre-pr-{}", uuid::Uuid::new_v4());
         let pre_pr = super::PromptInstructions::new(
-            zeron_proto::HarnessId::Opencode,
+            cielon_proto::HarnessId::Opencode,
             Some("v1 instructions"),
             Some(&pre_pr_sid),
             false,
@@ -1351,7 +1351,7 @@ mod stderr_tests {
         assert!(pre_pr_prompt.starts_with("<zeron_cli>\nv1 instructions\n</zeron_cli>\n\n"));
 
         let lost = super::PromptInstructions::new(
-            zeron_proto::HarnessId::Cursor,
+            cielon_proto::HarnessId::Cursor,
             Some("v2 instructions"),
             Some(&sid),
             true,

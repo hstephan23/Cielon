@@ -9,17 +9,17 @@ use futures::stream::BoxStream;
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, watch};
 
-use zeron_doc::{MessagePart, MessageRole, SessionCommandPayload, SessionMessageEntry};
-use zeron_engine::delegation::Timing;
-use zeron_engine::{EngineCore, HarnessRegistry};
-use zeron_harness::{Harness, HarnessError, RunControls};
-use zeron_proto::delegation::wake_notice;
-use zeron_proto::{
+use cielon_doc::{MessagePart, MessageRole, SessionCommandPayload, SessionMessageEntry};
+use cielon_engine::delegation::Timing;
+use cielon_engine::{EngineCore, HarnessRegistry};
+use cielon_harness::{Harness, HarnessError, RunControls};
+use cielon_proto::delegation::wake_notice;
+use cielon_proto::{
     AccessMode, AgentEvent, ChatConfig, ChildKind, DelegatedStatus, DelegatedTaskView, DeliveryState, DoneStatus,
     HarnessId, Model, NativeTurnOutcome, ReasoningLevel, RunRequest, SandboxLevel, Session, SessionStatus,
     SteeringMode, UserInputAnswer, UserInputQuestion, WaitingKind, WakeKind, WakeNotice,
 };
-use zeron_rpc::methods;
+use cielon_rpc::methods;
 
 #[derive(Default)]
 struct Stage {
@@ -305,7 +305,7 @@ impl Rig {
     }
 
     async fn rpc(&self, method: &str, params: Value) -> Result<Value, String> {
-        zeron_rpc::memory_client(self.core.rpc_service())
+        cielon_rpc::memory_client(self.core.rpc_service())
             .call(method, params)
             .await
             .map_err(|e| e.to_string())
@@ -558,7 +558,7 @@ async fn stopping_the_parent_stops_its_children_and_disposes_their_results() {
     for task in rig.tasks().await {
         assert_eq!(task.task.status, DelegatedStatus::Cancelled);
         assert_eq!(task.task.delivery_state, DeliveryState::Disposed);
-        assert_eq!(task.cohort, zeron_proto::CohortDisposition::Stopped);
+        assert_eq!(task.cohort, cielon_proto::CohortDisposition::Stopped);
     }
     rig.send("parent", HarnessId::Mock, "go on");
     rig.finished().await;

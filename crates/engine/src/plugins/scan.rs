@@ -92,14 +92,14 @@ pub fn inspect(dir: &Path, under_plugins: bool) -> Inspected {
             return fail(inspected, super::files::LINK_ERROR.into());
         }
         Ok(meta) if meta.is_file() => {}
-        Err(e) if zeron_update::is_transient_io_error(&e) => {
+        Err(e) if cielon_update::is_transient_io_error(&e) => {
             return fail_transient(inspected, "Its zeron-plugin.json can't be read".into());
         }
         _ => return fail(inspected, "It has no zeron-plugin.json".into()),
     }
     let bytes = match std::fs::read(&manifest_path) {
         Ok(bytes) => bytes,
-        Err(e) if zeron_update::is_transient_io_error(&e) => {
+        Err(e) if cielon_update::is_transient_io_error(&e) => {
             return fail_transient(inspected, "Its zeron-plugin.json can't be read".into());
         }
         Err(_) => return fail(inspected, "Its zeron-plugin.json can't be read".into()),
@@ -302,7 +302,7 @@ fn icon_svg(dir: &Path, manifest: &serde_json::Value) -> Option<String> {
     if !rel.ends_with(".svg") {
         return None;
     }
-    let path = zeron_plugin_guard::path::join(dir, rel).ok()?;
+    let path = cielon_plugin_guard::path::join(dir, rel).ok()?;
     let meta = std::fs::symlink_metadata(&path).ok()?;
     if !meta.is_file() || meta.len() > MAX {
         return None;

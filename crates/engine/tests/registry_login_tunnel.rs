@@ -8,9 +8,9 @@ use tokio::{
     sync::{Mutex, mpsc},
 };
 use tokio_tungstenite::tungstenite::Message;
-use zeron_engine::{AgentAccounts, AgentAccountsConfig};
-use zeron_preview::{PreviewService, Scope, signaling};
-use zeron_proto::{AgentLoginStatus, HarnessId, RegistryAgent};
+use cielon_engine::{AgentAccounts, AgentAccountsConfig};
+use cielon_preview::{PreviewService, Scope, signaling};
+use cielon_proto::{AgentLoginStatus, HarnessId, RegistryAgent};
 
 struct Token;
 #[async_trait::async_trait]
@@ -112,7 +112,7 @@ fn added() -> RegistryAgent {
     });
     let _ = dir;
     let agent = RegistryAgent::new("fake-login").unwrap();
-    assert!(zeron_harness::acp_registry::installed(agent));
+    assert!(cielon_harness::acp_registry::installed(agent));
     agent
 }
 

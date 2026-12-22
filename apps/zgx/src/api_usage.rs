@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use chrono::{DateTime, Datelike, Duration, NaiveDate, Utc};
 use serde_json::Value as Json;
-use zeron_proto::{ApiUsage, ChatUsage};
+use cielon_proto::{ApiUsage, ChatUsage};
 use zgx_script::Value;
 
 const NANOS_PER_USD: f64 = 1_000_000_000.0;
@@ -20,7 +20,7 @@ fn nanos_to_usd(nanos: u64) -> f64 {
 }
 
 fn model_group_key(model: &str) -> String {
-    let canonical = zeron_proto::api_usage::canonical_model_id(model);
+    let canonical = cielon_proto::api_usage::canonical_model_id(model);
     if canonical.is_empty()
         || canonical.len() > 96
         || model.chars().any(char::is_control)

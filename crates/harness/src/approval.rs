@@ -1,4 +1,4 @@
-use zeron_proto::{AccessMode, UserInputAnswer, UserInputQuestion};
+use cielon_proto::{AccessMode, UserInputAnswer, UserInputQuestion};
 
 pub const ALLOW: &str = "Yes";
 pub const DENY: &str = "No";

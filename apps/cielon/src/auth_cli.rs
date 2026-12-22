@@ -1,6 +1,6 @@
 use std::io::IsTerminal;
 
-use zeron_engine::{AuthState, Engine, EngineConfig, InstanceLock, WorkspaceScope};
+use cielon_engine::{AuthState, Engine, EngineConfig, InstanceLock, WorkspaceScope};
 
 #[derive(Debug, PartialEq, Eq)]
 struct AccountStatus {
@@ -116,7 +116,7 @@ pub async fn login(config: EngineConfig) -> anyhow::Result<()> {
     if !std::io::stdin().is_terminal() {
         anyhow::bail!("cielon login needs an interactive terminal");
     }
-    zeron_engine::terminal_sign_in(&auth).await?;
+    cielon_engine::terminal_sign_in(&auth).await?;
     match auth.state() {
         AuthState::SignedIn { user, org_id } => {
             println!(
@@ -182,14 +182,14 @@ pub async fn logout(config: EngineConfig) -> anyhow::Result<()> {
 pub async fn status(config: EngineConfig) -> anyhow::Result<()> {
     let auth = Engine::build_auth(&config).await;
     let next_scope = Engine::initial_workspace_scope(&auth);
-    let active = zeron_cli::list_active_descriptors(&config.data_dir);
+    let active = cielon_cli::list_active_descriptors(&config.data_dir);
     let target_org = config
         .org_id
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty());
     let target_desc = target_org
-        .and_then(|org| zeron_cli::find_org_descriptor(&config.data_dir, org))
+        .and_then(|org| cielon_cli::find_org_descriptor(&config.data_dir, org))
         .or_else(|| {
             target_org.is_none().then(|| {
                 active
@@ -267,16 +267,16 @@ async fn live_engine_scope(ipc_port: u16, data_dir: &std::path::Path) -> Option<
         .await
         .ok()?;
     let value = client
-        .call(zeron_rpc::methods::ENGINE_INFO, serde_json::json!({}))
+        .call(cielon_rpc::methods::ENGINE_INFO, serde_json::json!({}))
         .await
         .ok()?;
-    serde_json::from_value::<zeron_engine::EngineInfo>(value)
+    serde_json::from_value::<cielon_engine::EngineInfo>(value)
         .ok()
         .map(|info| info.workspace_scope)
 }
 
 fn engine_lock(config: &EngineConfig, verb: &str) -> anyhow::Result<InstanceLock> {
-    let active = zeron_cli::list_active_descriptors(&config.data_dir);
+    let active = cielon_cli::list_active_descriptors(&config.data_dir);
     if !active.is_empty() {
         let summary = active
             .iter()
@@ -291,7 +291,7 @@ fn engine_lock(config: &EngineConfig, verb: &str) -> anyhow::Result<InstanceLock
              (`cielon daemon stop`, or quit the Cielon app), or use the running UI instead."
         );
     }
-    if let Some(held) = zeron_cli::any_profile_held(&config.data_dir) {
+    if let Some(held) = cielon_cli::any_profile_held(&config.data_dir) {
         anyhow::bail!(
             "A profile engine lock is held at {}\nCannot {verb} while an engine is running — stop it first \
              (`cielon daemon stop`, or quit the Cielon app), or use the running UI instead.",
@@ -309,7 +309,7 @@ fn engine_lock(config: &EngineConfig, verb: &str) -> anyhow::Result<InstanceLock
 #[cfg(test)]
 mod tests {
     use super::*;
-    use zeron_engine::{AuthUser, HarnessId};
+    use cielon_engine::{AuthUser, HarnessId};
 
     fn config(data_dir: &std::path::Path) -> EngineConfig {
         EngineConfig {
@@ -389,7 +389,7 @@ mod tests {
     fn login_and_logout_lock_out_a_held_synced_org_profile() {
         let dir = tempfile::tempdir().unwrap();
         let config = config(dir.path());
-        let profile = zeron_engine::EngineProfile::synced(dir.path(), "org_a", "user_1");
+        let profile = cielon_engine::EngineProfile::synced(dir.path(), "org_a", "user_1");
         std::fs::create_dir_all(profile.store_root()).unwrap();
         let _org_lock = InstanceLock::acquire(profile.store_root()).unwrap();
 
@@ -398,7 +398,7 @@ mod tests {
             assert!(error.contains("while an engine is running"), "{error}");
         }
 
-        let desc = zeron_cli::EngineDescriptor {
+        let desc = cielon_cli::EngineDescriptor {
             pid: std::process::id(),
             port: 49901,
             build_id: None,

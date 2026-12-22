@@ -12,13 +12,13 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
-use zeron_engine::credentials::{
+use cielon_engine::credentials::{
     AgentPaths, BrokerConfig, CredentialBroker, GITHUB_NOT_CONNECTED, not_signed_in,
 };
-use zeron_engine::runner::{self, RunnerIdentity};
-use zeron_engine::{Auth, AuthConfig, AuthState, Engine};
-use zeron_proto::{HarnessId, RunRequest};
-use zeron_rpc::{TokenError, TokenSource};
+use cielon_engine::runner::{self, RunnerIdentity};
+use cielon_engine::{Auth, AuthConfig, AuthState, Engine};
+use cielon_proto::{HarnessId, RunRequest};
+use cielon_rpc::{TokenError, TokenSource};
 
 #[derive(Debug, Clone)]
 struct Req {
@@ -632,7 +632,7 @@ async fn runner_auth_is_signed_in_and_mints_signed_monotonic_tokens() {
     assert!(!auth.workos_enabled());
     assert_eq!(
         Engine::initial_workspace_scope(&auth),
-        zeron_proto::WorkspaceScope::Synced
+        cielon_proto::WorkspaceScope::Synced
     );
     auth.sign_out();
     assert!(auth.state().is_signed_in());
@@ -699,18 +699,18 @@ async fn heartbeat_reports_active_runs_with_the_runner_bearer() {
     let auth = rig.auth(identity.clone());
     struct Echo;
     #[async_trait::async_trait]
-    impl zeron_rpc::RpcService for Echo {
+    impl cielon_rpc::RpcService for Echo {
         async fn handle(
             &self,
             _method: &str,
             params: Value,
-        ) -> Result<zeron_rpc::RpcReply, zeron_rpc::RpcError> {
-            zeron_rpc::RpcReply::value(&params)
+        ) -> Result<cielon_rpc::RpcReply, cielon_rpc::RpcError> {
+            cielon_rpc::RpcReply::value(&params)
         }
     }
     let activity = runner::RelayActivity::default();
     let served = activity.wrap(Arc::new(Echo));
-    use zeron_rpc::methods;
+    use cielon_rpc::methods;
     for (method, params) in [
         (methods::LIST_HARNESSES, json!({ "readinessProbe": true })),
         (methods::ENGINE_READY, json!({})),
@@ -732,7 +732,7 @@ async fn heartbeat_reports_active_runs_with_the_runner_bearer() {
             background: 1,
         }),
         Arc::new(|| {
-            Some(zeron_engine::cloud_disk::DiskUsage {
+            Some(cielon_engine::cloud_disk::DiskUsage {
                 used_bytes: 1024,
                 total_bytes: 4096,
             })
@@ -885,7 +885,7 @@ async fn openai_key_backs_codex_when_no_chatgpt_grant_and_revocation_removes_it(
             .prepare(HarnessId::Codex, &mut request)
             .await
             .unwrap_err(),
-        zeron_engine::credentials::CODEX_NOT_SIGNED_IN
+        cielon_engine::credentials::CODEX_NOT_SIGNED_IN
     );
     assert!(!request.env.contains_key("CODEX_HOME"));
     assert!(!auth_file.exists());
@@ -901,7 +901,7 @@ async fn openai_key_backs_codex_when_no_chatgpt_grant_and_revocation_removes_it(
 
 #[tokio::test]
 async fn a_boots_timeline_goes_to_the_edge_once_at_the_runs_first_output() {
-    use zeron_engine::wake_trace::{self, Stage};
+    use cielon_engine::wake_trace::{self, Stage};
     let reports: Arc<Mutex<Vec<Value>>> = Default::default();
     let seen = reports.clone();
     let edge = Stub::start(move |req: &Req| {
@@ -1133,7 +1133,7 @@ async fn github_grant_sets_env_git_store_helper_and_gh_hosts() {
             .prepare(HarnessId::ClaudeCode, &mut request)
             .await
             .unwrap_err(),
-        zeron_engine::credentials::CLAUDE_NOT_SIGNED_IN
+        cielon_engine::credentials::CLAUDE_NOT_SIGNED_IN
     );
     assert!(!request.env.contains_key("GH_TOKEN"));
     assert!(!request.env.contains_key("GITHUB_TOKEN"));
@@ -1312,7 +1312,7 @@ async fn a_run_on_a_login_that_cant_serve_its_session_fails_naming_it() {
         })
         .await;
         let broker = rig.broker(identity, &github.url());
-        let store = zeron_engine::credentials::git_credentials_path(&rig.data_dir);
+        let store = cielon_engine::credentials::git_credentials_path(&rig.data_dir);
         broker
             .prepare(HarnessId::ClaudeCode, &mut run_request())
             .await
@@ -1550,17 +1550,17 @@ async fn github_repos_without_a_grant_explain_how_to_connect() {
 #[tokio::test]
 async fn list_github_repos_on_a_local_engine_asks_for_a_signed_in_account() {
     let dir = tempfile::tempdir().unwrap();
-    let core = zeron_engine::EngineCore::assemble(
+    let core = cielon_engine::EngineCore::assemble(
         dir.path(),
-        Arc::new(zeron_engine::default_registry()),
+        Arc::new(cielon_engine::default_registry()),
         HarnessId::Mock,
         None,
     )
     .unwrap();
     let rpc = core.rpc_service();
-    let err = zeron_rpc::RpcService::handle(
+    let err = cielon_rpc::RpcService::handle(
         rpc.as_ref(),
-        zeron_rpc::methods::LIST_GITHUB_REPOS,
+        cielon_rpc::methods::LIST_GITHUB_REPOS,
         json!({"query": "x"}),
     )
     .await
@@ -2215,7 +2215,7 @@ async fn opencode_uses_api_keys_only_and_never_receives_third_party_oauth() {
     assert!(
         !request
             .env
-            .contains_key(zeron_harness::opencode::CREDENTIALS_ENV),
+            .contains_key(cielon_harness::opencode::CREDENTIALS_ENV),
         "OpenCode on Cloud must not inject OAuth credentials via CREDENTIALS_ENV"
     );
     assert_eq!(
@@ -2255,7 +2255,7 @@ async fn opencode_uses_api_keys_only_and_never_receives_third_party_oauth() {
     assert!(
         !request
             .env
-            .contains_key(zeron_harness::opencode::CREDENTIALS_ENV)
+            .contains_key(cielon_harness::opencode::CREDENTIALS_ENV)
     );
 }
 

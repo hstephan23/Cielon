@@ -7,7 +7,7 @@ use futures::stream::BoxStream;
 use serde::Serialize;
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::sync::{Notify, Semaphore, watch};
-use zeron_harness::process::{Command, Stdio, owned};
+use cielon_harness::process::{Command, Stdio, owned};
 
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
 pub const MAX_TIMEOUT: Duration = Duration::from_secs(600);
@@ -86,7 +86,7 @@ pub struct CommandStatus {
 pub struct CommandTask {
     pub device: Option<String>,
     pub id: String,
-    pub task: zeron_proto::BackgroundTask,
+    pub task: cielon_proto::BackgroundTask,
 }
 
 impl CommandTask {
@@ -361,12 +361,12 @@ impl Commands {
         Ok(self.get(id)?.status(true))
     }
 
-    pub fn tail(&self, id: &str) -> Result<zeron_proto::BackgroundTaskOutput, String> {
+    pub fn tail(&self, id: &str) -> Result<cielon_proto::BackgroundTaskOutput, String> {
         let command = self.get(id)?;
         let ring = lock(&command.output);
         let start = ring.bytes.len().saturating_sub(MAX_READ);
         let newest: Vec<u8> = ring.bytes.range(start..).copied().collect();
-        Ok(zeron_proto::BackgroundTaskOutput {
+        Ok(cielon_proto::BackgroundTaskOutput {
             text: String::from_utf8_lossy(&newest).into_owned(),
             truncated: ring.written > newest.len() as u64,
         })
@@ -447,7 +447,7 @@ impl Commands {
         false
     }
 
-    pub fn follow_chats(&self, mut chats: watch::Receiver<Vec<zeron_proto::Chat>>) {
+    pub fn follow_chats(&self, mut chats: watch::Receiver<Vec<cielon_proto::Chat>>) {
         let inner: Weak<Inner> = Arc::downgrade(&self.inner);
         let mut started = self.inner.changes.subscribe();
         tokio::spawn(async move {
@@ -640,7 +640,7 @@ fn spawn(
         .env("PAGER", "cat")
         .env("GIT_PAGER", "cat")
         .env("GIT_TERMINAL_PROMPT", "0");
-    zeron_harness::compose_user_path(&mut cmd);
+    cielon_harness::compose_user_path(&mut cmd);
     owned::configure(&mut cmd);
     let child = cmd
         .spawn()
@@ -989,7 +989,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_background_command_stops_when_its_chat_goes() {
-        let chat = |id: &str, archived: bool| -> zeron_proto::Chat {
+        let chat = |id: &str, archived: bool| -> cielon_proto::Chat {
             serde_json::from_value(serde_json::json!({
                 "id": id, "deviceId": "d", "title": null, "archived": archived, "cwd": null, "branch": null,
                 "checkoutId": null, "config": null, "lastMessagePreview": null, "lastMessageAt": null,
@@ -1031,7 +1031,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_command_for_a_chat_already_gone_is_stopped_as_it_starts() {
-        let chat = |id: &str, archived: bool| -> zeron_proto::Chat {
+        let chat = |id: &str, archived: bool| -> cielon_proto::Chat {
             serde_json::from_value(serde_json::json!({
                 "id": id, "deviceId": "d", "title": null, "archived": archived, "cwd": null, "branch": null,
                 "checkoutId": null, "config": null, "lastMessagePreview": null, "lastMessageAt": null,

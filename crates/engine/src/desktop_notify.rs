@@ -4,8 +4,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use zeron_proto::view::{Indicator, effective_indicator};
-use zeron_proto::{Chat, ConnectivityState, HarnessUpdatePhase, HarnessUpdateStatus, Session};
+use cielon_proto::view::{Indicator, effective_indicator};
+use cielon_proto::{Chat, ConnectivityState, HarnessUpdatePhase, HarnessUpdateStatus, Session};
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
 
@@ -41,7 +41,7 @@ impl SessionNotificationState {
             fresh: now
                 .signed_duration_since(session.updated_at)
                 .num_milliseconds()
-                <= zeron_proto::view::SESSION_STALE_MS,
+                <= cielon_proto::view::SESSION_STALE_MS,
         }
     }
 
@@ -209,7 +209,7 @@ pub(crate) fn post_asked(
     let prefs = Prefs::read(data_dir);
     let outcome = asked_outcome(prefs.enabled, prefs.background_only, focus.any(), enabled());
     if outcome == "posted" {
-        zeron_notify::post(title, body, target);
+        cielon_notify::post(title, body, target);
     }
     outcome
 }
@@ -263,7 +263,7 @@ pub(crate) const ASKED_APART: Duration = Duration::from_secs(5);
 
 const VERSIONLESS: &str = "versionless";
 
-fn versionless_key(device: &str, harness: zeron_proto::HarnessId) -> String {
+fn versionless_key(device: &str, harness: cielon_proto::HarnessId) -> String {
     format!("{device}:{harness:?}:{VERSIONLESS}")
 }
 
@@ -308,7 +308,7 @@ impl Notifier {
 
     fn org_notification(
         &mut self,
-        notif: &zeron_proto::OrgNotification,
+        notif: &cielon_proto::OrgNotification,
         current_user_id: Option<&str>,
         current_org_id: Option<&str>,
     ) {
@@ -330,7 +330,7 @@ impl Notifier {
                 .find_map(|key| notif.payload.get(*key))
                 .and_then(|v| v.as_str())
                 .map(str::trim)
-                .filter(|s| !s.is_empty() && s.len() <= zeron_notify::MAX_NOTIFICATION_ID_LEN)
+                .filter(|s| !s.is_empty() && s.len() <= cielon_notify::MAX_NOTIFICATION_ID_LEN)
                 .map(str::to_owned)
         };
         let (title, body, comment_id, message_id) = match notif.kind.as_str() {
@@ -433,7 +433,7 @@ impl Notifier {
         let org_id = payload_id(&["orgId", "org_id"]).or_else(|| {
             current_org_id
                 .map(str::trim)
-                .filter(|s| !s.is_empty() && s.len() <= zeron_notify::MAX_NOTIFICATION_ID_LEN)
+                .filter(|s| !s.is_empty() && s.len() <= cielon_notify::MAX_NOTIFICATION_ID_LEN)
                 .map(str::to_owned)
         });
         let target = notif
@@ -442,7 +442,7 @@ impl Notifier {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(|chat_id| {
-                zeron_notify::encode_notification_target(&zeron_notify::NotificationTarget {
+                cielon_notify::encode_notification_target(&cielon_notify::NotificationTarget {
                     chat_id: chat_id.to_owned(),
                     comment_id,
                     message_id,
@@ -580,7 +580,7 @@ impl Notifier {
                 if count == 1 { "" } else { "s" }
             ),
             body,
-            Some(zeron_notify::AGENT_UPDATES_TARGET),
+            Some(cielon_notify::AGENT_UPDATES_TARGET),
         );
     }
 }
@@ -598,7 +598,7 @@ pub(crate) fn spawn(core: &crate::EngineCore, data_dir: PathBuf) -> tokio::task:
         data_dir,
         core.device_id.clone(),
         core.viewport_focus.clone(),
-        Box::new(zeron_notify::post),
+        Box::new(cielon_notify::post),
     );
     tokio::spawn(async move {
         const UPDATE_DEBOUNCE: Duration = Duration::from_secs(1);
@@ -750,7 +750,7 @@ mod tests {
 
     #[test]
     fn durable_connectivity_degradation_pings_once_per_outage() {
-        use zeron_proto::ConnectivityState as State;
+        use cielon_proto::ConnectivityState as State;
 
         assert_eq!(
             connectivity_ping_since(State::Connected, State::Disabled),
@@ -808,7 +808,7 @@ mod tests {
 
     #[test]
     fn connectivity_boot_outages_seed_silently_then_later_outages_alert() {
-        use zeron_proto::ConnectivityState as State;
+        use cielon_proto::ConnectivityState as State;
         let t0 = Instant::now();
 
         let mut warm = ConnectivityNotificationState::default();
@@ -898,7 +898,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (mut notifier, posted, focus) = notifier(dir.path());
         let mk_notif = |id: &str, kind: &str, actor: &str, chat_id: Option<&str>, payload| {
-            zeron_proto::OrgNotification {
+            cielon_proto::OrgNotification {
                 id: id.into(),
                 recipient_user_id: "user-me".into(),
                 kind: kind.into(),
@@ -936,7 +936,7 @@ mod tests {
             assert_eq!(items.len(), 1);
             assert_eq!(items[0].0, "Shared session invite");
             assert_eq!(items[0].1, "Auth refactor (driver)");
-            let parsed = zeron_notify::parse_notification_target(items[0].2.as_deref().unwrap())
+            let parsed = cielon_notify::parse_notification_target(items[0].2.as_deref().unwrap())
                 .expect("parsed invite target");
             assert_eq!(parsed.chat_id, "chat-shared");
             assert_eq!(parsed.comment_id, None);
@@ -962,7 +962,7 @@ mod tests {
             assert_eq!(items.len(), 2);
             assert_eq!(items[1].0, "Mentioned in session");
             assert_eq!(items[1].1, "@me check this diff");
-            let parsed = zeron_notify::parse_notification_target(items[1].2.as_deref().unwrap())
+            let parsed = cielon_notify::parse_notification_target(items[1].2.as_deref().unwrap())
                 .expect("parsed mention target");
             assert_eq!(parsed.chat_id, "chat-shared");
             assert_eq!(parsed.comment_id.as_deref(), Some("c-1"));
@@ -982,7 +982,7 @@ mod tests {
         {
             let items = posted.lock().unwrap();
             assert_eq!(items.len(), 3);
-            let parsed = zeron_notify::parse_notification_target(items[2].2.as_deref().unwrap())
+            let parsed = cielon_notify::parse_notification_target(items[2].2.as_deref().unwrap())
                 .expect("parsed inline mention target");
             assert_eq!(parsed.chat_id, "chat-shared");
             assert_eq!(parsed.comment_id.as_deref(), Some("msg-inline-7"));
@@ -991,7 +991,7 @@ mod tests {
         }
 
         // 5. Already-read and background-focused notifications are suppressed (still deduped).
-        let already_read = zeron_proto::OrgNotification {
+        let already_read = cielon_proto::OrgNotification {
             read_at: Some(2000),
             ..mk_notif("n-read", "mention", "user-bob", Some("c"), serde_json::json!({}))
         };
@@ -1111,7 +1111,7 @@ mod tests {
 
     fn working(chat_id: &str, turn: Option<&str>, now: chrono::DateTime<chrono::Utc>) -> Session {
         let mut row = session(chat_id, turn, now);
-        row.status = zeron_proto::SessionStatus::Working;
+        row.status = cielon_proto::SessionStatus::Working;
         row.started_at = Some(now);
         row
     }
@@ -1152,7 +1152,7 @@ mod tests {
         let now = chrono::Utc::now();
         notifier.sessions(&[working("a", Some("t1"), now)], &chats, now);
         let mut asking = working("a", Some("t1"), now);
-        asking.status = zeron_proto::SessionStatus::AwaitingInput;
+        asking.status = cielon_proto::SessionStatus::AwaitingInput;
         notifier.sessions(&[asking], &chats, now);
         assert_eq!(posted.lock().unwrap().len(), 1);
         assert_eq!(posted.lock().unwrap()[0].1, "Waiting on your input");
@@ -1175,7 +1175,7 @@ mod tests {
         assert_eq!(posted.lock().unwrap().len(), 1);
         assert_eq!(
             posted.lock().unwrap()[0].2.as_deref(),
-            Some(zeron_notify::AGENT_UPDATES_TARGET)
+            Some(cielon_notify::AGENT_UPDATES_TARGET)
         );
         notifier.updates(&[status("available", None)]);
         notifier.updates(&[status("current", None)]);
@@ -1189,7 +1189,7 @@ mod tests {
         let (mut notifier, posted, _) = notifier(dir.path());
 
         // Review request from teammate encodes chatId, commentId, messageId, and orgId.
-        let review_notif = zeron_proto::OrgNotification {
+        let review_notif = cielon_proto::OrgNotification {
             id: "n_rev_1".into(),
             recipient_user_id: "u_owner".into(),
             actor_user_id: "u_viewer".into(),
@@ -1209,7 +1209,7 @@ mod tests {
         notifier.org_notification(&review_notif, Some("u_owner"), Some("org_1"));
 
         // Pending approval emitted by the owner's own host engine still notifies the owner.
-        let approval_notif = zeron_proto::OrgNotification {
+        let approval_notif = cielon_proto::OrgNotification {
             id: "n_dec_1".into(),
             recipient_user_id: "u_owner".into(),
             actor_user_id: "u_owner".into(),
@@ -1228,7 +1228,7 @@ mod tests {
         notifier.org_notification(&approval_notif, Some("u_owner"), Some("org_1"));
 
         // Already-read notification is ignored.
-        let read_notif = zeron_proto::OrgNotification {
+        let read_notif = cielon_proto::OrgNotification {
             id: "n_rev_read".into(),
             read_at: Some(3000),
             ..review_notif.clone()
@@ -1239,7 +1239,7 @@ mod tests {
         assert_eq!(items.len(), 2);
         assert_eq!(items[0].0, "Review requested");
         assert_eq!(items[0].1, "Please review this diff");
-        let target0 = zeron_notify::parse_notification_target(items[0].2.as_deref().unwrap())
+        let target0 = cielon_notify::parse_notification_target(items[0].2.as_deref().unwrap())
             .expect("decoded review target");
         assert_eq!(target0.chat_id, "c_shared_1");
         assert_eq!(target0.comment_id.as_deref(), Some("cmt_9"));
@@ -1248,7 +1248,7 @@ mod tests {
 
         assert_eq!(items[1].0, "Approval needed");
         assert_eq!(items[1].1, "Run cargo test?");
-        let target1 = zeron_notify::parse_notification_target(items[1].2.as_deref().unwrap())
+        let target1 = cielon_notify::parse_notification_target(items[1].2.as_deref().unwrap())
             .expect("decoded decision target");
         assert_eq!(target1.chat_id, "c_shared_1");
         assert_eq!(target1.comment_id, None);
@@ -1281,7 +1281,7 @@ mod tests {
                 ));
             }),
         );
-        let review_notif = zeron_proto::OrgNotification {
+        let review_notif = cielon_proto::OrgNotification {
             id: "n_stream_1".into(),
             recipient_user_id: "u_owner".into(),
             actor_user_id: "u_viewer".into(),

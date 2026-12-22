@@ -28,7 +28,7 @@ fn background_engine_serves_its_port_and_stops_on_request() {
     let served = runtime.block_on(async {
         let deadline = Instant::now() + Duration::from_secs(60);
         let client = loop {
-            match zeron_rpc::connect_ipc(port, Some(dir.path())).await {
+            match cielon_rpc::connect_ipc(port, Some(dir.path())).await {
                 Ok(client) => break client,
                 Err(err) if Instant::now() >= deadline => {
                     return Err(format!("never served its port: {err}"));
@@ -37,7 +37,7 @@ fn background_engine_serves_its_port_and_stops_on_request() {
             }
         };
         let info = client
-            .call(zeron_rpc::methods::ENGINE_INFO, serde_json::json!({}))
+            .call(cielon_rpc::methods::ENGINE_INFO, serde_json::json!({}))
             .await
             .map_err(|err| format!("EngineInfo: {err}"))?;
         let capabilities: Vec<&str> = info["capabilities"]
@@ -48,18 +48,18 @@ fn background_engine_serves_its_port_and_stops_on_request() {
             return Err(format!("no banner capability in {capabilities:?}"));
         }
         client
-            .call(zeron_rpc::methods::ENGINE_READY, serde_json::json!({}))
+            .call(cielon_rpc::methods::ENGINE_READY, serde_json::json!({}))
             .await
             .map_err(|err| format!("EngineReady: {err}"))?;
         client
             .call(
-                zeron_rpc::methods::SET_VIEWPORT_FOCUS,
+                cielon_rpc::methods::SET_VIEWPORT_FOCUS,
                 serde_json::json!({ "viewportId": "test", "focused": true }),
             )
             .await
             .map_err(|err| format!("SetViewportFocus: {err}"))?;
         client
-            .call(zeron_rpc::methods::STOP_ENGINE, serde_json::json!({}))
+            .call(cielon_rpc::methods::STOP_ENGINE, serde_json::json!({}))
             .await
             .map_err(|err| format!("StopEngine: {err}"))?;
         Ok(())

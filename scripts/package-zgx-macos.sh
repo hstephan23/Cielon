@@ -51,7 +51,7 @@ if [[ "$COMMUNITY" == 1 ]]; then
   unset ZGX_BIN ZGX_TARGET_DIR
   export ZERON_ENGINE_VERSION="$VERSION"
   (cd "$ROOT" && LUAU_CXXFLAGS=-DNDEBUG cargo build --release "${CARGO_EXTRA[@]}" \
-    -p zeron --bin cielon-engine --features community --target-dir "$ROOT/target")
+    -p cielon --bin cielon-engine --features community --target-dir "$ROOT/target")
   ZGX_ENGINE="$ROOT/target/release/cielon-engine"
 fi
 [[ "$VERSION" =~ ^([0-9]+\.[0-9]+\.[0-9]+)(-beta\.([0-9]+))?$ ]] ||
@@ -73,7 +73,7 @@ mkdir -p "$OUT_DIR"
 ENGINE_SRC="${ZGX_ENGINE:-}"
 if [[ "$SELFHOST" == 1 && -z "$ENGINE_SRC" ]]; then
   (cd "$ROOT" && LUAU_CXXFLAGS=-DNDEBUG cargo build --release ${CARGO_EXTRA[@]+"${CARGO_EXTRA[@]}"} \
-    -p zeron --bin cielon-engine --features selfhost --target-dir "$ROOT/target")
+    -p cielon --bin cielon-engine --features selfhost --target-dir "$ROOT/target")
   ENGINE_SRC="$ROOT/target/release/cielon-engine"
 fi
 [[ -n "$ENGINE_SRC" ]] || die "ZGX_ENGINE: a built engine, a Cielon.app, its app tarball or its Cielon Engine"
@@ -117,7 +117,7 @@ if [[ -z "$ZGX_BIN" ]]; then
   [[ "$target_dir" == /* ]] || target_dir="$PWD/$target_dir"
   (cd "$ROOT/apps/zgx" && ZERON_BETA_VERSION="$VERSION" cargo build --release ${CARGO_EXTRA[@]+"${CARGO_EXTRA[@]}"} \
     --features "$FEATURES" --target-dir "$target_dir")
-  ZGX_BIN="$target_dir/release/zeron-zgx"
+  ZGX_BIN="$target_dir/release/cielon-zgx"
 fi
 [[ "$("$ZGX_BIN" --version)" == "cielon $VERSION" ]] ||
   die "$ZGX_BIN isn't the $VERSION app (it says '$("$ZGX_BIN" --version)')"

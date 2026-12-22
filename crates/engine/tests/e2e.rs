@@ -5,18 +5,18 @@ use async_trait::async_trait;
 use futures::StreamExt;
 use futures::stream::BoxStream;
 
-use zeron_doc::{
+use cielon_doc::{
     MessagePart, MessageRole, MessageStatus, SegmentWriter, SessionCommandEntry,
     SessionCommandPayload, SessionCommandStatus, SessionDoc, SessionMessageEntry, SubagentStatus,
 };
-use zeron_engine::{EngineCore, EngineRpc, HarnessRegistry, RunJournal};
-use zeron_harness::mock::MockHarness;
-use zeron_harness::{Harness, HarnessError, RunControls};
-use zeron_proto::{
+use cielon_engine::{EngineCore, EngineRpc, HarnessRegistry, RunJournal};
+use cielon_harness::mock::MockHarness;
+use cielon_harness::{Harness, HarnessError, RunControls};
+use cielon_proto::{
     AgentEvent, DoneStatus, HarnessId, Model, ReasoningLevel, RunRequest, SandboxLevel,
     SessionStatus, SteeringMode, ToolCall,
 };
-use zeron_sync::DocsStore;
+use cielon_sync::DocsStore;
 
 const CHAT: &str = "chat-e2e";
 const VIEWER: &str = "viewer-device";
@@ -468,7 +468,7 @@ fn queue_as_viewer(doc: &SessionDoc, id: &str, payload: SessionCommandPayload) {
         doc.read_entries()
             .expect("read entries")
             .last()
-            .map(|m| zeron_doc::CommandBasedOn {
+            .map(|m| cielon_doc::CommandBasedOn {
                 turn_id: Some(m.id.clone()),
                 frontier: None,
             });
@@ -765,9 +765,9 @@ async fn interrupt_stamps_streaming_entry_aborted() {
         "interrupted activity projection",
     )
     .await;
-    let tools = zeron_mcp::Tools::new(Arc::new(zeron_mcp::Zeron::with_client(
-        zeron_rpc::memory_client(core.rpc_service()),
-        zeron_mcp::Origin::default(),
+    let tools = cielon_mcp::Tools::new(Arc::new(cielon_mcp::Zeron::with_client(
+        cielon_rpc::memory_client(core.rpc_service()),
+        cielon_mcp::Origin::default(),
     )));
     let waited = tools
         .call(
@@ -1098,9 +1098,9 @@ async fn processed_commands_are_skipped_on_redelivery() {
     let entry = commands.iter().find(|c| c.id == "cmd-crashed").unwrap();
     let is_processed = |id: &str| store.is_processed(id).unwrap_or(false);
     let never_past = |_: &str| false;
-    let verdict = zeron_doc::evaluate_command(
+    let verdict = cielon_doc::evaluate_command(
         entry,
-        &zeron_doc::EvaluationContext {
+        &cielon_doc::EvaluationContext {
             is_processed: &is_processed,
             now_ms: chrono::Utc::now().timestamp_millis(),
             entries: &commands,
@@ -1108,7 +1108,7 @@ async fn processed_commands_are_skipped_on_redelivery() {
             turn_is_past: &never_past,
         },
     );
-    assert_eq!(verdict, zeron_doc::CommandDisposition::Skip);
+    assert_eq!(verdict, cielon_doc::CommandDisposition::Skip);
 }
 
 #[tokio::test]
@@ -1445,16 +1445,16 @@ async fn rpc_surface_over_in_memory_transport() {
             script: mock_script(),
         }),
     );
-    let client = zeron_rpc::memory_client(core.rpc_service());
+    let client = cielon_rpc::memory_client(core.rpc_service());
 
     let harnesses = client
-        .call(zeron_rpc::methods::LIST_HARNESSES, serde_json::Value::Null)
+        .call(cielon_rpc::methods::LIST_HARNESSES, serde_json::Value::Null)
         .await
         .unwrap();
     assert_eq!(harnesses[0]["id"], "mock");
     let models = client
         .call(
-            zeron_rpc::methods::LIST_MODELS,
+            cielon_rpc::methods::LIST_MODELS,
             serde_json::json!({"harness": "mock"}),
         )
         .await
@@ -1462,7 +1462,7 @@ async fn rpc_surface_over_in_memory_transport() {
     assert_eq!(models[0]["id"], "mock-1");
 
     let mut sessions_stream = client
-        .subscribe(zeron_rpc::methods::WATCH_SESSIONS, serde_json::Value::Null)
+        .subscribe(cielon_rpc::methods::WATCH_SESSIONS, serde_json::Value::Null)
         .await
         .unwrap();
     let first_sessions = tokio::time::timeout(Duration::from_secs(5), sessions_stream.recv())
@@ -1473,7 +1473,7 @@ async fn rpc_surface_over_in_memory_transport() {
 
     let mut messages_stream = client
         .subscribe(
-            zeron_rpc::methods::WATCH_DOC_MESSAGES,
+            cielon_rpc::methods::WATCH_DOC_MESSAGES,
             serde_json::json!({"chatId": CHAT}),
         )
         .await
@@ -1494,7 +1494,7 @@ async fn rpc_surface_over_in_memory_transport() {
     .unwrap();
     let queued = client
         .call(
-            zeron_rpc::methods::QUEUE_COMMAND,
+            cielon_rpc::methods::QUEUE_COMMAND,
             serde_json::json!({"chatId": CHAT, "command": command}),
         )
         .await
@@ -1508,8 +1508,8 @@ async fn rpc_surface_over_in_memory_transport() {
             .await
             .expect("doc messages before timeout")
             .expect("stream alive");
-        let frame: zeron_doc::TranscriptFrame = serde_json::from_value(item).unwrap();
-        zeron_doc::apply_transcript_frame(&mut materialized, frame).unwrap();
+        let frame: cielon_doc::TranscriptFrame = serde_json::from_value(item).unwrap();
+        cielon_doc::apply_transcript_frame(&mut materialized, frame).unwrap();
         if materialized.len() == 2 && materialized[1].status == Some(MessageStatus::Complete) {
             break materialized;
         }
@@ -1562,7 +1562,7 @@ impl Harness for EchoAnswerHarness {
     ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
         let (tx, rx) = tokio::sync::mpsc::channel::<Result<AgentEvent, HarnessError>>(16);
         tokio::spawn(async move {
-            let answers = (controls.request_input)(vec![zeron_proto::UserInputQuestion {
+            let answers = (controls.request_input)(vec![cielon_proto::UserInputQuestion {
                 note: None,
                 id: "q1".into(),
                 header: "Pick".into(),
@@ -1592,7 +1592,7 @@ impl Harness for EchoAnswerHarness {
     }
 }
 
-fn recorded_answers(core: &EngineCore) -> Option<Vec<zeron_proto::UserInputAnswer>> {
+fn recorded_answers(core: &EngineCore) -> Option<Vec<cielon_proto::UserInputAnswer>> {
     entries(core).iter().find_map(|e| {
         e.parts.iter().find_map(|p| match p {
             MessagePart::Input {
@@ -1693,7 +1693,7 @@ async fn closing_a_dead_runs_question_records_it_without_a_new_turn() {
             parts: vec![MessagePart::Input {
                 id: "req-dead".into(),
                 request_id: "req-dead".into(),
-                questions: vec![zeron_proto::UserInputQuestion {
+                questions: vec![cielon_proto::UserInputQuestion {
                     note: None,
                     id: "q1".into(),
                     header: "Pick".into(),
@@ -1799,7 +1799,7 @@ async fn respond_input_resolves_pending_question() {
         "cmd-answer-1",
         SessionCommandPayload::RespondInput {
             request_id,
-            answers: vec![zeron_proto::UserInputAnswer {
+            answers: vec![cielon_proto::UserInputAnswer {
                 question_id: "q1".into(),
                 labels: vec!["b".into()],
             }],
@@ -1824,7 +1824,7 @@ async fn respond_input_resolves_pending_question() {
     );
     assert_eq!(
         recorded_answers(&core),
-        Some(vec![zeron_proto::UserInputAnswer {
+        Some(vec![cielon_proto::UserInputAnswer {
             question_id: "q1".into(),
             labels: vec!["b".into()],
         }])
@@ -1866,7 +1866,7 @@ async fn wrong_id_respond_is_rejected_and_correct_answer_still_resumes() {
         ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
             let (tx, rx) = tokio::sync::mpsc::channel::<Result<AgentEvent, HarnessError>>(16);
             tokio::spawn(async move {
-                let answers = (controls.request_input)(vec![zeron_proto::UserInputQuestion {
+                let answers = (controls.request_input)(vec![cielon_proto::UserInputQuestion {
                     note: None,
                     id: "q1".into(),
                     header: "Pick".into(),
@@ -1938,7 +1938,7 @@ async fn wrong_id_respond_is_rejected_and_correct_answer_still_resumes() {
         "cmd-answer-bogus",
         SessionCommandPayload::RespondInput {
             request_id: "bogus-id".into(),
-            answers: vec![zeron_proto::UserInputAnswer {
+            answers: vec![cielon_proto::UserInputAnswer {
                 question_id: "q1".into(),
                 labels: vec!["a".into()],
             }],
@@ -1982,7 +1982,7 @@ async fn wrong_id_respond_is_rejected_and_correct_answer_still_resumes() {
         "cmd-answer-right",
         SessionCommandPayload::RespondInput {
             request_id,
-            answers: vec![zeron_proto::UserInputAnswer {
+            answers: vec![cielon_proto::UserInputAnswer {
                 question_id: "q1".into(),
                 labels: vec!["b".into()],
             }],
@@ -2047,7 +2047,7 @@ async fn interrupt_unblocks_a_run_awaiting_input() {
             } else {
                 let interrupt = controls.interrupt.clone();
                 tokio::spawn(async move {
-                    let _ = (controls.request_input)(vec![zeron_proto::UserInputQuestion {
+                    let _ = (controls.request_input)(vec![cielon_proto::UserInputQuestion {
                         note: None,
                         id: "q1".into(),
                         header: "Pick".into(),
@@ -2185,7 +2185,7 @@ async fn harness_emitted_input_twin_is_dropped_and_answer_resumes() {
         ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
             let (tx, rx) = tokio::sync::mpsc::channel::<Result<AgentEvent, HarnessError>>(16);
             tokio::spawn(async move {
-                let question = zeron_proto::UserInputQuestion {
+                let question = cielon_proto::UserInputQuestion {
                     note: None,
                     id: "q1".into(),
                     header: "Pick".into(),
@@ -2291,7 +2291,7 @@ async fn harness_emitted_input_twin_is_dropped_and_answer_resumes() {
         "cmd-answer-twin",
         SessionCommandPayload::RespondInput {
             request_id,
-            answers: vec![zeron_proto::UserInputAnswer {
+            answers: vec![cielon_proto::UserInputAnswer {
                 question_id: "q1".into(),
                 labels: vec!["a".into()],
             }],
@@ -2378,7 +2378,7 @@ async fn attachment_upload_then_run_threads_refs_and_paths() {
             seen: seen.clone(),
         }),
     );
-    let client = zeron_rpc::memory_client(core.rpc_service());
+    let client = cielon_rpc::memory_client(core.rpc_service());
 
     let payload: Vec<u8> = (0..=255u8).cycle().take(9_001).collect();
     let encoded = b64.encode(&payload);
@@ -2386,7 +2386,7 @@ async fn attachment_upload_then_run_threads_refs_and_paths() {
     for (seq, data) in [(0, first), (1, second)] {
         client
             .call(
-                zeron_rpc::methods::UPLOAD_CHUNK,
+                cielon_rpc::methods::UPLOAD_CHUNK,
                 serde_json::json!({ "uploadId": "e2e-att", "seq": seq, "data": data }),
             )
             .await
@@ -2394,7 +2394,7 @@ async fn attachment_upload_then_run_threads_refs_and_paths() {
     }
     let committed = client
         .call(
-            zeron_rpc::methods::UPLOAD_COMMIT,
+            cielon_rpc::methods::UPLOAD_COMMIT,
             serde_json::json!({ "uploadId": "e2e-att", "fileName": "red.png" }),
         )
         .await
@@ -2451,7 +2451,7 @@ async fn attachment_upload_then_run_threads_refs_and_paths() {
 
     let chunk = client
         .call(
-            zeron_rpc::methods::READ_ATTACHMENT_CHUNK,
+            cielon_rpc::methods::READ_ATTACHMENT_CHUNK,
             serde_json::json!({ "path": path, "offset": 0 }),
         )
         .await
@@ -2472,7 +2472,7 @@ async fn real_claude_sees_uploaded_image_inline() {
 
     let core = EngineCore::assemble(
         &dir,
-        Arc::new(zeron_engine::default_registry()),
+        Arc::new(cielon_engine::default_registry()),
         HarnessId::ClaudeCode,
         None,
     )
@@ -2485,17 +2485,17 @@ async fn real_claude_sees_uploaded_image_inline() {
         .expect("rename chat");
 
     const RED_PNG_B64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEklEQVR4nGP4z8CAB+GTG2wAAJP0GeGuMDBnAAAAAElFTkSuQmCC";
-    let client = zeron_rpc::memory_client(core.rpc_service());
+    let client = cielon_rpc::memory_client(core.rpc_service());
     client
         .call(
-            zeron_rpc::methods::UPLOAD_CHUNK,
+            cielon_rpc::methods::UPLOAD_CHUNK,
             serde_json::json!({ "uploadId": "real-img", "seq": 0, "data": RED_PNG_B64 }),
         )
         .await
         .expect("UploadChunk");
     let committed = client
         .call(
-            zeron_rpc::methods::UPLOAD_COMMIT,
+            cielon_rpc::methods::UPLOAD_COMMIT,
             serde_json::json!({ "uploadId": "real-img", "fileName": "swatch.png" }),
         )
         .await
@@ -2904,7 +2904,7 @@ async fn api_usage_reaches_the_chat_list_without_reopening_a_completed_turn() {
                 },
                 AgentEvent::ApiUsage {
                     model: "a".into(),
-                    usage: zeron_proto::ApiUsage {
+                    usage: cielon_proto::ApiUsage {
                         input: 10,
                         cost_nanos: 400,
                         ..Default::default()
@@ -2913,7 +2913,7 @@ async fn api_usage_reaches_the_chat_list_without_reopening_a_completed_turn() {
                 done(DoneStatus::Completed),
                 AgentEvent::ApiUsage {
                     model: "b".into(),
-                    usage: zeron_proto::ApiUsage {
+                    usage: cielon_proto::ApiUsage {
                         output: 2,
                         cost_nanos: 500,
                         ..Default::default()
@@ -2988,7 +2988,7 @@ async fn subagent_api_usage_is_recorded_separately_and_coarse_usage_does_not_dou
                 // Parent rich ApiUsage should suppress the coarse Usage fallback below.
                 AgentEvent::ApiUsage {
                     model: "gemini-4-neon-xhigh".into(),
-                    usage: zeron_proto::ApiUsage {
+                    usage: cielon_proto::ApiUsage {
                         input: 100,
                         output: 10,
                         cost_nanos: 450_000,
@@ -3004,7 +3004,7 @@ async fn subagent_api_usage_is_recorded_separately_and_coarse_usage_does_not_dou
                     parent_tool_use_id: "spawn-1".into(),
                     event: Box::new(AgentEvent::ApiUsage {
                         model: "gemini-3.8-flash-high".into(),
-                        usage: zeron_proto::ApiUsage {
+                        usage: cielon_proto::ApiUsage {
                             input: 200,
                             output: 20,
                             cost_nanos: 225_000,
@@ -3128,7 +3128,7 @@ async fn context_usage_settles_after_done_without_reopening_the_turn() {
     .await;
     assert_eq!(
         handle.doc().context_usage(),
-        Some(zeron_proto::ContextUsage {
+        Some(cielon_proto::ContextUsage {
             tokens: Some(0),
             window: Some(200000)
         })
@@ -3221,7 +3221,7 @@ async fn pending_steer_handoff_does_not_publish_a_completion() {
                     .steer(CHAT, "redirect", Some("user-steer".into()))
                     .await
                     .unwrap(),
-                zeron_engine::sessions::SteerOutcome::Accepted
+                cielon_engine::sessions::SteerOutcome::Accepted
             );
         }
         let before_done = core.sessions.session_status(CHAT).unwrap().updated_at;
@@ -3290,7 +3290,7 @@ async fn pending_steer_handoff_does_not_publish_a_completion() {
 
 #[tokio::test]
 async fn generated_image_is_materialized_before_publication_and_survives_reopen() {
-    use zeron_engine::{DocHost, DocHostConfig, SessionsEngine, Uploads};
+    use cielon_engine::{DocHost, DocHostConfig, SessionsEngine, Uploads};
     let dir = tempfile::tempdir().unwrap();
     let source_root = dir.path().join("codex/generated_images");
     std::fs::create_dir_all(&source_root).unwrap();
@@ -3425,7 +3425,7 @@ async fn real_image_generation_profile_smoke() {
     let dir = tempfile::tempdir().unwrap();
     let core = EngineCore::assemble(
         dir.path(),
-        registry_with(Arc::new(zeron_harness::CodexHarness::new())),
+        registry_with(Arc::new(cielon_harness::CodexHarness::new())),
         HarnessId::Codex,
         None,
     )
@@ -3660,11 +3660,11 @@ async fn publish_visual_lands_in_the_live_turn() {
             events: std::sync::Mutex::new(Some(rx)),
         }),
     );
-    let client = zeron_rpc::memory_client(core.rpc_service());
+    let client = cielon_rpc::memory_client(core.rpc_service());
     const SCRIPT: &str = r#"return ui.text { "chart", size = "lg" }"#;
     let publish = |chat: &str, script: &str| {
         client.call(
-            zeron_rpc::methods::PUBLISH_VISUAL,
+            cielon_rpc::methods::PUBLISH_VISUAL,
             serde_json::json!({
                 "chatId": chat,
                 "title": "  Latency  ",
@@ -3751,7 +3751,7 @@ async fn publish_image_lands_in_the_live_turn() {
             events: std::sync::Mutex::new(Some(rx)),
         }),
     );
-    let client = zeron_rpc::memory_client(core.rpc_service());
+    let client = cielon_rpc::memory_client(core.rpc_service());
     let png = {
         let mut bytes = std::io::Cursor::new(Vec::new());
         image::DynamicImage::new_rgb8(3, 2)
@@ -3761,7 +3761,7 @@ async fn publish_image_lands_in_the_live_turn() {
     };
     let publish = |bytes: &[u8]| {
         client.call(
-            zeron_rpc::methods::PUBLISH_IMAGE,
+            cielon_rpc::methods::PUBLISH_IMAGE,
             serde_json::json!({
                 "chatId": CHAT,
                 "name": "before.png",
@@ -3862,7 +3862,7 @@ async fn chat_images_come_only_from_their_chats_own_folder() {
             events: std::sync::Mutex::new(None),
         }),
     );
-    let client = zeron_rpc::memory_client(core.rpc_service());
+    let client = cielon_rpc::memory_client(core.rpc_service());
     let png = {
         let mut bytes = std::io::Cursor::new(Vec::new());
         image::DynamicImage::new_rgb8(3, 2)
@@ -3899,7 +3899,7 @@ async fn chat_images_come_only_from_their_chats_own_folder() {
     }
     let read = |chat: &str, path: &std::path::Path| {
         client.call(
-            zeron_rpc::methods::READ_CHAT_IMAGE_CHUNK,
+            cielon_rpc::methods::READ_CHAT_IMAGE_CHUNK,
             serde_json::json!({ "chatId": chat, "path": path, "offset": 0 }),
         )
     };
@@ -4021,17 +4021,17 @@ async fn a_commands_whole_output_is_read_from_its_hosts_journal() {
     else {
         panic!("no tail: {tool:?}");
     };
-    assert_eq!(tail.lines().count(), zeron_doc::COMMAND_TAIL_MAX_LINES);
+    assert_eq!(tail.lines().count(), cielon_doc::COMMAND_TAIL_MAX_LINES);
     assert_eq!(*lines, 301);
 
-    let client = zeron_rpc::memory_client(core.rpc_service());
+    let client = cielon_rpc::memory_client(core.rpc_service());
     let read = |chat: &str, tool: &str| {
         client.call(
-            zeron_rpc::methods::READ_TOOL_OUTPUT,
+            cielon_rpc::methods::READ_TOOL_OUTPUT,
             serde_json::json!({ "chatId": chat, "toolId": tool, "offset": 0 }),
         )
     };
-    let chunk: zeron_proto::ToolOutputChunk =
+    let chunk: cielon_proto::ToolOutputChunk =
         serde_json::from_value(read(CHAT, "t1").await.expect("the whole output")).unwrap();
     assert!(chunk.done && !chunk.trimmed);
     assert_eq!((chunk.lines, chunk.exit_code), (301, Some(0)));

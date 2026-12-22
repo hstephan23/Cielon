@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use zeron_client as zc;
+use cielon_client as zc;
 
 use crate::client_ffi::types::CoreResult;
 

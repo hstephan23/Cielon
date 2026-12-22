@@ -6,7 +6,7 @@ use std::time::Duration;
 use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
-use zeron_proto::Space;
+use cielon_proto::Space;
 
 use crate::fs_watch::{FsWatch, FsWatchHub};
 use crate::repos::Repos;
@@ -429,7 +429,7 @@ async fn spaces_task(
     mut spaces_rx: watch::Receiver<Vec<Space>>,
     cancel: CancellationToken,
 ) {
-    let mut repair = zeron_sync::wake::beat_interval(REPAIR_INTERVAL);
+    let mut repair = cielon_sync::wake::beat_interval(REPAIR_INTERVAL);
     {
         let Some(inner) = inner.upgrade() else { return };
         let spaces = spaces_rx.borrow().clone();
@@ -485,7 +485,7 @@ mod tests {
         git(&repo, &["add", "."]);
         git(&repo, &["commit", "-qm", "one"]);
         let data = tempfile::tempdir().unwrap();
-        let store = Arc::new(zeron_sync::DocsStore::open(data.path()).unwrap());
+        let store = Arc::new(cielon_sync::DocsStore::open(data.path()).unwrap());
         let workspace = WorkspaceHost::open(
             store,
             crate::workspace_host::WorkspaceHostConfig {

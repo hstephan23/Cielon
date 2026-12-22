@@ -5,7 +5,7 @@ use std::time::Duration;
 use futures::{StreamExt, stream};
 use sha2::{Digest, Sha256};
 
-use zeron_proto::{
+use cielon_proto::{
     DriveEntry, FileSearchMatch, FolderEntry, FolderListing, GitHistoryCommit,
     GitHistoryComparison, GitHistoryPage, GitHistoryRef, GitHistoryRefKind, HomeFolderMatch,
     HomeFolderSearchResult, Repo, RepoRef, Worktree,
@@ -59,7 +59,7 @@ pub struct CheckoutIdentity {
 }
 
 pub(crate) fn user_home_dir() -> Option<PathBuf> {
-    zeron_harness::user_home_dir()
+    cielon_harness::user_home_dir()
 }
 
 pub(crate) fn home_dir() -> PathBuf {
@@ -90,7 +90,7 @@ pub(crate) fn expand_home(cwd: &str) -> Result<String, &'static str> {
 }
 
 pub(crate) fn resolve_chat_cwd(cwd: &str, scratch_root: &Path) -> Result<String, String> {
-    if !zeron_proto::projectless::is_scratch_cwd(cwd) {
+    if !cielon_proto::projectless::is_scratch_cwd(cwd) {
         return expand_home(cwd).map_err(str::to_string);
     }
     let name = cwd.trim().rsplit('/').next().unwrap_or_default();
@@ -229,14 +229,14 @@ impl Repos {
         &self.inner.storage
     }
 
-    pub fn worktree_settings(&self) -> zeron_proto::WorktreeSettingsStatus {
+    pub fn worktree_settings(&self) -> cielon_proto::WorktreeSettingsStatus {
         self.inner.worktrees.status()
     }
 
     pub async fn set_worktree_settings(
         &self,
-        settings: zeron_proto::WorktreeSettings,
-    ) -> Result<zeron_proto::WorktreeSettingsStatus, EngineError> {
+        settings: cielon_proto::WorktreeSettings,
+    ) -> Result<cielon_proto::WorktreeSettingsStatus, EngineError> {
         self.inner.worktrees.set(settings).await
     }
 
@@ -1627,7 +1627,7 @@ impl Repos {
         &self,
         target_cwd: &Path,
         source_ref: &str,
-        mode: zeron_proto::LandMode,
+        mode: cielon_proto::LandMode,
         commit_msg: &str,
     ) -> Result<LandOutcome, EngineError> {
         let lock = self.land_lock(target_cwd);
@@ -1638,7 +1638,7 @@ impl Repos {
             .ok_or_else(|| EngineError::Other("target checkout has no HEAD commit".into()))?;
 
         let merge_result = match mode {
-            zeron_proto::LandMode::Merge => {
+            cielon_proto::LandMode::Merge => {
                 self.git(
                     &[
                         "-c",
@@ -1655,7 +1655,7 @@ impl Repos {
                 )
                 .await
             }
-            zeron_proto::LandMode::Squash => {
+            cielon_proto::LandMode::Squash => {
                 match self
                     .git(&["merge", "--squash", source_ref], Some(target_cwd))
                     .await

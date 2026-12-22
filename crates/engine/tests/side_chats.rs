@@ -1,14 +1,14 @@
 use async_trait::async_trait;
 use futures::{StreamExt, stream::BoxStream};
 use std::sync::{Arc, Mutex};
-use zeron_doc::{MessagePart, MessageRole, MessageStatus, SessionMessageEntry, SubagentStatus};
-use zeron_engine::{EngineCore, HarnessRegistry};
-use zeron_harness::{Harness, HarnessError, RunControls};
-use zeron_proto::{
+use cielon_doc::{MessagePart, MessageRole, MessageStatus, SessionMessageEntry, SubagentStatus};
+use cielon_engine::{EngineCore, HarnessRegistry};
+use cielon_harness::{Harness, HarnessError, RunControls};
+use cielon_proto::{
     AgentEvent, DoneStatus, HarnessId, Model, ReasoningLevel, RunRequest, SandboxLevel,
     SteeringMode, ToolCall,
 };
-use zeron_rpc::methods;
+use cielon_rpc::methods;
 
 struct Capture(Arc<Mutex<Vec<RunRequest>>>);
 #[async_trait]
@@ -132,10 +132,10 @@ async fn fork_is_frozen_durable_idempotent_and_has_an_independent_provider_sessi
             MessageStatus::Streaming,
         ))
         .unwrap();
-    let client = zeron_rpc::memory_client(core.rpc_service());
+    let client = cielon_rpc::memory_client(core.rpc_service());
     let params = serde_json::json!({ "chatId": "side", "sourceChatId": "main", "targetDeviceId": core.device_id });
     let fork = client
-        .call_as::<zeron_proto::Chat>(methods::FORK_SIDE_CHAT, params.clone())
+        .call_as::<cielon_proto::Chat>(methods::FORK_SIDE_CHAT, params.clone())
         .await
         .unwrap();
     assert_eq!(fork.parent_chat_id.as_deref(), Some("main"));
@@ -150,7 +150,7 @@ async fn fork_is_frozen_durable_idempotent_and_has_an_independent_provider_sessi
     assert_eq!(copied[2].status, Some(MessageStatus::Complete));
     assert_eq!(
         copied[2].parts,
-        vec![zeron_doc::MessagePart::Fork {
+        vec![cielon_doc::MessagePart::Fork {
             id: "fork:side".into(),
             source_chat_id: "main".into(),
             source_title: "Main conversation".into(),
@@ -271,7 +271,7 @@ async fn cannot_fork_an_empty_chat_or_overwrite_a_main_chat() {
     core.workspace
         .create_chat("main", None, Some(&core.device_id), None, None)
         .unwrap();
-    let client = zeron_rpc::memory_client(core.rpc_service());
+    let client = cielon_rpc::memory_client(core.rpc_service());
     assert!(
         client
             .call(
@@ -323,9 +323,9 @@ async fn forking_a_side_chat_can_land_as_a_sibling_under_the_main_chat() {
             MessageStatus::Complete,
         ))
         .unwrap();
-    let client = zeron_rpc::memory_client(core.rpc_service());
+    let client = cielon_rpc::memory_client(core.rpc_service());
     let side = client
-        .call_as::<zeron_proto::Chat>(
+        .call_as::<cielon_proto::Chat>(
             methods::FORK_SIDE_CHAT,
             serde_json::json!({ "chatId": "side", "sourceChatId": "main" }),
         )
@@ -353,7 +353,7 @@ async fn forking_a_side_chat_can_land_as_a_sibling_under_the_main_chat() {
         ))
         .unwrap();
     let sibling = client
-        .call_as::<zeron_proto::Chat>(
+        .call_as::<cielon_proto::Chat>(
             methods::FORK_SIDE_CHAT,
             serde_json::json!({
                 "chatId": "side-2",
@@ -374,13 +374,13 @@ async fn forking_a_side_chat_can_land_as_a_sibling_under_the_main_chat() {
     let seams: Vec<_> = entries
         .iter()
         .filter_map(|e| match e.parts.first() {
-            Some(zeron_doc::MessagePart::Fork { source_title, .. }) => Some(source_title.clone()),
+            Some(cielon_doc::MessagePart::Fork { source_title, .. }) => Some(source_title.clone()),
             _ => None,
         })
         .collect();
     assert_eq!(seams, ["New session", "Side quest"]);
     let nested = client
-        .call_as::<zeron_proto::Chat>(
+        .call_as::<cielon_proto::Chat>(
             methods::FORK_SIDE_CHAT,
             serde_json::json!({
                 "chatId": "side-3",
@@ -443,7 +443,7 @@ async fn a_fork_settles_the_running_subagent_chips_it_copies() {
                 MessagePart::Input {
                     id: "a1-input".into(),
                     request_id: "q-1".into(),
-                    questions: vec![zeron_proto::UserInputQuestion {
+                    questions: vec![cielon_proto::UserInputQuestion {
                         note: None,
                         id: "q1".into(),
                         header: "Pick".into(),
@@ -460,7 +460,7 @@ async fn a_fork_settles_the_running_subagent_chips_it_copies() {
             ..message("a1", MessageRole::Assistant, "", MessageStatus::Complete)
         })
         .unwrap();
-    let client = zeron_rpc::memory_client(core.rpc_service());
+    let client = cielon_rpc::memory_client(core.rpc_service());
     client
         .call(
             methods::FORK_SIDE_CHAT,
@@ -570,7 +570,7 @@ async fn side_turn(
             || core
                 .sessions
                 .session_status(chat)
-                .is_some_and(|s| s.status != zeron_proto::SessionStatus::Idle)
+                .is_some_and(|s| s.status != cielon_proto::SessionStatus::Idle)
         {
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
@@ -618,7 +618,7 @@ async fn native_commands_and_empty_side_chats_skip_the_history_wrapper() {
             .push_message(&message(id, role, text, MessageStatus::Complete))
             .unwrap();
     }
-    let client = zeron_rpc::memory_client(core.rpc_service());
+    let client = cielon_rpc::memory_client(core.rpc_service());
     client
         .call(
             methods::FORK_SIDE_CHAT,
@@ -735,7 +735,7 @@ async fn warm_side_chat_sends_owed_fork_history_once() {
             .push_message(&message(id, role, text, MessageStatus::Complete))
             .unwrap();
     }
-    let client = zeron_rpc::memory_client(core.rpc_service());
+    let client = cielon_rpc::memory_client(core.rpc_service());
     client
         .call(
             methods::FORK_SIDE_CHAT,
@@ -774,7 +774,7 @@ async fn warm_side_chat_sends_owed_fork_history_once() {
                     || core
                         .sessions
                         .session_status("fork")
-                        .is_some_and(|s| s.status != zeron_proto::SessionStatus::Idle)
+                        .is_some_and(|s| s.status != cielon_proto::SessionStatus::Idle)
                 {
                     tokio::time::sleep(std::time::Duration::from_millis(5)).await;
                 }
@@ -918,7 +918,7 @@ async fn orphaned_history_steer_still_owes_the_history() {
             .push_message(&message(id, role, text, MessageStatus::Complete))
             .unwrap();
     }
-    let client = zeron_rpc::memory_client(core.rpc_service());
+    let client = cielon_rpc::memory_client(core.rpc_service());
     client
         .call(
             methods::FORK_SIDE_CHAT,
@@ -960,7 +960,7 @@ async fn orphaned_history_steer_still_owes_the_history() {
     let idle = || {
         core.sessions
             .session_status("fork")
-            .is_some_and(|s| s.status == zeron_proto::SessionStatus::Idle)
+            .is_some_and(|s| s.status == cielon_proto::SessionStatus::Idle)
     };
     for _ in 0..500 {
         if idle() {
@@ -1008,7 +1008,7 @@ async fn a_side_chat_keeps_its_subagent_tools_when_native_subagents_are_off() {
     let dir = tempfile::tempdir().unwrap();
     let registry = Arc::new(HarnessRegistry::new());
     registry.register(Arc::new(
-        zeron_harness::ClaudeHarness::new().with_executable(
+        cielon_harness::ClaudeHarness::new().with_executable(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../harness/tests/fixtures/fake-claude.sh"),
         ),

@@ -4,7 +4,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
 
 use serde_json::json;
-use zeron_visual as zv;
+use cielon_visual as zv;
 use zgx_script::{ScriptHost, Shared, Value};
 
 static DRAW_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -899,14 +899,14 @@ fn points_value(points: &[[f32; 2]]) -> Value {
 
 fn command_value(cmd: &zv::DrawCmd) -> Value {
     match cmd {
-        zv::DrawCmd::Fill { points, color } if let Some((x, y, r)) = zeron_zgx_pixels::circle_of(points) => Value::record([
+        zv::DrawCmd::Fill { points, color } if let Some((x, y, r)) = cielon_zgx_pixels::circle_of(points) => Value::record([
             ("k", Value::from("c")),
             ("x", num(x)),
             ("y", num(y)),
             ("r", num(r)),
             ("c", color_value(*color)),
         ]),
-        zv::DrawCmd::Fill { points, color } if let Some((x, y, w, h)) = zeron_zgx_pixels::rect_of(points) => Value::record([
+        zv::DrawCmd::Fill { points, color } if let Some((x, y, w, h)) = cielon_zgx_pixels::rect_of(points) => Value::record([
             ("k", Value::from("r")),
             ("x", num(x)),
             ("y", num(y)),
@@ -931,7 +931,7 @@ fn command_value(cmd: &zv::DrawCmd) -> Value {
             if *closed {
                 all.push(points[0]);
             }
-            let runs = zeron_zgx_pixels::monotone_runs(&all);
+            let runs = cielon_zgx_pixels::monotone_runs(&all);
             Value::record([
                 ("k", Value::from("m")),
                 ("runs", list(runs.iter().map(|&(a, b)| points_value(&all[a..=b])).collect())),
@@ -1085,8 +1085,8 @@ fn gpu_send(job: Job) {
 }
 
 fn gpu_thread(jobs: mpsc::Receiver<Job>) {
-    let mut scenes: HashMap<String, Option<zeron_visual_gpu::SceneState>> = HashMap::new();
-    let mut shaders: HashMap<String, Option<zeron_visual_gpu::ShaderState>> = HashMap::new();
+    let mut scenes: HashMap<String, Option<cielon_visual_gpu::SceneState>> = HashMap::new();
+    let mut shaders: HashMap<String, Option<cielon_visual_gpu::ShaderState>> = HashMap::new();
     while let Ok(job) = jobs.recv() {
         let start = std::time::Instant::now();
         let cpu = thread_cpu_ns();
@@ -1099,7 +1099,7 @@ fn gpu_thread(jobs: mpsc::Receiver<Job>) {
             Job::Scene { key, scene, camera, size, scale, palette, reply } => {
                 let rgba = move |c: zv::Color| palette.color(c);
                 let state = scenes.entry(key).or_default();
-                let frame = zeron_visual_gpu::render_scene(&scene, camera, size.0, size.1, scale, &rgba, state)
+                let frame = cielon_visual_gpu::render_scene(&scene, camera, size.0, size.1, scale, &rgba, state)
                     .map(|f| (f.width, f.height, f.bgra))
                     .unwrap_or_else(|| {
                         SOFTWARE_FRAMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -1115,7 +1115,7 @@ fn gpu_thread(jobs: mpsc::Receiver<Job>) {
                     .iter()
                     .map(|name| zv::TextureData::Encoded(assets.get(name).unwrap_or_else(|| Arc::from([]))))
                     .collect();
-                let spec = zeron_visual_gpu::ShaderSpec {
+                let spec = cielon_visual_gpu::ShaderSpec {
                     image: &node.code,
                     buffers: &node.buffers,
                     inputs: &names,
@@ -1124,7 +1124,7 @@ fn gpu_thread(jobs: mpsc::Receiver<Job>) {
                     textures: &textures,
                 };
                 let state = shaders.entry(key).or_default();
-                let out = zeron_visual_gpu::render_shader(&spec, &uniforms, size.0, size.1, state)
+                let out = cielon_visual_gpu::render_shader(&spec, &uniforms, size.0, size.1, state)
                     .map(|f| rendered((f.width, f.height, f.bgra)));
                 reply.send(out);
             }
@@ -1144,7 +1144,7 @@ pub fn bench_swap(bgra: Vec<u8>) -> usize {
 }
 
 fn rendered((width, height, mut bgra): (u32, u32, Vec<u8>)) -> Rendered {
-    zeron_zgx_pixels::bgra_to_rgba(&mut bgra);
+    cielon_zgx_pixels::bgra_to_rgba(&mut bgra);
     Rendered { width, height, rgba: bgra }
 }
 

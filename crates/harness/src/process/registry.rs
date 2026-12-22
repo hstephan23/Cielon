@@ -68,7 +68,7 @@ pub fn spawn(command: &mut Command) -> std::io::Result<Child> {
             .to_string_lossy()
             .into_owned();
         let claude_config = claude_config_of(command);
-        let origin = env_of(command, zeron_proto::ORIGIN_ENV);
+        let origin = env_of(command, cielon_proto::ORIGIN_ENV);
         #[cfg(target_os = "linux")]
         let child = linux::spawn(command)?;
         #[cfg(not(target_os = "linux"))]
@@ -207,7 +207,7 @@ impl Drop for Guard {
 
 #[cfg(unix)]
 pub fn authorize_peer_pid_for_chat(peer_pid: u32, chat_id: &str) -> bool {
-    let expected_origin = zeron_proto::chat_origin(chat_id);
+    let expected_origin = cielon_proto::chat_origin(chat_id);
     let (own_agents, other_agents): (Vec<(i32, u64)>, Vec<(i32, u64)>) = {
         let st = state();
         let mut own = Vec::new();
@@ -884,7 +884,7 @@ mod tests {
         let mut cmd_a = Command::new("/bin/sh");
         cmd_a
             .args(["-c", "sleep 30 & wait"])
-            .env(zeron_proto::ORIGIN_ENV, zeron_proto::chat_origin("peer-chat-a"));
+            .env(cielon_proto::ORIGIN_ENV, cielon_proto::chat_origin("peer-chat-a"));
         crate::process::owned::configure(&mut cmd_a);
         let mut child_a = crate::process::owned::Child::new(spawn(&mut cmd_a).unwrap());
         let pid_a = child_a.id().unwrap();
@@ -892,7 +892,7 @@ mod tests {
         let mut cmd_b = Command::new("/bin/sh");
         cmd_b
             .args(["-c", "sleep 30 & wait"])
-            .env(zeron_proto::ORIGIN_ENV, zeron_proto::chat_origin("peer-chat-b"));
+            .env(cielon_proto::ORIGIN_ENV, cielon_proto::chat_origin("peer-chat-b"));
         crate::process::owned::configure(&mut cmd_b);
         let mut child_b = crate::process::owned::Child::new(spawn(&mut cmd_b).unwrap());
         let pid_b = child_b.id().unwrap();

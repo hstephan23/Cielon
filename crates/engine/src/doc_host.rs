@@ -10,14 +10,14 @@ use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
-use zeron_doc::{
+use cielon_doc::{
     CommandBasedOn, CommandDisposition, DocError, EvaluationContext,
     MessagePart, MessageRole, MessageStatus, QueueDeliveryGate, QueuedMessage, SessionCommandEntry,
     SessionCommandPayload, SessionCommandStatus, SessionDoc, SessionMessageEntry, SubagentStatus,
     evaluate_command,
 };
-use zeron_proto::{ConversationSourceContext, HarnessId, UserInputAnswer, UserInputQuestion};
-use zeron_sync::DocsStore;
+use cielon_proto::{ConversationSourceContext, HarnessId, UserInputAnswer, UserInputQuestion};
+use cielon_sync::DocsStore;
 
 use crate::chat2_checkpoint::{CheckpointPost, chat2_checkpoint_parts, post_chat2_checkpoint};
 use crate::http_error::describe_http_error;
@@ -102,7 +102,7 @@ fn read_antigravity_settings_auth_method(path: &Path) -> Option<String> {
 
 fn saved_antigravity_auth_method(home: &Path) -> Option<String> {
     read_antigravity_settings_auth_method(&home.join("antigravity-cli").join("settings.json"))
-        .or_else(|| zeron_harness::acp::antigravity_saved_auth_method(home))
+        .or_else(|| cielon_harness::acp::antigravity_saved_auth_method(home))
         .or_else(|| {
             read_antigravity_settings_auth_method(
                 &home.join("antigravity-acp").join("settings.json"),
@@ -118,7 +118,7 @@ fn is_non_consumer_antigravity_auth_method(method: &str) -> bool {
 }
 
 fn env_has_non_empty(
-    request: Option<&zeron_proto::RunRequest>,
+    request: Option<&cielon_proto::RunRequest>,
     env_var: &impl Fn(&str) -> Option<String>,
     key: &str,
 ) -> bool {
@@ -129,7 +129,7 @@ fn env_has_non_empty(
 }
 
 fn env_is_truthy(
-    request: Option<&zeron_proto::RunRequest>,
+    request: Option<&cielon_proto::RunRequest>,
     env_var: &impl Fn(&str) -> Option<String>,
     key: &str,
 ) -> bool {
@@ -144,12 +144,12 @@ fn env_is_truthy(
 }
 
 fn antigravity_uses_non_consumer_auth_with_env(
-    host_kind: zeron_proto::SessionHostKind,
-    request: Option<&zeron_proto::RunRequest>,
+    host_kind: cielon_proto::SessionHostKind,
+    request: Option<&cielon_proto::RunRequest>,
     home: Option<&Path>,
     env_var: impl Fn(&str) -> Option<String>,
 ) -> bool {
-    if host_kind == zeron_proto::SessionHostKind::OrgCloud {
+    if host_kind == cielon_proto::SessionHostKind::OrgCloud {
         return true;
     }
     if let Some(method) = home.and_then(saved_antigravity_auth_method) {
@@ -162,8 +162,8 @@ fn antigravity_uses_non_consumer_auth_with_env(
 /// authentication (`GEMINI_API_KEY`, enterprise `agent-platform` / `vertex-ai`,
 /// or Org Cloud) rather than an individual consumer Google OAuth subscription.
 pub(crate) fn antigravity_uses_non_consumer_auth(
-    host_kind: zeron_proto::SessionHostKind,
-    request: Option<&zeron_proto::RunRequest>,
+    host_kind: cielon_proto::SessionHostKind,
+    request: Option<&cielon_proto::RunRequest>,
     home: Option<&Path>,
 ) -> bool {
     antigravity_uses_non_consumer_auth_with_env(host_kind, request, home, |key| {
@@ -185,7 +185,7 @@ fn read_codex_auth_json_has_api_key(path: &Path) -> bool {
 }
 
 fn resolved_codex_home(
-    request: Option<&zeron_proto::RunRequest>,
+    request: Option<&cielon_proto::RunRequest>,
     user_home: Option<&Path>,
     env_var: &impl Fn(&str) -> Option<String>,
 ) -> Option<std::path::PathBuf> {
@@ -206,12 +206,12 @@ fn resolved_codex_home(
 }
 
 fn codex_uses_non_consumer_auth_with_env(
-    host_kind: zeron_proto::SessionHostKind,
-    request: Option<&zeron_proto::RunRequest>,
+    host_kind: cielon_proto::SessionHostKind,
+    request: Option<&cielon_proto::RunRequest>,
     user_home: Option<&Path>,
     env_var: impl Fn(&str) -> Option<String>,
 ) -> bool {
-    if host_kind == zeron_proto::SessionHostKind::OrgCloud {
+    if host_kind == cielon_proto::SessionHostKind::OrgCloud {
         return true;
     }
     if env_has_non_empty(request, &env_var, "OPENAI_API_KEY")
@@ -227,8 +227,8 @@ fn codex_uses_non_consumer_auth_with_env(
 /// authentication (`OPENAI_API_KEY`, `CODEX_API_KEY`, API-key `auth.json`,
 /// or Org Cloud) rather than an individual consumer ChatGPT OAuth subscription.
 pub(crate) fn codex_uses_non_consumer_auth(
-    host_kind: zeron_proto::SessionHostKind,
-    request: Option<&zeron_proto::RunRequest>,
+    host_kind: cielon_proto::SessionHostKind,
+    request: Option<&cielon_proto::RunRequest>,
     user_home: Option<&Path>,
 ) -> bool {
     codex_uses_non_consumer_auth_with_env(host_kind, request, user_home, |key| {
@@ -237,11 +237,11 @@ pub(crate) fn codex_uses_non_consumer_auth(
 }
 
 fn claude_uses_non_consumer_auth_with_env(
-    host_kind: zeron_proto::SessionHostKind,
-    request: Option<&zeron_proto::RunRequest>,
+    host_kind: cielon_proto::SessionHostKind,
+    request: Option<&cielon_proto::RunRequest>,
     env_var: impl Fn(&str) -> Option<String>,
 ) -> bool {
-    if host_kind == zeron_proto::SessionHostKind::OrgCloud {
+    if host_kind == cielon_proto::SessionHostKind::OrgCloud {
         return true;
     }
     env_has_non_empty(request, &env_var, "ANTHROPIC_API_KEY")
@@ -255,8 +255,8 @@ fn claude_uses_non_consumer_auth_with_env(
 /// authentication (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, Bedrock, Vertex,
 /// Foundry, or Org Cloud) rather than an individual consumer Claude OAuth subscription.
 pub(crate) fn claude_uses_non_consumer_auth(
-    host_kind: zeron_proto::SessionHostKind,
-    request: Option<&zeron_proto::RunRequest>,
+    host_kind: cielon_proto::SessionHostKind,
+    request: Option<&cielon_proto::RunRequest>,
 ) -> bool {
     claude_uses_non_consumer_auth_with_env(host_kind, request, |key| std::env::var(key).ok())
 }
@@ -315,7 +315,7 @@ const RELAY_MIN_VERSION: (u64, u64, u64) = (0, 2, 12);
 #[derive(Clone)]
 pub struct EdgeConfig {
     pub url: String,
-    pub token: Arc<dyn zeron_rpc::TokenSource>,
+    pub token: Arc<dyn cielon_rpc::TokenSource>,
     pub device_id: String,
     pub org_id: Option<String>,
 }
@@ -330,7 +330,7 @@ impl std::fmt::Debug for EdgeConfig {
 }
 
 impl EdgeConfig {
-    pub fn new(url: impl Into<String>, token: Arc<dyn zeron_rpc::TokenSource>) -> Self {
+    pub fn new(url: impl Into<String>, token: Arc<dyn cielon_rpc::TokenSource>) -> Self {
         Self {
             url: url.into(),
             token,
@@ -352,10 +352,10 @@ impl EdgeConfig {
     }
 
     pub fn with_static_token(url: impl Into<String>, token: impl Into<String>) -> Self {
-        Self::new(url, Arc::new(zeron_rpc::StaticToken(token.into())))
+        Self::new(url, Arc::new(cielon_rpc::StaticToken(token.into())))
     }
 
-    pub async fn bearer(&self) -> Result<String, zeron_rpc::TokenError> {
+    pub async fn bearer(&self) -> Result<String, cielon_rpc::TokenError> {
         self.token.token().await
     }
 
@@ -363,7 +363,7 @@ impl EdgeConfig {
         self.token.subscribe()
     }
 
-    pub fn room_url(&self, path: impl Into<String>) -> Arc<dyn zeron_sync::UrlProvider> {
+    pub fn room_url(&self, path: impl Into<String>) -> Arc<dyn cielon_sync::UrlProvider> {
         self.room_url_with_host(path, None)
     }
 
@@ -371,7 +371,7 @@ impl EdgeConfig {
         &self,
         path: impl Into<String>,
         host_device: Option<String>,
-    ) -> Arc<dyn zeron_sync::UrlProvider> {
+    ) -> Arc<dyn cielon_sync::UrlProvider> {
         let ws_base = self.url.replacen("http", "ws", 1);
         Arc::new(EdgeRoomUrl {
             base: format!("{}{}", ws_base.trim_end_matches('/'), path.into()),
@@ -384,19 +384,19 @@ impl EdgeConfig {
 
 struct EdgeRoomUrl {
     base: String,
-    token: Arc<dyn zeron_rpc::TokenSource>,
+    token: Arc<dyn cielon_rpc::TokenSource>,
     device_id: String,
     host_device: Option<String>,
 }
 
-impl zeron_sync::UrlProvider for EdgeRoomUrl {
-    fn url(&self) -> futures::future::BoxFuture<'static, Result<String, zeron_sync::SyncError>> {
+impl cielon_sync::UrlProvider for EdgeRoomUrl {
+    fn url(&self) -> futures::future::BoxFuture<'static, Result<String, cielon_sync::SyncError>> {
         let token = self.token.clone();
         let base = self.base.clone();
         let device = self.device_id.clone();
         let host = self.host_device.clone();
         Box::pin(async move {
-            let token = token.token().await.map_err(zeron_sync::SyncError::from)?;
+            let token = token.token().await.map_err(cielon_sync::SyncError::from)?;
             let mut url = format!("{base}?token={token}");
             if !device.is_empty() {
                 url.push_str(&format!("&device={device}"));
@@ -408,13 +408,13 @@ impl zeron_sync::UrlProvider for EdgeRoomUrl {
                 .filter(|seg| !seg.is_empty())
             {
                 let mut parsed = reqwest::Url::parse(&url)
-                    .map_err(|e| zeron_sync::SyncError::Protocol(e.to_string()))?;
+                    .map_err(|e| cielon_sync::SyncError::Protocol(e.to_string()))?;
                 parsed.query_pairs_mut().append_pair("chatId", chat_id);
                 url = parsed.into();
             }
             if let Some(host) = host {
                 let mut parsed = reqwest::Url::parse(&url)
-                    .map_err(|e| zeron_sync::SyncError::Protocol(e.to_string()))?;
+                    .map_err(|e| cielon_sync::SyncError::Protocol(e.to_string()))?;
                 parsed.query_pairs_mut().append_pair("hostDevice", &host);
                 url = parsed.into();
             }
@@ -447,16 +447,16 @@ struct QueuedSidecarUpload {
 
 fn sidecar_tombstone_body(part_id: &str, content_type: &str) -> Vec<u8> {
     if part_id.contains("--sub--") {
-        let entry = zeron_doc::SessionMessageEntry {
+        let entry = cielon_doc::SessionMessageEntry {
             id: "redacted".into(),
-            role: zeron_doc::MessageRole::Assistant,
-            parts: vec![zeron_doc::MessagePart::Text {
+            role: cielon_doc::MessageRole::Assistant,
+            parts: vec![cielon_doc::MessagePart::Text {
                 id: "t0".into(),
                 text: "[Transcript withheld: exceeded sidecar size limit]".into(),
             }],
             created_at: 0,
             device_id: String::new(),
-            status: Some(zeron_doc::MessageStatus::Complete),
+            status: Some(cielon_doc::MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
             author_user_id: None,
@@ -554,18 +554,18 @@ struct DocHostInner {
     drain_waiting: Mutex<HashSet<String>>,
     sidecar_queue: Mutex<HashMap<String, SidecarUploadSlot>>,
     uploads: OnceLock<crate::uploads::Uploads>,
-    connectivity: OnceLock<watch::Sender<zeron_proto::Connectivity>>,
+    connectivity: OnceLock<watch::Sender<cielon_proto::Connectivity>>,
     connectivity_started: AtomicBool,
     workspace_wired: tokio::sync::Notify,
-    transfers: watch::Sender<Vec<zeron_proto::TransferProgress>>,
+    transfers: watch::Sender<Vec<cielon_proto::TransferProgress>>,
     connectivity_grace: Mutex<DegradeGrace>,
     executing: Mutex<HashSet<String>>,
-    links: OnceLock<Arc<zeron_rpc::LinkCache>>,
+    links: OnceLock<Arc<cielon_rpc::LinkCache>>,
     http: reqwest::Client,
     held_active: Mutex<HashSet<String>>,
     held_gate: Mutex<()>,
     held_kick: tokio::sync::Notify,
-    held_status: watch::Sender<Vec<zeron_proto::HeldSendStatus>>,
+    held_status: watch::Sender<Vec<cielon_proto::HeldSendStatus>>,
     store_looks: Mutex<HashMap<String, attachment_store::StoreLook>>,
 }
 
@@ -614,8 +614,8 @@ const DEGRADE_GRACE: std::time::Duration = std::time::Duration::from_secs(4);
 const CONNECTIVITY_STEADY: std::time::Duration = std::time::Duration::from_secs(5);
 const CONNECTIVITY_SETTLE_TICKS: u32 = 3;
 
-fn connectivity_healthy(posture: &zeron_proto::Connectivity) -> bool {
-    use zeron_proto::ConnectivityState as S;
+fn connectivity_healthy(posture: &cielon_proto::Connectivity) -> bool {
+    use cielon_proto::ConnectivityState as S;
     matches!(posture.state, S::Connected | S::Disabled) && posture.chats.iter().all(|chat| chat.connected)
 }
 
@@ -671,7 +671,7 @@ impl DegradeGrace {
 struct ChatConnectionSnapshot {
     sync_started: bool,
     sync_requested: bool,
-    stats: Option<zeron_sync::ChatStatsSnapshot>,
+    stats: Option<cielon_sync::ChatStatsSnapshot>,
     delivery_live: bool,
 }
 
@@ -809,7 +809,7 @@ pub enum FinishQueueEditOutcome {
 #[derive(Clone, Default)]
 pub struct TranscriptSnapshot {
     pub entries: Arc<Vec<Arc<SessionMessageEntry>>>,
-    pub replay_baseline: Arc<zeron_doc::TranscriptBaseline>,
+    pub replay_baseline: Arc<cielon_doc::TranscriptBaseline>,
 }
 
 pub struct ChatDocHandle {
@@ -828,7 +828,7 @@ pub struct ChatDocHandle {
     drain_lock: tokio::sync::Mutex<()>,
     command_drain_lock: tokio::sync::Mutex<()>,
     steered_rows: Mutex<Vec<String>>,
-    held_sends: Mutex<HashMap<String, zeron_proto::RunRequest>>,
+    held_sends: Mutex<HashMap<String, cielon_proto::RunRequest>>,
     stopped_by: Mutex<Option<String>>,
     queue_paused: AtomicBool,
     queue_frozen_by_recovery: AtomicBool,
@@ -840,9 +840,9 @@ pub struct ChatDocHandle {
     room_gen: u32,
     checkpointing: Arc<AtomicBool>,
     retired: AtomicBool,
-    chat2: Mutex<Option<zeron_sync::ChatClient>>,
+    chat2: Mutex<Option<cielon_sync::ChatClient>>,
     chat2_attached: Arc<tokio::sync::Notify>,
-    desired_presence: Mutex<Option<(zeron_proto::PresenceState, Option<zeron_proto::PresenceViewport>, Option<bool>)>>,
+    desired_presence: Mutex<Option<(cielon_proto::PresenceState, Option<cielon_proto::PresenceViewport>, Option<bool>)>>,
     sync_started: AtomicBool,
     sync_requested: AtomicBool,
     sync_background: AtomicBool,
@@ -866,7 +866,7 @@ pub struct ChatDocHandle {
     relay: Mutex<Option<Arc<relay::ChatRelayState>>>,
     reopen: Mutex<ReopenRefresh>,
     sync_caught_up_logged: AtomicBool,
-    command_authors: Mutex<HashMap<String, zeron_proto::CommandAuthor>>,
+    command_authors: Mutex<HashMap<String, cielon_proto::CommandAuthor>>,
     queued_authors: Mutex<HashMap<String, (Option<String>, Option<String>)>>,
     _sub: loro::Subscription,
 }
@@ -1015,39 +1015,39 @@ impl ChatDocHandle {
         lock(&self.relay).as_ref().is_some_and(|state| state.is_hosting())
     }
 
-    pub fn chat2_presence_snapshot(&self) -> Vec<zeron_proto::PresenceMember> {
+    pub fn chat2_presence_snapshot(&self) -> Vec<cielon_proto::PresenceMember> {
         lock(&self.chat2)
             .as_ref()
-            .map(zeron_sync::ChatClient::presence_snapshot)
+            .map(cielon_sync::ChatClient::presence_snapshot)
             .unwrap_or_default()
     }
 
-    pub fn chat2_connection_state(&self) -> (zeron_proto::SubscriptionState, Option<String>) {
+    pub fn chat2_connection_state(&self) -> (cielon_proto::SubscriptionState, Option<String>) {
         if let Some(client) = lock(&self.chat2).as_ref() {
             client.connection_state()
         } else {
-            (zeron_proto::SubscriptionState::Loading, None)
+            (cielon_proto::SubscriptionState::Loading, None)
         }
     }
 
-    pub fn chat2_send_presence_state(&self, state: zeron_proto::PresenceState) {
+    pub fn chat2_send_presence_state(&self, state: cielon_proto::PresenceState) {
         self.chat2_send_presence_update(state, None, None);
     }
 
     pub fn chat2_send_presence_update(
         &self,
-        state: zeron_proto::PresenceState,
-        viewport: Option<Option<zeron_proto::PresenceViewport>>,
-        pointer: Option<Option<zeron_proto::PresencePointer>>,
+        state: cielon_proto::PresenceState,
+        viewport: Option<Option<cielon_proto::PresenceViewport>>,
+        pointer: Option<Option<cielon_proto::PresencePointer>>,
     ) {
         self.chat2_send_presence_update_with_door(state, viewport, pointer, None);
     }
 
     pub fn chat2_send_presence_update_with_door(
         &self,
-        state: zeron_proto::PresenceState,
-        viewport: Option<Option<zeron_proto::PresenceViewport>>,
-        pointer: Option<Option<zeron_proto::PresencePointer>>,
+        state: cielon_proto::PresenceState,
+        viewport: Option<Option<cielon_proto::PresenceViewport>>,
+        pointer: Option<Option<cielon_proto::PresencePointer>>,
         open_door: Option<bool>,
     ) {
         self.chat2_send_presence_update_full(state, viewport, pointer, open_door, None);
@@ -1055,15 +1055,15 @@ impl ChatDocHandle {
 
     pub fn chat2_send_presence_update_full(
         &self,
-        state: zeron_proto::PresenceState,
-        viewport: Option<Option<zeron_proto::PresenceViewport>>,
-        pointer: Option<Option<zeron_proto::PresencePointer>>,
+        state: cielon_proto::PresenceState,
+        viewport: Option<Option<cielon_proto::PresenceViewport>>,
+        pointer: Option<Option<cielon_proto::PresencePointer>>,
         open_door: Option<bool>,
         typing_draft: Option<Option<String>>,
     ) {
         {
             let mut desired = lock(&self.desired_presence);
-            if state == zeron_proto::PresenceState::Left {
+            if state == cielon_proto::PresenceState::Left {
                 *desired = None;
             } else {
                 let next_vp = match viewport.clone() {
@@ -1083,21 +1083,21 @@ impl ChatDocHandle {
         }
     }
 
-    pub fn chat2_comments_snapshot(&self) -> (u64, Vec<zeron_proto::SessionComment>) {
+    pub fn chat2_comments_snapshot(&self) -> (u64, Vec<cielon_proto::SessionComment>) {
         lock(&self.chat2)
             .as_ref()
-            .map(zeron_sync::ChatClient::comments_snapshot)
+            .map(cielon_sync::ChatClient::comments_snapshot)
             .unwrap_or((0, Vec::new()))
     }
 
     pub fn chat2_comments_reconciled_seq(&self) -> u64 {
         lock(&self.chat2)
             .as_ref()
-            .map(zeron_sync::ChatClient::comments_reconciled_seq)
+            .map(cielon_sync::ChatClient::comments_reconciled_seq)
             .unwrap_or(0)
     }
 
-    pub fn chat2_merge_comments(&self, head_seq: u64, comments: Vec<zeron_proto::SessionComment>) {
+    pub fn chat2_merge_comments(&self, head_seq: u64, comments: Vec<cielon_proto::SessionComment>) {
         if let Some(client) = lock(&self.chat2).as_ref() {
             client.merge_comments(head_seq, comments);
         }
@@ -1106,7 +1106,7 @@ impl ChatDocHandle {
     pub fn chat2_merge_reconciled_comments(
         &self,
         head_seq: u64,
-        comments: Vec<zeron_proto::SessionComment>,
+        comments: Vec<cielon_proto::SessionComment>,
     ) {
         if let Some(client) = lock(&self.chat2).as_ref() {
             client.merge_reconciled_comments(head_seq, comments);
@@ -1123,21 +1123,21 @@ impl ChatDocHandle {
         }
     }
 
-    pub fn chat2_reactions_snapshot(&self) -> (u64, Vec<zeron_proto::MessageReaction>) {
+    pub fn chat2_reactions_snapshot(&self) -> (u64, Vec<cielon_proto::MessageReaction>) {
         lock(&self.chat2)
             .as_ref()
-            .map(zeron_sync::ChatClient::reactions_snapshot)
+            .map(cielon_sync::ChatClient::reactions_snapshot)
             .unwrap_or((0, Vec::new()))
     }
 
     pub fn chat2_reactions_reconciled_seq(&self) -> u64 {
         lock(&self.chat2)
             .as_ref()
-            .map(zeron_sync::ChatClient::reactions_reconciled_seq)
+            .map(cielon_sync::ChatClient::reactions_reconciled_seq)
             .unwrap_or(0)
     }
 
-    pub fn chat2_merge_reactions(&self, head_seq: u64, reactions: Vec<zeron_proto::MessageReaction>) {
+    pub fn chat2_merge_reactions(&self, head_seq: u64, reactions: Vec<cielon_proto::MessageReaction>) {
         if let Some(client) = lock(&self.chat2).as_ref() {
             client.merge_reactions(head_seq, reactions);
         }
@@ -1146,7 +1146,7 @@ impl ChatDocHandle {
     pub fn chat2_merge_reconciled_reactions(
         &self,
         head_seq: u64,
-        reactions: Vec<zeron_proto::MessageReaction>,
+        reactions: Vec<cielon_proto::MessageReaction>,
     ) {
         if let Some(client) = lock(&self.chat2).as_ref() {
             client.merge_reconciled_reactions(head_seq, reactions);
@@ -1168,17 +1168,17 @@ impl ChatDocHandle {
             })
     }
 
-    pub fn chat2_proposals_snapshot(&self) -> (u64, u64, Vec<zeron_proto::SessionProposal>) {
+    pub fn chat2_proposals_snapshot(&self) -> (u64, u64, Vec<cielon_proto::SessionProposal>) {
         lock(&self.chat2)
             .as_ref()
-            .map(zeron_sync::ChatClient::proposals_snapshot)
+            .map(cielon_sync::ChatClient::proposals_snapshot)
             .unwrap_or((0, 0, Vec::new()))
     }
 
     pub fn chat2_proposals_reconciled_seq(&self) -> u64 {
         lock(&self.chat2)
             .as_ref()
-            .map(zeron_sync::ChatClient::proposals_reconciled_seq)
+            .map(cielon_sync::ChatClient::proposals_reconciled_seq)
             .unwrap_or(0)
     }
 
@@ -1186,7 +1186,7 @@ impl ChatDocHandle {
         &self,
         head_seq: u64,
         current_room_head_seq: u64,
-        proposals: Vec<zeron_proto::SessionProposal>,
+        proposals: Vec<cielon_proto::SessionProposal>,
     ) {
         if let Some(client) = lock(&self.chat2).as_ref() {
             client.merge_proposals(head_seq, current_room_head_seq, proposals);
@@ -1197,7 +1197,7 @@ impl ChatDocHandle {
         &self,
         head_seq: u64,
         current_room_head_seq: u64,
-        proposals: Vec<zeron_proto::SessionProposal>,
+        proposals: Vec<cielon_proto::SessionProposal>,
     ) {
         if let Some(client) = lock(&self.chat2).as_ref() {
             client.merge_reconciled_proposals(head_seq, current_room_head_seq, proposals);
@@ -1206,30 +1206,30 @@ impl ChatDocHandle {
 
     pub fn chat2_control_grants_snapshot(
         &self,
-    ) -> (u64, Option<bool>, Vec<zeron_proto::ControlGrant>) {
+    ) -> (u64, Option<bool>, Vec<cielon_proto::ControlGrant>) {
         lock(&self.chat2)
             .as_ref()
-            .map(zeron_sync::ChatClient::control_grants_snapshot)
+            .map(cielon_sync::ChatClient::control_grants_snapshot)
             .unwrap_or((0, None, Vec::new()))
     }
 
     pub fn chat2_control_grants_reconciled_seq(&self) -> u64 {
         lock(&self.chat2)
             .as_ref()
-            .map(zeron_sync::ChatClient::control_grants_reconciled_seq)
+            .map(cielon_sync::ChatClient::control_grants_reconciled_seq)
             .unwrap_or(0)
     }
 
     pub fn chat2_control_grants_reconciled(&self) -> bool {
         lock(&self.chat2)
             .as_ref()
-            .is_some_and(zeron_sync::ChatClient::control_grants_reconciled)
+            .is_some_and(cielon_sync::ChatClient::control_grants_reconciled)
     }
 
-    pub fn chat2_request_control_grants(&self, after_seq: u64) -> Result<(), zeron_sync::SyncError> {
+    pub fn chat2_request_control_grants(&self, after_seq: u64) -> Result<(), cielon_sync::SyncError> {
         let guard = lock(&self.chat2);
         let Some(client) = guard.as_ref() else {
-            return Err(zeron_sync::SyncError::Closed);
+            return Err(cielon_sync::SyncError::Closed);
         };
         client.request_control_grants(after_seq)
     }
@@ -1238,7 +1238,7 @@ impl ChatDocHandle {
         &self,
         head_seq: u64,
         supports_control_grants: Option<bool>,
-        grants: Vec<zeron_proto::ControlGrant>,
+        grants: Vec<cielon_proto::ControlGrant>,
     ) {
         if let Some(client) = lock(&self.chat2).as_ref() {
             client.merge_control_grants(head_seq, supports_control_grants, grants);
@@ -1249,7 +1249,7 @@ impl ChatDocHandle {
         &self,
         head_seq: u64,
         supports_control_grants: Option<bool>,
-        grants: Vec<zeron_proto::ControlGrant>,
+        grants: Vec<cielon_proto::ControlGrant>,
     ) {
         if let Some(client) = lock(&self.chat2).as_ref() {
             client.merge_reconciled_control_grants(head_seq, supports_control_grants, grants);
@@ -1270,8 +1270,8 @@ impl ChatDocHandle {
 
     pub fn subscribe_chat2_events(
         &self,
-    ) -> Option<tokio::sync::broadcast::Receiver<zeron_sync::ChatEvent>> {
-        lock(&self.chat2).as_ref().map(zeron_sync::ChatClient::events)
+    ) -> Option<tokio::sync::broadcast::Receiver<cielon_sync::ChatEvent>> {
+        lock(&self.chat2).as_ref().map(cielon_sync::ChatClient::events)
     }
 
     pub fn chat2_attached_notify(&self) -> Arc<tokio::sync::Notify> {
@@ -1280,7 +1280,7 @@ impl ChatDocHandle {
 
     pub async fn wait_chat2_events(
         &self,
-    ) -> tokio::sync::broadcast::Receiver<zeron_sync::ChatEvent> {
+    ) -> tokio::sync::broadcast::Receiver<cielon_sync::ChatEvent> {
         loop {
             let notified = self.chat2_attached.notified();
             tokio::pin!(notified);
@@ -1421,7 +1421,7 @@ impl ChatDocHandle {
     fn release_checkpoint_barrier_with_client(
         &self,
         store: &DocsStore,
-        client: Option<&zeron_sync::ChatClient>,
+        client: Option<&cielon_sync::ChatClient>,
         relay_state: Option<&Arc<relay::ChatRelayState>>,
     ) -> bool {
         loop {
@@ -1446,8 +1446,8 @@ impl ChatDocHandle {
                 None => pending,
             };
             match client.enqueue_replay_prefix(epoch_before.unwrap_or(0), uploadable) {
-                zeron_sync::chat_client::EnqueueReplayResult::Enqueued
-                | zeron_sync::chat_client::EnqueueReplayResult::Deferred => {
+                cielon_sync::chat_client::EnqueueReplayResult::Enqueued
+                | cielon_sync::chat_client::EnqueueReplayResult::Deferred => {
                     if promoted_oversized {
                         if let Some(state) = relay_state {
                             state.publish_oversized_local(&[]);
@@ -1456,7 +1456,7 @@ impl ChatDocHandle {
                     }
                     return promoted_oversized;
                 }
-                zeron_sync::chat_client::EnqueueReplayResult::StaleEpoch => continue,
+                cielon_sync::chat_client::EnqueueReplayResult::StaleEpoch => continue,
             }
         }
     }
@@ -1565,7 +1565,7 @@ impl ChatDocHandle {
                 };
                 if !blocked
                     && client.enqueue_replay_prefix(epoch_before, batches)
-                        == zeron_sync::chat_client::EnqueueReplayResult::StaleEpoch
+                        == cielon_sync::chat_client::EnqueueReplayResult::StaleEpoch
                 {
                     self.release_checkpoint_barrier_with_client(
                         store,
@@ -1594,7 +1594,7 @@ impl ChatDocHandle {
     pub(crate) fn flush_pending_local_with_client(
         &self,
         store: &DocsStore,
-        client: Option<&zeron_sync::ChatClient>,
+        client: Option<&cielon_sync::ChatClient>,
         relay_state: Option<&Arc<relay::ChatRelayState>>,
     ) {
         let persisted = {
@@ -1732,7 +1732,7 @@ impl ChatDocHandle {
                                 && client.enqueue_replay_prefix(
                                     epoch_before.unwrap_or(0),
                                     live_batches,
-                                ) == zeron_sync::chat_client::EnqueueReplayResult::StaleEpoch
+                                ) == cielon_sync::chat_client::EnqueueReplayResult::StaleEpoch
                             {
                                 self.release_checkpoint_barrier_with_client(
                                     store,
@@ -1788,7 +1788,7 @@ impl ChatDocHandle {
     pub(crate) fn enqueue_checkpoint_obligation_with_client(
         &self,
         store: &DocsStore,
-        client_guard: &Option<zeron_sync::ChatClient>,
+        client_guard: &Option<cielon_sync::ChatClient>,
         relay_state: Option<&Arc<relay::ChatRelayState>>,
         blob: Vec<u8>,
     ) {
@@ -1891,10 +1891,10 @@ impl ChatDocHandle {
 
     pub(crate) fn commit_voice(
         &self,
-        transcript: &zeron_proto::voice::VoiceTranscript,
+        transcript: &cielon_proto::voice::VoiceTranscript,
     ) -> Result<Option<String>, EngineError> {
         let _owner = lock(&self.transcript_import);
-        zeron_doc::voice::commit_voice_transcript(
+        cielon_doc::voice::commit_voice_transcript(
             &self.doc,
             transcript,
             &self.device_id,
@@ -2062,7 +2062,7 @@ impl ChatDocHandle {
         )
     }
 
-    pub fn record_command_author(&self, author: zeron_proto::CommandAuthor) {
+    pub fn record_command_author(&self, author: cielon_proto::CommandAuthor) {
         let mut authors = lock(&self.command_authors);
         if authors.len() >= 1024 {
             authors.clear();
@@ -2070,7 +2070,7 @@ impl ChatDocHandle {
         authors.insert(author.command_id.clone(), author);
     }
 
-    pub fn cached_command_author(&self, command_id: &str) -> Option<zeron_proto::CommandAuthor> {
+    pub fn cached_command_author(&self, command_id: &str) -> Option<cielon_proto::CommandAuthor> {
         lock(&self.command_authors).get(command_id).cloned()
     }
 
@@ -2238,7 +2238,7 @@ impl ChatDocHandle {
             Ok(entries) => {
                 let replay_baseline =
                     lock(&self.transcript_history).snapshot(self.doc.doc(), &entries);
-                let joined = zeron_doc::join_continuation_shared(entries);
+                let joined = cielon_doc::join_continuation_shared(entries);
                 self.messages_tx.send_replace(TranscriptSnapshot {
                     entries: Arc::new(joined),
                     replay_baseline: replay_baseline.clone(),
@@ -2564,7 +2564,7 @@ impl DocHost {
         self.spawn_queue_flush_watcher(statuses);
     }
 
-    fn spawn_queue_flush_watcher(&self, mut statuses: watch::Receiver<Vec<zeron_proto::Session>>) {
+    fn spawn_queue_flush_watcher(&self, mut statuses: watch::Receiver<Vec<cielon_proto::Session>>) {
         let host = self.clone();
         self.spawn_worker(async move {
             while statuses.changed().await.is_ok() {
@@ -2643,7 +2643,7 @@ impl DocHost {
                     state.archived &= chat.archived;
                     state.busy |= matches!(
                         chat.sleep_state(chrono::Utc::now()),
-                        zeron_proto::SleepState::Asleep { .. }
+                        cielon_proto::SleepState::Asleep { .. }
                     );
                     if let Some(sessions) = lock(&host.inner.sessions).as_ref() {
                         state.busy |= sessions.turn_in_flight(&chat.id)
@@ -2711,7 +2711,7 @@ impl DocHost {
                                 let was_cached = host.is_chat2_read_only_cached(&handle.chat_id);
                                 let client_was_ro = lock(&handle.chat2)
                                     .as_ref()
-                                    .map(zeron_sync::ChatClient::is_read_only);
+                                    .map(cielon_sync::ChatClient::is_read_only);
                                 if let Some(client) = lock(&handle.chat2).as_ref() {
                                     client.set_control_grant_writable(grant_writable);
                                     client.set_read_only(ro);
@@ -2732,7 +2732,7 @@ impl DocHost {
                                 let was_cached = host.is_chat2_read_only_cached(&handle.chat_id);
                                 let client_was_ro = lock(&handle.chat2)
                                     .as_ref()
-                                    .is_some_and(zeron_sync::ChatClient::is_read_only);
+                                    .is_some_and(cielon_sync::ChatClient::is_read_only);
                                 if was_cached || client_was_ro {
                                     host.set_chat2_read_only_cached(&handle.chat_id, false);
                                     if let Some(client) = lock(&handle.chat2).as_ref() {
@@ -2786,7 +2786,7 @@ impl DocHost {
     fn org_read_only_override(&self, chat_id: &str) -> Option<bool> {
         let org_sync = self.org_sync()?;
         if let Some(share) = org_sync.share_for(chat_id) {
-            if share.role == zeron_proto::ShareRole::Owner && !share.frozen {
+            if share.role == cielon_proto::ShareRole::Owner && !share.frozen {
                 return Some(false);
             }
             if !share.is_read_only() {
@@ -2806,7 +2806,7 @@ impl DocHost {
             && let Some(parent) = chat.parent_chat_id.as_deref()
             && let Some(parent_share) = org_sync.share_for(parent)
         {
-            if parent_share.role == zeron_proto::ShareRole::Owner && !parent_share.frozen {
+            if parent_share.role == cielon_proto::ShareRole::Owner && !parent_share.frozen {
                 return Some(false);
             }
             if !parent_share.is_read_only() {
@@ -2853,13 +2853,13 @@ impl DocHost {
         Ok(())
     }
 
-    pub fn merge_comment_if_open(&self, chat_id: &str, comment: zeron_proto::SessionComment) {
+    pub fn merge_comment_if_open(&self, chat_id: &str, comment: cielon_proto::SessionComment) {
         if let Some(handle) = lock(&self.inner.handles).get(chat_id).cloned() {
             handle.chat2_merge_comments(comment.watermark(), vec![comment]);
         }
     }
 
-    pub fn merge_reaction_if_open(&self, chat_id: &str, reaction: zeron_proto::MessageReaction) {
+    pub fn merge_reaction_if_open(&self, chat_id: &str, reaction: cielon_proto::MessageReaction) {
         if let Some(handle) = lock(&self.inner.handles).get(chat_id).cloned() {
             handle.chat2_merge_reactions(reaction.watermark(), vec![reaction]);
         }
@@ -2868,7 +2868,7 @@ impl DocHost {
     pub fn merge_proposal_if_open(
         &self,
         chat_id: &str,
-        proposal: zeron_proto::SessionProposal,
+        proposal: cielon_proto::SessionProposal,
         current_room_head_seq: u64,
     ) {
         if let Some(handle) = lock(&self.inner.handles).get(chat_id).cloned() {
@@ -2880,7 +2880,7 @@ impl DocHost {
         }
     }
 
-    pub fn merge_control_grant_if_open(&self, chat_id: &str, grant: zeron_proto::ControlGrant) {
+    pub fn merge_control_grant_if_open(&self, chat_id: &str, grant: cielon_proto::ControlGrant) {
         if let Some(org) = self.org_sync() {
             org.record_control_grant_update(chat_id, grant.clone());
         }
@@ -2912,7 +2912,7 @@ impl DocHost {
         }
     }
 
-    pub fn set_links(&self, links: Arc<zeron_rpc::LinkCache>) {
+    pub fn set_links(&self, links: Arc<cielon_rpc::LinkCache>) {
         let _ = self.inner.links.set(links);
     }
 
@@ -2923,7 +2923,7 @@ impl DocHost {
 
     fn thaw_recovered_queue(&self, handle: &ChatDocHandle, sessions: &SessionsEngine) {
         if !handle.queue_frozen_by_recovery.load(Ordering::Acquire)
-            || !zeron_proto::is_cloud_device(&self.inner.config.device_id, "")
+            || !cielon_proto::is_cloud_device(&self.inner.config.device_id, "")
             || !self.inner.boot_recovery_finished.load(Ordering::Acquire)
             || sessions.revival_pending(&handle.chat_id)
         {
@@ -2969,7 +2969,7 @@ impl DocHost {
                     return;
                 };
                 let Some(ws) = host.workspace() else { continue };
-                let chats: Vec<zeron_proto::Chat> = ws.watch_chats().borrow().clone();
+                let chats: Vec<cielon_proto::Chat> = ws.watch_chats().borrow().clone();
                 let device = host.inner.config.device_id.clone();
                 let now = now_ms();
                 let candidate = chats.into_iter().find(|c| {
@@ -3000,7 +3000,7 @@ impl DocHost {
         });
     }
 
-    fn spawn_cutover_watcher(&self, mut chats: watch::Receiver<Vec<zeron_proto::Chat>>) {
+    fn spawn_cutover_watcher(&self, mut chats: watch::Receiver<Vec<cielon_proto::Chat>>) {
         let host = self.clone();
         self.spawn_worker(async move {
             loop {
@@ -3638,10 +3638,10 @@ impl DocHost {
         let kick = self.inner.sync_kick.clone();
         let mut jobs = self.inner.store.watch_sync_jobs();
         let mut outbox = self.inner.store.watch_outbox();
-        let mut socket_contention = zeron_sync::budget::shared().watch_socket_contention();
+        let mut socket_contention = cielon_sync::budget::shared().watch_socket_contention();
         self.spawn_worker(async move {
             use futures::{StreamExt, stream::FuturesUnordered};
-            let mut registry_chats: Option<watch::Receiver<Vec<zeron_proto::Chat>>> = None;
+            let mut registry_chats: Option<watch::Receiver<Vec<cielon_proto::Chat>>> = None;
             let mut registry_synced: Option<watch::Receiver<bool>> = None;
             let mut busy = true;
             let mut last_pass: Option<tokio::time::Instant> = None;
@@ -3884,7 +3884,7 @@ impl DocHost {
                 let available = ACTIVE_SYNC_CAP.saturating_sub(running);
                 let now = now_ms();
                 let contended = available == 0 && !waiting.is_empty();
-                let budget = zeron_sync::budget::shared().stats();
+                let budget = cielon_sync::budget::shared().stats();
                 let global_contended = !budget.resource_paused && budget.sockets >= budget.socket_limit && budget.socket_waiting > 0;
                 busy |= global_contended
                     || (budget.resource_paused
@@ -4104,9 +4104,9 @@ impl DocHost {
         let cancel = CancellationToken::new();
         *lock(&handle.sync_cancel) = cancel.clone();
         let priority = if handle.sync_background.load(Ordering::Acquire) {
-            zeron_sync::budget::Priority::Background
+            cielon_sync::budget::Priority::Background
         } else {
-            zeron_sync::budget::Priority::Interactive
+            cielon_sync::budget::Priority::Interactive
         };
         let chat = handle.chat_id.clone();
         let doc = handle.doc.clone();
@@ -4135,8 +4135,8 @@ impl DocHost {
                 .then(|| host.relay_state_for(&weak, &device, sink.clone()))
                 .flatten();
             let relay = relay_state.as_ref().map(|state| state.relay.clone());
-            let mut wake = zeron_sync::wake::subscribe();
-            let mut online = zeron_sync::wake::subscribe_online();
+            let mut wake = cielon_sync::wake::subscribe();
+            let mut online = cielon_sync::wake::subscribe_online();
             let mut backoff = crate::workspace_host::JOIN_RETRY_BASE;
             loop {
                 if weak.upgrade().is_none() {
@@ -4151,7 +4151,7 @@ impl DocHost {
                 let read_only = host.is_read_only(&chat);
                 let dial = tokio::time::timeout(
                     std::time::Duration::from_secs(60),
-                    zeron_sync::ChatClient::connect_via_relay_with_options(
+                    cielon_sync::ChatClient::connect_via_relay_with_options(
                         url.clone(),
                         sink.clone(),
                         fetcher.clone(),
@@ -4165,7 +4165,7 @@ impl DocHost {
                 .await;
                 match dial {
                     Ok(Ok(client)) => {
-                        if matches!(edge.bearer().await, Err(zeron_rpc::TokenError::SignedOut)) {
+                        if matches!(edge.bearer().await, Err(cielon_rpc::TokenError::SignedOut)) {
                             return;
                         }
                         let Some(handle) = weak.upgrade() else {
@@ -4178,8 +4178,8 @@ impl DocHost {
                             if host.inner.edge_disconnected.load(Ordering::Acquire) || cancel.is_cancelled() { return; }
                             client.set_control_grant_writable(host.has_active_control_grant(&chat));
                             if let Some((desired_state, desired_vp, desired_door)) = lock(&handle.desired_presence).clone() {
-                                let announce_state = if desired_state == zeron_proto::PresenceState::Typing {
-                                    zeron_proto::PresenceState::Viewing
+                                let announce_state = if desired_state == cielon_proto::PresenceState::Typing {
+                                    cielon_proto::PresenceState::Viewing
                                 } else {
                                     desired_state
                                 };
@@ -4306,7 +4306,7 @@ impl DocHost {
                                     .unwrap_or(false);
                                 let relayed = lock(&handle.relay).is_some()
                                     && host.workspace().and_then(|ws| ws.chat(&handle.chat_id).ok().flatten())
-                                        .is_some_and(|chat| chat.room_gen.unwrap_or(1) >= zeron_proto::relay_gen::RELAY_ROOM_GEN);
+                                        .is_some_and(|chat| chat.room_gen.unwrap_or(1) >= cielon_proto::relay_gen::RELAY_ROOM_GEN);
                                 if no_checkpoint && has_content && !relayed {
                                     tracing::info!(chat = %handle.chat_id,
                                         "chat2 room has rows but no checkpoint; posting bootstrap checkpoint");
@@ -4320,7 +4320,7 @@ impl DocHost {
                             let chat = chat.clone();
                             let is_host = host.is_host(&chat);
                             host.clone().spawn_sync_worker(cancel.clone(), async move {
-                                use zeron_sync::chat_client::ChatEvent;
+                                use cielon_sync::chat_client::ChatEvent;
                                 loop {
                                     match events.recv().await {
                                         Ok(ChatEvent::DriverCommand(author)) => {
@@ -4363,7 +4363,7 @@ impl DocHost {
                                             let Some(handle) = weak.upgrade() else { return };
                                             let ro = lock(&handle.chat2)
                                                 .as_ref()
-                                                .is_some_and(zeron_sync::ChatClient::is_read_only);
+                                                .is_some_and(cielon_sync::ChatClient::is_read_only);
                                             host.set_chat2_read_only_cached(&chat, ro);
                                             if host.can_post_checkpoint(&handle, "push-rejected") {
                                                 tracing::warn!(chat = %chat, "chat2 push rejected; compensating via checkpoint");
@@ -4374,7 +4374,7 @@ impl DocHost {
                                             if let Some(handle) = weak.upgrade()
                                                 && let Some(client) = lock(&handle.chat2).as_ref()
                                                 && client.connection_state().0
-                                                    == zeron_proto::SubscriptionState::Ready
+                                                    == cielon_proto::SubscriptionState::Ready
                                             {
                                                 let ro = client.is_read_only();
                                                 host.set_chat2_read_only_cached(&chat, ro);
@@ -4397,7 +4397,7 @@ impl DocHost {
                                     Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
                                 },
                                 _ = crate::workspace_host::token_changed(&mut token_changes) => {
-                                    if matches!(edge.bearer().await, Err(zeron_rpc::TokenError::SignedOut)) {
+                                    if matches!(edge.bearer().await, Err(cielon_rpc::TokenError::SignedOut)) {
                                         if let Some(handle) = weak.upgrade() {
                                             lock(&handle.chat2).take();
                                         }
@@ -4515,7 +4515,7 @@ impl DocHost {
     ) -> Result<(), String> {
         use base64::Engine as _;
         let vv_at_rebuild = doc.doc().oplog_vv().encode();
-        let rebuilt = zeron_doc::rebuild::rebuild_thin_doc(&doc).map_err(|e| e.to_string())?;
+        let rebuilt = cielon_doc::rebuild::rebuild_thin_doc(&doc).map_err(|e| e.to_string())?;
         drop(doc);
         if !rebuilt.sidecar.is_empty() {
             tracing::info!(chat = %chat_id, payloads = rebuilt.sidecar.len(),
@@ -4529,8 +4529,8 @@ impl DocHost {
             edge.url.trim_end_matches('/'),
             chat_id
         );
-        let _permit = zeron_sync::budget::shared()
-            .http(zeron_sync::budget::Priority::Background)
+        let _permit = cielon_sync::budget::shared()
+            .http(cielon_sync::budget::Priority::Background)
             .await
             .map_err(|e| e.to_string())?;
         let res = self
@@ -4601,7 +4601,7 @@ impl DocHost {
         self.spawn_worker(async move {
             tokio::time::sleep(std::time::Duration::from_secs(5)).await;
             let Some(ws) = host.workspace() else { return };
-            let chats: Vec<zeron_proto::Chat> = ws.watch_chats().borrow().clone();
+            let chats: Vec<cielon_proto::Chat> = ws.watch_chats().borrow().clone();
             for chat in chats {
                 if chat.device_id != host.inner.config.device_id {
                     continue;
@@ -4709,7 +4709,7 @@ impl DocHost {
         let raw = loro::LoroDoc::new();
         raw.import(&bytes).map_err(|e| e.to_string())?;
         let fat = SessionDoc::from_doc(raw);
-        let rebuilt = zeron_doc::rebuild::rebuild_thin_doc(&fat).map_err(|e| e.to_string())?;
+        let rebuilt = cielon_doc::rebuild::rebuild_thin_doc(&fat).map_err(|e| e.to_string())?;
         let entries = rebuilt.doc.read_entries().map_err(|e| e.to_string())?;
         if entries.is_empty() {
             return Ok(());
@@ -4781,7 +4781,7 @@ impl DocHost {
         let doc = handle.doc.clone();
         let body = tokio::task::spawn_blocking(move || {
             let tail =
-                zeron_doc::materialize_tail(&doc, now_ms(), zeron_doc::TAIL_MESSAGE_COUNT).ok()?;
+                cielon_doc::materialize_tail(&doc, now_ms(), cielon_doc::TAIL_MESSAGE_COUNT).ok()?;
             serde_json::to_vec(&tail).ok()
         })
         .await
@@ -4800,8 +4800,8 @@ impl DocHost {
                     edge_tail.url.trim_end_matches('/'),
                     chat
                 );
-                let Ok(_permit) = zeron_sync::budget::shared()
-                    .http(zeron_sync::budget::Priority::Background)
+                let Ok(_permit) = cielon_sync::budget::shared()
+                    .http(cielon_sync::budget::Priority::Background)
                     .await
                 else {
                     return;
@@ -4991,7 +4991,7 @@ impl DocHost {
                     }
                 }
             }
-            let Ok(_permit) = zeron_sync::budget::shared().http(zeron_sync::budget::Priority::Background).await else {
+            let Ok(_permit) = cielon_sync::budget::shared().http(cielon_sync::budget::Priority::Background).await else {
                 return;
             };
             let size = snapshot.len() as u64;
@@ -5093,7 +5093,7 @@ impl DocHost {
                         .sum::<usize>(),
                 )
             };
-            if count <= WARM_DOC_CAP && estimate <= zeron_doc::DOC_LRU_BYTE_BUDGET {
+            if count <= WARM_DOC_CAP && estimate <= cielon_doc::DOC_LRU_BYTE_BUDGET {
                 return false;
             }
             let evicted = {
@@ -5113,7 +5113,7 @@ impl DocHost {
         let handles = lock(&self.inner.handles);
         handles.len() > WARM_DOC_CAP
             || handles.values().map(|h| h.resident_estimate()).sum::<usize>()
-                > zeron_doc::DOC_LRU_BYTE_BUDGET
+                > cielon_doc::DOC_LRU_BYTE_BUDGET
     }
 
     fn seed_blocked(&self, handle: &Arc<ChatDocHandle>) -> bool {
@@ -5190,12 +5190,12 @@ impl DocHost {
             if let Ok(res) = res
                 && res.status().is_success()
             {
-                zeron_sync::wake::notify_online();
+                cielon_sync::wake::notify_online();
             }
         });
     }
 
-    pub fn watch_transfers(&self) -> watch::Receiver<Vec<zeron_proto::TransferProgress>> {
+    pub fn watch_transfers(&self) -> watch::Receiver<Vec<cielon_proto::TransferProgress>> {
         self.inner.transfers.subscribe()
     }
 
@@ -5206,7 +5206,7 @@ impl DocHost {
                     t.done = done;
                     t.total = total;
                 }
-                None => list.push(zeron_proto::TransferProgress {
+                None => list.push(cielon_proto::TransferProgress {
                     upload_id: upload_id.to_string(),
                     file_name: file_name.to_string(),
                     done,
@@ -5222,7 +5222,7 @@ impl DocHost {
         });
     }
 
-    pub fn watch_connectivity(&self) -> watch::Receiver<zeron_proto::Connectivity> {
+    pub fn watch_connectivity(&self) -> watch::Receiver<cielon_proto::Connectivity> {
         let tx = self
             .inner
             .connectivity
@@ -5243,7 +5243,7 @@ impl DocHost {
                         continue;
                     }
                     if held >= CONNECTIVITY_SETTLE_TICKS {
-                        tokio::time::sleep_until(zeron_sync::wake::next_beat(CONNECTIVITY_STEADY))
+                        tokio::time::sleep_until(cielon_sync::wake::next_beat(CONNECTIVITY_STEADY))
                             .await;
                     } else {
                         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
@@ -5272,8 +5272,8 @@ impl DocHost {
         self.inner.config.edge.is_some() || self.workspace().is_some_and(|w| w.edge_expected())
     }
 
-    fn compute_connectivity(&self) -> zeron_proto::Connectivity {
-        use zeron_proto::{ChatConnectivity, Connectivity, ConnectivityState};
+    fn compute_connectivity(&self) -> cielon_proto::Connectivity {
+        use cielon_proto::{ChatConnectivity, Connectivity, ConnectivityState};
         let workspace = self.workspace();
         if !self.edge_expected() {
             return Connectivity::default();
@@ -5309,7 +5309,7 @@ impl DocHost {
             .and_then(|w| w.sync_status())
             .is_some_and(|s| s.connected);
         let path_offline =
-            grace.degraded(GraceKey::OsPath, zeron_sync::wake::path_is_offline(), now);
+            grace.degraded(GraceKey::OsPath, cielon_sync::wake::path_is_offline(), now);
         let registry_down = grace.degraded(GraceKey::Registry, !registry_connected, now);
         let (state, retry_at_ms, last_failure) = if path_offline {
             (
@@ -5335,8 +5335,8 @@ impl DocHost {
         }
     }
 
-    pub fn chat_sync_state(&self, chat_id: &str) -> zeron_proto::ChatSyncState {
-        use zeron_proto::ChatSyncState as S;
+    pub fn chat_sync_state(&self, chat_id: &str) -> cielon_proto::ChatSyncState {
+        use cielon_proto::ChatSyncState as S;
         let handle = lock(&self.inner.handles).get(chat_id).cloned();
         let Some(handle) = handle else {
             return S::Local;
@@ -5349,8 +5349,8 @@ impl DocHost {
         &self,
         handle: &ChatDocHandle,
         snapshot: &ChatConnectionSnapshot,
-    ) -> zeron_proto::ChatSyncState {
-        use zeron_proto::ChatSyncState as S;
+    ) -> cielon_proto::ChatSyncState {
+        use cielon_proto::ChatSyncState as S;
         if handle.publication_failed.load(Ordering::Acquire) {
             return S::StorageError;
         }
@@ -5366,7 +5366,7 @@ impl DocHost {
         }
         match snapshot.stats {
             Some(stats) if snapshot.delivery_live && stats.pending_pushes == 0 => S::Synced,
-            Some(_) if !snapshot.delivery_live && zeron_sync::wake::path_is_offline() => S::Offline,
+            Some(_) if !snapshot.delivery_live && cielon_sync::wake::path_is_offline() => S::Offline,
             _ => S::Connecting,
         }
     }
@@ -5409,7 +5409,7 @@ impl DocHost {
         #[cfg(not(unix))]
         let fd_limit: Option<u64> = None;
         serde_json::json!({
-            "budget": zeron_sync::budget::shared().stats(),
+            "budget": cielon_sync::budget::shared().stats(),
             "activeClientLimit": ACTIVE_SYNC_CAP,
             "openDocuments": handles.len(), "waitingDocuments": waiting,
             "documentLoads": self.inner.document_loads.load(Ordering::Relaxed),
@@ -5419,10 +5419,10 @@ impl DocHost {
         })
     }
 
-    pub fn sync_statuses(&self) -> Vec<(String, Option<zeron_sync::ChatStatsSnapshot>)> {
+    pub fn sync_statuses(&self) -> Vec<(String, Option<cielon_sync::ChatStatsSnapshot>)> {
         let handles: Vec<Arc<ChatDocHandle>> =
             lock(&self.inner.handles).values().cloned().collect();
-        let mut rows: Vec<(String, Option<zeron_sync::ChatStatsSnapshot>)> = handles
+        let mut rows: Vec<(String, Option<cielon_sync::ChatStatsSnapshot>)> = handles
             .iter()
             .map(|h| {
                 (
@@ -5475,7 +5475,7 @@ impl DocHost {
         let handle = self.open(chat_id)?;
         let entries = handle.doc.read_entries_shared()?;
         Ok(entries.iter().rev().flat_map(|e| e.parts.iter().rev()).find_map(|part| match part {
-            zeron_doc::MessagePart::Input { request_id, resolved: false, .. } => Some(request_id.clone()),
+            cielon_doc::MessagePart::Input { request_id, resolved: false, .. } => Some(request_id.clone()),
             _ => None,
         }))
     }
@@ -5654,7 +5654,7 @@ impl DocHost {
         attachments: Vec<String>,
         hold_for_turn_end: bool,
         transfers: Vec<crate::uploads::AttachmentTransfer>,
-        config: Option<zeron_proto::ChatConfig>,
+        config: Option<cielon_proto::ChatConfig>,
     ) -> Result<String, EngineError> {
         self.queue_message_with_config_and_proposal(
             chat_id,
@@ -5675,8 +5675,8 @@ impl DocHost {
         attachments: Vec<String>,
         hold_for_turn_end: bool,
         transfers: Vec<crate::uploads::AttachmentTransfer>,
-        config: Option<zeron_proto::ChatConfig>,
-        proposal_apply: Option<zeron_proto::QueuedProposalApply>,
+        config: Option<cielon_proto::ChatConfig>,
+        proposal_apply: Option<cielon_proto::QueuedProposalApply>,
     ) -> Result<String, EngineError> {
         self.queue_message_with_config_proposal_and_id(
             chat_id,
@@ -5698,8 +5698,8 @@ impl DocHost {
         attachments: Vec<String>,
         hold_for_turn_end: bool,
         transfers: Vec<crate::uploads::AttachmentTransfer>,
-        config: Option<zeron_proto::ChatConfig>,
-        proposal_apply: Option<zeron_proto::QueuedProposalApply>,
+        config: Option<cielon_proto::ChatConfig>,
+        proposal_apply: Option<cielon_proto::QueuedProposalApply>,
         message_id: Option<String>,
     ) -> Result<String, EngineError> {
         self.queue_message_with_config_proposal_id_and_origin(
@@ -5723,8 +5723,8 @@ impl DocHost {
         attachments: Vec<String>,
         hold_for_turn_end: bool,
         transfers: Vec<crate::uploads::AttachmentTransfer>,
-        config: Option<zeron_proto::ChatConfig>,
-        proposal_apply: Option<zeron_proto::QueuedProposalApply>,
+        config: Option<cielon_proto::ChatConfig>,
+        proposal_apply: Option<cielon_proto::QueuedProposalApply>,
         message_id: Option<String>,
         origin: Option<DelegatedOrigin>,
     ) -> Result<String, EngineError> {
@@ -5753,7 +5753,7 @@ impl DocHost {
             return Ok(id);
         }
         handle.doc.push_queued(&item)?;
-        if let Some(grant) = zeron_rpc::caller().peer_grant().cloned() {
+        if let Some(grant) = cielon_rpc::caller().peer_grant().cloned() {
             handle.record_queued_author(&id, Some(grant.user_id), None);
         }
         handle.publish_queue();
@@ -5763,7 +5763,7 @@ impl DocHost {
             if let Some(chat2) = lock(&handle.chat2).as_ref()
                 && !chat2.is_read_only()
             {
-                let _ = chat2.send_driver_cmd_with_kind(&id, Some(zeron_proto::CommandAuthorKind::Run));
+                let _ = chat2.send_driver_cmd_with_kind(&id, Some(cielon_proto::CommandAuthorKind::Run));
             }
             if let Ok(rt) = tokio::runtime::Handle::try_current() {
                 let host = self.clone();
@@ -5777,7 +5777,7 @@ impl DocHost {
                             .record_command_author(
                                 &chat,
                                 &cmd_id,
-                                Some(zeron_proto::CommandAuthorKind::Run),
+                                Some(cielon_proto::CommandAuthorKind::Run),
                             )
                             .await;
                     }
@@ -6417,8 +6417,8 @@ impl DocHost {
     }
 
     pub(crate) fn validate_queued_proposal_snapshot(
-        binding: &zeron_proto::QueuedProposalApply,
-        proposals: &[zeron_proto::SessionProposal],
+        binding: &cielon_proto::QueuedProposalApply,
+        proposals: &[cielon_proto::SessionProposal],
         current_room_head_seq: u64,
         share_frozen: bool,
     ) -> Result<(), String> {
@@ -6429,9 +6429,9 @@ impl DocHost {
             return Err("proposal_not_found".into());
         };
         match live.status {
-            zeron_proto::ProposalStatus::Declined => return Err("proposal_declined".into()),
-            zeron_proto::ProposalStatus::Applied => return Err("already_applied".into()),
-            zeron_proto::ProposalStatus::Open | zeron_proto::ProposalStatus::Accepted => {}
+            cielon_proto::ProposalStatus::Declined => return Err("proposal_declined".into()),
+            cielon_proto::ProposalStatus::Applied => return Err("already_applied".into()),
+            cielon_proto::ProposalStatus::Open | cielon_proto::ProposalStatus::Accepted => {}
         }
         let live_rev = live.watermark();
         if live_rev != binding.expected_rev_seq {
@@ -6445,7 +6445,7 @@ impl DocHost {
         }
         let mut my_files: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
         for ch in &live.changes {
-            if let zeron_proto::ProposalChange::Diff { file_path, .. } = ch
+            if let cielon_proto::ProposalChange::Diff { file_path, .. } = ch
                 && !file_path.is_empty()
             {
                 my_files.insert(file_path.as_str());
@@ -6462,13 +6462,13 @@ impl DocHost {
                 }
                 if !matches!(
                     other.status,
-                    zeron_proto::ProposalStatus::Accepted | zeron_proto::ProposalStatus::Applied
+                    cielon_proto::ProposalStatus::Accepted | cielon_proto::ProposalStatus::Applied
                 ) {
                     continue;
                 }
                 let mut hit = false;
                 for ch in &other.changes {
-                    if let zeron_proto::ProposalChange::Diff { file_path, .. } = ch
+                    if let cielon_proto::ProposalChange::Diff { file_path, .. } = ch
                         && my_files.contains(file_path.as_str())
                     {
                         live_conflict_files.insert(file_path.clone());
@@ -6513,7 +6513,7 @@ impl DocHost {
     async fn verify_queued_proposal_apply(
         &self,
         chat_id: &str,
-        binding: &zeron_proto::QueuedProposalApply,
+        binding: &cielon_proto::QueuedProposalApply,
     ) -> Result<(), EngineError> {
         let Some(org) = self.org_sync() else {
             return Err(EngineError::PermissionDenied(
@@ -6552,7 +6552,7 @@ impl DocHost {
     pub fn mission_board(
         &self,
         chat_id: &str,
-    ) -> Result<Option<zeron_proto::MissionBoard>, EngineError> {
+    ) -> Result<Option<cielon_proto::MissionBoard>, EngineError> {
         let handle = self.open(chat_id)?;
         Ok(handle.doc.try_mission_board()?)
     }
@@ -6560,7 +6560,7 @@ impl DocHost {
     pub fn set_mission_board(
         &self,
         chat_id: &str,
-        board: &zeron_proto::MissionBoard,
+        board: &cielon_proto::MissionBoard,
     ) -> Result<(), EngineError> {
         let handle = self.open(chat_id)?;
         let prev = handle.doc.try_mission_board().ok().flatten();
@@ -6792,7 +6792,7 @@ impl DocHost {
                 }
                 if matches!(
                     author.command_kind,
-                    Some(zeron_proto::CommandAuthorKind::HumanOnly | zeron_proto::CommandAuthorKind::Other)
+                    Some(cielon_proto::CommandAuthorKind::HumanOnly | cielon_proto::CommandAuthorKind::Other)
                 ) {
                     let _ = handle.doc.clear_queued_meta(&message_id);
                     return Err(EngineError::PermissionDenied(
@@ -6810,8 +6810,8 @@ impl DocHost {
                         .iter()
                         .find(|m| m.user_id == uid)
                         .map_or(
-                            share_ref.org_role == zeron_proto::OrgShareRole::Driver,
-                            |member| member.role == zeron_proto::ShareRole::Driver,
+                            share_ref.org_role == cielon_proto::OrgShareRole::Driver,
+                            |member| member.role == cielon_proto::ShareRole::Driver,
                         );
                     // Reject unauthorized consumer-OAuth provider turns BEFORE consuming a
                     // temporary `one_turn` control grant via `authorize_command_dispatch`.
@@ -6855,9 +6855,9 @@ impl DocHost {
                             ));
                         };
                         let kind = if send == QueueSend::Steer {
-                            zeron_proto::CommandAuthorKind::Steer
+                            cielon_proto::CommandAuthorKind::Steer
                         } else {
-                            zeron_proto::CommandAuthorKind::Run
+                            cielon_proto::CommandAuthorKind::Run
                         };
                         let auth = match org
                             .authorize_command_dispatch(
@@ -6963,7 +6963,7 @@ impl DocHost {
                         .lookup_verified_command_author(handle, chat_id, &auth_command_id)
                         .await
                         && current_uid.as_deref() == Some(author.author_user_id.as_str())
-                        && author.role == zeron_proto::ShareRole::Owner
+                        && author.role == cielon_proto::ShareRole::Owner
                     {
                         verified_owner_multi_device = true;
                     }
@@ -6972,8 +6972,8 @@ impl DocHost {
                     let transient_outage = self.org_sync().is_some_and(|org| {
                         matches!(
                             org.shares_feed_state(),
-                            zeron_proto::SubscriptionState::Loading
-                                | zeron_proto::SubscriptionState::Disconnected
+                            cielon_proto::SubscriptionState::Loading
+                                | cielon_proto::SubscriptionState::Disconnected
                         ) && !org.is_share_explicitly_removed(chat_id)
                     });
                     if transient_outage {
@@ -7190,8 +7190,8 @@ impl DocHost {
         self.org_sync()
             .and_then(|o| o.share_for(chat_id))
             .is_some_and(|s| {
-                s.role != zeron_proto::ShareRole::Owner
-                    && s.host_kind == zeron_proto::SessionHostKind::Local
+                s.role != cielon_proto::ShareRole::Owner
+                    && s.host_kind == cielon_proto::SessionHostKind::Local
             })
     }
 
@@ -7255,8 +7255,8 @@ impl DocHost {
             if !transfers.is_empty() && !host.deliver_attachments(&chat, &transfers).await {
                 return;
             }
-            let mut wake = zeron_sync::wake::subscribe();
-            let mut online = zeron_sync::wake::subscribe_online();
+            let mut wake = cielon_sync::wake::subscribe();
+            let mut online = cielon_sync::wake::subscribe_online();
             let give_up = tokio::time::Instant::now() + RELAY_GIVE_UP;
             let grace_end = tokio::time::Instant::now() + ROWS_GRACE;
             while tokio::time::Instant::now() < grace_end {
@@ -7307,8 +7307,8 @@ impl DocHost {
         if self.is_non_owner_local_share(chat) {
             return false;
         }
-        let mut wake = zeron_sync::wake::subscribe();
-        let mut online = zeron_sync::wake::subscribe_online();
+        let mut wake = cielon_sync::wake::subscribe();
+        let mut online = cielon_sync::wake::subscribe_online();
         let mut backoff = TRANSFER_BACKOFF_BASE;
         let deadline = tokio::time::Instant::now() + ATTACHMENT_WAIT_MAX;
         loop {
@@ -7370,7 +7370,7 @@ impl DocHost {
         let shared_driver = self
             .org_sync()
             .and_then(|o| o.share_for(chat_id))
-            .is_some_and(|s| s.role != zeron_proto::ShareRole::Owner);
+            .is_some_and(|s| s.role != cielon_proto::ShareRole::Owner);
         if !shared_driver {
             let supported = self
                 .workspace()
@@ -7378,7 +7378,7 @@ impl DocHost {
                 .into_iter()
                 .flatten()
                 .find(|d| d.id == target)
-                .and_then(|d| d.version.as_deref().and_then(zeron_proto::version_triple))
+                .and_then(|d| d.version.as_deref().and_then(cielon_proto::version_triple))
                 .is_some_and(|v| v >= RELAY_MIN_VERSION);
             if !supported {
                 return Err("host does not support relay delivery (version gate)".into());
@@ -7395,14 +7395,14 @@ impl DocHost {
             .await
             .map_err(|e| format!("peer link: {e}"))?;
         let params = serde_json::json!({ "chatId": chat_id, "entry": entry });
-        let call = client.call(zeron_rpc::methods::RELAY_COMMAND, params);
+        let call = client.call(cielon_rpc::methods::RELAY_COMMAND, params);
         match tokio::time::timeout(RELAY_CALL_TIMEOUT, call).await {
             Err(_) => {
                 links.invalidate_chat(target, dial_chat);
                 Err("relay call timed out; peer link suspect".into())
             }
-            Ok(Err(zeron_rpc::RpcError::Failed(err))) => Err(format!("host refused: {err}")),
-            Ok(Err(zeron_rpc::RpcError::PermissionDenied(err))) => {
+            Ok(Err(cielon_rpc::RpcError::Failed(err))) => Err(format!("host refused: {err}")),
+            Ok(Err(cielon_rpc::RpcError::PermissionDenied(err))) => {
                 links.invalidate_chat(target, dial_chat);
                 Err(format!("host denied: {err}"))
             }
@@ -7698,7 +7698,7 @@ impl DocHost {
         let shared_driver = self
             .org_sync()
             .and_then(|o| o.share_for(chat_id))
-            .is_some_and(|s| s.role != zeron_proto::ShareRole::Owner);
+            .is_some_and(|s| s.role != cielon_proto::ShareRole::Owner);
         let dial_chat = shared_driver.then_some(chat_id);
         let client = links
             .client_for_chat(target, dial_chat)
@@ -7723,13 +7723,13 @@ impl DocHost {
                 let params = serde_json::json!({
                     "uploadId": transfer.upload_id, "seq": seq, "data": &b64[start..end],
                 });
-                let call = client.call(zeron_rpc::methods::UPLOAD_CHUNK, params);
+                let call = client.call(cielon_rpc::methods::UPLOAD_CHUNK, params);
                 match tokio::time::timeout(TRANSFER_CHUNK_TIMEOUT, call).await {
                     Err(_) => {
                         links.invalidate_chat(target, dial_chat);
                         return Err(Transient("chunk push timed out; peer link suspect".into()));
                     }
-                    Ok(Err(zeron_rpc::RpcError::Failed(err))) => {
+                    Ok(Err(cielon_rpc::RpcError::Failed(err))) => {
                         return Err(Permanent(format!("host refused chunk: {err}")));
                     }
                     Ok(Err(err)) => {
@@ -7749,13 +7749,13 @@ impl DocHost {
             let params = serde_json::json!({
                 "uploadId": transfer.upload_id, "fileName": transfer.file_name,
             });
-            let call = client.call(zeron_rpc::methods::UPLOAD_COMMIT, params);
+            let call = client.call(cielon_rpc::methods::UPLOAD_COMMIT, params);
             match tokio::time::timeout(TRANSFER_COMMIT_TIMEOUT, call).await {
                 Err(_) => {
                     links.invalidate_chat(target, dial_chat);
                     return Err(Transient("commit timed out; peer link suspect".into()));
                 }
-                Ok(Err(zeron_rpc::RpcError::Failed(err))) => {
+                Ok(Err(cielon_rpc::RpcError::Failed(err))) => {
                     return Err(Permanent(format!("host refused commit: {err}")));
                 }
                 Ok(Err(err)) => {
@@ -7768,18 +7768,18 @@ impl DocHost {
         Ok(())
     }
 
-    pub fn upload_tool_sidecar(&self, chat_id: &str, payload: zeron_doc::SidecarPayload) {
+    pub fn upload_tool_sidecar(&self, chat_id: &str, payload: cielon_doc::SidecarPayload) {
         self.enqueue_tool_sidecar(chat_id, payload, false);
     }
 
-    pub fn upload_tool_sidecar_durable(&self, chat_id: &str, payload: zeron_doc::SidecarPayload) {
+    pub fn upload_tool_sidecar_durable(&self, chat_id: &str, payload: cielon_doc::SidecarPayload) {
         self.enqueue_tool_sidecar(chat_id, payload, true);
     }
 
     fn enqueue_tool_sidecar(
         &self,
         chat_id: &str,
-        payload: zeron_doc::SidecarPayload,
+        payload: cielon_doc::SidecarPayload,
         durable: bool,
     ) {
         let Some(edge) = self.inner.config.edge.clone() else {
@@ -8191,7 +8191,7 @@ impl DocHost {
     pub(crate) fn harness_for_request(
         &self,
         chat_id: &str,
-        request: &zeron_proto::RunRequest,
+        request: &cielon_proto::RunRequest,
     ) -> HarnessId {
         request.harness.unwrap_or_else(|| self.harness_for(chat_id))
     }
@@ -8483,7 +8483,7 @@ impl DocHost {
                 .is_some_and(|head| !self.missing_row_attachments(&head).is_empty())
     }
 
-    fn resolve_request_attachments(&self, request: &mut zeron_proto::RunRequest) {
+    fn resolve_request_attachments(&self, request: &mut cielon_proto::RunRequest) {
         self.resolve_attachment_refs(&mut request.prompt, &mut request.attachments);
     }
 
@@ -8620,7 +8620,7 @@ impl DocHost {
 
     fn is_shared_multi_participant(
         handle: &ChatDocHandle,
-        share: Option<&zeron_proto::ShareSummary>,
+        share: Option<&cielon_proto::ShareSummary>,
         author_user_id: Option<&str>,
     ) -> bool {
         let Some(share) = share else {
@@ -8654,7 +8654,7 @@ impl DocHost {
         if !include_speaker
             || prompt.trim().is_empty()
             || prompt.trim_start().starts_with('/')
-            || zeron_proto::invocation::leading_command(prompt).is_some()
+            || cielon_proto::invocation::leading_command(prompt).is_some()
         {
             return prompt.to_string();
         }
@@ -8716,7 +8716,7 @@ impl DocHost {
         handle: &ChatDocHandle,
         chat_id: &str,
         command_id: &str,
-    ) -> Option<zeron_proto::CommandAuthor> {
+    ) -> Option<cielon_proto::CommandAuthor> {
         if let Some(author) = handle.cached_command_author(command_id) {
             return Some(author);
         }
@@ -8763,13 +8763,13 @@ impl DocHost {
         None
     }
 
-    fn command_author_kind(payload: &SessionCommandPayload) -> zeron_proto::CommandAuthorKind {
+    fn command_author_kind(payload: &SessionCommandPayload) -> cielon_proto::CommandAuthorKind {
         match payload {
-            SessionCommandPayload::Run { .. } => zeron_proto::CommandAuthorKind::Run,
-            SessionCommandPayload::Steer { .. } => zeron_proto::CommandAuthorKind::Steer,
-            SessionCommandPayload::PostMessage { .. } => zeron_proto::CommandAuthorKind::HumanOnly,
+            SessionCommandPayload::Run { .. } => cielon_proto::CommandAuthorKind::Run,
+            SessionCommandPayload::Steer { .. } => cielon_proto::CommandAuthorKind::Steer,
+            SessionCommandPayload::PostMessage { .. } => cielon_proto::CommandAuthorKind::HumanOnly,
             SessionCommandPayload::Interrupt {} | SessionCommandPayload::RespondInput { .. } => {
-                zeron_proto::CommandAuthorKind::Other
+                cielon_proto::CommandAuthorKind::Other
             }
         }
     }
@@ -8779,7 +8779,7 @@ impl DocHost {
         handle: &ChatDocHandle,
         chat_id: &str,
         entry: &SessionCommandEntry,
-        share: &zeron_proto::ShareSummary,
+        share: &cielon_proto::ShareSummary,
     ) -> Result<
         (Option<String>, Option<String>, bool, bool),
         (SessionCommandStatus, Option<String>),
@@ -8791,7 +8791,7 @@ impl DocHost {
                 Some("shared session is frozen".into()),
             ));
         }
-        let rpc_grant = zeron_rpc::caller().peer_grant().cloned();
+        let rpc_grant = cielon_rpc::caller().peer_grant().cloned();
         let payload_kind = Self::command_author_kind(&entry.payload);
         let verified_uid = if entry.issued_by == self.inner.config.device_id && rpc_grant.is_none()
         {
@@ -8824,12 +8824,12 @@ impl DocHost {
             }
             if matches!(
                 payload_kind,
-                zeron_proto::CommandAuthorKind::Run | zeron_proto::CommandAuthorKind::Steer
+                cielon_proto::CommandAuthorKind::Run | cielon_proto::CommandAuthorKind::Steer
             ) && matches!(
                 author.command_kind,
                 Some(
-                    zeron_proto::CommandAuthorKind::HumanOnly
-                        | zeron_proto::CommandAuthorKind::Other
+                    cielon_proto::CommandAuthorKind::HumanOnly
+                        | cielon_proto::CommandAuthorKind::Other
                 )
             ) {
                 return Err((
@@ -8846,8 +8846,8 @@ impl DocHost {
         let is_permanent_driver = is_owner
             || verified_uid.as_deref().is_some_and(|uid| {
                 share.members.iter().find(|m| m.user_id == uid).map_or(
-                    share.org_role == zeron_proto::OrgShareRole::Driver,
-                    |member| member.role == zeron_proto::ShareRole::Driver,
+                    share.org_role == cielon_proto::OrgShareRole::Driver,
+                    |member| member.role == cielon_proto::ShareRole::Driver,
                 )
             });
         let verified_name = match (&verified_uid, self.org_sync()) {
@@ -8860,13 +8860,13 @@ impl DocHost {
     async fn authorize_shared_command_grant(
         &self,
         chat_id: &str,
-        share: &zeron_proto::ShareSummary,
+        share: &cielon_proto::ShareSummary,
         verified_uid: Option<&str>,
         is_owner: bool,
         is_permanent_driver: bool,
         command_id: &str,
         phase: &str,
-        command_kind: zeron_proto::CommandAuthorKind,
+        command_kind: cielon_proto::CommandAuthorKind,
     ) -> Result<(), (SessionCommandStatus, Option<String>)> {
         if is_owner || is_permanent_driver {
             return Ok(());
@@ -8894,8 +8894,8 @@ impl DocHost {
             .await
         {
             Ok(auth) if auth.allowed => {
-                if command_kind == zeron_proto::CommandAuthorKind::Other
-                    && auth.grant_scope == Some(zeron_proto::ControlGrantScope::OneTurn)
+                if command_kind == cielon_proto::CommandAuthorKind::Other
+                    && auth.grant_scope == Some(cielon_proto::ControlGrantScope::OneTurn)
                 {
                     return Err((
                         SessionCommandStatus::Rejected,
@@ -8947,7 +8947,7 @@ impl DocHost {
                 // Guard against pending remote participant work falling into the private
                 // owner path after unshare, cleared ACL, or org switch. Preserve genuine
                 // private owner and same-owner multi-device commands.
-                let rpc_grant = zeron_rpc::caller().peer_grant().cloned();
+                let rpc_grant = cielon_rpc::caller().peer_grant().cloned();
                 let is_local_owner =
                     entry.issued_by == self.inner.config.device_id && rpc_grant.is_none();
                 if !is_local_owner {
@@ -8969,7 +8969,7 @@ impl DocHost {
                                 .await
                                 .is_some_and(|author| {
                                     current_uid.as_deref() == Some(author.author_user_id.as_str())
-                                        && author.role == zeron_proto::ShareRole::Owner
+                                        && author.role == cielon_proto::ShareRole::Owner
                                 })
                         } else {
                             false
@@ -8997,8 +8997,8 @@ impl DocHost {
         }
         let local_driver = share.as_ref().is_some_and(|s| {
             verified_uid.as_deref() != Some(s.owner_user_id.as_str())
-                && (s.host_kind == zeron_proto::SessionHostKind::Local
-                    || !zeron_proto::is_cloud_device(&self.inner.config.device_id, ""))
+                && (s.host_kind == cielon_proto::SessionHostKind::Local
+                    || !cielon_proto::is_cloud_device(&self.inner.config.device_id, ""))
         });
         let is_shared_multi =
             Self::is_shared_multi_participant(handle, share.as_ref(), verified_uid.as_deref());
@@ -9172,10 +9172,10 @@ impl DocHost {
                 };
                 if let Some(ws) = self.workspace() {
                     ws.claim_chat(chat_id, Some(&request.cwd))?;
-                    if zeron_proto::projectless::is_home_cwd(&request.cwd)
+                    if cielon_proto::projectless::is_home_cwd(&request.cwd)
                         && let Ok(Some(chat)) = ws.chat(chat_id)
                         && let Some(cwd) = chat.cwd.filter(|cwd| {
-                            chat.space_id.is_none() && zeron_proto::projectless::is_scratch_cwd(cwd)
+                            chat.space_id.is_none() && cielon_proto::projectless::is_scratch_cwd(cwd)
                         })
                     {
                         request.cwd = cwd;
@@ -9206,7 +9206,7 @@ impl DocHost {
                 if let Some(ws) = self.workspace()
                     && chat_config.is_none()
                 {
-                    let config = zeron_proto::ChatConfig {
+                    let config = cielon_proto::ChatConfig {
                         harness,
                         model: request.model.clone(),
                         reasoning: request.reasoning,
@@ -9241,7 +9241,7 @@ impl DocHost {
                                 is_permanent_driver,
                                 &entry.id,
                                 "reserve",
-                                zeron_proto::CommandAuthorKind::Run,
+                                cielon_proto::CommandAuthorKind::Run,
                             )
                             .await
                     {
@@ -9281,7 +9281,7 @@ impl DocHost {
                             is_permanent_driver,
                             &entry.id,
                             "dispatch",
-                            zeron_proto::CommandAuthorKind::Run,
+                            cielon_proto::CommandAuthorKind::Run,
                         )
                         .await
                 {
@@ -9370,7 +9370,7 @@ impl DocHost {
                             is_permanent_driver,
                             &entry.id,
                             "check",
-                            zeron_proto::CommandAuthorKind::HumanOnly,
+                            cielon_proto::CommandAuthorKind::HumanOnly,
                         )
                         .await
                 {
@@ -9421,7 +9421,7 @@ impl DocHost {
                             is_permanent_driver,
                             &entry.id,
                             "check",
-                            zeron_proto::CommandAuthorKind::Other,
+                            cielon_proto::CommandAuthorKind::Other,
                         )
                         .await
                 {
@@ -9474,7 +9474,7 @@ impl DocHost {
                             is_permanent_driver,
                             &entry.id,
                             "check",
-                            zeron_proto::CommandAuthorKind::Other,
+                            cielon_proto::CommandAuthorKind::Other,
                         )
                         .await
                 {
@@ -9603,7 +9603,7 @@ impl DocHost {
         issued_by: &str,
         issued_at: i64,
         steer: bool,
-        request: Option<&zeron_proto::RunRequest>,
+        request: Option<&cielon_proto::RunRequest>,
     ) -> Result<(), EngineError> {
         let item = QueuedMessage {
             id: message_id.to_string(),
@@ -9816,13 +9816,13 @@ impl DocHost {
     pub(crate) fn shared_non_owner_origin_for_chat(
         &self,
         chat_id: &str,
-    ) -> Option<(zeron_proto::ShareSummary, DelegatedOrigin)> {
+    ) -> Option<(cielon_proto::ShareSummary, DelegatedOrigin)> {
         let org = self.org_sync()?;
         let workspace = self.workspace();
         let mut visited: HashSet<String> = HashSet::new();
         let mut current = Some(chat_id.to_owned());
         let mut nearest_author: Option<TurnAuthorRecord> = None;
-        let mut found_share: Option<zeron_proto::ShareSummary> = None;
+        let mut found_share: Option<cielon_proto::ShareSummary> = None;
 
         for _ in 0..SHARED_ANCESTOR_MAX_DEPTH {
             let Some(cid) = current.take() else {
@@ -9877,11 +9877,11 @@ impl DocHost {
 
     pub(crate) async fn provider_has_non_consumer_auth(
         &self,
-        host_kind: zeron_proto::SessionHostKind,
+        host_kind: cielon_proto::SessionHostKind,
         harness: HarnessId,
-        request: Option<&zeron_proto::RunRequest>,
+        request: Option<&cielon_proto::RunRequest>,
     ) -> bool {
-        if host_kind == zeron_proto::SessionHostKind::OrgCloud {
+        if host_kind == cielon_proto::SessionHostKind::OrgCloud {
             return true;
         }
         if provider_shared_driver_tos_rejection(harness).is_none() {
@@ -9914,7 +9914,7 @@ impl DocHost {
                 } else {
                     match harness {
                         HarnessId::Antigravity => {
-                            let home = zeron_harness::acp::antigravity_home().ok();
+                            let home = cielon_harness::acp::antigravity_home().ok();
                             antigravity_uses_non_consumer_auth(host_kind, request, home.as_deref())
                         }
                         HarnessId::Codex => {
@@ -9930,7 +9930,7 @@ impl DocHost {
             {
                 match harness {
                     HarnessId::Antigravity => {
-                        let home = zeron_harness::acp::antigravity_home().ok();
+                        let home = cielon_harness::acp::antigravity_home().ok();
                         antigravity_uses_non_consumer_auth(host_kind, request, home.as_deref())
                     }
                     HarnessId::Codex => {
@@ -9945,7 +9945,7 @@ impl DocHost {
         if non_consumer_local {
             return true;
         }
-        if host_kind == zeron_proto::SessionHostKind::PersonalCloud
+        if host_kind == cielon_proto::SessionHostKind::PersonalCloud
             && let Some(sessions) = self.sessions()
             && sessions
                 .registry()
@@ -9959,10 +9959,10 @@ impl DocHost {
 
     pub(crate) async fn owner_driven_reason_for_chat(
         &self,
-        host_kind: zeron_proto::SessionHostKind,
+        host_kind: cielon_proto::SessionHostKind,
         harness: HarnessId,
     ) -> Option<&'static str> {
-        if host_kind == zeron_proto::SessionHostKind::OrgCloud {
+        if host_kind == cielon_proto::SessionHostKind::OrgCloud {
             return None;
         }
         let reason = provider_owner_driven_reason(harness)?;
@@ -10054,10 +10054,10 @@ impl DocHost {
 
     async fn provider_shared_driver_rejection(
         &self,
-        share: Option<&zeron_proto::ShareSummary>,
+        share: Option<&cielon_proto::ShareSummary>,
         verified_uid: Option<&str>,
         harness: HarnessId,
-        request: Option<&zeron_proto::RunRequest>,
+        request: Option<&cielon_proto::RunRequest>,
     ) -> Option<(SessionCommandStatus, Option<String>)> {
         let rejection_msg = provider_shared_driver_tos_rejection(harness)?;
         let share = share?;
@@ -10083,7 +10083,7 @@ impl DocHost {
         prompt: &str,
         message_id: Option<String>,
         issued_at: i64,
-        share: Option<&zeron_proto::ShareSummary>,
+        share: Option<&cielon_proto::ShareSummary>,
         verified_uid: Option<String>,
         verified_name: Option<String>,
         is_owner: bool,
@@ -10157,7 +10157,7 @@ impl DocHost {
                         is_permanent_driver,
                         command_id,
                         "reserve",
-                        zeron_proto::CommandAuthorKind::Steer,
+                        cielon_proto::CommandAuthorKind::Steer,
                     )
                     .await
             {
@@ -10213,7 +10213,7 @@ impl DocHost {
                     is_permanent_driver,
                     command_id,
                     "dispatch",
-                    zeron_proto::CommandAuthorKind::Steer,
+                    cielon_proto::CommandAuthorKind::Steer,
                 )
                 .await
         {
@@ -10369,7 +10369,7 @@ impl DocHost {
         sessions: &SessionsEngine,
         chat_id: &str,
         harness: HarnessId,
-        request: zeron_proto::RunRequest,
+        request: cielon_proto::RunRequest,
         message_id: Option<String>,
     ) -> Result<String, EngineError> {
         if self.workspace().is_some() {
@@ -10394,8 +10394,8 @@ impl DocHost {
     async fn materialize_worktree(
         &self,
         chat_id: &str,
-        spec: &zeron_proto::WorktreeSpec,
-    ) -> Result<(String, Option<zeron_proto::Worktree>), EngineError> {
+        spec: &cielon_proto::WorktreeSpec,
+    ) -> Result<(String, Option<cielon_proto::Worktree>), EngineError> {
         let repos = self
             .inner
             .repos
@@ -10432,8 +10432,8 @@ impl DocHost {
         &self,
         command_id: &str,
         chat_id: &str,
-        spec: &zeron_proto::WorktreeSpec,
-        fresh_worktree: Option<&zeron_proto::Worktree>,
+        spec: &cielon_proto::WorktreeSpec,
+        fresh_worktree: Option<&cielon_proto::Worktree>,
     ) {
         let Some((project_actions, terminals)) = self.inner.project_action_runtime.get() else {
             return;
@@ -10467,8 +10467,8 @@ impl DocHost {
         project_actions: &ProjectActionsStore,
         terminals: &Terminals,
         space_id: &str,
-        spec: &zeron_proto::WorktreeSpec,
-        worktree: &zeron_proto::Worktree,
+        spec: &cielon_proto::WorktreeSpec,
+        worktree: &cielon_proto::Worktree,
     ) -> Result<ProjectActionSetupHandoff, EngineError> {
         let workspace = self
             .workspace()
@@ -10511,7 +10511,7 @@ impl DocHost {
         &self,
         chat_id: &str,
         prompt: &str,
-    ) -> Option<zeron_proto::RunRequest> {
+    ) -> Option<cielon_proto::RunRequest> {
         let workspace = self.workspace()?;
         let chat = match workspace.chat(chat_id) {
             Ok(chat) => chat?,
@@ -10521,7 +10521,7 @@ impl DocHost {
             }
         };
         let config = chat.config;
-        Some(zeron_proto::RunRequest {
+        Some(cielon_proto::RunRequest {
             mcp: None,
             prompt: prompt.to_string(),
             harness: config.as_ref().map(|c| c.harness),
@@ -10535,7 +10535,7 @@ impl DocHost {
             sandbox: config
                 .as_ref()
                 .map(|c| c.sandbox)
-                .unwrap_or(zeron_proto::SandboxLevel::WorkspaceWrite),
+                .unwrap_or(cielon_proto::SandboxLevel::WorkspaceWrite),
             auto_approve: false,
             access: config.as_ref().map(|c| c.access).unwrap_or_default(),
             plan: config.as_ref().is_some_and(|c| c.plan),
@@ -10812,12 +10812,12 @@ mod transfer_progress_tests {
 
     fn host() -> (tempfile::TempDir, DocHost) {
         let dir = tempfile::tempdir().expect("tempdir");
-        let store = Arc::new(zeron_sync::DocsStore::open(dir.path()).expect("store opens"));
+        let store = Arc::new(cielon_sync::DocsStore::open(dir.path()).expect("store opens"));
         let host = DocHost::new(
             store,
             DocHostConfig {
                 device_id: "dev-test".into(),
-                default_harness: zeron_proto::HarnessId::Mock,
+                default_harness: cielon_proto::HarnessId::Mock,
                 edge: None,
             },
         );
@@ -10885,13 +10885,13 @@ mod transfer_progress_tests {
     #[tokio::test]
     async fn a_commit_in_a_watched_whale_costs_what_it_changed() {
         let (_dir, host) = host();
-        let source = zeron_doc::SessionDoc::init("watched-whale").unwrap();
+        let source = cielon_doc::SessionDoc::init("watched-whale").unwrap();
         for i in 0..3000 {
             source
-                .push_message(&zeron_doc::SessionMessageEntry {
+                .push_message(&cielon_doc::SessionMessageEntry {
                     id: format!("row-{i}"),
-                    role: zeron_doc::MessageRole::User,
-                    parts: vec![zeron_doc::MessagePart::Text {
+                    role: cielon_doc::MessageRole::User,
+                    parts: vec![cielon_doc::MessagePart::Text {
                         id: "text".into(),
                         text: "x".repeat(2048),
                     }],
@@ -10917,12 +10917,12 @@ mod transfer_progress_tests {
         let attach = start.elapsed();
         assert_eq!(rx.borrow().entries.len(), 3000);
 
-        let mut writer = zeron_doc::SegmentWriter::begin(handle.doc(), "reply", "dev-test", 1).unwrap();
+        let mut writer = cielon_doc::SegmentWriter::begin(handle.doc(), "reply", "dev-test", 1).unwrap();
         let mut commits = std::time::Duration::ZERO;
         for n in 1..=5 {
             let words = "streamed ".repeat(n);
             writer
-                .sync(&[zeron_doc::MessagePart::Text { id: "t".into(), text: words.clone() }])
+                .sync(&[cielon_doc::MessagePart::Text { id: "t".into(), text: words.clone() }])
                 .unwrap();
             let start = std::time::Instant::now();
             handle.publish_messages_if_watched();
@@ -10931,7 +10931,7 @@ mod transfer_progress_tests {
             assert_eq!(published.len(), 3001);
             assert_eq!(
                 published.last().unwrap().parts,
-                vec![zeron_doc::MessagePart::Text { id: "t".into(), text: words }],
+                vec![cielon_doc::MessagePart::Text { id: "t".into(), text: words }],
             );
         }
         let commit = commits / 5;
@@ -10947,13 +10947,13 @@ mod transfer_progress_tests {
     #[tokio::test]
     async fn waiting_messages_in_a_whale_cost_what_waits() {
         let (_dir, host) = host();
-        let source = zeron_doc::SessionDoc::init("waiting-whale").unwrap();
+        let source = cielon_doc::SessionDoc::init("waiting-whale").unwrap();
         for i in 0..3000 {
             source
-                .push_message(&zeron_doc::SessionMessageEntry {
+                .push_message(&cielon_doc::SessionMessageEntry {
                     id: format!("row-{i}"),
-                    role: zeron_doc::MessageRole::User,
-                    parts: vec![zeron_doc::MessagePart::Text {
+                    role: cielon_doc::MessageRole::User,
+                    parts: vec![cielon_doc::MessagePart::Text {
                         id: "text".into(),
                         text: "x".repeat(2048),
                     }],
@@ -10991,13 +10991,13 @@ mod transfer_progress_tests {
     #[tokio::test]
     async fn whale_snapshot_opens_and_reopens_without_network() {
         let (_dir, host) = host();
-        let source = zeron_doc::SessionDoc::init("persisted-whale").unwrap();
+        let source = cielon_doc::SessionDoc::init("persisted-whale").unwrap();
         for i in 0..2000 {
             source
-                .push_message(&zeron_doc::SessionMessageEntry {
+                .push_message(&cielon_doc::SessionMessageEntry {
                     id: format!("row-{i}"),
-                    role: zeron_doc::MessageRole::User,
-                    parts: vec![zeron_doc::MessagePart::Text {
+                    role: cielon_doc::MessageRole::User,
+                    parts: vec![cielon_doc::MessagePart::Text {
                         id: "text".into(),
                         text: "x".repeat(2048),
                     }],
@@ -11145,12 +11145,12 @@ mod source_context_tests {
         git(&repo, &["commit", "-m", "capture"]);
 
         let store =
-            Arc::new(zeron_sync::DocsStore::open(dir.path().join("docs")).expect("store opens"));
+            Arc::new(cielon_sync::DocsStore::open(dir.path().join("docs")).expect("store opens"));
         let host = DocHost::new(
             store,
             DocHostConfig {
                 device_id: "device-a".into(),
-                default_harness: zeron_proto::HarnessId::Mock,
+                default_harness: cielon_proto::HarnessId::Mock,
                 edge: None,
             },
         );
@@ -11216,11 +11216,11 @@ mod degrade_grace_tests {
         use super::{DocHost, DocHostConfig, EdgeConfig, lock};
         use std::sync::Arc;
         use std::sync::atomic::Ordering;
-        use zeron_proto::{ChatSyncState, HarnessId};
+        use cielon_proto::{ChatSyncState, HarnessId};
 
         let dir = tempfile::tempdir().unwrap();
         let host = DocHost::new(
-            Arc::new(zeron_sync::DocsStore::open(dir.path()).unwrap()),
+            Arc::new(cielon_sync::DocsStore::open(dir.path()).unwrap()),
             DocHostConfig {
                 device_id: "local".into(),
                 default_harness: HarnessId::Mock,
@@ -11520,7 +11520,7 @@ mod publication_eviction_tests {
         tokio::time::sleep(std::time::Duration::from_millis(250)).await;
         assert_eq!(
             host.chat_sync_state("failed"),
-            zeron_proto::ChatSyncState::StorageError
+            cielon_proto::ChatSyncState::StorageError
         );
         assert!(!other.sync_started.load(Ordering::Acquire));
         assert!(host.pinned(&handle));
@@ -11768,7 +11768,7 @@ mod publication_eviction_tests {
         assert!(rows.len() >= baseline + 2);
         let restored = loro::LoroDoc::new();
         for (_, bytes) in rows {
-            assert!(bytes.len() <= zeron_sync::chat_client::MAX_PUSH_BYTES);
+            assert!(bytes.len() <= cielon_sync::chat_client::MAX_PUSH_BYTES);
             restored.import(&bytes).unwrap();
         }
         let restored_map = restored.get_map("parts");
@@ -12315,7 +12315,7 @@ mod publication_eviction_tests {
 
         host.upload_tool_sidecar(
             "c1",
-            zeron_doc::SidecarPayload {
+            cielon_doc::SidecarPayload {
                 part_id: "c1--sub--t1".into(),
                 output: Some("initial-withheld".into()),
                 diff: None,
@@ -12326,7 +12326,7 @@ mod publication_eviction_tests {
             .unwrap();
         host.upload_tool_sidecar_durable(
             "c1",
-            zeron_doc::SidecarPayload {
+            cielon_doc::SidecarPayload {
                 part_id: "c1--sub--t1".into(),
                 output: Some("redacted-v2".into()),
                 diff: None,
@@ -12500,7 +12500,7 @@ mod publication_eviction_tests {
 
         host.upload_tool_sidecar_durable(
             "c1",
-            zeron_doc::SidecarPayload {
+            cielon_doc::SidecarPayload {
                 part_id: "p-conflict".into(),
                 output: Some("redacted".into()),
                 diff: None,
@@ -12525,7 +12525,7 @@ mod publication_eviction_tests {
         let huge = "x".repeat(MAX_TOOL_SIDECAR_BYTES + 128);
         host.upload_tool_sidecar(
             "c1",
-            zeron_doc::SidecarPayload {
+            cielon_doc::SidecarPayload {
                 part_id: "c1--sub--routine-huge".into(),
                 output: Some(huge.clone()),
                 diff: None,
@@ -12540,7 +12540,7 @@ mod publication_eviction_tests {
 
         host.upload_tool_sidecar_durable(
             "c1",
-            zeron_doc::SidecarPayload {
+            cielon_doc::SidecarPayload {
                 part_id: "c1--sub--durable-huge".into(),
                 output: Some(huge),
                 diff: None,
@@ -12560,13 +12560,13 @@ mod publication_eviction_tests {
         .unwrap();
         let (_, _, tombstone_len, tombstone_body) = lock(&state).attempts[2].clone();
         assert!(tombstone_len <= 1024, "tombstone must be small: {tombstone_len}");
-        let parsed: Vec<zeron_doc::SessionMessageEntry> =
+        let parsed: Vec<cielon_doc::SessionMessageEntry> =
             serde_json::from_str(&tombstone_body).expect("subagent tombstone must be valid entries JSON");
         assert_eq!(parsed.len(), 1);
 
         host.upload_tool_sidecar_durable(
             "c1",
-            zeron_doc::SidecarPayload {
+            cielon_doc::SidecarPayload {
                 part_id: "p-terminal".into(),
                 output: Some("bad".into()),
                 diff: None,
@@ -12726,7 +12726,7 @@ mod publication_eviction_tests {
 
         host.upload_tool_sidecar_durable(
             "c1",
-            zeron_doc::SidecarPayload {
+            cielon_doc::SidecarPayload {
                 part_id: "c1--sub--legacy".into(),
                 output: Some("fresh-v5-after-upgrade".into()),
                 diff: None,
@@ -12774,8 +12774,8 @@ mod m3_co_driving_tests {
     use async_trait::async_trait;
     use futures::stream::BoxStream;
     use crate::HarnessRegistry;
-    use zeron_harness::{Harness, HarnessError, RunControls};
-    use zeron_proto::{
+    use cielon_harness::{Harness, HarnessError, RunControls};
+    use cielon_proto::{
         AccessMode, AgentEvent, DoneStatus, HarnessId, Model, OrgShareRole, ReasoningLevel,
         RunRequest, SessionHostKind, ShareMember, ShareRole, ShareSummary, SteeringMode,
     };
@@ -12928,7 +12928,7 @@ mod m3_co_driving_tests {
             reasoning: None,
             model_options: Default::default(),
             cwd: cwd.into(),
-            sandbox: zeron_proto::SandboxLevel::DangerFullAccess,
+            sandbox: cielon_proto::SandboxLevel::DangerFullAccess,
             auto_approve: true,
             access: AccessMode::FullAccess,
             plan: false,
@@ -13197,7 +13197,7 @@ mod m3_co_driving_tests {
             let request = core.sessions.last_request("c-shared").unwrap();
             assert_ne!(request.cwd, "/untrusted");
             assert!(!request.auto_approve);
-            assert_eq!(request.sandbox, zeron_proto::SandboxLevel::WorkspaceWrite);
+            assert_eq!(request.sandbox, cielon_proto::SandboxLevel::WorkspaceWrite);
         }
         let entries = handle.doc().read_entries().unwrap();
         let canonical = entries
@@ -13208,7 +13208,7 @@ mod m3_co_driving_tests {
         assert_eq!(canonical.author_name.as_deref(), Some("Alice"));
         assert_eq!(
             canonical.parts,
-            vec![zeron_doc::MessagePart::Text {
+            vec![cielon_doc::MessagePart::Text {
                 id: "t0".into(),
                 text: "Fix login test".into(),
             }]
@@ -13227,7 +13227,7 @@ mod m3_co_driving_tests {
         use tokio_tungstenite::tungstenite::Message as WsMessage;
         use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
         use tokio_tungstenite::tungstenite::http::StatusCode;
-        use zeron_sync::chat_frames::{self as wire, frame_type};
+        use cielon_sync::chat_frames::{self as wire, frame_type};
 
         // 0 = viewer, 1 = driver, 2 = forbidden (403)
         let acl_mode = Arc::new(AtomicU8::new(0));
@@ -13368,7 +13368,7 @@ mod m3_co_driving_tests {
         let handle = core.doc_host.open("c-reconcile").unwrap();
         tokio::time::timeout(Duration::from_secs(3), async {
             loop {
-                if handle.chat2_connection_state().0 == zeron_proto::SubscriptionState::Ready
+                if handle.chat2_connection_state().0 == cielon_proto::SubscriptionState::Ready
                     && ws_conn_count.load(Ordering::SeqCst) >= 1
                 {
                     break;
@@ -13388,11 +13388,11 @@ mod m3_co_driving_tests {
         tokio::time::timeout(Duration::from_secs(3), async {
             loop {
                 if ws_conn_count.load(Ordering::SeqCst) > conns_before_promote
-                    && handle.chat2_connection_state().0 == zeron_proto::SubscriptionState::Ready
+                    && handle.chat2_connection_state().0 == cielon_proto::SubscriptionState::Ready
                     && !core.doc_host.is_read_only("c-reconcile")
                     && !lock(&handle.chat2)
                         .as_ref()
-                        .is_some_and(zeron_sync::ChatClient::is_read_only)
+                        .is_some_and(cielon_sync::ChatClient::is_read_only)
                 {
                     break;
                 }
@@ -13406,7 +13406,7 @@ mod m3_co_driving_tests {
                 ws_conn_count.load(Ordering::SeqCst),
                 handle.chat2_connection_state(),
                 core.doc_host.is_read_only("c-reconcile"),
-                lock(&handle.chat2).as_ref().map(zeron_sync::ChatClient::is_read_only),
+                lock(&handle.chat2).as_ref().map(cielon_sync::ChatClient::is_read_only),
             )
         });
 
@@ -13418,11 +13418,11 @@ mod m3_co_driving_tests {
         tokio::time::timeout(Duration::from_secs(3), async {
             loop {
                 if ws_conn_count.load(Ordering::SeqCst) > conns_before_demote
-                    && handle.chat2_connection_state().0 == zeron_proto::SubscriptionState::Ready
+                    && handle.chat2_connection_state().0 == cielon_proto::SubscriptionState::Ready
                     && core.doc_host.is_read_only("c-reconcile")
                     && lock(&handle.chat2)
                         .as_ref()
-                        .is_some_and(zeron_sync::ChatClient::is_read_only)
+                        .is_some_and(cielon_sync::ChatClient::is_read_only)
                 {
                     break;
                 }
@@ -13439,7 +13439,7 @@ mod m3_co_driving_tests {
         tokio::time::timeout(Duration::from_secs(3), async {
             loop {
                 if ws_conn_count.load(Ordering::SeqCst) > conns_before_remove
-                    && handle.chat2_connection_state().0 == zeron_proto::SubscriptionState::Failed
+                    && handle.chat2_connection_state().0 == cielon_proto::SubscriptionState::Failed
                 {
                     break;
                 }
@@ -13656,7 +13656,7 @@ mod m3_co_driving_tests {
         assert!(!canonical_run.human_only);
         assert_eq!(
             canonical_run.parts,
-            vec![zeron_doc::MessagePart::Text {
+            vec![cielon_doc::MessagePart::Text {
                 id: "t0".into(),
                 text: "now fix it".into(),
             }]
@@ -13739,19 +13739,19 @@ mod m3_co_driving_tests {
                 Some(root.path().to_string_lossy().into_owned()),
             )
             .unwrap();
-        core.org_sync.seed_shares_for_test(vec![zeron_proto::ShareSummary {
+        core.org_sync.seed_shares_for_test(vec![cielon_proto::ShareSummary {
             chat_id: chat_id.into(),
             root_chat_id: chat_id.into(),
             org_id: "org-1".into(),
             owner_user_id: "u-owner".into(),
             host_device_id: core.device_id.clone(),
-            host_kind: zeron_proto::SessionHostKind::Local,
+            host_kind: cielon_proto::SessionHostKind::Local,
             space_id: None,
             repo_id: None,
             github_repo: None,
             branch: None,
             title: "Proposal queue test".into(),
-            org_role: zeron_proto::OrgShareRole::None,
+            org_role: cielon_proto::OrgShareRole::None,
             local_terminal_opt_in: false,
             local_write_opt_in: false,
             owner_only_approvals: true,
@@ -13759,14 +13759,14 @@ mod m3_co_driving_tests {
             archived: false,
             acl_version: 1,
             updated_at: 1,
-            role: zeron_proto::ShareRole::Owner,
+            role: cielon_proto::ShareRole::Owner,
             members: vec![],
             supports_control_grants: true,
             owner_driven_reason: None,
         }]);
         let handle = core.doc_host.open(chat_id).unwrap();
 
-        let binding = zeron_proto::QueuedProposalApply {
+        let binding = cielon_proto::QueuedProposalApply {
             proposal_id: "prop_1".into(),
             expected_rev_seq: 2,
             reviewed_room_head_seq: Some(10),
@@ -14000,19 +14000,19 @@ mod m3_co_driving_tests {
                 Some(root.path().to_string_lossy().into_owned()),
             )
             .unwrap();
-        core.org_sync.seed_shares_for_test(vec![zeron_proto::ShareSummary {
+        core.org_sync.seed_shares_for_test(vec![cielon_proto::ShareSummary {
             chat_id: chat_id.into(),
             root_chat_id: chat_id.into(),
             org_id: "org-1".into(),
             owner_user_id: "u-owner".into(),
             host_device_id: core.device_id.clone(),
-            host_kind: zeron_proto::SessionHostKind::Local,
+            host_kind: cielon_proto::SessionHostKind::Local,
             space_id: None,
             repo_id: None,
             github_repo: None,
             branch: None,
             title: "Proposal queue pause test".into(),
-            org_role: zeron_proto::OrgShareRole::None,
+            org_role: cielon_proto::OrgShareRole::None,
             local_terminal_opt_in: false,
             local_write_opt_in: false,
             owner_only_approvals: true,
@@ -14020,13 +14020,13 @@ mod m3_co_driving_tests {
             archived: false,
             acl_version: 1,
             updated_at: 1,
-            role: zeron_proto::ShareRole::Owner,
+            role: cielon_proto::ShareRole::Owner,
             members: vec![],
             supports_control_grants: true,
             owner_driven_reason: None,
         }]);
         let handle = core.doc_host.open(chat_id).unwrap();
-        let binding = zeron_proto::QueuedProposalApply {
+        let binding = cielon_proto::QueuedProposalApply {
             proposal_id: "prop_1".into(),
             expected_rev_seq: 2,
             reviewed_room_head_seq: Some(10),
@@ -15312,7 +15312,7 @@ mod m3_co_driving_tests {
             .unwrap();
         let outage_handle = core.doc_host.open(outage_chat).unwrap();
         outage_handle.doc().mark_was_shared().unwrap();
-        core.org_sync.set_shares_feed_state_for_test(zeron_proto::SubscriptionState::Disconnected);
+        core.org_sync.set_shares_feed_state_for_test(cielon_proto::SubscriptionState::Disconnected);
         let q_outage = QueuedMessage {
             id: "q-viewer-outage".into(),
             text: "Viewer prompt during transient Edge disconnect".into(),
@@ -15352,10 +15352,10 @@ mod m3_co_driving_tests {
             },
         );
         let chat_id = "nav-persist-err";
-        let initial = zeron_proto::MissionBoard {
+        let initial = cielon_proto::MissionBoard {
             mission_id: "m-1".into(),
             goal: "Initial".into(),
-            status: zeron_proto::MissionStatus::Active,
+            status: cielon_proto::MissionStatus::Active,
             ..Default::default()
         };
         host.set_mission_board(chat_id, &initial)
@@ -15375,11 +15375,11 @@ mod m3_co_driving_tests {
         .unwrap();
         drop(db);
 
-        let paused = zeron_proto::MissionBoard {
+        let paused = cielon_proto::MissionBoard {
             mission_id: "m-1".into(),
             goal: "Paused".into(),
-            status: zeron_proto::MissionStatus::PausedGuardrail,
-            pause_reason: Some(zeron_proto::MissionPauseReason::ConcurrencyCap { limit: 2 }),
+            status: cielon_proto::MissionStatus::PausedGuardrail,
+            pause_reason: Some(cielon_proto::MissionPauseReason::ConcurrencyCap { limit: 2 }),
             ..Default::default()
         };
         let err = host
@@ -15778,14 +15778,14 @@ mod m3_co_driving_tests {
         core.workspace
             .set_chat_config(
                 "c-shared",
-                &zeron_proto::ChatConfig {
+                &cielon_proto::ChatConfig {
                     harness: HarnessId::Antigravity,
                     model: Some("model-1".into()),
                     reasoning: None,
                     unrecognized_reasoning: None,
                     unrecognized_sandbox: None,
                     model_options: Default::default(),
-                    sandbox: zeron_proto::SandboxLevel::WorkspaceWrite,
+                    sandbox: cielon_proto::SandboxLevel::WorkspaceWrite,
                     access: AccessMode::FullAccess,
                     plan: false,
                 },
@@ -16298,14 +16298,14 @@ mod m3_co_driving_tests {
         core.workspace
             .set_chat_config(
                 "c-shared",
-                &zeron_proto::ChatConfig {
+                &cielon_proto::ChatConfig {
                     harness: HarnessId::Mock,
                     model: Some("model-1".into()),
                     reasoning: None,
                     unrecognized_reasoning: None,
                     unrecognized_sandbox: None,
                     model_options: Default::default(),
-                    sandbox: zeron_proto::SandboxLevel::WorkspaceWrite,
+                    sandbox: cielon_proto::SandboxLevel::WorkspaceWrite,
                     access: AccessMode::FullAccess,
                     plan: false,
                 },
@@ -16692,14 +16692,14 @@ mod m3_co_driving_tests {
         core.workspace
             .set_chat_config(
                 "c-shared",
-                &zeron_proto::ChatConfig {
+                &cielon_proto::ChatConfig {
                     harness: HarnessId::Codex,
                     model: Some("model-1".into()),
                     reasoning: None,
                     unrecognized_reasoning: None,
                     unrecognized_sandbox: None,
                     model_options: Default::default(),
-                    sandbox: zeron_proto::SandboxLevel::WorkspaceWrite,
+                    sandbox: cielon_proto::SandboxLevel::WorkspaceWrite,
                     access: AccessMode::FullAccess,
                     plan: false,
                 },
@@ -17313,14 +17313,14 @@ mod m3_co_driving_tests {
         core.workspace
             .set_chat_config(
                 "c-shared",
-                &zeron_proto::ChatConfig {
+                &cielon_proto::ChatConfig {
                     harness: HarnessId::ClaudeCode,
                     model: Some("model-1".into()),
                     reasoning: None,
                     unrecognized_reasoning: None,
                     unrecognized_sandbox: None,
                     model_options: Default::default(),
-                    sandbox: zeron_proto::SandboxLevel::WorkspaceWrite,
+                    sandbox: cielon_proto::SandboxLevel::WorkspaceWrite,
                     access: AccessMode::FullAccess,
                     plan: false,
                 },
@@ -17836,7 +17836,7 @@ mod m3_co_driving_tests {
                     reasoning: None,
                     model_options: Default::default(),
                     cwd: cwd.clone(),
-                    sandbox: zeron_proto::SandboxLevel::WorkspaceWrite,
+                    sandbox: cielon_proto::SandboxLevel::WorkspaceWrite,
                     auto_approve: false,
                     access: AccessMode::FullAccess,
                     plan: false,
@@ -17953,7 +17953,7 @@ mod m3_co_driving_tests {
                     reasoning: None,
                     model_options: Default::default(),
                     cwd: cwd.clone(),
-                    sandbox: zeron_proto::SandboxLevel::WorkspaceWrite,
+                    sandbox: cielon_proto::SandboxLevel::WorkspaceWrite,
                     auto_approve: false,
                     access: AccessMode::FullAccess,
                     plan: false,
@@ -18155,14 +18155,14 @@ mod m3_co_driving_tests {
             core.workspace
                 .set_chat_config(
                     "c-pc",
-                    &zeron_proto::ChatConfig {
+                    &cielon_proto::ChatConfig {
                         harness,
                         model: Some("model-1".into()),
                         reasoning: None,
                         unrecognized_reasoning: None,
                         unrecognized_sandbox: None,
                         model_options: Default::default(),
-                        sandbox: zeron_proto::SandboxLevel::WorkspaceWrite,
+                        sandbox: cielon_proto::SandboxLevel::WorkspaceWrite,
                         access: AccessMode::FullAccess,
                         plan: false,
                     },
@@ -18235,14 +18235,14 @@ mod m3_co_driving_tests {
             core.workspace
                 .set_chat_config(
                     "c-pc",
-                    &zeron_proto::ChatConfig {
+                    &cielon_proto::ChatConfig {
                         harness,
                         model: Some("model-1".into()),
                         reasoning: None,
                         unrecognized_reasoning: None,
                         unrecognized_sandbox: None,
                         model_options: Default::default(),
-                        sandbox: zeron_proto::SandboxLevel::WorkspaceWrite,
+                        sandbox: cielon_proto::SandboxLevel::WorkspaceWrite,
                         access: AccessMode::FullAccess,
                         plan: false,
                     },
@@ -18443,14 +18443,14 @@ mod m3_co_driving_tests {
             core.workspace
                 .set_chat_config(
                     chat_id,
-                    &zeron_proto::ChatConfig {
+                    &cielon_proto::ChatConfig {
                         harness,
                         model: Some("model-1".into()),
                         reasoning: None,
                         unrecognized_reasoning: None,
                         unrecognized_sandbox: None,
                         model_options: Default::default(),
-                        sandbox: zeron_proto::SandboxLevel::WorkspaceWrite,
+                        sandbox: cielon_proto::SandboxLevel::WorkspaceWrite,
                         access: AccessMode::FullAccess,
                         plan: false,
                     },
@@ -18651,14 +18651,14 @@ mod m3_co_driving_tests {
         core.workspace
             .set_chat_config(
                 "nav-root",
-                &zeron_proto::ChatConfig {
+                &cielon_proto::ChatConfig {
                     harness: HarnessId::Mock,
                     model: Some("mock-1".into()),
                     reasoning: None,
                     unrecognized_reasoning: None,
                     unrecognized_sandbox: None,
                     model_options: Default::default(),
-                    sandbox: zeron_proto::SandboxLevel::WorkspaceWrite,
+                    sandbox: cielon_proto::SandboxLevel::WorkspaceWrite,
                     access: AccessMode::FullAccess,
                     plan: false,
                 },
@@ -18675,21 +18675,21 @@ mod m3_co_driving_tests {
                     None,
                     Some(&core.device_id),
                     None,
-                    Some(zeron_proto::ChatConfig {
+                    Some(cielon_proto::ChatConfig {
                         harness,
                         model: Some("m-1".into()),
                         reasoning: None,
                         unrecognized_reasoning: None,
                         unrecognized_sandbox: None,
                         model_options: Default::default(),
-                        sandbox: zeron_proto::SandboxLevel::WorkspaceWrite,
+                        sandbox: cielon_proto::SandboxLevel::WorkspaceWrite,
                         access: AccessMode::FullAccess,
                         plan: false,
                     }),
                     Some(cwd.clone()),
                     Some("nav-root".into()),
-                    Some(zeron_proto::ChildKind::Subagent),
-                    zeron_proto::ChatKind::Standard,
+                    Some(cielon_proto::ChildKind::Subagent),
+                    cielon_proto::ChatKind::Standard,
                     None,
                 )
                 .unwrap();

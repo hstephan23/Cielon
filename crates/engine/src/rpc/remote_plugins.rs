@@ -1,4 +1,4 @@
-use zeron_rpc::{RpcError, methods};
+use cielon_rpc::{RpcError, methods};
 
 pub const REMOTE_APPROVALS_SINCE: &str = "0.3.0";
 
