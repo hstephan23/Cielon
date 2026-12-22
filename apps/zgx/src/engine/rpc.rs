@@ -89,6 +89,12 @@ struct Inbox {
     waker: Option<Waker>,
 }
 
+enum Pop {
+    Frame(Value),
+    Empty,
+    Closed(String),
+}
+
 #[derive(Clone)]
 struct Frames(Arc<Mutex<Inbox>>);
 
@@ -107,18 +113,26 @@ impl Frames {
         }
     }
 
-    fn next(&self) -> impl Future<Output = Result<Vec<Value>, String>> + '_ {
-        std::future::poll_fn(move |cx| {
-            let mut inbox = self.0.lock().unwrap();
-            if !inbox.frames.is_empty() {
-                return Poll::Ready(Ok(inbox.frames.drain(..).collect()));
-            }
-            if let Some(reason) = inbox.closed.clone() {
-                return Poll::Ready(Err(reason));
-            }
-            inbox.waker = Some(cx.waker().clone());
-            Poll::Pending
-        })
+    fn pop_or_register(&self, waker: &Waker) -> Pop {
+        let mut inbox = self.0.lock().unwrap();
+        if let Some(frame) = inbox.frames.pop_front() {
+            return Pop::Frame(frame);
+        }
+        if let Some(reason) = inbox.closed.clone() {
+            return Pop::Closed(reason);
+        }
+        inbox.waker = Some(waker.clone());
+        Pop::Empty
+    }
+
+    fn has_pending_or_register(&self, waker: &Waker) -> bool {
+        let mut inbox = self.0.lock().unwrap();
+        if !inbox.frames.is_empty() || inbox.closed.is_some() {
+            true
+        } else {
+            inbox.waker = Some(waker.clone());
+            false
+        }
     }
 }
 
@@ -271,6 +285,10 @@ pub(crate) fn poll_fd(fd: &impl AsRawFd, events: libc::c_short) -> libc::pollfd 
 
 #[cfg(unix)]
 const QUIET_MS: libc::c_int = 2000;
+const SERVE_MAX_READS: usize = 32;
+const SERVE_READ_BUDGET: Duration = Duration::from_millis(8);
+const PUMP_MAX_FRAMES: usize = 32;
+const PUMP_TIME_BUDGET: Duration = Duration::from_millis(6);
 
 fn serve(
     mut socket: Socket,
@@ -284,6 +302,8 @@ fn serve(
     #[cfg(not(unix))]
     let _ = socket.get_ref().set_read_timeout(Some(Duration::from_millis(15)));
     let fail = |error: tungstenite::Error| frames.push(None, Some(error.to_string()));
+    let mut pending_out: VecDeque<tungstenite::Message> = VecDeque::new();
+    let mut rx_disconnected = false;
     #[cfg(unix)]
     let mut read_some = false;
     loop {
@@ -294,28 +314,78 @@ fn serve(
             return;
         }
         loop {
-            match rx.try_recv() {
-                Ok(text) => match socket.write(tungstenite::Message::text(text)) {
-                    Ok(()) => {}
-                    Err(error) if would_block(&error) => {}
+            let msg = match pending_out.pop_front() {
+                Some(msg) => msg,
+                None => {
+                    if rx_disconnected {
+                        let _ = socket.close(None);
+                        let _ = socket.flush();
+                        return;
+                    }
+                    match rx.try_recv() {
+                        Ok(text) => tungstenite::Message::text(text),
+                        Err(mpsc::TryRecvError::Empty) => break,
+                        Err(mpsc::TryRecvError::Disconnected) => {
+                            let _ = socket.close(None);
+                            let _ = socket.flush();
+                            return;
+                        }
+                    }
+                }
+            };
+            match socket.write(msg) {
+                Ok(()) => {}
+                Err(error) if would_block(&error) => break,
+                Err(tungstenite::Error::WriteBufferFull(msg)) => match socket.flush() {
+                    Ok(()) => match socket.write(*msg) {
+                        Ok(()) => {}
+                        Err(error) if would_block(&error) => break,
+                        Err(error) => return fail(error),
+                    },
+                    Err(error) if would_block(&error) => {
+                        pending_out.push_front(*msg);
+                        break;
+                    }
                     Err(error) => return fail(error),
                 },
-                Err(mpsc::TryRecvError::Empty) => break,
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    let _ = socket.close(None);
-                    let _ = socket.flush();
-                    return;
-                }
+                Err(error) => return fail(error),
             }
         }
-        let unsent = match socket.flush() {
+        let flush_blocked = match socket.flush() {
             Ok(()) => false,
             Err(error) if would_block(&error) => true,
             Err(error) => return fail(error),
         };
-        loop {
+        if !flush_blocked && !pending_out.is_empty() {
+            continue;
+        }
+        let unsent = flush_blocked || !pending_out.is_empty();
+        let read_started = std::time::Instant::now();
+        let mut reads = 0usize;
+        let mut skip_poll = false;
+        while reads < SERVE_MAX_READS && read_started.elapsed() < SERVE_READ_BUDGET {
+            if closing.load(Ordering::Acquire) {
+                skip_poll = true;
+                break;
+            }
+            if !flush_blocked && !rx_disconnected && pending_out.is_empty() {
+                match rx.try_recv() {
+                    Ok(text) => {
+                        pending_out.push_back(tungstenite::Message::text(text));
+                        skip_poll = true;
+                        break;
+                    }
+                    Err(mpsc::TryRecvError::Empty) => {}
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        rx_disconnected = true;
+                        skip_poll = true;
+                        break;
+                    }
+                }
+            }
             match socket.read() {
                 Ok(tungstenite::Message::Text(text)) => {
+                    reads += 1;
                     #[cfg(unix)]
                     {
                         read_some = true;
@@ -330,13 +400,18 @@ fn serve(
                     frames.push(None, Some("closed".into()));
                     return;
                 }
-                Ok(_) => {}
+                Ok(_) => {
+                    reads += 1;
+                }
                 Err(error) if would_block(&error) => break,
                 Err(error) => return fail(error),
             }
         }
+        if reads >= SERVE_MAX_READS || read_started.elapsed() >= SERVE_READ_BUDGET {
+            skip_poll = true;
+        }
         #[cfg(unix)]
-        {
+        if !skip_poll {
             let out = if unsent { libc::POLLOUT } else { 0 };
             let mut fds = [poll_fd(socket.get_ref(), libc::POLLIN | out), poll_fd(&heard, libc::POLLIN)];
             let woken = unsafe {
@@ -355,7 +430,7 @@ fn serve(
             }
         }
         #[cfg(not(unix))]
-        let _ = unsent;
+        let _ = (unsent, skip_poll);
     }
 }
 
@@ -473,7 +548,8 @@ impl PendingCallGuard {
 
     fn cancel(&mut self) {
         if let Some((inner, id)) = self.0.take() {
-            inner.pending.borrow_mut().remove(&id);
+            let removed = inner.pending.borrow_mut().remove(&id);
+            drop(removed);
         }
     }
 }
@@ -594,33 +670,49 @@ impl Rpc {
         Watch { rpc: self.clone(), id }
     }
 
-    pub async fn pump(&self) -> String {
-        loop {
-            let frames = match self.0.frames.next().await {
-                Ok(frames) => frames,
-                Err(reason) => {
-                    self.0.closed.set(true);
-                    let pending: Vec<Pending> = self.0.pending.borrow_mut().drain().map(|(_, p)| p).collect();
-                    for pending in pending {
-                        match pending {
-                            Pending::Call(reply) => {
-                                let mut slot = reply.borrow_mut();
-                                slot.0 = Some(Err("closed".into()));
-                                if let Some(waker) = slot.1.take() {
-                                    waker.wake();
-                                }
-                            }
-                            Pending::Watch(Watching { on_end: Some(on_end), .. }) => on_end("closed".into()),
-                            Pending::Watch(_) => {}
-                        }
+    fn finish_closed(&self) {
+        self.0.closed.set(true);
+        let pending: Vec<Pending> = self.0.pending.borrow_mut().drain().map(|(_, p)| p).collect();
+        for pending in pending {
+            match pending {
+                Pending::Call(reply) => {
+                    let mut slot = reply.borrow_mut();
+                    slot.0 = Some(Err("closed".into()));
+                    if let Some(waker) = slot.1.take() {
+                        waker.wake();
                     }
-                    return reason;
                 }
-            };
-            for frame in frames {
-                self.route(frame);
+                Pending::Watch(Watching { on_end: Some(on_end), .. }) => on_end("closed".into()),
+                Pending::Watch(_) => {}
             }
         }
+    }
+
+    pub async fn pump(&self) -> String {
+        std::future::poll_fn(|cx| {
+            let started = std::time::Instant::now();
+            let mut routed = 0usize;
+            loop {
+                match self.0.frames.pop_or_register(cx.waker()) {
+                    Pop::Frame(frame) => {
+                        self.route(frame);
+                        routed += 1;
+                        if routed >= PUMP_MAX_FRAMES || started.elapsed() >= PUMP_TIME_BUDGET {
+                            if self.0.frames.has_pending_or_register(cx.waker()) {
+                                cx.waker().wake_by_ref();
+                            }
+                            return Poll::Pending;
+                        }
+                    }
+                    Pop::Empty => return Poll::Pending,
+                    Pop::Closed(reason) => {
+                        self.finish_closed();
+                        return Poll::Ready(reason);
+                    }
+                }
+            }
+        })
+        .await
     }
 
     fn route(&self, mut frame: Value) {
@@ -647,8 +739,9 @@ impl Rpc {
             Some(Pending::Watch(watching)) => {
                 if frame.get("done").is_some() || frame.get("err").is_some() {
                     let on_end = watching.on_end.take();
-                    pending.remove(&id);
+                    let removed = pending.remove(&id);
                     drop(pending);
+                    drop(removed);
                     if let Some(on_end) = on_end {
                         let why = match frame.get("err") {
                             Some(error) => error.as_str().unwrap_or("error").to_owned(),
@@ -666,9 +759,11 @@ impl Rpc {
                 };
                 drop(pending);
                 on_item(item);
+                let mut on_item = Some(on_item);
                 if let Some(Pending::Watch(watching)) = self.0.pending.borrow_mut().get_mut(&id) {
-                    watching.on_item = Some(on_item);
+                    watching.on_item = on_item.take();
                 }
+                drop(on_item);
             }
             None => {}
         }
@@ -734,7 +829,10 @@ pub struct Watch {
 
 impl Drop for Watch {
     fn drop(&mut self) {
-        if self.rpc.0.pending.borrow_mut().remove(&self.id).is_some() && !self.rpc.is_closed() {
+        let removed = self.rpc.0.pending.borrow_mut().remove(&self.id);
+        let was_pending = removed.is_some();
+        drop(removed);
+        if was_pending && !self.rpc.is_closed() {
             self.rpc.post(json!({ "id": self.id, "cancel": true }).to_string());
         }
     }
@@ -911,5 +1009,309 @@ mod tests {
             read_token_or_file(dir.path(), Some(&org_dir.join("missing"))).as_deref(),
             Some("primary-token")
         );
+    }
+
+    #[test]
+    fn pump_yields_after_bounded_frames_and_rewakes_under_continuous_refill() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::task::Wake;
+
+        struct CountWake(AtomicUsize);
+        impl Wake for CountWake {
+            fn wake(self: Arc<Self>) {
+                self.0.fetch_add(1, Ordering::AcqRel);
+            }
+            fn wake_by_ref(self: &Arc<Self>) {
+                self.0.fetch_add(1, Ordering::AcqRel);
+            }
+        }
+
+        let (rpc, frames, _heard) = loopback();
+        let routed = Rc::new(Cell::new(0usize));
+        let pushed = Rc::new(Cell::new(0usize));
+        let total_target = PUMP_MAX_FRAMES * 3 + 7;
+
+        let (r_cb, p_cb, f_cb) = (routed.clone(), pushed.clone(), frames.clone());
+        let watch_id = Rc::new(Cell::new(0u64));
+        let wid_cb = watch_id.clone();
+        let _watch = rpc.watch("Stream", json!({}), move |_| {
+            r_cb.set(r_cb.get() + 1);
+            // Continuously refill inbox during routing to simulate a mid-stream frame flood.
+            if p_cb.get() < total_target {
+                let n = p_cb.get();
+                p_cb.set(n + 1);
+                f_cb.push(Some(json!({ "id": wid_cb.get(), "item": n })), None);
+            }
+        });
+        watch_id.set(_watch.id);
+
+        for n in 0..10 {
+            pushed.set(pushed.get() + 1);
+            frames.push(Some(json!({ "id": _watch.id, "item": n })), None);
+        }
+
+        let wake_counter = Arc::new(CountWake(AtomicUsize::new(0)));
+        let waker = Waker::from(wake_counter.clone());
+        let mut cx = std::task::Context::from_waker(&waker);
+        let mut pump = std::pin::pin!(rpc.pump());
+
+        // First poll must yield after PUMP_MAX_FRAMES and re-wake itself for the next tick.
+        assert!(pump.as_mut().poll(&mut cx).is_pending());
+        assert_eq!(routed.get(), PUMP_MAX_FRAMES, "must yield after bounded frame count");
+        assert!(
+            wake_counter.0.load(Ordering::Acquire) >= 1,
+            "must re-wake task when frames remain after yielding"
+        );
+
+        // Subsequent polls drain the remaining frames in bounded batches without stalling.
+        let mut ticks = 1usize;
+        while routed.get() < total_target {
+            wake_counter.0.store(0, Ordering::Release);
+            let before = routed.get();
+            assert!(pump.as_mut().poll(&mut cx).is_pending());
+            let delta = routed.get() - before;
+            assert!(delta > 0 && delta <= PUMP_MAX_FRAMES, "bounded batch: {delta}");
+            if routed.get() < total_target {
+                assert!(wake_counter.0.load(Ordering::Acquire) >= 1);
+            }
+            ticks += 1;
+            assert!(ticks <= 16, "too many ticks to drain");
+        }
+        assert_eq!(routed.get(), total_target);
+
+        // Once completely drained, polling does not spuriously self-wake.
+        wake_counter.0.store(0, Ordering::Release);
+        assert!(pump.as_mut().poll(&mut cx).is_pending());
+        assert_eq!(wake_counter.0.load(Ordering::Acquire), 0);
+
+        // Also verify yielding works cleanly under zgx::task::LocalExecutor::tick().
+        let mut exec = zgx::task::LocalExecutor::new();
+        let (rpc2, frames2, _heard2) = loopback();
+        let seen2 = Rc::new(Cell::new(0usize));
+        let s2 = seen2.clone();
+        let _w2 = rpc2.watch("Stream2", json!({}), move |_| s2.set(s2.get() + 1));
+        for n in 0..(PUMP_MAX_FRAMES + 10) {
+            frames2.push(Some(json!({ "id": _w2.id, "item": n })), None);
+        }
+        let rpc2_pump = rpc2.clone();
+        exec.spawn(async move {
+            let _ = rpc2_pump.pump().await;
+        });
+        exec.tick();
+        assert_eq!(seen2.get(), PUMP_MAX_FRAMES);
+        assert!(exec.has_ready(), "LocalExecutor must still have pump queued for next tick");
+        exec.tick();
+        assert_eq!(seen2.get(), PUMP_MAX_FRAMES + 10);
+    }
+
+    #[test]
+    fn serve_drains_outbound_cancel_promptly_under_continuous_inbound_flood() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let cancel_seen = Arc::new(AtomicBool::new(false));
+        let stop_server = Arc::new(AtomicBool::new(false));
+        let (server_cancel, server_stop) = (cancel_seen.clone(), stop_server.clone());
+
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut socket = tungstenite::accept(stream).unwrap();
+            let _ = socket.get_ref().set_nonblocking(true);
+            let mut seq = 0u64;
+            while !server_stop.load(Ordering::Acquire) {
+                for _ in 0..8 {
+                    let frame = json!({ "id": 1, "item": { "seq": seq } }).to_string();
+                    seq += 1;
+                    match socket.write(tungstenite::Message::text(frame)) {
+                        Ok(()) => {}
+                        Err(e) if would_block(&e) => break,
+                        Err(tungstenite::Error::WriteBufferFull(_)) => break,
+                        Err(_) => return,
+                    }
+                }
+                let _ = socket.flush();
+                loop {
+                    match socket.read() {
+                        Ok(tungstenite::Message::Text(text)) => {
+                            if let Ok(v) = serde_json::from_str::<Value>(&text)
+                                && v["id"] == 1
+                                && v["cancel"] == true
+                            {
+                                server_cancel.store(true, Ordering::Release);
+                                return;
+                            }
+                        }
+                        Ok(tungstenite::Message::Close(_)) => return,
+                        Ok(_) => {}
+                        Err(e) if would_block(&e) => break,
+                        Err(_) => return,
+                    }
+                }
+                std::thread::yield_now();
+            }
+        });
+
+        let socket = dial(port, None).unwrap();
+        let (tx, rx) = mpsc::channel::<String>();
+        let frames = Frames(Arc::default());
+        let closing = Arc::new(AtomicBool::new(false));
+        let (heard, bell) = pipe().unwrap();
+        let (t_frames, t_closing) = (frames.clone(), closing.clone());
+        let client = std::thread::spawn(move || {
+            serve(socket, rx, t_frames, t_closing, heard);
+        });
+
+        // Wait until inbound flood is actively arriving.
+        let wait_start = std::time::Instant::now();
+        while frames.0.lock().unwrap().frames.len() < 20 {
+            assert!(wait_start.elapsed() < Duration::from_secs(2), "flood did not arrive");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+
+        // Send a cancel frame while the server is continuously flooding inbound frames.
+        tx.send(json!({ "id": 1, "cancel": true }).to_string()).unwrap();
+        ring(&bell);
+
+        let cancel_start = std::time::Instant::now();
+        while !cancel_seen.load(Ordering::Acquire) {
+            assert!(
+                cancel_start.elapsed() < Duration::from_secs(2),
+                "serve() starved outbound cancel under continuous inbound flood"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
+
+        closing.store(true, Ordering::Release);
+        ring(&bell);
+        stop_server.store(true, Ordering::Release);
+        client.join().unwrap();
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn serve_survives_write_buffer_full_without_disconnecting() {
+        use tungstenite::client::IntoClientRequest;
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let received = Arc::new(Mutex::new(Vec::<u64>::new()));
+        let server_received = received.clone();
+
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut socket = tungstenite::accept(stream).unwrap();
+            loop {
+                match socket.read() {
+                    Ok(tungstenite::Message::Text(text)) => {
+                        if let Ok(v) = serde_json::from_str::<Value>(&text)
+                            && let Some(seq) = v["seq"].as_u64()
+                        {
+                            server_received.lock().unwrap().push(seq);
+                        }
+                    }
+                    Ok(tungstenite::Message::Close(_)) | Err(_) => break,
+                    Ok(_) => {}
+                }
+            }
+        });
+
+        // Configure a tiny write_buffer_size + max_write_buffer_size so writing
+        // multiple ~90-byte frames back-to-back deterministically triggers WriteBufferFull.
+        let stream = TcpStream::connect(SocketAddr::from(([127, 0, 0, 1], port))).unwrap();
+        let _ = stream.set_nodelay(true);
+        let req = format!("ws://127.0.0.1:{port}").into_client_request().unwrap();
+        let config = tungstenite::protocol::WebSocketConfig::default()
+            .write_buffer_size(128)
+            .max_write_buffer_size(160);
+        let (socket, _) = tungstenite::client::client_with_config(req, stream, Some(config)).unwrap();
+
+        let (tx, rx) = mpsc::channel::<String>();
+        let frames = Frames(Arc::default());
+        let closing = Arc::new(AtomicBool::new(false));
+        let (heard, bell) = pipe().unwrap();
+
+        let payload_pad = "x".repeat(64);
+        let count = 20u64;
+        for seq in 0..count {
+            tx.send(json!({ "seq": seq, "pad": payload_pad }).to_string()).unwrap();
+        }
+        ring(&bell);
+
+        let (t_frames, t_closing) = (frames.clone(), closing.clone());
+        let client = std::thread::spawn(move || {
+            serve(socket, rx, t_frames, t_closing, heard);
+        });
+
+        let start = std::time::Instant::now();
+        while received.lock().unwrap().len() < count as usize {
+            assert!(
+                start.elapsed() < Duration::from_secs(2),
+                "expected {count} messages, got {:?}",
+                *received.lock().unwrap()
+            );
+            assert!(
+                frames.0.lock().unwrap().closed.is_none(),
+                "connection tore down on WriteBufferFull: {:?}",
+                frames.0.lock().unwrap().closed
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
+
+        let got = received.lock().unwrap().clone();
+        assert_eq!(got, (0..count).collect::<Vec<_>>());
+        assert!(frames.0.lock().unwrap().closed.is_none());
+
+        closing.store(true, Ordering::Release);
+        ring(&bell);
+        client.join().unwrap();
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn watch_drop_does_not_panic_when_dropping_closure_drops_another_watch() {
+        let (heard, bell) = pipe().unwrap();
+        let (tx, rx) = mpsc::channel::<String>();
+        let frames = Frames(Arc::default());
+        let rpc = Rpc(Rc::new(Inner {
+            tx,
+            bell: Arc::new(bell),
+            frames,
+            closing: Arc::default(),
+            next_id: Cell::new(1),
+            pending: RefCell::default(),
+            closed: Cell::new(false),
+        }));
+        let _heard = heard;
+
+        // Dropping outer drops its on_item closure, which owns inner -> nested Watch::drop.
+        let inner = rpc.watch("Inner", json!({}), |_| {});
+        let inner_id = inner.id;
+        let outer = rpc.watch("Outer", json!({}), move |_| {
+            let _keep = &inner;
+        });
+        let outer_id = outer.id;
+        assert_eq!(rpc.0.pending.borrow().len(), 2);
+
+        drop(outer);
+        assert!(rpc.0.pending.borrow().is_empty(), "both watches removed without BorrowMutError");
+
+        // Verify cancel frames were sent for both inner and outer.
+        let mut cancelled = Vec::new();
+        while let Ok(text) = rx.try_recv() {
+            let frame: Value = serde_json::from_str(&text).unwrap();
+            if frame["cancel"] == true {
+                cancelled.push(frame["id"].as_u64().unwrap());
+            }
+        }
+        assert!(cancelled.contains(&inner_id) && cancelled.contains(&outer_id), "cancelled={cancelled:?}");
+
+        // Also test Rpc::route handling done/err when on_item captures another Watch.
+        let inner2 = rpc.watch("Inner2", json!({}), |_| {});
+        let outer2 = rpc.watch("Outer2", json!({}), move |_| {
+            let _keep = &inner2;
+        });
+        let outer2_id = outer2.id;
+        rpc.route(json!({ "id": outer2_id, "done": true }));
+        assert!(rpc.0.pending.borrow().is_empty(), "route(done) must release pending borrow before dropping on_item");
+        drop(outer2);
     }
 }

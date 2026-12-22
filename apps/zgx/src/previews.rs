@@ -51,7 +51,7 @@ pub fn install(host: &ScriptHost) {
     let me = p.clone();
     host.action("previews.unwatch", move |_| {
         *me.chat.borrow_mut() = None;
-        *me.watch.borrow_mut() = None;
+        drop(me.watch.borrow_mut().take());
         me.publish(Value::Nil);
     });
 }
@@ -68,11 +68,13 @@ impl Previews {
                 }
             }
         });
-        *self.watch.borrow_mut() = Some(watch);
+        let old = self.watch.borrow_mut().replace(watch);
+        drop(old);
     }
 
     fn publish(&self, value: Value) {
-        for shared in self.shared.borrow().iter() {
+        let targets = self.shared.borrow().clone();
+        for shared in targets {
             shared.set(value.clone());
         }
     }

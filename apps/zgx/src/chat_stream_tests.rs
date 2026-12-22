@@ -9,6 +9,8 @@ fn open_chat() -> (TestApp, Rc<View>) {
         )
     });
     let view = Rc::new(View {
+        is_main: true,
+        runtime: Some(app.ui.runtime.clone()),
         session: app.host.shared("test.session", Value::Nil),
         messages: app.host.shared("test.messages", Value::Nil),
         draft: app.host.shared("test.draft", Value::Nil),

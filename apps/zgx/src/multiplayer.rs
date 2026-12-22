@@ -686,6 +686,7 @@ struct Multiplayer {
     reactions_shared: RefCell<Vec<(u64, Shared)>>,
     proposals_shared: RefCell<Vec<(u64, Shared)>>,
     control_grants_shared: RefCell<Vec<(u64, Shared)>>,
+    runtimes: RefCell<Vec<(u64, zgx::reactive::Runtime)>>,
     next_window: Cell<u64>,
 }
 
@@ -748,6 +749,7 @@ impl Default for Multiplayer {
             reactions_shared: RefCell::new(Vec::new()),
             proposals_shared: RefCell::new(Vec::new()),
             control_grants_shared: RefCell::new(Vec::new()),
+            runtimes: RefCell::new(Vec::new()),
             next_window: Cell::new(0),
         }
     }
@@ -1871,75 +1873,71 @@ impl Multiplayer {
         ])
     }
 
-    fn publish_shares(&self) {
-        let value = self.shares_value();
-        for (_, shared) in self.shares_shared.borrow().iter() {
+    fn batch<R>(&self, f: impl FnOnce() -> R) -> R {
+        let runtimes: Vec<zgx::reactive::Runtime> = self
+            .runtimes
+            .borrow()
+            .iter()
+            .map(|(_, rt)| rt.clone())
+            .collect();
+        fn nest<R>(runtimes: &[zgx::reactive::Runtime], f: impl FnOnce() -> R) -> R {
+            match runtimes.split_first() {
+                Some((first, rest)) => first.batch(|| nest(rest, f)),
+                None => f(),
+            }
+        }
+        nest(&runtimes, f)
+    }
+
+    fn publish_shared(slots: &RefCell<Vec<(u64, Shared)>>, value: Value) {
+        let targets: Vec<Shared> = slots.borrow().iter().map(|(_, s)| s.clone()).collect();
+        for shared in targets {
             shared.set(value.clone());
         }
+    }
+
+    fn publish_shares(&self) {
+        Self::publish_shared(&self.shares_shared, self.shares_value());
     }
 
     fn publish_inbox(&self) {
-        let value = self.inbox_value();
-        for (_, shared) in self.inbox_shared.borrow().iter() {
-            shared.set(value.clone());
-        }
+        Self::publish_shared(&self.inbox_shared, self.inbox_value());
     }
 
     fn publish_visits(&self) {
-        let value = self.visits_value();
-        for (_, shared) in self.visits_shared.borrow().iter() {
-            shared.set(value.clone());
-        }
+        Self::publish_shared(&self.visits_shared, self.visits_value());
     }
 
     fn publish_presence(&self) {
-        let value = self.presence_value();
-        for (_, shared) in self.presence_shared.borrow().iter() {
-            shared.set(value.clone());
-        }
+        Self::publish_shared(&self.presence_shared, self.presence_value());
     }
 
     fn publish_pane_presence(&self) {
-        let value = self.pane_presence_value();
-        for (_, shared) in self.pane_presence_shared.borrow().iter() {
-            shared.set(value.clone());
-        }
+        Self::publish_shared(&self.pane_presence_shared, self.pane_presence_value());
     }
 
     fn publish_comments(&self) {
-        let value = self.comments_value();
-        for (_, shared) in self.comments_shared.borrow().iter() {
-            shared.set(value.clone());
-        }
+        Self::publish_shared(&self.comments_shared, self.comments_value());
     }
 
     fn publish_reactions(&self) {
-        let value = self.reactions_value();
-        for (_, shared) in self.reactions_shared.borrow().iter() {
-            shared.set(value.clone());
-        }
+        Self::publish_shared(&self.reactions_shared, self.reactions_value());
     }
 
     fn publish_proposals(&self) {
-        let value = self.proposals_value();
-        for (_, shared) in self.proposals_shared.borrow().iter() {
-            shared.set(value.clone());
-        }
+        Self::publish_shared(&self.proposals_shared, self.proposals_value());
     }
 
     fn publish_control_grants(&self) {
-        let value = self.control_grants_value();
-        for (_, shared) in self.control_grants_shared.borrow().iter() {
-            shared.set(value.clone());
-        }
+        Self::publish_shared(&self.control_grants_shared, self.control_grants_value());
     }
 
     fn clear_active_watches(&self) {
-        *self.presence_watch.borrow_mut() = None;
-        *self.comments_watch.borrow_mut() = None;
-        *self.reactions_watch.borrow_mut() = None;
-        *self.proposals_watch.borrow_mut() = None;
-        *self.control_grants_watch.borrow_mut() = None;
+        drop(self.presence_watch.borrow_mut().take());
+        drop(self.comments_watch.borrow_mut().take());
+        drop(self.reactions_watch.borrow_mut().take());
+        drop(self.proposals_watch.borrow_mut().take());
+        drop(self.control_grants_watch.borrow_mut().take());
         *self.watching_chat.borrow_mut() = None;
         self.presence.borrow_mut().clear();
         self.comments.borrow_mut().clear();
@@ -1959,11 +1957,13 @@ impl Multiplayer {
         *self.reactions_state.borrow_mut() = "idle";
         *self.proposals_state.borrow_mut() = "idle";
         *self.control_grants_state.borrow_mut() = "idle";
-        self.publish_presence();
-        self.publish_comments();
-        self.publish_reactions();
-        self.publish_proposals();
-        self.publish_control_grants();
+        self.batch(|| {
+            self.publish_presence();
+            self.publish_comments();
+            self.publish_reactions();
+            self.publish_proposals();
+            self.publish_control_grants();
+        });
     }
 
     fn reset_for_connection(&self) -> u64 {
@@ -2020,16 +2020,18 @@ impl Multiplayer {
         *self.reactions_state.borrow_mut() = if self.active_chat.borrow().is_some() { "loading" } else { "idle" };
         *self.proposals_state.borrow_mut() = if self.active_chat.borrow().is_some() { "loading" } else { "idle" };
         *self.control_grants_state.borrow_mut() = if self.active_chat.borrow().is_some() { "loading" } else { "idle" };
-        self.publish_shares();
-        self.publish_inbox();
-        self.publish_visits();
-        self.publish_presence();
-        self.publish_pane_presence();
-        self.publish_comments();
-        self.publish_reactions();
-        self.publish_proposals();
-        self.publish_control_grants();
-        crate::chat::refresh_sessions();
+        self.batch(|| {
+            self.publish_shares();
+            self.publish_inbox();
+            self.publish_visits();
+            self.publish_presence();
+            self.publish_pane_presence();
+            self.publish_comments();
+            self.publish_reactions();
+            self.publish_proposals();
+            self.publish_control_grants();
+            crate::chat::refresh_sessions();
+        });
         epoch
     }
 
@@ -2089,16 +2091,18 @@ impl Multiplayer {
         }
         *self.control_grants_error.borrow_mut() = None;
         *self.control_grants_state.borrow_mut() = if self.active_chat.borrow().is_some() { "disconnected" } else { "idle" };
-        self.publish_shares();
-        self.publish_inbox();
-        self.publish_visits();
-        self.publish_presence();
-        self.publish_pane_presence();
-        self.publish_comments();
-        self.publish_reactions();
-        self.publish_proposals();
-        self.publish_control_grants();
-        crate::chat::refresh_sessions();
+        self.batch(|| {
+            self.publish_shares();
+            self.publish_inbox();
+            self.publish_visits();
+            self.publish_presence();
+            self.publish_pane_presence();
+            self.publish_comments();
+            self.publish_reactions();
+            self.publish_proposals();
+            self.publish_control_grants();
+            crate::chat::refresh_sessions();
+        });
     }
 
     fn clear_for_sign_out(&self) {
@@ -2147,16 +2151,18 @@ impl Multiplayer {
         *self.reactions_state.borrow_mut() = "idle";
         *self.proposals_state.borrow_mut() = "idle";
         *self.control_grants_state.borrow_mut() = "idle";
-        self.publish_shares();
-        self.publish_inbox();
-        self.publish_visits();
-        self.publish_presence();
-        self.publish_pane_presence();
-        self.publish_comments();
-        self.publish_reactions();
-        self.publish_proposals();
-        self.publish_control_grants();
-        crate::chat::refresh_sessions();
+        self.batch(|| {
+            self.publish_shares();
+            self.publish_inbox();
+            self.publish_visits();
+            self.publish_presence();
+            self.publish_pane_presence();
+            self.publish_comments();
+            self.publish_reactions();
+            self.publish_proposals();
+            self.publish_control_grants();
+            crate::chat::refresh_sessions();
+        });
     }
 
     #[allow(dead_code)]
@@ -3704,12 +3710,14 @@ impl Multiplayer {
         *self.reactions_state.borrow_mut() = "loading";
         *self.proposals_state.borrow_mut() = "loading";
         *self.control_grants_state.borrow_mut() = "loading";
-        self.publish_presence();
-        self.publish_pane_presence();
-        self.publish_comments();
-        self.publish_reactions();
-        self.publish_proposals();
-        self.publish_control_grants();
+        self.batch(|| {
+            self.publish_presence();
+            self.publish_pane_presence();
+            self.publish_comments();
+            self.publish_reactions();
+            self.publish_proposals();
+            self.publish_control_grants();
+        });
 
         let chat = chat_id.to_string();
         let weak_p = Rc::downgrade(self);
@@ -3955,11 +3963,13 @@ impl Multiplayer {
                 *self.reactions_state.borrow_mut() = state;
                 *self.proposals_state.borrow_mut() = state;
                 *self.control_grants_state.borrow_mut() = state;
-                self.publish_presence();
-                self.publish_comments();
-                self.publish_reactions();
-                self.publish_proposals();
-                self.publish_control_grants();
+                self.batch(|| {
+                    self.publish_presence();
+                    self.publish_comments();
+                    self.publish_reactions();
+                    self.publish_proposals();
+                    self.publish_control_grants();
+                });
             }
         } else {
             *self.presence_state.borrow_mut() = "idle";
@@ -3967,11 +3977,13 @@ impl Multiplayer {
             *self.reactions_state.borrow_mut() = "idle";
             *self.proposals_state.borrow_mut() = "idle";
             *self.control_grants_state.borrow_mut() = "idle";
-            self.publish_presence();
-            self.publish_comments();
-            self.publish_reactions();
-            self.publish_proposals();
-            self.publish_control_grants();
+            self.batch(|| {
+                self.publish_presence();
+                self.publish_comments();
+                self.publish_reactions();
+                self.publish_proposals();
+                self.publish_control_grants();
+            });
         }
     }
 
@@ -4019,12 +4031,14 @@ impl Multiplayer {
         }
         *self.active_chat.borrow_mut() = next.clone();
         self.active_retries.set(0);
-        self.clear_active_watches();
-        if let Some(id) = next {
-            if let Some(rpc) = engine::get().current() {
-                self.watch_active(&rpc, &id, self.epoch.get());
+        self.batch(|| {
+            self.clear_active_watches();
+            if let Some(id) = next {
+                if let Some(rpc) = engine::get().current() {
+                    self.watch_active(&rpc, &id, self.epoch.get());
+                }
             }
-        }
+        });
     }
 }
 
@@ -4044,6 +4058,23 @@ pub(crate) fn remove_share_for_test(chat_id: &str) {
     MULTIPLAYER.with(|m| {
         m.shares.borrow_mut().remove(chat_id);
     });
+}
+
+#[cfg(test)]
+pub(crate) fn active_chat_for_test() -> Option<String> {
+    MULTIPLAYER.with(|m| m.active_chat.borrow().clone())
+}
+
+#[cfg(test)]
+pub(crate) fn set_presence_state_for_test(state: &'static str) {
+    MULTIPLAYER.with(|m| {
+        *m.presence_state.borrow_mut() = state;
+    });
+}
+
+#[cfg(test)]
+pub(crate) fn presence_state_for_test() -> &'static str {
+    MULTIPLAYER.with(|m| *m.presence_state.borrow())
 }
 
 pub(crate) fn was_removed_non_owner_share(chat_id: &str) -> bool {
@@ -4229,6 +4260,7 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     mp.reactions_shared.borrow_mut().push((window_id, reactions_shared));
     mp.proposals_shared.borrow_mut().push((window_id, proposals_shared));
     mp.control_grants_shared.borrow_mut().push((window_id, control_grants_shared));
+    mp.runtimes.borrow_mut().push((window_id, cx.ui.runtime.clone()));
 
     let cleanup = mp.clone();
     cx.on_closed(move || {
@@ -4241,6 +4273,7 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         cleanup.reactions_shared.borrow_mut().retain(|(id, _)| *id != window_id);
         cleanup.proposals_shared.borrow_mut().retain(|(id, _)| *id != window_id);
         cleanup.control_grants_shared.borrow_mut().retain(|(id, _)| *id != window_id);
+        cleanup.runtimes.borrow_mut().retain(|(id, _)| *id != window_id);
     });
 
     if !mp.installed.replace(true) {
@@ -7030,5 +7063,71 @@ return ui.text {{ "ok" }}
         assert_eq!(probe.field("after_unknown").and_then(Value::as_f64), Some(2.0));
         assert_eq!(probe.field("count_after_unknown").and_then(Value::as_f64), Some(2.0));
         assert_eq!(probe.field("after_stale").and_then(Value::as_f64), Some(3.0));
+    }
+
+    #[test]
+    fn clear_active_watches_batches_reactive_flushes_and_publish_is_reentrant_safe() {
+        use zgx_script::{ScriptHost, testing::TestApp};
+
+        let app = TestApp::new(|runtime| ScriptHost::inline(runtime, "mp_batch", "return ui.text { \"ok\" }"));
+        let mp = Rc::new(Multiplayer::default());
+
+        let presence = app.host.shared("multiplayer.presence", mp.presence_value());
+        let comments = app.host.shared("multiplayer.comments", mp.comments_value());
+        let reactions = app.host.shared("multiplayer.reactions", mp.reactions_value());
+        let proposals = app.host.shared("multiplayer.proposals", mp.proposals_value());
+        let control_grants = app.host.shared("multiplayer.control_grants", mp.control_grants_value());
+
+        mp.presence_shared.borrow_mut().push((1, presence.clone()));
+        mp.comments_shared.borrow_mut().push((1, comments.clone()));
+        mp.reactions_shared.borrow_mut().push((1, reactions.clone()));
+        mp.proposals_shared.borrow_mut().push((1, proposals.clone()));
+        mp.control_grants_shared.borrow_mut().push((1, control_grants.clone()));
+        mp.runtimes.borrow_mut().push((1, app.ui.runtime.clone()));
+
+        // Transition all 5 active signals to "ready" so clearing changes every one of them.
+        *mp.active_chat.borrow_mut() = Some("c_batch".into());
+        *mp.presence_state.borrow_mut() = "ready";
+        *mp.comments_state.borrow_mut() = "ready";
+        *mp.reactions_state.borrow_mut() = "ready";
+        *mp.proposals_state.borrow_mut() = "ready";
+        *mp.control_grants_state.borrow_mut() = "ready";
+        mp.batch(|| {
+            mp.publish_presence();
+            mp.publish_comments();
+            mp.publish_reactions();
+            mp.publish_proposals();
+            mp.publish_control_grants();
+        });
+
+        let flush_runs = Rc::new(Cell::new(0usize));
+        let runs_cb = flush_runs.clone();
+        let (p_sig, c_sig, r_sig, pr_sig, cg_sig) = (
+            presence.signal(),
+            comments.signal(),
+            reactions.signal(),
+            proposals.signal(),
+            control_grants.signal(),
+        );
+        let mp_reenter = mp.clone();
+        let _effect = app.ui.runtime.effect(move || {
+            let _ = p_sig.get();
+            let _ = c_sig.get();
+            let _ = r_sig.get();
+            let _ = pr_sig.get();
+            let _ = cg_sig.get();
+            // Simulate re-entrant mutation of shared slot table during reactive flush (e.g. window close).
+            let _guard = mp_reenter.presence_shared.borrow_mut();
+            runs_cb.set(runs_cb.get() + 1);
+        });
+        assert_eq!(flush_runs.get(), 1, "initial effect subscription run");
+
+        flush_runs.set(0);
+        mp.clear_active_watches();
+        assert_eq!(
+            flush_runs.get(),
+            1,
+            "clear_active_watches must flush all 5 signals in a single reactive batch"
+        );
     }
 }

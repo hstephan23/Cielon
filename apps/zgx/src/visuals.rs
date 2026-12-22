@@ -260,7 +260,8 @@ impl Visuals {
 
     fn publish(&self) {
         let value = self.revs();
-        for shared in self.shared.borrow().iter() {
+        let targets = self.shared.borrow().clone();
+        for shared in targets {
             shared.set(value.clone());
         }
     }

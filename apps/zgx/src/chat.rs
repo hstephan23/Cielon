@@ -54,6 +54,7 @@ struct Chats {
     catalog_turn: Cell<u64>,
     connect_turn: Cell<u64>,
     views: RefCell<Vec<Weak<View>>>,
+    installed: Cell<bool>,
     listening: RefCell<Vec<engine::lists::Listening>>,
     held_watch: RefCell<Option<Watch>>,
     made_here: RefCell<Vec<String>>,
@@ -121,7 +122,7 @@ impl Entry {
         if let Some(bytes) = self.kept_bytes.get() {
             return bytes;
         }
-        let bytes = serde_json::to_vec(json).map_or(0, |b| b.len());
+        let bytes = json_approx_bytes(json);
         self.kept_bytes.set(Some(bytes));
         bytes
     }
@@ -141,6 +142,42 @@ impl std::ops::Index<&str> for Entry {
 }
 
 const WHOLE_TAIL: usize = 32;
+
+fn json_approx_bytes(json: &Json) -> usize {
+    match json {
+        Json::Null => 4,
+        Json::Bool(true) => 4,
+        Json::Bool(false) => 5,
+        Json::Number(n) => {
+            if let Some(u) = n.as_u64() {
+                if u == 0 { 1 } else { u.ilog10() as usize + 1 }
+            } else if let Some(i) = n.as_i64() {
+                if i == 0 {
+                    1
+                } else {
+                    i.unsigned_abs().ilog10() as usize + 1 + usize::from(i < 0)
+                }
+            } else {
+                12
+            }
+        }
+        Json::String(s) => s.len() + 2,
+        Json::Array(items) => {
+            let mut total = 2 + items.len().saturating_sub(1);
+            for item in items {
+                total += json_approx_bytes(item);
+            }
+            total
+        }
+        Json::Object(map) => {
+            let mut total = 2 + map.len().saturating_sub(1);
+            for (k, v) in map {
+                total += k.len() + 3 + json_approx_bytes(v);
+            }
+            total
+        }
+    }
+}
 
 fn sum_of(json: &Json) -> u64 {
     struct Fnv(u64);
@@ -652,6 +689,8 @@ enum CatalogState {
 }
 
 struct View {
+    is_main: bool,
+    runtime: Option<zgx::reactive::Runtime>,
     session: Shared,
     messages: Shared,
     subagents: Shared,
@@ -969,45 +1008,26 @@ struct Open {
     builds: bool,
 }
 
-pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
+pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     let chats = CHATS.with(Rc::clone);
     chats.catalog.borrow_mut().push(host.shared("chat.catalog", chats.catalog_value()));
     chats.asks_shared.borrow_mut().push(host.shared("chat.asks", chats.asks_value()));
     chats.ask_parts_shared.borrow_mut().push(host.shared("chat.ask_details", chats.ask_details_value()));
     let view = Rc::new(View {
+        is_main: true,
+        runtime: Some(cx.ui.runtime.clone()),
         session: host.shared("chat.session", Value::Nil),
         messages: host.shared("chat.messages", Value::List(Rc::from([]))),
         subagents: host.shared("chat.subagents", Value::List(Rc::from([]))),
         draft: host.shared("chat.draft", draft_value("", "")),
-        rpc: RefCell::default(),
+        rpc: RefCell::new(engine::get().current()),
         open: RefCell::default(),
         pending: RefCell::default(),
         generation: Cell::new(0),
         snapshot: Cell::new(false),
     });
-    chats.views.borrow_mut().push(Rc::downgrade(&view));
-    if chats.views.borrow().len() == 1 {
-        let weak = Rc::downgrade(&chats);
-        engine::get().on_connect(move |rpc| {
-            if let Some(chats) = weak.upgrade() {
-                chats.connected(rpc);
-            }
-        });
-        let weak = Rc::downgrade(&chats);
-        engine::get().on_unreachable(move || {
-            if let Some(chats) = weak.upgrade() {
-                chats.publish_views();
-            }
-        });
-    }
-    let weak = Rc::downgrade(&view);
-    engine::get().on_connect(move |rpc| {
-        if let Some(view) = weak.upgrade() {
-            *view.rpc.borrow_mut() = Some(rpc.clone());
-            view.hold_rows();
-            view.subscribe();
-        }
-    });
+    chats.register_view(&view);
+    chats.ensure_connected();
 
     reply_functions(host);
     host.function("chat.image_previewable", |arg| {
@@ -1018,19 +1038,32 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
     host.action("chat.open", move |id| {
         let id = text(&id);
         let id = (!id.is_empty()).then_some(id);
-        crate::multiplayer::on_chat_open(id.as_deref());
         v.open_chat(id);
     });
     let lanes: Rc<RefCell<HashMap<String, Rc<View>>>> = Rc::default();
     {
-        let (lanes, host) = (lanes.clone(), host.clone());
+        let (lanes, host, runtime) = (lanes.clone(), host.clone(), cx.ui.runtime.clone());
         host.clone().action("chat.open_lane", move |args| {
             let slot = args.field("slot").map(text).unwrap_or_default();
             if slot.is_empty() {
                 return;
             }
             let id = args.field("id").map(text).filter(|s| !s.is_empty());
-            let view = lanes.borrow_mut().entry(slot.clone()).or_insert_with(|| lane_view(&host, &slot)).clone();
+            if id.is_none() {
+                let removed = lanes.borrow_mut().remove(&slot);
+                if let Some(view) = removed {
+                    view.open_chat(None);
+                    drop(view);
+                    CHATS.with(|c| c.prune_views());
+                }
+                return;
+            }
+            let view = {
+                let mut map = lanes.borrow_mut();
+                map.entry(slot.clone())
+                    .or_insert_with(|| lane_view(&host, Some(runtime.clone()), &slot))
+                    .clone()
+            };
             match (id, args.field("frozen").is_some_and(Value::truthy)) {
                 (Some(id), true) => view.open_frozen(id, args.field("chat").map(text).filter(|s| !s.is_empty())),
                 (id, _) => view.open_chat(id),
@@ -1046,7 +1079,7 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
     };
     let compact = host.shared("chat.compact", Value::Bool(false)).signal();
     let c = chats.clone();
-    std::mem::forget(_cx.ui.runtime.effect(move || {
+    std::mem::forget(cx.ui.runtime.effect(move || {
         let on = compact.get().truthy();
         c.compact_shown(on);
     }));
@@ -1228,28 +1261,23 @@ fn snapshot_frame(reply: &Json) -> Option<Json> {
     entries.is_array().then(|| json!({ "reset": entries }))
 }
 
-fn lane_view(host: &ScriptHost, slot: &str) -> Rc<View> {
+fn lane_view(host: &ScriptHost, runtime: Option<zgx::reactive::Runtime>, slot: &str) -> Rc<View> {
     let chats = CHATS.with(Rc::clone);
     let view = Rc::new(View {
+        is_main: false,
+        runtime,
         session: host.shared(&format!("chat.lane.{slot}.session"), Value::Nil),
         messages: host.shared(&format!("chat.lane.{slot}.messages"), Value::List(Rc::from([]))),
         subagents: host.shared(&format!("chat.lane.{slot}.subagents"), Value::List(Rc::from([]))),
         draft: host.shared(&format!("chat.lane.{slot}.draft"), draft_value("", "")),
-        rpc: RefCell::default(),
+        rpc: RefCell::new(engine::get().current()),
         open: RefCell::default(),
         pending: RefCell::default(),
         generation: Cell::new(0),
         snapshot: Cell::new(false),
     });
-    chats.views.borrow_mut().push(Rc::downgrade(&view));
-    let weak = Rc::downgrade(&view);
-    engine::get().on_connect(move |rpc| {
-        if let Some(view) = weak.upgrade() {
-            *view.rpc.borrow_mut() = Some(rpc.clone());
-            view.hold_rows();
-            view.subscribe();
-        }
-    });
+    chats.register_view(&view);
+    chats.ensure_connected();
     view
 }
 
@@ -1406,6 +1434,12 @@ impl Chats {
             }
         }));
         *self.rpc.borrow_mut() = Some(rpc.clone());
+        self.prune_views();
+        for view in self.views() {
+            *view.rpc.borrow_mut() = Some(rpc.clone());
+            view.hold_rows();
+            view.subscribe();
+        }
         let conn_turn = self.advance_connect_turn();
         let turn = self.advance_catalog_turn();
         self.catalog_state.set(CatalogState::Looking);
@@ -1525,11 +1559,13 @@ impl Chats {
 
     fn publish_asks(&self) {
         let value = self.asks_value();
-        for shared in self.asks_shared.borrow().iter() {
+        let targets = self.asks_shared.borrow().clone();
+        for shared in targets {
             shared.set(value.clone());
         }
         let value = self.ask_details_value();
-        for shared in self.ask_parts_shared.borrow().iter() {
+        let targets = self.ask_parts_shared.borrow().clone();
+        for shared in targets {
             shared.set(value.clone());
         }
     }
@@ -1587,6 +1623,33 @@ impl Chats {
             self.note_ask(&id, kind, None);
         }
         Ok(())
+    }
+
+    fn ensure_connected(self: &Rc<Self>) {
+        if !self.installed.replace(true) {
+            let weak = Rc::downgrade(self);
+            engine::get().on_connect(move |rpc| {
+                if let Some(chats) = weak.upgrade() {
+                    chats.connected(rpc);
+                }
+            });
+            let weak = Rc::downgrade(self);
+            engine::get().on_unreachable(move || {
+                if let Some(chats) = weak.upgrade() {
+                    chats.publish_views();
+                }
+            });
+        }
+    }
+
+    fn prune_views(&self) {
+        self.views.borrow_mut().retain(|w| w.strong_count() > 0);
+    }
+
+    fn register_view(&self, view: &Rc<View>) {
+        let mut views = self.views.borrow_mut();
+        views.retain(|w| w.strong_count() > 0);
+        views.push(Rc::downgrade(view));
     }
 
     fn views(&self) -> Vec<Rc<View>> {
@@ -2151,7 +2214,8 @@ impl Chats {
 
     fn publish_catalog(&self) {
         let value = self.catalog_value();
-        for shared in self.catalog.borrow().iter() {
+        let targets = self.catalog.borrow().clone();
+        for shared in targets {
             shared.set(value.clone());
         }
         self.publish_views();
@@ -3397,9 +3461,19 @@ fn mark(id: &str) -> String {
 }
 
 impl View {
+    fn batch<R>(&self, f: impl FnOnce() -> R) -> R {
+        match &self.runtime {
+            Some(rt) => rt.batch(f),
+            None => f(),
+        }
+    }
+
     fn open_chat(self: &Rc<Self>, id: Option<String>) {
         let same = self.open.borrow().as_ref().map(|o| o.id.clone()) == id;
         if same {
+            if self.is_main {
+                crate::multiplayer::on_chat_open(id.as_deref());
+            }
             return;
         }
         let chats = CHATS.with(Rc::clone);
@@ -3409,25 +3483,28 @@ impl View {
             let heard = chats.creating.borrow().contains_key(&id);
             chats.take_let_go(&id).unwrap_or(Open { id, heard, ..Open::default() })
         });
-        let has_rows = next.as_ref().is_some_and(|o| o.heard);
+        let has_open = next.is_some();
         let old = self.open.replace(next);
         if !was_snapshot {
             chats.keep_let_go(old);
         }
-        if has_rows {
-            self.publish_messages();
-        } else {
-            self.messages.set(Value::List(Rc::from([])));
-            self.subagents.set(Value::List(Rc::from([])));
-        }
-        self.draft.set(draft_value("", ""));
-        self.subscribe();
-        let held = chats.held.borrow().clone();
-        self.follow_held(&held);
-        self.publish_messages();
-        self.publish_session();
         let open_id = self.open_id();
-        crate::multiplayer::on_chat_open(open_id.as_deref());
+        self.batch(|| {
+            if has_open {
+                self.subscribe();
+                let held = chats.held.borrow().clone();
+                self.sync_held(&held);
+                self.publish_messages();
+            } else {
+                self.messages.set(Value::List(Rc::from([])));
+                self.subagents.set(Value::List(Rc::from([])));
+                self.draft.set(draft_value("", ""));
+            }
+            self.publish_session();
+            if self.is_main {
+                crate::multiplayer::on_chat_open(open_id.as_deref());
+            }
+        });
         if let Some(id) = open_id
             .filter(|id| chats.marks_seen(id) && !crate::multiplayer::share_for(id).is_some_and(|s| s.role == "viewer" || s.frozen))
         {
@@ -3444,10 +3521,12 @@ impl View {
         self.generation.set(self.generation.get() + 1);
         self.snapshot.set(true);
         *self.open.borrow_mut() = Some(Open { id: id.clone(), ..Open::default() });
-        self.messages.set(Value::List(Rc::from([])));
-        self.subagents.set(Value::List(Rc::from([])));
-        self.draft.set(draft_value("", ""));
-        self.publish_session();
+        self.batch(|| {
+            self.messages.set(Value::List(Rc::from([])));
+            self.subagents.set(Value::List(Rc::from([])));
+            self.draft.set(draft_value("", ""));
+            self.publish_session();
+        });
         let generation = self.generation.get();
         let weak = Rc::downgrade(self);
         let blob = blob_ref(chat.as_deref(), &id);
@@ -3950,9 +4029,11 @@ impl View {
             chats.apply_pending_switches(&open.id, &mut list);
             list
         };
-        self.subagents.set(Value::List(subagents.into()));
-        self.messages.set(Value::List(list.into()));
-        self.publish_draft();
+        self.batch(|| {
+            self.subagents.set(Value::List(subagents.into()));
+            self.messages.set(Value::List(list.into()));
+            self.publish_draft();
+        });
         self.after_model_moved();
     }
 
@@ -4413,7 +4494,7 @@ impl View {
         sent.map(|_| SendOutcome { message_id: Some(message_id), queued: false })
     }
 
-    fn follow_held(&self, held: &[Json]) {
+    fn sync_held(&self, held: &[Json]) -> bool {
         let mut changed = false;
         {
             let mut pending = self.pending.borrow_mut();
@@ -4467,7 +4548,11 @@ impl View {
                 }
             }
         }
-        if changed {
+        changed
+    }
+
+    fn follow_held(&self, held: &[Json]) {
+        if self.sync_held(held) {
             self.publish_messages();
         }
     }
@@ -10678,6 +10763,8 @@ mod tests {
         let app = TestApp::new(|runtime| ScriptHost::inline(runtime, "app", "return ui.text { \"x\" }"));
         let view = |open: Open| {
             Rc::new(View {
+                is_main: true,
+                runtime: None,
                 session: app.host.shared("t.session", Value::Nil),
                 messages: app.host.shared("t.messages", Value::List(Rc::from([]))),
                 subagents: app.host.shared("t.subagents", Value::List(Rc::from([]))),
@@ -10721,6 +10808,8 @@ mod tests {
         use std::rc::Rc;
         use zgx_script::Value;
         Rc::new(View {
+            is_main: true,
+            runtime: None,
             session: host.shared("t.session", Value::Nil),
             messages: host.shared("t.messages", Value::List(Rc::from([]))),
             subagents: host.shared("t.subagents", Value::List(Rc::from([]))),
@@ -10833,6 +10922,8 @@ mod tests {
         let reply = |id: &str, words: &str| json!({ "id": id, "role": "assistant", "status": "complete", "parts": [text(id, words)], "createdAt": 1_762_000_000_000_i64 });
         let held: Vec<Entry> = (0..50).map(|i| Entry::new(reply(&format!("a{i}"), "done"))).collect();
         let view = Rc::new(View {
+            is_main: true,
+            runtime: None,
             session: app.host.shared("t.session", Value::Nil),
             messages: app.host.shared("t.messages", Value::List(Rc::from([]))),
             subagents: app.host.shared("t.subagents", Value::List(Rc::from([]))),
@@ -10912,6 +11003,8 @@ mod tests {
         };
         let held: Vec<Entry> = [prompt("u0"), reply("a0"), prompt("u1"), writing(thought)].into_iter().map(Entry::new).collect();
         let view = Rc::new(View {
+            is_main: true,
+            runtime: None,
             session: app.host.shared("t.session", Value::Nil),
             messages: app.host.shared("t.messages", Value::List(Rc::from([]))),
             subagents: app.host.shared("t.subagents", Value::List(Rc::from([]))),
@@ -10952,6 +11045,8 @@ mod tests {
         };
         let held: Vec<Entry> = (0..10).map(|i| Entry::new(reply(&format!("a{i}"), "done"))).collect();
         let view = Rc::new(View {
+            is_main: true,
+            runtime: None,
             session: app.host.shared("t.session", Value::Nil),
             messages: app.host.shared("t.messages", Value::List(Rc::from([]))),
             subagents: app.host.shared("t.subagents", Value::List(Rc::from([]))),
@@ -11000,6 +11095,8 @@ mod tests {
         let reply = |id: &str| json!({ "id": id, "role": "assistant", "status": "complete", "parts": [text(id, "done")], "createdAt": 1_762_000_000_000_i64 });
         let held: Vec<Entry> = [prompt("u0"), reply("a0")].into_iter().map(Entry::new).collect();
         let view = Rc::new(View {
+            is_main: true,
+            runtime: None,
             session: app.host.shared("t.session", Value::Nil),
             messages: app.host.shared("t.messages", Value::List(Rc::from([]))),
             subagents: app.host.shared("t.subagents", Value::List(Rc::from([]))),
@@ -11075,6 +11172,8 @@ mod tests {
             "createdAt": now_seconds() * 1000,
         });
         let view = Rc::new(View {
+            is_main: true,
+            runtime: None,
             session: app.host.shared("t.session", Value::Nil),
             messages: app.host.shared("t.messages", Value::List(Rc::from([]))),
             subagents: app.host.shared("t.subagents", Value::List(Rc::from([]))),
@@ -11534,7 +11633,10 @@ mod send_while_running_tests {
 
 #[cfg(test)]
 mod turn_liveness_tests {
-    use super::{CHATS, Chats, Entry, Json, Open, View, draft_value, now_seconds, session_value, text};
+    use super::{
+        CHATS, Chats, Entry, Json, LET_GO_BYTES, Open, View, draft_value, json_approx_bytes,
+        lane_view, now_seconds, session_value, text,
+    };
     use serde_json::json;
     use std::cell::{Cell, RefCell};
     use std::path::PathBuf;
@@ -11559,6 +11661,8 @@ mod turn_liveness_tests {
 
     fn view_for(host: &ScriptHost) -> Rc<View> {
         Rc::new(View {
+            is_main: true,
+            runtime: None,
             session: host.shared("chat.session", Value::Nil),
             messages: host.shared("chat.messages", Value::List(Rc::from([]))),
             subagents: host.shared("chat.subagents", Value::List(Rc::from([]))),
@@ -11997,5 +12101,172 @@ mod turn_liveness_tests {
         }
         assert!(app.find("#script-error").is_none(), "unexpected script error:\n{}", app.tree());
         assert!(app.error().is_none(), "unexpected host error: {:?}", app.error());
+    }
+
+    #[test]
+    fn lane_view_open_and_close_does_not_wipe_main_multiplayer_state() {
+        let app = TestApp::new(|runtime| ScriptHost::inline(runtime, "lane_mp", "return ui.text { \"ok\" }"));
+        let main = Rc::new(View {
+            is_main: true,
+            runtime: Some(app.ui.runtime.clone()),
+            session: app.host.shared("chat.session", Value::Nil),
+            messages: app.host.shared("chat.messages", Value::List(Rc::from([]))),
+            subagents: app.host.shared("chat.subagents", Value::List(Rc::from([]))),
+            draft: app.host.shared("chat.draft", draft_value("", "")),
+            rpc: RefCell::default(),
+            open: RefCell::default(),
+            pending: RefCell::default(),
+            generation: Cell::new(0),
+            snapshot: Cell::new(false),
+        });
+
+        main.open_chat(Some("main-chat-1".into()));
+        assert_eq!(crate::multiplayer::active_chat_for_test().as_deref(), Some("main-chat-1"));
+        crate::multiplayer::set_presence_state_for_test("ready");
+
+        // Opening and closing a lane view must NOT clobber or clear multiplayer active_chat or state.
+        let lane = lane_view(&app.host, Some(app.ui.runtime.clone()), "split-1");
+        assert!(!lane.is_main);
+        lane.open_chat(Some("side-chat-2".into()));
+        assert_eq!(
+            crate::multiplayer::active_chat_for_test().as_deref(),
+            Some("main-chat-1"),
+            "opening a split/side lane must not overwrite main multiplayer active_chat"
+        );
+        assert_eq!(crate::multiplayer::presence_state_for_test(), "ready");
+
+        lane.open_chat(None);
+        assert_eq!(
+            crate::multiplayer::active_chat_for_test().as_deref(),
+            Some("main-chat-1"),
+            "closing a split/side lane must not wipe main multiplayer active_chat"
+        );
+        assert_eq!(
+            crate::multiplayer::presence_state_for_test(),
+            "ready",
+            "closing a split/side lane must not clear main multiplayer watches"
+        );
+        assert_eq!(lane.session.signal().with_untracked(Clone::clone), Value::Nil);
+
+        // Dropping the lane and pruning cleans up dead Weak<View> entries, and reopening reuses the same Shared signals.
+        let old_session_sig = lane.session.signal();
+        drop(lane);
+        CHATS.with(|c| {
+            c.prune_views();
+            assert!(c.views.borrow().iter().all(|w| w.strong_count() > 0));
+        });
+        let reopened = lane_view(&app.host, Some(app.ui.runtime.clone()), "split-1");
+        assert!(
+            reopened.session.signal().same(&old_session_sig),
+            "reopening a closed lane slot must reuse the existing ScriptHost shared signal"
+        );
+        drop(reopened);
+
+        // Cleanup global multiplayer test state.
+        main.open_chat(None);
+        assert_eq!(crate::multiplayer::active_chat_for_test(), None);
+    }
+
+    #[test]
+    fn open_chat_batches_signal_updates_into_single_reactive_flush() {
+        let app = TestApp::new(|runtime| ScriptHost::inline(runtime, "chat_batch", "return ui.text { \"ok\" }"));
+        let view = Rc::new(View {
+            is_main: false,
+            runtime: Some(app.ui.runtime.clone()),
+            session: app.host.shared("b.session", Value::Nil),
+            messages: app.host.shared("b.messages", Value::List(Rc::from([]))),
+            subagents: app.host.shared("b.subagents", Value::List(Rc::from([]))),
+            draft: app.host.shared("b.draft", draft_value("", "")),
+            rpc: RefCell::default(),
+            open: RefCell::default(),
+            pending: RefCell::default(),
+            generation: Cell::new(0),
+            snapshot: Cell::new(false),
+        });
+
+        // Pre-populate a kept chat with rows + streaming draft so opening/closing modifies multiple signals.
+        let reply = json!({
+            "id": "a1",
+            "role": "assistant",
+            "status": "streaming",
+            "parts": [{ "id": "t1", "kind": "text", "text": "Streaming response" }]
+        });
+        CHATS.with(|c| {
+            c.keep_let_go(Some(Open {
+                id: "chat-batch-1".into(),
+                entries: vec![Entry::new(reply)],
+                heard: true,
+                ..Open::default()
+            }));
+        });
+
+        let runs = Rc::new(Cell::new(0usize));
+        let runs_cb = runs.clone();
+        let (s_sig, m_sig, sub_sig, d_sig) = (
+            view.session.signal(),
+            view.messages.signal(),
+            view.subagents.signal(),
+            view.draft.signal(),
+        );
+        let _effect = app.ui.runtime.effect(move || {
+            let _ = s_sig.get();
+            let _ = m_sig.get();
+            let _ = sub_sig.get();
+            let _ = d_sig.get();
+            runs_cb.set(runs_cb.get() + 1);
+        });
+        assert_eq!(runs.get(), 1);
+
+        runs.set(0);
+        view.open_chat(Some("chat-batch-1".into()));
+        assert_eq!(runs.get(), 1, "opening a chat must trigger a single reactive flush");
+
+        runs.set(0);
+        view.open_chat(None);
+        assert_eq!(runs.get(), 1, "closing a chat must trigger a single reactive flush");
+    }
+
+    #[test]
+    fn json_approx_bytes_and_keep_let_go_evict_large_entries_without_serialization() {
+        assert_eq!(json_approx_bytes(&json!(null)), 4);
+        assert_eq!(json_approx_bytes(&json!(true)), 4);
+        assert_eq!(json_approx_bytes(&json!(false)), 5);
+        assert_eq!(json_approx_bytes(&json!(0)), 1);
+        assert_eq!(json_approx_bytes(&json!(42)), 2);
+        assert_eq!(json_approx_bytes(&json!(-1234)), 5);
+        assert_eq!(json_approx_bytes(&json!("hello")), 7);
+        assert_eq!(json_approx_bytes(&json!([1, 2, 3])), 7);
+        assert_eq!(json_approx_bytes(&json!({ "a": 1, "bb": "x" })), 16);
+
+        let big_text = "a".repeat(LET_GO_BYTES / 2 + 1024);
+        let big_entry = Entry::new(json!({
+            "id": "big-1",
+            "role": "assistant",
+            "status": "streaming",
+            "parts": [{ "id": "t", "kind": "text", "text": big_text }]
+        }));
+        assert!(big_entry.json_bytes() > LET_GO_BYTES / 2);
+
+        let chats = Rc::new(Chats::default());
+        chats.keep_let_go(Some(Open {
+            id: "small-chat".into(),
+            entries: vec![Entry::new(json!({ "id": "m1", "role": "user", "parts": [] }))],
+            heard: true,
+            ..Open::default()
+        }));
+        chats.keep_let_go(Some(Open {
+            id: "huge-json-chat".into(),
+            entries: vec![big_entry],
+            heard: true,
+            ..Open::default()
+        }));
+        assert!(
+            chats.take_let_go("huge-json-chat").is_none(),
+            "chat whose approximate JSON weight exceeds LET_GO_BYTES must not be kept"
+        );
+        assert!(
+            chats.take_let_go("small-chat").is_some(),
+            "normal chat remains kept"
+        );
     }
 }
