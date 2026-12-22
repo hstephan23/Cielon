@@ -238,22 +238,59 @@ export class OrgCloudAccount extends CloudAccountBase {
     );
   }
 
-  private async resolveCurrentOrgCap(explicitCap?: number | null): Promise<number | null> {
-    if (explicitCap !== undefined) {
-      this.saveCachedOrgCap(explicitCap);
-      return explicitCap;
+  private readCachedOrgCloudEnabled(): boolean | undefined {
+    const row = this.sql()
+      .exec<{ value: string }>("SELECT value FROM org_cloud_meta WHERE key = 'org_cloud_enabled'")
+      .toArray()[0];
+    if (!row) return undefined;
+    try {
+      const parsed = JSON.parse(row.value) as unknown;
+      return typeof parsed === "boolean" ? parsed : undefined;
+    } catch {
+      return undefined;
     }
+  }
+
+  private saveCachedOrgCloudEnabled(enabled: boolean): void {
+    this.sql().exec(
+      `INSERT INTO org_cloud_meta (key, value) VALUES ('org_cloud_enabled', ?)
+       ON CONFLICT (key) DO UPDATE SET value = excluded.value`,
+      JSON.stringify(enabled)
+    );
+  }
+
+  private async resolveCurrentOrgPolicies(): Promise<{
+    readonly orgCap: number | null;
+    readonly orgCloudEnabled: boolean | undefined;
+  }> {
     if (this.acct.orgId && this.env.ORG_ROOMS) {
       try {
         const policies = await callOrgRoom(this.env, this.acct.orgId, (r) => r.getPolicies(), { safeToRetry: true });
         if (policies) {
           this.saveCachedOrgCap(policies.orgCloudMemberMonthlyCreditCap);
-          return policies.orgCloudMemberMonthlyCreditCap;
+          this.saveCachedOrgCloudEnabled(policies.orgCloudEnabled);
+          return {
+            orgCap: policies.orgCloudMemberMonthlyCreditCap,
+            orgCloudEnabled: policies.orgCloudEnabled
+          };
         }
+        this.saveCachedOrgCloudEnabled(false);
+        return { orgCap: this.readCachedOrgCap(), orgCloudEnabled: false };
       } catch {
       }
     }
-    return this.readCachedOrgCap();
+    return {
+      orgCap: this.readCachedOrgCap(),
+      orgCloudEnabled: this.readCachedOrgCloudEnabled()
+    };
+  }
+
+  private async resolveCurrentOrgCap(explicitCap?: number | null): Promise<number | null> {
+    if (explicitCap !== undefined) {
+      this.saveCachedOrgCap(explicitCap);
+      return explicitCap;
+    }
+    return (await this.resolveCurrentOrgPolicies()).orgCap;
   }
 
   private enforceSpendLimits(userId: string, orgCap: number | null, now = Date.now()): CloudResult<never> | undefined {
@@ -452,7 +489,8 @@ export class OrgCloudAccount extends CloudAccountBase {
     const s = chatId ? this.sessions.get(chatId) : undefined;
     if (!s || !this.matches(caller) || s.pendingDelete || s.state === "deleting") return false;
     if (s.pendingTransfer?.needsAdmin || !(await this.canWake(caller, s))) return false;
-    const orgCap = await this.resolveCurrentOrgCap();
+    const { orgCap, orgCloudEnabled } = await this.resolveCurrentOrgPolicies();
+    if (orgCloudEnabled === false) return false;
     if (this.checkSessionSpendLimits(s, orgCap)) return false;
     return super.autoWake(caller, deviceId, edgeUrl);
   }

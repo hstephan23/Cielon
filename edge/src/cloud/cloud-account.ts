@@ -99,6 +99,7 @@ import {
   CREDIT_PACK,
   PLANS,
   StripeError,
+  cancelSubscription,
   createCheckout,
   createPortal,
   planById,
@@ -2386,6 +2387,36 @@ export abstract class CloudAccountBase extends DurableObject<Env> {
     if (!customer) return fail(409, "no_customer", "Subscribe or buy credits first.");
     try {
       return { ok: true, value: { url: await createPortal(this.env as StripeEnv, customer, returnUrl) } };
+    } catch (e) {
+      return stripeFailure(e);
+    }
+  }
+
+  async cancelActiveSubscription(
+    caller: CloudCaller
+  ): Promise<CloudResult<{ readonly canceled: boolean; readonly subscriptionId?: string }>> {
+    if (caller.deviceId !== undefined) return fail(403, "forbidden", "Not your Cloud.");
+    if (this.acct.orgId !== undefined && !this.matches(caller)) return fail(403, "forbidden", "Not your Cloud.");
+    const sub = this.subscription();
+    if (!sub || !SUBSCRIBED.has(sub.status)) {
+      return { ok: true, value: { canceled: false } };
+    }
+    try {
+      const canceled = await cancelSubscription(this.env as StripeEnv, sub.id);
+      if (!canceled) {
+        return { ok: true, value: { canceled: false } };
+      }
+      const sql = this.sql();
+      const stored = readBillingState<SubscriptionState & { eventAt?: number }>(sql, "subscription");
+      if (!stored || stored.id === sub.id) {
+        writeBillingState(sql, "subscription", { ...(stored ?? sub), status: "canceled" });
+      }
+      const prevCanceled = readBillingState<string[]>(sql, "canceledSubscriptions") ?? [];
+      if (!prevCanceled.includes(sub.id)) {
+        writeBillingState(sql, "canceledSubscriptions", [...prevCanceled, sub.id].slice(-50));
+      }
+      this.ledger("delete", undefined, { detail: `canceled subscription ${sub.id}` });
+      return { ok: true, value: { canceled: true, subscriptionId: sub.id } };
     } catch (e) {
       return stripeFailure(e);
     }

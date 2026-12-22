@@ -176,6 +176,26 @@ export const createPortal = async (env: StripeEnv, customer: string, returnUrl: 
   return session.url;
 };
 
+export const cancelSubscription = async (env: StripeEnv, subscriptionId: string): Promise<boolean> => {
+  if (!env.STRIPE_SECRET_KEY) return false;
+  const base = (env.STRIPE_API_URL || "https://api.stripe.com").replace(/\/+$/, "");
+  const response = await fetch(`${base}/v1/subscriptions/${encodeURIComponent(subscriptionId)}`, {
+    method: "DELETE",
+    headers: {
+      authorization: `Bearer ${env.STRIPE_SECRET_KEY}`
+    }
+  });
+  const text = await response.text();
+  if (response.ok || response.status === 404) return true;
+  let message = `Stripe answered ${response.status}`;
+  try {
+    const error = (JSON.parse(text) as { error?: { message?: string } }).error;
+    if (error?.message) message = error.message;
+  } catch {
+  }
+  throw new StripeError(message, response.status >= 500 || response.status === 429 ? 502 : 400);
+};
+
 export const SIGNATURE_TOLERANCE_S = 300;
 
 const hex = (bytes: ArrayBuffer): string =>

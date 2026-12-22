@@ -431,8 +431,9 @@ describe("staged rollout feature flags and non-destructive enforcement", () => {
     ).toBe(200);
 
     const noCloudEnv: Partial<Env> = { ORG_CLOUD_ACCESS: "false" };
+    const noneCloudEnv: Partial<Env> = { ORG_CLOUD_ACCESS: "none" };
 
-    // Blocked when orgCloud == false: new session, enable, Org Vault writes/grants.
+    // Blocked when orgCloud == false: new session, enable, explicit wake (wake !== false), retry, Org Vault writes/grants.
     const newSess = await callWithEnv(noCloudEnv, "POST", `/cloud/org/${orgId}/sessions`, adminTok, {
       chatId: newId("chat_oc2"),
       spaceId: "sp1",
@@ -445,6 +446,27 @@ describe("staged rollout feature flags and non-destructive enforcement", () => {
     expect(reEnable.status).toBe(403);
     expect(await reEnable.json()).toEqual({ error: "feature_disabled", feature: "orgCloud" });
 
+    for (const disabledCloudEnv of [noCloudEnv, noneCloudEnv]) {
+      const wakeRes = await callWithEnv(disabledCloudEnv, "POST", `/cloud/org/${orgId}/sessions/${chatId}/wake`, adminTok, {});
+      expect(wakeRes.status).toBe(403);
+      expect(await wakeRes.json()).toEqual({ error: "feature_disabled", feature: "orgCloud" });
+
+      const wakeTrueRes = await callWithEnv(disabledCloudEnv, "POST", `/cloud/org/${orgId}/sessions/${chatId}/wake`, adminTok, {
+        wake: true
+      });
+      expect(wakeTrueRes.status).toBe(403);
+      expect(await wakeTrueRes.json()).toEqual({ error: "feature_disabled", feature: "orgCloud" });
+
+      const retryRes = await callWithEnv(disabledCloudEnv, "POST", `/cloud/org/${orgId}/sessions/${chatId}/retry`, adminTok, {});
+      expect(retryRes.status).toBe(403);
+      expect(await retryRes.json()).toEqual({ error: "feature_disabled", feature: "orgCloud" });
+    }
+
+    // Non-destructive wake: false (no wake) stays allowed when orgCloud == false.
+    expect(
+      (await callWithEnv(noneCloudEnv, "POST", `/cloud/org/${orgId}/sessions/${chatId}/wake`, adminTok, { wake: false })).status
+    ).toBe(200);
+
     for (const [method, path, body] of [
       ["PUT", `/vault/org/${orgId}/credentials/claude`, { material: { apiKey: "sk" }, authorizedDevices: [] }],
       ["PATCH", `/vault/org/${orgId}/credentials/claude`, { authorizedDevices: [] }],
@@ -456,12 +478,12 @@ describe("staged rollout feature flags and non-destructive enforcement", () => {
       expect(await r.json()).toEqual({ error: "feature_disabled", feature: "orgCloud" });
     }
 
-    // Allowed when orgCloud == false: status/usage reads, sleep/delete, vault revocations/disconnects.
-    expect((await callWithEnv(noCloudEnv, "GET", `/cloud/org/${orgId}`, adminTok)).status).toBe(200);
-    expect((await callWithEnv(noCloudEnv, "GET", `/cloud/org/${orgId}/usage`, adminTok)).status).toBe(200);
-    expect((await callWithEnv(noCloudEnv, "GET", `/cloud/org/${orgId}/sessions`, adminTok)).status).toBe(200);
-    expect((await callWithEnv(noCloudEnv, "POST", `/cloud/org/${orgId}/sessions/${chatId}/sleep`, adminTok, {})).status).toBe(200);
-    expect((await callWithEnv(noCloudEnv, "DELETE", `/cloud/org/${orgId}/sessions/${chatId}`, adminTok)).status).toBe(200);
+    // Allowed when orgCloud == false / none: status/usage reads, sleep/delete, vault revocations/disconnects.
+    expect((await callWithEnv(noneCloudEnv, "GET", `/cloud/org/${orgId}`, adminTok)).status).toBe(200);
+    expect((await callWithEnv(noneCloudEnv, "GET", `/cloud/org/${orgId}/usage`, adminTok)).status).toBe(200);
+    expect((await callWithEnv(noneCloudEnv, "GET", `/cloud/org/${orgId}/sessions`, adminTok)).status).toBe(200);
+    expect((await callWithEnv(noneCloudEnv, "POST", `/cloud/org/${orgId}/sessions/${chatId}/sleep`, adminTok, {})).status).toBe(200);
+    expect((await callWithEnv(noneCloudEnv, "DELETE", `/cloud/org/${orgId}/sessions/${chatId}`, adminTok)).status).toBe(200);
     expect((await callWithEnv(noCloudEnv, "GET", `/vault/org/${orgId}`, adminTok)).status).toBe(200);
     expect((await callWithEnv(noCloudEnv, "POST", `/vault/org/${orgId}/devices/dev1/revoke`, adminTok, {})).status).toBe(200);
     expect((await callWithEnv(noCloudEnv, "DELETE", `/vault/org/${orgId}/credentials/claude`, adminTok)).status).toBe(200);

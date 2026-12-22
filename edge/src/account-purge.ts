@@ -187,6 +187,10 @@ export const destroyCloud = async (env: PurgeEnv, userId: string, orgIds: readon
   for (const orgId of orgIds) {
     const stub = ns.get(ns.idFromName(cloudAccountName(orgId, userId)));
     const caller = { orgId, userId };
+    const canceled = await stub.cancelActiveSubscription(caller);
+    if (!canceled.ok && canceled.status !== 403) {
+      throw new Error(`canceling Cloud subscription failed: ${canceled.message}`);
+    }
     const destroyed = await stub.destroy(caller);
     if (!destroyed.ok && destroyed.status !== 403) throw new Error(`deleting Cloud failed: ${destroyed.message}`);
     left += (await stub.forgetPersonalData(caller)).sessionsLeft;
@@ -367,6 +371,10 @@ export const destroyOrgCloud = async (env: PurgeEnv, orgId: string): Promise<num
   if (!ns) return 0;
   const stub = ns.get(ns.idFromName(orgCloudAccountName(orgId)));
   const caller = { orgId, userId: ORG_CLOUD_USER_ID };
+  const canceled = await stub.cancelActiveSubscription(caller);
+  if (!canceled.ok && canceled.status !== 403) {
+    throw new Error(`canceling Org Cloud subscription failed: ${canceled.message}`);
+  }
   const destroyed = await stub.destroy(caller);
   if (!destroyed.ok && destroyed.status !== 403) {
     throw new Error(`deleting Org Cloud failed: ${destroyed.message}`);

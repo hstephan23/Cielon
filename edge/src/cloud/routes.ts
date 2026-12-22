@@ -1003,6 +1003,7 @@ const handleOrgCloudRoute = async (
         const picked = machineOfBody(body);
         if (picked === "bad") return jsonError(400, "bad_request", BAD_MACHINE);
         const wake = isObject(body) && body.wake === false ? false : true;
+        if (wake && !features.orgCloud) return featureDisabledResponse("orgCloud");
         if (wake && !policies.orgCloudEnabled) {
           return jsonError(403, "org_cloud_disabled", "Organization Cloud is disabled for this organization.");
         }
@@ -1017,6 +1018,7 @@ const handleOrgCloudRoute = async (
         return sessionRpc(() => stub.setSessionReach(caller, chatId, reach));
       }
       if (rest[2] === "retry") {
+        if (!features.orgCloud) return featureDisabledResponse("orgCloud");
         if (!policies.orgCloudEnabled) {
           return jsonError(403, "org_cloud_disabled", "Organization Cloud is disabled for this organization.");
         }
