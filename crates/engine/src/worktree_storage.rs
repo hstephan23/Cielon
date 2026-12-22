@@ -359,7 +359,7 @@ impl Storage {
     /// Immediately hibernates a landed or discarded Navigator worker worktree,
     /// recording a Git recovery ref before removing the checkout directory.
     /// Matches only the exact managed worktree root (never enclosing ancestors)
-    /// and never force-deletes dirty checkouts when `allow_unmerged` is false.
+    /// and never force-deletes dirty checkouts (even when `allow_unmerged` is true).
     pub(crate) async fn hibernate_ephemeral(
         &self,
         path: &Path,
@@ -416,17 +416,23 @@ impl Storage {
     }
 
     fn track_force(&self, repo: &Path, path: &Path, branch: &str, base: &str) -> Result<String> {
+        if let Some(existing_id) = self.find_exact(path)? {
+            return Ok(existing_id);
+        }
         let e = Entry::created(repo, path, branch, base, self.owner())?;
         let _lock = self.gate(&e.id)?;
         self.lease_file(&e)?;
-        self.db()?.execute(
-            "INSERT INTO tasks VALUES(?,?,?)",
-            params![
-                e.id,
-                e.path.to_str().context("Invalid worktree path")?,
-                serde_json::to_string(&e)?
-            ],
+        let path_str = e.path.to_str().context("Invalid worktree path")?;
+        let inserted = self.db()?.execute(
+            "INSERT OR IGNORE INTO tasks VALUES(?,?,?)",
+            params![e.id, path_str, serde_json::to_string(&e)?],
         )?;
+        if inserted == 0 {
+            if let Some(existing_id) = self.find_exact(&e.path)? {
+                return Ok(existing_id);
+            }
+            bail!("Worktree path already registered but existing ID could not be resolved");
+        }
         Ok(e.id)
     }
 

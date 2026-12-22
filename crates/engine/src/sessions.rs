@@ -1236,6 +1236,15 @@ impl SessionsEngine {
             .is_some_and(|h| h.steerable && !h.retiring.load(std::sync::atomic::Ordering::Acquire))
     }
 
+    /// Returns true only when `chat_id` currently has an active in-flight turn that
+    /// can be steered mid-turn (not idle, not retiring, not deferred to turn end or update).
+    pub fn can_steer_active_turn(&self, chat_id: &str) -> bool {
+        self.turn_in_flight(chat_id)
+            && self.live_run_steerable(chat_id)
+            && !self.live_run_update_pending(chat_id)
+            && !self.defers_to_turn_end(chat_id, None)
+    }
+
     pub fn last_request(&self, chat_id: &str) -> Option<RunRequest> {
         lock(&self.inner.last_requests).get(chat_id).cloned()
     }

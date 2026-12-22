@@ -5,8 +5,9 @@
 //! - Guardrail Pause Recovery (`ContinueNavigator`)
 
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use futures::StreamExt;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -21,8 +22,8 @@ use super::EngineRpc;
 use crate::navigator::{
     CrewHarnessDetails, CrewHarnessStatus, CrewModelInfo, CrewSnapshot, EffectiveNavigatorConfig,
     HeadroomTier, NavigatorStore, NavigatorWritePhase, apply_guardrail_pause, chat_depth,
-    check_dispatch_guardrails, navigator_tree_chat_ids, navigator_write_phase, root_navigator_chat,
-    tree_spent_usd,
+    check_dispatch_guardrails, navigator_tree_chat_ids, navigator_write_phase,
+    next_board_timestamp, root_navigator_chat, tree_spent_usd,
 };
 use crate::repos::LandOutcome;
 
@@ -30,6 +31,90 @@ use crate::repos::LandOutcome;
 struct RegisteredBinding {
     task_id: String,
     role: MissionRole,
+}
+
+/// Returns true when two paths point to the same checkout (exact or canonicalized match).
+fn paths_refer_to_same_checkout(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    match (a.canonicalize(), b.canonicalize()) {
+        (Ok(ca), Ok(cb)) => ca == cb,
+        _ => false,
+    }
+}
+
+/// Returns true if `candidate` matches any Navigator checkout `cwd`.
+fn path_matches_navigator_cwd(candidate: &Path, nav_cwds: &[&str]) -> bool {
+    nav_cwds
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .any(|cwd| paths_refer_to_same_checkout(candidate, Path::new(cwd)))
+}
+
+/// Evaluates whether a harness is genuinely connected for Crew routing and
+/// cross-harness review enforcement. Account-backed harnesses MUST have an
+/// active discovered account, and if account discovery fails (`accounts = None`)
+/// account-backed harnesses are conservatively marked `false`.
+fn evaluate_crew_harness_connected(
+    harness: HarnessId,
+    installed: bool,
+    enabled: bool,
+    accounts: Option<&zeron_proto::AgentAccountsSnapshot>,
+) -> bool {
+    if harness == HarnessId::Mock || !installed || !enabled {
+        return false;
+    }
+    match accounts {
+        Some(snapshot) => {
+            if harness.uses_agent_accounts() {
+                snapshot
+                    .accounts
+                    .iter()
+                    .any(|a| a.harness == harness && a.active)
+            } else {
+                let has_any = snapshot.accounts.iter().any(|a| a.harness == harness);
+                !has_any
+                    || snapshot
+                        .accounts
+                        .iter()
+                        .any(|a| a.harness == harness && a.active)
+            }
+        }
+        None => !harness.uses_agent_accounts(),
+    }
+}
+
+/// Checks optimistic concurrency preconditions for `UpsertMissionBoard`.
+fn check_board_optimistic_lock(
+    existing: Option<&MissionBoard>,
+    expected_updated_at: Option<DateTime<Utc>>,
+    expect_absent: bool,
+) -> Result<(), RpcError> {
+    if let Some(expected) = expected_updated_at {
+        match existing {
+            Some(cur) if cur.updated_at == expected => Ok(()),
+            Some(cur) => Err(RpcError::Failed(format!(
+                "MISSION_BOARD_CONFLICT: Mission Board was concurrently modified (expected {}, current {})",
+                expected.to_rfc3339(),
+                cur.updated_at.to_rfc3339()
+            ))),
+            None => Err(RpcError::Failed(format!(
+                "MISSION_BOARD_CONFLICT: Mission Board no longer exists (expected {})",
+                expected.to_rfc3339()
+            ))),
+        }
+    } else if expect_absent
+        && let Some(cur) = existing
+    {
+        Err(RpcError::Failed(format!(
+            "MISSION_BOARD_CONFLICT: Mission Board already exists (current {})",
+            cur.updated_at.to_rfc3339()
+        )))
+    } else {
+        Ok(())
+    }
 }
 
 /// Checks whether a newly provisioned worktree is definitely unreferenced across all
@@ -194,7 +279,7 @@ fn clear_board_pause(
             }
         }
     }
-    board.updated_at = Utc::now();
+    board.updated_at = next_board_timestamp(Some(board.updated_at));
 }
 
 fn apply_continue_adjustments_to_tree(
@@ -289,6 +374,10 @@ struct ChatIdParams {
 struct UpsertMissionBoardParams {
     chat_id: String,
     board: MissionBoard,
+    #[serde(default)]
+    expected_updated_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    expect_absent: bool,
 }
 
 #[derive(Deserialize)]
@@ -395,26 +484,42 @@ impl EngineRpc {
     }
 
     async fn probe_crew_harnesses(&self) -> Vec<ProbedCrewHarness> {
-        let accounts = self.agent_accounts.list(false).await.unwrap_or_default();
+        self.probe_crew_harnesses_with_status().await.0
+    }
+
+    async fn probe_crew_harnesses_with_status(&self) -> (Vec<ProbedCrewHarness>, bool) {
+        let accounts = match self.agent_accounts.list(false).await {
+            Ok(snapshot) => Some(snapshot),
+            Err(err) => {
+                tracing::warn!(
+                    %err,
+                    "failed to discover agent accounts for navigator crew probe; marking account-backed providers disconnected"
+                );
+                None
+            }
+        };
+        let accounts_available = accounts.is_some();
         let mut out = Vec::new();
         for info in self.registry.descriptors() {
             let enabled =
                 info.enabled.unwrap_or(info.installed) && info.id != HarnessId::Mock;
-            let matching: Vec<_> = accounts
-                .accounts
-                .iter()
-                .filter(|a| a.harness == info.id && a.active)
-                .collect();
-            let has_any_account = accounts.accounts.iter().any(|a| a.harness == info.id);
-            let connected = info.id != HarnessId::Mock
-                && info.installed
-                && enabled
-                && (!matching.is_empty() || !has_any_account);
+            let connected = evaluate_crew_harness_connected(
+                info.id,
+                info.installed,
+                enabled,
+                accounts.as_ref(),
+            );
             let mut max_used: Option<(f32, String)> = None;
-            for acc in &matching {
-                for w in &acc.usage_windows {
-                    if max_used.as_ref().is_none_or(|(u, _)| w.used_fraction > *u) {
-                        max_used = Some((w.used_fraction, w.label.clone()));
+            if let Some(snapshot) = accounts.as_ref() {
+                for acc in snapshot
+                    .accounts
+                    .iter()
+                    .filter(|a| a.harness == info.id && a.active)
+                {
+                    for w in &acc.usage_windows {
+                        if max_used.as_ref().is_none_or(|(u, _)| w.used_fraction > *u) {
+                            max_used = Some((w.used_fraction, w.label.clone()));
+                        }
                     }
                 }
             }
@@ -441,7 +546,7 @@ impl EngineRpc {
                 headroom_note,
             });
         }
-        out
+        (out, accounts_available)
     }
 
     fn update_mission_board_atomic<T>(
@@ -459,8 +564,9 @@ impl EngineRpc {
             .mission_board(chat_id)
             .map_err(|e| RpcError::Failed(e.to_string()))?
             .ok_or_else(|| RpcError::Failed("No Mission Board recorded for this chat".into()))?;
+        let prev_updated_at = board.updated_at;
         let out = f(&mut board)?;
-        board.updated_at = Utc::now();
+        board.updated_at = next_board_timestamp(Some(prev_updated_at));
         self.doc_host
             .set_mission_board(chat_id, &board)
             .map_err(|e| RpcError::Failed(e.to_string()))?;
@@ -541,7 +647,6 @@ impl EngineRpc {
             methods::UPSERT_MISSION_BOARD => {
                 let p: UpsertMissionBoardParams = parse_params(params)?;
                 let mut board = p.board;
-                board.updated_at = Utc::now();
                 if board.mission_id.trim().is_empty() {
                     board.mission_id = format!("m-{}", &uuid::Uuid::new_v4().to_string()[..8]);
                 }
@@ -550,6 +655,16 @@ impl EngineRpc {
                 let _guard = lock
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let existing = self
+                    .doc_host
+                    .mission_board(&p.chat_id)
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                check_board_optimistic_lock(
+                    existing.as_ref(),
+                    p.expected_updated_at,
+                    p.expect_absent,
+                )?;
+                board.updated_at = next_board_timestamp(existing.as_ref().map(|b| b.updated_at));
                 self.doc_host
                     .set_mission_board(&p.chat_id, &board)
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
@@ -596,18 +711,33 @@ impl EngineRpc {
         }
     }
 
+    pub(super) fn navigator_registration_lock(
+        &self,
+        parent_chat_id: &str,
+    ) -> Result<Option<Arc<Mutex<()>>>, RpcError> {
+        let chats = self
+            .workspace
+            .read_chats()
+            .map_err(|e| RpcError::Failed(e.to_string()))?;
+        Ok(root_navigator_chat(&chats, parent_chat_id)
+            .map(|root| self.navigator_store().registration_lock(&root.id)))
+    }
+
+    /// Checks Navigator guardrails and crew caps before registering a delegated task.
+    /// Returns `Ok(true)` only when this registration is a genuine retry-exempt steer
+    /// into an already-running, steerable active turn.
     pub(super) fn check_navigator_guardrails_on_register(
         &self,
         parent_chat_id: &str,
         child_chat_id: &str,
         is_steer: bool,
-    ) -> Result<(), RpcError> {
+    ) -> Result<bool, RpcError> {
         let chats = self
             .workspace
             .read_chats()
             .map_err(|e| RpcError::Failed(e.to_string()))?;
         let Some(root_nav) = root_navigator_chat(&chats, parent_chat_id) else {
-            return Ok(());
+            return Ok(is_steer && self.sessions.can_steer_active_turn(child_chat_id));
         };
         let store = self.navigator_store();
         let eff = store.effective(root_nav.navigator.as_deref());
@@ -618,6 +748,8 @@ impl EngineRpc {
                 && t.parent_chat_id == parent_chat_id
                 && t.child_chat_id == child_chat_id
         });
+        let active_steerable_turn =
+            already_in_flight && self.sessions.can_steer_active_turn(child_chat_id);
         // Re-registering the same child replaces its existing delegation in register().
         let open_children: Vec<(&str, Option<&ChatConfig>)> = held
             .iter()
@@ -691,7 +823,7 @@ impl EngineRpc {
         )
         .map_err(RpcError::Failed)?;
         let retry_task_id =
-            should_check_retry_limit(matching.as_ref(), is_steer, already_in_flight);
+            should_check_retry_limit(matching.as_ref(), is_steer, active_steerable_turn);
         if let Err(reason) = check_dispatch_guardrails(
             &eff,
             board.as_ref(),
@@ -705,9 +837,21 @@ impl EngineRpc {
                 let _guard = lock
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if let Ok(Some(mut latest)) = self.doc_host.mission_board(&board_owner_id) {
+                if let Some(mut latest) =
+                    self.doc_host.mission_board(&board_owner_id).map_err(|e| {
+                        RpcError::Failed(format!(
+                            "Navigator paused by guardrail ({reason:?}), and failed to load Mission Board to persist pause state: {e}"
+                        ))
+                    })?
+                {
                     apply_guardrail_pause(&mut latest, reason.clone());
-                    let _ = self.doc_host.set_mission_board(&board_owner_id, &latest);
+                    self.doc_host
+                        .set_mission_board(&board_owner_id, &latest)
+                        .map_err(|e| {
+                            RpcError::Failed(format!(
+                                "Navigator paused by guardrail ({reason:?}), and failed to persist Mission Board pause state: {e}"
+                            ))
+                        })?;
                     drop(_guard);
                     store.notify_mission_changed(&board_owner_id);
                 }
@@ -716,7 +860,7 @@ impl EngineRpc {
                 "Navigator paused by guardrail ({reason:?}). Ask the user to Continue or adjust guardrails before dispatching more work."
             )));
         }
-        Ok(())
+        Ok(is_steer && active_steerable_turn)
     }
 
     pub(super) async fn sweep_navigator_worktrees_on_archive(
@@ -744,7 +888,19 @@ impl EngineRpc {
                 return;
             };
             if let Some(root_nav) = root_navigator_chat(&chats, chat_id) {
-                if root_nav.cwd.as_deref() == Some(wt_path) {
+                let mut protected_cwds: Vec<&str> = Vec::new();
+                if let Some(cwd) = root_nav.cwd.as_deref() {
+                    protected_cwds.push(cwd);
+                }
+                if let Some(parent_cwd) = chat
+                    .parent_chat_id
+                    .as_deref()
+                    .and_then(|pid| chats.iter().find(|c| c.id == pid))
+                    .and_then(|c| c.cwd.as_deref())
+                {
+                    protected_cwds.push(parent_cwd);
+                }
+                if path_matches_navigator_cwd(Path::new(wt_path), &protected_cwds) {
                     return;
                 }
                 let mut board_ids = navigator_tree_chat_ids(&chats, &root_nav.id);
@@ -771,6 +927,16 @@ impl EngineRpc {
         let Ok(Some(board)) = self.doc_host.mission_board(chat_id) else {
             return;
         };
+        let chats = self.workspace.read_chats().unwrap_or_default();
+        let mut nav_cwds: Vec<&str> = Vec::new();
+        if let Some(cwd) = chat.cwd.as_deref() {
+            nav_cwds.push(cwd);
+        }
+        if let Some(root_cwd) =
+            root_navigator_chat(&chats, chat_id).and_then(|root| root.cwd.as_deref())
+        {
+            nav_cwds.push(root_cwd);
+        }
         let mut hibernated_ids = Vec::new();
         for task in &board.tasks {
             if task.worktree_hibernated {
@@ -785,6 +951,9 @@ impl EngineRpc {
             let Some(path) = task.worktree_path.as_deref() else {
                 continue;
             };
+            if path_matches_navigator_cwd(Path::new(path), &nav_cwds) {
+                continue;
+            }
             let allow_unmerged = task.status == MissionTaskStatus::Cancelled;
             if self
                 .repos
@@ -945,15 +1114,15 @@ impl EngineRpc {
             .task(&p.task_id)
             .cloned()
             .ok_or_else(|| RpcError::Failed(format!("No mission task '{}'", p.task_id)))?;
-        let eligibility: Vec<CrewHarnessEligibility> = self
-            .probe_crew_harnesses()
-            .await
+        let (probed, accounts_available) = self.probe_crew_harnesses_with_status().await;
+        let eligibility: Vec<CrewHarnessEligibility> = probed
             .into_iter()
             .map(|h| h.eligibility())
             .collect();
-        let enforce_cross_harness = eff
-            .crew_preset
-            .should_enforce_cross_harness_review(task_snapshot.harness, &eligibility);
+        let enforce_cross_harness = accounts_available
+            && eff
+                .crew_preset
+                .should_enforce_cross_harness_review(task_snapshot.harness, &eligibility);
 
         let commit_msg = p
             .commit_message
@@ -1020,9 +1189,9 @@ impl EngineRpc {
                     .and_then(|cid| self.workspace.chat(cid).ok().flatten())
                     .and_then(|c| c.cwd)
             });
-            let same_checkout = wt_path.as_deref().is_none_or(|p| {
-                Path::new(p).canonicalize().ok() == Path::new(&target_cwd).canonicalize().ok()
-            });
+            let same_checkout = wt_path
+                .as_deref()
+                .is_none_or(|p| paths_refer_to_same_checkout(Path::new(p), Path::new(&target_cwd)));
             if same_checkout {
                 // Single-writer edited target checkout directly — verify reviewer if required & mark landed.
                 let head = self
@@ -1082,14 +1251,15 @@ impl EngineRpc {
             ensure_fresh_review(&task_snapshot, &head_sha, enforce_cross_harness)?;
         }
 
-        let _ = self.update_mission_board_atomic(&p.chat_id, |latest| {
-            if let Some(task) = latest.task_mut(&p.task_id) {
-                task.status = MissionTaskStatus::Landing;
-                task.head_commit = Some(head_sha.clone());
-                task.updated_at = Utc::now();
-            }
+        self.update_mission_board_atomic(&p.chat_id, |latest| {
+            let task = latest
+                .task_mut(&p.task_id)
+                .ok_or_else(|| RpcError::Failed(format!("No mission task '{}'", p.task_id)))?;
+            task.status = MissionTaskStatus::Landing;
+            task.head_commit = Some(head_sha.clone());
+            task.updated_at = Utc::now();
             Ok(())
-        });
+        })?;
 
         match self
             .repos
@@ -1171,6 +1341,23 @@ impl EngineRpc {
     }
 
     async fn discard_mission_task(&self, p: DiscardMissionTaskParams) -> Result<Value, RpcError> {
+        let chats = self
+            .workspace
+            .read_chats()
+            .map_err(|e| RpcError::Failed(e.to_string()))?;
+        let nav_chat = chats
+            .iter()
+            .find(|c| c.id == p.chat_id)
+            .ok_or_else(|| RpcError::Failed(format!("no such chat: {}", p.chat_id)))?;
+        let mut nav_cwds: Vec<&str> = Vec::new();
+        if let Some(cwd) = nav_chat.cwd.as_deref() {
+            nav_cwds.push(cwd);
+        }
+        if let Some(root_cwd) =
+            root_navigator_chat(&chats, &p.chat_id).and_then(|root| root.cwd.as_deref())
+        {
+            nav_cwds.push(root_cwd);
+        }
         let board = self
             .doc_host
             .mission_board(&p.chat_id)
@@ -1184,13 +1371,13 @@ impl EngineRpc {
             crate::delegation::interrupt(&self.doc_host, worker_chat_id);
         }
         let hibernated = match task_snapshot.worktree_path.as_deref() {
-            Some(wt) => self
+            Some(wt) if !path_matches_navigator_cwd(Path::new(wt), &nav_cwds) => self
                 .repos
                 .storage()
                 .hibernate_ephemeral(Path::new(wt), true)
                 .await
                 .unwrap_or(false),
-            None => false,
+            _ => false,
         };
         let reason = p.reason;
         self.update_mission_board_atomic(&p.chat_id, |latest| {
@@ -2068,5 +2255,181 @@ mod registration_tests {
         )
         .unwrap_err();
         assert!(err.contains("reviewer") && err.contains("maxThreads=1"));
+    }
+
+    #[test]
+    fn navigator_cwd_guard_blocks_exact_and_symlinked_checkout() {
+        let base = std::env::temp_dir().join(format!("cielon-cwd-guard-{}", uuid::Uuid::new_v4()));
+        let main_dir = base.join("main");
+        let wt_dir = base.join("wt-1");
+        std::fs::create_dir_all(&main_dir).unwrap();
+        std::fs::create_dir_all(&wt_dir).unwrap();
+        #[cfg(unix)]
+        {
+            let link = base.join("main-link");
+            std::os::unix::fs::symlink(&main_dir, &link).unwrap();
+            assert!(path_matches_navigator_cwd(
+                &link,
+                &[main_dir.to_str().unwrap()]
+            ));
+        }
+        assert!(path_matches_navigator_cwd(
+            &main_dir,
+            &[main_dir.to_str().unwrap()]
+        ));
+        assert!(!path_matches_navigator_cwd(
+            &wt_dir,
+            &[main_dir.to_str().unwrap()]
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn malformed_doc_board_is_conservatively_treated_as_referenced() {
+        let doc = zeron_doc::SessionDoc::init("chat-1").unwrap();
+        doc.doc()
+            .get_map("meta")
+            .insert("missionBoard", "{corrupt json")
+            .unwrap();
+        doc.commit();
+        let res = doc.try_mission_board();
+        assert!(res.is_err());
+        assert!(!boards_confirm_worktree_unreferenced(
+            [res],
+            "wt-new",
+            "/tmp/wt-new"
+        ));
+    }
+
+    #[test]
+    fn optimistic_board_lock_enforces_expected_timestamp_and_absent_precondition() {
+        let t1 = Utc::now();
+        let t2 = next_board_timestamp(Some(t1));
+        let board = MissionBoard {
+            mission_id: "m1".into(),
+            updated_at: t2,
+            ..Default::default()
+        };
+
+        // Matching timestamp succeeds.
+        assert!(check_board_optimistic_lock(Some(&board), Some(t2), false).is_ok());
+        // Stale timestamp fails with conflict marker.
+        let err = check_board_optimistic_lock(Some(&board), Some(t1), false)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("MISSION_BOARD_CONFLICT"), "{err}");
+        // Missing board when expecting a timestamp fails with conflict marker.
+        let err = check_board_optimistic_lock(None, Some(t2), false)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("MISSION_BOARD_CONFLICT"), "{err}");
+        // expect_absent fails if board already exists, succeeds when absent.
+        let err = check_board_optimistic_lock(Some(&board), None, true)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("MISSION_BOARD_CONFLICT"), "{err}");
+        assert!(check_board_optimistic_lock(None, None, true).is_ok());
+        // Unconditional upsert (no expected_updated_at, expect_absent=false) remains allowed.
+        assert!(check_board_optimistic_lock(Some(&board), None, false).is_ok());
+    }
+
+    #[test]
+    fn crew_harness_connected_requires_active_account_and_fails_closed_on_discovery_error() {
+        let codex_only = zeron_proto::AgentAccountsSnapshot {
+            accounts: vec![zeron_proto::AgentAccount {
+                id: "acc-1".into(),
+                harness: HarnessId::Codex,
+                email: Some("dev@example.com".into()),
+                plan_label: None,
+                active: true,
+                usage_windows: Vec::new(),
+                codex_reset_credits: None,
+                usage_fetched_at: None,
+                usage_error: None,
+                display_name: None,
+                organization: None,
+                auth_kind: None,
+                switchable: true,
+                saved_at: None,
+                provider: None,
+            }],
+            warnings: Vec::new(),
+        };
+
+        // Active Codex account -> connected; installed ClaudeCode with zero accounts -> disconnected!
+        assert!(evaluate_crew_harness_connected(
+            HarnessId::Codex,
+            true,
+            true,
+            Some(&codex_only)
+        ));
+        assert!(!evaluate_crew_harness_connected(
+            HarnessId::ClaudeCode,
+            true,
+            true,
+            Some(&codex_only)
+        ));
+        assert!(!evaluate_crew_harness_connected(
+            HarnessId::Mock,
+            true,
+            true,
+            Some(&codex_only)
+        ));
+
+        // When account discovery fails (`None`), account-backed providers are conservatively
+        // marked disconnected so cross-harness landing never blocks single-provider users.
+        for account_backed in [
+            HarnessId::Codex,
+            HarnessId::ClaudeCode,
+            HarnessId::Cursor,
+            HarnessId::Grok,
+            HarnessId::Devin,
+            HarnessId::Opencode,
+            HarnessId::Pi,
+            HarnessId::Antigravity,
+            HarnessId::Muse,
+            HarnessId::Hermes,
+        ] {
+            assert!(
+                !evaluate_crew_harness_connected(account_backed, true, true, None),
+                "{account_backed:?} must be disconnected on account discovery failure"
+            );
+        }
+        // Non-account-backed installed/enabled provider remains available.
+        assert!(evaluate_crew_harness_connected(
+            HarnessId::Fx,
+            true,
+            true,
+            None
+        ));
+
+        // Single-provider cross-harness check does NOT enforce when second provider is disconnected.
+        let mut preset = NavigatorSettings::default().resolve_preset(None);
+        preset.cross_harness_review = true;
+        let eligibility = vec![
+            CrewHarnessEligibility {
+                harness: HarnessId::Codex,
+                installed: true,
+                enabled: true,
+                connected: evaluate_crew_harness_connected(
+                    HarnessId::Codex,
+                    true,
+                    true,
+                    Some(&codex_only),
+                ),
+            },
+            CrewHarnessEligibility {
+                harness: HarnessId::ClaudeCode,
+                installed: true,
+                enabled: true,
+                connected: evaluate_crew_harness_connected(
+                    HarnessId::ClaudeCode,
+                    true,
+                    true,
+                    Some(&codex_only),
+                ),
+            },
+        ];
+        assert!(!preset.should_enforce_cross_harness_review(Some(HarnessId::Codex), &eligibility));
     }
 }

@@ -6172,7 +6172,7 @@ impl DocHost {
         chat_id: &str,
     ) -> Result<Option<zeron_proto::MissionBoard>, EngineError> {
         let handle = self.open(chat_id)?;
-        Ok(handle.doc.mission_board())
+        Ok(handle.doc.try_mission_board()?)
     }
 
     pub fn set_mission_board(
@@ -8939,6 +8939,71 @@ impl DocHost {
         Ok(())
     }
 
+    /// Enforces Navigator `RetryLimit` and records a new attempt when a `Steer`
+    /// command does NOT genuinely steer an active turn (i.e. it is held until turn
+    /// end or falls back to starting a new turn). Returns `Ok(Some(rejected))` if
+    /// the retry guardrail tripped and the turn must NOT be queued or dispatched.
+    fn enforce_and_record_navigator_steer_fallback(
+        &self,
+        sessions: &SessionsEngine,
+        chat_id: &str,
+    ) -> Result<Option<(SessionCommandStatus, Option<String>)>, EngineError> {
+        let Some(ws) = self.workspace() else {
+            return Ok(None);
+        };
+        let Some(store) = sessions.navigator() else {
+            return Ok(None);
+        };
+        let chats = ws.read_chats()?;
+        let Some(chat) = chats.iter().find(|c| c.id == chat_id) else {
+            return Ok(None);
+        };
+        let Some(parent_id) = chat.parent_chat_id.as_deref() else {
+            return Ok(None);
+        };
+        let Some(root_nav) = crate::navigator::root_navigator_chat(&chats, parent_id) else {
+            return Ok(None);
+        };
+        let board_owner_id =
+            if parent_id != root_nav.id && self.mission_board(parent_id)?.is_some() {
+                parent_id.to_string()
+            } else {
+                root_nav.id.clone()
+            };
+        let eff = store.effective(root_nav.navigator.as_deref());
+        let lock = store.board_lock(&board_owner_id);
+        let _guard = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(mut board) = self.mission_board(&board_owner_id)? else {
+            return Ok(None);
+        };
+        match crate::navigator::apply_steer_fallback_accounting(
+            &mut board,
+            chat_id,
+            eff.max_retries_per_task,
+        ) {
+            Ok(false) => Ok(None),
+            Ok(true) => {
+                self.set_mission_board(&board_owner_id, &board)?;
+                drop(_guard);
+                store.notify_mission_changed(&board_owner_id);
+                Ok(None)
+            }
+            Err(reason) => {
+                self.set_mission_board(&board_owner_id, &board)?;
+                drop(_guard);
+                store.notify_mission_changed(&board_owner_id);
+                Ok(Some((
+                    SessionCommandStatus::Rejected,
+                    Some(format!(
+                        "Navigator paused by guardrail ({reason:?}). Ask the user to Continue or adjust guardrails before dispatching more work."
+                    )),
+                )))
+            }
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     async fn deliver_prompt(
         &self,
@@ -8969,6 +9034,11 @@ impl DocHost {
                 || defer_for_update
                 || sessions.defers_to_turn_end(chat_id, None))
         {
+            if let Some(rejected) =
+                self.enforce_and_record_navigator_steer_fallback(sessions, chat_id)?
+            {
+                return Ok(rejected);
+            }
             if let Some(share_ref) = share
                 && let Err(rejected) = self
                     .authorize_shared_command_grant(
@@ -9070,6 +9140,11 @@ impl DocHost {
                 Ok((SessionCommandStatus::Applied, None))
             }
             SteerOutcome::NotSteerable => {
+                if let Some(rejected) =
+                    self.enforce_and_record_navigator_steer_fallback(sessions, chat_id)?
+                {
+                    return Ok(rejected);
+                }
                 if let Some(mid) = effective_message_id.as_deref() {
                     handle.write_user_message_with_author(
                         mid,
@@ -9107,6 +9182,11 @@ impl DocHost {
                 ))
             }
             SteerOutcome::DeferredByUpdate => {
+                if let Some(rejected) =
+                    self.enforce_and_record_navigator_steer_fallback(sessions, chat_id)?
+                {
+                    return Ok(rejected);
+                }
                 let id = effective_message_id.unwrap_or_else(new_id);
                 handle.record_queued_author_with_command(
                     &id,

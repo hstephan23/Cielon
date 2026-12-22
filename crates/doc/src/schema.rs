@@ -728,17 +728,27 @@ impl SessionDoc {
         Ok(())
     }
 
-    pub fn mission_board(&self) -> Option<zeron_proto::MissionBoard> {
-        let Some(loro::ValueOrContainer::Value(LoroValue::String(raw))) =
-            self.doc.get_map("meta").get("missionBoard")
-        else {
-            return None;
+    pub fn try_mission_board(&self) -> Result<Option<zeron_proto::MissionBoard>, DocError> {
+        let Some(val) = self.doc.get_map("meta").get("missionBoard") else {
+            return Ok(None);
         };
-        serde_json::from_str(&raw).ok()
+        match val {
+            loro::ValueOrContainer::Value(LoroValue::Null) => Ok(None),
+            loro::ValueOrContainer::Value(LoroValue::String(raw)) => {
+                Ok(Some(serde_json::from_str(&raw)?))
+            }
+            _ => Err(DocError::Schema(
+                "meta.missionBoard is not a JSON string".into(),
+            )),
+        }
+    }
+
+    pub fn mission_board(&self) -> Option<zeron_proto::MissionBoard> {
+        self.try_mission_board().ok().flatten()
     }
 
     pub fn set_mission_board(&self, board: &zeron_proto::MissionBoard) -> Result<(), DocError> {
-        if self.mission_board().as_ref() != Some(board) {
+        if self.try_mission_board().ok().flatten().as_ref() != Some(board) {
             self.doc
                 .get_map("meta")
                 .insert("missionBoard", serde_json::to_string(board)?)?;
@@ -748,7 +758,7 @@ impl SessionDoc {
     }
 
     pub fn clear_mission_board(&self) -> Result<(), DocError> {
-        if self.mission_board().is_some() {
+        if self.doc.get_map("meta").get("missionBoard").is_some() {
             self.doc.get_map("meta").delete("missionBoard")?;
             self.commit();
         }
@@ -4313,5 +4323,45 @@ mod multiplayer_doc_m3_tests {
                 text: "hello world!".into(),
             }]
         );
+    }
+
+    #[test]
+    fn try_mission_board_rejects_malformed_json_and_wrong_type_and_allows_repair() {
+        let doc = SessionDoc::init("chat-1").unwrap();
+        assert_eq!(doc.try_mission_board().unwrap(), None);
+
+        // Malformed JSON string MUST error instead of silently returning Ok(None).
+        doc.doc()
+            .get_map("meta")
+            .insert("missionBoard", "{malformed json")
+            .unwrap();
+        doc.commit();
+        assert!(doc.try_mission_board().is_err());
+
+        // Non-string LoroValue MUST also error.
+        doc.doc()
+            .get_map("meta")
+            .insert("missionBoard", 42i64)
+            .unwrap();
+        doc.commit();
+        assert!(doc.try_mission_board().is_err());
+
+        // Repairing with a valid board succeeds and parses cleanly.
+        let valid = zeron_proto::MissionBoard {
+            mission_id: "m-repaired".into(),
+            goal: "Recovered".into(),
+            ..Default::default()
+        };
+        doc.set_mission_board(&valid).unwrap();
+        assert_eq!(doc.try_mission_board().unwrap(), Some(valid));
+
+        // Clearing removes the entry cleanly.
+        doc.doc()
+            .get_map("meta")
+            .insert("missionBoard", "{broken again")
+            .unwrap();
+        doc.commit();
+        doc.clear_mission_board().unwrap();
+        assert_eq!(doc.try_mission_board().unwrap(), None);
     }
 }

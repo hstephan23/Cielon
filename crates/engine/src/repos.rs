@@ -1527,11 +1527,17 @@ impl Repos {
         branch: &str,
     ) -> Result<(Worktree, Option<String>), EngineError> {
         let wt = self.create_worktree(repo_path, branch).await?;
-        let managed_id = self
+        let managed_id = match self
             .storage()
             .register_ephemeral(repo_path, Path::new(&wt.path), &wt.branch, branch)
             .await
-            .ok();
+        {
+            Ok(id) => Some(id),
+            Err(error) => {
+                tracing::warn!(%error, path = %wt.path, "failed to register navigator worktree in storage");
+                None
+            }
+        };
         Ok((wt, managed_id))
     }
 

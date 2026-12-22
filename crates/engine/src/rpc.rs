@@ -6095,7 +6095,12 @@ impl EngineRpc {
                     .map_err(|e| RpcError::Failed(e.to_string()))?
                     .filter(|child| child.parent_chat_id.as_deref() == Some(p.chat_id.as_str()))
                     .ok_or_else(|| RpcError::Failed("That chat isn't a child of this one".into()))?;
-                self.check_navigator_guardrails_on_register(&p.chat_id, &child.id, p.steer)?;
+                let reg_lock = self.navigator_registration_lock(&p.chat_id)?;
+                let _reg_guard = reg_lock
+                    .as_ref()
+                    .map(|l| l.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+                let steered_active_turn =
+                    self.check_navigator_guardrails_on_register(&p.chat_id, &child.id, p.steer)?;
                 let sessions = self.workspace.merged_sessions(&self.sessions.watch_sessions());
                 let title = [p.title.as_deref(), child.title.as_deref()]
                     .into_iter()
@@ -6123,9 +6128,18 @@ impl EngineRpc {
                         child_chat_id: child.id.clone(),
                     })
                     .map_err(RpcError::Failed)?;
+                drop(_reg_guard);
                 self.org_sync
                     .register_share_child(&child.id, &task.parent_chat_id, None);
-                RpcReply::value(&task)
+                let mut reply =
+                    serde_json::to_value(&task).map_err(|e| RpcError::Failed(e.to_string()))?;
+                if let Some(obj) = reply.as_object_mut() {
+                    obj.insert(
+                        "steeredActiveTurn".to_string(),
+                        serde_json::Value::Bool(steered_active_turn),
+                    );
+                }
+                RpcReply::value(&reply)
             }
             methods::UPDATE_DELEGATED_TASK => {
                 let p: UpdateDelegatedParams = parse_params(params)?;
@@ -7613,7 +7627,7 @@ impl RpcService for EngineRpc {
                         .as_ref()
                         .is_some_and(|c| c.sandbox == zeron_proto::SandboxLevel::ReadOnly);
                     let wants_worktree = match isolation {
-                        Some(zeron_proto::TaskIsolation::Worktree) => true,
+                        Some(zeron_proto::TaskIsolation::Worktree) if !is_read_only => true,
                         Some(zeron_proto::TaskIsolation::Auto) if !is_read_only => {
                             parent_chat_id.as_deref().is_some_and(|parent_id| {
                                 let open_writers = self

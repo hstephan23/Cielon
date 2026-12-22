@@ -420,11 +420,12 @@ impl Storage {
             self.save(&mut e)?;
             return Ok(true);
         }
-        let head = if allow_unmerged {
-            hex_head(&checkout_path, "HEAD")?
-        } else if require_merged {
+        let head = if require_merged {
             e.clean_merged(&checkout_path)?
         } else {
+            // Even when `allow_unmerged` is true, require a verified clean worktree so
+            // uncommitted or untracked work is NEVER destroyed by `--force`.
+            let _ = allow_unmerged;
             e.clean_head(&checkout_path)?
         };
         let reference = e.recovery();
@@ -438,13 +439,8 @@ impl Storage {
         e.verify_ref()?;
         e.phase = Phase::Removing;
         self.save(&mut e)?;
-        if allow_unmerged {
-            git(
-                &e.repo,
-                &["worktree", "remove", "--force", "--", text(&checkout_path)?],
-            )?;
-        } else if let Err(err) = git(&e.repo, &["worktree", "remove", "--", text(&checkout_path)?]) {
-            // Never fall back to `--force` when `allow_unmerged` is false: restore prior phase.
+        if let Err(err) = git(&e.repo, &["worktree", "remove", "--", text(&checkout_path)?]) {
+            // Never invoke `--force`: restore prior phase and refuse deletion if Git rejects it.
             e.phase = prev_phase;
             let _ = self.save(&mut e);
             return Err(err);

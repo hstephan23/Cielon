@@ -45,6 +45,7 @@ pub(super) struct CancelTaskArgs {
 
 pub(super) struct Started {
     task_id: String,
+    pub(super) steered_active_turn: bool,
 }
 
 impl Started {
@@ -189,23 +190,30 @@ impl Tools {
         if !self.is_delegate(chat) {
             return Ok(None);
         }
-        let task: DelegatedTask = serde_json::from_value(
-            self.zeron
-                .call(
-                    methods::REGISTER_DELEGATED_TASK,
-                    json!({
-                        "chatId": self.origin_chat(),
-                        "childChatId": chat.id,
-                        "messageId": message_id,
-                        "mode": if wait { DelegationMode::Wait } else { DelegationMode::Async },
-                        "completionWake": wake.wire(),
-                        "title": title,
-                        "steer": steer,
-                    }),
-                )
-                .await?,
-        )?;
-        Ok(Some(Started { task_id: task.task_id }))
+        let raw = self
+            .zeron
+            .call(
+                methods::REGISTER_DELEGATED_TASK,
+                json!({
+                    "chatId": self.origin_chat(),
+                    "childChatId": chat.id,
+                    "messageId": message_id,
+                    "mode": if wait { DelegationMode::Wait } else { DelegationMode::Async },
+                    "completionWake": wake.wire(),
+                    "title": title,
+                    "steer": steer,
+                }),
+            )
+            .await?;
+        let steered_active_turn = raw
+            .get("steeredActiveTurn")
+            .and_then(Value::as_bool)
+            .unwrap_or(steer);
+        let task: DelegatedTask = serde_json::from_value(raw)?;
+        Ok(Some(Started {
+            task_id: task.task_id,
+            steered_active_turn,
+        }))
     }
 
     pub(super) async fn note_handed(&self, index: usize, chat: &str, title: Option<&str>, message: bool) {

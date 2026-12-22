@@ -408,12 +408,18 @@ impl Zeron {
             .and_then(|v| serde_json::from_value::<zeron_proto::AgentAccountsSnapshot>(v).ok());
         if let Some(snapshot) = accounts {
             for harness in &mut harnesses {
-                harness.signed_in = Some(
+                harness.signed_in = Some(if harness.id.uses_agent_accounts() {
                     snapshot
                         .accounts
                         .iter()
-                        .any(|a| a.harness == harness.id && a.active),
-                );
+                        .any(|a| a.harness == harness.id && a.active)
+                } else {
+                    !snapshot.accounts.iter().any(|a| a.harness == harness.id)
+                        || snapshot
+                            .accounts
+                            .iter()
+                            .any(|a| a.harness == harness.id && a.active)
+                });
             }
         }
         Ok(harnesses)
