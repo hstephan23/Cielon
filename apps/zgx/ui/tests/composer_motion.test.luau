@@ -157,3 +157,21 @@ test("composer transition: editor width holds destination width during inset gli
 	local shrinking = Motion.frame(two_lines, compact, 0.4)
 	expect(Motion.editor_width(shrinking, compact, 660)).to_be(compact.text.width)
 end)
+
+test("composer transition: expanding right inset eases out promptly while staying monotonic and smooth", function()
+	local compact = geometry(22)
+	local two_lines = geometry(44)
+	local prev = Motion.frame(compact, two_lines, 0)
+	for i = 1, 100 do
+		local p = i / 100
+		local g = Motion.frame(compact, two_lines, p)
+		expect(g.text.right <= prev.text.right + 0.001).to_be(true)
+		expect(math.abs(g.text.right - prev.text.right) < 2).to_be(true)
+		if i < 100 then
+			local linear = compact.text.right + (two_lines.text.right - compact.text.right) * p
+			expect(g.text.right < linear).to_be(true)
+		end
+		prev = g
+	end
+	expect(prev.text.right).to_be(two_lines.text.right)
+end)

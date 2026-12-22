@@ -36,6 +36,12 @@ function M.use(props: Props)
 	local size: State<Size?> = if props.keep
 		then ui.state(`composer:{props.keep}:editor_text_size`, size_of(measured:peek()))
 		else ui.use_state(size_of(measured:peek()))
+	local defer_target: State<string?> = if props.keep
+		then ui.state(`composer:{props.keep}:editor_text_metrics_defer`, nil :: string?)
+		else ui.use_state(nil :: string?)
+	if defer_target:peek() ~= nil then
+		defer_target:set(nil)
+	end
 	local revision = if measured:peek() then (measured:peek() :: Sample).revision else 0
 	local mount_revision = 0
 	local mounted = ui.computed(function()
@@ -107,42 +113,76 @@ function M.use(props: Props)
 	end
 	local alive = true
 	local cancel: (() -> ())? = nil
+	local deferred: { edit: number, width: number }? = nil
+	local function disarm_defer()
+		deferred = nil
+		if defer_target:peek() ~= nil then
+			defer_target:set(nil)
+		end
+	end
 	ui.effect(function()
-		local wanted = request:get()
+		local key = defer_target:get()
 		if cancel then
 			cancel()
 			cancel = nil
 		end
+		if key == nil then
+			return
+		end
+		cancel = ui.after(0, function()
+			cancel = nil
+			if not alive or defer_target:peek() ~= key then
+				return
+			end
+			deferred = nil
+			defer_target:set(nil)
+			local latest = request:peek()
+			local editor = latest.editor
+			if editor == nil or latest.estimate ~= nil or latest.source == nil or latest.width <= 0
+				or `{latest.mount}:{latest.theme}` ~= key then
+				return
+			end
+			local source = editor:text_metrics(latest.width)
+			if source == nil then
+				return
+			end
+			publish_exact(latest, source)
+		end)
+	end)
+	ui.effect(function()
+		local wanted = request:get()
 		local editor = wanted.editor
 		if wanted.estimate and editor then
+			disarm_defer()
+			settled = nil
 			publish(wanted, wanted.estimate, wanted.width)
 			return
 		end
 		if wanted.source == nil or editor == nil then
+			disarm_defer()
 			return
 		end
+		local same_deferred_width_probe = deferred ~= nil
+			and deferred.edit == wanted.edit
+			and deferred.width ~= wanted.width
 		if settled and settled.mount == wanted.mount and settled.theme == wanted.theme
-			and ((settled.width ~= wanted.width and settled.edit == wanted.edit
-					and settled.revision == wanted.source.revision)
-				or (settled.width == wanted.width and settled.revision ~= wanted.source.revision)) then
+			and (settled.edit == wanted.edit
+				or (settled.revision ~= wanted.source.revision and not same_deferred_width_probe)) then
+			disarm_defer()
 			publish_exact(wanted, wanted.source)
 			return
 		end
-		cancel = ui.after(0, function()
-			if not alive or request:peek().revision ~= wanted.revision then
-				return
-			end
-			local source = editor:text_metrics(wanted.width)
-			if source == nil or source.revision ~= wanted.source.revision then
-				return
-			end
-			publish_exact(wanted, source)
-		end)
+		deferred = { edit = wanted.edit, width = wanted.width }
+		local key = `{wanted.mount}:{wanted.theme}`
+		if defer_target:peek() ~= key then
+			defer_target:set(key)
+		end
 	end)
 	ui.on_cleanup(function()
 		alive = false
 		if cancel then
 			cancel()
+			cancel = nil
 		end
 	end)
 	local result = ui.computed(function(): Result

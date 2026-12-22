@@ -1441,5 +1441,73 @@ fn composer_skinny_to_multiline_glides_text_and_caret_smoothly() {
     assert!(expanded_triggered, "never triggered compact->expanded via typing");
 }
 
+#[test]
+fn composer_rapid_double_newline_after_resize_never_hides_or_restarts_opening() {
+    let mut shell = Shell::new(false);
+    shell.app.click(BUILD);
+    shell.frames(60);
+    shell.app.click(FIELD);
+    shell.frames(2);
+    type_at_caret(&mut shell.app, "Hello");
+    shell.frames(30);
+    let compact = inspect_composer_text(&mut shell.app);
+    assert_no_top_clip(compact, "compact before resize");
+    assert_caret_unclipped(compact, "compact before resize");
+
+    shell.app.ui.scene.borrow_mut().resize(960., 800.);
+    shell.app.settle();
+    shell.frames(5);
+    let compact_resized = inspect_composer_text(&mut shell.app);
+    assert_no_top_clip(compact_resized, "compact after resize");
+
+    type_at_caret(&mut shell.app, "\n");
+    let after_first_f0 = inspect_composer_text(&mut shell.app);
+    assert_no_top_clip(after_first_f0, "first newline frame 0");
+    let mut after_first = after_first_f0;
+    for step in 1..=3 {
+        shell.frames(1);
+        after_first = inspect_composer_text(&mut shell.app);
+        assert_no_top_clip(after_first, &format!("first newline frame {step}"));
+        if after_first.composer.height > compact_resized.composer.height + 5.0 {
+            break;
+        }
+    }
+    assert!(
+        after_first.composer.height > compact_resized.composer.height + 5.0,
+        "first newline after resize while unwrapped must start opening promptly: {after_first:?}"
+    );
+    assert_caret_unclipped(after_first, "first newline opening");
+
+    type_at_caret(&mut shell.app, "\nLine 3");
+    let after_second_f0 = inspect_composer_text(&mut shell.app);
+    assert_no_top_clip(after_second_f0, "rapid double newline frame 0");
+    assert!(
+        after_second_f0.composer.height > after_first.composer.height + 1.0,
+        "rapid double newline during opening must advance height without resetting progress: {} -> {}",
+        after_first.composer.height,
+        after_second_f0.composer.height
+    );
+    let mut prev_h = after_second_f0.composer.height;
+    for step in 1..=20 {
+        shell.frames(1);
+        let f = inspect_composer_text(&mut shell.app);
+        assert_no_top_clip(f, &format!("rapid double newline frame {step}"));
+        assert!(
+            f.composer.height >= prev_h - 0.05,
+            "rapid double newline must grow monotonically without restarting: {prev_h} -> {}",
+            f.composer.height
+        );
+        prev_h = f.composer.height;
+    }
+    let settled = inspect_composer_text(&mut shell.app);
+    assert!(
+        (settled.field.height - 66.0).abs() <= 0.5,
+        "expected settled 3-line viewport (66px), got {:?}",
+        settled.field
+    );
+    assert_no_top_clip(settled, "rapid double newline settled");
+    assert_caret_unclipped(settled, "rapid double newline settled");
+}
+
 
 

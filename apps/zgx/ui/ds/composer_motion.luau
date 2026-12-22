@@ -32,8 +32,10 @@ function M.frame(from: Layout.Geometry, to: Layout.Geometry, progress: number): 
 	if expanding_x then
 		local p2 = p * p
 		local px = p2 * p2
+		local inv = 1 - p
+		local rx = 1 - inv * inv
 		left = mix(from.text.left, to.text.left, px)
-		right = mix(from.text.right, to.text.right, p)
+		right = mix(from.text.right, to.text.right, rx)
 		control_x_p = smoothstep(0.72, 1, p)
 	elseif contracting_x then
 		local inv = 1 - p
@@ -160,7 +162,7 @@ function M.clip_height(shown: Layout.Geometry, dest: Layout.Geometry): number
 	if not shown.expanded and dest.expanded then
 		local inner_h = shown.height - Layout.BORDER * 2
 		local leading_right = shown.controls.leading.left + shown.controls.leading.height
-		if shown.text.left >= leading_right - 0.01 then
+		if shown.text.left > leading_right + 0.01 then
 			local two_lines = math.min(dest.text.height, shown.line_height * 2)
 			local room = math.min(two_lines, math.max(0, inner_h - shown.text.top))
 			return math.max(shown.text.height, room)
@@ -245,12 +247,22 @@ function M.use(target: ReadOnlyState<Layout.Geometry>, snap: State<number>?, set
 			end
 			return
 		end
-		if M.same_destination(destination:peek(), next) then
+		local dest = destination:peek()
+		if M.same_destination(dest, next) then
 			destination:set(next)
 			return
 		end
 		local shown = frame:peek()
-		if same_shape(shown, next) or is_single_line_growth(shown, next) then
+		if same_shape(shown, next) then
+			settle(next)
+			return
+		end
+		if active:peek() and dest.text.height >= origin:peek().text.height
+			and is_single_line_growth(dest, next) then
+			destination:set(next)
+			return
+		end
+		if is_single_line_growth(shown, next) then
 			settle(next)
 			return
 		end
